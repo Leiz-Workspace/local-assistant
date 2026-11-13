@@ -9,6 +9,8 @@ from apps.api.services.harness_tools import HarnessToolRun
 from apps.api.services.skill_tools import SkillToolRun
 from src.application.services.mcp_adapter import canonical
 from src.application.services.skill_contract import SkillError, SkillRegistry
+from src.application.services.special_literals import SpecialLiteralsStale
+from src.infrastructure.inference.core_request_seal import CoreRequestRejected
 from src.infrastructure.harness_history import HistoryError
 from src.infrastructure.context_archive import ContextArchive
 from src.infrastructure.summary_cache import SummaryCache
@@ -277,6 +279,8 @@ class ProductHarness:
             code = "skill_revoked" if isinstance(error, SkillError) else "run_failed"
             if isinstance(error, TimeoutError):
                 code = "run_timeout"
+            if isinstance(error, (SpecialLiteralsStale, CoreRequestRejected)):
+                code = error.code
             diagnostic = {}
             if isinstance(error, SourceContractError):
                 diagnostic["diagnostic"] = {"code": error.code}
