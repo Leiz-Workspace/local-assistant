@@ -6,7 +6,6 @@ import re
 from datetime import UTC, datetime
 from uuid import UUID
 
-from src.application.services.special_literals import SpecialLiteralsStale
 from src.application.services.vision_chat_policy import (
     ImageChatError,
     bounded_text,
@@ -85,7 +84,7 @@ class VisionChatService:
                 raise
         except asyncio.CancelledError:
             raise
-        except (ImageChatError, SpecialLiteralsStale):
+        except ImageChatError:
             raise
         except Exception:
             raise ImageChatError("image_chat_internal") from None
@@ -137,8 +136,7 @@ class VisionChatService:
                     raise ImageChatError("image_chat_model_timeout") from None
                 except asyncio.CancelledError:
                     raise
-                except (ImageChatError, SpecialLiteralsStale):
-                    # A stale model binding keeps its own code (ADR-195).
+                except ImageChatError:
                     raise
                 except Exception:
                     raise ImageChatError("image_chat_model_failed") from None

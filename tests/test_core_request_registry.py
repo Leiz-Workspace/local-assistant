@@ -1,7 +1,10 @@
 """Check by AST that every product module naming a CORE content route is an allowlisted builder that seals (ADR-195 B2).
 
 This is the second check; it cannot see a body rewritten after the seal, so the
-per-builder capture tests stay the primary gate.
+per-builder capture tests stay the primary gate. The scanner folds string
+concatenations and f-string text, and reads relative, absolute and query-carrying
+paths as httpx would request them; a route built only from values it cannot
+resolve, such as a function argument, stays invisible to it.
 """
 
 import ast
@@ -176,45 +179,135 @@ def derive_routes(source):
     return tuple(routes)
 
 
-def route_of(value):
-    """Return the guarded route a string constant names, or None."""
-    if value in GUARDED:
-        return value
-    if "://" in value:
-        for route in GUARDED:
-            if value.endswith(route):
-                return route
+# Marks a dynamic part (a name, call or f-string field) inside a folded string expression.
+HOLE = "\x00"
+# HTTP client methods whose URL argument may be a bare relative path; every guarded route is a POST.
+URL_ARGUMENT = {"post": 0, "request": 1, "stream": 1, "build_request": 1}
+
+
+def folded(node):
+    """Return the static text of a string expression, with HOLE for each dynamic part, or None."""
+    if isinstance(node, ast.Constant):
+        return node.value if type(node.value) is str else None
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            part.value if isinstance(part, ast.Constant) else HOLE
+            for part in node.values
+        )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = folded(node.left), folded(node.right)
+        if left is None and right is None:
+            return None
+        return (HOLE if left is None else left) + (HOLE if right is None else right)
     return None
 
 
-def scan():
+def route_of(value, url_argument=False):
+    """Return the guarded route a folded string names, or None.
+
+    Each static segment is reduced to the path httpx would request: an absolute URL
+    keeps its path (a guarded suffix counts, for a base URL with a prefix), the query
+    and fragment are dropped, and a relative path is joined at the root. A bare word
+    such as "tokenize" counts only as the URL argument of an HTTP call.
+    """
+    for segment in value.split(HOLE):
+        absolute = "://" in segment
+        if absolute:
+            rest = segment.split("://", 1)[1]
+            if "/" not in rest:
+                continue
+            segment = rest[rest.index("/") :]
+        path = re.split(r"[?#]", segment, maxsplit=1)[0]
+        if not path.startswith("/"):
+            if "/" not in path and not url_argument:
+                continue
+            path = "/" + path
+        if path in GUARDED:
+            return path
+        if absolute:
+            suffixes = [route for route in GUARDED if path.endswith(route)]
+            if suffixes:
+                return max(suffixes, key=len)
+    return None
+
+
+def scan_source(source):
+    """Return (routes, seal calls, per-function marks, tree) for one module's source."""
+    tree = ast.parse(source)
+    routes, seals, functions, per_function = Counter(), 0, {}, {}
+    for function in ast.walk(tree):
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for node in ast.walk(function):
+                functions.setdefault(id(node), function.name)
+
+    def mark(node, route):
+        """Count one guarded route against the function that holds node."""
+        routes[route] += 1
+        per_function.setdefault(functions.get(id(node)), set()).add(route)
+
+    assigned, inner = {}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assigned.setdefault(target.id, []).append(node.value)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            if isinstance(node.target, ast.Name):
+                assigned.setdefault(node.target.id, []).append(node.value)
+        if id(node) not in inner:
+            value = folded(node)
+            if value is not None:
+                # Count each maximal string expression once, never its parts.
+                inner.update(id(child) for child in ast.walk(node) if child is not node)
+                route = route_of(value)
+                if route is not None:
+                    mark(node, route)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "seal_payload"
+        ):
+            seals += 1
+            per_function.setdefault(functions.get(id(node)), set()).add("SEAL")
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in URL_ARGUMENT
+        ):
+            continue
+        index = URL_ARGUMENT[node.func.attr]
+        if len(node.args) > index:
+            argument = node.args[index]
+        else:
+            argument = next(
+                (word.value for word in node.keywords if word.arg == "url"), None
+            )
+        if isinstance(argument, ast.Name):
+            candidates = assigned.get(argument.id, [])
+        else:
+            candidates = [] if argument is None else [argument]
+        for candidate in candidates:
+            value = folded(candidate)
+            # A value the string pass already counted is not counted again.
+            if value is None or route_of(value) is not None:
+                continue
+            route = route_of(value, url_argument=True)
+            if route is not None:
+                mark(node, route)
+    return dict(routes), seals, per_function, tree
+
+
+def scan(root=ROOT):
     """Map every Python file under src/ and apps/ to the guarded routes and seal calls it holds."""
     found = {}
-    for path in sorted([*ROOT.glob("src/**/*.py"), *ROOT.glob("apps/**/*.py")]):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        routes, seals, functions = Counter(), 0, {}
-        for function in ast.walk(tree):
-            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for node in ast.walk(function):
-                    functions.setdefault(id(node), function.name)
-        per_function = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and type(node.value) is str:
-                route = route_of(node.value)
-                if route is not None:
-                    routes[route] += 1
-                    name = functions.get(id(node))
-                    per_function.setdefault(name, set()).add(route)
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "seal_payload"
-            ):
-                seals += 1
-                per_function.setdefault(functions.get(id(node)), set()).add("SEAL")
+    for path in sorted([*root.glob("src/**/*.py"), *root.glob("apps/**/*.py")]):
+        routes, seals, per_function, tree = scan_source(
+            path.read_text(encoding="utf-8")
+        )
         if routes or seals:
-            found[path.relative_to(ROOT).as_posix()] = (
-                dict(routes),
+            found[path.relative_to(root).as_posix()] = (
+                routes,
                 seals,
                 per_function,
                 tree,
@@ -300,3 +393,149 @@ def test_grounded_precheck_seals_without_naming_a_route():
     found = scan()
     routes, seals, _, _ = found["apps/api/services/grounded.py"]
     assert routes == {} and seals == 1
+
+
+# Forms that reach a guarded CORE route through httpx without spelling it as an exact constant.
+ROGUE = {
+    "relative": (
+        "async def send(client, messages):\n"
+        '    return await client.post("v1/chat/completions", json=dict(messages=messages))\n',
+        "/v1/chat/completions",
+    ),
+    "query": ('CHAT = "/v1/chat/completions?x=1"\n', "/v1/chat/completions"),
+    "fragment": ('TOKENIZE = "/tokenize#count"\n', "/tokenize"),
+    "concatenated": ('CHAT = "/v1/chat/" + "completions"\n', "/v1/chat/completions"),
+    "base_plus_route": (
+        'def url(base):\n    return base + "/tokenize?x=1"\n',
+        "/tokenize",
+    ),
+    "f_string": (
+        'def url(base, value):\n    return f"{base}/v1/embeddings?x={value}"\n',
+        "/v1/embeddings",
+    ),
+    "absolute_url": (
+        'CHAT = "http://127.0.0.1:8080/v1/chat/completions?stream=1"\n',
+        "/v1/chat/completions",
+    ),
+    "prefixed_base_url": (
+        'CHAT = "http://127.0.0.1:8080/proxy/v1/chat/completions"\n',
+        "/v1/chat/completions",
+    ),
+    "bare_post": (
+        'async def send(client):\n    await client.post("embeddings", json={})\n',
+        "/embeddings",
+    ),
+    "bare_url_keyword": (
+        'async def send(client):\n    await client.post(url="completion", json={})\n',
+        "/completion",
+    ),
+    "bare_request": (
+        'async def send(client):\n    await client.request("POST", "rerank", json={})\n',
+        "/rerank",
+    ),
+    "bare_stream": (
+        "async def send(client):\n"
+        '    async with client.stream("POST", "infill", json={}) as response:\n'
+        "        return response\n",
+        "/infill",
+    ),
+    "bare_f_string": (
+        'async def send(client, base):\n    await client.post(f"{base}tokenize", json={})\n',
+        "/tokenize",
+    ),
+    "bare_name": (
+        'ROUTE = "tokenize"\n\n\nasync def send(client):\n'
+        "    await client.post(ROUTE, json={})\n",
+        "/tokenize",
+    ),
+}
+BENIGN = (
+    'PATH = "configs/embedding-selected.json"\n',
+    'PREFIX = "embeddings/"\n',
+    'ROLES = {"embedding": 1, "tokenize": 2}\n',
+    'def role(row):\n    return row.get("embedding")\n',
+    'NOTE = "Post to /v1/chat/completions with care."\n',
+    'OWN = "/api/v1/embeddings"\n',
+    "async def send(client, path):\n    await client.post(path, json={})\n",
+)
+
+
+@pytest.mark.parametrize("case", sorted(ROGUE))
+def test_scanner_finds_routes_that_are_not_exact_constants(case):
+    source, route = ROGUE[case]
+    routes, seals, _, _ = scan_source(source)
+    assert routes == {route: 1} and seals == 0
+
+
+@pytest.mark.parametrize("source", BENIGN)
+def test_scanner_ignores_text_that_does_not_name_a_core_route(source):
+    assert scan_source(source)[0] == {}
+
+
+def test_a_new_unsealed_builder_becomes_an_unallowlisted_holder(tmp_path):
+    rogue = tmp_path / "apps" / "api" / "services" / "unsealed_probe.py"
+    rogue.parent.mkdir(parents=True)
+    rogue.write_text(ROGUE["relative"][0], encoding="utf-8")
+    found = scan(tmp_path)
+    assert set(found) == {"apps/api/services/unsealed_probe.py"}
+    assert found["apps/api/services/unsealed_probe.py"][:2] == (
+        {"/v1/chat/completions": 1},
+        0,
+    )
+
+
+# Every recorded digest of a CORE request, with the label it must carry (ADR-195 section 3).
+DIGEST_LABELS = (
+    (
+        "src/application/services/grounded_extract.py",
+        "    prompt_sha256: str",
+        "pre-seal",
+    ),
+    (
+        "src/application/services/grounded_extract.py",
+        "        digest = hashlib.sha256(canonical(dict(messages=messages))).hexdigest()",
+        "pre-seal",
+    ),
+    (
+        "src/application/services/grounded_extract.py",
+        "            prompt_sha256=provenance.prompt_sha256,",
+        "pre-seal",
+    ),
+    (
+        "src/application/services/profile_prompts.py",
+        "            digest = hashlib.sha256(canonical(dict(messages=messages))).hexdigest()",
+        "pre-seal",
+    ),
+    (
+        "apps/harness/summarizer.py",
+        '        payload, _ = seal_payload(payload, "summarizer")',
+        "pre-seal",
+    ),
+    (
+        "src/infrastructure/inference/structured_excerpt_adapter.py",
+        "    prompt_sha256: str",
+        "pre-seal",
+    ),
+    (
+        "src/infrastructure/inference/structured_excerpt_adapter.py",
+        "    native_request_sha256: str",
+        "post-seal",
+    ),
+    (
+        "src/infrastructure/inference/structured_profile.py",
+        "    request_sha256: str",
+        "post-seal",
+    ),
+)
+
+
+@pytest.mark.parametrize("path,anchor,label", DIGEST_LABELS)
+def test_recorded_digests_are_labelled_pre_or_post_seal(path, anchor, label):
+    lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    (index,) = [number for number, line in enumerate(lines) if line == anchor]
+    comments = [
+        line.strip().lower()
+        for line in lines[max(0, index - 3) : index]
+        if line.strip().startswith("#")
+    ]
+    assert any(label in line for line in comments), (path, anchor)

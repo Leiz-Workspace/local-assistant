@@ -15,8 +15,6 @@ from apps.harness.service import HarnessError
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError, HistoryPolicy
 from src.application.ports.inference import InferenceFailure
-from src.application.services.special_literals import SpecialLiteralsStale
-from src.infrastructure.inference.core_request_seal import CoreRequestRejected
 from src.infrastructure.summary_cache import BoundSummaryCache
 from src.application.services.review_output_contract import (
     NAME as REVIEW_NAME,
@@ -55,9 +53,6 @@ class HarnessRoute(ProtectedStatelessRoute):
                 raise
             except SkillError:
                 status_code = 409
-                raise
-            except SpecialLiteralsStale:
-                status_code = 503
                 raise
             except RequestValidationError:
                 status_code = 422
@@ -222,11 +217,8 @@ async def chat(body: ChatInput, request: Request):
                     body.messages,
                     **options,
                 )
-    except (ContextError, SpecialLiteralsStale):
+    except ContextError:
         raise
-    except CoreRequestRejected as error:
-        # A host-built body the seal does not cover is a server defect, not an outage.
-        raise HarnessError(error.code, 500) from None
     except InferenceFailure as error:
         if body.history_policy is not None:
             raise ContextError(error.code, error.status_code) from None
