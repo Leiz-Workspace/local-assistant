@@ -4,11 +4,12 @@ import copy
 import hashlib
 import json
 import logging
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from grounded_extract_cases import (
     LABEL_TEXT,
@@ -42,6 +43,7 @@ from src.application.services.special_literals import (
     SpecialLiteralsStale,
     count_literals,
 )
+from src.infrastructure.harness_history import HarnessHistoryStore
 from src.infrastructure.inference import core_vision_chat
 from src.infrastructure.inference.coding_reasoning import (
     MODE,
@@ -276,7 +278,11 @@ async def test_gateway_template_classifier_and_complete_bodies_are_sealed():
 @pytest.mark.parametrize(
     "preset,keys",
     [
-        ("deep", CHAT_KEYS | {"chat_template_kwargs", "thinking_budget_tokens"}),
+        ("fast", CHAT_KEYS | {"chat_template_kwargs"}),
+        *(
+            (name, CHAT_KEYS | {"chat_template_kwargs", "thinking_budget_tokens"})
+            for name in ("balanced", "deep", "unlimited")
+        ),
         (None, CHAT_KEYS),
     ],
 )
@@ -290,7 +296,11 @@ async def test_gateway_complete_body_key_sets_per_preset(preset, keys):
     if preset is not None:
         (template,) = core.bodies("/apply-template")
         counted, _, _ = inspect_body(template, TEMPLATE_KEYS)
-        assert counted["chat_template_kwargs"] == dict(enable_thinking=True)
+        thinking = preset != "fast"
+        assert counted["chat_template_kwargs"] == dict(enable_thinking=thinking)
+        assert (
+            json.loads(final)["chat_template_kwargs"] == counted["chat_template_kwargs"]
+        )
         assert counted["messages"] == json.loads(final)["messages"]
 
 
@@ -360,6 +370,8 @@ async def test_product_inference_stream_body_is_sealed():
         final, {"model", "messages", "stream", "max_tokens", "chat_template_kwargs"}
     )
     assert body["stream"] is True and sealed >= literal_count(messages) and exempt == 0
+    counted = [json.loads(raw)["messages"] for raw in core.bodies("/apply-template")]
+    assert body["messages"] in counted
 
 
 @pytest.mark.asyncio
@@ -754,10 +766,24 @@ REFUSALS = [
 ]
 
 
-@pytest.mark.parametrize("error", REFUSALS, ids=lambda error: error.code)
-def test_harness_chat_route_does_not_relabel_a_refusal(auth_settings, tmp_path, error):
+def stale_handler_base():
+    """Return a base app with a stand-in for the API's 503 stale-binding handler."""
+    base = FastAPI()
+
+    @base.exception_handler(SpecialLiteralsStale)
+    async def stale_binding(request, error):
+        """Answer the stale binding with its own code, as the API handler does."""
+        return JSONResponse({"detail": {"code": error.code}}, status_code=503)
+
+    return base
+
+
+@pytest.mark.parametrize("error,status", list(zip(REFUSALS, (503, 500))), ids=str)
+def test_harness_chat_route_keeps_the_refusal_code(
+    auth_settings, tmp_path, caplog, error, status
+):
     app = compose(
-        FastAPI(),
+        stale_handler_base(),
         inference=RefusingInference(error),
         asset_root=fixture_assets(tmp_path),
     )
@@ -767,29 +793,41 @@ def test_harness_chat_route_does_not_relabel_a_refusal(auth_settings, tmp_path, 
         client=("127.0.0.1", 49001),
         raise_server_exceptions=False,
     ) as client:
-        response = client.post(
-            PREFIX + "/chat",
-            headers=bearer(auth_settings),
-            json=dict(messages=[dict(role="user", content="Hello")]),
-        )
-    assert response.status_code != 502
-    assert "inference_unavailable" not in response.text
-    if response.status_code == 503:
-        assert error.code in response.text
+        with caplog.at_level(logging.INFO):
+            response = client.post(
+                PREFIX + "/chat",
+                headers=bearer(auth_settings),
+                json=dict(messages=[dict(role="user", content="Hello")]),
+            )
+    assert response.status_code == status
+    assert response.json() == {"detail": {"code": error.code}}
+    assert any(
+        "product_api_request" in line and line.endswith("status=%d" % status)
+        for line in caplog.messages
+    )
+    assert not app.state.product_harness.admission.locked()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", REFUSALS, ids=lambda error: error.code)
-async def test_harness_run_records_the_refusal_code(error):
-    owner, workspace = uuid4(), uuid4()
-    service = ProductHarness(RefusingInference(error))
-    row = service.start(owner, RunInput(workspace_id=workspace, task="Read this."))
-    identifier = row["id"]
-    await service.tasks[next(iter(service.tasks))]
-    result = service.get(owner, next(iter(service.tasks)))
-    assert result["id"] == identifier and result["state"] == "failed"
-    assert result["error"]["code"] == error.code
+async def test_harness_run_keeps_the_refusal_code_and_its_signed_history(
+    tmp_path, error
+):
+    history = HarnessHistoryStore(tmp_path / "history")
+    service = ProductHarness(RefusingInference(error), history=history)
+    owner = uuid4()
+    for _ in range(2):
+        request = RunInput(workspace_id=uuid4(), task="Read this.")
+        identifier = UUID(service.start(owner, request)["id"])
+        await service.tasks[identifier]
+        result = service.get(owner, identifier)
+        assert result["state"] == "failed" and not result["result_available"]
+        assert result["error"] == {"code": "run_failed"}
+        assert result["diagnostic"] == {"code": error.code}
+    assert not service.history_broken
+    assert [row["error_code"] for row in history.load()] == ["run_failed"] * 2
     await service.close()
+    history.close()
 
 
 @pytest.mark.parametrize("error", REFUSALS, ids=lambda error: error.code)

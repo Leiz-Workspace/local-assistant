@@ -9,8 +9,10 @@ seal_payload(payload, site) returns (payload, counts):
 
 It raises SpecialLiteralsStale first when this process recorded a stale model binding,
 and CoreRequestRejected (closed reason codes) for any message key other than role and
-content, any part type other than text and image_url, any top-level key outside
-ALLOWED_TOP_LEVEL, or chat_template_kwargs other than exactly {"enable_thinking": bool}.
+content, any role outside ROLES, any part type other than text and image_url, any
+top-level key outside ALLOWED_TOP_LEVEL, or chat_template_kwargs other than exactly
+{"enable_thinking": bool}. Roles are closed because a non-Jinja chat format would
+insert the role text verbatim; every builder sends only these three.
 
 The template joins adjacent text parts without a separator, so a literal can be split
 across parts. Each run of consecutive text parts (empty parts included; an image part
@@ -109,6 +111,7 @@ SCALAR_FIELDS = {
 ALLOWED_TOP_LEVEL = frozenset(
     {"messages", "chat_template_kwargs", *SCALAR_FIELDS, *EXEMPT_FIELDS}
 )
+ROLES = frozenset({"system", "user", "assistant"})
 PART_KEYS = {
     "text": frozenset({"type", "text"}),
     "image_url": frozenset({"type", "image_url"}),
@@ -261,7 +264,7 @@ def _seal_messages(messages, kinds):
             raise CoreRequestRejected("messages_shape")
         if set(message) != {"role", "content"}:
             raise CoreRequestRejected("message_key")
-        if type(message["role"]) is not str:
+        if type(message["role"]) is not str or message["role"] not in ROLES:
             raise CoreRequestRejected("message_value")
         content = _seal_content(message["content"], kinds)
         if content is not message["content"]:
@@ -294,19 +297,20 @@ def _count_exempt(value, kinds, depth=0):
 
 def seal_payload(payload, site):
     """Refuse a stale binding or an uncovered shape, then neutralize every content literal of one CORE body."""
-    if site not in SITES:
-        raise CoreRequestRejected("unknown_site")
+    label = site if site in SITES else "unknown"
     try:
         require_current_binding()
     except SpecialLiteralsStale as error:
         logger.warning(
             "core_request_refused site=%s code=%s roles=%d",
-            site,
+            label,
             error.code,
             len(error.roles),
         )
         raise
     try:
+        if site not in SITES:
+            raise CoreRequestRejected("unknown_site")
         if type(payload) is not dict or "messages" not in payload:
             raise CoreRequestRejected("payload_shape")
         content, exempt, sealed = [], [], None
@@ -330,7 +334,7 @@ def seal_payload(payload, site):
             elif not SCALAR_FIELDS[key](value):
                 raise CoreRequestRejected("field_value")
     except CoreRequestRejected as error:
-        logger.warning("core_request_rejected site=%s reason=%s", site, error.reason)
+        logger.warning("core_request_rejected site=%s reason=%s", label, error.reason)
         raise
     counts = SealCounts(
         content.count("control"),

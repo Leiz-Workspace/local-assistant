@@ -12,6 +12,7 @@ from test_vision_chat_policy import completion
 from test_vision_chat_policy import image as image
 
 import src.application.services.vision_chat as module
+from src.application.services.special_literals import SpecialLiteralsStale
 from src.application.services.vision_chat import VisionChatService
 from src.application.services.vision_chat_policy import ImageChatError
 
@@ -356,3 +357,19 @@ async def test_private_backend_errors_are_finite_and_release_ownership(
     logging.getLogger(__name__).info(
         "image_chat_lifecycle_failure_verified stage=%s", stage
     )
+
+
+@pytest.mark.asyncio
+async def test_stale_model_binding_keeps_its_code_and_releases_ownership(image):
+    """Let the ADR-195 stale-binding refusal reach the caller instead of a model-failure code."""
+    service, _, core = configured(image)
+
+    async def stale(**options):
+        """Refuse the request the way the CORE request seal does."""
+        raise SpecialLiteralsStale(("core",))
+
+    core.complete_image = stale
+    with pytest.raises(SpecialLiteralsStale) as error:
+        await service.answer(uuid4(), RAW, "png", "Question")
+    assert error.value.code == "special_literals_stale"
+    assert not service.operations and not service.admission.locked()

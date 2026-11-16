@@ -222,8 +222,11 @@ async def chat(body: ChatInput, request: Request):
                     body.messages,
                     **options,
                 )
-    except (ContextError, SpecialLiteralsStale, CoreRequestRejected):
+    except (ContextError, SpecialLiteralsStale):
         raise
+    except CoreRequestRejected as error:
+        # A host-built body the seal does not cover is a server defect, not an outage.
+        raise HarnessError(error.code, 500) from None
     except InferenceFailure as error:
         if body.history_policy is not None:
             raise ContextError(error.code, error.status_code) from None
