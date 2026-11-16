@@ -26,8 +26,6 @@ from apps.api.routes.conversations import require_local_client
 from apps.api.voice_routes import local_browser
 from apps.harness.assets import ASSETS, PIN, VERSION
 from apps.branding.identity import brand_index, resource
-from src.application.services.special_literals import SpecialLiteralsStale
-from src.infrastructure.inference.core_request_seal import CoreRequestRejected
 
 LOGGER = logging.getLogger(__name__)
 STATIC = Path(__file__).with_name("static")
@@ -421,13 +419,6 @@ def register_browser(app, *, asset_root=ASSETS):
             except asyncio.CancelledError:
                 LOGGER.info("harness_ui_stream_cancelled")
                 raise
-            except (SpecialLiteralsStale, CoreRequestRejected) as error:
-                LOGGER.warning("harness_ui_stream_refused code=%s", error.code)
-                event = dict(
-                    error=dict(code=error.code, message="Local inference was refused.")
-                )
-                yield ("data: " + json.dumps(event) + "\n\n").encode()
-                yield b"data: [DONE]\n\n"
             except Exception:
                 LOGGER.warning("harness_ui_stream_failed")
                 yield b'data: {"error":{"code":"inference_unavailable","message":"Local inference could not complete."}}\n\n'

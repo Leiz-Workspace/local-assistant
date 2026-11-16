@@ -20,11 +20,9 @@ from apps.api.services.coding_workflows import CodingWorkflowService
 from apps.api.services.workspaces import WorkspaceService
 from src.application.ports.inference import CompletionResult
 from src.application.services.approvals import ApprovalStore
-from src.application.services.special_literals import SpecialLiteralsStale
 from src.application.services.workspace_policy import WorkspaceAccessError
 from src.infrastructure import check_runner as runner_module
 from src.infrastructure.checkpoints import CheckpointStore
-from src.infrastructure.inference.core_request_seal import CoreRequestRejected
 
 
 def sample_case():
@@ -520,28 +518,3 @@ async def test_post_commit_cancellation_keeps_workflow_and_checkpoint_applied_re
         == core.case["expected_fixed_source_sha256"]
     )
     assert native.closed and not service.operations and not service.patches.operations
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error",
-    [SpecialLiteralsStale(("core",)), CoreRequestRejected("top_level_key")],
-    ids=lambda error: error.code,
-)
-async def test_core_request_refusal_is_recorded_with_its_own_code(
-    workflow_service, error
-):
-    """Record an ADR-195 seal refusal under its own code, not as a generic interruption."""
-    service, _, root, core = workflow_service
-
-    async def refused(**options):
-        """Refuse the request the way the CORE request seal does."""
-        core.calls.append(options)
-        raise error
-
-    core.complete = refused
-    result = await propose(workflow_service)
-    assert result["state"] == "proposal_failed" and result["patch"] is None
-    assert result["error_code"] == error.code
-    assert not service.operations and not service.admission.locked()
-    assert (root / "sample.py").read_text() == core.case["target"]["source"]

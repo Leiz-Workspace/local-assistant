@@ -23,10 +23,8 @@ from src.application.services.coding_workflow import (
     workflow_messages,
     workflow_options,
 )
-from src.application.services.special_literals import SpecialLiteralsStale
 from src.application.services.workspace_policy import WorkspaceAccessError
 from src.infrastructure.check_sources import NativeCheckSources
-from src.infrastructure.inference.core_request_seal import CoreRequestRejected
 from src.infrastructure.inference.llama_adapter import LlamaInferenceAdapter
 
 logger = logging.getLogger(__name__)
@@ -151,9 +149,7 @@ class CodingWorkflowService:
         """Record only a bounded stable failure code without logging source, model text, credentials or exception messages."""
         code = (
             error.code
-            if isinstance(
-                error, (WorkspaceAccessError, SpecialLiteralsStale, CoreRequestRejected)
-            )
+            if isinstance(error, WorkspaceAccessError)
             else "workflow_interrupted"
         )
         self.save(record, error_code=code)

@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from grounded_extract_cases import (
     LABEL_TEXT,
@@ -23,9 +22,11 @@ from grounded_extract_cases import (
     record_adapters,
 )
 from test_coding_reasoning import answer as coding_answer
+from test_grounded_extract_service import refused, released, service_for
 from test_vision_chat_policy import image as image
 
 from apps.api.core.model_config import get_model_profile
+from apps.api.services import grounded as grounded_module
 from apps.api.services import vision_ocr
 from apps.api.services.grounded import GroundedService
 from apps.api.services.llama_gateway import LlamaGateway
@@ -54,9 +55,11 @@ from src.infrastructure.inference.coding_reasoning import (
 from src.infrastructure.inference.core_request_seal import (
     EXEMPT_FIELDS,
     CoreRequestRejected,
+    seal_payload,
 )
 from src.infrastructure.inference.core_vision_chat import CoreVisionChatAdapter
 from src.infrastructure.inference.reasoning_profile import ReasoningProfileAdapter
+from src.infrastructure.inference.structured_excerpt_adapter import encoded
 from src.infrastructure.inference.structured_profile import (
     StructuredProfileAdapter,
     StructuredProfileError,
@@ -492,6 +495,27 @@ async def test_structured_profile_rechecks_size_limits_after_sealing():
 
 
 @pytest.mark.asyncio
+async def test_structured_profile_rechecks_the_json_limit_after_sealing():
+    core = Core(lambda body: completion('{"answer":17}'), images=True)
+    adapter = StructuredProfileAdapter(
+        profile="core", schema=SCHEMA, transport=httpx.MockTransport(core)
+    )
+    picture = PNG + bytes(615000 - len(PNG))
+    images, text = (picture, picture), "<think>" * 43690
+    checked = adapter.payload(text, images, False)
+    assert len(json.dumps(checked).encode()) <= 2 * 1048576
+    sealed, counts = seal_payload(checked, "structured_profile")
+    assert counts.neutralized == 43690
+    # Only the JSON limit fails: the sealed text alone still fits its own limit.
+    assert len(sealed["messages"][-1]["content"][0]["text"].encode()) <= 524288
+    assert len(json.dumps(sealed).encode()) > 2 * 1048576
+    with pytest.raises(StructuredProfileError) as error:
+        await adapter.complete(text, images=images)
+    assert error.value.code == "input" and not adapter.spent
+    assert core.posted == [] and adapter.last_request is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "adapter_class,mode,budget",
     [(CodingReasoningAdapter, MODE, 512), (CodingReasoningV2Adapter, V2_MODE, 1536)],
@@ -576,6 +600,44 @@ async def test_grounded_extract_sources_seals_the_excerpt_body_and_publishes(
         provenance.prompt_sha256
         != hashlib.sha256(canonical(dict(messages=body["messages"]))).hexdigest()
     )
+
+
+def sealed_frame_text(index):
+    """Build a plain source whose native frame fits raw but exceeds 32 KiB once sealed."""
+    return " ".join(
+        " ".join(f"w{index}x{sentence}y{word}<think><think>" for word in range(5)) + "."
+        for sentence in range(24)
+    )
+
+
+@pytest.mark.asyncio
+async def test_grounded_precheck_measures_the_sealed_frame(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    built = record_adapters(monkeypatch)
+    sealed_frames = []
+
+    def recording_seal(payload, site):
+        """Seal through the real seal and keep the raw and sealed frames."""
+        sealed, counts = seal_payload(payload, site)
+        sealed_frames.append((payload, sealed, counts))
+        return sealed, counts
+
+    monkeypatch.setattr(grounded_module, "seal_payload", recording_seal)
+    rows = [(f"f{i}", "string", plain_hit(sealed_frame_text(i))) for i in range(3)]
+    owner = uuid4()
+    dense, service = service_for([(owner, hit) for _, _, hit in rows])
+    native = Native()
+    error = await refused(service, owner, fields_for(*rows), native)
+    assert (error.status_code, error.code) == (422, "extract_source_unsupported")
+    ((raw, sealed, counts),) = sealed_frames
+    assert counts.neutralized == 720
+    encoded(raw)
+    with pytest.raises(ValueError, match="structured_frame_limit"):
+        encoded(sealed)
+    assert native.calls == 0 and dense.validations == 0
+    assert len(built) == 1 and built[0].calls == 0
+    assert "grounded_extract_admitted" not in caplog.text
+    assert released(dense, service)
 
 
 @pytest.mark.asyncio
@@ -741,80 +803,55 @@ async def test_stale_binding_is_not_relabelled_by_vision_or_excerpt_wrappers(
 
 
 class RefusingInference(FixtureInference):
-    """Raise one seal refusal from both product inference entry points."""
+    """Raise one seal rejection from both product inference entry points."""
 
     def __init__(self, error):
-        """Bind the refusal to raise."""
+        """Bind the rejection to raise."""
         super().__init__()
         self.error = error
 
     async def complete(self, messages, **options):
-        """Refuse a completion the way the seal does."""
+        """Reject a completion the way the seal does."""
         self.calls.append((messages, options))
         raise self.error
 
     async def stream(self, messages, **options):
-        """Refuse a stream before the first chunk."""
+        """Reject a stream before the first chunk."""
         self.calls.append((messages, options))
         raise self.error
         yield b""
 
 
-REFUSALS = [
-    SpecialLiteralsStale(("core",)),
-    CoreRequestRejected("top_level_key"),
-]
-
-
-def stale_handler_base():
-    """Return a base app with a stand-in for the API's 503 stale-binding handler."""
-    base = FastAPI()
-
-    @base.exception_handler(SpecialLiteralsStale)
-    async def stale_binding(request, error):
-        """Answer the stale binding with its own code, as the API handler does."""
-        return JSONResponse({"detail": {"code": error.code}}, status_code=503)
-
-    return base
-
-
-@pytest.mark.parametrize("error,status", list(zip(REFUSALS, (503, 500))), ids=str)
-def test_harness_chat_route_keeps_the_refusal_code(
-    auth_settings, tmp_path, caplog, error, status
-):
+# B2 leaves the harness error paths unchanged: the seal logs its own site and reason,
+# and the harness reports a rejection under its existing bounded codes. The stale
+# binding's harness codes belong to B1 (ADR-195 section 2).
+def test_harness_chat_route_bounds_a_seal_rejection(auth_settings, tmp_path, caplog):
     app = compose(
-        stale_handler_base(),
-        inference=RefusingInference(error),
+        FastAPI(),
+        inference=RefusingInference(CoreRequestRejected("top_level_key")),
         asset_root=fixture_assets(tmp_path),
     )
     with TestClient(
-        app,
-        base_url="http://127.0.0.1:7090",
-        client=("127.0.0.1", 49001),
-        raise_server_exceptions=False,
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
     ) as client:
         with caplog.at_level(logging.INFO):
             response = client.post(
                 PREFIX + "/chat",
                 headers=bearer(auth_settings),
-                json=dict(messages=[dict(role="user", content="Hello")]),
+                json=dict(messages=[dict(role="user", content=LITERAL_TEXT)]),
             )
-    assert response.status_code == status
-    assert response.json() == {"detail": {"code": error.code}}
-    assert any(
-        "product_api_request" in line and line.endswith("status=%d" % status)
-        for line in caplog.messages
-    )
+    assert response.status_code == 502
+    assert response.json() == {"detail": {"code": "inference_unavailable"}}
+    assert "<|im_start|>" not in caplog.text
     assert not app.state.product_harness.admission.locked()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", REFUSALS, ids=lambda error: error.code)
-async def test_harness_run_keeps_the_refusal_code_and_its_signed_history(
-    tmp_path, error
-):
+async def test_harness_run_seal_rejection_keeps_its_signed_history(tmp_path):
     history = HarnessHistoryStore(tmp_path / "history")
-    service = ProductHarness(RefusingInference(error), history=history)
+    service = ProductHarness(
+        RefusingInference(CoreRequestRejected("top_level_key")), history=history
+    )
     owner = uuid4()
     for _ in range(2):
         request = RunInput(workspace_id=uuid4(), task="Read this.")
@@ -823,18 +860,14 @@ async def test_harness_run_keeps_the_refusal_code_and_its_signed_history(
         result = service.get(owner, identifier)
         assert result["state"] == "failed" and not result["result_available"]
         assert result["error"] == {"code": "run_failed"}
-        assert result["diagnostic"] == {"code": error.code}
     assert not service.history_broken
     assert [row["error_code"] for row in history.load()] == ["run_failed"] * 2
     await service.close()
     history.close()
 
 
-@pytest.mark.parametrize("error", REFUSALS, ids=lambda error: error.code)
-def test_browser_stream_reports_the_refusal_code(
-    auth_settings, tmp_path, caplog, error
-):
-    inference = RefusingInference(error)
+def test_browser_stream_bounds_a_seal_rejection(auth_settings, tmp_path, caplog):
+    inference = RefusingInference(CoreRequestRejected("top_level_key"))
     app = compose(FastAPI(), inference=inference, asset_root=fixture_assets(tmp_path))
     with TestClient(
         app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
@@ -847,8 +880,6 @@ def test_browser_stream_reports_the_refusal_code(
                 json=dict(messages=[dict(role="user", content="Hi")], stream=True),
             )
     assert response.status_code == 200
-    assert '"code": "' + error.code + '"' in response.text
-    assert "inference_unavailable" not in response.text
+    assert '"code":"inference_unavailable"' in response.text
     assert response.text.rstrip().endswith("data: [DONE]")
-    assert "harness_ui_stream_refused code=" + error.code in caplog.text
     assert not app.state.product_harness.admission.locked()
