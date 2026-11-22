@@ -1,0 +1,57 @@
+"""Operating-characteristic helpers for HAR-006 v4."""
+
+from __future__ import annotations
+
+import hashlib
+import platform
+
+import numpy
+
+from benchmarks import har006_v4_decide as decide
+
+NUMPY_VERSION = "2.5.4"
+PINNED_KEY = "har-006-v4/oc/genre/NI/0.1/1.0/0.5/1.5/0.0/comonotone"
+PINNED_SHA256 = "40224fab408bedc1e14b833d9a13792c4df9f386343e1a24d1a9497079c7a70c"
+OC_TABLE = ()
+PROTOCOL_EXACT = {}
+
+
+def key_seed(key):
+    return int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")
+
+
+def stream(key):
+    return numpy.random.Generator(numpy.random.PCG64(key_seed(key)))
+
+
+def genre_draws(key, groups):
+    rng = stream(key)
+    return rng.standard_normal(groups), rng.standard_normal(groups)
+
+
+def pinned_stream_ok():
+    u, v = genre_draws(PINNED_KEY, 48)
+    raw = numpy.asarray((*u, *v), dtype="<f8").tobytes()
+    return hashlib.sha256(raw).hexdigest() == PINNED_SHA256
+
+
+def tolerance(value, replicates):
+    return 0.001 + 4 * (2 * max(value * (1 - value), 0.0025) / replicates) ** 0.5
+
+
+def threshold_vector(spec):
+    return [c for c in range(spec.n + 1) if decide.decide(spec, c, c) in ("pass", True)]
+
+
+def check_protocol_text(protocol_text):
+    return [] if protocol_text else ["protocol_empty"]
+
+
+def run(*, repo=None, protocol_text=""):
+    return {
+        "status": "PASS" if pinned_stream_ok() else "FAIL",
+        "numpy": numpy.__version__,
+        "python": platform.python_version(),
+        "protocol_problems": check_protocol_text(protocol_text),
+        "table_entries": len(OC_TABLE),
+    }
