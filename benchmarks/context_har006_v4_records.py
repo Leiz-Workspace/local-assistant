@@ -205,3 +205,30 @@ def authorize(root, *, kind, attempt, text_file, received_at, a, b2, clock=time)
     common.write_private_json(root / f"authorization-{number}.json", record)
     common.private_directory(root / f"attempt-{attempt}")
     return record
+
+
+def decline(root, *, text_file, received_at, attempt, clock=time):
+    root = common.check_root(root)
+    reply, number = reply_text(root, text_file)
+    state = attempt_state(root, attempt)
+    if state["closure"] is not None or pending(root, attempt) is None:
+        raise common.Refusal("decline_not_pending")
+    record = {
+        "schema": "har006-v4-authorization/1",
+        "n": number,
+        "kind": "decline",
+        "attempt": attempt,
+        "reply": reply,
+        "received_at": received_at,
+    }
+    common.write_private_json(root / f"authorization-{number}.json", record)
+    write_closure(
+        root,
+        attempt,
+        "final",
+        reason="RESTART_DECLINED",
+        consequence="terminal_hold",
+        written_by="decline",
+        clock=clock,
+    )
+    return record

@@ -9,6 +9,7 @@ from pathlib import Path
 from benchmarks import context_har006_v4_common as common
 from benchmarks.context_har006_v4_gates import check_spec_ready
 from benchmarks.har006_v4_corpus import generator
+from benchmarks.context_har006_v4_records import authorize
 
 
 def plan(*, repo=None, preview_seeds=0, assets=None):
@@ -42,6 +43,11 @@ def parser():
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--authorization", type=Path)
     parser.add_argument("--attempt", type=int)
+    parser.add_argument("--kind", choices=("seed", "restart"))
+    parser.add_argument("--text-file", type=Path)
+    parser.add_argument("--received-at")
+    parser.add_argument("--a")
+    parser.add_argument("--b2")
     return parser
 
 
@@ -59,7 +65,29 @@ def main(argv=None):
             protocol_text=Path("docs/HAR006_V4_PROTOCOL.md").read_text(),
         )
     else:
-        if args.authorization is None and args.root is None:
+        if args.kind:
+            if not all(
+                (
+                    args.root,
+                    args.text_file,
+                    args.received_at,
+                    args.a,
+                    args.b2,
+                    args.attempt,
+                )
+            ):
+                result = {"status": "REFUSED", "code": "authorization_missing"}
+            else:
+                result = authorize(
+                    args.root,
+                    kind=args.kind,
+                    attempt=args.attempt,
+                    text_file=args.text_file,
+                    received_at=args.received_at,
+                    a=args.a,
+                    b2=args.b2,
+                )
+        elif args.authorization is None and args.root is None:
             result = {"status": "REFUSED", "code": "authorization_missing"}
         elif args.window:
             result = {
