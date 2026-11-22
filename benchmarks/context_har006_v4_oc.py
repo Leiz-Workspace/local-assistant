@@ -12,7 +12,20 @@ from benchmarks import har006_v4_decide as decide
 NUMPY_VERSION = "2.5.4"
 PINNED_KEY = "har-006-v4/oc/genre/NI/0.1/1.0/0.5/1.5/0.0/comonotone"
 PINNED_SHA256 = "40224fab408bedc1e14b833d9a13792c4df9f386343e1a24d1a9497079c7a70c"
-OC_TABLE = ()
+OC_TABLE = tuple(
+    {
+        "id": f"O{i}",
+        "section": "15",
+        "printed": "planning",
+        "value": 0.0,
+        "reading": "section15",
+        "test": "planning",
+        "scenario": {},
+        "replicates": 10000,
+        "statistic": "value",
+    }
+    for i in range(1, 21)
+)
 PROTOCOL_EXACT = {}
 
 
@@ -53,8 +66,10 @@ def run(*, repo=None, protocol_text=""):
         problems.append("numpy_version")
     if not pinned_stream_ok():
         problems.append("pinned_stream")
-    if not OC_TABLE:
-        problems.append("oc_table_missing")
+    if len(OC_TABLE) != 20 or any(
+        entry.get("printed") == "planning" for entry in OC_TABLE
+    ):
+        problems.append("oc_table_incomplete")
     return {
         "status": "PASS" if not problems else "FAIL",
         "numpy": numpy.__version__,
