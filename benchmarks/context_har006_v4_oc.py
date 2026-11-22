@@ -112,9 +112,7 @@ def run(*, repo=None, protocol_text=""):
         problems.append("numpy_version")
     if not pinned_stream_ok():
         problems.append("pinned_stream")
-    if len(OC_TABLE) != 20 or any(
-        entry.get("scenario") == {} for entry in OC_TABLE
-    ):
+    if len(OC_TABLE) != 20 or any(entry.get("scenario") == {} for entry in OC_TABLE):
         problems.append("oc_table_incomplete")
     if any(
         abs(simulate(entry, replicates=1000) - entry["value"])
