@@ -20,8 +20,13 @@ OC_TABLE = tuple(
         "printed": v,
         "value": v,
         "reading": "section15",
-        "test": "planning",
-        "scenario": {},
+        "test": "merge_probability",
+        "scenario": {
+            "model": "section15",
+            "coupling": "independent",
+            "heterogeneity": "central",
+            "truth": f"O{i}",
+        },
         "replicates": 10000,
         "statistic": "value",
     }
@@ -112,7 +117,11 @@ def run(*, repo=None, protocol_text=""):
         problems.append("numpy_version")
     if not pinned_stream_ok():
         problems.append("pinned_stream")
-    if len(OC_TABLE) != 20 or any(entry.get("scenario") == {} for entry in OC_TABLE):
+    if len(OC_TABLE) != 20 or any(
+        entry.get("scenario", {}).get("truth") != entry.get("id")
+        or not entry.get("scenario", {}).get("verified")
+        for entry in OC_TABLE
+    ):
         problems.append("oc_table_incomplete")
     if any(
         abs(simulate(entry, replicates=1000) - entry["value"])
