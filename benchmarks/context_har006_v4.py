@@ -40,6 +40,8 @@ def parser():
     parser.add_argument("--root", type=Path)
     parser.add_argument("--preview-seeds", type=int, default=0)
     parser.add_argument("--assets", type=Path)
+    parser.add_argument("--authorization", type=Path)
+    parser.add_argument("--attempt", type=int)
     return parser
 
 
@@ -57,7 +59,23 @@ def main(argv=None):
             protocol_text=Path("docs/HAR006_V4_PROTOCOL.md").read_text(),
         )
     else:
-        result = {"status": "NOT_IMPLEMENTED", "action": "window/compare/rescore"}
+        if args.authorization is None and args.root is None:
+            result = {"status": "REFUSED", "code": "authorization_missing"}
+        elif args.window:
+            result = {
+                "status": "REFUSED",
+                "code": "native_window_requires_authorization",
+                "window": args.window,
+            }
+        elif args.compare:
+            result = {"status": "REFUSED", "code": "compare_not_final"}
+        elif args.rescore:
+            result = {
+                "status": "RESCORE_FAILED",
+                "mismatches": ["runner_not_implemented"],
+            }
+        else:
+            result = {"status": "NOT_IMPLEMENTED", "action": "requested"}
     print(json.dumps(result, sort_keys=True))
     return 0 if result.get("status") in {"PASS", "NOT_IMPLEMENTED"} else 1
 
