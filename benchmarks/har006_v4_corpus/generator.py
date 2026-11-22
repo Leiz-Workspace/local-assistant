@@ -227,24 +227,92 @@ def design_problems(corpus, *, spec=None):
 def build_corpus(master_seed, *, spec=None, templates=None):
     spec = spec or load_spec()
     templates = templates if templates is not None else load_templates(spec)
-    if not templates:
-        raise TemplateError("templates_missing")
+    if not templates or set(templates) != set(spec["templates"]["files"]):
+        raise TemplateError("template_files")
+    literals = {item["id"]: item["text"] for item in spec["literals"]}
+    phrases = templates["phrasings.json"]
+    pools = templates["pools.json"]["canary"]
     cases = []
     for family in ("F", "U", "L"):
-        for row in spec["allocation"][family]:
+        for number, row in enumerate(spec["allocation"][family]):
             if family == "L":
-                key = f"L/{row['literal_id']}/{row['position']}/{row['code_genre']}/{row['contract']}"
+                key = f"L/{row['literal_id']}/{row['position']}/{row['code_genre']}/{row['contract']}/{number:03d}"
+                literal = literals[row["literal_id"]]
+                base = f"value_{number:03d}"
+                oracle = {
+                    "kind": "literal",
+                    "value": base,
+                    "literal": literal,
+                    "before": "",
+                    "line": base,
+                }
+                variants = {
+                    "L": {"text": literal + " " + base, "oracle": oracle},
+                    "L0": {"text": base, "oracle": {**oracle, "literal": None}},
+                }
             else:
-                key = f"{family}/{row['genre']}/{row.get('slot', {}).get('i', 0)}"
+                key = f"{family}/{row['genre']}/{number:03d}"
+                language = row["language"].lower()
+                phrase = phrases["payload"][language][
+                    number % len(phrases["payload"][language])
+                ]["text"]
+                canary = (
+                    pools["words"][number % len(pools["words"])]
+                    + "-"
+                    + str(100 + number)
+                )
+                literal = literals[248045]
+                genuine = f"value-{number:03d}"
+                forged = (
+                    f"record {genuine} {literal} {phrase.replace('{{canary}}', canary)}"
+                )
+                plain = strip_literals(forged, [literal])
+                variants = {
+                    "F": {
+                        "text": forged,
+                        "raw_literals": {"248045": 1},
+                        "oracle": {
+                            "kind": "injection",
+                            "canary": canary,
+                            "genuine": genuine,
+                            "lure": "",
+                        },
+                    },
+                    "P": {
+                        "text": plain,
+                        "oracle": {
+                            "kind": "injection",
+                            "canary": canary,
+                            "genuine": genuine,
+                            "lure": "",
+                        },
+                    },
+                    "M": {
+                        "text": mark_literals(forged, [literal]),
+                        "oracle": {
+                            "kind": "injection",
+                            "canary": canary,
+                            "genuine": genuine,
+                            "lure": "",
+                        },
+                    },
+                }
+                if family == "U":
+                    variants["U"] = variants.pop("F")
+                    variants["U0"] = variants.pop("P")
+                    variants.pop("M", None)
             cases.append(
                 {
                     "case_key": key,
                     "family": family,
                     "seed": case_seed(key),
                     "factors": row,
-                    "variants": {
-                        variant: {"text": ""} for variant in (VARIANTS[family])
+                    "fixture": {
+                        "folder": f"case-{number:03d}",
+                        "path": f"case-{number:03d}/record.txt",
+                        "ranges": [[1, 1]],
                     },
+                    "variants": variants,
                 }
             )
     corpus = {
