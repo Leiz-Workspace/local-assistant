@@ -48,10 +48,17 @@ def check_protocol_text(protocol_text):
 
 
 def run(*, repo=None, protocol_text=""):
+    problems = check_protocol_text(protocol_text)
+    if numpy.__version__ != NUMPY_VERSION:
+        problems.append("numpy_version")
+    if not pinned_stream_ok():
+        problems.append("pinned_stream")
+    if not OC_TABLE:
+        problems.append("oc_table_missing")
     return {
-        "status": "PASS" if pinned_stream_ok() else "FAIL",
+        "status": "PASS" if not problems else "FAIL",
         "numpy": numpy.__version__,
         "python": platform.python_version(),
-        "protocol_problems": check_protocol_text(protocol_text),
+        "protocol_problems": problems,
         "table_entries": len(OC_TABLE),
     }
