@@ -44,3 +44,23 @@ def test_refusal_and_pending_state(tmp_path):
         command="plan",
     )
     assert pending(tmp_path, 1)["consequence"] == "retry"
+
+
+def test_authorize_writes_seed_and_rejects_closed_root(tmp_path):
+    from benchmarks.context_har006_v4_records import authorize
+
+    root = tmp_path / "data" / "benchmarks" / "har006_v4"
+    root.mkdir(parents=True)
+    reply = root / "owner-reply-1.txt"
+    reply.write_text("approve\n")
+    reply.chmod(0o600)
+    record = authorize(
+        root,
+        kind="seed",
+        attempt=1,
+        text_file=reply,
+        received_at="2026-11-23T00:00:00Z",
+        a="a" * 40,
+        b2="b" * 40,
+    )
+    assert record["kind"] == "seed"

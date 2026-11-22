@@ -170,3 +170,38 @@ def record_refusal(
             "time": clock.time(),
         },
     )
+
+
+def reply_text(root, text_file):
+    path = Path(text_file).resolve()
+    root = Path(root).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError as error:
+        raise common.Refusal("reply_file_outside_root") from error
+    if path.stat().st_mode & 0o077:
+        raise common.Refusal("reply_file_mode")
+    return path.read_text(encoding="utf-8"), next_record_number(root)
+
+
+def authorize(root, *, kind, attempt, text_file, received_at, a, b2, clock=time):
+    root = common.check_root(root)
+    if kind not in {"seed", "restart"}:
+        raise common.UsageError("record_kind")
+    if protocol_closed(root):
+        raise common.Refusal("protocol_closed")
+    reply, number = reply_text(root, text_file)
+    record = {
+        "schema": "har006-v4-authorization/1",
+        "n": number,
+        "kind": kind,
+        "attempt": attempt,
+        "reply": reply,
+        "received_at": received_at,
+        "a": a,
+        "b2": b2,
+        "master_seed": master_seed(reply, a, b2),
+    }
+    common.write_private_json(root / f"authorization-{number}.json", record)
+    common.private_directory(root / f"attempt-{attempt}")
+    return record
