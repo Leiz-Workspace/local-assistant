@@ -11,4 +11,4 @@ def test_oc_fails_closed_until_table_exists():
     from benchmarks.context_har006_v4_oc import run
 
     assert run(protocol_text="protocol")["status"] == "FAIL"
-    assert "oc_table_missing" in run(protocol_text="protocol")["protocol_problems"]
+    assert "oc_table_incomplete" in run(protocol_text="protocol")["protocol_problems"]
