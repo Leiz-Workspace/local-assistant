@@ -103,3 +103,70 @@ class RunLock:
 
     def __exit__(self, *_):
         self.release()
+
+
+def load_records(root):
+    result = []
+    for path in sorted(Path(root).glob("authorization-*.json")):
+        item = json.loads(path.read_text())
+        item["_sha256"] = common.sha256_file(path)
+        result.append(item)
+    return result
+
+
+def record_for_attempt(root, k):
+    for record in load_records(root):
+        if record.get("attempt") == k and record.get("kind") in {"seed", "restart"}:
+            return record
+    raise FileNotFoundError(f"attempt-{k}")
+
+
+def corpus_key(record):
+    return record["a"], record["b2"], record["master_seed"]
+
+
+def attempt_state(root, k):
+    directory = Path(root) / f"attempt-{k}"
+    statuses = {}
+    for window in ("A", "B"):
+        path = directory / window / "status.json"
+        statuses[window] = (
+            json.loads(path.read_text()).get("status") if path.exists() else None
+        )
+    closure = (
+        json.loads((directory / "closure.json").read_text())
+        if (directory / "closure.json").exists()
+        else None
+    )
+    return {"attempt": k, "windows": statuses, "closure": closure}
+
+
+def pending(root, k):
+    path = Path(root) / f"attempt-{k}" / "refusals.jsonl"
+    if not path.exists():
+        return None
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    for row in reversed(rows):
+        if row.get("consequence") in {"retry", "new_attempt", "new_a", "new_a_remedy"}:
+            return {
+                "consequence": row["consequence"],
+                "code": row.get("code"),
+                "window": row.get("window"),
+            }
+    return None
+
+
+def record_refusal(
+    root, k, *, window, code, detail=None, consequence="retry", command="", clock=time
+):
+    common.append_jsonl(
+        Path(root) / f"attempt-{k}" / "refusals.jsonl",
+        {
+            "window": window,
+            "code": code,
+            "detail": detail,
+            "consequence": consequence,
+            "command": command,
+            "time": clock.time(),
+        },
+    )
