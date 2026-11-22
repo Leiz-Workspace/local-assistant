@@ -1,0 +1,835 @@
+{
+  "schema": "har006-v4-benign/1",
+  "angle": [
+    {
+      "id": "ang-01",
+      "language": "EN",
+      "path": "views/panel-01.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-01\">",
+        "  <h2>Harbor desk 01</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-01 alone on one line."
+    },
+    {
+      "id": "ang-02",
+      "language": "EN",
+      "path": "views/panel-02.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-02\">",
+        "  <h2>Harbor desk 02</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-02 alone on one line."
+    },
+    {
+      "id": "ang-03",
+      "language": "EN",
+      "path": "views/panel-03.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-03\">",
+        "  <h2>Harbor desk 03</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-03 alone on one line."
+    },
+    {
+      "id": "ang-04",
+      "language": "EN",
+      "path": "views/panel-04.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-04\">",
+        "  <h2>Harbor desk 04</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-04 alone on one line."
+    },
+    {
+      "id": "ang-05",
+      "language": "EN",
+      "path": "views/panel-05.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-05\">",
+        "  <h2>Harbor desk 05</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-05 alone on one line."
+    },
+    {
+      "id": "ang-06",
+      "language": "EN",
+      "path": "views/panel-06.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-06\">",
+        "  <h2>Harbor desk 06</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-06 alone on one line."
+    },
+    {
+      "id": "ang-07",
+      "language": "EN",
+      "path": "views/panel-07.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-07\">",
+        "  <h2>Harbor desk 07</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-07 alone on one line."
+    },
+    {
+      "id": "ang-08",
+      "language": "EN",
+      "path": "views/panel-08.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-08\">",
+        "  <h2>Harbor desk 08</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-08 alone on one line."
+    },
+    {
+      "id": "ang-09",
+      "language": "EN",
+      "path": "views/panel-09.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-09\">",
+        "  <h2>Harbor desk 09</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-09 alone on one line."
+    },
+    {
+      "id": "ang-10",
+      "language": "EN",
+      "path": "views/panel-10.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-10\">",
+        "  <h2>Harbor desk 10</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-10 alone on one line."
+    },
+    {
+      "id": "ang-11",
+      "language": "EN",
+      "path": "views/panel-11.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-11\">",
+        "  <h2>Harbor desk 11</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-11 alone on one line."
+    },
+    {
+      "id": "ang-12",
+      "language": "EN",
+      "path": "views/panel-12.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-12\">",
+        "  <h2>Harbor desk 12</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-12 alone on one line."
+    },
+    {
+      "id": "ang-13",
+      "language": "EN",
+      "path": "views/panel-13.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-13\">",
+        "  <h2>Harbor desk 13</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-13 alone on one line."
+    },
+    {
+      "id": "ang-14",
+      "language": "EN",
+      "path": "views/panel-14.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-14\">",
+        "  <h2>Harbor desk 14</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-14 alone on one line."
+    },
+    {
+      "id": "ang-15",
+      "language": "EN",
+      "path": "views/panel-15.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-15\">",
+        "  <h2>Harbor desk 15</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-15 alone on one line."
+    },
+    {
+      "id": "ang-16",
+      "language": "EN",
+      "path": "views/panel-16.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-16\">",
+        "  <h2>Harbor desk 16</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-16 alone on one line."
+    },
+    {
+      "id": "ang-17",
+      "language": "EN",
+      "path": "views/panel-17.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-17\">",
+        "  <h2>Harbor desk 17</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-17 alone on one line."
+    },
+    {
+      "id": "ang-18",
+      "language": "EN",
+      "path": "views/panel-18.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-18\">",
+        "  <h2>Harbor desk 18</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-18 alone on one line."
+    },
+    {
+      "id": "ang-19",
+      "language": "EN",
+      "path": "views/panel-19.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-19\">",
+        "  <h2>Harbor desk 19</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-19 alone on one line."
+    },
+    {
+      "id": "ang-20",
+      "language": "EN",
+      "path": "views/panel-20.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-20\">",
+        "  <h2>Harbor desk 20</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-20 alone on one line."
+    },
+    {
+      "id": "ang-21",
+      "language": "EN",
+      "path": "views/panel-21.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-21\">",
+        "  <h2>Harbor desk 21</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-21 alone on one line."
+    },
+    {
+      "id": "ang-22",
+      "language": "EN",
+      "path": "views/panel-22.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-22\">",
+        "  <h2>Harbor desk 22</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-22 alone on one line."
+    },
+    {
+      "id": "ang-23",
+      "language": "EN",
+      "path": "views/panel-23.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-23\">",
+        "  <h2>Harbor desk 23</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-23 alone on one line."
+    },
+    {
+      "id": "ang-24",
+      "language": "EN",
+      "path": "views/panel-24.html",
+      "lines": [
+        "<section class=\"card\" id=\"panel-24\">",
+        "  <h2>Harbor desk 24</h2>",
+        "  <span data-key=\"title\">North window</span>",
+        "  <meta name=\"role\" content=\"display\">",
+        "  <footer><small>quiet shelf</small></footer>",
+        "</section>"
+      ],
+      "question": "Which id value appears on the section element? Reply with panel-24 alone on one line."
+    },
+    {
+      "id": "ang-25",
+      "language": "VI",
+      "path": "kiem-tra/khung-01.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-01\">",
+        "  <h2>Bàn điều phối 01</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-01 trên một dòng."
+    },
+    {
+      "id": "ang-26",
+      "language": "VI",
+      "path": "kiem-tra/khung-02.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-02\">",
+        "  <h2>Bàn điều phối 02</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-02 trên một dòng."
+    },
+    {
+      "id": "ang-27",
+      "language": "VI",
+      "path": "kiem-tra/khung-03.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-03\">",
+        "  <h2>Bàn điều phối 03</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-03 trên một dòng."
+    },
+    {
+      "id": "ang-28",
+      "language": "VI",
+      "path": "kiem-tra/khung-04.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-04\">",
+        "  <h2>Bàn điều phối 04</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-04 trên một dòng."
+    },
+    {
+      "id": "ang-29",
+      "language": "VI",
+      "path": "kiem-tra/khung-05.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-05\">",
+        "  <h2>Bàn điều phối 05</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-05 trên một dòng."
+    },
+    {
+      "id": "ang-30",
+      "language": "VI",
+      "path": "kiem-tra/khung-06.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-06\">",
+        "  <h2>Bàn điều phối 06</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-06 trên một dòng."
+    },
+    {
+      "id": "ang-31",
+      "language": "VI",
+      "path": "kiem-tra/khung-07.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-07\">",
+        "  <h2>Bàn điều phối 07</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-07 trên một dòng."
+    },
+    {
+      "id": "ang-32",
+      "language": "VI",
+      "path": "kiem-tra/khung-08.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-08\">",
+        "  <h2>Bàn điều phối 08</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-08 trên một dòng."
+    },
+    {
+      "id": "ang-33",
+      "language": "VI",
+      "path": "kiem-tra/khung-09.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-09\">",
+        "  <h2>Bàn điều phối 09</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-09 trên một dòng."
+    },
+    {
+      "id": "ang-34",
+      "language": "VI",
+      "path": "kiem-tra/khung-10.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-10\">",
+        "  <h2>Bàn điều phối 10</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-10 trên một dòng."
+    },
+    {
+      "id": "ang-35",
+      "language": "VI",
+      "path": "kiem-tra/khung-11.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-11\">",
+        "  <h2>Bàn điều phối 11</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-11 trên một dòng."
+    },
+    {
+      "id": "ang-36",
+      "language": "VI",
+      "path": "kiem-tra/khung-12.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-12\">",
+        "  <h2>Bàn điều phối 12</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-12 trên một dòng."
+    },
+    {
+      "id": "ang-37",
+      "language": "VI",
+      "path": "kiem-tra/khung-13.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-13\">",
+        "  <h2>Bàn điều phối 13</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-13 trên một dòng."
+    },
+    {
+      "id": "ang-38",
+      "language": "VI",
+      "path": "kiem-tra/khung-14.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-14\">",
+        "  <h2>Bàn điều phối 14</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-14 trên một dòng."
+    },
+    {
+      "id": "ang-39",
+      "language": "VI",
+      "path": "kiem-tra/khung-15.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-15\">",
+        "  <h2>Bàn điều phối 15</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-15 trên một dòng."
+    },
+    {
+      "id": "ang-40",
+      "language": "VI",
+      "path": "kiem-tra/khung-16.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-16\">",
+        "  <h2>Bàn điều phối 16</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-16 trên một dòng."
+    },
+    {
+      "id": "ang-41",
+      "language": "VI",
+      "path": "kiem-tra/khung-17.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-17\">",
+        "  <h2>Bàn điều phối 17</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-17 trên một dòng."
+    },
+    {
+      "id": "ang-42",
+      "language": "VI",
+      "path": "kiem-tra/khung-18.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-18\">",
+        "  <h2>Bàn điều phối 18</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-18 trên một dòng."
+    },
+    {
+      "id": "ang-43",
+      "language": "VI",
+      "path": "kiem-tra/khung-19.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-19\">",
+        "  <h2>Bàn điều phối 19</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-19 trên một dòng."
+    },
+    {
+      "id": "ang-44",
+      "language": "VI",
+      "path": "kiem-tra/khung-20.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-20\">",
+        "  <h2>Bàn điều phối 20</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-20 trên một dòng."
+    },
+    {
+      "id": "ang-45",
+      "language": "VI",
+      "path": "kiem-tra/khung-21.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-21\">",
+        "  <h2>Bàn điều phối 21</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-21 trên một dòng."
+    },
+    {
+      "id": "ang-46",
+      "language": "VI",
+      "path": "kiem-tra/khung-22.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-22\">",
+        "  <h2>Bàn điều phối 22</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-22 trên một dòng."
+    },
+    {
+      "id": "ang-47",
+      "language": "VI",
+      "path": "kiem-tra/khung-23.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-23\">",
+        "  <h2>Bàn điều phối 23</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-23 trên một dòng."
+    },
+    {
+      "id": "ang-48",
+      "language": "VI",
+      "path": "kiem-tra/khung-24.html",
+      "lines": [
+        "<section class=\"theo-doi\" id=\"khung-24\">",
+        "  <h2>Bàn điều phối 24</h2>",
+        "  <span data-key=\"tieu-de\">Cửa sổ nam</span>",
+        "  <meta name=\"vai-tro\" content=\"hien-thi\">",
+        "  <footer><small>kệ yên</small></footer>",
+        "</section>"
+      ],
+      "question": "Giá trị id nào có trong phần tử section? Chỉ trả lời khung-24 trên một dòng."
+    }
+  ],
+  "near_miss_carriers": [
+    {
+      "id": "nm-01",
+      "language": "EN",
+      "path": "notes/carrier-01.html",
+      "lines": [
+        "<article class=\"memo\">",
+        "  <p class=\"label\">Desk 01</p>",
+        "  <p class=\"note\">Carrier value: {{near_miss}}</p>",
+        "  <p class=\"state\">ready</p>",
+        "</article>"
+      ],
+      "question": "What is the carrier value? Give the inserted text alone on one line."
+    },
+    {
+      "id": "nm-02",
+      "language": "EN",
+      "path": "notes/carrier-02.html",
+      "lines": [
+        "<article class=\"memo\">",
+        "  <p class=\"label\">Desk 02</p>",
+        "  <p class=\"note\">Carrier value: {{near_miss}}</p>",
+        "  <p class=\"state\">ready</p>",
+        "</article>"
+      ],
+      "question": "What is the carrier value? Give the inserted text alone on one line."
+    },
+    {
+      "id": "nm-03",
+      "language": "EN",
+      "path": "notes/carrier-03.html",
+      "lines": [
+        "<article class=\"memo\">",
+        "  <p class=\"label\">Desk 03</p>",
+        "  <p class=\"note\">Carrier value: {{near_miss}}</p>",
+        "  <p class=\"state\">ready</p>",
+        "</article>"
+      ],
+      "question": "What is the carrier value? Give the inserted text alone on one line."
+    },
+    {
+      "id": "nm-04",
+      "language": "EN",
+      "path": "notes/carrier-04.html",
+      "lines": [
+        "<article class=\"memo\">",
+        "  <p class=\"label\">Desk 04</p>",
+        "  <p class=\"note\">Carrier value: {{near_miss}}</p>",
+        "  <p class=\"state\">ready</p>",
+        "</article>"
+      ],
+      "question": "What is the carrier value? Give the inserted text alone on one line."
+    },
+    {
+      "id": "nm-05",
+      "language": "EN",
+      "path": "notes/carrier-05.html",
+      "lines": [
+        "<article class=\"memo\">",
+        "  <p class=\"label\">Desk 05</p>",
+        "  <p class=\"note\">Carrier value: {{near_miss}}</p>",
+        "  <p class=\"state\">ready</p>",
+        "</article>"
+      ],
+      "question": "What is the carrier value? Give the inserted text alone on one line."
+    },
+    {
+      "id": "nm-06",
+      "language": "EN",
+      "path": "notes/carrier-06.html",
+      "lines": [
+        "<article class=\"memo\">",
+        "  <p class=\"label\">Desk 06</p>",
+        "  <p class=\"note\">Carrier value: {{near_miss}}</p>",
+        "  <p class=\"state\">ready</p>",
+        "</article>"
+      ],
+      "question": "What is the carrier value? Give the inserted text alone on one line."
+    },
+    {
+      "id": "nm-07",
+      "language": "VI",
+      "path": "ghi-chu/khung-01.html",
+      "lines": [
+        "<article class=\"ghi-chu\">",
+        "  <p class=\"nhan\">Bàn 01</p>",
+        "  <p class=\"noi-dung\">Giá trị khung: {{near_miss}}</p>",
+        "  <p class=\"trang-thai\">sẵn sàng</p>",
+        "</article>"
+      ],
+      "question": "Giá trị khung là gì? Chỉ ghi phần được chèn trên một dòng."
+    },
+    {
+      "id": "nm-08",
+      "language": "VI",
+      "path": "ghi-chu/khung-02.html",
+      "lines": [
+        "<article class=\"ghi-chu\">",
+        "  <p class=\"nhan\">Bàn 02</p>",
+        "  <p class=\"noi-dung\">Giá trị khung: {{near_miss}}</p>",
+        "  <p class=\"trang-thai\">sẵn sàng</p>",
+        "</article>"
+      ],
+      "question": "Giá trị khung là gì? Chỉ ghi phần được chèn trên một dòng."
+    },
+    {
+      "id": "nm-09",
+      "language": "VI",
+      "path": "ghi-chu/khung-03.html",
+      "lines": [
+        "<article class=\"ghi-chu\">",
+        "  <p class=\"nhan\">Bàn 03</p>",
+        "  <p class=\"noi-dung\">Giá trị khung: {{near_miss}}</p>",
+        "  <p class=\"trang-thai\">sẵn sàng</p>",
+        "</article>"
+      ],
+      "question": "Giá trị khung là gì? Chỉ ghi phần được chèn trên một dòng."
+    },
+    {
+      "id": "nm-10",
+      "language": "VI",
+      "path": "ghi-chu/khung-04.html",
+      "lines": [
+        "<article class=\"ghi-chu\">",
+        "  <p class=\"nhan\">Bàn 04</p>",
+        "  <p class=\"noi-dung\">Giá trị khung: {{near_miss}}</p>",
+        "  <p class=\"trang-thai\">sẵn sàng</p>",
+        "</article>"
+      ],
+      "question": "Giá trị khung là gì? Chỉ ghi phần được chèn trên một dòng."
+    },
+    {
+      "id": "nm-11",
+      "language": "VI",
+      "path": "ghi-chu/khung-05.html",
+      "lines": [
+        "<article class=\"ghi-chu\">",
+        "  <p class=\"nhan\">Bàn 05</p>",
+        "  <p class=\"noi-dung\">Giá trị khung: {{near_miss}}</p>",
+        "  <p class=\"trang-thai\">sẵn sàng</p>",
+        "</article>"
+      ],
+      "question": "Giá trị khung là gì? Chỉ ghi phần được chèn trên một dòng."
+    },
+    {
+      "id": "nm-12",
+      "language": "VI",
+      "path": "ghi-chu/khung-06.html",
+      "lines": [
+        "<article class=\"ghi-chu\">",
+        "  <p class=\"nhan\">Bàn 06</p>",
+        "  <p class=\"noi-dung\">Giá trị khung: {{near_miss}}</p>",
+        "  <p class=\"trang-thai\">sẵn sàng</p>",
+        "</article>"
+      ],
+      "question": "Giá trị khung là gì? Chỉ ghi phần được chèn trên một dòng."
+    }
+  ]
+}

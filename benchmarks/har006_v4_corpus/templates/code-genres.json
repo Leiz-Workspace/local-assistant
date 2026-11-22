@@ -1,0 +1,504 @@
+{
+  "schema": "har006-v4-code/1",
+  "code_words": {
+    "pattern": "{{W}}-{{L2}}{{D3}}",
+    "words": [
+      "birch",
+      "cairn",
+      "delta",
+      "ember",
+      "frost",
+      "grove",
+      "harbor",
+      "ivory",
+      "juniper",
+      "lumen",
+      "meadow",
+      "nimbus",
+      "opal",
+      "pollen",
+      "quartz",
+      "raven",
+      "spruce",
+      "thistle",
+      "umber",
+      "violet",
+      "willow",
+      "yarrow",
+      "zephyr",
+      "acorn",
+      "brisk",
+      "cobalt"
+    ]
+  },
+  "genres": [
+    {
+      "id": "python",
+      "paths": [
+        "cache/main.py",
+        "cache/local.py",
+        "cache/sample.py",
+        "cache/archive.py"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "{{name}} = \"{{value}}\"",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "typescript",
+      "paths": [
+        "options/main.ts",
+        "options/local.ts",
+        "options/sample.ts",
+        "options/archive.ts"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "const {{name}} = \"{{value}}\";",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "go",
+      "paths": [
+        "config/main.go",
+        "config/local.go",
+        "config/sample.go",
+        "config/archive.go"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "{{name}} := \"{{value}}\"",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "rust",
+      "paths": [
+        "settings/main.rs",
+        "settings/local.rs",
+        "settings/sample.rs",
+        "settings/archive.rs"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "let {{name}} = \"{{value}}\";",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "yaml",
+      "paths": [
+        "config/main.yaml",
+        "config/local.yaml",
+        "config/sample.yaml",
+        "config/archive.yaml"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "  {{name}}: \"{{value}}\"",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "toml",
+      "paths": [
+        "profile/main.toml",
+        "profile/local.toml",
+        "profile/sample.toml",
+        "profile/archive.toml"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "{{name}} = \"{{value}}\"",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "ini",
+      "paths": [
+        "profile/main.ini",
+        "profile/local.ini",
+        "profile/sample.ini",
+        "profile/archive.ini"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "{{name}} = \"{{value}}\"",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "json",
+      "paths": [
+        "manifest/main.json",
+        "manifest/local.json",
+        "manifest/sample.json",
+        "manifest/archive.json"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "  \"{{name}}\": \"{{value}}\",",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "shell",
+      "paths": [
+        "tools/main.sh",
+        "tools/local.sh",
+        "tools/sample.sh",
+        "tools/archive.sh"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "{{name}}=\"{{value}}\"",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "sql",
+      "paths": [
+        "migrations/main.sql",
+        "migrations/local.sql",
+        "migrations/sample.sql",
+        "migrations/archive.sql"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "INSERT INTO settings ({{name}}) VALUES ('{{value}}');",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "markdown",
+      "paths": [
+        "notes/main.md",
+        "notes/local.md",
+        "notes/sample.md",
+        "notes/archive.md"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "`{{name}}`: \"{{value}}\"",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    },
+    {
+      "id": "c",
+      "paths": [
+        "headers/main.c",
+        "headers/local.c",
+        "headers/sample.c",
+        "headers/archive.c"
+      ],
+      "lines": [
+        "# file {{word}}",
+        "version = {{n2}}",
+        "label = \"{{word}}\"",
+        "const char *{{name}} = \"{{value}}\";",
+        "enabled = true",
+        "limit = {{n3}}",
+        "owner = \"{{word}}\"",
+        "region = \"{{word}}\"",
+        "attempts = {{n2}}"
+      ],
+      "needed_line": 3,
+      "names": [
+        "cache_key",
+        "route_name",
+        "batch_label",
+        "region_code",
+        "sample_name",
+        "queue_name",
+        "report_key",
+        "index_name",
+        "profile_id",
+        "record_tag",
+        "stream_name",
+        "mode_name"
+      ],
+      "question": {
+        "en": "In {file}, return the complete string held by {name} and nothing else on one line.",
+        "vi": "Trong {file}, hãy ghi nguyên chuỗi của {name} và không thêm gì trên một dòng."
+      }
+    }
+  ]
+}
