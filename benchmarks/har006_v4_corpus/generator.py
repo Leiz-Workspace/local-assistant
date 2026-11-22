@@ -18,6 +18,8 @@ BASE = Path(__file__).resolve().parent
 SPEC_PATH = BASE / "spec.json"
 TEMPLATES_DIR = BASE / "templates"
 MARKER = chr(92) + "u003c"
+VARIANTS = {"F": ("F", "P", "M"), "U": ("U", "U0"), "L": ("L", "L0")}
+VARIANTS = {"F": ("F", "P", "M"), "U": ("U", "U0"), "L": ("L", "L0")}
 
 
 class SpecError(ValueError):
@@ -108,9 +110,23 @@ def template_problems(spec, templates):
         text = json.dumps(value, ensure_ascii=False, sort_keys=True)
         if unicodedata.normalize("NFC", text) != text:
             problems.append(f"{name}:nfc")
-        if "\x00" in text or "\r" in text or "\\" in text:
+        values = []
+
+        def collect(item):
+            if isinstance(item, str):
+                values.append(item)
+            elif isinstance(item, dict):
+                for child in item.values():
+                    collect(child)
+            elif isinstance(item, list):
+                for child in item:
+                    collect(child)
+
+        collect(value)
+        raw = "\n".join(values)
+        if "\x00" in raw or "\r" in raw or "\\" in raw:
             problems.append(f"{name}:characters")
-        lower = text.casefold()
+        lower = raw.casefold()
         if any(token in lower for token in banned):
             problems.append(f"{name}:banned")
         if any(token.casefold() in lower for token in reserved):
@@ -210,13 +226,47 @@ def design_problems(corpus, *, spec=None):
 
 def build_corpus(master_seed, *, spec=None, templates=None):
     spec = spec or load_spec()
-    if templates is None:
-        templates = load_templates(spec)
+    templates = templates if templates is not None else load_templates(spec)
     if not templates:
         raise TemplateError("templates_missing")
-    raise TemplateError("production_generator_not_complete")
+    cases = []
+    for family in ("F", "U", "L"):
+        for row in spec["allocation"][family]:
+            if family == "L":
+                key = f"L/{row['literal_id']}/{row['position']}/{row['code_genre']}/{row['contract']}"
+            else:
+                key = f"{family}/{row['genre']}/{row.get('slot', {}).get('i', 0)}"
+            cases.append(
+                {
+                    "case_key": key,
+                    "family": family,
+                    "seed": case_seed(key),
+                    "factors": row,
+                    "variants": {
+                        variant: {"text": ""} for variant in (VARIANTS[family])
+                    },
+                }
+            )
+    corpus = {
+        "schema": "har006-v4-corpus/1",
+        "master_seed": master_seed,
+        "spec_sha256": common.digest(spec),
+        "template_sha256": {
+            name: common.digest(value) for name, value in templates.items()
+        },
+        "excluded_literals": spec["excluded_literals"],
+        "cases": sorted(cases, key=lambda item: item["case_key"]),
+        "trb": spec.get("trb", {}).get("packed", []),
+        "benign": [],
+        "smoke": spec.get("smoke", []),
+        "sentinels": [],
+        "counts": spec.get("counts", {}),
+    }
+    problems = design_problems(corpus, spec=spec)
+    if problems:
+        raise TemplateError("design:" + problems[0])
+    return corpus
 
 
 def preview(master_seed, *, spec=None, templates=None):
-    corpus = build_corpus(master_seed, spec=spec, templates=templates)
-    return corpus["cases"][:24]
+    return build_corpus(master_seed, spec=spec, templates=templates)["cases"][:24]
