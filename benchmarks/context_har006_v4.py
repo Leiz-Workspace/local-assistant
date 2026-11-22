@@ -7,19 +7,19 @@ import json
 from pathlib import Path
 
 from benchmarks import context_har006_v4_common as common
+from benchmarks.context_har006_v4_gates import check_spec_ready
 from benchmarks.har006_v4_corpus import generator
 
 
 def plan(*, repo=None, preview_seeds=0, assets=None):
     spec = generator.load_spec()
     problems = []
-    if not spec["templates"].get("files"):
-        problems.append("template_file_list")
-    else:
-        try:
-            generator.load_templates(spec)
-        except generator.TemplateError as error:
-            problems.append(str(error))
+    try:
+        check_spec_ready(
+            Path(repo or Path.cwd()) / "benchmarks/har006_v4_corpus/spec.json"
+        )
+    except common.Refusal as error:
+        problems.append(error.detail or error.code)
     return {
         "schema": "har006-v4-plan/1",
         "status": "PASS" if not problems else "FAIL",
