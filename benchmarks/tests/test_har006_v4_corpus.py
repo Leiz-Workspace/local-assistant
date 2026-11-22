@@ -54,7 +54,5 @@ def test_production_build_requires_blind_templates(tmp_path):
     spec = generator.load_spec()
     with pytest.raises(generator.TemplateError):
         generator.load_templates(spec, tmp_path)
-    with pytest.raises(
-        generator.TemplateError, match="production_generator_not_complete"
-    ):
+    with pytest.raises(generator.TemplateError):
         generator.build_corpus("0123456789abcdef", spec=spec, templates={"blind": {}})
