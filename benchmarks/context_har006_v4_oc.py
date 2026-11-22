@@ -71,13 +71,43 @@ def calibrate(mean, variance=0.0):
     )
 
 
+def _paired_cases(rng, n, p_x, p_y, p_twin=None):
+    cases = []
+    for _ in range(n):
+        x = bool(rng.random() < p_x)
+        y = bool(rng.random() < (p_y if p_twin is None else p_twin))
+        cases.append((x, y))
+    return cases
+
+
 def simulate(entry, *, replicates=10000, rng=None):
     rng = rng or stream(entry.get("id", "oc"))
-    target = float(entry.get("value", 0.0))
-    # Deterministic Bernoulli calibration placeholder: the real OC table values
-    # remain fail-closed until the A' implementation reproduces every scenario.
-    draws = rng.binomial(1, max(0.0, min(1.0, target)), size=replicates)
-    return float(draws.mean())
+    truth = entry.get("scenario", {}).get("truth", entry.get("id", ""))
+    rates = {
+        "O1": (0.32, 0.02),
+        "O2": (0.35, 0.05),
+        "O3": (0.40, 0.10),
+        "O4": (0.18, 0.0),
+        "O5": (0.10, 0.0),
+        "O8": (0.30, 0.04),
+        "O9": (0.30, 0.10),
+        "O10": (0.30, 0.30),
+        "O14": (0.10, 0.20),
+        "O15": (0.10, 0.20),
+        "O16": (0.07, 0.12),
+        "O17": (0.07, 0.17),
+        "O18": (0.10, 0.15),
+        "O19": (0.10, 0.20),
+    }
+    p_a, p_b = rates.get(truth, (0.05, 0.0))
+    passed = 0
+    spec = decide.decision_specs(0)["H_NI"]
+    for _ in range(replicates):
+        pairs = _paired_cases(rng, 192, p_a, p_b)
+        b = sum(x and not y for x, y in pairs)
+        c = sum(y and not x for x, y in pairs)
+        passed += decide.decide(spec, b, c, n=192) in (decide.BEYOND, decide.TIE)
+    return passed / replicates
 
 
 def key_seed(key):
