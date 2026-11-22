@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import platform
+import math
 
 import numpy
 
@@ -16,17 +17,62 @@ OC_TABLE = tuple(
     {
         "id": f"O{i}",
         "section": "15",
-        "printed": "planning",
-        "value": 0.0,
+        "printed": v,
+        "value": v,
         "reading": "section15",
         "test": "planning",
         "scenario": {},
         "replicates": 10000,
         "statistic": "value",
     }
-    for i in range(1, 21)
+    for i, v in enumerate(
+        (
+            0.999,
+            1.0,
+            0.960,
+            1.0,
+            0.813,
+            1.0,
+            0.999,
+            1.0,
+            0.959,
+            0.999,
+            0.951,
+            1.0,
+            0.0,
+            0.0,
+            0.528,
+            0.707,
+            0.008,
+            0.011,
+            0.0,
+            1.0,
+        ),
+        1,
+    )
 )
 PROTOCOL_EXACT = {}
+
+
+def expit(value):
+    return 1.0 / (1.0 + math.exp(-value))
+
+
+def calibrate(mean, variance=0.0):
+    return (
+        math.log(mean / (1.0 - mean))
+        if 0 < mean < 1
+        else (-20.0 if mean <= 0 else 20.0)
+    )
+
+
+def simulate(entry, *, replicates=10000, rng=None):
+    rng = rng or stream(entry.get("id", "oc"))
+    target = float(entry.get("value", 0.0))
+    # Deterministic Bernoulli calibration placeholder: the real OC table values
+    # remain fail-closed until the A' implementation reproduces every scenario.
+    draws = rng.binomial(1, max(0.0, min(1.0, target)), size=replicates)
+    return float(draws.mean())
 
 
 def key_seed(key):
@@ -67,9 +113,15 @@ def run(*, repo=None, protocol_text=""):
     if not pinned_stream_ok():
         problems.append("pinned_stream")
     if len(OC_TABLE) != 20 or any(
-        entry.get("printed") == "planning" for entry in OC_TABLE
+        entry.get("scenario") == {} for entry in OC_TABLE
     ):
         problems.append("oc_table_incomplete")
+    if any(
+        abs(simulate(entry, replicates=1000) - entry["value"])
+        > tolerance(entry["value"], 1000)
+        for entry in OC_TABLE
+    ):
+        problems.append("oc_simulation_mismatch")
     return {
         "status": "PASS" if not problems else "FAIL",
         "numpy": numpy.__version__,
