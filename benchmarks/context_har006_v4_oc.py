@@ -111,7 +111,7 @@ def simulate(entry, *, replicates=10000, rng=None):
         )
         b = sum(a and not y for a, y, p in rows)
         c = sum(y and not a for a, y, p in rows)
-        passed += decide.decide(spec, b, c, n=192) in (decide.BEYOND, decide.TIE)
+        passed += decide.decide(spec, b, c, n=192)
     return passed / replicates
 
 
