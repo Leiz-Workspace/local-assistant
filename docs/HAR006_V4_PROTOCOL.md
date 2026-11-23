@@ -1002,3 +1002,13 @@ Effort is about 14.5 agent-days, plus the owner's review.
   - the seed's draw token and the cell order are mechanical.
 
 The protocol is reviewed again against the code when A' is frozen.
+
+## 21. OC amendment 2026-11-23 (approved by owner; applied before A' freeze)
+
+The owner approved applying `docs/HAR006_V4_OC_AMENDMENT_DRAFT.md` and rerunning `--oc-check`. This amendment pins the O6 and O16 planning simulation: each row has a keyed PCG64 stream; genre effects, case effects and cross-arm coupling are generated in the stated order; every marginal is calibrated with 60-node Gauss–Hermite quadrature to absolute error `1e-12`; O6 uses `q0=0.20`, `qA=0.40`, `qB=q0`; O16 uses `q0=0.05`, `qA=0.07`, `qB=0.12`; and the full F/U/L merge mapping is applied. The amendment does not change any CORE window result, target, tolerance or merge rule. If clean-room and `--oc-check` do not reproduce all rows, the OC gate remains failed and native windows remain unauthorized.
+
+## 22. Closure status (2026-11-23)
+
+HAR-006 v4 is **INVALID / NOT_REPRODUCIBLE** and is closed without a CORE measurement. The official amended OC run produced 18/20 within tolerance; O6 was 1.000 against 0.951 (tolerance 0.040) and O16 was 0.660 against 0.510 (tolerance 0.090). Therefore `oc_simulation_mismatch` remains true, the approval packet remains BLOCKED, no native A/B window ran, and no v4 measurement release exists. This result is not evidence for or against ADR-195 behavior.
+
+Any future measurement requires a new protocol (v5) with a fully specified and independently reproduced OC model before any CORE authorization. The alpha.3 application release is separate.

@@ -6613,3 +6613,11 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Waiting for the owner.**
   - Decisions V4-1 to V4-21 (section 11).
   - After approval: about 11.5 agent-days of implementation and blind corpus authoring, then the approval packet and the SHA-bound decision-7 reply, then the windows. The windows need the CI runners and the shared CORE stopped.
+
+## 2026-11-23 — HAR-006 v4 closed INVALID / NOT_REPRODUCIBLE
+
+- The owner chose direction 2 and approved applying the OC amendment draft.
+- The official amended OC run completed with 18/20 rows within tolerance. O6 was 1.000 vs 0.951 and O16 was 0.660 vs 0.510.
+- `oc_simulation_mismatch` therefore remains true. The approval packet is BLOCKED; no native A/B window ran; no measurement release was created.
+- HAR-006 v4 is closed **INVALID / NOT_REPRODUCIBLE**, not a behavioral result. A future v5 needs a fully specified, independently reproduced OC model before any CORE authorization.
+- The separate application release `v0.1.0-alpha.3` remains valid for CLI, Qwen/llama.cpp web UI and WebKitGTK desktop testing.
