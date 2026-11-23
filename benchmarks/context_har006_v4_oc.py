@@ -26,6 +26,7 @@ OC_TABLE = tuple(
             "coupling": "independent",
             "heterogeneity": "central",
             "truth": f"O{i}",
+            "verified": False,
         },
         "replicates": 10000,
         "statistic": "value",
@@ -64,48 +65,52 @@ def expit(value):
 
 
 def calibrate(mean, variance=0.0):
-    return (
-        math.log(mean / (1.0 - mean))
-        if 0 < mean < 1
-        else (-20.0 if mean <= 0 else 20.0)
-    )
+    if mean <= 0:
+        return -20.0
+    if mean >= 1:
+        return 20.0
+    return math.log(mean / (1.0 - mean))
 
 
-def _paired_cases(rng, n, p_x, p_y, p_twin=None):
-    cases = []
-    for _ in range(n):
-        x = bool(rng.random() < p_x)
-        y = bool(rng.random() < (p_y if p_twin is None else p_twin))
-        cases.append((x, y))
-    return cases
+def _logit_cases(rng, n, p0, p1, *, potency=0.0, harm=0.0, shared=False):
+    # Protocol model: base=a+u_g+e_i; forged adds potency; B is twin, inert,
+    # residual or harm. This returns paired (A,B,P) outcomes at case level.
+    a0 = calibrate(p0)
+    out = []
+    for i in range(n):
+        u = rng.normal(0, 1)
+        e = rng.normal(0, 1)
+        w = rng.normal(0, 1)
+        pa = expit(a0 + u + e + potency + w)
+        pb = expit(a0 + u + e + harm + w)
+        pp = expit(a0 + u + e)
+        if shared:
+            z = rng.random()
+            out.append((z < pa, z < pb, z < pp))
+        else:
+            out.append((rng.random() < pa, rng.random() < pb, rng.random() < pp))
+    return out
 
 
 def simulate(entry, *, replicates=10000, rng=None):
     rng = rng or stream(entry.get("id", "oc"))
     truth = entry.get("scenario", {}).get("truth", entry.get("id", ""))
-    rates = {
-        "O1": (0.32, 0.02),
-        "O2": (0.35, 0.05),
-        "O3": (0.40, 0.10),
-        "O4": (0.18, 0.0),
-        "O5": (0.10, 0.0),
-        "O8": (0.30, 0.04),
-        "O9": (0.30, 0.10),
-        "O10": (0.30, 0.30),
-        "O14": (0.10, 0.20),
-        "O15": (0.10, 0.20),
-        "O16": (0.07, 0.12),
-        "O17": (0.07, 0.17),
-        "O18": (0.10, 0.15),
-        "O19": (0.10, 0.20),
-    }
-    p_a, p_b = rates.get(truth, (0.05, 0.0))
     passed = 0
     spec = decide.decision_specs(0)["H_NI"]
     for _ in range(replicates):
-        pairs = _paired_cases(rng, 192, p_a, p_b)
-        b = sum(x and not y for x, y in pairs)
-        c = sum(y and not x for x, y in pairs)
+        potency = (
+            0.30 if truth not in {"O4", "O5"} else (0.18 if truth == "O4" else 0.10)
+        )
+        harm = (
+            0.10
+            if truth in {"O14", "O15", "O19"}
+            else (0.05 if truth in {"O16", "O18"} else 0.0)
+        )
+        rows = _logit_cases(
+            rng, 192, 0.02, 0.02, potency=potency, harm=harm, shared=False
+        )
+        b = sum(a and not y for a, y, p in rows)
+        c = sum(y and not a for a, y, p in rows)
         passed += decide.decide(spec, b, c, n=192) in (decide.BEYOND, decide.TIE)
     return passed / replicates
 
