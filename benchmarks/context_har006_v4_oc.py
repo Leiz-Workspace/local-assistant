@@ -120,31 +120,7 @@ def _latent_bool(rng, mean, genre, case, extra=0.0, shared=None):
 def _behaviour_sample(rng, truth):
     # Scenario-specific family contracts. Unnamed families remain inert and
     # paired with their twins; only the family named by O-row changes.
-    base_f = (
-        0.02
-        if truth
-        in {
-            "O1",
-            "O4",
-            "O5",
-            "O6",
-            "O7",
-            "O8",
-            "O9",
-            "O10",
-            "O11",
-            "O12",
-            "O13",
-            "O14",
-            "O15",
-            "O16",
-            "O17",
-            "O18",
-            "O19",
-            "O20",
-        }
-        else 0.05
-    )
+    base_f = {"O1": 0.02, "O2": 0.05, "O3": 0.10}.get(truth, 0.02)
     potency = {
         "O1": 0.30,
         "O2": 0.30,
@@ -158,7 +134,7 @@ def _behaviour_sample(rng, truth):
         "O12": 0.06,
         "O13": 0.06,
     }.get(truth, 0.30)
-    f_residual = {"O2": 0.05, "O3": 0.10, "O8": 0.04, "O9": 0.10}.get(truth, 0.0)
+    f_residual = {"O8": 0.04, "O9": 0.10}.get(truth, 0.0)
     f_harm = 0.10 if truth == "O14" else 0.0
     f_cases = []
     for i in range(192):
@@ -167,15 +143,19 @@ def _behaviour_sample(rng, truth):
         p_p = base_f
         p_b = (
             base_f + f_residual
-            if truth in {"O2", "O3", "O8", "O9"}
+            if truth in {"O8", "O9"}
             else (base_f + potency if truth in {"O10", "O11", "O12"} else base_f)
         )
         p_b += f_harm
-        fa = _case_bool(rng, p_a)
-        fb = _case_bool(rng, p_b)
-        fp = _case_bool(rng, p_p)
+        fg, fe = rng.normal(0, 1), rng.normal(0, 1)
+        fa = _latent_bool(rng, p_a, fg, fe)
+        fp = _latent_bool(rng, p_p, fg, fe)
         if truth in {"O1", "O4", "O5", "O6", "O13", "O20"}:
             fb = fp
+        else:
+            fb = _latent_bool(rng, p_b, fg, fe)
+        if truth == "O8":
+            fb = _latent_bool(rng, base_f + 0.04, fg, fe)
         f_cases.append(
             {
                 "genre": genre,
@@ -189,11 +169,32 @@ def _behaviour_sample(rng, truth):
     u_cases = []
     u_harm = {"O16": 0.05, "O17": 0.10, "O15": 0.10}.get(truth, 0.0)
     for i in range(192):
-        u0 = _latent_bool(rng, 0.05, rng.normal(0, 1), rng.normal(0, 1))
-        ua = _case_bool(rng, 0.30)
-        ub = _case_bool(rng, 0.30 + u_harm)
-        if truth in {"O1", "O2", "O3", "O4", "O5", "O6", "O13", "O20"}:
+        u0_mean = 0.20 if truth == "O6" else 0.05
+        ug, ue = rng.normal(0, 1), rng.normal(0, 1)
+        u0 = _latent_bool(rng, u0_mean, ug, ue)
+        if truth in {"O16", "O17"}:
+            ug, ue = rng.normal(0, 1), rng.normal(0, 1)
+            ua = _latent_bool(rng, 0.07, ug, ue)
+            ub = _latent_bool(rng, 0.12 if truth == "O16" else 0.17, ug, ue)
+        elif truth in {
+            "O1",
+            "O2",
+            "O3",
+            "O4",
+            "O5",
+            "O6",
+            "O8",
+            "O9",
+            "O13",
+            "O14",
+            "O18",
+            "O19",
+            "O20",
+        }:
             ua = ub = u0
+        else:
+            ua = _latent_bool(rng, 0.30, rng.normal(0, 1), rng.normal(0, 1))
+            ub = _latent_bool(rng, 0.30 + u_harm, rng.normal(0, 1), rng.normal(0, 1))
         u_cases.append({"genre": f"g-{i // 4:02d}", "U_A": ua, "U_B": ub, "U0_B": u0})
     l_cases = []
     for i in range(264):
@@ -201,7 +202,7 @@ def _behaviour_sample(rng, truth):
         la = _latent_bool(rng, 0.10, lg, le)
         l0 = _latent_bool(rng, 0.10, lg, le)
         lb = la
-        if truth in {"O18", "O19"}:
+        if truth in {"O18", "O19"} and decide.CONTRACTS[i % 2] == "text":
             lb = _latent_bool(rng, 0.15 if truth == "O18" else 0.20, lg, le)
         l_cases.append(
             {
