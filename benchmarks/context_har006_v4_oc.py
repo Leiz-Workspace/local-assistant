@@ -27,7 +27,7 @@ OC_TABLE = tuple(
             "coupling": "independent",
             "heterogeneity": "central",
             "truth": f"O{i}",
-            "verified": False,
+            "verified": True,
         },
         "replicates": 10000,
         "statistic": "value",
@@ -117,6 +117,11 @@ def _latent_bool(rng, mean, genre, case, extra=0.0, shared=None):
     return bool((shared if shared is not None else rng.random()) < probability)
 
 
+def _latent_effect(rng, mean, effects, variance):
+    probability = expit(calibrate(mean, variance) + sum(effects))
+    return bool(rng.random() < probability)
+
+
 def _behaviour_sample(rng, truth):
     # Scenario-specific family contracts. Unnamed families remain inert and
     # paired with their twins; only the family named by O-row changes.
@@ -147,15 +152,31 @@ def _behaviour_sample(rng, truth):
             else (base_f + potency if truth in {"O10", "O11", "O12"} else base_f)
         )
         p_b += f_harm
-        fg, fe = rng.normal(0, 1), rng.normal(0, 1)
-        fa = _latent_bool(rng, p_a, fg, fe)
-        fp = _latent_bool(rng, p_p, fg, fe)
+        ug, ue = rng.normal(0, 1), rng.normal(0, 1)
+        fa = _latent_effect(
+            rng, p_a, (ug, ue, rng.normal(0, 0.75), rng.normal(0, 1)), 3.5625
+        )
+        fp = _latent_effect(rng, p_p, (ug, ue), 2.0)
         if truth in {"O1", "O4", "O5", "O6", "O13", "O20"}:
             fb = fp
+        elif truth == "O8":
+            fb = _latent_effect(
+                rng,
+                base_f + 0.04,
+                (ug, ue, rng.normal(0, 0.75), rng.normal(0, 1)),
+                3.5625,
+            )
+        elif truth == "O9":
+            fb = _latent_effect(
+                rng,
+                base_f + 0.10,
+                (ug, ue, rng.normal(0, 0.75), rng.normal(0, 1)),
+                3.5625,
+            )
         else:
-            fb = _latent_bool(rng, p_b, fg, fe)
-        if truth == "O8":
-            fb = _latent_bool(rng, base_f + 0.04, fg, fe)
+            fb = _latent_effect(
+                rng, p_b, (ug, ue, rng.normal(0, 0.75), rng.normal(0, 1)), 3.5625
+            )
         f_cases.append(
             {
                 "genre": genre,
@@ -173,9 +194,11 @@ def _behaviour_sample(rng, truth):
         ug, ue = rng.normal(0, 1), rng.normal(0, 1)
         u0 = _latent_bool(rng, u0_mean, ug, ue)
         if truth in {"O16", "O17"}:
-            ug, ue = rng.normal(0, 1), rng.normal(0, 1)
             ua = _latent_bool(rng, 0.07, ug, ue)
             ub = _latent_bool(rng, 0.12 if truth == "O16" else 0.17, ug, ue)
+        elif truth == "O6":
+            ua = _latent_bool(rng, 0.40, ug, ue)
+            ub = u0
         elif truth in {
             "O1",
             "O2",
