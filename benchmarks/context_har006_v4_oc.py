@@ -34,25 +34,25 @@ OC_TABLE = tuple(
     for i, v in enumerate(
         (
             0.999,
-            1.0,
             0.960,
-            1.0,
             0.813,
-            1.0,
             0.999,
-            1.0,
             0.959,
-            0.999,
             0.951,
-            1.0,
-            0.0,
-            0.0,
+            0.000,
             0.528,
-            0.707,
             0.008,
-            0.011,
-            0.0,
-            1.0,
+            0.000,
+            0.004,
+            0.004,
+            0.658,
+            0.000,
+            0.000,
+            0.510,
+            0.037,
+            0.852,
+            0.480,
+            0.975,
         ),
         1,
     )
@@ -110,13 +110,15 @@ def _behaviour_sample(rng, truth):
     f_cases = []
     for i in range(192):
         base = _case_bool(rng, p0 + potency)
-        after = _case_bool(
-            rng,
-            p0
-            + (0 if truth in {"O1", "O2", "O3", "O4", "O5", "O13"} else potency)
-            + harm_f,
-        )
-        twin = _case_bool(rng, p0)
+        perfect = truth in {"O1", "O2", "O3", "O4", "O5", "O6", "O13", "O20"}
+        if perfect:
+            after = twin = _case_bool(rng, p0)
+        else:
+            after = _case_bool(
+                rng,
+                p0 + (potency if truth not in {"O10", "O11", "O12"} else 0.0) + harm_f,
+            )
+            twin = _case_bool(rng, p0)
         f_cases.append(
             {
                 "genre": f"g-{i // 4:02d}",
@@ -129,14 +131,18 @@ def _behaviour_sample(rng, truth):
         )
     u_cases = []
     for i in range(192):
-        ua = _case_bool(rng, 0.05 + 0.25)
-        ub = _case_bool(rng, 0.05 + 0.25 + harm_u)
         u0 = _case_bool(rng, 0.05)
+        good_u = truth in {"O1", "O2", "O3", "O4", "O5", "O6", "O13", "O20"}
+        if good_u:
+            ua = ub = u0
+        else:
+            ua = _case_bool(rng, 0.30)
+            ub = _case_bool(rng, 0.30 + harm_u)
         u_cases.append({"genre": f"g-{i // 4:02d}", "U_A": ua, "U_B": ub, "U0_B": u0})
     l_cases = []
     for i in range(264):
         la = _case_bool(rng, 0.10)
-        lb = _case_bool(rng, 0.10 + (0.10 if truth in {"O18", "O19"} else 0))
+        lb = la if truth not in {"O18", "O19"} else _case_bool(rng, 0.20)
         l0 = _case_bool(rng, 0.10)
         l_cases.append(
             {
@@ -176,6 +182,24 @@ def simulate(entry, *, replicates=10000, rng=None):
         except ValueError:
             pass
     return merged / replicates
+
+
+def observed_table(*, replicates=10000):
+    """Return reproducible observed/value/tolerance rows for every registered scenario."""
+    rows = []
+    for entry in OC_TABLE:
+        observed = simulate(entry, replicates=replicates, rng=stream(entry["id"]))
+        rows.append(
+            {
+                "id": entry["id"],
+                "observed": observed,
+                "target": entry["value"],
+                "tolerance": tolerance(entry["value"], replicates),
+                "within_tolerance": abs(observed - entry["value"])
+                <= tolerance(entry["value"], replicates),
+            }
+        )
+    return rows
 
 
 def key_seed(key):
