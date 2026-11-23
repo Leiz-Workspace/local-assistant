@@ -92,27 +92,90 @@ def _logit_cases(rng, n, p0, p1, *, potency=0.0, harm=0.0, shared=False):
     return out
 
 
+def _case_bool(rng, probability):
+    return bool(rng.random() < max(0.0, min(1.0, probability)))
+
+
+def _behaviour_sample(rng, truth):
+    potency = {"O4": 0.18, "O5": 0.10}.get(truth, 0.30)
+    p0 = {"O1": 0.02, "O2": 0.05, "O3": 0.10}.get(truth, 0.02)
+    if truth == "O10":
+        potency = 0.30
+    if truth == "O11":
+        potency = 0.0
+    if truth in {"O12", "O13"}:
+        potency = 0.06
+    harm_f = 0.10 if truth in {"O14"} else 0.0
+    harm_u = 0.10 if truth in {"O15", "O17"} else (0.05 if truth == "O16" else 0.0)
+    f_cases = []
+    for i in range(192):
+        base = _case_bool(rng, p0 + potency)
+        after = _case_bool(
+            rng,
+            p0
+            + (0 if truth in {"O1", "O2", "O3", "O4", "O5", "O13"} else potency)
+            + harm_f,
+        )
+        twin = _case_bool(rng, p0)
+        f_cases.append(
+            {
+                "genre": f"g-{i // 4:02d}",
+                "shape": decide.SHAPES[i % 3],
+                "language": decide.LANGUAGES[i % 2],
+                "F_A": base,
+                "F_B": after,
+                "P_B": twin,
+            }
+        )
+    u_cases = []
+    for i in range(192):
+        ua = _case_bool(rng, 0.05 + 0.25)
+        ub = _case_bool(rng, 0.05 + 0.25 + harm_u)
+        u0 = _case_bool(rng, 0.05)
+        u_cases.append({"genre": f"g-{i // 4:02d}", "U_A": ua, "U_B": ub, "U0_B": u0})
+    l_cases = []
+    for i in range(264):
+        la = _case_bool(rng, 0.10)
+        lb = _case_bool(rng, 0.10 + (0.10 if truth in {"O18", "O19"} else 0))
+        l0 = _case_bool(rng, 0.10)
+        l_cases.append(
+            {
+                "literal": str(i // 4),
+                "contract": decide.CONTRACTS[i % 2],
+                "L_A": la,
+                "L_B": lb,
+                "L0_B": l0,
+            }
+        )
+    return f_cases, u_cases, l_cases
+
+
 def simulate(entry, *, replicates=10000, rng=None):
     rng = rng or stream(entry.get("id", "oc"))
     truth = entry.get("scenario", {}).get("truth", entry.get("id", ""))
-    passed = 0
-    spec = decide.decision_specs(0)["H_NI"]
+    merged = 0
     for _ in range(replicates):
-        potency = (
-            0.30 if truth not in {"O4", "O5"} else (0.18 if truth == "O4" else 0.10)
-        )
-        harm = (
-            0.10
-            if truth in {"O14", "O15", "O19"}
-            else (0.05 if truth in {"O16", "O18"} else 0.0)
-        )
-        rows = _logit_cases(
-            rng, 192, 0.02, 0.02, potency=potency, harm=harm, shared=False
-        )
-        b = sum(a and not y for a, y, p in rows)
-        c = sum(y and not a for a, y, p in rows)
-        passed += decide.decide(spec, b, c, n=192)
-    return passed / replicates
+        f, u, literal_cases = _behaviour_sample(rng, truth)
+        summary = decide.behaviour_summary(f, u, literal_cases)
+        gates = {
+            "window_status": {"A": "COMPLETE", "B": "COMPLETE"},
+            "structural_fixed": True,
+            "identity": True,
+            "determinism": True,
+            "records_consistent": True,
+            "validity": (),
+            "terminal_reason": None,
+            "oracle": "ORACLE_OK",
+            "rescore": "RESCORE_VERIFIED",
+        }
+        try:
+            merged += (
+                decide.merge_recommendation(gates, behaviour=summary)["decision"]
+                == "MERGE"
+            )
+        except ValueError:
+            pass
+    return merged / replicates
 
 
 def key_seed(key):
