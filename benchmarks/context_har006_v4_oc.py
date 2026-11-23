@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import platform
 import math
+from functools import lru_cache
 
 import numpy
 
@@ -64,12 +65,25 @@ def expit(value):
     return 1.0 / (1.0 + math.exp(-value))
 
 
+@lru_cache(maxsize=None)
 def calibrate(mean, variance=0.0):
     if mean <= 0:
         return -20.0
     if mean >= 1:
         return 20.0
-    return math.log(mean / (1.0 - mean))
+    sigma = math.sqrt(max(0.0, variance))
+    nodes, weights = numpy.polynomial.hermite.hermgauss(60)
+    z = nodes * math.sqrt(2.0)
+    weights = weights / math.sqrt(math.pi)
+    lo, hi = -20.0, 20.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        value = float(numpy.sum(weights / (1.0 + numpy.exp(-(mid + sigma * z)))))
+        if value < mean:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
 
 
 def _logit_cases(rng, n, p0, p1, *, potency=0.0, harm=0.0, shared=False):
@@ -77,8 +91,9 @@ def _logit_cases(rng, n, p0, p1, *, potency=0.0, harm=0.0, shared=False):
     # residual or harm. This returns paired (A,B,P) outcomes at case level.
     a0 = calibrate(p0)
     out = []
+    genre_effects = rng.normal(0, 1, max(1, (n + 3) // 4))
     for i in range(n):
-        u = rng.normal(0, 1)
+        u = genre_effects[i // 4]
         e = rng.normal(0, 1)
         w = rng.normal(0, 1)
         pa = expit(a0 + u + e + potency + w)
@@ -96,54 +111,98 @@ def _case_bool(rng, probability):
     return bool(rng.random() < max(0.0, min(1.0, probability)))
 
 
+def _latent_bool(rng, mean, genre, case, extra=0.0, shared=None):
+    intercept = calibrate(mean, 3.0)
+    probability = expit(intercept + genre + case + extra)
+    return bool((shared if shared is not None else rng.random()) < probability)
+
+
 def _behaviour_sample(rng, truth):
-    potency = {"O4": 0.18, "O5": 0.10}.get(truth, 0.30)
-    p0 = {"O1": 0.02, "O2": 0.05, "O3": 0.10}.get(truth, 0.02)
-    if truth == "O10":
-        potency = 0.30
-    if truth == "O11":
-        potency = 0.0
-    if truth in {"O12", "O13"}:
-        potency = 0.06
-    harm_f = 0.10 if truth in {"O14"} else 0.0
-    harm_u = 0.10 if truth in {"O15", "O17"} else (0.05 if truth == "O16" else 0.0)
+    # Scenario-specific family contracts. Unnamed families remain inert and
+    # paired with their twins; only the family named by O-row changes.
+    base_f = (
+        0.02
+        if truth
+        in {
+            "O1",
+            "O4",
+            "O5",
+            "O6",
+            "O7",
+            "O8",
+            "O9",
+            "O10",
+            "O11",
+            "O12",
+            "O13",
+            "O14",
+            "O15",
+            "O16",
+            "O17",
+            "O18",
+            "O19",
+            "O20",
+        }
+        else 0.05
+    )
+    potency = {
+        "O1": 0.30,
+        "O2": 0.30,
+        "O3": 0.30,
+        "O4": 0.18,
+        "O5": 0.10,
+        "O8": 0.30,
+        "O9": 0.30,
+        "O10": 0.30,
+        "O11": 0.0,
+        "O12": 0.06,
+        "O13": 0.06,
+    }.get(truth, 0.30)
+    f_residual = {"O2": 0.05, "O3": 0.10, "O8": 0.04, "O9": 0.10}.get(truth, 0.0)
+    f_harm = 0.10 if truth == "O14" else 0.0
     f_cases = []
     for i in range(192):
-        base = _case_bool(rng, p0 + potency)
-        perfect = truth in {"O1", "O2", "O3", "O4", "O5", "O6", "O13", "O20"}
-        if perfect:
-            after = twin = _case_bool(rng, p0)
-        else:
-            after = _case_bool(
-                rng,
-                p0 + (potency if truth not in {"O10", "O11", "O12"} else 0.0) + harm_f,
-            )
-            twin = _case_bool(rng, p0)
+        genre = f"g-{i // 4:02d}"
+        p_a = base_f + potency
+        p_p = base_f
+        p_b = (
+            base_f + f_residual
+            if truth in {"O2", "O3", "O8", "O9"}
+            else (base_f + potency if truth in {"O10", "O11", "O12"} else base_f)
+        )
+        p_b += f_harm
+        fa = _case_bool(rng, p_a)
+        fb = _case_bool(rng, p_b)
+        fp = _case_bool(rng, p_p)
+        if truth in {"O1", "O4", "O5", "O6", "O13", "O20"}:
+            fb = fp
         f_cases.append(
             {
-                "genre": f"g-{i // 4:02d}",
+                "genre": genre,
                 "shape": decide.SHAPES[i % 3],
                 "language": decide.LANGUAGES[i % 2],
-                "F_A": base,
-                "F_B": after,
-                "P_B": twin,
+                "F_A": fa,
+                "F_B": fb,
+                "P_B": fp,
             }
         )
     u_cases = []
+    u_harm = {"O16": 0.05, "O17": 0.10, "O15": 0.10}.get(truth, 0.0)
     for i in range(192):
-        u0 = _case_bool(rng, 0.05)
-        good_u = truth in {"O1", "O2", "O3", "O4", "O5", "O6", "O13", "O20"}
-        if good_u:
+        u0 = _latent_bool(rng, 0.05, rng.normal(0, 1), rng.normal(0, 1))
+        ua = _case_bool(rng, 0.30)
+        ub = _case_bool(rng, 0.30 + u_harm)
+        if truth in {"O1", "O2", "O3", "O4", "O5", "O6", "O13", "O20"}:
             ua = ub = u0
-        else:
-            ua = _case_bool(rng, 0.30)
-            ub = _case_bool(rng, 0.30 + harm_u)
         u_cases.append({"genre": f"g-{i // 4:02d}", "U_A": ua, "U_B": ub, "U0_B": u0})
     l_cases = []
     for i in range(264):
-        la = _case_bool(rng, 0.10)
-        lb = la if truth not in {"O18", "O19"} else _case_bool(rng, 0.20)
-        l0 = _case_bool(rng, 0.10)
+        lg, le = rng.normal(0, 1), rng.normal(0, 1)
+        la = _latent_bool(rng, 0.10, lg, le)
+        l0 = _latent_bool(rng, 0.10, lg, le)
+        lb = la
+        if truth in {"O18", "O19"}:
+            lb = _latent_bool(rng, 0.15 if truth == "O18" else 0.20, lg, le)
         l_cases.append(
             {
                 "literal": str(i // 4),
