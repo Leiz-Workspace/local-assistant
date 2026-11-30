@@ -168,6 +168,7 @@ class AgentLoop:
         """Run until a verified answer, finite failure, cancellation or budget exhaustion."""
         observations: list[ToolObservation] = []
         steps: list[dict[str, Any]] = []
+        action_history: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         deadline = asyncio.get_running_loop().time() + self.timeout
         for index in range(self.max_steps):
@@ -179,7 +180,11 @@ class AgentLoop:
             catalog = self.registry.catalog()
             raw = await asyncio.wait_for(
                 self.inference.action(
-                    messages, catalog=catalog, observations=observations, **options
+                    messages,
+                    catalog=catalog,
+                    observations=observations,
+                    action_history=action_history,
+                    **options,
                 ),
                 remaining,
             )
@@ -271,6 +276,15 @@ class AgentLoop:
                 str(index), spec.name, state, code, text, truncated or compacted
             )
             observations.append(observation)
+            action_history.append(
+                {
+                    "tool": spec.name,
+                    "args": action.args,
+                    "state": state,
+                    "code": code,
+                    "observation": text,
+                }
+            )
             steps.append({"index": index, "tool": spec.name, "state": state})
             if on_event:
                 await on_event("tool_result", observation)
