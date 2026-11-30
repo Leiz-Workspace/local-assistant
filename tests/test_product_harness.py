@@ -1816,6 +1816,51 @@ def test_status_service_reasons_are_finite(product_client, monkeypatch):
     assert seen == CAPABILITY_REASONS
 
 
+def test_planning_capability_is_authenticated_and_not_wired(product_client):
+    """Expose the finite Phase 5 boundary and refuse all execution operations honestly."""
+    client, inference, settings, _ = product_client
+    assert client.get(PREFIX + "/plans/status").status_code == 401
+    status = client.get(PREFIX + "/plans/status", headers=bearer(settings))
+    assert status.status_code == 200
+    assert status.json() == {
+        "enabled": False,
+        "reason": "not_wired",
+        "start": False,
+        "resume": False,
+        "status": False,
+        "pause": False,
+        "max_steps": 6,
+        "max_subagents": 3,
+        "approval_required_for_writes": True,
+    }
+    identifier = str(uuid4())
+    for method, path in (
+        ("post", PREFIX + "/plans"),
+        ("post", PREFIX + f"/plans/{identifier}/resume"),
+        ("get", PREFIX + f"/plans/{identifier}/status"),
+        ("post", PREFIX + f"/plans/{identifier}/pause"),
+    ):
+        if method == "get":
+            response = client.get(path, headers=bearer(settings))
+        else:
+            response = client.post(path, headers=bearer(settings), json={})
+        assert response.status_code == 503
+        assert response.json() == {"detail": {"code": "plan_not_wired"}}
+    assert inference.calls == []
+
+
+def test_planning_routes_do_not_cross_owner_boundary(product_client):
+    """A different authenticated owner cannot discover a plan or bypass the not-wired gate."""
+    client, _, settings, _ = product_client
+    identifier = str(uuid4())
+    for index in (0, 1):
+        response = client.get(
+            PREFIX + f"/plans/{identifier}/status", headers=bearer(settings, index)
+        )
+        assert response.status_code == 503
+        assert response.json() == {"detail": {"code": "plan_not_wired"}}
+
+
 def test_status_service_table_matches_the_storage_initializers():
     """Each reported flag is the one its initializer reads and each attribute is one the lifespan sets."""
     from apps.harness.routes import SERVICE_CAPABILITIES

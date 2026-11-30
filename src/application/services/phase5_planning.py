@@ -167,7 +167,11 @@ class BoundedPlanService:
             ) from None
         if self.runner.run_id is not None:
             completed = result.get("completed_steps", 0)
-            total = len(self.runner.plan.steps) if self.runner.plan is not None else completed
+            total = (
+                len(self.runner.plan.steps)
+                if self.runner.plan is not None
+                else completed
+            )
             await self._update(
                 self.runner.run_id, result["status"], completed, total, completed
             )
@@ -180,7 +184,9 @@ class BoundedPlanService:
                 raw, reference, explicit_resume=explicit_resume
             )
         except PlanError as error:
-            raise Phase5Error(error.code, 409 if error.code == "explicit_action_required" else 422) from None
+            raise Phase5Error(
+                error.code, 409 if error.code == "explicit_action_required" else 422
+            ) from None
         if self.runner.run_id is not None:
             completed = result.get("completed_steps", 0)
             await self._update(
@@ -195,6 +201,21 @@ class BoundedPlanService:
             self.runner.request_pause(owner, self.runner.run_id)
         except PlanError as error:
             raise Phase5Error(error.code) from None
+
+
+def planning_capability(*, enabled: bool = False) -> dict:
+    """Report whether the host has supplied every capability required for plan execution."""
+    return {
+        "enabled": False,
+        "reason": "not_wired" if not enabled else "adr_pending",
+        "start": False,
+        "resume": False,
+        "status": False,
+        "pause": False,
+        "max_steps": MAX_PLAN_STEPS,
+        "max_subagents": MAX_SUBAGENTS,
+        "approval_required_for_writes": True,
+    }
 
 
 def image_generation_capability(enabled: bool = False) -> dict:

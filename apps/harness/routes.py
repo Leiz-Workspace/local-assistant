@@ -26,7 +26,10 @@ from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
 from src.application.services.agent_loop import AgentLoop, AgentError
-from src.application.services.phase5_planning import image_generation_capability
+from src.application.services.phase5_planning import (
+    image_generation_capability,
+    planning_capability,
+)
 from src.application.services.tool_registry import ToolRegistry
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_memory import MemoryError
@@ -440,6 +443,46 @@ def artifact_capabilities(app):
     )
 
 
+def planning_not_wired():
+    """Keep the Phase 5 primitive out of the product data plane until trusted wiring exists."""
+    raise HarnessError("plan_not_wired", 503)
+
+
+@router.post("/plans")
+async def start_plan(request: Request):
+    """Authenticate the owner, then refuse execution while the trusted runner is not wired."""
+    await owner_service(request)
+    planning_not_wired()
+
+
+@router.post("/plans/{identifier}/resume")
+async def resume_plan(identifier: UUID, request: Request):
+    """Keep resume owner-bound at the authentication boundary without accepting a plan body."""
+    await owner_service(request)
+    planning_not_wired()
+
+
+@router.get("/plans/{identifier}/status")
+async def plan_status(identifier: UUID, request: Request):
+    """Do not expose fabricated plan state before a signed checkpoint-backed store is wired."""
+    await owner_service(request)
+    planning_not_wired()
+
+
+@router.post("/plans/{identifier}/pause")
+async def pause_plan(identifier: UUID, request: Request):
+    """Do not acknowledge pause until a host-owned runner can checkpoint it safely."""
+    await owner_service(request)
+    planning_not_wired()
+
+
+@router.get("/plans/status")
+async def planning_status(request: Request):
+    """Return the authenticated capability boundary without exposing plan data."""
+    await owner_service(request)
+    return planning_capability()
+
+
 @router.post("/index")
 async def index_file(body: IndexInput, request: Request):
     owner, _ = await owner_service(request)
@@ -642,7 +685,7 @@ async def status(request: Request):
         chat_tools=tools,
         busy=busy,
         durable_resume=False,
-        planning=dict(enabled=False, reason="not_wired", max_steps=6, max_subagents=3),
+        planning=planning_capability(),
         **service_capabilities(request.app, service.tools_authorized),
     )
 
