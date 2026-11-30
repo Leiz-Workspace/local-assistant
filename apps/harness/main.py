@@ -3,6 +3,7 @@
 import logging
 import os
 from contextlib import asynccontextmanager
+from uuid import UUID
 
 from fastapi import APIRouter, FastAPI, Request, HTTPException
 from fastapi.exception_handlers import http_exception_handler
@@ -23,6 +24,11 @@ from src.application.services.context_reduction import ContextError
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from src.infrastructure.harness_history import HarnessHistoryStore
 from src.infrastructure.skill_store import SkillStore, SkillStoreError
+from src.application.services.harness_memory import HarnessMemoryStore, MemoryError
+from src.application.services.harness_index import (
+    HarnessIndexError,
+    HarnessIndexService,
+)
 
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
@@ -48,8 +54,8 @@ def voice_requested():
 def open_state_stores(state_dir):
     """Open the artifact and skill stores beside run history; a failure leaves that store off."""
     if state_dir is None:
-        return None, None
-    artifacts = skills = None
+        return None, None, None
+    artifacts = skills = memory = None
     try:
         artifacts = ArtifactStore(state_dir)
     except ArtifactStoreError:
@@ -58,7 +64,11 @@ def open_state_stores(state_dir):
         skills = SkillStore(state_dir)
     except SkillStoreError:
         LOGGER.error("product_skill_store_disabled")
-    return artifacts, skills
+    try:
+        memory = HarnessMemoryStore(state_dir)
+    except (OSError, MemoryError):
+        LOGGER.error("product_memory_store_disabled")
+    return artifacts, skills, memory
 
 
 def compose(
@@ -80,8 +90,28 @@ def compose(
             product, jobs, voice_started = None, None, False
             artifacts = skills = tools = None
             try:
-                artifacts, skills = open_state_stores(history_dir)
+                artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
+                app.state.memory_store = memory
+                ingestion = getattr(app.state, "ingestion_service", None)
+                app.state.index_service = (
+                    HarnessIndexService(
+                        artifacts,
+                        history_dir,
+                        selection=getattr(ingestion, "selection", None),
+                        encoder=getattr(ingestion, "encoder", None),
+                        vectors=getattr(ingestion, "vectors", None),
+                        namespace_id=UUID(os.environ["ASSISTANT_HARNESS_NAMESPACE_ID"])
+                        if os.environ.get("ASSISTANT_HARNESS_NAMESPACE_ID")
+                        else getattr(
+                            getattr(getattr(ingestion, "files", None), "storage", None),
+                            "namespace_id",
+                            UUID(int=0),
+                        ),
+                    )
+                    if history_dir is not None
+                    else None
+                )
                 tools = app.state.chat_tools = ChatTools(app)
                 product = ProductHarness(
                     inference or ProductInference(profile=deployment["profile"]),
@@ -113,9 +143,14 @@ def compose(
                             await jobs.close()
                         if product is not None:
                             await product.close()
+                        index_service = getattr(app.state, "index_service", None)
+                        if index_service is not None:
+                            await index_service.close()
                     finally:
                         app.state.chat_tools = None
                         app.state.artifact_store = None
+                        app.state.memory_store = None
+                        app.state.index_service = None
                         for store in (artifacts, skills, history):
                             if store is not None:
                                 store.close()
@@ -171,6 +206,7 @@ def compose(
 
     @app.exception_handler(ContextError)
     @app.exception_handler(HarnessError)
+    @app.exception_handler(HarnessIndexError)
     async def harness_error(request: Request, error):
         """Return finite safe operation errors without exposing inputs or internal exception strings."""
         LOGGER.warning("product_operation_denied code=%s", error.code)

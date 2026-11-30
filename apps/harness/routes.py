@@ -27,6 +27,8 @@ from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
 from src.application.services.agent_loop import AgentLoop, AgentError
 from src.application.services.tool_registry import ToolRegistry
+from src.application.services.harness_index import HarnessIndexError
+from src.application.services.harness_memory import MemoryError
 from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError, HistoryPolicy
@@ -219,6 +221,20 @@ class InstallInput(Contract):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class IndexInput(Contract):
+    """Request owner-scoped indexing of one ArtifactStore file."""
+
+    file_id: UUID
+    wait: bool = True
+
+
+class MemoryInput(Contract):
+    """Require explicit host approval before persisting owner memory."""
+
+    text: str = Field(min_length=1, max_length=32768)
+    approved: bool = False
+
+
 class ChatMessage(Contract):
     """Accept one text turn in the closed role set the shared context composer admits."""
 
@@ -389,6 +405,66 @@ def artifact_capabilities(app):
     )
 
 
+@router.post("/index")
+async def index_file(body: IndexInput, request: Request):
+    owner, _ = await owner_service(request)
+    service = getattr(request.app.state, "index_service", None)
+    if service is None:
+        raise HarnessIndexError("index_not_ready", 503)
+    return await service.index(owner, body.file_id, wait=body.wait)
+
+
+@router.get("/index/status")
+async def index_status(request: Request):
+    owner, _ = await owner_service(request)
+    service = getattr(request.app.state, "index_service", None)
+    if service is None:
+        return {
+            "enabled": False,
+            "ready": False,
+            "state": "not_ready",
+            "database": False,
+        }
+    return service.status(owner)
+
+
+@router.get("/index/status/{file_id}")
+async def file_index_status(file_id: UUID, request: Request):
+    owner, _ = await owner_service(request)
+    service = getattr(request.app.state, "index_service", None)
+    if service is None:
+        raise HarnessIndexError("index_not_ready", 503)
+    return await service.get_status(owner, file_id)
+
+
+@router.get("/memory")
+async def memory_status(request: Request):
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "memory_store", None)
+    if store is None:
+        return {"enabled": False, "present": False}
+    value = store.load(owner)
+    return {
+        "enabled": True,
+        "present": bool(value),
+        "bytes": len(value.encode()),
+        "evidence_only": True,
+    }
+
+
+@router.post("/memory/remember")
+async def remember(body: MemoryInput, request: Request):
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "memory_store", None)
+    if store is None:
+        raise HarnessError("memory_unavailable", 503)
+    try:
+        result = store.remember(owner, body.text, approved=body.approved)
+    except MemoryError as error:
+        raise HarnessError(error.code, error.status) from None
+    return {"status": result, "evidence_only": True}
+
+
 @router.get("/status")
 async def status(request: Request):
     """Publish actual implemented capabilities without claiming model or quality readiness."""
@@ -451,7 +527,7 @@ def attachment_evidence(attachment):
     return f"Attached file: {attachment.name}\n\n{attachment.content}".encode("utf-8")
 
 
-def chat_options(body, owner, service):
+def chat_options(body, owner, service, request=None):
     """Build composer options shared by /chat and /chat/stream, resolving an exact skill grant.
 
     The time is not set here: each route reads the server clock once it holds admission
@@ -478,6 +554,13 @@ def chat_options(body, owner, service):
             )
     if body.attachments:
         options["evidence"] = [attachment_evidence(item) for item in body.attachments]
+    memory_store = (
+        getattr(request.app.state, "memory_store", None)
+        if request is not None
+        else None
+    )
+    if memory_store is not None:
+        options["memory"] = memory_store.load(owner)
     installed = None
     if body.skill is not None:
         installed = service.installed(
@@ -499,7 +582,7 @@ def agent_mode(service):
     return value if value in {"off", "propose", "auto"} else "off"
 
 
-async def run_agent(body, owner, service, options, *, on_event=None):
+async def run_agent(body, owner, service, options, *, request=None, on_event=None):
     """Run O2 with a per-turn immutable registry; observations remain evidence."""
     mode = agent_mode(service)
     if mode == "off":
@@ -511,7 +594,26 @@ async def run_agent(body, owner, service, options, *, on_event=None):
         or getattr(service, "chat_tools", None) is None
     ):
         raise HarnessError("agent_unavailable", 503)
-    registry = ToolRegistry(service.chat_tools, owner)
+    retrieval = getattr(service, "retrieval_service", None)
+    if retrieval is None and request is not None:
+        retrieval = getattr(request.app.state, "retrieval_service", None)
+    memory_store = (
+        getattr(request.app.state, "memory_store", None)
+        if request is not None
+        else None
+    )
+    artifact_store = (
+        getattr(request.app.state, "artifact_store", None)
+        if request is not None
+        else None
+    )
+    registry = ToolRegistry(
+        service.chat_tools,
+        owner,
+        retrieval=retrieval,
+        store=artifact_store,
+        memory=memory_store,
+    )
     loop = AgentLoop(service.inference, registry, mode=mode)
     messages = [message.model_dump() for message in body.messages]
     try:
@@ -585,7 +687,7 @@ async def chat(body: ChatInput, request: Request):
     """Complete CLI chat under the same CORE admission and context policy as specialist runs."""
     owner, service = await owner_service(request)
     require_current_binding()
-    options, installed = chat_options(body, owner, service)
+    options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service)
     # A tool turn keeps the answer's 120 s and adds the tool's own bound.
     seconds = 120 + (0 if call is None else chat_tools.TOOLS[call.name].seconds)
@@ -616,7 +718,7 @@ async def answer_chat(
             async with service.admission:
                 turn = with_host_clock(options)
                 if call is None and agent_mode(service) != "off":
-                    agent = await run_agent(body, owner, service, turn)
+                    agent = await run_agent(body, owner, service, turn, request=request)
                     return dict(
                         result={
                             "choices": [
@@ -748,7 +850,7 @@ async def chat_stream(body: ChatInput, request: Request):
     """Stream one chat turn with the /chat options; [DONE] only after a verified complete answer."""
     owner, service = await owner_service(request)
     require_current_binding()
-    options, installed = chat_options(body, owner, service)
+    options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service)
     messages = [message.model_dump() for message in body.messages]
     policy = body.history_policy is not None
@@ -796,7 +898,9 @@ async def chat_stream(body: ChatInput, request: Request):
                 async def collect(kind, payload):
                     frames.append(chat_tools.sse(payload, event=kind))
 
-                agent = await run_agent(body, owner, service, turn, on_event=collect)
+                agent = await run_agent(
+                    body, owner, service, turn, request=request, on_event=collect
+                )
                 for frame in frames:
                     yield frame
                 yield chat_tools.sse(
