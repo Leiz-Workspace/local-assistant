@@ -17,7 +17,7 @@ from src.application.services.search_pipeline import (
 
 logger = logging.getLogger(__name__)
 ENDPOINT = "http://127.0.0.1:8889/search"
-ENGINES = ("brave", "duckduckgo", "google")
+ENGINES = ("brave",)
 # SearXNG may return its own /go redirect wrapper; the wrapper is not an evidence URL.
 # The adapter accepts only direct HTTPS result URLs, so the instance must enable an engine
 # that emits direct links (the operator config currently selects Brave only).
@@ -79,6 +79,7 @@ def decode_response(raw, query):
                 or row["engine"] not in ENGINES
                 or type(row.get("engines")) is not list
                 or not 1 <= len(row["engines"]) <= len(ENGINES)
+                or len(set(row["engines"])) != len(row["engines"])
                 or any(
                     type(name) is not str or name not in ENGINES
                     for name in row["engines"]
