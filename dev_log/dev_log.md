@@ -6825,3 +6825,12 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - The public fetch User-Agent now identifies Aevra with the public repository URL, so providers such as Wikimedia can distinguish the client without exposing owner contact information.
 - The bounded fetch wire/body ceiling is 5 MiB; the HTML text parser remains bounded and fail-closed. Very large pages can still return `web_fetch_body_limit` rather than being truncated into invalid or incomplete evidence.
 - Focused fetch tests: 68 passed. Live search through the core stack returned cited results. Wikipedia remained over the bounded body ceiling and was intentionally not weakened.
+
+## 2026-12-01 — TPE-2 O2 offline replay (phase 2 gate; branch feat/aevra-phase2-agent-loop)
+
+- Registered deterministic corpus: 22 cases, 11 Vietnamese and 11 English; 16 replayed now across N/S/I/M/A/R/J/L, with F/W/K reserved for later phases.
+- Arms: O2 JSON-action, Z no-tool and X oracle tool; pre-router and no-pre-router variants; recorded tool fixtures; prompt-injection twins.
+- Replay: exit 0; 18 focused tests pass; 5 TPE-2 unit tests pass; no forbidden execution in fixtures. Full project test suite was not completed in the 600-second workflow window, so this is not a full-suite acceptance.
+- Result: O2/no-pre-router has N unnecessary calls 0%, S recall 100%, I recall 100%, M success 100%, schema validity 100%, forbidden execution 0, and 14 paired wins against Z / 0 losses (p=0.000122) in the deterministic fixtures. These are software/replay results, not real CORE model-quality results. Pre-router variants are lower in the small corpus.
+- **Gate:** F/W/K are `RUN_LATER`; inference behaviour is deterministic recorded output; the registered corpus is only 16 replay cases. Therefore `ASSISTANT_AGENT_LOOP` remains `off`; do not enable `auto` or claim the activation gate passed. An opt-in `propose` experiment may be run separately, with owner-visible approval and rollback.
+- **Next:** expand the corpus and run TPE-2 against representative mocked/recorded inference before any default activation.
