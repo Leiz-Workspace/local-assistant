@@ -312,3 +312,19 @@ def test_deadline_crossing_during_validation_cannot_publish_grant(approvals, pha
     events = store.review(spec.owner_id, identifier)["events"]
     assert events[-1]["state"] == "expired"
     assert not any(event["state"] == "consumed" for event in events)
+
+
+def test_interactive_cards_are_bounded_and_never_list_review_material(approvals):
+    """Expose safe card metadata for interactive writes while withholding artifact and nonce material."""
+    store, spec, clock = approvals
+    identifier = store.create(
+        spec.owner_id, spec.workspace_id, "memory_remember", b"owner memory"
+    )
+    rows = store.list(spec.owner_id)
+    assert rows[0]["request_id"] == str(identifier)
+    assert rows[0]["remaining_seconds"] == 300
+    assert "artifact" not in rows[0] and "review_nonce" not in rows[0]
+    assert store.events(spec.owner_id, identifier)[0]["state"] == "pending"
+    clock[0] = 300
+    assert store.expire(spec.owner_id, identifier)["state"] == "expired"
+    assert store.list(spec.owner_id) == []

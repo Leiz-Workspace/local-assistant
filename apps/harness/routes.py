@@ -31,6 +31,7 @@ from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_memory import MemoryError
 from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
+from src.application.services.approvals import ApprovalError
 from src.application.services.context_reduction import ContextError, HistoryPolicy
 from src.application.services.special_literals import (
     SpecialLiteralsStale,
@@ -221,6 +222,13 @@ class InstallInput(Contract):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class LoadSkillInput(Contract):
+    """Select one exact installed skill for bounded explicit disclosure."""
+
+    workspace_id: UUID
+    installation_id: UUID
+
+
 class IndexInput(Contract):
     """Request owner-scoped indexing of one ArtifactStore file."""
 
@@ -229,10 +237,26 @@ class IndexInput(Contract):
 
 
 class MemoryInput(Contract):
-    """Require explicit host approval before persisting owner memory."""
+    """Require a one-time host approval for persisting owner memory."""
 
+    workspace_id: UUID
     text: str = Field(min_length=1, max_length=32768)
-    approved: bool = False
+    approval_id: UUID
+
+
+class MemoryApprovalInput(Contract):
+    """Request a review for one exact memory payload without accepting action authority."""
+
+    workspace_id: UUID
+    text: str = Field(min_length=1, max_length=32768)
+
+
+class ApprovalDecisionInput(Contract):
+    """Carry only the exact displayed approval digest and one-time review nonce."""
+
+    decision: Literal["approve", "reject"]
+    scope_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    review_nonce: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
 class ChatMessage(Contract):
@@ -371,8 +395,18 @@ def service_capabilities(app, tools_authorized=False):
         )
         for name, spec in SERVICE_CAPABILITIES.items()
     }
-    # MCP adapters exist only in tests; ADR-200 keeps MCP in class X until its own ADR.
     report["mcp"] = dict(enabled=False, chat=False, reason="adr_pending")
+    mcp = getattr(app.state, "mcp_registry", None)
+    if mcp is not None:
+        report["mcp"] = dict(
+            enabled=True,
+            chat=tools_authorized and bool(mcp.catalog()),
+            reason="explicit_tool"
+            if tools_authorized and bool(mcp.catalog())
+            else "not_wired",
+            servers=len(tuple(mcp.adapter.servers)),
+            tools=len(mcp.bindings),
+        )
     return report
 
 
@@ -437,6 +471,88 @@ async def file_index_status(file_id: UUID, request: Request):
     return await service.get_status(owner, file_id)
 
 
+@router.get("/approvals")
+async def harness_approvals(request: Request):
+    """List safe owner-scoped approval cards for the web panel."""
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "approval_store", None)
+    if store is None:
+        return {"approvals": [], "enabled": False}
+    return {"approvals": store.list(owner), "enabled": True}
+
+
+@router.get("/approvals/{request_id}")
+async def harness_approval_review(request_id: UUID, request: Request):
+    """Return the exact private review needed to render and decide one card."""
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "approval_store", None)
+    if store is None:
+        raise HarnessError("approval_unavailable", 503)
+    try:
+        return store.review(owner, request_id)
+    except ApprovalError as error:
+        raise HarnessError(error.code, error.status_code) from None
+
+
+@router.get("/approvals/{request_id}/events")
+async def harness_approval_events(request_id: UUID, request: Request):
+    """Return bounded transition metadata without artifact or nonce values."""
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "approval_store", None)
+    if store is None:
+        raise HarnessError("approval_unavailable", 503)
+    try:
+        return {"events": store.events(owner, request_id)}
+    except ApprovalError as error:
+        raise HarnessError(error.code, error.status_code) from None
+
+
+@router.post("/approvals/{request_id}/expire")
+async def harness_approval_expire(request_id: UUID, request: Request):
+    """Apply the monotonic expiry fence for an interactive card."""
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "approval_store", None)
+    if store is None:
+        raise HarnessError("approval_unavailable", 503)
+    try:
+        return store.expire(owner, request_id)
+    except ApprovalError as error:
+        raise HarnessError(error.code, error.status_code) from None
+
+
+@router.post("/approvals/{request_id}/decision")
+async def harness_approval_decision(
+    request_id: UUID, body: ApprovalDecisionInput, request: Request
+):
+    """Record one owner decision; this route never executes the proposed action."""
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "approval_store", None)
+    if store is None:
+        raise HarnessError("approval_unavailable", 503)
+    try:
+        return store.decide(
+            owner, request_id, body.decision, body.scope_digest, body.review_nonce
+        )
+    except ApprovalError as error:
+        raise HarnessError(error.code, error.status_code) from None
+
+
+@router.post("/memory/reviews")
+async def memory_review(body: MemoryApprovalInput, request: Request):
+    """Create a review-bound memory approval without writing memory."""
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "approval_store", None)
+    if store is None:
+        raise HarnessError("approval_unavailable", 503)
+    try:
+        request_id = store.create(
+            owner, body.workspace_id, "memory_remember", body.text.encode()
+        )
+    except ApprovalError as error:
+        raise HarnessError(error.code, error.status_code) from None
+    return {"request_id": str(request_id), "state": "pending"}
+
+
 @router.get("/memory")
 async def memory_status(request: Request):
     owner, _ = await owner_service(request)
@@ -459,7 +575,23 @@ async def remember(body: MemoryInput, request: Request):
     if store is None:
         raise HarnessError("memory_unavailable", 503)
     try:
-        result = store.remember(owner, body.text, approved=body.approved)
+        approval = (
+            store.approval_store
+            if False
+            else getattr(request.app.state, "approval_store", None)
+        )
+        if approval is None:
+            raise MemoryError("approval_unavailable", 503)
+        approval.consume(
+            owner,
+            body.approval_id,
+            body.workspace_id,
+            "memory_remember",
+            body.text.encode(),
+        )
+        result = store.remember(owner, body.text, approved=True)
+    except ApprovalError as error:
+        raise HarnessError(error.code, error.status_code) from None
     except MemoryError as error:
         raise HarnessError(error.code, error.status) from None
     return {"status": result, "evidence_only": True}
@@ -582,7 +714,9 @@ def agent_mode(service):
     return value if value in {"off", "propose", "auto"} else "off"
 
 
-async def run_agent(body, owner, service, options, *, request=None, on_event=None):
+async def run_agent(
+    body, owner, service, options, *, request=None, installed=None, on_event=None
+):
     """Run O2 with a per-turn immutable registry; observations remain evidence."""
     mode = agent_mode(service)
     if mode == "off":
@@ -607,13 +741,24 @@ async def run_agent(body, owner, service, options, *, request=None, on_event=Non
         if request is not None
         else None
     )
+    mcp = getattr(service, "mcp_registry", None)
+    if mcp is not None:
+        await mcp.discover(owner)
     registry = ToolRegistry(
         service.chat_tools,
         owner,
         retrieval=retrieval,
         store=artifact_store,
         memory=memory_store,
+        mcp=getattr(service, "mcp_registry", None),
+        skill_registry=service.skills,
+        installed_skill=installed,
     )
+    options = {
+        **options,
+        "skill": None,
+        "skill_catalog": service.skills.catalog_for(owner),
+    }
     loop = AgentLoop(service.inference, registry, mode=mode)
     messages = [message.model_dump() for message in body.messages]
     try:
@@ -718,7 +863,9 @@ async def answer_chat(
             async with service.admission:
                 turn = with_host_clock(options)
                 if call is None and agent_mode(service) != "off":
-                    agent = await run_agent(body, owner, service, turn, request=request)
+                    agent = await run_agent(
+                        body, owner, service, turn, request=request, installed=installed
+                    )
                     return dict(
                         result={
                             "choices": [
@@ -899,7 +1046,13 @@ async def chat_stream(body: ChatInput, request: Request):
                     frames.append(chat_tools.sse(payload, event=kind))
 
                 agent = await run_agent(
-                    body, owner, service, turn, request=request, on_event=collect
+                    body,
+                    owner,
+                    service,
+                    turn,
+                    request=request,
+                    installed=installed,
+                    on_event=collect,
                 )
                 for frame in frames:
                     yield frame
@@ -1111,6 +1264,13 @@ async def list_skills(request: Request):
     return service.list_skills(owner)
 
 
+@router.get("/skills/catalog")
+async def list_skill_catalog(request: Request):
+    """Return bounded name/description metadata for progressive skill disclosure."""
+    owner, service = await owner_service(request)
+    return list(service.skills.catalog_for(owner))
+
+
 @router.post("/skills/reviews")
 async def review_skill(body: ReviewInput, request: Request):
     """Create an existing expiring review and return all material needed for explicit inspection."""
@@ -1139,17 +1299,25 @@ async def show_skill(identifier: UUID, workspace_id: UUID, request: Request):
     """Show exact owner-reviewed installed instructions and permissions without logging their body."""
     owner, service = await owner_service(request)
     installed = service.installed(owner, workspace_id, identifier)
-    manifest = installed.manifest
     LOGGER.info("product_skill_inspected install_id=%s", identifier)
-    return dict(
-        installation_id=str(identifier),
-        id=manifest.identifier,
-        version=manifest.version,
-        description=manifest.description,
-        instructions=manifest.instructions,
-        permissions=manifest.permissions,
-        sha256=manifest.raw_sha256,
-    )
+    return {
+        "name": installed.manifest.identifier,
+        "description": installed.manifest.description,
+        "version": installed.manifest.version,
+        "installation_id": str(installed.identifier),
+        "workspace_id": str(installed.workspace_id),
+        "sha256": installed.manifest.raw_sha256,
+        "instructions": installed.manifest.instructions,
+        "permissions": installed.manifest.permissions,
+    }
+
+
+@router.post("/skills/load")
+async def load_skill(body: LoadSkillInput, request: Request):
+    """Explicitly load one bounded skill body; the response remains untrusted text."""
+    owner, service = await owner_service(request)
+    installed = service.installed(owner, body.workspace_id, body.installation_id)
+    return service.skills.load_body(owner, body.workspace_id, installed)
 
 
 @router.post("/generations")

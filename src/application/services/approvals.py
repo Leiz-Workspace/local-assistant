@@ -15,10 +15,11 @@ from uuid import UUID, uuid4
 
 logger = logging.getLogger(__name__)
 TTL_SECONDS = 120
+INTERACTIVE_TTL_SECONDS = 300
 MAX_REQUESTS = 64
 MAX_EVENTS = 256
 MAX_ARTIFACT_BYTES = 32768
-KINDS = frozenset({"patch", "run_checks"})
+KINDS = frozenset({"patch", "run_checks", "memory_remember", "file_overwrite", "mcp_write", "network_tainted"})
 ACTIVE = frozenset({"pending", "approved"})
 
 
@@ -180,15 +181,16 @@ class ApprovalStore:
                     raise ApprovalError("approval_capacity", 429)
                 del self._records[retired]
             identifier = uuid4()
+            ttl = INTERACTIVE_TTL_SECONDS if kind in {
+                "memory_remember", "file_overwrite", "mcp_write", "network_tainted"
+            } else TTL_SECONDS
             record = ApprovalRecord(
                 identifier,
                 scope,
                 raw,
                 secrets.token_urlsafe(32),
-                self.clock() + TTL_SECONDS,
-                (
-                    datetime.now(timezone.utc) + timedelta(seconds=TTL_SECONDS)
-                ).isoformat(),
+                self.clock() + ttl,
+                (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat(),
             )
             self._records[identifier] = record
             self._event(record, "pending")
@@ -217,6 +219,42 @@ class ApprovalStore:
                     if event["request_id"] == str(identifier)
                 ],
             )
+
+    def list(self, owner, *, states=ACTIVE):
+        """Return owner-scoped bounded summaries without exposing artifacts or review nonces."""
+        with self._lock:
+            self._open()
+            if type(owner) is not UUID:
+                raise ApprovalError("approval_not_found", 404)
+            rows = []
+            for record in self._records.values():
+                if record.scope.owner_id != owner:
+                    continue
+                self._expire(record)
+                if record.state not in states:
+                    continue
+                rows.append({
+                    "request_id": str(record.identifier),
+                    "workspace_id": str(record.scope.workspace_id),
+                    "kind": record.scope.kind,
+                    "scope_digest": record.scope.digest,
+                    "state": record.state,
+                    "expires_at": record.expires_at,
+                    "remaining_seconds": max(0.0, record.deadline - self.clock()),
+                })
+            return rows
+
+    def events(self, owner, identifier):
+        """Return immutable owner-scoped transition copies without review material or authority."""
+        with self._lock:
+            record = self._find(owner, identifier)
+            return [dict(event) for event in self._events if event["request_id"] == str(record.identifier)]
+
+    def expire(self, owner, identifier):
+        """Apply the monotonic expiry fence and return the resulting safe state."""
+        with self._lock:
+            record = self._find(owner, identifier)
+            return {"request_id": str(identifier), "state": record.state}
 
     def decide(self, owner, identifier, decision, digest, nonce):
         """Apply one explicit typed approve/reject decision for the exact displayed scope and unpredictable owner-only nonce."""

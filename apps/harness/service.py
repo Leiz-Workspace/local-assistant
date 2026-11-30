@@ -46,11 +46,13 @@ class ProductHarness:
         profile="core",
         model_status="approved",
         agent_loop="off",
+        mcp_registry=None,
     ):
         """Bind existing host services and restore only persisted skill installations (ADR-202)."""
         self.inference, self.workspace = inference, workspace
         self.profile, self.model_status = profile, model_status
         self.agent_loop = agent_loop
+        self.mcp_registry = mcp_registry
         self.skills = SkillRegistry()
         self.skill_store = skill_store
         if skill_store is not None:
@@ -414,6 +416,8 @@ class ProductHarness:
                 except HarnessError:
                     self.history_failure(row)
         self.skills.shutdown()
+        if self.mcp_registry is not None:
+            await self.mcp_registry.close()
         self.review_bytes.clear()
         self.context_archive.close()
         self.summary_cache.close()
