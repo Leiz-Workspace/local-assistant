@@ -267,9 +267,14 @@ async function renderHooks(root, current) {
   }).join("");
   const badge = profileBadge(status);
   const profileLine = `<p>Profile đang chạy: <strong>${esc(profileName(status.profile))}</strong>${badge ? ` <span class="badge">${esc(badge.label)}</span>` : ""}${status.tools_authorized === false ? ` · ${esc(NO_TOOLS_TEXT)}` : ""}</p>`;
+  const planning = status.planning || {};
+  const planningDetail = planning.enabled === true
+    ? `tối đa ${planning.max_steps ?? 6} bước · ${planning.max_subagents ?? 3} sub-agent`
+    : `tắt · ${planning.reason || "not_wired"}`;
+  const imageDetail = status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured");
   root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model. Mỗi stack chạy một profile; đổi stack là thao tác thủ công.</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
-    + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
+    + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation, imageDetail)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("Lập kế hoạch bounded", planning.enabled === true, planningDetail)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
     + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Chat hiện gọi model một lần, chưa gọi các dịch vụ này; cờ bật trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
     + card("Hooks", `<ul class="statuses">${capability("Hooks", false, "cần approval flow")}</ul>`)
     + card("Plugins / MCP", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", status.mcp) })}${status.mcp?.enabled ? `<li class="muted">${esc(status.mcp.servers ?? 0)} server · ${esc(status.mcp.tools ?? 0)} tool</li>` : ""}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">MCP chỉ dùng server Python đã ghim SHA-256, offline và được host đăng ký; mô tả từ peer không được đưa vào policy.</p>`);
