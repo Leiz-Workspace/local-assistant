@@ -21,7 +21,8 @@ from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
 logger = logging.getLogger(__name__)
 STAGE_SECONDS = 3
 CLOSE_SECONDS = 1
-MAX_WIRE_BYTES = 2097152
+MAX_WIRE_BYTES = 5242880
+MAX_BODY_BYTES = 5242880
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
@@ -169,7 +170,7 @@ class WireReader:
                 connection.receive_data(await self.read())
             elif type(event) is h11.Data:
                 body.extend(event.data)
-                if len(body) > 1048576:
+                if len(body) > MAX_BODY_BYTES:
                     raise WebFetchError("web_fetch_body_limit")
             elif type(event) is h11.EndOfMessage:
                 if event.headers:
@@ -232,7 +233,7 @@ class PublicHTTPSClient:
                 target=target.target,
                 headers=[
                     (b"Host", target.host.encode("ascii")),
-                    (b"User-Agent", b"LocalAssistantResearch/0.1"),
+                    (b"User-Agent", b"Aevra/0.1 (+https://github.com/Leiz-Workspace/local-assistant)"),
                     (b"Accept", b"text/html, text/plain"),
                     (b"Accept-Encoding", b"identity"),
                     (b"Connection", b"close"),

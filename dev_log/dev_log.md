@@ -6818,3 +6818,10 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - whether to keep uploads by default (`ASSISTANT_KEEP_UPLOADS`, on now);
   - runtime python-docx/openpyxl for packaged builds;
   - widening the docx edit contract for real Word files (phase 4).
+
+## 2026-11-30 — Phase 1 operational follow-up: search provider and public fetch
+
+- SearXNG's owner-selected Brave engine returned internal `http:///go/v1/...` wrapper URLs. The Aevra validator correctly rejected them because they are not evidence URLs. SearXNG was configured to also try DuckDuckGo and Google; the service reported CAPTCHA/access-denied for those at this time, while direct Brave results (including YouTube) passed validation.
+- The public fetch User-Agent now identifies Aevra with the public repository URL, so providers such as Wikimedia can distinguish the client without exposing owner contact information.
+- The bounded fetch wire/body ceiling is 5 MiB; the HTML text parser remains bounded and fail-closed. Very large pages can still return `web_fetch_body_limit` rather than being truncated into invalid or incomplete evidence.
+- Focused fetch tests: 68 passed. Live search through the core stack returned cited results. Wikipedia remained over the bounded body ceiling and was intentionally not weakened.
