@@ -21,22 +21,37 @@ def unrecorded_special_literal_binding():
     reset_binding_for_tests()
 
 
+def without_env(*names):
+    """Remove variables for one test and restore them afterwards.
+
+    Autouse fixtures must not request ``monkeypatch``: doing so makes the shared monkeypatch
+    outlive every other fixture, so a test's patches (for example of ``os.fstat``) would still
+    be active while those fixtures tear down.
+    """
+    import os
+
+    saved = {name: os.environ.pop(name) for name in names if name in os.environ}
+    try:
+        yield
+    finally:
+        for name in names:
+            os.environ.pop(name, None)
+        os.environ.update(saved)
+
+
 @pytest.fixture(autouse=True)
-def voice_not_requested(monkeypatch):
+def voice_not_requested():
     """Keep harness voice composition opt-in per test, whatever the shell exports (ADR-201 S4)."""
-    monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
-    monkeypatch.delenv("ASSISTANT_VOICE_OFF_REASON", raising=False)
+    yield from without_env("ASSISTANT_VOICE_ENABLED", "ASSISTANT_VOICE_OFF_REASON")
 
 
 @pytest.fixture(autouse=True)
-def default_deployment_profile(monkeypatch):
+def default_deployment_profile():
     """Start every test on the default core profile with no cached selection (ADR-201)."""
     from apps.api.core import deployment
 
-    monkeypatch.delenv(deployment.PROFILE_ENV, raising=False)
-    monkeypatch.delenv(deployment.TESTING_OPT_IN_ENV, raising=False)
     deployment.reset_for_tests()
-    yield
+    yield from without_env(deployment.PROFILE_ENV, deployment.TESTING_OPT_IN_ENV)
     deployment.reset_for_tests()
 
 

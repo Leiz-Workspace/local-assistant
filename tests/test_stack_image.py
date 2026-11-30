@@ -213,7 +213,8 @@ def test_web_image_definition_is_unchanged_in_shape():
 
 def test_audit_script_is_executable_bash_that_parses():
     mode = AUDIT.stat().st_mode
-    assert mode & stat.S_IXUSR and mode & stat.S_IXOTH
+    # CI runners check out with umask 027, so only the owner's execute bit is guaranteed.
+    assert mode & stat.S_IXUSR
     assert AUDIT.read_text().startswith("#!/usr/bin/env bash\n")
     subprocess.run(["bash", "-n", str(AUDIT)], check=True)
     text = AUDIT.read_text()
