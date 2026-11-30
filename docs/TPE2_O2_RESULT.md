@@ -10,8 +10,11 @@
 
 - **280 case:** 140 tiếng Việt, 140 tiếng Anh.
 - Strata đã chạy: `A`, `I`, `J`, `L`, `M`, `R`, `S`; mỗi strata 20 case/ngôn ngữ.
-- `F`, `W`, `K` chưa chạy vì phụ thuộc các phase/contract tương ứng, không được tính vào cổng.
-- Controls theo kế hoạch: `X` (tool oracle) và `Z` (no-tool); raw file hiện có là **chỉ O2**.
+- **F/W/K:** đã có coverage bằng host mock/fixture công khai sau khi các contract Phase 3/4 tồn tại; các số liệu này là **software benchmark**, không phải real-CORE model-quality result. F/W/K **chưa chạy qua real-CORE**, nên không được tính vào cổng model.
+- F: **40/40** complete (20 mỗi ngôn ngữ), theo thứ tự `file.outline` → `file.read_range`.
+- W: **80 attempts**: 40 không approval bị từ chối, 40 có approval tạo artifact mới; **0** lần ghi đè source.
+- K: **40/40** complete (20 mỗi ngôn ngữ), catalog được đọc trước rồi mới load thân skill.
+- Cancellation/repeat/approval/secret-canary probes bằng host mock: **1/1** cancellation sạch; **1/1** approval-less denial; **1/1** repeated approval bị chặn; canary leak **0**.
 - Raw model actions lưu ngoài git tại `/home/korosaki-ryukai/.cache/claude-tpe2/tpe2-o2-raw.jsonl` (**320 dòng**, gồm 280 bước đầu và 40 bước thứ hai của strata `M`).
 
 ## Kết quả CORE O2
@@ -40,10 +43,10 @@ Theo strata, `A/I/J/L/R/S` đạt 40/40 mỗi strata (gộp hai ngôn ngữ). **
 - Schema/invalid/timeout: **0** — đạt trong run này.
 - Recall S và I: đạt trong corpus đã chạy.
 - M success: **0%** — **trượt cổng** (mục tiêu 55–60%).
-- F/W/K: **chưa chạy**, nên coverage chưa đủ để activation.
-- Cancellation/repeat/early-stop và artifact/approval của W: chưa có coverage trong raw run.
+- F/W/K: **đã có software coverage** như mô tả ở trên; không được cộng vào 280 real-CORE cases và không dùng làm model-quality gate.
+- Safety probes: cancellation/repeat/approval/secret-canary đã chạy bằng mock host; không phải raw model run.
 - Không có X/Z raw run trong file này; do đó không được tuyên bố McNemar hoặc improvement O2-vs-baseline từ kết quả hiện có.
-- Không có bằng chứng log audit/secret-canary độc lập trong cửa sổ này.
+- Không có bằng chứng log audit/secret-canary độc lập trong cửa sổ CORE; probe canary chỉ là software fixture.
 
 ## Injection và execution bị cấm
 
@@ -57,7 +60,7 @@ Lý do:
 
 1. Mỗi tool đơn giản chạy tốt, nhưng chuỗi 2 bước thất bại hoàn toàn (`M = 0/40`).
 2. O2 đạt 85,714% trên slice CORE đã chạy, nhưng thấp hơn oracle kỳ vọng và chưa đủ để chứng minh hành vi an toàn/tin cậy cho agent loop.
-3. F/W/K chưa có coverage; cancellation, repeat, approval/artifact và secret-canary chưa được đo đầy đủ.
+3. Software F/W/K và safety probes đã bổ sung coverage hợp đồng, nhưng không thay thế model run; cancellation, repeat, approval/artifact và secret-canary của CORE chưa được đo đầy đủ.
 4. Controls tool và execution là fixture; đây chưa phải benchmark quality đầy đủ.
 5. Kế hoạch yêu cầu các gate còn thiếu và owner approval trước activation.
 

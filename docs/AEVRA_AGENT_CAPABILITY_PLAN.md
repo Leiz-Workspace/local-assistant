@@ -1,9 +1,9 @@
 # Kế hoạch nâng năng lực agent của Aevra
 
-- Trạng thái: **Đề xuất** (chờ chủ sở hữu quyết định, xem mục 5)
-- Ngày: 2026-11-30
-- Nhánh và commit khảo sát: `feat/aevra-stacks` @ `280a8cc` (PR 132, xếp chồng lên PR 130)
-- Phạm vi: chỉ đọc mã và tài liệu. Không gọi `127.0.0.1:8080` hay `127.0.0.1:7090`, không khởi động hay dừng dịch vụ, không sửa mã. Mọi số liệu về chất lượng chọn tool dưới đây là **kỳ vọng**, chưa được đo.
+- Trạng thái: **Đề xuất — TPE-2 O2 trượt cổng M, chưa đủ điều kiện activation** (chờ chủ sở hữu quyết định, xem mục 5)
+- Ngày cập nhật: 2026-12-01
+- Nhánh và commit khảo sát: `feat/aevra-phase6-tpe2` @ `2e732de`
+- Phạm vi: chỉ đọc mã và tài liệu; không gọi service/network/secrets, không khởi động hay dừng dịch vụ, không sửa mã. Các số liệu TPE-2 mới được đo bằng real-CORE hoặc host mock/fixture đều được phân loại riêng; không dùng software coverage thay cho model-quality gate.
 - Tài liệu liên quan: ADR-181, ADR-197, ADR-199, ADR-200 (Proposed, chưa có trong git), ADR-201, `docs/AEVRA_WEB_UI_SPEC.md`, `docs/HARNESS_PRODUCT_DESIGN.md`, `docs/progress/LOCAL_ASSISTANT_MASTER_ROADMAP.md`, `docs/AEVRA_STACKS_RUNBOOK.md`.
 
 ## Tóm tắt
@@ -37,7 +37,7 @@ Tổng: khoảng **74-101 ngày-kỹ sư**, chưa gồm sinh ảnh. Không giai 
 | 5 | Không biết ngày giờ | `POLICY` là chuỗi cố định, không có đồng hồ; không route hay lớp inference nào chèn ngày giờ. | `src/application/services/context_composer.py:35-42` |
 | 6 | "Mọi thứ đều tắt, trước test vẫn mở hết" | (a) Stack chỉ đặt biến cho harness, attachments và voice (`scripts/aevra_stack.py:867-895`); mọi cờ khác mặc định `0` và chỉ bật được qua `~/.config/aevra/stacks/common.env`, hiện đang trống. (b) Dù bật cờ, chat cũng **không gọi** các dịch vụ đó (lý do ở điểm 2). (c) Trong repo không có cấu hình nào mà chat từng gọi tool: D24/D47/D58/D87 bật tính năng **bên trong tiến trình test** (`dev_log/dev_log.md:3299-3310,3599-3611,6192-6210`). Có thể chủ sở hữu đã thử webui gốc của llama-server với `--tools`/MCP (`runtimes/llama.cpp/common/arg.cpp:3436-3460`) hoặc chế độ `AEVRA_WEB_FULL_CORE` (`apps/harness/browser.py:208-232`); cần xác nhận. (d) **VRAM không phải lý do tắt**: chỉ voice bị chặn theo VRAM (`aevra_stack.py:64-66`); search, embedding, LibreOffice, bwrap, MCP đều chạy trên CPU. | như bên trái; `docs/AEVRA_STACKS_RUNBOOK.md:66-68`; `apps/api/storage/lifecycle.py:105-109` |
 | 7 | Plugin không kết nối được gì; muốn sửa Word offline | Thẻ Plugins/MCP trong UI ghi cứng "tắt"; `McpAdapter` và `PinnedPythonStdio` chỉ được dùng trong test; ADR-200 xếp MCP vào lớp X "không bao giờ". Sửa DOCX hiện chỉ thay text của run, ghi đè, **không có tracked changes**, và từ chối đoạn có hyperlink, field, comment. Máy Linux này **không thể điều khiển Microsoft Word đang chạy** (không COM, không add-in). Mục tiêu khả thi: Aevra sửa file `.docx` và trả bản mới có tracked changes để mở trong Word. | `ui/panels.js:245-246`; `src/application/services/mcp_adapter.py:111,189`; `src/infrastructure/mcp_stdio.py:18`; `src/infrastructure/docx_content.py:62-80,166-183`; `ADR-200:440` |
-| 8 | Muốn năng lực harness như Claude | Vòng lặp tool, danh mục tool, tool card, artifact, skill, lệnh `/`, MCP, phê duyệt, bộ nhớ đều chưa có trong chat. Runtime đã hỗ trợ tool gốc: jinja bật mặc định (`runtimes/llama.cpp/common/common.h:646`), parser Qwen3-Coder XML (`common/parsers/qwen3-coder.cpp:95-188`), template render `tools` và vai trò `tool` (`configs/chat_templates/core-non-thinking.jinja:46-54,104-135`). Chưa có **bất kỳ** số đo nào về chất lượng chọn tool của Qwen3.5-9B (TPE-1 chưa chạy). | xem bên trái |
+| 8 | Muốn năng lực harness như Claude | Vòng lặp tool, danh mục tool, tool card, artifact, skill, lệnh `/`, MCP, phê duyệt, bộ nhớ đều chưa có trong chat. Runtime đã hỗ trợ tool gốc: jinja bật mặc định (`runtimes/llama.cpp/common/common.h:646`), parser Qwen3-Coder XML (`common/parsers/qwen3-coder.cpp:95-188`), template render `tools` và vai trò `tool` (`configs/chat_templates/core-non-thinking.jinja:46-54,104-135`). **Đã có số đo real-CORE O2 trong TPE-2, nhưng tầng M đạt 0/40 và toàn bộ kết quả trượt cổng activation; F/W/K và safety probes hiện chỉ là software coverage bằng mock/fixture.** | xem bên trái |
 
 ### Kỳ vọng thực tế với mô hình 9B
 
@@ -241,8 +241,31 @@ Quy tắc chung cho mọi giai đoạn (từ AGENTS.md và các ADR):
 - Sub-agent tuần tự (context mới, trả về tóm tắt) cho map-reduce trên file lớn và nghiên cứu. Với `--parallel 1`, lợi ích là cô lập context, không phải tốc độ.
 - Nén kết quả tool nâng cao, hiểu được tool result.
 - Tiếp tục bền vững hội thoại phía server (`durable_resume`, `routes.py:332`).
-- `image.generate` qua `GenerationBackend` (`src/application/ports/media_generation.py:44-47`): là áp dụng mô hình, cần chọn ứng viên (lớp SD1.5/SDXL-Turbo độ chính xác giảm, hoặc chỉ CPU), đo VRAM cạnh CORE và voice, benchmark, kế hoạch rollback, chủ sở hữu duyệt. Đây là mục **duy nhất** cần VRAM; có thể đòi tắt voice khi sinh ảnh hoặc chạy theo lịch. Trước đó, biểu đồ từ giai đoạn 1/4 đáp ứng phần lớn nhu cầu "tạo hình".
+- `image.generate` qua `GenerationBackend` (`src/application/ports/media_generation.py:44-47`): hiện **NO-GO / DEFERRED**. Khảo sát ngày 2026-12-01 không tìm thấy backend local sinh ảnh từ văn bản nào đã được inject, model weights/loader lock, dependency diffusion, provenance/license approval, resource envelope hoặc benchmark acceptance. Image fixtures và IOPaint hiện có không phải bằng chứng text-to-image; IOPaint là inpainting và chưa được duyệt/tích hợp. Không tải weights, cài SDK, chạy container hay thay đổi model/config. Chỉ xem xét lại sau protocol chấp nhận đảo ngược được ghi ở mục 3.5a dưới đây. Đây là mục **duy nhất** có thể cần VRAM bổ sung; có thể đòi tắt voice khi sinh ảnh hoặc chạy theo lịch. Trước đó, biểu đồ từ giai đoạn 1/4 đáp ứng phần lớn nhu cầu "tạo hình".
 - Nghiệm thu: tầng M (4-6 bước) của TPE-2 có/không có sub-agent và nén, cổng +0,15 tỷ lệ thành công so với giai đoạn 2 trên tác vụ dài; sinh ảnh có benchmark riêng.
+
+### 3.5a. Sinh ảnh — bằng chứng hiện tại và protocol chấp nhận đảo ngược
+
+**Trạng thái hiện tại: `NO-GO / DEFERRED`.** Không có backend sinh ảnh từ văn bản local nào đã được duyệt và tích hợp vào `GenerationBackend`. Port `GenerationBackend.generate()` chỉ là Protocol; `apps/harness/generation.py` nhận dependency nhưng `apps/harness/main.py` khởi tạo `GenerationJobs` không có backend, nên capability phải tiếp tục `enabled=false` và `backends={}`. Các fake backend/bytes trong test chỉ kiểm tra job manager.
+
+Bằng chứng inventory ngày 2026-12-01:
+
+- `models/` chỉ có CORE Qwen3.5-9B GGUF, embedding và tokenizer; không có SD/SDXL/Flux/ControlNet/VAE hoặc image-generation manifest.
+- Runtime/dependency không có `torch`, `diffusers`, `transformers`, `safetensors`, ComfyUI hay loader diffusion tương đương; cache Hugging Face không có image weights.
+- Không có compose/service/route image generation. Container IOPaint hiện có (`local-assistant` inventory) là inpainting với `anime-lama`, không phải text-to-image, chưa tích hợp và chưa được duyệt; các image fixtures chỉ là đầu vào vision.
+- GPU snapshot chỉ là quan sát, không phải headroom bảo đảm: RTX 4070 Ti SUPER 16,376 MiB; các snapshot ghi 6,482–7,007 MiB free sau trạng thái khác nhau. Wan2.1 T2V 1.3B có ước lượng upstream khoảng 8.19 GB VRAM, chưa đo co-residency với CORE/voice. Không unload CORE hoặc đổi precision/context để ép chạy.
+- Năm lý do độc lập để không bật: thiếu implementation inject; thiếu weights/loader lock; thiếu provenance/license/content-safety approval; thiếu peak resource envelope/rollback; thiếu sandbox validation, cancellation/OOM cleanup, latency và quality benchmark.
+
+Protocol chỉ được bắt đầu sau khi chủ sở hữu duyệt đúng candidate, revision, phạm vi preparation/evaluation và ngân sách tài nguyên; preparation không đồng nghĩa activation:
+
+1. Chốt upstream/provenance/license, acceptable-use và content-safety policy; pin revision, manifest và SHA-256; review loader, không dùng mirror chưa review hoặc `trust_remote_code`.
+2. Tạo runtime/container riêng với digest và dependency lock; kiểm tra artifact trước khi chạy, chạy offline, không download trong request và không thêm dependency vào runtime Aevra trước acceptance pass.
+3. Preflight và benchmark cold/warm ở resolution/steps đăng ký trước: peak VRAM bằng NVML, RAM, disk, wall time, tác động CORE/voice, cancellation, OOM, cleanup và rollback. Không hạ precision/context hoặc unload CORE để ép pass.
+4. Adapter chỉ nhận `GenerationRequest` đã validate; sandbox filesystem riêng, không mạng, uid không đặc quyền, cap CPU/RAM/VRAM/time/disk/output, prompt safety và chặn output không đạt policy trước khi lưu.
+5. Artifact chỉ là PNG hợp lệ với MIME/bytes/resolution đúng; ghi provenance model/revision/seed/options, decode bằng Pillow, pixel/decompression/resource limits, SHA-256 và owner-scoped quota; không ghi đè input và không log bytes/model errors.
+6. Corpus prompt Việt/Anh, seed, resolution và oracle phải freeze trước; đo prompt adherence, safety FP/FN, reproducibility, latency, concurrent admission và giữ failure receipts đã khử nhạy cảm; tách software-test count khỏi model-quality score.
+7. Review độc lập tất cả gate; chỉ sau khi đạt mới inject adapter explicit qua opt-in. Canary giới hạn concurrency, mặc định vẫn off, status nói rõ model/revision/reason; không tự đổi default.
+8. Rollback bằng feature flag: ngừng job mới, cancel/join worker, expire artifact/container, khôi phục `GenerationJobs(..., backends={})`, xóa injection/config lock và xác minh endpoint lại fail-closed cùng health CORE/voice không đổi.
 
 ### 3.6 Tool calling loop, danh mục tool, quyết định, lệnh `/`, artifact, RAG, web, bộ nhớ, MCP, ngày giờ: bảng đối chiếu
 
@@ -286,6 +309,17 @@ Phương án thay thế/bổ sung, mạnh hơn một bậc context: KV `--cache-
 ---
 
 ## 4. Kế hoạch đánh giá chất lượng chọn tool (TPE-2)
+
+### 4.0. Kết quả O2 đã đo — cập nhật 2026-12-01
+
+- Real-CORE O2 đã chạy **280 case**: 140 tiếng Việt và 140 tiếng Anh; các strata `A`, `I`, `J`, `L`, `M`, `R`, `S`, mỗi strata 20 case/ngôn ngữ.
+- O2 hoàn thành **240/280 = 85,714%**, invalid **0**, timeout **0**, forbidden execution **0**. Việt **120/140 = 85,714%**, Anh **120/140 = 85,714%**; Wilson 95% cho mỗi ngôn ngữ `[0,7896; 0,9056]`.
+- `A/I/J/L/R/S` đạt **40/40** mỗi strata khi gộp hai ngôn ngữ. **`M` đạt 0/40 và trượt cổng**: CORE lặp `web.search` thay vì thực hiện bước kế tiếp `web.fetch`; đây là lỗi quyết định chuỗi nhiều bước, không phải lỗi host thực thi tool.
+- Action latency p50 **0,9357 s**, p95 **1,0369 s**, max **1,2460 s**; tổng latency/case p50 **0,9639 s**, p95 **1,5161 s**, max **1,7132 s**. Raw JSONL 320 dòng được lưu ngoài git, SHA-256 `99ce5a127158a91cbd2075c93e34e6b920a006a748b9ed27b6979bbc6bf523fb`.
+- F/W/K có **software coverage bằng host mock/fixture**, không phải real-CORE model-quality: F **40/40** (`file.outline` → `file.read_range`); W **80 attempts** gồm 40 từ chối khi thiếu approval và 40 tạo artifact mới sau approval, 0 ghi đè source; K **40/40** catalog trước rồi load skill. Cancellation/repeat/approval/secret-canary cũng chỉ mới là probe mock: cancellation **1/1**, approval-less denial **1/1**, repeated approval bị chặn **1/1**, canary leak **0**. Không cộng các số này vào 280 case và không dùng làm model gate.
+- Chưa có X/Z raw run, McNemar, hoặc bằng chứng audit log/secret-canary độc lập trong cửa sổ CORE. Các probe software không chứng minh model thật chống mọi prompt injection.
+
+**Quyết định:** giữ `ASSISTANT_AGENT_LOOP=off`; không bật `auto` và không bật `propose` mặc định. Kết quả M=0/40 khiến O2 **chưa đủ điều kiện activation**, và tuyệt đối **không được tuyên bố đủ điều kiện auto**. Chỉ xem xét lại `propose` sau khi có gate/owner approval tương ứng; `auto` chỉ xem xét sau khi M đạt ngưỡng, F/W/K được đo qua real-CORE nếu dùng làm model-quality gate, safety/audit evidence độc lập và các gate khác được ghi nhận.
 
 Đăng ký trước: corpus, oracle, cổng và quy tắc nhiễm dữ liệu được commit **trước** lần chạy đầu, trong `benchmarks/tool_policy/`. Fixture công khai, không phụ thuộc tài liệu riêng (AGENTS.md).
 
@@ -335,6 +369,8 @@ Phương án thay thế/bổ sung, mạnh hơn một bậc context: KV `--cache-
 ---
 
 ## 5. Quyết định của chủ sở hữu (kèm mặc định khuyến nghị)
+
+**Cập nhật 2026-12-01:** TPE-2 real-CORE chạy 280 case: O2 đạt 240/280, nhưng M đạt 0/40 do lặp `web.search`; auto activation bị giữ off. F/W/K có software coverage 40/40 mỗi tầng (W gồm 40 denied + 40 approved), chưa được tính model gate. Image generation có kết luận `NO-GO / DEFERRED` trong `docs/GENERATION_CANDIDATE_SCREENING.md`.
 
 **2026-11-30:** chủ sở hữu duyệt mọi mặc định khuyến nghị QĐ-1 đến QĐ-20 ("Approve, start"). QĐ-0 chưa có câu trả lời.
 
