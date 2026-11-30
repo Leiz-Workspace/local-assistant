@@ -6783,3 +6783,38 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Ruff clean.
   - Live on the restarted core stack: the answer "Hôm nay là 30/11/2026 (thứ Hai), và bây giờ là 17:12." was correct; the reasoning block stayed open after streaming; the `/` menu showed `/file`, `/system`, `/preset …` and `/time`; `/status` reasons appeared; preset Balanced ran at 74 token/s.
 - **Next:** phase 1, explicit `/search`, `/fetch` and `/read` tools, DOCX/XLSX artifacts and `.docx` editing.
+
+## 2026-11-30 — Phase 1: explicit chat tools, artifact store and document creation (branch feat/aevra-phase1-tools)
+
+- **Owner request:** "Start phase 1" of [AEVRA_AGENT_CAPABILITY_PLAN.md](../docs/AEVRA_AGENT_CAPABILITY_PLAN.md) §3.1; the defaults were already approved.
+- **Design:** [ADR-202](../docs/ADR/202-chat-tools-and-artifact-store.md).
+- **Implementation:** six slices, one agent each.
+  - A disk artifact and file store under the harness state dir, with routes `/api/v1/harness/artifacts…`.
+  - Persistent skills.
+  - docx, xlsx, pptx, csv and md attachments.
+  - `apps/harness/chat_tools.py`, the explicit tool runner: `/search`, `/fetch`, `/time`, `/calc`, `/read`.
+  - Creation tools `/docx`, `/xlsx`, `/md`, `/csv`, `/convert`. The model writes a typed JSON plan at `harness_structured`, and sandboxed bwrap workers build and verify the files.
+  - `/edit-docx`, which always writes a new artifact.
+  - Tool cards, file chips, a preview panel, the slash menu and pre-router suggestion chips.
+  - Electron artifact downloads and "Mở bằng ứng dụng".
+  - CLI `assets` and tool commands.
+- **Review:** two lenses and a verifier. 20 findings: 17 confirmed and fixed with tests, 2 refuted, and 1 that only concerned the dev log.
+- **Validation:**
+  - `PYTHONHASHSEED=0 uv run --no-sync python -m pytest tests benchmarks/tests --ignore=tests/integration -q -n 4`: 9640 passed, 23 skipped.
+  - `node --test`: 244 passed.
+  - Ruff clean on 59 files.
+- **Live on the core stack (real CORE):**
+  - `/docx` built a heading, bullets and a table; LibreOffice converts it to PDF.
+  - `/edit-docx` changed the title into a new file and left the original untouched.
+  - `/read` of PDF page 2 was correct.
+  - `/md` in the web showed a tool card, Tải về and Xem trước chips, and the artifact was stored.
+  - `/xlsx` built the file, but the plan put `SUM` in the label and text columns. This is a model-plan quality issue and the §3.1 quality panel has not been run.
+- **Blocked outside the code:**
+  - `/search` fails: the SearXNG instance enables only Brave (D47), whose results now carry host-less `http:///go/v1/…` links that the adapter rejects. Brave is also rate-limiting.
+  - `/fetch` gets 403 from Wikimedia. With http/1.1 ALPN, Wikimedia requires a User-Agent with contact information. Other sites work.
+- **Owner decisions pending:**
+  - the search provider fix;
+  - the fetch User-Agent contact;
+  - whether to keep uploads by default (`ASSISTANT_KEEP_UPLOADS`, on now);
+  - runtime python-docx/openpyxl for packaged builds;
+  - widening the docx edit contract for real Word files (phase 4).

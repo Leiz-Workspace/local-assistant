@@ -1,5 +1,7 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
 import { DEFAULT_PRESET } from "./preferences.js";
+import { keptFileId } from "./limits.js";
+import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
 
 const DB_NAME = "aevra";
 const VERSION = 1;
@@ -181,7 +183,8 @@ const isAmount = (value) => Number.isFinite(value) && value >= 0 && value <= 1e1
 
 function validAttachment(item) {
   return item && isText(item.name, 256) && item.name.length > 0 && isText(item.content, 65536) && item.content.length > 0
-    && (item.size === undefined || isCount(item.size));
+    && (item.size === undefined || isCount(item.size))
+    && (item.fileId === undefined || item.fileId === null || keptFileId(item.fileId) !== null);
 }
 
 function validSkill(skill) {
@@ -202,6 +205,8 @@ function validMessage(message, convId) {
     && isTime(message.createdAt) && STATUSES.has(message.status)
     && (message.attachments === undefined || (Array.isArray(message.attachments) && message.attachments.length <= 4 && message.attachments.every(validAttachment)))
     && validSkill(message.skill)
+    && (message.tools === undefined || (Array.isArray(message.tools) && message.tools.length <= MAX_TOOLS_PER_MESSAGE))
+    && (message.artifacts === undefined || (Array.isArray(message.artifacts) && message.artifacts.length <= MAX_ARTIFACTS_PER_MESSAGE))
     && (message.error === undefined || message.error === null || (typeof message.error === "string" && ERROR_CODE.test(message.error)))
     && (message.edited === undefined || typeof message.edited === "boolean")
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
@@ -277,12 +282,15 @@ export async function importConversations(data) {
       content: message.content,
       reasoning: message.reasoning || "",
       status: message.status === "streaming" ? "stopped" : message.status,
-      attachments: message.attachments?.map((file) => ({ name: file.name, content: file.content, size: file.size ?? file.content.length })),
+      attachments: message.attachments?.map((file) => ({ name: file.name, content: file.content, size: file.size ?? file.content.length, ...(keptFileId(file.fileId) ? { fileId: keptFileId(file.fileId) } : {}) })),
       skill: message.skill ? { installation_id: message.skill.installation_id, workspace_id: message.skill.workspace_id, label: message.skill.label || "" } : null,
       ...(message.error ? { error: message.error } : {}),
       ...(message.edited ? { edited: true } : {}),
       ...(message.omitted ? { omitted: message.omitted } : {}),
       ...(message.duplicates ? { duplicates: message.duplicates } : {}),
+      // Tool records and artifact rows are re-validated field by field; malformed entries are dropped.
+      ...(message.role === "assistant" && message.tools?.length ? { tools: message.tools.map((record) => normalizeTool(record?.state === "running" ? { ...record, state: "failed", code: "tool_cancelled" } : record)).filter(Boolean) } : {}),
+      ...(message.role === "assistant" && message.artifacts?.length ? { artifacts: message.artifacts.map(normalizeArtifact).filter(Boolean) } : {}),
       ...(message.usage ? { usage: pick(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"]) } : {}),
       ...(message.timing ? { timing: pick(message.timing, ["totalMs", "firstTokenMs", "generationMs"]) } : {}),
       ...(message.context ? { context: pick(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]) } : {}),

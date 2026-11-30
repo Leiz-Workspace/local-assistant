@@ -356,7 +356,9 @@ def test_prefix_budget_edges_are_accepted():
     "arguments",
     [
         ["52428800"],
-        ["52428800", "65536", "1"],
+        ["52428800", "65536", "1", "1"],
+        ["52428800", "65536", "0"],
+        ["52428800", "65536", "1001"],
         ["abc", "65536"],
         ["52428800", "-1"],
         ["52428800", "0"],
@@ -415,3 +417,93 @@ def test_prefix_protocol_accepts_a_consistent_stop():
     assert module.validate_prefix(prefix_payload([5, 6], 9), 10)[1] == 9
     assert module.validate_prefix(prefix_payload([5, 5], 2), 10)[1] == 2
     assert module.validate_prefix(prefix_payload([20], 1), 10)[1] == 1
+
+
+def run_range(data, first, budget, size=FIFTY_MIB):
+    """Run the production range extractor on a regular descriptor holding data."""
+    with tempfile.TemporaryFile() as source:
+        source.write(data)
+        source.seek(0)
+        result = module.extract_pdf_range(
+            source, max_file_bytes=size, first=first, text_budget=budget
+        )
+        assert source.tell() == 0
+        return result
+
+
+def test_range_starts_at_the_requested_page():
+    """A range from page 2 returns pages 2 and 3 exactly as the full extractor reads them."""
+    pages, count = run_range(GOLDEN.read_bytes(), 2, 64 * 1024)
+    assert count == 3 and pages == run_bytes(GOLDEN.read_bytes())[1:]
+    assert run_range(GOLDEN.read_bytes(), 1, 64 * 1024) == run_prefix(
+        GOLDEN.read_bytes(), 64 * 1024
+    )
+
+
+def test_range_past_the_end_returns_no_pages_and_the_count():
+    """A first page after the last one is not an error of the worker; the caller reports it."""
+    assert run_range(GOLDEN.read_bytes(), 4, 1024) == ([], 3)
+
+
+def test_range_reads_deep_pages_of_a_document_whose_whole_text_is_refused():
+    """Pages before the range are not parsed for text, so page 9 of a 1.1 MB text PDF is readable."""
+    data = text_pages_pdf(10, 110000)
+    pages, count = run_range(data, 9, 64 * 1024)
+    assert count == 10 and [page["page_number"] for page in pages] == [9]
+    assert len(pages[0]["text"]) == 110000
+
+
+@pytest.mark.parametrize("first", [0, -1, True, 1001, "2", 1.0])
+def test_range_options_are_checked_before_any_sandbox(monkeypatch, first):
+    """A mistyped or out-of-range first page never reaches the worker."""
+
+    def never(*args, **kwargs):
+        """Fail if a sandbox would start."""
+        raise AssertionError("sandbox started")
+
+    monkeypatch.setattr(module, "run_sandbox", never)
+    with tempfile.TemporaryFile() as source:
+        source.write(b"%PDF-1.4")
+        with pytest.raises(StoragePolicyError, match="extraction_unavailable"):
+            module.extract_pdf_range(
+                source, max_file_bytes=FIFTY_MIB, first=first, text_budget=1024
+            )
+
+
+def range_payload(first, sizes, count):
+    """Build a range reply with one page per entry of sizes, numbered from first."""
+    return {
+        "extractor": EXTRACTOR_VERSION,
+        "pages": [
+            {"page_number": first + offset, "text": "a" * size}
+            for offset, size in enumerate(sizes)
+        ],
+        "page_count": count,
+    }
+
+
+@pytest.mark.parametrize(
+    ("payload", "first", "budget"),
+    [
+        (range_payload(1, [1], 3), 2, 10),
+        (range_payload(2, [], 3), 2, 10),
+        (range_payload(4, [1], 3), 4, 10),
+        (range_payload(2, [1, 1, 1], 3), 2, 10),
+        (range_payload(2, [1], 3), 2, 10),
+        (range_payload(2, [6, 6], 3), 2, 5),
+        (range_payload(2, [1], 0), 2, 10),
+        ({**range_payload(2, [1, 1], 3), "extra": 1}, 2, 10),
+        ({**range_payload(2, [1, 1], 3), "extractor": "wrong"}, 2, 10),
+    ],
+)
+def test_range_protocol_rejects_inconsistent_replies(payload, first, budget):
+    """Wrong numbering, pages past the end, an early stop under budget or a run past it are refused."""
+    with pytest.raises(StoragePolicyError, match="extraction_unavailable"):
+        module.validate_range(payload, first, budget)
+
+
+def test_range_protocol_accepts_a_consistent_stop():
+    """Stopping one page past the budget, at the last page, or empty past the end is expected."""
+    assert module.validate_range(range_payload(2, [5, 6], 9), 2, 10)[1] == 9
+    assert module.validate_range(range_payload(2, [1, 1], 3), 2, 10)[1] == 3
+    assert module.validate_range(range_payload(4, [], 3), 4, 10) == ([], 3)

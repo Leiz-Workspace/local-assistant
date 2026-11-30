@@ -1,6 +1,8 @@
-const { app, BrowserWindow, session } = require("electron");
+const { app, BrowserWindow, ipcMain, session, shell } = require("electron");
+const fs = require("node:fs");
 const { request } = require("node:http");
 const path = require("node:path");
+const { OPEN_CHANNEL, createDownloads } = require("./downloads.cjs");
 const { installPermissions } = require("./permissions.cjs");
 
 function webOrigin(value) {
@@ -83,12 +85,13 @@ function createWindow() {
   // Only clipboard writes and audio-only capture (dictation) from the Aevra origin are granted; camera,
   // screen capture and every other permission stay denied (ADR-201 S5).
   installPermissions(session.defaultSession, origin);
-  // Downloads are limited to conversation exports (same-origin blobs) and generation artifacts; Electron shows a save dialog.
-  session.defaultSession.on("will-download", (event, item) => {
-    const url = item.getURL();
-    const allowed = url.startsWith(`blob:${origin}/`) || url.startsWith(`${origin}/api/v1/harness/generations/`);
-    if (!allowed) event.preventDefault();
-  });
+  // Downloads are limited to same-origin blobs (exports, Tải về), generation artifacts and stored artifact
+  // contents (downloads.cjs); Electron shows a save dialog unless the page asked to open the artifact.
+  // "Mở bằng ứng dụng" saves a private copy under userData and hands it to the desktop's default application.
+  const downloads = createDownloads({ origin, shell, fs, path, directory: path.join(app.getPath("userData"), "opened-artifacts") });
+  downloads.sweep();
+  session.defaultSession.on("will-download", (event, item) => downloads.onWillDownload(event, item));
+  ipcMain.handle(OPEN_CHANNEL, (event, id) => downloads.openArtifact(event, id));
   connect(window).catch((error) => console.error("aevra_desktop_connect_failed", error.message));
 }
 

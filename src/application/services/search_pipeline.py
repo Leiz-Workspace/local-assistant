@@ -218,6 +218,46 @@ class SearchPipeline:
         self.admission = asyncio.Lock()
         logger.info("search_pipeline_constructed configured=%s", provider is not None)
 
+    async def sources(self, query):
+        """Make one provider call and return validated snippets without any CORE call.
+
+        Host-run chat tools (ADR-202) put these snippets into the single chat completion as
+        untrusted evidence, so the search answer is not generated twice.
+        """
+        validate_query(query)
+        if self.provider is None:
+            raise SearchPipelineError("search_provider_unconfigured")
+        if self.admission.locked():
+            raise SearchPipelineError("search_busy")
+        async with self.admission:
+            logger.info("search_sources_started")
+            try:
+                async with asyncio.timeout(SEARCH_SECONDS):
+                    batch = await self.provider.search(
+                        query=query, max_results=MAX_RESULTS
+                    )
+                hits = validate_batch(batch, self.provider_id)
+            except asyncio.CancelledError:
+                logger.info("search_sources_cancelled")
+                raise
+            except TimeoutError:
+                logger.info("search_sources_timeout")
+                raise SearchPipelineError("search_provider_timeout") from None
+            except SearchPipelineError:
+                logger.info("search_sources_rejected")
+                raise
+            except Exception:
+                logger.info("search_sources_failed")
+                raise SearchPipelineError("search_provider_failed") from None
+        logger.info("search_sources_completed count=%d", len(hits))
+        return dict(
+            status="sources" if hits else "no_sources",
+            hits=hits,
+            evidence_kind="provider_snippet_not_fetched",
+            content_trust="untrusted",
+            semantic_validation=False,
+        )
+
     async def run(self, query):
         """Make at most one provider and CORE call, releasing admission after awaited cleanup."""
         validate_query(query)

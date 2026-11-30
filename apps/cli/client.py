@@ -9,7 +9,7 @@ import secrets
 import stat
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -20,7 +20,10 @@ ERROR_BODY_LIMIT = 16384
 RESPONSE_LIMIT = 524288
 ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # Codes the client raises itself for transport failures; a server cannot claim them.
-LOCAL_CODES = frozenset({"server_unavailable", "invalid_server_response"})
+LOCAL_CODES = frozenset(
+    {"server_unavailable", "invalid_server_response", "artifact_integrity_failed"}
+)
+EXIT_CATEGORIES = {401: 3, 403: 4, 404: 6, 409: 5, 422: 2, 429: 7, 503: 6}
 
 
 def initialize_auth(token_path, auth_path):
@@ -70,9 +73,14 @@ def initialize_auth(token_path, auth_path):
 class ClientError(Exception):
     """Carry a redacted error code and stable CLI exit category."""
 
-    def __init__(self, code, exit_code=1, reason=None):
-        """Expose only a finite public diagnostic instead of arbitrary HTTP response bodies."""
+    def __init__(self, code, exit_code=1, reason=None, artifacts=()):
+        """Expose only a finite public diagnostic instead of arbitrary HTTP response bodies.
+
+        ``artifacts`` lists files a tool stored before the request failed (id, name, size), and
+        ``output`` may carry the answer that was already received, for the caller to print.
+        """
         self.code, self.exit_code, self.reason = code, exit_code, reason
+        self.artifacts, self.output = tuple(artifacts), None
         super().__init__(code)
 
 
@@ -126,10 +134,15 @@ def save_token(path, value):
 
 def server_code(response):
     """Return the finite error code of a small JSON error body, or None when it has no allowlisted code."""
-    if len(response.content) > ERROR_BODY_LIMIT:
+    return body_code(response.content)
+
+
+def body_code(raw):
+    """Return the allowlisted error code of a small JSON error body given as bytes, or None."""
+    if len(raw) > ERROR_BODY_LIMIT:
         return None
     try:
-        body = json.loads(response.content)
+        body = json.loads(raw)
     except (ValueError, UnicodeError, RecursionError):
         return None
     if not isinstance(body, dict):
@@ -141,6 +154,31 @@ def server_code(response):
                 return None
             return code
     return None
+
+
+def body_artifacts(raw):
+    """Return the (id, name, size) of artifacts a failed /chat reply still reports, validated."""
+    if len(raw) > ERROR_BODY_LIMIT:
+        return ()
+    try:
+        detail = json.loads(raw).get("detail")
+    except (ValueError, UnicodeError, RecursionError, AttributeError):
+        return ()
+    rows = detail.get("artifacts") if isinstance(detail, dict) else None
+    if not isinstance(rows, list):
+        return ()
+    kept = []
+    for row in rows[:8]:
+        if not isinstance(row, dict):
+            continue
+        try:
+            identifier = str(UUID(str(row.get("id"))))
+        except ValueError:
+            continue
+        name, size = row.get("name"), row.get("size")
+        if isinstance(name, str) and 0 < len(name) <= 255 and type(size) is int:
+            kept.append(dict(id=identifier, name=name, size=size))
+    return tuple(kept)
 
 
 class ApiClient:
@@ -161,6 +199,15 @@ class ApiClient:
             raise ClientError("direct_loopback_url_required", 2)
         self.url, self.token, self.transport = url.rstrip("/"), token, transport
 
+    def headers(self, extra=None):
+        """Return request headers with the bearer credential; callers may never set it themselves."""
+        extra = dict(extra or {})
+        if any(name.lower() == "authorization" for name in extra):
+            raise ClientError("invalid_request_headers", 2)
+        if self.token is not None:
+            extra["Authorization"] = "Bearer " + validate_token(self.token)
+        return extra
+
     def request(
         self,
         method,
@@ -177,12 +224,7 @@ class ApiClient:
         A raw ``content`` body replaces the JSON payload; ``headers`` may set its media type and
         operation headers but never the credential.
         """
-        extra = dict(headers or {})
-        if any(name.lower() == "authorization" for name in extra):
-            raise ClientError("invalid_request_headers", 2)
-        headers = {"Content-Type": "application/json", **extra}
-        if self.token is not None:
-            headers["Authorization"] = "Bearer " + validate_token(self.token)
+        headers = self.headers({"Content-Type": "application/json", **(headers or {})})
         try:
             with httpx.Client(
                 base_url=self.url,
@@ -199,11 +241,10 @@ class ApiClient:
         except httpx.HTTPError:
             raise ClientError("server_unavailable", 6) from None
         if response.status_code >= 300:
-            category = {401: 3, 403: 4, 404: 6, 409: 5, 422: 2, 429: 7, 503: 6}.get(
-                response.status_code, 1
-            )
             raise ClientError(
-                server_code(response) or f"http_{response.status_code}", category
+                server_code(response) or f"http_{response.status_code}",
+                EXIT_CATEGORIES.get(response.status_code, 1),
+                artifacts=body_artifacts(response.content),
             )
         try:
             if len(response.content) > limit:
@@ -211,3 +252,47 @@ class ApiClient:
             return response.json()
         except ValueError:
             raise ClientError("invalid_server_response", 6) from None
+
+    def download(self, path, sink, *, limit, timeout=300):
+        """Stream a binary GET body into sink within limit bytes; return its sha256 hex and size.
+
+        The body never sits in memory as a whole; a declared or actual size above the limit stops
+        the transfer with ``artifact_integrity_failed``.
+        """
+        digest, size = hashlib.sha256(), 0
+        try:
+            with (
+                httpx.Client(
+                    base_url=self.url,
+                    headers=self.headers(),
+                    timeout=timeout,
+                    trust_env=False,
+                    follow_redirects=False,
+                    transport=self.transport,
+                ) as client,
+                client.stream("GET", path) as response,
+            ):
+                if response.status_code >= 300:
+                    raw = b""
+                    for chunk in response.iter_bytes():
+                        raw += chunk
+                        if len(raw) > ERROR_BODY_LIMIT:
+                            break
+                    raise ClientError(
+                        body_code(raw) or f"http_{response.status_code}",
+                        EXIT_CATEGORIES.get(response.status_code, 1),
+                    )
+                declared = response.headers.get("content-length")
+                if declared is not None and (
+                    not declared.isdigit() or int(declared) > limit
+                ):
+                    raise ClientError("artifact_integrity_failed", 6)
+                for chunk in response.iter_bytes():
+                    size += len(chunk)
+                    if size > limit:
+                        raise ClientError("artifact_integrity_failed", 6)
+                    digest.update(chunk)
+                    sink.write(chunk)
+        except httpx.HTTPError:
+            raise ClientError("server_unavailable", 6) from None
+        return digest.hexdigest(), size

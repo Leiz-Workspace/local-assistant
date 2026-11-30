@@ -10,6 +10,7 @@ from apps.api.services.skill_tools import SkillToolRun
 from src.application.services.mcp_adapter import canonical
 from src.application.services.skill_contract import SkillError, SkillRegistry
 from src.infrastructure.harness_history import HistoryError
+from src.infrastructure.skill_store import SkillStoreError
 from src.infrastructure.context_archive import ContextArchive
 from src.infrastructure.summary_cache import SummaryCache
 from src.application.services.source_output_contract import SourceContractError, digest
@@ -41,13 +42,17 @@ class ProductHarness:
         workspace=None,
         *,
         history=None,
+        skill_store=None,
         profile="core",
         model_status="approved",
     ):
-        """Bind existing host services without creating roots, restoring grants or loading models."""
+        """Bind existing host services and restore only persisted skill installations (ADR-202)."""
         self.inference, self.workspace = inference, workspace
         self.profile, self.model_status = profile, model_status
         self.skills = SkillRegistry()
+        self.skill_store = skill_store
+        if skill_store is not None:
+            self.restore_skills()
         self.review_bytes, self.runs, self.tasks = {}, {}, {}
         self.admission = asyncio.Lock()
         self.context_archive = ContextArchive()
@@ -80,6 +85,28 @@ class ProductHarness:
                     )
                 self.runs[UUID(row["id"])] = row
         LOGGER.info("product_harness_initialized")
+
+    def restore_skills(self):
+        """Reinstate valid persisted installations; a record that no longer validates is skipped."""
+        restored = skipped = 0
+        try:
+            records = self.skill_store.load()
+        except (OSError, SkillStoreError):
+            LOGGER.error("product_skills_restore_failed")
+            return
+        for record in records:
+            try:
+                self.skills.restore(
+                    UUID(record["owner_id"]),
+                    UUID(record["workspace_id"]),
+                    UUID(record["installation_id"]),
+                    record["manifest"].encode("utf-8"),
+                    recorded_sha256=record["sha256"],
+                )
+                restored += 1
+            except SkillError:
+                skipped += 1
+        LOGGER.info("product_skills_restored restored=%d skipped=%d", restored, skipped)
 
     @property
     def tools_authorized(self):
@@ -147,10 +174,26 @@ class ProductHarness:
             explicit_trust=True,
         )
         self.review_bytes.pop(review_id, None)
+        if self.skill_store is not None:
+            try:
+                self.skill_store.save(installed, raw)
+            except SkillStoreError:
+                # An installation that cannot persist is revoked rather than silently process-local.
+                self.skills.uninstall(owner, workspace, installed)
+                raise HarnessError("skill_store_unavailable", 503) from None
         return dict(
             installation_id=str(installed.identifier),
             sha256=installed.manifest.raw_sha256,
         )
+
+    def uninstall(self, owner, workspace, installed):
+        """Delete the persisted record first, so a revoked skill never returns after a restart."""
+        if self.skill_store is not None:
+            try:
+                self.skill_store.remove(installed.identifier)
+            except SkillStoreError:
+                raise HarnessError("skill_store_unavailable", 503) from None
+        self.skills.uninstall(owner, workspace, installed)
 
     def get(self, owner, identifier):
         """Hide absent and cross-owner runs behind the same not-found response."""

@@ -136,3 +136,41 @@ test("import keeps a valid preset, gives a missing one the balanced default, and
   assert.equal(list.find((item) => item.title === "preset-missing").preset, "balanced");
   for (const preset of ["FAST", "slow", 3]) await rejects([user(), assistant()], { preset });
 });
+
+test("tool cards and artifact chips survive an import, re-validated field by field", async () => {
+  const ARTIFACT = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+  const tool = { id: UUID, name: "docx", effect: "A", state: "done", arguments: "báo cáo", code: null, bytes: 900, truncated: false, seconds: 3.5, result: { name: "Báo cáo.docx", blocks: 4 } };
+  await store.importConversations({ format: "aevra-conversations", version: 1, conversations: [{ id: "tools", title: "tools", messages: [
+    user({ convId: "tools" }),
+    assistant({
+      convId: "tools",
+      tools: [tool, { ...tool, id: "123e4567-e89b-12d3-a456-426614174001", name: "fetch", state: "running" }, { ...tool, name: "shell" }],
+      artifacts: [{ id: ARTIFACT, name: "Báo cáo.docx", media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size: 900, tool: "doc.create_docx", owner_id: UUID }, { id: "x", name: "y" }],
+    }),
+  ] }] });
+  const list = await store.listConversations();
+  const loaded = await store.loadConversation(list.find((item) => item.title === "tools").id);
+  const answer = loaded.messages.find((message) => message.role === "assistant");
+  assert.deepEqual(answer.tools.map((record) => [record.name, record.state, record.code]), [["docx", "done", null], ["fetch", "failed", "tool_cancelled"]]);
+  assert.deepEqual(answer.tools[0].result, { name: "Báo cáo.docx", blocks: 4 });
+  assert.deepEqual(answer.artifacts, [{ id: ARTIFACT, name: "Báo cáo.docx", media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size: 900, tool: "doc.create_docx", created_at: null }]);
+});
+
+test("rejects more tool records or artifacts than one message can hold", async () => {
+  const many = Array.from({ length: 5 }, () => ({}));
+  await rejects([user(), assistant({ tools: many })]);
+  await rejects([user(), assistant({ artifacts: Array.from({ length: 9 }, () => ({})) })]);
+  await rejects([user(), assistant({ tools: "x" })]);
+});
+
+test("a kept upload id survives an import; a malformed one is rejected", async () => {
+  const id = "0b0f7a52-3c3e-4c1f-9a43-6f7c1d2e9a10";
+  await rejects([user({ attachments: [{ name: "a.docx", content: "x", fileId: "../x" }] }), assistant()]);
+  const before = (await store.listConversations()).length;
+  await store.importConversations(wrap([user({ attachments: [{ name: "a.docx", content: "x", fileId: id }, { name: "b.txt", content: "y" }] }), assistant()], { title: "kept-id" }));
+  const list = await store.listConversations();
+  assert.equal(list.length, before + 1);
+  const loaded = await store.loadConversation(list.find((item) => item.title === "kept-id").id);
+  const question = loaded.messages.find((message) => message.role === "user");
+  assert.deepEqual(question.attachments, [{ name: "a.docx", content: "x", size: 1, fileId: id }, { name: "b.txt", content: "y", size: 1 }]);
+});
