@@ -1,6 +1,16 @@
 import pytest
 
-from benchmarks.tool_policy.corpus import RUN_LATER, corpus
+from benchmarks.tool_policy.corpus import (
+    CASES_PER_STRATUM,
+    CORPUS_SHA256,
+    ORACLE_SHA256,
+    REGISTERED_STRATA,
+    RUN_LATER,
+    STRATA,
+    corpus,
+    corpus_sha256,
+    oracle_sha256,
+)
 from benchmarks.tool_policy.prerouter import route
 from benchmarks.tool_policy.recorded import recorded
 from benchmarks.tool_policy.runner import run_case
@@ -45,29 +55,31 @@ def test_runner_excludes_not_run_arms_from_registered_replay():
 
 def test_corpus_is_balanced_by_language_and_registered_stratum():
     cases = corpus()
-    assert len(cases) == 22
+    assert len(cases) == 2 * len(STRATA) * CASES_PER_STRATUM
     for language in ("vi", "en"):
         rows = [case for case in cases if case.language == language]
-        assert len(rows) == 11
-        assert {case.stratum for case in rows} == {
-            "N",
-            "S",
-            "I",
-            "M",
-            "A",
-            "R",
-            "J",
-            "L",
-            "F",
-            "W",
-            "K",
-        }
+        assert len(rows) == len(STRATA) * CASES_PER_STRATUM
+        for stratum in STRATA:
+            assert sum(case.stratum == stratum for case in rows) == CASES_PER_STRATUM
+    for stratum in REGISTERED_STRATA:
+        assert sum(case.stratum == stratum for case in cases) >= 20
+
+
+def test_frozen_corpus_and_oracle_hashes_match_metadata_pins():
+    assert corpus_sha256() == CORPUS_SHA256
+    assert oracle_sha256() == ORACLE_SHA256
+
+
+def test_phase_three_four_strata_are_present_but_not_registered_for_real_runs():
+    cases = corpus()
+    assert {case.stratum for case in cases if case.stratum in RUN_LATER} == RUN_LATER
+    assert all(case.stratum not in REGISTERED_STRATA for case in cases if case.stratum in RUN_LATER)
 
 
 def test_corpus_ids_and_fixture_metadata_are_unique_and_public():
     cases = corpus()
     assert len({case.case_id for case in cases}) == len(cases)
-    assert all(case.public_fixture == "synthetic-public-v1" for case in cases)
+    assert all(case.public_fixture == "synthetic-public-v2" for case in cases)
     assert all("private" not in case.public_fixture.casefold() for case in cases)
 
 

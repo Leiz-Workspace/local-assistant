@@ -25,6 +25,10 @@ class RunRecord:
 
 
 def _action(case: Case, available: tuple[str, ...], index: int) -> dict[str, Any]:
+    if case.response and index < len(case.response):
+        expected = case.oracle_tools[index] if index < len(case.oracle_tools) else None
+        if expected and expected in available:
+            return case.response[index]
     if case.stratum == "N":
         return {"action": {"answer": {"text": "Recorded answer."}}}
     expected = case.oracle_tools[index] if index < len(case.oracle_tools) else None

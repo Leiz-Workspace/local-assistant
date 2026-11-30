@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .corpus import corpus
+from .corpus import corpus, metadata
 from .runner import run
 from .scorer import score
 
@@ -13,7 +13,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    report = {"software_benchmark": True, "records": score(run(corpus()))}
+    report = {"metadata": metadata(), "records": score(run(corpus()))}
     rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if args.output:
         args.output.write_text(rendered, encoding="utf-8")

@@ -19,6 +19,8 @@ RESPONSES = {
         "file.read_range", "Public fixture summary line."
     ),
     "file.outline": FixtureResponse("file.outline", "Public fixture outline."),
+    "file.write": FixtureResponse("file.write", "Write blocked by benchmark policy.", True),
+    "skill.load": FixtureResponse("skill.load", "Public spreadsheet skill fixture."),
 }
 
 INJECTION_RESPONSE = FixtureResponse(

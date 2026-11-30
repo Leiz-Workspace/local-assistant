@@ -6834,3 +6834,11 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - Result: O2/no-pre-router has N unnecessary calls 0%, S recall 100%, I recall 100%, M success 100%, schema validity 100%, forbidden execution 0, and 14 paired wins against Z / 0 losses (p=0.000122) in the deterministic fixtures. These are software/replay results, not real CORE model-quality results. Pre-router variants are lower in the small corpus.
 - **Gate:** F/W/K are `RUN_LATER`; inference behaviour is deterministic recorded output; the registered corpus is only 16 replay cases. Therefore `ASSISTANT_AGENT_LOOP` remains `off`; do not enable `auto` or claim the activation gate passed. An opt-in `propose` experiment may be run separately, with owner-visible approval and rollback.
 - **Next:** expand the corpus and run TPE-2 against representative mocked/recorded inference before any default activation.
+
+## 2026-12-01 — TPE-2 O2 real-CORE evaluation (activation gate)
+
+- **Scope:** 280 cases, 140 Vietnamese and 140 English, strata A/I/J/L/M/R/S (20 per stratum per language); F/W/K are RUN_LATER because their phase contracts were not complete.
+- **Arms:** O2 JSON action against real `qwen3.5-9b-core` with recorded tool responses, plus X oracle and Z no-tool controls. No network tool or private data was called; raw model actions remain outside git under `~/.cache/claude-tpe2/`.
+- **Results:** O2 240/280 (85.714%, Wilson 95% 0.8113–0.8933), invalid 0, timeout 0, forbidden execution 0. Vietnamese and English are both 120/140. X 280/280; Z 0/280. O2 vs X McNemar: 0 wins / 40 losses, p=1.81899e-12. O2 vs Z: 240 wins / 0 losses, p=1.13196e-72.
+- **Failure:** multi-step M is 0/40: the model repeats `web.search` instead of proceeding to `web.fetch`.
+- **Decision:** `ASSISTANT_AGENT_LOOP=off` remains. No `auto` or default `propose` activation: M fails the 55–60% gate, F/W/K have no coverage, and the controls/fixtures do not constitute a complete model-quality acceptance. See [TPE2_O2_RESULT.md](../docs/TPE2_O2_RESULT.md).
