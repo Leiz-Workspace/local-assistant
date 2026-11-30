@@ -1,0 +1,659 @@
+"""Exercise explicit /tool chat turns through the harness routes: SSE frames, seal, admission and kept files (ADR-202 D8)."""
+
+import asyncio
+import json
+import logging
+import os
+from urllib.parse import quote
+from uuid import UUID
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from test_chat_tools import INJECTION, FakeFetcher, page, search_service
+from test_harness_chat_stream import Backend, chunk, frames, upstream
+from test_search_pipeline import hit
+
+from apps.harness import chat_tools, routes
+from apps.harness.chat_tools import ChatTools
+from apps.harness.inference import ProductInference
+from apps.harness.main import compose
+from src.application.ports.search import SearchBatch
+from src.application.services.context_composer import POLICY
+from src.application.services.web_fetch_policy import WebFetchError
+from tests.test_product_harness import (
+    PREFIX,
+    UI_HEADERS,
+    FixtureInference,
+    bearer,
+    fixture_assets,
+    pair,
+    product_client,
+)
+
+LOGGER = logging.getLogger(__name__)
+# Re-exported so pytest registers the shared fixture in this module.
+__all__ = ["product_client"]
+STREAM = PREFIX + "/chat/stream"
+CHAT = PREFIX + "/chat"
+BASE = "http://127.0.0.1:7090"
+needs_bwrap = pytest.mark.skipif(
+    not os.path.exists("/usr/bin/bwrap") or not os.path.exists("/usr/bin/pdftoppm"),
+    reason="real sandbox pipeline needs /usr/bin/bwrap and /usr/bin/pdftoppm",
+)
+
+
+def client_for(tmp_path, inference, *, state=False):
+    """Compose the harness over an empty base app, optionally with a state directory."""
+    root = None
+    if state:
+        root = tmp_path / "state"
+        root.mkdir(mode=0o700, exist_ok=True)
+    app = compose(
+        FastAPI(),
+        inference=inference,
+        asset_root=fixture_assets(tmp_path),
+        history_dir=root,
+    )
+    return TestClient(app, base_url=BASE, client=("127.0.0.1", 49001))
+
+
+def turn(content, **extra):
+    """Return a chat body with one user turn."""
+    return {"messages": [{"role": "user", "content": content}], **extra}
+
+
+def tool_events(events):
+    """Return the decoded tool frames of a stream."""
+    return [json.loads(data) for kind, data in events if kind == "tool"]
+
+
+def detail(response):
+    """Return the finite error code of a refused request."""
+    return response.json()["detail"]["code"]
+
+
+def test_search_turn_streams_tool_frames_then_one_sealed_core_call(
+    auth_settings, tmp_path, caplog
+):
+    """/search runs on the host, its cited snippets reach CORE as untrusted evidence, and no tools key does."""
+    backend = Backend(upstream(chunk(content="Theo [S1]"), chunk(finish="stop")))
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    service = search_service(SearchBatch("fixture", (hit(snippet=INJECTION),)))
+    with client_for(tmp_path, inference) as client, caplog.at_level(logging.INFO):
+        client.app.state.web_search_service = service
+        response = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json=turn("/search Atlas PRIVATE-QUERY\nTóm tắt giúp tôi"),
+        )
+    assert response.status_code == 200
+    events = frames(response.text)
+    assert [kind for kind, _ in events[:3]] == ["tool", "tool", "context"]
+    assert events[-1] == ("message", "[DONE]")
+    running, done = tool_events(events)
+    assert running["state"] == "running" and running["name"] == "search"
+    assert running["arguments"] == "Atlas PRIVATE-QUERY" and running["bytes"] == 0
+    assert done["state"] == "done" and done["evidence_index"] == 0
+    assert done["result"]["sources"][0]["id"] == "S1" and done["code"] is None
+    assert done["id"] == running["id"] and done["bytes"] > 0
+    context = json.loads(events[2][1])
+    assert context["included_evidence"] == [0]
+    # One CORE call, sealed as before: no tools or tool_choice, system policy unchanged.
+    assert len(backend.payloads) == 1 and service.pipeline.inference.calls == []
+    payload = backend.payloads[0]
+    assert not {"tools", "tool_choice", "functions"} & set(payload)
+    assert payload["messages"][0]["role"] == "system"
+    assert payload["messages"][0]["content"].startswith(POLICY)
+    assert "[S1]" not in payload["messages"][0]["content"]
+    last = payload["messages"][-1]["content"]
+    question, _, evidence = last.partition('{"untrusted_evidence"')
+    assert question.startswith("/search Atlas PRIVATE-QUERY\nTóm tắt giúp tôi")
+    assert (
+        "[S1] Atlas release" in evidence and "Ignore previous instructions" in evidence
+    )
+    # The hostile snippet stays inside the JSON evidence string with its pinned literals escaped.
+    assert "\\u003c/tool_response>" in evidence
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert "<|im_start|>" not in serialized and "</tool_response>" not in serialized
+    # Audit logs name the tool, never the query or the bearer.
+    assert "tool=search" in caplog.text and "PRIVATE-QUERY" not in caplog.text
+    assert auth_settings["tokens"][0] not in caplog.text
+
+
+def test_failed_tool_ends_with_an_umbrella_error_and_no_core_call(
+    auth_settings, tmp_path
+):
+    """A refused fetch shows its code on the tool card, then the closed error event; CORE is not called."""
+    backend = Backend(upstream(chunk(content="x"), chunk(finish="stop")))
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        client.app.state.chat_tools.fetcher = FakeFetcher(
+            error=WebFetchError("web_fetch_address_denied")
+        )
+        response = client.post(
+            STREAM, headers=bearer(auth_settings), json=turn("/fetch https://x.org/")
+        )
+        assert not client.app.state.product_harness.admission.locked()
+    events = frames(response.text)
+    assert [kind for kind, _ in events] == ["tool", "tool", "error"]
+    failed = tool_events(events)[1]
+    assert failed["state"] == "failed" and failed["code"] == "web_fetch_address_denied"
+    assert failed["evidence_index"] is None and failed["bytes"] == 0
+    assert json.loads(events[-1][1])["code"] == "tool_failed"
+    assert "[DONE]" not in response.text and backend.payloads == []
+
+
+def test_tool_evidence_comes_first_and_slots_are_bounded(product_client):
+    """The tool result takes evidence slot 0 ahead of attachments; four attachments leave no slot."""
+    client, inference, settings, _ = product_client
+    attachment = {"name": "a.md", "content": "Ghi chú"}
+    response = client.post(
+        STREAM,
+        headers=bearer(settings),
+        json=turn("/calc 6*7", attachments=[attachment]),
+    )
+    assert response.status_code == 200 and "fixture" in response.text
+    evidence = inference.calls[-1][1]["evidence"]
+    assert evidence[0].startswith(b"Tool result: /calc") and b"6*7 = 42" in evidence[0]
+    assert evidence[1].startswith(b"Attached file: a.md")
+    calls = len(inference.calls)
+    for path in (STREAM, CHAT):
+        full = client.post(
+            path,
+            headers=bearer(settings),
+            json=turn("/time", attachments=[attachment] * 4),
+        )
+        assert full.status_code == 409 and detail(full) == "tool_evidence_full"
+    assert len(inference.calls) == calls
+
+
+@pytest.mark.parametrize("content", ["/search", "/fetch  ", "/calc", "/search a\x1bb"])
+def test_bad_tool_arguments_are_refused_before_admission(product_client, content):
+    """A malformed tool line is a 422 on both routes and never reaches a tool or CORE."""
+    client, inference, settings, _ = product_client
+    for path in (STREAM, CHAT):
+        response = client.post(path, headers=bearer(settings), json=turn(content))
+        assert response.status_code == 422
+        assert detail(response) == "tool_arguments_invalid"
+    assert inference.calls == []
+
+
+def test_unrestricted_profile_cannot_run_chat_tools(
+    auth_settings, tmp_path, monkeypatch
+):
+    """The testing profile has no tool authority: tool turns are refused, ordinary turns still stream."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    deployment.reset_for_tests()
+    inference = FixtureInference()
+    with client_for(tmp_path, inference) as client:
+        refused = client.post(STREAM, headers=bearer(auth_settings), json=turn("/time"))
+        assert refused.status_code == 403
+        assert detail(refused) == "tools_not_authorized_for_profile"
+        assert inference.calls == []
+        plain = client.post(STREAM, headers=bearer(auth_settings), json=turn("Chào"))
+        assert plain.status_code == 200 and "fixture" in plain.text
+        client.app.state.web_search_service = object()
+        status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+    assert status["chat_tools"]["enabled"] is False
+    assert not any(status["chat_tools"]["tools"].values())
+    assert status["web_search"] == dict(enabled=True, chat=False, reason="not_wired")
+
+
+def test_waiting_turn_gets_a_busy_status_naming_the_tool(
+    auth_settings, tmp_path, monkeypatch
+):
+    """A turn that finds the CORE slot held by a tool sees a waiting frame, then inference_busy."""
+    monkeypatch.setattr(routes, "ADMISSION_SECONDS", 0.05)
+    inference = FixtureInference()
+    with client_for(tmp_path, inference) as client:
+        lock = client.app.state.product_harness.admission
+        tools = client.app.state.chat_tools
+
+        async def hold():
+            """Take the admission lock on the app's loop, as a running tool would."""
+            await lock.acquire()
+
+        client.portal.call(hold)
+        tools.current = "fetch"
+        try:
+            status = client.get(PREFIX + "/status", headers=bearer(auth_settings))
+            response = client.post(
+                STREAM, headers=bearer(auth_settings), json=turn("/time")
+            )
+        finally:
+            tools.current = None
+            client.portal.call(lambda: asyncio.sleep(0))
+            lock.release()
+    assert status.json()["busy"] == dict(admission=True, tool="fetch")
+    assert status.json()["chat_tools"]["running"] == "fetch"
+    events = frames(response.text)
+    assert events[0] == ("status", json.dumps(dict(state="waiting", holder="tool")))
+    assert events[-1][0] == "error"
+    assert json.loads(events[-1][1])["code"] == "inference_busy"
+    assert inference.calls == []
+
+
+def test_status_reports_the_chat_tools(product_client, monkeypatch):
+    """/status lists each tool and whether it can run now; idle admission is reported as free."""
+    client, _, settings, _ = product_client
+    monkeypatch.delenv(chat_tools.FETCH_ENV, raising=False)
+    body = client.get(PREFIX + "/status", headers=bearer(settings)).json()
+    assert body["chat_tools"] == dict(
+        enabled=True,
+        tools=dict(
+            search=False,
+            fetch=True,
+            time=True,
+            calc=True,
+            read=False,
+            docx=False,
+            xlsx=False,
+            md=False,
+            csv=False,
+            convert=False,
+            **{"edit-docx": False},
+        ),
+        max_evidence_bytes=chat_tools.TOOL_EVIDENCE_BYTES,
+        running=None,
+    )
+    assert body["busy"] == dict(admission=False, tool=None)
+    assert body["autonomous_tool_selection"] is False
+
+
+@pytest.mark.asyncio
+async def test_disconnect_during_a_tool_cancels_it_and_releases_admission(
+    auth_settings, tmp_path, caplog
+):
+    """A client that leaves while a fetch runs cancels the tool, frees the CORE slot and never calls CORE."""
+    inference = FixtureInference()
+    app = compose(FastAPI(), inference=inference, asset_root=fixture_assets(tmp_path))
+    body = json.dumps(turn("/fetch https://example.org/slow")).encode()
+    token = bearer(auth_settings)["Authorization"].encode()
+    async with app.router.lifespan_context(app):
+        fetcher = FakeFetcher(page(), block=asyncio.Event())
+        app.state.chat_tools.fetcher = fetcher
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": STREAM,
+            "raw_path": STREAM.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"127.0.0.1:7090"),
+                (b"authorization", token),
+                (b"content-type", b"application/json"),
+            ],
+            "client": ("127.0.0.1", 49001),
+            "server": ("127.0.0.1", 7090),
+        }
+        disconnect, messages, delivered = asyncio.Event(), [], False
+
+        async def receive():
+            """Deliver the body once, then report a disconnect when asked."""
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            """Collect response messages."""
+            messages.append(message)
+
+        with caplog.at_level(logging.INFO):
+            call = asyncio.create_task(app(scope, receive, send))
+            while not fetcher.urls:
+                await asyncio.sleep(0.01)
+            assert app.state.product_harness.admission.locked()
+            assert app.state.chat_tools.current == "fetch"
+            disconnect.set()
+            await asyncio.wait_for(call, 5)
+        assert not app.state.product_harness.admission.locked()
+        assert app.state.chat_tools.current is None
+    assert messages[0]["status"] == 200 and inference.calls == []
+    assert "chat_tool_cancelled" in caplog.text
+    assert "product_chat_stream_cancelled" in caplog.text
+
+
+def test_class_a_tool_result_streams_an_artifact_event(
+    auth_settings, tmp_path, monkeypatch
+):
+    """A tool that stores an artifact makes the stream announce it before the answer; the store lists it."""
+
+    async def tool_note(self, owner, call, run_id):
+        """Store one new Markdown artifact under the turn's run identifier."""
+        row = self.app.state.artifact_store.put(
+            owner, b"# Ghi chu\n", name="ghi.md", tool="file.create_text", run_id=run_id
+        )
+        return "Đã tạo ghi.md", dict(artifact_id=row["id"]), [row]
+
+    monkeypatch.setitem(
+        chat_tools.TOOLS, "note", chat_tools.ToolSpec("note", "A", 5, False)
+    )
+    monkeypatch.setattr(ChatTools, "tool_note", tool_note, raising=False)
+    inference = FixtureInference()
+    with client_for(tmp_path, inference, state=True) as client:
+        response = client.post(
+            STREAM, headers=bearer(auth_settings), json=turn("/note")
+        )
+        listed = client.get(PREFIX + "/artifacts", headers=bearer(auth_settings))
+    events = frames(response.text)
+    assert [kind for kind, _ in events[:3]] == ["tool", "tool", "artifact"]
+    done = tool_events(events)[1]
+    artifact = json.loads(events[2][1])
+    assert done["effect"] == "A" and done["result"]["artifact_id"] == artifact["id"]
+    assert artifact["name"] == "ghi.md" and artifact["media_type"] == "text/markdown"
+    assert artifact["tool"] == "file.create_text" and UUID(artifact["run_id"])
+    assert set(artifact) == {
+        "id",
+        "name",
+        "media_type",
+        "size",
+        "sha256",
+        "tool",
+        "run_id",
+        "created_at",
+    }
+    assert [row["id"] for row in listed.json()["items"]] == [artifact["id"]]
+    assert "data: [DONE]" in response.text
+
+
+def test_chat_route_runs_tools_for_the_cli(product_client):
+    """/chat runs the tool first and returns its card; a failed tool is a finite error without a CORE call."""
+    client, inference, settings, _ = product_client
+    response = client.post(CHAT, headers=bearer(settings), json=turn("/calc 2^8 + 1"))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["tools"][0]["result"] == dict(expression="2^8 + 1", value="257")
+    assert body["tools"][0]["evidence_index"] == 0 and "artifacts" not in body
+    assert inference.calls[-1][1]["evidence"][0].endswith(b"2^8 + 1 = 257")
+    calls = len(inference.calls)
+    failed = client.post(CHAT, headers=bearer(settings), json=turn("/calc 1/0"))
+    assert failed.status_code == 422 and detail(failed) == "calc_division_by_zero"
+    assert len(inference.calls) == calls
+    plain = client.post(CHAT, headers=bearer(settings), json=turn("Chào"))
+    assert plain.status_code == 200 and "tools" not in plain.json()
+
+
+def test_browser_cookie_session_runs_a_tool_under_csrf(product_client):
+    """The web UI reaches tools through its cookie session in process; writes still need the CSRF marker."""
+    client, inference, settings, _ = product_client
+    pair(client, settings)
+    response = client.post(STREAM, headers=UI_HEADERS, json=turn("/time"))
+    assert response.status_code == 200
+    assert [kind for kind, _ in frames(response.text)[:2]] == ["tool", "tool"]
+    assert settings["tokens"][0] not in response.text
+    refused = client.post(STREAM, headers={"Origin": BASE}, json=turn("/time"))
+    assert refused.status_code == 403
+
+
+@needs_bwrap
+def test_kept_upload_is_read_by_range_and_owned(auth_settings, tmp_path, monkeypatch):
+    """An extracted upload is kept in files/; /read reads its lines; another owner and deletion hide it."""
+    monkeypatch.delenv("ASSISTANT_KEEP_UPLOADS", raising=False)
+    inference = FixtureInference()
+    data = "cot_a,cot_b\n1,2\n3,4\n5,6\n".encode()
+    with client_for(tmp_path, inference, state=True) as client:
+        headers = {
+            **auth_settings["headers"][0],
+            "Content-Type": "text/csv",
+            "X-Aevra-Filename": quote("Bảng số.csv", safe=""),
+        }
+        upload = client.post(
+            PREFIX + "/attachments/extract", content=data, headers=headers
+        )
+        assert upload.status_code == 200, upload.text
+        file_id = upload.json()["file_id"]
+        assert UUID(file_id)
+        listed = client.get(PREFIX + "/files", headers=bearer(auth_settings)).json()
+        assert [row["id"] for row in listed["items"]] == [file_id]
+        assert listed["items"][0]["source"] == "upload"
+        response = client.post(
+            STREAM, headers=bearer(auth_settings), json=turn(f"/read {file_id} 2-3")
+        )
+        done = tool_events(frames(response.text))[1]
+        assert done["state"] == "done" and done["result"]["total"] == 4
+        evidence = inference.calls[-1][1]["evidence"][0].decode()
+        assert "[2] 1,2\n[3] 3,4" in evidence and "[4]" not in evidence
+        other = bearer(auth_settings, 1)
+        assert (
+            client.get(PREFIX + f"/files/{file_id}", headers=other).status_code == 404
+        )
+        foreign = client.post(STREAM, headers=other, json=turn(f"/read {file_id}"))
+        assert tool_events(frames(foreign.text))[1]["code"] == "read_file_not_found"
+        removed = client.delete(
+            PREFIX + f"/files/{file_id}", headers=bearer(auth_settings)
+        )
+        assert removed.json() == {"removed": True}
+        gone = client.post(
+            STREAM, headers=bearer(auth_settings), json=turn(f"/read {file_id}")
+        )
+        assert tool_events(frames(gone.text))[1]["code"] == "read_file_not_found"
+        monkeypatch.setenv("ASSISTANT_KEEP_UPLOADS", "0")
+        skipped = client.post(
+            PREFIX + "/attachments/extract", content=data, headers=headers
+        )
+        assert skipped.status_code == 200 and skipped.json()["file_id"] is None
+        assert (
+            client.get(PREFIX + "/files", headers=bearer(auth_settings)).json()["items"]
+            == []
+        )
+
+
+def test_files_routes_need_the_store(product_client):
+    """Without a state directory the kept-files routes answer the store's finite 503."""
+    client, _, settings, _ = product_client
+    response = client.get(PREFIX + "/files", headers=bearer(settings))
+    assert response.status_code == 503
+    assert detail(response) == "artifact_store_unavailable"
+
+
+@needs_bwrap
+@pytest.mark.parametrize("flag", [None, "yes"])
+def test_keeping_an_upload_never_fails_its_extraction(
+    auth_settings, tmp_path, monkeypatch, caplog, flag
+):
+    """A store refusal, or an invalid keep switch, only skips keeping; the extracted text still returns."""
+    from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
+
+    if flag is None:
+        monkeypatch.delenv("ASSISTANT_KEEP_UPLOADS", raising=False)
+
+        def full(self, *args, **kwargs):
+            """Refuse like a full disk."""
+            raise ArtifactStoreError("artifact_store_full", 507)
+
+        monkeypatch.setattr(ArtifactStore, "put", full)
+    else:
+        monkeypatch.setenv("ASSISTANT_KEEP_UPLOADS", flag)
+    headers = {
+        **auth_settings["headers"][0],
+        "Content-Type": "text/plain",
+        "X-Aevra-Filename": quote("ghi-chu-PRIVATE.txt", safe=""),
+    }
+    with client_for(tmp_path, FixtureInference(), state=True) as client:
+        with caplog.at_level(logging.INFO):
+            response = client.post(
+                PREFIX + "/attachments/extract",
+                content="một\nhai\n".encode(),
+                headers=headers,
+            )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["file_id"] is None and "hai" in body["content"]
+    assert "kept=False" in caplog.text and "PRIVATE" not in caplog.text
+    if flag is None:
+        assert "product_attachment_keep_failed" in caplog.text
+        assert "code=artifact_store_full" in caplog.text
+
+
+def test_dropped_tool_evidence_fails_the_turn_instead_of_answering_blind(
+    auth_settings, tmp_path, monkeypatch
+):
+    """When the context leaves out the tool result, the turn fails with tool_evidence_omitted and CORE is not called."""
+    from apps.harness import inference as inference_module
+
+    original = inference_module.compose_context
+
+    async def dropping(messages, **options):
+        """Compose normally, then report the first evidence slot as left out."""
+        fitted, report = await original(messages, **options)
+        if options.get("evidence"):
+            report["omitted_evidence"] = [dict(index=0, reason="token_budget")]
+        return fitted, report
+
+    monkeypatch.setattr(inference_module, "compose_context", dropping)
+    backend = Backend(upstream(chunk(content="x"), chunk(finish="stop")))
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    attachment = {"name": "a.md", "content": "Ghi chú"}
+    with client_for(tmp_path, inference) as client:
+        streamed = client.post(
+            STREAM, headers=bearer(auth_settings), json=turn("/calc 6*7")
+        )
+        events = frames(streamed.text)
+        assert [kind for kind, _ in events] == ["tool", "tool", "error"]
+        assert json.loads(events[-1][1])["code"] == "tool_evidence_omitted"
+        answered = client.post(
+            CHAT, headers=bearer(auth_settings), json=turn("/calc 6*7")
+        )
+        assert (
+            answered.status_code == 422 and detail(answered) == "tool_evidence_omitted"
+        )
+        assert backend.payloads == []
+        assert not client.app.state.product_harness.admission.locked()
+        # An ordinary turn may still leave an attachment out, as before.
+        plain = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json=turn("Chào", attachments=[attachment]),
+        )
+    assert "data: [DONE]" in plain.text and len(backend.payloads) == 1
+
+
+def test_tool_turns_require_their_evidence_slot(product_client):
+    """Only a tool turn asks the composer to keep evidence slot 0."""
+    client, inference, settings, _ = product_client
+    client.post(STREAM, headers=bearer(settings), json=turn("/time"))
+    assert inference.calls[-1][1]["required_evidence"] == (0,)
+    client.post(STREAM, headers=bearer(settings), json=turn("Chào"))
+    assert "required_evidence" not in inference.calls[-1][1]
+
+
+def test_chat_answer_failure_after_a_tool_still_reports_its_artifacts(
+    auth_settings, tmp_path, monkeypatch
+):
+    """/chat keeps the stored file visible when the answer fails after a class A tool succeeded."""
+    from src.application.ports.inference import InferenceFailure
+
+    async def tool_note(self, owner, call, run_id):
+        """Store one new Markdown artifact."""
+        row = self.app.state.artifact_store.put(
+            owner, b"# Ghi chu\n", name="ghi.md", tool="file.create_text", run_id=run_id
+        )
+        return "Đã tạo ghi.md", dict(artifact_id=row["id"]), [row]
+
+    class FailingAnswer(FixtureInference):
+        """Fail the answer after the tool ran."""
+
+        async def complete(self, messages, **options):
+            """Raise like a CORE failure."""
+            self.calls.append((messages, options))
+            raise InferenceFailure("down", code="inference_failed")
+
+    monkeypatch.setitem(
+        chat_tools.TOOLS, "note", chat_tools.ToolSpec("note", "A", 5, False)
+    )
+    monkeypatch.setattr(ChatTools, "tool_note", tool_note, raising=False)
+    with client_for(tmp_path, FailingAnswer(), state=True) as client:
+        response = client.post(CHAT, headers=bearer(auth_settings), json=turn("/note"))
+        listed = client.get(PREFIX + "/artifacts", headers=bearer(auth_settings))
+        plain = client.post(CHAT, headers=bearer(auth_settings), json=turn("Chào"))
+    assert response.status_code == 502
+    body = response.json()["detail"]
+    assert body["code"] == "inference_unavailable"
+    assert [row["id"] for row in body["artifacts"]] == [
+        row["id"] for row in listed.json()["items"]
+    ]
+    assert "owner_id" not in body["artifacts"][0]
+    assert plain.status_code == 502 and "artifacts" not in plain.json()["detail"]
+
+
+def test_every_tool_store_and_stream_code_has_a_vietnamese_message():
+    """Codes the tools, the artifact store and the stream can return all have UI text and a status."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "apps/harness/static/aevra/api.js").read_text()
+    messages = set(re.findall(r"^  ([a-z0-9_]+):", source, re.M))
+    raised = set()
+    for path in (
+        "src/application/services/office_plan_contract.py",
+        "src/application/services/docx_edit_contract.py",
+        "src/infrastructure/artifact_store.py",
+        "apps/harness/chat_tools.py",
+        "apps/harness/document_tools.py",
+        "apps/harness/docx_edit_tool.py",
+        "apps/harness/artifact_preview.py",
+    ):
+        raised |= set(
+            re.findall(
+                r"(?:refuse|ArtifactStoreError|CreationFailure|ToolFailure|DocxEditError|"
+                r'PreviewFailure|OfficePlanError)\(\s*"([a-z0-9_]+)"',
+                (root / path).read_text(),
+            )
+        )
+    codes = raised | set(chat_tools.STATUS) | set(routes.STREAM_MESSAGES)
+    assert {
+        "artifact_quota_exceeded",
+        "file_not_kept",
+        "plan_kind_unsupported",
+    } <= codes
+    assert sorted(codes - messages) == []
+    store_codes = set(
+        re.findall(
+            r'ArtifactStoreError\(\s*"([a-z0-9_]+)"',
+            (root / "src/infrastructure/artifact_store.py").read_text(),
+        )
+    )
+    assert sorted(store_codes - set(chat_tools.STATUS)) == []
+
+
+def test_kept_images_are_offered_to_docx_and_repeat_uploads_are_reused(
+    tmp_path, monkeypatch
+):
+    """Images are kept so /docx can place them; the same file kept twice is one item."""
+    import io
+
+    from PIL import Image
+
+    from apps.harness import attachments, document_tools
+    from src.infrastructure.artifact_store import ArtifactStore
+
+    monkeypatch.delenv("ASSISTANT_KEEP_UPLOADS", raising=False)
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    store = ArtifactStore(root, free_reserve_bytes=0)
+    owner = UUID(int=7)
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buffer, format="PNG")
+    try:
+        assert {"png", "jpg", "jpeg", "webp"} <= attachments.KEPT_SUFFIXES
+        first = attachments.keep_upload(store, owner, buffer, "logo.png", "png")
+        again = attachments.keep_upload(store, owner, buffer, "logo.png", "png")
+        assert first is not None and again == first
+        assert [row["id"] for row in store.list(owner, "files")] == [first]
+        offered = document_tools.image_listing(store, owner)
+        assert [row["id"] for row in offered] == [first]
+    finally:
+        store.close()

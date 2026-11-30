@@ -1,10 +1,11 @@
 /** Composer slash commands: parsing, the command list, filtering and keyboard selection; no DOM, so Node tests can import it. */
 import { PRESETS } from "./preferences.js";
+import { availableTools, toolCommands } from "./tools.js";
 
-// Stage 0 of the agent capability plan (QW3); tool commands such as /search arrive in stage 1.
+// Stage 0 of the agent capability plan (QW3); stage 1 adds the server's chat tools (tools.js).
 export const SLASH_PRESETS = Object.freeze(["fast", "balanced", "deep"]);
 export const MAX_SLASH_QUERY = 64;
-export const MAX_SLASH_ITEMS = 12;
+export const MAX_SLASH_ITEMS = 20;
 // Matches inside a name start at two characters; a single letter matches name prefixes only.
 export const MIN_INNER_MATCH = 2;
 export const SLASH_TIME_ZONE = "Asia/Ho_Chi_Minh";
@@ -87,11 +88,16 @@ export function filterCommands(commands, query) {
   return ranked.sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, MAX_SLASH_ITEMS).map(({ command }) => command);
 }
 
-/** The menu items for a draft, or an empty list when the draft is not a slash command. */
-export function slashItems(text, { skills = [], preset = null } = {}) {
+/**
+ * The menu items for a draft, or an empty list when the draft is not a slash command.
+ * tools is the /status chat_tools object; when the server runs /time, it replaces the device-clock /time.
+ */
+export function slashItems(text, { skills = [], preset = null, tools = null } = {}) {
   const query = slashQuery(text);
   if (query === null) return [];
-  return filterCommands([...builtinCommands(preset), ...skillCommands(skills)], query);
+  const serverTime = availableTools(tools)?.has("time") === true;
+  const builtins = builtinCommands(preset).filter((command) => !(serverTime && command.action.type === "time"));
+  return filterCommands([...builtins, ...toolCommands(tools), ...skillCommands(skills)], query);
 }
 
 /** Keep the highlighted command when the list changes (for example when skills arrive); otherwise the first. */

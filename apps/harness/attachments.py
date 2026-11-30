@@ -1,4 +1,4 @@
-"""Turn one uploaded PDF or image into a bounded untrusted text attachment (ADR-201 S2)."""
+"""Turn one uploaded PDF, image, Office or text file into a bounded untrusted text attachment (ADR-201 S2, ADR-202)."""
 
 import asyncio
 import hashlib
@@ -22,7 +22,7 @@ from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.api.routes.conversations import require_local_client
 from apps.api.services.files import file_io
 from apps.api.services.vision_ocr import transcribe_image
-from apps.harness import routes
+from apps.harness import office_text, routes
 from apps.harness.routes import (
     ATTACHMENT_BYTES,
     HarnessRoute,
@@ -36,12 +36,22 @@ from src.application.services.file_storage_policy import (
     StoragePolicyError,
     normalize_filename,
 )
+from src.infrastructure.artifact_store import ArtifactStoreError
+from src.infrastructure.docx_processor import process_docx
 from src.infrastructure.file_verifier import verify_file
 from src.infrastructure.page_ocr import prepare_page
 from src.infrastructure.pdf_extractor import extract_pdf_prefix
+from src.infrastructure.pptx_processor import process_pptx
+from src.infrastructure.xlsx_processor import process_xlsx
 
 LOGGER = logging.getLogger(__name__)
 ENABLED_ENV = "ASSISTANT_ATTACHMENTS_ENABLED"
+KEEP_ENV = "ASSISTANT_KEEP_UPLOADS"
+# Uploads the /read chat tool can open later are kept in the owner's files/ store (ADR-202 D8);
+# kept images are the ones /docx may place (D9).
+KEPT_SUFFIXES = frozenset(
+    {"pdf", "docx", "xlsx", "pptx", "csv", "md", "txt", "png", "jpg", "jpeg", "webp"}
+)
 SPOOL_ENV = "ASSISTANT_ATTACHMENTS_SPOOL_DIR"
 FILENAME_HEADER = "x-aevra-filename"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -54,19 +64,53 @@ MAX_VLM_PAGES = 4
 VLM_MAX_TOKENS = 1024
 ADMISSION_SECONDS = routes.ADMISSION_SECONDS
 SANDBOX_TOOLS = ("/usr/bin/bwrap", "/usr/bin/pdftoppm")
-KINDS = {"pdf": "pdf", "png": "image", "jpg": "image", "jpeg": "image", "webp": "image"}
+KINDS = {
+    "pdf": "pdf",
+    "png": "image",
+    "jpg": "image",
+    "jpeg": "image",
+    "webp": "image",
+    "docx": "office",
+    "xlsx": "office",
+    "pptx": "office",
+    "csv": "text",
+    "md": "text",
+    "txt": "text",
+}
 DECLARED_MEDIA = frozenset(
     {
         "application/pdf",
         "image/png",
         "image/jpeg",
         "image/webp",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "text/plain",
+        "text/markdown",
+        "text/csv",
         "application/octet-stream",
     }
 )
+# Office reader failures map to the finite codes the UI already explains.
 REMAPPED = {
     "extraction_limits_exceeded": ("attachment_text_limit", 413),
     "unsupported_file_type": ("attachment_type_unsupported", 415),
+    **{
+        code.format(suffix): reply
+        for suffix in ("docx", "xlsx", "pptx")
+        for code, reply in (
+            ("invalid_{}_content", ("invalid_file_content", 415)),
+            ("{}_limits_exceeded", ("verification_limits_exceeded", 413)),
+            ("{}_processing_timeout", ("extraction_timeout", 413)),
+            ("{}_processing_unavailable", ("extraction_unavailable", 503)),
+        )
+    },
+}
+OFFICE_READERS = {
+    "docx": (lambda source: process_docx(source, "read"), office_text.docx_sections),
+    "xlsx": (lambda source: process_xlsx(source, "read"), office_text.xlsx_sections),
+    "pptx": (process_pptx, office_text.pptx_sections),
 }
 # The final header is at most a few hundred bytes; pages are admitted against this reserve.
 HEADER_RESERVE = 1024
@@ -104,6 +148,39 @@ def attachments_enabled():
     return value == "1"
 
 
+def keep_uploads():
+    """Read the upload keep switch; unset means keep and any value but 0 or 1 fails closed."""
+    value = os.environ.get(KEEP_ENV, "1")
+    if value not in {"0", "1"}:
+        LOGGER.warning("product_attachments_keep_flag_invalid")
+        return False
+    return value == "1"
+
+
+def keep_upload(store, owner, source, name, suffix):
+    """Copy one verified upload into the owner's files/ store; a failure only skips keeping it."""
+    if store is None or suffix not in KEPT_SUFFIXES or not keep_uploads():
+        return None
+    try:
+        source.seek(0)
+        content = source.read(MAX_UPLOAD_BYTES + 1)
+        source.seek(0)
+        row = store.put(
+            owner, content, name=name, kind="files", source="upload", reuse=True
+        )
+    except ArtifactStoreError as error:
+        LOGGER.warning(
+            "product_attachment_keep_failed owner_id=%s code=%s", owner, error.code
+        )
+        return None
+    except OSError:
+        LOGGER.warning(
+            "product_attachment_keep_failed owner_id=%s code=read_failed", owner
+        )
+        return None
+    return row["id"]
+
+
 def sandbox_ready():
     """Require the bubblewrap launcher and the PDF rasterizer the sandboxed workers use."""
     return all(
@@ -118,6 +195,13 @@ def capabilities(profile):
     return dict(
         pdf=pdf,
         image=image,
+        office=pdf,
+        text=pdf,
+        extensions=sorted(
+            suffix
+            for suffix, kind in KINDS.items()
+            if pdf and (image or kind != "image")
+        ),
         max_upload_bytes=MAX_UPLOAD_BYTES,
         max_vlm_pages=MAX_VLM_PAGES if image else 0,
     )
@@ -439,16 +523,60 @@ def assemble(name, document, sections):
     raise HarnessError("attachment_text_limit", 413)
 
 
+async def extract_office(source, name, suffix, media):
+    """Read a verified Office or text file in the sandbox and cut it at a slide, sheet or line."""
+    more = False
+    if suffix in OFFICE_READERS:
+        reader, render = OFFICE_READERS[suffix]
+        sections = render(await file_io(reader, source))
+    else:
+        sections, more = await file_io(office_text.text_sections, source)
+    document = dict(
+        kind=KINDS[suffix],
+        suffix=suffix,
+        media_type=media,
+        unit=office_text.UNITS[suffix],
+        page_count=max(1, len(sections)),
+        included_pages=[],
+        vlm_pages=[],
+        omitted_pages=[],
+        truncated=False,
+    )
+    budget = ATTACHMENT_BYTES - evidence_bytes(name, "") - HEADER_RESERVE
+    body, included, truncated = office_text.fit_sections(suffix, sections, budget)
+    if not body.strip():
+        raise HarnessError("attachment_empty", 422)
+    document.update(included_pages=included, truncated=truncated or more)
+    content = (
+        office_text.office_header(
+            suffix,
+            len(sections),
+            included,
+            document["truncated"],
+            ATTACHMENT_BYTES // 1024,
+            more,
+        )
+        + "\n\n"
+        + body
+    )
+    if evidence_bytes(name, content) > ATTACHMENT_BYTES:
+        raise HarnessError("attachment_text_limit", 413)
+    return document, content
+
+
 async def extract_document(service, source, name, suffix, declared):
     """Verify, extract and, where allowed, read scanned pages with vision, in page order."""
     vision = vision_allowed(service.profile)
     media = await file_io(
         verify_file, source, name, policy=SOURCE_POLICY, declared_media=declared
     )
+    if KINDS[suffix] in {"office", "text"}:
+        return await extract_office(source, name, suffix, media)
     document = dict(
         kind=KINDS[suffix],
         suffix=suffix,
         media_type=media,
+        unit="page",
         vision=vision,
         page_count=1,
         included_pages=[],
@@ -514,7 +642,7 @@ async def extract_document(service, source, name, suffix, declared):
 
 @router.post("/attachments/extract")
 async def extract_attachment(request: Request):
-    """Extract one raw PDF or image body into text the composer attaches as untrusted evidence."""
+    """Extract one raw PDF, image, Office or text body into text the composer attaches as untrusted evidence."""
     owner, service = await owner_service(request)
     if not attachments_enabled() or not sandbox_ready():
         raise HarnessError("attachments_unavailable", 503)
@@ -538,6 +666,14 @@ async def extract_attachment(request: Request):
             if await file_io(file_sha256, source) != digest:
                 LOGGER.error("product_attachment_integrity_failed owner_id=%s", owner)
                 raise HarnessError("attachments_unavailable", 503)
+            file_id = await file_io(
+                keep_upload,
+                getattr(request.app.state, "artifact_store", None),
+                owner,
+                source,
+                name,
+                suffix,
+            )
     except StoragePolicyError as error:
         raise policy_error(error) from None
     except OSError:
@@ -546,10 +682,11 @@ async def extract_attachment(request: Request):
     finally:
         slot.release()
     LOGGER.info(
-        "product_attachment_extracted owner_id=%s media_type=%s pages=%d included=%d "
-        "vlm_pages=%d omitted=%d truncated=%s upload_bytes=%d text_bytes=%d spool=%s",
+        "product_attachment_extracted owner_id=%s media_type=%s unit=%s pages=%d included=%d "
+        "vlm_pages=%d omitted=%d truncated=%s upload_bytes=%d text_bytes=%d spool=%s kept=%s",
         owner,
         document["media_type"],
+        document["unit"],
         document["page_count"],
         len(document["included_pages"]),
         len(document["vlm_pages"]),
@@ -558,6 +695,7 @@ async def extract_attachment(request: Request):
         size,
         len(content.encode("utf-8")),
         spool,
+        file_id is not None,
     )
     return dict(
         name=name,
@@ -567,10 +705,12 @@ async def extract_attachment(request: Request):
         upload_bytes=size,
         sha256=digest,
         page_count=document["page_count"],
+        unit=document["unit"],
         included_pages=document["included_pages"],
         vlm_pages=document["vlm_pages"],
         omitted_pages=document["omitted_pages"],
         truncated=document["truncated"],
         review_required=bool(document["vlm_pages"]),
         content_trust="untrusted",
+        file_id=file_id,
     )

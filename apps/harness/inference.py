@@ -230,8 +230,13 @@ class ProductInference:
         summary_debug=False,
         inspect_layers=False,
         now=None,
+        required_evidence=(),
     ):
-        """Verify the loaded model and fit actual templated input to one resolved preset."""
+        """Verify the loaded model and fit actual templated input to one resolved preset.
+
+        ``required_evidence`` lists evidence indices (a tool result) the answer must not lose;
+        if the context leaves one out, the turn fails instead of answering without it.
+        """
         config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
         async with httpx.AsyncClient(
@@ -289,6 +294,16 @@ class ProductInference:
                     evidence=evidence,
                     output_contract=output_contract,
                 )
+        omitted = {entry["index"] for entry in report.get("omitted_evidence", [])}
+        if omitted & set(required_evidence):
+            LOGGER.warning(
+                "product_required_evidence_omitted preset=%s", selected.value
+            )
+            raise InferenceFailure(
+                "Required tool evidence does not fit the model context.",
+                code="tool_evidence_omitted",
+                status_code=422,
+            )
         report["preset_selected"] = selected.value
         report["model_id"] = config["model_id"]
         return gateway, fitted, report
@@ -381,6 +396,64 @@ class ProductInference:
         )
         LOGGER.info("product_inference_completed preset=%s", report["preset_selected"])
         return result, report
+
+    async def plan(self, messages, *, schema, evidence=(), now=None):
+        """Ask CORE for one typed JSON plan under a response_format schema (ADR-202 D9).
+
+        Preset fast (thinking off), temperature 0, non-stream, sealed at the existing
+        ``harness_structured`` site; no tools key. Returns the raw JSON text of the single
+        answer after checking that it finished; the caller validates it without repair.
+        """
+        require_current_binding()
+        gateway, fitted, report = await self.prepare(
+            messages, preset="fast", evidence=evidence, now=now
+        )
+        try:
+            budget = calculate_budget(
+                preset=report["preset_selected"], input_tokens=report["input_tokens"]
+            )
+        except PresetError:
+            raise InferenceFailure(
+                "Input exceeds the preset capacity.",
+                code="context_overflow",
+                status_code=422,
+            ) from None
+        payload = build_generation_params(budget)
+        payload.update(
+            model=gateway.model_id,
+            messages=fitted,
+            temperature=0,
+            stream=False,
+            response_format={"type": "json_schema", "json_schema": {"schema": schema}},
+        )
+        payload, _ = seal_payload(payload, "harness_structured")
+        async with httpx.AsyncClient(
+            base_url=gateway.base_url,
+            transport=self.transport,
+            timeout=gateway._timeout(),
+            trust_env=False,
+        ) as client:
+            response = await client.post("/v1/chat/completions", json=payload)
+            response.raise_for_status()
+            if len(response.content) > 262144:
+                raise GatewayError("plan_too_large")
+            try:
+                result = response.json()
+            except ValueError:
+                raise GatewayError("invalid_response") from None
+        status = classify_completion(result) if isinstance(result, dict) else "ERROR"
+        if status != "PASS":
+            LOGGER.warning("product_plan_incomplete status=%s", status)
+            raise IncompleteCompletion(status)
+        message = result["choices"][0]["message"]
+        if message.get("tool_calls"):
+            raise GatewayError("unexpected_tool_call")
+        LOGGER.info(
+            "product_plan_completed preset=%s input_tokens=%d",
+            report["preset_selected"],
+            report["input_tokens"],
+        )
+        return message["content"], report
 
     async def stream(
         self, messages, *, max_tokens=None, product=False, deadline=None, **options

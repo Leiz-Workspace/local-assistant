@@ -728,6 +728,38 @@ def test_attach_uploads_the_raw_body_with_the_web_upload_contract(
     assert "B%C3%A1o" not in str(upload.url)
 
 
+@pytest.mark.parametrize(
+    "name, media",
+    [
+        (
+            "bao-cao.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        (
+            "so-lieu.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        (
+            "slide.pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+    ],
+)
+def test_attach_uploads_office_files_when_the_server_offers_them(
+    harness, tmp_path, capsys, name, media
+):
+    """DOCX, XLSX and PPTX go to the extraction route with their exact media type (ADR-202)."""
+    harness.status["attachments"] = dict(harness.status["attachments"], office=True)
+    path = tmp_path / name
+    path.write_bytes(b"PK\x03\x04 office")
+    harness.queue("POST", "/api/v1/harness/attachments/extract", (200, extracted(name)))
+    assert cli.main(["attach", str(path)]) == 0
+    assert capsys.readouterr().out == "Attached text\n"
+    upload = harness.requests[-1]
+    assert upload.headers["content-type"] == media
+    assert upload.content == b"PK\x03\x04 office"
+
+
 def test_attach_output_is_exclusive_and_omits_content_from_stdout(
     harness, tmp_path, capsys
 ):
@@ -754,7 +786,8 @@ def test_attach_output_is_exclusive_and_omits_content_from_stdout(
 @pytest.mark.parametrize(
     "name, capabilities, code, exit_code",
     [
-        ("notes.docx", None, "attachment_type_unsupported", 2),
+        ("notes.doc", None, "attachment_type_unsupported", 2),
+        ("notes.docx", dict(pdf=True, image=True), "attachments_unavailable", 6),
         ("photo.jpg", dict(pdf=True, image=False), "vision_unavailable", 6),
         ("paper.pdf", dict(pdf=False, image=False), "attachments_unavailable", 6),
     ],
@@ -858,6 +891,42 @@ def test_chat_attach_sends_text_and_extracted_files_in_order(harness, tmp_path, 
         dict(name="notes.md", content="# Ghi chú\n"),
     ]
     assert body["messages"] == [dict(role="user", content="Tóm tắt")]
+
+
+def test_chat_attach_sends_the_kept_file_id_so_tools_open_that_file(
+    harness, tmp_path, capsys
+):
+    """A kept upload's id rides with its attachment; a missing or malformed id is left out."""
+    first, second, third = (tmp_path / name for name in ("a.pdf", "b.pdf", "c.pdf"))
+    for path in (first, second, third):
+        path.write_bytes(b"%PDF")
+    kept = "0B0F7A52-3C3E-4C1F-9A43-6F7C1D2E9A10"
+    harness.queue(
+        "POST",
+        "/api/v1/harness/attachments/extract",
+        (200, extracted("a.pdf", "Word text", file_id=kept)),
+    )
+    harness.queue(
+        "POST",
+        "/api/v1/harness/attachments/extract",
+        (200, extracted("b.pdf", "PDF text", file_id=None)),
+    )
+    harness.queue(
+        "POST",
+        "/api/v1/harness/attachments/extract",
+        (200, extracted("c.pdf", "PDF text", file_id="../../status")),
+    )
+    harness.queue("POST", "/api/v1/harness/chat", (200, chat_reply))
+    argv = ["--json", "chat", "--message", "/read a.pdf"]
+    for path in (first, second, third):
+        argv += ["--attach", str(path)]
+    assert cli.main(argv) == 0
+    body = json.loads(harness.requests[-1].content)
+    assert body["attachments"] == [
+        dict(name="a.pdf", content="Word text", file_id=kept.lower()),
+        dict(name="b.pdf", content="PDF text"),
+        dict(name="c.pdf", content="PDF text"),
+    ]
 
 
 def test_interactive_chat_attaches_files_to_the_first_turn_only(

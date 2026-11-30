@@ -28,6 +28,6 @@
       "artifactName": "aevra-linux-amd64_v${version}-electron.${ext}"
     },
     "afterPack": "after-pack.cjs",
-    "files": ["main.cjs", "permissions.cjs", "preload.cjs", "package.json", "after-pack.cjs"]
+    "files": ["main.cjs", "downloads.cjs", "permissions.cjs", "preload.cjs", "package.json", "after-pack.cjs"]
   }
 }

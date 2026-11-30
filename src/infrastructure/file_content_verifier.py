@@ -37,6 +37,27 @@ WORD_TYPE = (
 SHEET_TYPE = (
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
 )
+SLIDES_TYPE = (
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+)
+# Main part, its declared content type and its root element for each accepted OOXML suffix.
+OOXML_MAIN = {
+    "docx": (
+        "word/document.xml",
+        WORD_TYPE,
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document",
+    ),
+    "xlsx": (
+        "xl/workbook.xml",
+        SHEET_TYPE,
+        "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}workbook",
+    ),
+    "pptx": (
+        "ppt/presentation.xml",
+        SLIDES_TYPE,
+        "{http://schemas.openxmlformats.org/presentationml/2006/main}presentation",
+    ),
+}
 
 
 def reject() -> None:
@@ -185,8 +206,9 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
     documents = {}
     members = set()
     actual_members = set()
-    main = "word/document.xml" if suffix == "docx" else "xl/workbook.xml"
-    expected_type = WORD_TYPE if suffix == "docx" else SHEET_TYPE
+    if suffix not in OOXML_MAIN:
+        reject()
+    main, expected_type, expected_root = OOXML_MAIN[suffix]
     expanded = compressed = 0
     with zipfile.ZipFile(source) as package:
         entries = package.infolist()
@@ -316,11 +338,6 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
                 if resolved != main:
                     reject()
                 main_rel += 1
-    expected_root = (
-        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document"
-        if suffix == "docx"
-        else "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}workbook"
-    )
     if main_rel != 1 or documents[main].tag != expected_root:
         reject()
     if suffix == "xlsx":
@@ -366,7 +383,7 @@ def detect_content(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
         media = verify_image(source, suffix)
     elif suffix == "pdf":
         media = verify_pdf(source, policy)
-    elif suffix in {"docx", "xlsx"}:
+    elif suffix in OOXML_MAIN:
         media = verify_ooxml(source, suffix, policy)
     else:
         reject()

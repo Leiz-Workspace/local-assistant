@@ -9,14 +9,20 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 
 from apps.api.core.deployment import verify_deployment
+from apps.harness.artifact_preview import router as preview_router
+from apps.harness.artifacts import router as artifact_router
 from apps.harness.attachments import router as attachment_router
+from apps.harness.chat_tools import ChatTools
 from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
+from apps.harness.route_hints import router as route_hint_router
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.service import HarnessError, ProductHarness
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
+from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from src.infrastructure.harness_history import HarnessHistoryStore
+from src.infrastructure.skill_store import SkillStore, SkillStoreError
 
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
@@ -29,6 +35,22 @@ def voice_requested():
     if value not in {"0", "1"}:
         raise RuntimeError("voice_flag_invalid")
     return value == "1"
+
+
+def open_state_stores(state_dir):
+    """Open the artifact and skill stores beside run history; a failure leaves that store off."""
+    if state_dir is None:
+        return None, None
+    artifacts = skills = None
+    try:
+        artifacts = ArtifactStore(state_dir)
+    except ArtifactStoreError:
+        LOGGER.error("product_artifact_store_disabled")
+    try:
+        skills = SkillStore(state_dir)
+    except SkillStoreError:
+        LOGGER.error("product_skill_store_disabled")
+    return artifacts, skills
 
 
 def compose(
@@ -48,11 +70,16 @@ def compose(
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
             )
             product, jobs, voice_started = None, None, False
+            artifacts = skills = tools = None
             try:
+                artifacts, skills = open_state_stores(history_dir)
+                app.state.artifact_store = artifacts
+                tools = app.state.chat_tools = ChatTools(app)
                 product = ProductHarness(
                     inference or ProductInference(profile=deployment["profile"]),
                     getattr(app.state, "workspace_service", None),
                     history=history,
+                    skill_store=skills,
                     profile=deployment["profile"],
                     model_status=deployment["status"],
                 )
@@ -70,13 +97,18 @@ def compose(
                         await voice.close()
                 finally:
                     try:
+                        if tools is not None:
+                            await tools.close()
                         if jobs is not None:
                             await jobs.close()
                         if product is not None:
                             await product.close()
                     finally:
-                        if history is not None:
-                            history.close()
+                        app.state.chat_tools = None
+                        app.state.artifact_store = None
+                        for store in (artifacts, skills, history):
+                            if store is not None:
+                                store.close()
 
     app = FastAPI(
         title="Aevra",
@@ -98,6 +130,9 @@ def compose(
     app.exception_handlers.update(base.exception_handlers)
     app.include_router(router)
     app.include_router(attachment_router)
+    app.include_router(artifact_router)
+    app.include_router(preview_router)
+    app.include_router(route_hint_router)
     if voice_requested():
         from apps.harness.voice import compose_voice
 
@@ -129,17 +164,26 @@ def compose(
     async def harness_error(request: Request, error):
         """Return finite safe operation errors without exposing inputs or internal exception strings."""
         LOGGER.warning("product_operation_denied code=%s", error.code)
-        return JSONResponse({"detail": {"code": error.code}}, status_code=error.status)
+        return JSONResponse(error_detail(error.code, error), status_code=error.status)
 
     @app.exception_handler(SkillError)
     async def skill_error(request: Request, error):
         """Map skill registry rejections to bounded codes; a missing or expired review asks for a new review."""
         LOGGER.warning("product_skill_operation_denied code=%s", error.code)
         code, status = skill_error_reply(error)
-        return JSONResponse({"detail": {"code": code}}, status_code=status)
+        return JSONResponse(error_detail(code, error), status_code=status)
 
     LOGGER.info("product_harness_composed")
     return app
+
+
+def error_detail(code, error):
+    """Build the finite error body; a /chat answer that failed after a tool keeps its new artifacts."""
+    detail = {"code": code}
+    artifacts = getattr(error, "artifacts", None)
+    if artifacts:
+        detail["artifacts"] = artifacts
+    return {"detail": detail}
 
 
 def create_app():
