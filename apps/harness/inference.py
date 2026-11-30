@@ -229,6 +229,7 @@ class ProductInference:
         summary_cache=None,
         summary_debug=False,
         inspect_layers=False,
+        now=None,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset."""
         config = get_model_profile(self.profile or active_profile())
@@ -274,6 +275,7 @@ class ProductInference:
                 recall=recall,
                 summarizer=summarizer,
                 summary_debug=summary_debug,
+                now=now,
             )
             if inspect_layers:
                 report["inspection"] = await inspect_context(

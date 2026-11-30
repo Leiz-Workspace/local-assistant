@@ -32,7 +32,9 @@ services:
       - --n-gpu-layers
       - "99"
       - --ctx-size
-      - "32768"
+      # The stack's single context-size parameter: the guard passes the app's CONTEXT_SIZE
+      # (apps/api/runtime/presets.py, 32768 today) after checking configs/models.yaml agrees.
+      - "${AEVRA_CTX_SIZE:?set by aevra-stack}"
       - --parallel
       - "1"
       - --reasoning

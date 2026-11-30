@@ -25,6 +25,7 @@ from fastapi.responses import (
 from apps.api.core.conversation_auth import load_principals
 from apps.api.core.deployment import active_model, active_profile
 from apps.api.core.model_config import ModelConfigError
+from apps.api.runtime.presets import CONTEXT_SIZE
 from apps.api.voice_identity import Actor
 from apps.api.voice_routes import local_browser
 from apps.harness.assets import ASSETS, PIN, VERSION
@@ -549,7 +550,7 @@ def register_browser(app, *, asset_root=ASSETS):
         """Advertise the finite text-only surface rather than native router/tool capabilities."""
         return dict(
             default_generation_settings=dict(
-                n_ctx=32768,
+                n_ctx=CONTEXT_SIZE,
                 params=dict(
                     n_predict=4096, max_tokens=4096, temperature=0.7, stream=True
                 ),

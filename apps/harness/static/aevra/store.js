@@ -1,4 +1,6 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
+import { DEFAULT_PRESET } from "./preferences.js";
+
 const DB_NAME = "aevra";
 const VERSION = 1;
 const memory = { conversations: new Map(), messages: new Map() };
@@ -291,7 +293,7 @@ export async function importConversations(data) {
     }));
     records.push(...messages);
     // Only known fields are kept; anything else in the file is ignored.
-    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || "fast", systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}) });
+    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || DEFAULT_PRESET, systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}) });
   }
   try {
     await writeAll(conversations, records);

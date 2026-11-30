@@ -1,7 +1,8 @@
-/** Chat composer: attachments, skill, system message, reasoning, model, context ring, mic, send/stop. */
+/** Chat composer: attachments, skill, system message, slash commands, reasoning, model, context ring, mic, send/stop. */
 import { api, describe, uploadAttachment } from "../api.js";
-import { DOCUMENT_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, attachedBytes, documentAllowed, documentBadges, documentKind, evidenceBytes, pastePlacement, pastedImageName, safeUploadName } from "../limits.js";
+import { DOCUMENT_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, attachedBytes, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, longDocumentText, pastePlacement, pastedImageName, safeUploadName, uploadTooLargeText } from "../limits.js";
 import { PRESETS, labelOf, settings } from "../settings.js";
+import { moveActive, pickActive, skillSelection, slashItems, slashKey, timeText } from "../slash.js";
 import { formatBytes, h, icon, menu, popover, promptDialog, toast } from "./dom.js";
 import { loadModels } from "./panels.js";
 import { activeModel, modelNote, profileName } from "../profile.js";
@@ -9,9 +10,12 @@ import { joinDictation, voiceOffNote } from "../voice/voice.js";
 
 const TEXT_EXTENSIONS = ["txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "ini", "cfg", "conf", "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs", "php", "sh", "bash", "zsh", "sql", "swift", "dart", "lua", "r", "scala", "vue", "svelte", "tex", "rst", "adoc", "bib", "proto", "graphql", "gradle", "dockerfile", "makefile"];
 const ACCEPT = TEXT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + ",text/*";
+// Two-sentence upload notices need longer than the default toast to be read.
+const LONG_TOAST_MS = 8000;
 const PDF_ACCEPT = ".pdf,application/pdf";
 const DOCUMENT_ACCEPT = DOCUMENT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + ",application/pdf,image/png,image/jpeg,image/webp";
 const GENERIC_PASTE_NAME = /^(image\.(png|jpe?g|webp|gif))?$/i;
+const SLASH_MENU_ID = "composer-slash-menu";
 
 function progressText(attachment) {
   if (attachment.phase === "upload") return `Đang tải ${Math.round((attachment.fraction || 0) * 100)}%`;
@@ -55,6 +59,8 @@ export function createComposer(handlers) {
   // One unsent draft (text, files, skill) per conversation, so nothing follows the user into another chat.
   const drafts = new Map();
   let draftKey = null;
+  // Slash command menu: close is set while it is open; token tells the current menu from one it replaced.
+  const slash = { close: null, token: null, items: [], active: -1, skills: [], skillRequest: 0 };
   const textarea = h("textarea", { rows: 1, placeholder: "Nhắn với Aevra…", "aria-label": "Tin nhắn", spellcheck: true });
   const chips = h("div", { class: "composer-chips" });
   const fileInput = h("input", { type: "file", multiple: true, accept: ACCEPT, hidden: true });
@@ -164,7 +170,7 @@ export function createComposer(handlers) {
       return;
     }
     if (file.size > limit) {
-      toast(`${file.name}: vượt giới hạn tải lên ${formatBytes(limit)}.`, "error");
+      toast(uploadTooLargeText(file.name, file.size, limit), "error", LONG_TOAST_MS);
       return;
     }
     const attachment = { id: crypto.randomUUID(), name: safeUploadName(file.name, file.type), size: file.size, content: "", kind, pending: true, phase: "queued", fraction: 0, file, controller: new AbortController() };
@@ -188,14 +194,17 @@ export function createComposer(handlers) {
       const list = holder(attachment.id);
       if (!list) return;
       const name = typeof result.name === "string" && result.name && result.name.length <= 256 ? result.name : attachment.name;
-      const bytes = evidenceBytes(name, result.content);
       const others = list.filter((item) => item.id !== attachment.id && !item.pending);
-      if (!result.content.trim() || bytes > MAX_ATTACHMENT_BYTES || attachedBytes(others) + bytes > MAX_ATTACHMENTS_TOTAL) {
+      const refusal = documentFitText(name, result.content, others);
+      if (refusal) {
         discard(attachment.id);
-        toast(`${name}: tổng tệp đính kèm vượt ${MAX_ATTACHMENTS_TOTAL / 1024} KB văn bản.`, "error");
+        toast(refusal, "error", LONG_TOAST_MS);
         return;
       }
+      const bytes = evidenceBytes(name, result.content);
       Object.assign(attachment, { name, content: result.content, size: result.size ?? bytes, pending: false, phase: "done", badges: documentBadges(result), file: null, controller: null });
+      const notice = longDocumentText(name, result);
+      if (notice) toast(notice, "info", LONG_TOAST_MS);
       if (result.omitted_pages?.length) toast(`${name}: ${result.omitted_pages.length} trang quét chưa đọc (xem đầu tệp).`);
       if (state.attachments.includes(attachment)) renderChips();
     } catch (error) {
@@ -281,7 +290,7 @@ export function createComposer(handlers) {
       icon: "skills",
       checked: state.skill?.installation_id === skill.installation_id,
       onSelect: () => {
-        state.skill = { installation_id: skill.installation_id, workspace_id: skill.workspace_id, label: `${skill.id}@${skill.version}` };
+        state.skill = skillSelection(skill);
         renderChips();
         textarea.focus();
       },
@@ -402,6 +411,7 @@ export function createComposer(handlers) {
     const key = target ? target.key : draftKey;
     if (dictationTarget === target) dictationTarget = null;
     if (key === draftKey) {
+      closeSlash();
       const { value, caret } = joinDictation(textarea.value, text, textarea.selectionStart ?? textarea.value.length, textarea.selectionEnd ?? textarea.value.length);
       textarea.value = value;
       resize();
@@ -439,6 +449,7 @@ export function createComposer(handlers) {
     readOnlyNote.hidden = !locked;
     readOnlyNote.textContent = locked || "";
     form.classList.toggle("read-only", Boolean(locked));
+    if (locked) closeSlash();
     textarea.disabled = Boolean(locked);
     if (locked) textarea.setAttribute("aria-describedby", readOnlyNote.id);
     else textarea.removeAttribute("aria-describedby");
@@ -466,6 +477,7 @@ export function createComposer(handlers) {
     const attachments = state.attachments.map(({ name, content, size }) => ({ name, content, size }));
     const accepted = handlers.onSend({ text, attachments, skill: state.skill ? { ...state.skill } : null });
     if (accepted === false) return;
+    closeSlash();
     // Files and the skill belong to the message just sent; only the system message stays.
     textarea.value = "";
     state.attachments = [];
@@ -479,6 +491,7 @@ export function createComposer(handlers) {
   }
 
   function restoreDraft(draft) {
+    closeSlash();
     textarea.value = draft?.text || "";
     state.attachments = draft?.attachments || [];
     state.skill = draft?.skill || null;
@@ -498,12 +511,135 @@ export function createComposer(handlers) {
     drafts.delete(key);
   }
 
+  /**
+   * Installed skills for the slash menu, fetched each time the menu opens so installs and removals
+   * show up; the previous list stays until the answer arrives, and a failed fetch drops it.
+   */
+  function loadSlashSkills() {
+    const request = ++slash.skillRequest;
+    api("/skills").then((skills) => {
+      if (request !== slash.skillRequest) return;
+      slash.skills = Array.isArray(skills) ? skills : [];
+      if (slash.close) updateSlash();
+    }).catch((error) => {
+      if (request !== slash.skillRequest) return;
+      slash.skills = [];
+      if (!slash.close) return;
+      if (error?.code !== "session_required") toast("Không tải được danh sách skill.", "error");
+      updateSlash();
+    });
+  }
+
+  function resetSlash() {
+    slash.close = null;
+    slash.token = null;
+    slash.items = [];
+    slash.active = -1;
+    textarea.removeAttribute("aria-activedescendant");
+    textarea.removeAttribute("aria-controls");
+  }
+
+  function closeSlash() {
+    const close = slash.close;
+    resetSlash();
+    close?.();
+  }
+
+  function renderSlash() {
+    const token = {};
+    slash.token = token;
+    slash.close = menu(textarea, slash.items.map((item, index) => ({
+      id: `${SLASH_MENU_ID}-${index}`,
+      label: item.label,
+      description: item.description,
+      icon: item.icon,
+      active: index === slash.active,
+      onSelect: () => runSlash(item),
+    })), {
+      toggle: false,
+      focus: false,
+      expanded: false,
+      id: SLASH_MENU_ID,
+      label: "Lệnh",
+      // Escape, Tab, an outside click or another menu closes it from dom.js.
+      onClose: () => { if (slash.token === token) resetSlash(); },
+    });
+    textarea.setAttribute("aria-controls", SLASH_MENU_ID);
+    const active = `${SLASH_MENU_ID}-${slash.active}`;
+    textarea.setAttribute("aria-activedescendant", active);
+    document.getElementById(active)?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  /** Open, filter or close the menu for the current draft; it opens only while the whole draft is one "/name" line. */
+  function updateSlash() {
+    const items = state.readOnly ? [] : slashItems(textarea.value, { skills: slash.skills, preset: preset() });
+    if (!items.length) {
+      closeSlash();
+      return;
+    }
+    if (!slash.close) loadSlashSkills();
+    slash.active = pickActive(items, slash.items[slash.active]?.key);
+    slash.items = items;
+    renderSlash();
+  }
+
+  function fileAccept() {
+    const capability = state.documents;
+    if (!capability?.pdf) return ACCEPT;
+    return `${ACCEPT},${capability.image ? DOCUMENT_ACCEPT : PDF_ACCEPT}`;
+  }
+
+  /** Run a slash command; the "/name" text is removed because it was a command, not a message. */
+  async function runSlash(item) {
+    closeSlash();
+    if (!item || state.readOnly) return;
+    textarea.value = "";
+    resize();
+    const action = item.action;
+    if (action.type === "skill") {
+      state.skill = { ...action.skill };
+      renderChips();
+      textarea.focus();
+    } else if (action.type === "file") {
+      chooseFiles(fileAccept());
+    } else if (action.type === "system") {
+      await editSystemPrompt();
+    } else if (action.type === "preset") {
+      await handlers.setPreset(action.value);
+      renderReasoning();
+      updateRing();
+      toast(`Mức reasoning: ${labelOf(PRESETS, preset())}`);
+      textarea.focus();
+    } else if (action.type === "time") {
+      toast(timeText(new Date()));
+      textarea.focus();
+    }
+  }
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     submit();
   });
-  textarea.addEventListener("input", resize);
+  textarea.addEventListener("input", () => {
+    resize();
+    updateSlash();
+  });
   textarea.addEventListener("keydown", (event) => {
+    if (slash.close) {
+      // While the menu is open, Enter picks the highlighted command instead of sending.
+      const key = slashKey(event);
+      if (key === "select") {
+        event.preventDefault();
+        runSlash(slash.items[slash.active]);
+        return;
+      }
+      if (key) {
+        event.preventDefault();
+        slash.active = moveActive(slash.active, key === "next" ? 1 : -1, slash.items.length);
+        renderSlash();
+        return;
+      }
+    }
     if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
     const modifier = event.ctrlKey || event.metaKey;
     if (modifier || (settings.sendOnEnter && !event.shiftKey)) {

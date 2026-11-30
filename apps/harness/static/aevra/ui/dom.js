@@ -49,6 +49,7 @@ const ICONS = {
   search: ["M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M20 20l-4-4"],
   sidebar: ["M4 4h16v16H4z", "M9 4v16"],
   context: ["M12 3a9 9 0 1 0 9 9", "M12 7v5l3 2"],
+  clock: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 7v5l3 2"],
   memory: ["M6 4h12v16H6z", "M9 8h6", "M9 12h6", "M9 16h3"],
   skills: ["M14 4l6 6-10 10H4v-6z", "M13 5l6 6"],
   runs: ["M5 4l14 8-14 8z"],
@@ -83,11 +84,11 @@ const ICONS = {
 };
 
 const toastHost = document.body.appendChild(h("div", { class: "toasts", role: "status", "aria-live": "polite" }));
-export function toast(message, tone = "info") {
+export function toast(message, tone = "info", duration = 3200) {
   const node = h("div", { class: `toast toast-${tone}`, text: message });
   toastHost.append(node);
-  window.setTimeout(() => node.classList.add("leaving"), 3200);
-  window.setTimeout(() => node.remove(), 3600);
+  window.setTimeout(() => node.classList.add("leaving"), duration);
+  window.setTimeout(() => node.remove(), duration + 400);
 }
 
 /* Layers (popovers and dialogs) form a stack: Escape and outside clicks affect only the top one. */
@@ -149,16 +150,18 @@ document.addEventListener("mousedown", (event) => {
   if (layer?.kind === "popover" && !layer.node.contains(event.target) && !layer.anchor?.contains(event.target)) closeTop();
 });
 
-export function popover(anchor, content, { placement = "top", className = "", role = "dialog", label = "", toggle = true } = {}) {
+export function popover(anchor, content, { placement = "top", className = "", role = "dialog", label = "", toggle = true, focus = true, expanded = true, id = null, onClose = null } = {}) {
   // Activating the control that opened the top popover closes it, like a toggle. Follow-up menus
   // opened after asynchronous work pass toggle: false and replace whatever is open instead.
+  // focus: false keeps focus on the anchor (the composer's slash menu is driven from the textarea);
+  // expanded: false leaves aria-expanded off an anchor that does not support it, such as a textarea.
   const open = top();
   if (toggle && open?.kind === "popover" && open.anchor === anchor) {
     open.close();
     return () => {};
   }
   closePopovers();
-  const node = h("div", { class: `popover ${className}`, role, "aria-label": label || null, tabindex: "-1" }, content);
+  const node = h("div", { class: `popover ${className}`, role, id, "aria-label": label || null, tabindex: "-1" }, content);
   document.body.append(node);
   const rect = anchor.getBoundingClientRect();
   const width = node.offsetWidth;
@@ -167,7 +170,7 @@ export function popover(anchor, content, { placement = "top", className = "", ro
   const y = placement === "top" && rect.top - height - 8 > 8 ? rect.top - height - 8 : Math.min(rect.bottom + 8, window.innerHeight - height - 8);
   node.style.left = `${left}px`;
   node.style.top = `${Math.max(8, y)}px`;
-  anchor.setAttribute("aria-expanded", "true");
+  if (expanded) anchor.setAttribute("aria-expanded", "true");
   const layer = {
     kind: "popover",
     node,
@@ -178,13 +181,16 @@ export function popover(anchor, content, { placement = "top", className = "", ro
       layers.splice(index, 1);
       const hadFocus = node.contains(document.activeElement) || document.activeElement === document.body;
       node.remove();
-      anchor.setAttribute("aria-expanded", "false");
+      if (expanded) anchor.setAttribute("aria-expanded", "false");
       if (restoreFocus && hadFocus && anchor.isConnected) anchor.focus();
+      onClose?.();
     },
   };
   layers.push(layer);
-  const preferred = node.querySelector("[aria-checked='true']:not([disabled])") || focusables(node).find((item) => item !== node) || node;
-  preferred.focus();
+  if (focus) {
+    const preferred = node.querySelector("[aria-checked='true']:not([disabled])") || focusables(node).find((item) => item !== node) || node;
+    preferred.focus();
+  }
   return () => layer.close();
 }
 
@@ -195,9 +201,11 @@ export function menu(anchor, items, options = {}) {
     const radio = item.checked !== undefined;
     const button = h("button", {
       type: "button",
+      id: item.id || null,
       role: radio ? "menuitemradio" : "menuitem",
       "aria-checked": radio ? String(Boolean(item.checked)) : null,
-      class: `menu-item${item.danger ? " danger" : ""}${item.checked ? " checked" : ""}`,
+      // An active item is the one Enter picks while focus stays in another control (aria-activedescendant).
+      class: `menu-item${item.danger ? " danger" : ""}${item.checked ? " checked" : ""}${item.active ? " active" : ""}`,
       disabled: item.disabled || false,
       title: item.hint || null,
       on: { click: () => { top()?.close({ restoreFocus: !item.keepFocusAway }); item.onSelect?.(); } },

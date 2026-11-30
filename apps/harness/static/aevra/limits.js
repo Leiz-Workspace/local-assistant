@@ -61,7 +61,8 @@ export function classifyOmitted(context, attachments) {
 export const DOCUMENT_EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "webp"];
 export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp"];
 export const DOCUMENT_TYPES = { "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
-export const MAX_DOCUMENT_UPLOAD_BYTES = 10 * 1024 * 1024;
+// The server spools the raw upload to disk (QW5); only the extracted text is bounded by the limits above.
+export const MAX_DOCUMENT_UPLOAD_BYTES = 50 * 1024 * 1024;
 const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 // Characters the server refuses in a display name: path syntax, wildcards and percent signs.
 const UNSAFE_NAME = /[/\\:%*?"<>|\u0000-\u001f\u007f-\u009f]/g;
@@ -123,4 +124,52 @@ export function documentBadges(result) {
   if (result?.review_required) badges.push({ label: "OCR · cần kiểm tra", tone: "warn" });
   if (result?.truncated) badges.push({ label: "Đã cắt bớt", tone: "info" });
   return badges;
+}
+
+const KIB = 1024;
+const MIB = 1024 * 1024;
+
+function kilobytes(bytes) {
+  return `${Math.max(0, Math.ceil(bytes / KIB))} KB`;
+}
+
+function megabytes(bytes) {
+  const value = bytes / MIB;
+  return `${Number.isInteger(value) ? value : value.toFixed(1)} MB`;
+}
+
+function lastPage(pages) {
+  const list = Array.isArray(pages) ? pages.filter((page) => Number.isInteger(page) && page > 0) : [];
+  return list.length ? Math.max(...list) : 0;
+}
+
+/** The refusal shown before uploading a document larger than the server's raw upload limit. */
+export function uploadTooLargeText(name, size, limit = MAX_DOCUMENT_UPLOAD_BYTES) {
+  return `${name}: tệp ${megabytes(size)} lớn hơn giới hạn tải lên ${megabytes(limit)} mỗi tệp. Hãy tách tệp hoặc chỉ gửi các trang cần thiết.`;
+}
+
+/**
+ * Explain a long document the server cut at a page boundary: it is read page by page, and this
+ * turn carries only the first pages that fit the per-file text limit. Empty when nothing was cut.
+ */
+export function longDocumentText(name, result) {
+  if (!result?.truncated) return "";
+  const last = lastPage(result.included_pages);
+  const count = Number.isInteger(result.page_count) && result.page_count >= last ? result.page_count : 0;
+  const scope = last ? `lượt này gồm đến trang ${last}${count ? `/${count}` : ""}` : "lượt này chỉ gồm phần đầu";
+  return `${name}: tệp dài nên được đọc theo trang; ${scope} (tối đa ${MAX_ATTACHMENT_BYTES / KIB} KB chữ mỗi tệp). Muốn hỏi phần sau, hãy gửi riêng các trang đó.`;
+}
+
+/**
+ * Explain why an extracted document cannot join this turn's attachments, or "" when it fits.
+ * `others` are the attachments already on the draft.
+ */
+export function documentFitText(name, content, others = []) {
+  if (typeof content !== "string" || !content.trim()) return `${name}: không trích được chữ nào từ tệp.`;
+  const bytes = evidenceBytes(name, content);
+  if (bytes > MAX_ATTACHMENT_BYTES) return `${name}: phần chữ ${kilobytes(bytes)} vượt ${MAX_ATTACHMENT_BYTES / KIB} KB cho một tệp.`;
+  const used = attachedBytes(others);
+  if (used + bytes <= MAX_ATTACHMENTS_TOTAL) return "";
+  const free = MAX_ATTACHMENTS_TOTAL - used;
+  return `${name}: cần ${kilobytes(bytes)} chữ nhưng lượt này chỉ còn ${kilobytes(free)} (tối đa ${MAX_ATTACHMENTS_TOTAL / KIB} KB cho mọi tệp). Bỏ bớt tệp khác hoặc gửi tệp này ở lượt sau.`;
 }

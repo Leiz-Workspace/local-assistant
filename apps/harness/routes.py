@@ -24,6 +24,7 @@ from apps.harness.inference import IncompleteCompletion
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
+from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError, HistoryPolicy
 from src.application.services.special_literals import (
@@ -247,7 +248,8 @@ class ChatInput(Contract):
     """Accept bounded CLI conversation turns using the shared context composer."""
 
     messages: list[ChatMessage] = Field(min_length=1, max_length=256)
-    preset: Literal["fast", "balanced", "deep", "auto", "unlimited"] = "fast"
+    # Balanced (thinking on) when a client sends no preset, matching the web default (QĐ-1).
+    preset: Literal["fast", "balanced", "deep", "auto", "unlimited"] = "balanced"
     context_strategy: Literal["evidence-first", "recent-turns", "strict"] = (
         "evidence-first"
     )
@@ -296,6 +298,55 @@ def voice_capabilities(app):
     return voice.capabilities()
 
 
+# Backend services /status reports (QW4): opt-in flag and the app.state attribute the
+# base lifespan sets (apps/api/storage/lifecycle.py), and whether startup also needs Postgres.
+SERVICE_CAPABILITIES = {
+    "web_search": ("ASSISTANT_WEB_SEARCH_ENABLED", "web_search_service", False),
+    "retrieval": ("ASSISTANT_RETRIEVAL_ENABLED", "retrieval_service", True),
+    "ingestion": ("ASSISTANT_INGESTION_ENABLED", "ingestion_service", True),
+    "files": ("ASSISTANT_FILES_ENABLED", "file_service", True),
+    "memory": ("ASSISTANT_MEMORY_ENABLED", "memory_service", True),
+}
+CAPABILITY_REASONS = frozenset(
+    {"not_configured", "missing_service", "not_wired", "adr_pending"}
+)
+
+
+def service_capability(app, flag, attribute, needs_database):
+    """Say whether one backend service runs in this process and why chat cannot use it.
+
+    Chat never calls these services yet (plan stage 1+), so chat is always False and a
+    reason is always given: not_wired when the service runs, not_configured when its flag
+    is off, missing_service when the flag is on but startup left it out (no DATABASE_URL).
+    """
+    running = getattr(app.state, attribute, None) is not None
+    if running:
+        reason = "not_wired"
+    elif os.environ.get(flag, "0") != "1":
+        reason = "not_configured"
+    else:
+        reason = "missing_service"
+    capability = dict(enabled=running, chat=False, reason=reason)
+    if reason == "missing_service":
+        capability["missing"] = (
+            "database"
+            if needs_database and not os.environ.get("DATABASE_URL")
+            else "startup"
+        )
+    return capability
+
+
+def service_capabilities(app):
+    """Report web search, retrieval, ingestion, files, memory and MCP with finite reasons."""
+    report = {
+        name: service_capability(app, *spec)
+        for name, spec in SERVICE_CAPABILITIES.items()
+    }
+    # MCP adapters exist only in tests; ADR-200 keeps MCP in class X until its own ADR.
+    report["mcp"] = dict(enabled=False, chat=False, reason="adr_pending")
+    return report
+
+
 @router.get("/status")
 async def status(request: Request):
     """Publish actual implemented capabilities without claiming model or quality readiness."""
@@ -330,6 +381,7 @@ async def status(request: Request):
         voice=voice_capabilities(request.app),
         autonomous_tool_selection=False,
         durable_resume=False,
+        **service_capabilities(request.app),
     )
 
 
@@ -353,7 +405,11 @@ def attachment_evidence(attachment):
 
 
 def chat_options(body, owner, service):
-    """Build composer options shared by /chat and /chat/stream, resolving an exact skill grant."""
+    """Build composer options shared by /chat and /chat/stream, resolving an exact skill grant.
+
+    The time is not set here: each route reads the server clock once it holds admission
+    (QW2, ``with_host_clock``). ChatInput forbids unknown fields, so a client cannot supply it.
+    """
     options = dict(preset=body.preset, context_strategy=body.context_strategy)
     if body.history_policy is not None:
 
@@ -384,6 +440,12 @@ def chat_options(body, owner, service):
     return options, installed
 
 
+def with_host_clock(options):
+    """Add the server clock (QW2) once admission is held, so a turn that waited up to
+    ADMISSION_SECONDS behind another answer is not stamped with the minute it arrived."""
+    return {**options, "now": host_clock.host_now()}
+
+
 def authorize_skill(service, owner, body, installed):
     """Re-check the exact grant around inference, as runs do, so a revoked skill fails closed."""
     if installed is not None:
@@ -407,7 +469,7 @@ async def chat(body: ChatInput, request: Request):
                 authorize_skill(service, owner, body, installed)
                 result, context = await service.inference.complete(
                     [message.model_dump() for message in body.messages],
-                    **options,
+                    **with_host_clock(options),
                 )
                 authorize_skill(service, owner, body, installed)
     except (ContextError, SpecialLiteralsStale, SkillError):
@@ -521,7 +583,9 @@ async def chat_stream(body: ChatInput, request: Request):
             acquired = True
             authorize_skill(service, owner, body, installed)
             async with contextlib.aclosing(
-                service.inference.stream(messages, product=True, **options)
+                service.inference.stream(
+                    messages, product=True, **with_host_clock(options)
+                )
             ) as chunks:
                 async for chunk in chunks:
                     started = True

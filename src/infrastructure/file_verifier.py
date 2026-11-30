@@ -26,6 +26,9 @@ VERIFIER_CPU_SECONDS = 5
 MAX_XML_BYTES = 2 * 1024**2
 MAX_IMAGE_PIXELS = 20_000_000
 MAX_PDF_PAGES = 1000
+# The largest source a caller may ask a document worker to accept in place of the shared
+# policy's max_file_bytes (the harness attachment route asks for 50 MiB).
+MAX_WORKER_SOURCE_BYTES = 64 * 1024**2
 PAYLOAD_BOOTSTRAP = '''"""Replace consumed host stdin with the readonly namespace payload before trusted worker execution."""
 import os
 import sys
