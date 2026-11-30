@@ -26,6 +26,7 @@ from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
 from src.application.services.agent_loop import AgentLoop, AgentError
+from src.application.services.phase5_planning import image_generation_capability
 from src.application.services.tool_registry import ToolRegistry
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_memory import MemoryError
@@ -629,6 +630,11 @@ async def status(request: Request):
         workspace_tools=service.workspace is not None and service.tools_authorized,
         image_generation="image" in generation.backends,
         video_generation="video" in generation.backends,
+        image_capability=(
+            dict(enabled=True, reason="configured", chat=False)
+            if "image" in generation.backends
+            else image_generation_capability()
+        ),
         attachments=capabilities(service.profile),
         voice=voice_capabilities(request.app),
         autonomous_tool_selection=agent_mode(service) != "off",
@@ -636,6 +642,7 @@ async def status(request: Request):
         chat_tools=tools,
         busy=busy,
         durable_resume=False,
+        planning=dict(enabled=False, reason="not_wired", max_steps=6, max_subagents=3),
         **service_capabilities(request.app, service.tools_authorized),
     )
 
@@ -761,8 +768,41 @@ async def run_agent(
     }
     loop = AgentLoop(service.inference, registry, mode=mode)
     messages = [message.model_dump() for message in body.messages]
+
+    async def publish_event(kind, payload):
+        """Publish bounded O2 events and a safe plan card without exposing prompt/result bodies."""
+        if on_event is None:
+            return
+        await on_event(kind, payload)
+        if kind in {"tool_call", "tool_result"}:
+            index = (
+                payload.get("index")
+                if isinstance(payload, dict)
+                else getattr(payload, "call_id", 0)
+            )
+            if not isinstance(index, int):
+                try:
+                    index = int(index)
+                except (TypeError, ValueError):
+                    index = 0
+            state = (
+                payload.get("state", "running")
+                if isinstance(payload, dict)
+                else getattr(payload, "state", "running")
+            )
+            await on_event(
+                "plan.update",
+                {
+                    "run_id": None,
+                    "state": state,
+                    "step": min(index + 1, 6),
+                    "total": 6,
+                    "completed": min(index + (1 if state == "completed" else 0), 6),
+                },
+            )
+
     try:
-        return await loop.run(messages, on_event=on_event, **options)
+        return await loop.run(messages, on_event=publish_event, **options)
     except AgentError as error:
         raise HarnessError(error.code, error.status) from None
 

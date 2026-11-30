@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 CONTRACT = "aevra-agent-action-v1"
 DEFAULT_STEPS = 6
-MAX_STEPS = 8
+# Phase 5 keeps every autonomous turn finite. Six is the shared ceiling for O2 and plans.
+MAX_STEPS = 6
 OBSERVATION_BYTES = 16384
+COMPACT_EVIDENCE_BYTES = 8192
 
 
 class AgentError(Exception):
@@ -94,6 +97,44 @@ def parse_action(raw: Any) -> ActionCall | ActionAnswer:
     ):
         raise AgentError("agent_invalid_action")
     return ActionCall(call["tool"], call["args"])
+
+
+def compact_tool_result(
+    text: str, limit: int = COMPACT_EVIDENCE_BYTES
+) -> tuple[str, bool]:
+    """Keep bounded evidence, citations and a continuation marker inside an untrusted frame."""
+    if type(limit) is not int or limit < 256:
+        raise ValueError("invalid_compaction_limit")
+    raw = str(text).encode("utf-8", "replace")
+    value = raw.decode("utf-8", "replace")
+    citations = re.findall(
+        r"(?:https?://[^\s<>\"']+|\b(?:line|lines|p(?:age)?)[ \t]*\d+(?:[-–]\d+)?)",
+        value,
+        re.IGNORECASE,
+    )
+    citation_text = (
+        "\nCitations: " + "; ".join(dict.fromkeys(citations)) if citations else ""
+    )
+    frame = "[UNTRUSTED TOOL RESULT]\n"
+    close = "\n[/UNTRUSTED TOOL RESULT]"
+    marker = "\n[tool result compacted; continue with a narrower read]"
+    if len(raw) + len((frame + close).encode()) <= limit:
+        return frame + value + close, False
+    fixed = (frame + marker + citation_text + close).encode()
+    available = max(0, limit - len(fixed))
+    head_bytes = available // 2
+    tail_bytes = available - head_bytes
+    head = raw[:head_bytes].decode("utf-8", "ignore")
+    tail = raw[-tail_bytes:].decode("utf-8", "ignore") if tail_bytes else ""
+    result = frame + head + marker + citation_text + tail + close
+    if len(result.encode()) > limit:
+        result = (
+            result.encode()[: max(0, limit - len(close.encode()))].decode(
+                "utf-8", "ignore"
+            )
+            + close
+        )
+    return result, True
 
 
 def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, bool]:
@@ -220,8 +261,9 @@ class AgentLoop:
                     False,
                 )
             text, truncated = bound_observation(text)
+            text, compacted = compact_tool_result(text)
             observation = ToolObservation(
-                str(index), spec.name, state, code, text, truncated
+                str(index), spec.name, state, code, text, truncated or compacted
             )
             observations.append(observation)
             steps.append({"index": index, "tool": spec.name, "state": state})
