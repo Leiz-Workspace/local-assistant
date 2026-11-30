@@ -230,6 +230,7 @@ class ProductInference:
         summary_debug=False,
         inspect_layers=False,
         now=None,
+        memory=None,
         required_evidence=(),
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
@@ -281,6 +282,7 @@ class ProductInference:
                 summarizer=summarizer,
                 summary_debug=summary_debug,
                 now=now,
+                memory=memory,
             )
             if inspect_layers:
                 report["inspection"] = await inspect_context(

@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 LOGGER = logging.getLogger(__name__)
 STATES = {"created", "running", "succeeded", "failed", "cancelled", "interrupted"}
-STORE_DIRECTORIES = frozenset({"artifacts", "files", "skills"})
+STORE_DIRECTORIES = frozenset({"artifacts", "files", "skills", "index", "memory"})
 ERRORS = {
     None,
     "run_failed",
