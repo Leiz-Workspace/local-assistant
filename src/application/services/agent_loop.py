@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import logging
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 CONTRACT = "aevra-agent-action-v1"
 DEFAULT_STEPS = 6
@@ -182,7 +185,9 @@ class AgentLoop:
             )
             action = parse_action(raw)
             if isinstance(action, ActionAnswer):
+                logger.info("agent_action_answer step=%d", index)
                 return AgentResult(action.text, steps, observations)
+            logger.info("agent_action_call step=%d tool=%s", index, action.tool)
             spec = self.registry.get(action.tool)
             if spec is None:
                 raise AgentError("agent_unknown_tool")
@@ -206,7 +211,7 @@ class AgentLoop:
                 observations.append(observation)
                 if on_event:
                     await on_event("tool_result", observation)
-                continue
+                raise AgentError("agent_repeat", 422)
             seen.add(canonical)
             if self.mode == "propose" or spec.effect in {"W", "X"}:
                 observation = ToolObservation(
