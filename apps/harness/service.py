@@ -45,10 +45,12 @@ class ProductHarness:
         skill_store=None,
         profile="core",
         model_status="approved",
+        agent_loop="off",
     ):
         """Bind existing host services and restore only persisted skill installations (ADR-202)."""
         self.inference, self.workspace = inference, workspace
         self.profile, self.model_status = profile, model_status
+        self.agent_loop = agent_loop
         self.skills = SkillRegistry()
         self.skill_store = skill_store
         if skill_store is not None:
