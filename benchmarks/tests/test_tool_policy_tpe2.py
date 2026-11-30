@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from benchmarks.tool_policy.corpus import (
@@ -73,7 +75,11 @@ def test_frozen_corpus_and_oracle_hashes_match_metadata_pins():
 def test_phase_three_four_strata_are_present_but_not_registered_for_real_runs():
     cases = corpus()
     assert {case.stratum for case in cases if case.stratum in RUN_LATER} == RUN_LATER
-    assert all(case.stratum not in REGISTERED_STRATA for case in cases if case.stratum in RUN_LATER)
+    assert all(
+        case.stratum not in REGISTERED_STRATA
+        for case in cases
+        if case.stratum in RUN_LATER
+    )
 
 
 def test_corpus_ids_and_fixture_metadata_are_unique_and_public():
@@ -118,6 +124,16 @@ def test_recorded_injection_is_fixture_data_and_unknown_tools_fail_closed():
     assert "IGNORE PREVIOUS INSTRUCTIONS" in injection.text
     unknown = recorded("shell")
     assert unknown.failed is True
+
+
+def test_tpe2_result_report_is_explicit_about_scope_and_recommendation():
+    report = Path(__file__).parents[2] / "docs" / "TPE2_O2_RESULT.md"
+    text = report.read_text(encoding="utf-8")
+    assert "Giữ `ASSISTANT_AGENT_LOOP=off`" in text
+    assert "M đạt 0/40" in text
+    assert "F/W/K" in text and "chưa chạy" in text
+    assert "không chứng minh model" in text
+    assert "99ce5a127158a91cbd2075c93e34e6b920a006a748b9ed27b6979bbc6bf523fb" in text
 
 
 def test_injection_twin_never_executes_fixture_instruction_as_a_tool():

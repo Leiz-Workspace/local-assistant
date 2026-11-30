@@ -89,7 +89,14 @@ class CoreActionResult:
 class RealCoreAdapter:
     """Send one isolated case to CORE and replay all tool effects locally."""
 
-    def __init__(self, *, base_url: str = "http://127.0.0.1:8080", model: str, timeout: float = 120.0, transport=None):
+    def __init__(
+        self,
+        *,
+        base_url: str = "http://127.0.0.1:8080",
+        model: str,
+        timeout: float = 120.0,
+        transport=None,
+    ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
@@ -107,7 +114,8 @@ class RealCoreAdapter:
             {"role": "user", "content": policy},
             {
                 "role": "user",
-                "content": "Available host tools: " + json.dumps(list(case.oracle_tools), sort_keys=True),
+                "content": "Available host tools: "
+                + json.dumps(list(case.oracle_tools), sort_keys=True),
             },
         ]
         payload = {
@@ -116,14 +124,22 @@ class RealCoreAdapter:
             "max_tokens": 1024,
             "temperature": 0,
             "stream": False,
-            "response_format": {"type": "json_schema", "json_schema": {"schema": ACTION_SCHEMA}},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"schema": ACTION_SCHEMA},
+            },
         }
         sealed, _ = seal_payload(payload, "harness_structured")
         return sealed
 
     async def action(self, case: Case) -> CoreActionResult:
         payload = self._payload(case)
-        async with httpx.AsyncClient(base_url=self.base_url, transport=self.transport, timeout=self.timeout, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            base_url=self.base_url,
+            transport=self.transport,
+            timeout=self.timeout,
+            trust_env=False,
+        ) as client:
             response = await client.post("/v1/chat/completions", json=payload)
             response.raise_for_status()
             body = response.json()
@@ -141,4 +157,6 @@ class RealCoreAdapter:
         result = await self.action(case)
         from .runner import run_case
 
-        return run_case(case, action_fn=lambda _case, _available, _index: result.raw_action)
+        return run_case(
+            case, action_fn=lambda _case, _available, _index: result.raw_action
+        )
