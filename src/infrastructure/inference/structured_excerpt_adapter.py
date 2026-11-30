@@ -145,10 +145,12 @@ class StructuredExcerptAdapter:
         schema_enabled,
         literal_strings=False,
         transport=None,
+        active_profile="core",
     ):
         """Require immutable bounded host contracts and an explicit grammar choice without loading or selecting another model."""
         if (
-            type(request) is not str
+            type(active_profile) is not str
+            or type(request) is not str
             or not 1 <= len(request) <= 4096
             or type(fields) is not tuple
             or not 1 <= len(fields) <= 8
@@ -192,6 +194,8 @@ class StructuredExcerptAdapter:
         )
         self.source_modes = MappingProxyType(dict(source_modes))
         self.schema_enabled, self.transport = schema_enabled, transport
+        # The frozen D81 protocol is core-only; another active profile fails closed in complete().
+        self.active_profile = active_profile
         self.literal_strings = literal_strings
         self.calls, self.last_error, self.provenance = 0, None, None
         logger.info(
@@ -376,6 +380,9 @@ class StructuredExcerptAdapter:
                 ).items()
             ):
                 raise ValueError("structured_request_scope")
+            if self.active_profile != "core":
+                phase = "model_unavailable"
+                raise ValueError("structured_profile_not_core")
             messages, schema, units = self.prepare(request.get("messages"))
             config = get_model_profile("core")
             if (

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Guard for the Aevra compose stacks (ADR-201 S7): up|down|status|preflight|config.
+# Runs scripts/aevra_stack.py with the repo venv and a clean Python environment.
+set -euo pipefail
+root="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../.." && pwd -P)"
+python="$root/.venv/bin/python"
+if [[ ! -x "$python" ]]; then
+    echo "ERROR aevra_stack_refused code=venv_missing" >&2
+    exit 3
+fi
+unset PYTHONPATH PYTHONHOME PYTHONSTARTUP
+exec "$python" -I "$root/scripts/aevra_stack.py" "$@"

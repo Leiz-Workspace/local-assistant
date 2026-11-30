@@ -97,6 +97,14 @@ def parser():
     chat = sub.add_parser("chat")
     chat.add_argument("--message")
     chat.add_argument(
+        "--attach",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="FILE",
+        help="text/code file, PDF or PNG/JPG/WEBP image; repeat up to 4 times",
+    )
+    chat.add_argument(
         "--history-policy",
         choices=["sliding-window", "extractive-compact", "token-budget"],
     )
@@ -198,6 +206,22 @@ def parser():
     jobs.add_parser("list")
     for action in ("show", "cancel", "remove"):
         jobs.add_parser(action).add_argument("id", type=UUID)
+    voice = sub.add_parser("voice").add_subparsers(dest="action", required=True)
+    for action in ("status", "prepare", "release"):
+        voice.add_parser(action)
+    transcribe = voice.add_parser("transcribe")
+    transcribe.add_argument(
+        "file", type=Path, help="16 kHz mono 16-bit PCM WAV, 1-20 s"
+    )
+    transcribe.add_argument("--release", action="store_true")
+    speak = voice.add_parser("speak")
+    speak.add_argument("text", help="text or Markdown to read; - reads stdin")
+    speak.add_argument("-o", "--output", type=Path)
+    speak.add_argument("--play", action="store_true")
+    speak.add_argument("--release", action="store_true")
+    attach = sub.add_parser("attach")
+    attach.add_argument("file", type=Path, help="PDF or PNG/JPG/WEBP image")
+    attach.add_argument("-o", "--output", type=Path)
     return root
 
 
@@ -208,6 +232,157 @@ def read_text(path, limit):
     if len(value) > limit:
         raise ClientError("input_too_large", 2)
     return value.decode("utf-8")
+
+
+def yes_no(value):
+    """Vietnamese yes/no for the status summary."""
+    return "có" if value is True else "không"
+
+
+def status_text(status, voice_state=None):
+    """Summarize /status for a person: profile, model, attachments, voice and other capabilities."""
+    attachments = status.get("attachments") or {}
+    voice = status.get("voice") or {}
+    lines = [
+        f"Aevra · profile {status.get('profile')} · model {status.get('model_status')}",
+    ]
+    if attachments.get("pdf") is True:
+        size = attachments.get("max_upload_bytes")
+        megabytes = size // (1024 * 1024) if type(size) is int else "?"
+        lines.append(
+            f"Tệp đính kèm: PDF có, ảnh {yes_no(attachments.get('image'))}"
+            f" (tối đa {megabytes} MB, {attachments.get('max_vlm_pages', 0)} trang OCR)"
+        )
+    else:
+        lines.append("Tệp đính kèm: chỉ tệp văn bản (máy chủ chưa bật trích PDF/ảnh)")
+    if voice.get("enabled") is True:
+        modes = [
+            label
+            for key, label in (("dictation", "đọc chính tả"), ("read_aloud", "đọc to"))
+            if voice.get(key) is True
+        ]
+        line = f"Giọng nói: bật ({', '.join(modes) or 'không có chế độ'})"
+        if voice_state:
+            line += f" · {voice_state}"
+        lines.append(line)
+    else:
+        reason = voice.get("reason")
+        lines.append("Giọng nói: tắt" + (f" ({reason})" if reason else ""))
+    lines.append(
+        f"Công cụ workspace: {yes_no(status.get('workspace_tools'))}"
+        f" · tạo ảnh: {yes_no(status.get('image_generation'))}"
+        f" · tạo video: {yes_no(status.get('video_generation'))}"
+    )
+    return "\n".join(lines)
+
+
+def voice_command(client, args, *, stdin=None):
+    """Run one voice action over the harness voice routes, like the web client."""
+    from apps.cli.voice import (
+        MAX_SPEAK_INPUT_BYTES,
+        MAX_RECORD_SECONDS,
+        MAX_WAV_BYTES,
+        MAX_WAV_INPUT_BYTES,
+        VoiceClient,
+        canonical_wav,
+        play_wav,
+        read_bounded,
+        speech_chunks,
+        speech_text,
+        write_exclusive,
+    )
+
+    voice = VoiceClient(client)
+    if args.action == "status":
+        capabilities = voice.capabilities()
+        if capabilities.get("enabled") is not True:
+            return dict(capabilities, state="unavailable")
+        return voice.status()
+    mode = {"transcribe": "dictation", "speak": "read_aloud"}.get(args.action)
+    if args.action == "speak":
+        if args.output is None and not args.play:
+            raise ClientError("output_required", 2)
+        if args.output is not None and (
+            args.output.exists() or args.output.is_symlink()
+        ):
+            raise ClientError("output_exists", 5)
+        if args.output is not None and not args.output.parent.is_dir():
+            raise ClientError("output_dir_missing", 2)
+        if args.text == "-":
+            raw = (stdin or sys.stdin).buffer.read(MAX_SPEAK_INPUT_BYTES + 1)
+            if len(raw) > MAX_SPEAK_INPUT_BYTES:
+                raise ClientError("voice_text_too_large", 2)
+            text = raw.decode("utf-8")
+        else:
+            text = args.text
+        if len(text.encode("utf-8")) > MAX_SPEAK_INPUT_BYTES:
+            raise ClientError("voice_text_too_large", 2)
+        chunks = speech_chunks(speech_text(text))
+        if not chunks:
+            raise ClientError("voice_nothing_to_read", 2)
+    elif args.action == "transcribe":
+        raw = read_bounded(args.file, MAX_WAV_INPUT_BYTES, "voice_audio_too_large")
+    capabilities = voice.require(mode)
+    if args.action == "prepare":
+        return voice.ensure_ready("transcribe")
+    if args.action == "release":
+        return voice.release()
+    try:
+        if args.action == "transcribe":
+            seconds = capabilities.get("max_record_seconds")
+            size = capabilities.get("max_wav_bytes")
+            wav = canonical_wav(
+                raw,
+                min(seconds, MAX_RECORD_SECONDS)
+                if type(seconds) is int and seconds > 0
+                else MAX_RECORD_SECONDS,
+                min(size, MAX_WAV_BYTES)
+                if type(size) is int and size > 0
+                else MAX_WAV_BYTES,
+            )
+            result = voice.transcribe(wav)
+            return result if args.json else result["transcript"]
+        result = voice.speak(chunks)
+        wav = result.pop("wav")
+        if args.output is not None:
+            write_exclusive(args.output, wav)
+            result["output"] = str(args.output.absolute())
+        if result["truncated"]:
+            print(
+                "Giọng nói: phiên hết lượt đọc nên chỉ đọc "
+                f"{result['chunks_spoken']}/{result['chunks_total']} đoạn.",
+                file=sys.stderr,
+            )
+        if args.play:
+            play_wav(wav)
+            result["played"] = True
+        return result
+    finally:
+        if args.release:
+            try:
+                voice.release()
+            except ClientError as error:
+                LOGGER.warning("cli_voice_release_failed code=%s", error.code)
+
+
+def attach_command(client, args):
+    """Extract one PDF or image through the server and print or save the text."""
+    from apps.cli.attachments import document_notes, extract_document
+    from apps.cli.voice import write_exclusive
+
+    if args.output is not None and (args.output.exists() or args.output.is_symlink()):
+        raise ClientError("output_exists", 5)
+    if args.output is not None and not args.output.parent.is_dir():
+        raise ClientError("output_dir_missing", 2)
+    result = extract_document(client, args.file)
+    notes = document_notes(result)
+    if notes:
+        print(f"{result['name']}: " + ", ".join(notes), file=sys.stderr)
+    if args.output is not None:
+        write_exclusive(args.output, result["content"].encode("utf-8"))
+        summary = {key: value for key, value in result.items() if key != "content"}
+        return dict(summary, output=str(args.output.absolute()))
+    return result if args.json else result["content"]
 
 
 def approval_view(review):
@@ -430,7 +605,20 @@ def execute(args):
         )
     client = ApiClient(args.url, read_token(args.token_file))
     if args.command == "status":
-        return client.request("GET", PREFIX + "/status")
+        status = client.request("GET", PREFIX + "/status")
+        if args.json or not isinstance(status, dict):
+            return status
+        state = None
+        if (status.get("voice") or {}).get("enabled") is True:
+            try:
+                state = client.request("GET", PREFIX + "/voice/status").get("state")
+            except (ClientError, AttributeError) as error:
+                state = getattr(error, "code", "invalid_server_response")
+        return status_text(status, state)
+    if args.command == "voice":
+        return voice_command(client, args)
+    if args.command == "attach":
+        return attach_command(client, args)
     if args.command == "generate":
         body = dict(
             kind=args.kind,
@@ -461,6 +649,13 @@ def execute(args):
         if args.json and args.message is None:
             raise ClientError("json_chat_requires_message", 2)
         policy = chat_policy(args)
+        attachments = []
+        if args.attach:
+            from apps.cli.attachments import collect
+
+            attachments = collect(
+                client, args.attach, notify=lambda note: print(note, file=sys.stderr)
+            )
         if args.message is None and not args.json and sys.stdout.isatty():
             from apps.branding.identity import terminal_logo
 
@@ -486,6 +681,9 @@ def execute(args):
                 preset=args.preset,
                 context_strategy=args.context_strategy,
             )
+            if attachments:
+                # Like the web composer, files belong to the turn they were attached to.
+                body["attachments"], attachments = attachments, []
             if policy is not None:
                 body["history_policy"] = {
                     **policy,
@@ -680,7 +878,10 @@ def main(argv=None):
         return 0
     except ClientError as error:
         LOGGER.warning("cli_command_failed code=%s", error.code)
-        print(json.dumps({"error": error.code}), file=sys.stderr)
+        failure = {"error": error.code}
+        if error.reason is not None:
+            failure["reason"] = error.reason
+        print(json.dumps(failure), file=sys.stderr)
         return error.exit_code
     except (httpx.HTTPError, tarfile.TarError):
         LOGGER.warning("cli_asset_dependency_unavailable")
@@ -693,6 +894,7 @@ def main(argv=None):
     except (KeyboardInterrupt, EOFError):
         LOGGER.info("cli_interrupted")
         return 130
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

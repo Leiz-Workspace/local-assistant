@@ -221,7 +221,8 @@ class StructuredProfileAdapter:
         if config["model_id"] != "qwen3.5-9b-" + profile:
             raise StructuredProfileError("scope")
         endpoint = config["base_url"] if endpoint is None else endpoint
-        if endpoint not in {"http://127.0.0.1:8080", "http://127.0.0.1:18080"}:
+        # The validated profile URL plus the fixed D74 one-off listener on 18080.
+        if endpoint not in {config["base_url"], "http://127.0.0.1:18080"}:
             raise StructuredProfileError("scope")
         self.profile, self.model, self.endpoint = profile, config["model_id"], endpoint
         self.schema_bytes = compile_schema(schema)

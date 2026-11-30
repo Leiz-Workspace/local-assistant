@@ -23,7 +23,9 @@ from fastapi.responses import (
 )
 
 from apps.api.core.conversation_auth import load_principals
-from apps.api.core.model_config import ModelConfigError, get_model_profile
+from apps.api.core.deployment import active_model, active_profile
+from apps.api.core.model_config import ModelConfigError
+from apps.api.voice_identity import Actor
 from apps.api.voice_routes import local_browser
 from apps.harness.assets import ASSETS, PIN, VERSION
 from apps.harness.inference import IncompleteCompletion
@@ -50,13 +52,22 @@ def product_assets(root=STATIC / "aevra"):
 
 COOKIE = "assistant_harness_session"
 BODY_SECONDS = 10
+MICROPHONE_DENIED = "microphone=(), camera=(), geolocation=()"
+MICROPHONE_SELF = "microphone=(self), camera=(), geolocation=()"
 SECURITY = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
-    "Permissions-Policy": "microphone=(), camera=(), geolocation=()",
+    "Permissions-Policy": MICROPHONE_DENIED,
 }
+
+
+def permissions_policy(app):
+    """Allow same-origin microphone use only while voice is composed into this app (ADR-201 S4)."""
+    if getattr(app.state, "voice_composed", False) is True:
+        return MICROPHONE_SELF
+    return MICROPHONE_DENIED
 
 
 class BrowserSessions:
@@ -122,6 +133,10 @@ class BrowserSessions:
         )
 
     def owner(self, request):
+        """Return the principal of the presented, still valid browser session."""
+        return self.actor(request).principal
+
+    def actor(self, request):
         """Revalidate both cookie expiry and the original digest binding against current app authentication."""
         self.prune()
         value = request.cookies.get(COOKIE, "")
@@ -133,7 +148,7 @@ class BrowserSessions:
             valid = False
         if not valid or len(request.headers.getlist("cookie")) > 1:
             raise HTTPException(401, detail={"code": "ui_session_required"})
-        return row[0]
+        return Actor(row[0], row[1])
 
 
 async def bounded_json(request, limit=262144):
@@ -207,14 +222,19 @@ CORE_PROXY_PATHS = (
 )
 
 
+def full_core():
+    """Honour the full llama UI compatibility mode only while the literal core profile is active."""
+    return FULL_CORE and active_profile() == "core"
+
+
 async def proxy_core(request, path):
-    if not FULL_CORE or not any(
+    if not full_core() or not any(
         path == item or path.startswith(item + "/") for item in CORE_PROXY_PATHS
     ):
         raise HTTPException(403, detail={"code": "unsupported_capability"})
     try:
-        # Same loopback-validated CORE URL as product inference: one source of truth.
-        core_base = get_model_profile("core")["base_url"]
+        # Same loopback-validated URL as product inference: one source of truth.
+        core_base = active_model()["base_url"]
     except ModelConfigError:
         raise HTTPException(503, detail={"code": "inference_unavailable"}) from None
     body = await request.body()
@@ -277,7 +297,9 @@ def register_browser(app, *, asset_root=ASSETS):
                         or request.headers.get("x-harness-ui") != "1"
                     ):
                         raise HTTPException(403, detail={"code": "ui_csrf_required"})
-                    request.state.ui_owner = sessions.owner(request)
+                    actor = sessions.actor(request)
+                    request.state.ui_actor = actor
+                    request.state.ui_owner = actor.principal
             else:
                 boundary_request = request
                 if request.url.query and request.url.path != "/props":
@@ -333,6 +355,7 @@ def register_browser(app, *, asset_root=ASSETS):
                 )
             return response
         response.headers.update(SECURITY)
+        response.headers["Permissions-Policy"] = permissions_policy(request.app)
         if "content-security-policy" not in response.headers:
             response.headers["Content-Security-Policy"] = content_policy()
         operation = {
@@ -514,7 +537,7 @@ def register_browser(app, *, asset_root=ASSETS):
             "object": "list",
             "data": [
                 {
-                    "id": get_model_profile("core")["model_id"],
+                    "id": active_model()["model_id"],
                     "object": "model",
                     "owned_by": "local",
                 }
@@ -532,7 +555,7 @@ def register_browser(app, *, asset_root=ASSETS):
                 ),
             ),
             total_slots=1,
-            model_path=get_model_profile("core")["model_id"],
+            model_path=active_model()["model_id"],
             role="model",
             modalities=dict(vision=False, audio=False, video=False),
             chat_template="",
@@ -563,7 +586,7 @@ def register_browser(app, *, asset_root=ASSETS):
     @app.get("/v1/catalog.json")
     async def catalog():
         """Return a local-only catalog containing the configured model, never remote catalog data."""
-        profile = get_model_profile("core")
+        profile = active_model()
         return {
             "models": [
                 {
@@ -577,7 +600,7 @@ def register_browser(app, *, asset_root=ASSETS):
     @app.get("/tools")
     async def tools(request: Request):
         """Expose CORE tools only in explicit full-core compatibility mode."""
-        if FULL_CORE:
+        if full_core():
             return await proxy_core(request, "/tools")
         return []
 
@@ -605,10 +628,10 @@ def register_browser(app, *, asset_root=ASSETS):
     @app.post("/" + "v1/chat/completions")
     async def chat(request: Request):
         """Translate product chat, or proxy full llama UI chat when explicitly enabled."""
-        if FULL_CORE:
+        if full_core():
             return await proxy_core(request, CHAT_ROUTE)
         body = await bounded_json(request)
-        if body.get("model") not in (None, get_model_profile("core")["model_id"]):
+        if body.get("model") not in (None, active_model()["model_id"]):
             raise HTTPException(422, detail={"code": "unapproved_model"})
         if any(body.get(key) for key in ("tools", "functions", "function_call")):
             raise HTTPException(422, detail={"code": "browser_tools_not_supported"})

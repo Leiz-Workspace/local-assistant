@@ -21,6 +21,25 @@ def unrecorded_special_literal_binding():
     reset_binding_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def voice_not_requested(monkeypatch):
+    """Keep harness voice composition opt-in per test, whatever the shell exports (ADR-201 S4)."""
+    monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
+    monkeypatch.delenv("ASSISTANT_VOICE_OFF_REASON", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def default_deployment_profile(monkeypatch):
+    """Start every test on the default core profile with no cached selection (ADR-201)."""
+    from apps.api.core import deployment
+
+    monkeypatch.delenv(deployment.PROFILE_ENV, raising=False)
+    monkeypatch.delenv(deployment.TESTING_OPT_IN_ENV, raising=False)
+    deployment.reset_for_tests()
+    yield
+    deployment.reset_for_tests()
+
+
 @pytest.fixture
 def auth_settings(tmp_path, monkeypatch):
     """Create two isolated test principals and a private digest-only auth configuration."""

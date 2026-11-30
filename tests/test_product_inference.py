@@ -163,3 +163,87 @@ async def test_stream_without_done_keeps_incomplete_stream():
     """A stream cut before DONE still fails as incomplete_stream, even after finish_reason stop."""
     with pytest.raises(GatewayError, match="incomplete_stream"):
         await collect(sse(delta("hello", finish="stop"), done=False))
+
+
+def alias_backend(alias, seen):
+    """Serve one model alias and a non-streamed completion while recording host, port and payload model."""
+
+    def respond(request):
+        """Answer the preparation calls and the completion."""
+        seen.append((request.url.port, request.url.path))
+        path = request.url.path
+        if path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": alias}]})
+        if path == "/apply-template":
+            return httpx.Response(200, json={"prompt": "templated"})
+        if path == "/tokenize":
+            return httpx.Response(200, json={"tokens": [1, 2, 3]})
+        if path == "/v1/chat/completions":
+            payload = json.loads(request.content)
+            assert payload["model"] == alias
+            return httpx.Response(
+                200,
+                json={
+                    "model": alias,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "ok"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1},
+                },
+            )
+        raise AssertionError(path)
+
+    return respond
+
+
+@pytest.mark.asyncio
+async def test_default_profile_follows_the_deployment(monkeypatch):
+    """ADR-201: ProductInference without a profile uses AEVRA_PROFILE and its overridden URL."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    monkeypatch.setenv("AEVRA_MODEL_BASE_URL", "http://127.0.0.1:18085")
+    deployment.reset_for_tests()
+    seen = []
+    alias = get_model_profile("unrestricted")["model_id"]
+    inference = ProductInference(
+        transport=httpx.MockTransport(alias_backend(alias, seen))
+    )
+    gateway, _, _ = await inference.prepare([{"role": "user", "content": "Hello"}])
+    assert gateway.model_id == alias
+    assert gateway.base_url == "http://127.0.0.1:18085"
+    assert seen and {port for port, _ in seen} == {18085}
+
+
+@pytest.mark.asyncio
+async def test_explicit_profile_wins_and_refuses_another_alias(monkeypatch):
+    """An explicit profile is verified against the loaded alias; the CORE alias does not satisfy unrestricted."""
+    seen = []
+    core = get_model_profile("core")["model_id"]
+    inference = ProductInference(
+        transport=httpx.MockTransport(alias_backend(core, seen)), profile="unrestricted"
+    )
+    with pytest.raises(GatewayError):
+        await inference.prepare([{"role": "user", "content": "Hello"}])
+    assert [path for _, path in seen] == ["/v1/models"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_deployment_profile_fails_before_any_request(monkeypatch):
+    """A bad AEVRA_PROFILE refuses before the gateway is contacted."""
+    from apps.api.core import deployment
+    from apps.api.core.model_config import ModelConfigError
+
+    monkeypatch.setenv("AEVRA_PROFILE", "Unrestricted")
+    deployment.reset_for_tests()
+    seen = []
+    inference = ProductInference(
+        transport=httpx.MockTransport(alias_backend("x", seen))
+    )
+    with pytest.raises(ModelConfigError, match="invalid_deployment_profile"):
+        await inference.prepare([{"role": "user", "content": "Hello"}])
+    assert seen == []

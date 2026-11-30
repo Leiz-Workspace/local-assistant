@@ -89,3 +89,34 @@ def test_actual_later_startup_failure_drains_all_workspace_dependents(
         app.state.workspace_explanation_service is None
         and app.state.workspace_service is None
     )
+
+
+@pytest.mark.asyncio
+async def test_diagnosis_is_refused_under_unrestricted(
+    source_workspace, monkeypatch, caplog
+):
+    """Diagnosis sends workspace sources to the model, so a non-core profile gets no service (ADR-201 2.6)."""
+    from apps.api.core import deployment
+    from apps.api.storage import workspace_diagnoses as module
+
+    caplog.set_level("INFO")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED", "1")
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    deployment.reset_for_tests()
+
+    def forbidden(*arguments, **options):
+        """Fail if a refused profile constructs the model-facing service."""
+        pytest.fail("diagnosis service constructed under unrestricted")
+
+    monkeypatch.setattr(module, "WorkspaceDiagnosisService", forbidden)
+    workspace = WorkspaceService(source_workspace[0])
+    try:
+        assert await initialize_workspace_diagnoses(workspace) is None
+    finally:
+        await workspace.shutdown()
+        deployment.reset_for_tests()
+    assert (
+        "workspace_diagnosis_refused profile=unrestricted code=profile_not_supported"
+        in caplog.text
+    )
+    assert "workspace_diagnosis_initialized" not in caplog.text

@@ -55,9 +55,17 @@ async def bounded_reply(client, method, path, *, payload=None, limit=MAX_REPLY):
 class CoreVisionChatAdapter:
     """Keep configured CORE and its advertised image capability fixed before disclosing one sanitized raster."""
 
-    def __init__(self, *, expected_model="qwen3.5-9b-core", transport=None):
-        """Bind trusted local model identity and an optional controlled HTTP transport without backend activity."""
+    def __init__(
+        self,
+        *,
+        expected_model="qwen3.5-9b-core",
+        transport=None,
+        profile="core",
+        endpoint="http://127.0.0.1:8080",
+    ):
+        """Bind trusted local model identity, the validated profile endpoint and an optional controlled HTTP transport without backend activity."""
         self.expected_model, self.transport = expected_model, transport
+        self.profile, self.endpoint = profile, endpoint
         logger.info("core_image_chat_adapter_initialized")
 
     async def complete_image(self, *, image, question):
@@ -66,10 +74,10 @@ class CoreVisionChatAdapter:
         try:
             validate_image(image, image.source_sha256)
             messages = model_messages(question, image)
-            profile = get_model_profile("core")
+            profile = get_model_profile(self.profile)
             if profile["model_id"] != self.expected_model:
                 raise ImageChatError("image_chat_model_mismatch")
-            if profile["base_url"] != "http://127.0.0.1:8080":
+            if profile["base_url"] != self.endpoint:
                 raise ImageChatError("image_chat_unavailable")
             async with asyncio.timeout(TIMEOUT_SECONDS) as deadline:
                 async with httpx.AsyncClient(

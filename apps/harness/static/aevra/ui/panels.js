@@ -1,6 +1,7 @@
 /** Workspace panels: context archives, memory, skills, runs/jobs and capabilities. */
 import { API, ApiError, api, describe, post, remove, request } from "../api.js";
 import { esc, renderMarkdown } from "../markdown.js";
+import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
 import { confirmDialog, toast } from "./dom.js";
 
@@ -223,17 +224,24 @@ export async function loadModels() {
     if (error.code === "session_required") throw error;
     const fallback = await request("/v1/models").catch(() => null);
     const id = fallback?.data?.[0]?.id;
-    return id ? { active: "core", fallback: true, models: [{ profile: "core", id, status: "approved", selectable: true, loaded: null, online: null, reason: "" }] } : { active: "core", fallback: true, models: [] };
+    // The web process names the model but not its profile, so the fallback claims neither.
+    return id ? { active: null, fallback: true, models: [{ profile: null, id, status: "", selectable: true, loaded: null, online: null, reason: "" }] } : { active: null, fallback: true, models: [] };
   }
 }
 
 async function renderHooks(root, current) {
   const [status, models] = await Promise.all([api("/status"), loadModels()]);
   if (!current()) return;
-  const rows = (models.models || []).map((model) => `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(model.profile)} · ${esc(model.status || "")}${model.loaded === true ? " · đang chạy" : model.online === false ? " · CORE không phản hồi" : ""}${model.selectable ? "" : " · đổi profile phải khởi động lại CORE dùng chung, cần owner duyệt"}</span></li>`).join("");
-  root.innerHTML = card("Model", `<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model.</p>`)
+  const rows = (models.models || []).map((model) => {
+    const note = modelNote(model, models.active);
+    const parts = [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? `${profileName(model.profile)} không phản hồi` : "", note].filter(Boolean);
+    return `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(parts.join(" · "))}</span></li>`;
+  }).join("");
+  const badge = profileBadge(status);
+  const profileLine = `<p>Profile đang chạy: <strong>${esc(profileName(status.profile))}</strong>${badge ? ` <span class="badge">${esc(badge.label)}</span>` : ""}${status.tools_authorized === false ? ` · ${esc(NO_TOOLS_TEXT)}` : ""}</p>`;
+  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model. Mỗi stack chạy một profile; đổi stack là thao tác thủ công.</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
-    + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools)}${capability("Tạo ảnh", status.image_generation)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
+    + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
     + card("Hooks", `<ul class="statuses">${capability("Hooks", false, "cần approval flow")}</ul>`)
     + card("Plugins / MCP", `<ul class="statuses">${capability("MCP", false, "chưa có endpoint an toàn")}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">Không hiển thị nút bật/cài giả khi backend chưa có contract an toàn.</p>`);
 }

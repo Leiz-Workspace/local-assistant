@@ -18,6 +18,22 @@ class ModelConfigError(Exception):
     pass
 
 
+def base_url_override() -> str | None:
+    """Return AEVRA_MODEL_BASE_URL, or its older alias AEVRA_CORE_BASE_URL; two different values fail closed."""
+    current = os.environ.get("AEVRA_MODEL_BASE_URL") or None
+    alias = os.environ.get("AEVRA_CORE_BASE_URL") or None
+    if current is not None and alias is not None and current != alias:
+        raise ValueError("Conflicting model base URLs")
+    return current if current is not None else alias
+
+
+def _active_profile() -> str:
+    """Return the deployment profile; imported lazily because deployment reads this module."""
+    from apps.api.core.deployment import active_profile
+
+    return active_profile()
+
+
 def get_model_profile(profile: str) -> dict:
     if not CONFIG.is_file():
         raise ModelConfigError("Model config file not found")
@@ -44,8 +60,9 @@ def get_model_profile(profile: str) -> dict:
             raise ValueError("Invalid model port")
 
         base_url = f"http://127.0.0.1:{port}"
-        if profile == "core" and os.environ.get("AEVRA_CORE_BASE_URL"):
-            candidate = os.environ["AEVRA_CORE_BASE_URL"].rstrip("/")
+        override = base_url_override()
+        if override is not None and profile == _active_profile():
+            candidate = override.rstrip("/")
             parsed = urlparse(candidate)
             if (
                 parsed.scheme not in {"http", "https"}
@@ -56,7 +73,7 @@ def get_model_profile(profile: str) -> dict:
                 or parsed.query
                 or parsed.fragment
             ):
-                raise ValueError("Invalid CORE base URL")
+                raise ValueError("Invalid model base URL")
             base_url = candidate
 
         return {

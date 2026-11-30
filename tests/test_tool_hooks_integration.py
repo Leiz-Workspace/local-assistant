@@ -156,3 +156,39 @@ async def test_actual_pinned_stdio_call_retains_untrusted_output_and_joined_conn
         await run.close()
         await adapter.close()
     assert transport.reaped and transport.stderr_task.done()
+
+
+@pytest.mark.parametrize("deployment", [None, "core", "unrestricted"])
+def test_hook_gate_stays_literal_core_whatever_the_deployment_profile(
+    monkeypatch, deployment
+):
+    """ADR-201: AEVRA_PROFILE never widens tool authority; only the literal core profile binds a run."""
+    from apps.api.core import deployment as selection
+    from src.application.services.tool_hooks import HookError
+
+    if deployment is not None:
+        monkeypatch.setenv("AEVRA_PROFILE", deployment)
+        monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    selection.reset_for_tests()
+    assert selection.active_profile() == (deployment or "core")
+
+    async def authorize(call):
+        """Never reached: the scope check refuses first."""
+        raise AssertionError("authorize_called")
+
+    with pytest.raises(HookError):
+        GuardedToolRun(
+            uuid4(),
+            uuid4(),
+            profile="unrestricted",
+            effects={"workspace.read": "read"},
+            authorize=authorize,
+        )
+    run = GuardedToolRun(
+        uuid4(),
+        uuid4(),
+        profile="core",
+        effects={"workspace.read": "read"},
+        authorize=authorize,
+    )
+    assert run.identifier is not None

@@ -12,6 +12,22 @@ function actionButton(name, label, onClick, extra = {}) {
   return h("button", { type: "button", class: "icon-button small", title: label, "aria-label": label, dataset: { act: name }, on: { click: onClick }, ...extra }, icon(name));
 }
 
+/** Icon, label and pressed state of the read-aloud button for one reading state. */
+function speakerLook(reading) {
+  if (!reading) return { icon: "speaker", label: "Đọc to bằng giọng Trúc Ly", pressed: false };
+  const label = reading.phase === "playing" ? `Dừng đọc (đang đọc đoạn ${reading.index + 1}/${reading.total})` : "Dừng đọc (đang tạo giọng đọc)";
+  return { icon: "stop", label, pressed: true };
+}
+
+function applySpeaker(button, reading) {
+  const look = speakerLook(reading);
+  button.replaceChildren(icon(look.icon));
+  button.title = look.label;
+  button.setAttribute("aria-label", look.label);
+  button.setAttribute("aria-pressed", String(look.pressed));
+  button.classList.toggle("active", look.pressed);
+}
+
 function addCodeCopy(container, onCopy) {
   container.querySelectorAll("pre").forEach((pre) => {
     if (pre.querySelector(".code-copy")) return;
@@ -175,6 +191,7 @@ export function createChatView(handlers) {
         navigator(nodes, message),
         streaming ? null : h("span", { class: "message-actions" },
           actionButton("copy", "Sao chép", () => handlers.onCopy(message.content), { disabled: !message.content }),
+          speakerButton(message),
           actionButton("refresh", "Tạo lại câu trả lời", () => handlers.onRegenerate(message.id), { disabled: busy }),
           actionButton("edit", "Sửa câu trả lời (không gửi lại)", () => openEditor(message, (text) => handlers.onEditAssistant(message.id, text), "Lưu"), { disabled: busy || !message.content }),
           actionButton("code", raw ? "Xem dạng Markdown" : "Xem dạng thô", () => { if (raw) rawViews.delete(message.id); else rawViews.add(message.id); handlers.onRerender(); }, { "aria-pressed": String(raw), disabled: !message.content }),
@@ -185,6 +202,21 @@ export function createChatView(handlers) {
     return article;
   }
 
+  function speakerButton(message) {
+    const voice = handlers.readAloud;
+    if (!voice?.available() || !message.content) return null;
+    const button = h("button", { type: "button", class: "icon-button small speaker-button", dataset: { act: "speaker", message: message.id }, on: { click: () => voice.toggle(message) } });
+    applySpeaker(button, voice.state(message.id));
+    return button;
+  }
+
+  /** Refresh read-aloud buttons in place so a reading update does not re-render the conversation. */
+  function updateSpeakers() {
+    const voice = handlers.readAloud;
+    if (!voice) return;
+    list.querySelectorAll('[data-act="speaker"]').forEach((button) => applySpeaker(button, voice.state(button.dataset.message)));
+  }
+
   function emptyState(conversation) {
     return h("div", { class: "empty-chat" },
       h("img", { src: "/aevra/brand/logo.svg", alt: "" }),
@@ -193,7 +225,9 @@ export function createChatView(handlers) {
       h("p", { class: "muted", text: `${settings.sendOnEnter ? "Enter để gửi · Shift+Enter xuống dòng" : `${MOD_KEY}+Enter để gửi · Enter xuống dòng`} · nút + để thêm tệp, skill hoặc system message.` }));
   }
 
-  function render({ conversation, nodes, path, streamingId, busy, reveal = false }) {
+  /** locked: the conversation belongs to another stack profile, so actions that change it are disabled like while busy. */
+  function render({ conversation, nodes, path, streamingId, busy, locked = false, reveal = false }) {
+    const blocked = busy || locked;
     streamingNodes = null;
     // An editor whose message was deleted from this conversation has nothing left to restore.
     if (editing && conversation && editing.convId === conversation.id && !nodes.has(editing.id)) editing = null;
@@ -213,15 +247,15 @@ export function createChatView(handlers) {
       return;
     }
     list.replaceChildren(...path.filter((message) => message.role !== "system").map((message) => (message.role === "user"
-      ? userMessage(nodes, message, busy)
-      : assistantMessage(nodes, message, busy, message.id === streamingId))));
+      ? userMessage(nodes, message, blocked)
+      : assistantMessage(nodes, message, blocked, message.id === streamingId))));
     scrollToBottom(reveal);
     if (focusKey) {
       const messages = [...list.querySelectorAll(".message")];
       const article = messages[focusKey.index] || messages.filter((item) => item.classList.contains(focusKey.role)).at(-1);
       const alias = FOCUS_ALIAS[focusKey.act];
       const exact = article?.querySelector(`[data-act="${focusKey.act}"]:not([disabled])`) || (alias ? article?.querySelector(`[data-act="${alias}"]:not([disabled])`) : null);
-      const target = exact || (busy ? null : article?.querySelector(".message-actions button:not([disabled])"));
+      const target = exact || (blocked ? null : article?.querySelector(".message-actions button:not([disabled])"));
       if (target) target.focus({ preventScroll: true });
       else {
         pendingFocus = focusKey;
@@ -269,5 +303,5 @@ export function createChatView(handlers) {
     if (!convId || editing?.convId === convId) editing = null;
   }
 
-  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit };
+  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit, updateSpeakers };
 }

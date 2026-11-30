@@ -7,6 +7,7 @@ import logging
 
 import httpx
 
+from apps.api.core.deployment import active_profile
 from apps.api.core.model_config import get_model_profile
 from apps.api.runtime.presets import (
     ANSWER_RESERVE,
@@ -204,11 +205,11 @@ def upstream_event(value):
 
 
 class ProductInference:
-    """Own finite CORE requests without changing the established gateway or model configuration."""
+    """Own finite requests to the active profile without changing the established gateway or model configuration."""
 
-    def __init__(self, *, transport=None):
-        """Allow isolated HTTP transports for tests without loading a model."""
-        self.transport = transport
+    def __init__(self, *, transport=None, profile=None):
+        """Allow isolated HTTP transports for tests; profile None means the deployment profile."""
+        self.transport, self.profile = transport, profile
 
     async def prepare(
         self,
@@ -229,8 +230,8 @@ class ProductInference:
         summary_debug=False,
         inspect_layers=False,
     ):
-        """Verify the loaded CORE and fit actual templated input to one resolved preset."""
-        config = get_model_profile("core")
+        """Verify the loaded model and fit actual templated input to one resolved preset."""
+        config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
         async with httpx.AsyncClient(
             base_url=gateway.base_url,

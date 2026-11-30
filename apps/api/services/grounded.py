@@ -26,11 +26,13 @@ logger = logging.getLogger(__name__)
 class GroundedService:
     """Compose unchanged dense source authorization and fixed existing CORE inference without persistence."""
 
-    def __init__(self, retrieval, *, inference=None, model_timeout=60):
+    def __init__(self, retrieval, *, inference=None, model_timeout=60, profile="core"):
         """Bind existing resources and a bounded model-only deadline without new credentials or model setup."""
         if type(model_timeout) not in (int, float) or not 0 < model_timeout <= 60:
             raise ValueError("grounded_timeout_invalid")
-        self.retrieval = retrieval
+        if type(profile) is not str or not profile:
+            raise ValueError("grounded_profile_invalid")
+        self.retrieval, self.profile = retrieval, profile
         self.inference = inference or LlamaInferenceAdapter()
         self.model_timeout = model_timeout
         self.admission = asyncio.Lock()
@@ -42,10 +44,10 @@ class GroundedService:
         await self.retrieval.validate(owner, retained)
 
     async def complete(self, messages):
-        """Bound fixed CORE/fast generation and join client work despite timeout or repeated cancellation."""
+        """Bound fixed fast generation on the bound profile and join client work despite timeout or repeated cancellation."""
         work = asyncio.create_task(
             self.inference.complete(
-                profile="core",
+                profile=self.profile,
                 messages=messages,
                 preset="fast",
                 temperature=0,
@@ -155,6 +157,7 @@ class GroundedService:
 
     async def extract_sources(self, owner, fields, hits, retained, transport):
         """Refuse unsupported sources before any transport call, then run and publish one fenced extraction."""
+        protocol.require_extract_profile(self.profile)
         try:
             binding = protocol.bind_sources(fields, hits)
         except StoragePolicyError as error:
@@ -171,6 +174,7 @@ class GroundedService:
                 schema_enabled=protocol.SCHEMA_ENABLED,
                 literal_strings=protocol.LITERAL_STRINGS,
                 transport=transport,
+                active_profile=self.profile,
             )
         except ValueError:
             raise StoragePolicyError("extract_contract_invalid", 422) from None
@@ -227,6 +231,12 @@ class GroundedService:
     @asynccontextmanager
     async def extraction(self, owner, query, fields, *, transport=None):
         """Hold sources and the shared grounded admission across one frozen extraction and its delivery."""
+        if self.profile != "core":
+            logger.warning(
+                "grounded_extract_refused profile=%s code=extract_model_unavailable",
+                self.profile,
+            )
+            protocol.require_extract_profile(self.profile)
         protocol.validate_fields(fields)
         file_ids = [file_id for _, _, file_id in fields]
         search_options(query, len(fields), file_ids)

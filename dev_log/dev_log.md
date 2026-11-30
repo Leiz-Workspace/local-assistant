@@ -6711,3 +6711,45 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - `uv run --no-sync python -m pytest $(grep -rl 'apps.harness' tests/*.py) -q -n 4`: 640 passed. It includes the new `test_expired_skill_review_asks_for_a_new_review`, which fails without the fix and also checks the audit status, and the extended `tests/test_aevra_branding.py` manifest checks.
   - `ruff check` and `ruff format --check` pass on the changed Python files.
   - Browser checks against the fake CORE stub covered the manifest (fetched without cookies, CSP), the new messages, logout and reconnect, delete from a panel, and mobile search Escape. A fresh tab showed no console messages.
+
+## 2026-11-30 — ADR-201: aevra-core-stack and aevra-unrestricted-stack with voice and document input (branch feat/aevra-stacks, not committed)
+
+- **Owner requests and approvals:**
+  - "Approve, bật các model khác lên": CORE started (start-model.py --profile core --vision) after the SHA and runtime checks.
+  - "Tạo compose stack … aevra-core-stack, và aevra-unrestricted-stack".
+  - "Activate both": voice (Qwen3-ASR-0.6B CUDA + Silero VAD + VieNeu-TTS Trúc Ly) and OCR/PDF as standard features.
+  - "Approve all": ADR-201 D1–D6.
+  - "Tôi muốn cả app, cli và web đều dùng được tất cả các chức năng".
+- **Correction:** an earlier answer said no ASR model was downloaded. That was wrong: the D68/D70/D74 artifacts are under `data/backups/`.
+- **Design:** [ADR-201](../docs/ADR/201-aevra-core-and-unrestricted-stacks.md), written by a four-investigation workflow.
+- **Implementation:** slices S1–S7, each by one agent in sequence:
+  - `AEVRA_PROFILE`;
+  - `/api/v1/harness/attachments/extract` and the composer "Ảnh / PDF";
+  - voice `personal_local_product`, the manifest writer and the stat-signature check;
+  - harness voice routes; mic dictation and per-message read-aloud;
+  - Electron microphone for the Aevra origin only;
+  - `docker/aevra-stack.Dockerfile`;
+  - the `stacks/` compose files, the `aevra-stack` guard and `docs/AEVRA_STACKS_RUNBOOK.md`.
+- **Review and fixes:**
+  - An adversarial review confirmed 11 defects, all fixed. The blocker: the voice GPU guard counted the stack llama as foreign.
+  - A follow-up fix made workspace diagnosis core-only.
+  - A second review of the native-app and CLI work found 3 minor defects, all fixed.
+- **Amendment (option A, D1 superseded):** bwrap cannot sandbox inside the app container on this host, for two reasons. `kernel.apparmor_restrict_unprivileged_userns=1` blocks writing `uid_map`, and the NVIDIA toolkit overmounts `/proc/driver/nvidia/params`, which blocks a fresh proc mount. The stacks therefore keep llama in Compose and run the app natively as the systemd user unit `aevra-app-<stack>.service`. App, web and CLI share that backend. The CLI gained `voice status|prepare|release|transcribe|speak`, `attach` and `chat --attach`.
+- **Validation:**
+  - `PYTHONHASHSEED=0 uv run --no-sync python -m pytest tests benchmarks/tests --ignore=tests/integration -q -n 4`: 8710 passed, 23 skipped.
+  - `node --test tests/test_*.mjs`: 137 passed.
+  - Ruff clean on all changed Python.
+  - The image audit passed: 14 tools, 5 voice venvs, 604 shared objects, none missing.
+- **Live checks (core stack, real CORE):**
+  - Chat at about 65–72 token/s.
+  - Voice Prepare in about 29 s.
+  - Read-aloud: 1.63 s for 2.99 s of audio. Dictation of that audio: 0.33 s, with the correct Vietnamese transcript except the name "Aevra" (heard as "ifa").
+  - CORE-vision OCR read the Vietnamese table fixture exactly. Native and scanned PDFs were extracted.
+  - CLI `chat --attach` answered "5 cuốn vở" correctly.
+  - Electron under xvfb loaded 127.0.0.1:7090; chat, read-aloud 200, microphone permission granted.
+  - Unrestricted stack: profile testing, images refused (`vision_unavailable`, D3), PDF text extracted, voice on.
+  - VRAM with the core stack: about 9.6–10.1 GiB used and 6.3 GiB free with voice ready.
+- **Not done:**
+  - Physical microphone-to-speaker latency on real hardware.
+  - Prefill measurement for the B4 batch flags on long prompts.
+  - No commit or PR yet. The core stack is the running default (`stacks/bin/aevra-stack status`).
