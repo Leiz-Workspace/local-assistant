@@ -233,7 +233,10 @@ class PublicHTTPSClient:
                 target=target.target,
                 headers=[
                     (b"Host", target.host.encode("ascii")),
-                    (b"User-Agent", b"Aevra/0.1 (+https://github.com/Leiz-Workspace/local-assistant)"),
+                    (
+                        b"User-Agent",
+                        b"Aevra/0.1 (+https://github.com/Leiz-Workspace/local-assistant)",
+                    ),
                     (b"Accept", b"text/html, text/plain"),
                     (b"Accept-Encoding", b"identity"),
                     (b"Connection", b"close"),
