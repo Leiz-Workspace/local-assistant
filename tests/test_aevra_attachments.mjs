@@ -128,7 +128,7 @@ test("reports the route's finite error codes in Vietnamese", async () => {
   await assert.rejects(uploadAttachment(pdf, "a.pdf"), (error) => {
     assert.equal(error.code, "attachment_upload_too_large");
     assert.equal(error.status, 413);
-    assert.match(describe(error), /10 MB.*\(attachment_upload_too_large\)$/);
+    assert.match(describe(error), /50 MB.*\(attachment_upload_too_large\)$/);
     return true;
   });
 });
@@ -173,7 +173,7 @@ test("every code the extraction route can return has a Vietnamese message", () =
     "invalid_file_content", "invalid_content_length", "verification_limits_exceeded", "verification_timeout",
     "verification_unavailable", "extraction_timeout", "extraction_unavailable", "invalid_pdf_content",
     "ocr_processing_timeout", "ocr_processing_unavailable", "ocr_limits_exceeded", "request_timeout",
-    "inference_busy", "special_literals_stale",
+    "inference_busy", "special_literals_stale", "attachment_spool_full",
   ];
   for (const code of codes) assert.ok(ERRORS[code], code);
 });

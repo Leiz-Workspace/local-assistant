@@ -269,3 +269,87 @@ def test_ocr_text_budget_includes_line_separators(monkeypatch):
     monkeypatch.setattr(ocr_contract, "MAX_TEXT_BYTES", 10)
     with pytest.raises(StoragePolicyError, match="ocr_limits_exceeded"):
         ocr_worker.recognize(b"not-decoded-in-this-boundary-test", {})
+
+
+# --- raised source bound for the harness attachment route (QW5) ---------------------------------
+
+FIFTY_MIB = 50 * 1024 * 1024
+
+
+def padded_scan(size):
+    """Pad the scanned fixture past size with an unreferenced stream the verifier never decodes."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject
+
+    writer = PdfWriter(clone_from=ROOT / "scanned.pdf")
+    stream = DecodedStreamObject()
+    stream.set_data(b"\0" * size)
+    writer._add_object(stream)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def test_raised_source_bound_prepares_a_page_over_the_shared_policy():
+    """A 30 MiB scan is refused under the shared 25 MiB policy and prepared when the bound is raised."""
+    data = padded_scan(30 * 1024 * 1024)
+    assert 25 * 1024 * 1024 < len(data) <= FIFTY_MIB
+    with tempfile.TemporaryFile() as source:
+        source.write(data)
+        with pytest.raises(StoragePolicyError, match="invalid_ocr_content"):
+            prepare_page(source, "pdf", 1, "vlm")
+        assert source.tell() == 0
+        page = prepare_page(source, "pdf", 1, "vlm", FIFTY_MIB)
+        assert source.tell() == 0
+    assert page["method"] == "vlm_pending" and page["page_count"] == 2
+    assert base64.b64decode(page["image_base64"]).startswith(b"\x89PNG")
+
+
+def test_raised_source_bound_keeps_the_native_result_identical():
+    """Raising the bound changes nothing for a source that already fits the shared policy."""
+    path = ROOT.parent / "pdf/native-pages.pdf"
+    with path.open("rb") as source:
+        shared = prepare_page(source, "pdf", 1, "auto")
+        raised = prepare_page(source, "pdf", 1, "auto", FIFTY_MIB)
+    assert raised == shared
+
+
+@pytest.mark.parametrize(
+    "size",
+    [True, 1.5, "52428800", 0, 64 * 1024 - 1, module.MAX_WORKER_SOURCE_BYTES + 1],
+)
+def test_raised_source_bound_is_checked_before_any_sandbox(monkeypatch, size):
+    """A mistyped or out-of-range bound never reaches the worker."""
+
+    def never(*args, **kwargs):
+        """Fail if a sandbox would start."""
+        raise AssertionError("sandbox started")
+
+    monkeypatch.setattr(module, "run_sandbox", never)
+    with (ROOT / "clean.png").open("rb") as source:
+        with pytest.raises(StoragePolicyError, match="invalid_ocr_request"):
+            prepare_page(source, "png", 1, "auto", size)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [["1024"], ["52428800", "1"], ["abc"], ["-1"], ["9999999999"], ["١٢"]],
+)
+def test_worker_refuses_malformed_source_bounds(monkeypatch, options):
+    """The real worker answers invalid_ocr_request for options the parent would never send."""
+    sandbox = module.sandbox_command
+
+    def command(arguments):
+        """Keep the production worker and mounts but append the malformed options."""
+        return sandbox([*arguments, *options])
+
+    monkeypatch.setattr(module, "sandbox_command", command)
+    with pytest.raises(StoragePolicyError, match="invalid_ocr_request"):
+        recognize_file()
+
+
+def test_worker_accepts_the_edges_of_the_source_bound():
+    """The smallest and largest raised bounds are valid for a small source."""
+    for size in (64 * 1024, module.MAX_WORKER_SOURCE_BYTES):
+        with (ROOT / "clean.png").open("rb") as source:
+            assert prepare_page(source, "png", 1, "auto", size)["text"] == CLEAN_TEXT

@@ -5,10 +5,12 @@ the host bwrap sandbox (voice workers, PDF and image extraction) works.
 """
 
 import argparse
+import ast
 import contextlib
 import errno
 import fcntl
 import http.client
+import json
 import logging
 import os
 import re
@@ -19,6 +21,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -70,6 +73,13 @@ WAIT_SECONDS = 600
 APP_STOP_SECONDS = 60
 LLAMA_STOP_SECONDS = 30
 MANIFEST_SECONDS = 900
+# The single context-size parameter (plan QW7): CONTEXT_SIZE in the app's presets module, a key of
+# its CONTEXT_LADDER. The guard parses it without importing the app, requires configs/models.yaml to
+# agree, and passes it to compose as AEVRA_CTX_SIZE, the llama --ctx-size.
+PRESETS_SOURCE = "apps/api/runtime/presets.py"
+CONTEXT_ENV = "AEVRA_CTX_SIZE"
+# stop and down never start llama; they only need the variable to parse the compose file.
+STOP_COMMANDS = frozenset({"stop", "down"})
 REQUIRED_KEYS = (
     "AEVRA_ROOT",
     "AEVRA_UID",
@@ -88,6 +98,7 @@ LOCKED_KEYS = frozenset(
         "WEB_CONCURRENCY",
         "ASSISTANT_AUTH_FILE",
         "ASSISTANT_ATTACHMENTS_ENABLED",
+        "ASSISTANT_ATTACHMENTS_SPOOL_DIR",
     }
 )
 LOCKED_PREFIXES = (
@@ -101,6 +112,83 @@ LOCKED_PREFIXES = (
     "UV_",
 )
 VOICE_OFF_REASONS = ("vram_low", "operator_disabled", "gpu_unknown")
+
+
+@dataclass(frozen=True)
+class Feature:
+    """One opt-in app feature common.env may enable, mirroring its apps/api/storage initializer."""
+
+    name: str
+    flag: str
+    requires: tuple = ()
+    database: bool = False
+    # Write capabilities stay off until the UI has an approval flow (plan QW6).
+    writes: bool = False
+    core_only: bool = False
+
+
+FEATURES = (
+    Feature("web_search", "ASSISTANT_WEB_SEARCH_ENABLED"),
+    Feature("files", "ASSISTANT_FILES_ENABLED", database=True),
+    Feature("ingestion", "ASSISTANT_INGESTION_ENABLED", ("files",), database=True),
+    Feature("retrieval", "ASSISTANT_RETRIEVAL_ENABLED", ("ingestion",), database=True),
+    Feature("grounded", "ASSISTANT_GROUNDED_ENABLED", ("retrieval",), database=True),
+    Feature("memory", "ASSISTANT_MEMORY_ENABLED", database=True),
+    Feature("workspace", "ASSISTANT_WORKSPACE_ENABLED"),
+    Feature(
+        "workspace_explain",
+        "ASSISTANT_WORKSPACE_EXPLAIN_ENABLED",
+        ("workspace",),
+        core_only=True,
+    ),
+    Feature(
+        "workspace_diagnose",
+        "ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED",
+        ("workspace",),
+        core_only=True,
+    ),
+    Feature("approval", "ASSISTANT_APPROVAL_ENABLED", ("workspace",)),
+    Feature("patch", "ASSISTANT_PATCH_ENABLED", ("workspace", "approval"), writes=True),
+    Feature("checkpoint", "ASSISTANT_CHECKPOINT_ENABLED", ("patch",), writes=True),
+    Feature("checks", "ASSISTANT_CHECKS_ENABLED", ("checkpoint",), writes=True),
+    Feature(
+        "coding_workflow",
+        "ASSISTANT_CODING_WORKFLOW_ENABLED",
+        ("checks",),
+        writes=True,
+        core_only=True,
+    ),
+    Feature(
+        "coding_workflow_controls",
+        "ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED",
+        writes=True,
+    ),
+)
+SEARXNG_PORT = 8889
+QDRANT_PORT = 6333
+DATABASE_SCHEME = "postgresql+psycopg://"
+REVISION = re.compile(r"[0-9]{4}")
+REVISION_QUERY = "SELECT version_num FROM assistant.alembic_version"
+# The schema each initializer accepts (apps/api/storage/files.py, services/ingestion.py, memory.py).
+FILE_REVISIONS = frozenset({"0002", "0003", "0004", "0005", "0006"})
+INGESTION_REVISIONS = frozenset({"0004", "0005", "0006"})
+MEMORY_REVISION = "0006"
+INGESTION_GRANTS_QUERY = (
+    "SELECT has_column_privilege(current_user,'assistant.ingestion_jobs','manifest_json','UPDATE'),"
+    "has_column_privilege(current_user,'assistant.ingestion_jobs','state','UPDATE')"
+)
+INGESTION_GRANTS = (False, True)
+MEMORY_GRANTS_QUERY = (
+    "SELECT has_column_privilege(current_user,'assistant.memories','owner_id','UPDATE'),"
+    "has_column_privilege(current_user,'assistant.memories','text','UPDATE'),"
+    "has_column_privilege(current_user,'assistant.memory_consents','settings_revision','UPDATE'),"
+    "has_column_privilege(current_user,'assistant.memory_consents','revoked_at','UPDATE'),"
+    "has_table_privilege(current_user,'assistant.memories','TRUNCATE')"
+)
+MEMORY_GRANTS = (False, True, False, True, False)
+INGESTION_CONFIG_BYTES = 16384
+WORKSPACE_CONFIG_BYTES = 32768
+DATABASE_SECONDS = 5
 DOCKER_ENV = (
     "DOCKER_HOST",
     "DOCKER_CONTEXT",
@@ -287,6 +375,40 @@ def load_settings(path, project=PROJECT):
     return Settings(values)
 
 
+def app_context_size(project):
+    """Return the app's CONTEXT_SIZE when it is a CONTEXT_LADDER rung, else None.
+
+    The presets module is parsed, never imported or run, so the guard keeps its isolated
+    interpreter. Only plain top-level assignments of literals count; anything else is unreadable.
+    """
+    try:
+        tree = ast.parse((Path(project) / PRESETS_SOURCE).read_bytes())
+    except (OSError, SyntaxError, ValueError):
+        return None
+    nodes = {}
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id in {
+                    "CONTEXT_SIZE",
+                    "CONTEXT_LADDER",
+                }:
+                    if target.id in nodes or not isinstance(node, ast.Assign):
+                        return None
+                    nodes[target.id] = node.value
+    try:
+        size = ast.literal_eval(nodes["CONTEXT_SIZE"])
+        ladder = ast.literal_eval(nodes["CONTEXT_LADDER"])
+    except (KeyError, ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+    if type(size) is not int or type(ladder) is not dict or size not in ladder:
+        return None
+    if any(type(key) is not int or key <= 0 for key in ladder):
+        return None
+    return size
+
+
 def default_env_file(environ):
     """Locate stack.env from AEVRA_STACK_ENV or the XDG config directory."""
     if environ.get("AEVRA_STACK_ENV"):
@@ -320,6 +442,111 @@ def read_common_env(path):
     if refusals:
         raise StackRefused(refusals)
     return values
+
+
+def feature_flags(common):
+    """Split common.env feature flags into enabled names and refusals for values the app reads as off.
+
+    The app turns a feature on only for exactly "1"; unset, empty or "0" is off. Any other value is
+    also off in the app, which is rarely what the operator meant, so it is refused here by name.
+    """
+    enabled, refusals = set(), []
+    for feature in FEATURES:
+        value = common.get(feature.flag)
+        if value in (None, "", "0"):
+            continue
+        if value == "1":
+            enabled.add(feature.name)
+        else:
+            refusals.append(Refusal("feature_flag_invalid", {"feature": feature.name}))
+    return enabled, refusals
+
+
+def private_config(path, code, *, max_bytes, exact_mode):
+    """Read an owner-only, single-link regular file without following a final symlink.
+
+    Returns (bytes, None) or (None, Refusal). The bytes may be secret and are never logged.
+    """
+    if not path:
+        return None, Refusal(code + "_missing")
+    if not Path(path).is_absolute():
+        return None, Refusal(code + "_relative")
+    try:
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        )
+    except FileNotFoundError:
+        return None, Refusal(code + "_missing")
+    except OSError:
+        # ELOOP for a symlink, EACCES for an unreadable file.
+        return None, Refusal(code + "_permissions")
+    try:
+        info = os.fstat(descriptor)
+        mode = stat.S_IMODE(info.st_mode)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or not 1 <= info.st_size <= max_bytes
+            or (mode != 0o600 if exact_mode else mode & 0o077)
+        ):
+            return None, Refusal(code + "_permissions")
+        return os.read(descriptor, max_bytes + 1), None
+    finally:
+        os.close(descriptor)
+
+
+def ingestion_credentials_valid(data):
+    """Check the shape apps/api/storage/ingestion.py requires: owner_id UUID and a 32-512 char key."""
+    try:
+        value = json.loads(data)
+        if not isinstance(value, dict) or set(value) != {"owner_id", "api_key"}:
+            return False
+        if not isinstance(value["owner_id"], str):
+            return False
+        uuid.UUID(value["owner_id"])
+        key = value["api_key"]
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return (
+        isinstance(key, str)
+        and 32 <= len(key) <= 512
+        and not any(character.isspace() for character in key)
+    )
+
+
+def config_refusals(common, enabled):
+    """Refusals for the private configuration files enabled features read at app startup."""
+    refusals = []
+    if "ingestion" in enabled:
+        data, refusal = private_config(
+            common.get("ASSISTANT_INGESTION_CONFIG_FILE"),
+            "ingestion_config",
+            max_bytes=INGESTION_CONFIG_BYTES,
+            exact_mode=False,
+        )
+        if refusal is not None:
+            refusals.append(refusal)
+        elif len(data) > INGESTION_CONFIG_BYTES or not ingestion_credentials_valid(
+            data
+        ):
+            refusals.append(Refusal("ingestion_config_invalid"))
+    if "workspace" in enabled:
+        _, refusal = private_config(
+            common.get("ASSISTANT_WORKSPACE_CONFIG_FILE"),
+            "workspace_config",
+            max_bytes=WORKSPACE_CONFIG_BYTES,
+            exact_mode=True,
+        )
+        if refusal is not None:
+            refusals.append(refusal)
+    return refusals
+
+
+def accepted(revisions):
+    """Render an accepted revision set for a refusal line, for example 0002-0006."""
+    low, high = min(revisions), max(revisions)
+    return low if low == high else f"{low}-{high}"
 
 
 def env_line(key, value):
@@ -603,6 +830,32 @@ class Host:
         """Return MemAvailable in KiB."""
         return parse_meminfo((self.proc / "meminfo").read_text())
 
+    def database_row(self, url, statement):
+        """Run one read-only statement as the app's database user and return its first row.
+
+        Any failure is the single code database_unreachable: neither the URL nor the driver's
+        message (which can name the host or user) leaves this method.
+        """
+        try:
+            import psycopg
+        except ImportError:
+            raise ValueError("database_unreachable") from None
+        conninfo = "postgresql://" + url[len(DATABASE_SCHEME) :]
+        try:
+            with psycopg.connect(
+                conninfo,
+                connect_timeout=DATABASE_SECONDS,
+                options=(
+                    f"-c statement_timeout={DATABASE_SECONDS * 1000}"
+                    " -c default_transaction_read_only=on"
+                ),
+                autocommit=True,
+            ) as connection:
+                row = connection.execute(statement).fetchone()
+        except Exception:
+            raise ValueError("database_unreachable") from None
+        return () if row is None else tuple(row)
+
     def write_manifest(self, project, output, env):
         """Run the committed voice manifest writer on the host; return a refusal code or None."""
         result = self.run(
@@ -658,9 +911,9 @@ class Guard:
         return self.project / "stacks" / STACKS[stack] / "compose.yaml"
 
     def state(self, stack):
-        """Return the per-stack harness and voice directories."""
+        """Return the per-stack harness, voice and upload spool directories."""
         root = self.settings.state_dir / STACKS[stack]
-        return root / "harness", root / "voice"
+        return root / "harness", root / "voice", root / "attachment-spool"
 
     def profile(self, stack):
         """Return the configs/models.yaml entry for the profile."""
@@ -683,10 +936,46 @@ class Guard:
         env.update({k: self.environ[k] for k in DOCKER_ENV if self.environ.get(k)})
         return env
 
-    def compose_env(self):
-        """Interpolation values come only from validated stack.env."""
+    def context_size(self, stack):
+        """Return the stack's context size: the app's CONTEXT_SIZE, which models.yaml must equal."""
+        size = app_context_size(self.project)
+        if size is None:
+            refuse("context_size_invalid")
+        try:
+            configured = self.profile(stack)["inference"]["context_size"]
+        except (OSError, KeyError, TypeError, yaml.YAMLError):
+            configured = None
+        if type(configured) is not int or configured != size:
+            refuse(
+                "context_size_mismatch",
+                app=size,
+                models=configured if type(configured) is int else "invalid",
+                profile=stack,
+            )
+        return size
+
+    def check_context(self, stack):
+        """Refusals for the context-size parameter; never more than one."""
+        try:
+            self.context_size(stack)
+        except StackRefused as error:
+            return error.refusals
+        return []
+
+    def compose_env(self, stack, command):
+        """Interpolation values come only from validated stack.env and the context-size parameter.
+
+        A broken context setting refuses every command that may start llama, but never keeps a
+        running stack from stopping: stop and down then get a placeholder that llama never sees.
+        """
         env = self.base_env()
         env.update(self.settings.values)
+        try:
+            env[CONTEXT_ENV] = str(self.context_size(stack))
+        except StackRefused:
+            if command not in STOP_COMMANDS:
+                raise
+            env[CONTEXT_ENV] = "unread"
         return env
 
     def compose(self, stack, *args):
@@ -702,7 +991,7 @@ class Guard:
             os.devnull,
             *args,
         ]
-        return self.host.compose(argv, self.compose_env())
+        return self.host.compose(argv, self.compose_env(stack, args[0]))
 
     def check_files(self, stack):
         """Refusals for secrets, principals, state, voice roots and model files."""
@@ -828,9 +1117,122 @@ class Guard:
         """Resolve uv on the PATH the app unit receives."""
         return self.host.which("uv", self.app_pass_env()["PATH"])
 
-    def preflight(self, stack):
+    def check_features(self, stack):
+        """Refusals for the features common.env enables, so the app does not die at startup.
+
+        Mirrors apps/api/storage/*.py: dependencies, DATABASE_URL, private config files, the Alembic
+        revision and grants, and the SearXNG and Qdrant listeners (probed by bind, never contacted).
+        """
+        path = self.settings.secrets_dir / "common.env"
+        try:
+            owner_only_file(path, "common_env", mode_mask=0o077)
+            common = read_common_env(path)
+        except (StackRefused, OSError):
+            # check_files already reports an unusable common.env.
+            return []
+        enabled, refusals = feature_flags(common)
+        for feature in FEATURES:
+            if feature.name not in enabled:
+                continue
+            if feature.writes:
+                refusals.append(
+                    Refusal("feature_needs_ui_approval", {"feature": feature.name})
+                )
+            for need in feature.requires:
+                if need not in enabled:
+                    refusals.append(
+                        Refusal(
+                            "feature_requires",
+                            {"feature": feature.name, "requires": need},
+                        )
+                    )
+            if feature.core_only and stack != "core":
+                # The app starts and leaves the feature off (ADR-201 2.6); a shared common.env is fine.
+                LOGGER.warning(
+                    "aevra_stack_feature_inactive stack=%s feature=%s reason=profile_not_supported",
+                    STACKS[stack],
+                    feature.name,
+                )
+        database = [f.name for f in FEATURES if f.database and f.name in enabled]
+        url = common.get("DATABASE_URL")
+        if url and not url.startswith(DATABASE_SCHEME):
+            refusals.append(Refusal("database_url_invalid"))
+        elif database and not url:
+            refusals.extend(
+                Refusal("feature_requires_database", {"feature": name})
+                for name in database
+            )
+        elif database:
+            refusals.extend(self.check_database(enabled, url))
+        refusals.extend(config_refusals(common, enabled))
+        if "web_search" in enabled and self.host.port_free(SEARXNG_PORT):
+            refusals.append(Refusal("searxng_unavailable", {"port": SEARXNG_PORT}))
+        if "ingestion" in enabled and self.host.port_free(QDRANT_PORT):
+            refusals.append(Refusal("qdrant_unavailable", {"port": QDRANT_PORT}))
+        if not refusals:
+            LOGGER.info(
+                "aevra_stack_features stack=%s enabled=%s",
+                STACKS[stack],
+                ",".join(f.name for f in FEATURES if f.name in enabled) or "none",
+            )
+        return refusals
+
+    def check_database(self, enabled, url):
+        """Refuse a schema revision or grants the enabled features' initializers would reject."""
+        try:
+            row = self.host.database_row(url, REVISION_QUERY)
+        except ValueError:
+            return [Refusal("database_unreachable")]
+        value = row[0] if len(row) == 1 else None
+        # The revision is printed, so only a plain four-digit value is shown as read.
+        revision = (
+            value if isinstance(value, str) and REVISION.fullmatch(value) else "unknown"
+        )
+        refusals = []
+        for name, revisions, query, grants in (
+            ("files", FILE_REVISIONS, None, None),
+            (
+                "ingestion",
+                INGESTION_REVISIONS,
+                INGESTION_GRANTS_QUERY,
+                INGESTION_GRANTS,
+            ),
+            ("memory", {MEMORY_REVISION}, MEMORY_GRANTS_QUERY, MEMORY_GRANTS),
+        ):
+            if name not in enabled:
+                continue
+            if revision not in revisions:
+                refusals.append(
+                    Refusal(
+                        "database_schema_incompatible",
+                        {
+                            "feature": name,
+                            "revision": revision,
+                            "accepted": accepted(revisions),
+                        },
+                    )
+                )
+                continue
+            if query is None:
+                continue
+            try:
+                row = self.host.database_row(url, query)
+            except ValueError:
+                refusals.append(Refusal("database_unreachable"))
+                continue
+            if row != grants:
+                refusals.append(
+                    Refusal("database_grants_unexpected", {"feature": name})
+                )
+        return refusals
+
+    def preflight(self, stack, *, features=False):
         """Return every refusal for starting this stack now; an empty list means it may start."""
-        return self.check_files(stack) + self.check_host(stack)
+        refusals = self.check_files(stack) + self.check_context(stack)
+        refusals += self.check_host(stack)
+        if features:
+            refusals += self.check_features(stack)
+        return refusals
 
     def prepare_state(self, stack):
         """Create the per-stack state directories owner-only (the manifest writer requires it)."""
@@ -866,7 +1268,7 @@ class Guard:
 
     def app_env(self, stack, enabled, reason, common):
         """The app environment the container had, plus the validated common.env values."""
-        harness, voice = self.state(stack)
+        harness, voice, spool = self.state(stack)
         env = self.app_pass_env()
         env.update(common)
         env.update(
@@ -879,6 +1281,8 @@ class Guard:
                 "AEVRA_WEB_AUTO_SESSION", "1"
             ),
             ASSISTANT_ATTACHMENTS_ENABLED="1",
+            # Raw uploads (up to 50 MiB) spool here on disk, not in the RAM-backed TMPDIR below.
+            ASSISTANT_ATTACHMENTS_SPOOL_DIR=str(spool),
             ASSISTANT_VOICE_ENABLED=enabled,
             ASSISTANT_VOICE_OFF_REASON=reason,
             ASSISTANT_VOICE_PURPOSE="personal_local_product",
@@ -984,11 +1388,12 @@ class Guard:
                 raise StackFailed("app_health_timeout")
             self.host.sleep(APP_HEALTH_INTERVAL)
 
-    def up(self, stack, *, voice=True):
+    def up(self, stack, *, voice=True, features=False):
         """Preflight, write the voice manifest, start llama, decide voice, then start the app."""
-        refusals = self.preflight(stack)
+        refusals = self.preflight(stack, features=features)
         if refusals:
             raise StackRefused(refusals)
+        size = self.context_size(stack)
         self.prepare_state(stack)
         if voice:
             code = self.host.write_manifest(
@@ -1021,13 +1426,15 @@ class Guard:
                 LOGGER.error("aevra_stack_rollback_failed stack=%s", STACKS[stack])
             raise
         LOGGER.info(
-            "aevra_stack_up stack=%s profile=%s voice=%s reason=%s app_unit=%s port=%d",
+            "aevra_stack_up stack=%s profile=%s voice=%s reason=%s app_unit=%s port=%d"
+            " context_size=%d",
             STACKS[stack],
             stack,
             "on" if enabled == "1" else "off",
             reason or "none",
             unit_name(stack),
             APP_PORT,
+            size,
         )
         return dict(stack=STACKS[stack], voice=enabled == "1", reason=reason or None)
 
@@ -1158,6 +1565,12 @@ def parser():
         ("config", "validate the merged compose file quietly"),
     ):
         sub.add_parser(name, help=text).add_argument("stack", choices=sorted(STACKS))
+    for command in (up, sub.choices["preflight"]):
+        command.add_argument(
+            "--features",
+            action="store_true",
+            help="also check the prerequisites of the features common.env enables",
+        )
     sub.add_parser("status", help="show which stack runs and the host headroom")
     return root
 
@@ -1182,7 +1595,7 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
         settings = load_settings(args.env_file or default_env_file(environ), project)
         guard = Guard(settings, host, project, environ)
         if args.command == "preflight":
-            refusals = guard.preflight(args.stack)
+            refusals = guard.preflight(args.stack, features=args.features)
             if refusals:
                 raise StackRefused(refusals)
             LOGGER.info("aevra_stack_preflight stack=%s ready=1", STACKS[args.stack])
@@ -1192,7 +1605,7 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
             return EXIT_OK
         with stack_lock(environ.get("XDG_RUNTIME_DIR")):
             if args.command == "up":
-                guard.up(args.stack, voice=not args.no_voice)
+                guard.up(args.stack, voice=not args.no_voice, features=args.features)
             else:
                 guard.down(args.stack)
         return EXIT_OK

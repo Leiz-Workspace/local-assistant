@@ -15,7 +15,7 @@ PREFIX = "/api/v1/harness"
 MAX_ATTACHMENTS = 4
 MAX_ATTACHMENT_BYTES = 65536
 MAX_ATTACHMENTS_TOTAL = 196608
-MAX_DOCUMENT_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_DOCUMENT_UPLOAD_BYTES = 50 * 1024 * 1024  # QW5: matches the harness spool limit
 DOCUMENT_MEDIA = {
     "pdf": "application/pdf",
     "png": "image/png",

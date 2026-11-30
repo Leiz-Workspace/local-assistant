@@ -1,0 +1,128 @@
+/** Composer slash commands: parsing, the command list, filtering and keyboard selection; no DOM, so Node tests can import it. */
+import { PRESETS } from "./preferences.js";
+
+// Stage 0 of the agent capability plan (QW3); tool commands such as /search arrive in stage 1.
+export const SLASH_PRESETS = Object.freeze(["fast", "balanced", "deep"]);
+export const MAX_SLASH_QUERY = 64;
+export const MAX_SLASH_ITEMS = 12;
+// Matches inside a name start at two characters; a single letter matches name prefixes only.
+export const MIN_INNER_MATCH = 2;
+export const SLASH_TIME_ZONE = "Asia/Ho_Chi_Minh";
+// Same rule as the server's skill manifest identifier.
+const SKILL_ID = /^[a-z][a-z0-9-]{0,63}$/;
+const WEEKDAYS = ["Chủ nhật", "thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy"];
+// Vietnam has kept UTC+7 without daylight saving since 1975, so a fixed offset is exact.
+const VIETNAM_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+/**
+ * The command being typed when the whole draft is a single "/name" line, otherwise null.
+ * Whitespace runs collapse to one space and the result is lower case without trailing spaces.
+ */
+export function slashQuery(text) {
+  if (typeof text !== "string" || !text.startsWith("/")) return null;
+  const rest = text.slice(1);
+  if (rest.length > MAX_SLASH_QUERY || /[\r\n]/.test(rest) || /^[\s/]/.test(rest)) return null;
+  return rest.replace(/\s+/g, " ").trimEnd().toLowerCase();
+}
+
+function presetEntry(value) {
+  return PRESETS.find(([key]) => key === value) || [value, value, ""];
+}
+
+/** Built-in commands; the current preset is marked so the menu shows what is in use. */
+export function builtinCommands(currentPreset = null) {
+  return [
+    { key: "file", name: "file", label: "/file", description: "Thêm tệp đính kèm", icon: "file", action: { type: "file" } },
+    { key: "system", name: "system", label: "/system", description: "Sửa system message của hội thoại", icon: "system", action: { type: "system" } },
+    ...SLASH_PRESETS.map((value) => {
+      const [, label, description] = presetEntry(value);
+      return {
+        key: `preset:${value}`,
+        name: `preset ${value}`,
+        label: `/preset ${value}`,
+        description: `${label}: ${description}${value === currentPreset ? " (đang dùng)" : ""}`,
+        icon: "brain",
+        action: { type: "preset", value },
+      };
+    }),
+    { key: "time", name: "time", label: "/time", description: `Xem ngày giờ hiện tại (${SLASH_TIME_ZONE})`, icon: "clock", action: { type: "time" } },
+  ];
+}
+
+function validSkill(skill) {
+  return Boolean(skill)
+    && typeof skill === "object"
+    && typeof skill.id === "string" && SKILL_ID.test(skill.id)
+    && typeof skill.version === "string" && skill.version.length > 0 && skill.version.length <= 64
+    && typeof skill.installation_id === "string" && skill.installation_id.length > 0
+    && typeof skill.workspace_id === "string" && skill.workspace_id.length > 0;
+}
+
+/** The composer's skill selection for one installed skill, the same shape the `+` menu stores. */
+export function skillSelection(skill) {
+  return { installation_id: skill.installation_id, workspace_id: skill.workspace_id, label: `${skill.id}@${skill.version}` };
+}
+
+/** One command per installed skill from GET /skills; malformed rows are skipped. */
+export function skillCommands(skills) {
+  if (!Array.isArray(skills)) return [];
+  return skills.filter(validSkill).map((skill) => ({
+    key: `skill:${skill.installation_id}`,
+    name: skill.id,
+    label: `/${skill.id}`,
+    description: `Skill ${skill.id}@${skill.version} · workspace ${skill.workspace_id.slice(0, 8)}`,
+    icon: "skills",
+    action: { type: "skill", skill: skillSelection(skill) },
+  }));
+}
+
+/** Commands whose name starts with the query, then those containing it (two characters or more), in list order, at most MAX_SLASH_ITEMS. */
+export function filterCommands(commands, query) {
+  if (typeof query !== "string" || !Array.isArray(commands)) return [];
+  const ranked = [];
+  commands.forEach((command, index) => {
+    const rank = command.name.startsWith(query) ? 0 : query.length >= MIN_INNER_MATCH && command.name.includes(query) ? 1 : -1;
+    if (rank >= 0) ranked.push({ command, rank, index });
+  });
+  return ranked.sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, MAX_SLASH_ITEMS).map(({ command }) => command);
+}
+
+/** The menu items for a draft, or an empty list when the draft is not a slash command. */
+export function slashItems(text, { skills = [], preset = null } = {}) {
+  const query = slashQuery(text);
+  if (query === null) return [];
+  return filterCommands([...builtinCommands(preset), ...skillCommands(skills)], query);
+}
+
+/** Keep the highlighted command when the list changes (for example when skills arrive); otherwise the first. */
+export function pickActive(items, key) {
+  if (!items.length) return -1;
+  const index = items.findIndex((item) => item.key === key);
+  return index === -1 ? 0 : index;
+}
+
+/** Move the highlight with wrap-around. */
+export function moveActive(active, delta, length) {
+  if (!length) return -1;
+  if (active < 0 || active >= length) return delta > 0 ? 0 : length - 1;
+  return (active + delta + length) % length;
+}
+
+/** What a key press means while the menu is open: "select", "next", "previous", or null to leave it to the composer. */
+export function slashKey(event) {
+  if (!event || event.isComposing || event.keyCode === 229) return null;
+  if (event.key === "Enter") return "select";
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  if (event.key === "ArrowDown") return "next";
+  if (event.key === "ArrowUp") return "previous";
+  return null;
+}
+
+/** The /time notice, computed on this device for Asia/Ho_Chi_Minh; it is shown only and never sent to the server. */
+export function timeText(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) throw new TypeError("timeText needs a valid Date");
+  const local = new Date(date.getTime() + VIETNAM_OFFSET_MS);
+  const pad = (value) => String(value).padStart(2, "0");
+  const day = `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}`;
+  return `Bây giờ là ${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}, ${WEEKDAYS[local.getUTCDay()]} ${day} (${SLASH_TIME_ZONE}, theo đồng hồ thiết bị này). Mỗi tin nhắn gửi đi đã kèm ngày giờ của máy chủ.`;
+}

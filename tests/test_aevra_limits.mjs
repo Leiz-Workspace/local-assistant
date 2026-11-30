@@ -10,13 +10,16 @@ import {
   classifyOmitted,
   documentAllowed,
   documentBadges,
+  documentFitText,
   documentKind,
   evidenceBytes,
   isDocumentFile,
+  longDocumentText,
   parsePasteThreshold,
   pastePlacement,
   pastedImageName,
   safeUploadName,
+  uploadTooLargeText,
 } from "../apps/harness/static/aevra/limits.js";
 
 function file(name, length) {
@@ -100,7 +103,10 @@ test("accepts an explicit zero and clamps large values", () => {
 });
 
 test("document limits mirror the extraction route", () => {
-  assert.equal(MAX_DOCUMENT_UPLOAD_BYTES, 10 * 1024 * 1024);
+  assert.equal(MAX_DOCUMENT_UPLOAD_BYTES, 50 * 1024 * 1024);
+  // The extracted text keeps the 64/192 KiB limits (32K context); only the raw upload grew.
+  assert.equal(MAX_ATTACHMENT_BYTES, 64 * 1024);
+  assert.equal(MAX_ATTACHMENTS_TOTAL, 192 * 1024);
   assert.deepEqual(DOCUMENT_EXTENSIONS, ["pdf", "png", "jpg", "jpeg", "webp"]);
 });
 
@@ -157,4 +163,72 @@ test("labels model-read and cut documents", () => {
   assert.deepEqual(documentBadges({ review_required: false, truncated: false }), []);
   assert.deepEqual(documentBadges({ review_required: true, truncated: true }).map((badge) => badge.label), ["OCR · cần kiểm tra", "Đã cắt bớt"]);
   assert.deepEqual(documentBadges(null), []);
+});
+
+const MIB = 1024 * 1024;
+
+test("refuses an oversized document with its size and the limit", () => {
+  assert.equal(
+    uploadTooLargeText("sach.pdf", 63 * MIB),
+    "sach.pdf: tệp 63 MB lớn hơn giới hạn tải lên 50 MB mỗi tệp. Hãy tách tệp hoặc chỉ gửi các trang cần thiết.",
+  );
+  assert.match(uploadTooLargeText("a.pdf", 50 * MIB + 1), /tệp 50\.0 MB lớn hơn giới hạn tải lên 50 MB/);
+  assert.match(uploadTooLargeText("a.pdf", 12.5 * MIB, 10 * MIB), /tệp 12\.5 MB lớn hơn giới hạn tải lên 10 MB/);
+});
+
+test("explains a long document as read page by page", () => {
+  const result = { truncated: true, included_pages: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], page_count: 300 };
+  assert.equal(
+    longDocumentText("sach.pdf", result),
+    "sach.pdf: tệp dài nên được đọc theo trang; lượt này gồm đến trang 12/300 (tối đa 64 KB chữ mỗi tệp). Muốn hỏi phần sau, hãy gửi riêng các trang đó.",
+  );
+  // Scanned pages left out in between do not hide the last included page.
+  assert.match(longDocumentText("a.pdf", { truncated: true, included_pages: [1, 2, 5], page_count: 9 }), /đến trang 5\/9 /);
+});
+
+test("says nothing about a document that was not cut", () => {
+  assert.equal(longDocumentText("a.pdf", { truncated: false, included_pages: [1], page_count: 1 }), "");
+  assert.equal(longDocumentText("a.pdf", {}), "");
+  assert.equal(longDocumentText("a.pdf", null), "");
+  assert.equal(longDocumentText("a.pdf", undefined), "");
+});
+
+test("drops a page count it cannot trust and falls back without included pages", () => {
+  for (const page_count of [undefined, null, "300", 2.5, 0, -1, 3]) {
+    assert.match(longDocumentText("a.pdf", { truncated: true, included_pages: [1, 2, 3, 4], page_count }), /đến trang 4 \(/, String(page_count));
+  }
+  for (const included_pages of [[], undefined, "1-3", [0, -2, 1.5, "4"]]) {
+    assert.match(longDocumentText("a.pdf", { truncated: true, included_pages, page_count: 9 }), /lượt này chỉ gồm phần đầu \(/, String(included_pages));
+  }
+});
+
+test("accepts an extracted document that fits, including exactly the remaining total", () => {
+  assert.equal(documentFitText("a.pdf", "Trang 1", []), "");
+  const name = "b.pdf";
+  const others = [
+    { name: "x.txt", content: "x".repeat(MAX_ATTACHMENT_BYTES - evidenceBytes("x.txt", "")) },
+    { name: "y.txt", content: "y".repeat(MAX_ATTACHMENT_BYTES - evidenceBytes("y.txt", "")) },
+  ];
+  const exact = "z".repeat(MAX_ATTACHMENTS_TOTAL - 2 * MAX_ATTACHMENT_BYTES - evidenceBytes(name, ""));
+  assert.equal(documentFitText(name, exact, others), "");
+  assert.notEqual(documentFitText(name, `${exact}z`, others), "");
+});
+
+test("refuses a document over the turn total with what it needs and what is left", () => {
+  const others = [{ name: "x.txt", content: "x".repeat(150 * 1024) }];
+  const text = "a".repeat(50 * 1024);
+  assert.equal(
+    documentFitText("b.pdf", text, others),
+    "b.pdf: cần 51 KB chữ nhưng lượt này chỉ còn 42 KB (tối đa 192 KB cho mọi tệp). Bỏ bớt tệp khác hoặc gửi tệp này ở lượt sau.",
+  );
+});
+
+test("refuses empty, malformed or per-file oversized extractions", () => {
+  for (const content of ["", "  \n\t", null, undefined, 42]) {
+    assert.equal(documentFitText("a.pdf", content), "a.pdf: không trích được chữ nào từ tệp.", String(content));
+  }
+  const over = "a".repeat(MAX_ATTACHMENT_BYTES);
+  assert.equal(documentFitText("a.pdf", over), "a.pdf: phần chữ 65 KB vượt 64 KB cho một tệp.");
+  const fits = "a".repeat(MAX_ATTACHMENT_BYTES - evidenceBytes("a.pdf", ""));
+  assert.equal(documentFitText("a.pdf", fits), "");
 });

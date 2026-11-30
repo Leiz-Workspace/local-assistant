@@ -107,6 +107,7 @@ select, textarea, input[type="text"], input[type="number"], input[type="search"]
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: var(--muted); }
 .dot.on { background: var(--ok); }
 .dot.off { background: var(--warn); }
+.dot.partial { background: transparent; box-shadow: inset 0 0 0 2px var(--ok); }
 
 /* Workspace */
 .workspace { flex: 1; min-height: 0; display: flex; }
@@ -218,7 +219,7 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .popover { position: fixed; z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 6px; max-width: min(360px, calc(100vw - 16px)); max-height: 70vh; overflow-y: auto; }
 .menu { display: flex; flex-direction: column; min-width: 220px; }
 .menu-item { display: flex; align-items: center; gap: 10px; border: 0; background: transparent; padding: 8px 10px; border-radius: 9px; text-align: left; cursor: pointer; color: var(--text); }
-.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--surface-2); }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible, .menu-item.active { background: var(--surface-2); }
 .menu-item.danger { color: var(--danger); }
 .menu-item .icon { color: var(--muted); }
 .menu-item.checked > .icon:last-child { color: var(--accent); margin-left: auto; }

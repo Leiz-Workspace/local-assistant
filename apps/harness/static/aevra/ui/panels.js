@@ -1,5 +1,6 @@
 /** Workspace panels: context archives, memory, skills, runs/jobs and capabilities. */
 import { API, ApiError, api, describe, post, remove, request } from "../api.js";
+import { serviceReason, serviceRows } from "../capabilities.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
@@ -93,7 +94,7 @@ async function renderMemory(root, current) {
   root.innerHTML = card("Bộ nhớ phiên", `<ul class="facts"><li><span>Context archives</span><strong>${archives.length}</strong></li><li><span>Lưu lịch sử run</span><strong>${esc(status.persistence)}</strong></li><li><span>Lưu kết quả thô</span><strong>${status.raw_results_persisted ? "có" : "không"}</strong></li><li><span>Archive</span><strong>${esc(status.context_archive)}</strong></li><li><span>Summary phần bị cắt</span><strong>${esc(status.context_evicted_summary)}</strong></li></ul>`)
     + card("Summary cache", `<p class="muted">Tóm tắt các lượt bị rút gọn được cache trong RAM của tiến trình web.</p><p><button class="danger" type="button" data-action="purge-summaries">Xóa summary cache</button></p><p class="result" data-result="purge" role="status"></p>`)
     + card("Lịch sử hội thoại", empty("Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu."))
-    + card("Memory dài hạn", empty("Memory bền vững (PostgreSQL) chưa có endpoint an toàn cho web; quản lý qua CLI/API. Giao diện không hiển thị nút giả."));
+    + card("Memory dài hạn", `<ul class="statuses">${serviceRow({ label: "Bộ nhớ dài hạn", ...serviceReason("memory", status.memory) })}</ul>${empty("Memory bền vững (PostgreSQL) chưa có endpoint an toàn cho web; quản lý qua CLI/API. Giao diện không hiển thị nút giả.")}`);
 }
 
 function skillRow(skill) {
@@ -217,6 +218,11 @@ function capability(label, enabled, detail = "") {
   return `<li class="status-row"><span class="dot ${enabled ? "on" : "off"}" aria-hidden="true"></span><span>${esc(label)}</span><span class="muted">${esc(enabled ? "bật" : "tắt")}${detail ? ` · ${esc(detail)}` : ""}</span></li>`;
 }
 
+/** One /status service row whose text says why chat can or cannot use it (QW4). */
+function serviceRow({ label, tone, text }) {
+  return `<li class="status-row"><span class="dot ${tone}" aria-hidden="true"></span><span>${esc(label)}</span><span class="muted">${esc(text)}</span></li>`;
+}
+
 export async function loadModels() {
   try {
     return await api("/models");
@@ -242,8 +248,9 @@ async function renderHooks(root, current) {
   root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model. Mỗi stack chạy một profile; đổi stack là thao tác thủ công.</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
     + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
+    + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Chat hiện gọi model một lần, chưa gọi các dịch vụ này; cờ bật trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
     + card("Hooks", `<ul class="statuses">${capability("Hooks", false, "cần approval flow")}</ul>`)
-    + card("Plugins / MCP", `<ul class="statuses">${capability("MCP", false, "chưa có endpoint an toàn")}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">Không hiển thị nút bật/cài giả khi backend chưa có contract an toàn.</p>`);
+    + card("Plugins / MCP", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", status.mcp) })}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">Không hiển thị nút bật/cài giả khi backend chưa có contract an toàn.</p>`);
 }
 
 const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, hooks: renderHooks };
