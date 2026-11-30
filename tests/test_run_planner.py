@@ -260,3 +260,45 @@ async def test_handler_close_cannot_deadlock_its_parent_or_publish_a_late_result
     assert result["status"] == "failed" and result["outputs"] == ()
     assert value.closed and value.pending is None and not value.active
     store.close()
+
+
+@pytest.mark.parametrize("deployment", [None, "core", "unrestricted"])
+def test_planner_gate_stays_literal_core_whatever_the_deployment_profile(
+    tmp_path, monkeypatch, deployment
+):
+    """ADR-201: AEVRA_PROFILE does not move the planner gate; unrestricted scope and plans stay refused."""
+    from apps.api.core import deployment as selection
+
+    if deployment is not None:
+        monkeypatch.setenv("AEVRA_PROFILE", deployment)
+        monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    selection.reset_for_tests()
+    assert selection.active_profile() == (deployment or "core")
+
+    async def authorize(call):
+        """Never reached."""
+        raise AssertionError("authorize_called")
+
+    async def invoke(step, call):
+        """Never reached."""
+        raise AssertionError("invoke_called")
+
+    store = PlanCheckpointStore(tmp_path / "state")
+    try:
+        with pytest.raises(PlanError, match="invalid_scope"):
+            BoundedPlanRunner(
+                uuid4(),
+                uuid4(),
+                profile="unrestricted",
+                store=store,
+                tools=(PlanTool("echo", EchoArguments, "read", "f" * 64),),
+                authorize=authorize,
+                invoke=invoke,
+            )
+    finally:
+        store.close()
+    with pytest.raises(PlanError, match="invalid_plan"):
+        parse_plan(
+            plan(profile="unrestricted"),
+            (PlanTool("echo", EchoArguments, "read", "f" * 64),),
+        )

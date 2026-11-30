@@ -1382,6 +1382,9 @@ def test_default_api_chat_reaches_core_with_a_current_binding(
 ):
     """With the pinned digests configured the same request reaches the gateway, so the refusal above is the binding."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    # ADR-201: only the active profile is served, so this unrestricted request needs that stack.
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
     monkeypatch.setattr(
         model_config, "get_model_digests", lambda: dict(BOUND_MODEL_SHA256)
     )
@@ -1486,3 +1489,65 @@ def test_every_function_naming_a_core_content_route_checks_the_binding_first():
         sorted(key for key, value in senders.items() if not checks_binding_first(value))
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "deployment,configured",
+    [
+        (None, STALE_CORE),
+        ("unrestricted", STALE_CORE),
+        ("unrestricted", STALE_UNRESTRICTED),
+    ],
+)
+def test_binding_under_harness_composition_raises_when_stale_for_any_profile(
+    auth_settings, tmp_path, monkeypatch, deployment, configured
+):
+    """ADR-201: whichever profile is deployed, a stale binding recorded at harness start refuses chat with 503."""
+    from apps.api.core import deployment as selection
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    if deployment is not None:
+        monkeypatch.setenv("AEVRA_PROFILE", deployment)
+        monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    selection.reset_for_tests()
+    monkeypatch.setattr(model_config, "get_model_digests", lambda: dict(configured))
+    inference = Recording()
+    with harness_client(tmp_path, inference) as client:
+        with pytest.raises(SpecialLiteralsStale):
+            require_current_binding()
+        status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+        assert status["profile"] == (deployment or "core")
+        response = client.post(
+            PREFIX + "/chat",
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Hello"}]},
+        )
+        assert response.status_code == 503
+        assert response.json() == {"detail": {"code": "special_literals_stale"}}
+    assert inference.calls == []
+
+
+@pytest.mark.asyncio
+async def test_harness_start_refuses_an_active_profile_whose_yaml_digest_is_stale(
+    auth_settings, tmp_path, monkeypatch
+):
+    """A models.yaml digest that differs for the active profile stops harness startup, not only requests."""
+    import yaml
+
+    from apps.api.core import deployment as selection
+    from apps.api.core.model_config import ModelConfigError
+    from apps.harness.main import compose as compose_harness
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    data = yaml.safe_load(model_config.CONFIG.read_text(encoding="utf-8"))
+    data["models"]["unrestricted"]["sha256"] = "1" * 64
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    monkeypatch.setattr(model_config, "CONFIG", path)
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    selection.reset_for_tests()
+    app = compose_harness(main.app, inference=Recording())
+    with pytest.raises(ModelConfigError, match="deployment_profile_digest_mismatch"):
+        async with app.router.lifespan_context(app):
+            pass

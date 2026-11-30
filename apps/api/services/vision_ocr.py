@@ -6,6 +6,7 @@ import logging
 
 import httpx
 
+from apps.api.core.deployment import active_profile, vision_allowed
 from apps.api.core.model_config import ModelConfigError, get_model_profile
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.special_literals import require_current_binding
@@ -34,11 +35,19 @@ async def bounded_json(client, method, path, *, payload=None, limit=MAX_RESPONSE
         raise StoragePolicyError("vision_invalid_result", 502) from None
 
 
-async def transcribe_image(image_base64, *, transport=None):
-    """Verify CORE identity and request one bounded untrusted structured image transcription."""
+async def transcribe_image(
+    image_base64, *, transport=None, profile=None, max_tokens=1024
+):
+    """Verify the active model identity and request one bounded untrusted structured image transcription."""
     require_current_binding()
+    if type(max_tokens) is not int or not 1 <= max_tokens <= 1024:
+        raise StoragePolicyError("vision_invalid_request", 422)
     try:
-        profile = get_model_profile("core")
+        name = profile or active_profile()
+        if not vision_allowed(name):
+            logger.warning("vision_refused code=vision_profile_not_allowed")
+            raise StoragePolicyError("vision_unavailable", 503)
+        profile = get_model_profile(name)
         async with asyncio.timeout(VISION_TIMEOUT_SECONDS):
             async with httpx.AsyncClient(
                 base_url=profile["base_url"],
@@ -79,7 +88,7 @@ async def transcribe_image(image_base64, *, transport=None):
                             ],
                         },
                     ],
-                    "max_tokens": 1024,
+                    "max_tokens": max_tokens,
                     "temperature": 0,
                     "seed": 7,
                     "stream": False,

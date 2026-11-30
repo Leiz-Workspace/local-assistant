@@ -2,7 +2,9 @@
 export const API = "/api/v1/harness";
 
 export const ERRORS = {
-  inference_unavailable: "CORE chưa phản hồi. Kiểm tra model CORE đã chạy và web kết nối được tới nó.",
+  inference_unavailable: "Model chưa phản hồi. Kiểm tra model của stack đang chạy và web kết nối được tới nó.",
+  profile_not_active: "Profile model này không chạy trong stack hiện tại.",
+  tools_not_authorized_for_profile: "Profile đang chạy không có quyền công cụ.",
   incomplete_completion: "Câu trả lời bị dừng trước khi hoàn tất.",
   stream_limit: "Câu trả lời vượt giới hạn kích thước stream.",
   special_literals_stale: "Model đang chạy không khớp cấu hình đã duyệt nên Aevra từ chối inference.",
@@ -35,12 +37,46 @@ export const ERRORS = {
   auto_session_disabled: "Máy chủ đang tắt tự tạo phiên.",
   auth_unavailable: "Máy chủ không đọc được file principals (kiểm tra AEVRA_PRINCIPALS_FILE, quyền 0600 và uid của container).",
   single_local_principal_required: "Tự tạo phiên chỉ hỗ trợ file principals có đúng một principal.",
-  inference_busy: "CORE đang bận trả lời yêu cầu khác. Hãy thử lại sau ít phút.",
+  inference_busy: "Model đang bận trả lời yêu cầu khác. Hãy thử lại sau ít phút.",
   stream_timeout: "Câu trả lời quá thời gian cho phép và đã bị dừng.",
   attachment_too_large: "Tệp đính kèm vượt giới hạn (64 KB mỗi tệp, 192 KB tổng).",
-  invalid_upstream_event: "CORE trả về dữ liệu không hợp lệ.",
+  invalid_upstream_event: "Model trả về dữ liệu không hợp lệ.",
   message_too_large: "Tin nhắn quá lớn cho một lượt.",
   strict_context_would_trim: "Chiến lược context Strict không cho cắt lịch sử; hãy đổi chiến lược hoặc bắt đầu chat mới.",
+  attachment_upload_too_large: "Tệp vượt giới hạn tải lên 10 MB.",
+  attachment_type_unsupported: "Chỉ trích được PDF và ảnh PNG, JPG, WEBP.",
+  attachment_empty: "Tệp rỗng.",
+  attachment_text_limit: "Nội dung chữ của tệp quá lớn để đính kèm (64 KB mỗi tệp). Hãy tách tệp hoặc chỉ gửi các trang cần thiết.",
+  attachment_busy: "Đang trích một tệp khác. Hãy chờ tệp đó xong rồi thử lại.",
+  attachments_unavailable: "Máy chủ chưa bật trích PDF và ảnh (thiếu sandbox hoặc đã tắt).",
+  vision_unavailable: "Model đang chạy không đọc được ảnh hoặc trang quét (profile chưa bật vision hoặc model không phản hồi).",
+  vision_model_mismatch: "Model đang chạy không khớp profile nên Aevra không gửi ảnh cho nó.",
+  vision_incomplete_result: "Model đọc ảnh bị dừng giữa chừng.",
+  vision_invalid_result: "Model đọc ảnh trả về dữ liệu không hợp lệ.",
+  invalid_filename: "Tên tệp không hợp lệ.",
+  file_type_mismatch: "Đuôi tệp không khớp với nội dung tệp.",
+  invalid_file_content: "Nội dung tệp không hợp lệ hoặc không đúng định dạng.",
+  invalid_content_length: "Dữ liệu tải lên không hợp lệ.",
+  verification_limits_exceeded: "Tệp vượt giới hạn kiểm tra (số trang hoặc kích thước ảnh).",
+  verification_timeout: "Kiểm tra tệp quá thời gian cho phép.",
+  verification_unavailable: "Không kiểm tra được tệp trong sandbox.",
+  extraction_timeout: "Trích chữ từ PDF quá thời gian cho phép.",
+  extraction_unavailable: "Không trích được chữ từ PDF.",
+  invalid_pdf_content: "PDF bị hỏng, có mật khẩu hoặc chứa nội dung chủ động.",
+  ocr_processing_timeout: "Chuyển trang thành ảnh quá thời gian cho phép.",
+  ocr_processing_unavailable: "Không chuyển được trang thành ảnh.",
+  ocr_limits_exceeded: "Trang hoặc ảnh vượt giới hạn xử lý.",
+  request_timeout: "Tải tệp lên quá thời gian cho phép.",
+  voice_unavailable: "Stack này chưa bật giọng nói.",
+  voice_invalid_input: "Dữ liệu giọng nói không hợp lệ.",
+  voice_no_speech: "Không nghe thấy lời nói trong bản ghi.",
+  voice_busy: "Giọng nói đang bận với thao tác khác.",
+  voice_closed: "Phiên giọng nói đã đóng hoặc hết lượt.",
+  voice_gpu_busy: "GPU không đủ chỗ để nạp nhận dạng giọng nói.",
+  voice_cancelled: "Đã hủy thao tác giọng nói.",
+  voice_timeout: "Xử lý giọng nói quá thời gian và đã dừng.",
+  voice_invalid_result: "Bộ giọng nói trả về kết quả không hợp lệ.",
+  voice_dependency_failed: "Không nạp hoặc chạy được bộ giọng nói local.",
 };
 
 export class ApiError extends Error {
@@ -109,8 +145,8 @@ async function errorFrom(response) {
 }
 
 async function send(url, options, retry) {
-  const headers = { "X-Harness-UI": "1" };
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const headers = { "X-Harness-UI": "1", ...(options.headers || {}) };
+  if (options.body !== undefined && !Object.hasOwn(headers, "Content-Type")) headers["Content-Type"] = "application/json";
   let response;
   try {
     response = await fetch(url, { ...options, credentials: "same-origin", headers });
@@ -189,3 +225,81 @@ export async function streamChat(body, { signal, onContext, onDelta, onUsage }) 
   }
   throw new ApiError("incomplete_completion", 200);
 }
+
+/**
+ * Upload one PDF or image to the extraction route as a raw body, with progress. The filename travels
+ * percent-encoded in a header, never in the URL. Resolves with the extracted attachment; rejects with
+ * ApiError, or an AbortError when the signal aborts.
+ */
+export function uploadAttachment(file, name, { signal, onProgress } = {}) {
+  const attempt = (retry) => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload aborted", "AbortError"));
+      return;
+    }
+    const xhr = new globalThis.XMLHttpRequest();
+    const abort = () => xhr.abort();
+    const done = () => signal?.removeEventListener("abort", abort);
+    xhr.open("POST", `${API}/attachments/extract`);
+    xhr.responseType = "text";
+    xhr.setRequestHeader("X-Harness-UI", "1");
+    xhr.setRequestHeader("X-Aevra-Filename", encodeURIComponent(name));
+    xhr.setRequestHeader("Content-Type", DOCUMENT_MEDIA.has(file.type) ? file.type : "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress?.({ phase: "upload", fraction: Math.min(1, event.loaded / event.total) });
+    };
+    xhr.upload.onload = () => onProgress?.({ phase: "extract", fraction: 1 });
+    xhr.onabort = () => {
+      done();
+      reject(new DOMException("Upload aborted", "AbortError"));
+    };
+    xhr.onerror = () => {
+      done();
+      reject(new ApiError("network_unavailable", 0));
+    };
+    xhr.onload = () => {
+      done();
+      let body = null;
+      try { body = JSON.parse(xhr.responseText || "null"); } catch { body = null; }
+      if (xhr.status === 401) {
+        resolve({ retry: retry && !session.signedOut });
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && body && typeof body.content === "string") {
+        resolve({ body });
+        return;
+      }
+      const detail = body?.detail;
+      reject(new ApiError((typeof detail === "string" ? detail : detail?.code) || body?.error?.code || "request_failed", xhr.status));
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    xhr.send(file);
+  });
+  return attempt(true).then(async (outcome) => {
+    if (outcome.body) return outcome.body;
+    // Same session recovery as fetch requests: bootstrap once, then retry the upload.
+    const bootstrap = outcome.retry ? await bootstrapSession() : { ok: false, code: "" };
+    if (bootstrap.ok) {
+      const again = await attempt(false);
+      if (again.body) return again.body;
+    }
+    session.onRequired(sessionMessage(bootstrap.code));
+    throw new ApiError("session_required", 401);
+  });
+}
+
+/**
+ * Dictation and read-aloud routes (ADR-201 S4). Audio goes up as a raw WAV body and comes back as base64 in
+ * JSON; nothing is cached or stored. Every operation carries one random X-Voice-Id so it can be cancelled.
+ */
+export const voiceApi = {
+  status: () => request(`${API}/voice/status`, { cache: "no-store" }),
+  prepare: () => request(`${API}/voice/prepare`, { method: "POST", cache: "no-store" }),
+  release: () => request(`${API}/voice/release`, { method: "POST", cache: "no-store" }),
+  transcribe: (blob, id, signal) => request(`${API}/voice/transcribe`, { method: "POST", cache: "no-store", body: blob, signal, headers: { "Content-Type": "audio/wav", "X-Voice-Id": id } }),
+  speak: (text, id, signal) => request(`${API}/voice/speak`, { method: "POST", cache: "no-store", body: JSON.stringify({ text }), signal, headers: { "X-Voice-Id": id } }),
+  // keepalive lets the cancel reach the server while the page is being hidden or closed.
+  cancel: (id) => request(`${API}/voice/cancel`, { method: "POST", cache: "no-store", keepalive: true, body: JSON.stringify({ id }) }),
+};
+
+const DOCUMENT_MEDIA = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);

@@ -1,0 +1,1226 @@
+"""Start, stop and inspect the mutually exclusive Aevra stacks (ADR-201 slice S7, option A).
+
+llama runs in Compose; the Aevra app runs natively on the host as a transient systemd user unit, so
+the host bwrap sandbox (voice workers, PDF and image extraction) works.
+"""
+
+import argparse
+import contextlib
+import errno
+import fcntl
+import http.client
+import logging
+import os
+import re
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+LOGGER = logging.getLogger("aevra_stack")
+PROJECT = Path(__file__).resolve().parents[1]
+STACKS = {"core": "aevra-core-stack", "unrestricted": "aevra-unrestricted-stack"}
+LLAMA, APP = "aevra-llama", "aevra-app"
+# APP stays a reserved container name: a stack started before option A still has an app container.
+CONTAINERS = (LLAMA, APP)
+APP_PORT = 7090
+PORTS = (8080, APP_PORT)
+IMAGES = ("local-assistant/llama-cuda:5c8854fd8",)
+# Optional: only a container app needs it, and a container app cannot sandbox on this host.
+APP_IMAGE = "local-assistant/aevra-stack:local"
+# The profile's own loopback URL (configs/models.yaml inference host/port); never another endpoint.
+MODEL_BASE_URL = "http://127.0.0.1:8080"
+APP_COMMAND = ("run", "--no-sync", "python", "-m", "apps.cli.main", "serve")
+# The only caller variables the app unit inherits; everything else comes from the guard.
+APP_PASS_ENV = ("HOME", "PATH", "XDG_RUNTIME_DIR", "LANG")
+APP_HEALTH_SECONDS = 180
+APP_HEALTH_INTERVAL = 2
+UNIT_STATES = frozenset(
+    {
+        "active",
+        "reloading",
+        "refreshing",
+        "inactive",
+        "failed",
+        "activating",
+        "deactivating",
+        "maintenance",
+    }
+)
+UNIT_ALIVE = frozenset({"active", "reloading", "refreshing", "activating"})
+VOICE_ROOTS = (
+    "d68-asr-evaluation",
+    "d69-vad-evaluation",
+    "d74-cuda-asr-sdk-first",
+    "d74-vi-approved-campaign-20261103",
+)
+# ADR-201 section 5: llama needs the whole card minus foreign use; ASR refuses to load under 6 GiB free.
+VRAM_BEFORE_LLAMA_MIB = 14336
+VOICE_VRAM_MIB = 6144
+FOREIGN_GPU_MIB = 1024
+MEM_AVAILABLE_KIB = 14 * 1024 * 1024
+WAIT_SECONDS = 600
+APP_STOP_SECONDS = 60
+LLAMA_STOP_SECONDS = 30
+MANIFEST_SECONDS = 900
+REQUIRED_KEYS = (
+    "AEVRA_ROOT",
+    "AEVRA_UID",
+    "AEVRA_GID",
+    "AEVRA_STATE_DIR",
+    "AEVRA_SECRETS_DIR",
+    "AEVRA_PRINCIPALS_FILE",
+)
+OPTIONAL_KEYS = ("AEVRA_WEB_AUTO_SESSION",)
+# Keys the stack sets itself; common.env must not shadow or extend them.
+LOCKED_KEYS = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "WEB_CONCURRENCY",
+        "ASSISTANT_AUTH_FILE",
+        "ASSISTANT_ATTACHMENTS_ENABLED",
+    }
+)
+LOCKED_PREFIXES = (
+    "AEVRA_",
+    "ASSISTANT_VOICE_",
+    "ASSISTANT_HARNESS_",
+    "LD_",
+    "PYTHON",
+    "NVIDIA_",
+    "CUDA_",
+    "UV_",
+)
+VOICE_OFF_REASONS = ("vram_low", "operator_disabled", "gpu_unknown")
+DOCKER_ENV = (
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "XDG_RUNTIME_DIR",
+)
+ENV_LINE = re.compile(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+PLAIN_VALUE = re.compile(r"[A-Za-z0-9_./:@+-]*")
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+CONTAINERISED = re.compile(r"docker|containerd|libpod|kubepods")
+MANIFEST_CODE = re.compile(r"voice_manifest_refused code=(voice_[a-z_]{1,48})")
+EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_FAILED, EXIT_INTERRUPTED = 0, 2, 3, 4, 130
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """One finite refusal code with non-secret details (ports, counts, key or root names)."""
+
+    code: str
+    details: dict = field(default_factory=dict)
+
+    def line(self):
+        """Render as key=value pairs for the audit log."""
+        extra = "".join(f" {k}={v}" for k, v in sorted(self.details.items()))
+        return f"code={self.code}{extra}"
+
+
+class StackRefused(Exception):
+    """Refuse an operation before any container changes."""
+
+    def __init__(self, refusals):
+        super().__init__(refusals[0].code)
+        self.refusals = list(refusals)
+
+
+class StackFailed(Exception):
+    """Report an operation that failed after containers started changing."""
+
+
+@dataclass(frozen=True)
+class Container:
+    """One container that matters to the guard."""
+
+    name: str
+    project: str
+    state: str
+    health: str
+
+
+@dataclass(frozen=True)
+class Unit:
+    """Load and active state of one systemd user unit; 'unknown' when systemctl cannot answer."""
+
+    load: str
+    active: str
+
+    @property
+    def known(self):
+        return "unknown" not in (self.load, self.active)
+
+    @property
+    def present(self):
+        """A loaded unit file or any non-inactive state blocks a new transient unit of that name."""
+        return self.load != "not-found" or self.active != "inactive"
+
+
+def unit_name(stack):
+    """Name the transient user unit that runs one stack's app."""
+    return f"aevra-app-{stack}.service"
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Validated interpolation values from stack.env."""
+
+    values: dict
+
+    @property
+    def state_dir(self):
+        return Path(self.values["AEVRA_STATE_DIR"])
+
+    @property
+    def secrets_dir(self):
+        return Path(self.values["AEVRA_SECRETS_DIR"])
+
+    @property
+    def principals(self):
+        return Path(self.values["AEVRA_PRINCIPALS_FILE"])
+
+
+def refuse(code, **details):
+    """Raise a single refusal."""
+    raise StackRefused([Refusal(code, details)])
+
+
+def parse_env(text, code):
+    """Parse KEY=VALUE lines the way compose reads env files; refuse duplicates and odd syntax."""
+    result = {}
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = ENV_LINE.fullmatch(line)
+        if match is None or match.group(1) in result:
+            refuse(code, line=number)
+        result[match.group(1)] = match.group(2)
+    return result
+
+
+def owner_only_file(path, code, *, mode_mask):
+    """Require a regular file, not a symlink, owned by this uid and without the masked mode bits."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        refuse(code + "_missing")
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & mode_mask
+    ):
+        refuse(code + "_permissions")
+
+
+def owner_directory(path, code):
+    """Require a real directory owned by this uid that nobody else can write."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        refuse(code + "_missing")
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o022
+    ):
+        refuse(code + "_permissions")
+
+
+def outside(path, root):
+    """Report whether an absolute path lies outside root after resolving symlinks."""
+    resolved = Path(path).resolve()
+    return not resolved.is_relative_to(root.resolve())
+
+
+def load_settings(path, project=PROJECT):
+    """Read and validate stack.env: plain absolute values that match this checkout and this uid."""
+    path = Path(path)
+    if os.getuid() == 0:
+        refuse("stack_uid_root")
+    owner_only_file(path, "stack_env", mode_mask=0o022)
+    values = parse_env(path.read_text(encoding="utf-8"), "stack_env_invalid")
+    for key, value in values.items():
+        if key not in REQUIRED_KEYS + OPTIONAL_KEYS:
+            refuse("stack_env_unknown_key", key=key)
+        if value is None or not PLAIN_VALUE.fullmatch(value):
+            refuse("stack_env_invalid_value", key=key)
+    missing = [key for key in REQUIRED_KEYS if not values.get(key)]
+    if missing:
+        refuse("stack_env_missing_key", key=missing[0])
+    for key in (
+        "AEVRA_ROOT",
+        "AEVRA_STATE_DIR",
+        "AEVRA_SECRETS_DIR",
+        "AEVRA_PRINCIPALS_FILE",
+    ):
+        if not Path(values[key]).is_absolute():
+            refuse("stack_env_relative_path", key=key)
+    if Path(values["AEVRA_ROOT"]).resolve() != Path(project).resolve():
+        refuse("stack_root_mismatch")
+    # Root, written as 0 or 00, is refused before the match check: the app must never run as uid 0.
+    if any(re.fullmatch(r"0+", values[key]) for key in ("AEVRA_UID", "AEVRA_GID")):
+        refuse("stack_uid_root")
+    if values["AEVRA_UID"] != str(os.getuid()) or values["AEVRA_GID"] != str(
+        os.getgid()
+    ):
+        refuse("stack_uid_mismatch")
+    for key in ("AEVRA_STATE_DIR", "AEVRA_SECRETS_DIR"):
+        if not outside(values[key], Path(project)):
+            refuse("stack_env_path_inside_repo", key=key)
+    if values.get("AEVRA_WEB_AUTO_SESSION", "1") not in {"0", "1"}:
+        refuse("stack_env_invalid_value", key="AEVRA_WEB_AUTO_SESSION")
+    return Settings(values)
+
+
+def default_env_file(environ):
+    """Locate stack.env from AEVRA_STACK_ENV or the XDG config directory."""
+    if environ.get("AEVRA_STACK_ENV"):
+        return Path(environ["AEVRA_STACK_ENV"])
+    config = environ.get("XDG_CONFIG_HOME") or str(
+        Path(environ.get("HOME", "~")).expanduser() / ".config"
+    )
+    return Path(config) / "aevra/stacks/stack.env"
+
+
+def locked_key(key):
+    """Report whether common.env may not set this key."""
+    return key in LOCKED_KEYS or key.startswith(LOCKED_PREFIXES)
+
+
+def read_common_env(path):
+    """Parse common.env into literal values; refuse locked keys, bare keys, quotes and control bytes.
+
+    systemd, not compose, now reads these values, so quoting would change their meaning: values are
+    taken literally and a leading quote is refused instead of being interpreted.
+    """
+    values = parse_env(Path(path).read_text(encoding="utf-8"), "common_env_invalid")
+    refusals = []
+    for key, value in sorted(values.items()):
+        if locked_key(key):
+            refusals.append(Refusal("common_env_locked_key", {"key": key}))
+        elif value is None or CONTROL.search(value):
+            refusals.append(Refusal("common_env_invalid_value", {"key": key}))
+        elif value[:1] in {"'", '"'}:
+            refusals.append(Refusal("common_env_quoted_value", {"key": key}))
+    if refusals:
+        raise StackRefused(refusals)
+    return values
+
+
+def env_line(key, value):
+    """Render one assignment for a systemd EnvironmentFile so the value arrives byte for byte."""
+    if not ENV_NAME.fullmatch(key) or CONTROL.search(value):
+        raise ValueError("unit_env_invalid")
+    if "'" not in value:
+        # Single quotes are literal in systemd env files: no escapes and no expansion.
+        return f"{key}='{value}'\n"
+    escaped = re.sub(r'(["\\$`])', r"\\\1", value)
+    return f'{key}="{escaped}"\n'
+
+
+def parse_gpu(text):
+    """Parse one 'total, free' nvidia-smi line in MiB; anything else is a probe failure."""
+    rows = [line for line in text.splitlines() if line.strip()]
+    if len(rows) != 1:
+        raise ValueError("gpu_count_unexpected")
+    parts = rows[0].split(",")
+    if len(parts) != 2:
+        raise ValueError("gpu_probe_failed")
+    return int(parts[0].strip()), int(parts[1].strip())
+
+
+def parse_gpu_apps(text):
+    """Sum compute-process memory in MiB; a non-numeric value is a probe failure."""
+    used = 0
+    for line in text.splitlines():
+        if line.strip():
+            parts = line.split(",")
+            if len(parts) != 2:
+                raise ValueError("gpu_probe_failed")
+            used += int(parts[1].strip())
+    return used
+
+
+def parse_meminfo(text):
+    """Return MemAvailable in KiB."""
+    for line in text.splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1])
+    raise ValueError("meminfo_unavailable")
+
+
+def parse_health(status):
+    """Read the health word docker ps puts in its Status column."""
+    for word in ("unhealthy", "healthy", "health: starting"):
+        if f"({word})" in status:
+            return "starting" if word == "health: starting" else word
+    return "none"
+
+
+def voice_shutdown(logs):
+    """Classify the app's last voice lifecycle from its log events, never printing the log."""
+    started = logs.rfind("harness_voice_started")
+    if started < 0:
+        return "not_started"
+    closed = logs.rfind("harness_voice_closed")
+    quarantined = logs.rfind("harness_voice_shutdown_quarantined")
+    if quarantined > started and quarantined > closed:
+        return "quarantined"
+    if closed > started:
+        return "clean"
+    return "unknown"
+
+
+class Host:
+    """Read-only host probes and the docker/compose/manifest commands the guard runs."""
+
+    def __init__(self, proc=Path("/proc")):
+        self.proc = proc
+
+    def run(self, argv, *, env=None, cwd=None, timeout=60, capture=True):
+        """Run one command without a shell; stdin is closed."""
+        return subprocess.run(
+            argv,
+            env=env,
+            cwd=cwd,
+            timeout=timeout,
+            capture_output=capture,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+
+    def native_llama(self):
+        """Count llama-server processes that do not run inside a container."""
+        count = 0
+        for entry in self.proc.glob("[0-9]*"):
+            try:
+                if (entry / "comm").read_text().strip() != "llama-server":
+                    continue
+                cgroup = (entry / "cgroup").read_text()
+            except OSError:
+                continue
+            if not CONTAINERISED.search(cgroup):
+                count += 1
+        return count
+
+    def port_free(self, port):
+        """Probe by binding loopback; nothing is sent to whatever holds the port."""
+        for family, address in (
+            (socket.AF_INET, "127.0.0.1"),
+            (socket.AF_INET6, "::1"),
+        ):
+            try:
+                probe = socket.socket(family, socket.SOCK_STREAM)
+            except OSError:
+                continue
+            with probe:
+                # Without SO_REUSEADDR a TIME_WAIT left by the last stack's down reads as busy;
+                # Linux still refuses the bind while any socket listens on the port.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    probe.bind((address, port))
+                except OSError as error:
+                    if error.errno == errno.EADDRINUSE:
+                        return False
+        return True
+
+    def containers(self):
+        """List every container with its compose project, state and health."""
+        result = self.run(
+            [
+                "docker",
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--format",
+                '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.State}}\t{{.Status}}',
+            ]
+        )
+        if result.returncode != 0:
+            raise StackFailed("docker_unavailable")
+        rows = []
+        for line in result.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 4:
+                rows.append(
+                    Container(parts[0], parts[1], parts[2], parse_health(parts[3]))
+                )
+        return rows
+
+    def image_present(self, image):
+        """Check a local image without pulling it."""
+        result = self.run(["docker", "image", "inspect", "--format", "{{.Id}}", image])
+        return result.returncode == 0
+
+    def container_logs(self, name):
+        """Return one container's combined log text for event matching."""
+        result = self.run(["docker", "logs", name], timeout=60)
+        return (result.stdout or "") + (result.stderr or "")
+
+    def stop_container(self, name, seconds):
+        """Stop one container directly (a pre-option-A app container has no compose service now)."""
+        return self.run(
+            ["docker", "stop", "--time", str(seconds), name], timeout=seconds + 60
+        ).returncode
+
+    def unit(self, name, env=None):
+        """Return the user unit's LoadState and `systemctl --user is-active` state."""
+        try:
+            load = self.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "show",
+                    "--property=LoadState",
+                    "--value",
+                    name,
+                ],
+                env=env,
+                timeout=15,
+            )
+            active = self.run(
+                ["systemctl", "--user", "is-active", name], env=env, timeout=15
+            )
+        except OSError:
+            return Unit("unknown", "unknown")
+        load_state = (load.stdout or "").strip()
+        if load.returncode != 0 or not ENV_NAME.fullmatch(load_state.replace("-", "_")):
+            load_state = "unknown"
+        active_state = (active.stdout or "").strip()
+        if active_state not in UNIT_STATES:
+            active_state = "unknown"
+        return Unit(load_state, active_state)
+
+    def manager_env_names(self, env):
+        """Return only the variable names of the user manager's environment; values are dropped."""
+        result = self.run(
+            ["systemctl", "--user", "show-environment"], env=env, timeout=15
+        )
+        if result.returncode != 0:
+            raise StackFailed("systemd_user_unavailable")
+        names = set()
+        for line in (result.stdout or "").splitlines():
+            name = line.split("=", 1)[0]
+            if "=" in line and ENV_NAME.fullmatch(name):
+                names.add(name)
+        return names
+
+    def systemd_run(self, argv, env):
+        """Start the transient app unit; return systemd-run's exit code."""
+        return self.run(argv, env=env, timeout=120).returncode
+
+    def stop_unit(self, name, env, seconds):
+        """Stop the app unit (SIGTERM to the main process, SIGKILL to the rest after the timeout)."""
+        code = self.run(
+            ["systemctl", "--user", "stop", name], env=env, timeout=seconds + 60
+        ).returncode
+        # A failed unit would block the next start under the same name; --collect normally covers it.
+        self.run(["systemctl", "--user", "reset-failed", name], env=env, timeout=15)
+        return code
+
+    def unit_logs(self, name, env):
+        """Return the latest invocation's journal text for event matching, or None if unreadable."""
+        result = self.run(
+            ["journalctl", "--user", f"--unit={name}", "-I", "-o", "cat"]
+            + ["--no-pager", "--quiet"],
+            env=env,
+            timeout=60,
+        )
+        return result.stdout if result.returncode == 0 else None
+
+    def app_healthy(self, port=APP_PORT):
+        """GET /healthz on the loopback app port; proxies are never consulted."""
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            connection.request("GET", "/healthz")
+            return connection.getresponse().status == 200
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            connection.close()
+
+    def which(self, name, path):
+        """Resolve an executable on the given PATH."""
+        return shutil.which(name, path=path)
+
+    def monotonic(self):
+        return time.monotonic()
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+    def compose(self, argv, env):
+        """Run docker compose with progress on the operator's terminal; return its exit code."""
+        return self.run(
+            argv, env=env, timeout=WAIT_SECONDS + 300, capture=False
+        ).returncode
+
+    def gpu(self):
+        """Return (total, free) MiB of the single GPU."""
+        result = self.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=15,
+        )
+        if result.returncode != 0:
+            raise ValueError("gpu_probe_failed")
+        return parse_gpu(result.stdout)
+
+    def gpu_apps(self):
+        """Return the MiB held by all GPU compute processes."""
+        result = self.run(
+            [
+                "nvidia-smi",
+                "--query-compute-apps=pid,used_memory",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=15,
+        )
+        if result.returncode != 0:
+            raise ValueError("gpu_probe_failed")
+        return parse_gpu_apps(result.stdout)
+
+    def mem_available_kib(self):
+        """Return MemAvailable in KiB."""
+        return parse_meminfo((self.proc / "meminfo").read_text())
+
+    def write_manifest(self, project, output, env):
+        """Run the committed voice manifest writer on the host; return a refusal code or None."""
+        result = self.run(
+            [
+                str(project / ".venv/bin/python"),
+                str(project / "scripts/voice_manifest.py"),
+                "--purpose",
+                "product",
+                "--output",
+                str(output),
+            ],
+            env=env,
+            cwd=project,
+            timeout=MANIFEST_SECONDS,
+        )
+        if result.returncode == 0:
+            return None
+        match = MANIFEST_CODE.search((result.stdout or "") + (result.stderr or ""))
+        return match.group(1) if match else "voice_manifest_failed"
+
+
+@contextlib.contextmanager
+def stack_lock(runtime_dir):
+    """Hold the per-user non-blocking flock that serialises up and down."""
+    if not runtime_dir or not Path(runtime_dir).is_absolute():
+        refuse("runtime_dir_missing")
+    owner_directory(runtime_dir, "runtime_dir")
+    path = Path(runtime_dir) / "aevra-stack.lock"
+    try:
+        descriptor = os.open(
+            path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+        )
+    except OSError:
+        refuse("stack_lock_unavailable")
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            refuse("stack_lock_busy")
+        yield
+    finally:
+        os.close(descriptor)
+
+
+class Guard:
+    """Apply the ADR-201 refusals and the start/stop order to one stack at a time."""
+
+    def __init__(self, settings, host, project=PROJECT, environ=None):
+        self.settings, self.host, self.project = settings, host, Path(project)
+        self.environ = os.environ if environ is None else environ
+
+    def compose_file(self, stack):
+        return self.project / "stacks" / STACKS[stack] / "compose.yaml"
+
+    def state(self, stack):
+        """Return the per-stack harness and voice directories."""
+        root = self.settings.state_dir / STACKS[stack]
+        return root / "harness", root / "voice"
+
+    def profile(self, stack):
+        """Return the configs/models.yaml entry for the profile."""
+        return yaml.safe_load(
+            (self.project / "configs/models.yaml").read_text(encoding="utf-8")
+        )["models"][stack]
+
+    def model_files(self, stack):
+        """Return the model and projector paths configs/models.yaml names for the profile."""
+        models = self.profile(stack)
+        return self.project / models["path"], self.project / models["mmproj_path"]
+
+    def base_env(self):
+        """Minimal environment for host commands: no inherited secrets or Python overrides."""
+        env = {
+            "PATH": self.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": self.environ.get("HOME", "/"),
+            "LANG": "C.UTF-8",
+        }
+        env.update({k: self.environ[k] for k in DOCKER_ENV if self.environ.get(k)})
+        return env
+
+    def compose_env(self):
+        """Interpolation values come only from validated stack.env."""
+        env = self.base_env()
+        env.update(self.settings.values)
+        return env
+
+    def compose(self, stack, *args):
+        """Run one compose command for a stack; the project's own .env file is never read."""
+        argv = [
+            "docker",
+            "compose",
+            "--project-name",
+            STACKS[stack],
+            "--file",
+            str(self.compose_file(stack)),
+            "--env-file",
+            os.devnull,
+            *args,
+        ]
+        return self.host.compose(argv, self.compose_env())
+
+    def check_files(self, stack):
+        """Refusals for secrets, principals, state, voice roots and model files."""
+        refusals = []
+
+        def collect(check, *args, **kwargs):
+            try:
+                check(*args, **kwargs)
+            except StackRefused as error:
+                refusals.extend(error.refusals)
+
+        collect(owner_directory, self.settings.secrets_dir, "secrets_dir")
+        common = self.settings.secrets_dir / "common.env"
+        before = len(refusals)
+        collect(owner_only_file, common, "common_env", mode_mask=0o077)
+        if len(refusals) == before:
+            collect(read_common_env, common)
+        collect(
+            owner_only_file, self.settings.principals, "principals", mode_mask=0o077
+        )
+        if self.settings.state_dir.exists():
+            collect(owner_directory, self.settings.state_dir, "state_dir")
+        for root in VOICE_ROOTS:
+            if not (self.project / "data/backups" / root).is_dir():
+                refusals.append(Refusal("voice_root_missing", {"root": root}))
+        for path in self.model_files(stack):
+            if not path.is_file():
+                refusals.append(Refusal("model_missing", {"file": path.name}))
+        if not self.compose_file(stack).is_file():
+            refusals.append(Refusal("compose_file_missing"))
+        return refusals
+
+    def check_host(self, stack):
+        """Refusals for native CORE, busy ports, other stacks, images, VRAM, RAM and foreign GPU."""
+        refusals = []
+        if self.host.native_llama():
+            refusals.append(Refusal("native_core_running"))
+        for port in PORTS:
+            if not self.host.port_free(port):
+                refusals.append(Refusal("port_busy", {"port": port}))
+        projects = set(STACKS.values())
+        for container in self.host.containers():
+            if container.project == STACKS[stack]:
+                if container.state in {"running", "restarting", "paused"}:
+                    refusals.append(
+                        Refusal("stack_already_running", {"container": container.name})
+                    )
+            elif container.project in projects:
+                refusals.append(
+                    Refusal(
+                        "other_stack_present",
+                        {"stack": container.project, "container": container.name},
+                    )
+                )
+            elif container.name in CONTAINERS:
+                refusals.append(
+                    Refusal("container_name_in_use", {"container": container.name})
+                )
+        for image in IMAGES:
+            if not self.host.image_present(image):
+                refusals.append(Refusal("image_missing", {"image": image}))
+        refusals.extend(self.check_units(stack))
+        if not self.uv():
+            refusals.append(Refusal("uv_missing"))
+        try:
+            _, free = self.host.gpu()
+            foreign = self.host.gpu_apps()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            refusals.append(Refusal("gpu_probe_failed"))
+        else:
+            if free < VRAM_BEFORE_LLAMA_MIB:
+                refusals.append(
+                    Refusal(
+                        "vram_insufficient",
+                        {"free_mib": free, "required_mib": VRAM_BEFORE_LLAMA_MIB},
+                    )
+                )
+            if foreign > FOREIGN_GPU_MIB:
+                refusals.append(
+                    Refusal(
+                        "foreign_gpu_over_budget",
+                        {"used_mib": foreign, "budget_mib": FOREIGN_GPU_MIB},
+                    )
+                )
+        try:
+            available = self.host.mem_available_kib()
+        except (ValueError, OSError):
+            refusals.append(Refusal("memory_probe_failed"))
+        else:
+            if available < MEM_AVAILABLE_KIB:
+                refusals.append(
+                    Refusal(
+                        "memory_insufficient",
+                        {
+                            "available_mib": available // 1024,
+                            "required_mib": MEM_AVAILABLE_KIB // 1024,
+                        },
+                    )
+                )
+        return refusals
+
+    def check_units(self, stack):
+        """Refuse while either stack's app unit exists or systemd --user cannot be asked."""
+        refusals = []
+        for name, project in STACKS.items():
+            unit = self.host.unit(unit_name(name), self.base_env())
+            if not unit.known:
+                return [Refusal("systemd_user_unavailable")]
+            if not unit.present:
+                continue
+            if name == stack:
+                refusals.append(Refusal("app_unit_present", {"unit": unit_name(name)}))
+            else:
+                refusals.append(
+                    Refusal(
+                        "other_stack_present",
+                        {"stack": project, "unit": unit_name(name)},
+                    )
+                )
+        return refusals
+
+    def uv(self):
+        """Resolve uv on the PATH the app unit receives."""
+        return self.host.which("uv", self.app_pass_env()["PATH"])
+
+    def preflight(self, stack):
+        """Return every refusal for starting this stack now; an empty list means it may start."""
+        return self.check_files(stack) + self.check_host(stack)
+
+    def prepare_state(self, stack):
+        """Create the per-stack state directories owner-only (the manifest writer requires it)."""
+        for directory in (self.settings.state_dir, *self.state(stack)):
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            owner_directory(directory, "state_dir")
+
+    def voice_decision(self, stack):
+        """Decide voice after llama loaded: ASR needs at least 6144 MiB free."""
+        try:
+            _, free = self.host.gpu()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            LOGGER.warning(
+                "aevra_stack_voice_disabled stack=%s reason=gpu_unknown", STACKS[stack]
+            )
+            return "0", "gpu_unknown"
+        if free < VOICE_VRAM_MIB:
+            LOGGER.warning(
+                "aevra_stack_voice_disabled stack=%s reason=vram_low free_mib=%d required_mib=%d",
+                STACKS[stack],
+                free,
+                VOICE_VRAM_MIB,
+            )
+            return "0", "vram_low"
+        return "1", ""
+
+    def app_pass_env(self):
+        """The only caller variables the app unit keeps: HOME, PATH, XDG_RUNTIME_DIR and LANG."""
+        env = {k: self.environ[k] for k in APP_PASS_ENV if self.environ.get(k)}
+        env.setdefault("PATH", "/usr/bin:/bin")
+        env.setdefault("LANG", "C.UTF-8")
+        return env
+
+    def app_env(self, stack, enabled, reason, common):
+        """The app environment the container had, plus the validated common.env values."""
+        harness, voice = self.state(stack)
+        env = self.app_pass_env()
+        env.update(common)
+        env.update(
+            AEVRA_PROFILE=stack,
+            AEVRA_MODEL_BASE_URL=MODEL_BASE_URL,
+            ASSISTANT_HARNESS_ENABLED="1",
+            ASSISTANT_HARNESS_STATE_DIR=str(harness),
+            ASSISTANT_AUTH_FILE=str(self.settings.principals),
+            ASSISTANT_WEB_AUTO_SESSION=self.settings.values.get(
+                "AEVRA_WEB_AUTO_SESSION", "1"
+            ),
+            ASSISTANT_ATTACHMENTS_ENABLED="1",
+            ASSISTANT_VOICE_ENABLED=enabled,
+            ASSISTANT_VOICE_OFF_REASON=reason,
+            ASSISTANT_VOICE_PURPOSE="personal_local_product",
+            ASSISTANT_VOICE_MANIFEST=str(voice / "manifest.json"),
+            WEB_CONCURRENCY="1",
+            # The voice runtime keeps its per-turn audio in RAM and requires a /dev/shm tempdir.
+            TMPDIR="/dev/shm",
+            PYTHONDONTWRITEBYTECODE="1",
+        )
+        if self.profile(stack).get("status") == "testing":
+            env["AEVRA_ALLOW_TESTING_PROFILE"] = "1"
+        return env
+
+    def write_unit_env(self, stack, env):
+        """Write the unit's EnvironmentFile owner-only in XDG_RUNTIME_DIR; argv never holds a value."""
+        path = Path(self.environ["XDG_RUNTIME_DIR"]) / f"aevra-app-{stack}.env"
+        try:
+            text = "".join(env_line(k, v) for k, v in sorted(env.items()))
+        except ValueError:
+            # A caller HOME, PATH or LANG with a control byte cannot be passed safely.
+            raise StackFailed("unit_env_invalid") from None
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
+            descriptor = os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+            )
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError:
+            with contextlib.suppress(OSError):
+                path.unlink()
+            raise StackFailed("unit_env_unwritable") from None
+        return path
+
+    def unit_argv(self, stack, env_path, unset, uv):
+        """systemd-run argv for the transient app unit; values travel only in the EnvironmentFile."""
+        argv = [
+            "systemd-run",
+            "--user",
+            f"--unit={unit_name(stack)}",
+            "--collect",
+            "--quiet",
+            f"--description=Aevra app {STACKS[stack]} (ADR-201 option A)",
+            f"--working-directory={self.project}",
+            "--property=Type=exec",
+            "--property=Restart=no",
+            # SIGTERM reaches uv, which forwards it to the app; the rest of the cgroup gets SIGKILL
+            # after the stop timeout, so no voice or bwrap worker survives a stop.
+            "--property=KillMode=mixed",
+            f"--property=TimeoutStopSec={APP_STOP_SECONDS}",
+            "--property=UMask=0077",
+            f"--property=EnvironmentFile={env_path}",
+        ]
+        if unset:
+            # The user manager's own environment (DISPLAY, SSH_AUTH_SOCK, ...) never reaches the app.
+            argv.append("--property=UnsetEnvironment=" + " ".join(sorted(unset)))
+        argv += ["--", uv, *APP_COMMAND, "--port", str(APP_PORT)]
+        return argv
+
+    def start_app(self, stack, enabled, reason):
+        """Start the app natively as a transient user unit and wait for /healthz."""
+        # llama may load for minutes after preflight; recheck so a squatter cannot answer /healthz.
+        if not self.host.port_free(APP_PORT):
+            raise StackFailed("port_busy")
+        common_path = self.settings.secrets_dir / "common.env"
+        try:
+            owner_only_file(common_path, "common_env", mode_mask=0o077)
+            common = read_common_env(common_path)
+        except StackRefused as error:
+            # common.env changed after the preflight; llama already runs, so this is a failure.
+            raise StackFailed(error.refusals[0].code) from None
+        uv = self.uv()
+        if not uv:
+            raise StackFailed("uv_missing")
+        env = self.app_env(stack, enabled, reason, common)
+        unset = self.host.manager_env_names(self.base_env()) - set(env)
+        path = self.write_unit_env(stack, env)
+        try:
+            code = self.host.systemd_run(
+                self.unit_argv(stack, path, unset, uv), self.base_env()
+            )
+        finally:
+            # Type=exec: systemd-run returns after the exec, so the file has been read by then.
+            with contextlib.suppress(OSError):
+                path.unlink()
+        if code != 0:
+            raise StackFailed("app_unit_start_failed")
+        self.wait_app(stack)
+
+    def wait_app(self, stack):
+        """Poll /healthz until it answers 200 while the unit is active, or fail."""
+        deadline = self.host.monotonic() + APP_HEALTH_SECONDS
+        while True:
+            state = self.host.unit(unit_name(stack), self.base_env()).active
+            if state not in UNIT_ALIVE:
+                raise StackFailed("app_unit_failed")
+            if state == "active" and self.host.app_healthy():
+                return
+            if self.host.monotonic() >= deadline:
+                raise StackFailed("app_health_timeout")
+            self.host.sleep(APP_HEALTH_INTERVAL)
+
+    def up(self, stack, *, voice=True):
+        """Preflight, write the voice manifest, start llama, decide voice, then start the app."""
+        refusals = self.preflight(stack)
+        if refusals:
+            raise StackRefused(refusals)
+        self.prepare_state(stack)
+        if voice:
+            code = self.host.write_manifest(
+                self.project, self.state(stack)[1] / "manifest.json", self.base_env()
+            )
+            if code is not None:
+                refuse("voice_manifest_failed", reason=code)
+        wait = ["up", "--detach", "--wait", "--wait-timeout", str(WAIT_SECONDS)]
+        wait += ["--pull", "never", "--no-build", "--remove-orphans"]
+        try:
+            if self.compose(stack, *wait, LLAMA) != 0:
+                raise StackFailed("llama_start_failed")
+            if voice:
+                enabled, reason = self.voice_decision(stack)
+            else:
+                enabled, reason = "0", "operator_disabled"
+            self.start_app(stack, enabled, reason)
+        except BaseException as error:
+            LOGGER.error(
+                "aevra_stack_rollback stack=%s cause=%s",
+                STACKS[stack],
+                error.args[0]
+                if isinstance(error, StackFailed)
+                else type(error).__name__,
+            )
+            try:
+                self.stop(stack)
+            except (StackFailed, OSError, subprocess.SubprocessError):
+                # Keep the original failure; the operator runs down again.
+                LOGGER.error("aevra_stack_rollback_failed stack=%s", STACKS[stack])
+            raise
+        LOGGER.info(
+            "aevra_stack_up stack=%s profile=%s voice=%s reason=%s app_unit=%s port=%d",
+            STACKS[stack],
+            stack,
+            "on" if enabled == "1" else "off",
+            reason or "none",
+            unit_name(stack),
+            APP_PORT,
+        )
+        return dict(stack=STACKS[stack], voice=enabled == "1", reason=reason or None)
+
+    def stop(self, stack):
+        """Stop the app unit (and any pre-option-A app container) before llama; return (voice, ok)."""
+        env = self.base_env()
+        names = {c.name for c in self.host.containers() if c.project == STACKS[stack]}
+        ok = True
+        voice = "absent"
+        unit = self.host.unit(unit_name(stack), env)
+        if not unit.known:
+            LOGGER.error("aevra_stack_app_unit_unknown stack=%s", STACKS[stack])
+            ok = False
+        elif unit.present:
+            ok &= self.host.stop_unit(unit_name(stack), env, APP_STOP_SECONDS) == 0
+            logs = self.host.unit_logs(unit_name(stack), env)
+            voice = "unknown" if logs is None else voice_shutdown(logs)
+        if APP in names:
+            ok &= self.host.stop_container(APP, APP_STOP_SECONDS) == 0
+            voice = voice_shutdown(self.host.container_logs(APP))
+        if LLAMA in names:
+            ok &= (
+                self.compose(stack, "stop", "--timeout", str(LLAMA_STOP_SECONDS), LLAMA)
+                == 0
+            )
+        if names:
+            ok &= (
+                self.compose(
+                    stack,
+                    "down",
+                    "--remove-orphans",
+                    "--timeout",
+                    str(LLAMA_STOP_SECONDS),
+                )
+                == 0
+            )
+        return voice, ok
+
+    def down(self, stack):
+        """Stop one stack in order and report how voice shut down."""
+        containers = any(c.project == STACKS[stack] for c in self.host.containers())
+        unit = self.host.unit(unit_name(stack), self.base_env())
+        if not containers and unit.known and not unit.present:
+            LOGGER.info("aevra_stack_down stack=%s state=absent", STACKS[stack])
+            return dict(stack=STACKS[stack], state="absent", voice="absent")
+        voice, ok = self.stop(stack)
+        if voice in {"quarantined", "unknown"}:
+            LOGGER.warning(
+                "aevra_stack_voice_shutdown stack=%s state=%s", STACKS[stack], voice
+            )
+        if not ok:
+            raise StackFailed("stack_stop_failed")
+        LOGGER.info(
+            "aevra_stack_down stack=%s state=stopped voice=%s", STACKS[stack], voice
+        )
+        return dict(stack=STACKS[stack], state="stopped", voice=voice)
+
+    def config(self, stack):
+        """Validate the merged compose file quietly; the resolved output would include secrets."""
+        if self.compose(stack, "config", "--quiet") != 0:
+            raise StackFailed("compose_config_invalid")
+        LOGGER.info("aevra_stack_config stack=%s valid=1", STACKS[stack])
+
+
+def status(host):
+    """Report which stack runs, port holders and GPU/RAM headroom without changing anything."""
+    containers = host.containers()
+    active = sorted(
+        {
+            c.project
+            for c in containers
+            if c.project in STACKS.values() and c.state == "running"
+        }
+    )
+    units = {}
+    for name, stack in STACKS.items():
+        rows = [c for c in containers if c.project == stack]
+        listing = ",".join(f"{c.name}:{c.state}:{c.health}" for c in rows) or "none"
+        units[stack] = host.unit(unit_name(name)).active
+        if units[stack] in UNIT_ALIVE:
+            active.append(stack)
+        LOGGER.info(
+            "aevra_stack_status stack=%s containers=%s app_unit=%s:%s app_port=%d",
+            stack,
+            listing,
+            unit_name(name),
+            units[stack],
+            APP_PORT,
+        )
+    active = sorted(set(active))
+    try:
+        total, free = host.gpu()
+        gpu = f"gpu_total_mib={total} gpu_free_mib={free}"
+    except (ValueError, OSError, subprocess.SubprocessError):
+        gpu = "gpu=unknown"
+    try:
+        memory = f"mem_available_mib={host.mem_available_kib() // 1024}"
+    except (ValueError, OSError):
+        memory = "mem=unknown"
+    ports = " ".join(
+        f"port_{port}={'free' if host.port_free(port) else 'busy'}" for port in PORTS
+    )
+    summary = "conflict" if len(active) > 1 else (active[0] if active else "none")
+    LOGGER.info(
+        "aevra_stack_host active=%s native_core=%d %s %s %s",
+        summary,
+        host.native_llama(),
+        ports,
+        gpu,
+        memory,
+    )
+    return dict(active=summary, containers=containers, units=units)
+
+
+def parser():
+    """Declare the guard's command surface."""
+    root = argparse.ArgumentParser(prog="aevra-stack", description=__doc__)
+    root.add_argument("--env-file", type=Path, help="stack.env (default: XDG config)")
+    sub = root.add_subparsers(dest="command", required=True)
+    up = sub.add_parser(
+        "up", help="preflight, write the voice manifest and start a stack"
+    )
+    up.add_argument("stack", choices=sorted(STACKS))
+    up.add_argument("--no-voice", action="store_true", help="start without voice")
+    for name, text in (
+        ("down", "stop a stack, app before llama"),
+        ("preflight", "run every start refusal without starting"),
+        ("config", "validate the merged compose file quietly"),
+    ):
+        sub.add_parser(name, help=text).add_argument("stack", choices=sorted(STACKS))
+    sub.add_parser("status", help="show which stack runs and the host headroom")
+    return root
+
+
+def interrupt(signum, frame):
+    """Turn SIGTERM into the same cancellation path as Ctrl-C."""
+    raise KeyboardInterrupt
+
+
+def main(argv=None, *, host=None, environ=None, project=PROJECT):
+    """Run one guard command and return its exit code."""
+    environ = os.environ if environ is None else environ
+    try:
+        args = parser().parse_args(argv)
+    except SystemExit as error:
+        return EXIT_OK if error.code == 0 else EXIT_USAGE
+    host = Host() if host is None else host
+    try:
+        if args.command == "status":
+            status(host)
+            return EXIT_OK
+        settings = load_settings(args.env_file or default_env_file(environ), project)
+        guard = Guard(settings, host, project, environ)
+        if args.command == "preflight":
+            refusals = guard.preflight(args.stack)
+            if refusals:
+                raise StackRefused(refusals)
+            LOGGER.info("aevra_stack_preflight stack=%s ready=1", STACKS[args.stack])
+            return EXIT_OK
+        if args.command == "config":
+            guard.config(args.stack)
+            return EXIT_OK
+        with stack_lock(environ.get("XDG_RUNTIME_DIR")):
+            if args.command == "up":
+                guard.up(args.stack, voice=not args.no_voice)
+            else:
+                guard.down(args.stack)
+        return EXIT_OK
+    except StackRefused as error:
+        for refusal in error.refusals:
+            LOGGER.error(
+                "aevra_stack_refused command=%s %s", args.command, refusal.line()
+            )
+        return EXIT_REFUSED
+    except StackFailed as error:
+        LOGGER.error(
+            "aevra_stack_failed command=%s code=%s", args.command, error.args[0]
+        )
+        return EXIT_FAILED
+    except subprocess.TimeoutExpired:
+        LOGGER.error("aevra_stack_failed command=%s code=command_timeout", args.command)
+        return EXIT_FAILED
+    except OSError:
+        LOGGER.error(
+            "aevra_stack_failed command=%s code=command_unavailable", args.command
+        )
+        return EXIT_FAILED
+    except KeyboardInterrupt:
+        LOGGER.error("aevra_stack_interrupted command=%s", args.command)
+        return EXIT_INTERRUPTED
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    signal.signal(signal.SIGTERM, interrupt)
+    sys.exit(main())

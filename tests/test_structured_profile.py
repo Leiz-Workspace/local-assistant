@@ -493,3 +493,48 @@ def test_native_opening_role_null_frame_is_metadata_not_answer_repair(fault):
     else:
         with pytest.raises(StructuredProfileError):
             adapter.stream_reply(events, True, b"", 0.1)
+
+
+def test_endpoint_set_is_derived_from_the_profile(monkeypatch):
+    """ADR-201: the validated profile URL is trusted; the old literal 8080 is not when the profile moved."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_MODEL_BASE_URL", "http://127.0.0.1:18085")
+    deployment.reset_for_tests()
+    adapter = StructuredProfileAdapter(profile="core", schema=SCHEMA)
+    assert adapter.endpoint == "http://127.0.0.1:18085"
+    explicit = StructuredProfileAdapter(
+        profile="core", schema=SCHEMA, endpoint="http://127.0.0.1:18085"
+    )
+    assert explicit.endpoint == "http://127.0.0.1:18085"
+    assert (
+        StructuredProfileAdapter(
+            profile="core", schema=SCHEMA, endpoint="http://127.0.0.1:18080"
+        ).endpoint
+        == "http://127.0.0.1:18080"
+    )
+    with pytest.raises(StructuredProfileError, match="scope"):
+        StructuredProfileAdapter(
+            profile="core", schema=SCHEMA, endpoint="http://127.0.0.1:8080"
+        )
+    # The inactive profile keeps its configured port and is not moved by the override.
+    other = StructuredProfileAdapter(profile="unrestricted", schema=SCHEMA)
+    assert other.endpoint == "http://127.0.0.1:8080"
+    with pytest.raises(StructuredProfileError, match="scope"):
+        StructuredProfileAdapter(
+            profile="unrestricted", schema=SCHEMA, endpoint="http://127.0.0.1:18085"
+        )
+
+
+def test_default_endpoint_is_unchanged_without_an_override(monkeypatch):
+    """Without an override both profiles keep 8080 and the D74 listener on 18080."""
+    monkeypatch.delenv("AEVRA_MODEL_BASE_URL", raising=False)
+    monkeypatch.delenv("AEVRA_CORE_BASE_URL", raising=False)
+    for profile in ("core", "unrestricted"):
+        assert (
+            StructuredProfileAdapter(profile=profile, schema=SCHEMA).endpoint
+            == "http://127.0.0.1:8080"
+        )
+        StructuredProfileAdapter(
+            profile=profile, schema=SCHEMA, endpoint="http://127.0.0.1:18080"
+        )

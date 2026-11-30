@@ -1,6 +1,7 @@
 const { app, BrowserWindow, session } = require("electron");
 const { request } = require("node:http");
 const path = require("node:path");
+const { installPermissions } = require("./permissions.cjs");
 
 function webOrigin(value) {
   const parsed = new URL(value);
@@ -12,7 +13,9 @@ function webOrigin(value) {
 
 const origin = webOrigin(process.env.AEVRA_WEB_URL || "http://127.0.0.1:7090");
 const healthUrl = new URL("/healthz", origin);
-const START_COMMAND = "docker compose -f docker-compose.web.yaml up -d --build aevra-web";
+// The stack guard runs the app natively, so voice and PDF/image extraction work (ADR-201 amendment);
+// the container web cannot sandbox on hosts that restrict unprivileged user namespaces.
+const START_COMMAND = "stacks/bin/aevra-stack up core";
 
 function isReady() {
   return new Promise((resolve) => {
@@ -77,10 +80,9 @@ function createWindow() {
   window.webContents.on("did-fail-load", (_event, _code, _description, url, isMainFrame) => {
     if (isMainFrame && url.startsWith(origin)) connect(window).catch(() => {});
   });
-  // Only clipboard writes from the Aevra origin are granted; camera, microphone and the rest stay denied.
-  const fromAevra = (webContents) => webContents && new URL(webContents.getURL() || "about:blank").origin === origin;
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => callback(permission === "clipboard-sanitized-write" && fromAevra(webContents)));
-  session.defaultSession.setPermissionCheckHandler((webContents, permission) => permission === "clipboard-sanitized-write" && fromAevra(webContents));
+  // Only clipboard writes and audio-only capture (dictation) from the Aevra origin are granted; camera,
+  // screen capture and every other permission stay denied (ADR-201 S5).
+  installPermissions(session.defaultSession, origin);
   // Downloads are limited to conversation exports (same-origin blobs) and generation artifacts; Electron shows a save dialog.
   session.defaultSession.on("will-download", (event, item) => {
     const url = item.getURL();

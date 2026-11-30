@@ -840,3 +840,91 @@ def test_stream_error_codes_separate_core_faults_from_policy_faults():
         stream_error_code(ValueError("invalid_messages"), policy=True)
         == "invalid_context_request"
     )
+
+
+@pytest.mark.parametrize("active", ["core", "unrestricted"])
+def test_models_follows_the_deployment_profile(
+    auth_settings, tmp_path, monkeypatch, caplog, active
+):
+    """ADR-201: /models probes the active profile's URL and marks only that profile selectable."""
+    from apps.api.core import deployment
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("AEVRA_PROFILE", active)
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    monkeypatch.setenv("AEVRA_MODEL_BASE_URL", "http://127.0.0.1:18085")
+    deployment.reset_for_tests()
+    alias = get_model_profile(active)["model_id"]
+    probed = []
+
+    def backend(request):
+        """Answer /v1/models with the active alias and record where the probe went."""
+        probed.append((request.url.host, request.url.port, request.url.path))
+        return httpx.Response(200, json={"data": [{"id": alias}]})
+
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        listing = client.get(PREFIX + "/models", headers=bearer(auth_settings)).json()
+    assert probed == [("127.0.0.1", 18085, "/v1/models")]
+    assert listing["active"] == active
+    rows = {row["profile"]: row for row in listing["models"]}
+    assert set(rows) == {"core", "unrestricted"}
+    other = "core" if active == "unrestricted" else "unrestricted"
+    assert rows[active]["selectable"] is True and rows[active]["loaded"] is True
+    assert rows[other]["selectable"] is False and rows[other]["loaded"] is False
+    assert "owner approval" in rows[other]["reason"]
+    if active == "unrestricted":
+        assert rows[active]["status"] == "testing"
+        assert "no tool authority" in rows[active]["reason"]
+    else:
+        assert rows[active]["reason"] == "Approved CORE profile used by Aevra."
+    assert f"active={active} online=True active_loaded=True" in caplog.text
+    assert "core_loaded" not in caplog.text
+
+
+@pytest.mark.parametrize("active", ["core", "unrestricted"])
+def test_stream_reaches_the_active_profile(
+    auth_settings, tmp_path, monkeypatch, active
+):
+    """The product stream verifies and sends the active profile's alias, never a fixed CORE alias."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", active)
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    deployment.reset_for_tests()
+    alias = get_model_profile(active)["model_id"]
+    backend = Backend(
+        upstream(chunk(content="ok"), chunk(finish="stop")), models=[{"id": alias}]
+    )
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        response = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Hi"}], "preset": "fast"},
+        )
+    assert response.status_code == 200
+    assert [payload["model"] for payload in backend.payloads] == [alias]
+
+
+def test_stream_refuses_when_the_other_alias_is_loaded(
+    auth_settings, tmp_path, monkeypatch
+):
+    """Under unrestricted a server still serving the CORE alias is refused before any completion."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    deployment.reset_for_tests()
+    backend = Backend(upstream(chunk(content="x")), models=[{"id": MODEL}])
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        response = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Hi"}], "preset": "fast"},
+        )
+    assert backend.payloads == []
+    kind, data = frames(response.text)[-1]
+    assert kind == "error" and "[DONE]" not in response.text
+    assert json.loads(data)["code"]

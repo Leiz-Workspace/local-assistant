@@ -324,9 +324,15 @@ def test_product_shell_serves_only_listed_modules(product_client):
         "/aevra/store.js",
         "/aevra/ui/composer.js",
         "/aevra/app.css",
+        "/aevra/voice/voice.js",
+        "/aevra/voice/recorder.js",
+        "/aevra/voice/capture-worklet.js",
     ):
         response = client.get(module)
         assert response.status_code == 200, module
+        if module.endswith(".js"):
+            # AudioWorklet modules must be served as JavaScript to load under the CSP.
+            assert response.headers["content-type"].startswith("text/javascript")
         assert response.headers["cache-control"] == "no-store"
         assert response.headers["x-content-type-options"] == "nosniff"
     assert client.get("/aevra/ui/missing.js").status_code == 401
@@ -1361,3 +1367,181 @@ def test_pinned_ui_shows_a_failed_stream_as_an_error(auth_settings, tmp_path):
     # The pinned UI ignores SSE error events: with [DONE] the partial answer completes.
     assert seen["error_then_done"]["complete"] == "partial"
     assert seen["error_then_done"]["error"] is None
+
+
+def deployed(monkeypatch, profile):
+    """Select one deployment profile (with the testing opt-in) for the next composition."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", profile)
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    deployment.reset_for_tests()
+
+
+@pytest.fixture
+def unrestricted_client(auth_settings, tmp_path, monkeypatch):
+    """Compose the fixture harness while the unrestricted profile is the deployment profile."""
+    deployed(monkeypatch, "unrestricted")
+    inference = FixtureInference()
+    app = compose(FastAPI(), inference=inference, asset_root=fixture_assets(tmp_path))
+    with TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    ) as client:
+        yield client, inference, auth_settings, app
+
+
+@pytest.mark.parametrize(
+    "profile,status,authorized",
+    [("core", "approved", True), ("unrestricted", "testing", False)],
+)
+def test_status_reports_the_deployment_profile(
+    auth_settings, tmp_path, monkeypatch, profile, status, authorized
+):
+    """ADR-201: /status names the profile, its review status and what that profile may do."""
+    deployed(monkeypatch, profile)
+    app = compose(
+        FastAPI(), inference=FixtureInference(), asset_root=fixture_assets(tmp_path)
+    )
+    with TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    ) as client:
+        body = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+        # A workspace service exists, but tool authority still decides workspace_tools.
+        app.state.product_harness.workspace = object()
+        again = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+    assert body["profile"] == profile and body["model_status"] == status
+    assert body["tools_authorized"] is authorized
+    assert body["grounded_extract"] is authorized
+    assert body["coding_reasoning"] is authorized
+    assert body["workspace_tools"] is False
+    assert again["workspace_tools"] is authorized
+    assert body["autonomous_tool_selection"] is False
+
+
+def test_browser_gateway_serves_only_the_unrestricted_alias(unrestricted_client):
+    """Under unrestricted the browser surface names its alias and refuses the CORE alias as unapproved."""
+    client, inference, settings, _ = unrestricted_client
+    pair(client, settings)
+    alias = "qwen3.5-9b-unrestricted"
+    assert client.get("/v1/models").json()["data"][0]["id"] == alias
+    assert client.get("/props").json()["model_path"] == alias
+    user = [{"role": "user", "content": "Hello"}]
+    refused = client.post(
+        "/v1/chat/completions",
+        headers=UI_HEADERS,
+        json={"messages": user, "stream": True, "model": "qwen3.5-9b-core"},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "unapproved_model"
+    assert inference.calls == []
+    accepted = client.post(
+        "/v1/chat/completions",
+        headers=UI_HEADERS,
+        json={"messages": user, "stream": True, "model": alias},
+    )
+    assert accepted.status_code == 200 and "fixture" in accepted.text
+    assert len(inference.calls) == 1
+
+
+def test_full_core_mode_is_ignored_under_unrestricted(unrestricted_client, monkeypatch):
+    """The llama UI compatibility proxy, and its /tools, stay off while a non-core profile runs."""
+    from apps.harness import browser
+
+    client, inference, settings, _ = unrestricted_client
+    monkeypatch.setattr(browser, "FULL_CORE", True)
+    pair(client, settings)
+    assert client.get("/tools").json() == []
+    # Without the full mode the CORE proxy routes refuse instead of forwarding.
+    slots = client.get("/slots", headers=UI_HEADERS)
+    assert slots.status_code == 403
+    assert slots.json()["error"]["code"] == "unsupported_capability"
+    response = client.post(
+        "/v1/chat/completions",
+        headers=UI_HEADERS,
+        json={"messages": [{"role": "user", "content": "Hello"}], "stream": True},
+    )
+    assert response.status_code == 200 and "fixture" in response.text
+    with pytest.raises(Exception) as refused:
+        asyncio.run(browser.proxy_core(object(), "/health"))
+    assert getattr(refused.value, "detail", None) == {"code": "unsupported_capability"}
+
+
+def test_tools_are_refused_without_constructing_a_run_under_unrestricted(
+    unrestricted_client, monkeypatch
+):
+    """ADR-201: request.tools under a non-core profile is 403 before any tool run or task exists."""
+    from apps.harness import service as service_module
+
+    client, inference, settings, app = unrestricted_client
+
+    def forbidden(*args, **kwargs):
+        """Fail loudly if a tool run is ever built."""
+        raise AssertionError("tool_run_constructed")
+
+    monkeypatch.setattr(service_module, "HarnessToolRun", forbidden)
+    monkeypatch.setattr(service_module, "SkillToolRun", forbidden)
+    product = app.state.product_harness
+    product.workspace = object()
+    response = client.post(
+        PREFIX + "/runs",
+        headers=bearer(settings),
+        json={
+            "workspace_id": str(uuid4()),
+            "task": "Explain",
+            "tools": [{"name": "workspace.read", "arguments": {"path": "a.py"}}],
+        },
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": {"code": "tools_not_authorized_for_profile"}}
+    assert product.runs == {} and product.tasks == {}
+    assert inference.calls == []
+    plain = client.post(
+        PREFIX + "/runs",
+        headers=bearer(settings),
+        json={"workspace_id": str(uuid4()), "task": "Explain"},
+    )
+    assert plain.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_tools_refusal_precedes_workspace_and_capacity_checks():
+    """The profile refusal comes first even with no workspace, and a later run still schedules and cancels."""
+    owner, workspace_id = uuid4(), uuid4()
+    inference = FixtureInference()
+    inference.block = asyncio.Event()
+    service = ProductHarness(inference, None, profile="unrestricted")
+    request = RunInput(
+        workspace_id=workspace_id,
+        task="Task",
+        tools=[{"name": "workspace.read", "arguments": {"path": "a.py"}}],
+    )
+    with pytest.raises(HarnessError) as refused:
+        service.start(owner, request)
+    assert (refused.value.code, refused.value.status) == (
+        "tools_not_authorized_for_profile",
+        403,
+    )
+    assert service.runs == {}
+    identifier = UUID(
+        service.start(owner, RunInput(workspace_id=workspace_id, task="Wait"))["id"]
+    )
+    await asyncio.sleep(0)
+    assert (await service.cancel(owner, identifier))["state"] == "cancelled"
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_refuses_tools_if_the_profile_changes_after_admission():
+    """Defence in depth: the worker re-checks authority before it builds a tool run."""
+    owner, workspace_id = uuid4(), uuid4()
+    service = ProductHarness(FixtureInference(), object())
+    request = RunInput(
+        workspace_id=workspace_id,
+        task="Task",
+        tools=[{"name": "workspace.read", "arguments": {"path": "a.py"}}],
+    )
+    service.profile = "unrestricted"
+    row = dict(id=str(uuid4()), owner=owner, state="created", events=[])
+    await service.execute(owner, row, request, None)
+    assert row["state"] == "failed" and row["error"] == {"code": "run_failed"}
+    await service.close()

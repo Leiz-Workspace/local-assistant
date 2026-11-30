@@ -21,6 +21,7 @@ ERROR_CODES = frozenset(
         "search_response_invalid",
         "search_answer_invalid",
         "search_provider_identity_invalid",
+        "search_profile_invalid",
         "search_provider_unconfigured",
         "search_busy",
         "search_model_incomplete",
@@ -197,6 +198,7 @@ class SearchPipeline:
         provider_id: str,
         provider: SearchPort | None,
         inference: InferencePort,
+        profile: str = "core",
     ):
         """Bind trusted dependencies without reading credentials or contacting any endpoint."""
         if (
@@ -204,6 +206,12 @@ class SearchPipeline:
             or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", provider_id) is None
         ):
             raise SearchPipelineError("search_provider_identity_invalid")
+        if (
+            type(profile) is not str
+            or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", profile) is None
+        ):
+            raise SearchPipelineError("search_profile_invalid")
+        self.profile = profile
         self.provider_id = provider_id
         self.provider = provider
         self.inference = inference
@@ -239,7 +247,7 @@ class SearchPipeline:
                 stage = "model"
                 async with asyncio.timeout(CORE_SECONDS):
                     completion = await self.inference.complete(
-                        profile="core",
+                        profile=self.profile,
                         messages=search_messages(query, hits),
                         preset="fast",
                         temperature=0,

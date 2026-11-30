@@ -560,3 +560,64 @@ async def test_extraction_provenance_present_only_for_extracted(monkeypatch):
     # ADR177 Response (200): every status carries the same trust labels.
     assert all(row["answer_trust"] == "model_generated" for row in results.values())
     assert all(row["content_trust"] == "untrusted" for row in results.values())
+
+
+@pytest.mark.parametrize("profile", ["unrestricted", "", "CORE", "core "])
+def test_extract_profile_gate_is_literal_core(profile):
+    """ADR-201: the frozen protocol has no extract model outside the literal core profile."""
+    from src.application.services.file_storage_policy import StoragePolicyError
+
+    grounded_extract.require_extract_profile("core")
+    with pytest.raises(StoragePolicyError) as error:
+        grounded_extract.require_extract_profile(profile)
+    assert (error.value.code, error.value.status_code) == (
+        "extract_model_unavailable",
+        503,
+    )
+
+
+@pytest.mark.asyncio
+async def test_service_extraction_under_unrestricted_is_503_before_sources_or_model(
+    monkeypatch, caplog
+):
+    """No retrieval, no adapter and no HTTP request happen when the deployment profile is not core."""
+    from src.application.services.file_storage_policy import StoragePolicyError
+
+    built = record_adapters(monkeypatch)
+    port, label = plain_hit(PORT_TEXT), plain_hit(LABEL_TEXT)
+    owner = uuid4()
+    dense = OwnerRetrieval([(owner, port), (owner, label)])
+    answer = Unused()
+    service = GroundedService(dense, inference=answer, profile="unrestricted")
+    native = Native()
+    fields = fields_for(("port", "integer", port), ("label", "string", label))
+    with pytest.raises(StoragePolicyError) as error:
+        async with service.extraction(
+            owner, QUERY, fields, transport=httpx.MockTransport(native)
+        ):
+            pass
+    assert (error.value.code, error.value.status_code) == (
+        "extract_model_unavailable",
+        503,
+    )
+    assert built == [] and native.paths == [] and dense.owners == []
+    assert answer.calls == [] and not service.admission.locked()
+    assert "grounded_extract_refused profile=unrestricted" in caplog.text
+    assert QUERY not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_service_binds_the_core_profile_into_the_adapter(monkeypatch):
+    """Under core the adapter is built with active_profile core and extraction proceeds unchanged."""
+    built = record_adapters(monkeypatch)
+    port, label = plain_hit(PORT_TEXT), plain_hit(LABEL_TEXT)
+    owner = uuid4()
+    service = GroundedService(
+        OwnerRetrieval([(owner, port), (owner, label)]), inference=Unused()
+    )
+    fields = fields_for(("port", "integer", port), ("label", "string", label))
+    async with service.extraction(
+        owner, QUERY, fields, transport=httpx.MockTransport(Native())
+    ) as (payload, _):
+        assert payload["status"] == "extracted"
+    assert [adapter.active_profile for adapter in built] == ["core"]

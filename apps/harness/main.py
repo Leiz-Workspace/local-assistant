@@ -8,6 +8,8 @@ from fastapi import APIRouter, FastAPI, Request, HTTPException
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 
+from apps.api.core.deployment import verify_deployment
+from apps.harness.attachments import router as attachment_router
 from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
 from apps.harness.routes import router, skill_error_reply
@@ -18,39 +20,63 @@ from src.infrastructure.harness_history import HarnessHistoryStore
 
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
+VOICE_ENV = "ASSISTANT_VOICE_ENABLED"
 
 
-def compose(base, *, inference=None, asset_root=None, history_dir=None):
+def voice_requested():
+    """Read the voice opt-in; unset or 0 keeps every voice module out of the process, anything but 1 fails."""
+    value = os.environ.get(VOICE_ENV, "0")
+    if value not in {"0", "1"}:
+        raise RuntimeError("voice_flag_invalid")
+    return value == "1"
+
+
+def compose(
+    base, *, inference=None, asset_root=None, history_dir=None, voice_runtime=None
+):
     """Own an opt-in coordinator and browser boundary around the unchanged base lifespan and routes."""
     from apps.harness.browser import register_browser
+
+    voice = None
 
     @asynccontextmanager
     async def lifespan(app):
         """Close product tasks before the original workspace and database resources are released."""
+        deployment = verify_deployment()
         async with base.router.lifespan_context(app):
             history = (
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
             )
-            product, jobs = None, None
+            product, jobs, voice_started = None, None, False
             try:
                 product = ProductHarness(
-                    inference or ProductInference(),
+                    inference or ProductInference(profile=deployment["profile"]),
                     getattr(app.state, "workspace_service", None),
                     history=history,
+                    profile=deployment["profile"],
+                    model_status=deployment["status"],
                 )
                 app.state.product_harness = product
                 jobs = GenerationJobs(product.admission)
                 app.state.generation_jobs = jobs
+                if voice is not None:
+                    voice_started = True
+                    await voice.start()
                 yield
             finally:
                 try:
-                    if jobs is not None:
-                        await jobs.close()
-                    if product is not None:
-                        await product.close()
+                    # Voice joins its workers before the chat coordinator closes (ADR-201 S4).
+                    if voice_started:
+                        await voice.close()
                 finally:
-                    if history is not None:
-                        history.close()
+                    try:
+                        if jobs is not None:
+                            await jobs.close()
+                        if product is not None:
+                            await product.close()
+                    finally:
+                        if history is not None:
+                            history.close()
 
     app = FastAPI(
         title="Aevra",
@@ -71,6 +97,11 @@ def compose(base, *, inference=None, asset_root=None, history_dir=None):
     app.dependency_overrides.update(base.dependency_overrides)
     app.exception_handlers.update(base.exception_handlers)
     app.include_router(router)
+    app.include_router(attachment_router)
+    if voice_requested():
+        from apps.harness.voice import compose_voice
+
+        voice = compose_voice(app, runtime_factory=voice_runtime)
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, error):

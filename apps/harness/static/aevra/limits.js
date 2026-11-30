@@ -56,3 +56,71 @@ export function classifyOmitted(context, attachments) {
   }
   return { omitted: omittedEvidence.length - duplicates, duplicates };
 }
+
+/* Documents (ADR-201 S2): PDFs and images go to the server's extraction route and come back as text. */
+export const DOCUMENT_EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "webp"];
+export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp"];
+export const DOCUMENT_TYPES = { "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
+export const MAX_DOCUMENT_UPLOAD_BYTES = 10 * 1024 * 1024;
+const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+// Characters the server refuses in a display name: path syntax, wildcards and percent signs.
+const UNSAFE_NAME = /[/\\:%*?"<>|\u0000-\u001f\u007f-\u009f]/g;
+
+export function fileExtension(name) {
+  const text = String(name || "");
+  const dot = text.lastIndexOf(".");
+  return dot > 0 ? text.slice(dot + 1).toLowerCase() : "";
+}
+
+/** "pdf", "image" or null: what the extraction route would make of this file. */
+export function documentKind(file) {
+  const extension = DOCUMENT_EXTENSIONS.includes(fileExtension(file?.name)) ? fileExtension(file.name) : DOCUMENT_TYPES[file?.type] || "";
+  if (extension === "pdf") return "pdf";
+  return IMAGE_EXTENSIONS.includes(extension) ? "image" : null;
+}
+
+export function isDocumentFile(file) {
+  return documentKind(file) !== null;
+}
+
+/** Whether the server's /status capabilities allow this document kind. */
+export function documentAllowed(kind, capabilities) {
+  if (!capabilities?.pdf) return false;
+  return kind === "pdf" || (kind === "image" && Boolean(capabilities.image));
+}
+
+function utf8Length(text) {
+  return encoder.encode(text).length;
+}
+
+/**
+ * A display name the server accepts: NFC, no path or control characters, no leading or trailing
+ * dots or spaces, a supported extension (taken from the MIME type when missing) and at most 255 bytes.
+ */
+export function safeUploadName(name, type = "") {
+  let base = String(name || "").normalize("NFC").replace(UNSAFE_NAME, "_").trim();
+  let extension = fileExtension(base);
+  if (DOCUMENT_EXTENSIONS.includes(extension)) base = base.slice(0, -(extension.length + 1));
+  else extension = DOCUMENT_TYPES[type] || "";
+  base = base.replace(/^[\s.]+|[\s.]+$/g, "");
+  if (!base) base = extension === "pdf" ? "tai-lieu" : "anh";
+  if (RESERVED_NAMES.test(base.split(".")[0])) base = `_${base}`;
+  const suffix = extension ? `.${extension}` : "";
+  while (utf8Length(base + suffix) > 255 || (base + suffix).length > 256) base = [...base].slice(0, -1).join("");
+  return (base.replace(/[\s.]+$/, "") || "tep") + suffix;
+}
+
+/** A unique name for an image pasted from the clipboard, which browsers all call image.png. */
+export function pastedImageName(type, now = new Date()) {
+  const pad = (value) => String(value).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `anh-dan-${stamp}.${DOCUMENT_TYPES[type] || "png"}`;
+}
+
+/** Badges for an extracted document: model-read pages need review, and a cut document says so. */
+export function documentBadges(result) {
+  const badges = [];
+  if (result?.review_required) badges.push({ label: "OCR · cần kiểm tra", tone: "warn" });
+  if (result?.truncated) badges.push({ label: "Đã cắt bớt", tone: "info" });
+  return badges;
+}

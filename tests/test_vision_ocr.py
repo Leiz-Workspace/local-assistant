@@ -121,3 +121,154 @@ async def test_model_failures_are_sanitized(kind):
         "vision_invalid_result",
         "vision_incomplete_result",
     )
+
+
+def vision_backend(alias, seen):
+    """Serve one alias and a valid transcription while recording each request's port and path."""
+
+    def handler(request):
+        """Answer the identity probe and the transcription."""
+        seen.append((request.url.port, request.url.path))
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": alias}]})
+        assert json.loads(request.content)["model"] == alias
+        content = json.dumps({"text": "t", "tables": [], "uncertain_regions": []})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}]
+            },
+        )
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_transcription_follows_the_deployment_profile_base_url(monkeypatch):
+    """ADR-201: the alias and validated URL come from the active profile, not a fixed CORE."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", "core")
+    monkeypatch.setenv("AEVRA_MODEL_BASE_URL", "http://127.0.0.1:18085")
+    deployment.reset_for_tests()
+    seen = []
+    alias = "qwen3.5-9b-core"
+    result = await transcribe_image(
+        "sanitized", transport=httpx.MockTransport(vision_backend(alias, seen))
+    )
+    assert result["engine"] == alias
+    assert {port for port, _ in seen} == {18085}
+
+
+def forbid_http(monkeypatch):
+    """Make any HTTP client construction fail so a refusal provably precedes network I/O."""
+    from apps.api.services import vision_ocr
+
+    def forbidden(*arguments, **options):
+        """Fail if the refused profile reaches the model client."""
+        pytest.fail("vision HTTP client constructed for a refused profile")
+
+    monkeypatch.setattr(vision_ocr.httpx, "AsyncClient", forbidden)
+
+
+@pytest.mark.asyncio
+async def test_unrestricted_active_profile_is_refused_before_any_request(
+    monkeypatch, caplog
+):
+    """ADR-201 D3: under unrestricted no image reaches the model; not even /v1/models is probed."""
+    from apps.api.core import deployment
+
+    caplog.set_level("INFO")
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    deployment.reset_for_tests()
+    seen = []
+    with pytest.raises(StoragePolicyError) as error:
+        await transcribe_image(
+            "sanitized",
+            transport=httpx.MockTransport(
+                vision_backend("qwen3.5-9b-unrestricted", seen)
+            ),
+        )
+    assert (error.value.code, error.value.status_code) == ("vision_unavailable", 503)
+    assert seen == []
+    assert "vision_refused code=vision_profile_not_allowed" in caplog.text
+    assert "sanitized" not in caplog.text
+    forbid_http(monkeypatch)
+    with pytest.raises(StoragePolicyError) as error:
+        await transcribe_image("sanitized")
+    assert error.value.code == "vision_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["unrestricted", "Core", "x"])
+async def test_explicit_non_vision_profile_is_refused_before_any_request(
+    monkeypatch, profile
+):
+    """An explicit profile outside VISION_PROFILES is refused even when the process runs core."""
+    seen = []
+    forbid_http(monkeypatch)
+    with pytest.raises(StoragePolicyError) as error:
+        await transcribe_image(
+            "sanitized",
+            transport=httpx.MockTransport(vision_backend("qwen3.5-9b-core", seen)),
+            profile=profile,
+        )
+    assert error.value.code == "vision_unavailable"
+    assert seen == []
+
+
+def test_vision_profiles_are_core_only():
+    """ADR-201 D3: only core's vision was measured; non-strings are never allowed."""
+    from apps.api.core.deployment import VISION_PROFILES, vision_allowed
+
+    assert VISION_PROFILES == frozenset({"core"})
+    assert vision_allowed("core")
+    for value in ("unrestricted", "CORE", " core", "", None, ["core"]):
+        assert not vision_allowed(value)
+
+
+@pytest.mark.asyncio
+async def test_max_tokens_keyword_reaches_the_request_and_prompt_is_unchanged():
+    """ADR-201 S2: callers may lower the output budget; the D21 prompt stays byte-identical."""
+    from apps.api.services import vision_ocr
+
+    seen = []
+
+    def handler(request):
+        """Record the transcription payload."""
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "qwen3.5-9b-core"}]})
+        seen.append(json.loads(request.content))
+        content = json.dumps({"text": "t", "tables": [], "uncertain_regions": []})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}]
+            },
+        )
+
+    await transcribe_image(
+        "sanitized", transport=httpx.MockTransport(handler), max_tokens=512
+    )
+    assert seen[0]["max_tokens"] == 512
+    assert seen[0]["messages"][0]["content"] == vision_ocr.PROMPT
+    assert vision_ocr.PROMPT.startswith("Transcribe visible text exactly.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [0, 1025, True, 1.5, "1024"])
+async def test_invalid_max_tokens_is_refused_before_any_request(value):
+    """An out-of-range or non-integer budget fails before the model is contacted."""
+    seen = []
+
+    def handler(request):
+        """Fail if any request is sent."""
+        seen.append(request.url.path)
+        return httpx.Response(500)
+
+    with pytest.raises(StoragePolicyError) as error:
+        await transcribe_image(
+            "sanitized", transport=httpx.MockTransport(handler), max_tokens=value
+        )
+    assert error.value.code == "vision_invalid_request"
+    assert seen == []

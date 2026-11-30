@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -276,16 +277,41 @@ async def owner_service(request):
     return owner, service
 
 
+# Reasons aevra-stack may give for starting a stack without voice (ADR-201 S7, section 5).
+VOICE_OFF_REASONS = frozenset({"vram_low", "operator_disabled", "gpu_unknown"})
+
+
+def voice_capabilities(app):
+    """Report the composed voice modes, or that voice is not part of this process and why."""
+    voice = getattr(app.state, "harness_voice", None)
+    if voice is None:
+        reason = os.environ.get("ASSISTANT_VOICE_OFF_REASON") or None
+        return dict(
+            enabled=False,
+            dictation=False,
+            read_aloud=False,
+            conversation=False,
+            reason=reason if reason in VOICE_OFF_REASONS else None,
+        )
+    return voice.capabilities()
+
+
 @router.get("/status")
 async def status(request: Request):
     """Publish actual implemented capabilities without claiming model or quality readiness."""
+    from apps.harness.attachments import capabilities
+
     owner, service = await owner_service(request)
     LOGGER.info("product_status_read owner_id=%s", owner)
     generation = request.app.state.generation_jobs
     return dict(
         schema_version=1,
         product="Aevra",
-        profile="core",
+        profile=service.profile,
+        model_status=service.model_status,
+        tools_authorized=service.tools_authorized,
+        grounded_extract=service.profile == "core",
+        coding_reasoning=service.profile == "core",
         persistence="metadata-only" if service.history is not None else "process-local",
         history_healthy=not service.history_broken,
         raw_results_persisted=False,
@@ -297,9 +323,11 @@ async def status(request: Request):
         context_archive="owner-private-process-memory-1800s",
         context_working_state="opt-in-user-marked-lines-client-carried",
         context_evicted_summary="opt-in-experimental-v2-measured-gain",
-        workspace_tools=service.workspace is not None,
+        workspace_tools=service.workspace is not None and service.tools_authorized,
         image_generation="image" in generation.backends,
         video_generation="video" in generation.backends,
+        attachments=capabilities(service.profile),
+        voice=voice_capabilities(request.app),
         autonomous_tool_selection=False,
         durable_resume=False,
     )
@@ -536,25 +564,30 @@ MODELS_PROBE_SECONDS = 1.5
 MODELS_RESPONSE_BYTES = 65536
 MODEL_REASONS = {
     "core": "Approved CORE profile used by Aevra.",
-    "other": "Switching profiles restarts the shared CORE and needs owner approval.",
+    "unrestricted": "Testing profile active in this stack; it has no tool authority.",
+    "other": "Switching profiles means stopping this stack or CORE and starting the other one; it needs owner approval.",
 }
 
 
 @router.get("/models")
 async def models(request: Request):
-    """List configured profiles and which alias CORE reports, without loading or switching models."""
+    """List configured profiles and which alias the active model reports, without loading or switching models."""
     owner, service = await owner_service(request)
     try:
         catalog = get_model_catalog()
     except ModelConfigError:
         raise HarnessError("model_config_unavailable", 503) from None
-    core = catalog[0]
+    active = next(
+        (item for item in catalog if item["profile"] == service.profile), None
+    )
+    if active is None:
+        raise HarnessError("model_config_unavailable", 503)
     online, loaded_ids = False, None
     try:
-        # One bound for the whole probe: a slow-drip CORE cannot stretch it read by read.
+        # One bound for the whole probe: a slow-drip server cannot stretch it read by read.
         async with asyncio.timeout(MODELS_PROBE_SECONDS):
             async with httpx.AsyncClient(
-                base_url=core["base_url"],
+                base_url=active["base_url"],
                 transport=getattr(service.inference, "transport", None),
                 timeout=MODELS_PROBE_SECONDS,
                 trust_env=False,
@@ -582,25 +615,30 @@ async def models(request: Request):
         RecursionError,
     ):
         online, loaded_ids = False, None
-    rows = [
-        dict(
-            profile=item["profile"],
-            id=item["model_id"],
-            status=item["status"],
-            selectable=item["profile"] == "core",
-            loaded=None if loaded_ids is None else item["model_id"] in loaded_ids,
-            online=online,
-            reason=MODEL_REASONS["core" if item["profile"] == "core" else "other"],
+    rows = []
+    for item in catalog:
+        selected = item["profile"] == service.profile
+        rows.append(
+            dict(
+                profile=item["profile"],
+                id=item["model_id"],
+                status=item["status"],
+                selectable=selected,
+                loaded=None if loaded_ids is None else item["model_id"] in loaded_ids,
+                online=online,
+                reason=MODEL_REASONS.get(item["profile"], "Active profile.")
+                if selected
+                else MODEL_REASONS["other"],
+            )
         )
-        for item in catalog
-    ]
     LOGGER.info(
-        "product_models_read owner_id=%s online=%s core_loaded=%s",
+        "product_models_read owner_id=%s active=%s online=%s active_loaded=%s",
         owner,
+        service.profile,
         online,
-        rows[0]["loaded"],
+        None if loaded_ids is None else active["model_id"] in loaded_ids,
     )
-    return dict(active="core", models=rows)
+    return dict(active=service.profile, models=rows)
 
 
 @router.get("/context/archives")

@@ -37,6 +37,12 @@ KINDS = frozenset({"string", "integer"})
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
+def require_extract_profile(profile):
+    """Keep the frozen protocol on the core profile; any other active profile has no extract model."""
+    if profile != "core":
+        raise StoragePolicyError("extract_model_unavailable", 503)
+
+
 @dataclass(frozen=True, slots=True)
 class ExtractBinding:
     """Hold one request's server-derived prompt, adapter contract and field-ordered evidence units."""

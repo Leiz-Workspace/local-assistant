@@ -46,8 +46,14 @@ class CodingWorkflowService:
 
     _proposal_preset = "fast"
 
-    def __init__(self, workspace, approvals, patches, checks, *, inference=None):
+    def __init__(
+        self, workspace, approvals, patches, checks, *, inference=None, profile="core"
+    ):
         """Bind existing live services and the established CORE adapter without opening storage or changing model configuration."""
+        if type(profile) is not str or not profile:
+            raise ValueError("workflow_profile_invalid")
+        # Model profile; unrelated to the D42 selection profile passed to propose().
+        self.model_profile = profile
         self.workspace, self.approvals, self.patches, self.checks = (
             workspace,
             approvals,
@@ -164,7 +170,7 @@ class CodingWorkflowService:
         self.save(record, model_attempted=True)
         work = asyncio.create_task(
             self.inference.complete(
-                profile="core",
+                profile=self.model_profile,
                 messages=messages,
                 preset=self._proposal_preset,
                 temperature=0,
