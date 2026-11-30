@@ -17,7 +17,10 @@ from src.application.services.search_pipeline import (
 
 logger = logging.getLogger(__name__)
 ENDPOINT = "http://127.0.0.1:8889/search"
-ENGINES = ("brave",)
+ENGINES = ("brave", "duckduckgo", "google")
+# SearXNG may return its own /go redirect wrapper; the wrapper is not an evidence URL.
+# The adapter accepts only direct HTTPS result URLs, so the instance must enable an engine
+# that emits direct links (the operator config currently selects Brave only).
 MAX_BODY_BYTES = 131072
 MAX_WIRE_RESULTS = 50
 REQUEST_SECONDS = 10
@@ -82,7 +85,13 @@ def decode_response(raw, query):
                 )
             ):
                 raise ValueError()
-            hit = SearchHit(row["title"], row["url"], row["content"])
+            # SearXNG can return internal /go wrappers when its bot-detection link token is
+            # enabled. They are not usable evidence URLs; skip them and keep direct hits.
+            url = row.get("url")
+            if isinstance(url, str) and url.startswith("http:///"):
+                logger.info("search_searxng_wrapper_skipped")
+                continue
+            hit = SearchHit(row["title"], url, row["content"])
             validate_batch(SearchBatch("searxng", (hit,)), "searxng")
             hits.append(hit)
         if not hits and failures:
