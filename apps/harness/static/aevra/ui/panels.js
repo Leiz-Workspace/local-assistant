@@ -13,6 +13,7 @@ export const PANELS = {
   skills: ["Skills", "Skill được owner review theo đúng hash trước khi cài"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
   hooks: ["Hooks / Plugins", "Model, MCP, reasoning và các capability của máy chủ"],
+  approvals: ["Approvals", "Phê duyệt hành động ghi, memory và MCP"],
 };
 
 let ticket = 0;
@@ -76,6 +77,27 @@ function payloadHtml(payload) {
 function strategyHtml() {
   const policy = settings.history ? labelOf(HISTORY, settings.history) : "";
   return `Context: <strong>${esc(labelOf(STRATEGIES, settings.strategy))}</strong> · Lịch sử: <strong>${esc(policy || "giữ toàn bộ")}</strong>`;
+}
+
+async function renderApprovals() {
+  const result = await api("/approvals");
+  const rows = result?.approvals || [];
+  if (!rows.length) return empty("Không có yêu cầu đang chờ phê duyệt.");
+  return `<ul class="rows">${rows.map((row) => `<li class="row approval-card" data-approval="${esc(row.request_id)}"><div class="row-main"><strong>${esc(row.kind)}</strong>${badge(row.state)}<span class="muted">hết hạn sau ${duration(row.remaining_seconds)} · ${short(row.request_id)}</span></div><div class="actions"><button class="primary" type="button" data-action="approval-review" data-id="${esc(row.request_id)}">Xem</button></div><div class="detail" data-detail="${esc(row.request_id)}" hidden></div></li>`).join("")}</ul>`;
+}
+
+async function approvalDetail(root, id) {
+  const review = await api(`/approvals/${encodeURIComponent(id)}`);
+  const target = root.querySelector(`[data-detail="${CSS.escape(id)}"]`);
+  if (!target) return;
+  target.innerHTML = `<pre class="raw">${esc(review.artifact)}</pre><p class="muted">${duration(review.remaining_seconds)} còn lại</p><div class="button-row"><button class="primary" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="approve">Duyệt</button><button class="danger" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="reject">Từ chối</button></div>`;
+  target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.digest = review.scope_digest);
+  target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.nonce = review.review_nonce || "");
+  target.hidden = false;
+}
+
+async function renderApprovalPanel(root) {
+  root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${await renderApprovals()}</div><p class="muted">Ghi đè, memory, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner.</p>`);
 }
 
 async function renderContext(root, current) {
@@ -250,10 +272,10 @@ async function renderHooks(root, current) {
     + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
     + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Chat hiện gọi model một lần, chưa gọi các dịch vụ này; cờ bật trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
     + card("Hooks", `<ul class="statuses">${capability("Hooks", false, "cần approval flow")}</ul>`)
-    + card("Plugins / MCP", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", status.mcp) })}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">Không hiển thị nút bật/cài giả khi backend chưa có contract an toàn.</p>`);
+    + card("Plugins / MCP", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", status.mcp) })}${status.mcp?.enabled ? `<li class="muted">${esc(status.mcp.servers ?? 0)} server · ${esc(status.mcp.tools ?? 0)} tool</li>` : ""}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">MCP chỉ dùng server Python đã ghim SHA-256, offline và được host đăng ký; mô tả từ peer không được đưa vào policy.</p>`);
 }
 
-const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, hooks: renderHooks };
+const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, hooks: renderHooks, approvals: renderApprovalPanel };
 
 /** Update the parts of an open panel that show settings, in place so focus and other content stay put. */
 export function refreshSettingsViews(name, root) {
@@ -317,6 +339,15 @@ export async function handlePanelAction(button, root, { openSettings }) {
   const id = button.dataset.id;
   const [installation, workspace] = (id || "").split("|");
   switch (button.dataset.action) {
+    case "approval-review":
+      return approvalDetail(root, id);
+    case "approval-decide": {
+      return act(post(`/approvals/${encodeURIComponent(id)}/decision`, {
+        decision: button.dataset.decision,
+        scope_digest: button.dataset.digest,
+        review_nonce: button.dataset.nonce,
+      }), () => renderPanel("approvals", root));
+    }
     case "reload": return renderPanel(active, root);
     case "open-settings": return openSettings();
     case "archive-view":

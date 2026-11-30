@@ -399,7 +399,9 @@ class ProductInference:
         LOGGER.info("product_inference_completed preset=%s", report["preset_selected"])
         return result, report
 
-    async def action(self, messages, *, catalog=(), observations=(), **options):
+    async def action(
+        self, messages, *, catalog=(), observations=(), skill_catalog=(), **options
+    ):
         """Request one bounded O2 JSON action at the existing structured seal site."""
         schema = {
             "type": "object",
@@ -461,6 +463,14 @@ class ProductInference:
                     "role": "user",
                     "content": "Available host tools: "
                     + json.dumps(list(catalog), ensure_ascii=False),
+                }
+            ]
+        if skill_catalog:
+            content = content + [
+                {
+                    "role": "user",
+                    "content": "Installed skills (name and description only; use skill.load explicitly to disclose a body): "
+                    + json.dumps(list(skill_catalog), ensure_ascii=False),
                 }
             ]
         # The action call always uses the bounded fast plan; do not forward the chat

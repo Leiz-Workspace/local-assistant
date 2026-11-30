@@ -29,6 +29,7 @@ from src.application.services.harness_index import (
     HarnessIndexError,
     HarnessIndexService,
 )
+from src.application.services.approvals import ApprovalStore
 
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
@@ -72,7 +73,13 @@ def open_state_stores(state_dir):
 
 
 def compose(
-    base, *, inference=None, asset_root=None, history_dir=None, voice_runtime=None
+    base,
+    *,
+    inference=None,
+    asset_root=None,
+    history_dir=None,
+    voice_runtime=None,
+    mcp_registry=None,
 ):
     """Own an opt-in coordinator and browser boundary around the unchanged base lifespan and routes."""
     from apps.harness.browser import register_browser
@@ -93,6 +100,13 @@ def compose(
                 artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
                 app.state.memory_store = memory
+                # Harness approvals are process-local and use the same owner/workspace catalog.
+                app.state.approval_store = (
+                    ApprovalStore(getattr(app.state, "workspace_service", None).catalog)
+                    if os.environ.get("ASSISTANT_APPROVAL_ENABLED", "0") == "1"
+                    and getattr(app.state, "workspace_service", None) is not None
+                    else None
+                )
                 ingestion = getattr(app.state, "ingestion_service", None)
                 app.state.index_service = (
                     HarnessIndexService(
@@ -113,6 +127,7 @@ def compose(
                     else None
                 )
                 tools = app.state.chat_tools = ChatTools(app)
+                app.state.mcp_registry = mcp_registry
                 product = ProductHarness(
                     inference or ProductInference(profile=deployment["profile"]),
                     getattr(app.state, "workspace_service", None),
@@ -121,6 +136,7 @@ def compose(
                     profile=deployment["profile"],
                     model_status=deployment["status"],
                     agent_loop=agent_mode(),
+                    mcp_registry=mcp_registry,
                 )
                 app.state.product_harness = product
                 product.chat_tools = tools
@@ -151,6 +167,10 @@ def compose(
                         app.state.artifact_store = None
                         app.state.memory_store = None
                         app.state.index_service = None
+                        approval_store = getattr(app.state, "approval_store", None)
+                        if approval_store is not None:
+                            approval_store.close()
+                        app.state.approval_store = None
                         for store in (artifacts, skills, history):
                             if store is not None:
                                 store.close()
