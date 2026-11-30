@@ -27,6 +27,14 @@ from src.infrastructure.skill_store import SkillStore, SkillStoreError
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
 VOICE_ENV = "ASSISTANT_VOICE_ENABLED"
+AGENT_ENV = "ASSISTANT_AGENT_LOOP"
+
+
+def agent_mode():
+    value = os.environ.get(AGENT_ENV, "off")
+    if value not in {"off", "propose", "auto"}:
+        raise RuntimeError("agent_loop_flag_invalid")
+    return value
 
 
 def voice_requested():
@@ -82,8 +90,10 @@ def compose(
                     skill_store=skills,
                     profile=deployment["profile"],
                     model_status=deployment["status"],
+                    agent_loop=agent_mode(),
                 )
                 app.state.product_harness = product
+                product.chat_tools = tools
                 jobs = GenerationJobs(product.admission)
                 app.state.generation_jobs = jobs
                 if voice is not None:

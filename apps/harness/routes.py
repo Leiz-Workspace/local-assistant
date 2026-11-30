@@ -25,6 +25,8 @@ from apps.harness.inference import IncompleteCompletion
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
+from src.application.services.agent_loop import AgentLoop, AgentError
+from src.application.services.tool_registry import ToolRegistry
 from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError, HistoryPolicy
@@ -421,7 +423,8 @@ async def status(request: Request):
         video_generation="video" in generation.backends,
         attachments=capabilities(service.profile),
         voice=voice_capabilities(request.app),
-        autonomous_tool_selection=False,
+        autonomous_tool_selection=agent_mode(service) != "off",
+        agent_loop=agent_mode(service),
         chat_tools=tools,
         busy=busy,
         durable_resume=False,
@@ -488,6 +491,33 @@ def with_host_clock(options):
     """Add the server clock (QW2) once admission is held, so a turn that waited up to
     ADMISSION_SECONDS behind another answer is not stamped with the minute it arrived."""
     return {**options, "now": host_clock.host_now()}
+
+
+def agent_mode(service):
+    """Return the validated process-local loop mode."""
+    value = getattr(service, "agent_loop", "off")
+    return value if value in {"off", "propose", "auto"} else "off"
+
+
+async def run_agent(body, owner, service, options, *, on_event=None):
+    """Run O2 with a per-turn immutable registry; observations remain evidence."""
+    mode = agent_mode(service)
+    if mode == "off":
+        return None
+    if not service.tools_authorized:
+        raise HarnessError("tools_not_authorized_for_profile", 403)
+    if (
+        not hasattr(service.inference, "action")
+        or getattr(service, "chat_tools", None) is None
+    ):
+        raise HarnessError("agent_unavailable", 503)
+    registry = ToolRegistry(service.chat_tools, owner)
+    loop = AgentLoop(service.inference, registry, mode=mode)
+    messages = [message.model_dump() for message in body.messages]
+    try:
+        return await loop.run(messages, on_event=on_event, **options)
+    except AgentError as error:
+        raise HarnessError(error.code, error.status) from None
 
 
 def tool_turn(body, request, service):
@@ -585,6 +615,22 @@ async def answer_chat(
         async with asyncio.timeout(seconds):
             async with service.admission:
                 turn = with_host_clock(options)
+                if call is None and agent_mode(service) != "off":
+                    agent = await run_agent(body, owner, service, turn)
+                    return dict(
+                        result={
+                            "choices": [
+                                {
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": agent.answer,
+                                    }
+                                }
+                            ]
+                        },
+                        context={"agent_steps": agent.steps},
+                        agent_steps=agent.steps,
+                    )
                 if call is not None:
                     outcome = await tools.run(owner, call, run_id=uuid4())
                     if outcome.failed:
@@ -744,6 +790,20 @@ async def chat_stream(body: ChatInput, request: Request):
                     return
                 turn = with_tool_evidence(turn, outcome)
             authorize_skill(service, owner, body, installed)
+            if call is None and agent_mode(service) != "off":
+                frames = []
+
+                async def collect(kind, payload):
+                    frames.append(chat_tools.sse(payload, event=kind))
+
+                agent = await run_agent(body, owner, service, turn, on_event=collect)
+                for frame in frames:
+                    yield frame
+                yield chat_tools.sse(
+                    {"choices": [{"delta": {"content": agent.answer}}]}
+                )
+                yield b"data: [DONE]\n\n"
+                return
             async with contextlib.aclosing(
                 service.inference.stream(messages, product=True, **turn)
             ) as chunks:
