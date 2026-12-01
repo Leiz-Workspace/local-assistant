@@ -222,10 +222,10 @@ class PlanManager:
         runner = self._get_runner()
         if runner.run_id != run_id or runner.plan is None:
             state, reference = self.store.latest(run_id)
-            if (
-                state is None
-                or state["owner_id"] != str(self.owner)
-                or state["workspace_id"] != str(self.workspace)
+            if state is None or reference is None:
+                raise Phase5Error("not_found", 404)
+            if state["owner_id"] != str(self.owner) or state["workspace_id"] != str(
+                self.workspace
             ):
                 raise Phase5Error("not_found", 404)
             return dict(
@@ -339,15 +339,19 @@ class BoundedPlanService:
             raise Phase5Error(error.code) from None
 
 
-def planning_capability(*, enabled: bool = False) -> dict:
+def planning_capability(*, enabled: bool = False, reason: str | None = None) -> dict:
     """Report whether the host has supplied every capability required for plan execution."""
+    if enabled:
+        reason = "enabled"
+    elif reason not in {"not_wired", "workspace_unavailable", "checkpoint_unavailable"}:
+        reason = "not_wired"
     return {
-        "enabled": False,
-        "reason": "not_wired" if not enabled else "adr_pending",
-        "start": False,
-        "resume": False,
-        "status": False,
-        "pause": False,
+        "enabled": enabled,
+        "reason": reason,
+        "start": enabled,
+        "resume": enabled,
+        "status": enabled,
+        "pause": enabled,
         "max_steps": MAX_PLAN_STEPS,
         "max_subagents": MAX_SUBAGENTS,
         "approval_required_for_writes": True,
