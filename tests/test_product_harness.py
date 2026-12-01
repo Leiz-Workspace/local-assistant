@@ -1843,7 +1843,29 @@ def test_planning_capability_is_authenticated_and_not_wired(product_client):
         if method == "get":
             response = client.get(path, headers=bearer(settings))
         else:
-            response = client.post(path, headers=bearer(settings), json={})
+            body = (
+                {
+                    "workspace_id": str(uuid4()),
+                    "plan": {
+                        "version": 1,
+                        "steps": [{"id": "one", "tool": "echo", "arguments": {}}],
+                    },
+                }
+                if path.endswith("/plans")
+                else {
+                    "workspace_id": str(uuid4()),
+                    "plan": {
+                        "version": 1,
+                        "steps": [{"id": "one", "tool": "echo", "arguments": {}}],
+                    },
+                    "checkpoint": {
+                        "run_id": identifier,
+                        "revision": 1,
+                        "sha256": "0" * 64,
+                    },
+                }
+            )
+            response = client.post(path, headers=bearer(settings), json=body)
         assert response.status_code == 503
         assert response.json() == {"detail": {"code": "plan_not_wired"}}
     assert inference.calls == []
