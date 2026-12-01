@@ -28,6 +28,7 @@ from src.application.services.harness_memory import HarnessMemoryStore, MemoryEr
 from src.application.services.harness_index import (
     HarnessIndexError,
     HarnessIndexService,
+    HarnessRetrievalService,
 )
 from src.application.services.approvals import ApprovalStore
 
@@ -126,6 +127,12 @@ def compose(
                     if history_dir is not None
                     else None
                 )
+                app.state.retrieval_service = (
+                    HarnessRetrievalService(app.state.index_service)
+                    if app.state.index_service is not None
+                    and app.state.index_service.ready
+                    else None
+                )
                 tools = app.state.chat_tools = ChatTools(app)
                 app.state.mcp_registry = mcp_registry
                 product = ProductHarness(
@@ -159,6 +166,11 @@ def compose(
                             await jobs.close()
                         if product is not None:
                             await product.close()
+                        retrieval_service = getattr(
+                            app.state, "retrieval_service", None
+                        )
+                        if retrieval_service is not None:
+                            await retrieval_service.shutdown()
                         index_service = getattr(app.state, "index_service", None)
                         if index_service is not None:
                             await index_service.close()
@@ -167,6 +179,7 @@ def compose(
                         app.state.artifact_store = None
                         app.state.memory_store = None
                         app.state.index_service = None
+                        app.state.retrieval_service = None
                         approval_store = getattr(app.state, "approval_store", None)
                         if approval_store is not None:
                             approval_store.close()

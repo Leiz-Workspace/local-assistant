@@ -8,19 +8,26 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Sequence
 from uuid import UUID, uuid4
 
+from src.application.ports.plan_checkpoint import PlanCheckpoint
 from src.application.services.agent_loop import compact_tool_result
 from src.application.services.run_planner import (
     BoundedPlanRunner,
     PlanError,
+    PlanTool,
 )
+from src.application.services.workspace_tool_contracts import TOOL_REGISTRY
+from src.infrastructure.workspace_reader import build_snapshot
 
 MAX_PLAN_STEPS = 6
 MAX_SUBAGENTS = 3
 SUMMARY_BYTES = 4096
+MAX_ACTIVE_RUNS = 8
+READ_TOOL_REVISION = "0" * 64
 
 
 class Phase5Error(Exception):
@@ -133,7 +140,131 @@ class SequentialSubAgents:
         return tuple(results)
 
 
+class PlanManager:
+    """Own one bounded plan runner and expose only owner-bound lifecycle operations."""
+
+    def __init__(self, owner: UUID, workspace: UUID, *, store, catalog, approval=None):
+        if type(owner) is not UUID or type(workspace) is not UUID:
+            raise Phase5Error("invalid_scope")
+        if store is None or catalog is None:
+            raise Phase5Error("not_wired", 503)
+        self.owner = owner
+        self.workspace = workspace
+        self.store = store
+        self.catalog = catalog
+        self.approval = approval
+        self.runner = None
+        self._closed = False
+
+    @staticmethod
+    def _plan_tools():
+        """Publish the fixed read-only host catalog; callers cannot add tools or effects."""
+        return tuple(
+            PlanTool(name, model, "read", READ_TOOL_REVISION)
+            for name, (operation, model) in TOOL_REGISTRY.items()
+            if operation in {"discover", "inventory", "read", "search", "symbols"}
+        )
+
+    def _new_runner(self):
+        async def authorize(call):
+            if call.owner_id != self.owner or call.workspace_id != self.workspace:
+                raise PlanError("invalid_scope")
+            if self._tool_effect(call.tool) == "write":
+                if self.approval is None:
+                    raise PlanError("explicit_action_required")
+                return await self.approval(call)
+            return None
+
+        async def invoke(step, scope):
+            value = json.loads(step.arguments)
+            operation, _ = TOOL_REGISTRY[step.tool]
+            snapshot = build_snapshot(
+                self.catalog, self.owner, self.workspace, operation, value
+            )
+            try:
+                snapshot.validate()
+                return json.dumps(
+                    snapshot.payload, ensure_ascii=False, separators=(",", ":")
+                ).encode()
+            finally:
+                snapshot.close()
+
+        self.runner = BoundedPlanRunner(
+            self.owner,
+            self.workspace,
+            profile="core",
+            store=self.store,
+            tools=self._plan_tools(),
+            authorize=authorize,
+            invoke=invoke,
+        )
+        return self.runner
+
+    def _tool_effect(self, name):
+        return next(tool.effect for tool in self._plan_tools() if tool.name == name)
+
+    def _get_runner(self):
+        if self._closed:
+            raise Phase5Error("closed", 503)
+        return self.runner or self._new_runner()
+
+    async def start(self, raw: bytes):
+        return await BoundedPlanService(self._get_runner()).start(
+            raw, explicit_start=True
+        )
+
+    async def resume(self, raw: bytes, reference: PlanCheckpoint):
+        return await BoundedPlanService(self._get_runner()).resume(
+            raw, reference, explicit_resume=True
+        )
+
+    def status(self, run_id: UUID):
+        runner = self._get_runner()
+        if runner.run_id != run_id or runner.plan is None:
+            state, reference = self.store.latest(run_id)
+            if (
+                state is None
+                or state["owner_id"] != str(self.owner)
+                or state["workspace_id"] != str(self.workspace)
+            ):
+                raise Phase5Error("not_found", 404)
+            return dict(
+                run_id=str(run_id),
+                status=state["status"],
+                completed_steps=state["next_step"],
+                total_steps=len(state["step_attempts"]),
+                attempts=state["attempts"],
+                checkpoint=reference,
+            )
+        state, reference = self.store.latest(run_id)
+        return dict(
+            run_id=str(run_id),
+            status=state["status"],
+            completed_steps=state["next_step"],
+            total_steps=len(state["step_attempts"]),
+            attempts=state["attempts"],
+            checkpoint=reference,
+        )
+
+    def pause(self, run_id: UUID):
+        runner = self._get_runner()
+        if runner.run_id != run_id:
+            raise Phase5Error("not_resumable")
+        try:
+            runner.request_pause(self.owner, run_id)
+        except PlanError as error:
+            raise Phase5Error(error.code) from None
+        return {"run_id": str(run_id), "status": "pause_requested"}
+
+    async def close(self):
+        self._closed = True
+        if self.runner is not None:
+            await self.runner.close()
+
+
 class BoundedPlanService:
+    """Admit only finite plans and expose safe progress cards around BoundedPlanRunner."""
+
     """Admit only finite plans and expose safe progress cards around BoundedPlanRunner."""
 
     def __init__(
