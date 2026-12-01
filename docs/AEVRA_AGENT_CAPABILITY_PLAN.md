@@ -386,7 +386,7 @@ Phương án thay thế/bổ sung, mạnh hơn một bậc context: KV `--cache-
 | QĐ-7 | Ý nghĩa "sửa Word offline" | Sửa `.docx` ra bản mới có tracked changes; add-in Word trên Windows là dự án riêng |
 | QĐ-8 | Bỏ qua sản phẩm "đề xuất một lần" của ADR-200 v1, làm thẳng vòng lặp (ADR-203) | Có; "Đề xuất" thành một chế độ của mỗi chat |
 | QĐ-9 | Cơ chế vòng lặp | O2 JSON action làm mặc định ban đầu, O3 native là nhánh đo; chọn theo TPE-2 |
-| QĐ-10 | Tool R tự chạy, chế độ agent mặc định sau khi qua cổng | R và A tự chạy; mặc định "Tự động" sau TPE-2 đạt, "Đề xuất" trước đó |
+| QĐ-10 | Tool R tự chạy, chế độ agent mặc định sau khi qua cổng | **Chưa qua cổng; giữ `ASSISTANT_AGENT_LOOP=off`, không bật `auto`/`propose` mặc định.** Chỉ xem xét `propose` sau gate và owner approval; `auto` chỉ xem xét khi M đạt ngưỡng và các gate còn lại được ghi nhận |
 | QĐ-11 | Ngân sách lượt agent | 300 giây, 6 bước (trần 8) |
 | QĐ-12 | Ngưỡng cổng TPE-2 | Theo bảng ở mục 4 |
 | QĐ-13 | Web search/fetch bật mặc định | Có, fetch chặn IP nội bộ, quy tắc nhiễm |
