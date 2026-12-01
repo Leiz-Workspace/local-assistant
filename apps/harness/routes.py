@@ -27,8 +27,14 @@ from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
 from src.application.services.agent_loop import AgentLoop, AgentError
 from src.application.services.phase5_planning import (
+    Phase5Error,
     image_generation_capability,
     planning_capability,
+)
+from src.application.ports.plan_checkpoint import (
+    CheckpointError,
+    parse_checkpoint,
+    serialize_checkpoint,
 )
 from src.application.services.tool_registry import ToolRegistry
 from src.application.services.harness_index import HarnessIndexError
@@ -287,7 +293,7 @@ class PlanDocument(Contract):
 
 
 class PlanInput(Contract):
-    """Carry a bounded plan envelope without accepting owner, budget or callback authority."""
+    """Carry a bounded owner-started plan; no model or caller authority fields are accepted."""
 
     workspace_id: UUID
     plan: PlanDocument
@@ -295,7 +301,7 @@ class PlanInput(Contract):
 
 
 class PlanResumeInput(Contract):
-    """Carry the exact public checkpoint identity and the unchanged bounded plan envelope."""
+    """Carry the exact public checkpoint identity and unchanged bounded plan envelope."""
 
     workspace_id: UUID
     plan: PlanDocument
@@ -515,32 +521,94 @@ def planning_not_wired():
     raise HarnessError("plan_not_wired", 503)
 
 
+def plan_manager(request, owner, workspace_id):
+    """Resolve only an explicitly composed owner/workspace manager; never infer or create storage."""
+    managers = getattr(request.app.state, "plan_managers", {})
+    manager = managers.get((owner, workspace_id))
+    if manager is None:
+        raise HarnessError("plan_not_wired", 503)
+    return manager
+
+
+def plan_bytes(body):
+    """Encode only the strict public plan document for the host parser."""
+    return json.dumps(body.plan.model_dump(mode="json"), separators=(",", ":")).encode()
+
+
 @router.post("/plans")
 async def start_plan(body: PlanInput, request: Request):
-    """Validate the public plan envelope, then refuse execution until trusted wiring exists."""
-    await owner_service(request)
-    planning_not_wired()
+    """Start only through an explicit owner request and an already composed manager."""
+    owner, _ = await owner_service(request)
+    manager = plan_manager(request, owner, body.workspace_id)
+    try:
+        return await manager.start(plan_bytes(body))
+    except Phase5Error as error:
+        raise HarnessError(error.code, error.status) from None
 
 
 @router.post("/plans/{identifier}/resume")
 async def resume_plan(identifier: UUID, body: PlanResumeInput, request: Request):
-    """Validate the exact checkpoint envelope while keeping resume fail-closed and owner-bound."""
-    await owner_service(request)
-    planning_not_wired()
+    """Resume only the exact owner-bound signed checkpoint supplied by the owner."""
+    owner, _ = await owner_service(request)
+    if identifier != body.checkpoint.run_id:
+        raise HarnessError("stale", 409)
+    manager = plan_manager(request, owner, body.workspace_id)
+    try:
+        return await manager.resume(
+            plan_bytes(body), parse_checkpoint(body.checkpoint.model_dump(mode="json"))
+        )
+    except (Phase5Error, CheckpointError) as error:
+        raise HarnessError(
+            getattr(error, "code", "invalid"), getattr(error, "status", 409)
+        ) from None
 
 
 @router.get("/plans/{identifier}/status")
 async def plan_status(identifier: UUID, request: Request):
-    """Do not expose fabricated plan state before a signed checkpoint-backed store is wired."""
-    await owner_service(request)
-    planning_not_wired()
+    """Return status only when the authenticated owner has an explicitly composed manager."""
+    owner, _ = await owner_service(request)
+    manager = next(
+        (
+            value
+            for (manager_owner, workspace_id), value in getattr(
+                request.app.state, "plan_managers", {}
+            ).items()
+            if manager_owner == owner and workspace_id == value.workspace
+        ),
+        None,
+    )
+    if manager is None:
+        raise HarnessError("plan_not_wired", 503)
+    try:
+        result = manager.status(identifier)
+        result["checkpoint"] = serialize_checkpoint(result["checkpoint"])
+        return result
+    except Phase5Error as error:
+        raise HarnessError(error.code, error.status) from None
 
 
 @router.post("/plans/{identifier}/pause")
 async def pause_plan(identifier: UUID, request: Request):
-    """Do not acknowledge pause until a host-owned runner can checkpoint it safely."""
-    await owner_service(request)
-    planning_not_wired()
+    """Request a checkpoint-safe pause for the authenticated owner's active run."""
+    owner, _ = await owner_service(request)
+    manager = next(
+        (
+            value
+            for (manager_owner, _), value in getattr(
+                request.app.state, "plan_managers", {}
+            ).items()
+            if manager_owner == owner
+            and value.runner is not None
+            and value.runner.run_id == identifier
+        ),
+        None,
+    )
+    if manager is None:
+        raise HarnessError("plan_not_wired", 503)
+    try:
+        return manager.pause(identifier)
+    except Phase5Error as error:
+        raise HarnessError(error.code, error.status) from None
 
 
 @router.get("/plans/status")
