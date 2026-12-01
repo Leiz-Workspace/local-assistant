@@ -351,7 +351,19 @@ class ToolRegistry:
                     {"text": outcome.evidence.decode("utf-8", "replace")},
                 )()
 
-            specs[name] = ToolSpec(name, effect, "Host-validated chat tool", execute)
+            descriptions = {
+                "time.now": "Xem ngày giờ hiện tại từ đồng hồ máy chủ.",
+                "calc": "Tính biểu thức số học an toàn.",
+                "web.search": "Tìm kiếm thông tin công khai; trả các kết quả có URL.",
+                "web.fetch": "Mở và đọc một URL HTTPS đã biết; không dùng để tìm kiếm.",
+                "file.read_range": "Đọc một khoảng cụ thể trong tệp đã được host cấp quyền.",
+            }
+            specs[name] = ToolSpec(
+                name,
+                effect,
+                descriptions.get(name, "Host-validated chat tool"),
+                execute,
+            )
         if self.mcp is not None:
             # MCP is opt-in and must have completed host-side discovery before admission.
             if not self.mcp.catalog():
