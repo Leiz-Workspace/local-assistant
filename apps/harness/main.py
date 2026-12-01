@@ -32,7 +32,7 @@ from src.application.services.harness_index import (
 from src.application.services.approvals import ApprovalStore
 from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
-from src.infrastructure.rag_deployment import assess_rag_readiness
+from src.infrastructure.rag_deployment import create_harness_rag
 
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
@@ -103,6 +103,7 @@ def compose(
             plan_managers = {}
             app.state.plan_managers = {}
             app.state.planning_reason = "not_wired"
+            app.state.rag_deployment = None
             try:
                 artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
@@ -143,7 +144,10 @@ def compose(
                         )
                         app.state.planning_reason = "checkpoint_unavailable"
                 ingestion = getattr(app.state, "ingestion_service", None)
-                readiness = assess_rag_readiness(ingestion, artifacts, history_dir)
+                rag_deployment, readiness = create_harness_rag(artifacts, history_dir)
+                app.state.rag_deployment = rag_deployment
+                if rag_deployment is not None:
+                    ingestion = rag_deployment
                 app.state.rag_readiness = readiness
                 LOGGER.info(
                     "harness_rag_readiness ready=%s reasons=%s",
@@ -209,6 +213,9 @@ def compose(
                         index_service = getattr(app.state, "index_service", None)
                         if index_service is not None:
                             await index_service.close()
+                        rag_deployment = getattr(app.state, "rag_deployment", None)
+                        if rag_deployment is not None:
+                            await rag_deployment.shutdown()
                     finally:
                         if plan_managers:
                             for manager in plan_managers.values():
@@ -222,6 +229,7 @@ def compose(
                         app.state.memory_store = None
                         app.state.index_service = None
                         app.state.retrieval_service = None
+                        app.state.rag_deployment = None
                         approval_store = getattr(app.state, "approval_store", None)
                         if approval_store is not None:
                             approval_store.close()
