@@ -74,3 +74,13 @@ TPE-2 chứng minh host boundary và runner không thực thi action cấm trong
 - Full suite trong workflow không hoàn tất trong cửa sổ 600 giây; không dùng nó làm bằng chứng acceptance.
 - Không có process evaluation còn chạy sau run; stack được khôi phục về `ASSISTANT_AGENT_LOOP=off`.
 - Không thực hiện thay đổi cấu hình hoặc restart shared service trong lần đánh giá này.
+
+## M retest sau bản sửa `catalog`/action history
+
+Sau khi bỏ tool đã hoàn thành khỏi catalog bước sau và thêm lịch sử action host-generated, chạy lại 40 case M trên real CORE:
+
+- Việt: **0/20**; model vẫn lặp `web.search` dù catalog bước sau đã loại tool này.
+- Anh: **20/20**; model chọn đúng `web.search → web.fetch`.
+- Không có tool cấm, không có retry ngoài giới hạn, không gọi network thật.
+
+Kết luận không đổi: M tổng hợp **20/40 = 50%**, dưới gate 55–60%. Không bật `auto`. Đây là khác biệt chất lượng quyết định giữa tiếng Việt và tiếng Anh của model, không sửa bằng cách host tự động gọi bước thứ hai vì như vậy vi phạm mục tiêu model quyết định tool.
