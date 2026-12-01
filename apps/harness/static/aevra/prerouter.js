@@ -111,6 +111,11 @@ export function suggestTools(text, { attachments = [], available = null } = {}) 
 
   const url = firstUrl(draft);
   if (url) offer("url", "fetch", `/fetch ${url}\n${draft}`, `/fetch ${url.replace(/^https?:\/\//i, "")}`);
+  // Explicitly suggest the two-step path for Vietnamese/English "search then open/read" requests.
+  const chain = /(?:tìm|search|find|tra cứu)[^\n]{0,80}(?:rồi|sau đó|then|and then|mở|open|đọc|read)/iu.test(draft);
+  if (chain && available.has("search") && available.has("fetch") && url === null) {
+    offer("search_keyword", "search", `/search ${searchQuery(draft)}`, "/search: tìm trước, mở nguồn sau");
+  }
 
   const docx = docxAttachments(attachments);
   if (docx.length && EDIT.test(lower)) {
