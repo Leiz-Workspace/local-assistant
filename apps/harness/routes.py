@@ -263,6 +263,73 @@ class ApprovalDecisionInput(Contract):
     review_nonce: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
+class CheckpointReference(Contract):
+    """Identify one exact signed checkpoint without exposing its private state."""
+
+    run_id: UUID
+    revision: int = Field(ge=1, le=32)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PlanStepInput(Contract):
+    """Carry one bounded host-catalogued step and typed arguments."""
+
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    tool: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
+    arguments: dict[str, object]
+
+
+class PlanDocument(Contract):
+    """Carry only the versioned finite step list; scope and budgets stay host-owned."""
+
+    version: Literal[1]
+    steps: list[PlanStepInput] = Field(min_length=1, max_length=6)
+
+
+class PlanInput(Contract):
+    """Carry a bounded plan envelope without accepting owner, budget or callback authority."""
+
+    workspace_id: UUID
+    plan: PlanDocument
+    explicit_start: Literal[True] = True
+
+
+class PlanResumeInput(Contract):
+    """Carry the exact public checkpoint identity and the unchanged bounded plan envelope."""
+
+    workspace_id: UUID
+    plan: PlanDocument
+    checkpoint: CheckpointReference
+    explicit_resume: Literal[True] = True
+
+
+class PlanningCapabilityResponse(Contract):
+    """Describe the finite planner capability boundary without exposing run state."""
+
+    enabled: bool
+    reason: Literal["not_wired", "adr_pending"]
+    start: bool
+    resume: bool
+    status: bool
+    pause: bool
+    max_steps: int
+    max_subagents: int
+    approval_required_for_writes: bool
+
+
+class PlanStatusResponse(Contract):
+    """Define the future status shape while this deployment remains fail-closed."""
+
+    run_id: UUID
+    status: Literal[
+        "ready", "inflight", "failed", "cancelled", "uncertain_write", "complete"
+    ]
+    completed_steps: int
+    total_steps: int
+    attempts: int
+    checkpoint: dict[str, object]
+
+
 class ChatMessage(Contract):
     """Accept one text turn in the closed role set the shared context composer admits."""
 
@@ -449,15 +516,15 @@ def planning_not_wired():
 
 
 @router.post("/plans")
-async def start_plan(request: Request):
-    """Authenticate the owner, then refuse execution while the trusted runner is not wired."""
+async def start_plan(body: PlanInput, request: Request):
+    """Validate the public plan envelope, then refuse execution until trusted wiring exists."""
     await owner_service(request)
     planning_not_wired()
 
 
 @router.post("/plans/{identifier}/resume")
-async def resume_plan(identifier: UUID, request: Request):
-    """Keep resume owner-bound at the authentication boundary without accepting a plan body."""
+async def resume_plan(identifier: UUID, body: PlanResumeInput, request: Request):
+    """Validate the exact checkpoint envelope while keeping resume fail-closed and owner-bound."""
     await owner_service(request)
     planning_not_wired()
 

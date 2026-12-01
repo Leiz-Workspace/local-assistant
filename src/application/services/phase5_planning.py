@@ -189,8 +189,13 @@ class BoundedPlanService:
             ) from None
         if self.runner.run_id is not None:
             completed = result.get("completed_steps", 0)
+            total = (
+                len(self.runner.plan.steps)
+                if self.runner.plan is not None
+                else completed
+            )
             await self._update(
-                self.runner.run_id, result["status"], completed, completed, completed
+                self.runner.run_id, result["status"], completed, total, completed
             )
         return result
 
