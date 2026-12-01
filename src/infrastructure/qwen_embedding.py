@@ -1,4 +1,10 @@
-"""Own bounded asynchronous Qwen encoding subprocesses and validate complete model-bound unit vectors."""
+"""Own bounded asynchronous Qwen encoding subprocesses and validate complete model-bound unit vectors.
+
+The RLIMIT guard applies inside the Python worker, not to the full ``uv``/Python
+launcher stack or unrelated host processes.  Admission therefore performs a
+fail-closed host memory preflight as an additional guard; this is not a cgroup
+or systemd-scope replacement.
+"""
 
 import asyncio
 import json
@@ -17,6 +23,33 @@ from src.application.services.ingestion_contract import validate_token_counts
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = ROOT / "scripts/qwen_ingestion_encoder.py"
+WORKER_MEMORY_BYTES = 8 * 1024**3
+# Keep a small margin so the launcher/interpreter can start without racing the limit.
+MIN_AVAILABLE_MEMORY_BYTES = WORKER_MEMORY_BYTES + 512 * 1024**2
+
+
+def available_memory_bytes() -> int:
+    """Return Linux MemAvailable, or fail closed when the kernel cannot report it."""
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, UnicodeError):
+        pass
+    raise StoragePolicyError("ingestion_memory_preflight_failed", 503)
+
+
+def check_memory_preflight() -> int:
+    """Refuse a Qwen worker when its declared address-space budget cannot be admitted."""
+    available = available_memory_bytes()
+    logger.info(
+        "ingestion_encoder_memory_preflight available_bytes=%d required_bytes=%d",
+        available,
+        MIN_AVAILABLE_MEMORY_BYTES,
+    )
+    if available < MIN_AVAILABLE_MEMORY_BYTES:
+        raise StoragePolicyError("ingestion_memory_unavailable", 503)
+    return available
 
 
 @dataclass(frozen=True)
@@ -92,6 +125,7 @@ class QwenEmbedding:
         await self.admission.acquire()
         child, work = None, None
         try:
+            check_memory_preflight()
             command = shutil.which("uv")
             if not command:
                 raise ValueError("encoding_runtime")
