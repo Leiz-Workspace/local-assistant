@@ -3,7 +3,6 @@
 import logging
 import os
 from contextlib import asynccontextmanager
-from uuid import UUID
 
 from fastapi import APIRouter, FastAPI, Request, HTTPException
 from fastapi.exception_handlers import http_exception_handler
@@ -31,6 +30,9 @@ from src.application.services.harness_index import (
     HarnessRetrievalService,
 )
 from src.application.services.approvals import ApprovalStore
+from src.application.services.phase5_planning import PlanManager
+from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
+from src.infrastructure.rag_deployment import assess_rag_readiness
 
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
@@ -97,6 +99,10 @@ def compose(
             )
             product, jobs, voice_started = None, None, False
             artifacts = skills = tools = None
+            plan_store = None
+            plan_managers = {}
+            app.state.plan_managers = {}
+            app.state.planning_reason = "not_wired"
             try:
                 artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
@@ -108,7 +114,42 @@ def compose(
                     and getattr(app.state, "workspace_service", None) is not None
                     else None
                 )
+                # Phase 5 is opt-in and remains disabled when either trusted prerequisite is absent.
+                workspace = getattr(app.state, "workspace_service", None)
+                if history_dir is None:
+                    app.state.planning_reason = "checkpoint_unavailable"
+                elif workspace is None:
+                    app.state.planning_reason = "workspace_unavailable"
+                else:
+                    try:
+                        plan_store = PlanCheckpointStore(
+                            os.path.join(history_dir, "plans")
+                        )
+                        plan_managers = {
+                            (spec.owner_id, spec.workspace_id): PlanManager(
+                                spec.owner_id,
+                                spec.workspace_id,
+                                store=plan_store,
+                                catalog=workspace.catalog,
+                                approval=None,
+                            )
+                            for spec in workspace.catalog.specifications
+                        }
+                        app.state.plan_managers = plan_managers
+                        app.state.planning_reason = "enabled"
+                    except (CheckpointError, OSError, TypeError, ValueError):
+                        LOGGER.error(
+                            "product_plan_disabled reason=checkpoint_unavailable"
+                        )
+                        app.state.planning_reason = "checkpoint_unavailable"
                 ingestion = getattr(app.state, "ingestion_service", None)
+                readiness = assess_rag_readiness(ingestion, artifacts, history_dir)
+                app.state.rag_readiness = readiness
+                LOGGER.info(
+                    "harness_rag_readiness ready=%s reasons=%s",
+                    readiness.ready,
+                    ",".join(readiness.reasons) or "ready",
+                )
                 app.state.index_service = (
                     HarnessIndexService(
                         artifacts,
@@ -116,15 +157,9 @@ def compose(
                         selection=getattr(ingestion, "selection", None),
                         encoder=getattr(ingestion, "encoder", None),
                         vectors=getattr(ingestion, "vectors", None),
-                        namespace_id=UUID(os.environ["ASSISTANT_HARNESS_NAMESPACE_ID"])
-                        if os.environ.get("ASSISTANT_HARNESS_NAMESPACE_ID")
-                        else getattr(
-                            getattr(getattr(ingestion, "files", None), "storage", None),
-                            "namespace_id",
-                            UUID(int=0),
-                        ),
+                        namespace_id=readiness.namespace_id,
                     )
-                    if history_dir is not None
+                    if readiness.ready
                     else None
                 )
                 app.state.retrieval_service = (
@@ -175,6 +210,13 @@ def compose(
                         if index_service is not None:
                             await index_service.close()
                     finally:
+                        if plan_managers:
+                            for manager in plan_managers.values():
+                                await manager.close()
+                        if plan_store is not None:
+                            plan_store.close()
+                        app.state.plan_managers = {}
+                        app.state.planning_reason = "not_wired"
                         app.state.chat_tools = None
                         app.state.artifact_store = None
                         app.state.memory_store = None

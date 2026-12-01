@@ -1824,7 +1824,7 @@ def test_planning_capability_is_authenticated_and_not_wired(product_client):
     assert status.status_code == 200
     assert status.json() == {
         "enabled": False,
-        "reason": "not_wired",
+        "reason": "checkpoint_unavailable",
         "start": False,
         "resume": False,
         "status": False,

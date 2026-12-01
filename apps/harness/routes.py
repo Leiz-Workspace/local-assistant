@@ -313,7 +313,9 @@ class PlanningCapabilityResponse(Contract):
     """Describe the finite planner capability boundary without exposing run state."""
 
     enabled: bool
-    reason: Literal["not_wired", "adr_pending"]
+    reason: Literal[
+        "not_wired", "workspace_unavailable", "checkpoint_unavailable", "enabled"
+    ]
     start: bool
     resume: bool
     status: bool
@@ -563,6 +565,17 @@ async def resume_plan(identifier: UUID, body: PlanResumeInput, request: Request)
         ) from None
 
 
+def _status_for_manager(manager, identifier):
+    """Probe an owner-bound manager without exposing another workspace's run state."""
+    try:
+        manager.status(identifier)
+    except Phase5Error as error:
+        if error.code == "not_found":
+            return None
+        raise
+    return True
+
+
 @router.get("/plans/{identifier}/status")
 async def plan_status(identifier: UUID, request: Request):
     """Return status only when the authenticated owner has an explicitly composed manager."""
@@ -573,7 +586,8 @@ async def plan_status(identifier: UUID, request: Request):
             for (manager_owner, workspace_id), value in getattr(
                 request.app.state, "plan_managers", {}
             ).items()
-            if manager_owner == owner and workspace_id == value.workspace
+            if manager_owner == owner
+            and _status_for_manager(value, identifier) is not None
         ),
         None,
     )
@@ -615,7 +629,10 @@ async def pause_plan(identifier: UUID, request: Request):
 async def planning_status(request: Request):
     """Return the authenticated capability boundary without exposing plan data."""
     await owner_service(request)
-    return planning_capability()
+    return planning_capability(
+        enabled=bool(getattr(request.app.state, "plan_managers", None)),
+        reason=getattr(request.app.state, "planning_reason", None),
+    )
 
 
 @router.post("/index")
