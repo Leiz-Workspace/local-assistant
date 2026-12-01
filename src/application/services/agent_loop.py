@@ -178,6 +178,11 @@ class AgentLoop:
             if remaining <= 0:
                 raise AgentError("agent_timeout", 504)
             catalog = self.registry.catalog()
+            if index > 0:
+                previous = {item["tool"] for item in action_history}
+                catalog = tuple(
+                    item for item in catalog if item["name"] not in previous
+                )
             raw = await asyncio.wait_for(
                 self.inference.action(
                     messages,
