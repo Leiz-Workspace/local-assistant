@@ -25,6 +25,7 @@ RULES = (
     "create_word",
     "create_excel",
     "date_question",
+    "kb_documents",
     "search_keyword",
 )
 WINDOW_SECONDS = 60
@@ -36,6 +37,7 @@ Rule = Literal[
     "create_excel",
     "date_question",
     "search_keyword",
+    "kb_documents",
 ]
 Tool = Literal[
     "search",
@@ -43,6 +45,7 @@ Tool = Literal[
     "time",
     "calc",
     "read",
+    "kb",
     "docx",
     "xlsx",
     "md",

@@ -490,6 +490,7 @@ def test_search_sends_one_chat_turn_and_prints_answer_and_sources(run):
         (["fetch", "https://example.org/a"], "/fetch https://example.org/a"),
         (["read"], "/read"),
         (["read", "báo cáo.pdf", "3-5"], "/read báo cáo.pdf 3-5"),
+        (["kb", "điều", "khoản", "phạt"], "/kb điều khoản phạt"),
         (["docx", "Biên", "bản", "họp"], "/docx Biên bản họp"),
         (["xlsx", "Bảng chi tiêu"], "/xlsx Bảng chi tiêu"),
         (
@@ -524,8 +525,8 @@ def test_invalid_command_lines_are_refused_locally(run, words):
 
 
 def test_tools_that_need_an_argument_require_one():
-    """argparse requires words for search, fetch, docx and xlsx; read and edit-docx may omit them."""
-    for name in ("search", "fetch", "docx", "xlsx"):
+    """argparse requires words for search, fetch, kb, docx and xlsx; read and edit-docx may omit them."""
+    for name in ("search", "fetch", "kb", "docx", "xlsx"):
         with pytest.raises(SystemExit):
             cli.parser().parse_args([name])
     assert cli.parser().parse_args(["read"]).words == []
