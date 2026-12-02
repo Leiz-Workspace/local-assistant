@@ -684,10 +684,13 @@ def planning_capability(*, enabled: bool = False, reason: str | None = None) -> 
     }
 
 
-def image_generation_capability(enabled: bool = False) -> dict:
-    """Report image generation truthfully from an explicitly injected backend only."""
-    return {
-        "enabled": enabled,
-        "reason": "configured" if enabled else "not_configured",
-        "chat": False,
-    }
+def image_generation_capability(
+    enabled: bool = False, reason: str | None = None, chat: bool = False
+) -> dict:
+    """Report image generation truthfully from an explicitly injected backend only.
+
+    ``reason`` is the backend's finite readiness reason; ``chat`` says whether /image can run.
+    """
+    if reason is None:
+        reason = "configured" if enabled else "not_configured"
+    return {"enabled": enabled, "reason": reason, "chat": bool(enabled and chat)}

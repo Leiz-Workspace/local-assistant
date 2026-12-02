@@ -1,0 +1,180 @@
+"""Class A /image chat tool: one PNG from the local image backend, kept as a new artifact (ADR-204).
+
+The chat routes run every tool while they hold the CORE admission, so this tool calls the backend
+directly; going through GenerationJobs would wait for that same admission and deadlock. The answer
+model never sees the picture, so the evidence names the stored file and tells the model not to
+describe what it has not seen. Logs carry ids, codes and sizes only, never the prompt.
+"""
+
+import asyncio
+import logging
+import re
+import unicodedata
+
+from apps.api.services.files import file_io
+from apps.harness.document_tools import CreationFailure
+from apps.harness.generation import job_seconds
+from src.application.ports.media_generation import (
+    GeneratedMedia,
+    GenerationError,
+    GenerationRequest,
+)
+from src.infrastructure.artifact_store import ArtifactStoreError
+from src.infrastructure.image_generation import CODES, MAX_PNG_BYTES, PNG_SIGNATURE
+
+LOGGER = logging.getLogger(__name__)
+TOOL_NAME = "image.generate"
+ARGUMENT_CHARS = 2048
+SLUG_CHARS = 40
+MODEL_LABEL = "Stable Diffusion 1.5"
+
+
+def backend_ready(backend):
+    """Report whether an injected backend is present and still passes its readiness check."""
+    if backend is None:
+        return False
+    try:
+        return backend.readiness().ready is True
+    except Exception:
+        return False
+
+
+def slug(text):
+    """Return an ASCII file-name slug of the prompt: diacritics dropped, words joined by hyphens."""
+    folded = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D"))
+    plain = "".join(
+        character for character in folded if not unicodedata.combining(character)
+    )
+    words = re.findall(r"[a-z0-9]+", plain.lower())
+    result = ""
+    for word in words:
+        candidate = f"{result}-{word}" if result else word
+        if len(candidate) > SLUG_CHARS:
+            break
+        result = candidate
+    if not result and words:
+        result = words[0][:SLUG_CHARS]
+    return result
+
+
+def artifact_name(prompt):
+    """Name the new artifact ``anh-<slug>.png`` (``anh.png`` when the prompt has no ASCII word)."""
+    value = slug(prompt)
+    return f"anh-{value}.png" if value else "anh.png"
+
+
+def image_prompt(argument):
+    """Collapse the command argument to one bounded line, refusing empty or control-bearing text."""
+    prompt = " ".join(argument.split())
+    if (
+        not prompt
+        or len(argument) > ARGUMENT_CHARS
+        or any(unicodedata.category(character) == "Cc" for character in argument)
+    ):
+        raise CreationFailure("tool_arguments_invalid")
+    return prompt
+
+
+def checked_media(media):
+    """Accept only a bounded PNG with provenance from the backend."""
+    if (
+        type(media) is not GeneratedMedia
+        or media.mime_type != "image/png"
+        or type(media.content) is not bytes
+        or not 0 < len(media.content) <= MAX_PNG_BYTES
+        or not media.content.startswith(PNG_SIGNATURE)
+        or not media.model_id
+        or not media.model_revision
+    ):
+        raise CreationFailure("image_output_invalid")
+    return media
+
+
+def detail_lines(details):
+    """Describe the run settings the backend reported, in Vietnamese, without the prompt."""
+    parts = []
+    if isinstance(details.get("width"), int) and isinstance(details.get("height"), int):
+        parts.append(f"kích thước {details['width']}×{details['height']} px")
+    if isinstance(details.get("steps"), int):
+        parts.append(f"{details['steps']} bước khử nhiễu")
+    if isinstance(details.get("seed"), int):
+        parts.append(f"seed {details['seed']}")
+    if isinstance(details.get("device"), str):
+        parts.append(f"thiết bị {details['device']}")
+    if isinstance(details.get("seconds"), (int, float)):
+        parts.append(f"{details['seconds']:.1f} giây")
+    return ("Thông số: " + ", ".join(parts) + ".") if parts else ""
+
+
+async def create_image(tools, owner, call, run_id):
+    """Run one /image turn: generate, verify, store as a new artifact, and frame the evidence."""
+    backend = getattr(tools.app.state, "image_backend", None)
+    store = getattr(tools.app.state, "artifact_store", None)
+    if backend is None or store is None:
+        raise CreationFailure("image_unavailable")
+    prompt = image_prompt(call.argument)
+    try:
+        request = GenerationRequest(kind="image", prompt=prompt)
+    except ValueError:
+        raise CreationFailure("tool_arguments_invalid") from None
+    try:
+        # The adapter bounds each step; this outer bound is its whole-job bound, as for jobs.
+        async with asyncio.timeout(job_seconds(backend)):
+            media = checked_media(await backend.generate(request))
+    except TimeoutError:
+        raise CreationFailure("image_timeout") from None
+    except GenerationError as error:
+        raise CreationFailure(
+            error.code if error.code in CODES else "image_worker_failed"
+        ) from None
+    try:
+        # Off the event loop: the write, its syncs and any eviction must not stall other streams.
+        row = await file_io(
+            store.put,
+            owner,
+            media.content,
+            name=artifact_name(prompt),
+            kind="artifacts",
+            source="tool",
+            tool=TOOL_NAME,
+            run_id=run_id,
+        )
+    except ArtifactStoreError as error:
+        raise CreationFailure(error.code, error.status) from None
+    LOGGER.info(
+        "chat_tool_artifact_created tool_call_id=%s owner_id=%s artifact_id=%s tool=%s bytes=%d",
+        call.identifier,
+        owner,
+        row["id"],
+        TOOL_NAME,
+        row["size"],
+    )
+    details = media.details if isinstance(media.details, dict) else {}
+    lines = [
+        f"Host đã tạo một ảnh PNG qua /image (công cụ {TOOL_NAME}, lớp A, chỉ tạo tệp mới) "
+        f"bằng mô hình {MODEL_LABEL} chạy cục bộ trên máy chủ, bộ lọc an toàn đang bật.",
+        f'Tệp: "{row["name"]}" (artifact {row["id"]}, {row["size"]} byte, '
+        f"SHA-256 {row['sha256']}).",
+    ]
+    summary = detail_lines(details)
+    if summary:
+        lines.append(summary)
+    lines.append(
+        "Người dùng xem và tải ảnh từ thẻ artifact trong giao diện. Mô hình trả lời chưa "
+        "nhìn thấy ảnh này: không được mô tả nội dung, màu sắc hay bố cục của ảnh. Chỉ báo "
+        "ngắn gọn rằng ảnh đã được tạo kèm tên tệp, và nói rằng ảnh do mô hình sinh ra có "
+        "thể không khớp hoàn toàn với mô tả."
+    )
+    result = dict(
+        artifact_id=row["id"],
+        name=row["name"],
+        media_type=row["media_type"],
+        size=row["size"],
+        tool=TOOL_NAME,
+        model=media.model_id,
+    )
+    for key in ("width", "height", "steps", "seed", "device", "seconds"):
+        value = details.get(key)
+        if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+            result[key] = value
+    return "\n".join(lines), result, [row]

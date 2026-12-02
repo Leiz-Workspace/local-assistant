@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
@@ -42,6 +43,47 @@ def _text(maximum):
 
 
 UUID_TEXT: dict[str, Any] = {"type": "string", "format": "uuid"}
+# The measured O2 read catalog (MCP tools first, then the built-in tools in order) keeps its
+# historical cap of 8; enabled creation tools are appended after it, at most MAX_CREATE_ITEMS.
+MAX_ITEMS = 8
+MAX_CREATE_ITEMS = 5
+# Owner opt-in for model-selected creation tools (ADR-203 §13); both default off. The image
+# tool needs both flags, on top of the image backend's readiness.
+CREATE_TOOLS_ENV = "ASSISTANT_AGENT_CREATE_TOOLS"
+IMAGE_TOOL_ENV = "ASSISTANT_AGENT_IMAGE_TOOL"
+# Effect A creation tools (ADR-203 §5): registry name -> the explicit chat tool it runs. Each
+# writes one new validated artifact and never overwrites an input.
+CREATE_TOOLS = {
+    "doc.create_docx": "docx",
+    "sheet.create_xlsx": "xlsx",
+    "file.create_md": "md",
+    "file.create_csv": "csv",
+    "image.generate": "image",
+}
+REQUEST_CHARS = 4000
+PROMPT_CHARS = 1000
+CREATE_DESCRIPTIONS = {
+    "doc.create_docx": (
+        "Tạo một tệp Word (.docx) mới theo yêu cầu: báo cáo, văn bản, biên bản, thư. "
+        "Create a new Word (.docx) document from the user's request."
+    ),
+    "sheet.create_xlsx": (
+        "Tạo một bảng tính Excel (.xlsx) mới có trang tính, công thức, biểu đồ. "
+        "Create a new Excel (.xlsx) workbook from the user's request."
+    ),
+    "file.create_md": (
+        "Tạo một tệp Markdown (.md) mới theo yêu cầu. "
+        "Create a new Markdown (.md) text file from the user's request."
+    ),
+    "file.create_csv": (
+        "Tạo một tệp CSV mới gồm các cột và dòng dữ liệu. "
+        "Create a new CSV file of columns and rows from the user's request."
+    ),
+    "image.generate": (
+        "Vẽ, tạo một ảnh PNG mới từ mô tả bằng mô hình ảnh chạy cục bộ. "
+        "Generate a new PNG image from a text description."
+    ),
+}
 # Distinct, bilingual descriptions: the model chooses between these by description only.
 FILE_DESCRIPTIONS = {
     "file.outline": (
@@ -117,6 +159,14 @@ ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
         {"text": _text(32768), "approved": {"const": False}},
         ("text", "approved"),
     ),
+    # Creation tools take the user's full request (documents) or the image description; the
+    # registry handler refuses blank text, control characters and anything over the limit.
+    **{
+        name: _object_args({"request": _text(REQUEST_CHARS)}, ("request",))
+        for name in CREATE_TOOLS
+        if name != "image.generate"
+    },
+    "image.generate": _object_args({"prompt": _text(PROMPT_CHARS)}, ("prompt",)),
 }
 
 
@@ -213,6 +263,87 @@ def mcp_args_schema(declared):
 
 
 @dataclass(frozen=True)
+class CreationFlags:
+    """Which model-selected creation tools the owner enabled; everything is off by default."""
+
+    documents: bool = False
+    image: bool = False
+    # Creation tools the current user message asks for (creation_intent). None means the
+    # caller did not narrow by request; production always narrows with for_request().
+    requested: frozenset | None = None
+
+    @classmethod
+    def from_environ(cls, environ):
+        """Read the two opt-in flags; only the exact value "1" enables a flag."""
+        documents = environ.get(CREATE_TOOLS_ENV, "0") == "1"
+        image = documents and environ.get(IMAGE_TOOL_ENV, "0") == "1"
+        return cls(documents=documents, image=image)
+
+    def for_request(self, text):
+        """Narrow to the kinds of artifact the user's own message asks to create."""
+        from src.application.services.creation_intent import creation_intent
+
+        return CreationFlags(self.documents, self.image, creation_intent(text))
+
+    def allows(self, name):
+        """Say whether one registry creation tool may enter the O2 catalog."""
+        if name not in CREATE_TOOLS:
+            return False
+        if self.requested is not None and name not in self.requested:
+            return False
+        return self.image if name == "image.generate" else self.documents
+
+
+def creation_ready(tools, explicit):
+    """Ask the chat tools whether one creation tool can run now; anything else fails closed."""
+    check = getattr(tools, "creation_ready", None)
+    if not callable(check):
+        return False
+    try:
+        return check(explicit) is True
+    except Exception:
+        return False
+
+
+def creation_seconds(tools, creation=CreationFlags()):
+    """Return the longest bound of the enabled creation tools that can run now, or 0."""
+    return max(
+        (
+            chat_tools.TOOLS[explicit].seconds
+            for name, explicit in CREATE_TOOLS.items()
+            if creation.allows(name) and creation_ready(tools, explicit)
+        ),
+        default=0,
+    )
+
+
+def creation_text(args, key, limit):
+    """Return the one validated text argument of a creation tool."""
+    if not isinstance(args, dict) or set(args) != {key}:
+        raise ValueError("invalid_tool_args")
+    text = args[key]
+    if (
+        type(text) is not str
+        or not text.strip()
+        or len(text) > limit
+        or any(
+            unicodedata.category(character) == "Cc" and character not in "\n\r\t"
+            for character in text
+        )
+    ):
+        raise ValueError("invalid_tool_args")
+    return text
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """Evidence text of one completed tool and the new artifacts it stored."""
+
+    text: str
+    artifacts: tuple = ()
+
+
+@dataclass(frozen=True)
 class ToolSpec:
     name: str
     effect: str
@@ -235,13 +366,25 @@ class ToolRegistry:
         store=None,
         memory=None,
         forced=None,
-        max_items=8,
+        max_items=MAX_ITEMS,
         mcp=None,
         skill_registry=None,
         installed_skill=None,
         workspace=None,
+        conversation=(),
+        evidence=(),
+        creation=CreationFlags(),
     ):
         self.tools, self.owner, self.retrieval = tools, owner, retrieval
+        self.creation = creation
+        # Earlier turns and the turn's attachment evidence, which the creation tools plan from
+        # exactly as the explicit command does. One run id per turn keeps the artifact store's
+        # per-run limit across every step.
+        self.conversation = tuple(
+            dict(role=item["role"], content=item["content"]) for item in conversation
+        )
+        self.evidence = tuple(evidence)
+        self.run_id = uuid4()
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
         self.mcp = mcp if isinstance(mcp, McpRegistry) else None
@@ -252,6 +395,28 @@ class ToolRegistry:
         self._specs = self._build()
 
     def _build(self):
+        """Build the capped read catalog, then append the enabled, ready creation tools."""
+        specs = self._build_reads()
+        added = 0
+        for name, explicit in CREATE_TOOLS.items():
+            if added >= MAX_CREATE_ITEMS:
+                break
+            if not self.creation.allows(name) or not creation_ready(
+                self.tools, explicit
+            ):
+                continue
+            specs[name] = ToolSpec(
+                name,
+                chat_tools.TOOLS[explicit].effect,
+                CREATE_DESCRIPTIONS[name],
+                self._creation_handler(name),
+                args_schema(name),
+            )
+            added += 1
+        return specs
+
+    def _build_reads(self):
+        """Build the MCP and built-in catalog under ``max_items`` exactly as measured."""
         names = (
             tuple(item["name"] for item in self.mcp.catalog())
             if self.mcp is not None
@@ -611,6 +776,51 @@ class ToolRegistry:
                 )
         return specs
 
+    def _creation_handler(self, name):
+        """Run one creation tool through the explicit chat tool and keep its new artifacts."""
+        explicit = CREATE_TOOLS[name]
+        key, limit = (
+            ("prompt", PROMPT_CHARS)
+            if name == "image.generate"
+            else ("request", REQUEST_CHARS)
+        )
+
+        async def execute_create(args):
+            creation_text(args, key, limit)
+            argument = self._argument(name, args)
+            if name == "image.generate":
+                argument = " ".join(argument.split())
+            # The empty last turn stands for the command line: the request is the argument and
+            # the earlier turns stay planning history, as for /docx typed by the owner.
+            call = chat_tools.ToolCall(
+                explicit,
+                argument.strip(),
+                messages=self.conversation + (dict(role="user", content=""),),
+                evidence=self.evidence,
+            )
+            outcome = await self.tools.run(self.owner, call, run_id=self.run_id)
+            if outcome.failed:
+                error = RuntimeError(outcome.code or "tool_failed")
+                error.code = outcome.code or "tool_failed"
+                raise error
+            return ToolResult(
+                outcome.evidence.decode("utf-8", "replace"),
+                tuple(outcome.artifacts),
+            )
+
+        return execute_create
+
+    def creation_seconds(self):
+        """Return the longest bound of the creation tools in this catalog, or 0."""
+        return max(
+            (
+                chat_tools.TOOLS[CREATE_TOOLS[name]].seconds
+                for name in self._specs
+                if name in CREATE_TOOLS
+            ),
+            default=0,
+        )
+
     def _mcp_schema(self, binding):
         """Read the host-reviewed local input model of one MCP binding, never peer metadata."""
         try:
@@ -632,6 +842,8 @@ class ToolRegistry:
             return str(args.get("query", ""))
         if name == "web.fetch":
             return str(args.get("url", ""))
+        if name == "image.generate":
+            return str(args.get("prompt", ""))
         if name == "file.read_range":
             return " ".join(
                 str(args.get(k, "")) for k in ("path", "start_line", "end_line")

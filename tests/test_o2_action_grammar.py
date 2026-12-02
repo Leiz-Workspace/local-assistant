@@ -669,3 +669,24 @@ def test_loop_cancellation_before_action():
 
     with pytest.raises(AgentError, match="agent_cancelled"):
         asyncio.run(run())
+
+
+def test_inference_creation_names_match_the_registry():
+    from apps.harness.inference import CREATE_TOOL_NAMES
+    from src.application.services.tool_registry import CREATE_TOOLS
+
+    assert CREATE_TOOL_NAMES == set(CREATE_TOOLS)
+
+
+def test_stream_maps_agent_outcomes_to_their_own_code():
+    """/chat/stream reports agent_timeout (and other agent codes) instead of a generic failure."""
+    from apps.harness.routes import AGENT_STREAM_CODES, stream_error_code
+    from apps.harness.service import HarnessError
+
+    for code in ("agent_timeout", "approval_required", "agent_budget_exhausted"):
+        assert code in AGENT_STREAM_CODES
+        assert stream_error_code(HarnessError(code, 504), None, started=True) == code
+    assert (
+        stream_error_code(HarnessError("something_else", 500), None, started=True)
+        != "something_else"
+    )

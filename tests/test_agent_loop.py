@@ -159,3 +159,47 @@ def test_next_catalog_follows_the_host_graph():
     assert "mcp.notes" not in names(next_catalog(full, [mcp_failed, mcp_failed]))
     # The graph never adds a tool the catalog did not offer.
     assert names(next_catalog(_catalog("web.search"), [done("web.search")])) == []
+
+
+def test_next_catalog_never_retries_an_effect_a_tool():
+    """A failed A tool (built-in or MCP) is spent; a failed R tool keeps one retry."""
+    from src.application.services.agent_loop import next_catalog
+
+    full = _catalog("web.search", "web.fetch") + (
+        {"name": "file.create_md", "effect": "A", "description": "md"},
+        {"name": "mcp.write_note", "effect": "A", "description": "note"},
+    )
+    names = lambda catalog: [item["name"] for item in catalog]  # noqa: E731
+    failed = lambda tool: {"tool": tool, "state": "failed"}  # noqa: E731
+    assert names(next_catalog(full, [failed("file.create_md")])) == []
+    assert "mcp.write_note" not in names(next_catalog(full, [failed("mcp.write_note")]))
+    assert names(next_catalog(full, [failed("web.search")])) == [
+        "web.search",
+        "web.fetch",
+    ]
+    # After a completed read only built-in creation entries join, never the spent one, and
+    # an MCP A tool never gains a place.
+    done = {"tool": "web.search", "state": "completed"}
+    assert names(next_catalog(full, [done])) == ["web.fetch", "file.create_md"]
+    assert names(next_catalog(full, [failed("file.create_md"), done])) == ["web.fetch"]
+
+
+@pytest.mark.asyncio
+async def test_a_model_step_cut_by_the_loop_deadline_is_agent_timeout():
+    """The loop deadline ends a slow model step with the finite agent_timeout code."""
+    import asyncio
+
+    class Slow:
+        async def action(self, *args, **kwargs):
+            await asyncio.sleep(5)
+
+    class R:
+        def catalog(self):
+            return _catalog("time.now")
+
+        def get(self, name):
+            return None
+
+    with pytest.raises(AgentError) as raised:
+        await AgentLoop(Slow(), R(), mode="auto", timeout=0.05).run([])
+    assert (raised.value.code, raised.value.status) == ("agent_timeout", 504)

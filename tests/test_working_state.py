@@ -423,7 +423,7 @@ def test_cli_without_working_state_sends_no_new_fields(monkeypatch):
         def __init__(self, url, token):
             """Accept the client contract."""
 
-        def request(self, method, path, payload=None):
+        def request(self, method, path, payload=None, *, timeout=None):
             """Record the policy keys."""
             calls.append(set(payload["history_policy"]))
             return {
@@ -445,7 +445,7 @@ class Recorder:
     def __init__(self, url, token):
         """Accept the client contract without network use."""
 
-    def request(self, method, path, payload=None):
+    def request(self, method, path, payload=None, *, timeout=None):
         """Record the request size and policy, and return one carried item per pair."""
         policy = payload["history_policy"]
         Recorder.calls.append(

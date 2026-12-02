@@ -31,7 +31,11 @@ from apps.harness.inference import IncompleteCompletion
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
-from src.application.services.agent_loop import AgentLoop, AgentError
+from src.application.services.agent_loop import (
+    AgentError,
+    AgentLoop,
+    ToolObservation,
+)
 from src.application.services.phase5_planning import (
     Phase5Error,
     image_generation_capability,
@@ -42,7 +46,11 @@ from src.application.ports.plan_checkpoint import (
     parse_checkpoint,
     serialize_checkpoint,
 )
-from src.application.services.tool_registry import ToolRegistry
+from src.application.services.tool_registry import (
+    CreationFlags,
+    ToolRegistry,
+    creation_seconds,
+)
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_memory import MemoryError
 from src.application.services import host_clock
@@ -534,6 +542,20 @@ def tool_capabilities(app, service):
     return report, busy
 
 
+def image_capability(app, generation, tools):
+    """Report the image backend from its startup readiness; /image needs the chat tool too."""
+    enabled = "image" in generation.backends
+    readiness = getattr(app.state, "image_readiness", None)
+    reason = getattr(readiness, "reason", None)
+    if not isinstance(reason, str) or not reason:
+        reason = None
+    return image_generation_capability(
+        enabled=enabled,
+        reason="configured" if enabled else reason,
+        chat=tools["enabled"] and tools["tools"].get("image") is True,
+    )
+
+
 def artifact_capabilities(app):
     """Report whether the disk artifact store is open and its per-owner limits (ADR-202)."""
     from src.infrastructure import artifact_store
@@ -873,11 +895,7 @@ async def status(request: Request):
         workspace_tools=service.workspace is not None and service.tools_authorized,
         image_generation="image" in generation.backends,
         video_generation="video" in generation.backends,
-        image_capability=(
-            dict(enabled=True, reason="configured", chat=False)
-            if "image" in generation.backends
-            else image_generation_capability()
-        ),
+        image_capability=image_capability(request.app, generation, tools),
         attachments=capabilities(service.profile),
         voice=voice_capabilities(request.app),
         autonomous_tool_selection=agent_mode(service) != "off",
@@ -968,6 +986,27 @@ def agent_mode(service):
     return value if value in {"off", "propose", "auto"} else "off"
 
 
+# The O2 loop's own budget for model steps and read tools; a catalog with creation tools adds
+# the longest creation bound so a document plan or an image is not cut by the loop deadline.
+AGENT_SECONDS = 300
+# /chat bounds an O2 turn by the loop budget plus this slack for admission and the reply.
+AGENT_SLACK_SECONDS = 15
+
+
+def creation_flags():
+    """Read the owner's opt-in for model-selected creation tools (ADR-203 §13); default off."""
+    return CreationFlags.from_environ(os.environ)
+
+
+def agent_seconds(service):
+    """Return /chat's outer bound for an O2 turn: the loop budget plus a small slack."""
+    return (
+        AGENT_SECONDS
+        + creation_seconds(getattr(service, "chat_tools", None), creation_flags())
+        + AGENT_SLACK_SECONDS
+    )
+
+
 async def run_agent(
     body, owner, service, options, *, request=None, installed=None, on_event=None
 ):
@@ -998,6 +1037,7 @@ async def run_agent(
     mcp = getattr(service, "mcp_registry", None)
     if mcp is not None:
         await mcp.discover(owner)
+    messages = [message.model_dump() for message in body.messages]
     registry = ToolRegistry(
         service.chat_tools,
         owner,
@@ -1007,26 +1047,46 @@ async def run_agent(
         mcp=getattr(service, "mcp_registry", None),
         skill_registry=service.skills,
         installed_skill=installed,
+        conversation=messages[:-1],
+        evidence=options.get("evidence") or (),
+        # Creation tools are offered only for the kinds the user's own message asks for.
+        creation=creation_flags().for_request(
+            messages[-1]["content"] if messages else ""
+        ),
     )
     options = {
         **options,
         "skill": None,
         "skill_catalog": service.skills.catalog_for(owner),
     }
-    loop = AgentLoop(service.inference, registry, mode=mode)
-    messages = [message.model_dump() for message in body.messages]
+    loop = AgentLoop(
+        service.inference,
+        registry,
+        mode=mode,
+        timeout=AGENT_SECONDS + registry.creation_seconds(),
+    )
+    # Artifacts stored by completed steps; /chat reports them even when a later step fails.
+    created = []
+    if request is not None:
+        request.state.tool_artifacts = created
 
     async def publish_event(kind, payload):
         """Publish bounded O2 events and a safe plan card without exposing prompt/result bodies."""
+        if kind == "artifact":
+            created.append(payload["row"])
+            if on_event is not None:
+                await on_event(
+                    kind, chat_tools.agent_artifact(payload["call_id"], payload["row"])
+                )
+            return
         if on_event is None:
             return
+        if isinstance(payload, ToolObservation):
+            # Clients get the closed result record; the observation text stays host-side.
+            payload = payload.public()
         await on_event(kind, payload)
         if kind in {"tool_call", "tool_result"}:
-            index = (
-                payload.get("index")
-                if isinstance(payload, dict)
-                else getattr(payload, "call_id", 0)
-            )
+            index = payload.get("index", payload.get("call_id", 0))
             if not isinstance(index, int):
                 try:
                     index = int(index)
@@ -1121,8 +1181,14 @@ async def chat(body: ChatInput, request: Request):
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service)
-    # A tool turn keeps the answer's 120 s and adds the tool's own bound.
-    seconds = 120 + (0 if call is None else chat_tools.TOOLS[call.name].seconds)
+    # A tool turn keeps the answer's 120 s and adds the tool's own bound; an O2 turn gets the
+    # loop's own budget (with the longest enabled creation bound) plus a small slack.
+    if call is not None:
+        seconds = 120 + chat_tools.TOOLS[call.name].seconds
+    elif agent_mode(service) != "off":
+        seconds = agent_seconds(service)
+    else:
+        seconds = 120
     try:
         return await answer_chat(
             body, request, owner, service, options, installed, call, tools, seconds
@@ -1153,7 +1219,7 @@ async def answer_chat(
                     agent = await run_agent(
                         body, owner, service, turn, request=request, installed=installed
                     )
-                    return dict(
+                    reply = dict(
                         result={
                             "choices": [
                                 {
@@ -1167,6 +1233,9 @@ async def answer_chat(
                         context={"agent_steps": agent.steps},
                         agent_steps=agent.steps,
                     )
+                    if agent.artifacts:
+                        reply["artifacts"] = list(agent.artifacts)
+                    return reply
                 if call is not None:
                     outcome = await tools.run(owner, call, run_id=uuid4())
                     if outcome.failed:
@@ -1181,6 +1250,11 @@ async def answer_chat(
                 authorize_skill(service, owner, body, installed)
     except (ContextError, SpecialLiteralsStale, SkillError, HarnessError):
         raise
+    except TimeoutError:
+        if call is None and agent_mode(service) != "off":
+            # The O2 turn's outer bound expired: a finite timeout, not an inference fault.
+            raise HarnessError("agent_timeout", 504) from None
+        raise HarnessError("inference_unavailable", 502) from None
     except InferenceFailure as error:
         if error.code == "tool_evidence_omitted":
             raise HarnessError(error.code, error.status_code) from None
@@ -1238,6 +1312,20 @@ class ClosingStreamingResponse(StreamingResponse):
                 await self.body_iterator.aclose()
 
 
+AGENT_STREAM_CODES = frozenset(
+    {
+        "agent_timeout",
+        "agent_budget_exhausted",
+        "agent_repeat",
+        "agent_unknown_tool",
+        "agent_invalid_action",
+        "agent_policy_denied",
+        "agent_cancelled",
+        "approval_required",
+    }
+)
+
+
 def stream_error_code(error, policy, started=False):
     """Map a stream failure to the same finite codes /chat uses, plus the stream-only ones.
 
@@ -1259,6 +1347,9 @@ def stream_error_code(error, policy, started=False):
         if reason == "incomplete_stream":
             return "incomplete_completion"
         return "inference_unavailable"
+    if isinstance(error, HarnessError) and error.code in AGENT_STREAM_CODES:
+        # Agent loop outcomes keep their own code on the stream, as on /chat.
+        return error.code
     if isinstance(error, TimeoutError):
         return "stream_timeout"
     if isinstance(error, InferenceFailure):
@@ -1332,15 +1423,22 @@ async def chat_stream(body: ChatInput, request: Request):
                 async def collect(kind, payload):
                     frames.append(chat_tools.sse(payload, event=kind))
 
-                agent = await run_agent(
-                    body,
-                    owner,
-                    service,
-                    turn,
-                    request=request,
-                    installed=installed,
-                    on_event=collect,
-                )
+                try:
+                    agent = await run_agent(
+                        body,
+                        owner,
+                        service,
+                        turn,
+                        request=request,
+                        installed=installed,
+                        on_event=collect,
+                    )
+                except Exception:
+                    # Steps that already ran, and any file they stored, stay visible before
+                    # the closed error event; cancellation is not caught here.
+                    for frame in frames:
+                        yield frame
+                    raise
                 for frame in frames:
                     yield frame
                 yield chat_tools.sse(

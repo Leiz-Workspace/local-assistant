@@ -275,7 +275,7 @@ async function renderHooks(root, current) {
   const ragDetail = rag.ready === true
     ? `index ${rag.indexing ? "bật" : "tắt"} · tìm ${rag.search ? "bật" : "tắt"}`
     : (Array.isArray(rag.reasons) && rag.reasons.length ? rag.reasons.slice(0, 3).join(", ") : "not_wired");
-  const imageDetail = status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured");
+  const imageDetail = status.image_capability?.chat === true ? "SD 1.5 cục bộ · /image trong chat" : (status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured"));
   root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model. Mỗi stack chạy một profile; đổi stack là thao tác thủ công.</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
     + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation, imageDetail)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail)}${capability("Lập kế hoạch bounded", planning.enabled === true, planningDetail)}${capability("Resume bền vững", status.durable_resume)}</ul>`)

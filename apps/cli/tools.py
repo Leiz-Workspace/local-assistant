@@ -17,6 +17,7 @@ TOOL_SECONDS = {
     "docx": 240,
     "xlsx": 240,
     "edit-docx": 240,
+    "image": 960,
 }
 # Every tool the server runs from a chat turn, for `aevra chat --message '/<tool> ...'`.
 CHAT_TOOL_SECONDS = {
@@ -28,13 +29,20 @@ CHAT_TOOL_SECONDS = {
     "convert": 100,
 }
 COMMAND = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]|$)")
-NEEDS_ARGUMENT = frozenset({"search", "fetch", "kb", "docx", "xlsx"})
+NEEDS_ARGUMENT = frozenset({"search", "fetch", "kb", "docx", "xlsx", "image"})
 # Person-facing help for subcommands whose purpose the bare /name does not tell.
 TOOL_HELP = {
     "kb": "chạy /kb: tra tài liệu đã index, tìm ngữ nghĩa trong tệp đã tải lên (RAG), trả đoạn trích [K1]",
+    "image": "chạy /image: tạo một ảnh PNG bằng Stable Diffusion 1.5 trên máy chủ, lưu thành artifact mới",
 }
 ANSWER_SECONDS = 120
 SLACK_SECONDS = 15
+# A plain turn may run the O2 loop (ADR-203 §13): the server bounds it by the loop budget, the
+# longest creation tool it may call and a slack (apps/harness/routes.AGENT_SECONDS and
+# AGENT_SLACK_SECONDS); the client waits for that bound plus its own slack.
+AGENT_SECONDS = 300
+AGENT_SLACK_SECONDS = 15
+CREATION_TOOLS = ("docx", "xlsx", "md", "csv", "image")
 ARGUMENT_CHARS = 2048
 QUESTION_BYTES = 65536
 # The tool result takes one of the composer's four evidence slots.
@@ -70,11 +78,21 @@ def request_seconds(name):
     return ANSWER_SECONDS + CHAT_TOOL_SECONDS[name] + SLACK_SECONDS
 
 
+def agent_turn_seconds():
+    """Client timeout for a plain turn: the server's O2 bound with any creation tool, plus slack."""
+    return (
+        AGENT_SECONDS
+        + max(CHAT_TOOL_SECONDS[name] for name in CREATION_TOOLS)
+        + AGENT_SLACK_SECONDS
+        + SLACK_SECONDS
+    )
+
+
 def chat_seconds(text):
-    """Client timeout for a chat turn whose first line may be a /tool command, else None."""
+    """Client timeout for a chat turn: a /tool command's bound, else the O2 turn's bound."""
     match = COMMAND.match(text.split("\n", 1)[0])
     if match is None or match[1] not in CHAT_TOOL_SECONDS:
-        return None
+        return agent_turn_seconds()
     return request_seconds(match[1])
 
 

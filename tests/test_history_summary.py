@@ -1585,7 +1585,7 @@ def test_cli_flag_forwards_and_requires_a_policy(monkeypatch, capsys):
         def __init__(self, url, token):
             """Accept the client contract."""
 
-        def request(self, method, path, payload=None):
+        def request(self, method, path, payload=None, *, timeout=None):
             """Record the policy."""
             calls.append(payload["history_policy"])
             return {

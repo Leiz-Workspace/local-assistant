@@ -19,6 +19,11 @@ DEFAULT_STEPS = 6
 MAX_STEPS = 6
 OBSERVATION_BYTES = 16384
 COMPACT_EVIDENCE_BYTES = 8192
+# A failed creation step must not read as a created file in the model's next step.
+FAILED_CREATION = (
+    "Tool failed; nothing was created. Tell the user the file or image was not created. "
+    "Công cụ lỗi, chưa tạo được tệp hay ảnh nào."
+)
 
 
 class AgentError(Exception):
@@ -49,12 +54,25 @@ class ToolObservation:
     text: str = ""
     truncated: bool = False
 
+    def public(self) -> dict[str, Any]:
+        """Return the client record of this result (ADR-203 §8): no observation text."""
+        return {
+            "call_id": self.call_id,
+            "tool": self.tool,
+            "state": self.state,
+            "code": self.code,
+            "bytes": len(self.text.encode("utf-8")),
+            "truncated": self.truncated,
+        }
+
 
 @dataclass
 class AgentResult:
     answer: str
     steps: list[dict[str, Any]] = field(default_factory=list)
     observations: list[ToolObservation] = field(default_factory=list)
+    # Stored artifact rows of completed creation steps, in step order.
+    artifacts: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _loads(raw: Any) -> dict[str, Any]:
@@ -232,17 +250,51 @@ FOLLOW_UPS: dict[str, frozenset[str]] = {
     "file.grep": frozenset({"file.read_range"}),
     "file.read_range": frozenset(),
     "memory.remember": frozenset(),
+    # A creation tool is the last step: the model answers once the file or image exists.
+    "doc.create_docx": frozenset(),
+    "sheet.create_xlsx": frozenset(),
+    "file.create_md": frozenset(),
+    "file.create_csv": frozenset(),
+    "image.generate": frozenset(),
 }
+
+
+# Completed read steps after which the model may also create a file from what it read
+# (ADR-203 §13). The creation tools themselves are found by their catalog effect "A".
+CREATE_AFTER: frozenset[str] = frozenset(
+    {
+        "web.search",
+        "web.fetch",
+        "knowledge.search",
+        "file.outline",
+        "file.read_range",
+        "file.grep",
+        "calc",
+        "time.now",
+    }
+)
+
+
+def created_artifacts(result) -> list[dict[str, Any]]:
+    """Return the stored artifact rows a completed tool reported, ignoring anything malformed."""
+    rows = getattr(result, "artifacts", None)
+    if not isinstance(rows, (list, tuple)):
+        return []
+    return [row for row in rows if isinstance(row, Mapping) and row.get("id")]
 
 
 def next_catalog(catalog, action_history):
     """Return the tools the next step may call after the host-recorded actions.
 
-    Completed tools are never offered again. After a failed call the same tool stays
+    Completed tools are never offered again. After a failed read call the same tool stays
     available for one retry with different arguments (an identical repeat is still
-    rejected). Built-in tools then narrow to their follow-ups; tools without a graph entry
-    (MCP, skills) keep the whole remaining catalog whether they completed or failed.
+    rejected); a failed effect-A call is never offered again, since it may have acted.
+    Built-in tools then narrow to their follow-ups, and a completed read step in
+    CREATE_AFTER also keeps the catalog's built-in effect-A tools (those with a graph entry)
+    so the model can create a file from what it read. Tools without a graph entry (MCP, skills) keep the whole remaining catalog
+    whether they completed or failed.
     """
+    effects = {item["name"]: item.get("effect") for item in catalog}
     completed = {
         item["tool"] for item in action_history if item.get("state") == "completed"
     }
@@ -250,8 +302,12 @@ def next_catalog(catalog, action_history):
     for item in action_history:
         if item.get("state") != "completed":
             failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
-    # A tool is retried at most once after a failure.
-    spent = completed | {tool for tool, count in failures.items() if count > 1}
+    # A read tool is retried at most once after a failure; an effect-A tool never is.
+    spent = completed | {
+        tool
+        for tool, count in failures.items()
+        if count > 1 or effects.get(tool) == "A"
+    }
     remaining = tuple(item for item in catalog if item["name"] not in spent)
     if not action_history:
         return remaining
@@ -262,6 +318,13 @@ def next_catalog(catalog, action_history):
     allowed = set(FOLLOW_UPS[tool])
     if last.get("state") != "completed":
         allowed.add(tool)
+    elif tool in CREATE_AFTER:
+        # Built-in creation tools only: an MCP or skill entry never gains a place here.
+        allowed |= {
+            name
+            for name, effect in effects.items()
+            if effect == "A" and name in FOLLOW_UPS
+        }
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
@@ -284,6 +347,7 @@ class AgentLoop:
         """Run until a verified answer, finite failure, cancellation or budget exhaustion."""
         observations: list[ToolObservation] = []
         steps: list[dict[str, Any]] = []
+        artifacts: list[dict[str, Any]] = []
         action_history: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         repeats = 0
@@ -299,20 +363,24 @@ class AgentLoop:
             if index > 0:
                 catalog = next_catalog(catalog, action_history)
             offered = {item["name"] for item in catalog}
-            raw = await asyncio.wait_for(
-                self.inference.action(
-                    messages,
-                    catalog=catalog,
-                    observations=observations,
-                    action_history=action_history,
-                    **options,
-                ),
-                remaining,
-            )
+            try:
+                raw = await asyncio.wait_for(
+                    self.inference.action(
+                        messages,
+                        catalog=catalog,
+                        observations=observations,
+                        action_history=action_history,
+                        **options,
+                    ),
+                    remaining,
+                )
+            except TimeoutError:
+                # The loop deadline ended this model step: report a finite timeout code.
+                raise AgentError("agent_timeout", 504) from None
             action = parse_action(raw)
             if isinstance(action, ActionAnswer):
                 logger.info("agent_action_answer step=%d", index)
-                return AgentResult(action.text, steps, observations)
+                return AgentResult(action.text, steps, observations, artifacts)
             logger.info("agent_action_call step=%d tool=%s", index, action.tool)
             spec = self.registry.get(action.tool)
             if spec is None:
@@ -402,15 +470,18 @@ class AgentLoop:
                 text = result.text if hasattr(result, "text") else str(result)
                 state, code = "completed", None
                 truncated = False
+                stored = created_artifacts(result)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 text, state, code, truncated = (
-                    "Tool failed.",
+                    FAILED_CREATION if spec.effect == "A" else "Tool failed.",
                     "failed",
                     getattr(error, "code", "tool_failed"),
                     False,
                 )
+                # A failed step never reports an artifact.
+                stored = []
             text, truncated = bound_observation(text)
             text, compacted = compact_tool_result(text)
             observation = ToolObservation(
@@ -427,6 +498,9 @@ class AgentLoop:
                 }
             )
             steps.append({"index": index, "tool": spec.name, "state": state})
+            artifacts.extend(stored)
             if on_event:
                 await on_event("tool_result", observation)
+                for row in stored:
+                    await on_event("artifact", {"call_id": str(index), "row": row})
         raise AgentError("agent_budget_exhausted", 422)

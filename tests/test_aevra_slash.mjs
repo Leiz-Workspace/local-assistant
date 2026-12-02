@@ -180,12 +180,12 @@ test("/time refuses anything but a valid Date", () => {
   }
 });
 
-const CHAT_TOOLS = { enabled: true, tools: { search: true, fetch: true, time: true, calc: true, read: true, kb: true, docx: true, xlsx: false, md: true, csv: true, convert: true, "edit-docx": true } };
+const CHAT_TOOLS = { enabled: true, tools: { search: true, fetch: true, time: true, calc: true, read: true, kb: true, docx: true, xlsx: false, md: true, csv: true, convert: true, "edit-docx": true, image: false } };
 
 test("phase 1 tools join the menu after the built-ins and before skills", () => {
   const items = slashItems("/", { tools: CHAT_TOOLS, skills: [SKILL] });
   // The server runs /time, so the device-clock /time gives way to the tool.
-  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx", "deploy-notes"]);
+  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx", "image", "deploy-notes"]);
   assert.ok(items.length <= MAX_SLASH_ITEMS);
   assert.equal(items.find((item) => item.name === "time").action.type, "tool");
   assert.equal(items.find((item) => item.name === "xlsx").disabled, true);
@@ -194,6 +194,15 @@ test("phase 1 tools join the menu after the built-ins and before skills", () => 
   assert.deepEqual(names(slashItems("/s", { tools: CHAT_TOOLS })), ["system", "search"]);
   assert.deepEqual(names(slashItems("/c", { tools: CHAT_TOOLS })), ["calc", "csv", "convert"]);
   assert.deepEqual(names(slashItems("/k", { tools: CHAT_TOOLS })), ["kb"]);
+  // /image is listed but disabled until the server's image backend is ready.
+  // "/im" also matches inside "time"; prefix matches come first.
+  const image = slashItems("/im", { tools: CHAT_TOOLS });
+  assert.deepEqual(names(image), ["image", "time"]);
+  assert.equal(image[0].disabled, true);
+  assert.match(image[0].description, /tạo artifact mới · máy chủ chưa bật$/);
+  const ready = slashItems("/image", { tools: { ...CHAT_TOOLS, tools: { ...CHAT_TOOLS.tools, image: true } } });
+  assert.equal(ready[0].disabled, false);
+  assert.deepEqual(ready[0].action, { type: "tool", name: "image", template: "/image " });
   assert.deepEqual(slashItems("/search giá", { tools: CHAT_TOOLS }), []);
 });
 
