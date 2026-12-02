@@ -1,21 +1,47 @@
-"""Fail-closed operator readiness checks for the harness RAG deployment."""
+"""Fail-closed operator readiness checks for the harness RAG deployment.
+
+The owner and namespace authority is a private provisioning record written by the operator
+script ``scripts/provision_harness_rag.py`` into the harness state directory.  The script takes
+the owner from the private ingestion configuration file, never from model or request input.
+Environment pins (``ASSISTANT_HARNESS_NAMESPACE_ID``, ``ASSISTANT_RAG_OWNER_ID``) are optional
+and may only confirm that record; the aevra stack locks every ``ASSISTANT_HARNESS_*`` key, so
+the record is the only owner source that works there.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 from src.application.services.ingestion_contract import validate_model_contract
 from src.infrastructure.qdrant_ingestion import QdrantIngestion
-from src.infrastructure.qwen_embedding import QwenEmbedding
+from src.infrastructure.qwen_embedding import QwenEmbedding, model_artifacts_present
 
 ROOT = Path(__file__).resolve().parents[2]
 INFRAS_SCRIPTS = ROOT.parent / "infras" / "scripts"
+ENABLED_FLAG = "ASSISTANT_RAG_DEPLOYMENT_ENABLED"
+NAMESPACE_RECORD = Path("index") / "rag_namespace.json"
+RECORD_VERSION = 1
+RECORD_KEYS = frozenset(
+    {"version", "owner_id", "namespace_id", "collection_name", "model_fingerprint"}
+)
+MAX_PRIVATE_BYTES = 16384
+DEFAULT_VAULT_SECRET_PATH = "server/qdrant/admin"
+
+
+class RagConfigurationError(ValueError):
+    """Carry one stable operator-facing refusal code and never secret material."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
 
 
 @dataclass(frozen=True)
@@ -42,6 +68,109 @@ class HarnessRagDeployment:
         await self.vectors.close()
 
 
+def read_private_bytes(path, code: str) -> bytes:
+    """Read an owner-only single-link regular file without following a final symlink."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise RagConfigurationError(f"{code}_missing") from None
+    except (OSError, TypeError, ValueError):
+        raise RagConfigurationError(f"{code}_invalid") from None
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_mode & 0o077
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or not 1 <= info.st_size <= MAX_PRIVATE_BYTES
+        ):
+            raise RagConfigurationError(f"{code}_invalid")
+        data = os.read(descriptor, MAX_PRIVATE_BYTES + 1)
+    finally:
+        os.close(descriptor)
+    if len(data) > MAX_PRIVATE_BYTES:
+        raise RagConfigurationError(f"{code}_invalid")
+    return data
+
+
+def read_ingestion_credentials(path) -> tuple[UUID, str]:
+    """Parse the private ingestion configuration (exactly owner_id and api_key) without logging it."""
+    if not isinstance(path, (str, os.PathLike)) or not os.path.isabs(path):
+        raise RagConfigurationError("ingestion_config_invalid")
+    data = read_private_bytes(path, "ingestion_config")
+    try:
+        value = json.loads(data)
+        if not isinstance(value, dict) or set(value) != {"owner_id", "api_key"}:
+            raise ValueError("shape")
+        if not isinstance(value["owner_id"], str):
+            raise ValueError("owner")
+        owner = UUID(value["owner_id"])
+        key = value["api_key"]
+        if (
+            not isinstance(key, str)
+            or not 32 <= len(key) <= 512
+            or any(character.isspace() for character in key)
+        ):
+            raise ValueError("key")
+    except (ValueError, TypeError, RecursionError):
+        raise RagConfigurationError("ingestion_config_invalid") from None
+    return owner, key
+
+
+def namespace_record(selection, owner_id: UUID) -> dict:
+    """Build the canonical owner-bound record that binds one namespace to the approved collection."""
+    if not isinstance(owner_id, UUID):
+        raise RagConfigurationError("owner_missing_or_invalid")
+    collection = selection["collection"]
+    return {
+        "version": RECORD_VERSION,
+        "owner_id": str(owner_id),
+        "namespace_id": str(owner_id),
+        "collection_name": collection["collection_name"],
+        "model_fingerprint": collection["model_fingerprint"],
+    }
+
+
+def namespace_record_path(state_dir) -> Path:
+    """Locate the provisioning record inside the harness state directory."""
+    return Path(state_dir) / NAMESPACE_RECORD
+
+
+def load_namespace_record(state_dir, selection=None) -> UUID:
+    """Return the provisioned owner/namespace, refusing missing, foreign-shaped or stale records."""
+    path = namespace_record_path(state_dir)
+    if path.parent.is_symlink() or Path(state_dir).is_symlink():
+        raise RagConfigurationError("namespace_record_invalid")
+    data = read_private_bytes(path, "namespace_record")
+    try:
+        record = json.loads(data)
+        if (
+            not isinstance(record, dict)
+            or set(record) != RECORD_KEYS
+            or record["version"] != RECORD_VERSION
+            or not isinstance(record["owner_id"], str)
+            or not isinstance(record["namespace_id"], str)
+        ):
+            raise ValueError("shape")
+        owner = UUID(record["owner_id"])
+        namespace = UUID(record["namespace_id"])
+        if str(owner) != record["owner_id"] or str(namespace) != record["namespace_id"]:
+            raise ValueError("canonical")
+    except (ValueError, TypeError, RecursionError):
+        raise RagConfigurationError("namespace_record_invalid") from None
+    if namespace != owner:
+        raise RagConfigurationError("namespace_owner_mismatch")
+    if selection is not None:
+        try:
+            expected = namespace_record(selection, owner)
+        except (KeyError, TypeError):
+            raise RagConfigurationError("qwen_selection_invalid") from None
+        if record != expected:
+            raise RagConfigurationError("namespace_record_stale")
+    return owner
+
+
 def _vault_secret(secret_path: str):
     """Read a Qdrant credential through Vault without returning it to logs or environment."""
     if str(INFRAS_SCRIPTS) not in sys.path:
@@ -53,115 +182,162 @@ def _vault_secret(secret_path: str):
     return key if isinstance(key, str) and key.strip() else None
 
 
-def _approved_selection():
-    """Load the repository-pinned selection only after verifying its owner approval hash."""
+def approved_selection():
+    """Load the repository-pinned selection only after verifying its owner approval hash.
+
+    The approval record binds the exact selected bytes, including ``status``; any other status
+    would need a new owner approval, so ``selected_not_deployed`` is the deployable state.
+    """
     selected_path = ROOT / "configs/embedding-selected.json"
-    selected_bytes = selected_path.read_bytes()
-    selection = json.loads(selected_bytes)
-    approval_path = (ROOT / selection["approval_record"]).resolve()
-    if not approval_path.is_relative_to(ROOT):
-        raise ValueError("qwen_model_approval_invalid")
-    approval = json.loads(approval_path.read_text())
-    if approval.get(
-        "approval_status"
-    ) != "OWNER_APPROVED_SELECTION_APPLIED" or hashlib.sha256(
-        selected_bytes
-    ).hexdigest() != approval.get("selected_configuration_sha256"):
-        raise ValueError("qwen_model_approval_invalid")
-    validate_model_contract(selection)
+    try:
+        selected_bytes = selected_path.read_bytes()
+        selection = json.loads(selected_bytes)
+        approval_path = (ROOT / selection["approval_record"]).resolve()
+        if not approval_path.is_relative_to(ROOT):
+            raise RagConfigurationError("qwen_model_approval_invalid")
+        approval = json.loads(approval_path.read_text())
+    except RagConfigurationError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError):
+        raise RagConfigurationError("qwen_model_approval_invalid") from None
+    if (
+        not isinstance(approval, dict)
+        or approval.get("approval_status") != "OWNER_APPROVED_SELECTION_APPLIED"
+        or hashlib.sha256(selected_bytes).hexdigest()
+        != approval.get("selected_configuration_sha256")
+    ):
+        raise RagConfigurationError("qwen_model_approval_invalid")
+    try:
+        validate_model_contract(selection)
+    except Exception:
+        raise RagConfigurationError("qwen_selection_invalid") from None
     if selection.get("status") != "selected_not_deployed":
-        raise ValueError("qwen_selection_not_approved")
+        raise RagConfigurationError("qwen_selection_not_approved")
     return selection
+
+
+def _env_uuid(name: str, code: str, reasons: list[str]) -> UUID | None:
+    """Parse an optional pin; an absent pin is allowed, a malformed one is a refusal."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return None
+    try:
+        return UUID(raw)
+    except (ValueError, AttributeError):
+        reasons.append(code)
+        return None
+
+
+def qdrant_key(owner: UUID) -> str:
+    """Return the Qdrant key from the ingestion config (owner-checked) or the Vault fallback."""
+    path = os.environ.get("ASSISTANT_INGESTION_CONFIG_FILE", "")
+    if path:
+        config_owner, key = read_ingestion_credentials(path)
+        if config_owner != owner:
+            raise RagConfigurationError("namespace_owner_mismatch")
+        return key
+    try:
+        key = _vault_secret(
+            os.environ.get("ASSISTANT_RAG_VAULT_SECRET_PATH", DEFAULT_VAULT_SECRET_PATH)
+        )
+    except Exception:
+        raise RagConfigurationError("vault_unavailable") from None
+    if key is None:
+        raise RagConfigurationError("qdrant_api_key_missing")
+    return key
+
+
+def _local_reasons(artifacts, history_dir, selection, reasons):
+    """Collect secret-free prerequisites and return the provisioned owner when one is valid."""
+    pinned_namespace = _env_uuid(
+        "ASSISTANT_HARNESS_NAMESPACE_ID", "namespace_missing_or_invalid", reasons
+    )
+    pinned_owner = _env_uuid(
+        "ASSISTANT_RAG_OWNER_ID", "owner_missing_or_invalid", reasons
+    )
+    if artifacts is None:
+        reasons.append("artifact_store_missing")
+    owner = None
+    if history_dir is None:
+        reasons.append("state_dir_missing")
+    else:
+        try:
+            owner = load_namespace_record(history_dir, selection)
+        except RagConfigurationError as error:
+            reasons.append(error.code)
+    if owner is not None and any(
+        pin is not None and pin != owner for pin in (pinned_namespace, pinned_owner)
+    ):
+        reasons.append("namespace_owner_mismatch")
+    if (
+        pinned_namespace is not None
+        and pinned_owner is not None
+        and pinned_namespace != pinned_owner
+    ):
+        reasons.append("namespace_owner_mismatch")
+    if selection is not None and not model_artifacts_present(selection):
+        reasons.append("qwen_artifacts_missing")
+    return owner
 
 
 def create_harness_rag(artifacts, history_dir):
     """Build the optional database-free deployment, returning bounded readiness on every failure."""
-    if os.environ.get("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "0") != "1":
+    if os.environ.get(ENABLED_FLAG, "0") != "1":
         return None, assess_rag_readiness(None, artifacts, history_dir)
-    reasons = []
-    namespace = None
+    reasons: list[str] = []
+    selection = None
     try:
-        namespace = UUID(os.environ.get("ASSISTANT_HARNESS_NAMESPACE_ID", ""))
-    except (ValueError, AttributeError):
-        reasons.append("namespace_missing_or_invalid")
-    try:
-        owner = UUID(os.environ.get("ASSISTANT_RAG_OWNER_ID", str(namespace)))
-    except (ValueError, AttributeError):
-        owner = None
-        reasons.append("owner_missing_or_invalid")
-    if owner is not None and namespace is not None and owner != namespace:
-        reasons.append("namespace_owner_mismatch")
-    if artifacts is None:
-        reasons.append("artifact_store_missing")
-    if history_dir is None:
-        reasons.append("state_dir_missing")
+        selection = approved_selection()
+    except RagConfigurationError as error:
+        reasons.append(error.code)
+    except Exception:
+        reasons.append("rag_configuration_unavailable")
+    owner = _local_reasons(artifacts, history_dir, selection, reasons)
     deployment = None
-    try:
-        selection = _approved_selection()
-        if owner is None:
-            raise ValueError("owner_missing_or_invalid")
-        key = _vault_secret(
-            os.environ.get("ASSISTANT_RAG_VAULT_SECRET_PATH", "server/qdrant/admin")
-        )
-        if key is None:
-            reasons.append("qdrant_api_key_missing")
-        elif not reasons:
+    # Credentials are read only once every secret-free prerequisite already holds.
+    if not reasons and owner is not None and selection is not None:
+        try:
+            key = qdrant_key(owner)
             vectors = QdrantIngestion(selection, owner, key)
             deployment = HarnessRagDeployment(
                 selection,
                 owner,
                 QwenEmbedding(),
                 vectors,
-                type(
-                    "Files",
-                    (),
-                    {"storage": type("Storage", (), {"namespace_id": namespace})()},
-                )(),
+                SimpleNamespace(storage=SimpleNamespace(namespace_id=owner)),
             )
-    except Exception:
-        if "qdrant_api_key_missing" not in reasons:
+        except RagConfigurationError as error:
+            reasons.append(error.code)
+        except Exception:
             reasons.append("rag_configuration_unavailable")
     readiness = RagReadiness(
-        not reasons and deployment is not None, tuple(dict.fromkeys(reasons)), namespace
+        not reasons and deployment is not None, tuple(dict.fromkeys(reasons)), owner
     )
     return deployment, readiness
-
-
-def _vault_key_available(secret_path: str) -> bool:
-    """Read only the Qdrant key through the existing Vault helper; never log its value."""
-    if str(INFRAS_SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(INFRAS_SCRIPTS))
-    from vault_static_secret import load_vault_connection, read_static_secret
-
-    secret = read_static_secret(load_vault_connection(), "secret", secret_path)
-    key = secret.get("api_key") if secret is not None else None
-    return isinstance(key, str) and bool(key.strip())
 
 
 def assess_rag_readiness(ingestion, artifacts, history_dir) -> RagReadiness:
     """Check local operator intent and existing injected resources without touching Qdrant."""
     reasons: list[str] = []
-    namespace = None
-    if os.environ.get("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "0") != "1":
+    enabled = os.environ.get(ENABLED_FLAG, "0") == "1"
+    if not enabled:
         reasons.append("deployment_not_enabled")
-    raw_namespace = os.environ.get("ASSISTANT_HARNESS_NAMESPACE_ID", "")
-    try:
-        namespace = UUID(raw_namespace)
-    except (ValueError, AttributeError):
-        reasons.append("namespace_missing_or_invalid")
-    if history_dir is None:
-        reasons.append("state_dir_missing")
-    if artifacts is None:
-        reasons.append("artifact_store_missing")
+    selection = getattr(ingestion, "selection", None)
+    owner = _local_reasons(
+        artifacts,
+        history_dir,
+        selection if isinstance(selection, dict) else None,
+        reasons,
+    )
     if ingestion is None:
         reasons.append("ingestion_service_missing")
     else:
-        if getattr(ingestion, "selection", None) is None:
+        if selection is None:
             reasons.append("qwen_selection_missing")
         else:
             try:
-                validate_model_contract(ingestion.selection)
-                if ingestion.selection.get("status") != "selected_not_deployed":
+                validate_model_contract(selection)
+                if selection.get("status") != "selected_not_deployed":
                     reasons.append("qwen_selection_not_approved")
             except Exception:
                 reasons.append("qwen_selection_invalid")
@@ -174,17 +350,13 @@ def assess_rag_readiness(ingestion, artifacts, history_dir) -> RagReadiness:
             "namespace_id",
             None,
         )
-        if (
-            namespace is not None
-            and storage_namespace is not None
-            and namespace != storage_namespace
-        ):
+        if owner is not None and storage_namespace != owner:
             reasons.append("namespace_owner_mismatch")
-    if os.environ.get("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "0") == "1":
-        path = os.environ.get("ASSISTANT_RAG_VAULT_SECRET_PATH", "server/qdrant/admin")
+    if enabled and not reasons and owner is not None:
         try:
-            if not _vault_key_available(path):
-                reasons.append("qdrant_api_key_missing")
+            qdrant_key(owner)
+        except RagConfigurationError as error:
+            reasons.append(error.code)
         except Exception:
             reasons.append("vault_unavailable")
-    return RagReadiness(not reasons, tuple(dict.fromkeys(reasons)), namespace)
+    return RagReadiness(not reasons, tuple(dict.fromkeys(reasons)), owner)

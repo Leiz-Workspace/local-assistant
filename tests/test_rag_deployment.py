@@ -1,58 +1,129 @@
-"""Test fail-closed RAG deployment readiness and namespace ownership fences."""
+"""Test fail-closed RAG deployment readiness, namespace records and harness index activation."""
 
-from types import SimpleNamespace
-from uuid import UUID, uuid4
+import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 
-from src.infrastructure import rag_deployment
-
+from src.application.services import harness_index
+from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services.harness_index import (
+    HarnessIndexError,
+    HarnessIndexService,
+)
+from src.infrastructure import qwen_embedding, rag_deployment
 
 OWNER = UUID("00000000-0000-0000-0000-000000000001")
+KEY = "k" * 40
 SELECTION = json.loads(
     (
         Path(__file__).resolve().parents[1] / "configs/embedding-selected.json"
     ).read_text()
 )
+REAL_SELECTION_LOADER = rag_deployment.approved_selection
+ENV = (
+    "ASSISTANT_RAG_DEPLOYMENT_ENABLED",
+    "ASSISTANT_HARNESS_NAMESPACE_ID",
+    "ASSISTANT_RAG_OWNER_ID",
+    "ASSISTANT_INGESTION_CONFIG_FILE",
+    "ASSISTANT_RAG_VAULT_SECRET_PATH",
+    "QDRANT_API_KEY",
+)
+
+
+class VaultTouched(BaseException):
+    """Escape every fail-closed handler so an unexpected Vault read fails the test."""
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch):
+    """Start every test with no operator environment and present (fake) model weights."""
+    for name in ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(rag_deployment, "model_artifacts_present", lambda s: True)
+    monkeypatch.setattr(rag_deployment, "approved_selection", lambda: SELECTION)
+
+    def no_vault(path):
+        raise VaultTouched(path)
+
+    monkeypatch.setattr(rag_deployment, "_vault_secret", no_vault)
+
+
+def private(path, data, mode=0o600):
+    """Write a private file the way an operator would."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data))
+    os.chmod(path, mode)
+    return path
+
+
+def provision(state, owner=OWNER, **changes):
+    """Write a canonical record, optionally altered, into the harness state directory."""
+    record = rag_deployment.namespace_record(SELECTION, owner)
+    record.update(changes)
+    return private(rag_deployment.namespace_record_path(state), record)
+
+
+def config(tmp_path, owner=OWNER, **extra):
+    """Write a private ingestion configuration with exactly owner_id and api_key."""
+    return private(
+        tmp_path / "secrets" / "ingestion.json",
+        {"owner_id": str(owner), "api_key": KEY, **extra},
+    )
 
 
 def resources(namespace=OWNER):
     """Build inert resource doubles without network or Vault access."""
-    storage = SimpleNamespace(namespace_id=namespace)
-    files = SimpleNamespace(storage=storage)
+    files = SimpleNamespace(storage=SimpleNamespace(namespace_id=namespace))
     ingestion = SimpleNamespace(
-        selection=SELECTION,
-        encoder=object(),
-        vectors=object(),
-        files=files,
+        selection=SELECTION, encoder=object(), vectors=object(), files=files
     )
     return ingestion, object()
 
 
-def test_readiness_is_explicitly_disabled_by_default(monkeypatch, tmp_path):
+class Vectors:
+    """Record construction and closing of the owned Qdrant adapter."""
+
+    def __init__(self, *args):
+        self.args = args
+        self.closed = False
+
+    async def close(self):
+        self.closed = True
+
+
+def test_shipped_selection_is_approved_and_deployable():
+    """The approval-hash-pinned selection must pass the status check readiness requires."""
+    real = REAL_SELECTION_LOADER()
+    assert real["status"] == "selected_not_deployed"
+    assert real["collection"] == SELECTION["collection"]
+
+
+def test_readiness_is_explicitly_disabled_by_default(tmp_path):
     """Do not activate lifecycle services merely because injected adapters exist."""
-    monkeypatch.delenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", raising=False)
-    monkeypatch.setenv("ASSISTANT_HARNESS_NAMESPACE_ID", str(OWNER))
+    provision(tmp_path)
     ingestion, artifacts = resources()
     result = rag_deployment.assess_rag_readiness(ingestion, artifacts, tmp_path)
     assert not result.ready
     assert result.reasons == ("deployment_not_enabled",)
+    assert result.namespace_id == OWNER
 
 
 def test_readiness_reports_missing_prerequisites_without_secret_values(
     monkeypatch, tmp_path
 ):
-    """Return stable refusal reasons and never require a Vault call while disabled."""
+    """Return stable refusal reasons and never read credentials while refused."""
     monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    monkeypatch.delenv("ASSISTANT_HARNESS_NAMESPACE_ID", raising=False)
     result = rag_deployment.assess_rag_readiness(None, None, tmp_path)
     assert not result.ready
     assert set(result.reasons) == {
-        "namespace_missing_or_invalid",
         "artifact_store_missing",
+        "namespace_record_missing",
         "ingestion_service_missing",
     }
 
@@ -60,64 +131,532 @@ def test_readiness_reports_missing_prerequisites_without_secret_values(
 def test_readiness_rejects_foreign_namespace(monkeypatch, tmp_path):
     """Prevent a harness owner from adopting an ingestion resource in another namespace."""
     monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_HARNESS_NAMESPACE_ID", str(OWNER))
+    provision(tmp_path)
     ingestion, artifacts = resources(uuid4())
-    monkeypatch.setattr(rag_deployment, "_vault_key_available", lambda path: True)
     result = rag_deployment.assess_rag_readiness(ingestion, artifacts, tmp_path)
     assert not result.ready
     assert "namespace_owner_mismatch" in result.reasons
 
 
+def test_assess_ready_reads_only_owner_checked_config(monkeypatch, tmp_path):
+    """Enabled assessment succeeds only after the config owner matches the record."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    state = tmp_path / "state"
+    provision(state)
+    monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path)))
+    ingestion, artifacts = resources()
+    result = rag_deployment.assess_rag_readiness(ingestion, artifacts, state)
+    assert result.ready and result.reasons == ()
+
+
 def test_factory_stays_disabled_without_database_or_flag(monkeypatch, tmp_path):
     """The harness deployment remains inert without an explicit deployment flag."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.delenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", raising=False)
     deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
     assert deployment is None
     assert readiness.reasons == (
         "deployment_not_enabled",
-        "namespace_missing_or_invalid",
+        "namespace_record_missing",
         "ingestion_service_missing",
     )
 
 
-def test_factory_rejects_foreign_owner(monkeypatch, tmp_path):
-    """Do not construct adapters when the configured owner differs from the namespace."""
+def test_factory_rejects_foreign_owner_pin_before_reading_credentials(
+    monkeypatch, tmp_path
+):
+    """Do not construct adapters or read secrets when a pin differs from the record."""
     monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_HARNESS_NAMESPACE_ID", str(OWNER))
     monkeypatch.setenv("ASSISTANT_RAG_OWNER_ID", str(uuid4()))
-    monkeypatch.setattr(
-        rag_deployment, "_vault_secret", lambda path: "secret-not-logged"
-    )
-    monkeypatch.setattr(rag_deployment, "_approved_selection", lambda: SELECTION)
+    provision(tmp_path)
+    monkeypatch.setattr(rag_deployment, "QdrantIngestion", Vectors)
     deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
     assert deployment is None
-    assert "namespace_owner_mismatch" in readiness.reasons
+    assert readiness.reasons == ("namespace_owner_mismatch",)
+
+
+def test_factory_rejects_conflicting_namespace_pin(monkeypatch, tmp_path):
+    """A namespace pin that disagrees with the record is refused."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_HARNESS_NAMESPACE_ID", str(uuid4()))
+    provision(tmp_path)
+    _, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
+    assert readiness.reasons == ("namespace_owner_mismatch",)
+
+
+def test_factory_rejects_malformed_pins(monkeypatch, tmp_path):
+    """Malformed optional pins are refusals, not silently ignored values."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_HARNESS_NAMESPACE_ID", "not-a-uuid")
+    monkeypatch.setenv("ASSISTANT_RAG_OWNER_ID", "also-bad")
+    provision(tmp_path)
+    _, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
+    assert set(readiness.reasons) == {
+        "namespace_missing_or_invalid",
+        "owner_missing_or_invalid",
+    }
 
 
 @pytest.mark.asyncio
-async def test_factory_closes_owned_qdrant_without_secret_environment(
+async def test_factory_ready_from_record_and_config_without_locked_env(
     monkeypatch, tmp_path
 ):
-    """Construct and close only the owned adapter while keeping credentials out of process env."""
+    """The stack locks ASSISTANT_HARNESS_*, so the record plus ingestion config must suffice."""
     monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_HARNESS_NAMESPACE_ID", str(OWNER))
-    monkeypatch.delenv("ASSISTANT_RAG_OWNER_ID", raising=False)
-    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
-    monkeypatch.setattr(
-        rag_deployment, "_vault_secret", lambda path: "secret-not-logged"
-    )
-    monkeypatch.setattr(rag_deployment, "_approved_selection", lambda: SELECTION)
-    closed = []
-
-    class Vectors:
-        async def close(self):
-            closed.append(True)
-
-    monkeypatch.setattr(rag_deployment, "QdrantIngestion", lambda *args: Vectors())
-    deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
-    assert readiness.ready
-    assert deployment is not None
+    state = tmp_path / "state"
+    provision(state)
+    monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path)))
+    monkeypatch.setattr(rag_deployment, "QdrantIngestion", Vectors)
+    deployment, readiness = rag_deployment.create_harness_rag(object(), state)
+    assert readiness.ready and readiness.reasons == ()
+    assert readiness.namespace_id == OWNER
+    assert deployment.vectors.args == (SELECTION, OWNER, KEY)
+    assert deployment.files.storage.namespace_id == OWNER
+    assert KEY not in repr(readiness)
     assert "QDRANT_API_KEY" not in os.environ
     await deployment.shutdown()
-    assert closed == [True]
+    assert deployment.vectors.closed
+
+
+def test_factory_refuses_config_owner_different_from_record(monkeypatch, tmp_path):
+    """A record provisioned for one owner cannot be served with another owner's credentials."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    state = tmp_path / "state"
+    provision(state)
+    monkeypatch.setenv(
+        "ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path, owner=uuid4()))
+    )
+    built = []
+    monkeypatch.setattr(
+        rag_deployment, "QdrantIngestion", lambda *a: built.append(a) or Vectors()
+    )
+    deployment, readiness = rag_deployment.create_harness_rag(object(), state)
+    assert deployment is None and built == []
+    assert readiness.reasons == ("namespace_owner_mismatch",)
+
+
+@pytest.mark.parametrize(
+    ("setup", "reason"),
+    [
+        (lambda p: os.chmod(p, 0o644), "ingestion_config_invalid"),
+        (lambda p: p.unlink(), "ingestion_config_missing"),
+        (
+            lambda p: private(p, {"owner_id": str(OWNER), "api_key": "short"}),
+            "ingestion_config_invalid",
+        ),
+        (
+            lambda p: private(
+                p, {"owner_id": str(OWNER), "api_key": KEY, "namespace": "x"}
+            ),
+            "ingestion_config_invalid",
+        ),
+        (lambda p: private(p, "{not json"), "ingestion_config_invalid"),
+    ],
+)
+def test_factory_refuses_invalid_ingestion_config(monkeypatch, tmp_path, setup, reason):
+    """Only an owner-only, exact-shape credential file is accepted."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    state = tmp_path / "state"
+    provision(state)
+    path = config(tmp_path)
+    setup(path)
+    monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(path))
+    deployment, readiness = rag_deployment.create_harness_rag(object(), state)
+    assert deployment is None
+    assert readiness.reasons == (reason,)
+
+
+def test_factory_refuses_relative_ingestion_config(monkeypatch, tmp_path):
+    """A relative credential path is never resolved against the process directory."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    provision(tmp_path)
+    monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", "ingestion.json")
+    _, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
+    assert readiness.reasons == ("ingestion_config_invalid",)
+
+
+@pytest.mark.asyncio
+async def test_factory_vault_fallback_closes_owned_qdrant(monkeypatch, tmp_path):
+    """Without an ingestion config, the Vault key is used and never exported."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    provision(tmp_path)
+    monkeypatch.setattr(rag_deployment, "_vault_secret", lambda path: KEY)
+    monkeypatch.setattr(rag_deployment, "QdrantIngestion", Vectors)
+    deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
+    assert readiness.ready
+    assert "QDRANT_API_KEY" not in os.environ
+    await deployment.shutdown()
+    assert deployment.vectors.closed
+
+
+@pytest.mark.parametrize(
+    ("vault", "reason"),
+    [(lambda path: None, "qdrant_api_key_missing"), (None, "vault_unavailable")],
+)
+def test_factory_vault_failures_are_named(monkeypatch, tmp_path, vault, reason):
+    """Sealed or empty Vault answers stay distinct fail-closed reasons."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    provision(tmp_path)
+
+    def sealed(path):
+        raise RuntimeError("sealed")
+
+    monkeypatch.setattr(rag_deployment, "_vault_secret", vault or sealed)
+    deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
+    assert deployment is None
+    assert readiness.reasons == (reason,)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "reason"),
+    [
+        (lambda path: os.chmod(path, 0o640), "namespace_record_invalid"),
+        (lambda path: private(path, "[]"), "namespace_record_invalid"),
+        (
+            lambda path: private(
+                path,
+                {
+                    **rag_deployment.namespace_record(SELECTION, OWNER),
+                    "owner_id": "{%s}" % OWNER,
+                    "namespace_id": "{%s}" % OWNER,
+                },
+            ),
+            "namespace_record_invalid",
+        ),
+        (
+            lambda path: private(
+                path, {**rag_deployment.namespace_record(SELECTION, OWNER), "x": 1}
+            ),
+            "namespace_record_invalid",
+        ),
+        (
+            lambda path: private(
+                path,
+                {
+                    **rag_deployment.namespace_record(SELECTION, OWNER),
+                    "namespace_id": str(uuid4()),
+                },
+            ),
+            "namespace_owner_mismatch",
+        ),
+        (
+            lambda path: private(
+                path,
+                {
+                    **rag_deployment.namespace_record(SELECTION, OWNER),
+                    "collection_name": "la_chunks_other_v1",
+                },
+            ),
+            "namespace_record_stale",
+        ),
+    ],
+)
+def test_factory_refuses_invalid_namespace_record(
+    monkeypatch, tmp_path, mutate, reason
+):
+    """Broken, foreign or stale records never yield a namespace."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    mutate(provision(tmp_path))
+    deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
+    assert deployment is None
+    assert readiness.reasons == (reason,)
+    assert readiness.namespace_id is None
+
+
+def test_factory_refuses_symlinked_record(monkeypatch, tmp_path):
+    """A record reached through a final symlink is not trusted."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    real = provision(tmp_path / "elsewhere")
+    link = rag_deployment.namespace_record_path(tmp_path / "state")
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    _, readiness = rag_deployment.create_harness_rag(object(), tmp_path / "state")
+    assert readiness.reasons == ("namespace_record_invalid",)
+
+
+def test_factory_reports_missing_state_weights_and_approval(monkeypatch, tmp_path):
+    """Secret-free prerequisites are reported together before any credential read."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    monkeypatch.setattr(rag_deployment, "model_artifacts_present", lambda s: False)
+    _, readiness = rag_deployment.create_harness_rag(None, None)
+    assert readiness.reasons == (
+        "artifact_store_missing",
+        "state_dir_missing",
+        "qwen_artifacts_missing",
+    )
+
+    def unapproved():
+        raise rag_deployment.RagConfigurationError("qwen_model_approval_invalid")
+
+    monkeypatch.setattr(rag_deployment, "approved_selection", unapproved)
+    provision(tmp_path)
+    _, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
+    assert readiness.reasons == ("qwen_model_approval_invalid",)
+
+
+def test_model_artifacts_present_checks_size_and_names(tmp_path):
+    """Weights must exist with approved sizes; unsafe names never resolve outside the cache."""
+    candidate = {
+        "id": "qwen-test",
+        "artifacts": [{"local": "a.bin", "bytes": 3}, {"local": "b.json", "bytes": 2}],
+    }
+    selection = {"candidate": candidate}
+    assert not qwen_embedding.model_artifacts_present(selection, tmp_path)
+    (tmp_path / "qwen-test").mkdir()
+    (tmp_path / "qwen-test" / "a.bin").write_bytes(b"abc")
+    (tmp_path / "qwen-test" / "b.json").write_bytes(b"{")
+    assert not qwen_embedding.model_artifacts_present(selection, tmp_path)
+    (tmp_path / "qwen-test" / "b.json").write_bytes(b"{}")
+    assert qwen_embedding.model_artifacts_present(selection, tmp_path)
+    candidate["id"] = "../qwen-test"
+    assert not qwen_embedding.model_artifacts_present(selection, tmp_path)
+    candidate["id"] = "qwen-test"
+    candidate["artifacts"] = []
+    assert not qwen_embedding.model_artifacts_present(selection, tmp_path)
+
+
+class IndexVectors:
+    """Fake ingestion adapter that records staged and activated generations."""
+
+    def __init__(self, fail=None):
+        self.calls = []
+        self.fail = fail
+
+    async def upsert(self, plan, batch):
+        self.calls.append("upsert")
+        return [point.point_id for point in plan.points]
+
+    async def activate(self, plan, batch):
+        self.calls.append("activate")
+        if self.fail == "activate":
+            raise StoragePolicyError("ingestion_vector_verification_failed", 503)
+        if self.fail == "partial":
+            return [plan.points[0].point_id]
+        return [point.point_id for point in plan.points]
+
+
+class IndexEncoder:
+    async def encode(self, plan):
+        return SimpleNamespace(model_fingerprint=plan.model_fingerprint)
+
+
+def index_case(tmp_path, vectors, *, digest="a" * 64):
+    """Build an index service around a fake plan without Qdrant or Qwen."""
+    service = HarnessIndexService(
+        object(),
+        tmp_path,
+        selection=SELECTION,
+        encoder=IndexEncoder(),
+        vectors=vectors,
+        namespace_id=OWNER,
+    )
+    service._source = lambda owner, file_id: {"sha256": digest}
+    file_id = uuid4()
+    plan = SimpleNamespace(
+        owner_id=OWNER,
+        file_id=file_id,
+        source_sha256="a" * 64,
+        model_fingerprint="m",
+        points=(SimpleNamespace(point_id=uuid4()), SimpleNamespace(point_id=uuid4())),
+    )
+    record = {
+        "key": f"{OWNER}:{file_id}",
+        "owner_id": str(OWNER),
+        "file_id": str(file_id),
+        "generation": "g1",
+        "state": "queued",
+    }
+    return service, plan, record
+
+
+@pytest.mark.asyncio
+async def test_index_run_activates_before_reporting_active(tmp_path):
+    """Retrieval filters on active points, so indexing must activate the staged generation."""
+    vectors = IndexVectors()
+    service, plan, record = index_case(tmp_path, vectors)
+    result = await service._run(plan, None, record)
+    assert vectors.calls == ["upsert", "activate"]
+    assert result["state"] == "active"
+    assert result["point_ids"] == [str(point.point_id) for point in plan.points]
+    stored = await service.journal.get(OWNER, plan.file_id)
+    assert stored["state"] == "active"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fail", "code"),
+    [("activate", "index_failed"), ("partial", "index_activation_incomplete")],
+)
+async def test_index_run_fails_closed_when_activation_fails(tmp_path, fail, code):
+    """A failed or partial activation is never journaled as active."""
+    vectors = IndexVectors(fail)
+    service, plan, record = index_case(tmp_path, vectors)
+    assert len(plan.points) > 1, "partial activation needs more than one point"
+    with pytest.raises(HarnessIndexError) as error:
+        await service._run(plan, None, record)
+    assert (error.value.code, error.value.status) == (code, 503)
+    assert vectors.calls == ["upsert", "activate"]
+    stored = await service.journal.get(OWNER, plan.file_id)
+    assert stored["state"] == "failed"
+    assert not stored.get("point_ids")
+
+
+@pytest.mark.asyncio
+async def test_index_run_does_not_activate_changed_source(tmp_path):
+    """A source that changed after staging is never activated."""
+    vectors = IndexVectors()
+    service, plan, record = index_case(tmp_path, vectors, digest="b" * 64)
+    with pytest.raises(HarnessIndexError) as error:
+        await service._run(plan, None, record)
+    assert error.value.code == "index_source_changed"
+    assert vectors.calls == ["upsert"]
+    assert (await service.journal.get(OWNER, plan.file_id))["state"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_index_run_cancellation_is_recorded(tmp_path):
+    """Cancelling during activation records cancellation instead of an active state."""
+    gate = asyncio.Event()
+
+    class Slow(IndexVectors):
+        async def activate(self, plan, batch):
+            gate.set()
+            await asyncio.sleep(30)
+
+    service, plan, record = index_case(tmp_path, Slow())
+    task = asyncio.create_task(service._run(plan, None, record))
+    await gate.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (await service.journal.get(OWNER, plan.file_id))["state"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_index_search_uses_fenced_retrieval(monkeypatch, tmp_path):
+    """search delegates to the retrieval fences instead of a missing adapter method."""
+    seen = []
+
+    class Retrieval:
+        def __init__(self, index):
+            seen.append(index)
+
+        @asynccontextmanager
+        async def operation(self, owner, query, *, top_k=5, file_ids=None):
+            yield {"hits": [], "content_trust": "untrusted"}, ()
+
+    monkeypatch.setattr(harness_index, "HarnessRetrievalService", Retrieval)
+    service, _, _ = index_case(tmp_path, IndexVectors())
+    assert await service.search(OWNER, "query") == {
+        "hits": [],
+        "content_trust": "untrusted",
+    }
+    await service.search(OWNER, "again")
+    assert seen == [service]
+
+    class Failing(Retrieval):
+        @asynccontextmanager
+        async def operation(self, owner, query, *, top_k=5, file_ids=None):
+            raise StoragePolicyError("retrieval_busy", 429)
+            yield
+
+    service._retrieval = Failing(service)
+    with pytest.raises(HarnessIndexError) as error:
+        await service.search(OWNER, "query")
+    assert (error.value.code, error.value.status) == ("retrieval_busy", 429)
+
+
+@pytest.mark.asyncio
+async def test_retrieval_skips_evicted_artifact_and_keeps_other_hits(tmp_path):
+    """A vector whose artifact was evicted is skipped; other fenced hits still return."""
+    service, _, _ = index_case(tmp_path, IndexVectors())
+    gone, kept = uuid4(), uuid4()
+    for file_id in (gone, kept):
+        await service.journal.put(
+            {
+                "key": f"{OWNER}:{file_id}",
+                "owner_id": str(OWNER),
+                "file_id": str(file_id),
+                "state": "active",
+                "source_sha256": "a" * 64,
+                "generation": "g1",
+            },
+        )
+
+    def source(owner, file_id):
+        if file_id == gone:
+            raise HarnessIndexError("file_not_found", 404)
+        return {"actual_sha256": "a" * 64}
+
+    service._source = source
+    service._make_view = lambda owner, row: {"chunks": [{"id": "c1", "text": "kept"}]}
+    retrieval = harness_index.HarnessRetrievalService.__new__(
+        harness_index.HarnessRetrievalService
+    )
+    retrieval.index, retrieval.closing = service, False
+    retrieval._admission = asyncio.Lock()
+
+    class Encoder:
+        async def encode(self, query):
+            return [0.0]
+
+    class Vectors:
+        async def search(self, owner, namespace, vector, *, top_k, file_ids):
+            return [
+                {
+                    "score": 0.9,
+                    "payload": {
+                        "file_id": str(file_id),
+                        "source_sha256": "a" * 64,
+                        "index_generation": "g1",
+                        "chunk_id": "c1",
+                    },
+                }
+                for file_id in (gone, kept)
+            ]
+
+    retrieval.encoder, retrieval.vectors = Encoder(), Vectors()
+    async with retrieval.operation(OWNER, "query") as (result, _):
+        assert [hit["file_id"] for hit in result["hits"]] == [str(kept)]
+
+    def broken(owner, file_id):
+        raise HarnessIndexError("index_source_too_large", 413)
+
+    service._source = broken
+    with pytest.raises(HarnessIndexError):
+        async with retrieval.operation(OWNER, "query"):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_real_artifact_view_passes_the_ingestion_contract(tmp_path):
+    """A real ArtifactStore upload produces a view plan_ingestion accepts (live regression).
+
+    The route passes the file id as a UUID; the view must still expose it as text and use the
+    access scope the contract recomputes from the source identity.
+    """
+    from src.application.services.ingestion_contract import plan_ingestion
+    from src.infrastructure.artifact_store import ArtifactStore
+
+    store = ArtifactStore(tmp_path / "state")
+    text = "# Bảo trì\n\nSao lưu Postgres lúc 02:30 mỗi đêm.\n" * 3
+    row = store.put(
+        OWNER, text.encode(), name="quy-trinh.md", kind="files", source="upload"
+    )
+    service = HarnessIndexService(
+        store,
+        tmp_path / "index",
+        selection=SELECTION,
+        encoder=IndexEncoder(),
+        vectors=IndexVectors(),
+        namespace_id=OWNER,
+    )
+    file_id = UUID(str(row["id"]))
+    source = service._source(OWNER, file_id)
+    view = service._make_view(OWNER, source)
+    assert view["file_id"] == str(file_id)
+    assert view["chunks"], "the markdown body must produce chunks"
+    plan = plan_ingestion(source, OWNER, OWNER, view, SELECTION)
+    assert plan.file_id == file_id and plan.points
+    with pytest.raises(HarnessIndexError) as error:
+        service._make_view(OWNER, dict(source, id="not-a-uuid"))
+    assert error.value.code == "index_input_invalid"

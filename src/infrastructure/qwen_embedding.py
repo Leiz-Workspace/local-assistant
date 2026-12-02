@@ -10,8 +10,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import signal
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,9 +25,52 @@ from src.application.services.ingestion_contract import validate_token_counts
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = ROOT / "scripts/qwen_ingestion_encoder.py"
+# The encoder and tokenizer workers load pinned artifacts only from this ignored cache.
+MODEL_CACHE = ROOT / "models/embedding"
 WORKER_MEMORY_BYTES = 8 * 1024**3
 # Keep a small margin so the launcher/interpreter can start without racing the limit.
 MIN_AVAILABLE_MEMORY_BYTES = WORKER_MEMORY_BYTES + 512 * 1024**2
+SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def model_artifact_paths(selection, cache=None):
+    """Return the pinned local artifact paths with their expected sizes, refusing unsafe names."""
+    cache = MODEL_CACHE if cache is None else Path(cache)
+    candidate = selection["candidate"]
+    identifier = candidate["id"]
+    if not isinstance(identifier, str) or not SAFE_NAME.fullmatch(identifier):
+        raise ValueError("qwen_artifact_name_invalid")
+    paths = []
+    for artifact in candidate["artifacts"]:
+        local, size = artifact["local"], artifact["bytes"]
+        if (
+            not isinstance(local, str)
+            or not SAFE_NAME.fullmatch(local)
+            or local in {".", ".."}
+            or type(size) is not int
+            or size < 1
+        ):
+            raise ValueError("qwen_artifact_name_invalid")
+        paths.append((cache / identifier / local, size))
+    if not paths:
+        raise ValueError("qwen_artifact_name_invalid")
+    return tuple(paths)
+
+
+def model_artifacts_present(selection, cache=None) -> bool:
+    """Cheaply check that every pinned artifact is a regular file of the approved size.
+
+    Digests are verified by the worker before loading; this startup check only avoids
+    reporting readiness when the weights are plainly absent or truncated.
+    """
+    try:
+        for path, size in model_artifact_paths(selection, cache):
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
 
 
 def available_memory_bytes() -> int:
