@@ -276,3 +276,24 @@ A future ADR is required for any of:
 - writes that modify existing data or external systems;
 - durable agent resume or sub-agents;
 - changing the budgets, approval semantics, registry effect classes or TPE-2 gates.
+
+---
+
+## 12. Amendment 2026-12-03: production O2 request shape
+
+Status: accepted as an implementation correction within this ADR. Budgets, approval semantics, effect classes and TPE-2 gates are unchanged.
+
+Three defects made the production O2 path unable to choose tools, independent of model quality:
+
+1. **Arguments could only be `{}`.** The response grammar declared `call.args` as a closed object with no properties, so grammar-constrained decoding could never emit a search query, URL or expression.
+2. **The user's request never reached CORE.** The action request appended the policy and the catalog as separate user messages. The whole-turn context composer keeps one user turn, so CORE saw only the catalog and picked tools by position (every case, including greetings, called the first four tools).
+3. **The policy asked for exploration.** "Choose a DIFFERENT tool after every completed action" pushed the model to keep calling tools.
+
+Corrections, all host-owned:
+
+- **Per-step grammar from the offered catalog.** Each offered tool is one `anyOf` variant with `tool` as a constant and `args` following a host-declared schema that mirrors that tool's validator (`tool_registry.ARGS_SCHEMAS`). The grammar is a decoding constraint only; `parse_action`, the offered-set check, repeat detection and every executor validator still run. `memory.remember` admits only `approved: false`: approval never comes from model arguments.
+- **One user turn.** `build_action_request` appends host blocks (completed-action trace, policy, catalog, skills) to the final user message, or adds exactly one host user turn after an assistant turn. The trace carries only tool, state and code; model arguments and observation text are never echoed inside a host block (they may carry text copied from untrusted results). At most the four latest observations are sent as untrusted evidence blocks, the composer's limit.
+- **Host follow-up graph.** After a built-in tool, the next step may call only its natural follow-ups (`agent_loop.FOLLOW_UPS`, e.g. `web.search → web.fetch`, `file.outline → file.read_range | file.grep`, `web.fetch → answer`) minus completed tools. A failed tool may be retried once with different arguments. Tools without an entry (MCP, skills) keep the remaining catalog. The graph only narrows the offered set; it never adds a tool, never executes one and never chooses for the model: the model still decides to call or to answer.
+- **Decision policy.** Answer directly for greetings, small talk and known facts; call `web.search` when the user explicitly asks to search; otherwise call a tool only for information the model cannot know; do only the requested steps, then answer; refuse write requests without calling tools.
+
+Measurement: `benchmarks/scripts/tpe2_production_o2.py` drives the real `ProductInference.action`, `AgentLoop` and `ToolRegistry` catalog against CORE with recorded fixtures (no network). Results and the activation decision are in `docs/TPE2_O2_RESULT.md`.
