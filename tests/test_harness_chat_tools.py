@@ -251,6 +251,7 @@ def test_status_reports_the_chat_tools(product_client, monkeypatch):
             time=True,
             calc=True,
             read=False,
+            kb=False,
             docx=False,
             xlsx=False,
             md=False,

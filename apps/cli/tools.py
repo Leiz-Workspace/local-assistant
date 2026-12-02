@@ -13,6 +13,7 @@ TOOL_SECONDS = {
     "search": 20,
     "fetch": 25,
     "read": 90,
+    "kb": 60,
     "docx": 240,
     "xlsx": 240,
     "edit-docx": 240,
@@ -27,7 +28,11 @@ CHAT_TOOL_SECONDS = {
     "convert": 100,
 }
 COMMAND = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]|$)")
-NEEDS_ARGUMENT = frozenset({"search", "fetch", "docx", "xlsx"})
+NEEDS_ARGUMENT = frozenset({"search", "fetch", "kb", "docx", "xlsx"})
+# Person-facing help for subcommands whose purpose the bare /name does not tell.
+TOOL_HELP = {
+    "kb": "chạy /kb: tra tài liệu đã index, tìm ngữ nghĩa trong tệp đã tải lên (RAG), trả đoạn trích [K1]",
+}
 ANSWER_SECONDS = 120
 SLACK_SECONDS = 15
 ARGUMENT_CHARS = 2048
@@ -126,7 +131,17 @@ def tool_notes(reply):
         notes.append(" · ".join(parts))
         result = record.get("result") if isinstance(record.get("result"), dict) else {}
         for source in result.get("sources") or []:
-            if isinstance(source, dict):
+            if isinstance(source, dict) and record.get("name") == "kb":
+                score = source.get("score")
+                score = (
+                    f" (điểm {score:.2f})"
+                    if isinstance(score, (int, float)) and not isinstance(score, bool)
+                    else ""
+                )
+                notes.append(
+                    f"  [{source.get('id')}] {source.get('name') or source.get('file_id')}{score}"
+                )
+            elif isinstance(source, dict):
                 notes.append(
                     f"  [{source.get('id')}] {source.get('title')} — {source.get('url')}"
                 )

@@ -27,6 +27,7 @@ from apps.cli.client import (
 from apps.cli.tools import (
     MAX_TOOL_ATTACHMENTS,
     NEEDS_ARGUMENT,
+    TOOL_HELP,
     TOOL_SECONDS,
     artifact_notes,
     chat_seconds,
@@ -243,7 +244,10 @@ def parser():
         "-o", "--output", type=Path, required=True, help="new file or existing folder"
     )
     for name in TOOL_SECONDS:
-        tool = sub.add_parser(name, help=f"run /{name} as one chat turn, like the web")
+        tool = sub.add_parser(
+            name,
+            help=TOOL_HELP.get(name, f"run /{name} as one chat turn, like the web"),
+        )
         tool.add_argument(
             "words",
             nargs="+" if name in NEEDS_ARGUMENT else "*",

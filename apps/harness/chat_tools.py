@@ -1,7 +1,7 @@
 """Run one explicit host tool named by a /command chat turn and frame its result as untrusted evidence (ADR-202 D8).
 
-A chat turn whose last user message starts with ``/search``, ``/fetch``, ``/time``, ``/calc`` or
-``/read`` runs that tool in this process while the caller holds the CORE admission, then makes
+A chat turn whose last user message starts with ``/search``, ``/fetch``, ``/time``, ``/calc``,
+``/read`` or ``/kb`` runs that tool in this process while the caller holds the CORE admission, then makes
 one model call with the result as evidence. The class A tools ``/docx``, ``/xlsx``, ``/md``,
 ``/csv`` and ``/convert`` (``document_tools``, ADR-202 D9) and ``/edit-docx`` (``docx_edit_tool``,
 ADR-202 D10) store a new artifact first; the four creation tools and ``/edit-docx`` get their
@@ -26,6 +26,7 @@ from apps.api.services.files import file_io
 from apps.harness import docx_edit_tool, document_tools
 from apps.harness.inference import sse
 from src.application.services import host_clock
+from src.application.services.harness_index import HarnessIndexError
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.web_fetch_policy import WebFetchError
 from src.application.services.web_search_policy import WebSearchError
@@ -61,6 +62,7 @@ TOOLS = {
     "time": ToolSpec("time", "R", 2, False),
     "calc": ToolSpec("calc", "R", 2, True),
     "read": ToolSpec("read", "R", 90, False),
+    "kb": ToolSpec("kb", "R", 60, True),
     "docx": ToolSpec("docx", "A", 240, True),
     "xlsx": ToolSpec("xlsx", "A", 240, True),
     "md": ToolSpec("md", "A", 240, True),
@@ -94,6 +96,10 @@ STATUS = {
     "read_range_invalid": 422,
     "read_empty": 422,
     "read_failed": 502,
+    "kb_unavailable": 503,
+    "kb_busy": 429,
+    "kb_query_invalid": 422,
+    "kb_failed": 502,
     "plan_unavailable": 503,
     "plan_invalid": 502,
     "plan_too_large": 413,
@@ -707,6 +713,60 @@ def stored_listing(store, owner):
 
 
 # ---------------------------------------------------------------------------------------------
+# /kb: semantic search over the owner's harness-indexed uploads.
+
+# HarnessIndexService.search codes mapped to the tool's finite codes; anything else is kb_failed.
+KB_CODES = {
+    "retrieval_busy": "kb_busy",
+    "retrieval_input_invalid": "kb_query_invalid",
+    "retrieval_not_ready": "kb_unavailable",
+    "retrieval_unavailable": "kb_unavailable",
+    "index_not_ready": "kb_unavailable",
+    # The shared query encoder and tokenizer are single-flight; a held slot is busy.
+    "ingestion_encoder_busy": "kb_busy",
+    "ingestion_token_busy": "kb_busy",
+    # Over the encoder's 512-token cap the question itself is too long.
+    "ingestion_token_limit": "kb_query_invalid",
+    "ingestion_limits_exceeded": "kb_query_invalid",
+    # Fail-closed memory and tokenizer guards mean search cannot run right now.
+    "ingestion_memory_unavailable": "kb_unavailable",
+    "ingestion_memory_preflight_failed": "kb_unavailable",
+    "ingestion_token_runtime_unavailable": "kb_unavailable",
+}
+
+
+def kb_ready(service):
+    """Report whether an index service is present and has every adapter it needs."""
+    try:
+        return service is not None and service.ready is True
+    except Exception:
+        return False
+
+
+def kb_query(argument):
+    """Return the stripped query, refusing an empty, over-long or control-bearing one."""
+    query = " ".join(argument.split())
+    if (
+        not query
+        or len(argument) > ARGUMENT_CHARS
+        or any(unicodedata.category(character) == "Cc" for character in argument)
+    ):
+        raise ToolFailure("tool_arguments_invalid")
+    return query
+
+
+def kb_file_name(store, owner, file_id):
+    """Return the owner's display name of one indexed upload, or its id when it cannot be read."""
+    if store is None:
+        return str(file_id)
+    try:
+        name = store.get(owner, UUID(str(file_id)), "files")["name"]
+    except Exception:
+        return str(file_id)
+    return name if isinstance(name, str) and name else str(file_id)
+
+
+# ---------------------------------------------------------------------------------------------
 
 
 class ChatTools:
@@ -732,6 +792,7 @@ class ChatTools:
             time=True,
             calc=True,
             read=store is not None and sandbox_ready(),
+            kb=kb_ready(getattr(self.app.state, "index_service", None)),
         )
         service = getattr(self.app.state, "product_harness", None)
         planner = hasattr(getattr(service, "inference", None), "plan")
@@ -1016,6 +1077,44 @@ class ChatTools:
             last=shown[-1],
             total=document["total"],
         )
+        return "\n".join(lines), result, []
+
+    async def tool_kb(self, owner, call, run_id):
+        """Search the owner's indexed uploads and frame the cited excerpts as untrusted evidence."""
+        service = getattr(self.app.state, "index_service", None)
+        if not kb_ready(service):
+            raise ToolFailure("kb_unavailable")
+        query = kb_query(call.argument)
+        try:
+            payload = await service.search(owner, query)
+        except HarnessIndexError as error:
+            raise ToolFailure(KB_CODES.get(error.code, "kb_failed")) from None
+        hits = payload.get("hits") if isinstance(payload, dict) else None
+        if not isinstance(hits, list):
+            raise ToolFailure("kb_failed")
+        store = getattr(self.app.state, "artifact_store", None)
+        lines = [
+            "Đoạn trích host tìm qua /kb trong các tệp chủ sở hữu đã tải lên và index, "
+            f"truy vấn: {query}",
+            "Nội dung lấy từ tệp do người dùng tải lên. " + UNTRUSTED,
+            "Khi dùng thông tin, trích dẫn mã nguồn như [K1] kèm tên tệp.",
+        ]
+        if not hits:
+            lines.append("\nKhông có đoạn trích phù hợp.")
+        sources = []
+        for index, hit in enumerate(hits, 1):
+            name = kb_file_name(store, owner, hit["file_id"])
+            score = float(hit["score"])
+            lines.append(f"\n[K{index}] {name} (điểm {score:.2f})\n{hit['text']}")
+            sources.append(
+                dict(
+                    id=f"K{index}",
+                    file_id=str(hit["file_id"]),
+                    name=name,
+                    score=round(score, 4),
+                )
+            )
+        result = dict(query=query, count=len(hits), sources=sources)
         return "\n".join(lines), result, []
 
     async def tool_docx(self, owner, call, run_id):

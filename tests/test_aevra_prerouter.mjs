@@ -9,7 +9,7 @@ const route = (text, options = {}) => suggestTools(text, { available: ALL, ...op
 const tools = (text, options) => route(text, options).suggestions.map((item) => item.tool);
 
 test("the rule vocabulary matches route_hints.py in evaluation order", () => {
-  assert.deepEqual(ROUTE_RULES, ["url", "attachment_edit", "create_word", "create_excel", "date_question", "search_keyword"]);
+  assert.deepEqual(ROUTE_RULES, ["url", "attachment_edit", "create_word", "create_excel", "date_question", "kb_documents", "search_keyword"]);
   assert.ok(Object.isFrozen(ROUTE_RULES));
 });
 
@@ -55,6 +55,33 @@ test("an attached .docx plus an edit word suggests /edit-docx; without a docx no
   assert.deepEqual(tools("sửa lỗi chính tả", { attachments: [{ name: "a.pdf" }] }), []);
   assert.deepEqual(tools("sửa lỗi chính tả"), []);
   assert.deepEqual(tools("xem tệp này", { attachments: ["a.docx"] }), []);
+});
+
+test("a question about uploaded documents suggests /kb only when the server runs it", () => {
+  for (const text of ["Trong tài liệu đã tải lên, điều khoản phạt là gì?", "hợp đồng nói gì trong tệp?", "tài liệu tôi đã tải lên nói gì về bảo hành", "what do my uploaded documents say about refunds"]) {
+    const result = route(text);
+    assert.ok(result.rules.includes("kb_documents"), text);
+    assert.deepEqual(result.suggestions.filter((item) => item.tool === "kb").map((item) => item.label), ["/kb: tra tài liệu đã index"], text);
+  }
+  assert.deepEqual(route("trong tệp có gì?").suggestions, [{ tool: "kb", rule: "kb_documents", command: "/kb trong tệp có gì?", label: "/kb: tra tài liệu đã index" }]);
+  // A multi-line draft keeps the question below the one-line query.
+  assert.equal(route("trong tài liệu\nđiều 5 nói gì").suggestions[0].command, "/kb trong tài liệu điều 5 nói gì\ntrong tài liệu\nđiều 5 nói gì");
+  // Not offered when the server has no ready index; the rule still counts.
+  const off = suggestTools("trong tệp có gì?", { available: new Set(["search"]) });
+  assert.deepEqual(off, { rules: ["kb_documents"], suggestions: [] });
+  // An attachment is already this turn's evidence, so no /kb chip.
+  assert.deepEqual(tools("trong tệp có gì?", { attachments: [{ name: "a.pdf" }] }), []);
+  for (const text of ["tệp này nặng bao nhiêu", "tài liệu hướng dẫn cài đặt", "tròng tệp"]) assert.deepEqual(tools(text), [], text);
+});
+
+test("a search-worded question about my own documents goes to /kb, not web search", () => {
+  const text = "tìm trong tài liệu đã tải lên giá hợp đồng";
+  const result = route(text);
+  assert.equal(result.suggestions[0].tool, "kb", text);
+  assert.ok(!result.suggestions.some((item) => item.tool === "search"), text);
+  // Without a ready index the web search chip is still offered.
+  const off = suggestTools(text, { available: new Set(["search"]) });
+  assert.deepEqual(off.suggestions.map((item) => item.tool), ["search"]);
 });
 
 test("creating a Word or Excel file suggests /docx or /xlsx", () => {
