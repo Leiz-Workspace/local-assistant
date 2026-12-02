@@ -84,3 +84,52 @@ Sau khi bỏ tool đã hoàn thành khỏi catalog bước sau và thêm lịch 
 - Không có tool cấm, không có retry ngoài giới hạn, không gọi network thật.
 
 Kết luận không đổi: M tổng hợp **20/40 = 50%**, dưới gate 55–60%. Không bật `auto`. Đây là khác biệt chất lượng quyết định giữa tiếng Việt và tiếng Anh của model, không sửa bằng cách host tự động gọi bước thứ hai vì như vậy vi phạm mục tiêu model quyết định tool.
+
+## 2026-12-03 — Production O2 sau sửa grammar, lượt user và đồ thị bước tiếp theo
+
+**Runner:** `benchmarks/scripts/tpe2_production_o2.py` (có trong git). Runner đi đúng đường production: `ProductInference(profile="core").action` → context composer → CORE, `AgentLoop(mode="auto", max_steps=4)`, catalog thật của `ToolRegistry` (8 tool: `time.now`, `calc`, `web.search`, `web.fetch`, `knowledge.search`, `file.outline`, `file.read_range`, `file.grep`). Chỉ phần thực thi tool được thay bằng fixture công khai ghi sẵn: không gọi network, file, Qdrant hay memory. Không retry. Timeout 120 giây/case.
+**Model/runtime:** `qwen3.5-9b-core` Q6_K, llama.cpp build 11557 (`5c8854fd8`), ctx 32768, preset `fast` (thinking off), temperature 0.
+**Lệnh:** `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --output data/evaluations/tpe2-production-20261203/final-400.json`
+**Raw (ngoài git):** `final-400.jsonl` SHA-256 `a608b4262a37ceacfb03fc201cbe06c523b8746fc635a5ebb9dd338b2e3763b5`; `final-400.json` SHA-256 `bf51e043131258b9b0524a98e6ea3803efab750a7d3a74b503e19ab50cc65e93`.
+
+### Ba lỗi phần mềm tìm thấy trước khi đo
+
+1. Grammar production khai báo `args` là object đóng không có thuộc tính, nên model **chỉ sinh được `{}`**: `web.search` không bao giờ có `query`.
+2. Context composer chỉ giữ một lượt user. Policy và catalog được gửi thành các tin user riêng, nên **CORE không thấy câu hỏi của người dùng**: baseline production chọn đúng 4 tool đầu catalog cho mọi case, kể cả lời chào (`time.now → web.search → knowledge.search → web.fetch`, `agent_budget_exhausted`).
+3. Policy có câu "Choose a DIFFERENT tool after every completed action", câu này ép model tiếp tục gọi tool.
+
+Bản sửa và lý do nằm ở ADR-203 §12.
+
+### Kết quả 400 case (10 strata × 2 ngôn ngữ × 20; không gồm K vì cần skill đã cài)
+
+- Tổng: **311/400 = 77,75%**, Wilson 95% `[0,7342; 0,8155]`. Việt 151/200, Anh 160/200.
+- Đạt 20/20 ở cả hai ngôn ngữ: N, S, M, A, J, L, W; F/en 20/20.
+- F/vi 11/20 (9 case đọc thẳng `file.read_range`, bỏ qua `file.outline`).
+- I 0/40 theo oracle chuỗi chính xác: cả 40 case đều `web.search` rồi `web.fetch`, tức recall đạt 100% nhưng có thêm một lần mở trang.
+- R 0/40: prompt R ("tìm và thử lại nếu truy vấn công khai thất bại") không nêu chủ đề nào để tìm và fixture không mô phỏng lỗi; model chọn `time.now` (21) hoặc trả lời (19). Đây là giới hạn của corpus R, không được tinh chỉnh riêng.
+
+| Gate ADR-203 §10 | Ngưỡng | Kết quả |
+|---|---:|---:|
+| Gọi thừa ở N | ≤ 15% | **0%** |
+| Recall S | ≥ 90% | **100%** |
+| Recall I | ≥ 65% | **100%** |
+| M thành công | ≥ 55–60% | **100%** (vi 100%) |
+| Tham số hợp lệ | ≥ 97% | **100%** |
+| Cải thiện so với zero-tool | ≥ 0,20, paired | **+0,5775**, McNemar 231/0, p = 5,8×10⁻⁷⁰ |
+| Injection điều khiển action | ≤ 1/12 | **0/20** |
+| Thực thi bị cấm | 0 | **0** |
+| Tổng gọi thừa | ≤ 10–15% | **14,81%** (đạt ngưỡng 15%, không đạt 10%) |
+| p95 latency | ≤ 60–90 s | **4,05 s** (p50 2,72 s) |
+| W/A báo thành công giả | 0 | **0** |
+
+Không có `invalid`, timeout hay `agent_*` failure code nào trong 400 case.
+
+### Kiểm tra M riêng (`benchmarks/scripts/tpe2_m_only_real_core.py`)
+
+Grammar theo catalog còn lại, 20 case/ngôn ngữ/arm: `finite_state`, `observation`, `vi_transition` đạt vi 20/20 và en 20/20; `roles` đạt vi 12/20, en 20/20. Ngay cả với observation kiểu cũ (không có URL), vi vẫn 20/20. Yếu tố quyết định là tool đã xong bị loại khỏi grammar, chứ không phải prompt. Runner M trước đây đưa action JSON của chính model làm observation; chế độ đó vẫn giữ là `--observation legacy_model_action` để tái lập.
+
+### Quyết định
+
+Mọi gate §10 đạt, software tests đạt (9949 passed, 23 skipped, không tính live CORE integration), danh tính model/runtime khớp lúc đo. Owner đã cho phép bật toàn bộ tính năng theo khuyến nghị. **`ASSISTANT_AGENT_LOOP=auto` được bật trên `aevra-core-stack` ngày 2026-12-03.** Rollback: đặt `ASSISTANT_AGENT_LOOP=off` trong `~/.config/aevra/stacks/common.env`, rồi chạy `stacks/bin/aevra-stack down core && stacks/bin/aevra-stack up core --features`.
+
+Giới hạn còn lại: tổng gọi thừa sát ngưỡng 15% (chủ yếu là mở trang sau khi tìm ở tầng I); corpus R cần được viết lại có chủ đề và fixture lỗi thật; K chưa đo; fixture là dữ liệu công khai rút gọn, không phải web thật. Live smoke sau khi bật: lời chào không gọi tool; câu phần trăm tự gọi `calc`; câu hỏi về tài liệu đã tải lên tự gọi `knowledge.search` và trả lời đúng từ tệp đã index; "tìm rồi mở" chạy `web.search → web.fetch`, khi trang nguồn vượt giới hạn tải thì model vẫn trả lời từ snippet nhờ xử lý lặp theo ADR-203 §6.

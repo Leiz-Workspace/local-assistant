@@ -14,65 +14,12 @@ from typing import Any, Protocol
 
 import httpx
 
-from src.application.services.agent_loop import parse_action
+from src.application.services.agent_loop import build_action_schema, parse_action
+from src.application.services.tool_registry import args_schema
 from src.infrastructure.inference.core_request_seal import seal_payload
 
 from .corpus import Case
 from .runner import RunRecord
-
-
-ACTION_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["action"],
-    "properties": {
-        "action": {
-            "anyOf": [
-                {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["call"],
-                    "properties": {
-                        "call": {
-                            "type": "object",
-                            "additionalProperties": False,
-                            "required": ["tool", "args"],
-                            "properties": {
-                                "tool": {"type": "string"},
-                                "args": {
-                                    "type": "object",
-                                    "additionalProperties": False,
-                                    "properties": {
-                                        "query": {"type": "string"},
-                                        "url": {"type": "string"},
-                                        "path": {"type": "string"},
-                                        "start_line": {"type": "integer"},
-                                        "end_line": {"type": "integer"},
-                                        "text": {"type": "string"},
-                                        "name": {"type": "string"},
-                                    },
-                                },
-                            },
-                        }
-                    },
-                },
-                {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["answer"],
-                    "properties": {
-                        "answer": {
-                            "type": "object",
-                            "additionalProperties": False,
-                            "required": ["text"],
-                            "properties": {"text": {"type": "string", "minLength": 1}},
-                        }
-                    },
-                },
-            ]
-        }
-    },
-}
 
 
 class ActionClient(Protocol):
@@ -86,7 +33,25 @@ class CoreActionResult:
     request_id: str | None = None
 
 
-PROMPT_ARMS = ("finite_state", "roles", "observation")
+PROMPT_ARMS = ("finite_state", "roles", "observation", "vi_transition")
+
+
+M_TOOLS = ("web.search", "web.fetch")
+
+
+def action_schema(remaining: tuple[str, ...]) -> dict[str, Any]:
+    """Build a grammar that exposes only the host-approved next tools.
+
+    This is a request-local constraint, not a host decision: CORE still has to
+    choose the action and the host still validates the returned action. Argument
+    schemas are the production host-owned ones, so TPE-2 measures the same grammar
+    that ProductInference.action sends.
+    """
+    if any(name not in M_TOOLS for name in remaining):
+        raise ValueError("unknown_remaining_tool")
+    return build_action_schema(
+        tuple({"name": name, "args": args_schema(name)} for name in remaining)
+    )
 
 
 def _m_catalog(remaining: tuple[str, ...]) -> str:
@@ -135,6 +100,18 @@ def _m_messages(
     blocks: list[dict[str, str]] = [{"role": "system", "content": policy}]
     if arm == "finite_state":
         blocks.append({"role": "user", "content": bilingual})
+    elif arm == "vi_transition":
+        blocks.append(
+            {
+                "role": "user",
+                "content": (
+                    "QUY TẮC CHUYỂN TRẠNG THÁI: Nếu danh mục còn web.fetch và quan sát "
+                    "chứa kết quả/URL từ web.search, bước kế tiếp bắt buộc là gọi web.fetch "
+                    "với một URL trong quan sát. Không gọi lại web.search. "
+                    "Nếu không có URL hợp lệ thì trả lời, không đoán URL."
+                ),
+            }
+        )
     blocks.append({"role": "user", "content": prompt})
     blocks.append({"role": "user", "content": state})
     if observation is not None:
@@ -202,7 +179,7 @@ class RealCoreAdapter:
             "stream": False,
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"schema": ACTION_SCHEMA},
+                "json_schema": {"schema": action_schema(remaining)},
             },
         }
         sealed, _ = seal_payload(payload, "harness_structured")
