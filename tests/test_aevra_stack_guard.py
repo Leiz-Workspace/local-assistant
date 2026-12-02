@@ -1884,6 +1884,10 @@ FEATURE_CASES = [
         ["code=feature_requires feature=workspace_diagnose requires=workspace"],
     ),
     (
+        ["ASSISTANT_PLANNING_ENABLED=1"],
+        ["code=feature_requires feature=planning requires=workspace"],
+    ),
+    (
         ["ASSISTANT_PATCH_ENABLED=1"],
         [
             "code=feature_needs_ui_approval feature=patch",
@@ -2222,6 +2226,130 @@ def test_workspace_without_config_file_is_refused(layout):
     assert feature_lines(layout) == ["code=workspace_config_missing"]
 
 
+def planning_common(layout, tmp_path):
+    config = private_file(tmp_path / "workspaces.json", b"{}")
+    set_common(
+        layout,
+        "ASSISTANT_WORKSPACE_ENABLED=1",
+        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
+        "ASSISTANT_PLANNING_ENABLED=1",
+    )
+
+
+def test_only_planning_declares_the_harness_state_requirement():
+    """Planning keeps signed checkpoints under the harness state dir that app_env always sets."""
+    assert {f.name for f in guard.FEATURES if f.harness_state} == {"planning"}
+    assert guard.locked_key("ASSISTANT_HARNESS_STATE_DIR")
+
+
+def test_planning_reaches_the_app_with_the_stack_harness_state_dir(layout, tmp_path):
+    planning_common(layout, tmp_path)
+    code, host = run(layout, "up", "core", "--features")
+    assert code == guard.EXIT_OK
+    env = app_env(host)
+    harness = layout["state"] / "aevra-core-stack/harness"
+    assert env["ASSISTANT_PLANNING_ENABLED"] == "1"
+    assert env["ASSISTANT_HARNESS_STATE_DIR"] == str(harness)
+    assert harness.is_dir() and harness.stat().st_mode & 0o777 == 0o700
+
+
+def test_common_env_cannot_redirect_the_harness_state_dir(layout, tmp_path, caplog):
+    planning_common(layout, tmp_path)
+    with layout["common"].open("a") as stream:
+        stream.write(f"ASSISTANT_HARNESS_STATE_DIR={tmp_path / 'elsewhere'}\n")
+    code, _ = run(layout, "preflight", "core", "--features")
+    assert code == guard.EXIT_REFUSED
+    assert "code=common_env_locked_key key=ASSISTANT_HARNESS_STATE_DIR" in caplog.text
+
+
+def make_harness(layout, mode=0o700, plans=None):
+    harness = layout["state"] / "aevra-core-stack/harness"
+    harness.mkdir(parents=True, mode=0o700)
+    harness.chmod(mode)
+    if plans is not None:
+        (harness / "plans").mkdir(mode=0o700)
+        (harness / "plans").chmod(plans)
+    return harness
+
+
+@pytest.mark.parametrize(
+    ("mode", "plans", "expected"),
+    [
+        (None, None, []),
+        (0o700, None, []),
+        (0o700, 0o700, []),
+        (0o750, None, ["code=harness_state_permissions"]),
+        (0o755, 0o700, ["code=harness_state_permissions"]),
+        (0o500, None, ["code=harness_state_permissions"]),
+        (0o700, 0o750, ["code=plan_state_permissions"]),
+        (0o700, 0o707, ["code=plan_state_permissions"]),
+    ],
+)
+def test_planning_needs_a_private_harness_state_dir(
+    layout, tmp_path, mode, plans, expected
+):
+    planning_common(layout, tmp_path)
+    if mode is not None:
+        make_harness(layout, mode, plans)
+    try:
+        assert feature_lines(layout) == expected
+    finally:
+        if mode is not None:
+            (layout["state"] / "aevra-core-stack/harness").chmod(0o700)
+
+
+def test_symlinked_harness_or_plans_dir_is_refused(layout, tmp_path):
+    planning_common(layout, tmp_path)
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    stack = layout["state"] / "aevra-core-stack"
+    stack.mkdir(parents=True, mode=0o700)
+    (stack / "harness").symlink_to(real)
+    assert feature_lines(layout) == ["code=harness_state_permissions"]
+    (stack / "harness").unlink()
+    harness = make_harness(layout)
+    (harness / "plans").symlink_to(real)
+    assert feature_lines(layout) == ["code=plan_state_permissions"]
+    (harness / "plans").unlink()
+    (harness / "plans").write_text("not a directory")
+    assert feature_lines(layout) == ["code=plan_state_permissions"]
+
+
+@pytest.mark.parametrize("kind", ["private", "group_readable", "symlink", "directory"])
+def test_planning_checks_the_checkpoint_signing_key(layout, tmp_path, kind):
+    """The checkpoint store refuses a non-private key, so the guard refuses it first."""
+    planning_common(layout, tmp_path)
+    harness = make_harness(layout, 0o700, 0o700)
+    key = harness / "plans" / "signing.key"
+    if kind == "private":
+        key.write_bytes(b"k" * 32)
+        key.chmod(0o600)
+    elif kind == "group_readable":
+        key.write_bytes(b"k" * 32)
+        key.chmod(0o640)
+    elif kind == "symlink":
+        target = tmp_path / "elsewhere.key"
+        target.write_bytes(b"k" * 32)
+        target.chmod(0o600)
+        key.symlink_to(target)
+    else:
+        key.mkdir(mode=0o700)
+    expected = [] if kind == "private" else ["code=plan_state_permissions"]
+    assert feature_lines(layout) == expected
+
+
+def test_harness_state_is_not_checked_when_planning_is_off(layout, tmp_path):
+    config = private_file(tmp_path / "workspaces.json", b"{}")
+    set_common(
+        layout,
+        "ASSISTANT_WORKSPACE_ENABLED=1",
+        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
+    )
+    make_harness(layout, 0o750)
+    assert feature_lines(layout) == []
+    (layout["state"] / "aevra-core-stack/harness").chmod(0o700)
+
+
 def test_core_only_features_warn_on_unrestricted_without_refusing(
     layout, tmp_path, caplog
 ):
@@ -2283,8 +2411,12 @@ def test_features_flag_is_accepted_only_by_up_and_preflight(layout):
 
 def test_feature_table_covers_every_flag_the_app_reads():
     """Every ASSISTANT_*_ENABLED flag in apps/api/storage is a guard feature, read the same way."""
-    sources = "".join(
-        path.read_text() for path in sorted((ROOT / "apps/api/storage").glob("*.py"))
+    sources = (
+        "".join(
+            path.read_text()
+            for path in sorted((ROOT / "apps/api/storage").glob("*.py"))
+        )
+        + (ROOT / "apps/harness/main.py").read_text()
     )
     flags = set(re.findall(r'"(ASSISTANT_[A-Z_]+_ENABLED)", "0"\) != "1"', sources))
     flags |= set(re.findall(r'"(ASSISTANT_[A-Z_]+_ENABLED)", "0"\) == "1"', sources))

@@ -148,3 +148,99 @@ def test_private_read_rejects_untrusted_inode_or_ambiguous_json(
         target.chmod(0o644 if fault == "permissions" else 0o600)
     with pytest.raises((WorkspaceAccessError, OSError)):
         decode_record(root.read(root.fd, "record.json"))
+
+
+def plan_state(owner, workspace, *, status="ready", next_step=0, attempts=0):
+    """Build a valid signed-plan metadata state without arguments, outputs or grants."""
+    return dict(
+        owner_id=str(owner),
+        workspace_id=str(workspace),
+        profile="core",
+        plan_sha256="a" * 64,
+        catalog_sha256="b" * 64,
+        created_at=100.0,
+        observed_at=100.0,
+        expires_at=220.0,
+        next_step=next_step,
+        attempts=attempts,
+        step_attempts=[attempts],
+        output_bytes=0,
+        outputs=[] if not next_step else [dict(step_id="one", sha256="c" * 64)],
+        status=status,
+    )
+
+
+def test_plan_checkpoints_survive_harness_restart_beside_history(tmp_path):
+    """The history allowlist keeps plans/ so a restarted harness reopens the signed chain."""
+    from src.infrastructure.harness_history import (
+        STORE_DIRECTORIES,
+        HarnessHistoryStore,
+    )
+    from src.infrastructure.plan_checkpoints import PlanCheckpointStore
+
+    assert "plans" in STORE_DIRECTORIES
+    history_dir = tmp_path / "harness"
+    owner, workspace, run_id = uuid4(), uuid4(), uuid4()
+    history = HarnessHistoryStore(history_dir)
+    plans = PlanCheckpointStore(history_dir / "plans")
+    with plans.lock(run_id):
+        first = plans.append(run_id, plan_state(owner, workspace), None)
+        second = plans.append(
+            run_id,
+            plan_state(owner, workspace, status="inflight", attempts=1),
+            first,
+        )
+        latest = plans.append(
+            run_id,
+            plan_state(owner, workspace, status="complete", next_step=1, attempts=1),
+            second,
+        )
+    plans.close()
+    history.close()
+
+    reopened_history = HarnessHistoryStore(history_dir)
+    reopened = PlanCheckpointStore(history_dir / "plans")
+    state, reference = reopened.latest(run_id)
+    assert reference == latest
+    assert state["status"] == "complete" and state["owner_id"] == str(owner)
+    assert reopened.latest(uuid4()) == (None, None)
+    reopened.close()
+    reopened_history.close()
+
+
+def test_tampered_plan_checkpoint_is_not_recovered(tmp_path):
+    from src.application.ports.plan_checkpoint import CheckpointError
+    from src.infrastructure.plan_checkpoints import PlanCheckpointStore
+
+    root = tmp_path / "harness"
+    root.mkdir(mode=0o700)
+    owner, workspace, run_id = uuid4(), uuid4(), uuid4()
+    store = PlanCheckpointStore(root / "plans")
+    with store.lock(run_id):
+        store.append(run_id, plan_state(owner, workspace), None)
+    store.close()
+    record = root / "plans" / f"{run_id}.01.json"
+    record.write_bytes(
+        record.read_bytes().replace(str(owner).encode(), str(uuid4()).encode())
+    )
+    reopened = PlanCheckpointStore(root / "plans")
+    with pytest.raises(CheckpointError, match="invalid"):
+        reopened.latest(run_id)
+    reopened.close()
+
+
+def test_symlinked_plans_directory_is_refused_by_history_and_store(tmp_path):
+    from src.application.ports.plan_checkpoint import CheckpointError
+    from src.infrastructure.harness_history import HarnessHistoryStore, HistoryError
+    from src.infrastructure.plan_checkpoints import PlanCheckpointStore
+
+    root = tmp_path / "harness"
+    root.mkdir(mode=0o700)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    (root / "plans").symlink_to(elsewhere)
+    with pytest.raises(CheckpointError, match="unavailable"):
+        PlanCheckpointStore(root / "plans")
+    with pytest.raises(HistoryError, match="history_unavailable"):
+        HarnessHistoryStore(root)
+    assert list(elsewhere.iterdir()) == []

@@ -115,9 +115,14 @@ def compose(
                     and getattr(app.state, "workspace_service", None) is not None
                     else None
                 )
-                # Phase 5 is opt-in and remains disabled when either trusted prerequisite is absent.
+                # Phase 5 is explicitly opt-in and remains disabled when either trusted prerequisite is absent.
                 workspace = getattr(app.state, "workspace_service", None)
-                if history_dir is None:
+                planning_enabled = (
+                    os.environ.get("ASSISTANT_PLANNING_ENABLED", "0") == "1"
+                )
+                if not planning_enabled:
+                    app.state.planning_reason = "planning_disabled"
+                elif history_dir is None:
                     app.state.planning_reason = "checkpoint_unavailable"
                 elif workspace is None:
                     app.state.planning_reason = "workspace_unavailable"
@@ -126,18 +131,30 @@ def compose(
                         plan_store = PlanCheckpointStore(
                             os.path.join(history_dir, "plans")
                         )
+                        # Write steps need the process-local approval store; without it they are refused.
                         plan_managers = {
                             (spec.owner_id, spec.workspace_id): PlanManager(
                                 spec.owner_id,
                                 spec.workspace_id,
                                 store=plan_store,
                                 catalog=workspace.catalog,
-                                approval=None,
+                                approval=app.state.approval_store,
+                                admission=getattr(workspace, "admission", None),
                             )
                             for spec in workspace.catalog.specifications
                         }
-                        app.state.plan_managers = plan_managers
-                        app.state.planning_reason = "enabled"
+                        if plan_managers:
+                            app.state.plan_managers = plan_managers
+                            app.state.planning_reason = "enabled"
+                        else:
+                            plan_store.close()
+                            plan_store = None
+                            app.state.planning_reason = "workspace_unavailable"
+                        LOGGER.info(
+                            "product_plan_managers count=%d approval=%s",
+                            len(plan_managers),
+                            app.state.approval_store is not None,
+                        )
                     except (CheckpointError, OSError, TypeError, ValueError):
                         LOGGER.error(
                             "product_plan_disabled reason=checkpoint_unavailable"
