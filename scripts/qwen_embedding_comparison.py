@@ -7,12 +7,14 @@ import logging
 import os
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -27,6 +29,69 @@ from scripts.qwen_embedding_evaluation import (
 
 logger = logging.getLogger(__name__)
 WORKER = ROOT / "scripts/qwen_embedding_worker.py"
+SYSTEMD_SCOPE_ENV = "QWEN_EMBEDDING_SYSTEMD_SCOPE"
+SYSTEMD_MEMORY_MAX = "8G"
+SYSTEMD_MEMORY_SWAP_MAX = "0"
+SYSTEMD_TASKS_MAX = "128"
+
+
+def systemd_scope_enabled():
+    """Opt into a user-manager scope; the default remains the existing RLIMIT-only worker."""
+    return os.environ.get(SYSTEMD_SCOPE_ENV) == "1"
+
+
+def systemd_scope_command(command):
+    """Build a secret-free transient user scope with explicit cgroup resource ceilings."""
+    executable = shutil.which("systemd-run")
+    if executable is None:
+        raise ValueError("embedding_systemd_user_manager_unavailable")
+    return [
+        executable,
+        "--user",
+        "--scope",
+        "--wait",
+        "--collect",
+        "--property=MemoryAccounting=yes",
+        f"--property=MemoryMax={SYSTEMD_MEMORY_MAX}",
+        f"--property=MemorySwapMax={SYSTEMD_MEMORY_SWAP_MAX}",
+        f"--property=TasksMax={SYSTEMD_TASKS_MAX}",
+        "--",
+        *command,
+    ]
+
+
+def _terminate_process_group(process):
+    """Terminate and reap the owned launcher group on timeout or cancellation."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        process.wait()
+
+
+def _run_systemd_scope(command, env):
+    """Run one scope and fail closed when the user manager cannot create it."""
+    process = subprocess.Popen(
+        systemd_scope_command(command),
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, _ = process.communicate(timeout=600)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        _terminate_process_group(process)
+        raise ValueError("comparison_worker_failed")
+    if process.returncode != 0:
+        raise ValueError("embedding_systemd_scope_failed")
+    return stdout
 
 
 def measure_one(candidate):
@@ -215,15 +280,21 @@ def run_one(candidate):
         UV_CACHE_DIR=str(Path.home() / ".cache/uv"),
     )
     try:
-        result = subprocess.run(
-            comparison_command(candidate),
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
-        )
+        command = comparison_command(candidate)
+        if systemd_scope_enabled():
+            stdout = _run_systemd_scope(command, env)
+            result = SimpleNamespace(returncode=0, stdout=stdout)
+        else:
+            result = subprocess.run(
+                command,
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+                start_new_session=True,
+            )
         if result.returncode or len(result.stdout) > 256 * 1024:
             raise ValueError("comparison_worker_failed")
         payload = json.loads(result.stdout)
@@ -234,7 +305,12 @@ def run_one(candidate):
         ):
             raise ValueError("comparison_worker_identity_invalid")
         return payload
-    except (ValueError, OSError, subprocess.TimeoutExpired):
+    except ValueError as error:
+        logger.error("embedding_comparison_worker_failed candidate=%s", candidate)
+        if str(error).startswith("embedding_systemd_"):
+            return dict(candidate=candidate, error=str(error))
+        return dict(candidate=candidate, error="comparison_worker_failed")
+    except (OSError, subprocess.TimeoutExpired):
         logger.error("embedding_comparison_worker_failed candidate=%s", candidate)
         return dict(candidate=candidate, error="comparison_worker_failed")
 
