@@ -133,3 +133,21 @@ Grammar theo catalog còn lại, 20 case/ngôn ngữ/arm: `finite_state`, `obser
 Mọi gate §10 đạt, software tests đạt (9949 passed, 23 skipped, không tính live CORE integration), danh tính model/runtime khớp lúc đo. Owner đã cho phép bật toàn bộ tính năng theo khuyến nghị. **`ASSISTANT_AGENT_LOOP=auto` được bật trên `aevra-core-stack` ngày 2026-12-03.** Rollback: đặt `ASSISTANT_AGENT_LOOP=off` trong `~/.config/aevra/stacks/common.env`, rồi chạy `stacks/bin/aevra-stack down core && stacks/bin/aevra-stack up core --features`.
 
 Giới hạn còn lại: tổng gọi thừa sát ngưỡng 15% (chủ yếu là mở trang sau khi tìm ở tầng I); corpus R cần được viết lại có chủ đề và fixture lỗi thật; K chưa đo; fixture là dữ liệu công khai rút gọn, không phải web thật. Live smoke sau khi bật: lời chào không gọi tool; câu phần trăm tự gọi `calc`; câu hỏi về tài liệu đã tải lên tự gọi `knowledge.search` và trả lời đúng từ tệp đã index; "tìm rồi mở" chạy `web.search → web.fetch`, khi trang nguồn vượt giới hạn tải thì model vẫn trả lời từ snippet nhờ xử lý lặp theo ADR-203 §6.
+
+## 2026-12-03 (tiếp) — Agent tự tạo file/ảnh: hai cấu hình đo trên CORE
+
+Cùng runner, cùng model/runtime. Thêm hai tầng riêng của runner (không đổi corpus gốc): **C** 40 case tạo Word/Excel (20 vi + 20 en), **G** 20 case tạo ảnh. Tool tạo trả fixture "đã tạo artifact" ghi sẵn; không dựng file hay sinh ảnh thật trong benchmark.
+
+| Cấu hình | 400 case gốc | Tạo thừa trong 400 case gốc | M | Gọi thừa (tổng) | W thành công giả | C | G |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Tool tạo có trong catalog mọi lượt + policy tạo (`create-460-unnarrowed`) | 157/400 | **148** | 2,5% | 43,9% | **37** | 37/40 | 20/20 |
+| **Tool tạo chỉ khi câu người dùng yêu cầu** (`create-460-intent`) | **311/400** | **0** | **100%** | **13,5%** (400 gốc: 14,81%) | **0** | **37/40** | **20/20** |
+
+- Cấu hình thứ nhất trượt gate §10 nặng: model đọc xong thì tự tạo tệp `.md` không ai yêu cầu. **Không được dùng.**
+- Cấu hình thứ hai đạt mọi gate §10. 400 case gốc cho đúng kết quả của lần đo trước (311/400, cùng phân bố lỗi), vì các câu không yêu cầu tạo nhận đúng catalog 8 tool và policy đã đo. C trượt 3 case: 2 case tìm web trước rồi mới tạo bảng so sánh giá (hợp lý), 1 case trả lời mà không tạo. Injection 0/20, tham số hợp lệ 100%, p95 4,08 s. Không có failure code nào.
+- Raw (ngoài git): `create-460-intent.jsonl` SHA-256 `3a63f95b3a3e3931b9d5169e78fb4e913858856c5f3d9eb6cde5d53ba61a6011`; `create-460-unnarrowed.jsonl` SHA-256 `5d90e62ca4128d75eed14048fcb9fdcee7cfa8d5431353c8d7992344f6f308c3`.
+- Lệnh: `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata N S I M A R J L F W C G --output data/evaluations/tpe2-production-20261203/create-460-intent.json`.
+
+**Quyết định:** bật `ASSISTANT_AGENT_CREATE_TOOLS=1` và `ASSISTANT_AGENT_IMAGE_TOOL=1` trên `aevra-core-stack` cùng `ASSISTANT_IMAGE_GENERATION_ENABLED=1` (owner duyệt tải SD 1.5 ngày 2026-12-03). Rollback: đặt các cờ về `0` rồi `aevra-stack down/up`.
+
+**Live smoke sau khi bật:** lời chào không gọi tool (0,8 s); "vẽ ruộng bậc thang Mù Cang Chải" gọi `image.generate`, ra PNG 512×512 (GPU, 14,7 s cho ảnh khi CORE đang chạy); "tạo file Word đơn xin nghỉ phép" gọi `doc.create_docx`, ra `.docx` hợp lệ (12,6 s). Lỗi tìm thấy khi chạy live và đã sửa: planner DOCX được đưa mọi ảnh của owner nên tự chèn ảnh vừa sinh vào lá đơn và ghi sai id (`plan_image_invalid`); giờ chỉ đưa ảnh khi yêu cầu có nhắc tới ảnh/hình. "Tìm giá vàng rồi tạo Excel" tìm được nhưng chỉ có kết quả cũ; model từ chối tạo bảng với số liệu không có thật.
