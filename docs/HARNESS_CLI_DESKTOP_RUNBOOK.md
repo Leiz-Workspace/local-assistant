@@ -325,7 +325,10 @@ uv run --no-sync aevra xlsx Bảng chi tiêu tháng 11 có biểu đồ cột
 uv run --no-sync aevra edit-docx --attach 'báo cáo.docx' sửa lỗi chính tả
 uv run --no-sync aevra edit-docx 'báo cáo.docx' 2-8 đổi "quý 3" thành "quý 4"
 uv run --no-sync aevra --json search Atlas release        # nguyên văn trả lời /chat, có "tools" và "artifacts"
+uv run --no-sync aevra image con mèo ngồi trên bậu cửa sổ, tranh màu nước --save-to ~/Ảnh
 ```
+
+- `aevra image <mô tả>` (ADR-204, lớp A) tạo một ảnh PNG 512×512 bằng Stable Diffusion 1.5 chạy cục bộ trên máy chủ và lưu thành artifact mới `anh-<slug>.png`. Chỉ chạy khi server bật `ASSISTANT_IMAGE_GENERATION_ENABLED=1` và có đủ trọng số cùng môi trường worker (`/status` `image_capability.chat`); nếu không, server trả `image_unavailable` (503). CLI chờ 120 s + 960 s + 15 s vì trên CPU một ảnh có thể mất tới 15 phút. Mô hình trả lời không nhìn thấy ảnh, nên chỉ báo đã tạo ảnh và tên tệp.
 
 - Các từ sau tên lệnh được nối bằng một dấu cách thành dòng đầu `/<tool> …`, giống hệt dòng web gửi khi chọn tool trong menu `/`. `--question` thêm các dòng phía sau (câu hỏi hoặc yêu cầu chi tiết). Dòng đầu bị từ chối ngay tại CLI nếu web/server cũng từ chối: thiếu đối số với `search`/`fetch`/`docx`/`xlsx`, dài quá 2048 ký tự, có tab, xuống dòng hoặc ký tự điều khiển (`tool_arguments_invalid`, exit 2, không gửi request).
 - `--attach` lặp tối đa 3 lần (tool chiếm một trong 4 ô bằng chứng; lần thứ tư `too_many_attachments`, exit 2). Tệp đi qua cùng đường với `chat --attach`; tệp `.docx` đính kèm được server giữ lại nên `edit-docx` không cần tên tệp khi chỉ có một `.docx`.

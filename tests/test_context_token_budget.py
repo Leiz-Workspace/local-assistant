@@ -261,7 +261,7 @@ def test_cli_forwards_token_budget_and_rejects_a_window(monkeypatch, capsys):
         def __init__(self, url, token):
             """Accept the client contract without network use."""
 
-        def request(self, method, path, payload=None):
+        def request(self, method, path, payload=None, *, timeout=None):
             """Record a copy of the payload and return a synthetic answer."""
             calls.append(json.loads(json.dumps(payload)))
             return {

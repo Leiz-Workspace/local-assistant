@@ -30,7 +30,7 @@ function frame(over = {}) {
 }
 
 test("the catalog names every phase 1 server tool once, in menu order", () => {
-  assert.deepEqual(TOOL_NAMES, ["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx"]);
+  assert.deepEqual(TOOL_NAMES, ["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx", "image"]);
   assert.deepEqual(TOOL_CATALOG.map((item) => item.name), [...TOOL_NAMES]);
   assert.ok(Object.isFrozen(TOOL_NAMES) && Object.isFrozen(TOOL_CATALOG));
   for (const item of TOOL_CATALOG) {
@@ -38,7 +38,7 @@ test("the catalog names every phase 1 server tool once, in menu order", () => {
     assert.ok(["R", "A"].includes(item.effect), item.name);
   }
   // Class A: the tools that write a new artifact.
-  assert.deepEqual(TOOL_CATALOG.filter((item) => item.effect === "A").map((item) => item.name), ["docx", "xlsx", "md", "csv", "convert", "edit-docx"]);
+  assert.deepEqual(TOOL_CATALOG.filter((item) => item.effect === "A").map((item) => item.name), ["docx", "xlsx", "md", "csv", "convert", "edit-docx", "image"]);
 });
 
 test("slash entries follow /status chat_tools: enabled, disabled with a reason, or absent", () => {
@@ -150,6 +150,11 @@ test("search, fetch, time, calc and read cards summarize their result as text", 
   assert.deepEqual(fetch.rows, [["Ghi chú", "Đã chuyển sang HTTPS"], ["Chuyển hướng", "1"]]);
   assert.equal(toolSummary(normalizeTool(frame({ name: "time", result: { iso: "2026-11-30T14:05:00+07:00", weekday: "thứ Hai", time_zone: "Asia/Ho_Chi_Minh" } }))).summary, "2026-11-30T14:05:00+07:00 · thứ Hai");
   assert.equal(toolSummary(normalizeTool(frame({ name: "calc", result: { expression: "2^10", value: "1024" } }))).summary, "= 1024");
+  const image = toolSummary(normalizeTool(frame({ name: "image", effect: "A", result: { artifact_id: ARTIFACT, name: "anh-con-meo.png", width: 512, height: 512, steps: 25, seed: 4294967295, device: "cuda", model: "stable-diffusion-v1-5" } })));
+  assert.equal(image.title, "/image");
+  assert.equal(image.summary, "anh-con-meo.png");
+  assert.deepEqual(image.rows, [["Kích thước", "512×512 px"], ["Số bước", "25"], ["Seed", "4294967295"], ["Thiết bị", "cuda"]]);
+  assert.ok(image.notes.some((note) => note.startsWith("Công cụ lớp A")));
   const read = toolSummary(normalizeTool(frame({ name: "read", result: { name: "a.pdf", unit: "page", first: 2, last: 4, total: 9 } })));
   assert.deepEqual(read.rows, [["Phạm vi", "trang 2–4 / 9"]]);
   assert.equal(toolSummary(normalizeTool(frame({ name: "read", result: { listing: true } }))).summary, "Danh sách tệp đã lưu");

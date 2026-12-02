@@ -24,6 +24,7 @@ RULES = (
     "attachment_edit",
     "create_word",
     "create_excel",
+    "create_image",
     "date_question",
     "kb_documents",
     "search_keyword",
@@ -35,6 +36,7 @@ Rule = Literal[
     "attachment_edit",
     "create_word",
     "create_excel",
+    "create_image",
     "date_question",
     "search_keyword",
     "kb_documents",
@@ -52,6 +54,7 @@ Tool = Literal[
     "csv",
     "convert",
     "edit-docx",
+    "image",
 ]
 
 router = APIRouter(prefix="/api/v1/harness", route_class=HarnessRoute)

@@ -836,14 +836,11 @@ def execute(args):
                     )
                 elif policy.get("evicted_summary"):
                     body["history_policy"]["history_offset"] = offset
-            seconds = chat_seconds(text)
             try:
-                # A /tool turn gets the tool's bound on top of the answer's, like `aevra <tool>`.
+                # A /tool turn gets the tool's bound on top of the answer's, like `aevra <tool>`;
+                # a plain turn gets the O2 loop's bound, which covers its creation tools.
                 result = client.request(
-                    "POST",
-                    PREFIX + "/chat",
-                    body,
-                    **({} if seconds is None else {"timeout": seconds}),
+                    "POST", PREFIX + "/chat", body, timeout=chat_seconds(text)
                 )
             except ClientError as error:
                 for note in artifact_notes(error.artifacts):
@@ -853,6 +850,9 @@ def execute(args):
                 return result
             answer = result["result"]["choices"][0]["message"]["content"]
             print(answer)
+            # Files an agent step or a /tool command stored this turn, as `aevra <tool>` names them.
+            for note in artifact_notes(result.get("artifacts") or []):
+                print(terminal_text(note), file=sys.stderr)
             if policy is not None:
                 receipt = result.get("context", {}).get("history_policy", {})
                 if policy.get("working_state"):

@@ -1,7 +1,7 @@
 /** Phase 1 chat tools in the web UI: catalog, slash entries, frame normalization, card text and preview data (no DOM, unit-tested in Node). */
 
 // Same names as chat_tools.TOOLS on the server, in menu order.
-export const TOOL_NAMES = Object.freeze(["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx"]);
+export const TOOL_NAMES = Object.freeze(["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx", "image"]);
 export const MAX_TOOLS_PER_MESSAGE = 4;
 export const MAX_ARTIFACTS_PER_MESSAGE = 8;
 const MAX_TEXT = 500;
@@ -28,6 +28,7 @@ export const TOOL_CATALOG = Object.freeze([
   { name: "csv", effect: "A", icon: "table", usage: "/csv <yêu cầu>", title: "Tạo tệp CSV", description: "Tạo tệp CSV mới (UTF-8)" },
   { name: "convert", effect: "A", icon: "refresh", usage: "/convert <tệp> <pdf|docx|xlsx|csv>", title: "Chuyển định dạng", description: "Chuyển tệp bằng LibreOffice ra bản mới; tệp gốc giữ nguyên" },
   { name: "edit-docx", effect: "A", icon: "edit", usage: "/edit-docx [tệp] <yêu cầu>", title: "Sửa tệp Word", description: "Sửa chữ trong DOCX ra bản mới; bản gốc giữ nguyên" },
+  { name: "image", effect: "A", icon: "image", usage: "/image <mô tả>", title: "Tạo ảnh", description: "Tạo một ảnh PNG bằng Stable Diffusion 1.5 chạy trên máy chủ" },
 ]);
 
 export function toolSpec(name) {
@@ -231,6 +232,14 @@ export function toolSummary(record) {
         rows.push([`[${id}]`, `${name}${score}`]);
       }
       break;
+    case "image": {
+      if (text(result.name)) summary = text(result.name);
+      if (Number.isInteger(result.width) && Number.isInteger(result.height)) rows.push(["Kích thước", `${result.width}×${result.height} px`]);
+      if (Number.isInteger(result.steps)) rows.push(["Số bước", String(result.steps)]);
+      if (Number.isInteger(result.seed)) rows.push(["Seed", String(result.seed)]);
+      if (text(result.device)) rows.push(["Thiết bị", text(result.device)]);
+      break;
+    }
     default:
       if (text(result.name)) summary = text(result.name);
       for (const [key, label] of [["blocks", "Khối"], ["tables", "Bảng"], ["images", "Ảnh"], ["sheets", "Trang tính"], ["formulas", "Công thức"], ["charts", "Biểu đồ"], ["rows", "Dòng"], ["columns", "Cột"], ["pages", "Trang"], ["paragraphs", "Đoạn đã sửa"], ["run_edits", "Lượt sửa run"]]) {

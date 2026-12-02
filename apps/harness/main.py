@@ -32,6 +32,7 @@ from src.application.services.harness_index import (
 from src.application.services.approvals import ApprovalStore
 from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
+from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.rag_deployment import create_harness_rag
 
 LOGGER = logging.getLogger(__name__)
@@ -104,6 +105,8 @@ def compose(
             app.state.plan_managers = {}
             app.state.planning_reason = "not_wired"
             app.state.rag_deployment = None
+            app.state.image_backend = None
+            app.state.image_readiness = None
             try:
                 artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
@@ -203,7 +206,16 @@ def compose(
                 )
                 app.state.product_harness = product
                 product.chat_tools = tools
-                jobs = GenerationJobs(product.admission)
+                # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
+                # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
+                image_backend, app.state.image_readiness = create_image_backend()
+                app.state.image_backend = image_backend
+                jobs = GenerationJobs(
+                    product.admission,
+                    backends=None
+                    if image_backend is None
+                    else {"image": image_backend},
+                )
                 app.state.generation_jobs = jobs
                 if voice is not None:
                     voice_started = True
@@ -247,6 +259,7 @@ def compose(
                         app.state.index_service = None
                         app.state.retrieval_service = None
                         app.state.rag_deployment = None
+                        app.state.image_backend = None
                         approval_store = getattr(app.state, "approval_store", None)
                         if approval_store is not None:
                             approval_store.close()
