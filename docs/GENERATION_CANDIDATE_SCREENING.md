@@ -67,3 +67,34 @@ Chỉ thực hiện sau khi chủ sở hữu duyệt **đúng candidate, revisio
 8. **Rollback:** tắt feature flag và ngừng nhận job mới; cancel/join workers; xóa/expire artifact và container theo retention; khôi phục `GenerationJobs(..., backends={})`; bỏ injection/config lock của candidate nhưng giữ receipt/benchmark. Xác minh `/generations` lại trả `generation_capability_unavailable`, CORE/voice health không đổi, rồi mới dọn weights/cache theo manifest.
 
 **Acceptance outcome hiện tại:** `NO-GO / DEFERRED`. Không có candidate nào đủ điều kiện để đề xuất activation; IOPaint được ghi nhận là artifact/container liên quan nhưng không được xem là text-to-image backend an toàn/sẵn sàng.
+
+## 5. Cập nhật 2026-12-03 — SD 1.5 được chủ sở hữu duyệt cho dùng cá nhân cục bộ
+
+**Quyết định:** Ngày 2026-12-03 chủ sở hữu duyệt **Stable Diffusion 1.5** (revision `451f4fe16113bff5a5d2269ed5ad43b0592e9a14`, license CreativeML OpenRAIL-M, giữ safety checker) để tạo ảnh cục bộ cho mục đích cá nhân. Kết luận NO-GO ở mục 3 thay bằng **GO có điều kiện cho image**; video vẫn NO-GO.
+
+- Thiết kế và ranh giới: `docs/ADR/204-local-image-generation.md`. Adapter `LocalImageBackend` (`src/infrastructure/image_generation.py`) chạy `scripts/image_generation_worker.py` trong môi trường uv riêng có lock, offline, mỗi job một process group; app không import torch/diffusers.
+- Trọng số ở `models/image/stable-diffusion-v1-5/` (fp16 safetensors cho unet, vae, text_encoder, safety_checker cùng config/tokenizer), không commit.
+- Mặc định vẫn tắt: chỉ bật khi `ASSISTANT_IMAGE_GENERATION_ENABLED=1` và readiness đạt (trọng số khớp manifest ghim, worker + lock, uv). Readiness (lúc khởi động và trước mỗi job) đối chiếu snapshot với `configs/image-model-selected.json`: mọi tệp đúng kích thước byte đã ghim, không symlink; `model_index.json`, config và tokenizer còn phải khớp SHA-256; bốn tệp `.safetensors` lớn chỉ kiểm kích thước. Lệch bất kỳ → `image_weights_missing`. Khi đó `GenerationJobs` nhận `backends={"image": backend}` và chat có `/image`.
+- Ngược với các lý do NO-GO ở mục 3: (1) đã có implementation được inject có điều kiện; (2) có trọng số đã ghim revision và lock dependency của worker; (3) đã có quyết định provenance/license, safety checker bật; (4) resource envelope đã đo lần đầu ngày 2026-12-03 (mục 5.1); (5) đã có kiểm tra artifact, hủy, timeout và dọn dẹp ở mức software test với fake.
+
+**Trạng thái:** **ACCEPTED cho dùng cá nhân cục bộ** (ảnh 512×512, SD 1.5 ở revision đã ghim). Cờ vẫn mặc định tắt; chủ sở hữu tự bật. Video vẫn NO-GO.
+
+### 5.1. Số đo thực tế — 2026-12-03, RTX 4070 Ti SUPER, 512×512
+
+| Thiết bị | Số bước | Thời gian | Bộ nhớ |
+|---|---|---|---|
+| `cuda` | 25 | khoảng 10 s mỗi job, kể cả nạp pipeline | VRAM +4.1 GB |
+| `cuda-offload` | 25 | 5.6 s | VRAM +2.8 GB |
+| `cpu` | 15 | 45 s | RSS 7.3 GB; `RLIMIT_AS` 12 GiB làm job thất bại |
+
+- Chất lượng ảnh mẫu tốt, bám sát mô tả (prompt-faithful). Đây là quan sát từng lần chạy trên máy này khi CORE đang resident, chưa phải benchmark với corpus cố định; chưa đo tỷ lệ false-positive/false-negative của safety checker.
+- Ngưỡng VRAM trống suy từ số đo cộng biên: `cuda` khi GPU còn ít nhất **4 608 MiB** (`CUDA_MIN_FREE_MIB`), `cuda-offload` khi còn ít nhất **3 072 MiB** (`OFFLOAD_MIN_FREE_MIB`), còn lại chạy `cpu`.
+- Sàn RAM trống (`MemAvailable`) trước khi khởi chạy worker: **5 120 MiB** cho `cuda`/`cuda-offload`, **9 216 MiB** cho `cpu`. Thiếu hoặc không đọc được → `image_memory_insufficient`, không khởi chạy worker.
+- `RLIMIT_AS` của worker CPU là **48 GiB**: chỉ là chặn chạy mất kiểm soát. Bản torch build CUDA giữ trước rất nhiều không gian địa chỉ ảo nên giới hạn 12 GiB làm job CPU thất bại dù RSS thực chỉ 7.3 GB; bảo vệ thật là sàn `MemAvailable` ở trên.
+- Kích thước: schema `GenerationRequest` giữ nguyên, nhưng adapter và worker chỉ nhận `width × height ≤ 512 × 512` pixel cho tới khi đo các cỡ lớn hơn; lớn hơn → `image_request_invalid`.
+- Giới hạn thời gian: worker 180 s (`cuda`), 300 s (`cuda-offload`), 900 s (`cpu`); toàn job **930 s** (`TOTAL_SECONDS` = 900 s + 2 × 10 s probe GPU + 10 s readiness/kiểm PNG), dùng cho `GenerationJobs` và `/image`.
+- Safety checker bắt buộc, fail-closed: pipeline nạp không có safety checker, hoặc lần chạy không có kết quả `nsfw_content_detected` hợp lệ → `image_safety_unavailable`; ảnh bị gắn cờ → `image_safety_refused`. Không trả ảnh trong cả hai trường hợp.
+- Mã lỗi đầy đủ: `image_unavailable`, `image_busy`, `image_request_invalid`, `image_worker_paths_invalid`, `image_safety_refused`, `image_safety_unavailable`, `image_vram_insufficient`, `image_memory_insufficient`, `image_worker_failed`, `image_timeout`, `image_output_invalid`.
+- Kho artifact: ảnh và các công cụ tạo tệp chỉ được xóa bớt artifact do công cụ tạo trước đó (LRU); không bao giờ xóa tệp người dùng đã tải lên. Không đủ chỗ → `artifact_quota_exceeded`.
+
+**Giới hạn còn lại:** đường tạo ảnh chỉ dùng chung admission của CORE, không phối hợp với `GPUAdmission` của voice. Probe VRAM (`nvidia-smi`) và kiểm `MemAvailable` chỉ đúng tại thời điểm kiểm tra: một job voice bắt đầu sau probe có thể làm worker hết VRAM (`image_vram_insufficient`) thay vì bị từ chối trước. Kết quả software test (fake process, fake PNG) không phải bằng chứng chất lượng hay tài nguyên; số đo ở mục 5.1 là quan sát riêng.
