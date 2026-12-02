@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -102,6 +104,72 @@ def parse_action(raw: Any) -> ActionCall | ActionAnswer:
     return ActionCall(call["tool"], call["args"])
 
 
+ANSWER_VARIANT: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["answer"],
+    "properties": {
+        "answer": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["text"],
+            "properties": {"text": {"type": "string", "minLength": 1}},
+        }
+    },
+}
+OPEN_ARGS: dict[str, Any] = {"type": "object"}
+
+
+def build_action_schema(catalog) -> dict[str, Any]:
+    """Build the O2 response grammar from the host-owned catalog offered for this step.
+
+    Each catalog entry becomes one call variant whose tool name is a constant and whose
+    arguments follow the entry's host-declared ``args`` schema. This only constrains
+    decoding: the host still parses and validates every returned action. An empty catalog
+    leaves only the answer variant.
+    """
+    calls: list[dict[str, Any]] = []
+    names: set[str] = set()
+    for item in catalog:
+        if not isinstance(item, Mapping):
+            raise ValueError("invalid_action_catalog")
+        name = item.get("name")
+        if type(name) is not str or not name or name in names:
+            raise ValueError("invalid_action_catalog")
+        names.add(name)
+        args = item.get("args")
+        if not isinstance(args, Mapping) or args.get("type") != "object":
+            args = OPEN_ARGS
+        calls.append(
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["tool", "args"],
+                "properties": {
+                    "tool": {"const": name},
+                    "args": copy.deepcopy(dict(args)),
+                },
+            }
+        )
+    variants: list[dict[str, Any]] = []
+    if calls:
+        variants.append(
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["call"],
+                "properties": {"call": {"anyOf": calls}},
+            }
+        )
+    variants.append(copy.deepcopy(ANSWER_VARIANT))
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["action"],
+        "properties": {"action": {"anyOf": variants}},
+    }
+
+
 def compact_tool_result(
     text: str, limit: int = COMPACT_EVIDENCE_BYTES
 ) -> tuple[str, bool]:
@@ -149,6 +217,54 @@ def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, b
     return raw[:room].decode("utf-8", "ignore") + marker, True
 
 
+# Host-owned follow-up graph: after a built-in tool completes, the next step may only call
+# one of its natural follow-ups, or answer. This narrows the grammar for a small model that
+# otherwise explores unrelated tools; it never adds a tool the catalog did not offer.
+# Tools without an entry (MCP, skills) keep the whole remaining catalog.
+FOLLOW_UPS: dict[str, frozenset[str]] = {
+    "time.now": frozenset(),
+    "calc": frozenset(),
+    "web.search": frozenset({"web.fetch"}),
+    "web.fetch": frozenset(),
+    "knowledge.search": frozenset({"file.outline", "file.read_range"}),
+    "file.search": frozenset({"file.outline", "file.read_range"}),
+    "file.outline": frozenset({"file.read_range", "file.grep"}),
+    "file.grep": frozenset({"file.read_range"}),
+    "file.read_range": frozenset(),
+    "memory.remember": frozenset(),
+}
+
+
+def next_catalog(catalog, action_history):
+    """Return the tools the next step may call after the host-recorded actions.
+
+    Completed tools are never offered again. After a failed call the same tool stays
+    available for one retry with different arguments (an identical repeat is still
+    rejected). Built-in tools then narrow to their follow-ups; tools without a graph entry
+    (MCP, skills) keep the whole remaining catalog whether they completed or failed.
+    """
+    completed = {
+        item["tool"] for item in action_history if item.get("state") == "completed"
+    }
+    failures: dict[str, int] = {}
+    for item in action_history:
+        if item.get("state") != "completed":
+            failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
+    # A tool is retried at most once after a failure.
+    spent = completed | {tool for tool, count in failures.items() if count > 1}
+    remaining = tuple(item for item in catalog if item["name"] not in spent)
+    if not action_history:
+        return remaining
+    last = action_history[-1]
+    tool = last.get("tool")
+    if tool not in FOLLOW_UPS:
+        return remaining
+    allowed = set(FOLLOW_UPS[tool])
+    if last.get("state") != "completed":
+        allowed.add(tool)
+    return tuple(item for item in remaining if item["name"] in allowed)
+
+
 class AgentLoop:
     """Execute at most one validated host action per step."""
 
@@ -170,6 +286,7 @@ class AgentLoop:
         steps: list[dict[str, Any]] = []
         action_history: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
+        repeats = 0
         deadline = asyncio.get_running_loop().time() + self.timeout
         for index in range(self.max_steps):
             if cancel is not None and cancel.is_set():
@@ -178,11 +295,10 @@ class AgentLoop:
             if remaining <= 0:
                 raise AgentError("agent_timeout", 504)
             catalog = self.registry.catalog()
+            previous = {item["tool"] for item in action_history}
             if index > 0:
-                previous = {item["tool"] for item in action_history}
-                catalog = tuple(
-                    item for item in catalog if item["name"] not in previous
-                )
+                catalog = next_catalog(catalog, action_history)
+            offered = {item["name"] for item in catalog}
             raw = await asyncio.wait_for(
                 self.inference.action(
                     messages,
@@ -210,18 +326,38 @@ class AgentLoop:
                     ensure_ascii=False,
                 ),
             )
-            if canonical in seen:
+            if canonical in seen or (
+                spec.name not in offered and spec.name in previous
+            ):
+                # ADR-203 §6: a repeat never executes; it is reported and the model may
+                # answer or choose a different action. A second repeat ends the run.
                 observation = ToolObservation(
                     str(index),
                     spec.name,
                     "rejected",
-                    "agent_repeat",
-                    "Repeated action rejected.",
+                    "repeated_action",
+                    "Repeated action rejected; it was not executed. Answer with the "
+                    "evidence you already have or choose a different listed action.",
                 )
                 observations.append(observation)
                 if on_event:
                     await on_event("tool_result", observation)
-                raise AgentError("agent_repeat", 422)
+                repeats += 1
+                if repeats > 1:
+                    raise AgentError("agent_repeat", 422)
+                action_history.append(
+                    {
+                        "tool": spec.name,
+                        "args": action.args,
+                        "state": "rejected",
+                        "code": "repeated_action",
+                        "observation": observation.text,
+                    }
+                )
+                continue
+            if spec.name not in offered:
+                # The step grammar listed only the offered tools; anything else is refused.
+                raise AgentError("agent_unknown_tool")
             seen.add(canonical)
             if self.mode == "propose" or spec.effect in {"W", "X"}:
                 observation = ToolObservation(

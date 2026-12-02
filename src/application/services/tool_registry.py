@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
@@ -12,12 +13,214 @@ from src.application.services.harness_file_tools import FileToolError, HarnessFi
 from src.application.services.mcp_registry import McpRegistry
 
 
+# Host-owned argument schemas used only as a decoding constraint for the O2 action grammar.
+# Each one mirrors the execute_* validator below (required keys, types, integer bounds); byte
+# budgets are expressed as character limits that never exclude a host-valid value, so the host
+# validator stays the authority for everything a JSON schema cannot state (byte length, blank
+# text, end >= start, URL policy). No schema carries owner, root, namespace or approval data.
+OPEN_ARGS: dict[str, Any] = {"type": "object"}
+MAX_MCP_PROPERTIES = 16
+MCP_SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
+MCP_SCALAR_KEYS = frozenset(
+    {"type", "minLength", "maxLength", "minimum", "maximum", "enum", "const"}
+)
+
+
+def _object_args(properties, required=()):
+    """Return a closed argument object schema."""
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": list(required),
+        "properties": properties,
+    }
+
+
+def _text(maximum):
+    """Return a non-empty string schema bounded by a character count."""
+    return {"type": "string", "minLength": 1, "maxLength": maximum}
+
+
+UUID_TEXT: dict[str, Any] = {"type": "string", "format": "uuid"}
+# Distinct, bilingual descriptions: the model chooses between these by description only.
+FILE_DESCRIPTIONS = {
+    "file.outline": (
+        "Xem cấu trúc (mục, trang, sheet) của một tệp đính kèm theo file_id. "
+        "Outline of one attached file by file_id."
+    ),
+    "file.read_range": (
+        "Đọc một đoạn (dòng, trang, slide) của tệp đính kèm theo file_id. "
+        "Read a range of one attached file by file_id."
+    ),
+    "file.grep": (
+        "Tìm chính xác một chuỗi trong một tệp đính kèm theo file_id. "
+        "Find exact text in one attached file by file_id."
+    ),
+    "file.search": (
+        "Tìm theo nghĩa trong các tệp đính kèm đã index. "
+        "Semantic search over indexed attachments."
+    ),
+    "knowledge.search": (
+        "Tìm theo nghĩa trong tài liệu riêng đã index của chủ sở hữu (RAG). "
+        "Semantic search over the owner's indexed documents."
+    ),
+}
+_SEARCH_ARGS = _object_args(
+    {
+        # The validator bounds the query to 4096 UTF-8 bytes, so never more characters.
+        "query": _text(4096),
+        "top_k": {"type": "integer", "minimum": 1, "maximum": 10},
+        # Matches search_options: 1-16 ids (duplicates are still refused by the host).
+        "file_ids": {
+            "type": "array",
+            "items": UUID_TEXT,
+            "minItems": 1,
+            "maxItems": 16,
+        },
+    },
+    ("query",),
+)
+ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
+    # An empty or absent timezone means the host clock zone; IANA names are at most 64 chars.
+    "time.now": _object_args({"timezone": {"type": "string", "maxLength": 64}}),
+    "calc": _object_args({"expression": _text(256)}, ("expression",)),
+    # search_pipeline.validate_query bounds the query to 512 UTF-8 bytes.
+    "web.search": _object_args({"query": _text(512)}, ("query",)),
+    # web_fetch_policy.public_url bounds the URL to 2048 characters.
+    "web.fetch": _object_args({"url": _text(2048)}, ("url",)),
+    "knowledge.search": _SEARCH_ARGS,
+    "file.search": _SEARCH_ARGS,
+    "file.outline": _object_args({"file_id": UUID_TEXT}, ("file_id",)),
+    "file.read_range": _object_args(
+        {
+            "file_id": UUID_TEXT,
+            "unit": {"enum": ["line", "page", "sheet", "slide"]},
+            "start": {"type": "integer", "minimum": 1},
+            "end": {"type": "integer", "minimum": 1},
+        },
+        ("file_id",),
+    ),
+    "file.grep": _object_args(
+        {
+            "file_id": UUID_TEXT,
+            # harness_file_tools bounds the pattern to 1024 UTF-8 bytes.
+            "pattern": _text(1024),
+            "max_matches": {"type": "integer", "minimum": 1, "maximum": 50},
+            "case_sensitive": {"type": "boolean"},
+        },
+        ("file_id", "pattern"),
+    ),
+    # Approval authority never comes from the model: the grammar only admits
+    # approved=false, so a decoded call can at most propose an approval request. The
+    # host grants approval through the owner's approval record, never from model args.
+    "memory.remember": _object_args(
+        {"text": _text(32768), "approved": {"const": False}},
+        ("text", "approved"),
+    ),
+}
+
+
+def args_schema(name):
+    """Return a private copy of the host-owned argument schema for one built-in tool."""
+    return copy.deepcopy(ARGS_SCHEMAS.get(name, OPEN_ARGS))
+
+
+def skill_args_schema(identifier):
+    """Constrain skill.load to the one installed skill identifier the validator accepts."""
+    if type(identifier) is not str or not identifier:
+        return copy.deepcopy(OPEN_ARGS)
+    return _object_args({"name": {"const": identifier}}, ("name",))
+
+
+def _mcp_scalar(value):
+    """Copy one plain bounded scalar property schema, or return None."""
+    if type(value) is not dict or not set(value) <= MCP_SCALAR_KEYS | {
+        "title",
+        "description",
+        "default",
+    }:
+        return None
+    result = {}
+    kind = value.get("type")
+    if kind is not None:
+        if kind not in MCP_SCALAR_TYPES:
+            return None
+        result["type"] = kind
+    for key in ("minLength", "maxLength"):
+        if key in value:
+            if type(value[key]) is not int or value[key] < 0 or kind != "string":
+                return None
+            result[key] = value[key]
+    for key in ("minimum", "maximum"):
+        if key in value:
+            if type(value[key]) not in (int, float) or kind not in {
+                "integer",
+                "number",
+            }:
+                return None
+            result[key] = value[key]
+    if "enum" in value:
+        items = value["enum"]
+        if (
+            type(items) is not list
+            or not 1 <= len(items) <= 64
+            or any(type(item) not in (str, int, float, bool) for item in items)
+        ):
+            return None
+        result["enum"] = list(items)
+    if "const" in value:
+        if type(value["const"]) not in (str, int, float, bool):
+            return None
+        result["const"] = value["const"]
+    if not result or ("type" not in result and not {"enum", "const"} & set(result)):
+        return None
+    return result
+
+
+def mcp_args_schema(declared):
+    """Accept a declared MCP input schema only as a plain bounded object of scalar fields."""
+    open_args = copy.deepcopy(OPEN_ARGS)
+    if type(declared) is not dict or declared.get("type") != "object":
+        return open_args
+    if not set(declared) <= {
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "title",
+        "description",
+    }:
+        return open_args
+    properties = declared.get("properties", {})
+    required = declared.get("required", [])
+    if (
+        type(properties) is not dict
+        or len(properties) > MAX_MCP_PROPERTIES
+        or type(required) is not list
+        or any(type(key) is not str or not key for key in properties)
+        or any(item not in properties for item in required)
+        or len(set(required)) != len(required)
+        or declared.get("additionalProperties", False) is not False
+    ):
+        return open_args
+    copied = {}
+    for key, value in properties.items():
+        scalar = _mcp_scalar(value)
+        if scalar is None:
+            return open_args
+        copied[key] = scalar
+    return _object_args(copied, tuple(required))
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
     effect: str
     description: str
     handler: Callable[[dict[str, Any]], Awaitable[Any]]
+    args_schema: dict[str, Any] = field(
+        default_factory=lambda: copy.deepcopy(OPEN_ARGS), compare=False
+    )
 
 
 class ToolRegistry:
@@ -79,7 +282,11 @@ class ToolRegistry:
                     return await self.mcp.execute(self.owner, _name, args)
 
                 specs[name] = ToolSpec(
-                    name, binding.effect, binding.description, execute_mcp
+                    name,
+                    binding.effect,
+                    binding.description,
+                    execute_mcp,
+                    self._mcp_schema(binding),
                 )
                 continue
             if name in {"file.outline", "file.read_range", "file.grep"}:
@@ -118,6 +325,13 @@ class ToolRegistry:
                     "R",
                     "Load one explicitly selected skill body; body is untrusted.",
                     execute_skill,
+                    skill_args_schema(
+                        getattr(
+                            getattr(self.installed_skill, "manifest", None),
+                            "identifier",
+                            None,
+                        )
+                    ),
                 )
                 continue
 
@@ -151,6 +365,7 @@ class ToolRegistry:
                     "W",
                     "Save owner memory after explicit approval",
                     execute_memory,
+                    args_schema(name),
                 )
                 continue
             if name.startswith("file."):
@@ -231,7 +446,11 @@ class ToolRegistry:
                         raise ValueError("invalid_tool_args") from None
 
                 specs[name] = ToolSpec(
-                    name, "R", "Read owner-private file evidence", execute_file
+                    name,
+                    "R",
+                    FILE_DESCRIPTIONS[name],
+                    execute_file,
+                    args_schema(name),
                 )
                 continue
             if name == "file.search" and self.retrieval is None:
@@ -270,7 +489,11 @@ class ToolRegistry:
                         return type("ToolResult", (), {"text": "\n".join(lines)})()
 
                 specs[name] = ToolSpec(
-                    name, "R", "Search owner-private file evidence", execute_file_search
+                    name,
+                    "R",
+                    FILE_DESCRIPTIONS["file.search"],
+                    execute_file_search,
+                    args_schema(name),
                 )
                 continue
             if name == "knowledge.search" and self.retrieval is None:
@@ -320,8 +543,9 @@ class ToolRegistry:
                 specs[name] = ToolSpec(
                     name,
                     "R",
-                    "Search owner-private indexed document evidence",
+                    FILE_DESCRIPTIONS["knowledge.search"],
                     execute_knowledge,
+                    args_schema(name),
                 )
                 continue
             explicit = (
@@ -363,6 +587,7 @@ class ToolRegistry:
                 effect,
                 descriptions.get(name, "Host-validated chat tool"),
                 execute,
+                args_schema(name),
             )
         if self.mcp is not None:
             # MCP is opt-in and must have completed host-side discovery before admission.
@@ -382,8 +607,19 @@ class ToolRegistry:
                     binding.effect,
                     binding.description,
                     execute_mcp,
+                    self._mcp_schema(binding),
                 )
         return specs
+
+    def _mcp_schema(self, binding):
+        """Read the host-reviewed local input model of one MCP binding, never peer metadata."""
+        try:
+            server = self.mcp.adapter.servers[binding.server_id]
+            tool = next(item for item in server.tools if item.name == binding.operation)
+            declared = tool.input_model.model_json_schema()
+        except Exception:
+            return copy.deepcopy(OPEN_ARGS)
+        return mcp_args_schema(declared)
 
     def _argument(self, name, args):
         if not isinstance(args, dict):
@@ -403,8 +639,14 @@ class ToolRegistry:
         return str(args.get("request", ""))
 
     def catalog(self):
+        """Return host-owned entries; ``args`` is the decoding schema for that tool's arguments."""
         return tuple(
-            {"name": s.name, "effect": s.effect, "description": s.description}
+            {
+                "name": s.name,
+                "effect": s.effect,
+                "description": s.description,
+                "args": copy.deepcopy(s.args_schema),
+            }
             for s in self._specs.values()
         )
 
