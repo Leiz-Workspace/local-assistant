@@ -6,14 +6,20 @@ import hashlib
 import json
 import logging
 import os
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import anyio
 import httpx
 from fastapi import APIRouter, Request, Response, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
@@ -292,12 +298,22 @@ class PlanDocument(Contract):
     steps: list[PlanStepInput] = Field(min_length=1, max_length=6)
 
 
+PlanStepId = Annotated[
+    str, StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+]
+
+
 class PlanInput(Contract):
-    """Carry a bounded owner-started plan; no model or caller authority fields are accepted."""
+    """Carry a bounded owner-started plan; no model or caller authority fields are accepted.
+
+    `approvals` names owner-decided approval requests for write steps only; each must match the
+    exact owner, workspace, plan and step or the plan is refused before any checkpoint.
+    """
 
     workspace_id: UUID
     plan: PlanDocument
     explicit_start: Literal[True] = True
+    approvals: dict[PlanStepId, UUID] = Field(default_factory=dict, max_length=6)
 
 
 class PlanResumeInput(Contract):
@@ -307,6 +323,15 @@ class PlanResumeInput(Contract):
     plan: PlanDocument
     checkpoint: CheckpointReference
     explicit_resume: Literal[True] = True
+    approvals: dict[PlanStepId, UUID] = Field(default_factory=dict, max_length=6)
+
+
+class PlanApprovalInput(Contract):
+    """Request an owner review for one exact write step; this grants nothing by itself."""
+
+    workspace_id: UUID
+    plan: PlanDocument
+    step_id: PlanStepId
 
 
 class PlanningCapabilityResponse(Contract):
@@ -314,7 +339,11 @@ class PlanningCapabilityResponse(Contract):
 
     enabled: bool
     reason: Literal[
-        "not_wired", "workspace_unavailable", "checkpoint_unavailable", "enabled"
+        "not_wired",
+        "planning_disabled",
+        "workspace_unavailable",
+        "checkpoint_unavailable",
+        "enabled",
     ]
     start: bool
     resume: bool
@@ -518,6 +547,20 @@ def artifact_capabilities(app):
     )
 
 
+def rag_capability(app):
+    """Report harness RAG readiness with only the bounded operator refusal codes."""
+    readiness = getattr(app.state, "rag_readiness", None)
+    if readiness is None:
+        return dict(ready=False, reasons=["not_wired"], indexing=False, search=False)
+    index = getattr(app.state, "index_service", None)
+    return dict(
+        ready=bool(readiness.ready),
+        reasons=[str(reason) for reason in readiness.reasons][:16],
+        indexing=index is not None,
+        search=getattr(app.state, "retrieval_service", None) is not None,
+    )
+
+
 def planning_not_wired():
     """Keep the Phase 5 primitive out of the product data plane until trusted wiring exists."""
     raise HarnessError("plan_not_wired", 503)
@@ -543,7 +586,18 @@ async def start_plan(body: PlanInput, request: Request):
     owner, _ = await owner_service(request)
     manager = plan_manager(request, owner, body.workspace_id)
     try:
-        return await manager.start(plan_bytes(body))
+        return await manager.start(plan_bytes(body), approvals=dict(body.approvals))
+    except Phase5Error as error:
+        raise HarnessError(error.code, error.status) from None
+
+
+@router.post("/plans/approvals")
+async def request_plan_approval(body: PlanApprovalInput, request: Request):
+    """Create a pending owner review for one write step; deciding it uses /approvals."""
+    owner, _ = await owner_service(request)
+    manager = plan_manager(request, owner, body.workspace_id)
+    try:
+        return manager.request_approval(plan_bytes(body), body.step_id)
     except Phase5Error as error:
         raise HarnessError(error.code, error.status) from None
 
@@ -557,7 +611,9 @@ async def resume_plan(identifier: UUID, body: PlanResumeInput, request: Request)
     manager = plan_manager(request, owner, body.workspace_id)
     try:
         return await manager.resume(
-            plan_bytes(body), parse_checkpoint(body.checkpoint.model_dump(mode="json"))
+            plan_bytes(body),
+            parse_checkpoint(body.checkpoint.model_dump(mode="json")),
+            approvals=dict(body.approvals),
         )
     except (Phase5Error, CheckpointError) as error:
         raise HarnessError(
@@ -565,40 +621,32 @@ async def resume_plan(identifier: UUID, body: PlanResumeInput, request: Request)
         ) from None
 
 
-def _status_for_manager(manager, identifier):
-    """Probe an owner-bound manager without exposing another workspace's run state."""
-    try:
-        manager.status(identifier)
-    except Phase5Error as error:
-        if error.code == "not_found":
-            return None
-        raise
-    return True
-
-
 @router.get("/plans/{identifier}/status")
 async def plan_status(identifier: UUID, request: Request):
-    """Return status only when the authenticated owner has an explicitly composed manager."""
+    """Return status only from the authenticated owner's composed managers.
+
+    Signed checkpoints are read from disk, so a run started before a restart is reported too.
+    """
     owner, _ = await owner_service(request)
-    manager = next(
-        (
-            value
-            for (manager_owner, workspace_id), value in getattr(
-                request.app.state, "plan_managers", {}
-            ).items()
-            if manager_owner == owner
-            and _status_for_manager(value, identifier) is not None
-        ),
-        None,
-    )
-    if manager is None:
+    managers = [
+        value
+        for (manager_owner, _), value in getattr(
+            request.app.state, "plan_managers", {}
+        ).items()
+        if manager_owner == owner
+    ]
+    if not managers:
         raise HarnessError("plan_not_wired", 503)
-    try:
-        result = manager.status(identifier)
+    for manager in managers:
+        try:
+            result = manager.status(identifier)
+        except Phase5Error as error:
+            if error.code == "not_found":
+                continue
+            raise HarnessError(error.code, error.status) from None
         result["checkpoint"] = serialize_checkpoint(result["checkpoint"])
         return result
-    except Phase5Error as error:
-        raise HarnessError(error.code, error.status) from None
+    raise HarnessError("not_found", 404)
 
 
 @router.post("/plans/{identifier}/pause")
@@ -837,7 +885,11 @@ async def status(request: Request):
         chat_tools=tools,
         busy=busy,
         durable_resume=False,
-        planning=planning_capability(),
+        rag=rag_capability(request.app),
+        planning=planning_capability(
+            enabled=bool(getattr(request.app.state, "plan_managers", None)),
+            reason=getattr(request.app.state, "planning_reason", None),
+        ),
         **service_capabilities(request.app, service.tools_authorized),
     )
 
