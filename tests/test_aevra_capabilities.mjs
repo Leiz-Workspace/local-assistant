@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { SERVICES, serviceReason, serviceRows } from "../apps/harness/static/aevra/capabilities.js";
+
+const NAMES = ["web_search", "retrieval", "ingestion", "files", "memory", "mcp"];
+
+test("every service /status reports has one row, in display order", () => {
+  assert.deepEqual(SERVICES.map(([name]) => name), NAMES);
+  const rows = serviceRows({});
+  assert.deepEqual(rows.map((row) => row.name), NAMES);
+  assert.ok(rows.every((row) => row.label && row.tone === "off" && row.text === "máy chủ không báo trạng thái"));
+});
+
+test("a running service that chat does not call is partial, never on", () => {
+  const reason = serviceReason("web_search", { enabled: true, chat: false, reason: "not_wired" });
+  assert.deepEqual(reason, { tone: "partial", text: "dịch vụ đang chạy · chat chưa được nối tới" });
+  assert.equal(serviceReason("web_search", { enabled: false, chat: false, reason: "not_wired" }).tone, "off");
+});
+
+test("not_configured names the opt-in flag for each service", () => {
+  for (const [name, , flag] of SERVICES.filter(([, , flag]) => flag)) {
+    const reason = serviceReason(name, { enabled: false, chat: false, reason: "not_configured" });
+    assert.equal(reason.tone, "off");
+    assert.equal(reason.text, `tắt · chưa cấu hình (cần ${flag}=1)`);
+  }
+  assert.equal(serviceReason("mcp", { reason: "not_configured" }).text, "tắt · chưa cấu hình");
+});
+
+test("missing_service names a known dependency and falls back for anything else", () => {
+  assert.equal(serviceReason("files", { enabled: false, chat: false, reason: "missing_service", missing: "database" }).text,
+    "tắt · đã bật cờ nhưng thiếu Postgres (DATABASE_URL)");
+  assert.equal(serviceReason("retrieval", { reason: "missing_service", missing: "startup" }).text,
+    "tắt · đã bật cờ nhưng máy chủ khởi động không kèm dịch vụ này");
+  for (const missing of [undefined, null, "", "qdrant", "toString", "__proto__", 1, {}]) {
+    assert.equal(serviceReason("memory", { reason: "missing_service", missing }).text, "tắt · đã bật cờ nhưng thiếu dịch vụ phụ thuộc");
+  }
+});
+
+test("adr_pending explains the MCP policy and stays generic elsewhere", () => {
+  assert.deepEqual(serviceReason("mcp", { enabled: false, chat: false, reason: "adr_pending" }),
+    { tone: "off", text: "tắt · chờ ADR riêng (ADR-200 xếp MCP vào lớp X)" });
+  assert.equal(serviceReason("memory", { reason: "adr_pending" }).text, "tắt · chờ ADR");
+});
+
+test("unknown reasons and malformed entries never echo server text", () => {
+  for (const entry of [{ reason: "<b>bad</b>" }, { reason: null }, { reason: "constructor" }, {}, { enabled: true }]) {
+    const reason = serviceReason("web_search", entry);
+    assert.deepEqual(reason, { tone: "off", text: "tắt · lý do không rõ" });
+  }
+  for (const entry of [undefined, null, "not_wired", 1, true]) {
+    assert.deepEqual(serviceReason("files", entry), { tone: "off", text: "máy chủ không báo trạng thái" });
+  }
+});
+
+test("only an explicit chat true is shown as on", () => {
+  assert.deepEqual(serviceReason("web_search", { enabled: true, chat: true, reason: "not_wired" }), { tone: "on", text: "bật, chat dùng được" });
+  assert.equal(serviceReason("web_search", { enabled: true, chat: "true", reason: "not_wired" }).tone, "partial");
+});
+
+test("serviceRows reads each entry from a full /status body", () => {
+  const status = {
+    web_search: { enabled: true, chat: false, reason: "not_wired" },
+    retrieval: { enabled: false, chat: false, reason: "not_configured" },
+    ingestion: { enabled: false, chat: false, reason: "not_configured" },
+    files: { enabled: false, chat: false, reason: "missing_service", missing: "database" },
+    memory: { enabled: false, chat: false, reason: "not_configured" },
+    mcp: { enabled: false, chat: false, reason: "adr_pending" },
+  };
+  assert.deepEqual(serviceRows(status).map((row) => row.tone), ["partial", "off", "off", "off", "off", "off"]);
+  assert.deepEqual(serviceRows(null).map((row) => row.name), NAMES);
+});

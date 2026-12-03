@@ -5,9 +5,12 @@ import logging
 import subprocess
 import tempfile
 
-from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services.file_storage_policy import (
+    DEFAULT_POLICY,
+    StoragePolicyError,
+)
 from src.application.services.ocr_contract import MAX_WORKER_BYTES, validate_page
-from src.infrastructure.file_verifier import sandbox_command
+from src.infrastructure.file_verifier import MAX_WORKER_SOURCE_BYTES, sandbox_command
 from src.infrastructure.native_input import rewind_native_input
 from src.infrastructure.sandbox_process import run_sandbox
 
@@ -23,15 +26,29 @@ ERRORS = {
 }
 
 
-def prepare_page(source, suffix, number=1, mode="auto"):
-    """Pass trusted format/page/mode parameters only and retain the source FD until workers exit."""
+def prepare_page(source, suffix, number=1, mode="auto", max_file_bytes=None):
+    """Pass trusted format/page/mode parameters only and retain the source FD until workers exit.
+
+    max_file_bytes raises the shared policy's source size bound for one caller (the harness
+    attachment route); None keeps the shared policy.
+    """
     if (
         suffix not in ("pdf", "png", "jpg", "jpeg", "webp")
         or type(number) is not int
         or not 1 <= number <= 1000
         or mode not in ("auto", "ocr", "vlm")
+        or (
+            max_file_bytes is not None
+            and (
+                type(max_file_bytes) is not int
+                or not DEFAULT_POLICY.chunk_bytes
+                <= max_file_bytes
+                <= MAX_WORKER_SOURCE_BYTES
+            )
+        )
     ):
         raise StoragePolicyError("invalid_ocr_request", 422)
+    options = [] if max_file_bytes is None else [str(max_file_bytes)]
     rewind_native_input(source)
     try:
         with tempfile.TemporaryFile() as output:
@@ -44,6 +61,7 @@ def prepare_page(source, suffix, number=1, mode="auto"):
                         suffix,
                         str(number),
                         mode,
+                        *options,
                     ]
                 ),
                 stdin=source,

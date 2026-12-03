@@ -404,9 +404,15 @@ def test_invalid_input_on_other_routes_keeps_default_validation(product_client):
     assert isinstance(response.json()["detail"], list)
 
 
-def test_chat_accepts_every_role_the_cli_sends(product_client):
+def test_chat_accepts_every_role_the_cli_sends(product_client, monkeypatch):
     """System, user and assistant turns, up to 256, reach inference as plain role/content dicts."""
+    from datetime import datetime
+
+    from src.application.services.host_clock import host_timezone
+
     client, inference, settings, _ = product_client
+    instant = datetime(2026, 11, 30, 14, 5, tzinfo=host_timezone())
+    harness_tests.freeze_host_clock(monkeypatch, instant)
     messages = [dict(role="system", content="Be brief.")]
     messages += [
         dict(role="user", content=f"question {number}")
@@ -424,7 +430,24 @@ def test_chat_accepts_every_role_the_cli_sends(product_client):
     assert all(
         type(item) is dict and set(item) == {"role", "content"} for item in received
     )
-    assert options == dict(preset="fast", context_strategy="evidence-first")
+    assert options == dict(
+        preset="balanced", context_strategy="evidence-first", now=instant
+    )
+
+
+def test_chat_preset_defaults_to_balanced_and_keeps_explicit_choices():
+    """An omitted preset is balanced (QD-1); an explicit one, including fast, is kept."""
+    from pydantic import ValidationError
+
+    from apps.harness.routes import ChatInput
+
+    turn = [dict(role="user", content="Hi")]
+    assert ChatInput(messages=turn).preset == "balanced"
+    for preset in ("fast", "balanced", "deep", "auto", "unlimited"):
+        assert ChatInput(messages=turn, preset=preset).preset == preset
+    for preset in ("FAST", "", None, "slow"):
+        with pytest.raises(ValidationError):
+            ChatInput(messages=turn, preset=preset)
 
 
 def test_chat_message_content_bound():

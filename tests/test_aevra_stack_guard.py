@@ -6,15 +6,22 @@ runs systemd-run, systemctl or journalctl: the fake host records the argv and th
 
 import fcntl
 import http.server
+import json
 import logging
 import os
+import re
 import shutil
 import subprocess
+import sys
 import threading
+import types
+import uuid
 from pathlib import Path
 
 import pytest
+import yaml
 
+from apps.api.runtime.presets import CONTEXT_LADDER, CONTEXT_SIZE
 from scripts import aevra_stack as guard
 from scripts.aevra_stack import Container, Unit
 
@@ -57,6 +64,12 @@ class FakeHost:
         self.uv = UV
         self.clock = 0.0
         self.interrupt_on_health = False
+        self.database = {
+            guard.REVISION_QUERY: ("0006",),
+            guard.INGESTION_GRANTS_QUERY: guard.INGESTION_GRANTS,
+            guard.MEMORY_GRANTS_QUERY: guard.MEMORY_GRANTS,
+        }
+        self.database_down = set()
 
     def native_llama(self):
         return self.native
@@ -162,6 +175,12 @@ class FakeHost:
         self.calls.append(("sleep", seconds))
         self.clock += seconds
 
+    def database_row(self, url, statement):
+        self.calls.append(("database", url, statement))
+        if statement in self.database_down:
+            raise ValueError("database_unreachable")
+        return self.database[statement]
+
 
 @pytest.fixture
 def layout(tmp_path):
@@ -169,6 +188,10 @@ def layout(tmp_path):
     project = tmp_path / "project"
     (project / "configs").mkdir(parents=True)
     shutil.copy(ROOT / "configs/models.yaml", project / "configs/models.yaml")
+    # The guard reads the context-size parameter from the app's presets module (plan QW7).
+    presets = project / guard.PRESETS_SOURCE
+    presets.parent.mkdir(parents=True)
+    shutil.copy(ROOT / guard.PRESETS_SOURCE, presets)
     for stack in guard.STACKS.values():
         (project / "stacks" / stack).mkdir(parents=True)
         shutil.copy(
@@ -336,8 +359,9 @@ def test_compose_runs_with_a_clean_environment_and_no_project_env_file(layout):
     for key, value in layout["values"].items():
         assert env[key] == value
     allowed = set(guard.REQUIRED_KEYS + guard.OPTIONAL_KEYS + guard.DOCKER_ENV)
-    allowed |= {"PATH", "HOME", "LANG"}
+    allowed |= {"PATH", "HOME", "LANG", guard.CONTEXT_ENV}
     assert set(env) <= allowed
+    assert env[guard.CONTEXT_ENV] == str(CONTEXT_SIZE)
     manifest_env = next(c[2] for c in host.calls if c[0] == "manifest")
     assert "DATABASE_URL" not in manifest_env and "PYTHONPATH" not in manifest_env
 
@@ -359,6 +383,7 @@ def expected_app_env(layout, stack, enabled="1", reason=""):
         "ASSISTANT_AUTH_FILE": str(layout["principals"]),
         "ASSISTANT_WEB_AUTO_SESSION": "1",
         "ASSISTANT_ATTACHMENTS_ENABLED": "1",
+        "ASSISTANT_ATTACHMENTS_SPOOL_DIR": str(state / "attachment-spool"),
         "ASSISTANT_VOICE_ENABLED": enabled,
         "ASSISTANT_VOICE_OFF_REASON": reason,
         "ASSISTANT_VOICE_PURPOSE": "personal_local_product",
@@ -464,6 +489,7 @@ def test_state_directories_are_created_owner_only(layout):
         layout["state"],
         layout["state"] / "aevra-core-stack/harness",
         layout["state"] / "aevra-core-stack/voice",
+        layout["state"] / "aevra-core-stack/attachment-spool",
     ):
         assert path.is_dir() and path.stat().st_mode & 0o777 == 0o700
 
@@ -636,6 +662,14 @@ REFUSALS = [
     (
         "common_env_locked_key",
         mutate_file(lambda lay: lay["common"].write_text("TMPDIR=/tmp\n")),
+    ),
+    (
+        "common_env_locked_key",
+        mutate_file(
+            lambda lay: lay["common"].write_text(
+                "ASSISTANT_ATTACHMENTS_SPOOL_DIR=/dev/shm/spool\n"
+            )
+        ),
     ),
     (
         "common_env_invalid",
@@ -1703,3 +1737,930 @@ def test_an_unwritable_runtime_dir_fails_after_llama(layout, caplog):
     assert code == guard.EXIT_FAILED
     assert "cause=unit_env_unwritable" in caplog.text
     assert composes(host)[-2:] == [("stop", "aevra-llama"), ("down", "30")]
+
+
+# QW6: preflight --features and the common.env feature keys.
+
+GOOD_URL = f"postgresql+psycopg://assistant_app:{SECRET}@127.0.0.1:5432/assistant"
+API_KEY = (SECRET + "-k" * 20)[:40]
+OWNER = "6f1c1e2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+def set_common(layout, *lines):
+    layout["common"].write_text("".join(f"{line}\n" for line in lines))
+    layout["common"].chmod(0o600)
+
+
+def services_up():
+    """A fake host whose SearXNG and Qdrant ports have a listener."""
+    host = FakeHost()
+    host.busy |= {guard.SEARXNG_PORT, guard.QDRANT_PORT}
+    return host
+
+
+def feature_lines(layout, host=None, stack="core"):
+    """Run only the feature checks and return their refusal lines."""
+    settings = guard.load_settings(layout["env_file"], layout["project"])
+    checker = guard.Guard(settings, host or services_up(), layout["project"])
+    return [r.line() for r in checker.check_features(stack)]
+
+
+def private_file(path, data, mode=0o600):
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+    path.chmod(mode)
+    return path
+
+
+def ingestion_json(**change):
+    value = {"owner_id": OWNER, "api_key": API_KEY}
+    value.update(change)
+    return json.dumps({k: v for k, v in value.items() if v is not None})
+
+
+def database_calls(host):
+    return [c[2] for c in host.calls if c[0] == "database"]
+
+
+def test_web_search_flag_is_allowed_in_common_env_and_reaches_the_app(layout, caplog):
+    """QW6: ASSISTANT_WEB_SEARCH_ENABLED=1 is not a locked key and arrives in the app unit as 1."""
+    caplog.set_level(logging.INFO)
+    assert not guard.locked_key("ASSISTANT_WEB_SEARCH_ENABLED")
+    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=1")
+    code, host = run(layout, "up", "core", "--features", host=services_up())
+    assert code == guard.EXIT_OK
+    assert app_env(host)["ASSISTANT_WEB_SEARCH_ENABLED"] == "1"
+    assert (
+        "aevra_stack_features stack=aevra-core-stack enabled=web_search" in caplog.text
+    )
+    assert not database_calls(host)
+
+
+def test_without_features_the_guard_skips_every_feature_check(layout, caplog):
+    """Backward compatible: a bad DATABASE_URL, missing SearXNG and a write flag do not block plain up."""
+    set_common(
+        layout,
+        "ASSISTANT_WEB_SEARCH_ENABLED=1",
+        "ASSISTANT_PATCH_ENABLED=1",
+        f"DATABASE_URL={SECRET}",
+    )
+    code, host = run(layout, "preflight", "core")
+    assert code == guard.EXIT_OK
+    assert not database_calls(host)
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    assert not database_calls(host)
+    assert "feature" not in caplog.text
+
+
+def test_features_with_an_empty_common_env_report_none(layout, caplog):
+    caplog.set_level(logging.INFO)
+    set_common(layout)
+    code, host = run(layout, "preflight", "core", "--features")
+    assert code == guard.EXIT_OK
+    assert "enabled=none" in caplog.text
+    assert not database_calls(host)
+
+
+def test_missing_searxng_refuses_up_with_features_before_any_change(layout, caplog):
+    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=1")
+    code, host = run(layout, "up", "core", "--features")
+    assert code == guard.EXIT_REFUSED
+    assert "code=searxng_unavailable port=8889" in caplog.text
+    assert not [c for c in host.calls if c[0] in {"compose", "manifest", "systemd_run"}]
+    assert not layout["state"].exists()
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "on", "01", "2", " 1", "-1", "1.0"])
+def test_a_flag_the_app_would_read_as_off_is_refused_by_name(layout, value):
+    set_common(layout, f"ASSISTANT_MEMORY_ENABLED={value}")
+    assert feature_lines(layout) == ["code=feature_flag_invalid feature=memory"]
+
+
+@pytest.mark.parametrize("value", ["", "0"])
+def test_an_off_flag_needs_nothing(layout, value):
+    set_common(layout, f"ASSISTANT_INGESTION_ENABLED={value}")
+    assert feature_lines(layout) == []
+
+
+FEATURE_CASES = [
+    (
+        ["ASSISTANT_INGESTION_ENABLED=1"],
+        [
+            "code=feature_requires feature=ingestion requires=files",
+            "code=feature_requires_database feature=ingestion",
+            "code=ingestion_config_missing",
+        ],
+    ),
+    (
+        ["ASSISTANT_RETRIEVAL_ENABLED=1", f"DATABASE_URL={GOOD_URL}"],
+        ["code=feature_requires feature=retrieval requires=ingestion"],
+    ),
+    (
+        ["ASSISTANT_GROUNDED_ENABLED=1", f"DATABASE_URL={GOOD_URL}"],
+        ["code=feature_requires feature=grounded requires=retrieval"],
+    ),
+    (
+        ["ASSISTANT_FILES_ENABLED=1"],
+        ["code=feature_requires_database feature=files"],
+    ),
+    (
+        ["ASSISTANT_MEMORY_ENABLED=1", "DATABASE_URL="],
+        ["code=feature_requires_database feature=memory"],
+    ),
+    ([f"DATABASE_URL=postgresql://u:{SECRET}@h/db"], ["code=database_url_invalid"]),
+    (
+        ["ASSISTANT_FILES_ENABLED=1", f"DATABASE_URL=sqlite:///{SECRET}"],
+        ["code=database_url_invalid"],
+    ),
+    (
+        ["ASSISTANT_WORKSPACE_EXPLAIN_ENABLED=1", "ASSISTANT_APPROVAL_ENABLED=1"],
+        [
+            "code=feature_requires feature=workspace_explain requires=workspace",
+            "code=feature_requires feature=approval requires=workspace",
+        ],
+    ),
+    (
+        ["ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED=1"],
+        ["code=feature_requires feature=workspace_diagnose requires=workspace"],
+    ),
+    (
+        ["ASSISTANT_PATCH_ENABLED=1"],
+        [
+            "code=feature_needs_ui_approval feature=patch",
+            "code=feature_requires feature=patch requires=workspace",
+            "code=feature_requires feature=patch requires=approval",
+        ],
+    ),
+    (
+        [
+            "ASSISTANT_CHECKPOINT_ENABLED=1",
+            "ASSISTANT_CHECKS_ENABLED=1",
+            "ASSISTANT_CODING_WORKFLOW_ENABLED=1",
+            "ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED=1",
+        ],
+        [
+            "code=feature_needs_ui_approval feature=checkpoint",
+            "code=feature_requires feature=checkpoint requires=patch",
+            "code=feature_needs_ui_approval feature=checks",
+            "code=feature_needs_ui_approval feature=coding_workflow",
+            "code=feature_needs_ui_approval feature=coding_workflow_controls",
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize(("lines", "expected"), FEATURE_CASES)
+def test_feature_dependencies_match_the_app_initializers(layout, lines, expected):
+    """Each combination the app would stop on (or silently drop) is a named refusal."""
+    set_common(layout, *lines)
+    assert feature_lines(layout) == expected
+
+
+def test_database_features_on_a_reviewed_schema_pass_with_minimal_queries(layout):
+    """files and memory at 0006 with the reviewed grants: one revision and one grants query."""
+    set_common(
+        layout,
+        f"DATABASE_URL={GOOD_URL}",
+        "ASSISTANT_FILES_ENABLED=1",
+        "ASSISTANT_MEMORY_ENABLED=1",
+    )
+    host = services_up()
+    assert feature_lines(layout, host) == []
+    assert database_calls(host) == [guard.REVISION_QUERY, guard.MEMORY_GRANTS_QUERY]
+    assert all(c[1] == GOOD_URL for c in host.calls if c[0] == "database")
+
+
+def test_database_url_alone_is_not_probed(layout):
+    set_common(layout, f"DATABASE_URL={GOOD_URL}")
+    host = services_up()
+    assert feature_lines(layout, host) == []
+    assert not database_calls(host)
+
+
+@pytest.mark.parametrize(
+    ("flags", "revision", "expected"),
+    [
+        (["FILES"], "0002", []),
+        (["FILES"], "0006", []),
+        (
+            ["FILES"],
+            "0001",
+            [
+                "code=database_schema_incompatible accepted=0002-0006 "
+                "feature=files revision=0001"
+            ],
+        ),
+        (
+            ["FILES"],
+            "0007",
+            [
+                "code=database_schema_incompatible accepted=0002-0006 "
+                "feature=files revision=0007"
+            ],
+        ),
+        (
+            ["MEMORY"],
+            "0005",
+            [
+                "code=database_schema_incompatible accepted=0006 "
+                "feature=memory revision=0005"
+            ],
+        ),
+        (
+            ["FILES", "INGESTION"],
+            "0003",
+            [
+                "code=database_schema_incompatible accepted=0004-0006 "
+                "feature=ingestion revision=0003"
+            ],
+        ),
+        (["FILES", "INGESTION"], "0004", []),
+        (
+            ["FILES"],
+            "0006; DROP TABLE x",
+            [
+                "code=database_schema_incompatible accepted=0002-0006 "
+                "feature=files revision=unknown"
+            ],
+        ),
+        (
+            ["MEMORY"],
+            None,
+            [
+                "code=database_schema_incompatible accepted=0006 "
+                "feature=memory revision=unknown"
+            ],
+        ),
+    ],
+)
+def test_alembic_revision_boundaries(layout, tmp_path, flags, revision, expected):
+    """Each feature accepts exactly the revisions its initializer accepts; odd values are not echoed."""
+    config = private_file(tmp_path / "ingestion.json", ingestion_json())
+    lines = [f"DATABASE_URL={GOOD_URL}"]
+    lines += [f"ASSISTANT_{flag}_ENABLED=1" for flag in flags]
+    lines.append(f"ASSISTANT_INGESTION_CONFIG_FILE={config}")
+    set_common(layout, *lines)
+    host = services_up()
+    host.database[guard.REVISION_QUERY] = () if revision is None else (revision,)
+    assert feature_lines(layout, host) == expected
+    if expected:
+        assert guard.MEMORY_GRANTS_QUERY not in database_calls(host)
+
+
+@pytest.mark.parametrize(
+    ("flag", "query"),
+    [
+        ("MEMORY", guard.MEMORY_GRANTS_QUERY),
+        ("INGESTION", guard.INGESTION_GRANTS_QUERY),
+    ],
+)
+def test_broadened_or_missing_grants_are_refused(layout, tmp_path, flag, query):
+    config = private_file(tmp_path / "ingestion.json", ingestion_json())
+    set_common(
+        layout,
+        f"DATABASE_URL={GOOD_URL}",
+        "ASSISTANT_FILES_ENABLED=1",
+        f"ASSISTANT_{flag}_ENABLED=1",
+        f"ASSISTANT_INGESTION_CONFIG_FILE={config}",
+    )
+    name = flag.lower()
+    for changed in (
+        (True,)
+        * len(guard.MEMORY_GRANTS if flag == "MEMORY" else guard.INGESTION_GRANTS),
+        (),
+    ):
+        host = services_up()
+        host.database[query] = changed
+        assert feature_lines(layout, host) == [
+            f"code=database_grants_unexpected feature={name}"
+        ]
+    host = services_up()
+    host.database_down = {query}
+    assert feature_lines(layout, host) == ["code=database_unreachable"]
+
+
+def test_unreachable_database_is_one_code_without_the_url(layout, caplog):
+    set_common(layout, f"DATABASE_URL={GOOD_URL}", "ASSISTANT_MEMORY_ENABLED=1")
+    host = services_up()
+    host.database_down = {guard.REVISION_QUERY}
+    code, _ = run(layout, "preflight", "core", "--features", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert "code=database_unreachable" in caplog.text
+    assert SECRET not in caplog.text and "assistant_app" not in caplog.text
+
+
+def ingestion_layout(layout, config):
+    set_common(
+        layout,
+        f"DATABASE_URL={GOOD_URL}",
+        "ASSISTANT_FILES_ENABLED=1",
+        "ASSISTANT_INGESTION_ENABLED=1",
+        f"ASSISTANT_INGESTION_CONFIG_FILE={config}",
+    )
+
+
+def test_a_valid_ingestion_config_passes_and_its_key_never_reaches_the_log(
+    layout, tmp_path, caplog
+):
+    caplog.set_level(logging.INFO)
+    ingestion_layout(
+        layout, private_file(tmp_path / "ingestion.json", ingestion_json())
+    )
+    code, _ = run(layout, "preflight", "core", "--features", host=services_up())
+    assert code == guard.EXIT_OK
+    assert "enabled=files,ingestion" in caplog.text
+    assert API_KEY not in caplog.text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o400])
+def test_ingestion_config_accepts_owner_only_modes(layout, tmp_path, mode):
+    ingestion_layout(
+        layout, private_file(tmp_path / "ingestion.json", ingestion_json(), mode)
+    )
+    assert feature_lines(layout) == []
+
+
+def make_symlink(tmp_path):
+    target = private_file(tmp_path / "real.json", ingestion_json())
+    link = tmp_path / "ingestion.json"
+    link.symlink_to(target)
+    return link
+
+
+def make_hardlink(tmp_path):
+    path = private_file(tmp_path / "ingestion.json", ingestion_json())
+    os.link(path, tmp_path / "second.json")
+    return path
+
+
+def make_fifo(tmp_path):
+    path = tmp_path / "ingestion.json"
+    os.mkfifo(path, 0o600)
+    return path
+
+
+def make_directory(tmp_path):
+    path = tmp_path / "ingestion.json"
+    path.mkdir(mode=0o700)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("make", "code"),
+    [
+        (lambda tmp: "", "ingestion_config_missing"),
+        (lambda tmp: tmp / "absent.json", "ingestion_config_missing"),
+        (lambda tmp: "relative/ingestion.json", "ingestion_config_relative"),
+        (
+            lambda tmp: private_file(tmp / "i.json", ingestion_json(), 0o640),
+            "ingestion_config_permissions",
+        ),
+        (
+            lambda tmp: private_file(tmp / "i.json", ingestion_json(), 0o604),
+            "ingestion_config_permissions",
+        ),
+        (lambda tmp: private_file(tmp / "i.json", b""), "ingestion_config_permissions"),
+        (
+            lambda tmp: private_file(tmp / "i.json", b" " * 16385),
+            "ingestion_config_permissions",
+        ),
+        (
+            lambda tmp: private_file(tmp / "i.json", b" " * 16384),
+            "ingestion_config_invalid",
+        ),
+        (make_symlink, "ingestion_config_permissions"),
+        (make_hardlink, "ingestion_config_permissions"),
+        (make_fifo, "ingestion_config_permissions"),
+        (make_directory, "ingestion_config_permissions"),
+    ],
+    ids=[
+        "unset",
+        "absent",
+        "relative",
+        "group-readable",
+        "world-readable",
+        "empty",
+        "over-16384",
+        "exactly-16384-not-json",
+        "symlink",
+        "hardlink",
+        "fifo",
+        "directory",
+    ],
+)
+def test_ingestion_config_file_checks(layout, tmp_path, make, code):
+    ingestion_layout(layout, make(tmp_path))
+    assert feature_lines(layout) == [f"code={code}"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        ingestion_json(extra="x"),
+        ingestion_json(api_key=None),
+        ingestion_json(owner_id="not-a-uuid"),
+        ingestion_json(owner_id=12345),
+        ingestion_json(owner_id=None),
+        ingestion_json(api_key="k" * 31),
+        ingestion_json(api_key="k" * 513),
+        ingestion_json(api_key="k" * 20 + " " + "k" * 20),
+        ingestion_json(api_key="k" * 20 + "\t" + "k" * 20),
+        ingestion_json(api_key=["k" * 40]),
+        json.dumps([OWNER, API_KEY]),
+        b"\xff\xfe not utf-8",
+        b"[" * 5000 + b"]" * 5000,
+        b"{",
+    ],
+)
+def test_ingestion_config_content_must_match_the_app(layout, tmp_path, data):
+    ingestion_layout(layout, private_file(tmp_path / "ingestion.json", data))
+    assert feature_lines(layout) == ["code=ingestion_config_invalid"]
+
+
+@pytest.mark.parametrize("length", [32, 512])
+def test_ingestion_api_key_length_boundaries(layout, tmp_path, length):
+    ingestion_layout(
+        layout,
+        private_file(tmp_path / "ingestion.json", ingestion_json(api_key="k" * length)),
+    )
+    assert feature_lines(layout) == []
+
+
+def test_ingestion_needs_a_qdrant_listener(layout, tmp_path):
+    ingestion_layout(
+        layout, private_file(tmp_path / "ingestion.json", ingestion_json())
+    )
+    host = FakeHost()
+    assert feature_lines(layout, host) == ["code=qdrant_unavailable port=6333"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "size", "expected"),
+    [
+        (0o600, 1, []),
+        (0o600, 32768, []),
+        (0o600, 32769, ["code=workspace_config_permissions"]),
+        (0o600, 0, ["code=workspace_config_permissions"]),
+        (0o400, 10, ["code=workspace_config_permissions"]),
+        (0o640, 10, ["code=workspace_config_permissions"]),
+    ],
+)
+def test_workspace_config_needs_mode_exactly_0600(
+    layout, tmp_path, mode, size, expected
+):
+    config = private_file(tmp_path / "workspaces.json", b"x" * size, mode)
+    set_common(
+        layout,
+        "ASSISTANT_WORKSPACE_ENABLED=1",
+        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
+    )
+    assert feature_lines(layout) == expected
+
+
+def test_workspace_without_config_file_is_refused(layout):
+    set_common(layout, "ASSISTANT_WORKSPACE_ENABLED=1")
+    assert feature_lines(layout) == ["code=workspace_config_missing"]
+
+
+def test_core_only_features_warn_on_unrestricted_without_refusing(
+    layout, tmp_path, caplog
+):
+    """One common.env serves both stacks: explain and diagnose are simply off on unrestricted."""
+    config = private_file(tmp_path / "workspaces.json", b"{}")
+    set_common(
+        layout,
+        "ASSISTANT_WORKSPACE_ENABLED=1",
+        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
+        "ASSISTANT_WORKSPACE_EXPLAIN_ENABLED=1",
+        "ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED=1",
+    )
+    assert feature_lines(layout, stack="unrestricted") == []
+    for name in ("workspace_explain", "workspace_diagnose"):
+        assert (
+            "aevra_stack_feature_inactive stack=aevra-unrestricted-stack "
+            f"feature={name} reason=profile_not_supported"
+        ) in caplog.text
+    caplog.clear()
+    assert feature_lines(layout, stack="core") == []
+    assert "feature_inactive" not in caplog.text
+
+
+def test_feature_refusals_are_listed_with_the_host_refusals(layout, caplog):
+    """One preflight on a running stack still shows the feature codes the operator must fix."""
+    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=yes", "ASSISTANT_FILES_ENABLED=1")
+    host = FakeHost()
+    host.busy = {8080, 7090}
+    code, _ = run(layout, "preflight", "core", "--features", host=host)
+    assert code == guard.EXIT_REFUSED
+    for expected in (
+        "code=port_busy port=8080",
+        "code=feature_flag_invalid feature=web_search",
+        "code=feature_requires_database feature=files",
+    ):
+        assert expected in caplog.text
+
+
+def test_an_unusable_common_env_is_reported_once_by_the_base_checks(layout, caplog):
+    set_common(layout, "PATH=/x", "ASSISTANT_PATCH_ENABLED=1")
+    code, _ = run(layout, "preflight", "core", "--features")
+    assert code == guard.EXIT_REFUSED
+    assert caplog.text.count("code=common_env_locked_key key=PATH") == 1
+    assert "feature_needs_ui_approval" not in caplog.text
+    layout["common"].chmod(0o644)
+    caplog.clear()
+    assert run(layout, "preflight", "core", "--features")[0] == guard.EXIT_REFUSED
+    assert "code=common_env_permissions" in caplog.text
+    assert "feature_" not in caplog.text
+
+
+def test_features_flag_is_accepted_only_by_up_and_preflight(layout):
+    for argv in (["down", "core", "--features"], ["status", "--features"]):
+        assert guard.main(argv, host=FakeHost(), environ={}) == guard.EXIT_USAGE
+    args = guard.parser().parse_args(["up", "unrestricted", "--features", "--no-voice"])
+    assert args.features and args.no_voice
+    assert not guard.parser().parse_args(["preflight", "core"]).features
+
+
+def test_feature_table_covers_every_flag_the_app_reads():
+    """Every ASSISTANT_*_ENABLED flag in apps/api/storage is a guard feature, read the same way."""
+    sources = "".join(
+        path.read_text() for path in sorted((ROOT / "apps/api/storage").glob("*.py"))
+    )
+    flags = set(re.findall(r'"(ASSISTANT_[A-Z_]+_ENABLED)", "0"\) != "1"', sources))
+    flags |= set(re.findall(r'"(ASSISTANT_[A-Z_]+_ENABLED)", "0"\) == "1"', sources))
+    assert flags == {f.flag for f in guard.FEATURES}
+    names = {f.name for f in guard.FEATURES}
+    for feature in guard.FEATURES:
+        assert set(feature.requires) <= names
+        assert not feature.writes or feature.name in {
+            "patch",
+            "checkpoint",
+            "checks",
+            "coding_workflow",
+            "coding_workflow_controls",
+        }
+
+
+def test_schema_expectations_match_the_app_initializers():
+    from apps.api.storage import files
+
+    assert guard.FILE_REVISIONS == files.COMPATIBLE_FILE_REVISIONS
+    memory = (ROOT / "apps/api/storage/memory.py").read_text()
+    assert '("0006", False, True, False, True, False)' in memory
+    assert (guard.MEMORY_REVISION, *guard.MEMORY_GRANTS) == (
+        "0006",
+        False,
+        True,
+        False,
+        True,
+        False,
+    )
+    for fragment in guard.MEMORY_GRANTS_QUERY.removeprefix("SELECT ").split("),"):
+        assert fragment.rstrip(")") in memory
+    ingestion = (ROOT / "apps/api/services/ingestion.py").read_text()
+    assert 'row[0] not in {"0004", "0005", "0006"}' in ingestion
+    assert guard.INGESTION_REVISIONS == {"0004", "0005", "0006"}
+    for fragment in guard.INGESTION_GRANTS_QUERY.removeprefix("SELECT ").split("),"):
+        assert fragment.rstrip(")") in ingestion
+    assert guard.INGESTION_GRANTS == (False, True)
+
+
+def test_runbook_and_template_name_every_feature_key():
+    runbook = (ROOT / "docs/AEVRA_STACKS_RUNBOOK.md").read_text()
+    template = (ROOT / "stacks/common.env.example").read_text()
+    for feature in guard.FEATURES:
+        assert f"`{feature.flag}" in runbook
+        assert feature.flag in template
+    for key in ("DATABASE_URL", "ASSISTANT_INGESTION_CONFIG_FILE"):
+        assert f"`{key}`" in runbook and key in template
+    assert "ASSISTANT_ATTACHMENTS_SPOOL_DIR" in template
+    assert "preflight core --features" in runbook and "up core --features" in runbook
+    codes = set(
+        re.findall(
+            r"Refusal\(\s*\"([a-z_]+)\"", (ROOT / "scripts/aevra_stack.py").read_text()
+        )
+    )
+    codes |= {
+        f"{prefix}_{suffix}"
+        for prefix in ("ingestion_config", "workspace_config")
+        for suffix in ("missing", "relative", "permissions")
+    }
+    for code in codes:
+        if code.startswith(("feature_", "database_", "ingestion_", "workspace_")):
+            assert f"`{code}" in runbook, code
+    assert "`searxng_unavailable" in runbook and "`qdrant_unavailable" in runbook
+
+
+class FakeConnection:
+    def __init__(self, row):
+        self.row = row
+        self.statements = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, statement):
+        self.statements.append(statement)
+        return types.SimpleNamespace(fetchone=lambda: self.row)
+
+
+def test_host_database_row_uses_a_read_only_bounded_connection(monkeypatch):
+    seen = {}
+    connection = FakeConnection(("0006",))
+
+    def connect(conninfo, **options):
+        seen.update(options, conninfo=conninfo)
+        return connection
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=connect))
+    row = guard.Host().database_row(GOOD_URL, guard.REVISION_QUERY)
+    assert row == ("0006",)
+    assert seen["conninfo"] == GOOD_URL.replace(
+        "postgresql+psycopg://", "postgresql://"
+    )
+    assert seen["connect_timeout"] == guard.DATABASE_SECONDS
+    assert "default_transaction_read_only=on" in seen["options"]
+    assert "statement_timeout=5000" in seen["options"]
+    assert connection.statements == [guard.REVISION_QUERY]
+    connection.row = None
+    assert guard.Host().database_row(GOOD_URL, guard.REVISION_QUERY) == ()
+
+
+def test_host_database_row_hides_the_driver_error(monkeypatch):
+    def connect(conninfo, **options):
+        raise RuntimeError(f"could not connect: {conninfo}")
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=connect))
+    with pytest.raises(ValueError) as error:
+        guard.Host().database_row(GOOD_URL, guard.REVISION_QUERY)
+    assert str(error.value) == "database_unreachable"
+    assert error.value.__cause__ is None and error.value.__suppress_context__
+    assert SECRET not in repr(error.value)
+
+
+def test_host_database_row_against_a_closed_port_is_unreachable():
+    """The real driver: nothing listens on loopback port 1, so the probe fails with the finite code."""
+    url = f"postgresql+psycopg://u:{SECRET}@127.0.0.1:1/db"
+    with pytest.raises(ValueError, match="^database_unreachable$"):
+        guard.Host().database_row(url, guard.REVISION_QUERY)
+
+
+def test_private_config_never_follows_a_symlink_to_a_valid_file(tmp_path):
+    link = make_symlink(tmp_path)
+    data, refusal = guard.private_config(
+        str(link), "ingestion_config", max_bytes=16384, exact_mode=False
+    )
+    assert data is None and refusal.code == "ingestion_config_permissions"
+
+
+def test_feature_flags_unit():
+    enabled, refusals = guard.feature_flags(
+        {
+            "ASSISTANT_WEB_SEARCH_ENABLED": "1",
+            "ASSISTANT_FILES_ENABLED": "0",
+            "ASSISTANT_MEMORY_ENABLED": "",
+            "ASSISTANT_PATCH_ENABLED": "TRUE",
+            "UNRELATED_ENABLED": "1",
+        }
+    )
+    assert enabled == {"web_search"}
+    assert [r.line() for r in refusals] == ["code=feature_flag_invalid feature=patch"]
+    assert uuid.UUID(OWNER)
+
+
+# QW7: the single context-size parameter.
+
+
+def set_models_context(layout, value, profiles=("core", "unrestricted")):
+    """Rewrite context_size in the fake checkout's models.yaml for the given profiles."""
+    path = layout["project"] / "configs/models.yaml"
+    data = yaml.safe_load(path.read_text())
+    for profile in profiles:
+        if value is KeyError:
+            del data["models"][profile]["inference"]["context_size"]
+        else:
+            data["models"][profile]["inference"]["context_size"] = value
+    path.write_text(yaml.safe_dump(data))
+
+
+def set_presets(layout, text):
+    (layout["project"] / guard.PRESETS_SOURCE).write_text(text)
+
+
+def presets_with(old, new):
+    source = (ROOT / guard.PRESETS_SOURCE).read_text()
+    assert source.count(old) == 1
+    return source.replace(old, new)
+
+
+def compose_contexts(host):
+    return [
+        (c[2][0], c[3].get(guard.CONTEXT_ENV)) for c in host.calls if c[0] == "compose"
+    ]
+
+
+def test_parsed_context_size_equals_the_imported_one():
+    """The guard reads exactly the value the app imports, without importing the app."""
+    assert guard.app_context_size(ROOT) == CONTEXT_SIZE == 32768
+    assert CONTEXT_SIZE in CONTEXT_LADDER
+    source = (ROOT / "scripts/aevra_stack.py").read_text()
+    assert not re.search(r"^\s*(from|import) apps\b", source, re.M)
+
+
+@pytest.mark.parametrize("stack", sorted(guard.STACKS))
+def test_up_and_down_pass_the_context_size_to_every_compose_call(layout, caplog, stack):
+    """up, stop and down all interpolate --ctx-size from the app's CONTEXT_SIZE."""
+    caplog.set_level(logging.INFO)
+    code, host = run(layout, "up", stack)
+    assert code == guard.EXIT_OK
+    assert compose_contexts(host) == [("up", "32768")]
+    assert f"context_size={CONTEXT_SIZE}" in caplog.text
+    host = running(FakeHost(), stack)
+    assert run(layout, "down", stack, host=host)[0] == guard.EXIT_OK
+    assert compose_contexts(host) == [("stop", "32768"), ("down", "32768")]
+
+
+def test_caller_environment_cannot_set_the_context_size(layout):
+    """An inherited AEVRA_CTX_SIZE never reaches compose; only the checkout's value does."""
+    layout["environ"][guard.CONTEXT_ENV] = "262144"
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    assert compose_contexts(host) == [("up", "32768")]
+    assert guard.CONTEXT_ENV not in app_env(host)
+
+
+def test_stack_env_cannot_set_the_context_size(layout, caplog):
+    """stack.env holds only the guard's keys, so the context size cannot be overridden there."""
+    write_env(layout["env_file"], dict(layout["values"], AEVRA_CTX_SIZE="24576"))
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED
+    assert "code=stack_env_unknown_key key=AEVRA_CTX_SIZE" in caplog.text
+    assert host.calls == []
+
+
+def test_common_env_cannot_set_the_context_size(layout, caplog):
+    """common.env cannot pass it to the app either: AEVRA_ is a locked prefix."""
+    layout["common"].write_text("AEVRA_CTX_SIZE=24576\n")
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED
+    assert "code=common_env_locked_key key=AEVRA_CTX_SIZE" in caplog.text
+    assert composes(host) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (24576, "24576"),
+        (16384, "16384"),
+        (32769, "32769"),
+        ("32768", "invalid"),
+        (32768.0, "invalid"),
+        (True, "invalid"),
+        (None, "invalid"),
+        (KeyError, "invalid"),
+    ],
+    ids=repr,
+)
+def test_models_yaml_must_equal_the_app_context_size(layout, caplog, value, shown):
+    """A models.yaml context that differs from the app's refuses before llama starts."""
+    set_models_context(layout, value, ("core",))
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED
+    assert (
+        f"code=context_size_mismatch app=32768 models={shown} profile=core"
+        in caplog.text
+    )
+    assert composes(host) == [] and not [c for c in host.calls if c[0] == "manifest"]
+
+
+def test_a_mismatch_in_one_profile_leaves_the_other_stack_alone(layout):
+    """Each stack checks its own models.yaml entry."""
+    set_models_context(layout, 24576, ("core",))
+    assert run(layout, "preflight", "unrestricted")[0] == guard.EXIT_OK
+    assert run(layout, "preflight", "core")[0] == guard.EXIT_REFUSED
+
+
+def test_context_refusal_is_listed_with_the_other_refusals(layout, caplog):
+    """preflight reports the context mismatch together with host refusals."""
+    set_models_context(layout, 24576, ("core",))
+    host = FakeHost()
+    host.busy = {8080}
+    code, _ = run(layout, "preflight", "core", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert "code=context_size_mismatch" in caplog.text
+    assert "code=port_busy port=8080" in caplog.text
+
+
+BROKEN_PRESETS = [
+    (
+        "not_a_rung",
+        lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 20000"),
+    ),
+    ("string", lambda: presets_with("CONTEXT_SIZE = 32768", 'CONTEXT_SIZE = "32768"')),
+    ("bool", lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE = True")),
+    ("float", lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 32768.0")),
+    (
+        "expression",
+        lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 32 * 1024"),
+    ),
+    ("missing", lambda: presets_with("CONTEXT_SIZE = 32768", "OTHER = 32768")),
+    (
+        "annotated",
+        lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE: int = 32768"),
+    ),
+    (
+        "duplicated",
+        lambda: presets_with(
+            "CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 32768\nCONTEXT_SIZE = 32768"
+        ),
+    ),
+    (
+        "augmented",
+        lambda: presets_with(
+            "CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 32768\nCONTEXT_SIZE += 0"
+        ),
+    ),
+    ("no_ladder", lambda: presets_with("CONTEXT_LADDER = {", "OTHER_LADDER = {")),
+    (
+        "ladder_not_literal",
+        lambda: presets_with("CONTEXT_LADDER = {", "CONTEXT_LADDER = dict() or {"),
+    ),
+    (
+        "ladder_bad_key",
+        lambda: presets_with("CONTEXT_LADDER = {", 'CONTEXT_LADDER = {"x": 1, '),
+    ),
+    ("syntax_error", lambda: "CONTEXT_SIZE = (\n"),
+    ("not_utf8", lambda: b"\xff\xfe CONTEXT_SIZE = 32768"),
+    ("absent", lambda: None),
+]
+
+
+def break_presets(layout, make):
+    path = layout["project"] / guard.PRESETS_SOURCE
+    content = make()
+    if content is None:
+        path.unlink()
+    elif isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content)
+
+
+@pytest.mark.parametrize(
+    ("name", "make"), BROKEN_PRESETS, ids=[n for n, _ in BROKEN_PRESETS]
+)
+def test_unreadable_app_context_size_refuses_up_preflight_and_config(
+    layout, caplog, name, make
+):
+    """A context size that is not a plain ladder rung literal refuses every start path."""
+    break_presets(layout, make)
+    assert guard.app_context_size(layout["project"]) is None
+    for command in ("up", "preflight", "config"):
+        caplog.clear()
+        code, host = run(layout, command, "core")
+        assert code == guard.EXIT_REFUSED, command
+        assert "code=context_size_invalid" in caplog.text
+        assert composes(host) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "make"), BROKEN_PRESETS[:3], ids=[n for n, _ in BROKEN_PRESETS[:3]]
+)
+def test_a_broken_context_setting_never_blocks_down(layout, caplog, name, make):
+    """down still stops a running stack; llama never sees the placeholder because nothing starts."""
+    break_presets(layout, make)
+    host = running(FakeHost())
+    code, _ = run(layout, "down", "core", host=host)
+    assert code == guard.EXIT_OK
+    assert compose_contexts(host) == [("stop", "unread"), ("down", "unread")]
+
+
+def test_a_mismatched_models_yaml_never_blocks_down(layout):
+    """A half-applied rung change can still be stopped."""
+    set_models_context(layout, 24576, ("core",))
+    host = running(FakeHost())
+    assert run(layout, "down", "core", host=host)[0] == guard.EXIT_OK
+    assert compose_contexts(host) == [("stop", "unread"), ("down", "unread")]
+
+
+def test_config_refuses_a_context_mismatch(layout, caplog):
+    """config validates the same parameter up uses."""
+    set_models_context(layout, 16384, ("core",))
+    code, host = run(layout, "config", "core")
+    assert code == guard.EXIT_REFUSED and "code=context_size_mismatch" in caplog.text
+    assert composes(host) == []
+
+
+@pytest.mark.parametrize("size", sorted(CONTEXT_LADDER))
+def test_a_prepared_rung_applies_with_one_value_plus_models_yaml(layout, caplog, size):
+    """Moving CONTEXT_SIZE to a rung and models.yaml with it is all compose needs (not applied)."""
+    caplog.set_level(logging.INFO)
+    set_presets(layout, presets_with("CONTEXT_SIZE = 32768", f"CONTEXT_SIZE = {size}"))
+    set_models_context(layout, size)
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    assert compose_contexts(host) == [("up", str(size))]
+    assert f"context_size={size}" in caplog.text

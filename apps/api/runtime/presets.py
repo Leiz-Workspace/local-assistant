@@ -1,4 +1,3 @@
-
 """
 Local Assistant - Runtime Presets & Context Budget Manager.
 
@@ -11,6 +10,13 @@ Five user-facing presets:
 
 Auto is a routing policy, not a separate inference mode.
 It cannot select Unlimited.
+
+CONTEXT_SIZE is the single context-size parameter of the stack:
+the Aevra stack guard (scripts/aevra_stack.py) passes it to
+llama-server as --ctx-size and refuses to start when
+configs/models.yaml disagrees. The finite preset budgets follow it
+through CONTEXT_LADDER. Changing a rung needs measurement and owner
+approval (docs/AEVRA_STACKS_RUNBOOK.md, context ladder).
 
 This module contains no HTTP or Docker operations.
 """
@@ -48,20 +54,38 @@ class PresetConfig:
     max_output: int | None
 
 
-PRESETS = {
-    RuntimePreset.FAST: PresetConfig(
-        RuntimePreset.FAST, False, None, 4096
-    ),
-    RuntimePreset.BALANCED: PresetConfig(
-        RuntimePreset.BALANCED, True, 4096, 8192
-    ),
-    RuntimePreset.DEEP: PresetConfig(
-        RuntimePreset.DEEP, True, 8192, 16384
-    ),
-    RuntimePreset.UNLIMITED: PresetConfig(
-        RuntimePreset.UNLIMITED, True, -1, None
-    ),
+# Allowed context sizes, largest first, with the finite preset budgets
+# for each: fast output, balanced (reasoning, output), deep (reasoning,
+# output). Only 32768 is in use; the others are prepared and need an
+# S8 VRAM measurement, a D14 and TPE-2 S/M rerun and owner approval
+# before CONTEXT_SIZE moves to them. A q8_0 KV cache, the step after
+# 24576, is a llama-server flag and leaves these budgets unchanged.
+CONTEXT_LADDER = {
+    32768: (4096, (4096, 8192), (8192, 16384)),
+    24576: (3072, (3072, 6144), (6144, 12288)),
+    16384: (2048, (2048, 4096), (4096, 8192)),
 }
+
+
+def presets_for(
+    context_size: int,
+) -> dict[RuntimePreset, PresetConfig]:
+    """Return the concrete presets for one rung of the context ladder."""
+
+    if type(context_size) is not int or context_size not in CONTEXT_LADDER:
+        raise PresetError(f"Context size {context_size!r} is not a ladder rung")
+
+    fast, balanced, deep = CONTEXT_LADDER[context_size]
+
+    return {
+        RuntimePreset.FAST: PresetConfig(RuntimePreset.FAST, False, None, fast),
+        RuntimePreset.BALANCED: PresetConfig(RuntimePreset.BALANCED, True, *balanced),
+        RuntimePreset.DEEP: PresetConfig(RuntimePreset.DEEP, True, *deep),
+        RuntimePreset.UNLIMITED: PresetConfig(RuntimePreset.UNLIMITED, True, -1, None),
+    }
+
+
+PRESETS = presets_for(CONTEXT_SIZE)
 
 
 @dataclass(frozen=True)
@@ -88,14 +112,10 @@ def get_preset(
     try:
         selected = RuntimePreset(name)
     except ValueError as exc:
-        raise PresetError(
-            f"Unknown runtime preset: {name}"
-        ) from exc
+        raise PresetError(f"Unknown runtime preset: {name}") from exc
 
     if selected == RuntimePreset.AUTO:
-        raise PresetError(
-            "Auto must be resolved before token budgeting"
-        )
+        raise PresetError("Auto must be resolved before token budgeting")
 
     return PRESETS[selected]
 
@@ -202,17 +222,10 @@ def calculate_budget(
     if answer_reserve <= 0:
         raise PresetError("Invalid answer reserve")
 
-    if (
-        requested_max_tokens is not None
-        and requested_max_tokens <= 0
-    ):
-        raise PresetError(
-            "max_tokens must be greater than zero"
-        )
+    if requested_max_tokens is not None and requested_max_tokens <= 0:
+        raise PresetError("max_tokens must be greater than zero")
 
-    available = (
-        context_size - input_tokens - reserve
-    )
+    available = context_size - input_tokens - reserve
 
     if available < answer_reserve:
         raise PresetError(
@@ -220,11 +233,7 @@ def calculate_budget(
             f"Available output tokens: {max(0, available)}"
         )
 
-    ceiling = (
-        config.max_output
-        if config.max_output is not None
-        else available
-    )
+    ceiling = config.max_output if config.max_output is not None else available
 
     max_tokens = min(available, ceiling)
 
@@ -236,8 +245,7 @@ def calculate_budget(
 
     if max_tokens < answer_reserve:
         raise PresetError(
-            "Requested output limit is smaller than "
-            "the minimum answer reserve"
+            "Requested output limit is smaller than the minimum answer reserve"
         )
 
     if (
@@ -245,9 +253,7 @@ def calculate_budget(
         and config.reasoning_budget is not None
         and config.reasoning_budget >= 0
     ):
-        minimum_required = (
-            config.reasoning_budget + answer_reserve
-        )
+        minimum_required = config.reasoning_budget + answer_reserve
 
         if max_tokens < minimum_required:
             raise PresetError(
@@ -285,9 +291,7 @@ def build_generation_params(
     }
 
     if plan.thinking:
-        params["thinking_budget_tokens"] = (
-            plan.reasoning_budget
-        )
+        params["thinking_budget_tokens"] = plan.reasoning_budget
 
     return params
 

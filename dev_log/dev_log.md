@@ -6753,3 +6753,33 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Physical microphone-to-speaker latency on real hardware.
   - Prefill measurement for the B4 batch flags on long prompts.
   - No commit or PR yet. The core stack is the running default (`stacks/bin/aevra-stack status`).
+
+## 2026-11-30 — Agent capability plan and quick wins QW1–QW7 (branch feat/aevra-agent-quickwins)
+
+- **Owner feedback after testing the stack:**
+  - reasoning not expanded;
+  - no tools, RAG or web search;
+  - cannot create files;
+  - no `/` commands, and a 10 MB upload limit;
+  - no date or time;
+  - "everything is off";
+  - plugins and Word editing missing;
+  - asked for a plan to reach a Claude-like harness.
+- **Plan:** [AEVRA_AGENT_CAPABILITY_PLAN.md](../docs/AEVRA_AGENT_CAPABILITY_PLAN.md).
+  - Made by a 9-agent workflow: 5 investigations, 3 independent drafts and a judge. The incremental-UX draft scored highest (23).
+  - Contents: root causes, quick wins, 5 phases (74–101 engineer-days), the TPE-2 tool-choice evaluation, and decisions QĐ-0 to QĐ-20.
+  - The owner approved every recommended default ("Approve, start"). QĐ-0, the configuration of the earlier "everything on" test, is still unanswered.
+- **Quick wins implemented**, one agent each, then a review that fixed one defect: the clock was read before admission, so a queued turn could get a time up to 2 min stale.
+  - **QW1:** the reasoning block auto-expands (`expandReasoning`) and remembers manual toggles; there is a hint for Fast; the default preset is `balanced`, and old device preferences move once from the implicit `fast`.
+  - **QW2:** the date at day precision in the system policy (Asia/Ho_Chi_Minh), and the exact time in a host-written line on the current turn, read after admission. Clients cannot supply a time.
+  - **QW3:** a `/` command menu.
+  - **QW4:** capability reasons in `/status` and the panels.
+  - **QW5:** uploads up to 50 MiB, spooled to disk; the CLI cap was matched.
+  - **QW6:** the runbook lists every `common.env` key, and `preflight --features` was added. `ASSISTANT_WEB_SEARCH_ENABLED=1` is set in the owner's `common.env`; it is not wired into chat until phase 1.
+  - **QW7:** a single `AEVRA_CTX_SIZE`, still 32768; the ladder (24K, then q8_0 KV) is documented, not applied.
+- **Validation:**
+  - Full pytest: 9013 passed, 23 skipped.
+  - `node --test`: 183 passed.
+  - Ruff clean.
+  - Live on the restarted core stack: the answer "Hôm nay là 30/11/2026 (thứ Hai), và bây giờ là 17:12." was correct; the reasoning block stayed open after streaming; the `/` menu showed `/file`, `/system`, `/preset …` and `/time`; `/status` reasons appeared; preset Balanced ran at 74 token/s.
+- **Next:** phase 1, explicit `/search`, `/fetch` and `/read` tools, DOCX/XLSX artifacts and `.docx` editing.

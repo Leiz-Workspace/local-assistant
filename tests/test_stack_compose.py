@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apps.api.runtime.presets import CONTEXT_LADDER, CONTEXT_SIZE
 from scripts import aevra_stack
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,12 +31,14 @@ APP_ONLY_RELAXATIONS = (
 )
 COMPOSE_FILES = (BASE, STACKS / "aevra-core-stack/compose.yaml")
 COMPOSE_FILES += (STACKS / "aevra-unrestricted-stack/compose.yaml",)
+# The single context-size parameter (plan QW7): the guard fills it from the app's CONTEXT_SIZE.
+CTX_SIZE_VALUE = "${AEVRA_CTX_SIZE:?set by aevra-stack}"
 # D74/B4 set from benchmarks/scripts/d14_completion.py with port 8080 (ADR-201 D6), plus explicit MTP off.
 B4_FLAGS = [
     ("--host", "127.0.0.1"),
     ("--port", "8080"),
     ("--n-gpu-layers", "99"),
-    ("--ctx-size", "32768"),
+    ("--ctx-size", CTX_SIZE_VALUE),
     ("--parallel", "1"),
     ("--reasoning", "off"),
     ("--threads", "2"),
@@ -155,7 +158,8 @@ def test_model_projector_and_alias_equal_models_yaml(profile):
     assert flag(command, "--mmproj") == model_path(profile, "mmproj_path")
     assert flag(command, "--alias") == MODELS[profile]["name"]
     inference = MODELS[profile]["inference"]
-    assert flag(command, "--ctx-size") == str(inference["context_size"])
+    assert flag(command, "--ctx-size") == CTX_SIZE_VALUE
+    assert inference["context_size"] == CONTEXT_SIZE
     assert flag(command, "--parallel") == str(inference["parallel"])
     assert flag(command, "--reasoning") == inference["reasoning"]
     assert flag(command, "--port") == str(inference["port"])
@@ -331,6 +335,7 @@ def compose_config(profile, tmp_path, **overrides):
         "AEVRA_STATE_DIR": str(tmp_path / "state"),
         "AEVRA_SECRETS_DIR": str(secrets),
         "AEVRA_PRINCIPALS_FILE": str(tmp_path / "principals.json"),
+        "AEVRA_CTX_SIZE": str(CONTEXT_SIZE),
     }
     env.update(overrides)
     env = {k: v for k, v in env.items() if v is not None}
@@ -365,6 +370,8 @@ def test_docker_compose_config_merges_the_stack(profile, tmp_path):
         == MODELS[profile]["name"]
     )
     assert llama["container_name"] == "aevra-llama"
+    command = llama["command"]
+    assert command[command.index("--ctx-size") + 1] == str(CONTEXT_SIZE) == "32768"
     assert {v["target"] for v in llama["volumes"]} == {
         f"{ROOT}/{MODELS[profile]['path']}",
         f"{ROOT}/{MODELS[profile]['mmproj_path']}",
@@ -372,12 +379,78 @@ def test_docker_compose_config_merges_the_stack(profile, tmp_path):
 
 
 @docker_compose
-@pytest.mark.parametrize("missing", ["AEVRA_ROOT", "AEVRA_UID", "AEVRA_GID"])
-def test_docker_compose_config_refuses_missing_guard_values(missing, tmp_path):
+@pytest.mark.parametrize(
+    "missing", ["AEVRA_ROOT", "AEVRA_UID", "AEVRA_GID", "AEVRA_CTX_SIZE"]
+)
+@pytest.mark.parametrize("profile", PROFILES)
+def test_docker_compose_config_refuses_missing_guard_values(missing, profile, tmp_path):
     """Running compose by hand without the guard's values fails before anything starts."""
-    result = compose_config("core", tmp_path, **{missing: None})
+    result = compose_config(profile, tmp_path, **{missing: None})
     assert result.returncode != 0
     assert missing in result.stderr
+
+
+@docker_compose
+@pytest.mark.parametrize("profile", PROFILES)
+def test_docker_compose_config_refuses_an_empty_context_size(profile, tmp_path):
+    """An empty value would let llama pick the model's full training context; :? refuses it."""
+    result = compose_config(profile, tmp_path, AEVRA_CTX_SIZE="")
+    assert result.returncode != 0
+    assert "AEVRA_CTX_SIZE" in result.stderr
+
+
+@docker_compose
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("size", sorted(CONTEXT_LADDER))
+def test_docker_compose_config_passes_every_ladder_rung_through(
+    profile, size, tmp_path
+):
+    """The prepared rungs reach --ctx-size unchanged; nothing else in the command moves."""
+    base = compose_config(profile, tmp_path)
+    rung = compose_config(profile, tmp_path, AEVRA_CTX_SIZE=str(size))
+    assert base.returncode == rung.returncode == 0, rung.stderr
+    before = json.loads(base.stdout)["services"]["aevra-llama"]["command"]
+    after = json.loads(rung.stdout)["services"]["aevra-llama"]["command"]
+    index = after.index("--ctx-size") + 1
+    assert after[index] == str(size)
+    assert after[:index] + after[index + 1 :] == before[:index] + before[index + 1 :]
+
+
+def test_context_size_has_one_value_across_the_stack():
+    """compose, presets, models.yaml and the guard agree, and the value is still 32768 (QW7)."""
+    assert CONTEXT_SIZE == 32768
+    assert aevra_stack.app_context_size(ROOT) == CONTEXT_SIZE
+    assert {MODELS[p]["inference"]["context_size"] for p in PROFILES} == {CONTEXT_SIZE}
+    for path in COMPOSE_FILES[1:]:
+        text = path.read_text()
+        assert text.count("--ctx-size") == 1 and text.count("AEVRA_CTX_SIZE") == 1
+        assert not re.search(r'"\d+"\s*\n\s*- --parallel', text)
+
+
+# Literal mirrors of the context size outside the stack: src/ must not import apps/, the browser
+# assets are static, and the voice checks compare a running CORE. A rung change must update them.
+CONTEXT_MIRRORS = (
+    ("src/infrastructure/voice/core.py", r'"--ctx-size": "(\d+)"'),
+    ("src/infrastructure/voice/core.py", r'\["n_ctx"\] != (\d+)'),
+    ("src/infrastructure/voice/native.py", r'meta\.get\("context_size"\) != (\d+)'),
+    ("apps/voice_trial/native.py", r'meta\.get\("context_size"\) != (\d+)'),
+    ("apps/harness/static/aevra/ui/composer.js", r'"(\d+)\.(\d+) token"'),
+)
+
+
+@pytest.mark.parametrize(("path", "pattern"), CONTEXT_MIRRORS, ids=str)
+def test_context_size_mirrors_equal_the_stack_parameter(path, pattern):
+    """Every literal copy of the context size names the stack parameter's value."""
+    matches = re.findall(pattern, (ROOT / path).read_text(encoding="utf-8"))
+    assert len(matches) == 1, path
+    value = "".join(matches[0]) if isinstance(matches[0], tuple) else matches[0]
+    assert int(value) == CONTEXT_SIZE
+
+
+def test_browser_props_report_the_stack_parameter():
+    """The pinned llama UI's /props context follows CONTEXT_SIZE instead of a literal."""
+    source = (ROOT / "apps/harness/browser.py").read_text(encoding="utf-8")
+    assert "n_ctx=CONTEXT_SIZE," in source and "n_ctx=32768" not in source
 
 
 def test_voice_off_reasons_agree_between_guard_status_and_ui():
@@ -390,3 +463,17 @@ def test_voice_off_reasons_agree_between_guard_status_and_ui():
     assert set(re.findall(r'"([a-z_]+)"', ui)) == VOICE_OFF_REASONS
     for reason in VOICE_OFF_REASONS:
         assert f"off_{reason}:" in script
+
+
+def test_runbook_documents_the_parameter_and_every_rung():
+    """The runbook names the refusals, the variable and each rung's budgets as in the code."""
+    text = (ROOT / "docs/AEVRA_STACKS_RUNBOOK.md").read_text(encoding="utf-8")
+    section = text[text.index("## 15. Context size") :]
+    for word in ("context_size_invalid", "context_size_mismatch", "AEVRA_CTX_SIZE"):
+        assert word in text
+    assert "q8_0" in section and "prepared, not applied" in section
+    for size, (fast, balanced, deep) in CONTEXT_LADDER.items():
+        row = "| " + f"{size:,}".replace(",", " ") + " | f16 |"
+        line = next(x for x in section.splitlines() if row in x)
+        budgets = f"| {fast} | {balanced[0]} / {balanced[1]} | {deep[0]} / {deep[1]} |"
+        assert line.endswith(budgets), line

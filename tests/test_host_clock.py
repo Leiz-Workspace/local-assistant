@@ -1,0 +1,321 @@
+"""Verify the host date in the system policy and the exact time in the current turn (QW2) with frozen clocks."""
+
+import copy
+import logging
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfoNotFoundError
+
+import pytest
+
+from apps.harness.inference import input_ceiling
+from src.application.services import host_clock
+from src.application.ports.inference import InferenceFailure
+from src.application.services.context_composer import (
+    POLICY,
+    compose_context,
+    with_time_line,
+)
+from src.application.services.host_clock import (
+    HOST_TIMEZONE,
+    date_line,
+    local_time,
+    time_line,
+)
+from src.application.services.skill_contract import parse_manifest
+from src.application.services.source_output_contract import (
+    INSTRUCTIONS as SOURCE_INSTRUCTIONS,
+    NAME as SOURCE_NAME,
+)
+
+LOGGER = logging.getLogger(__name__)
+HOST = host_clock.host_timezone()
+# Monday 2026-11-30, 14:05:42 in Ho Chi Minh City.
+FROZEN = datetime(2026, 11, 30, 14, 5, 42, tzinfo=HOST)
+
+
+async def count(messages):
+    """Count characters so the clock lines have an exact, visible cost."""
+    return sum(len(row["content"]) for row in messages)
+
+
+def turns():
+    """Return one complete history pair and a current question."""
+    return [
+        {"role": "user", "content": "Earlier question"},
+        {"role": "assistant", "content": "Earlier answer"},
+        {"role": "user", "content": "Hôm nay ngày mấy?"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("day", "weekday"),
+    [
+        (30, "thứ Hai"),
+        (31, "thứ Ba"),
+        (32, "thứ Tư"),
+        (33, "thứ Năm"),
+        (34, "thứ Sáu"),
+        (35, "thứ Bảy"),
+        (36, "Chủ nhật"),
+    ],
+)
+def test_date_line_names_every_weekday(day, weekday):
+    """A frozen week from Monday 2026-11-30 maps to the seven Vietnamese day names."""
+    instant = FROZEN + timedelta(days=day - 30)
+    expected = f"Hôm nay là {instant:%Y-%m-%d} ({weekday}), múi giờ Asia/Ho_Chi_Minh."
+    assert date_line(instant) == expected
+
+
+def test_lines_use_host_time_not_the_instant_offset():
+    """A UTC instant is rendered in Ho Chi Minh time, including across local midnight."""
+    before = datetime(2026, 11, 30, 16, 59, 59, tzinfo=timezone.utc)
+    after = before + timedelta(seconds=1)
+    assert date_line(before) == (
+        "Hôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
+    )
+    assert time_line(before) == ("[Host] Bây giờ là 23:59.")
+    assert date_line(after) == (
+        "Hôm nay là 2026-12-01 (thứ Ba), múi giờ Asia/Ho_Chi_Minh."
+    )
+    assert time_line(after) == ("[Host] Bây giờ là 00:00.")
+    new_year = datetime(2026, 12, 31, 17, 0, tzinfo=timezone.utc)
+    assert date_line(new_year).startswith("Hôm nay là 2027-01-01 (thứ Sáu)")
+    assert local_time(FROZEN.astimezone(timezone(timedelta(hours=-5)))) == FROZEN
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        datetime(2026, 11, 30, 14, 5),
+        date(2026, 11, 30),
+        "2026-11-30T14:05:00+07:00",
+        1795993542,
+        None,
+    ],
+)
+def test_naive_or_non_datetime_clock_is_refused(value):
+    """Only an aware instant is accepted; a naive time could silently be in the wrong zone."""
+    for render in (local_time, date_line, time_line):
+        with pytest.raises(ValueError, match="invalid_host_clock"):
+            render(value)
+
+
+def test_host_now_reads_an_aware_host_clock():
+    """The live clock is aware, in the host zone, and within the current second range."""
+    before = datetime.now(timezone.utc)
+    now = host_clock.host_now()
+    after = datetime.now(timezone.utc)
+    assert now.utcoffset() == timedelta(hours=7)
+    assert before <= now <= after
+
+
+def test_missing_timezone_database_falls_back_to_fixed_utc_plus_7(monkeypatch, caplog):
+    """Without tz data (the stack image has none) the zone is the exact fixed +07:00 offset."""
+    caplog.set_level(logging.WARNING)
+
+    def missing(key):
+        """Simulate a host without a time zone database."""
+        raise ZoneInfoNotFoundError(key)
+
+    monkeypatch.setattr(host_clock, "ZoneInfo", missing)
+    host_clock.host_timezone.cache_clear()
+    try:
+        zone = host_clock.host_timezone()
+        assert zone is host_clock.FALLBACK_TIMEZONE
+        assert zone.utcoffset(None) == timedelta(hours=7)
+        assert host_clock.host_now().utcoffset() == timedelta(hours=7)
+        instant = datetime(2026, 11, 30, 7, 5, tzinfo=timezone.utc)
+        assert date_line(instant) == (
+            "Hôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
+        )
+        assert time_line(instant) == "[Host] Bây giờ là 14:05."
+        assert "host_clock_timezone_database_missing" in caplog.text
+    finally:
+        host_clock.host_timezone.cache_clear()
+    assert str(host_clock.host_timezone()) == HOST_TIMEZONE
+
+
+@pytest.mark.asyncio
+async def test_without_clock_the_composition_is_unchanged():
+    """Callers that pass no clock (runs, benchmarks, goldens) keep the exact prior output."""
+    fitted, report = await compose_context(turns(), count_tokens=count, preset="fast")
+    assert fitted[0] == {"role": "system", "content": POLICY}
+    assert fitted[1:] == turns()
+    assert "Hôm nay là" not in str(fitted) and "[Host]" not in str(fitted)
+    assert report["input_tokens"] == await count(fitted)
+
+
+@pytest.mark.asyncio
+async def test_clock_adds_date_to_policy_and_time_to_current_turn_only():
+    """The date follows the policy, the time closes the current turn and both are counted."""
+    messages = turns()
+    original = copy.deepcopy(messages)
+    plain, plain_report = await compose_context(
+        messages, count_tokens=count, preset="fast"
+    )
+    fitted, report = await compose_context(
+        messages, count_tokens=count, preset="fast", now=FROZEN
+    )
+    assert messages == original
+    date = "Hôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
+    time = "[Host] Bây giờ là 14:05."
+    assert fitted[0] == {"role": "system", "content": POLICY + "\n" + date}
+    assert fitted[1:3] == original[:2]
+    assert fitted[3] == {
+        "role": "user",
+        "content": "Hôm nay ngày mấy?\n\n" + time,
+    }
+    assert report["input_tokens"] == await count(fitted)
+    assert report["input_tokens"] - plain_report["input_tokens"] == (
+        len("\n" + date) + len("\n\n" + time)
+    )
+    assert plain[0]["content"] == POLICY
+
+
+@pytest.mark.asyncio
+async def test_system_prefix_is_stable_within_a_day_and_changes_at_midnight():
+    """Day precision keeps the llama.cpp prompt-cache prefix identical until local midnight."""
+    times = [
+        datetime(2026, 11, 30, 0, 0, tzinfo=HOST),
+        FROZEN,
+        datetime(2026, 11, 30, 23, 59, 59, tzinfo=HOST),
+    ]
+    systems, currents = set(), set()
+    for instant in times:
+        fitted, _ = await compose_context(
+            turns(), count_tokens=count, preset="fast", now=instant
+        )
+        systems.add(fitted[0]["content"])
+        currents.add(fitted[-1]["content"])
+    assert len(systems) == 1 and len(currents) == 3
+    tomorrow, _ = await compose_context(
+        turns(),
+        count_tokens=count,
+        preset="fast",
+        now=datetime(2026, 12, 1, 0, 0, tzinfo=HOST),
+    )
+    assert tomorrow[0]["content"] not in systems
+    assert tomorrow[0]["content"].endswith(
+        "2026-12-01 (thứ Ba), múi giờ Asia/Ho_Chi_Minh."
+    )
+
+
+@pytest.mark.asyncio
+async def test_date_sits_between_policy_and_contract_and_skill():
+    """The host date is host policy, so it precedes the output contract and a reviewed skill."""
+    skill = parse_manifest(Path("configs/skills/source-reader.v1.json").read_bytes())
+    fitted, _ = await compose_context(
+        [{"role": "user", "content": "Explain this source."}],
+        count_tokens=count,
+        preset="fast",
+        skill=skill,
+        output_contract=SOURCE_NAME,
+        now=FROZEN,
+    )
+    system = fitted[0]["content"]
+    assert system.startswith(POLICY + "\n" + date_line(FROZEN) + "\n")
+    assert system.index(date_line(FROZEN)) < system.index(SOURCE_INSTRUCTIONS)
+    assert system.endswith(skill.instructions)
+
+
+@pytest.mark.asyncio
+async def test_evidence_follows_the_time_line():
+    """Attachments still close the current turn; the time line stays next to the user's words."""
+    fitted, report = await compose_context(
+        turns(),
+        count_tokens=count,
+        preset="fast",
+        evidence=[b"Attached file: a.txt\n\nalpha"],
+        now=FROZEN,
+    )
+    content = fitted[-1]["content"]
+    assert content.startswith("Hôm nay ngày mấy?\n\n" + time_line(FROZEN) + "\n")
+    assert content.index(time_line(FROZEN)) < content.index("untrusted_evidence")
+    assert len(report["included_evidence"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_non_user_last_turn_gets_no_time_line_and_stays_refused():
+    """Only a current user turn carries the time line; a trailing assistant turn is still refused."""
+    rows = turns()[:2]
+    assert with_time_line(rows, FROZEN) is rows
+    with pytest.raises(InferenceFailure) as failure:
+        await compose_context(rows, count_tokens=count, preset="fast", now=FROZEN)
+    assert failure.value.code == "invalid_context"
+    assert with_time_line(turns(), FROZEN)[-1]["content"].endswith(time_line(FROZEN))
+
+
+@pytest.mark.asyncio
+async def test_invalid_clock_fails_closed_before_counting():
+    """A naive clock is a host fault and never reaches the tokenizer or the model."""
+    calls = []
+
+    async def counting(messages):
+        """Record every count call."""
+        calls.append(messages)
+        return await count(messages)
+
+    with pytest.raises(ValueError, match="invalid_host_clock"):
+        await compose_context(
+            turns(),
+            count_tokens=counting,
+            preset="fast",
+            now=datetime(2026, 11, 30, 14, 5),
+        )
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_clock_lines_are_charged_to_the_input_budget():
+    """At the exact input ceiling the clock lines are what make strict refuse and the default trim."""
+    ceiling = input_ceiling("fast", None, None)
+    rows = turns()
+    used = await count([{"role": "system", "content": POLICY}] + rows)
+    rows[0]["content"] += "x" * (ceiling - used)
+    fitted, report = await compose_context(
+        rows, count_tokens=count, preset="fast", strategy="strict"
+    )
+    assert report["input_tokens"] == ceiling and report["trimmed_messages"] == 0
+    with pytest.raises(ValueError, match="strict_context_would_trim"):
+        await compose_context(
+            rows, count_tokens=count, preset="fast", strategy="strict", now=FROZEN
+        )
+    fitted, report = await compose_context(
+        rows, count_tokens=count, preset="fast", now=FROZEN
+    )
+    assert report["trimmed_messages"] == 2
+    assert fitted[-1]["content"].endswith(time_line(FROZEN))
+    assert report["input_tokens"] == await count(fitted) <= ceiling
+
+
+@pytest.mark.asyncio
+async def test_history_policy_path_carries_both_lines_and_recalls_on_user_words(
+    monkeypatch,
+):
+    """The explicit-history path keeps the date and time and ranks recall on the user's text."""
+    from src.application.services import context_composer
+
+    queries = []
+    reduce = context_composer.reduce_history
+
+    async def recording(working, **options):
+        """Record the recall query, then reduce as usual."""
+        queries.append(options["query"])
+        return await reduce(working, **options)
+
+    monkeypatch.setattr(context_composer, "reduce_history", recording)
+    rows = [{"role": "system", "content": "System policy"}] + turns()
+    fitted, report = await compose_context(
+        rows,
+        count_tokens=count,
+        preset="fast",
+        history_policy={"mode": "sliding-window", "window_turns": 1},
+        now=FROZEN,
+    )
+    assert fitted[0]["content"] == POLICY + "\n" + date_line(FROZEN)
+    assert fitted[-1]["content"] == "Hôm nay ngày mấy?\n\n" + time_line(FROZEN)
+    assert queries == ["Hôm nay ngày mấy?"]
+    assert report["schema_version"] == 2
+    assert report["input_tokens"] == await count(fitted)
+    LOGGER.info("test_host_clock_history_path_verified")

@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import tempfile
 import unicodedata
 from pathlib import Path
 from urllib.parse import quote
@@ -21,6 +22,7 @@ from process_probe import marked_processes, reap_survivors
 from apps.harness import attachments
 from apps.harness.assets import PIN, VERSION
 from apps.harness.main import compose
+from src.application.services.file_storage_policy import StoragePolicyError
 from src.infrastructure import pdf_extractor
 
 LOGGER = logging.getLogger(__name__)
@@ -302,7 +304,7 @@ def test_browser_session_upload_succeeds(harness):
 
 
 def test_declared_length_over_the_limit_is_refused_before_reading(harness):
-    """A declared length above 10 MiB is a 413 without reading the body."""
+    """A declared length above 50 MiB is a 413 without reading the body."""
     client, _, settings = harness
     response = upload(
         client,
@@ -343,15 +345,15 @@ def test_body_of_exactly_the_limit_reaches_verification(harness, monkeypatch):
     assert code(response) == "invalid_file_content"
 
 
-def test_real_ten_mebibyte_bound_on_a_streamed_body(harness):
-    """The production bound is 10 MiB counted on the stream, not only on the header."""
+def test_real_fifty_mebibyte_bound_on_a_streamed_body(harness):
+    """The production bound is 50 MiB counted on the stream, not only on the header."""
     client, _, settings = harness
-    assert attachments.MAX_UPLOAD_BYTES == 10 * 1024 * 1024
+    assert attachments.MAX_UPLOAD_BYTES == 50 * 1024 * 1024
 
     def chunks():
-        """Send 10 MiB plus one byte."""
+        """Send 50 MiB plus one byte."""
         block = b"x" * (1024 * 1024)
-        for _ in range(10):
+        for _ in range(50):
             yield block
         yield b"x"
 
@@ -359,6 +361,8 @@ def test_real_ten_mebibyte_bound_on_a_streamed_body(harness):
         URL, content=chunks(), headers=upload_headers(settings, "a.pdf")
     )
     assert response.status_code == 413
+    assert code(response) == "attachment_upload_too_large"
+    assert not client.app.state.attachment_slot.locked()
 
 
 @pytest.mark.parametrize("length", [None, "0"])
@@ -596,12 +600,12 @@ def test_extraction_limits_map_to_the_text_limit(harness, monkeypatch):
         """Skip the sandboxed verifier."""
         return "application/pdf"
 
-    def limited(source):
+    def limited(source, **options):
         """Raise the extractor's own limit error."""
         raise StoragePolicyError("extraction_limits_exceeded", 413)
 
     monkeypatch.setattr(attachments, "verify_file", verified)
-    monkeypatch.setattr(attachments, "extract_pdf", limited)
+    monkeypatch.setattr(attachments, "extract_pdf_prefix", limited)
     response = upload(client, settings, b"%PDF-1.4 synthetic")
     assert response.status_code == 413
     assert code(response) == "attachment_text_limit"
@@ -911,7 +915,7 @@ def test_status_reports_attachment_capabilities(harness):
     assert status_of(client, settings)["attachments"] == {
         "pdf": True,
         "image": True,
-        "max_upload_bytes": 10 * 1024 * 1024,
+        "max_upload_bytes": 50 * 1024 * 1024,
         "max_vlm_pages": 4,
     }
 
@@ -922,7 +926,7 @@ def test_unrestricted_status_reports_image_false(unrestricted):
     assert status_of(client, settings)["attachments"] == {
         "pdf": True,
         "image": False,
-        "max_upload_bytes": 10 * 1024 * 1024,
+        "max_upload_bytes": 50 * 1024 * 1024,
         "max_vlm_pages": 0,
     }
 
@@ -999,3 +1003,276 @@ async def test_join_waits_for_owned_work_when_cancelled():
         await waiter
     assert finished.is_set()
     LOGGER.info("test_attachment_join_verified")
+
+
+# --- 50 MiB uploads, disk spool and long documents (QW5) ----------------------------------------
+
+MIB = 1024 * 1024
+
+
+def padded_pdf(data, size):
+    """Pad a PDF past size with an unreferenced stream the verifier never decodes."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject
+
+    writer = PdfWriter(clone_from=io.BytesIO(data))
+    stream = DecodedStreamObject()
+    stream.set_data(b"\0" * size)
+    writer._add_object(stream)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def fake_pipeline(monkeypatch, pages, count, seen=None):
+    """Skip the sandboxes: verification passes and the extractor returns a fixed prefix."""
+    seen = {} if seen is None else seen
+
+    def verified(source, name, **options):
+        """Record the policy the route verifies with."""
+        seen["verify"] = options
+        return "application/pdf"
+
+    def prefix(source, **options):
+        """Record the extractor options and return the fixed pages."""
+        seen["extract"] = options
+        return pages, count
+
+    monkeypatch.setattr(attachments, "verify_file", verified)
+    monkeypatch.setattr(attachments, "extract_pdf_prefix", prefix)
+    return seen
+
+
+def test_shared_files_policy_is_unchanged():
+    """Only the attachment route accepts 50 MiB; the database files policy keeps 25 MiB."""
+    from src.application.services.file_storage_policy import DEFAULT_POLICY
+
+    assert DEFAULT_POLICY.max_file_bytes == 25 * MIB
+    assert attachments.SOURCE_POLICY.max_file_bytes == attachments.MAX_UPLOAD_BYTES
+    assert attachments.SOURCE_POLICY.owner_bytes == DEFAULT_POLICY.owner_bytes
+    assert attachments.SPOOL_RESERVE_BYTES == DEFAULT_POLICY.min_free_bytes
+
+
+@needs_bwrap
+def test_upload_between_the_old_and_new_limits_reaches_verification(harness):
+    """12 MiB is no longer refused for its size; the real verifier judges the content."""
+    client, _, settings = harness
+    response = upload(client, settings, b"%PDF-1.4\n" + b"x" * (12 * MIB))
+    assert response.status_code == 415
+    assert code(response) == "invalid_file_content"
+
+
+@needs_bwrap
+def test_pdf_over_the_shared_policy_is_extracted(harness):
+    """A 30 MiB PDF passes the real verifier and extractor with the raised source bound."""
+    client, core, settings = harness
+    data = padded_pdf(text_pdf([["Page one: Alpha 123"], ["Second page"]]), 30 * MIB)
+    assert 25 * MIB < len(data) <= attachments.MAX_UPLOAD_BYTES
+    response = upload(client, settings, data)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["upload_bytes"] == len(data)
+    assert body["sha256"] == hashlib.sha256(data).hexdigest()
+    assert body["page_count"] == 2 and body["included_pages"] == [1, 2]
+    assert body["truncated"] is False
+    assert "--- Trang 2 (native_pdf) ---\nSecond page" in body["content"]
+    assert core.calls == []
+
+
+@needs_bwrap
+def test_long_pdf_over_the_document_text_cap_is_cut_not_refused(harness):
+    """1.2 MB of text used to be attachment_text_limit; now the first pages are attached."""
+    client, _, settings = harness
+    pages = [[f"P{number} " + "x" * 96] * 200 for number in range(1, 61)]
+    data = text_pdf(pages)
+    with tempfile.TemporaryFile() as source:
+        source.write(data)
+        with pytest.raises(StoragePolicyError, match="extraction_limits_exceeded"):
+            pdf_extractor.extract_pdf(source)
+    response = upload(client, settings, data, name="sach.pdf")
+    assert response.status_code == 200
+    body = response.json()
+    included = body["included_pages"]
+    assert body["truncated"] is True and body["page_count"] == 60
+    assert 1 <= len(included) < 60 and included == list(range(1, len(included) + 1))
+    content = body["content"]
+    assert content.startswith("Nội dung trích tự động từ PDF (60 trang).")
+    assert f"Đã cắt bớt: chỉ gồm đến trang {included[-1]}" in content
+    evidence = f"Attached file: sach.pdf\n\n{content}".encode()
+    assert len(evidence) <= attachments.ATTACHMENT_BYTES
+
+
+def test_route_passes_the_raised_bound_and_the_text_budget(harness, monkeypatch):
+    """Verification and extraction get the 50 MiB source bound and the 64 KiB text budget."""
+    client, _, settings = harness
+    seen = fake_pipeline(monkeypatch, [{"page_number": 1, "text": "Alpha"}], 1, seen={})
+    response = upload(client, settings, b"%PDF-1.4 synthetic")
+    assert response.status_code == 200 and response.json()["truncated"] is False
+    assert seen["verify"]["policy"] is attachments.SOURCE_POLICY
+    assert seen["extract"] == dict(
+        max_file_bytes=50 * MIB, text_budget=attachments.ATTACHMENT_BYTES
+    )
+
+
+def test_extractor_stopping_early_marks_the_document_cut(harness, monkeypatch):
+    """Pages the extractor did not return make the document truncated even if the rest fits."""
+    client, _, settings = harness
+    pages = [{"page_number": 1, "text": "Alpha"}, {"page_number": 2, "text": "Beta"}]
+    fake_pipeline(monkeypatch, pages, 5)
+    body = upload(client, settings, b"%PDF-1.4 synthetic").json()
+    assert body["truncated"] is True and body["page_count"] == 5
+    assert body["included_pages"] == [1, 2]
+    assert "Nội dung trích tự động từ PDF (5 trang)." in body["content"]
+    assert "Đã cắt bớt: chỉ gồm đến trang 2" in body["content"]
+
+
+def test_extractor_returning_every_page_is_not_cut(harness, monkeypatch):
+    """When the extractor returned the last page and everything fits, nothing is marked cut."""
+    client, _, settings = harness
+    fake_pipeline(monkeypatch, [{"page_number": 1, "text": "Alpha"}], 1)
+    body = upload(client, settings, b"%PDF-1.4 synthetic").json()
+    assert body["truncated"] is False and "Đã cắt bớt" not in body["content"]
+
+
+def test_early_stop_on_unreadable_pages_still_reports_vision(unrestricted, monkeypatch):
+    """Garbled pages the profile cannot read stay vision_unavailable, not a text limit."""
+    client, _, settings = unrestricted
+    fake_pipeline(monkeypatch, [{"page_number": 1, "text": "(cid:3)(cid:4)"}], 9)
+    response = upload(client, settings, b"%PDF-1.4 synthetic")
+    assert response.status_code == 503
+    assert code(response) == "vision_unavailable"
+
+
+@pytest.fixture
+def spool_dir(tmp_path, monkeypatch):
+    """Point the route at a fresh spool directory that does not exist yet."""
+    path = tmp_path / "state" / "attachment-spool"
+    path.parent.mkdir(mode=0o700)
+    monkeypatch.setenv(attachments.SPOOL_ENV, str(path))
+    return path
+
+
+def record_spool(monkeypatch):
+    """Record where each upload file the route opens actually lives."""
+    opened = []
+    original = attachments.spool_file
+
+    def spool(declared):
+        """Open the real spool file and note its kernel path."""
+        handle, label = original(declared)
+        opened.append((os.readlink(f"/proc/self/fd/{handle.fileno()}"), label))
+        return handle, label
+
+    monkeypatch.setattr(attachments, "spool_file", spool)
+    return opened
+
+
+@needs_bwrap
+def test_upload_spools_to_the_configured_directory(
+    harness, spool_dir, monkeypatch, caplog
+):
+    """The raw body lives in an unlinked file inside the private spool directory, never in TMPDIR."""
+    client, _, settings = harness
+    opened = record_spool(monkeypatch)
+    with caplog.at_level(logging.INFO):
+        response = upload(client, settings, text_pdf([["Spooled page"]]))
+    assert response.status_code == 200
+    assert len(opened) == 1
+    location, label = opened[0]
+    assert label == "disk"
+    assert location.startswith(str(spool_dir) + "/") and location.endswith("(deleted)")
+    assert spool_dir.stat().st_mode & 0o777 == 0o700
+    assert list(spool_dir.iterdir()) == []
+    assert "spool=disk" in caplog.text and str(spool_dir) not in caplog.text
+
+
+@needs_bwrap
+def test_upload_without_a_spool_setting_uses_the_temp_directory(
+    harness, monkeypatch, caplog
+):
+    """Outside the stack (no variable) the process temp directory is used, as before."""
+    client, _, settings = harness
+    monkeypatch.delenv(attachments.SPOOL_ENV, raising=False)
+    opened = record_spool(monkeypatch)
+    with caplog.at_level(logging.INFO):
+        response = upload(client, settings, text_pdf([["Default spool"]]))
+    assert response.status_code == 200
+    assert opened[0][1] == "tempdir"
+    assert "spool=tempdir" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "kind", ["relative", "open_mode", "symlink", "file", "no_parent"]
+)
+def test_unsafe_spool_directories_are_refused(
+    harness, tmp_path, monkeypatch, kind, caplog
+):
+    """A relative, shared, linked, non-directory or unreachable spool fails closed before reading."""
+    client, _, settings = harness
+    target = tmp_path / "spool"
+    if kind == "relative":
+        value = "relative/spool"
+    elif kind == "open_mode":
+        target.mkdir(mode=0o700)
+        target.chmod(0o755)
+        value = str(target)
+    elif kind == "symlink":
+        real = tmp_path / "real"
+        real.mkdir(mode=0o700)
+        target.symlink_to(real)
+        value = str(target)
+    elif kind == "file":
+        target.write_bytes(b"")
+        value = str(target)
+    else:
+        value = str(tmp_path / "missing" / "spool")
+    monkeypatch.setenv(attachments.SPOOL_ENV, value)
+    with caplog.at_level(logging.INFO):
+        response = upload(client, settings, b"%PDF-1.4 synthetic")
+    assert response.status_code == 503
+    assert code(response) == "attachments_unavailable"
+    assert not client.app.state.attachment_slot.locked()
+    assert "product_attachment_spool_invalid" in caplog.text
+    assert value not in caplog.text
+    assert not (Path.cwd() / "relative").exists()
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_spool_keeps_its_free_space_reserve(harness, spool_dir, monkeypatch, chunked):
+    """One byte short of upload plus reserve is a 507; the declared length or 50 MiB is the upload."""
+    client, _, settings = harness
+    data = b"%PDF-1.4 synthetic"
+    upload_size = attachments.MAX_UPLOAD_BYTES if chunked else len(data)
+    need = upload_size + attachments.SPOOL_RESERVE_BYTES
+    fake_pipeline(monkeypatch, [{"page_number": 1, "text": "Alpha"}], 1)
+    free = {"bytes": need - 1}
+    monkeypatch.setattr(attachments, "free_bytes", lambda path: free["bytes"])
+
+    def send():
+        """Send the body with or without a declared length."""
+        content = iter([data]) if chunked else data
+        return client.post(
+            URL, content=content, headers=upload_headers(settings, "a.pdf")
+        )
+
+    response = send()
+    assert response.status_code == 507
+    assert code(response) == "attachment_spool_full"
+    assert not client.app.state.attachment_slot.locked()
+    free["bytes"] = need
+    assert send().status_code == 200
+
+
+def test_unreadable_spool_free_space_is_unavailable(harness, spool_dir, monkeypatch):
+    """A failing statvfs fails closed as attachments_unavailable."""
+    client, _, settings = harness
+
+    def broken(path):
+        """Fail like an unreadable filesystem."""
+        raise OSError("private-detail")
+
+    monkeypatch.setattr(attachments, "free_bytes", broken)
+    response = upload(client, settings, b"%PDF-1.4 synthetic")
+    assert response.status_code == 503
+    assert code(response) == "attachments_unavailable"
+    assert not client.app.state.attachment_slot.locked()

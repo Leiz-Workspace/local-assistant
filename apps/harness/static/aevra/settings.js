@@ -3,65 +3,13 @@ import { MAX_PASTE_THRESHOLD, parsePasteThreshold } from "./limits.js";
 import { confirmDialog, dialog, h, toast } from "./ui/dom.js";
 import { deleteAll, exportConversations, importConversations, listConversations, storage } from "./store.js";
 import { LANE_LABEL } from "./voice/voice.js";
+import { DEFAULTS, HISTORY, PRESETS, STRATEGIES, THEMES, UUID, sanitize } from "./preferences.js";
 
-export const PRESETS = [
-  ["fast", "Fast", "Trả lời nhanh, không suy nghĩ dài"],
-  ["balanced", "Balanced", "Cân bằng tốc độ và độ kỹ"],
-  ["deep", "Deep", "Suy nghĩ kỹ, chậm hơn"],
-  ["auto", "Auto", "Aevra tự chọn theo câu hỏi"],
-  ["unlimited", "Unlimited", "Không giới hạn độ dài trả lời"],
-];
-export const STRATEGIES = [["evidence-first", "Evidence first"], ["recent-turns", "Recent turns"], ["strict", "Strict"]];
-export const HISTORY = [["", "Giữ toàn bộ lịch sử"], ["sliding-window", "Sliding window"], ["token-budget", "Token budget"], ["extractive-compact", "Extractive compact (lưu archive, tối đa 16)"]];
-export const THEMES = [["system", "Theo hệ thống"], ["dark", "Tối"], ["light", "Sáng"]];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export { HISTORY, PRESETS, STRATEGIES, THEMES };
 const KEY = "aevra-settings";
-
-const DEFAULTS = {
-  theme: "system",
-  sendOnEnter: true,
-  showStats: true,
-  showReasoning: true,
-  autoScroll: true,
-  pasteToFile: 2500,
-  preset: "fast",
-  strategy: "evidence-first",
-  history: "",
-  workspace: "",
-  systemPrompt: "",
-  alwaysShowSidebar: false,
-  voiceEnabled: true,
-  voiceAutoRelease: false,
-  // The one-time microphone notice; a preference flag only, never audio or text.
-  voiceNotice: false,
-};
 
 export const settings = { ...DEFAULTS };
 const listeners = new Set();
-
-function valid(list, value, fallback) {
-  return list.some(([key]) => key === value) ? value : fallback;
-}
-
-function sanitize(raw) {
-  return {
-    theme: valid(THEMES, raw.theme, DEFAULTS.theme),
-    sendOnEnter: raw.sendOnEnter !== false,
-    showStats: raw.showStats !== false,
-    showReasoning: raw.showReasoning !== false,
-    autoScroll: raw.autoScroll !== false,
-    pasteToFile: Number.isInteger(raw.pasteToFile) && raw.pasteToFile >= 0 && raw.pasteToFile <= 100000 ? raw.pasteToFile : DEFAULTS.pasteToFile,
-    preset: valid(PRESETS, raw.preset, DEFAULTS.preset),
-    strategy: valid(STRATEGIES, raw.strategy, DEFAULTS.strategy),
-    history: valid(HISTORY, raw.history, DEFAULTS.history),
-    workspace: typeof raw.workspace === "string" && UUID.test(raw.workspace) ? raw.workspace : "",
-    systemPrompt: typeof raw.systemPrompt === "string" ? raw.systemPrompt.slice(0, 8000) : "",
-    alwaysShowSidebar: raw.alwaysShowSidebar === true,
-    voiceEnabled: raw.voiceEnabled !== false,
-    voiceAutoRelease: raw.voiceAutoRelease === true,
-    voiceNotice: raw.voiceNotice === true,
-  };
-}
 
 export function loadSettings() {
   let raw = {};
@@ -153,6 +101,7 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
     display: () => [
       toggle("Hiện thống kê sau mỗi câu trả lời", settings.showStats, (value) => updateSettings({ showStats: value })),
       toggle("Hiện phần suy nghĩ của model", settings.showReasoning, (value) => updateSettings({ showReasoning: value })),
+      toggle("Tự mở phần suy nghĩ", settings.expandReasoning, (value) => updateSettings({ expandReasoning: value }), "Giữ khối suy nghĩ mở sau khi trả lời xong. Khối bạn tự đóng hay mở vẫn giữ nguyên."),
       toggle("Tự cuộn theo câu trả lời", settings.autoScroll, (value) => updateSettings({ autoScroll: value })),
     ],
     model: () => [
