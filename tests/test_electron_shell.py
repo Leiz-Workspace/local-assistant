@@ -13,6 +13,7 @@ def test_electron_package_targets_deb_and_pins_security_surface():
     assert package["devDependencies"]["electron"] == "39.2.6"
     assert package["build"]["afterPack"] == "after-pack.cjs"
     assert "permissions.cjs" in package["build"]["files"]
+    assert "downloads.cjs" in package["build"]["files"]
     assert (ELECTRON / "after-pack.cjs").read_text().find("0o4755") >= 0
 
     main = (ELECTRON / "main.cjs").read_text()
@@ -30,16 +31,27 @@ def test_electron_package_targets_deb_and_pins_security_surface():
     assert "spawn" not in main and "child_process" not in main
     assert "installPermissions(session.defaultSession, origin)" in main
     assert "setPermissionRequestHandler" not in main
-    assert "blob:${origin}/" in main and "/api/v1/harness/generations/" in main
+    assert "downloads.onWillDownload(event, item)" in main
+    assert "ipcMain.handle(OPEN_CHANNEL" in main
+    downloads = (ELECTRON / "downloads.cjs").read_text()
+    assert "blob:${origin}/" in downloads
+    assert '"/api/v1/harness/generations/"' in downloads
+    assert '"/api/v1/harness/artifacts/"' in downloads
+    assert "shell.openPath(target)" in downloads
+    assert "require(" not in downloads
+    assert "Authorization" not in downloads and "token" not in downloads.lower()
     assert "Authorization" not in main
     assert "token" not in main.lower()
 
 
-def test_electron_renderer_only_receives_non_sensitive_product_metadata():
+def test_electron_renderer_only_receives_metadata_and_the_open_artifact_call():
+    """The preload exposes product metadata and one invoke channel; no listeners, sends or environment."""
     preload = (ELECTRON / "preload.cjs").read_text()
     assert "contextBridge.exposeInMainWorld" in preload
-    assert "ipcRenderer" not in preload
+    assert preload.count("ipcRenderer.") == 1
+    assert 'ipcRenderer.invoke("aevra:open-artifact", String(id))' in preload
     assert "process.env" not in preload
+    assert "shell" not in preload
 
 
 def test_electron_permissions_grant_audio_only_from_the_aevra_origin():

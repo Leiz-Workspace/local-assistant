@@ -139,7 +139,8 @@ BUILDERS = {
         {"/apply-template": 1, "/tokenize": 1, "/v1/chat/completions": 2},
         3,
     ),
-    "apps/harness/inference.py": ({"/v1/chat/completions": 2}, 2),
+    # complete (harness_structured), plan (harness_structured, ADR-202 D9) and stream (harness_stream).
+    "apps/harness/inference.py": ({"/v1/chat/completions": 3}, 3),
     "apps/harness/summarizer.py": ({"/v1/chat/completions": 1}, 1),
     "src/infrastructure/inference/structured_profile.py": (
         {"/v1/chat/completions": 1},

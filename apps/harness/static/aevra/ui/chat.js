@@ -1,10 +1,11 @@
-/** Conversation view: messages, reasoning, statistics, actions and version navigation. */
+/** Conversation view: messages, tool cards, artifact chips, reasoning, statistics, actions and version navigation. */
 import { describe } from "../api.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
 import { settings } from "../settings.js";
+import { previewKind, toolSpec, toolSummary } from "../tools.js";
 import { siblings } from "../tree.js";
-import { MOD_KEY, confirmDialog, formatDuration, h, icon } from "./dom.js";
+import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon } from "./dom.js";
 
 // Focus that was on a control which disappears after the action moves to the matching message action.
 const FOCUS_ALIAS = { "edit-save": "edit", "edit-cancel": "edit", editor: "edit", retry: "refresh" };
@@ -37,6 +38,12 @@ function addCodeCopy(container, onCopy) {
   });
 }
 
+function hostOf(url) {
+  try { return new URL(url).host; } catch { return ""; }
+}
+
+const ARTIFACT_ICONS = { table: "table", image: "image", svg: "image" };
+
 function stats(message) {
   const parts = [];
   const tokens = message.usage?.completion_tokens;
@@ -57,6 +64,8 @@ export function createChatView(handlers) {
   const rawViews = new Set();
   // Manual open/close choices on reasoning blocks, kept across re-renders for this page only.
   const reasoningOpen = createReasoningState();
+  // Manual open/close choices on tool cards, by tool call id, kept across re-renders for this page only.
+  const toolOpen = new Map();
   let streamingNodes = null;
   let pendingFocus = null;
   let pendingFrame = 0;
@@ -176,6 +185,43 @@ export function createChatView(handlers) {
     return details;
   }
 
+  /** One collapsible card per tool call: name, argument, state and summary; details stay plain text. */
+  function toolCard(record) {
+    const view = toolSummary(record);
+    const spec = toolSpec(record.name);
+    const details = h("details", { class: `tool-card tool-${view.tone}`, open: toolOpen.get(record.id) === true, dataset: { tool: record.id } },
+      h("summary", {},
+        icon(spec?.icon || "tool"),
+        h("span", { class: "tool-name", text: view.title }),
+        view.arguments ? h("span", { class: "tool-args", text: view.arguments, title: view.arguments }) : null,
+        h("span", { class: "tool-state", role: record.state === "running" ? "status" : null, text: view.state }),
+        view.summary ? h("span", { class: "tool-summary", text: view.summary }) : null),
+      h("div", { class: "tool-body" },
+        h("p", { class: "muted", text: [view.label, record.effect === "A" ? "lớp A (tạo tệp mới)" : "lớp R (chỉ đọc)", view.meta].filter(Boolean).join(" · ") }),
+        view.code ? h("p", { class: "tool-error-text", text: describe({ code: view.code }) }) : null,
+        view.rows.length ? h("dl", { class: "tool-rows" }, view.rows.map(([label, value]) => h("div", {}, h("dt", { text: label }), h("dd", { text: value })))) : null,
+        view.sources.length ? h("ol", { class: "tool-sources" }, view.sources.map((source) => h("li", {},
+          source.id ? h("span", { class: "source-id", text: `[${source.id}]` }) : null,
+          h("a", { href: source.url, target: "_blank", rel: "noopener noreferrer", text: source.title }),
+          h("small", { text: hostOf(source.url) })))) : null,
+        view.notes.map((note) => h("p", { class: "note muted", text: note }))));
+    details.addEventListener("toggle", () => toolOpen.set(record.id, details.open));
+    return details;
+  }
+
+  /** One chip per stored artifact with Tải về, Xem trước when the server can build one, and in the
+   * desktop app Mở bằng ứng dụng. */
+  function artifactChip(artifact) {
+    const kind = previewKind(artifact);
+    return h("div", { class: "artifact-chip", dataset: { artifact: artifact.id } },
+      icon(ARTIFACT_ICONS[kind] || "file"),
+      h("span", { class: "artifact-info" }, h("span", { class: "chip-name", text: artifact.name, title: artifact.name }), h("small", { text: formatBytes(artifact.size) })),
+      h("span", { class: "artifact-actions" },
+        h("button", { type: "button", class: "chip-action", dataset: { act: "download" }, "aria-label": `Tải về ${artifact.name}`, on: { click: () => handlers.onDownload?.(artifact) } }, icon("download"), h("span", { text: "Tải về" })),
+        kind ? h("button", { type: "button", class: "chip-action", dataset: { act: "preview" }, "aria-label": `Xem trước ${artifact.name}`, "aria-controls": "preview-panel", on: { click: (event) => handlers.onPreview?.(artifact, event.currentTarget) } }, icon("eye"), h("span", { text: "Xem trước" })) : null,
+        handlers.canOpen?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "open" }, "aria-label": `Mở ${artifact.name} bằng ứng dụng`, on: { click: (event) => handlers.onOpen?.(artifact, event.currentTarget) } }, icon("external"), h("span", { text: "Mở bằng ứng dụng" })) : null));
+  }
+
   function assistantMessage(nodes, message, busy, streaming) {
     const raw = rawViews.has(message.id) && !streaming;
     const editingThis = editing?.id === message.id && !streaming;
@@ -183,8 +229,11 @@ export function createChatView(handlers) {
       : raw ? h("pre", { class: "raw answer", text: message.content })
         : h("div", { class: "md answer", html: message.content ? renderMarkdown(message.content) : "" });
     if (!raw && !editingThis) addCodeCopy(body, handlers.onCopy);
+    const tools = Array.isArray(message.tools) ? message.tools.filter(Boolean) : [];
+    const artifacts = Array.isArray(message.artifacts) ? message.artifacts.filter(Boolean) : [];
+    const toolRunning = tools.some((record) => record.state === "running");
     const notices = [];
-    if (streaming && !message.content && !message.reasoning) notices.push(h("p", { class: "pending", text: "Aevra đang xử lý…" }));
+    if (streaming && !message.content && !message.reasoning && !toolRunning) notices.push(h("p", { class: "pending", text: message.waiting || "Aevra đang xử lý…" }));
     if (message.status === "stopped") notices.push(h("div", { class: "message-note" }, h("p", { class: "note", text: "Đã dừng theo yêu cầu." }), retryButton(message, busy)));
     if (message.edited) notices.push(h("p", { class: "note muted", text: "Đã sửa tay." }));
     if (message.omitted) notices.push(h("p", { class: "note", text: `Model không nhận được ${message.omitted} tệp đính kèm (vượt ngân sách context hoặc kích thước).` }));
@@ -193,6 +242,8 @@ export function createChatView(handlers) {
     const info = settings.showStats && !streaming && message.status === "done" ? stats(message) : "";
     const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },
       speaker("Aevra"),
+      tools.length ? h("div", { class: "tool-cards" }, tools.map(toolCard)) : null,
+      artifacts.length ? h("div", { class: "artifact-chips", role: "group", "aria-label": "Tệp Aevra đã tạo" }, artifacts.map(artifactChip)) : null,
       reasoningBlock(message, streaming),
       body,
       notices,

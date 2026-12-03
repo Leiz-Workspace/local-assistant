@@ -76,11 +76,17 @@ const ICONS = {
   cpu: ["M7 7h10v10H7z", "M10 10h4v4h-4z", "M9 3v4", "M15 3v4", "M9 17v4", "M15 17v4", "M3 9h4", "M3 15h4", "M17 9h4", "M17 15h4"],
   system: ["M4 6h16", "M4 12h10", "M4 18h7"],
   download: ["M12 4v12", "M7 11l5 5 5-5", "M5 20h14"],
+  external: ["M14 4h6v6", "M20 4l-9 9", "M18 14v6H4V6h6"],
   upload: ["M12 20V8", "M7 13l5-5 5 5", "M5 4h14"],
   arrowDown: ["M12 5v14", "M6 13l6 6 6-6"],
   check: ["M5 12l5 5 9-10"],
   code: ["M9 8l-4 4 4 4", "M15 8l4 4-4 4"],
   branch: ["M6 4v10", "M6 14a4 4 0 0 0 4 4h4", "M18 6a2 2 0 1 0 0 .01", "M6 8c0 4 12 0 12 6"],
+  tool: ["M14 6a4 4 0 0 0 5 5l-9 9-3-3 9-9a4 4 0 0 0-2-2z"],
+  globe: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M3 12h18", "M12 3c3 3 3 15 0 18", "M12 3c-3 3-3 15 0 18"],
+  calc: ["M6 3h12v18H6z", "M9 7h6", "M9 12h.01", "M12 12h.01", "M15 12h.01", "M9 16h.01", "M12 16h.01", "M15 16h.01"],
+  table: ["M4 5h16v14H4z", "M4 10h16", "M4 15h16", "M10 5v14"],
+  eye: ["M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"],
 };
 
 const toastHost = document.body.appendChild(h("div", { class: "toasts", role: "status", "aria-live": "polite" }));

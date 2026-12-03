@@ -1,8 +1,10 @@
-/** Chat composer: attachments, skill, system message, slash commands, reasoning, model, context ring, mic, send/stop. */
-import { api, describe, uploadAttachment } from "../api.js";
-import { DOCUMENT_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, attachedBytes, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, longDocumentText, pastePlacement, pastedImageName, safeUploadName, uploadTooLargeText } from "../limits.js";
+/** Chat composer: attachments, skill, system message, slash commands, tool suggestions, reasoning, model, context ring, mic, send/stop. */
+import { api, describe, reportRouteHint, uploadAttachment } from "../api.js";
+import { DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, attachedBytes, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, keptFileId, longDocumentText, pastePlacement, pastedImageName, safeUploadName, serverTextFile, uploadTooLargeText } from "../limits.js";
 import { PRESETS, labelOf, settings } from "../settings.js";
+import { routeHint, suggestTools } from "../prerouter.js";
 import { moveActive, pickActive, skillSelection, slashItems, slashKey, timeText } from "../slash.js";
+import { availableTools } from "../tools.js";
 import { formatBytes, h, icon, menu, popover, promptDialog, toast } from "./dom.js";
 import { loadModels } from "./panels.js";
 import { activeModel, modelNote, profileName } from "../profile.js";
@@ -14,8 +16,11 @@ const ACCEPT = TEXT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + "
 const LONG_TOAST_MS = 8000;
 const PDF_ACCEPT = ".pdf,application/pdf";
 const DOCUMENT_ACCEPT = DOCUMENT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + ",application/pdf,image/png,image/jpeg,image/webp";
+const OFFICE_ACCEPT = DOCUMENT_EXTENSIONS.filter((extension) => !IMAGE_EXTENSIONS.includes(extension)).map((extension) => `.${extension}`).join(",");
 const GENERIC_PASTE_NAME = /^(image\.(png|jpe?g|webp|gif))?$/i;
 const SLASH_MENU_ID = "composer-slash-menu";
+// Suggestion chips follow the draft after a short pause in typing.
+const ROUTE_DELAY_MS = 200;
 
 function progressText(attachment) {
   if (attachment.phase === "upload") return `Đang tải ${Math.round((attachment.fraction || 0) * 100)}%`;
@@ -52,7 +57,10 @@ function ring(percent, level) {
 }
 
 export function createComposer(handlers) {
-  const state = { attachments: [], skill: null, busy: false, readOnly: null, context: null, models: null, historyTokens: 0, documents: null };
+  const state = { attachments: [], skill: null, busy: false, readOnly: null, context: null, models: null, historyTokens: 0, documents: null, tools: null };
+  // Pre-router: the suggestions for the current draft, the last non-empty ones (reported when the
+  // message is sent) and the suggestion set the owner dismissed.
+  const route = { current: { rules: [], suggestions: [] }, shown: null, dismissed: "", timer: 0 };
   // The server extracts one document at a time, so uploads run one after another.
   let uploads = Promise.resolve();
   const progressNodes = new Map();
@@ -63,6 +71,7 @@ export function createComposer(handlers) {
   const slash = { close: null, token: null, items: [], active: -1, skills: [], skillRequest: 0 };
   const textarea = h("textarea", { rows: 1, placeholder: "Nhắn với Aevra…", "aria-label": "Tin nhắn", spellcheck: true });
   const chips = h("div", { class: "composer-chips" });
+  const suggestionRow = h("div", { class: "composer-suggestions", role: "group", "aria-label": "Gợi ý công cụ", hidden: true });
   const fileInput = h("input", { type: "file", multiple: true, accept: ACCEPT, hidden: true });
   const plusButton = h("button", { type: "button", class: "icon-button", title: "Thêm tệp, skill hoặc system message", "aria-label": "Thêm tệp, skill hoặc system message", "aria-haspopup": "menu" }, icon("plus"));
   const reasoningButton = h("button", { type: "button", class: "pill", "aria-haspopup": "menu", title: "Mức reasoning" });
@@ -85,6 +94,7 @@ export function createComposer(handlers) {
     readOnlyNote,
     voiceBar,
     chips,
+    suggestionRow,
     textarea,
     h("div", { class: "composer-actions" },
       h("div", { class: "composer-left" }, plusButton, fileInput, reasoningButton, modelButton),
@@ -117,6 +127,67 @@ export function createComposer(handlers) {
     chips.replaceChildren(...items);
     chips.hidden = items.length === 0;
     updateRing();
+    scheduleRoute(0);
+  }
+
+  function routeKey(result) {
+    return result.suggestions.map((item) => item.command).join("\u0000");
+  }
+
+  /** Recompute the suggestion chips for the draft; they never change the draft until one is picked. */
+  function updateRoute() {
+    window.clearTimeout(route.timer);
+    route.timer = 0;
+    const available = state.readOnly ? null : availableTools(state.tools);
+    route.current = suggestTools(textarea.value, { attachments: state.attachments, available });
+    if (route.current.suggestions.length) route.shown = route.current;
+    renderRoute();
+  }
+
+  function scheduleRoute(delay = ROUTE_DELAY_MS) {
+    window.clearTimeout(route.timer);
+    route.timer = window.setTimeout(updateRoute, delay);
+  }
+
+  function renderRoute() {
+    const { suggestions } = route.current;
+    const visible = suggestions.length > 0 && routeKey(route.current) !== route.dismissed;
+    suggestionRow.hidden = !visible;
+    if (!visible) {
+      suggestionRow.replaceChildren();
+      return;
+    }
+    suggestionRow.replaceChildren(
+      h("span", { class: "suggestion-label", text: "Gợi ý:" }),
+      ...suggestions.map((item) => h("button", { type: "button", class: "suggestion-chip", title: `Dùng ${item.label} (chưa gửi; bạn xem lại rồi bấm Gửi)`, dataset: { tool: item.tool }, on: { click: () => acceptSuggestion(item) } }, icon("tool"), h("span", { class: "chip-name", text: item.label }))),
+      h("button", { type: "button", class: "chip-remove", title: "Ẩn gợi ý", "aria-label": "Ẩn gợi ý công cụ", on: { click: () => dismissRoute() } }, icon("close")));
+  }
+
+  function acceptSuggestion(item) {
+    if (state.readOnly) return;
+    reportRouteHint(routeHint("accepted", route.current, { text: item.command, attachments: state.attachments.length }));
+    closeSlash();
+    textarea.value = item.command;
+    resize();
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    updateRoute();
+  }
+
+  function dismissRoute() {
+    reportRouteHint(routeHint("dismissed", route.current, { attachments: state.attachments.length }));
+    route.dismissed = routeKey(route.current);
+    renderRoute();
+    textarea.focus();
+  }
+
+  function resetRoute() {
+    window.clearTimeout(route.timer);
+    route.timer = 0;
+    route.current = { rules: [], suggestions: [] };
+    route.shown = null;
+    route.dismissed = "";
+    renderRoute();
   }
 
   function removeAttachment(id) {
@@ -154,6 +225,7 @@ export function createComposer(handlers) {
 
   function documentRefusal(name, kind) {
     if (!state.documents) return `${name}: chưa đọc được khả năng trích tệp của máy chủ, hãy thử lại sau.`;
+    if (kind === "office" || kind === "text") return `${name}: máy chủ chưa bật trích tệp Word, Excel, PowerPoint, Markdown và CSV.`;
     if (!state.documents.pdf) return `${name}: máy chủ chưa bật trích PDF và ảnh.`;
     return `${name}: profile đang chạy chưa bật đọc ảnh; chỉ trích được chữ có sẵn trong PDF.`;
   }
@@ -202,7 +274,7 @@ export function createComposer(handlers) {
         return;
       }
       const bytes = evidenceBytes(name, result.content);
-      Object.assign(attachment, { name, content: result.content, size: result.size ?? bytes, pending: false, phase: "done", badges: documentBadges(result), file: null, controller: null });
+      Object.assign(attachment, { name, content: result.content, size: result.size ?? bytes, fileId: keptFileId(result.file_id), pending: false, phase: "done", badges: documentBadges(result), file: null, controller: null });
       const notice = longDocumentText(name, result);
       if (notice) toast(notice, "info", LONG_TOAST_MS);
       if (result.omitted_pages?.length) toast(`${name}: ${result.omitted_pages.length} trang quét chưa đọc (xem đầu tệp).`);
@@ -230,7 +302,7 @@ export function createComposer(handlers) {
       if (!isTextFile(file)) {
         const kind = documentKind(file);
         if (kind) addDocument(key, file, kind);
-        else toast(`${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF và ảnh PNG, JPG, WEBP.`, "error");
+        else toast(`${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF, ảnh PNG, JPG, WEBP và tệp Word, Excel, PowerPoint.`, "error");
         continue;
       }
       const text = await file.text().catch(() => null);
@@ -244,6 +316,11 @@ export function createComposer(handlers) {
       }
       const name = file.name.slice(0, 256);
       const bytes = evidenceBytes(name, text);
+      if (bytes > MAX_ATTACHMENT_BYTES && serverTextFile(file) && documentAllowed("text", state.documents)) {
+        // Long Markdown/CSV: the server keeps the first lines that fit and says it cut the rest.
+        addDocument(key, file, "text");
+        continue;
+      }
       if (bytes > MAX_ATTACHMENT_BYTES) {
         toast(`${file.name}: vượt ${MAX_ATTACHMENT_BYTES / 1024} KB văn bản cho một tệp.`, "error");
         continue;
@@ -451,6 +528,7 @@ export function createComposer(handlers) {
     form.classList.toggle("read-only", Boolean(locked));
     if (locked) closeSlash();
     textarea.disabled = Boolean(locked);
+    scheduleRoute(0);
     if (locked) textarea.setAttribute("aria-describedby", readOnlyNote.id);
     else textarea.removeAttribute("aria-describedby");
     plusButton.disabled = Boolean(locked);
@@ -474,9 +552,11 @@ export function createComposer(handlers) {
       toast("Tệp đính kèm đang được xử lý. Chờ xong hoặc bỏ tệp đó trước khi gửi.", "error");
       return;
     }
-    const attachments = state.attachments.map(({ name, content, size }) => ({ name, content, size }));
+    const attachments = state.attachments.map(({ name, content, size, fileId }) => ({ name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}) }));
     const accepted = handlers.onSend({ text, attachments, skill: state.skill ? { ...state.skill } : null });
     if (accepted === false) return;
+    if (availableTools(state.tools)) reportRouteHint(routeHint("sent", route.shown || route.current, { text, attachments: attachments.length }));
+    resetRoute();
     closeSlash();
     // Files and the skill belong to the message just sent; only the system message stays.
     textarea.value = "";
@@ -492,6 +572,7 @@ export function createComposer(handlers) {
 
   function restoreDraft(draft) {
     closeSlash();
+    resetRoute();
     textarea.value = draft?.text || "";
     state.attachments = draft?.attachments || [];
     state.skill = draft?.skill || null;
@@ -554,6 +635,7 @@ export function createComposer(handlers) {
       description: item.description,
       icon: item.icon,
       active: index === slash.active,
+      disabled: item.disabled || false,
       onSelect: () => runSlash(item),
     })), {
       toggle: false,
@@ -572,7 +654,7 @@ export function createComposer(handlers) {
 
   /** Open, filter or close the menu for the current draft; it opens only while the whole draft is one "/name" line. */
   function updateSlash() {
-    const items = state.readOnly ? [] : slashItems(textarea.value, { skills: slash.skills, preset: preset() });
+    const items = state.readOnly ? [] : slashItems(textarea.value, { skills: slash.skills, preset: preset(), tools: state.tools });
     if (!items.length) {
       closeSlash();
       return;
@@ -586,16 +668,29 @@ export function createComposer(handlers) {
   function fileAccept() {
     const capability = state.documents;
     if (!capability?.pdf) return ACCEPT;
-    return `${ACCEPT},${capability.image ? DOCUMENT_ACCEPT : PDF_ACCEPT}`;
+    return `${ACCEPT},${capability.image ? DOCUMENT_ACCEPT : PDF_ACCEPT}${capability.office ? `,${OFFICE_ACCEPT}` : ""}`;
   }
 
   /** Run a slash command; the "/name" text is removed because it was a command, not a message. */
   async function runSlash(item) {
     closeSlash();
     if (!item || state.readOnly) return;
+    if (item.disabled) {
+      toast(`${item.label.split(" ")[0]}: máy chủ chưa bật công cụ này.`, "error");
+      return;
+    }
+    const action = item.action;
+    if (action.type === "tool") {
+      // A tool command stays in the draft so the owner adds its argument and sends it.
+      textarea.value = action.template;
+      resize();
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      updateRoute();
+      return;
+    }
     textarea.value = "";
     resize();
-    const action = item.action;
     if (action.type === "skill") {
       state.skill = { ...action.skill };
       renderChips();
@@ -623,6 +718,7 @@ export function createComposer(handlers) {
   textarea.addEventListener("input", () => {
     resize();
     updateSlash();
+    scheduleRoute();
   });
   textarea.addEventListener("keydown", (event) => {
     if (slash.close) {
@@ -687,8 +783,9 @@ export function createComposer(handlers) {
     const megabytes = Math.round((capability?.max_upload_bytes || MAX_DOCUMENT_UPLOAD_BYTES) / (1024 * 1024));
     if (!capability) return { label: "Ảnh / PDF", description: "Đang kiểm tra máy chủ…", icon: "image", disabled: true };
     if (!capability.pdf) return { label: "Ảnh / PDF", description: "Máy chủ chưa bật trích PDF và ảnh", icon: "image", disabled: true };
-    if (!capability.image) return { label: "PDF", description: `Trích chữ có sẵn trong PDF, tối đa ${megabytes} MB; profile này chưa đọc ảnh và trang quét`, icon: "file", onSelect: () => chooseFiles(PDF_ACCEPT) };
-    return { label: "Ảnh / PDF", description: `Tối đa ${megabytes} MB; ảnh và trang quét (tối đa ${capability.max_vlm_pages} trang) đọc bằng vision local, cần kiểm tra`, icon: "image", onSelect: () => chooseFiles(DOCUMENT_ACCEPT) };
+    const office = capability.office ? `,${OFFICE_ACCEPT}` : "";
+    if (!capability.image) return { label: capability.office ? "PDF / Office" : "PDF", description: `Trích chữ có sẵn trong PDF${capability.office ? ", Word, Excel, PowerPoint" : ""}, tối đa ${megabytes} MB; profile này chưa đọc ảnh và trang quét`, icon: "file", onSelect: () => chooseFiles(PDF_ACCEPT + office) };
+    return { label: capability.office ? "Ảnh / PDF / Office" : "Ảnh / PDF", description: `Tối đa ${megabytes} MB; Word, Excel, PowerPoint trích chữ; ảnh và trang quét (tối đa ${capability.max_vlm_pages} trang) đọc bằng vision local, cần kiểm tra`, icon: "image", onSelect: () => chooseFiles(DOCUMENT_ACCEPT) };
   }
 
   plusButton.addEventListener("click", () => menu(plusButton, [
@@ -770,6 +867,12 @@ export function createComposer(handlers) {
     /** Apply the server's /status attachment capabilities (pdf, image and limits), or null when unknown. */
     setAttachmentCapabilities(capabilities) {
       state.documents = capabilities && typeof capabilities === "object" ? { ...capabilities } : null;
+    },
+    /** Apply the server's /status chat_tools (which tools a turn can run now), or null when unknown or off. */
+    setToolCapabilities(capabilities) {
+      state.tools = capabilities && typeof capabilities === "object" ? { ...capabilities, tools: { ...(capabilities.tools || {}) } } : null;
+      if (slash.close) updateSlash();
+      scheduleRoute(0);
     },
     /** Hand the current draft to a key without swapping, for a new chat that just got its conversation id. */
     rekeyDraft(from, to) {

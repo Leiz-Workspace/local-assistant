@@ -1,0 +1,723 @@
+"""Render one validated office plan, or convert one verified file with LibreOffice, inside the creation sandbox.
+
+Runs only under ``office_create.worker_command`` (bwrap: no network, uid nobody, cleared
+environment, read-only root, private bounded /tmp). Input arrives on stdin; one JSON result
+(base64 content plus namespace observations, or a finite error) leaves on stdout. Every output
+passes ``office_output_checks`` here before it is written.
+"""
+
+import base64
+import csv
+import hashlib
+import html
+import io
+import json
+import logging
+import os
+import re
+import resource
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+LOGGER = logging.getLogger(__name__)
+MAX_OUTPUT_BYTES = 25 * 1024 * 1024
+MAX_SOURCE_BYTES = 64 * 1024 * 1024
+LIBREOFFICE_SECONDS = 50
+HEADER_FILL = "D9E1F2"
+HTML_STYLE = (
+    "body{font-family:system-ui,sans-serif;max-width:48rem;margin:2rem auto;"
+    "padding:0 1rem;line-height:1.5}table{border-collapse:collapse}"
+    "th,td{border:1px solid #999;padding:.25rem .5rem}"
+    "pre{background:#f4f4f4;padding:.5rem;overflow:auto}"
+    "blockquote{border-left:3px solid #ccc;margin-left:0;padding-left:1rem}"
+)
+HTML_POLICY = "default-src 'none'; style-src 'unsafe-inline'"
+
+
+class WorkerTimeout(Exception):
+    """Report that LibreOffice exceeded its bound."""
+
+
+def compact(value):
+    """Drop whitespace so layout differences do not fail a reopen comparison."""
+    return "".join(character for character in value if not character.isspace())
+
+
+def subsequence(expected, actual):
+    """Report whether expected appears in actual in order."""
+    remaining = iter(actual)
+    return all(any(item == candidate for candidate in remaining) for item in expected)
+
+
+# ---------------------------------------------------------------------------------------------
+# DOCX
+
+
+def png_bytes(data):
+    """Re-encode one verified raster as PNG (drops metadata); return (bytes, width, height)."""
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = 20_000_000
+    with Image.open(io.BytesIO(data)) as image:
+        image.load()
+        converted = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+    output = io.BytesIO()
+    converted.save(output, format="PNG")
+    return output.getvalue(), converted.width, converted.height
+
+
+def build_docx(plan, images):
+    """Build an A4 document from typed blocks with python-docx; no links, fields or macros."""
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Cm, Pt
+
+    alignment = {
+        "left": WD_ALIGN_PARAGRAPH.LEFT,
+        "center": WD_ALIGN_PARAGRAPH.CENTER,
+        "right": WD_ALIGN_PARAGRAPH.RIGHT,
+        "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
+    }
+    document = Document()
+    section = document.sections[0]
+    section.page_width, section.page_height = Cm(21), Cm(29.7)
+    section.left_margin = section.right_margin = Cm(2.2)
+    section.top_margin = section.bottom_margin = Cm(2.2)
+    styles = {style.name for style in document.styles}
+    expected, tables = [], 0
+    for block in plan["blocks"]:
+        kind = block["type"]
+        if kind == "heading":
+            document.add_heading(block["text"], level=block["level"])
+            expected.append(block["text"])
+        elif kind == "paragraph":
+            style = "Quote" if block["style"] == "quote" and "Quote" in styles else None
+            paragraph = document.add_paragraph(style=style)
+            run = paragraph.add_run(block["text"])
+            run.bold, run.italic = block["bold"] or None, block["italic"] or None
+            paragraph.alignment = alignment[block["align"]]
+            expected.append(block["text"])
+        elif kind == "list":
+            style = "List Number" if block["ordered"] else "List Bullet"
+            for item in block["items"]:
+                document.add_paragraph(item, style=style)
+                expected.append(item)
+        elif kind == "table":
+            rows = ([block["header"]] if block["header"] else []) + block["rows"]
+            table = document.add_table(rows=len(rows), cols=block["columns"])
+            if "Table Grid" in styles:
+                table.style = "Table Grid"
+            for row_index, row in enumerate(rows):
+                for column_index in range(block["columns"]):
+                    value = row[column_index] if column_index < len(row) else ""
+                    cell = table.cell(row_index, column_index)
+                    run = cell.paragraphs[0].add_run(value)
+                    if block["header"] and row_index == 0:
+                        run.bold = True
+            tables += 1
+        elif kind == "code":
+            paragraph = document.add_paragraph()
+            run = paragraph.add_run(block["text"])
+            run.font.name = "Consolas"
+            run.font.size = Pt(9.5)
+            expected.append(block["text"])
+        elif kind == "page_break":
+            document.add_page_break()
+        elif kind == "image":
+            data, width, height = png_bytes(images[block["artifact_id"]])
+            # Keep the picture within the 16.6 x 25 cm text area.
+            width_cm = min(block["width_cm"], 16.6, 25 * width / max(height, 1))
+            document.add_picture(io.BytesIO(data), width=Cm(width_cm))
+            if block["caption"]:
+                style = "Caption" if "Caption" in styles else None
+                paragraph = document.add_paragraph(style=style)
+                run = paragraph.add_run(block["caption"])
+                if style is None:
+                    run.italic = True
+                expected.append(block["caption"])
+    properties = document.core_properties
+    properties.title = plan["title"]
+    properties.author = properties.last_modified_by = ""
+    properties.comments = properties.subject = properties.keywords = ""
+    properties.category = properties.identifier = ""
+    stamp = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None)
+    properties.created = properties.modified = stamp
+    properties.revision = 1
+    output = io.BytesIO()
+    document.save(output)
+    return output.getvalue(), expected, tables
+
+
+def verify_docx(data, expected, tables):
+    """Run the package checks and reopen the document to compare its text with the plan."""
+    from docx import Document
+
+    from src.infrastructure.office_output_checks import reject, verify_docx_output
+
+    checks = verify_docx_output(data)
+    reopened = Document(io.BytesIO(data))
+    actual = [compact(paragraph.text) for paragraph in reopened.paragraphs]
+    wanted = [compact(item) for item in expected if compact(item)]
+    if not subsequence(wanted, [item for item in actual if item]):
+        reject()
+    if len(reopened.tables) != tables:
+        reject()
+    return dict(checks, tables=tables)
+
+
+# ---------------------------------------------------------------------------------------------
+# XLSX
+
+
+def build_xlsx(plan):
+    """Build a workbook with openpyxl: typed values, styles, allowlisted formulas and native charts."""
+    from openpyxl import Workbook
+    from openpyxl.chart import (
+        AreaChart,
+        BarChart,
+        LineChart,
+        PieChart,
+        Reference,
+        ScatterChart,
+        Series,
+    )
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from src.application.services.office_plan_contract import plain_range
+
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    formulas = charts = 0
+    for sheet in plan["sheets"]:
+        worksheet = workbook.create_sheet(sheet["name"])
+        widths = {}
+        for row_index, row in enumerate(sheet["rows"], 1):
+            header = sheet["header"] and row_index == 1
+            for column_index, cell in enumerate(row, 1):
+                target = worksheet.cell(row=row_index, column=column_index)
+                if cell["formula"] is not None:
+                    target.value = cell["formula"]
+                    formulas += 1
+                elif cell["value"] is not None:
+                    target.value = cell["value"]
+                    if isinstance(cell["value"], str):
+                        # A text cell is always text, even when it starts with "=".
+                        target.data_type = "s"
+                shown = "" if cell["value"] is None else str(cell["value"])
+                widths[column_index] = max(widths.get(column_index, 0), len(shown))
+                bold = cell["bold"] or header
+                if bold or cell["italic"] or cell["color"]:
+                    target.font = Font(
+                        bold=bold, italic=cell["italic"], color=cell["color"]
+                    )
+                fill = cell["fill"] or (HEADER_FILL if header else None)
+                if fill:
+                    target.fill = PatternFill("solid", fgColor=fill)
+                if cell["number_format"]:
+                    target.number_format = cell["number_format"]
+                if cell["align"] or cell["wrap"]:
+                    target.alignment = Alignment(
+                        horizontal=cell["align"], wrap_text=cell["wrap"] or None
+                    )
+        for column_index in range(1, max(widths, default=0) + 1):
+            if column_index <= len(sheet["column_widths"]):
+                width = sheet["column_widths"][column_index - 1]
+            else:
+                width = min(60, max(8, widths.get(column_index, 0) + 2))
+            worksheet.column_dimensions[get_column_letter(column_index)].width = width
+        freeze = sheet["freeze"] or (
+            "A2" if sheet["header"] and sheet["rows"] else None
+        )
+        if freeze:
+            worksheet.freeze_panes = freeze
+        for spec in sheet["charts"]:
+            row1, column1, row2, column2 = plain_range(spec["data"])
+            data = Reference(
+                worksheet,
+                min_col=column1,
+                min_row=row1,
+                max_col=column2,
+                max_row=row2,
+            )
+            categories = None
+            if spec["categories"]:
+                first_row, first_column, last_row, last_column = plain_range(
+                    spec["categories"]
+                )
+                categories = Reference(
+                    worksheet,
+                    min_col=first_column,
+                    min_row=first_row,
+                    max_col=last_column,
+                    max_row=last_row,
+                )
+            if spec["type"] == "scatter":
+                chart = ScatterChart()
+                for column in range(column1, column2 + 1):
+                    values = Reference(
+                        worksheet, min_col=column, min_row=row1, max_row=row2
+                    )
+                    series = Series(
+                        values, categories, title_from_data=spec["titles_from_data"]
+                    )
+                    chart.series.append(series)
+            else:
+                chart = {
+                    "column": BarChart,
+                    "bar": BarChart,
+                    "line": LineChart,
+                    "pie": PieChart,
+                    "area": AreaChart,
+                }[spec["type"]]()
+                if spec["type"] in ("column", "bar"):
+                    chart.type = "col" if spec["type"] == "column" else "bar"
+                chart.add_data(data, titles_from_data=spec["titles_from_data"])
+                if categories is not None:
+                    chart.set_categories(categories)
+            if spec["title"]:
+                chart.title = spec["title"]
+            worksheet.add_chart(chart, spec["anchor"])
+            charts += 1
+    workbook.properties.creator = ""
+    workbook.properties.lastModifiedBy = ""
+    workbook.properties.title = plan["title"]
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue(), formulas, charts
+
+
+def verify_xlsx(data, plan, formulas, charts):
+    """Run the package checks and reopen the workbook to compare sheets, formulas and charts."""
+    import zipfile
+
+    from openpyxl import load_workbook
+
+    from src.infrastructure.office_output_checks import reject, verify_xlsx_output
+
+    checks = verify_xlsx_output(data)
+    if checks["formulas"] != formulas:
+        reject()
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        stored = [
+            name
+            for name in package.namelist()
+            if re.fullmatch(r"xl/charts/chart[0-9]+\.xml", name)
+        ]
+    if len(stored) != charts:
+        reject()
+    reopened = load_workbook(io.BytesIO(data), read_only=True)
+    try:
+        if reopened.sheetnames != [sheet["name"] for sheet in plan["sheets"]]:
+            reject()
+    finally:
+        reopened.close()
+    return dict(checks, charts=charts)
+
+
+# ---------------------------------------------------------------------------------------------
+# Text outputs
+
+
+REFERENCE_LABEL = re.compile(r"\[(?=[^\]]*\]:)")
+
+
+def markdown_inline(value):
+    """Neutralize raw HTML and keep only http(s) link targets in Markdown text."""
+    value = value.replace("<", "&lt;")
+    # A ``[label]:`` could be a link reference definition with any target; keep it literal.
+    value = REFERENCE_LABEL.sub(r"\\[", value)
+
+    def link(match):
+        """Keep an http(s) link; reduce any other target to its text."""
+        target = match[2]
+        if target.lower().startswith(("https://", "http://")):
+            return match[0]
+        return match[1]
+
+    return re.sub(r"\[([^\]\n]*)\]\(((?:[^()\s]|\([^()\s]*\))*)[^)\n]*\)", link, value)
+
+
+def markdown_cell(value):
+    """Render one table cell on a single line with pipes escaped."""
+    return markdown_inline(" ".join(value.split())).replace("|", "\\|")
+
+
+def fence_for(value):
+    """Return a backtick fence longer than any run inside the code."""
+    longest = max((len(run) for run in re.findall(r"`+", value)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def render_markdown(plan):
+    """Render a document plan as Markdown without raw HTML."""
+    parts = []
+    for block in plan["blocks"]:
+        kind = block["type"]
+        if kind == "heading":
+            parts.append("#" * block["level"] + " " + markdown_inline(block["text"]))
+        elif kind == "paragraph":
+            body = markdown_inline(block["text"])
+            if block["bold"]:
+                body = "**" + body + "**"
+            if block["italic"]:
+                body = "_" + body + "_"
+            if block["style"] == "quote":
+                body = "\n".join("> " + line for line in body.split("\n"))
+            parts.append(body)
+        elif kind == "list":
+            lines = []
+            for index, item in enumerate(block["items"], 1):
+                marker = f"{index}. " if block["ordered"] else "- "
+                text = markdown_inline(item).replace("\n", "\n" + " " * len(marker))
+                lines.append(marker + text)
+            parts.append("\n".join(lines))
+        elif kind == "table":
+            rows = block["rows"]
+            header = block["header"] or rows[0]
+            body = rows if block["header"] else rows[1:]
+            width = block["columns"]
+
+            def line(cells):
+                """Render one padded table row."""
+                padded = list(cells) + [""] * (width - len(cells))
+                return "| " + " | ".join(markdown_cell(cell) for cell in padded) + " |"
+
+            parts.append(
+                "\n".join(
+                    [line(header), "|" + " --- |" * width] + [line(row) for row in body]
+                )
+            )
+        elif kind == "code":
+            fence = fence_for(block["text"])
+            parts.append(f"{fence}{block['language']}\n{block['text']}\n{fence}")
+        elif kind == "page_break":
+            parts.append("---")
+    return ("\n\n".join(parts) + "\n").encode("utf-8")
+
+
+def guard_cell(value):
+    """Prefix text a spreadsheet would read as a formula (CSV injection) with an apostrophe."""
+    from src.infrastructure.office_output_checks import INJECTION_START, numeric
+
+    if value.startswith(INJECTION_START) and not numeric(value):
+        return "'" + value
+    return value
+
+
+def csv_text(value):
+    """Render one CSV cell value."""
+    if value is None:
+        return ""
+    if value is True or value is False:
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, float):
+        return repr(value)
+    return guard_cell(str(value)) if isinstance(value, str) else str(value)
+
+
+def render_csv(plan):
+    """Render a table plan as UTF-8 CSV with a BOM, CRLF rows and guarded text cells."""
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\r\n")
+    if plan["header"]:
+        writer.writerow([guard_cell(cell) for cell in plan["header"]])
+    for row in plan["rows"]:
+        writer.writerow([csv_text(cell) for cell in row])
+    return ("﻿" + output.getvalue()).encode("utf-8")
+
+
+def guard_csv(data):
+    """Guard every text cell of a converted CSV the same way as created ones."""
+    text = data.decode("utf-8-sig")
+    rows = list(csv.reader(io.StringIO(text, newline="")))
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\r\n")
+    guarded = 0
+    for row in rows:
+        cells = [guard_cell(cell) for cell in row]
+        guarded += sum(new != old for new, old in zip(cells, row, strict=True))
+        writer.writerow(cells)
+    return ("﻿" + output.getvalue()).encode("utf-8"), guarded
+
+
+def render_json(plan):
+    """Render a JSON plan's data as indented UTF-8 JSON."""
+    return (
+        json.dumps(plan["data"], ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    ).encode("utf-8")
+
+
+def render_html(plan):
+    """Render a document plan as a static HTML page from fixed tags; every text is escaped."""
+    escape = html.escape
+
+    def inline(value):
+        """Escape text and keep its line breaks."""
+        return "<br>".join(escape(line) for line in value.split("\n"))
+
+    body = []
+    for block in plan["blocks"]:
+        kind = block["type"]
+        if kind == "heading":
+            tag = f"h{block['level']}"
+            body.append(f"<{tag}>{escape(block['text'])}</{tag}>")
+        elif kind == "paragraph":
+            content = inline(block["text"])
+            if block["bold"]:
+                content = f"<strong>{content}</strong>"
+            if block["italic"]:
+                content = f"<em>{content}</em>"
+            content = f"<p>{content}</p>"
+            if block["style"] == "quote":
+                content = f"<blockquote>{content}</blockquote>"
+            body.append(content)
+        elif kind == "list":
+            tag = "ol" if block["ordered"] else "ul"
+            items = "".join(f"<li>{inline(item)}</li>" for item in block["items"])
+            body.append(f"<{tag}>{items}</{tag}>")
+        elif kind == "table":
+            rows = []
+            if block["header"]:
+                cells = "".join(f"<th>{inline(cell)}</th>" for cell in block["header"])
+                rows.append(f"<thead><tr>{cells}</tr></thead>")
+            rows.append(
+                "<tbody>"
+                + "".join(
+                    "<tr>"
+                    + "".join(f"<td>{inline(cell)}</td>" for cell in row)
+                    + "</tr>"
+                    for row in block["rows"]
+                )
+                + "</tbody>"
+            )
+            body.append("<table>" + "".join(rows) + "</table>")
+        elif kind == "code":
+            body.append(f"<pre><code>{escape(block['text'])}</code></pre>")
+        elif kind == "page_break":
+            body.append("<hr>")
+    page = (
+        "<!DOCTYPE html>\n"
+        '<html lang="vi"><head><meta charset="utf-8">'
+        f'<meta http-equiv="Content-Security-Policy" content="{HTML_POLICY}">'
+        f"<title>{escape(plan['title'])}</title><style>{HTML_STYLE}</style></head>"
+        "<body><main>" + "\n".join(body) + "</main></body></html>\n"
+    )
+    return page.encode("utf-8")
+
+
+def svg_number(value):
+    """Format one coordinate compactly."""
+    return (
+        str(int(value))
+        if float(value).is_integer()
+        else format(value, ".3f").rstrip("0")
+    )
+
+
+def render_svg(plan):
+    """Render an SVG plan from fixed elements; text is escaped and colours are hex only."""
+    escape = html.escape
+    names = {"stroke_width": "stroke-width"}
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{svg_number(plan["width"])}" '
+        f'height="{svg_number(plan["height"])}" viewBox="0 0 {svg_number(plan["width"])} '
+        f'{svg_number(plan["height"])}" role="img" aria-label="{escape(plan["title"])}">',
+        f"<title>{escape(plan['title'])}</title>",
+    ]
+    if plan["background"]:
+        parts.append(
+            f'<rect x="0" y="0" width="{svg_number(plan["width"])}" '
+            f'height="{svg_number(plan["height"])}" fill="{plan["background"]}"/>'
+        )
+    for shape in plan["shapes"]:
+        kind = shape["type"]
+        attributes = []
+        for key, value in shape.items():
+            if key in ("type", "text", "size", "anchor"):
+                continue
+            if key == "points":
+                value = " ".join(f"{svg_number(x)},{svg_number(y)}" for x, y in value)
+            elif isinstance(value, (int, float)):
+                value = svg_number(value)
+            attributes.append(f'{names.get(key, key)}="{escape(str(value))}"')
+        if kind == "text":
+            attributes.append(f'font-size="{svg_number(shape.get("size", 14))}"')
+            attributes.append(f'text-anchor="{shape.get("anchor", "start")}"')
+            attributes.append('font-family="sans-serif"')
+            parts.append(f"<text {' '.join(attributes)}>{escape(shape['text'])}</text>")
+        else:
+            parts.append(f"<{kind} {' '.join(attributes)}/>")
+    parts.append("</svg>")
+    return ("\n".join(parts) + "\n").encode("utf-8")
+
+
+def create(kind, plan, images):
+    """Build and verify one output of the validated plan."""
+    from src.infrastructure import office_output_checks as checks
+
+    if kind == "docx":
+        data, expected, tables = build_docx(plan, images)
+        data = checks.normalize_targets(data)
+        return data, verify_docx(data, expected, tables)
+    if kind == "xlsx":
+        data, formulas, charts = build_xlsx(plan)
+        data = checks.normalize_targets(data)
+        return data, verify_xlsx(data, plan, formulas, charts)
+    if kind == "md":
+        data = render_markdown(plan)
+        return data, checks.verify_markdown_output(data)
+    if kind == "csv":
+        data = render_csv(plan)
+        return data, checks.verify_csv_output(data)
+    if kind == "json":
+        data = render_json(plan)
+        return data, checks.verify_json_output(data)
+    if kind == "html":
+        data = render_html(plan)
+        return data, checks.verify_html_output(data, HTML_STYLE)
+    data = render_svg(plan)
+    return data, checks.verify_svg_output(data)
+
+
+# ---------------------------------------------------------------------------------------------
+# Conversion
+
+
+def convert(source_bytes, source, target, root):
+    """Convert one verified file with fixed LibreOffice filters and a private profile, then verify."""
+    from src.application.services.office_plan_contract import convert_pair
+    from src.infrastructure import office_output_checks as checks
+
+    infilter, convert_to = convert_pair(source, target)
+    inbox, outbox = root / "in", root / "out"
+    inbox.mkdir()
+    outbox.mkdir()
+    path = inbox / f"source.{source}"
+    path.write_bytes(source_bytes)
+    command = [
+        "/usr/bin/libreoffice",
+        "-env:UserInstallation=" + (root / "profile").as_uri(),
+        "--headless",
+        "--nologo",
+        "--nodefault",
+        "--nofirststartwizard",
+        "--norestore",
+        "--nolockcheck",
+        "--unaccept=all",
+    ]
+    if infilter is not None:
+        command.append("--infilter=" + infilter)
+    command += ["--convert-to", convert_to, "--outdir", str(outbox), str(path)]
+    with tempfile.TemporaryFile(dir=root) as stdout:
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=subprocess.STDOUT,
+                timeout=LIBREOFFICE_SECONDS,
+                check=False,
+                close_fds=True,
+            )
+        except subprocess.TimeoutExpired:
+            raise WorkerTimeout() from None
+    produced = list(outbox.iterdir())
+    expected = outbox / f"source.{target}"
+    if result.returncode != 0 or produced != [expected] or not expected.is_file():
+        checks.reject("convert_failed")
+    if expected.stat().st_size > MAX_OUTPUT_BYTES:
+        checks.reject("output_limits_exceeded")
+    data = expected.read_bytes()
+    if target == "pdf":
+        return data, checks.verify_pdf_output(data)
+    if target == "docx":
+        data = checks.normalize_targets(data)
+        return data, checks.verify_docx_output(data)
+    if target == "xlsx":
+        data = checks.normalize_targets(data)
+        return data, checks.verify_xlsx_output(data)
+    data, guarded = guard_csv(data)
+    return data, dict(checks.verify_csv_output(data), guarded_cells=guarded)
+
+
+# ---------------------------------------------------------------------------------------------
+
+
+def observations():
+    """Report the namespace facts the host checks: uid, gid, capabilities and routes."""
+    status = Path("/proc/self/status").read_text()
+    capabilities = next(
+        line.split()[1] for line in status.splitlines() if line.startswith("CapEff:")
+    )
+    routes = len(Path("/proc/net/route").read_text().splitlines()) - 1
+    return dict(
+        uid=os.getuid(),
+        gid=os.getgid(),
+        effective_capabilities=capabilities,
+        network_routes=routes,
+    )
+
+
+def main():
+    """Apply budgets, read stdin, create or convert, and write exactly one JSON result."""
+    resource.setrlimit(resource.RLIMIT_AS, (3 * 1024**3, 3 * 1024**3))
+    resource.setrlimit(resource.RLIMIT_CPU, (90, 91))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (128 * 1024**2, 128 * 1024**2))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.umask(0o077)
+    logging.basicConfig(level=logging.WARNING)
+    from src.application.services.office_plan_contract import (
+        MAX_PAYLOAD_BYTES,
+        OfficePlanError,
+        convert_pair,
+        parse_worker_payload,
+    )
+    from src.infrastructure.office_output_checks import OutputRejected
+
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    failure = "convert_failed" if mode == "convert" else "create_failed"
+    try:
+        if mode == "create" and len(sys.argv) == 2:
+            raw = sys.stdin.buffer.read(MAX_PAYLOAD_BYTES + 1)
+            kind, plan, images = parse_worker_payload(raw)
+            data, checks = create(kind, plan, images)
+        elif mode == "convert" and len(sys.argv) == 4:
+            source, target = sys.argv[2], sys.argv[3]
+            convert_pair(source, target)
+            raw = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
+            if not 1 <= len(raw) <= MAX_SOURCE_BYTES:
+                raise OutputRejected("output_limits_exceeded")
+            with tempfile.TemporaryDirectory(prefix="office-", dir="/tmp") as directory:
+                data, checks = convert(raw, source, target, Path(directory))
+        else:
+            raise OfficePlanError("plan_invalid")
+        if not 1 <= len(data) <= MAX_OUTPUT_BYTES:
+            raise OutputRejected("output_limits_exceeded")
+        result = dict(
+            content=base64.b64encode(data).decode("ascii"),
+            sha256=hashlib.sha256(data).hexdigest(),
+            checks=checks,
+            **observations(),
+        )
+    except (OfficePlanError, OutputRejected) as error:
+        result = dict(error=error.code)
+    except WorkerTimeout:
+        result = dict(error="convert_timeout")
+    except MemoryError:
+        result = dict(error="output_limits_exceeded")
+    except Exception as error:
+        LOGGER.warning("office_worker_failed error_type=%s", type(error).__name__)
+        result = dict(error=failure)
+    sys.stdout.buffer.write(
+        json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
+    )
+    sys.stdout.buffer.flush()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,145 @@
+/**
+ * Deterministic pre-router (plan §3.1 deliverable 9): fixed rules over the draft that only suggest a
+ * /tool command as a chip. Nothing here runs a tool or sends text; the owner picks a chip or not.
+ * No DOM, unit-tested in Node.
+ */
+import { TOOL_NAMES, commandTool } from "./tools.js";
+
+// Rule identifiers in evaluation order; route_hints.py accepts exactly these.
+export const ROUTE_RULES = Object.freeze(["url", "attachment_edit", "create_word", "create_excel", "date_question", "search_keyword"]);
+export const MAX_SUGGESTIONS = 3;
+// Longer drafts get no suggestion, so the rules stay cheap on every keystroke.
+export const MAX_ROUTE_TEXT = 4000;
+// The server refuses a tool argument longer than this.
+export const MAX_ARGUMENT = 2048;
+const SEARCH_QUERY_CHARS = 256;
+// The server refuses a query over 512 UTF-8 bytes; keep a margin.
+export const SEARCH_QUERY_BYTES = 500;
+const LABEL_CHARS = 48;
+
+const LETTER = "\\p{L}\\p{N}";
+const words = (source) => new RegExp(`(?<![${LETTER}])(?:${source})(?![${LETTER}])`, "u");
+
+const URL_TEXT = /(?:https?:\/\/|(?<![\p{L}\p{N}@.\/])www\.)[^\s<>"'`]+/iu;
+// "giá" (price) but not "giá trị" (value) or "đánh giá" (review).
+const SEARCH = words("tìm|search|mới nhất|(?<!đánh )giá(?! trị)");
+const DATE = words("hôm nay là ngày|hôm nay ngày|ngày hôm nay|ngày mấy|ngày bao nhiêu|thứ mấy|mấy giờ|bây giờ là|what time|what day|today'?s date|what is the date|what's the date");
+const EDIT = words("sửa|chỉnh|chỉnh sửa|edit");
+const CREATE = "(?:tạo|create|make)";
+const WORD_TARGET = "(?:word|docx)";
+const EXCEL_TARGET = "(?:excel|xlsx|bảng tính)";
+const near = (target) => new RegExp(`(?<![${LETTER}])${CREATE}(?![${LETTER}])[^\\n]{0,40}?(?<![${LETTER}])${target}(?![${LETTER}])`, "u");
+const CREATE_WORD = near(WORD_TARGET);
+const CREATE_EXCEL = near(EXCEL_TARGET);
+
+function normalized(text) {
+  return text.normalize("NFC").toLowerCase();
+}
+
+/** The first URL in the text with trailing sentence punctuation removed, or null. */
+export function firstUrl(text) {
+  const match = URL_TEXT.exec(text);
+  if (!match) return null;
+  let url = match[0].replace(/[.,;:!?'"»”’]+$/u, "");
+  // A closing bracket belongs to the URL only when the URL opened one.
+  while (/[)\]}]$/.test(url)) {
+    const close = url.at(-1);
+    const open = { ")": "(", "]": "[", "}": "{" }[close];
+    if (url.split(open).length >= url.split(close).length) break;
+    url = url.slice(0, -1);
+  }
+  return url.length > 8 && url.length <= MAX_ARGUMENT ? url : null;
+}
+
+function shorten(text, max) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function oneLine(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+const utf8 = new TextEncoder();
+
+/** A search query from the draft: one line, cut at a word boundary to SEARCH_QUERY_CHARS and SEARCH_QUERY_BYTES. */
+export function searchQuery(text) {
+  const line = oneLine(text);
+  // The server counts UTF-8 bytes; Vietnamese letters take two or three each.
+  let cut = "";
+  let bytes = 0;
+  for (const character of line) {
+    const size = utf8.encode(character).length;
+    if (cut.length >= SEARCH_QUERY_CHARS || bytes + size > SEARCH_QUERY_BYTES) break;
+    cut += character;
+    bytes += size;
+  }
+  if (cut === line) return line;
+  const space = cut.lastIndexOf(" ");
+  return space > cut.length / 2 ? cut.slice(0, space) : cut;
+}
+
+const KEPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The draft's .docx attachments as { name, id }; id is the kept upload's UUID or null. */
+function docxAttachments(attachments) {
+  return (Array.isArray(attachments) ? attachments : [])
+    .map((item) => (typeof item === "string" ? { name: item, id: null } : { name: item?.name, id: KEPT_ID.test(item?.fileId || "") ? item.fileId.toLowerCase() : null }))
+    .filter(({ name }) => typeof name === "string" && /\.docx$/i.test(name));
+}
+
+/**
+ * Suggest up to MAX_SUGGESTIONS /tool commands for a draft.
+ * available: a Set of tool names the server can run now (from /status), or null when tools are off.
+ * Returns { rules, suggestions: [{ tool, rule, command, label }] }; command is the full draft text the chip puts back.
+ */
+export function suggestTools(text, { attachments = [], available = null } = {}) {
+  const empty = { rules: [], suggestions: [] };
+  if (!(available instanceof Set) || !available.size || typeof text !== "string") return empty;
+  const draft = text.trim();
+  if (!draft || draft.length > MAX_ROUTE_TEXT || draft.startsWith("/")) return empty;
+  const lower = normalized(draft);
+  const rules = [];
+  const suggestions = [];
+  const offer = (rule, tool, command, label) => {
+    if (!rules.includes(rule)) rules.push(rule);
+    if (!available.has(tool) || suggestions.some((item) => item.tool === tool && item.command === command)) return;
+    // The command's first line is the argument the server checks: no control characters, bounded length.
+    const head = command.split("\n", 1)[0];
+    if (head.length > MAX_ARGUMENT + tool.length + 2 || /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(head)) return;
+    suggestions.push({ tool, rule, command, label: shorten(label, LABEL_CHARS) });
+  };
+
+  const url = firstUrl(draft);
+  if (url) offer("url", "fetch", `/fetch ${url}\n${draft}`, `/fetch ${url.replace(/^https?:\/\//i, "")}`);
+
+  const docx = docxAttachments(attachments);
+  if (docx.length && EDIT.test(lower)) {
+    if (docx.length === 1) offer("attachment_edit", "edit-docx", `/edit-docx ${draft}`, `/edit-docx ${docx[0].name}`);
+    else {
+      // The kept file's id names exactly this upload; a quoted name is the fallback.
+      for (const { name, id } of docx.slice(0, 2)) {
+        if (id) offer("attachment_edit", "edit-docx", `/edit-docx ${id} ${draft}`, `/edit-docx ${name}`);
+        else if (!name.includes("\"")) offer("attachment_edit", "edit-docx", `/edit-docx "${name}" ${draft}`, `/edit-docx ${name}`);
+      }
+    }
+  }
+  if (CREATE_WORD.test(lower)) offer("create_word", "docx", `/docx ${draft}`, "/docx: tạo tệp Word");
+  if (CREATE_EXCEL.test(lower)) offer("create_excel", "xlsx", `/xlsx ${draft}`, "/xlsx: tạo bảng tính Excel");
+  if (DATE.test(lower)) offer("date_question", "time", `/time\n${draft}`, "/time: ngày giờ máy chủ");
+  if (SEARCH.test(lower)) {
+    const query = searchQuery(draft);
+    const rest = query === oneLine(draft) && !draft.includes("\n") ? "" : `\n${draft}`;
+    offer("search_keyword", "search", `/search ${query}${rest}`, `/search ${query}`);
+  }
+  return { rules, suggestions: suggestions.slice(0, MAX_SUGGESTIONS) };
+}
+
+/** The content-free body for POST /route-hints, or null when there is nothing to report. */
+export function routeHint(event, route, { text = "", attachments = 0 } = {}) {
+  if (!["accepted", "dismissed", "sent"].includes(event)) return null;
+  const rules = (route?.rules || []).filter((rule) => ROUTE_RULES.includes(rule));
+  const tools = [...new Set((route?.suggestions || []).map((item) => item.tool).filter((tool) => TOOL_NAMES.includes(tool)))].slice(0, MAX_SUGGESTIONS);
+  const chosen = event === "dismissed" ? null : commandTool(text);
+  const count = Number.isInteger(attachments) ? Math.min(4, Math.max(0, attachments)) : 0;
+  return { event, rules, tools, chosen, attachments: count };
+}

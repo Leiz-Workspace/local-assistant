@@ -1,10 +1,11 @@
-"""Give the CLI the web composer's file attachments: text files inline, PDFs and images via extraction."""
+"""Give the CLI the web composer's file attachments: text files inline, PDFs, images and Office files via extraction."""
 
 import logging
 import re
 import unicodedata
 from pathlib import Path
 from urllib.parse import quote
+from uuid import UUID
 
 from apps.cli.client import ClientError
 from apps.cli.voice import read_bounded
@@ -22,8 +23,12 @@ DOCUMENT_MEDIA = {
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
     "webp": "image/webp",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "webp"})
+OFFICE_EXTENSIONS = frozenset({"docx", "xlsx", "pptx"})
 # Upload 60 s, admission up to 120 s, then up to four vision pages.
 EXTRACT_TIMEOUT_SECONDS = 330
 RESERVED_NAMES = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])$", re.IGNORECASE)
@@ -44,10 +49,12 @@ def file_extension(name):
 
 
 def document_kind(path):
-    """Return "pdf", "image" or None: what the extraction route would make of this file name."""
+    """Return "pdf", "image", "office" or None: what the extraction route would make of this file name."""
     extension = file_extension(Path(path).name)
     if extension == "pdf":
         return "pdf"
+    if extension in OFFICE_EXTENSIONS:
+        return "office"
     return "image" if extension in IMAGE_EXTENSIONS else None
 
 
@@ -81,6 +88,10 @@ def attachment_capabilities(client):
 
 def require_kind(kind, capabilities):
     """Refuse locally what the server would refuse: no sandbox, or an image on a profile without vision."""
+    if kind == "office":
+        if capabilities.get("office") is not True:
+            raise ClientError("attachments_unavailable", 6)
+        return
     if capabilities.get("pdf") is not True:
         raise ClientError("attachments_unavailable", 6)
     if kind == "image" and capabilities.get("image") is not True:
@@ -88,7 +99,7 @@ def require_kind(kind, capabilities):
 
 
 def extract_document(client, path, capabilities=None):
-    """Upload one PDF or image as a raw body and return the server's extracted text attachment."""
+    """Upload one PDF, image or Office file as a raw body and return the server's extracted text attachment."""
     kind = document_kind(path)
     if kind is None:
         raise ClientError("attachment_type_unsupported", 2)
@@ -160,6 +171,16 @@ def document_notes(result):
     return notes
 
 
+def kept_file_id(value):
+    """Return the canonical kept-upload UUID the extraction route returned, or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(UUID(value))
+    except ValueError:
+        return None
+
+
 def collect(client, paths, notify=None):
     """Turn up to four files into chat attachments, enforcing the web composer's count and byte limits.
 
@@ -181,6 +202,10 @@ def collect(client, paths, notify=None):
         capabilities = capabilities or attachment_capabilities(client)
         result = extract_document(client, path, capabilities)
         item = dict(name=result["name"], content=result["content"])
+        kept = kept_file_id(result.get("file_id"))
+        if kept is not None:
+            # Tools open exactly this kept upload, never an older one with the same name.
+            item["file_id"] = kept
         size = evidence_bytes(item["name"], item["content"])
         if size > MAX_ATTACHMENT_BYTES or total + size > MAX_ATTACHMENTS_TOTAL:
             raise ClientError("attachment_too_large", 2)

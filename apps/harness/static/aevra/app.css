@@ -322,3 +322,64 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 }
 .md li.task { list-style: none; margin-left: -18px; }
 .md li.task input { margin: 0 6px 0 0; vertical-align: -2px; }
+
+/* Chat tools (ADR-202 D8-D11): tool cards, artifact chips, suggestion chips and the preview panel. */
+.tool-cards, .artifact-chips { display: flex; flex-direction: column; gap: 6px; }
+.artifact-chips { flex-direction: row; flex-wrap: wrap; }
+.tool-card { border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; font-size: 13px; background: var(--surface); }
+.tool-card summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 26px; }
+.tool-card summary .icon { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.tool-name { font-weight: 600; font-family: ui-monospace, monospace; }
+.tool-args { color: var(--muted); max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-state { border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; font-size: 12px; color: var(--muted); }
+.tool-running .tool-state { color: var(--accent); border-color: var(--accent); }
+.tool-ok .tool-state { color: var(--ok); border-color: var(--ok); }
+.tool-error-text { color: var(--danger); }
+.tool-card.tool-error { border-color: var(--danger-line); }
+.tool-card.tool-error .tool-state { color: var(--danger); border-color: var(--danger-line); }
+.tool-summary { color: var(--text); overflow-wrap: anywhere; }
+.tool-body { padding: 6px 0 4px; display: grid; gap: 4px; }
+.tool-body p { margin: 0; }
+.tool-body .muted { color: var(--muted); }
+.tool-rows { margin: 0; display: grid; gap: 2px; }
+.tool-rows div { display: flex; gap: 8px; }
+.tool-rows dt { color: var(--muted); min-width: 92px; }
+.tool-rows dd { margin: 0; overflow-wrap: anywhere; }
+.tool-sources { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 4px; }
+.tool-sources li { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; }
+.tool-sources a { color: var(--accent); overflow-wrap: anywhere; }
+.tool-sources small, .source-id { color: var(--muted); }
+.artifact-chip { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; max-width: 100%; border: 1px solid var(--line); background: var(--surface-2); border-radius: 12px; padding: 6px 8px 6px 10px; font-size: 13px; }
+.artifact-chip > .icon { width: 18px; height: 18px; color: var(--accent); flex: none; }
+.artifact-info { display: grid; min-width: 0; max-width: 300px; }
+.artifact-info small { color: var(--muted); }
+.artifact-actions { display: inline-flex; gap: 4px; }
+.chip-action { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 8px; padding: 3px 8px; font-size: 12px; cursor: pointer; }
+.chip-action:hover { background: var(--surface-3); }
+.chip-action .icon { width: 14px; height: 14px; }
+.composer-suggestions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.suggestion-label { color: var(--muted); }
+.suggestion-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 320px; border: 1px dashed var(--accent); background: transparent; color: var(--text); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
+.suggestion-chip:hover, .suggestion-chip:focus-visible { background: var(--surface-2); }
+.suggestion-chip .icon { width: 14px; height: 14px; color: var(--accent); flex: none; }
+.preview-panel { flex: none; width: min(46%, 720px); min-width: 320px; border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-height: 0; }
+.preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 12px 12px 8px 16px; border-bottom: 1px solid var(--line); }
+.preview-heading { min-width: 0; }
+.preview-title { margin: 0; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-meta { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.preview-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.preview-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px 20px; display: grid; gap: 10px; align-content: start; }
+.preview-body:focus { outline: none; }
+.preview-image { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; justify-self: center; }
+.preview-pager { display: flex; align-items: center; gap: 8px; justify-self: center; font-size: 13px; color: var(--muted); }
+.preview-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.preview-tab { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 8px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
+.preview-tab.active { color: var(--text); background: var(--surface-2); border-color: var(--field-line); }
+.preview-table table { border-collapse: collapse; font-size: 13px; }
+.preview-table th, .preview-table td { border: 1px solid var(--line); padding: 4px 8px; vertical-align: top; text-align: left; max-width: 280px; overflow-wrap: anywhere; }
+.preview-table thead th, .preview-table .row-number { background: var(--surface-2); color: var(--muted); font-weight: 500; }
+.preview-text { margin: 0; }
+pre.preview-text { max-height: none; }
+@media (max-width: 1023px) {
+  .preview-panel { position: fixed; inset: 8px; width: auto; min-width: 0; z-index: 25; border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+}

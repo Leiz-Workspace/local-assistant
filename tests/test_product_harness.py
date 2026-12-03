@@ -1764,7 +1764,7 @@ def test_status_flag_parsing_matches_the_initializers(
 
 
 def test_status_running_service_is_not_wired_to_chat(product_client, monkeypatch):
-    """A composed service is reported as running but never as usable from chat."""
+    """A composed service runs but is not usable from chat, except web search via /search."""
     client, _, settings, _ = product_client
     clear_service_env(monkeypatch)
     for attribute in ("web_search_service", "file_service", "memory_service"):
@@ -1774,8 +1774,11 @@ def test_status_running_service_is_not_wired_to_chat(product_client, monkeypatch
     finally:
         for attribute in ("web_search_service", "file_service", "memory_service"):
             setattr(client.app.state, attribute, None)
-    for name in ("web_search", "files", "memory"):
+    for name in ("files", "memory"):
         assert body[name] == dict(enabled=True, chat=False, reason="not_wired")
+    # ADR-202 D8: the core profile reaches web search through the explicit /search tool.
+    assert body["web_search"] == dict(enabled=True, chat=True, reason="explicit_tool")
+    assert body["chat_tools"]["tools"]["search"] is True
     for name in ("retrieval", "ingestion"):
         assert body[name]["reason"] == "not_configured"
     # A service set back to None is off again.
@@ -1797,10 +1800,11 @@ def test_status_service_reasons_are_finite(product_client, monkeypatch):
                 for flag in SERVICE_FLAGS.values():
                     monkeypatch.setenv(flag, "1" if flag_on else "0")
                 client.app.state.retrieval_service = object() if running else None
+                client.app.state.web_search_service = object() if running else None
                 body = read_status(client, settings)
                 for name in SERVICE_NAMES:
                     entry = body[name]
-                    assert entry["chat"] is False
+                    assert entry["chat"] is (entry["reason"] == "explicit_tool")
                     assert entry["reason"] in CAPABILITY_REASONS
                     assert set(entry) <= {"enabled", "chat", "reason", "missing"}
                     assert ("missing" in entry) == (
@@ -1808,6 +1812,7 @@ def test_status_service_reasons_are_finite(product_client, monkeypatch):
                     )
                     seen.add(entry["reason"])
     client.app.state.retrieval_service = None
+    client.app.state.web_search_service = None
     assert seen == CAPABILITY_REASONS
 
 
