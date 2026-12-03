@@ -405,3 +405,7 @@ Bản tổng hợp lấy khung thời gian của incremental-ux, thiết kế v�
 - `apps/api/runtime/presets.py`, `configs/models.yaml`, `stacks/aevra-core-stack/compose.yaml`, `scripts/aevra_stack.py`
 - `desktop/electron/main.cjs`
 - `docs/ADR/200-proposed-model-proposed-tool-calls.md`, `docs/ADR/201-aevra-core-and-unrestricted-stacks.md`
+
+### Operational follow-up: SearXNG provider
+
+The phase-1 search tool is implemented, but the current owner-selected D47 SearXNG configuration keeps only the Brave engine (`/home/korosaki-ryukai/Workspace/Server/infras/searxng-server/config/settings.yml:4-6,30-32`). The live Brave response currently contains hostless `/go/v1/...` wrapper URLs, which the search contract correctly rejects; this is a provider/configuration issue, not a reason to weaken URL validation. The operator must choose a reviewed direct-link engine or update the SearXNG configuration and restart only that service. The Aevra adapter remains fail-closed until direct HTTPS URLs pass validation.

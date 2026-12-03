@@ -21,6 +21,11 @@ MEDIA_BY_EXTENSION = MappingProxyType(
         "xlsx": frozenset(
             {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
         ),
+        "pptx": frozenset(
+            {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            }
+        ),
         "txt": frozenset({"text/plain"}),
         "md": frozenset({"text/plain", "text/markdown"}),
         "csv": frozenset({"text/plain", "text/csv"}),

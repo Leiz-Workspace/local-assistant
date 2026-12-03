@@ -8,6 +8,8 @@ import {
   MAX_INLINE_PASTE_BYTES,
   PASTE_FILE_NAME,
   classifyOmitted,
+  keptFileId,
+  requestAttachment,
   documentAllowed,
   documentBadges,
   documentFitText,
@@ -19,6 +21,7 @@ import {
   pastePlacement,
   pastedImageName,
   safeUploadName,
+  serverTextFile,
   uploadTooLargeText,
 } from "../apps/harness/static/aevra/limits.js";
 
@@ -107,7 +110,7 @@ test("document limits mirror the extraction route", () => {
   // The extracted text keeps the 64/192 KiB limits (32K context); only the raw upload grew.
   assert.equal(MAX_ATTACHMENT_BYTES, 64 * 1024);
   assert.equal(MAX_ATTACHMENTS_TOTAL, 192 * 1024);
-  assert.deepEqual(DOCUMENT_EXTENSIONS, ["pdf", "png", "jpg", "jpeg", "webp"]);
+  assert.deepEqual(DOCUMENT_EXTENSIONS, ["pdf", "png", "jpg", "jpeg", "webp", "docx", "xlsx", "pptx"]);
 });
 
 test("recognizes documents by extension or MIME type", () => {
@@ -116,7 +119,12 @@ test("recognizes documents by extension or MIME type", () => {
   assert.equal(documentKind({ name: "image", type: "image/webp" }), "image");
   assert.equal(documentKind({ name: "notes.txt", type: "text/plain" }), null);
   assert.equal(documentKind({ name: "anim.gif", type: "image/gif" }), null);
-  assert.equal(documentKind({ name: "report.docx", type: "" }), null);
+  assert.equal(documentKind({ name: "report.docx", type: "" }), "office");
+  assert.equal(documentKind({ name: "Bảng.XLSX", type: "" }), "office");
+  assert.equal(documentKind({ name: "deck", type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }), "office");
+  assert.equal(documentKind({ name: "macro.docm", type: "" }), null);
+  assert.equal(documentKind({ name: "old.doc", type: "application/msword" }), null);
+  assert.equal(documentKind({ name: "notes.md", type: "text/markdown" }), null);
   assert.equal(isDocumentFile({ name: "a.png", type: "image/png" }), true);
   assert.equal(isDocumentFile({ name: ".pdf", type: "" }), false);
 });
@@ -130,6 +138,35 @@ test("allows a document kind only when /status says so", () => {
   assert.equal(documentAllowed("image", unrestricted), false);
   assert.equal(documentAllowed("pdf", { pdf: false, image: true }), false);
   assert.equal(documentAllowed("pdf", null), false);
+  assert.equal(documentAllowed("office", { pdf: true, image: false, office: true }), true);
+  assert.equal(documentAllowed("office", { pdf: true, image: true }), false);
+  assert.equal(documentAllowed("text", { pdf: true, text: true }), true);
+  assert.equal(documentAllowed("text", null), false);
+});
+
+test("sends only long Markdown and CSV to the server", () => {
+  assert.equal(serverTextFile({ name: "notes.MD" }), true);
+  assert.equal(serverTextFile({ name: "data.csv" }), true);
+  assert.equal(serverTextFile({ name: "app.py" }), false);
+  assert.equal(serverTextFile(null), false);
+});
+
+test("keeps Office and text suffixes in upload names", () => {
+  assert.equal(safeUploadName("Báo cáo:quý.docx"), "Báo cáo_quý.docx".normalize("NFC"));
+  assert.equal(safeUploadName("data.csv"), "data.csv");
+  assert.equal(safeUploadName("deck", "application/vnd.openxmlformats-officedocument.presentationml.presentation"), "deck.pptx");
+});
+
+test("explains a cut deck, workbook or text by its own unit", () => {
+  assert.equal(
+    longDocumentText("deck.pptx", { truncated: true, unit: "slide", included_pages: [1, 2, 3], page_count: 40 }),
+    "deck.pptx: tệp dài nên được đọc theo slide; lượt này gồm đến slide 3/40 (tối đa 64 KB chữ mỗi tệp). Muốn hỏi phần sau, hãy gửi riêng các slide đó.",
+  );
+  assert.match(longDocumentText("a.xlsx", { truncated: true, unit: "sheet", included_pages: [1], page_count: 2 }), /đến trang tính 1\/2 /);
+  assert.equal(
+    longDocumentText("a.md", { truncated: true, unit: "document", included_pages: [1], page_count: 1 }),
+    "a.md: tệp dài nên lượt này chỉ gồm phần đầu (tối đa 64 KB chữ mỗi tệp). Muốn hỏi phần sau, hãy chép riêng phần đó.",
+  );
 });
 
 test("makes names the server accepts", () => {
@@ -231,4 +268,22 @@ test("refuses empty, malformed or per-file oversized extractions", () => {
   assert.equal(documentFitText("a.pdf", over), "a.pdf: phần chữ 65 KB vượt 64 KB cho một tệp.");
   const fits = "a".repeat(MAX_ATTACHMENT_BYTES - evidenceBytes("a.pdf", ""));
   assert.equal(documentFitText("a.pdf", fits), "");
+});
+
+test("on a tool turn evidence slot 0 is the tool result, so attachment indices shift by one", () => {
+  const attachments = [{ name: "a.txt", content: "same" }, { name: "a.txt", content: "same" }, { name: "b.txt", content: "big" }];
+  const context = { included_evidence: [0, 1], omitted_evidence: [{ index: 2, reason: "duplicate_evidence" }, { index: 3, reason: "token_budget" }] };
+  assert.deepEqual(classifyOmitted(context, attachments, { toolSlot: true }), { omitted: 1, duplicates: 1 });
+  // Without the shift the same report would blame the wrong files.
+  assert.deepEqual(classifyOmitted(context, attachments), { omitted: 2, duplicates: 0 });
+  // Slot 0 is never counted as a left-out attachment (the server fails such a turn instead).
+  assert.deepEqual(classifyOmitted({ omitted_evidence: [{ index: 0, reason: "token_budget" }] }, attachments, { toolSlot: true }), { omitted: 0, duplicates: 0 });
+});
+
+test("a kept upload id rides with its attachment only when it is a UUID", () => {
+  const id = "0B0F7A52-3C3E-4C1F-9A43-6F7C1D2E9A10";
+  assert.equal(keptFileId(id), id.toLowerCase());
+  for (const value of [null, undefined, "", "../x", 7, `${id} `]) assert.equal(keptFileId(value), null);
+  assert.deepEqual(requestAttachment({ name: "a.docx", content: "x", fileId: id, size: 3 }), { name: "a.docx", content: "x", file_id: id.toLowerCase() });
+  assert.deepEqual(requestAttachment({ name: "a.txt", content: "x", fileId: "../x" }), { name: "a.txt", content: "x" });
 });

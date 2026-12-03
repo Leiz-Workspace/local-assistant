@@ -253,6 +253,38 @@ class SkillRegistry:
         )
         return installed
 
+    def restore(self, owner, workspace, identifier, raw, *, recorded_sha256):
+        """Reinstate one installation the owner explicitly confirmed before a restart (ADR-202).
+
+        The persisted record is the earlier trust confirmation, so no new review is created;
+        the manifest is parsed again and must still match the recorded digest exactly.
+        """
+        manifest = parse_manifest(raw)
+        with self.lock:
+            self.scope(owner, workspace)
+            if type(identifier) is not UUID:
+                raise SkillError("invalid_scope")
+            if (
+                type(recorded_sha256) is not str
+                or manifest.raw_sha256 != recorded_sha256
+            ):
+                raise SkillError("review_mismatch")
+            key = (owner, workspace, manifest.identifier, manifest.version)
+            if key in self.installed or any(
+                row.identifier == identifier for row in self.installed.values()
+            ):
+                raise SkillError("already_installed")
+            if len(self.installed) >= MAX_INSTALLATIONS:
+                raise SkillError("capacity")
+            installed = InstalledSkill(identifier, owner, workspace, manifest)
+            self.installed[key] = installed
+        logger.info(
+            "skill_restored install_id=%s digest=%s",
+            installed.identifier,
+            manifest.raw_sha256,
+        )
+        return installed
+
     def authorize(self, owner, workspace, installed, permission):
         """Narrow runtime admission to a still-installed exact host-owned capability and its reviewed permission subset."""
         with self.lock:

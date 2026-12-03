@@ -30,8 +30,11 @@ class WebSearchService:
         logger.info("web_search_service_initialized")
 
     @asynccontextmanager
-    async def operation(self, owner, query):
-        """Charge one admitted explicit query and retain its slot until the response closes its context."""
+    async def operation(self, owner, query, *, model=True):
+        """Charge one admitted explicit query and retain its slot until the response closes its context.
+
+        ``model=False`` runs only the provider stage and yields validated snippets (ADR-202 chat tools).
+        """
         if not isinstance(owner, UUID):
             raise WebSearchError("web_search_owner_invalid")
         normalized = normalize_query(query)
@@ -44,7 +47,11 @@ class WebSearchService:
         try:
             self.quota.charge(owner)
             self.operations.add(caller)
-            pending = self.pipeline.run(normalized)
+            pending = (
+                self.pipeline.run(normalized)
+                if model
+                else self.pipeline.sources(normalized)
+            )
             try:
                 work = create_task(pending)
             except BaseException:
@@ -85,6 +92,11 @@ class WebSearchService:
             self.operations.discard(caller)
             self.admission.release()
             logger.info("web_search_operation_closed")
+
+    async def snippets(self, owner, query):
+        """Return validated provider snippets for one charged query, releasing the slot on return."""
+        async with self.operation(owner, query, model=False) as result:
+            return result
 
     async def shutdown(self):
         """Reject new requests and cancel/join only owned callers before application resource teardown."""

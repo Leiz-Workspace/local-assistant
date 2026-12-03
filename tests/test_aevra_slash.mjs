@@ -179,3 +179,30 @@ test("/time refuses anything but a valid Date", () => {
     assert.throws(() => timeText(value), TypeError, String(value));
   }
 });
+
+const CHAT_TOOLS = { enabled: true, tools: { search: true, fetch: true, time: true, calc: true, read: true, docx: true, xlsx: false, md: true, csv: true, convert: true, "edit-docx": true } };
+
+test("phase 1 tools join the menu after the built-ins and before skills", () => {
+  const items = slashItems("/", { tools: CHAT_TOOLS, skills: [SKILL] });
+  // The server runs /time, so the device-clock /time gives way to the tool.
+  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "search", "fetch", "time", "calc", "read", "docx", "xlsx", "md", "csv", "convert", "edit-docx", "deploy-notes"]);
+  assert.ok(items.length <= MAX_SLASH_ITEMS);
+  assert.equal(items.find((item) => item.name === "time").action.type, "tool");
+  assert.equal(items.find((item) => item.name === "xlsx").disabled, true);
+  assert.deepEqual(names(slashItems("/edit", { tools: CHAT_TOOLS })), ["edit-docx"]);
+  assert.deepEqual(names(slashItems("/ed", { tools: CHAT_TOOLS })), ["edit-docx", "preset balanced"]);
+  assert.deepEqual(names(slashItems("/s", { tools: CHAT_TOOLS })), ["system", "search"]);
+  assert.deepEqual(names(slashItems("/c", { tools: CHAT_TOOLS })), ["calc", "csv", "convert"]);
+  assert.deepEqual(slashItems("/search giá", { tools: CHAT_TOOLS }), []);
+});
+
+test("without server tools the menu keeps the device-clock /time and lists no tool", () => {
+  for (const tools of [null, { enabled: false, tools: CHAT_TOOLS.tools }]) {
+    const items = slashItems("/", { tools });
+    assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "time"]);
+    assert.deepEqual(items.at(-1).action, { type: "time" });
+  }
+  // Tools enabled but /time not available: the local one stays beside the disabled tool entry.
+  const items = slashItems("/ti", { tools: { enabled: true, tools: { time: false } } });
+  assert.deepEqual(items.map((item) => [item.key, Boolean(item.disabled)]), [["time", false], ["tool:time", true]]);
+});

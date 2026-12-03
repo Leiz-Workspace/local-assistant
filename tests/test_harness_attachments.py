@@ -390,7 +390,7 @@ def test_malformed_content_length_is_refused(harness, value):
 
 @pytest.mark.parametrize(
     "media",
-    ["multipart/form-data; boundary=x", "text/plain", "application/json"],
+    ["multipart/form-data; boundary=x", "text/html", "application/json"],
 )
 def test_other_media_types_are_refused(harness, media):
     """Only the raw document media types or octet-stream are accepted."""
@@ -413,7 +413,8 @@ def test_compressed_bodies_are_refused(harness):
     [
         ("a/b.pdf", "invalid_filename"),
         ("../../etc.pdf", "invalid_filename"),
-        ("report.docx", "attachment_type_unsupported"),
+        ("report.docm", "attachment_type_unsupported"),
+        ("notes.rtf", "attachment_type_unsupported"),
         ("tool.exe", "attachment_type_unsupported"),
         ("noext", "attachment_type_unsupported"),
     ],
@@ -915,6 +916,21 @@ def test_status_reports_attachment_capabilities(harness):
     assert status_of(client, settings)["attachments"] == {
         "pdf": True,
         "image": True,
+        "office": True,
+        "text": True,
+        "extensions": [
+            "csv",
+            "docx",
+            "jpeg",
+            "jpg",
+            "md",
+            "pdf",
+            "png",
+            "pptx",
+            "txt",
+            "webp",
+            "xlsx",
+        ],
         "max_upload_bytes": 50 * 1024 * 1024,
         "max_vlm_pages": 4,
     }
@@ -926,6 +942,9 @@ def test_unrestricted_status_reports_image_false(unrestricted):
     assert status_of(client, settings)["attachments"] == {
         "pdf": True,
         "image": False,
+        "office": True,
+        "text": True,
+        "extensions": ["csv", "docx", "md", "pdf", "pptx", "txt", "xlsx"],
         "max_upload_bytes": 50 * 1024 * 1024,
         "max_vlm_pages": 0,
     }
@@ -938,6 +957,7 @@ def test_kill_switch_disables_status_and_route(harness, monkeypatch, value):
     monkeypatch.setenv(attachments.ENABLED_ENV, value)
     capability = status_of(client, settings)["attachments"]
     assert capability["pdf"] is False and capability["image"] is False
+    assert capability["office"] is False and capability["extensions"] == []
     response = upload(client, settings, b"%PDF-1.4")
     assert response.status_code == 503
     assert code(response) == "attachments_unavailable"

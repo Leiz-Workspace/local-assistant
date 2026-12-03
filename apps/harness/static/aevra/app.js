@@ -1,15 +1,18 @@
-import { ApiError, api, bootstrapSession, describe, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { ApiError, api, bootstrapSession, describe, downloadItem, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
-import { classifyOmitted } from "./limits.js";
+import { classifyOmitted, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
+import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
 import { deleteConversation, deleteMessages, exportConversations, listConversations, loadConversation, newId, profileLock, saveConversation, saveMessages, validProfile } from "./store.js";
+import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
 import { PANELS, handlePanelAction, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
+import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
 
@@ -84,6 +87,10 @@ const chatView = createChatView({
   onFork: (id) => forkFrom(id),
   onSwitch: (id, delta) => switchVersion(id, delta),
   onRerender: () => renderChat(),
+  onDownload: (artifact) => downloadArtifact(artifact),
+  canOpen: (artifact) => canOpenInApp(artifact),
+  onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
+  onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
   readAloud: {
     available: () => voice.canRead,
     state: (id) => voice.readingState(id),
@@ -133,6 +140,7 @@ const composer = createComposer({
 });
 
 const chatHost = h("section", { class: "chat-host" }, chatView.node, h("div", { class: "composer-dock" }, composer.node));
+const previewPanel = createPreviewPanel({ onDownload: (artifact, kind) => downloadArtifact(artifact, kind) });
 
 const sidebar = createSidebar({
   onOverlay: (open) => {
@@ -154,7 +162,7 @@ const sidebar = createSidebar({
 
 const main = h("main", { class: "main" },
   h("header", { class: "topbar" }, menuButton, h("div", { class: "heading" }, title, subtitle), h("div", { class: "topbar-actions" }, profileChip, statusChip, conversationMenu)),
-  h("div", { class: "workspace" }, chatHost, panelHost));
+  h("div", { class: "workspace" }, chatHost, previewPanel.node, panelHost));
 document.getElementById("app").replaceChildren(sidebar.node, sidebar.backdrop, main, dropOverlay);
 
 function navigate(hash) {
@@ -383,6 +391,41 @@ function tooLarge(system, attachments, text) {
   return true;
 }
 
+/** Save one stored artifact through the session-aware client; the browser names the file as the server did. */
+async function downloadArtifact(artifact, kind = "artifacts") {
+  try {
+    const blob = await downloadItem(artifact.id, { kind });
+    const url = URL.createObjectURL(blob);
+    const link = h("a", { href: url, download: artifact.name });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (error) {
+    if (error?.code !== "session_required") toast(describe(error), "error");
+  }
+}
+
+/** Desktop app only: the shell saves a private copy and opens it with the default application. */
+async function openArtifactInApp(artifact, trigger) {
+  if (trigger) trigger.disabled = true;
+  try {
+    await openInApp(artifact);
+    toast(`Đã mở ${artifact.name}. Đây là bản sao tạm; dùng Tải về để lưu bản giữ lại.`);
+  } catch (error) {
+    toast(describe(error), "error");
+  } finally {
+    if (trigger?.isConnected) trigger.disabled = false;
+  }
+}
+
+/** A stopped or failed stream leaves no tool running; the waiting notice is never stored. */
+function settleTools(assistant) {
+  delete assistant.waiting;
+  if (!Array.isArray(assistant.tools)) return;
+  assistant.tools = assistant.tools.map((record) => (record.state === "running" ? { ...record, state: "failed", code: assistant.status === "stopped" ? "tool_cancelled" : record.code || "tool_failed" } : record));
+}
+
 async function persistAfterStream(active, assistant) {
   const { conversation } = active;
   if (state.deleted.has(conversation.id)) return false;
@@ -399,7 +442,7 @@ async function generate(active, assistantId) {
   const { conversation, nodes } = active;
   const assistant = nodes.get(assistantId);
   const user = nodes.get(assistant.parent);
-  const attachments = (user.attachments || []).map(({ name, content }) => ({ name, content }));
+  const attachments = (user.attachments || []).map(requestAttachment);
   const system = conversation.systemPrompt?.trim() || "";
   const controller = new AbortController();
   state.streams.set(conversation.id, { controller, messageId: assistant.id, active });
@@ -417,8 +460,30 @@ async function generate(active, assistantId) {
     if (settings.history) body.history_policy = { mode: settings.history };
     if (attachments.length) body.attachments = attachments;
     if (user.skill) body.skill = { installation_id: user.skill.installation_id, workspace_id: user.skill.workspace_id };
+    const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
     await streamChat(body, {
       signal: controller.signal,
+      onStatus: (payload) => {
+        const text = waitingText(payload);
+        if (!text) return;
+        assistant.waiting = text;
+        redraw();
+      },
+      onTool: (payload) => {
+        const record = normalizeTool(payload);
+        if (!record) return;
+        assistant.tools = mergeTool(assistant.tools, record);
+        delete assistant.waiting;
+        redraw();
+        if (state.active === active && record.state !== "running") announce(record.state === "done" ? `Công cụ /${record.name} đã chạy xong.` : `Công cụ /${record.name} lỗi: ${describe({ code: record.code || "tool_failed" })}`);
+      },
+      onArtifact: (payload) => {
+        const record = normalizeArtifact(payload);
+        if (!record) return;
+        assistant.artifacts = mergeArtifact(assistant.artifacts, record);
+        redraw();
+        if (state.active === active) announce(`Đã tạo tệp ${record.name}.`);
+      },
       onContext: (context) => {
         assistant.context = context;
         if (state.active === active) composer.setContext(context);
@@ -436,7 +501,8 @@ async function generate(active, assistantId) {
       setCoreReady(true);
       if (state.active === active) announce(`Aevra trả lời: ${plain(assistant.content)}`);
       // Duplicates whose first copy was included reached the model once; the rest were left out.
-      const { omitted, duplicates } = classifyOmitted(assistant.context, attachments);
+      // A tool turn's result is evidence slot 0; the server fails the turn rather than drop it.
+      const { omitted, duplicates } = classifyOmitted(assistant.context, attachments, { toolSlot: Boolean(assistant.tools?.length) });
       if (omitted) assistant.omitted = omitted;
       if (duplicates) assistant.duplicates = duplicates;
     } else {
@@ -456,6 +522,7 @@ async function generate(active, assistantId) {
   } finally {
     const ended = performance.now();
     assistant.timing = { totalMs: ended - started, firstTokenMs: first ? first - started : null, generationMs: first ? ended - first : null };
+    settleTools(assistant);
     state.streams.delete(conversation.id);
     await persistAfterStream(active, assistant).catch(() => false);
     await refreshConversations();
@@ -657,6 +724,7 @@ async function openConversation(id) {
 
 function showSessionRequired(message) {
   state.sessionLost = true;
+  previewPanel.close({ restoreFocus: false });
   voice.shutdown("session_lost");
   stopPanels();
   state.panel = null;
@@ -725,6 +793,8 @@ async function route(force = false, { resume = false } = {}) {
   }
   if (state.sessionLost && !resume) return;
   const [, kind, value] = (location.hash || "#/").split("/");
+  // The preview belongs to the open conversation's chat view.
+  if (kind !== "chat" || value !== activeId() || state.panel) previewPanel.close({ restoreFocus: false });
   if (kind === "panel") {
     await showPanel(value);
   } else if (kind === "chat" && value) {
@@ -820,6 +890,7 @@ function applyStatus(status) {
   }
   attachmentsKnown = Boolean(status?.attachments);
   composer.setAttachmentCapabilities(status?.attachments || null);
+  composer.setToolCapabilities(status?.chat_tools || null);
   voice.setCapabilities(status?.voice || null);
   // Learn whether a voice group is already resident (for example after a reload); this never loads a model.
   if (voice.available) voice.refresh();

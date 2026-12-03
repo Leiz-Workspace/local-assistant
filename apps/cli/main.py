@@ -1,4 +1,4 @@
-"""Implement the Aevra CLI for local chat, bounded tasks, skills and native desktop access."""
+"""Implement the Aevra CLI for local chat, chat tools, artifacts, bounded tasks, skills and native desktop access."""
 
 import argparse
 import getpass
@@ -23,6 +23,13 @@ from apps.cli.client import (
     initialize_auth,
     read_token,
     save_token,
+)
+from apps.cli.tools import (
+    MAX_TOOL_ATTACHMENTS,
+    NEEDS_ARGUMENT,
+    TOOL_SECONDS,
+    artifact_notes,
+    chat_seconds,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -222,6 +229,44 @@ def parser():
     attach = sub.add_parser("attach")
     attach.add_argument("file", type=Path, help="PDF or PNG/JPG/WEBP image")
     attach.add_argument("-o", "--output", type=Path)
+    assets = sub.add_parser(
+        "assets", help="list, show or download stored artifacts"
+    ).add_subparsers(dest="action", required=True)
+    listing = assets.add_parser("list")
+    listing.add_argument("--files", action="store_true", help="kept uploads")
+    manifest = assets.add_parser("show")
+    manifest.add_argument("id", type=UUID)
+    manifest.add_argument("--files", action="store_true", help="kept uploads")
+    fetch_asset = assets.add_parser("get")
+    fetch_asset.add_argument("id", type=UUID)
+    fetch_asset.add_argument(
+        "-o", "--output", type=Path, required=True, help="new file or existing folder"
+    )
+    for name in TOOL_SECONDS:
+        tool = sub.add_parser(name, help=f"run /{name} as one chat turn, like the web")
+        tool.add_argument(
+            "words",
+            nargs="+" if name in NEEDS_ARGUMENT else "*",
+            metavar="ARGUMENT",
+            help="the text after /" + name + " on the command line",
+        )
+        tool.add_argument("--question", help="lines sent after the command line")
+        tool.add_argument(
+            "--attach",
+            action="append",
+            type=Path,
+            default=[],
+            metavar="FILE",
+            help=f"file attached to the turn; repeat up to {MAX_TOOL_ATTACHMENTS} times",
+        )
+        tool.add_argument(
+            "--preset",
+            choices=["fast", "balanced", "deep", "auto", "unlimited"],
+            default="fast",
+        )
+        tool.add_argument(
+            "--save-to", type=Path, metavar="DIR", help="download new artifacts here"
+        )
     return root
 
 
@@ -383,6 +428,87 @@ def attach_command(client, args):
         summary = {key: value for key, value in result.items() if key != "content"}
         return dict(summary, output=str(args.output.absolute()))
     return result if args.json else result["content"]
+
+
+def assets_command(client, args):
+    """List, show or download stored artifacts over the same harness routes as the web."""
+    from apps.cli.assets import asset_lines, download_artifact, list_assets, show_asset
+
+    if args.action == "list":
+        listing = list_assets(client, files=args.files)
+        return listing if args.json else asset_lines(listing, files=args.files)
+    if args.action == "show":
+        return show_asset(client, args.id, files=args.files)
+    return download_artifact(client, args.id, args.output)
+
+
+def tool_command(client, args):
+    """Run one explicit /tool turn through /chat; print the answer, the tool card on stderr, and save new files."""
+    from apps.cli.assets import download_artifact
+    from apps.cli.tools import answer_text, artifact_notes, run_tool, tool_notes
+
+    save_to = args.save_to
+    if save_to is not None and (not save_to.is_dir() or save_to.is_symlink()):
+        raise ClientError("output_dir_missing", 2)
+    if len(args.attach) > MAX_TOOL_ATTACHMENTS:
+        raise ClientError("too_many_attachments", 2)
+    attachments = []
+    if args.attach:
+        from apps.cli.attachments import collect
+
+        attachments = collect(
+            client, args.attach, notify=lambda note: print(note, file=sys.stderr)
+        )
+    try:
+        reply = run_tool(
+            client,
+            args.command,
+            args.words,
+            question=args.question,
+            attachments=attachments,
+            preset=args.preset,
+        )
+    except ClientError as error:
+        # The answer failed after the tool stored files; name them so they are not lost.
+        for note in artifact_notes(error.artifacts):
+            print(terminal_text(note), file=sys.stderr)
+        raise
+    saved, failed = [], []
+    if save_to is not None:
+        for row in reply.get("artifacts") or []:
+            try:
+                identifier = UUID(row["id"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                raise ClientError("invalid_server_response", 6) from None
+            try:
+                saved.append(
+                    download_artifact(client, identifier, save_to, exact=False)
+                )
+            except ClientError as error:
+                # One failed download never hides the answer or the other files.
+                failed.append((str(identifier), error))
+    if args.json:
+        result = dict(reply, saved=saved) if save_to is not None else reply
+        if failed:
+            result["save_failed"] = [
+                dict(id=identifier, error=error.code) for identifier, error in failed
+            ]
+    else:
+        for note in tool_notes(reply):
+            print(terminal_text(note), file=sys.stderr)
+        for item in saved:
+            print(terminal_text("Đã lưu: " + item["output"]), file=sys.stderr)
+        for identifier, error in failed:
+            print(
+                terminal_text(f"Không tải được tệp {identifier}: {error.code}"),
+                file=sys.stderr,
+            )
+        result = answer_text(reply)
+    if failed:
+        error = ClientError(failed[0][1].code, failed[0][1].exit_code)
+        error.output = result
+        raise error
+    return result
 
 
 def approval_view(review):
@@ -619,6 +745,10 @@ def execute(args):
         return voice_command(client, args)
     if args.command == "attach":
         return attach_command(client, args)
+    if args.command == "assets":
+        return assets_command(client, args)
+    if args.command in TOOL_SECONDS:
+        return tool_command(client, args)
     if args.command == "generate":
         body = dict(
             kind=args.kind,
@@ -702,11 +832,19 @@ def execute(args):
                     )
                 elif policy.get("evicted_summary"):
                     body["history_policy"]["history_offset"] = offset
-            result = client.request(
-                "POST",
-                PREFIX + "/chat",
-                body,
-            )
+            seconds = chat_seconds(text)
+            try:
+                # A /tool turn gets the tool's bound on top of the answer's, like `aevra <tool>`.
+                result = client.request(
+                    "POST",
+                    PREFIX + "/chat",
+                    body,
+                    **({} if seconds is None else {"timeout": seconds}),
+                )
+            except ClientError as error:
+                for note in artifact_notes(error.artifacts):
+                    print(terminal_text(note), file=sys.stderr)
+                raise
             if args.message is not None:
                 return result
             answer = result["result"]["choices"][0]["message"]["content"]
@@ -878,6 +1016,10 @@ def main(argv=None):
         return 0
     except ClientError as error:
         LOGGER.warning("cli_command_failed code=%s", error.code)
+        if isinstance(error.output, str) and not args.json:
+            print(terminal_text(error.output))
+        elif error.output is not None:
+            print(terminal_json(error.output, indent=None if args.json else 2))
         failure = {"error": error.code}
         if error.reason is not None:
             failure["reason"] = error.reason

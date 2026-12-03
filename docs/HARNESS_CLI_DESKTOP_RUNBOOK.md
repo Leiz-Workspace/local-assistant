@@ -308,3 +308,56 @@ uv run --no-sync aevra --json chat --message 'Tóm tắt các tệp' --attach ba
 ### Kiểm chứng
 
 `tests/test_cli_voice_attachments.py` (HTTP giả lập: WAV, chia đoạn, prepare/poll/busy/rate limit/timeout, giọng nói tắt, profile không có vision, quá lớn, sai loại, giới hạn đính kèm, status) và `tests/test_cli_harness_parity.py` (CLI thật trên route harness thật với runtime giọng nói giả, và một PDF thật qua sandbox bwrap). Không gọi model; chưa thử với giọng nói thật trên stack đang chạy.
+
+## 15. Tool trong chat, artifact và "Mở bằng ứng dụng" (ADR-202 D12)
+
+**Cập nhật 2026-11-30.** CLI chạy cùng các tool tường minh mà web có, qua đúng route `/api/v1/harness/chat` với bearer của CLI, và tải artifact qua các route `/api/v1/harness/artifacts`. Tool chỉ chạy trên profile `core` (`tools_not_authorized_for_profile`, exit 4 ở profile khác). CLI không bao giờ gửi khóa `tools`; mô hình không tự chọn tool.
+
+### Tool
+
+```bash
+uv run --no-sync aevra search giá vàng hôm nay --question 'Tóm tắt trong 3 dòng'
+uv run --no-sync aevra fetch https://example.org/bai-viet --question 'Ý chính là gì?'
+uv run --no-sync aevra read                              # liệt kê tệp và artifact mới nhất
+uv run --no-sync aevra read 'báo cáo.pdf' 3-5
+uv run --no-sync aevra docx Biên bản họp tuần --attach ghi-chu.md --save-to ~/Tải\ về
+uv run --no-sync aevra xlsx Bảng chi tiêu tháng 11 có biểu đồ cột
+uv run --no-sync aevra edit-docx --attach 'báo cáo.docx' sửa lỗi chính tả
+uv run --no-sync aevra edit-docx 'báo cáo.docx' 2-8 đổi "quý 3" thành "quý 4"
+uv run --no-sync aevra --json search Atlas release        # nguyên văn trả lời /chat, có "tools" và "artifacts"
+```
+
+- Các từ sau tên lệnh được nối bằng một dấu cách thành dòng đầu `/<tool> …`, giống hệt dòng web gửi khi chọn tool trong menu `/`. `--question` thêm các dòng phía sau (câu hỏi hoặc yêu cầu chi tiết). Dòng đầu bị từ chối ngay tại CLI nếu web/server cũng từ chối: thiếu đối số với `search`/`fetch`/`docx`/`xlsx`, dài quá 2048 ký tự, có tab, xuống dòng hoặc ký tự điều khiển (`tool_arguments_invalid`, exit 2, không gửi request).
+- `--attach` lặp tối đa 3 lần (tool chiếm một trong 4 ô bằng chứng; lần thứ tư `too_many_attachments`, exit 2). Tệp đi qua cùng đường với `chat --attach`; tệp `.docx` đính kèm được server giữ lại nên `edit-docx` không cần tên tệp khi chỉ có một `.docx`.
+- Câu trả lời in ra stdout. Thẻ tool in ra stderr: trạng thái, thời gian, số byte bằng chứng, có bị cắt không, nguồn `[S1] tiêu đề — URL` của `search`, trang của `fetch`, khoảng đã đọc của `read`, và mỗi tệp mới kèm lệnh `aevra assets get ID -o …`. Ký tự điều khiển trong tiêu đề, tên tệp được in dưới dạng escape.
+- `--save-to DIR` tải mọi artifact mới vào thư mục có sẵn, kiểm SHA-256; trùng tên thì thêm ` (2)`, ` (3)`. Không có thư mục: `output_dir_missing` (exit 2) trước khi gửi lượt chat. Một tệp tải lỗi không làm mất câu trả lời: CLI vẫn in câu trả lời và các tệp đã lưu, báo `Không tải được tệp <id>: <mã>`, rồi thoát với mã lỗi đó (`--json` có thêm `save_failed`).
+- Nếu tool đã tạo tệp nhưng câu trả lời lỗi, CLI vẫn in dòng `Tệp mới: ... · id ...` lên stderr trước mã lỗi, để tải bằng `aevra assets get`.
+- Thời gian chờ của CLI = 120 s cho câu trả lời + giới hạn của tool (search 20, fetch 25, read 90, docx/xlsx/edit-docx 240) + 15 s. Lỗi giữ nguyên mã của server, ví dụ `tool_timeout` (504, exit 1), `read_file_not_found` (404, exit 6), `edit_busy` (429, exit 7), `plan_invalid` (502, exit 1).
+- `/time`, `/calc`, `/md`, `/csv`, `/convert` chưa có lệnh riêng; dùng `aevra chat --message '/calc 2^10'`. Khi dòng đầu là `/<tool>`, `aevra chat` chờ theo giới hạn của tool đó (md/csv 240 s, convert 100 s, time/calc 2 s) cộng 120 s + 15 s, không phải 125 s.
+- Tệp đính kèm đã được lưu (`file_id` từ route trích tệp) được gửi kèm mã; `/edit-docx`, `/read`, `/convert` mở đúng tệp đó theo mã, không theo tên. Tệp không được lưu (tắt lưu, kho đầy) thì tool trả `file_not_kept`.
+
+### Artifact
+
+```bash
+uv run --no-sync aevra assets list                 # id, kích thước, thời điểm, tool, tên; dòng cuối là hạn mức
+uv run --no-sync aevra assets list --files         # tệp tải lên đã được giữ lại (/read đọc được)
+uv run --no-sync aevra assets show ID              # manifest JSON (sha256, media type, nguồn, tool, run)
+uv run --no-sync aevra assets get ID -o bien-ban.docx
+uv run --no-sync aevra assets get ID -o ~/Tải\ về/  # thư mục có sẵn: dùng tên đã lưu, đã làm sạch
+```
+
+- `get` đọc manifest trước, rồi tải theo luồng vào **tệp mới** quyền `0600` (không ghi đè, không đi theo symlink: `output_exists`, exit 5), dừng khi vượt kích thước trong manifest, và so SHA-256. Sai kích thước hoặc digest: `artifact_integrity_failed` (exit 6). Mọi lỗi, kể cả Ctrl+C (exit 130) hay mất kết nối (`server_unavailable`), đều xóa tệp dở.
+- ID là UUID; artifact của principal khác và ID không tồn tại đều trả `artifact_not_found` (exit 6). Backend không có thư mục state: `artifact_store_unavailable` (exit 6).
+- Tệp tải lên (`--files`) chỉ xem được danh sách và manifest; route tải nội dung chỉ có cho artifact.
+
+### Electron: tải về và "Mở bằng ứng dụng"
+
+- `desktop/electron/downloads.cjs` chỉ cho tải: blob cùng origin (xuất hội thoại, nút **Tải về**), `/api/v1/harness/generations/…` và đúng `/api/v1/harness/artifacts/<uuid>/content` trên origin Aevra. URL khác bị hủy. Tải artifact thông thường vẫn hiện hộp thoại lưu của Electron.
+- Trong app Electron, chip artifact có thêm **Mở bằng ứng dụng** cho PDF, DOCX, XLSX, PPTX, CSV, MD, TXT, PNG, JPG/JPEG, WEBP. Preload chỉ mở một kênh `aevra:open-artifact`; main process chỉ nhận từ khung chính của origin Aevra và với UUID hợp lệ, tải tệp bằng cookie phiên của trang (main process không có bearer), lưu bản sao vào `~/.config/<userData của app>/opened-artifacts/<id>/` (thư mục 0700, tệp 0600), rồi gọi `shell.openPath` để mở bằng ứng dụng mặc định. HTML, SVG và loại khác chỉ tải về được (`open_type_unsupported`).
+- Đây là **bản sao tạm**: sửa trong Word/LibreOffice không ghi ngược vào kho; bản sao cũ hơn một ngày bị xóa khi app khởi động. Muốn giữ tệp, dùng **Tải về**.
+- Giới hạn: 50 MiB, 120 giây, một yêu cầu mỗi artifact, tối đa 4 cùng lúc. Lỗi hiện bằng tiếng Việt kèm mã `open_*` (`open_no_application` khi máy không có ứng dụng cho loại tệp đó). Log của main process chỉ ghi mã, không ghi ID, tên tệp hay đường dẫn.
+- Trình duyệt thường không có cầu nối này nên không hiện nút.
+
+### Kiểm chứng
+
+`tests/test_cli_assets_tools.py` (HTTP giả lập: list/show/get, ghi tệp độc quyền 0600, sai digest, thiếu/thừa byte, Content-Length quá lớn, manifest hỏng, 404, mất kết nối, Ctrl+C, tên tệp nguy hiểm; từng lệnh tool, kiểm tra dòng đầu, chèn lệnh, mã lỗi, `--attach`, `--save-to`, log không chứa truy vấn hay bearer), `tests/test_cli_harness_tools.py` (CLI thật trên route harness thật: `search` với dịch vụ tìm kiếm giả và CORE giả, `read` lỗi, `docx` qua sandbox bwrap thật rồi `assets list/show/get` và cách ly giữa hai principal), `tests/test_aevra_electron_downloads.mjs` và `tests/test_aevra_desktop_bridge.mjs` (allowlist, luồng mở với `DownloadItem`, IPC và `shell` giả; không khởi chạy Electron). Chưa thử Electron thật mở tệp bằng `xdg-open` trên phiên desktop, và không gọi model thật.
