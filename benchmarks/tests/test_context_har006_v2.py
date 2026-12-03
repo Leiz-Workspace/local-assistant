@@ -2721,5 +2721,6 @@ def test_12_default_chat_never_touches_archive_or_recall(tmp_path, principal):
     assert response.status_code == 200
     context = response.json()["context"]
     assert context["automatic_memory"] is False and context["summarization"] is False
-    assert inference.calls == [["context_strategy", "preset"]]
+    # QW2 adds the server clock (``now``); it is not a store and passes no archive or recall.
+    assert inference.calls == [["context_strategy", "now", "preset"]]
     assert spied == []

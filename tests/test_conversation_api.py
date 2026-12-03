@@ -440,3 +440,117 @@ def test_stateless_route_contract_preserved(client, monkeypatch):
         max_tokens=None,
         preset="fast",
     )
+
+
+def select_profile(monkeypatch, profile):
+    """Run the next application start under one deployment profile (ADR-201)."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", profile)
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    deployment.reset_for_tests()
+
+
+@pytest.mark.parametrize(
+    "active,named", [("core", "unrestricted"), ("unrestricted", "core")]
+)
+def test_create_naming_another_profile_is_409(
+    service, monkeypatch, auth_settings, active, named
+):
+    """A request naming the inactive profile is refused before storage; omitting it uses the active one."""
+    select_profile(monkeypatch, active)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with TestClient(
+        app, client=("127.0.0.1", 41000), headers=auth_settings["headers"][0]
+    ) as client:
+        app.state.conversation_service = service
+        refused = client.post("/api/v1/conversations", json={"profile": named})
+        assert refused.status_code == 409
+        assert refused.json()["detail"]["code"] == "profile_not_active"
+        service.create.assert_not_awaited()
+        assert client.post("/api/v1/conversations", json={}).status_code == 201
+        service.create.assert_awaited_once_with(
+            title=None, profile=active, preset_default="balanced"
+        )
+        assert (
+            client.post("/api/v1/conversations", json={"profile": active}).status_code
+            == 201
+        )
+
+
+@pytest.mark.parametrize(
+    "active,named", [("core", "unrestricted"), ("unrestricted", "core")]
+)
+def test_stateless_chat_naming_another_profile_is_409(
+    client, monkeypatch, active, named
+):
+    """The stateless route refuses the inactive profile without building a gateway."""
+    from apps.api.core import deployment
+    from apps.api.routes import chat
+
+    monkeypatch.setenv("AEVRA_PROFILE", active)
+    deployment.reset_for_tests()
+    built = []
+    gateway = AsyncMock()
+    gateway.complete.return_value = {"choices": [{"message": {"content": "OK"}}]}
+    monkeypatch.setattr(
+        chat, "LlamaGateway", lambda **values: built.append(values) or gateway
+    )
+    body = {"messages": [{"role": "user", "content": "Hello"}], "preset": "fast"}
+    refused = client.post("/api/v1/chat/completions", json={**body, "profile": named})
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "profile_not_active"
+    assert refused.headers["cache-control"] == "private, no-store"
+    assert built == []
+    assert client.post("/api/v1/chat/completions", json=body).status_code == 200
+    assert built[-1]["model_id"] == f"qwen3.5-9b-{active}"
+    assert (
+        client.post(
+            "/api/v1/chat/completions", json={**body, "profile": active}
+        ).status_code
+        == 200
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "active,stored", [("core", "unrestricted"), ("unrestricted", "core")]
+)
+async def test_send_on_a_conversation_of_another_profile_is_409(
+    monkeypatch, active, stored
+):
+    """A stored conversation whose profile is not active is refused before the manager runs."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", active)
+    deployment.reset_for_tests()
+    service = ConversationService(object(), inference=object())
+    service.get = AsyncMock(
+        return_value=SimpleNamespace(profile=stored, preset_default="fast")
+    )
+    service.manager = AsyncMock()
+    with pytest.raises(ConversationError) as error:
+        await service.send(uuid4(), content="x", preset=None, request_key=None)
+    assert (error.value.code, error.value.status_code) == ("profile_not_active", 409)
+    service.manager.send_message.assert_not_awaited()
+    service.get.return_value = SimpleNamespace(profile=active, preset_default="fast")
+    await service.send(uuid4(), content="x", preset=None, request_key=None)
+    assert service.manager.send_message.await_args.kwargs["profile"] == active
+    assert (
+        service.manager.send_message.await_args.kwargs["model_id"]
+        == f"qwen3.5-9b-{active}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_service_create_refuses_another_profile(repository_service, monkeypatch):
+    """The service refuses too, so a caller that bypasses the route cannot store an inactive profile."""
+    from apps.api.core import deployment
+
+    service, repositories = repository_service
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    deployment.reset_for_tests()
+    with pytest.raises(ConversationError) as error:
+        await service.create(title=None, profile="core", preset_default="fast")
+    assert error.value.code == "profile_not_active"
+    repositories.conversations.create.assert_not_awaited()

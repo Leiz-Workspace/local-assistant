@@ -376,3 +376,25 @@ async def test_cleanup_failure_is_reported_after_other_owned_connections_are_clo
         await adapter.close()
     assert second.closed and adapter.closed
     assert "private-provider-credential" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deployment", [None, "core", "unrestricted"])
+async def test_mcp_gate_stays_literal_core_whatever_the_deployment_profile(
+    monkeypatch, deployment
+):
+    """ADR-201: selecting the unrestricted stack never lets an unrestricted MCP binding or discovery through."""
+    from apps.api.core import deployment as selection
+
+    if deployment is not None:
+        monkeypatch.setenv("AEVRA_PROFILE", deployment)
+        monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    selection.reset_for_tests()
+    assert selection.active_profile() == (deployment or "core")
+    adapter, owner, peer, server = fixture()
+    with pytest.raises(McpError, match="invalid_configuration"):
+        McpAdapter(owner, (server,), profile="unrestricted")
+    with pytest.raises(McpError):
+        await adapter.discover(owner, "fixture", profile="unrestricted")
+    assert not peer.requests
+    await adapter.close()

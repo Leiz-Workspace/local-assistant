@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -19,10 +20,12 @@ from fastapi.routing import APIRoute
 from apps.api.core.conversation_auth import authenticate_principal
 from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
+from apps.harness import chat_tools
 from apps.harness.inference import IncompleteCompletion
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
+from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError, HistoryPolicy
 from src.application.services.special_literals import (
@@ -233,6 +236,8 @@ class ChatAttachment(Contract):
 
     name: str = Field(min_length=1, max_length=256)
     content: str = Field(min_length=1, max_length=65536)
+    # The kept upload the extraction route returned, so tools open exactly this file.
+    file_id: UUID | None = None
 
 
 class ChatSkill(Contract):
@@ -246,7 +251,8 @@ class ChatInput(Contract):
     """Accept bounded CLI conversation turns using the shared context composer."""
 
     messages: list[ChatMessage] = Field(min_length=1, max_length=256)
-    preset: Literal["fast", "balanced", "deep", "auto", "unlimited"] = "fast"
+    # Balanced (thinking on) when a client sends no preset, matching the web default (QĐ-1).
+    preset: Literal["fast", "balanced", "deep", "auto", "unlimited"] = "balanced"
     context_strategy: Literal["evidence-first", "recent-turns", "strict"] = (
         "evidence-first"
     )
@@ -276,20 +282,133 @@ async def owner_service(request):
     return owner, service
 
 
+# Reasons aevra-stack may give for starting a stack without voice (ADR-201 S7, section 5).
+VOICE_OFF_REASONS = frozenset({"vram_low", "operator_disabled", "gpu_unknown"})
+
+
+def voice_capabilities(app):
+    """Report the composed voice modes, or that voice is not part of this process and why."""
+    voice = getattr(app.state, "harness_voice", None)
+    if voice is None:
+        reason = os.environ.get("ASSISTANT_VOICE_OFF_REASON") or None
+        return dict(
+            enabled=False,
+            dictation=False,
+            read_aloud=False,
+            conversation=False,
+            reason=reason if reason in VOICE_OFF_REASONS else None,
+        )
+    return voice.capabilities()
+
+
+# Backend services /status reports (QW4): opt-in flag and the app.state attribute the
+# base lifespan sets (apps/api/storage/lifecycle.py), and whether startup also needs Postgres.
+SERVICE_CAPABILITIES = {
+    "web_search": ("ASSISTANT_WEB_SEARCH_ENABLED", "web_search_service", False),
+    "retrieval": ("ASSISTANT_RETRIEVAL_ENABLED", "retrieval_service", True),
+    "ingestion": ("ASSISTANT_INGESTION_ENABLED", "ingestion_service", True),
+    "files": ("ASSISTANT_FILES_ENABLED", "file_service", True),
+    "memory": ("ASSISTANT_MEMORY_ENABLED", "memory_service", True),
+}
+CAPABILITY_REASONS = frozenset(
+    {"not_configured", "missing_service", "not_wired", "adr_pending", "explicit_tool"}
+)
+# Services a chat turn reaches through an explicit host tool (ADR-202 D8).
+CHAT_TOOL_SERVICES = frozenset({"web_search"})
+
+
+def service_capability(app, flag, attribute, needs_database, chat_tool=False):
+    """Say whether one backend service runs in this process and whether chat can use it.
+
+    Only web search is reachable from chat, through the explicit /search tool of the core
+    profile (chat True, reason explicit_tool). Otherwise chat is False and a reason is always
+    given: not_wired when the service runs, not_configured when its flag is off,
+    missing_service when the flag is on but startup left it out (no DATABASE_URL).
+    """
+    running = getattr(app.state, attribute, None) is not None
+    if running and chat_tool:
+        return dict(enabled=True, chat=True, reason="explicit_tool")
+    if running:
+        reason = "not_wired"
+    elif os.environ.get(flag, "0") != "1":
+        reason = "not_configured"
+    else:
+        reason = "missing_service"
+    capability = dict(enabled=running, chat=False, reason=reason)
+    if reason == "missing_service":
+        capability["missing"] = (
+            "database"
+            if needs_database and not os.environ.get("DATABASE_URL")
+            else "startup"
+        )
+    return capability
+
+
+def service_capabilities(app, tools_authorized=False):
+    """Report web search, retrieval, ingestion, files, memory and MCP with finite reasons."""
+    wired = tools_authorized and getattr(app.state, "chat_tools", None) is not None
+    report = {
+        name: service_capability(
+            app, *spec, chat_tool=wired and name in CHAT_TOOL_SERVICES
+        )
+        for name, spec in SERVICE_CAPABILITIES.items()
+    }
+    # MCP adapters exist only in tests; ADR-200 keeps MCP in class X until its own ADR.
+    report["mcp"] = dict(enabled=False, chat=False, reason="adr_pending")
+    return report
+
+
+def tool_capabilities(app, service):
+    """Report the explicit chat tools and whether the CORE slot is held, and by what."""
+    tools = getattr(app.state, "chat_tools", None)
+    if tools is None:
+        report = dict(
+            enabled=False,
+            tools={name: False for name in chat_tools.TOOLS},
+            max_evidence_bytes=chat_tools.TOOL_EVIDENCE_BYTES,
+            running=None,
+        )
+    else:
+        report = tools.capabilities(service.tools_authorized)
+    busy = dict(admission=service.admission.locked(), tool=report["running"])
+    return report, busy
+
+
+def artifact_capabilities(app):
+    """Report whether the disk artifact store is open and its per-owner limits (ADR-202)."""
+    from src.infrastructure import artifact_store
+
+    store = getattr(app.state, "artifact_store", None)
+    return dict(
+        enabled=store is not None,
+        quota_bytes=artifact_store.QUOTA_BYTES,
+        max_item_bytes=artifact_store.MAX_ITEM_BYTES,
+        max_per_run=artifact_store.MAX_RUN_ARTIFACTS,
+    )
+
+
 @router.get("/status")
 async def status(request: Request):
     """Publish actual implemented capabilities without claiming model or quality readiness."""
+    from apps.harness.attachments import capabilities
+
     owner, service = await owner_service(request)
     LOGGER.info("product_status_read owner_id=%s", owner)
     generation = request.app.state.generation_jobs
+    tools, busy = tool_capabilities(request.app, service)
     return dict(
         schema_version=1,
         product="Aevra",
-        profile="core",
+        profile=service.profile,
+        model_status=service.model_status,
+        tools_authorized=service.tools_authorized,
+        grounded_extract=service.profile == "core",
+        coding_reasoning=service.profile == "core",
         persistence="metadata-only" if service.history is not None else "process-local",
         history_healthy=not service.history_broken,
         raw_results_persisted=False,
-        skills_persistent=False,
+        skills_persistent=service.skill_store is not None,
+        artifacts=artifact_capabilities(request.app),
         readonly_runs=True,
         skills=True,
         context="whole-turn-evidence-v1",
@@ -297,11 +416,16 @@ async def status(request: Request):
         context_archive="owner-private-process-memory-1800s",
         context_working_state="opt-in-user-marked-lines-client-carried",
         context_evicted_summary="opt-in-experimental-v2-measured-gain",
-        workspace_tools=service.workspace is not None,
+        workspace_tools=service.workspace is not None and service.tools_authorized,
         image_generation="image" in generation.backends,
         video_generation="video" in generation.backends,
+        attachments=capabilities(service.profile),
+        voice=voice_capabilities(request.app),
         autonomous_tool_selection=False,
+        chat_tools=tools,
+        busy=busy,
         durable_resume=False,
+        **service_capabilities(request.app, service.tools_authorized),
     )
 
 
@@ -325,7 +449,11 @@ def attachment_evidence(attachment):
 
 
 def chat_options(body, owner, service):
-    """Build composer options shared by /chat and /chat/stream, resolving an exact skill grant."""
+    """Build composer options shared by /chat and /chat/stream, resolving an exact skill grant.
+
+    The time is not set here: each route reads the server clock once it holds admission
+    (QW2, ``with_host_clock``). ChatInput forbids unknown fields, so a client cannot supply it.
+    """
     options = dict(preset=body.preset, context_strategy=body.context_strategy)
     if body.history_policy is not None:
 
@@ -356,6 +484,61 @@ def chat_options(body, owner, service):
     return options, installed
 
 
+def with_host_clock(options):
+    """Add the server clock (QW2) once admission is held, so a turn that waited up to
+    ADMISSION_SECONDS behind another answer is not stamped with the minute it arrived."""
+    return {**options, "now": host_clock.host_now()}
+
+
+def tool_turn(body, request, service):
+    """Parse an explicit /tool turn and check before admission that it may run (ADR-202 D8).
+
+    Returns (None, None) for an ordinary turn. The tool takes one of the composer's four
+    evidence slots, so a turn that already carries four attachments is refused.
+    """
+    try:
+        call = chat_tools.parse_command(body.messages)
+    except chat_tools.ToolFailure as error:
+        LOGGER.warning("product_chat_tool_refused code=%s", error.code)
+        raise HarnessError(error.code, error.status) from None
+    if call is None:
+        return None, None
+    tools = getattr(request.app.state, "chat_tools", None)
+    if tools is None:
+        raise HarnessError("chat_tools_unavailable", 503)
+    if not service.tools_authorized:
+        LOGGER.warning(
+            "product_chat_tool_refused profile=%s code=tools_not_authorized_for_profile",
+            service.profile,
+        )
+        raise HarnessError("tools_not_authorized_for_profile", 403)
+    if len(body.attachments) >= 4:
+        raise HarnessError("tool_evidence_full", 409)
+    # The creation tools write their plan from the same attachments the answer will see.
+    call.evidence = tuple(attachment_evidence(item) for item in body.attachments)
+    call.attachments = tuple(item.name for item in body.attachments)
+    call.attachment_ids = tuple(item.file_id for item in body.attachments)
+    return call, tools
+
+
+def with_tool_evidence(options, outcome):
+    """Put the tool result in the first evidence slot, ahead of the turn's attachments.
+
+    The answer must see it, so composition fails with tool_evidence_omitted rather than drop it.
+    """
+    return {
+        **options,
+        "evidence": [outcome.evidence, *options.get("evidence", [])],
+        "required_evidence": (0,),
+    }
+
+
+def admission_holder(request):
+    """Name what holds the CORE slot for the waiting status frame."""
+    tools = getattr(request.app.state, "chat_tools", None)
+    return "tool" if tools is not None and tools.current else "inference"
+
+
 def authorize_skill(service, owner, body, installed):
     """Re-check the exact grant around inference, as runs do, so a revoked skill fails closed."""
     if installed is not None:
@@ -373,18 +556,52 @@ async def chat(body: ChatInput, request: Request):
     owner, service = await owner_service(request)
     require_current_binding()
     options, installed = chat_options(body, owner, service)
+    call, tools = tool_turn(body, request, service)
+    # A tool turn keeps the answer's 120 s and adds the tool's own bound.
+    seconds = 120 + (0 if call is None else chat_tools.TOOLS[call.name].seconds)
     try:
-        async with asyncio.timeout(120):
+        return await answer_chat(
+            body, request, owner, service, options, installed, call, tools, seconds
+        )
+    except (ContextError, HarnessError, SkillError) as error:
+        stored = getattr(request.state, "tool_artifacts", None)
+        if stored:
+            # The tool already stored new files; the failed answer must not hide them.
+            error.artifacts = stored
+            LOGGER.warning(
+                "product_cli_chat_failed_after_tool code=%s artifacts=%d",
+                getattr(error, "code", "skill_operation_denied"),
+                len(stored),
+            )
+        raise
+
+
+async def answer_chat(
+    body, request, owner, service, options, installed, call, tools, seconds
+):
+    """Run the tool, then the answer, for /chat; failures carry finite codes."""
+    outcome = None
+    try:
+        async with asyncio.timeout(seconds):
             async with service.admission:
+                turn = with_host_clock(options)
+                if call is not None:
+                    outcome = await tools.run(owner, call, run_id=uuid4())
+                    if outcome.failed:
+                        raise HarnessError(outcome.code, outcome.status)
+                    request.state.tool_artifacts = list(outcome.artifacts)
+                    turn = with_tool_evidence(turn, outcome)
                 authorize_skill(service, owner, body, installed)
                 result, context = await service.inference.complete(
                     [message.model_dump() for message in body.messages],
-                    **options,
+                    **turn,
                 )
                 authorize_skill(service, owner, body, installed)
-    except (ContextError, SpecialLiteralsStale, SkillError):
+    except (ContextError, SpecialLiteralsStale, SkillError, HarnessError):
         raise
     except InferenceFailure as error:
+        if error.code == "tool_evidence_omitted":
+            raise HarnessError(error.code, error.status_code) from None
         if body.history_policy is not None:
             raise ContextError(error.code, error.status_code) from None
         raise HarnessError("inference_unavailable", 502) from None
@@ -395,12 +612,18 @@ async def chat(body: ChatInput, request: Request):
     except Exception:
         raise HarnessError("inference_unavailable", 502) from None
     LOGGER.info(
-        "product_cli_chat_completed owner_id=%s attachments=%d skill=%s",
+        "product_cli_chat_completed owner_id=%s attachments=%d skill=%s tool=%s",
         owner,
         len(body.attachments),
         installed is not None,
+        None if call is None else call.name,
     )
-    return dict(result=result, context=context)
+    reply = dict(result=result, context=context)
+    if outcome is not None:
+        reply["tools"] = [outcome.public(0)]
+        if outcome.artifacts:
+            reply["artifacts"] = outcome.artifacts
+    return reply
 
 
 ADMISSION_SECONDS = 120
@@ -413,6 +636,11 @@ STREAM_MESSAGES = {
     "skill_operation_denied": "The skill is no longer authorized.",
     "inference_busy": "Another request is still using the local model.",
     "stream_timeout": "The answer took too long and was stopped.",
+    "tool_timeout": "The tool took too long and was stopped.",
+    "tool_busy": "The tool is busy or rate limited; try again shortly.",
+    "tool_unavailable": "The tool is not available in this process.",
+    "tool_failed": "The tool could not complete.",
+    "tool_evidence_omitted": "The tool result does not fit the model context.",
 }
 
 
@@ -452,7 +680,7 @@ def stream_error_code(error, policy, started=False):
     if isinstance(error, TimeoutError):
         return "stream_timeout"
     if isinstance(error, InferenceFailure):
-        if policy:
+        if policy or error.code == "tool_evidence_omitted":
             return error.code
         return (
             "context_overflow"
@@ -475,13 +703,22 @@ async def chat_stream(body: ChatInput, request: Request):
     owner, service = await owner_service(request)
     require_current_binding()
     options, installed = chat_options(body, owner, service)
+    call, tools = tool_turn(body, request, service)
     messages = [message.model_dump() for message in body.messages]
     policy = body.history_policy is not None
 
     async def events():
-        """Hold admission for the whole stream; a disconnect cancels and releases it."""
+        """Hold admission for the tool and the whole stream; a disconnect cancels and releases it.
+
+        A turn that must wait for the CORE slot first gets ``event: status`` (waiting, and
+        whether a tool or an answer holds the slot). A /tool turn then gets ``event: tool``
+        frames (running, then done or failed), ``event: artifact`` for anything the tool
+        stored, and only then the model stream; a failed tool ends with the closed error event.
+        """
         acquired = started = False
         try:
+            if service.admission.locked():
+                yield chat_tools.status_frame(admission_holder(request))
             try:
                 async with asyncio.timeout(ADMISSION_SECONDS):
                     await service.admission.acquire()
@@ -491,19 +728,35 @@ async def chat_stream(body: ChatInput, request: Request):
                 yield error_frame(code)
                 return
             acquired = True
+            turn = with_host_clock(options)
+            if call is not None:
+                yield chat_tools.tool_frame(call, "running")
+                outcome = await tools.run(owner, call, run_id=uuid4())
+                yield chat_tools.tool_frame(
+                    call, outcome.state, outcome, None if outcome.failed else 0
+                )
+                for row in outcome.artifacts:
+                    yield chat_tools.artifact_frame(row)
+                if outcome.failed:
+                    code = chat_tools.stream_code(outcome.code)
+                    LOGGER.warning("product_chat_stream_failed code=%s", code)
+                    yield error_frame(code)
+                    return
+                turn = with_tool_evidence(turn, outcome)
             authorize_skill(service, owner, body, installed)
             async with contextlib.aclosing(
-                service.inference.stream(messages, product=True, **options)
+                service.inference.stream(messages, product=True, **turn)
             ) as chunks:
                 async for chunk in chunks:
                     started = True
                     if chunk == b"data: [DONE]\n\n":
                         authorize_skill(service, owner, body, installed)
                         LOGGER.info(
-                            "product_chat_stream_completed owner_id=%s attachments=%d skill=%s",
+                            "product_chat_stream_completed owner_id=%s attachments=%d skill=%s tool=%s",
                             owner,
                             len(body.attachments),
                             installed is not None,
+                            None if call is None else call.name,
                         )
                     yield chunk
         except (asyncio.CancelledError, GeneratorExit):
@@ -536,25 +789,30 @@ MODELS_PROBE_SECONDS = 1.5
 MODELS_RESPONSE_BYTES = 65536
 MODEL_REASONS = {
     "core": "Approved CORE profile used by Aevra.",
-    "other": "Switching profiles restarts the shared CORE and needs owner approval.",
+    "unrestricted": "Testing profile active in this stack; it has no tool authority.",
+    "other": "Switching profiles means stopping this stack or CORE and starting the other one; it needs owner approval.",
 }
 
 
 @router.get("/models")
 async def models(request: Request):
-    """List configured profiles and which alias CORE reports, without loading or switching models."""
+    """List configured profiles and which alias the active model reports, without loading or switching models."""
     owner, service = await owner_service(request)
     try:
         catalog = get_model_catalog()
     except ModelConfigError:
         raise HarnessError("model_config_unavailable", 503) from None
-    core = catalog[0]
+    active = next(
+        (item for item in catalog if item["profile"] == service.profile), None
+    )
+    if active is None:
+        raise HarnessError("model_config_unavailable", 503)
     online, loaded_ids = False, None
     try:
-        # One bound for the whole probe: a slow-drip CORE cannot stretch it read by read.
+        # One bound for the whole probe: a slow-drip server cannot stretch it read by read.
         async with asyncio.timeout(MODELS_PROBE_SECONDS):
             async with httpx.AsyncClient(
-                base_url=core["base_url"],
+                base_url=active["base_url"],
                 transport=getattr(service.inference, "transport", None),
                 timeout=MODELS_PROBE_SECONDS,
                 trust_env=False,
@@ -582,25 +840,30 @@ async def models(request: Request):
         RecursionError,
     ):
         online, loaded_ids = False, None
-    rows = [
-        dict(
-            profile=item["profile"],
-            id=item["model_id"],
-            status=item["status"],
-            selectable=item["profile"] == "core",
-            loaded=None if loaded_ids is None else item["model_id"] in loaded_ids,
-            online=online,
-            reason=MODEL_REASONS["core" if item["profile"] == "core" else "other"],
+    rows = []
+    for item in catalog:
+        selected = item["profile"] == service.profile
+        rows.append(
+            dict(
+                profile=item["profile"],
+                id=item["model_id"],
+                status=item["status"],
+                selectable=selected,
+                loaded=None if loaded_ids is None else item["model_id"] in loaded_ids,
+                online=online,
+                reason=MODEL_REASONS.get(item["profile"], "Active profile.")
+                if selected
+                else MODEL_REASONS["other"],
+            )
         )
-        for item in catalog
-    ]
     LOGGER.info(
-        "product_models_read owner_id=%s online=%s core_loaded=%s",
+        "product_models_read owner_id=%s active=%s online=%s active_loaded=%s",
         owner,
+        service.profile,
         online,
-        rows[0]["loaded"],
+        None if loaded_ids is None else active["model_id"] in loaded_ids,
     )
-    return dict(active="core", models=rows)
+    return dict(active=service.profile, models=rows)
 
 
 @router.get("/context/archives")
@@ -703,7 +966,7 @@ async def remove_skill(identifier: UUID, workspace_id: UUID, request: Request):
     """Revoke one scoped installation so subsequent calls and in-flight publication fail closed."""
     owner, service = await owner_service(request)
     installed = service.installed(owner, workspace_id, identifier)
-    service.skills.uninstall(owner, workspace_id, installed)
+    service.uninstall(owner, workspace_id, installed)
     return {"removed": True}
 
 

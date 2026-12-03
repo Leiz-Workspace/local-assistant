@@ -1,0 +1,2666 @@
+"""Behaviour of the aevra-stack guard (ADR-201 S7, option A) with a fake host.
+
+Covers refusals, the lock, start and stop order, the voice fallback and the native app unit. No test
+runs systemd-run, systemctl or journalctl: the fake host records the argv and the EnvironmentFile.
+"""
+
+import fcntl
+import http.server
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import types
+import uuid
+from pathlib import Path
+
+import pytest
+import yaml
+
+from apps.api.runtime.presets import CONTEXT_LADDER, CONTEXT_SIZE
+from scripts import aevra_stack as guard
+from scripts.aevra_stack import Container, Unit
+
+ROOT = Path(__file__).resolve().parents[1]
+GIB = 1024 * 1024
+SECRET = "pa55-not-for-logs"
+UV = "/opt/uv/bin/uv"
+ABSENT = Unit("not-found", "inactive")
+ACTIVE = Unit("loaded", "active")
+MANAGER_ENV = {"DISPLAY", "SSH_AUTH_SOCK", "HOME", "PATH", "LANG", "XDG_RUNTIME_DIR"}
+
+
+class FakeHost:
+    """Record every command; probe answers are plain attributes a test can change."""
+
+    def __init__(self):
+        self.native = 0
+        self.busy = set()
+        self.rows = []
+        self.missing_images = set()
+        self.gpu_free = [15800, 7000]
+        self.gpu_error = False
+        self.apps = 600
+        self.mem = 20 * GIB
+        self.mem_error = False
+        self.manifest_code = None
+        self.on_manifest = None
+        self.compose_rc = {}
+        self.interrupt_on = None
+        self.logs = "INFO harness_voice_started purpose=x\nINFO harness_voice_closed\n"
+        self.calls = []
+        self.units = {}
+        self.unit_error = False
+        self.systemd_rc = 0
+        self.started_state = "active"
+        self.health = [True]
+        self.stop_unit_rc = 0
+        self.stop_container_rc = 0
+        self.unit_logs_missing = False
+        self.uv = UV
+        self.clock = 0.0
+        self.interrupt_on_health = False
+        self.database = {
+            guard.REVISION_QUERY: ("0006",),
+            guard.INGESTION_GRANTS_QUERY: guard.INGESTION_GRANTS,
+            guard.MEMORY_GRANTS_QUERY: guard.MEMORY_GRANTS,
+        }
+        self.database_down = set()
+
+    def native_llama(self):
+        return self.native
+
+    def port_free(self, port):
+        return port not in self.busy
+
+    def containers(self):
+        self.calls.append(("containers",))
+        return list(self.rows)
+
+    def image_present(self, image):
+        return image not in self.missing_images
+
+    def container_logs(self, name):
+        self.calls.append(("logs", name))
+        return self.logs
+
+    def stop_container(self, name, seconds):
+        self.calls.append(("stop_container", name, seconds))
+        return self.stop_container_rc
+
+    def compose(self, argv, env):
+        args = argv[argv.index("--env-file") + 2 :]
+        self.calls.append(
+            ("compose", argv[argv.index("--project-name") + 1], args, env)
+        )
+        key = (args[0], args[-1])
+        if self.interrupt_on == key:
+            raise KeyboardInterrupt
+        if args[0] == "up":
+            project = argv[argv.index("--project-name") + 1]
+            self.rows.append(Container(args[-1], project, "running", "healthy"))
+        return self.compose_rc.get(key, 0)
+
+    def gpu(self):
+        if self.gpu_error:
+            raise ValueError("gpu_probe_failed")
+        self.calls.append(("gpu",))
+        free = self.gpu_free.pop(0) if len(self.gpu_free) > 1 else self.gpu_free[0]
+        return 16376, free
+
+    def gpu_apps(self):
+        return self.apps
+
+    def mem_available_kib(self):
+        if self.mem_error:
+            raise ValueError("meminfo_unavailable")
+        return self.mem
+
+    def write_manifest(self, project, output, env):
+        self.calls.append(("manifest", output, env))
+        if self.on_manifest:
+            self.on_manifest()
+        return self.manifest_code
+
+    def unit(self, name, env=None):
+        if self.unit_error:
+            return Unit("unknown", "unknown")
+        return self.units.get(name, ABSENT)
+
+    def manager_env_names(self, env):
+        return set(MANAGER_ENV)
+
+    def systemd_run(self, argv, env):
+        path = Path(
+            next(a for a in argv if a.startswith("--property=EnvironmentFile=")).split(
+                "=", 2
+            )[2]
+        )
+        info = path.lstat()
+        self.calls.append(
+            ("systemd_run", argv, env, path.read_text(), info.st_mode & 0o777)
+        )
+        if self.systemd_rc == 0:
+            name = next(a for a in argv if a.startswith("--unit=")).split("=", 1)[1]
+            self.units[name] = Unit("loaded", self.started_state)
+        return self.systemd_rc
+
+    def stop_unit(self, name, env, seconds):
+        self.calls.append(("stop_unit", name, seconds))
+        self.units.pop(name, None)
+        return self.stop_unit_rc
+
+    def unit_logs(self, name, env):
+        self.calls.append(("unit_logs", name))
+        return None if self.unit_logs_missing else self.logs
+
+    def app_healthy(self):
+        self.calls.append(("health",))
+        if self.interrupt_on_health:
+            raise KeyboardInterrupt
+        return self.health.pop(0) if len(self.health) > 1 else self.health[0]
+
+    def which(self, name, path):
+        assert name == "uv"
+        return self.uv
+
+    def monotonic(self):
+        return self.clock
+
+    def sleep(self, seconds):
+        self.calls.append(("sleep", seconds))
+        self.clock += seconds
+
+    def database_row(self, url, statement):
+        self.calls.append(("database", url, statement))
+        if statement in self.database_down:
+            raise ValueError("database_unreachable")
+        return self.database[statement]
+
+
+@pytest.fixture
+def layout(tmp_path):
+    """A fake checkout plus owner-only state, secrets, principals and stack.env outside it."""
+    project = tmp_path / "project"
+    (project / "configs").mkdir(parents=True)
+    shutil.copy(ROOT / "configs/models.yaml", project / "configs/models.yaml")
+    # The guard reads the context-size parameter from the app's presets module (plan QW7).
+    presets = project / guard.PRESETS_SOURCE
+    presets.parent.mkdir(parents=True)
+    shutil.copy(ROOT / guard.PRESETS_SOURCE, presets)
+    for stack in guard.STACKS.values():
+        (project / "stacks" / stack).mkdir(parents=True)
+        shutil.copy(
+            ROOT / "stacks" / stack / "compose.yaml", project / "stacks" / stack
+        )
+    for root in guard.VOICE_ROOTS:
+        (project / "data/backups" / root).mkdir(parents=True)
+    for profile in guard.STACKS:
+        for path in guard.Guard(None, None, project).model_files(profile):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"")
+    secrets = tmp_path / "secrets"
+    secrets.mkdir(mode=0o700)
+    secrets.chmod(0o700)
+    common = secrets / "common.env"
+    common.write_text(f"ASSISTANT_WEB_SEARCH_ENABLED=1\nDATABASE_URL={SECRET}\n")
+    common.chmod(0o600)
+    principals = tmp_path / "principals.json"
+    principals.write_text("{}")
+    principals.chmod(0o600)
+    runtime = tmp_path / "run"
+    runtime.mkdir()
+    runtime.chmod(0o700)
+    env_file = tmp_path / "stack.env"
+    values = dict(
+        AEVRA_ROOT=str(project),
+        AEVRA_UID=str(os.getuid()),
+        AEVRA_GID=str(os.getgid()),
+        AEVRA_STATE_DIR=str(tmp_path / "state"),
+        AEVRA_SECRETS_DIR=str(secrets),
+        AEVRA_PRINCIPALS_FILE=str(principals),
+    )
+    write_env(env_file, values)
+    return dict(
+        project=project,
+        env_file=env_file,
+        values=values,
+        common=common,
+        principals=principals,
+        runtime=runtime,
+        state=tmp_path / "state",
+        environ={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "XDG_RUNTIME_DIR": str(runtime),
+            "DATABASE_URL": f"caller-{SECRET}",
+            "PYTHONPATH": "/somewhere",
+            "DOCKER_HOST": "unix:///run/user/1/docker.sock",
+            "AEVRA_CORE_BASE_URL": "http://127.0.0.1:9999",
+            "SSH_AUTH_SOCK": "/run/user/1/agent",
+        },
+    )
+
+
+def write_env(path, values):
+    path.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    path.chmod(0o600)
+
+
+def run(layout, *argv, host=None):
+    host = host or FakeHost()
+    code = guard.main(
+        ["--env-file", str(layout["env_file"]), *argv],
+        host=host,
+        environ=layout["environ"],
+        project=layout["project"],
+    )
+    return code, host
+
+
+def composes(host):
+    return [(c[2][0], c[2][-1]) for c in host.calls if c[0] == "compose"]
+
+
+def systemd_env_file(text):
+    """Parse an EnvironmentFile the way systemd does for the two quoting forms the guard writes.
+
+    Single quotes are literal; inside double quotes a backslash escapes the next character. These
+    rules were checked once against systemd 259 on the owner's host, outside the test suite.
+    """
+    result = {}
+    for line in text.splitlines():
+        key, raw = line.split("=", 1)
+        if raw.startswith("'"):
+            assert raw.endswith("'") and raw.count("'") == 2
+            result[key] = raw[1:-1]
+            continue
+        assert raw.startswith('"') and raw.endswith('"')
+        value, chars, index = [], raw[1:-1], 0
+        while index < len(chars):
+            if chars[index] == "\\":
+                index += 1
+            else:
+                assert chars[index] != '"'
+            value.append(chars[index])
+            index += 1
+        result[key] = "".join(value)
+    return result
+
+
+def start_call(host):
+    return next(c for c in host.calls if c[0] == "systemd_run")
+
+
+def app_env(host):
+    return systemd_env_file(start_call(host)[3])
+
+
+def steps(host):
+    """The order of commands that change or read the stack, without probes."""
+    names = {"stop_unit", "unit_logs", "stop_container", "logs", "systemd_run"}
+    result = []
+    for call in host.calls:
+        if call[0] == "compose":
+            result.append(("compose", call[2][0], call[2][-1]))
+        elif call[0] in names:
+            result.append(call[:2] if call[0] != "systemd_run" else ("systemd_run",))
+    return result
+
+
+def test_up_writes_manifest_then_starts_llama_then_the_app_unit_with_voice(
+    layout, caplog
+):
+    """The happy path: manifest, llama waited healthy, VRAM checked, app unit, /healthz answered."""
+    caplog.set_level(logging.INFO)
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    order = [c[0] if c[0] != "compose" else c[2][-1] for c in host.calls]
+    # Preflight probes, then the manifest, llama, the post-llama VRAM probe, the unit and /healthz.
+    assert order == [
+        "containers",
+        "gpu",
+        "manifest",
+        "aevra-llama",
+        "gpu",
+        "systemd_run",
+        "health",
+    ]
+    up = next(
+        c[2] for c in host.calls if c[0] == "compose" and c[2][-1] == "aevra-llama"
+    )
+    assert up[:5] == ["up", "--detach", "--wait", "--wait-timeout", "600"]
+    assert (
+        "--pull" in up and up[up.index("--pull") + 1] == "never" and "--no-build" in up
+    )
+    assert "--remove-orphans" in up
+    env = app_env(host)
+    assert env["ASSISTANT_VOICE_ENABLED"] == "1"
+    assert env["ASSISTANT_VOICE_OFF_REASON"] == ""
+    manifest = next(c for c in host.calls if c[0] == "manifest")
+    assert manifest[1] == layout["state"] / "aevra-core-stack/voice/manifest.json"
+    assert "aevra_stack_up stack=aevra-core-stack profile=core voice=on" in caplog.text
+    assert "app_unit=aevra-app-core.service port=7090" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_compose_runs_with_a_clean_environment_and_no_project_env_file(layout):
+    """Interpolation values come only from stack.env; inherited secrets never pass."""
+    _, host = run(layout, "up", "unrestricted")
+    call = next(c for c in host.calls if c[0] == "compose")
+    env = call[3]
+    assert call[1] == "aevra-unrestricted-stack"
+    assert "DATABASE_URL" not in env and "PYTHONPATH" not in env
+    assert env["DOCKER_HOST"] == layout["environ"]["DOCKER_HOST"]
+    for key, value in layout["values"].items():
+        assert env[key] == value
+    allowed = set(guard.REQUIRED_KEYS + guard.OPTIONAL_KEYS + guard.DOCKER_ENV)
+    allowed |= {"PATH", "HOME", "LANG", guard.CONTEXT_ENV}
+    assert set(env) <= allowed
+    assert env[guard.CONTEXT_ENV] == str(CONTEXT_SIZE)
+    manifest_env = next(c[2] for c in host.calls if c[0] == "manifest")
+    assert "DATABASE_URL" not in manifest_env and "PYTHONPATH" not in manifest_env
+
+
+def expected_app_env(layout, stack, enabled="1", reason=""):
+    name = guard.STACKS[stack]
+    state = layout["state"] / name
+    env = {
+        "HOME": layout["environ"]["HOME"],
+        "PATH": layout["environ"]["PATH"],
+        "XDG_RUNTIME_DIR": layout["environ"]["XDG_RUNTIME_DIR"],
+        "LANG": "C.UTF-8",
+        "ASSISTANT_WEB_SEARCH_ENABLED": "1",
+        "DATABASE_URL": SECRET,
+        "AEVRA_PROFILE": stack,
+        "AEVRA_MODEL_BASE_URL": "http://127.0.0.1:8080",
+        "ASSISTANT_HARNESS_ENABLED": "1",
+        "ASSISTANT_HARNESS_STATE_DIR": str(state / "harness"),
+        "ASSISTANT_AUTH_FILE": str(layout["principals"]),
+        "ASSISTANT_WEB_AUTO_SESSION": "1",
+        "ASSISTANT_ATTACHMENTS_ENABLED": "1",
+        "ASSISTANT_ATTACHMENTS_SPOOL_DIR": str(state / "attachment-spool"),
+        "ASSISTANT_VOICE_ENABLED": enabled,
+        "ASSISTANT_VOICE_OFF_REASON": reason,
+        "ASSISTANT_VOICE_PURPOSE": "personal_local_product",
+        "ASSISTANT_VOICE_MANIFEST": str(state / "voice/manifest.json"),
+        "WEB_CONCURRENCY": "1",
+        "TMPDIR": "/dev/shm",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    if stack == "unrestricted":
+        env["AEVRA_ALLOW_TESTING_PROFILE"] = "1"
+    return env
+
+
+@pytest.mark.parametrize("stack", sorted(guard.STACKS))
+def test_app_unit_gets_exactly_the_container_environment(layout, stack):
+    """Same keys as the old app container; the caller keeps only HOME, PATH, XDG_RUNTIME_DIR, LANG."""
+    code, host = run(layout, "up", stack)
+    assert code == guard.EXIT_OK
+    env = app_env(host)
+    assert env == expected_app_env(layout, stack)
+    # The caller's own secret, Python path, docker host and base URL override never reach the app.
+    assert env["DATABASE_URL"] == SECRET != layout["environ"]["DATABASE_URL"]
+    for key in ("PYTHONPATH", "DOCKER_HOST", "AEVRA_CORE_BASE_URL", "SSH_AUTH_SOCK"):
+        assert key not in env
+
+
+def test_app_unit_keeps_the_callers_lang_and_auto_session_choice(layout):
+    """LANG passes through when set; AEVRA_WEB_AUTO_SESSION=0 turns the loopback session off."""
+    layout["environ"]["LANG"] = "vi_VN.UTF-8"
+    write_env(layout["env_file"], dict(layout["values"], AEVRA_WEB_AUTO_SESSION="0"))
+    _, host = run(layout, "up", "core")
+    env = app_env(host)
+    assert env["LANG"] == "vi_VN.UTF-8" and env["ASSISTANT_WEB_AUTO_SESSION"] == "0"
+
+
+def test_app_unit_argv_runs_uv_from_the_checkout_without_values(layout):
+    """systemd-run starts uv natively from AEVRA_ROOT; values travel only in the EnvironmentFile."""
+    _, host = run(layout, "up", "core")
+    _, argv, env, text, mode = start_call(host)
+    split = argv.index("--")
+    options, command = argv[:split], argv[split + 1 :]
+    assert options[:5] == [
+        "systemd-run",
+        "--user",
+        "--unit=aevra-app-core.service",
+        "--collect",
+        "--quiet",
+    ]
+    for option in (
+        f"--working-directory={layout['project']}",
+        "--property=Type=exec",
+        "--property=Restart=no",
+        "--property=KillMode=mixed",
+        "--property=TimeoutStopSec=60",
+        "--property=UMask=0077",
+        f"--property=EnvironmentFile={layout['runtime']}/aevra-app-core.env",
+    ):
+        assert option in options
+    assert command == [
+        UV,
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "apps.cli.main",
+        "serve",
+        "--port",
+        "7090",
+    ]
+    unset = next(o for o in options if o.startswith("--property=UnsetEnvironment="))
+    assert set(unset.split("=", 2)[2].split()) == {"DISPLAY", "SSH_AUTH_SOCK"}
+    assert not [o for o in options if o.startswith(("--setenv", "-E", "--pipe"))]
+    assert SECRET not in " ".join(argv)
+    assert mode == 0o600 and SECRET in text
+    # systemd-run talks to the user manager with the guard's minimal environment.
+    assert "DATABASE_URL" not in env and env["XDG_RUNTIME_DIR"] == str(
+        layout["runtime"]
+    )
+    assert not list(layout["runtime"].glob("aevra-app-*.env"))
+
+
+def test_unit_env_file_is_removed_even_when_systemd_run_fails(layout):
+    """The secret-bearing EnvironmentFile never outlives the start attempt."""
+    host = FakeHost()
+    host.systemd_rc = 1
+    assert run(layout, "up", "core", host=host)[0] == guard.EXIT_FAILED
+    assert not list(layout["runtime"].glob("aevra-app-*.env"))
+
+
+def test_a_stale_unit_env_file_is_replaced_not_followed(layout, tmp_path):
+    """A leftover file or symlink at the EnvironmentFile path is unlinked, never written through."""
+    target = tmp_path / "elsewhere"
+    target.write_text("keep")
+    (layout["runtime"] / "aevra-app-core.env").symlink_to(target)
+    assert run(layout, "up", "core")[0] == guard.EXIT_OK
+    assert target.read_text() == "keep"
+
+
+def test_state_directories_are_created_owner_only(layout):
+    """The manifest writer refuses group-writable parents, so the guard creates 0700 directories."""
+    run(layout, "up", "core")
+    for path in (
+        layout["state"],
+        layout["state"] / "aevra-core-stack/harness",
+        layout["state"] / "aevra-core-stack/voice",
+        layout["state"] / "aevra-core-stack/attachment-spool",
+    ):
+        assert path.is_dir() and path.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(
+    ("free", "enabled", "reason"),
+    [
+        (6144, "1", ""),
+        (6143, "0", "vram_low"),
+        (2000, "0", "vram_low"),
+        (16000, "1", ""),
+    ],
+)
+def test_post_llama_vram_decides_voice(layout, caplog, free, enabled, reason):
+    """Under 6144 MiB free after llama the app starts with voice off and a named reason."""
+    caplog.set_level(logging.INFO)
+    host = FakeHost()
+    host.gpu_free = [15800, free]
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_OK
+    env = app_env(host)
+    assert (env["ASSISTANT_VOICE_ENABLED"], env["ASSISTANT_VOICE_OFF_REASON"]) == (
+        enabled,
+        reason,
+    )
+    assert ("aevra_stack_voice_disabled" in caplog.text) is (enabled == "0")
+    assert steps(host)[-1] == ("systemd_run",)
+
+
+def test_unreadable_gpu_after_llama_starts_without_voice(layout):
+    """If VRAM cannot be read after llama, voice stays off rather than risking the ASR gate."""
+    host = FakeHost()
+
+    def gpu():
+        if any(c[0] == "compose" for c in host.calls):
+            raise ValueError("gpu_probe_failed")
+        return 16376, 15800
+
+    host.gpu = gpu
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_OK
+    env = app_env(host)
+    assert (env["ASSISTANT_VOICE_ENABLED"], env["ASSISTANT_VOICE_OFF_REASON"]) == (
+        "0",
+        "gpu_unknown",
+    )
+
+
+def test_no_voice_skips_the_manifest_and_the_vram_probe(layout):
+    """--no-voice never runs the writer and names the operator as the reason."""
+    code, host = run(layout, "up", "core", "--no-voice")
+    assert code == guard.EXIT_OK
+    assert not [c for c in host.calls if c[0] == "manifest"]
+    assert [c for c in host.calls if c[0] == "gpu"] == [("gpu",)]
+    env = app_env(host)
+    assert (env["ASSISTANT_VOICE_ENABLED"], env["ASSISTANT_VOICE_OFF_REASON"]) == (
+        "0",
+        "operator_disabled",
+    )
+
+
+def mutate_native(layout, host):
+    host.native = 1
+
+
+def mutate_port(port):
+    def apply(layout, host):
+        host.busy.add(port)
+
+    return apply
+
+
+def mutate_rows(*rows):
+    def apply(layout, host):
+        host.rows.extend(Container(*row) for row in rows)
+
+    return apply
+
+
+def mutate_attr(name, value):
+    def apply(layout, host):
+        setattr(host, name, value)
+
+    return apply
+
+
+def mutate_unit(name, unit):
+    def apply(layout, host):
+        host.units[name] = unit
+
+    return apply
+
+
+def mutate_file(action):
+    def apply(layout, host):
+        action(layout)
+
+    return apply
+
+
+def remove_root(layout):
+    shutil.rmtree(layout["project"] / "data/backups" / guard.VOICE_ROOTS[1])
+
+
+def remove_model(layout):
+    for path in guard.Guard(None, None, layout["project"]).model_files("core"):
+        path.unlink()
+
+
+REFUSALS = [
+    ("native_core_running", mutate_native),
+    ("port_busy", mutate_port(8080)),
+    ("port_busy", mutate_port(7090)),
+    (
+        "other_stack_present",
+        mutate_rows(("aevra-llama", "aevra-unrestricted-stack", "running", "healthy")),
+    ),
+    (
+        "other_stack_present",
+        mutate_rows(("aevra-app", "aevra-unrestricted-stack", "exited", "none")),
+    ),
+    (
+        "other_stack_present",
+        mutate_unit("aevra-app-unrestricted.service", ACTIVE),
+    ),
+    (
+        "stack_already_running",
+        mutate_rows(("aevra-app", "aevra-core-stack", "running", "healthy")),
+    ),
+    ("app_unit_present", mutate_unit("aevra-app-core.service", ACTIVE)),
+    (
+        "app_unit_present",
+        mutate_unit("aevra-app-core.service", Unit("loaded", "inactive")),
+    ),
+    (
+        "app_unit_present",
+        mutate_unit("aevra-app-core.service", Unit("not-found", "failed")),
+    ),
+    ("systemd_user_unavailable", mutate_attr("unit_error", True)),
+    ("uv_missing", mutate_attr("uv", None)),
+    ("container_name_in_use", mutate_rows(("aevra-llama", "", "exited", "none"))),
+    (
+        "container_name_in_use",
+        mutate_rows(("aevra-app", "local-assistant", "running", "none")),
+    ),
+    ("image_missing", mutate_attr("missing_images", {guard.IMAGES[0]})),
+    ("vram_insufficient", mutate_attr("gpu_free", [guard.VRAM_BEFORE_LLAMA_MIB - 1])),
+    ("foreign_gpu_over_budget", mutate_attr("apps", guard.FOREIGN_GPU_MIB + 1)),
+    ("gpu_probe_failed", mutate_attr("gpu_error", True)),
+    ("memory_insufficient", mutate_attr("mem", guard.MEM_AVAILABLE_KIB - 1)),
+    ("memory_probe_failed", mutate_attr("mem_error", True)),
+    ("voice_root_missing", mutate_file(remove_root)),
+    ("model_missing", mutate_file(remove_model)),
+    ("common_env_missing", mutate_file(lambda lay: lay["common"].unlink())),
+    ("common_env_permissions", mutate_file(lambda lay: lay["common"].chmod(0o640))),
+    (
+        "common_env_locked_key",
+        mutate_file(
+            lambda lay: lay["common"].write_text("AEVRA_PROFILE=unrestricted\n")
+        ),
+    ),
+    (
+        "common_env_locked_key",
+        mutate_file(lambda lay: lay["common"].write_text("LD_PRELOAD=/x.so\n")),
+    ),
+    (
+        "common_env_locked_key",
+        mutate_file(lambda lay: lay["common"].write_text("ASSISTANT_VOICE_MANIFEST\n")),
+    ),
+    (
+        "common_env_locked_key",
+        mutate_file(lambda lay: lay["common"].write_text("TMPDIR=/tmp\n")),
+    ),
+    (
+        "common_env_locked_key",
+        mutate_file(
+            lambda lay: lay["common"].write_text(
+                "ASSISTANT_ATTACHMENTS_SPOOL_DIR=/dev/shm/spool\n"
+            )
+        ),
+    ),
+    (
+        "common_env_invalid",
+        mutate_file(lambda lay: lay["common"].write_text("not a valid line\n")),
+    ),
+    (
+        "common_env_invalid",
+        mutate_file(lambda lay: lay["common"].write_text("A=1\nA=2\n")),
+    ),
+    (
+        "common_env_invalid_value",
+        mutate_file(lambda lay: lay["common"].write_text("DATABASE_URL\n")),
+    ),
+    (
+        "common_env_invalid_value",
+        mutate_file(lambda lay: lay["common"].write_text("A=x\x00y\n")),
+    ),
+    (
+        "common_env_quoted_value",
+        mutate_file(lambda lay: lay["common"].write_text('DATABASE_URL="x"\n')),
+    ),
+    (
+        "common_env_quoted_value",
+        mutate_file(lambda lay: lay["common"].write_text("DATABASE_URL='x'\n")),
+    ),
+    ("principals_permissions", mutate_file(lambda lay: lay["principals"].chmod(0o644))),
+    ("principals_missing", mutate_file(lambda lay: lay["principals"].unlink())),
+    (
+        "state_dir_permissions",
+        mutate_file(
+            lambda lay: lay["state"].mkdir(mode=0o777) or lay["state"].chmod(0o777)
+        ),
+    ),
+    (
+        "secrets_dir_permissions",
+        mutate_file(lambda lay: lay["common"].parent.chmod(0o770)),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("code", "mutate"), REFUSALS, ids=[f"{i}-{c}" for i, (c, _) in enumerate(REFUSALS)]
+)
+def test_each_refusal_stops_before_any_change(layout, caplog, code, mutate):
+    """Every ADR-201 refusal exits 3 without writing the manifest, compose or a unit."""
+    host = FakeHost()
+    mutate(layout, host)
+    result, _ = run(layout, "up", "core", host=host)
+    assert result == guard.EXIT_REFUSED
+    assert f"code={code}" in caplog.text
+    assert not [c for c in host.calls if c[0] in {"compose", "manifest", "systemd_run"}]
+    assert SECRET not in caplog.text
+
+
+def test_unit_refusals_name_the_unit(layout, caplog):
+    """The operator sees which unit blocks the start, and the other stack by name."""
+    host = FakeHost()
+    host.units["aevra-app-core.service"] = ACTIVE
+    host.units["aevra-app-unrestricted.service"] = ACTIVE
+    assert run(layout, "preflight", "core", host=host)[0] == guard.EXIT_REFUSED
+    assert "code=app_unit_present unit=aevra-app-core.service" in caplog.text
+    assert (
+        "code=other_stack_present stack=aevra-unrestricted-stack "
+        "unit=aevra-app-unrestricted.service"
+    ) in caplog.text
+
+
+def test_an_exited_stack_app_container_does_not_block_a_start(layout):
+    """A stopped pre-option-A app container in this stack is an orphan the llama start removes."""
+    host = FakeHost()
+    host.rows.append(Container("aevra-app", "aevra-core-stack", "exited", "none"))
+    assert run(layout, "up", "core", host=host)[0] == guard.EXIT_OK
+
+
+def test_vram_and_foreign_budget_boundaries_pass(layout):
+    """Exactly 14336 MiB free and exactly 1 GiB foreign use are allowed."""
+    host = FakeHost()
+    host.gpu_free = [guard.VRAM_BEFORE_LLAMA_MIB, 7000]
+    host.apps = guard.FOREIGN_GPU_MIB
+    host.mem = guard.MEM_AVAILABLE_KIB
+    assert run(layout, "up", "core", host=host)[0] == guard.EXIT_OK
+
+
+def test_all_refusals_are_reported_together(layout, caplog):
+    """A busy host lists every reason at once so the operator fixes them in one pass."""
+    host = FakeHost()
+    host.native = 1
+    host.busy = {8080, 7090}
+    host.gpu_free = [5800]
+    host.apps = 9200
+    host.units["aevra-app-core.service"] = ACTIVE
+    code, _ = run(layout, "preflight", "core", host=host)
+    assert code == guard.EXIT_REFUSED
+    for expected in (
+        "code=native_core_running",
+        "port=8080",
+        "port=7090",
+        "code=app_unit_present",
+        "code=vram_insufficient free_mib=5800",
+        "code=foreign_gpu_over_budget",
+    ):
+        assert expected in caplog.text
+    assert not [c for c in host.calls if c[0] in {"compose", "manifest"}]
+
+
+def test_preflight_on_a_ready_host_changes_nothing(layout, caplog):
+    """Preflight reports ready and never writes the manifest, state, containers or units."""
+    caplog.set_level(logging.INFO)
+    code, host = run(layout, "preflight", "unrestricted")
+    assert code == guard.EXIT_OK
+    assert "aevra_stack_preflight stack=aevra-unrestricted-stack ready=1" in caplog.text
+    assert not [c for c in host.calls if c[0] in {"compose", "manifest", "systemd_run"}]
+    assert not layout["state"].exists()
+
+
+def test_a_failed_manifest_refuses_the_start(layout, caplog):
+    """A drifted voice inventory stops the start before any container exists."""
+    host = FakeHost()
+    host.manifest_code = "voice_source_changed"
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert "code=voice_manifest_failed reason=voice_source_changed" in caplog.text
+    assert not composes(host)
+
+
+def test_llama_start_failure_rolls_back_and_never_starts_the_app(layout, caplog):
+    """A llama that never turns healthy is stopped and removed; the app is not started."""
+    host = FakeHost()
+    host.compose_rc[("up", "aevra-llama")] = 1
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert not [c for c in host.calls if c[0] == "systemd_run"]
+    assert composes(host)[-2:] == [("stop", "aevra-llama"), ("down", "30")]
+    assert "code=llama_start_failed" in caplog.text
+
+
+def test_systemd_run_failure_stops_llama(layout, caplog):
+    """A unit that systemd refuses to start leaves no llama behind and exits 4."""
+    host = FakeHost()
+    host.systemd_rc = 1
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert steps(host)[-3:] == [
+        ("systemd_run",),
+        ("compose", "stop", "aevra-llama"),
+        ("compose", "down", "30"),
+    ]
+    assert "cause=app_unit_start_failed" in caplog.text
+
+
+def test_app_health_timeout_stops_the_unit_then_llama(layout, caplog):
+    """An app that never answers /healthz is stopped before llama, in the down order."""
+    host = FakeHost()
+    host.health = [False]
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert steps(host)[-5:] == [
+        ("systemd_run",),
+        ("stop_unit", "aevra-app-core.service"),
+        ("unit_logs", "aevra-app-core.service"),
+        ("compose", "stop", "aevra-llama"),
+        ("compose", "down", "30"),
+    ]
+    sleeps = [c for c in host.calls if c[0] == "sleep"]
+    assert len(sleeps) == guard.APP_HEALTH_SECONDS // guard.APP_HEALTH_INTERVAL
+    assert (
+        "aevra_stack_rollback stack=aevra-core-stack cause=app_health_timeout"
+        in caplog.text
+    )
+
+
+def test_app_that_answers_before_the_deadline_is_accepted(layout):
+    """/healthz answering on the poll at the deadline still counts."""
+    host = FakeHost()
+    polls = guard.APP_HEALTH_SECONDS // guard.APP_HEALTH_INTERVAL
+    host.health = [False] * polls + [True]
+    assert run(layout, "up", "core", host=host)[0] == guard.EXIT_OK
+    assert len([c for c in host.calls if c[0] == "sleep"]) == polls
+
+
+@pytest.mark.parametrize("state", ["failed", "inactive", "deactivating", "unknown"])
+def test_app_unit_that_dies_fails_fast(layout, caplog, state):
+    """A unit that exits during start fails at once instead of waiting for the deadline."""
+    host = FakeHost()
+    host.started_state = state
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert not [c for c in host.calls if c[0] in {"health", "sleep"}]
+    assert "cause=app_unit_failed" in caplog.text
+    assert composes(host)[-2:] == [("stop", "aevra-llama"), ("down", "30")]
+
+
+def test_healthz_from_an_activating_unit_is_not_enough(layout):
+    """Only an active unit's /healthz counts; activating keeps polling until the deadline."""
+    host = FakeHost()
+    host.started_state = "activating"
+    assert run(layout, "up", "core", host=host)[0] == guard.EXIT_FAILED
+    assert not [c for c in host.calls if c[0] == "health"]
+
+
+def test_common_env_changed_after_preflight_fails_after_llama(layout, caplog):
+    """A locked key slipped into common.env during the llama wait never reaches the app."""
+    host = FakeHost()
+    host.on_manifest = lambda: layout["common"].write_text("PATH=/evil\n")
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert not [c for c in host.calls if c[0] == "systemd_run"]
+    assert "cause=common_env_locked_key" in caplog.text
+    assert composes(host)[-2:] == [("stop", "aevra-llama"), ("down", "30")]
+
+
+def test_interrupt_during_llama_start_rolls_back(layout, caplog):
+    """Ctrl-C or SIGTERM while llama loads leaves no half-started stack behind."""
+    host = FakeHost()
+    host.interrupt_on = ("up", "aevra-llama")
+    host.rows.append(Container("aevra-llama", "aevra-core-stack", "created", "none"))
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_INTERRUPTED
+    assert composes(host)[-2:] == [("stop", "aevra-llama"), ("down", "30")]
+    assert "cause=KeyboardInterrupt" in caplog.text
+
+
+def test_interrupt_while_waiting_for_the_app_stops_unit_and_llama(layout, caplog):
+    """Ctrl-C during the /healthz wait stops the unit, then llama, and exits 130."""
+    host = FakeHost()
+    host.interrupt_on_health = True
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_INTERRUPTED
+    assert steps(host)[-4:] == [
+        ("stop_unit", "aevra-app-core.service"),
+        ("unit_logs", "aevra-app-core.service"),
+        ("compose", "stop", "aevra-llama"),
+        ("compose", "down", "30"),
+    ]
+    assert not list(layout["runtime"].glob("aevra-app-*.env"))
+
+
+def test_sigterm_handler_uses_the_interrupt_path():
+    """SIGTERM is turned into the same cancellation as Ctrl-C."""
+    with pytest.raises(KeyboardInterrupt):
+        guard.interrupt(15, None)
+
+
+def running(host, stack="core"):
+    """A stack started under option A: llama container plus the native app unit."""
+    host.rows = [Container("aevra-llama", guard.STACKS[stack], "running", "healthy")]
+    host.units = {guard.unit_name(stack): ACTIVE}
+    return host
+
+
+def legacy(host, stack="aevra-core-stack"):
+    """A stack started before option A: llama and app containers, no unit."""
+    host.rows = [
+        Container("aevra-llama", stack, "running", "healthy"),
+        Container("aevra-app", stack, "running", "healthy"),
+    ]
+    return host
+
+
+VOICE_LOGS = [
+    ("harness_voice_started\nharness_voice_closed\n", "clean"),
+    ("harness_voice_started\nharness_voice_shutdown_quarantined\n", "quarantined"),
+    ("product_harness_composed\n", "not_started"),
+    ("harness_voice_started\n", "unknown"),
+    (
+        "harness_voice_started\nharness_voice_closed\nharness_voice_started\n",
+        "unknown",
+    ),
+]
+
+
+@pytest.mark.parametrize(("logs", "state"), VOICE_LOGS)
+def test_down_stops_the_app_unit_before_llama_and_reads_voice_events(
+    layout, caplog, logs, state
+):
+    """down stops the unit, reads its journal for voice events, then stops and removes llama."""
+    caplog.set_level(logging.INFO)
+    host = running(FakeHost())
+    host.logs = logs + f"DATABASE_URL={SECRET}\n"
+    code, _ = run(layout, "down", "core", host=host)
+    assert code == guard.EXIT_OK
+    assert steps(host) == [
+        ("stop_unit", "aevra-app-core.service"),
+        ("unit_logs", "aevra-app-core.service"),
+        ("compose", "stop", "aevra-llama"),
+        ("compose", "down", "30"),
+    ]
+    stop = next(c for c in host.calls if c[0] == "stop_unit")
+    assert stop[2] == guard.APP_STOP_SECONDS == 60
+    down = next(c[2] for c in host.calls if c[0] == "compose" and c[2][0] == "down")
+    assert down == ["down", "--remove-orphans", "--timeout", "30"]
+    assert f"voice={state}" in caplog.text or f"state={state}" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_down_reports_unknown_voice_when_the_journal_is_unreadable(layout, caplog):
+    """Without the journal the voice result is unknown and logged as a warning."""
+    host = running(FakeHost())
+    host.unit_logs_missing = True
+    assert run(layout, "down", "core", host=host)[0] == guard.EXIT_OK
+    assert "aevra_stack_voice_shutdown stack=aevra-core-stack state=unknown" in (
+        caplog.text
+    )
+
+
+@pytest.mark.parametrize(("logs", "state"), VOICE_LOGS[:2])
+def test_down_of_a_pre_option_a_stack_stops_the_app_container_first(
+    layout, caplog, logs, state
+):
+    """A stack still running the old app container is stopped app first, then llama and orphans."""
+    caplog.set_level(logging.INFO)
+    host = legacy(FakeHost())
+    host.logs = logs
+    code, _ = run(layout, "down", "core", host=host)
+    assert code == guard.EXIT_OK
+    assert steps(host) == [
+        ("stop_container", "aevra-app"),
+        ("logs", "aevra-app"),
+        ("compose", "stop", "aevra-llama"),
+        ("compose", "down", "30"),
+    ]
+    assert next(c for c in host.calls if c[0] == "stop_container")[2] == 60
+    assert f"voice={state}" in caplog.text or f"state={state}" in caplog.text
+
+
+def test_down_of_an_app_unit_without_llama_stops_the_unit(layout, caplog):
+    """A unit left behind without its llama is still stopped; compose is not needed."""
+    caplog.set_level(logging.INFO)
+    host = FakeHost()
+    host.units["aevra-app-core.service"] = Unit("loaded", "failed")
+    assert run(layout, "down", "core", host=host)[0] == guard.EXIT_OK
+    assert steps(host) == [
+        ("stop_unit", "aevra-app-core.service"),
+        ("unit_logs", "aevra-app-core.service"),
+    ]
+
+
+def test_down_of_an_absent_stack_does_nothing(layout, caplog):
+    """Stopping a stack that is not there is a no-op and never touches the other stack."""
+    caplog.set_level(logging.INFO)
+    host = running(FakeHost(), "unrestricted")
+    code, _ = run(layout, "down", "core", host=host)
+    assert code == guard.EXIT_OK
+    assert not steps(host)
+    assert "state=absent" in caplog.text
+
+
+def test_down_with_systemd_unavailable_still_stops_llama_and_fails(layout, caplog):
+    """If systemctl cannot answer, llama is still stopped and the run exits 4."""
+    host = running(FakeHost())
+    host.unit_error = True
+    code, _ = run(layout, "down", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert steps(host) == [
+        ("compose", "stop", "aevra-llama"),
+        ("compose", "down", "30"),
+    ]
+    assert "aevra_stack_app_unit_unknown" in caplog.text
+    assert "code=stack_stop_failed" in caplog.text
+
+
+@pytest.mark.parametrize("attr", ["stop_unit_rc", "stop_container_rc"])
+def test_down_failure_is_reported(layout, caplog, attr):
+    """A failed app stop still tries the remaining steps and exits 4."""
+    host = running(FakeHost()) if attr == "stop_unit_rc" else legacy(FakeHost())
+    setattr(host, attr, 1)
+    code, _ = run(layout, "down", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert composes(host) == [("stop", "aevra-llama"), ("down", "30")]
+    assert "code=stack_stop_failed" in caplog.text
+
+
+def test_lock_contention_refuses_up_and_down(layout, caplog):
+    """A second guard run while one holds the flock is refused before any probe or command."""
+    path = layout["runtime"] / "aevra-stack.lock"
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for command in ("up", "down"):
+            code, host = run(layout, command, "core")
+            assert code == guard.EXIT_REFUSED
+            assert host.calls == []
+        assert caplog.text.count("code=stack_lock_busy") == 2
+    finally:
+        os.close(descriptor)
+    assert run(layout, "up", "core")[0] == guard.EXIT_OK
+
+
+def test_lock_is_released_after_each_run(layout):
+    """The flock is held only for the duration of one command."""
+    assert run(layout, "up", "core", "--no-voice")[0] == guard.EXIT_OK
+    descriptor = os.open(layout["runtime"] / "aevra-stack.lock", os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(descriptor)
+
+
+@pytest.mark.parametrize("runtime", [None, "", "relative/run"])
+def test_missing_runtime_dir_refuses(layout, caplog, runtime):
+    """Without an absolute XDG_RUNTIME_DIR there is no lock, so nothing starts."""
+    if runtime is None:
+        layout["environ"].pop("XDG_RUNTIME_DIR")
+    else:
+        layout["environ"]["XDG_RUNTIME_DIR"] = runtime
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED and "code=runtime_dir_missing" in caplog.text
+    assert host.calls == []
+
+
+def test_shared_runtime_dir_refuses(layout, caplog):
+    """A runtime directory other users can write cannot hold the lock."""
+    layout["runtime"].chmod(0o777)
+    code, _ = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED and "code=runtime_dir_permissions" in caplog.text
+
+
+def test_lock_file_symlink_is_refused(layout, caplog, tmp_path):
+    """The lock is opened without following symlinks."""
+    (layout["runtime"] / "aevra-stack.lock").symlink_to(tmp_path / "elsewhere")
+    code, _ = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED and "code=stack_lock_unavailable" in caplog.text
+
+
+SETTINGS_REFUSALS = [
+    ("stack_root_mismatch", {"AEVRA_ROOT": "/"}),
+    ("stack_uid_mismatch", {"AEVRA_UID": str(os.getuid() + 1)}),
+    ("stack_uid_mismatch", {"AEVRA_GID": str(os.getgid() + 1)}),
+    ("stack_env_relative_path", {"AEVRA_STATE_DIR": "state"}),
+    ("stack_env_unknown_key", {"AEVRA_PROFILE": "core"}),
+    ("stack_env_invalid_value", {"AEVRA_STATE_DIR": "/home/<owner>/state"}),
+    ("stack_env_invalid_value", {"AEVRA_STATE_DIR": "/tmp/$HOME"}),
+    ("stack_env_invalid_value", {"AEVRA_STATE_DIR": '"/tmp/x"'}),
+    ("stack_env_invalid_value", {"AEVRA_WEB_AUTO_SESSION": "yes"}),
+    ("stack_env_missing_key", {"AEVRA_PRINCIPALS_FILE": ""}),
+]
+
+
+@pytest.mark.parametrize(("code", "change"), SETTINGS_REFUSALS)
+def test_stack_env_validation(layout, caplog, code, change):
+    """stack.env must name this checkout and uid with plain absolute values."""
+    values = dict(layout["values"], **change)
+    write_env(layout["env_file"], values)
+    result, host = run(layout, "up", "core")
+    assert result == guard.EXIT_REFUSED and f"code={code}" in caplog.text
+    assert host.calls == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"AEVRA_UID": "0"},
+        {"AEVRA_GID": "0"},
+        {"AEVRA_UID": "00"},
+        {"AEVRA_UID": "0", "AEVRA_GID": "0"},
+    ],
+)
+def test_stack_env_naming_root_is_refused(layout, caplog, change):
+    """uid or gid 0 in stack.env is refused as root, not as a mismatch, before any command."""
+    write_env(layout["env_file"], dict(layout["values"], **change))
+    result, host = run(layout, "up", "core")
+    assert result == guard.EXIT_REFUSED and "code=stack_uid_root" in caplog.text
+    assert "stack_uid_mismatch" not in caplog.text
+    assert host.calls == []
+
+
+def test_running_the_guard_as_root_is_refused(layout, caplog, monkeypatch):
+    """A root guard refuses before it reads stack.env, so no root-owned check can pass."""
+    monkeypatch.setattr(guard.os, "getuid", lambda: 0)
+    for command in (("up", "core"), ("preflight", "core"), ("down", "core")):
+        caplog.clear()
+        result, host = run(layout, *command)
+        assert result == guard.EXIT_REFUSED and "code=stack_uid_root" in caplog.text
+        assert host.calls == []
+
+
+def test_uid_ten_is_not_mistaken_for_root(layout, caplog):
+    """Only an all-zero id is root; an id that merely contains 0 is an ordinary mismatch."""
+    write_env(layout["env_file"], dict(layout["values"], AEVRA_UID="10"))
+    if os.getuid() == 10:
+        pytest.skip("the test user is uid 10")
+    assert run(layout, "up", "core")[0] == guard.EXIT_REFUSED
+    assert "code=stack_uid_mismatch" in caplog.text
+    assert "stack_uid_root" not in caplog.text
+
+
+@pytest.mark.parametrize("key", ["AEVRA_STATE_DIR", "AEVRA_SECRETS_DIR"])
+def test_state_and_secrets_must_live_outside_the_repo(layout, caplog, key):
+    """Secrets and writable state never sit inside the checkout that is mounted read-only."""
+    values = dict(layout["values"], **{key: str(layout["project"] / "data/x")})
+    write_env(layout["env_file"], values)
+    assert run(layout, "up", "core")[0] == guard.EXIT_REFUSED
+    assert f"code=stack_env_path_inside_repo key={key}" in caplog.text
+
+
+def test_stack_env_file_checks(layout, caplog):
+    """A missing, shared-writable or duplicated stack.env is refused."""
+    layout["env_file"].chmod(0o666)
+    assert run(layout, "up", "core")[0] == guard.EXIT_REFUSED
+    assert "code=stack_env_permissions" in caplog.text
+    layout["env_file"].write_text("AEVRA_UID=1\nAEVRA_UID=1\n")
+    layout["env_file"].chmod(0o600)
+    assert run(layout, "up", "core")[0] == guard.EXIT_REFUSED
+    assert "code=stack_env_invalid line=2" in caplog.text
+    layout["env_file"].unlink()
+    assert run(layout, "up", "core")[0] == guard.EXIT_REFUSED
+    assert "code=stack_env_missing" in caplog.text
+
+
+def test_default_env_file_location(tmp_path):
+    """AEVRA_STACK_ENV wins, then XDG_CONFIG_HOME, then ~/.config."""
+    assert guard.default_env_file({"AEVRA_STACK_ENV": "/x/s.env"}) == Path("/x/s.env")
+    assert guard.default_env_file({"XDG_CONFIG_HOME": "/c", "HOME": "/h"}) == Path(
+        "/c/aevra/stacks/stack.env"
+    )
+    assert guard.default_env_file({"HOME": "/h"}) == Path(
+        "/h/.config/aevra/stacks/stack.env"
+    )
+
+
+def test_status_needs_no_settings_and_changes_nothing(layout, caplog, tmp_path):
+    """status reports the active stack, the app unit, the app port and headroom without stack.env."""
+    caplog.set_level(logging.INFO)
+    host = running(FakeHost())
+    host.busy = {8080, 7090}
+    code = guard.main(
+        ["--env-file", str(tmp_path / "missing.env"), "status"],
+        host=host,
+        environ={},
+        project=layout["project"],
+    )
+    assert code == guard.EXIT_OK
+    assert (
+        "stack=aevra-core-stack containers=aevra-llama:running:healthy "
+        "app_unit=aevra-app-core.service:active app_port=7090"
+    ) in caplog.text
+    assert "app_unit=aevra-app-unrestricted.service:inactive" in caplog.text
+    assert "active=aevra-core-stack" in caplog.text and "port_8080=busy" in caplog.text
+    assert "port_7090=busy" in caplog.text
+    assert not steps(host)
+
+
+def test_status_counts_an_app_unit_without_llama_as_active(layout, caplog):
+    """A unit left running without its llama still shows its stack as active."""
+    caplog.set_level(logging.INFO)
+    host = FakeHost()
+    host.units["aevra-app-unrestricted.service"] = Unit("loaded", "activating")
+    assert guard.main(["status"], host=host, environ={}) == guard.EXIT_OK
+    assert "active=aevra-unrestricted-stack" in caplog.text
+
+
+def test_status_flags_two_running_stacks_as_conflict(layout, caplog):
+    """Two running projects can only happen by hand; status names it a conflict."""
+    caplog.set_level(logging.INFO)
+    host = FakeHost()
+    host.rows = [Container("x", "aevra-core-stack", "running", "none")]
+    host.units["aevra-app-unrestricted.service"] = ACTIVE
+    host.gpu_error = True
+    host.mem_error = True
+    assert guard.main(["status"], host=host, environ={}) == guard.EXIT_OK
+    assert "active=conflict" in caplog.text
+    assert "gpu=unknown" in caplog.text and "mem=unknown" in caplog.text
+
+
+def test_status_reports_unknown_unit_state(layout, caplog):
+    """Without systemd --user the unit state reads unknown instead of failing status."""
+    caplog.set_level(logging.INFO)
+    host = FakeHost()
+    host.unit_error = True
+    assert guard.main(["status"], host=host, environ={}) == guard.EXIT_OK
+    assert "app_unit=aevra-app-core.service:unknown" in caplog.text
+
+
+def test_config_validates_quietly(layout):
+    """config never prints the resolved file, which would contain common.env values."""
+    code, host = run(layout, "config", "core")
+    assert code == guard.EXIT_OK
+    assert composes(host) == [("config", "--quiet")]
+    host = FakeHost()
+    host.compose_rc[("config", "--quiet")] = 1
+    assert run(layout, "config", "core", host=host)[0] == guard.EXIT_FAILED
+
+
+def test_usage_errors_exit_2(layout):
+    """Unknown stacks or commands are usage errors."""
+    assert guard.main(["up", "both"], host=FakeHost(), environ={}) == guard.EXIT_USAGE
+    assert (
+        guard.main(["restart", "core"], host=FakeHost(), environ={}) == guard.EXIT_USAGE
+    )
+    assert guard.main([], host=FakeHost(), environ={}) == guard.EXIT_USAGE
+    assert guard.main(["--help"], host=FakeHost(), environ={}) == guard.EXIT_OK
+
+
+def test_command_timeout_is_a_failure(layout, caplog):
+    """A docker command that hangs past its timeout fails the run with a finite code."""
+    host = FakeHost()
+
+    def containers():
+        raise subprocess.TimeoutExpired("docker", 60)
+
+    host.containers = containers
+    assert run(layout, "up", "core", host=host)[0] == guard.EXIT_FAILED
+    assert "code=command_timeout" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("16376, 5877\n", (16376, 5877)), ("16376,15800", (16376, 15800))],
+)
+def test_parse_gpu(text, expected):
+    assert guard.parse_gpu(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["", "16376, [N/A]\n", "1, 2\n3, 4\n", "16376\n", "a, b, c\n"]
+)
+def test_parse_gpu_refuses_odd_output(text):
+    with pytest.raises(ValueError):
+        guard.parse_gpu(text)
+
+
+def test_parse_gpu_apps():
+    assert guard.parse_gpu_apps("") == 0
+    assert guard.parse_gpu_apps("276423, 213\n288971, 46\n") == 259
+    for text in ("1, [N/A]\n", "1\n"):
+        with pytest.raises(ValueError):
+            guard.parse_gpu_apps(text)
+
+
+def test_parse_meminfo():
+    assert guard.parse_meminfo("MemTotal: 1 kB\nMemAvailable:  2048 kB\n") == 2048
+    with pytest.raises(ValueError):
+        guard.parse_meminfo("MemTotal: 1 kB\n")
+
+
+@pytest.mark.parametrize(
+    ("status", "health"),
+    [
+        ("Up 2 minutes (healthy)", "healthy"),
+        ("Up 5 seconds (health: starting)", "starting"),
+        ("Up 1 hour (unhealthy)", "unhealthy"),
+        ("Exited (0) 3 hours ago", "none"),
+    ],
+)
+def test_parse_health(status, health):
+    assert guard.parse_health(status) == health
+
+
+def test_host_port_probe_detects_a_listener():
+    """The probe binds loopback; it never connects to the holder."""
+    holder = __import__("socket").socket()
+    holder.bind(("127.0.0.1", 0))
+    holder.listen(1)
+    port = holder.getsockname()[1]
+    try:
+        assert guard.Host().port_free(port) is False
+    finally:
+        holder.close()
+    assert guard.Host().port_free(port) is True
+
+
+def test_host_port_probe_ignores_time_wait_after_down():
+    """A TIME_WAIT on the port, as a stack leaves after down, is not a busy port."""
+    socket = __import__("socket")
+    holder = socket.socket()
+    holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    holder.bind(("127.0.0.1", 0))
+    holder.listen(1)
+    port = holder.getsockname()[1]
+    client = socket.create_connection(("127.0.0.1", port))
+    served, _ = holder.accept()
+    # The server side closes first, so its end of the connection on `port` enters TIME_WAIT.
+    served.close()
+    client.recv(1)
+    client.close()
+    holder.close()
+    plain = socket.socket()
+    try:
+        with pytest.raises(OSError):
+            plain.bind(("127.0.0.1", port))
+    finally:
+        plain.close()
+    assert guard.Host().port_free(port) is True
+
+
+def test_host_port_probe_sets_reuseaddr_before_bind(monkeypatch):
+    """Every probe socket gets SO_REUSEADDR before bind; a listener still reads as busy."""
+    import socket as real
+
+    events = []
+
+    class Probe:
+        def __init__(self, family, kind):
+            self.family = family
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def setsockopt(self, level, option, value):
+            events.append(("opt", self.family, level, option, value))
+
+        def bind(self, address):
+            events.append(("bind", self.family))
+            if self.family == real.AF_INET6:
+                raise OSError(guard.errno.EADDRINUSE, "in use")
+
+    monkeypatch.setattr(guard.socket, "socket", Probe)
+    assert guard.Host().port_free(8080) is False
+    assert events == [
+        ("opt", real.AF_INET, real.SOL_SOCKET, real.SO_REUSEADDR, 1),
+        ("bind", real.AF_INET),
+        ("opt", real.AF_INET6, real.SOL_SOCKET, real.SO_REUSEADDR, 1),
+        ("bind", real.AF_INET6),
+    ]
+
+
+def test_host_port_probe_detects_a_reuseaddr_listener():
+    """A listener that set SO_REUSEADDR itself, as uvicorn and llama do, still blocks the probe."""
+    socket = __import__("socket")
+    holder = socket.socket()
+    holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    holder.bind(("127.0.0.1", 0))
+    holder.listen(1)
+    try:
+        assert guard.Host().port_free(holder.getsockname()[1]) is False
+    finally:
+        holder.close()
+
+
+def test_host_counts_only_native_llama_servers(tmp_path):
+    """llama-server inside a container cgroup is not native CORE."""
+    for pid, comm, cgroup in (
+        ("10", "llama-server", "0::/user.slice/user-1000.slice/session-2.scope\n"),
+        ("11", "llama-server", "0::/system.slice/docker-abc.scope\n"),
+        ("12", "python3", "0::/user.slice\n"),
+        ("13", "llama-server", "0::/system.slice/containerd.service/kubepods\n"),
+    ):
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "comm").write_text(comm + "\n")
+        (tmp_path / pid / "cgroup").write_text(cgroup)
+    (tmp_path / "14").mkdir()
+    (tmp_path / "14" / "comm").write_text("llama-server\n")
+    assert guard.Host(proc=tmp_path).native_llama() == 1
+
+
+class ScriptedHost(guard.Host):
+    """A real Host whose subprocess results are scripted."""
+
+    def __init__(self, result):
+        super().__init__()
+        self.result = result
+        self.argv = None
+
+    def run(self, argv, **kwargs):
+        self.argv, self.kwargs = argv, kwargs
+        return self.result
+
+
+@pytest.mark.parametrize(
+    ("rc", "stderr", "expected"),
+    [
+        (0, "INFO voice_manifest_written purpose=x", None),
+        (
+            2,
+            "ERROR voice_manifest_refused code=voice_source_changed\n",
+            "voice_source_changed",
+        ),
+        (2, "Traceback: boom", "voice_manifest_failed"),
+        (2, "ERROR voice_manifest_refused code=DROP TABLE", "voice_manifest_failed"),
+    ],
+)
+def test_manifest_writer_result_codes(tmp_path, rc, stderr, expected):
+    """Only a finite voice_* code from the writer is passed on."""
+    host = ScriptedHost(subprocess.CompletedProcess([], rc, "", stderr))
+    assert (
+        host.write_manifest(tmp_path, tmp_path / "m.json", {"PATH": "/usr/bin"})
+        == expected
+    )
+    assert host.argv[1:] == [
+        str(tmp_path / "scripts/voice_manifest.py"),
+        "--purpose",
+        "product",
+        "--output",
+        str(tmp_path / "m.json"),
+    ]
+    assert host.kwargs["cwd"] == tmp_path
+
+
+def test_host_parses_docker_ps_rows():
+    """docker ps rows map to containers with their compose project and health."""
+    out = (
+        "aevra-app\taevra-core-stack\trunning\tUp 3 minutes (healthy)\n"
+        "other\t\texited\tExited (0) 1 day ago\n"
+        "garbage line\n"
+    )
+    host = ScriptedHost(subprocess.CompletedProcess([], 0, out, ""))
+    assert host.containers() == [
+        Container("aevra-app", "aevra-core-stack", "running", "healthy"),
+        Container("other", "", "exited", "none"),
+    ]
+    failed = ScriptedHost(subprocess.CompletedProcess([], 1, "", "denied"))
+    with pytest.raises(guard.StackFailed):
+        failed.containers()
+
+
+def test_wrapper_runs_the_guard_with_the_repo_venv():
+    """stacks/bin/aevra-stack is executable and forwards arguments."""
+    wrapper = ROOT / "stacks/bin/aevra-stack"
+    assert os.access(wrapper, os.X_OK)
+    if not (ROOT / ".venv/bin/python").exists():
+        pytest.skip("repo venv not present")
+    result = subprocess.run(
+        [str(wrapper), "--help"], capture_output=True, text=True, timeout=60
+    )
+    assert (
+        result.returncode == 0 and "up" in result.stdout and "status" in result.stdout
+    )
+    result = subprocess.run(
+        [str(wrapper), "up", "both"], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 2
+
+
+def test_a_failed_rollback_keeps_the_original_failure(layout, caplog):
+    """If docker breaks during rollback the start still reports why it failed and exits 4."""
+    host = FakeHost()
+    host.systemd_rc = 1
+    real = host.containers
+
+    def containers():
+        if any(c[0] == "systemd_run" for c in host.calls):
+            raise guard.StackFailed("docker_unavailable")
+        return real()
+
+    host.containers = containers
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert "aevra_stack_rollback_failed stack=aevra-core-stack" in caplog.text
+    assert "code=app_unit_start_failed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "plain",
+        "x$y\\z #c",
+        "q\"'r$s\\t",
+        "post$gres://u:p'w\\d@h/db?a=1&b=2",
+        "`cmd` and $(cmd) and ${HOME}",
+        " leading and trailing ",
+        "Tiếng Việt",
+    ],
+)
+def test_env_line_round_trips_through_systemd_quoting(value):
+    """Every value reaches the app byte for byte: no expansion, no escapes lost."""
+    assert systemd_env_file(guard.env_line("KEY", value)) == {"KEY": value}
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("KEY", "a\nb"), ("KEY", "a\x00"), ("KEY", "a\x7f"), ("1KEY", "x"), ("K-Y", "x")],
+)
+def test_env_line_refuses_values_systemd_would_split(key, value):
+    with pytest.raises(ValueError):
+        guard.env_line(key, value)
+
+
+def test_common_env_values_reach_the_app_literally(layout):
+    """A secret with $, quotes and backslashes arrives unchanged; it never appears in argv or logs."""
+    tricky = "post$gres://u:p'w\\d@h/db?x=${HOME}"
+    layout["common"].write_text(f"export DATABASE_URL={tricky}\nEMPTY_FLAG=\n")
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    env = app_env(host)
+    assert env["DATABASE_URL"] == tricky and env["EMPTY_FLAG"] == ""
+    assert tricky not in " ".join(start_call(host)[1])
+
+
+def test_read_common_env_reports_every_bad_key_without_values(tmp_path, caplog):
+    """All bad keys are listed together by name; no value is ever part of a refusal."""
+    path = tmp_path / "common.env"
+    path.write_text(f"PATH=/x\nGOOD=1\nQUOTED='{SECRET}'\nBARE\n")
+    with pytest.raises(guard.StackRefused) as error:
+        guard.read_common_env(path)
+    lines = [r.line() for r in error.value.refusals]
+    assert lines == [
+        "code=common_env_invalid_value key=BARE",
+        "code=common_env_locked_key key=PATH",
+        "code=common_env_quoted_value key=QUOTED",
+    ]
+    assert SECRET not in " ".join(lines)
+
+
+def test_unit_name_and_presence():
+    """A loaded unit file or any non-inactive state blocks a transient unit of the same name."""
+    assert guard.unit_name("core") == "aevra-app-core.service"
+    assert not Unit("not-found", "inactive").present
+    assert Unit("loaded", "inactive").present
+    assert Unit("not-found", "failed").present
+    assert not Unit("unknown", "inactive").known
+    assert not Unit("loaded", "unknown").known
+
+
+class SequenceHost(guard.Host):
+    """A real Host whose subprocess results come from a script, one per call."""
+
+    def __init__(self, *results):
+        super().__init__()
+        self.results = list(results)
+        self.argvs = []
+
+    def run(self, argv, **kwargs):
+        self.argvs.append((argv, kwargs))
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return subprocess.CompletedProcess(argv, *result)
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        (((0, "loaded\n", ""), (0, "active\n", "")), Unit("loaded", "active")),
+        (
+            ((0, "not-found\n", ""), (4, "inactive\n", "")),
+            Unit("not-found", "inactive"),
+        ),
+        (((0, "loaded\n", ""), (3, "failed\n", "")), Unit("loaded", "failed")),
+        (
+            ((1, "", "Failed to connect to bus"), (1, "", "")),
+            Unit("unknown", "unknown"),
+        ),
+        (((0, "loaded\n", ""), (0, "weird state\n", "")), Unit("loaded", "unknown")),
+        (((0, "$(x)\n", ""), (0, "active\n", "")), Unit("unknown", "active")),
+        ((FileNotFoundError("systemctl"),), Unit("unknown", "unknown")),
+    ],
+)
+def test_host_unit_state(results, expected):
+    """LoadState and is-active map to a finite state; anything odd is unknown."""
+    host = SequenceHost(*results)
+    assert host.unit("aevra-app-core.service") == expected
+    argv = host.argvs[0][0]
+    assert argv == [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=LoadState",
+        "--value",
+        "aevra-app-core.service",
+    ]
+    if len(host.argvs) > 1:
+        assert host.argvs[1][0] == [
+            "systemctl",
+            "--user",
+            "is-active",
+            "aevra-app-core.service",
+        ]
+
+
+def test_host_manager_env_names_keeps_names_only():
+    """Only valid names are kept; values are dropped and a failure stops the start."""
+    host = SequenceHost(
+        (0, f"A=1\nB=x=y\nC={SECRET}\nbad line\n1X=2\n_=/usr/bin/env\n", "")
+    )
+    assert host.manager_env_names({}) == {"A", "B", "C", "_"}
+    with pytest.raises(guard.StackFailed):
+        SequenceHost((1, "", "no bus")).manager_env_names({})
+
+
+def test_host_stop_unit_resets_a_failed_unit():
+    """stop is followed by reset-failed so the name is free for the next start."""
+    host = SequenceHost((0, "", ""), (1, "", "not failed"))
+    assert host.stop_unit("aevra-app-core.service", {"PATH": "/usr/bin"}, 60) == 0
+    assert [a[0] for a in host.argvs] == [
+        ["systemctl", "--user", "stop", "aevra-app-core.service"],
+        ["systemctl", "--user", "reset-failed", "aevra-app-core.service"],
+    ]
+    assert host.argvs[0][1]["timeout"] == 120
+
+
+def test_host_unit_logs_reads_the_latest_invocation():
+    """The journal of the latest invocation only; an unreadable journal is None."""
+    host = SequenceHost((0, "harness_voice_started\n", ""))
+    assert host.unit_logs("aevra-app-core.service", {}) == "harness_voice_started\n"
+    argv = host.argvs[0][0]
+    assert argv[:3] == ["journalctl", "--user", "--unit=aevra-app-core.service"]
+    assert "-I" in argv and "--no-pager" in argv
+    assert SequenceHost((1, "", "")).unit_logs("x.service", {}) is None
+
+
+def test_host_stop_container_uses_docker_stop_with_the_grace_period():
+    host = SequenceHost((0, "", ""))
+    assert host.stop_container("aevra-app", 60) == 0
+    assert host.argvs[0][0] == ["docker", "stop", "--time", "60", "aevra-app"]
+
+
+def test_host_systemd_run_returns_the_exit_code():
+    host = SequenceHost((1, "", "Unit aevra-app-core.service was already loaded"))
+    assert host.systemd_run(["systemd-run", "--user"], {"PATH": "/usr/bin"}) == 1
+
+
+@pytest.mark.parametrize(("status", "healthy"), [(200, True), (503, False)])
+def test_host_app_healthy_reads_the_status(status, healthy, monkeypatch):
+    """Only 200 from /healthz is healthy; a proxy in the environment is never used."""
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    paths = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            self.send_response(status)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.handle_request, daemon=True)
+    thread.start()
+    try:
+        assert guard.Host().app_healthy(server.server_address[1]) is healthy
+    finally:
+        thread.join(5)
+        server.server_close()
+    assert paths == ["/healthz"]
+
+
+def test_host_app_healthy_is_false_when_nothing_listens():
+    probe = __import__("socket").socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    assert guard.Host().app_healthy(port) is False
+
+
+def test_host_which_uses_the_given_path(tmp_path):
+    tool = tmp_path / "uv"
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    assert guard.Host().which("uv", str(tmp_path)) == str(tool)
+    assert guard.Host().which("uv", str(tmp_path / "none")) is None
+
+
+def test_a_caller_variable_with_a_control_byte_fails_after_llama(layout, caplog):
+    """A PATH that systemd would split is never written; llama is rolled back and the run exits 4."""
+    layout["environ"]["PATH"] = "/usr/bin\nEVIL=1"
+    host = FakeHost()
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert not [c for c in host.calls if c[0] == "systemd_run"]
+    assert "cause=unit_env_invalid" in caplog.text
+    assert composes(host)[-2:] == [("stop", "aevra-llama"), ("down", "30")]
+    assert not list(layout["runtime"].glob("aevra-app-*.env"))
+
+
+def test_an_unwritable_runtime_dir_fails_after_llama(layout, caplog):
+    """If the EnvironmentFile cannot be created the start fails cleanly instead of crashing."""
+    host = FakeHost()
+    host.on_manifest = lambda: (layout["runtime"] / "aevra-app-core.env").mkdir()
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert "cause=unit_env_unwritable" in caplog.text
+    assert composes(host)[-2:] == [("stop", "aevra-llama"), ("down", "30")]
+
+
+# QW6: preflight --features and the common.env feature keys.
+
+GOOD_URL = f"postgresql+psycopg://assistant_app:{SECRET}@127.0.0.1:5432/assistant"
+API_KEY = (SECRET + "-k" * 20)[:40]
+OWNER = "6f1c1e2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+def set_common(layout, *lines):
+    layout["common"].write_text("".join(f"{line}\n" for line in lines))
+    layout["common"].chmod(0o600)
+
+
+def services_up():
+    """A fake host whose SearXNG and Qdrant ports have a listener."""
+    host = FakeHost()
+    host.busy |= {guard.SEARXNG_PORT, guard.QDRANT_PORT}
+    return host
+
+
+def feature_lines(layout, host=None, stack="core"):
+    """Run only the feature checks and return their refusal lines."""
+    settings = guard.load_settings(layout["env_file"], layout["project"])
+    checker = guard.Guard(settings, host or services_up(), layout["project"])
+    return [r.line() for r in checker.check_features(stack)]
+
+
+def private_file(path, data, mode=0o600):
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+    path.chmod(mode)
+    return path
+
+
+def ingestion_json(**change):
+    value = {"owner_id": OWNER, "api_key": API_KEY}
+    value.update(change)
+    return json.dumps({k: v for k, v in value.items() if v is not None})
+
+
+def database_calls(host):
+    return [c[2] for c in host.calls if c[0] == "database"]
+
+
+def test_web_search_flag_is_allowed_in_common_env_and_reaches_the_app(layout, caplog):
+    """QW6: ASSISTANT_WEB_SEARCH_ENABLED=1 is not a locked key and arrives in the app unit as 1."""
+    caplog.set_level(logging.INFO)
+    assert not guard.locked_key("ASSISTANT_WEB_SEARCH_ENABLED")
+    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=1")
+    code, host = run(layout, "up", "core", "--features", host=services_up())
+    assert code == guard.EXIT_OK
+    assert app_env(host)["ASSISTANT_WEB_SEARCH_ENABLED"] == "1"
+    assert (
+        "aevra_stack_features stack=aevra-core-stack enabled=web_search" in caplog.text
+    )
+    assert not database_calls(host)
+
+
+def test_without_features_the_guard_skips_every_feature_check(layout, caplog):
+    """Backward compatible: a bad DATABASE_URL, missing SearXNG and a write flag do not block plain up."""
+    set_common(
+        layout,
+        "ASSISTANT_WEB_SEARCH_ENABLED=1",
+        "ASSISTANT_PATCH_ENABLED=1",
+        f"DATABASE_URL={SECRET}",
+    )
+    code, host = run(layout, "preflight", "core")
+    assert code == guard.EXIT_OK
+    assert not database_calls(host)
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    assert not database_calls(host)
+    assert "feature" not in caplog.text
+
+
+def test_features_with_an_empty_common_env_report_none(layout, caplog):
+    caplog.set_level(logging.INFO)
+    set_common(layout)
+    code, host = run(layout, "preflight", "core", "--features")
+    assert code == guard.EXIT_OK
+    assert "enabled=none" in caplog.text
+    assert not database_calls(host)
+
+
+def test_missing_searxng_refuses_up_with_features_before_any_change(layout, caplog):
+    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=1")
+    code, host = run(layout, "up", "core", "--features")
+    assert code == guard.EXIT_REFUSED
+    assert "code=searxng_unavailable port=8889" in caplog.text
+    assert not [c for c in host.calls if c[0] in {"compose", "manifest", "systemd_run"}]
+    assert not layout["state"].exists()
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "on", "01", "2", " 1", "-1", "1.0"])
+def test_a_flag_the_app_would_read_as_off_is_refused_by_name(layout, value):
+    set_common(layout, f"ASSISTANT_MEMORY_ENABLED={value}")
+    assert feature_lines(layout) == ["code=feature_flag_invalid feature=memory"]
+
+
+@pytest.mark.parametrize("value", ["", "0"])
+def test_an_off_flag_needs_nothing(layout, value):
+    set_common(layout, f"ASSISTANT_INGESTION_ENABLED={value}")
+    assert feature_lines(layout) == []
+
+
+FEATURE_CASES = [
+    (
+        ["ASSISTANT_INGESTION_ENABLED=1"],
+        [
+            "code=feature_requires feature=ingestion requires=files",
+            "code=feature_requires_database feature=ingestion",
+            "code=ingestion_config_missing",
+        ],
+    ),
+    (
+        ["ASSISTANT_RETRIEVAL_ENABLED=1", f"DATABASE_URL={GOOD_URL}"],
+        ["code=feature_requires feature=retrieval requires=ingestion"],
+    ),
+    (
+        ["ASSISTANT_GROUNDED_ENABLED=1", f"DATABASE_URL={GOOD_URL}"],
+        ["code=feature_requires feature=grounded requires=retrieval"],
+    ),
+    (
+        ["ASSISTANT_FILES_ENABLED=1"],
+        ["code=feature_requires_database feature=files"],
+    ),
+    (
+        ["ASSISTANT_MEMORY_ENABLED=1", "DATABASE_URL="],
+        ["code=feature_requires_database feature=memory"],
+    ),
+    ([f"DATABASE_URL=postgresql://u:{SECRET}@h/db"], ["code=database_url_invalid"]),
+    (
+        ["ASSISTANT_FILES_ENABLED=1", f"DATABASE_URL=sqlite:///{SECRET}"],
+        ["code=database_url_invalid"],
+    ),
+    (
+        ["ASSISTANT_WORKSPACE_EXPLAIN_ENABLED=1", "ASSISTANT_APPROVAL_ENABLED=1"],
+        [
+            "code=feature_requires feature=workspace_explain requires=workspace",
+            "code=feature_requires feature=approval requires=workspace",
+        ],
+    ),
+    (
+        ["ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED=1"],
+        ["code=feature_requires feature=workspace_diagnose requires=workspace"],
+    ),
+    (
+        ["ASSISTANT_PATCH_ENABLED=1"],
+        [
+            "code=feature_needs_ui_approval feature=patch",
+            "code=feature_requires feature=patch requires=workspace",
+            "code=feature_requires feature=patch requires=approval",
+        ],
+    ),
+    (
+        [
+            "ASSISTANT_CHECKPOINT_ENABLED=1",
+            "ASSISTANT_CHECKS_ENABLED=1",
+            "ASSISTANT_CODING_WORKFLOW_ENABLED=1",
+            "ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED=1",
+        ],
+        [
+            "code=feature_needs_ui_approval feature=checkpoint",
+            "code=feature_requires feature=checkpoint requires=patch",
+            "code=feature_needs_ui_approval feature=checks",
+            "code=feature_needs_ui_approval feature=coding_workflow",
+            "code=feature_needs_ui_approval feature=coding_workflow_controls",
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize(("lines", "expected"), FEATURE_CASES)
+def test_feature_dependencies_match_the_app_initializers(layout, lines, expected):
+    """Each combination the app would stop on (or silently drop) is a named refusal."""
+    set_common(layout, *lines)
+    assert feature_lines(layout) == expected
+
+
+def test_database_features_on_a_reviewed_schema_pass_with_minimal_queries(layout):
+    """files and memory at 0006 with the reviewed grants: one revision and one grants query."""
+    set_common(
+        layout,
+        f"DATABASE_URL={GOOD_URL}",
+        "ASSISTANT_FILES_ENABLED=1",
+        "ASSISTANT_MEMORY_ENABLED=1",
+    )
+    host = services_up()
+    assert feature_lines(layout, host) == []
+    assert database_calls(host) == [guard.REVISION_QUERY, guard.MEMORY_GRANTS_QUERY]
+    assert all(c[1] == GOOD_URL for c in host.calls if c[0] == "database")
+
+
+def test_database_url_alone_is_not_probed(layout):
+    set_common(layout, f"DATABASE_URL={GOOD_URL}")
+    host = services_up()
+    assert feature_lines(layout, host) == []
+    assert not database_calls(host)
+
+
+@pytest.mark.parametrize(
+    ("flags", "revision", "expected"),
+    [
+        (["FILES"], "0002", []),
+        (["FILES"], "0006", []),
+        (
+            ["FILES"],
+            "0001",
+            [
+                "code=database_schema_incompatible accepted=0002-0006 "
+                "feature=files revision=0001"
+            ],
+        ),
+        (
+            ["FILES"],
+            "0007",
+            [
+                "code=database_schema_incompatible accepted=0002-0006 "
+                "feature=files revision=0007"
+            ],
+        ),
+        (
+            ["MEMORY"],
+            "0005",
+            [
+                "code=database_schema_incompatible accepted=0006 "
+                "feature=memory revision=0005"
+            ],
+        ),
+        (
+            ["FILES", "INGESTION"],
+            "0003",
+            [
+                "code=database_schema_incompatible accepted=0004-0006 "
+                "feature=ingestion revision=0003"
+            ],
+        ),
+        (["FILES", "INGESTION"], "0004", []),
+        (
+            ["FILES"],
+            "0006; DROP TABLE x",
+            [
+                "code=database_schema_incompatible accepted=0002-0006 "
+                "feature=files revision=unknown"
+            ],
+        ),
+        (
+            ["MEMORY"],
+            None,
+            [
+                "code=database_schema_incompatible accepted=0006 "
+                "feature=memory revision=unknown"
+            ],
+        ),
+    ],
+)
+def test_alembic_revision_boundaries(layout, tmp_path, flags, revision, expected):
+    """Each feature accepts exactly the revisions its initializer accepts; odd values are not echoed."""
+    config = private_file(tmp_path / "ingestion.json", ingestion_json())
+    lines = [f"DATABASE_URL={GOOD_URL}"]
+    lines += [f"ASSISTANT_{flag}_ENABLED=1" for flag in flags]
+    lines.append(f"ASSISTANT_INGESTION_CONFIG_FILE={config}")
+    set_common(layout, *lines)
+    host = services_up()
+    host.database[guard.REVISION_QUERY] = () if revision is None else (revision,)
+    assert feature_lines(layout, host) == expected
+    if expected:
+        assert guard.MEMORY_GRANTS_QUERY not in database_calls(host)
+
+
+@pytest.mark.parametrize(
+    ("flag", "query"),
+    [
+        ("MEMORY", guard.MEMORY_GRANTS_QUERY),
+        ("INGESTION", guard.INGESTION_GRANTS_QUERY),
+    ],
+)
+def test_broadened_or_missing_grants_are_refused(layout, tmp_path, flag, query):
+    config = private_file(tmp_path / "ingestion.json", ingestion_json())
+    set_common(
+        layout,
+        f"DATABASE_URL={GOOD_URL}",
+        "ASSISTANT_FILES_ENABLED=1",
+        f"ASSISTANT_{flag}_ENABLED=1",
+        f"ASSISTANT_INGESTION_CONFIG_FILE={config}",
+    )
+    name = flag.lower()
+    for changed in (
+        (True,)
+        * len(guard.MEMORY_GRANTS if flag == "MEMORY" else guard.INGESTION_GRANTS),
+        (),
+    ):
+        host = services_up()
+        host.database[query] = changed
+        assert feature_lines(layout, host) == [
+            f"code=database_grants_unexpected feature={name}"
+        ]
+    host = services_up()
+    host.database_down = {query}
+    assert feature_lines(layout, host) == ["code=database_unreachable"]
+
+
+def test_unreachable_database_is_one_code_without_the_url(layout, caplog):
+    set_common(layout, f"DATABASE_URL={GOOD_URL}", "ASSISTANT_MEMORY_ENABLED=1")
+    host = services_up()
+    host.database_down = {guard.REVISION_QUERY}
+    code, _ = run(layout, "preflight", "core", "--features", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert "code=database_unreachable" in caplog.text
+    assert SECRET not in caplog.text and "assistant_app" not in caplog.text
+
+
+def ingestion_layout(layout, config):
+    set_common(
+        layout,
+        f"DATABASE_URL={GOOD_URL}",
+        "ASSISTANT_FILES_ENABLED=1",
+        "ASSISTANT_INGESTION_ENABLED=1",
+        f"ASSISTANT_INGESTION_CONFIG_FILE={config}",
+    )
+
+
+def test_a_valid_ingestion_config_passes_and_its_key_never_reaches_the_log(
+    layout, tmp_path, caplog
+):
+    caplog.set_level(logging.INFO)
+    ingestion_layout(
+        layout, private_file(tmp_path / "ingestion.json", ingestion_json())
+    )
+    code, _ = run(layout, "preflight", "core", "--features", host=services_up())
+    assert code == guard.EXIT_OK
+    assert "enabled=files,ingestion" in caplog.text
+    assert API_KEY not in caplog.text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o400])
+def test_ingestion_config_accepts_owner_only_modes(layout, tmp_path, mode):
+    ingestion_layout(
+        layout, private_file(tmp_path / "ingestion.json", ingestion_json(), mode)
+    )
+    assert feature_lines(layout) == []
+
+
+def make_symlink(tmp_path):
+    target = private_file(tmp_path / "real.json", ingestion_json())
+    link = tmp_path / "ingestion.json"
+    link.symlink_to(target)
+    return link
+
+
+def make_hardlink(tmp_path):
+    path = private_file(tmp_path / "ingestion.json", ingestion_json())
+    os.link(path, tmp_path / "second.json")
+    return path
+
+
+def make_fifo(tmp_path):
+    path = tmp_path / "ingestion.json"
+    os.mkfifo(path, 0o600)
+    return path
+
+
+def make_directory(tmp_path):
+    path = tmp_path / "ingestion.json"
+    path.mkdir(mode=0o700)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("make", "code"),
+    [
+        (lambda tmp: "", "ingestion_config_missing"),
+        (lambda tmp: tmp / "absent.json", "ingestion_config_missing"),
+        (lambda tmp: "relative/ingestion.json", "ingestion_config_relative"),
+        (
+            lambda tmp: private_file(tmp / "i.json", ingestion_json(), 0o640),
+            "ingestion_config_permissions",
+        ),
+        (
+            lambda tmp: private_file(tmp / "i.json", ingestion_json(), 0o604),
+            "ingestion_config_permissions",
+        ),
+        (lambda tmp: private_file(tmp / "i.json", b""), "ingestion_config_permissions"),
+        (
+            lambda tmp: private_file(tmp / "i.json", b" " * 16385),
+            "ingestion_config_permissions",
+        ),
+        (
+            lambda tmp: private_file(tmp / "i.json", b" " * 16384),
+            "ingestion_config_invalid",
+        ),
+        (make_symlink, "ingestion_config_permissions"),
+        (make_hardlink, "ingestion_config_permissions"),
+        (make_fifo, "ingestion_config_permissions"),
+        (make_directory, "ingestion_config_permissions"),
+    ],
+    ids=[
+        "unset",
+        "absent",
+        "relative",
+        "group-readable",
+        "world-readable",
+        "empty",
+        "over-16384",
+        "exactly-16384-not-json",
+        "symlink",
+        "hardlink",
+        "fifo",
+        "directory",
+    ],
+)
+def test_ingestion_config_file_checks(layout, tmp_path, make, code):
+    ingestion_layout(layout, make(tmp_path))
+    assert feature_lines(layout) == [f"code={code}"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        ingestion_json(extra="x"),
+        ingestion_json(api_key=None),
+        ingestion_json(owner_id="not-a-uuid"),
+        ingestion_json(owner_id=12345),
+        ingestion_json(owner_id=None),
+        ingestion_json(api_key="k" * 31),
+        ingestion_json(api_key="k" * 513),
+        ingestion_json(api_key="k" * 20 + " " + "k" * 20),
+        ingestion_json(api_key="k" * 20 + "\t" + "k" * 20),
+        ingestion_json(api_key=["k" * 40]),
+        json.dumps([OWNER, API_KEY]),
+        b"\xff\xfe not utf-8",
+        b"[" * 5000 + b"]" * 5000,
+        b"{",
+    ],
+)
+def test_ingestion_config_content_must_match_the_app(layout, tmp_path, data):
+    ingestion_layout(layout, private_file(tmp_path / "ingestion.json", data))
+    assert feature_lines(layout) == ["code=ingestion_config_invalid"]
+
+
+@pytest.mark.parametrize("length", [32, 512])
+def test_ingestion_api_key_length_boundaries(layout, tmp_path, length):
+    ingestion_layout(
+        layout,
+        private_file(tmp_path / "ingestion.json", ingestion_json(api_key="k" * length)),
+    )
+    assert feature_lines(layout) == []
+
+
+def test_ingestion_needs_a_qdrant_listener(layout, tmp_path):
+    ingestion_layout(
+        layout, private_file(tmp_path / "ingestion.json", ingestion_json())
+    )
+    host = FakeHost()
+    assert feature_lines(layout, host) == ["code=qdrant_unavailable port=6333"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "size", "expected"),
+    [
+        (0o600, 1, []),
+        (0o600, 32768, []),
+        (0o600, 32769, ["code=workspace_config_permissions"]),
+        (0o600, 0, ["code=workspace_config_permissions"]),
+        (0o400, 10, ["code=workspace_config_permissions"]),
+        (0o640, 10, ["code=workspace_config_permissions"]),
+    ],
+)
+def test_workspace_config_needs_mode_exactly_0600(
+    layout, tmp_path, mode, size, expected
+):
+    config = private_file(tmp_path / "workspaces.json", b"x" * size, mode)
+    set_common(
+        layout,
+        "ASSISTANT_WORKSPACE_ENABLED=1",
+        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
+    )
+    assert feature_lines(layout) == expected
+
+
+def test_workspace_without_config_file_is_refused(layout):
+    set_common(layout, "ASSISTANT_WORKSPACE_ENABLED=1")
+    assert feature_lines(layout) == ["code=workspace_config_missing"]
+
+
+def test_core_only_features_warn_on_unrestricted_without_refusing(
+    layout, tmp_path, caplog
+):
+    """One common.env serves both stacks: explain and diagnose are simply off on unrestricted."""
+    config = private_file(tmp_path / "workspaces.json", b"{}")
+    set_common(
+        layout,
+        "ASSISTANT_WORKSPACE_ENABLED=1",
+        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
+        "ASSISTANT_WORKSPACE_EXPLAIN_ENABLED=1",
+        "ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED=1",
+    )
+    assert feature_lines(layout, stack="unrestricted") == []
+    for name in ("workspace_explain", "workspace_diagnose"):
+        assert (
+            "aevra_stack_feature_inactive stack=aevra-unrestricted-stack "
+            f"feature={name} reason=profile_not_supported"
+        ) in caplog.text
+    caplog.clear()
+    assert feature_lines(layout, stack="core") == []
+    assert "feature_inactive" not in caplog.text
+
+
+def test_feature_refusals_are_listed_with_the_host_refusals(layout, caplog):
+    """One preflight on a running stack still shows the feature codes the operator must fix."""
+    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=yes", "ASSISTANT_FILES_ENABLED=1")
+    host = FakeHost()
+    host.busy = {8080, 7090}
+    code, _ = run(layout, "preflight", "core", "--features", host=host)
+    assert code == guard.EXIT_REFUSED
+    for expected in (
+        "code=port_busy port=8080",
+        "code=feature_flag_invalid feature=web_search",
+        "code=feature_requires_database feature=files",
+    ):
+        assert expected in caplog.text
+
+
+def test_an_unusable_common_env_is_reported_once_by_the_base_checks(layout, caplog):
+    set_common(layout, "PATH=/x", "ASSISTANT_PATCH_ENABLED=1")
+    code, _ = run(layout, "preflight", "core", "--features")
+    assert code == guard.EXIT_REFUSED
+    assert caplog.text.count("code=common_env_locked_key key=PATH") == 1
+    assert "feature_needs_ui_approval" not in caplog.text
+    layout["common"].chmod(0o644)
+    caplog.clear()
+    assert run(layout, "preflight", "core", "--features")[0] == guard.EXIT_REFUSED
+    assert "code=common_env_permissions" in caplog.text
+    assert "feature_" not in caplog.text
+
+
+def test_features_flag_is_accepted_only_by_up_and_preflight(layout):
+    for argv in (["down", "core", "--features"], ["status", "--features"]):
+        assert guard.main(argv, host=FakeHost(), environ={}) == guard.EXIT_USAGE
+    args = guard.parser().parse_args(["up", "unrestricted", "--features", "--no-voice"])
+    assert args.features and args.no_voice
+    assert not guard.parser().parse_args(["preflight", "core"]).features
+
+
+def test_feature_table_covers_every_flag_the_app_reads():
+    """Every ASSISTANT_*_ENABLED flag in apps/api/storage is a guard feature, read the same way."""
+    sources = "".join(
+        path.read_text() for path in sorted((ROOT / "apps/api/storage").glob("*.py"))
+    )
+    flags = set(re.findall(r'"(ASSISTANT_[A-Z_]+_ENABLED)", "0"\) != "1"', sources))
+    flags |= set(re.findall(r'"(ASSISTANT_[A-Z_]+_ENABLED)", "0"\) == "1"', sources))
+    assert flags == {f.flag for f in guard.FEATURES}
+    names = {f.name for f in guard.FEATURES}
+    for feature in guard.FEATURES:
+        assert set(feature.requires) <= names
+        assert not feature.writes or feature.name in {
+            "patch",
+            "checkpoint",
+            "checks",
+            "coding_workflow",
+            "coding_workflow_controls",
+        }
+
+
+def test_schema_expectations_match_the_app_initializers():
+    from apps.api.storage import files
+
+    assert guard.FILE_REVISIONS == files.COMPATIBLE_FILE_REVISIONS
+    memory = (ROOT / "apps/api/storage/memory.py").read_text()
+    assert '("0006", False, True, False, True, False)' in memory
+    assert (guard.MEMORY_REVISION, *guard.MEMORY_GRANTS) == (
+        "0006",
+        False,
+        True,
+        False,
+        True,
+        False,
+    )
+    for fragment in guard.MEMORY_GRANTS_QUERY.removeprefix("SELECT ").split("),"):
+        assert fragment.rstrip(")") in memory
+    ingestion = (ROOT / "apps/api/services/ingestion.py").read_text()
+    assert 'row[0] not in {"0004", "0005", "0006"}' in ingestion
+    assert guard.INGESTION_REVISIONS == {"0004", "0005", "0006"}
+    for fragment in guard.INGESTION_GRANTS_QUERY.removeprefix("SELECT ").split("),"):
+        assert fragment.rstrip(")") in ingestion
+    assert guard.INGESTION_GRANTS == (False, True)
+
+
+def test_runbook_and_template_name_every_feature_key():
+    runbook = (ROOT / "docs/AEVRA_STACKS_RUNBOOK.md").read_text()
+    template = (ROOT / "stacks/common.env.example").read_text()
+    for feature in guard.FEATURES:
+        assert f"`{feature.flag}" in runbook
+        assert feature.flag in template
+    for key in ("DATABASE_URL", "ASSISTANT_INGESTION_CONFIG_FILE"):
+        assert f"`{key}`" in runbook and key in template
+    assert "ASSISTANT_ATTACHMENTS_SPOOL_DIR" in template
+    assert "preflight core --features" in runbook and "up core --features" in runbook
+    codes = set(
+        re.findall(
+            r"Refusal\(\s*\"([a-z_]+)\"", (ROOT / "scripts/aevra_stack.py").read_text()
+        )
+    )
+    codes |= {
+        f"{prefix}_{suffix}"
+        for prefix in ("ingestion_config", "workspace_config")
+        for suffix in ("missing", "relative", "permissions")
+    }
+    for code in codes:
+        if code.startswith(("feature_", "database_", "ingestion_", "workspace_")):
+            assert f"`{code}" in runbook, code
+    assert "`searxng_unavailable" in runbook and "`qdrant_unavailable" in runbook
+
+
+class FakeConnection:
+    def __init__(self, row):
+        self.row = row
+        self.statements = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, statement):
+        self.statements.append(statement)
+        return types.SimpleNamespace(fetchone=lambda: self.row)
+
+
+def test_host_database_row_uses_a_read_only_bounded_connection(monkeypatch):
+    seen = {}
+    connection = FakeConnection(("0006",))
+
+    def connect(conninfo, **options):
+        seen.update(options, conninfo=conninfo)
+        return connection
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=connect))
+    row = guard.Host().database_row(GOOD_URL, guard.REVISION_QUERY)
+    assert row == ("0006",)
+    assert seen["conninfo"] == GOOD_URL.replace(
+        "postgresql+psycopg://", "postgresql://"
+    )
+    assert seen["connect_timeout"] == guard.DATABASE_SECONDS
+    assert "default_transaction_read_only=on" in seen["options"]
+    assert "statement_timeout=5000" in seen["options"]
+    assert connection.statements == [guard.REVISION_QUERY]
+    connection.row = None
+    assert guard.Host().database_row(GOOD_URL, guard.REVISION_QUERY) == ()
+
+
+def test_host_database_row_hides_the_driver_error(monkeypatch):
+    def connect(conninfo, **options):
+        raise RuntimeError(f"could not connect: {conninfo}")
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=connect))
+    with pytest.raises(ValueError) as error:
+        guard.Host().database_row(GOOD_URL, guard.REVISION_QUERY)
+    assert str(error.value) == "database_unreachable"
+    assert error.value.__cause__ is None and error.value.__suppress_context__
+    assert SECRET not in repr(error.value)
+
+
+def test_host_database_row_against_a_closed_port_is_unreachable():
+    """The real driver: nothing listens on loopback port 1, so the probe fails with the finite code."""
+    url = f"postgresql+psycopg://u:{SECRET}@127.0.0.1:1/db"
+    with pytest.raises(ValueError, match="^database_unreachable$"):
+        guard.Host().database_row(url, guard.REVISION_QUERY)
+
+
+def test_private_config_never_follows_a_symlink_to_a_valid_file(tmp_path):
+    link = make_symlink(tmp_path)
+    data, refusal = guard.private_config(
+        str(link), "ingestion_config", max_bytes=16384, exact_mode=False
+    )
+    assert data is None and refusal.code == "ingestion_config_permissions"
+
+
+def test_feature_flags_unit():
+    enabled, refusals = guard.feature_flags(
+        {
+            "ASSISTANT_WEB_SEARCH_ENABLED": "1",
+            "ASSISTANT_FILES_ENABLED": "0",
+            "ASSISTANT_MEMORY_ENABLED": "",
+            "ASSISTANT_PATCH_ENABLED": "TRUE",
+            "UNRELATED_ENABLED": "1",
+        }
+    )
+    assert enabled == {"web_search"}
+    assert [r.line() for r in refusals] == ["code=feature_flag_invalid feature=patch"]
+    assert uuid.UUID(OWNER)
+
+
+# QW7: the single context-size parameter.
+
+
+def set_models_context(layout, value, profiles=("core", "unrestricted")):
+    """Rewrite context_size in the fake checkout's models.yaml for the given profiles."""
+    path = layout["project"] / "configs/models.yaml"
+    data = yaml.safe_load(path.read_text())
+    for profile in profiles:
+        if value is KeyError:
+            del data["models"][profile]["inference"]["context_size"]
+        else:
+            data["models"][profile]["inference"]["context_size"] = value
+    path.write_text(yaml.safe_dump(data))
+
+
+def set_presets(layout, text):
+    (layout["project"] / guard.PRESETS_SOURCE).write_text(text)
+
+
+def presets_with(old, new):
+    source = (ROOT / guard.PRESETS_SOURCE).read_text()
+    assert source.count(old) == 1
+    return source.replace(old, new)
+
+
+def compose_contexts(host):
+    return [
+        (c[2][0], c[3].get(guard.CONTEXT_ENV)) for c in host.calls if c[0] == "compose"
+    ]
+
+
+def test_parsed_context_size_equals_the_imported_one():
+    """The guard reads exactly the value the app imports, without importing the app."""
+    assert guard.app_context_size(ROOT) == CONTEXT_SIZE == 32768
+    assert CONTEXT_SIZE in CONTEXT_LADDER
+    source = (ROOT / "scripts/aevra_stack.py").read_text()
+    assert not re.search(r"^\s*(from|import) apps\b", source, re.M)
+
+
+@pytest.mark.parametrize("stack", sorted(guard.STACKS))
+def test_up_and_down_pass_the_context_size_to_every_compose_call(layout, caplog, stack):
+    """up, stop and down all interpolate --ctx-size from the app's CONTEXT_SIZE."""
+    caplog.set_level(logging.INFO)
+    code, host = run(layout, "up", stack)
+    assert code == guard.EXIT_OK
+    assert compose_contexts(host) == [("up", "32768")]
+    assert f"context_size={CONTEXT_SIZE}" in caplog.text
+    host = running(FakeHost(), stack)
+    assert run(layout, "down", stack, host=host)[0] == guard.EXIT_OK
+    assert compose_contexts(host) == [("stop", "32768"), ("down", "32768")]
+
+
+def test_caller_environment_cannot_set_the_context_size(layout):
+    """An inherited AEVRA_CTX_SIZE never reaches compose; only the checkout's value does."""
+    layout["environ"][guard.CONTEXT_ENV] = "262144"
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    assert compose_contexts(host) == [("up", "32768")]
+    assert guard.CONTEXT_ENV not in app_env(host)
+
+
+def test_stack_env_cannot_set_the_context_size(layout, caplog):
+    """stack.env holds only the guard's keys, so the context size cannot be overridden there."""
+    write_env(layout["env_file"], dict(layout["values"], AEVRA_CTX_SIZE="24576"))
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED
+    assert "code=stack_env_unknown_key key=AEVRA_CTX_SIZE" in caplog.text
+    assert host.calls == []
+
+
+def test_common_env_cannot_set_the_context_size(layout, caplog):
+    """common.env cannot pass it to the app either: AEVRA_ is a locked prefix."""
+    layout["common"].write_text("AEVRA_CTX_SIZE=24576\n")
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED
+    assert "code=common_env_locked_key key=AEVRA_CTX_SIZE" in caplog.text
+    assert composes(host) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (24576, "24576"),
+        (16384, "16384"),
+        (32769, "32769"),
+        ("32768", "invalid"),
+        (32768.0, "invalid"),
+        (True, "invalid"),
+        (None, "invalid"),
+        (KeyError, "invalid"),
+    ],
+    ids=repr,
+)
+def test_models_yaml_must_equal_the_app_context_size(layout, caplog, value, shown):
+    """A models.yaml context that differs from the app's refuses before llama starts."""
+    set_models_context(layout, value, ("core",))
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_REFUSED
+    assert (
+        f"code=context_size_mismatch app=32768 models={shown} profile=core"
+        in caplog.text
+    )
+    assert composes(host) == [] and not [c for c in host.calls if c[0] == "manifest"]
+
+
+def test_a_mismatch_in_one_profile_leaves_the_other_stack_alone(layout):
+    """Each stack checks its own models.yaml entry."""
+    set_models_context(layout, 24576, ("core",))
+    assert run(layout, "preflight", "unrestricted")[0] == guard.EXIT_OK
+    assert run(layout, "preflight", "core")[0] == guard.EXIT_REFUSED
+
+
+def test_context_refusal_is_listed_with_the_other_refusals(layout, caplog):
+    """preflight reports the context mismatch together with host refusals."""
+    set_models_context(layout, 24576, ("core",))
+    host = FakeHost()
+    host.busy = {8080}
+    code, _ = run(layout, "preflight", "core", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert "code=context_size_mismatch" in caplog.text
+    assert "code=port_busy port=8080" in caplog.text
+
+
+BROKEN_PRESETS = [
+    (
+        "not_a_rung",
+        lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 20000"),
+    ),
+    ("string", lambda: presets_with("CONTEXT_SIZE = 32768", 'CONTEXT_SIZE = "32768"')),
+    ("bool", lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE = True")),
+    ("float", lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 32768.0")),
+    (
+        "expression",
+        lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 32 * 1024"),
+    ),
+    ("missing", lambda: presets_with("CONTEXT_SIZE = 32768", "OTHER = 32768")),
+    (
+        "annotated",
+        lambda: presets_with("CONTEXT_SIZE = 32768", "CONTEXT_SIZE: int = 32768"),
+    ),
+    (
+        "duplicated",
+        lambda: presets_with(
+            "CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 32768\nCONTEXT_SIZE = 32768"
+        ),
+    ),
+    (
+        "augmented",
+        lambda: presets_with(
+            "CONTEXT_SIZE = 32768", "CONTEXT_SIZE = 32768\nCONTEXT_SIZE += 0"
+        ),
+    ),
+    ("no_ladder", lambda: presets_with("CONTEXT_LADDER = {", "OTHER_LADDER = {")),
+    (
+        "ladder_not_literal",
+        lambda: presets_with("CONTEXT_LADDER = {", "CONTEXT_LADDER = dict() or {"),
+    ),
+    (
+        "ladder_bad_key",
+        lambda: presets_with("CONTEXT_LADDER = {", 'CONTEXT_LADDER = {"x": 1, '),
+    ),
+    ("syntax_error", lambda: "CONTEXT_SIZE = (\n"),
+    ("not_utf8", lambda: b"\xff\xfe CONTEXT_SIZE = 32768"),
+    ("absent", lambda: None),
+]
+
+
+def break_presets(layout, make):
+    path = layout["project"] / guard.PRESETS_SOURCE
+    content = make()
+    if content is None:
+        path.unlink()
+    elif isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content)
+
+
+@pytest.mark.parametrize(
+    ("name", "make"), BROKEN_PRESETS, ids=[n for n, _ in BROKEN_PRESETS]
+)
+def test_unreadable_app_context_size_refuses_up_preflight_and_config(
+    layout, caplog, name, make
+):
+    """A context size that is not a plain ladder rung literal refuses every start path."""
+    break_presets(layout, make)
+    assert guard.app_context_size(layout["project"]) is None
+    for command in ("up", "preflight", "config"):
+        caplog.clear()
+        code, host = run(layout, command, "core")
+        assert code == guard.EXIT_REFUSED, command
+        assert "code=context_size_invalid" in caplog.text
+        assert composes(host) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "make"), BROKEN_PRESETS[:3], ids=[n for n, _ in BROKEN_PRESETS[:3]]
+)
+def test_a_broken_context_setting_never_blocks_down(layout, caplog, name, make):
+    """down still stops a running stack; llama never sees the placeholder because nothing starts."""
+    break_presets(layout, make)
+    host = running(FakeHost())
+    code, _ = run(layout, "down", "core", host=host)
+    assert code == guard.EXIT_OK
+    assert compose_contexts(host) == [("stop", "unread"), ("down", "unread")]
+
+
+def test_a_mismatched_models_yaml_never_blocks_down(layout):
+    """A half-applied rung change can still be stopped."""
+    set_models_context(layout, 24576, ("core",))
+    host = running(FakeHost())
+    assert run(layout, "down", "core", host=host)[0] == guard.EXIT_OK
+    assert compose_contexts(host) == [("stop", "unread"), ("down", "unread")]
+
+
+def test_config_refuses_a_context_mismatch(layout, caplog):
+    """config validates the same parameter up uses."""
+    set_models_context(layout, 16384, ("core",))
+    code, host = run(layout, "config", "core")
+    assert code == guard.EXIT_REFUSED and "code=context_size_mismatch" in caplog.text
+    assert composes(host) == []
+
+
+@pytest.mark.parametrize("size", sorted(CONTEXT_LADDER))
+def test_a_prepared_rung_applies_with_one_value_plus_models_yaml(layout, caplog, size):
+    """Moving CONTEXT_SIZE to a rung and models.yaml with it is all compose needs (not applied)."""
+    caplog.set_level(logging.INFO)
+    set_presets(layout, presets_with("CONTEXT_SIZE = 32768", f"CONTEXT_SIZE = {size}"))
+    set_models_context(layout, size)
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    assert compose_contexts(host) == [("up", str(size))]
+    assert f"context_size={size}" in caplog.text

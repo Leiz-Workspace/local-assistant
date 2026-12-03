@@ -1,6 +1,8 @@
 /** Workspace panels: context archives, memory, skills, runs/jobs and capabilities. */
 import { API, ApiError, api, describe, post, remove, request } from "../api.js";
+import { serviceReason, serviceRows } from "../capabilities.js";
 import { esc, renderMarkdown } from "../markdown.js";
+import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
 import { confirmDialog, toast } from "./dom.js";
 
@@ -92,7 +94,7 @@ async function renderMemory(root, current) {
   root.innerHTML = card("Bộ nhớ phiên", `<ul class="facts"><li><span>Context archives</span><strong>${archives.length}</strong></li><li><span>Lưu lịch sử run</span><strong>${esc(status.persistence)}</strong></li><li><span>Lưu kết quả thô</span><strong>${status.raw_results_persisted ? "có" : "không"}</strong></li><li><span>Archive</span><strong>${esc(status.context_archive)}</strong></li><li><span>Summary phần bị cắt</span><strong>${esc(status.context_evicted_summary)}</strong></li></ul>`)
     + card("Summary cache", `<p class="muted">Tóm tắt các lượt bị rút gọn được cache trong RAM của tiến trình web.</p><p><button class="danger" type="button" data-action="purge-summaries">Xóa summary cache</button></p><p class="result" data-result="purge" role="status"></p>`)
     + card("Lịch sử hội thoại", empty("Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu."))
-    + card("Memory dài hạn", empty("Memory bền vững (PostgreSQL) chưa có endpoint an toàn cho web; quản lý qua CLI/API. Giao diện không hiển thị nút giả."));
+    + card("Memory dài hạn", `<ul class="statuses">${serviceRow({ label: "Bộ nhớ dài hạn", ...serviceReason("memory", status.memory) })}</ul>${empty("Memory bền vững (PostgreSQL) chưa có endpoint an toàn cho web; quản lý qua CLI/API. Giao diện không hiển thị nút giả.")}`);
 }
 
 function skillRow(skill) {
@@ -216,6 +218,11 @@ function capability(label, enabled, detail = "") {
   return `<li class="status-row"><span class="dot ${enabled ? "on" : "off"}" aria-hidden="true"></span><span>${esc(label)}</span><span class="muted">${esc(enabled ? "bật" : "tắt")}${detail ? ` · ${esc(detail)}` : ""}</span></li>`;
 }
 
+/** One /status service row whose text says why chat can or cannot use it (QW4). */
+function serviceRow({ label, tone, text }) {
+  return `<li class="status-row"><span class="dot ${tone}" aria-hidden="true"></span><span>${esc(label)}</span><span class="muted">${esc(text)}</span></li>`;
+}
+
 export async function loadModels() {
   try {
     return await api("/models");
@@ -223,19 +230,27 @@ export async function loadModels() {
     if (error.code === "session_required") throw error;
     const fallback = await request("/v1/models").catch(() => null);
     const id = fallback?.data?.[0]?.id;
-    return id ? { active: "core", fallback: true, models: [{ profile: "core", id, status: "approved", selectable: true, loaded: null, online: null, reason: "" }] } : { active: "core", fallback: true, models: [] };
+    // The web process names the model but not its profile, so the fallback claims neither.
+    return id ? { active: null, fallback: true, models: [{ profile: null, id, status: "", selectable: true, loaded: null, online: null, reason: "" }] } : { active: null, fallback: true, models: [] };
   }
 }
 
 async function renderHooks(root, current) {
   const [status, models] = await Promise.all([api("/status"), loadModels()]);
   if (!current()) return;
-  const rows = (models.models || []).map((model) => `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(model.profile)} · ${esc(model.status || "")}${model.loaded === true ? " · đang chạy" : model.online === false ? " · CORE không phản hồi" : ""}${model.selectable ? "" : " · đổi profile phải khởi động lại CORE dùng chung, cần owner duyệt"}</span></li>`).join("");
-  root.innerHTML = card("Model", `<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model.</p>`)
+  const rows = (models.models || []).map((model) => {
+    const note = modelNote(model, models.active);
+    const parts = [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? `${profileName(model.profile)} không phản hồi` : "", note].filter(Boolean);
+    return `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(parts.join(" · "))}</span></li>`;
+  }).join("");
+  const badge = profileBadge(status);
+  const profileLine = `<p>Profile đang chạy: <strong>${esc(profileName(status.profile))}</strong>${badge ? ` <span class="badge">${esc(badge.label)}</span>` : ""}${status.tools_authorized === false ? ` · ${esc(NO_TOOLS_TEXT)}` : ""}</p>`;
+  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model. Mỗi stack chạy một profile; đổi stack là thao tác thủ công.</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
-    + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools)}${capability("Tạo ảnh", status.image_generation)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
+    + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
+    + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Chat hiện gọi model một lần, chưa gọi các dịch vụ này; cờ bật trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
     + card("Hooks", `<ul class="statuses">${capability("Hooks", false, "cần approval flow")}</ul>`)
-    + card("Plugins / MCP", `<ul class="statuses">${capability("MCP", false, "chưa có endpoint an toàn")}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">Không hiển thị nút bật/cài giả khi backend chưa có contract an toàn.</p>`);
+    + card("Plugins / MCP", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", status.mcp) })}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">Không hiển thị nút bật/cài giả khi backend chưa có contract an toàn.</p>`);
 }
 
 const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, hooks: renderHooks };

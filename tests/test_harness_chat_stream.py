@@ -233,11 +233,37 @@ def test_stream_context_event_uses_the_history_policy_ceiling(auth_settings, tmp
             headers=bearer(auth_settings),
             json={
                 "messages": [{"role": "user", "content": "Hi"}],
+                # Explicit, since the omitted-preset default is balanced (QD-1).
+                "preset": "fast",
                 "history_policy": {"mode": "sliding-window"},
             },
         )
     context = json.loads(frames(response.text)[0][1])
     assert context["input_limit"] == 28416
+
+
+@pytest.mark.parametrize(
+    ("body", "selected", "thinking"),
+    [({}, "balanced", True), ({"preset": "fast"}, "fast", False)],
+)
+def test_stream_preset_defaults_to_balanced_and_keeps_explicit_fast(
+    auth_settings, tmp_path, body, selected, thinking
+):
+    """An omitted preset streams with thinking (QD-1); an explicit fast still turns it off."""
+    backend = Backend(upstream(chunk(content="ok"), chunk(finish="stop")))
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        response = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Hi"}], **body},
+        )
+    assert response.status_code == 200
+    kind, data = frames(response.text)[0]
+    context = json.loads(data)
+    assert kind == "context"
+    assert context["preset_selected"] == selected
+    assert context["thinking"] is thinking
 
 
 @pytest.mark.parametrize("preset", ["fast", "balanced", "deep", "unlimited"])
@@ -840,3 +866,139 @@ def test_stream_error_codes_separate_core_faults_from_policy_faults():
         stream_error_code(ValueError("invalid_messages"), policy=True)
         == "invalid_context_request"
     )
+
+
+@pytest.mark.parametrize("active", ["core", "unrestricted"])
+def test_models_follows_the_deployment_profile(
+    auth_settings, tmp_path, monkeypatch, caplog, active
+):
+    """ADR-201: /models probes the active profile's URL and marks only that profile selectable."""
+    from apps.api.core import deployment
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("AEVRA_PROFILE", active)
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    monkeypatch.setenv("AEVRA_MODEL_BASE_URL", "http://127.0.0.1:18085")
+    deployment.reset_for_tests()
+    alias = get_model_profile(active)["model_id"]
+    probed = []
+
+    def backend(request):
+        """Answer /v1/models with the active alias and record where the probe went."""
+        probed.append((request.url.host, request.url.port, request.url.path))
+        return httpx.Response(200, json={"data": [{"id": alias}]})
+
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        listing = client.get(PREFIX + "/models", headers=bearer(auth_settings)).json()
+    assert probed == [("127.0.0.1", 18085, "/v1/models")]
+    assert listing["active"] == active
+    rows = {row["profile"]: row for row in listing["models"]}
+    assert set(rows) == {"core", "unrestricted"}
+    other = "core" if active == "unrestricted" else "unrestricted"
+    assert rows[active]["selectable"] is True and rows[active]["loaded"] is True
+    assert rows[other]["selectable"] is False and rows[other]["loaded"] is False
+    assert "owner approval" in rows[other]["reason"]
+    if active == "unrestricted":
+        assert rows[active]["status"] == "testing"
+        assert "no tool authority" in rows[active]["reason"]
+    else:
+        assert rows[active]["reason"] == "Approved CORE profile used by Aevra."
+    assert f"active={active} online=True active_loaded=True" in caplog.text
+    assert "core_loaded" not in caplog.text
+
+
+@pytest.mark.parametrize("active", ["core", "unrestricted"])
+def test_stream_reaches_the_active_profile(
+    auth_settings, tmp_path, monkeypatch, active
+):
+    """The product stream verifies and sends the active profile's alias, never a fixed CORE alias."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", active)
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    deployment.reset_for_tests()
+    alias = get_model_profile(active)["model_id"]
+    backend = Backend(
+        upstream(chunk(content="ok"), chunk(finish="stop")), models=[{"id": alias}]
+    )
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        response = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Hi"}], "preset": "fast"},
+        )
+    assert response.status_code == 200
+    assert [payload["model"] for payload in backend.payloads] == [alias]
+
+
+def test_stream_refuses_when_the_other_alias_is_loaded(
+    auth_settings, tmp_path, monkeypatch
+):
+    """Under unrestricted a server still serving the CORE alias is refused before any completion."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    deployment.reset_for_tests()
+    backend = Backend(upstream(chunk(content="x")), models=[{"id": MODEL}])
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        response = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Hi"}], "preset": "fast"},
+        )
+    assert backend.payloads == []
+    kind, data = frames(response.text)[-1]
+    assert kind == "error" and "[DONE]" not in response.text
+    assert json.loads(data)["code"]
+
+
+def test_stream_sends_the_frozen_server_date_and_time_to_core(
+    auth_settings, tmp_path, monkeypatch
+):
+    """The real ProductInference counts and sends the host date (system) and time (current turn)."""
+    from datetime import datetime
+
+    from src.application.services import host_clock
+    from src.application.services.context_composer import POLICY
+
+    instant = datetime(2026, 12, 6, 9, 30, 15, tzinfo=host_clock.host_timezone())
+    monkeypatch.setattr(host_clock, "host_now", lambda: instant)
+    backend = Backend(upstream(chunk(content="Chủ nhật"), chunk(finish="stop")))
+    counted = []
+
+    def recording(request):
+        """Keep every message list sent to the template counter, then answer as usual."""
+        if request.url.path == "/apply-template":
+            counted.append(json.loads(request.content)["messages"])
+        return backend(request)
+
+    inference = ProductInference(transport=httpx.MockTransport(recording))
+    history = [
+        {"role": "user", "content": "Earlier question"},
+        {"role": "assistant", "content": "Earlier answer"},
+    ]
+    current = {"role": "user", "content": "Hôm nay thứ mấy?"}
+    with client_for(tmp_path, inference) as client:
+        response = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json={"messages": history + [current], "preset": "fast"},
+        )
+    assert response.status_code == 200
+    assert frames(response.text)[-1] == ("message", "[DONE]")
+    sent = backend.payloads[0]["messages"]
+    assert sent[0] == {
+        "role": "system",
+        "content": POLICY
+        + "\nHôm nay là 2026-12-06 (Chủ nhật), múi giờ Asia/Ho_Chi_Minh.",
+    }
+    assert sent[1:3] == history
+    assert sent[3] == {
+        "role": "user",
+        "content": current["content"] + "\n\n[Host] Bây giờ là 09:30.",
+    }
+    assert counted and counted[-1] == sent

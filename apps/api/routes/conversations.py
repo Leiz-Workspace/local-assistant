@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from apps.api.core.conversation_auth import authenticate_principal
+from apps.api.core.deployment import active_profile
 from apps.api.core.model_config import ModelConfigError
 from apps.api.runtime.presets import RuntimePreset
 from apps.api.services.conversations import ConversationService
@@ -210,8 +211,21 @@ class ReplyView(Contract):
 
 @router.post("", response_model=ConversationView, status_code=201)
 async def create_conversation(body: ConversationCreate, service: Service):
-    """Create a persistent conversation with validated model defaults."""
-    return await service.create(**body.model_dump(mode="json"))
+    """Create a persistent conversation with validated model defaults; an omitted profile means the active one."""
+    values = body.model_dump(mode="json")
+    active = active_profile()
+    if "profile" not in body.model_fields_set:
+        values["profile"] = active
+    elif values["profile"] != active:
+        logger.warning("conversation_profile_not_active profile=%s", values["profile"])
+        raise HTTPException(
+            409,
+            detail={
+                "code": "profile_not_active",
+                "message": "Conversation operation could not be completed.",
+            },
+        )
+    return await service.create(**values)
 
 
 @router.get("", response_model=list[ConversationView])

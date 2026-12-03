@@ -1,4 +1,8 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
+import { DEFAULT_PRESET } from "./preferences.js";
+import { keptFileId } from "./limits.js";
+import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
+
 const DB_NAME = "aevra";
 const VERSION = 1;
 const memory = { conversations: new Map(), messages: new Map() };
@@ -47,6 +51,34 @@ function result(requestDb) {
 
 export function newId() {
   return crypto.randomUUID();
+}
+
+/*
+ * Both stacks serve the web on the same origin, so this database is shared between profiles (ADR-201).
+ * New conversations carry the profile of the stack that created them; one from another profile opens
+ * read-only and can only be forked into the active profile.
+ */
+export const LEGACY_PROFILE = "core";
+const PROFILE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+export function validProfile(value) {
+  return typeof value === "string" && PROFILE.test(value);
+}
+
+/** The profile a conversation belongs to; conversations stored before profiles existed were all core. */
+export function conversationProfile(conversation) {
+  return validProfile(conversation?.profile) ? conversation.profile : LEGACY_PROFILE;
+}
+
+/**
+ * Whether a conversation may be written under the active stack profile: null when it may, or
+ * { owner, active } when it belongs to another profile. An unknown active profile locks nothing here;
+ * callers that write must first make sure the active profile is known.
+ */
+export function profileLock(conversation, active) {
+  if (!conversation || !validProfile(active)) return null;
+  const owner = conversationProfile(conversation);
+  return owner === active ? null : { owner, active };
 }
 
 export async function listConversations() {
@@ -151,7 +183,8 @@ const isAmount = (value) => Number.isFinite(value) && value >= 0 && value <= 1e1
 
 function validAttachment(item) {
   return item && isText(item.name, 256) && item.name.length > 0 && isText(item.content, 65536) && item.content.length > 0
-    && (item.size === undefined || isCount(item.size));
+    && (item.size === undefined || isCount(item.size))
+    && (item.fileId === undefined || item.fileId === null || keptFileId(item.fileId) !== null);
 }
 
 function validSkill(skill) {
@@ -172,6 +205,8 @@ function validMessage(message, convId) {
     && isTime(message.createdAt) && STATUSES.has(message.status)
     && (message.attachments === undefined || (Array.isArray(message.attachments) && message.attachments.length <= 4 && message.attachments.every(validAttachment)))
     && validSkill(message.skill)
+    && (message.tools === undefined || (Array.isArray(message.tools) && message.tools.length <= MAX_TOOLS_PER_MESSAGE))
+    && (message.artifacts === undefined || (Array.isArray(message.artifacts) && message.artifacts.length <= MAX_ARTIFACTS_PER_MESSAGE))
     && (message.error === undefined || message.error === null || (typeof message.error === "string" && ERROR_CODE.test(message.error)))
     && (message.edited === undefined || typeof message.edited === "boolean")
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
@@ -205,6 +240,7 @@ function validConversation(source) {
     && source.messages.every((message) => validMessage(message, source.id)) && acyclic(source.messages)
     && (source.title === undefined || isText(source.title, 500)) && (source.preset === undefined || PRESETS.has(source.preset))
     && (source.systemPrompt === undefined || isText(source.systemPrompt, 8000))
+    && (source.profile === undefined || validProfile(source.profile))
     && (source.createdAt === undefined || isTime(source.createdAt)) && (source.updatedAt === undefined || isTime(source.updatedAt));
 }
 
@@ -246,12 +282,15 @@ export async function importConversations(data) {
       content: message.content,
       reasoning: message.reasoning || "",
       status: message.status === "streaming" ? "stopped" : message.status,
-      attachments: message.attachments?.map((file) => ({ name: file.name, content: file.content, size: file.size ?? file.content.length })),
+      attachments: message.attachments?.map((file) => ({ name: file.name, content: file.content, size: file.size ?? file.content.length, ...(keptFileId(file.fileId) ? { fileId: keptFileId(file.fileId) } : {}) })),
       skill: message.skill ? { installation_id: message.skill.installation_id, workspace_id: message.skill.workspace_id, label: message.skill.label || "" } : null,
       ...(message.error ? { error: message.error } : {}),
       ...(message.edited ? { edited: true } : {}),
       ...(message.omitted ? { omitted: message.omitted } : {}),
       ...(message.duplicates ? { duplicates: message.duplicates } : {}),
+      // Tool records and artifact rows are re-validated field by field; malformed entries are dropped.
+      ...(message.role === "assistant" && message.tools?.length ? { tools: message.tools.map((record) => normalizeTool(record?.state === "running" ? { ...record, state: "failed", code: "tool_cancelled" } : record)).filter(Boolean) } : {}),
+      ...(message.role === "assistant" && message.artifacts?.length ? { artifacts: message.artifacts.map(normalizeArtifact).filter(Boolean) } : {}),
       ...(message.usage ? { usage: pick(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"]) } : {}),
       ...(message.timing ? { timing: pick(message.timing, ["totalMs", "firstTokenMs", "generationMs"]) } : {}),
       ...(message.context ? { context: pick(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]) } : {}),
@@ -262,7 +301,7 @@ export async function importConversations(data) {
     }));
     records.push(...messages);
     // Only known fields are kept; anything else in the file is ignored.
-    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || "fast", systemPrompt: source.systemPrompt || "" });
+    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || DEFAULT_PRESET, systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}) });
   }
   try {
     await writeAll(conversations, records);

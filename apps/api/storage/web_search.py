@@ -3,6 +3,7 @@
 import logging
 import os
 
+from apps.api.core.deployment import active_profile
 from apps.api.services.web_search import WebSearchService
 from src.application.services.search_pipeline import SearchPipeline
 from src.infrastructure.inference.llama_adapter import LlamaInferenceAdapter
@@ -20,6 +21,7 @@ async def initialize_web_search_service():
         provider_id="searxng",
         provider=SearxNGSearchAdapter(instance_reviewed=True),
         inference=LlamaInferenceAdapter(),
+        profile=active_profile(),
     )
     logger.info("web_search_initialized")
     return WebSearchService(pipeline)

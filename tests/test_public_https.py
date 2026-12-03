@@ -225,7 +225,7 @@ async def test_complete_request_preserves_target_host_pin_and_owned_close(size, 
                 b"x",
                 headers=[
                     (b"Content-Type", b"text/plain"),
-                    (b"Content-Length", b"1048577"),
+                    (b"Content-Length", b"5242881"),
                 ],
             ),
             "web_fetch_body_limit",
@@ -268,7 +268,7 @@ async def test_complete_request_preserves_target_host_pin_and_owned_close(size, 
             "web_fetch_http_invalid",
         ),
         (
-            response_bytes(b"x" * 1048577, headers=[(b"Content-Type", b"text/plain")]),
+            response_bytes(b"x" * 5242881, headers=[(b"Content-Type", b"text/plain")]),
             "web_fetch_body_limit",
         ),
         (
@@ -329,13 +329,13 @@ async def test_supported_close_chunked_and_informational_framing(raw, expected):
 async def test_total_wire_budget_catches_chunk_extension_overhead():
     """Bound wire overhead even when decoded body bytes and each individual chunk extension are small."""
     raw = response_bytes(
-        (b"1;" + b"x" * 2000 + b"\r\nx\r\n") * 1100 + b"0\r\n\r\n",
+        (b"1;" + b"x" * 5000 + b"\r\nx\r\n") * 1100 + b"0\r\n\r\n",
         headers=[(b"Content-Type", b"text/plain"), (b"Transfer-Encoding", b"chunked")],
     )
     client, reader, writer, _, _ = https_fixture(raw)
     with pytest.raises(WebFetchError, match="web_fetch_body_limit"):
         await client.get("https://example.org/")
-    assert writer.closed and reader.raw and module.MAX_WIRE_BYTES == 2097152
+    assert writer.closed and reader.raw and module.MAX_WIRE_BYTES == 5242880
 
 
 @pytest.mark.asyncio

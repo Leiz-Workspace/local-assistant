@@ -3,6 +3,7 @@
 import logging
 import os
 
+from apps.api.core.deployment import active_profile
 from apps.api.services.checkpoint_patches import CheckpointPatchService
 from apps.api.services.checks import CheckService
 from apps.api.services.coding_workflows import CodingWorkflowService
@@ -37,11 +38,18 @@ async def initialize_coding_workflow_service(workspace, approvals, patches, chec
         or checks.store.closing
     ):
         raise RuntimeError("Coding workflows require matching live composition")
+    profile = active_profile()
+    if profile != "core":
+        # ADR-201 2.6: coding workflows stay on the reviewed CORE profile; routes answer 503.
+        logger.warning(
+            "coding_workflow_refused profile=%s code=profile_not_supported", profile
+        )
+        return None
     service_type = (
         ControlledCodingWorkflowService
         if os.environ.get("ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED", "0") == "1"
         else CodingWorkflowService
     )
-    service = service_type(workspace, approvals, patches, checks)
+    service = service_type(workspace, approvals, patches, checks, profile=profile)
     logger.info("coding_workflow_initialized")
     return service

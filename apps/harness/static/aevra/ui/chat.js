@@ -1,15 +1,33 @@
-/** Conversation view: messages, reasoning, statistics, actions and version navigation. */
+/** Conversation view: messages, tool cards, artifact chips, reasoning, statistics, actions and version navigation. */
 import { describe } from "../api.js";
 import { renderMarkdown } from "../markdown.js";
+import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
 import { settings } from "../settings.js";
+import { previewKind, toolSpec, toolSummary } from "../tools.js";
 import { siblings } from "../tree.js";
-import { MOD_KEY, confirmDialog, formatDuration, h, icon } from "./dom.js";
+import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon } from "./dom.js";
 
 // Focus that was on a control which disappears after the action moves to the matching message action.
 const FOCUS_ALIAS = { "edit-save": "edit", "edit-cancel": "edit", editor: "edit", retry: "refresh" };
 
 function actionButton(name, label, onClick, extra = {}) {
   return h("button", { type: "button", class: "icon-button small", title: label, "aria-label": label, dataset: { act: name }, on: { click: onClick }, ...extra }, icon(name));
+}
+
+/** Icon, label and pressed state of the read-aloud button for one reading state. */
+function speakerLook(reading) {
+  if (!reading) return { icon: "speaker", label: "Đọc to bằng giọng Trúc Ly", pressed: false };
+  const label = reading.phase === "playing" ? `Dừng đọc (đang đọc đoạn ${reading.index + 1}/${reading.total})` : "Dừng đọc (đang tạo giọng đọc)";
+  return { icon: "stop", label, pressed: true };
+}
+
+function applySpeaker(button, reading) {
+  const look = speakerLook(reading);
+  button.replaceChildren(icon(look.icon));
+  button.title = look.label;
+  button.setAttribute("aria-label", look.label);
+  button.setAttribute("aria-pressed", String(look.pressed));
+  button.classList.toggle("active", look.pressed);
 }
 
 function addCodeCopy(container, onCopy) {
@@ -19,6 +37,12 @@ function addCodeCopy(container, onCopy) {
     pre.append(h("button", { type: "button", class: "code-copy", title: "Sao chép code", "aria-label": "Sao chép code", on: { click: () => onCopy(code?.textContent || "") } }, icon("copy")));
   });
 }
+
+function hostOf(url) {
+  try { return new URL(url).host; } catch { return ""; }
+}
+
+const ARTIFACT_ICONS = { table: "table", image: "image", svg: "image" };
 
 function stats(message) {
   const parts = [];
@@ -38,6 +62,10 @@ export function createChatView(handlers) {
   const node = h("div", { class: "chat-view" }, scroller, toBottom);
   let follow = true;
   const rawViews = new Set();
+  // Manual open/close choices on reasoning blocks, kept across re-renders for this page only.
+  const reasoningOpen = createReasoningState();
+  // Manual open/close choices on tool cards, by tool call id, kept across re-renders for this page only.
+  const toolOpen = new Map();
   let streamingNodes = null;
   let pendingFocus = null;
   let pendingFrame = 0;
@@ -146,9 +174,52 @@ export function createChatView(handlers) {
   }
 
   function reasoningBlock(message, streaming) {
-    if (!settings.showReasoning || !message.reasoning) return null;
-    const details = h("details", { class: "reasoning", open: streaming }, h("summary", { text: streaming && !message.content ? "Đang suy nghĩ…" : "Suy nghĩ" }), h("div", { class: "md", html: renderMarkdown(message.reasoning) }));
+    if (!settings.showReasoning || !message.reasoning) {
+      const hint = reasoningHint(message, { showReasoning: settings.showReasoning, streaming });
+      return hint ? h("p", { class: "note muted reasoning-hint", text: hint }) : null;
+    }
+    const automatic = automaticOpen({ streaming, expand: settings.expandReasoning });
+    const details = h("details", { class: "reasoning", open: reasoningOpen.isOpen(message.id, automatic) }, h("summary", { text: streaming && !message.content ? "Đang suy nghĩ…" : "Suy nghĩ" }), h("div", { class: "md", html: renderMarkdown(message.reasoning) }));
+    // Toggles the page causes match the automatic state and are dropped; only the user's choices stay.
+    details.addEventListener("toggle", () => reasoningOpen.record(message.id, details.open, automatic));
     return details;
+  }
+
+  /** One collapsible card per tool call: name, argument, state and summary; details stay plain text. */
+  function toolCard(record) {
+    const view = toolSummary(record);
+    const spec = toolSpec(record.name);
+    const details = h("details", { class: `tool-card tool-${view.tone}`, open: toolOpen.get(record.id) === true, dataset: { tool: record.id } },
+      h("summary", {},
+        icon(spec?.icon || "tool"),
+        h("span", { class: "tool-name", text: view.title }),
+        view.arguments ? h("span", { class: "tool-args", text: view.arguments, title: view.arguments }) : null,
+        h("span", { class: "tool-state", role: record.state === "running" ? "status" : null, text: view.state }),
+        view.summary ? h("span", { class: "tool-summary", text: view.summary }) : null),
+      h("div", { class: "tool-body" },
+        h("p", { class: "muted", text: [view.label, record.effect === "A" ? "lớp A (tạo tệp mới)" : "lớp R (chỉ đọc)", view.meta].filter(Boolean).join(" · ") }),
+        view.code ? h("p", { class: "tool-error-text", text: describe({ code: view.code }) }) : null,
+        view.rows.length ? h("dl", { class: "tool-rows" }, view.rows.map(([label, value]) => h("div", {}, h("dt", { text: label }), h("dd", { text: value })))) : null,
+        view.sources.length ? h("ol", { class: "tool-sources" }, view.sources.map((source) => h("li", {},
+          source.id ? h("span", { class: "source-id", text: `[${source.id}]` }) : null,
+          h("a", { href: source.url, target: "_blank", rel: "noopener noreferrer", text: source.title }),
+          h("small", { text: hostOf(source.url) })))) : null,
+        view.notes.map((note) => h("p", { class: "note muted", text: note }))));
+    details.addEventListener("toggle", () => toolOpen.set(record.id, details.open));
+    return details;
+  }
+
+  /** One chip per stored artifact with Tải về, Xem trước when the server can build one, and in the
+   * desktop app Mở bằng ứng dụng. */
+  function artifactChip(artifact) {
+    const kind = previewKind(artifact);
+    return h("div", { class: "artifact-chip", dataset: { artifact: artifact.id } },
+      icon(ARTIFACT_ICONS[kind] || "file"),
+      h("span", { class: "artifact-info" }, h("span", { class: "chip-name", text: artifact.name, title: artifact.name }), h("small", { text: formatBytes(artifact.size) })),
+      h("span", { class: "artifact-actions" },
+        h("button", { type: "button", class: "chip-action", dataset: { act: "download" }, "aria-label": `Tải về ${artifact.name}`, on: { click: () => handlers.onDownload?.(artifact) } }, icon("download"), h("span", { text: "Tải về" })),
+        kind ? h("button", { type: "button", class: "chip-action", dataset: { act: "preview" }, "aria-label": `Xem trước ${artifact.name}`, "aria-controls": "preview-panel", on: { click: (event) => handlers.onPreview?.(artifact, event.currentTarget) } }, icon("eye"), h("span", { text: "Xem trước" })) : null,
+        handlers.canOpen?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "open" }, "aria-label": `Mở ${artifact.name} bằng ứng dụng`, on: { click: (event) => handlers.onOpen?.(artifact, event.currentTarget) } }, icon("external"), h("span", { text: "Mở bằng ứng dụng" })) : null));
   }
 
   function assistantMessage(nodes, message, busy, streaming) {
@@ -158,8 +229,11 @@ export function createChatView(handlers) {
       : raw ? h("pre", { class: "raw answer", text: message.content })
         : h("div", { class: "md answer", html: message.content ? renderMarkdown(message.content) : "" });
     if (!raw && !editingThis) addCodeCopy(body, handlers.onCopy);
+    const tools = Array.isArray(message.tools) ? message.tools.filter(Boolean) : [];
+    const artifacts = Array.isArray(message.artifacts) ? message.artifacts.filter(Boolean) : [];
+    const toolRunning = tools.some((record) => record.state === "running");
     const notices = [];
-    if (streaming && !message.content && !message.reasoning) notices.push(h("p", { class: "pending", text: "Aevra đang xử lý…" }));
+    if (streaming && !message.content && !message.reasoning && !toolRunning) notices.push(h("p", { class: "pending", text: message.waiting || "Aevra đang xử lý…" }));
     if (message.status === "stopped") notices.push(h("div", { class: "message-note" }, h("p", { class: "note", text: "Đã dừng theo yêu cầu." }), retryButton(message, busy)));
     if (message.edited) notices.push(h("p", { class: "note muted", text: "Đã sửa tay." }));
     if (message.omitted) notices.push(h("p", { class: "note", text: `Model không nhận được ${message.omitted} tệp đính kèm (vượt ngân sách context hoặc kích thước).` }));
@@ -168,6 +242,8 @@ export function createChatView(handlers) {
     const info = settings.showStats && !streaming && message.status === "done" ? stats(message) : "";
     const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },
       speaker("Aevra"),
+      tools.length ? h("div", { class: "tool-cards" }, tools.map(toolCard)) : null,
+      artifacts.length ? h("div", { class: "artifact-chips", role: "group", "aria-label": "Tệp Aevra đã tạo" }, artifacts.map(artifactChip)) : null,
       reasoningBlock(message, streaming),
       body,
       notices,
@@ -175,6 +251,7 @@ export function createChatView(handlers) {
         navigator(nodes, message),
         streaming ? null : h("span", { class: "message-actions" },
           actionButton("copy", "Sao chép", () => handlers.onCopy(message.content), { disabled: !message.content }),
+          speakerButton(message),
           actionButton("refresh", "Tạo lại câu trả lời", () => handlers.onRegenerate(message.id), { disabled: busy }),
           actionButton("edit", "Sửa câu trả lời (không gửi lại)", () => openEditor(message, (text) => handlers.onEditAssistant(message.id, text), "Lưu"), { disabled: busy || !message.content }),
           actionButton("code", raw ? "Xem dạng Markdown" : "Xem dạng thô", () => { if (raw) rawViews.delete(message.id); else rawViews.add(message.id); handlers.onRerender(); }, { "aria-pressed": String(raw), disabled: !message.content }),
@@ -185,6 +262,21 @@ export function createChatView(handlers) {
     return article;
   }
 
+  function speakerButton(message) {
+    const voice = handlers.readAloud;
+    if (!voice?.available() || !message.content) return null;
+    const button = h("button", { type: "button", class: "icon-button small speaker-button", dataset: { act: "speaker", message: message.id }, on: { click: () => voice.toggle(message) } });
+    applySpeaker(button, voice.state(message.id));
+    return button;
+  }
+
+  /** Refresh read-aloud buttons in place so a reading update does not re-render the conversation. */
+  function updateSpeakers() {
+    const voice = handlers.readAloud;
+    if (!voice) return;
+    list.querySelectorAll('[data-act="speaker"]').forEach((button) => applySpeaker(button, voice.state(button.dataset.message)));
+  }
+
   function emptyState(conversation) {
     return h("div", { class: "empty-chat" },
       h("img", { src: "/aevra/brand/logo.svg", alt: "" }),
@@ -193,7 +285,9 @@ export function createChatView(handlers) {
       h("p", { class: "muted", text: `${settings.sendOnEnter ? "Enter để gửi · Shift+Enter xuống dòng" : `${MOD_KEY}+Enter để gửi · Enter xuống dòng`} · nút + để thêm tệp, skill hoặc system message.` }));
   }
 
-  function render({ conversation, nodes, path, streamingId, busy, reveal = false }) {
+  /** locked: the conversation belongs to another stack profile, so actions that change it are disabled like while busy. */
+  function render({ conversation, nodes, path, streamingId, busy, locked = false, reveal = false }) {
+    const blocked = busy || locked;
     streamingNodes = null;
     // An editor whose message was deleted from this conversation has nothing left to restore.
     if (editing && conversation && editing.convId === conversation.id && !nodes.has(editing.id)) editing = null;
@@ -213,15 +307,15 @@ export function createChatView(handlers) {
       return;
     }
     list.replaceChildren(...path.filter((message) => message.role !== "system").map((message) => (message.role === "user"
-      ? userMessage(nodes, message, busy)
-      : assistantMessage(nodes, message, busy, message.id === streamingId))));
+      ? userMessage(nodes, message, blocked)
+      : assistantMessage(nodes, message, blocked, message.id === streamingId))));
     scrollToBottom(reveal);
     if (focusKey) {
       const messages = [...list.querySelectorAll(".message")];
       const article = messages[focusKey.index] || messages.filter((item) => item.classList.contains(focusKey.role)).at(-1);
       const alias = FOCUS_ALIAS[focusKey.act];
       const exact = article?.querySelector(`[data-act="${focusKey.act}"]:not([disabled])`) || (alias ? article?.querySelector(`[data-act="${alias}"]:not([disabled])`) : null);
-      const target = exact || (busy ? null : article?.querySelector(".message-actions button:not([disabled])"));
+      const target = exact || (blocked ? null : article?.querySelector(".message-actions button:not([disabled])"));
       if (target) target.focus({ preventScroll: true });
       else {
         pendingFocus = focusKey;
@@ -269,5 +363,5 @@ export function createChatView(handlers) {
     if (!convId || editing?.convId === convId) editing = null;
   }
 
-  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit };
+  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit, updateSpeakers };
 }

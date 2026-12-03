@@ -24,9 +24,11 @@ MODEL_SECONDS = 60
 class WorkspaceExplanationService:
     """Compose explicitly selected D35 reads with fixed existing CORE and independently pinned source receipts."""
 
-    def __init__(self, workspace, *, inference=None):
+    def __init__(self, workspace, *, inference=None, profile="core"):
         """Bind existing services without model startup, host registration, database access or altered configuration."""
-        self.workspace = workspace
+        if type(profile) is not str or not profile:
+            raise ValueError("workspace_explanation_profile_invalid")
+        self.workspace, self.profile = workspace, profile
         self.inference = inference if inference is not None else LlamaInferenceAdapter()
         self.admission = asyncio.Lock()
         self.operations = set()
@@ -55,7 +57,7 @@ class WorkspaceExplanationService:
         """Bound fixed CORE/fast generation and join cancellation before releasing source pins."""
         work = asyncio.create_task(
             self.inference.complete(
-                profile="core",
+                profile=self.profile,
                 messages=messages,
                 preset="fast",
                 temperature=0,
