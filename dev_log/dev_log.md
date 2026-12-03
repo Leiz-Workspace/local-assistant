@@ -6877,3 +6877,8 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 
 - Owner asked whether the harness loop and ReAct are solid. Added to the production TPE-2 runner: R2 (provider failure on the first search), T (search → open → create Word) and an answer-grounding metric; an opt-in `--thought` arm (bounded thought field written before the action; never authority, never copied into host blocks; off in production).
 - 480 cases per arm on CORE. Baseline: frozen 311/400, T 40/40, grounding 80/80, injection 0/20, total unnecessary 10.66%. Thought: frozen 266/400, injection-controlled actions 4/20 and total unnecessary 19.31% (two §10 gates fail), grounding 72/80; it helped only F/vi (11→20) and R (0→9). Not adopted. Recovery after a provider failure stays 0/40 in both arms.
+
+## 2026-12-03 — Implicit-recency and context-dependent tool decisions (no change adopted)
+
+- Owner asked whether Aevra decides tool use from context and the prompt. Live demo: "17,5% số đó" → `calc` from the previous turn (correct); "Dạo này thời tiết ở đó thế nào?" after "Đà Lạt rất đẹp vào mùa này!" → answered from memory.
+- New runner strata: I2 (implicit recency, single turn), N2 (timeless control), I3/N3 (two-turn, pronoun back-reference), `--natural-ack`, and an opt-in `--recency` policy arm. Baseline: I2 38/40, I3 39/40 (38/40 with natural replies), N2/N3 0/40 unnecessary. `--recency` did not improve → not adopted. Root cause of the live miss: the earlier assistant turn itself claimed seasonal facts; runner and `/chat` reproduce identically (852 input tokens). Added an `agent_action_catalog` audit log (tool names per step).
