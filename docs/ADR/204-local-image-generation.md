@@ -131,3 +131,7 @@ Against the protocol in `docs/GENERATION_CANDIDATE_SCREENING.md` section 4:
 | 8. Rollback | documented above |
 
 Software tests use fake processes and fake PNGs only; they say nothing about image quality or resource use. The measurements in section 4.1 are separate, single-run observations on this host.
+
+## Amendment 2026-12-03: English prompts
+
+SD 1.5's CLIP text encoder only understands English; Vietnamese descriptions produced unrelated pictures on the live web UI. `/image` and `image.generate` now send any non-ASCII description to CORE once (`ProductInference.plan`, schema `{"prompt": string}`, 60 s) to rewrite it as a short English prompt, drop diacritics from place names and check that it is ASCII and at most 80 words. Any failure ends with `image_prompt_failed` (503); the raw text is never sent to the image model. ASCII requests skip the rewrite. The evidence shows the English prompt and tells the answer model not to write Markdown image links (the UI shows the artifact card).

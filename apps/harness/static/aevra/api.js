@@ -157,6 +157,7 @@ export const ERRORS = {
   image_safety_unavailable: "Bộ lọc an toàn của mô hình ảnh không sẵn sàng nên không tạo ảnh.",
   image_vram_insufficient: "GPU không đủ bộ nhớ để tạo ảnh lúc này; hãy thử lại sau.",
   image_memory_insufficient: "Máy chủ không đủ RAM trống để tạo ảnh lúc này; hãy đóng bớt ứng dụng rồi thử lại.",
+  image_prompt_failed: "Không chuyển được mô tả sang tiếng Anh cho mô hình ảnh; hãy thử lại hoặc viết mô tả bằng tiếng Anh.",
   agent_timeout: "Aevra làm quá thời gian cho phép của một lượt; hãy chia nhỏ yêu cầu rồi thử lại.",
   agent_budget_exhausted: "Aevra đã dùng hết số bước cho phép mà chưa xong; hãy nói rõ hơn hoặc chia nhỏ yêu cầu.",
   agent_repeat: "Aevra lặp lại cùng một thao tác nên đã dừng; hãy thử diễn đạt lại yêu cầu.",
