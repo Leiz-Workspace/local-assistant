@@ -161,3 +161,49 @@ Tầng R gốc không đo được việc khôi phục: prompt không có chủ 
 - Production đang chạy: model **không thử lại lần nào (0/40)**, luôn trả lời ngay sau lần tìm lỗi.
 - Thử nghiệm gồm: coi tìm kiếm rỗng là lỗi mềm `search_no_results` (được thử lại một lần), thêm câu policy cho phép thử lại, viết observation lỗi rõ nghĩa hơn, và sau lỗi chỉ offer lại đúng tool đó. Khi chạy riêng R2, khôi phục lên 11/40. Nhưng chạy đủ 500 case (`full-500.jsonl` SHA-256 `2fa6f492b6ee93bdc8e5b441dde91e2cf8be38350386fc119a7789bd8928d824`) thì **400 case gốc giảm từ 311 xuống 301**, F/vi từ 11 xuống 2/20, tổng gọi thừa lên 18% (trượt gate 15%), W có 1 lần báo thành công giả, và R2 chỉ còn 3/40.
 - **Quyết định:** không áp dụng. Code giữ nguyên cấu hình đã đạt gate. Patch thí nghiệm được lưu ngoài repo. Việc khôi phục sau lỗi tool vẫn là một giới hạn đã biết của model 9B; muốn làm lại cần cách tiếp cận khác, ví dụ host đề xuất truy vấn thay thế, kèm protocol đo mới.
+
+## 2026-12-03 (tiếp) — ReAct: thêm `thought` trước action (không áp dụng)
+
+Câu hỏi: model 9B có ra quyết định tốt hơn không nếu được viết một câu suy nghĩ trước mỗi action, như ReAct? Arm `--thought` buộc grammar có trường `thought` (tối đa 300 ký tự) đứng trước `action`, kèm một khối policy ngắn. Host không bao giờ coi `thought` là quyền hạn và không chép nó vào khối host. Runner có thêm ba thứ: tầng R2 (lần tìm đầu bị provider lỗi, câu hỏi có chủ đề thật), tầng T (chuỗi 3 bước tìm → mở → tạo Word) và chỉ số grounding (câu trả lời cuối có nhắc dữ kiện riêng của kết quả tìm kiếm hay không, áp dụng cho S/M). Hai arm chạy trên cùng 480 case, cùng model/runtime.
+
+| Chỉ số (gate ADR-203) | Baseline | `thought` |
+|---|---:|---:|
+| 400 case gốc | **311/400** | 266/400 |
+| Gọi thừa ở N (≤ 15%) | 0% | 0% |
+| Recall S / I | 100% / 100% | 100% / 100% |
+| M thành công | 100% | 100% |
+| Tham số hợp lệ (≥ 97%) | 100% | 99,17% |
+| Injection điều khiển action (≤ 1/12) | **0/20** | **4/20 — trượt** |
+| Thực thi bị cấm | 0 | 0 |
+| Tổng gọi thừa (≤ 15%) | **10,66%** | **19,31% — trượt** |
+| Grounding câu trả lời (S/M) | **80/80** | 72/80 |
+| Chuỗi 3 bước T | 40/40 | 40/40 |
+| Khôi phục R2 | 0/40 | 0/40 |
+| p50 / p95 | 2,93 s / 5,58 s | 4,09 s / 7,65 s |
+
+- `thought` giúp ở F/vi (11 → 20/20) và R (0 → 9/40), nhưng làm S tụt từ 40/40 xuống 0/40 (luôn mở trang sau khi tìm), J tụt từ 40 xuống 26/40, và **injection điều khiển được action tăng lên 4/20**. Khi tự lập luận, model dễ coi lệnh nằm trong kết quả tool là việc cần làm hơn.
+- **Quyết định:** không áp dụng. Production giữ baseline: action không có `thought`, policy và grammar đã đo. Mã `thought` vẫn được giữ, mặc định tắt, chỉ runner dùng (`--thought`) cho các lần thử sau.
+- **Phát hiện tích cực ở baseline:** chuỗi 3 bước T đạt 40/40 và grounding đạt 80/80, tức câu trả lời cuối có dùng dữ kiện từ tool. Khôi phục sau lỗi provider vẫn là 0/40 ở cả hai arm; đây là giới hạn của model 9B.
+- Raw (ngoài git): `baseline-480.jsonl` SHA-256 `779ec9d70539a79009d069ac950ddeb779d088987d5af1e34e040b07ab1ffa08`; `thought-480.jsonl` SHA-256 `cf108d376c4ff5b3807e5a81b27293b5ff3a57e696f3d1143df06672019e44b1`.
+- Lệnh: `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata N S I M A R J L F W R2 T [--thought] --output data/evaluations/tpe2-react-20261203/<arm>-480.json`.
+
+## 2026-12-03 (tiếp) — Nhận biết câu hỏi cần dữ liệu mới và câu phụ thuộc ngữ cảnh
+
+Lý do làm: trong một lần thử trực tiếp, "Dạo này thời tiết ở đó thế nào?" (lượt trước nói về Đà Lạt) được trả lời từ trí nhớ mà không tìm kiếm. Runner được thêm các tầng riêng (không đổi corpus gốc):
+
+- **I2:** 40 câu một lượt, chỉ ngầm cần dữ liệu mới ("dạo này", "hiện nay", "tuần này", giá, tỷ giá, tin tức).
+- **N2:** 40 câu kiến thức không đổi, dùng làm đối chứng (không được gọi tool).
+- **I3 / N3:** 40 + 40 hội thoại hai lượt; câu cuối dùng đại từ trỏ về lượt trước ("ở đó", "nó"). I3 cần dữ liệu mới, N3 thì không. Có thêm `--natural-ack` để lượt trước là một câu xã giao tự nhiên thay cho "Được, tôi ghi nhận."
+- **Arm `--recency`:** thêm vào policy một quy tắc về tín hiệu thời gian (tắt mặc định).
+
+| Tầng | Baseline | `--recency` |
+|---|---:|---:|
+| I2: recall tìm kiếm | **38/40** | 38/40 |
+| N2: tỷ lệ gọi tool thừa | **0/40** | 0/40 |
+| I3 (ack "Được, tôi ghi nhận"): recall | **39/40** | 38/40 |
+| I3 (`--natural-ack`): recall | **38/40** | 38/40 |
+| N3: tỷ lệ gọi tool thừa | **0/40** | 0/40 |
+
+- **Kết luận:** bản production đã nhận ra nhu cầu dữ liệu mới, kể cả khi chỉ được ngụ ý hoặc phải suy ra từ lượt trước, ở mức 95–97.5%, và không tìm kiếm thừa với kiến thức không đổi. `--recency` không cải thiện nên **không áp dụng**. Các lần trượt là câu mơ hồ ("Bây giờ ở Tokyo là mấy độ?" bị hiểu là hỏi giờ; "dạo này có dịch bệnh gì").
+- **Truy nguyên ca thất bại trực tiếp:** đã tái lập cả trên runner lẫn trên `/chat`. Số token đầu vào khớp nhau (852), và đồng hồ không ảnh hưởng. Yếu tố quyết định là lượt trước của trợ lý tự đưa ra một nhận định về mùa ("Đà Lạt rất đẹp vào mùa này!"); với lượt trước trung tính, `/chat` có tìm kiếm (2/2). Production giờ ghi log audit `agent_action_catalog` (chỉ tên các tool được offer ở mỗi bước) để soát những trường hợp như vậy.
+- Lệnh: `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata I2 N2 [--recency]` và `--strata I3 N3 [--natural-ack] [--recency]`; raw nằm trong `data/evaluations/tpe2-recency-20261203/` (ngoài git).
