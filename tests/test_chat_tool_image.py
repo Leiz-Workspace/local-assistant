@@ -511,7 +511,10 @@ def harness_app(tmp_path, monkeypatch, backend):
     if backend is not None:
         monkeypatch.setattr(
             "apps.harness.main.create_image_backend",
-            lambda: (backend, image_generation.ImageReadiness(True, "configured")),
+            lambda **options: (
+                backend,
+                image_generation.ImageReadiness(True, "configured"),
+            ),
         )
     inference = FixtureInference()
     app = compose(
@@ -699,3 +702,88 @@ async def test_failed_rewrite_never_falls_back_to_the_raw_text(tmp_path, planner
         503,
     )
     assert backend.calls == []
+
+
+# --- GPU lease shared with voice ------------------------------------------------------------
+
+
+class DeniedCoordinator:
+    """Stand in for a voice admission that holds the GPU and lends no image lease."""
+
+    def __init__(self):
+        self.tries = 0
+
+    def try_image_lease(self):
+        self.tries += 1
+        return None
+
+    def release_image_lease(self, lease):
+        raise AssertionError("no lease was lent")
+
+
+def coordinated_backend(tmp_path, spawn, memory):
+    """Build a real LocalImageBackend over a fake snapshot with a denying GPU coordinator."""
+    from tests.test_image_generation_backend import UV, make_model, manifest_path
+
+    model = make_model(tmp_path / "model")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "image_generation_worker.py").write_text("# fake worker\n")
+    (scripts / "image_generation_worker.py.lock").write_text("version = 1\n")
+    temp = tmp_path / "tmp"
+    temp.mkdir()
+    coordinator = DeniedCoordinator()
+
+    async def probe():
+        raise AssertionError("no probe without a GPU lease")
+
+    backend = image_generation.LocalImageBackend(
+        model_dir=model,
+        manifest=manifest_path(model),
+        worker=scripts / "image_generation_worker.py",
+        lock=scripts / "image_generation_worker.py.lock",
+        root=tmp_path,
+        environ={image_generation.FLAG: "1", "PATH": "/opt/fake/bin"},
+        which=lambda name, path=None: UV if name == "uv" else None,
+        gpu_probe=probe,
+        spawn=spawn,
+        temp_root=temp,
+        memory_probe=lambda: memory,
+        gpu_coordinator=coordinator,
+    )
+    return backend, coordinator
+
+
+@pytest.mark.asyncio
+async def test_image_runs_on_the_cpu_while_voice_holds_the_gpu(tmp_path, store):
+    """/image still makes the picture on the CPU when voice holds the GPU and RAM allows."""
+    from tests.test_image_generation_backend import FakeSpawner, success
+
+    spawn = FakeSpawner(success(device="cpu"))
+    backend, coordinator = coordinated_backend(
+        tmp_path, spawn, image_generation.MIN_AVAILABLE_MIB["cpu"]
+    )
+    outcome = await run(tools_for(backend=backend, store=store), "a red apple")
+    assert outcome.state == "done", outcome.code
+    assert coordinator.tries == 1 and spawn.calls[0][0][-1] == "cpu"
+    assert "thiết bị cpu" in outcome.evidence.decode()
+
+
+@pytest.mark.asyncio
+async def test_image_is_busy_when_voice_holds_the_gpu_and_ram_is_short(tmp_path, store):
+    """/image fails as image_busy (429) with nothing stored when neither GPU nor CPU is free."""
+    from tests.test_image_generation_backend import FakeSpawner, success
+
+    spawn = FakeSpawner(success())
+    backend, coordinator = coordinated_backend(
+        tmp_path, spawn, image_generation.MIN_AVAILABLE_MIB["cpu"] - 1
+    )
+    owner = uuid4()
+    outcome = await run(tools_for(backend=backend, store=store), "a red apple", owner)
+    assert (outcome.state, outcome.code, outcome.status) == (
+        "failed",
+        "image_busy",
+        429,
+    )
+    assert spawn.calls == [] and store.list(owner, "artifacts") == []
+    assert coordinator.tries == 1

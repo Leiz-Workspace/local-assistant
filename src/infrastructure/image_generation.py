@@ -6,6 +6,11 @@ and accepts only a small JSON receipt plus a PNG that matches the request. A tim
 cancellation kills the whole process group and waits for it to be reaped; the private temporary
 directory is always removed. The model directory is fixed by the host and never comes from a
 request. Logs carry codes, devices, sizes and durations only, never prompts.
+
+When voice is composed, an optional GPU coordinator (the voice residency admission) lends the job
+a short non-blocking GPU lease before the device is chosen: while it is held voice cannot reserve
+the GPU, and while voice holds the GPU the job runs on the CPU (or is refused as busy when RAM is
+short). The lease is returned on every exit path, after the worker has been reaped.
 """
 
 import asyncio
@@ -277,6 +282,28 @@ def kill_group(child):
             pass
 
 
+GROUP_EXIT_SECONDS = 5
+
+
+async def wait_group_gone(child, seconds=GROUP_EXIT_SECONDS):
+    """After a kill, wait (bounded) until no process of the worker's group is left.
+
+    uv runs the Python worker as its own child, and that grandchild holds the CUDA context;
+    reaping uv alone does not prove the GPU memory is free before the lease is returned.
+    """
+    if child is None:
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    while loop.time() < deadline:
+        try:
+            os.killpg(child.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        await asyncio.sleep(0.05)
+    LOGGER.warning("image_worker_group_still_alive")
+
+
 async def reap(child, work):
     """Wait for pipe work and the child itself after a kill, swallowing their own errors."""
     if work is not None:
@@ -419,6 +446,7 @@ class LocalImageBackend:
         temp_root=None,
         randbelow=secrets.randbelow,
         memory_probe=None,
+        gpu_coordinator=None,
     ):
         """Bind host-fixed paths and injectable process seams; nothing is started or loaded here."""
         self.model_dir, self.worker, self.lock_file = (
@@ -437,6 +465,9 @@ class LocalImageBackend:
         self.memory_probe = (
             memory_probe if memory_probe is not None else available_memory_mib
         )
+        # Optional object with try_image_lease() -> lease | None and release_image_lease(lease),
+        # shared with voice; None (voice disabled) keeps the probe-only device choice.
+        self.gpu_coordinator = gpu_coordinator
         self.admission = asyncio.Lock()
 
     def path(self):
@@ -490,6 +521,40 @@ class LocalImageBackend:
         finally:
             kill_group(child)
             await reap(child, work)
+
+    async def plan_device(self):
+        """Choose the device; with a coordinator, hold its GPU lease before probing for a GPU job.
+
+        Returns (plan, lease, gpu_denied). The lease is None when there is no coordinator, when
+        it refused (voice holds the GPU: CPU only, gpu_denied is True) or when the probe chose the
+        CPU anyway, in which case the lease is returned at once so voice is not blocked.
+        """
+        if self.gpu_coordinator is None:
+            return choose_device(await self.gpu_probe()), None, False
+        lease = self.gpu_coordinator.try_image_lease()
+        if lease is None:
+            LOGGER.info("image_gpu_lease_unavailable device=cpu")
+            return DevicePlan("cpu"), None, True
+        try:
+            plan = choose_device(await self.gpu_probe())
+        except BaseException:
+            self.release_lease(lease)
+            raise
+        if plan.device == "cpu":
+            self.release_lease(lease)
+            return plan, None, False
+        LOGGER.info("image_gpu_lease_acquired")
+        return plan, lease, False
+
+    def release_lease(self, lease):
+        """Return a held GPU lease to the coordinator; a coordinator failure is logged, not raised."""
+        if lease is None:
+            return
+        try:
+            self.gpu_coordinator.release_image_lease(lease)
+            LOGGER.info("image_gpu_lease_released")
+        except Exception:
+            LOGGER.error("image_gpu_lease_release_failed")
 
     def child_env(self, plan, workdir):
         """Build the worker's minimal environment: offline, frozen, no proxies or credentials."""
@@ -576,6 +641,64 @@ class LocalImageBackend:
         finally:
             kill_group(child)
             await reap(child, work)
+            # Shielded like the other joins so repeated cancellation cannot skip it.
+            await join_task(asyncio.ensure_future(wait_group_gone(child)))
+
+    async def run_job(self, command, request, plan, gpu_denied):
+        """Check RAM for the chosen device, run the worker and verify its PNG; return its parts."""
+        available = self.memory_probe()
+        if available is None or available < MIN_AVAILABLE_MIB[plan.device]:
+            LOGGER.warning(
+                "image_generation_refused reason=%s device=%s available_mib=%s",
+                "gpu_busy" if gpu_denied else "memory",
+                plan.device,
+                available,
+            )
+            raise GenerationError(
+                "image_busy" if gpu_denied else "image_memory_insufficient"
+            )
+        seed = request.seed if request.seed is not None else self.randbelow(2**32)
+        body = self.request_body(request, plan, seed)
+        encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        code = "image_worker_failed"
+        LOGGER.info(
+            "image_generation_started device=%s gpu=%s free_mib=%s width=%d height=%d steps=%d",
+            plan.device,
+            plan.gpu_index,
+            plan.free_mib,
+            request.width,
+            request.height,
+            body["steps"],
+        )
+        workdir = tempfile.mkdtemp(prefix="aevra-image-", dir=self.temp_root)
+        try:
+            os.chmod(workdir, 0o700)
+            output = Path(workdir) / "image.png"
+            stdout, returncode = await self.run_worker(
+                command, plan, output, encoded, workdir
+            )
+            receipt = parse_receipt(stdout, returncode, request, plan.device)
+            content = await asyncio.to_thread(
+                load_output, output, request.width, request.height
+            )
+            code = "ok"
+        except GenerationError as error:
+            code = error.code
+            raise
+        except asyncio.CancelledError:
+            code = "cancelled"
+            raise
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+            LOGGER.info(
+                "image_generation_finished code=%s device=%s ms=%d",
+                code,
+                plan.device,
+                int((loop.time() - started) * 1000),
+            )
+        return content, body, seed, receipt
 
     async def generate(self, request: GenerationRequest) -> GeneratedMedia:
         """Generate one verified PNG or raise a finite GenerationError; cancellation kills the worker."""
@@ -593,56 +716,14 @@ class LocalImageBackend:
                 LOGGER.warning("image_generation_refused reason=%s", readiness.reason)
                 raise GenerationError("image_unavailable")
             command = self.uv()
-            plan = choose_device(await self.gpu_probe())
-            available = self.memory_probe()
-            if available is None or available < MIN_AVAILABLE_MIB[plan.device]:
-                LOGGER.warning(
-                    "image_generation_refused reason=memory device=%s available_mib=%s",
-                    plan.device,
-                    available,
-                )
-                raise GenerationError("image_memory_insufficient")
-            seed = request.seed if request.seed is not None else self.randbelow(2**32)
-            body = self.request_body(request, plan, seed)
-            encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            loop = asyncio.get_running_loop()
-            started = loop.time()
-            code = "image_worker_failed"
-            LOGGER.info(
-                "image_generation_started device=%s gpu=%s free_mib=%s width=%d height=%d steps=%d",
-                plan.device,
-                plan.gpu_index,
-                plan.free_mib,
-                request.width,
-                request.height,
-                body["steps"],
-            )
-            workdir = tempfile.mkdtemp(prefix="aevra-image-", dir=self.temp_root)
+            plan, lease, gpu_denied = await self.plan_device()
             try:
-                os.chmod(workdir, 0o700)
-                output = Path(workdir) / "image.png"
-                stdout, returncode = await self.run_worker(
-                    command, plan, output, encoded, workdir
+                content, body, seed, receipt = await self.run_job(
+                    command, request, plan, gpu_denied
                 )
-                receipt = parse_receipt(stdout, returncode, request, plan.device)
-                content = await asyncio.to_thread(
-                    load_output, output, request.width, request.height
-                )
-                code = "ok"
-            except GenerationError as error:
-                code = error.code
-                raise
-            except asyncio.CancelledError:
-                code = "cancelled"
-                raise
             finally:
-                shutil.rmtree(workdir, ignore_errors=True)
-                LOGGER.info(
-                    "image_generation_finished code=%s device=%s ms=%d",
-                    code,
-                    plan.device,
-                    int((loop.time() - started) * 1000),
-                )
+                # After run_job returns or raises the worker group is already killed and reaped.
+                self.release_lease(lease)
         return GeneratedMedia(
             content,
             "image/png",
