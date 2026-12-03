@@ -1108,3 +1108,191 @@ def test_an_expired_agent_turn_reports_agent_timeout(
         )
     assert response.status_code == 504, response.text
     assert response.json()["detail"]["code"] == "agent_timeout"
+
+
+# --- live O2 frames on /chat/stream ------------------------------------------------------------
+
+
+class GatedBackend(FakeBackend):
+    """A fake image backend that waits on a gate, as a 15-20 s job would, and records cancellation."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.started, self.gate = asyncio.Event(), asyncio.Event()
+        self.cancelled = self.finished = False
+
+    async def generate(self, request):
+        self.started.set()
+        try:
+            await self.gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        finally:
+            self.finished = True
+        return await super().generate(request)
+
+
+def stream_scope(auth_settings):
+    """A raw ASGI scope for one bearer /chat/stream request."""
+    path = PREFIX + "/chat/stream"
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"127.0.0.1:7090"),
+            (b"authorization", bearer(auth_settings)["Authorization"].encode()),
+            (b"content-type", b"application/json"),
+        ],
+        "client": ("127.0.0.1", 49001),
+        "server": ("127.0.0.1", 7090),
+    }
+
+
+def start_stream(app, auth_settings, text):
+    """Start one streamed turn; return the task, the sent body text so far, and a disconnect event."""
+    body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode()
+    disconnect, sent, delivered = asyncio.Event(), [], False
+
+    async def receive():
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            sent.append(message.get("body", b"").decode())
+
+    task = asyncio.create_task(app(stream_scope(auth_settings), receive, send))
+    return task, sent, disconnect
+
+
+async def settle():
+    """Let queued frames reach the ASGI send callable."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_stream_sends_each_agent_step_while_the_image_is_drawn(
+    auth_settings, tmp_path, monkeypatch
+):
+    """tool_call (with call_id) reaches the client before the image finishes; the rest follows."""
+    backend = GatedBackend()
+    client, _ = agent_client(
+        tmp_path,
+        monkeypatch,
+        [call("image.generate", {"prompt": "a red fox"}), answer("Ảnh đây.")],
+        backend=backend,
+    )
+    app = client.app
+    async with app.router.lifespan_context(app):
+        task, sent, _ = start_stream(app, auth_settings, "Vẽ một con cáo")
+        await asyncio.wait_for(backend.started.wait(), 5)
+        await settle()
+        live = frames("".join(sent))
+        assert [kind for kind, _ in live] == ["tool_call", "plan.update"]
+        tool_call = json.loads(live[0][1])
+        assert tool_call == {
+            "call_id": "0",
+            "index": 0,
+            "tool": "image.generate",
+            "effect": "A",
+            "approval": "none",
+        }
+        assert json.loads(live[1][1])["state"] == "running"
+        backend.gate.set()
+        await asyncio.wait_for(task, 5)
+    events = frames("".join(sent))
+    kinds = [kind for kind, _ in events if kind != "plan.update"]
+    assert kinds == ["tool_call", "tool_result", "artifact", "message", "message"]
+    result = json.loads(next(data for kind, data in events if kind == "tool_result"))
+    artifact = json.loads(next(data for kind, data in events if kind == "artifact"))
+    assert result["call_id"] == artifact["call_id"] == tool_call["call_id"]
+    assert artifact["media_type"] == "image/png"
+    # No frame carries the prompt the model wrote or any observation text.
+    assert "a red fox" not in "".join(sent)
+    assert events[-1] == ("message", "[DONE]")
+
+
+@pytest.mark.asyncio
+async def test_disconnect_during_an_agent_step_cancels_and_joins_the_loop(
+    auth_settings, tmp_path, monkeypatch, caplog
+):
+    """A client leaving mid-image cancels the tool, frees admission and stores nothing."""
+    import logging
+
+    backend = GatedBackend()
+    client, _ = agent_client(
+        tmp_path,
+        monkeypatch,
+        [call("image.generate", {"prompt": "a red fox"}), answer("Ảnh đây.")],
+        backend=backend,
+    )
+    app = client.app
+    async with app.router.lifespan_context(app):
+        with caplog.at_level(logging.INFO):
+            task, sent, disconnect = start_stream(app, auth_settings, "Vẽ một con cáo")
+            await asyncio.wait_for(backend.started.wait(), 5)
+            assert app.state.product_harness.admission.locked()
+            disconnect.set()
+            await asyncio.wait_for(task, 5)
+        # The loop task was joined before the response returned.
+        assert backend.cancelled and backend.finished
+        assert not app.state.product_harness.admission.locked()
+        owned = app.state.artifact_store.list(
+            auth_settings["principals"][0], "artifacts"
+        )
+    assert owned == []
+    kinds = [kind for kind, _ in frames("".join(sent))]
+    assert "error" not in kinds and "artifact" not in kinds
+    assert "product_chat_stream_cancelled" in caplog.text
+
+
+def test_stream_keeps_completed_steps_then_sends_one_agent_error(
+    auth_settings, tmp_path, monkeypatch
+):
+    """A loop failing after a stored image shows the step and file, then exactly one error frame."""
+    client, _ = agent_client(
+        tmp_path,
+        monkeypatch,
+        [call("image.generate", {"prompt": "a red fox"}), {"bad": True}],
+        backend=FakeBackend(),
+    )
+    with client:
+        response = client.post(
+            PREFIX + "/chat/stream",
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Vẽ một con cáo"}]},
+        )
+    events = frames(response.text)
+    kinds = [kind for kind, _ in events if kind != "plan.update"]
+    assert kinds == ["tool_call", "tool_result", "artifact", "error"]
+    assert json.loads(events[-1][1])["code"] == "agent_invalid_action"
+    assert "[DONE]" not in response.text
+
+
+def test_stream_agent_failure_before_any_step_is_one_error_frame(
+    auth_settings, tmp_path, monkeypatch
+):
+    """An invalid first action ends the stream with only the mapped agent error."""
+    client, _ = agent_client(tmp_path, monkeypatch, [{"bad": True}], documents=False)
+    with client:
+        response = client.post(
+            PREFIX + "/chat/stream",
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Chào"}]},
+        )
+    events = frames(response.text)
+    assert [kind for kind, _ in events] == ["error"]
+    assert json.loads(events[0][1])["code"] == "agent_invalid_action"

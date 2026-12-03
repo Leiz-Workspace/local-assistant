@@ -1007,6 +1007,18 @@ def agent_seconds(service):
     )
 
 
+def agent_call(payload):
+    """Return the closed client record of an O2 tool call: no arguments, prompts or results."""
+    index = payload.get("index")
+    return {
+        "call_id": str(index),
+        "index": index,
+        "tool": payload.get("tool"),
+        "effect": payload.get("effect"),
+        "approval": payload.get("approval", "none"),
+    }
+
+
 async def run_agent(
     body, owner, service, options, *, request=None, installed=None, on_event=None
 ):
@@ -1084,6 +1096,9 @@ async def run_agent(
         if isinstance(payload, ToolObservation):
             # Clients get the closed result record; the observation text stays host-side.
             payload = payload.public()
+        elif kind == "tool_call":
+            # The step's call_id matches its tool_result and artifact frames (ADR-203 §8).
+            payload = agent_call(payload)
         await on_event(kind, payload)
         if kind in {"tool_call", "tool_result"}:
             index = payload.get("index", payload.get("call_id", 0))
@@ -1322,6 +1337,8 @@ AGENT_STREAM_CODES = frozenset(
         "agent_policy_denied",
         "agent_cancelled",
         "approval_required",
+        "agent_unavailable",
+        "tools_not_authorized_for_profile",
     }
 )
 
@@ -1370,6 +1387,62 @@ def stream_error_code(error, policy, started=False):
     return "inference_unavailable"
 
 
+# Marks the end of the O2 event queue; the loop task has finished when it arrives.
+AGENT_EVENTS_END = object()
+
+
+async def agent_frames(body, owner, service, turn, request, installed):
+    """Yield each closed O2 event as an SSE frame as soon as the loop emits it, then the answer.
+
+    The loop runs in its own task and hands frames to this generator through a queue, so a
+    15-20 s image or a multi-step search shows its steps while they run. The queue is unbounded
+    but small: the loop emits a fixed handful of frames per step and runs at most eight steps.
+    Frames keep the loop's order (ADR-203 §8). A loop failure is raised after every frame it
+    emitted; closing or cancelling this generator cancels the loop and joins it before returning.
+    """
+    queue = asyncio.Queue()
+
+    async def forward(kind, payload):
+        """Encode one closed event; never blocks the loop."""
+        queue.put_nowait(chat_tools.sse(payload, event=kind))
+
+    task = asyncio.create_task(
+        run_agent(
+            body,
+            owner,
+            service,
+            turn,
+            request=request,
+            installed=installed,
+            on_event=forward,
+        )
+    )
+    # Scheduled after the task ends, so every frame it queued is read before this marker.
+    task.add_done_callback(lambda _: queue.put_nowait(AGENT_EVENTS_END))
+    try:
+        while (frame := await queue.get()) is not AGENT_EVENTS_END:
+            yield frame
+        agent = task.result()
+        yield chat_tools.sse({"choices": [{"delta": {"content": agent.answer}}]})
+        LOGGER.info(
+            "product_chat_stream_completed owner_id=%s attachments=%d skill=%s agent_steps=%d",
+            owner,
+            len(body.attachments),
+            installed is not None,
+            len(agent.steps),
+        )
+        yield b"data: [DONE]\n\n"
+    finally:
+        if not task.done():
+            task.cancel()
+            # Join the loop (and its in-flight tool) even while this generator is being cancelled.
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait({task})
+        if not task.cancelled():
+            # Mark a failure as retrieved; when it matters it was already raised above.
+            task.exception()
+
+
 @router.post("/chat/stream")
 async def chat_stream(body: ChatInput, request: Request):
     """Stream one chat turn with the /chat options; [DONE] only after a verified complete answer."""
@@ -1387,6 +1460,8 @@ async def chat_stream(body: ChatInput, request: Request):
         whether a tool or an answer holds the slot). A /tool turn then gets ``event: tool``
         frames (running, then done or failed), ``event: artifact`` for anything the tool
         stored, and only then the model stream; a failed tool ends with the closed error event.
+        An O2 turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
+        frame while the loop runs (``agent_frames``), then the answer and [DONE].
         """
         acquired = started = False
         try:
@@ -1418,33 +1493,13 @@ async def chat_stream(body: ChatInput, request: Request):
                 turn = with_tool_evidence(turn, outcome)
             authorize_skill(service, owner, body, installed)
             if call is None and agent_mode(service) != "off":
-                frames = []
-
-                async def collect(kind, payload):
-                    frames.append(chat_tools.sse(payload, event=kind))
-
-                try:
-                    agent = await run_agent(
-                        body,
-                        owner,
-                        service,
-                        turn,
-                        request=request,
-                        installed=installed,
-                        on_event=collect,
-                    )
-                except Exception:
-                    # Steps that already ran, and any file they stored, stay visible before
-                    # the closed error event; cancellation is not caught here.
-                    for frame in frames:
+                # Each step's frames reach the client as the loop closes them; a loop failure
+                # propagates after them to the single error frame below.
+                async with contextlib.aclosing(
+                    agent_frames(body, owner, service, turn, request, installed)
+                ) as frames:
+                    async for frame in frames:
                         yield frame
-                    raise
-                for frame in frames:
-                    yield frame
-                yield chat_tools.sse(
-                    {"choices": [{"delta": {"content": agent.answer}}]}
-                )
-                yield b"data: [DONE]\n\n"
                 return
             async with contextlib.aclosing(
                 service.inference.stream(messages, product=True, **turn)
