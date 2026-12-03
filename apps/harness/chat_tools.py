@@ -156,6 +156,7 @@ STATUS = {
     "image_safety_unavailable": 503,
     "image_vram_insufficient": 503,
     "image_memory_insufficient": 503,
+    "image_prompt_failed": 503,
     "image_worker_failed": 502,
     "image_timeout": 504,
     "image_output_invalid": 502,

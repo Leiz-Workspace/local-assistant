@@ -95,14 +95,32 @@ def store(tmp_path):
     opened.close()
 
 
-def tools_for(*, backend=None, store=None):
-    """Build ChatTools over a minimal app state."""
+class EnglishPlanner:
+    """Fake CORE prompt rewriter: records the request and returns a fixed English prompt."""
+
+    def __init__(
+        self, reply='{"prompt": "a calm lake at sunrise, watercolor"}', error=None
+    ):
+        self.reply, self.error, self.calls = reply, error, []
+
+    async def plan(self, messages, *, schema, evidence=(), now=None, **options):
+        self.calls.append(dict(messages=messages, schema=schema))
+        if self.error is not None:
+            raise self.error
+        return self.reply, {}
+
+
+def tools_for(*, backend=None, store=None, planner=None):
+    """Build ChatTools over a minimal app state with a fake prompt rewriter."""
     app = SimpleNamespace(
         state=SimpleNamespace(
             artifact_store=store,
             web_search_service=None,
             index_service=None,
             image_backend=backend,
+            product_harness=SimpleNamespace(
+                inference=planner if planner is not None else EnglishPlanner()
+            ),
         )
     )
     return ChatTools(app)
@@ -228,7 +246,11 @@ async def test_image_stores_a_png_artifact_for_the_owner(store, caplog):
     assert outcome.state == "done", outcome.code
     request = backend.calls[0]
     assert request.kind == "image" and (request.width, request.height) == (512, 512)
-    assert request.prompt == " ".join(argument.split()) and request.seed is None
+    # The Vietnamese description is rewritten into an English prompt for SD 1.5; the raw
+    # text reaches CORE only as data inside the rewrite request.
+    assert (
+        request.prompt == "a calm lake at sunrise, watercolor" and request.seed is None
+    )
     [row] = outcome.artifacts
     assert row["name"].startswith("anh-con-meo-private-prompt") and row[
         "name"
@@ -539,7 +561,9 @@ def test_image_turn_stores_an_artifact_for_the_authenticated_owner(
             PREFIX + "/chat/stream",
             headers=bearer(auth_settings),
             json={
-                "messages": [{"role": "user", "content": f"/image con mèo {victim}"}]
+                "messages": [
+                    {"role": "user", "content": f"/image a sleeping cat {victim}"}
+                ]
             },
         )
         store = client.app.state.artifact_store
@@ -551,7 +575,7 @@ def test_image_turn_stores_an_artifact_for_the_authenticated_owner(
     assert tool["name"] == "image" and tool["state"] == "done"
     artifact = [json.loads(data) for kind, data in events if kind == "artifact"]
     assert [row["id"] for row in artifact] == [owned[0]["id"]]
-    assert owned[0]["name"].startswith("anh-con-meo") and foreign == []
+    assert owned[0]["name"].startswith("anh-a-sleeping-cat") and foreign == []
     # The tool called the backend directly while the chat turn held the CORE admission.
     assert backend.held == [True]
     evidence = inference.calls[-1][1]["evidence"][0].decode()
@@ -616,3 +640,62 @@ def test_cli_image_command_builds_the_web_line_and_waits_long_enough():
     assert cli_tools.chat_seconds("/image x\ny") == cli_tools.request_seconds("image")
     with pytest.raises(SystemExit):
         cli.parser().parse_args(["image"])
+
+
+@pytest.mark.asyncio
+async def test_english_request_is_sent_as_written_without_a_rewrite(tmp_path):
+    """ASCII text skips the CORE rewrite entirely."""
+    planner = EnglishPlanner()
+    backend = FakeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(
+        tools_for(backend=backend, store=store, planner=planner), "a red bicycle"
+    )
+    assert outcome.state == "done"
+    assert planner.calls == []
+    assert backend.calls[-1].prompt == "a red bicycle"
+
+
+@pytest.mark.asyncio
+async def test_vietnamese_request_is_rewritten_and_diacritics_are_dropped(tmp_path):
+    planner = EnglishPlanner(
+        '{"prompt": "rice terraces of Mù Cang Chải, golden harvest"}'
+    )
+    backend = FakeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(
+        tools_for(backend=backend, store=store, planner=planner),
+        "Vẽ ruộng bậc thang Mù Cang Chải mùa lúa chín",
+    )
+    assert outcome.state == "done"
+    (call,) = planner.calls
+    assert call["schema"] == image_tool.PROMPT_SCHEMA
+    assert "Mù Cang Chải" in call["messages"][-1]["content"]
+    assert backend.calls[-1].prompt == "rice terraces of Mu Cang Chai, golden harvest"
+    assert outcome.result["name"].startswith("anh-ve-ruong-bac-thang")
+    assert "rice terraces of Mu Cang Chai" in outcome.evidence.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "planner",
+    [
+        EnglishPlanner(error=RuntimeError("down")),
+        EnglishPlanner("not json"),
+        EnglishPlanner('{"prompt": 3}'),
+        EnglishPlanner('{"prompt": "一只猫"}'),
+        EnglishPlanner('{"prompt": "' + "cat " * 120 + '"}'),
+    ],
+)
+async def test_failed_rewrite_never_falls_back_to_the_raw_text(tmp_path, planner):
+    backend = FakeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(
+        tools_for(backend=backend, store=store, planner=planner), "con mèo đang ngủ"
+    )
+    assert (outcome.state, outcome.code, outcome.status) == (
+        "failed",
+        "image_prompt_failed",
+        503,
+    )
+    assert backend.calls == []

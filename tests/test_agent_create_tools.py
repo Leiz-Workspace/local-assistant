@@ -690,7 +690,7 @@ async def test_image_step_under_held_admission_never_waits_for_it(tmp_path):
     registry = ToolRegistry(ChatTools(app), owner, creation=ALL_ON)
     assert "image.generate" in [item["name"] for item in registry.catalog()]
     inference = Scripted(
-        [call("image.generate", {"prompt": "con mèo"}), answer("Đã tạo ảnh.")]
+        [call("image.generate", {"prompt": "a sleeping cat"}), answer("Đã tạo ảnh.")]
     )
     try:
         async with admission:
@@ -902,7 +902,7 @@ def test_stream_emits_artifact_frames_for_an_agent_created_image(
         tmp_path,
         monkeypatch,
         [
-            call("image.generate", {"prompt": "hồ Ba Bể\nlúc bình minh"}),
+            call("image.generate", {"prompt": "Ba Be Lake\nat sunrise"}),
             answer("Ảnh đã được tạo."),
         ],
         backend=backend,
@@ -943,7 +943,7 @@ def test_stream_emits_artifact_frames_for_an_agent_created_image(
     updates = [json.loads(data) for kind, data in events if kind == "plan.update"]
     assert [item["state"] for item in updates] == ["running", "completed"]
     assert events[-1] == ("message", "[DONE]")
-    assert backend.calls[0].prompt == "hồ Ba Bể lúc bình minh"
+    assert backend.calls[0].prompt == "Ba Be Lake at sunrise"
     assert backend.held == [True]
 
 
@@ -956,7 +956,7 @@ def test_failed_agent_image_is_never_reported_as_created(
         tmp_path,
         monkeypatch,
         [
-            call("image.generate", {"prompt": "con mèo"}),
+            call("image.generate", {"prompt": "a sleeping cat"}),
             answer("Chưa tạo được ảnh."),
             call("image.generate", {"prompt": "con mèo"}),
             answer("Chưa tạo được ảnh."),
