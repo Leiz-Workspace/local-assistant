@@ -20,11 +20,13 @@ logger = logging.getLogger(__name__)
 class MemoryExtractor:
     """Select at most one literal user-message quote under current consent and tracked response-lifetime ownership."""
 
-    def __init__(self, journal, *, inference=None, model_timeout=60):
+    def __init__(self, journal, *, inference=None, model_timeout=60, profile="core"):
         """Bind the existing journal/CORE adapter with one nonqueued selection and a bounded model deadline."""
         if type(model_timeout) not in (int, float) or not 0 < model_timeout <= 60:
             raise ValueError("memory_model_timeout_invalid")
-        self.journal = journal
+        if type(profile) is not str or not profile:
+            raise ValueError("memory_profile_invalid")
+        self.journal, self.profile = journal, profile
         self.inference = inference or LlamaInferenceAdapter()
         self.model_timeout = model_timeout
         self.admission = asyncio.Lock()
@@ -36,7 +38,7 @@ class MemoryExtractor:
         try:
             result = await joined_memory_work(
                 self.inference.complete(
-                    profile="core",
+                    profile=self.profile,
                     messages=selection_messages(kind, source),
                     preset="fast",
                     temperature=0,

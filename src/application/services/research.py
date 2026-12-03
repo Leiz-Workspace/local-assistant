@@ -35,15 +35,27 @@ def cancelled():
 class ResearchService:
     """Retain nonqueued owner-bound plan/search admission until all owned backend cleanup has actually completed."""
 
-    def __init__(self, *, provider_id, provider, inference, expected_model, quota=None):
+    def __init__(
+        self,
+        *,
+        provider_id,
+        provider,
+        inference,
+        expected_model,
+        quota=None,
+        profile="core",
+    ):
         """Bind trusted inert dependencies and server-owned quota without an endpoint, credential, model startup or source fetch."""
         if (
             type(provider_id) is not str
             or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", provider_id) is None
             or type(expected_model) is not str
             or not 1 <= len(expected_model) <= 128
+            or type(profile) is not str
+            or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", profile) is None
         ):
             raise ResearchError("research_invalid")
+        self.profile = profile
         self.provider_id, self.provider, self.inference, self.expected_model = (
             provider_id,
             provider,
@@ -77,7 +89,7 @@ class ResearchService:
                 try:
                     async with asyncio.timeout(MODEL_SECONDS) as model_deadline:
                         completion = await self.inference.complete(
-                            profile="core",
+                            profile=self.profile,
                             messages=plan_messages(goal),
                             preset="fast",
                             temperature=0,

@@ -463,3 +463,51 @@ def test_grammar_integer_eligibility_matches_existing_literal_publication_policy
 ):
     """Preserve signed token, identifier, decimal and range boundaries without selecting a gold answer."""
     assert whole_integers(text) == expected
+
+
+def bound_adapter(transport, **changes):
+    """Build the frozen D81 contract with one recording transport and optional overrides."""
+    options = dict(
+        request="Extract color and count as primitive values.",
+        fields=(("color", "string", "doc"), ("count", "integer", "code")),
+        source_modes=dict(doc="sentences", code="lines"),
+        model_id="qwen3.5-9b-core",
+        facts_key="facts",
+        schema_enabled=True,
+        literal_strings=True,
+        transport=transport,
+    )
+    options.update(changes)
+    return StructuredExcerptAdapter(**options)
+
+
+@pytest.mark.asyncio
+async def test_non_core_active_profile_is_503_without_any_http_call():
+    """ADR-201: the core-only extract adapter fails closed under another deployment profile."""
+    _, messages, _, _ = setup(literal_strings=True)
+    sent = []
+
+    def handler(request):
+        """Record any request; none may happen."""
+        sent.append(request.url.path)
+        return httpx.Response(500)
+
+    port = bound_adapter(httpx.MockTransport(handler), active_profile="unrestricted")
+    with pytest.raises(InferenceFailure) as error:
+        await port.complete(**arguments(messages))
+    assert error.value.code == "structured_model_unavailable"
+    assert error.value.status_code == 503
+    assert sent == [] and port.provenance is None
+    assert port.last_error == "model_unavailable"
+    # The request scope stays literal core: asking for unrestricted is a scope error, not a route.
+    second = bound_adapter(httpx.MockTransport(handler))
+    with pytest.raises(InferenceFailure) as error:
+        await second.complete(**arguments(messages, profile="unrestricted"))
+    assert error.value.code == "structured_invalid_request" and sent == []
+
+
+@pytest.mark.parametrize("value", [None, 1, b"core"])
+def test_active_profile_must_be_a_string(value):
+    """A non-string active profile is a host contract error."""
+    with pytest.raises(ValueError, match="structured_host_contract"):
+        bound_adapter(None, active_profile=value)

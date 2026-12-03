@@ -49,6 +49,34 @@ export function newId() {
   return crypto.randomUUID();
 }
 
+/*
+ * Both stacks serve the web on the same origin, so this database is shared between profiles (ADR-201).
+ * New conversations carry the profile of the stack that created them; one from another profile opens
+ * read-only and can only be forked into the active profile.
+ */
+export const LEGACY_PROFILE = "core";
+const PROFILE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+export function validProfile(value) {
+  return typeof value === "string" && PROFILE.test(value);
+}
+
+/** The profile a conversation belongs to; conversations stored before profiles existed were all core. */
+export function conversationProfile(conversation) {
+  return validProfile(conversation?.profile) ? conversation.profile : LEGACY_PROFILE;
+}
+
+/**
+ * Whether a conversation may be written under the active stack profile: null when it may, or
+ * { owner, active } when it belongs to another profile. An unknown active profile locks nothing here;
+ * callers that write must first make sure the active profile is known.
+ */
+export function profileLock(conversation, active) {
+  if (!conversation || !validProfile(active)) return null;
+  const owner = conversationProfile(conversation);
+  return owner === active ? null : { owner, active };
+}
+
 export async function listConversations() {
   const db = await open();
   const rows = db ? await result(db.transaction("conversations").objectStore("conversations").getAll()) : [...memory.conversations.values()];
@@ -205,6 +233,7 @@ function validConversation(source) {
     && source.messages.every((message) => validMessage(message, source.id)) && acyclic(source.messages)
     && (source.title === undefined || isText(source.title, 500)) && (source.preset === undefined || PRESETS.has(source.preset))
     && (source.systemPrompt === undefined || isText(source.systemPrompt, 8000))
+    && (source.profile === undefined || validProfile(source.profile))
     && (source.createdAt === undefined || isTime(source.createdAt)) && (source.updatedAt === undefined || isTime(source.updatedAt));
 }
 
@@ -262,7 +291,7 @@ export async function importConversations(data) {
     }));
     records.push(...messages);
     // Only known fields are kept; anything else in the file is ignored.
-    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || "fast", systemPrompt: source.systemPrompt || "" });
+    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || "fast", systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}) });
   }
   try {
     await writeAll(conversations, records);

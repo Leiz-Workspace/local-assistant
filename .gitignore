@@ -20,3 +20,8 @@ __pycache__/
 # Secrets
 .env
 secrets/
+
+# Aevra stack env files hold owner paths or secrets; only the templates are tracked (ADR-201 S7).
+stacks/**/.env
+stacks/**/*.env
+!stacks/*.env.example

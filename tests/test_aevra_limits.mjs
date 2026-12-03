@@ -1,14 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DOCUMENT_EXTENSIONS,
   MAX_ATTACHMENTS_TOTAL,
   MAX_ATTACHMENT_BYTES,
+  MAX_DOCUMENT_UPLOAD_BYTES,
   MAX_INLINE_PASTE_BYTES,
   PASTE_FILE_NAME,
   classifyOmitted,
+  documentAllowed,
+  documentBadges,
+  documentKind,
   evidenceBytes,
+  isDocumentFile,
   parsePasteThreshold,
   pastePlacement,
+  pastedImageName,
+  safeUploadName,
 } from "../apps/harness/static/aevra/limits.js";
 
 function file(name, length) {
@@ -89,4 +97,64 @@ test("accepts an explicit zero and clamps large values", () => {
   assert.equal(parsePasteThreshold("0", 2500), 0);
   assert.equal(parsePasteThreshold(" 3000 ", 2500), 3000);
   assert.equal(parsePasteThreshold("150000", 2500), 100000);
+});
+
+test("document limits mirror the extraction route", () => {
+  assert.equal(MAX_DOCUMENT_UPLOAD_BYTES, 10 * 1024 * 1024);
+  assert.deepEqual(DOCUMENT_EXTENSIONS, ["pdf", "png", "jpg", "jpeg", "webp"]);
+});
+
+test("recognizes documents by extension or MIME type", () => {
+  assert.equal(documentKind({ name: "Báo cáo.PDF", type: "" }), "pdf");
+  assert.equal(documentKind({ name: "scan.jpeg", type: "" }), "image");
+  assert.equal(documentKind({ name: "image", type: "image/webp" }), "image");
+  assert.equal(documentKind({ name: "notes.txt", type: "text/plain" }), null);
+  assert.equal(documentKind({ name: "anim.gif", type: "image/gif" }), null);
+  assert.equal(documentKind({ name: "report.docx", type: "" }), null);
+  assert.equal(isDocumentFile({ name: "a.png", type: "image/png" }), true);
+  assert.equal(isDocumentFile({ name: ".pdf", type: "" }), false);
+});
+
+test("allows a document kind only when /status says so", () => {
+  const core = { pdf: true, image: true };
+  const unrestricted = { pdf: true, image: false };
+  assert.equal(documentAllowed("pdf", core), true);
+  assert.equal(documentAllowed("image", core), true);
+  assert.equal(documentAllowed("pdf", unrestricted), true);
+  assert.equal(documentAllowed("image", unrestricted), false);
+  assert.equal(documentAllowed("pdf", { pdf: false, image: true }), false);
+  assert.equal(documentAllowed("pdf", null), false);
+});
+
+test("makes names the server accepts", () => {
+  assert.equal(safeUploadName("a/b\\c:d%e*f?.pdf"), "a_b_c_d_e_f_.pdf");
+  assert.equal(safeUploadName(" ..hidden.pdf "), "hidden.pdf");
+  assert.equal(safeUploadName("ends with dot..pdf"), "ends with dot.pdf");
+  assert.equal(safeUploadName("tab\tname.png"), "tab_name.png");
+  assert.equal(safeUploadName("CON.pdf"), "_CON.pdf");
+  assert.equal(safeUploadName("", "application/pdf"), "tai-lieu.pdf");
+  assert.equal(safeUploadName("clipboard", "image/png"), "clipboard.png");
+  assert.equal(safeUploadName("scan.tiff", "image/jpeg"), "scan.tiff.jpg");
+});
+
+test("normalizes Vietnamese names to NFC and keeps the extension when shortening", () => {
+  const decomposed = "Hóa đơn.pdf".normalize("NFD");
+  assert.equal(safeUploadName(decomposed), "Hóa đơn.pdf".normalize("NFC"));
+  const long = safeUploadName(`${"ệ".repeat(200)}.pdf`);
+  assert.ok(new TextEncoder().encode(long).length <= 255);
+  assert.ok(long.endsWith(".pdf"));
+  assert.ok(!long.includes("\ufffd"));
+});
+
+test("names pasted images uniquely by time", () => {
+  const at = new Date(2026, 10, 30, 9, 5, 7);
+  assert.equal(pastedImageName("image/png", at), "anh-dan-20261130-090507.png");
+  assert.equal(pastedImageName("image/jpeg", at), "anh-dan-20261130-090507.jpg");
+  assert.equal(pastedImageName("", at), "anh-dan-20261130-090507.png");
+});
+
+test("labels model-read and cut documents", () => {
+  assert.deepEqual(documentBadges({ review_required: false, truncated: false }), []);
+  assert.deepEqual(documentBadges({ review_required: true, truncated: true }).map((badge) => badge.label), ["OCR · cần kiểm tra", "Đã cắt bớt"]);
+  assert.deepEqual(documentBadges(null), []);
 });

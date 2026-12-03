@@ -35,9 +35,18 @@ class HarnessError(Exception):
 class ProductHarness:
     """Own a single-admission read-only task coordinator and ephemeral exact skill grants."""
 
-    def __init__(self, inference, workspace=None, *, history=None):
+    def __init__(
+        self,
+        inference,
+        workspace=None,
+        *,
+        history=None,
+        profile="core",
+        model_status="approved",
+    ):
         """Bind existing host services without creating roots, restoring grants or loading models."""
         self.inference, self.workspace = inference, workspace
+        self.profile, self.model_status = profile, model_status
         self.skills = SkillRegistry()
         self.review_bytes, self.runs, self.tasks = {}, {}, {}
         self.admission = asyncio.Lock()
@@ -71,6 +80,11 @@ class ProductHarness:
                     )
                 self.runs[UUID(row["id"])] = row
         LOGGER.info("product_harness_initialized")
+
+    @property
+    def tools_authorized(self):
+        """Tool authority stays with the literal core profile, whatever AEVRA_PROFILE selects."""
+        return self.profile == "core"
 
     def installed(self, owner, workspace, identifier):
         """Resolve an exact current installation owned by this principal and workspace."""
@@ -196,6 +210,12 @@ class ProductHarness:
         installed = None
         if request.skill is not None:
             installed = self.installed(owner, request.workspace_id, request.skill)
+        if request.tools and not self.tools_authorized:
+            LOGGER.warning(
+                "product_run_tools_refused profile=%s code=tools_not_authorized_for_profile",
+                self.profile,
+            )
+            raise HarnessError("tools_not_authorized_for_profile", 403)
         if request.tools and self.workspace is None:
             raise HarnessError("workspace_unavailable", 503)
         identifier = uuid4()
@@ -224,6 +244,8 @@ class ProductHarness:
                     self.event(row, "running")
                     evidence = []
                     if request.tools:
+                        if not self.tools_authorized:
+                            raise HarnessError("tools_not_authorized_for_profile", 403)
                         reader = (
                             SkillToolRun(
                                 self.skills,

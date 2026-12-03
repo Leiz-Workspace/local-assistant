@@ -3,6 +3,7 @@
 import logging
 import os
 
+from apps.api.core.deployment import active_profile
 from apps.api.services.workspace_explanations import WorkspaceExplanationService
 
 logger = logging.getLogger(__name__)
@@ -15,5 +16,13 @@ async def initialize_workspace_explanations(workspace):
         return None
     if workspace is None or workspace.closing:
         raise RuntimeError("Workspace explanations require enabled workspace reads")
+    profile = active_profile()
+    if profile != "core":
+        # ADR-201 2.6: workspace explanations stay on the reviewed CORE profile; routes answer 503.
+        logger.warning(
+            "workspace_explanation_refused profile=%s code=profile_not_supported",
+            profile,
+        )
+        return None
     logger.info("workspace_explanation_initialized")
-    return WorkspaceExplanationService(workspace)
+    return WorkspaceExplanationService(workspace, profile=profile)

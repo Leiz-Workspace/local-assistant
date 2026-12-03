@@ -1,9 +1,21 @@
-# Allowlist: models/, data/ and other local state must never enter the build context.
+# Allowlist: models/, data/, .venv and other local state must never enter the build context.
 *
 !pyproject.toml
 !uv.lock
+!alembic.ini
 !apps/
 !src/
 !configs/
+!scripts/
+!migrations/
 **/__pycache__
 **/*.pyc
+# Secrets and private state never enter an image, even when placed inside an allowed folder.
+**/.env
+**/.env.*
+**/*.env
+**/*.pem
+**/*.key
+**/vault-init*.json
+**/principals*.json
+**/.pytest-tmp

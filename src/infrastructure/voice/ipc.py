@@ -21,6 +21,22 @@ LOGGER = logging.getLogger(__name__)
 # Home Server. Allow them up to this total; unknown sizes count as over the limit.
 FOREIGN_VRAM_LIMIT = 1024**3
 NVML_UNKNOWN_FLOOR = 2**63
+# ADR-201: a product manifest attests no CORE, so the stack's own llama-server (about 8.8 GiB with
+# the projector) shares the GPU. It gets its own cap; every other process keeps the 1 GiB budget.
+STACK_LLAMA_VRAM_LIMIT = 10 * 1024**3
+STACK_LLAMA_NAME = "llama-server"
+PROC = Path("/proc")
+# Loopback listen addresses as /proc/net/tcp{,6} spell them, and the TCP LISTEN state.
+LOOPBACK = (("tcp", "0100007F"), ("tcp6", "00000000000000000000000001000000"))
+TCP_LISTEN = "0A"
+
+
+def known_vram(row, limit):
+    """Return the row's VRAM bytes, or one byte over the limit when NVML reports no exact size."""
+    used = getattr(row, "usedGpuMemory", None)
+    if type(used) is not int or not 0 <= used < NVML_UNKNOWN_FLOOR:
+        return limit + 1
+    return used
 
 
 def foreign_compute(rows, pids):
@@ -29,14 +45,56 @@ def foreign_compute(rows, pids):
     for row in rows:
         if row.pid in pids:
             continue
-        used = getattr(row, "usedGpuMemory", None)
         count += 1
-        total += (
-            FOREIGN_VRAM_LIMIT + 1
-            if type(used) is not int or not 0 <= used < NVML_UNKNOWN_FLOOR
-            else used
-        )
+        total += known_vram(row, FOREIGN_VRAM_LIMIT)
     return count, total
+
+
+def start_ticks(pid):
+    """Return the process start clock so a cached identity never survives PID reuse."""
+    stat = (PROC / str(pid) / "stat").read_text()
+    return int(stat.rpartition(") ")[2].split()[19])
+
+
+def loopback_listeners(port):
+    """Return the socket inodes listening on loopback at the port in this network namespace."""
+    found = set()
+    for table, address in LOOPBACK:
+        try:
+            rows = (PROC / "net" / table).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split()
+            if (
+                len(fields) > 9
+                and fields[1] == f"{address}:{port:04X}"
+                and fields[3] == TCP_LISTEN
+            ):
+                found.add(f"socket:[{fields[9]}]")
+    return found
+
+
+def is_stack_llama(pid, port):
+    """Identify a same-user llama-server that owns the active profile's loopback listener."""
+    base = PROC / str(pid)
+    try:
+        if (base / "comm").read_text().strip() != STACK_LLAMA_NAME:
+            return False
+        if base.stat().st_uid != os.geteuid():
+            return False
+        listeners = loopback_listeners(port)
+        if not listeners:
+            return False
+        for path in (base / "fd").iterdir():
+            try:
+                if os.readlink(path) in listeners:
+                    return True
+            except OSError:
+                continue
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 class Monitor:
@@ -70,10 +128,52 @@ class Monitor:
         self.module.nvmlShutdown()
         LOGGER.info("voice_nvml_closed")
 
-    def require_owned_compute(self, pids):
-        """Tolerate small known-size foreign GPU allocations (ADR176) and fail closed otherwise, never touching them."""
+    def stack_llama(self, rows, pids, port):
+        """Return the stack llama-server PIDs among unowned rows, caching identities by start clock."""
+        cache = getattr(self, "stack_llama_seen", None)
+        if cache is None:
+            cache = self.stack_llama_seen = {}
+        found = set()
+        for row in rows:
+            if row.pid in pids:
+                continue
+            try:
+                ticks = start_ticks(row.pid)
+            except (OSError, ValueError, IndexError):
+                cache.pop(row.pid, None)
+                continue
+            if cache.get(row.pid) == (port, ticks) or is_stack_llama(row.pid, port):
+                cache[row.pid] = (port, ticks)
+                found.add(row.pid)
+            else:
+                cache.pop(row.pid, None)
+        return found
+
+    def require_owned_compute(self, pids, llama_port=None):
+        """Tolerate small known-size foreign GPU allocations (ADR176) and fail closed otherwise, never touching them.
+
+        With a llama port (product manifest, no attested CORE), the stack llama-server listening on it
+        is held to its own STACK_LLAMA_VRAM_LIMIT instead of the foreign budget.
+        """
         rows = self.module.nvmlDeviceGetComputeRunningProcesses_v3(self.device)
-        count, total = foreign_compute(rows, pids)
+        llama = set()
+        if llama_port is not None:
+            llama = self.stack_llama(rows, pids, llama_port)
+            used = sum(
+                known_vram(row, STACK_LLAMA_VRAM_LIMIT)
+                for row in rows
+                if row.pid in llama
+            )
+            if used > STACK_LLAMA_VRAM_LIMIT:
+                raise VoiceError("dependency_failed")
+            if (len(llama), used // 1024**2) != getattr(self, "llama_seen", (0, 0)):
+                self.llama_seen = (len(llama), used // 1024**2)
+                LOGGER.info(
+                    "voice_stack_llama_gpu_tolerated processes=%d mib=%d",
+                    len(llama),
+                    used // 1024**2,
+                )
+        count, total = foreign_compute(rows, set(pids) | llama)
         if total > FOREIGN_VRAM_LIMIT:
             raise VoiceError("dependency_failed")
         if (count, total // 1024**2) != getattr(self, "foreign_seen", (0, 0)):
