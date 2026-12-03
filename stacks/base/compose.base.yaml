@@ -1,0 +1,47 @@
+# Shared llama service template for the Aevra stacks (ADR-201 sections 2.4 and 2.5, slice S7).
+# This file is not a project on its own: stacks/aevra-core-stack and stacks/aevra-unrestricted-stack
+# extend this service. Start and stop the stacks only through stacks/bin/aevra-stack, which sets
+# the interpolation variables below from ~/.config/aevra/stacks/stack.env and runs the preflight.
+#
+# Option A (ADR-201 amendment, 2026-11-30): the Aevra app no longer runs in a container. The guard
+# starts it natively as the systemd user unit aevra-app-<stack>.service, because bwrap cannot
+# sandbox inside a container on this host (AppArmor userns restriction and the NVIDIA /proc
+# overmount). llama uses host networking and binds loopback only, so no port is published. Both
+# stacks use the same container name, so Docker itself refuses a second stack; port 8080 refuses it
+# again.
+
+services:
+  llama:
+    # Same llama.cpp commit (5c8854fd8) as the native runtime used by D74/B4. Never pulled.
+    image: local-assistant/llama-cuda:5c8854fd8
+    pull_policy: never
+    container_name: aevra-llama
+    network_mode: host
+    user: "${AEVRA_UID:?set by aevra-stack}:${AEVRA_GID:?set by aevra-stack}"
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    gpus: all
+    environment:
+      HOME: /tmp
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    stop_grace_period: 30s
+    healthcheck:
+      # llama /health answers 503 while the model loads and 200 once it serves.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080
+          && printf 'GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' >&3
+          && head -n 1 <&3 | grep -q ' 200 '
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 300s

@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from apps.api.core.deployment import verify_deployment
 from apps.api.core.logging_config import configure_application_logging
 from apps.api.core.model_config import bind_special_literals
 from apps.api.routes.approvals import router as approval_router
@@ -51,8 +52,9 @@ LOGGER = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Record the special-literal model binding at process start, then own the original resources."""
+    """Record the special-literal model binding and verify the deployment profile, then own the original resources."""
     bind_special_literals()
+    verify_deployment()
     async with conversation_lifespan(app):
         yield
 

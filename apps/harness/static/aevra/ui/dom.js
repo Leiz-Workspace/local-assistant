@@ -49,6 +49,7 @@ const ICONS = {
   search: ["M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z", "M20 20l-4-4"],
   sidebar: ["M4 4h16v16H4z", "M9 4v16"],
   context: ["M12 3a9 9 0 1 0 9 9", "M12 7v5l3 2"],
+  clock: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 7v5l3 2"],
   memory: ["M6 4h12v16H6z", "M9 8h6", "M9 12h6", "M9 16h3"],
   skills: ["M14 4l6 6-10 10H4v-6z", "M13 5l6 6"],
   runs: ["M5 4l14 8-14 8z"],
@@ -56,9 +57,11 @@ const ICONS = {
   settings: ["M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z", "M4 12h2", "M18 12h2", "M12 4v2", "M12 18v2", "M6.3 6.3l1.4 1.4", "M16.3 16.3l1.4 1.4", "M6.3 17.7l1.4-1.4", "M16.3 7.7l1.4-1.4"],
   logout: ["M15 4h4v16h-4", "M10 8l-4 4 4 4", "M6 12h10"],
   mic: ["M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3z", "M6 11a6 6 0 0 0 12 0", "M12 17v3"],
+  speaker: ["M4 9h4l5-4v14l-5-4H4z", "M16 9a4 4 0 0 1 0 6", "M18.5 6.5a7.5 7.5 0 0 1 0 11"],
   send: ["M4 12l16-8-6 16-3-6z"],
   stop: ["M7 7h10v10H7z"],
   file: ["M7 3h7l5 5v13H7z", "M14 3v5h5"],
+  image: ["M4 5h16v14H4z", "M4 16l5-5 4 4 3-3 4 4", "M15 9h.01"],
   close: ["M6 6l12 12", "M18 6L6 18"],
   copy: ["M9 9h11v11H9z", "M5 15V4h11"],
   edit: ["M4 20h4L19 9l-4-4L4 16z"],
@@ -73,19 +76,25 @@ const ICONS = {
   cpu: ["M7 7h10v10H7z", "M10 10h4v4h-4z", "M9 3v4", "M15 3v4", "M9 17v4", "M15 17v4", "M3 9h4", "M3 15h4", "M17 9h4", "M17 15h4"],
   system: ["M4 6h16", "M4 12h10", "M4 18h7"],
   download: ["M12 4v12", "M7 11l5 5 5-5", "M5 20h14"],
+  external: ["M14 4h6v6", "M20 4l-9 9", "M18 14v6H4V6h6"],
   upload: ["M12 20V8", "M7 13l5-5 5 5", "M5 4h14"],
   arrowDown: ["M12 5v14", "M6 13l6 6 6-6"],
   check: ["M5 12l5 5 9-10"],
   code: ["M9 8l-4 4 4 4", "M15 8l4 4-4 4"],
   branch: ["M6 4v10", "M6 14a4 4 0 0 0 4 4h4", "M18 6a2 2 0 1 0 0 .01", "M6 8c0 4 12 0 12 6"],
+  tool: ["M14 6a4 4 0 0 0 5 5l-9 9-3-3 9-9a4 4 0 0 0-2-2z"],
+  globe: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M3 12h18", "M12 3c3 3 3 15 0 18", "M12 3c-3 3-3 15 0 18"],
+  calc: ["M6 3h12v18H6z", "M9 7h6", "M9 12h.01", "M12 12h.01", "M15 12h.01", "M9 16h.01", "M12 16h.01", "M15 16h.01"],
+  table: ["M4 5h16v14H4z", "M4 10h16", "M4 15h16", "M10 5v14"],
+  eye: ["M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"],
 };
 
 const toastHost = document.body.appendChild(h("div", { class: "toasts", role: "status", "aria-live": "polite" }));
-export function toast(message, tone = "info") {
+export function toast(message, tone = "info", duration = 3200) {
   const node = h("div", { class: `toast toast-${tone}`, text: message });
   toastHost.append(node);
-  window.setTimeout(() => node.classList.add("leaving"), 3200);
-  window.setTimeout(() => node.remove(), 3600);
+  window.setTimeout(() => node.classList.add("leaving"), duration);
+  window.setTimeout(() => node.remove(), duration + 400);
 }
 
 /* Layers (popovers and dialogs) form a stack: Escape and outside clicks affect only the top one. */
@@ -147,16 +156,18 @@ document.addEventListener("mousedown", (event) => {
   if (layer?.kind === "popover" && !layer.node.contains(event.target) && !layer.anchor?.contains(event.target)) closeTop();
 });
 
-export function popover(anchor, content, { placement = "top", className = "", role = "dialog", label = "", toggle = true } = {}) {
+export function popover(anchor, content, { placement = "top", className = "", role = "dialog", label = "", toggle = true, focus = true, expanded = true, id = null, onClose = null } = {}) {
   // Activating the control that opened the top popover closes it, like a toggle. Follow-up menus
   // opened after asynchronous work pass toggle: false and replace whatever is open instead.
+  // focus: false keeps focus on the anchor (the composer's slash menu is driven from the textarea);
+  // expanded: false leaves aria-expanded off an anchor that does not support it, such as a textarea.
   const open = top();
   if (toggle && open?.kind === "popover" && open.anchor === anchor) {
     open.close();
     return () => {};
   }
   closePopovers();
-  const node = h("div", { class: `popover ${className}`, role, "aria-label": label || null, tabindex: "-1" }, content);
+  const node = h("div", { class: `popover ${className}`, role, id, "aria-label": label || null, tabindex: "-1" }, content);
   document.body.append(node);
   const rect = anchor.getBoundingClientRect();
   const width = node.offsetWidth;
@@ -165,7 +176,7 @@ export function popover(anchor, content, { placement = "top", className = "", ro
   const y = placement === "top" && rect.top - height - 8 > 8 ? rect.top - height - 8 : Math.min(rect.bottom + 8, window.innerHeight - height - 8);
   node.style.left = `${left}px`;
   node.style.top = `${Math.max(8, y)}px`;
-  anchor.setAttribute("aria-expanded", "true");
+  if (expanded) anchor.setAttribute("aria-expanded", "true");
   const layer = {
     kind: "popover",
     node,
@@ -176,13 +187,16 @@ export function popover(anchor, content, { placement = "top", className = "", ro
       layers.splice(index, 1);
       const hadFocus = node.contains(document.activeElement) || document.activeElement === document.body;
       node.remove();
-      anchor.setAttribute("aria-expanded", "false");
+      if (expanded) anchor.setAttribute("aria-expanded", "false");
       if (restoreFocus && hadFocus && anchor.isConnected) anchor.focus();
+      onClose?.();
     },
   };
   layers.push(layer);
-  const preferred = node.querySelector("[aria-checked='true']:not([disabled])") || focusables(node).find((item) => item !== node) || node;
-  preferred.focus();
+  if (focus) {
+    const preferred = node.querySelector("[aria-checked='true']:not([disabled])") || focusables(node).find((item) => item !== node) || node;
+    preferred.focus();
+  }
   return () => layer.close();
 }
 
@@ -193,9 +207,11 @@ export function menu(anchor, items, options = {}) {
     const radio = item.checked !== undefined;
     const button = h("button", {
       type: "button",
+      id: item.id || null,
       role: radio ? "menuitemradio" : "menuitem",
       "aria-checked": radio ? String(Boolean(item.checked)) : null,
-      class: `menu-item${item.danger ? " danger" : ""}${item.checked ? " checked" : ""}`,
+      // An active item is the one Enter picks while focus stays in another control (aria-activedescendant).
+      class: `menu-item${item.danger ? " danger" : ""}${item.checked ? " checked" : ""}${item.active ? " active" : ""}`,
       disabled: item.disabled || false,
       title: item.hint || null,
       on: { click: () => { top()?.close({ restoreFocus: !item.keepFocusAway }); item.onSelect?.(); } },

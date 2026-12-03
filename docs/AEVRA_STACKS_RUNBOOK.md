@@ -1,0 +1,392 @@
+# Aevra stacks runbook
+
+**Design:** ADR-201 (sections 2.4, 2.5, 5, 6 and 9), amended by option A on 2026-11-30. **Slice:** S7. **Audience:** the operator running Aevra on the Home Server.
+
+Aevra runs as one of two stacks. Only one can run at a time: there is one 16 GB GPU and one port 8080.
+
+| Stack | Model (`configs/models.yaml`) | Tools | Document input | Voice |
+|---|---|---|---|---|
+| `aevra-core-stack` | `qwen3.5-9b-core` | existing core tool gates (ADR-181) | native PDF text, plus scanned pages and images through CORE vision | dictation and read-aloud |
+| `aevra-unrestricted-stack` | `qwen3.5-9b-unrestricted` (`status: testing`) | none (`tools_not_authorized_for_profile`) | native PDF text only (D3) | dictation and read-aloud |
+
+Each stack has two parts:
+- **llama** runs in Compose as the container `aevra-llama` (same name in both stacks): llama.cpp at commit 5c8854fd8 on `127.0.0.1:8080` with the B4 flags (D6) and the projector. It uses host networking, so no port is published.
+- **The Aevra app** runs **natively on the host** as the transient systemd user unit `aevra-app-<stack>.service` (`aevra-app-core.service` or `aevra-app-unrestricted.service`) on `127.0.0.1:7090`. It runs `uv run --no-sync python -m apps.cli.main serve --port 7090` from the checkout.
+
+**Why the app is not a container (option A).** Inside a container the bwrap sandbox cannot work on this host:
+- the host sets `kernel.apparmor_restrict_unprivileged_userns=1`, so writing `uid_map` in a new user namespace fails;
+- the NVIDIA container toolkit overmounts `/proc/driver/nvidia/params`, so the kernel refuses a fresh `/proc` mount in a user namespace.
+
+On the host, bwrap works through the `bwrap-userns-restrict` AppArmor profile. A container app therefore lost voice (VAD/ASR/TTS workers) and PDF/image extraction. Running the app natively gives the web, the desktop app (Electron, `AEVRA_WEB_URL`, default `http://127.0.0.1:7090`) and the CLI (`--url`, default `http://127.0.0.1:7090`) every feature.
+
+Never start, stop or switch a stack with plain `docker compose` or `systemctl`. Always use the guard, `stacks/bin/aevra-stack`, which does the following:
+- holds a lock;
+- runs the preflight;
+- writes the voice manifest;
+- starts llama before the app;
+- decides voice from free VRAM;
+- starts the app unit with a clean environment and waits for `/healthz`;
+- stops the app before llama.
+
+## 1. Files
+
+| File | In git | Purpose |
+|---|---|---|
+| `stacks/base/compose.base.yaml` | yes | shared `llama` service template (hardening, healthcheck) |
+| `stacks/aevra-core-stack/compose.yaml`, `stacks/aevra-unrestricted-stack/compose.yaml` | yes | one project each: model, projector, alias; `--ctx-size` comes from the guard (section 15) |
+| `stacks/stack.env.example` | yes | template for the guard's non-secret values |
+| `stacks/common.env.example` | yes | template for optional app secrets and feature flags |
+| `stacks/bin/aevra-stack`, `scripts/aevra_stack.py` | yes | the guard |
+| `~/.config/aevra/stacks/stack.env` | **no** | owner paths, uid and gid (non-secret), mode 0600 |
+| `<AEVRA_SECRETS_DIR>/common.env` | **no** | app secrets and flags, mode 0600, outside the repo |
+| `<AEVRA_STATE_DIR>/<stack>/harness/` | **no** | per-stack chat history (`ASSISTANT_HARNESS_STATE_DIR`) |
+| `<AEVRA_STATE_DIR>/<stack>/voice/manifest.json` | **no** | written by the guard at each start |
+| `<AEVRA_STATE_DIR>/<stack>/attachment-spool/` | **no** | raw PDF/image uploads (up to 50 MiB) while they are extracted (`ASSISTANT_ATTACHMENTS_SPOOL_DIR`); each file is unlinked from the start, so the directory stays empty. The app refuses an upload with `attachment_spool_full` (507) when less than 2 GiB would stay free after it |
+| `$XDG_RUNTIME_DIR/aevra-app-<stack>.env` | **no** | the unit's EnvironmentFile, mode 0600; it exists only while `systemd-run` starts the unit and is deleted right after |
+
+`.gitignore` ignores `stacks/**/.env` and `stacks/**/*.env`; only `stacks/*.env.example` is tracked.
+
+## 2. One-time setup
+
+The paths below are examples. Every value in `stack.env` must be absolute and plain: no quotes, spaces or `$`.
+
+```bash
+cd ~/Workspace/Server/ai
+install -d -m 0700 ~/.config/aevra/stacks ~/.local/state/aevra-stacks
+install -m 0600 stacks/stack.env.example ~/.config/aevra/stacks/stack.env
+install -m 0600 /dev/null ~/.config/aevra/stacks/common.env
+${EDITOR} ~/.config/aevra/stacks/stack.env      # replace every <owner> placeholder
+```
+
+**Rules the guard enforces for `stack.env`:**
+- `AEVRA_ROOT` must equal this checkout. The app unit runs from it.
+- `AEVRA_UID` and `AEVRA_GID` must equal `id -u` and `id -g`. The voice manifest and the principals file are owner-only.
+- `AEVRA_STATE_DIR` and `AEVRA_SECRETS_DIR` must be outside the repository.
+- Unknown keys and leftover `<owner>` placeholders are refused.
+
+**`common.env`** may stay empty: chat, document input and voice need no secret. Section 2.1 lists every key it may hold.
+
+systemd, not compose, now delivers these values, so they are **literal**: one `KEY=VALUE` per line, no quotes and no `${VAR}` expansion. The guard refuses:
+- keys the stack sets itself: `AEVRA_*`, `ASSISTANT_VOICE_*`, `ASSISTANT_HARNESS_*`, `ASSISTANT_AUTH_FILE`, `ASSISTANT_ATTACHMENTS_ENABLED`, `ASSISTANT_ATTACHMENTS_SPOOL_DIR`, `WEB_CONCURRENCY`, `PATH`, `HOME`, `TMPDIR`, and the `LD_`, `PYTHON`, `NVIDIA_`, `CUDA_` and `UV_` prefixes (`common_env_locked_key`);
+- a key without `=` or a value with control bytes (`common_env_invalid_value`);
+- a value that starts with a quote (`common_env_quoted_value`).
+
+It names the key, never the value. The guard reads `common.env` again right before it starts the app, so an edit during the llama wait is checked too.
+
+**Principals.** The app reads `AEVRA_PRINCIPALS_FILE` directly as `ASSISTANT_AUTH_FILE`; the file must be mode 0600. Create it with `uv run --no-sync python -m apps.cli.main init` if it does not exist.
+
+**Host tools.** The app uses the host's `/usr/bin/bwrap`, `pdftoppm`, `tesseract`, `ffmpeg` and `/usr/bin/python3.12`, and `uv` on the `PATH` the guard runs with (the preflight refuses with `uv_missing` otherwise). The user's systemd manager must be running (`systemctl --user is-system-running`).
+
+The stack never runs Alembic.
+
+### 2.1 `common.env` keys
+
+Every opt-in feature of the app is a `common.env` key. A flag is on only when its value is exactly `1`; unset, empty or `0` is off. The app reads them once at start, so every change needs `aevra-stack down <stack>` and then `up <stack>`. The guard passes any key it does not lock (section 2) to the app unchanged.
+
+`preflight <stack> --features` and `up <stack> --features` check the prerequisites below before anything starts, so a missing one is a named refusal (section 5.1) instead of an app that dies during start (`apps/api/storage/lifecycle.py`). Without `--features` the guard behaves as before.
+
+None of these features uses the GPU. The usual RAM floor (MemAvailable of at least 14 GiB, `memory_insufficient`) applies with or without them. The RAM of the stage 3 CPU embedder has not been measured.
+
+| Key | Effect in the stack today | Prerequisites (checked by `--features` unless marked *app*) | Rollback |
+|---|---|---|---|
+| `ASSISTANT_WEB_SEARCH_ENABLED=1` | builds the SearXNG search service; `/status` reports `web_search` as `not_wired` until stage 1 connects it to chat. **Recommended on (QĐ-13).** | SearXNG listening on `127.0.0.1:8889` (`infras/searxng-server`); no database. The app itself never contacts SearXNG at start | remove the line or set `0` |
+| `DATABASE_URL` | opens the app's Postgres pool; needed by every database feature below. Read it from Vault and never paste it into a tracked file | must start with `postgresql+psycopg://` (any other value stops the app at start); the app's least-privilege runtime role, not the migration role | remove the line; every database feature turns off |
+| `ASSISTANT_FILES_ENABLED=1` | file storage (`/files` API); `/status` `files` becomes `not_wired` | `DATABASE_URL`; Alembic revision `0002` to `0006`. *App:* the blob root must match existing allocations | set `0`; stored files and rows stay |
+| `ASSISTANT_FILES_ROOT` | blob root for file storage; default `<checkout>/data/files` | *App:* an absolute path whose parent exists and has no symlink ancestor; the last directory is created 0700 if missing and must stay 0700 | remove the line to go back to the default; never move a root that has allocations |
+| `ASSISTANT_INGESTION_ENABLED=1` | ingestion worker into Qdrant (stage 3, QĐ-3: keep off for now) | `ASSISTANT_FILES_ENABLED=1`; Alembic `0004` to `0006` with the ingestion grants; Qdrant listening on `127.0.0.1:6333`; `ASSISTANT_INGESTION_CONFIG_FILE`. *App:* the approved embedding selection (`configs/embedding-selected.json` and its approval record) | set `0`; points already in Qdrant stay |
+| `ASSISTANT_INGESTION_CONFIG_FILE` | private ingestion credentials | absolute path to a regular file (not a symlink) owned by you, mode 0600 or stricter, one hard link, 1 to 16 384 bytes, JSON with exactly `owner_id` (a UUID) and `api_key` (32 to 512 characters, no whitespace); outside the repository | remove with the ingestion flag |
+| `ASSISTANT_RETRIEVAL_ENABLED=1` | read-only retrieval over ingested chunks | `ASSISTANT_INGESTION_ENABLED=1`. *App:* the owned Qdrant collection exists | set `0` |
+| `ASSISTANT_GROUNDED_ENABLED=1` | grounded answers over retrieval | `ASSISTANT_RETRIEVAL_ENABLED=1` | set `0` |
+| `ASSISTANT_MEMORY_ENABLED=1` | database long-term memory API; `/status` `memory` becomes `not_wired` (QĐ-17 plans a `memory.md` file instead) | `DATABASE_URL`; Alembic revision exactly `0006`; runtime role may UPDATE only `memories.text` and `memory_consents.revoked_at`, and may not TRUNCATE `memories` | set `0`; stored memories stay |
+| `ASSISTANT_WORKSPACE_ENABLED=1` | read-only workspace catalogue | `ASSISTANT_WORKSPACE_CONFIG_FILE`. *App:* every workspace root opens and no ancestor of the file is a symlink | set `0` (first turn off every workspace feature below) |
+| `ASSISTANT_WORKSPACE_CONFIG_FILE` | workspace list | absolute path to a regular file (not a symlink) owned by you, mode exactly 0600, one hard link, 1 to 32 768 bytes | remove with the workspace flag |
+| `ASSISTANT_WORKSPACE_EXPLAIN_ENABLED=1`, `ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED=1` | source explanations and diagnoses | `ASSISTANT_WORKSPACE_ENABLED=1`. Core profile only: the unrestricted app leaves them off and the guard logs `aevra_stack_feature_inactive … reason=profile_not_supported` without refusing, so one `common.env` serves both stacks | set `0` |
+| `ASSISTANT_APPROVAL_ENABLED=1` | in-memory approval requests | `ASSISTANT_WORKSPACE_ENABLED=1` | set `0` |
+| `ASSISTANT_PATCH_ENABLED`, `ASSISTANT_CHECKPOINT_ENABLED` (+ `ASSISTANT_CHECKPOINT_ROOT`), `ASSISTANT_CHECKS_ENABLED` (+ the six `ASSISTANT_CHECKS_*` paths and hashes), `ASSISTANT_CODING_WORKFLOW_ENABLED`, `ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED` | write capabilities | **keep off** until the web UI has an approval flow (plan QW6). `--features` refuses each with `feature_needs_ui_approval` | set `0` |
+| `ASSISTANT_GROUNDED_EXTRACT_ENABLED` | none: only the separate `apps.api.grounded_extract` entry point reads it, not the stack app | none | remove the line |
+
+**Alembic.** The guard and the app never migrate. The guard only reads `assistant.alembic_version` and the grants, read-only, as the app's runtime role. Upgrades follow the reviewed process of ADR-021 (render the SQL offline, review, apply with the migration credential from Vault), in a separate authorized window.
+
+**Enable web search (QW6), run by the owner:**
+1. Check SearXNG: `curl -fsS http://127.0.0.1:8889/healthz`. If it is down, start it from `infras/searxng-server` as its README says.
+2. Add the line `ASSISTANT_WEB_SEARCH_ENABLED=1` to `<AEVRA_SECRETS_DIR>/common.env` and keep the file at mode 0600.
+3. `stacks/bin/aevra-stack preflight core --features`. While the stack runs, this also lists the running stack's own refusals (`stack_already_running`, `port_busy`, `app_unit_present`, often `vram_insufficient`); only the codes of section 5.1 matter here, and there should be none.
+4. `stacks/bin/aevra-stack down core`, then `stacks/bin/aevra-stack up core --features`.
+5. In the web UI, Hooks / Plugins, "Dịch vụ cho chat": web search shows "dịch vụ đang chạy · chat chưa được nối tới". Chat answers do not change until stage 1.
+
+**Roll back any feature:** remove its line (or set `0`) in `common.env`, then `down` and `up` as above. Turn off dependants first (grounded, then retrieval, then ingestion, then files). The guard never deletes data: files, Qdrant points, memories and the schema revision stay as they are.
+
+## 3. Images (S8, operator)
+
+The guard never pulls or builds; compose runs with `pull_policy: never`.
+
+**`local-assistant/llama-cuda:5c8854fd8`.** Required. It is already present. Its build file is `docker/llama.Dockerfile`, at the same commit as the native runtime.
+
+**`local-assistant/aevra-stack:local`.** **Optional, not used by the stacks.** It is only needed for a container app, and a container app cannot sandbox on this host (see the top of this runbook). The build file `docker/aevra-stack.Dockerfile` and the audit `scripts/audit_stack_image.sh` stay in the repository for a host without these restrictions; the guard does not check for the image.
+
+## 4. Validate without starting
+
+```bash
+stacks/bin/aevra-stack status              # read-only: containers, app units, ports, native CORE, VRAM, RAM
+stacks/bin/aevra-stack config core         # docker compose config --quiet with the guard's values
+stacks/bin/aevra-stack preflight core      # every start refusal, nothing changes
+stacks/bin/aevra-stack preflight core --features   # plus the prerequisites of enabled features (section 2.1)
+```
+
+`status` prints one line per stack, for example:
+
+```
+aevra_stack_status stack=aevra-core-stack containers=aevra-llama:running:healthy app_unit=aevra-app-core.service:active app_port=7090
+```
+
+The unit state is what `systemctl --user is-active` reports (`active`, `activating`, `inactive`, `failed`, or `unknown` when systemd cannot answer). A stack counts as active when its llama container runs or its app unit is alive.
+
+## 5. Preflight refusals
+
+`up` and `preflight` report every refusal at once and exit 3. Nothing is written and no container or unit changes.
+
+| Code | Meaning | Fix |
+|---|---|---|
+| `native_core_running` | a `llama-server` process outside any container | stop native CORE (section 6) |
+| `port_busy port=8080` or `port=7090` | something listens on the port (probed by binding with `SO_REUSEADDR`, never contacted; a `TIME_WAIT` left by the last `down` does not count) | stop the holder, for example the old `local-assistant` compose llama, another web, or an app started by hand |
+| `other_stack_present` | the other stack has containers (even stopped ones) or its app unit exists | `aevra-stack down <other>` |
+| `stack_already_running` | this stack's containers are running | nothing to do, or `down` first |
+| `app_unit_present unit=aevra-app-<stack>.service` | the app unit is loaded or not inactive (running, failed, or a unit file of that name) | `aevra-stack down <stack>`; remove a hand-made unit file of that name |
+| `systemd_user_unavailable` | `systemctl --user` cannot answer | run from a login session with the user manager running |
+| `uv_missing` | no `uv` on the guard's `PATH` | install uv or fix `PATH` |
+| `container_name_in_use` | a non-stack container is named `aevra-llama` or `aevra-app` | remove or rename it |
+| `image_missing` | the llama image is not built | section 3 |
+| `vram_insufficient` | less than 14 336 MiB GPU memory free | stop other GPU users |
+| `foreign_gpu_over_budget` | GPU compute processes hold more than 1024 MiB (ADR-176) | stop them |
+| `memory_insufficient` | MemAvailable under 14 GiB | free RAM |
+| `voice_root_missing` | one of the four voice roots under `data/backups` is missing | restore it (read-only artifacts) |
+| `model_missing` | model or projector from `models.yaml` missing | restore the GGUF |
+| `common_env_*`, `principals_*`, `secrets_dir_*`, `state_dir_*`, `stack_env_*`, `stack_root_mismatch`, `stack_uid_mismatch` | file location, ownership, mode or content | section 2 |
+| `stack_uid_root` | the guard runs as root, or `AEVRA_UID`/`AEVRA_GID` is 0 | run as the owner and set the owner's uid and gid (section 2) |
+| `stack_lock_busy` | another `aevra-stack up`/`down` is running | wait |
+| `runtime_dir_missing` | no absolute `XDG_RUNTIME_DIR` for the lock | run from a login session |
+| `voice_manifest_failed reason=voice_*` | the writer refused (drifted artifact or source, protected or shared output directory) | fix the cause, or start with `--no-voice` |
+| `context_size_invalid` | `CONTEXT_SIZE` in `apps/api/runtime/presets.py` is not a plain integer literal assigned once, or is not a key of `CONTEXT_LADDER` | restore the file from git (section 15) |
+| `context_size_mismatch app=… models=… profile=…` | the profile's `inference.context_size` in `configs/models.yaml` differs from the app's `CONTEXT_SIZE` (`models=invalid` when it is not an integer) | make both the same rung (section 15) |
+
+### 5.1 Feature refusals (`--features` only)
+
+They name the feature, never a value or a path. The database is reached only when a database feature is on, read-only, as the app's runtime role from `DATABASE_URL`; SearXNG and Qdrant are only probed by binding their loopback port, never contacted.
+
+| Code | Meaning | Fix |
+|---|---|---|
+| `feature_flag_invalid feature=…` | the flag is set to something other than `1`, `0` or empty; the app would read it as off | write `1` or `0` |
+| `feature_requires feature=… requires=…` | a feature is on without the feature it needs; the app would stop at start | enable the required one or turn this one off |
+| `feature_needs_ui_approval feature=…` | a write capability is on | set it to `0` |
+| `feature_requires_database feature=…` | a database feature is on without `DATABASE_URL`; the app would start with it silently off | add `DATABASE_URL` or turn the feature off |
+| `database_url_invalid` | `DATABASE_URL` does not start with `postgresql+psycopg://`; the app would stop at start | fix the value from Vault |
+| `database_unreachable` | connection, authentication or the read-only query failed | check Postgres and the credential |
+| `database_schema_incompatible feature=… revision=… accepted=…` | the Alembic revision is not one the feature accepts (`revision=unknown` when it is not a plain four-digit value) | migrate in an authorized window (section 2.1, Alembic) |
+| `database_grants_unexpected feature=…` | the runtime role's grants differ from the reviewed ones (ingestion or memory) | restore the reviewed grants; never run the app as the migration role |
+| `ingestion_config_missing`, `ingestion_config_relative`, `ingestion_config_permissions`, `ingestion_config_invalid` | `ASSISTANT_INGESTION_CONFIG_FILE` is unset or absent, relative, not an owner-only single-link regular file of 1 to 16 384 bytes, or not the expected JSON | section 2.1 |
+| `workspace_config_missing`, `workspace_config_relative`, `workspace_config_permissions` | the same for `ASSISTANT_WORKSPACE_CONFIG_FILE` (mode exactly 0600, at most 32 768 bytes) | section 2.1 |
+| `searxng_unavailable port=8889` | web search is on and nothing listens on 8889 | start SearXNG, or turn web search off |
+| `qdrant_unavailable port=6333` | ingestion is on and nothing listens on 6333 | start Qdrant, or turn ingestion off |
+
+On success the guard logs `aevra_stack_features stack=… enabled=web_search,…` (or `enabled=none`).
+
+## 6. Cut-over
+
+### 6.1 From the container app (a stack started before option A)
+
+A stack started by the earlier guard still runs the `aevra-app` container. The new guard stops it as a legacy app container, in the same order. This needs one authorized window, because it restarts the running stack.
+
+1. `stacks/bin/aevra-stack status` shows `containers=aevra-app:running:healthy,aevra-llama:running:healthy` and `app_unit=…:inactive`.
+2. `stacks/bin/aevra-stack down core`: `docker stop --time 60 aevra-app`, the voice result from its container log, then llama, then `docker compose down --remove-orphans`, which also removes the old app container.
+3. `stacks/bin/aevra-stack preflight core` must exit 0.
+4. `stacks/bin/aevra-stack up core`.
+5. `stacks/bin/aevra-stack status` must show `aevra-llama:running:healthy` and `app_unit=aevra-app-core.service:active`. Then open `http://127.0.0.1:7090`, or the desktop app, or `uv run --no-sync python -m apps.cli.main status`.
+
+### 6.2 From native CORE (D5)
+
+1. Confirm `status` shows no stack and note the native processes.
+2. Stop native CORE. It was started by `uv run --no-sync python scripts/start-model.py --profile core --vision`; stop it in its terminal with Ctrl-C.
+3. Stop the 7095 test web the same way, and any web on 7090.
+4. `stacks/bin/aevra-stack preflight core` must exit 0.
+5. `stacks/bin/aevra-stack up core`. Expect about 40 s for the voice manifest (it hashes about 58 000 artifacts), the llama model load, then the app.
+6. `stacks/bin/aevra-stack status` as in 6.1 step 5.
+
+### 6.3 What `up` does, in order
+
+1. Takes the flock on `${XDG_RUNTIME_DIR}/aevra-stack.lock`, then runs the preflight.
+2. Creates `<AEVRA_STATE_DIR>/<stack>/{harness,voice,attachment-spool}` with mode 0700.
+3. Runs `scripts/voice_manifest.py --purpose product` on the host (D4: full hash now, stat signatures per Prepare).
+4. Runs `docker compose up --detach --wait --remove-orphans aevra-llama` with `AEVRA_CTX_SIZE` set to the checked context size (section 15), which waits for `/health` = 200 (start period 300 s, timeout 600 s).
+5. Reads free VRAM. At 6144 MiB or more, voice is on. Below that, the app starts with `ASSISTANT_VOICE_ENABLED=0` and `ASSISTANT_VOICE_OFF_REASON=vram_low`, the log shows `aevra_stack_voice_disabled reason=vram_low free_mib=…`, and the UI explains it next to the microphone.
+6. Starts the app unit:
+   - It re-reads and validates `common.env`.
+   - It writes `${XDG_RUNTIME_DIR}/aevra-app-<stack>.env` (mode 0600) with the app environment.
+   - It runs `systemd-run --user --unit=aevra-app-<stack>.service --collect` with `Type=exec`, `Restart=no`, `KillMode=mixed`, `TimeoutStopSec=60`, `UMask=0077`, `EnvironmentFile=` that file, `UnsetEnvironment=` every variable of the user manager's own environment that the app does not need, and the working directory `AEVRA_ROOT`.
+   - It deletes the env file as soon as `systemd-run` returns. No value is ever on a command line.
+7. Polls `http://127.0.0.1:7090/healthz` every 2 s for up to 180 s. It accepts only a 200 while the unit is `active`. If the unit fails or goes inactive, it stops at once.
+
+If any step after the manifest fails or is interrupted (Ctrl-C or SIGTERM), the guard stops the app unit, then llama, removes the llama container and exits 4 (or 130).
+
+**The app environment** is exactly what the container had, nothing inherited beyond four variables:
+- from the caller: `HOME`, `PATH`, `XDG_RUNTIME_DIR` and `LANG` (default `C.UTF-8`);
+- the validated `common.env` keys;
+- `AEVRA_PROFILE=<stack>`, plus `AEVRA_ALLOW_TESTING_PROFILE=1` for a `status: testing` profile (unrestricted, D2);
+- `AEVRA_MODEL_BASE_URL=http://127.0.0.1:8080`, the profile's own loopback URL. `AEVRA_CORE_BASE_URL` is never set;
+- `ASSISTANT_HARNESS_ENABLED=1`, `ASSISTANT_HARNESS_STATE_DIR=<state>/<stack>/harness`, `ASSISTANT_AUTH_FILE=<AEVRA_PRINCIPALS_FILE>`, `ASSISTANT_WEB_AUTO_SESSION` (from `AEVRA_WEB_AUTO_SESSION`, default 1), `ASSISTANT_ATTACHMENTS_ENABLED=1`, `ASSISTANT_ATTACHMENTS_SPOOL_DIR=<state>/<stack>/attachment-spool` (on disk, so a 50 MiB upload never sits in the RAM-backed `TMPDIR`);
+- `ASSISTANT_VOICE_ENABLED`, `ASSISTANT_VOICE_OFF_REASON`, `ASSISTANT_VOICE_PURPOSE=personal_local_product`, `ASSISTANT_VOICE_MANIFEST=<state>/<stack>/voice/manifest.json`;
+- `WEB_CONCURRENCY=1`, `TMPDIR=/dev/shm` (the voice runtime requires it) and `PYTHONDONTWRITEBYTECODE=1`.
+
+systemd itself adds its usual per-unit variables (`INVOCATION_ID`, `SYSTEMD_EXEC_PID`, `MANAGERPID` and similar). They carry no secrets.
+
+## 7. Switching stacks
+
+Switching is always manual and never triggered from the UI.
+
+```bash
+stacks/bin/aevra-stack down core
+stacks/bin/aevra-stack up unrestricted
+```
+
+The unrestricted app gets `AEVRA_ALLOW_TESTING_PROFILE=1` (D2) and logs `deployment_profile_selected profile=unrestricted status=testing`. The UI shows "UNRESTRICTED · testing" with "không có quyền công cụ".
+
+Chat history is per stack. A conversation from the other profile returns 409 `profile_not_active`. The desktop app and the CLI need no change when you switch: both talk to `127.0.0.1:7090`.
+
+## 8. Stopping
+
+`stacks/bin/aevra-stack down <stack>` does the following:
+1. Stops the app unit with `systemctl --user stop aevra-app-<stack>.service` and then runs `reset-failed`. SIGTERM goes to uv, which forwards it to the app; voice joins its workers before chat closes. Whatever is still in the unit's cgroup after 60 s gets SIGKILL, so no voice or bwrap worker survives.
+2. Reads the latest invocation's journal for the voice lifecycle events. It reports only the result, never the log text: `voice=clean`, `quarantined`, `not_started` or `unknown`. `quarantined` or `unknown` (also when the journal cannot be read) is logged as a warning.
+3. If a legacy `aevra-app` container exists (a stack started before option A), stops it with `docker stop --time 60` and reads its container log the same way.
+4. Stops `aevra-llama` (30 s), then runs `docker compose down --remove-orphans`.
+
+Stopping a stack that is not running is a no-op. If `systemctl --user` cannot answer, `down` still stops llama and exits 4 with `aevra_stack_app_unit_unknown`.
+
+## 9. Logs and troubleshooting
+
+**App logs** go to the user journal:
+
+```bash
+journalctl --user -u aevra-app-core.service -f          # follow the running app
+journalctl --user -u aevra-app-core.service -I          # the latest run only
+journalctl --user -u aevra-app-unrestricted.service --since -1h
+systemctl --user status aevra-app-core.service          # state, main PID, cgroup
+```
+
+The unit is transient and started with `--collect`, so it disappears after it stops, but its journal stays. **llama logs**: `docker logs aevra-llama`.
+
+| Symptom | Check |
+|---|---|
+| `up` fails with `app_unit_start_failed` | `systemd-run` refused: a unit of that name exists, or uv cannot be executed. Check `systemctl --user status aevra-app-<stack>.service` and that `uv` is on the guard's `PATH`. |
+| `up` fails with `app_unit_failed` | the app exited during start. Read `journalctl --user -u aevra-app-<stack>.service -I`, for example an invalid profile, a principals file problem or port 7090 taken after the preflight. |
+| `up` fails with `app_health_timeout` | the app ran for 180 s without answering `/healthz` with 200. Read the journal. |
+| `up` fails with `common_env_*` after llama started | `common.env` was edited during the start; fix it and run `up` again. |
+| Microphone or PDF/image upload says unavailable | look for `attachments_unavailable` or a voice reason in the journal; check `/usr/bin/bwrap` and `pdftoppm` exist and that `bwrap --unshare-all --ro-bind / / true` works as the owner. |
+| `preflight` says `app_unit_present` after a crash | `stacks/bin/aevra-stack down <stack>` clears it (stop and reset-failed). |
+
+## 10. Voice
+
+- Dictation and read-aloud only. Voice conversation (mode C) is not enabled.
+- The groups load on the first microphone or speaker click. They release after 120 s idle, at the 480 s group cap, or on "Tắt giọng nói".
+- To start without voice: `stacks/bin/aevra-stack up core --no-voice` (reason `operator_disabled`).
+- The manifest is rewritten at every start. Any edit under the `apps/` or `src/` voice sources after the start makes Prepare fail with `voice_source_changed` until the next `down`/`up`. The app now runs straight from the checkout, so a `git checkout` or edit in `apps/` or `src/` while the stack runs has this effect too.
+- `data/backups` is never written.
+- The voice workers are children of the app, so NVML owned-PID accounting works without a shared PID namespace. The stack's llama-server in its container is recognised by its loopback 8080 listener and gets its own allowance (ADR-201 §2.6, review finding 1).
+
+## 11. Rollback
+
+**A feature:** section 2.1, "Roll back any feature".
+
+**To native CORE:**
+
+```bash
+stacks/bin/aevra-stack down core            # or unrestricted
+uv run --no-sync python scripts/start-model.py --profile core --vision
+# then restart the 7095 test web as before
+```
+
+**To the container app** (not recommended on this host: voice and PDF/image extraction fail): restore the `app` service in the compose files from git history, build `local-assistant/aevra-stack:local` (section 3) and use the earlier guard.
+
+The existing `docker-compose.yaml`, `docker-compose.web.yaml` and `docker/aevra-web.Dockerfile` are unchanged.
+
+## 12. Security notes
+
+- **Loopback only.** llama binds `127.0.0.1:8080` with host networking and no published port; the app binds `127.0.0.1:7090`.
+- **The app is a native process of the owner.** It runs as the owner uid in the owner's user manager, exactly like the native app before the stacks. It has no container boundary, but it no longer needs the D1 relaxations either: no `seccomp=unconfined`, no `apparmor=unconfined`, no `systempaths=unconfined` and no `pid: host` anywhere. Its sandboxing is bwrap on the host (through `bwrap-userns-restrict`) for extraction and the voice workers.
+- **Unit settings.** `UMask=0077`, `Restart=no`, `KillMode=mixed` with a 60 s stop timeout. `NoNewPrivileges` is not set, so that bwrap's AppArmor profile transition behaves as for a native process.
+- **llama container hardening.** Non-root owner uid, read-only rootfs, `cap_drop: [ALL]`, `no-new-privileges`, default seccomp and AppArmor, only the model and projector mounted read-only.
+- **Never root.** The guard refuses to run as root and refuses a `stack.env` with `AEVRA_UID` or `AEVRA_GID` set to 0 (`stack_uid_root`).
+- **Secrets.** They come only from `common.env` (mode 0600, outside git):
+  - the guard copies the validated values into a 0600 EnvironmentFile in `${XDG_RUNTIME_DIR}` and deletes it once the unit has started, so no value is on a command line;
+  - inherited shell variables such as `DATABASE_URL`, `PYTHONPATH` or `AEVRA_CORE_BASE_URL` never reach the app;
+  - the user manager's environment (for example `SSH_AUTH_SOCK` or `DISPLAY`) is unset for the unit;
+  - compose runs with a clean environment and `--env-file /dev/null`, and never sees `common.env`.
+- **Readable by the owner.** `systemctl --user show aevra-app-<stack>.service` and `/proc/<pid>/environ` show the app's environment to the owner uid. This is the same exposure as any native process of the owner.
+- **Not changed by the stacks.** Postgres and Qdrant still publish on `0.0.0.0`.
+
+## 13. Exit codes and log lines
+
+| Exit | Meaning |
+|---|---|
+| 0 | done |
+| 2 | usage error |
+| 3 | refused before any change (preflight, settings, lock, manifest) |
+| 4 | failed after the stack started changing (rolled back where possible), docker or systemd unavailable, or a command timeout |
+| 130 | interrupted (rolled back) |
+
+All guard lines start with `aevra_stack_`:
+- `refused code=…`
+- `up stack=… profile=… voice=on|off reason=… app_unit=… port=7090 context_size=…`
+- `features stack=… enabled=…` and `feature_inactive stack=… feature=… reason=profile_not_supported` (with `--features`)
+- `voice_disabled`
+- `rollback` and `rollback_failed`
+- `app_unit_unknown`
+- `down … voice=…`
+- `status … app_unit=…:<state> app_port=7090`
+- `host active=… native_core=… port_8080=… port_7090=… gpu_free_mib=… mem_available_mib=…`
+
+They carry codes, counts, ports, unit names, key names and voice-root names only. They never contain values, paths from `common.env` or log text.
+
+## 14. Not yet measured (S8)
+
+None of the following has been measured with the native app yet:
+- VRAM and RAM per stack, idle and with ASR loaded. The core stack is expected near 8.8 GiB for llama, with about 3 GiB free once ASR is resident.
+- Dictation and read-aloud latency.
+- B4 prefill and decode compared with native CORE.
+- One scanned Vietnamese PDF.
+- The unrestricted stack's VRAM.
+- That uv forwards SIGTERM so the app's voice shutdown is clean. The first `down` after the cut-over reports `voice=` from the journal.
+
+## 15. Context size and the ladder (prepared, not applied)
+
+**Today: 32 768 tokens, f16 KV cache, unchanged.** Owner decision QĐ-20 (2026-11-30): lower nothing until S8 measures VRAM; if it is short, step to 24K first, then a q8_0 KV cache. Every step needs that measurement, a D14 and TPE-2 S/M rerun, and the owner's approval (AGENTS.md).
+
+**One parameter.** `CONTEXT_SIZE` in `apps/api/runtime/presets.py` is the stack's context size:
+- The app plans every request with it, and the finite preset budgets come from `CONTEXT_LADDER[CONTEXT_SIZE]`. A value that is not a rung stops the app at import.
+- The guard parses that file (it never imports or runs it), requires the profile's `inference.context_size` in `configs/models.yaml` to be the same integer, and passes it to compose as `AEVRA_CTX_SIZE`. Both compose files use `--ctx-size "${AEVRA_CTX_SIZE:?set by aevra-stack}"`, so a hand-run compose without it, or with it empty, fails instead of letting llama pick the model's full training context.
+- `stack.env` (unknown key), `common.env` (locked `AEVRA_` prefix) and the caller's environment cannot set it.
+- `up`, `preflight` and `config` refuse a broken or mismatched value (section 5). `stop` and `down` never do: they give compose the placeholder `unread`, which no llama ever receives, so a half-applied change can always be stopped.
+- The `up` log line ends with `context_size=…`.
+
+**The ladder.** KV sizes are the plan's estimates (section 3.7 of `docs/AEVRA_AGENT_CAPABILITY_PLAN.md`: 32 KiB per token at f16; q8_0 stores 34 bytes per 32 values, about 53 % of f16). None of them has been measured.
+
+| Step | Context | KV cache | KV estimate | Saved vs today | fast output | balanced reasoning / output | deep reasoning / output |
+|---|---|---|---|---|---|---|---|
+| 0 (today) | 32 768 | f16 | ~1024 MiB | — | 4096 | 4096 / 8192 | 8192 / 16384 |
+| 1 | 24 576 | f16 | ~768 MiB | ~256 MiB | 3072 | 3072 / 6144 | 6144 / 12288 |
+| 2 | 24 576 | q8_0 (K and V) | ~408 MiB | ~616 MiB | 3072 | 3072 / 6144 | 6144 / 12288 |
+| (3, only if 2 is still short) | 16 384 | f16 | ~512 MiB | ~512 MiB | 2048 | 2048 / 4096 | 4096 / 8192 |
+
+Unlimited keeps reasoning `-1` and uses the remaining context at every step. Rung 3 is in `CONTEXT_LADDER` but is not part of QĐ-20; with q8_0 it would save more than step 2.
+
+**Apply step 1** (after S8 and approval), in one change:
+1. Set `CONTEXT_SIZE = 24576` in `apps/api/runtime/presets.py`, and `context_size: 24576` for both profiles in `configs/models.yaml`.
+2. Update the literal copies that `tests/test_stack_compose.py::test_context_size_mirrors_equal_the_stack_parameter` lists: the native voice checks in `src/infrastructure/voice/core.py` (two), `src/infrastructure/voice/native.py` and `apps/voice_trial/native.py`, and the fallback label in `apps/harness/static/aevra/ui/composer.js`. The tests also pin today's value (`CONTEXT_SIZE == 32768`); change those assertions in the same change.
+3. Run `tests/test_runtime_presets.py`, `tests/test_stack_compose.py`, `tests/test_aevra_stack_guard.py` and the harness and context suites.
+4. `stacks/bin/aevra-stack preflight core`, then `down core` and `up core`; the log must show `context_size=24576`.
+5. Run S8, D14 and TPE-2 S/M again and record them.
+
+**Apply step 2** on top of step 1: add `--cache-type-k q8_0 --cache-type-v q8_0` to the llama command in both compose files and to `B4_FLAGS` in `tests/test_stack_compose.py`. The preset budgets do not change. In the pinned llama.cpp (5c8854fd8), `--flash-attn` defaults to `auto` and a quantized V cache switches flash attention on (`src/llama-context.cpp`); llama refuses to start if flash attention cannot be used, so check the start log. The quality cost is unknown until D14 and TPE-2 run.
+
+**Rollback:** revert the change in git and run `down`/`up`. Nothing is migrated. Conversation history is kept; after a smaller step a long conversation may exceed the new input limit and is shortened by the history policy or refused, as at any other limit. Recorded benchmark results stay as they are: they were measured at 32 768.
+
+**Other context-related limits are not tied to this parameter:** the 64/192 KiB attachment text limits (`apps/harness/routes.py`), the `max_tokens` request caps (`le=32768`), and the CLI. `calculate_budget(context_size=…)` still takes its budgets from the live `CONTEXT_SIZE`, not from the size it is given.

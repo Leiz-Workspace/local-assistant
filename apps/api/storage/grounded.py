@@ -3,6 +3,7 @@
 import logging
 import os
 
+from apps.api.core.deployment import active_profile
 from apps.api.services.grounded import GroundedService
 
 logger = logging.getLogger(__name__)
@@ -16,4 +17,4 @@ async def initialize_grounded_service(retrieval):
     if retrieval is None or retrieval.closing:
         raise RuntimeError("Grounded generation requires enabled retrieval")
     logger.info("grounded_initialized")
-    return GroundedService(retrieval)
+    return GroundedService(retrieval, profile=active_profile())

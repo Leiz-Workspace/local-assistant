@@ -2,7 +2,9 @@
 export const API = "/api/v1/harness";
 
 export const ERRORS = {
-  inference_unavailable: "CORE chưa phản hồi. Kiểm tra model CORE đã chạy và web kết nối được tới nó.",
+  inference_unavailable: "Model chưa phản hồi. Kiểm tra model của stack đang chạy và web kết nối được tới nó.",
+  profile_not_active: "Profile model này không chạy trong stack hiện tại.",
+  tools_not_authorized_for_profile: "Profile đang chạy không có quyền công cụ.",
   incomplete_completion: "Câu trả lời bị dừng trước khi hoàn tất.",
   stream_limit: "Câu trả lời vượt giới hạn kích thước stream.",
   special_literals_stale: "Model đang chạy không khớp cấu hình đã duyệt nên Aevra từ chối inference.",
@@ -35,12 +37,178 @@ export const ERRORS = {
   auto_session_disabled: "Máy chủ đang tắt tự tạo phiên.",
   auth_unavailable: "Máy chủ không đọc được file principals (kiểm tra AEVRA_PRINCIPALS_FILE, quyền 0600 và uid của container).",
   single_local_principal_required: "Tự tạo phiên chỉ hỗ trợ file principals có đúng một principal.",
-  inference_busy: "CORE đang bận trả lời yêu cầu khác. Hãy thử lại sau ít phút.",
+  inference_busy: "Model đang bận trả lời yêu cầu khác. Hãy thử lại sau ít phút.",
   stream_timeout: "Câu trả lời quá thời gian cho phép và đã bị dừng.",
   attachment_too_large: "Tệp đính kèm vượt giới hạn (64 KB mỗi tệp, 192 KB tổng).",
-  invalid_upstream_event: "CORE trả về dữ liệu không hợp lệ.",
+  invalid_upstream_event: "Model trả về dữ liệu không hợp lệ.",
   message_too_large: "Tin nhắn quá lớn cho một lượt.",
   strict_context_would_trim: "Chiến lược context Strict không cho cắt lịch sử; hãy đổi chiến lược hoặc bắt đầu chat mới.",
+  attachment_upload_too_large: "Tệp vượt giới hạn tải lên 50 MB.",
+  attachment_spool_full: "Máy chủ không còn đủ chỗ trống trên đĩa để nhận tệp. Hãy giải phóng dung lượng rồi thử lại.",
+  attachment_type_unsupported: "Chỉ trích được PDF, ảnh PNG, JPG, WEBP, tệp Word, Excel, PowerPoint (DOCX, XLSX, PPTX), Markdown và CSV.",
+  attachment_empty: "Tệp rỗng.",
+  attachment_text_limit: "Một trang của tệp có quá nhiều chữ để đính kèm (tối đa 64 KB chữ mỗi tệp). Hãy chép phần cần hỏi thành văn bản ngắn hơn.",
+  attachment_busy: "Đang trích một tệp khác. Hãy chờ tệp đó xong rồi thử lại.",
+  attachments_unavailable: "Máy chủ chưa bật trích tệp (thiếu sandbox hoặc đã tắt).",
+  vision_unavailable: "Model đang chạy không đọc được ảnh hoặc trang quét (profile chưa bật vision hoặc model không phản hồi).",
+  vision_model_mismatch: "Model đang chạy không khớp profile nên Aevra không gửi ảnh cho nó.",
+  vision_incomplete_result: "Model đọc ảnh bị dừng giữa chừng.",
+  vision_invalid_result: "Model đọc ảnh trả về dữ liệu không hợp lệ.",
+  invalid_filename: "Tên tệp không hợp lệ.",
+  file_type_mismatch: "Đuôi tệp không khớp với nội dung tệp.",
+  invalid_file_content: "Nội dung tệp không hợp lệ hoặc không đúng định dạng.",
+  invalid_content_length: "Dữ liệu tải lên không hợp lệ.",
+  verification_limits_exceeded: "Tệp vượt giới hạn kiểm tra (số trang hoặc kích thước ảnh).",
+  verification_timeout: "Kiểm tra tệp quá thời gian cho phép.",
+  verification_unavailable: "Không kiểm tra được tệp trong sandbox.",
+  extraction_timeout: "Trích chữ từ tệp quá thời gian cho phép.",
+  extraction_unavailable: "Không trích được chữ từ tệp.",
+  artifact_store_unavailable: "Kho artifact chưa bật trên máy chủ này.",
+  tool_timeout: "Công cụ chạy quá thời gian cho phép và đã bị dừng.",
+  tool_busy: "Công cụ đang bận hoặc vượt giới hạn lượt gọi. Hãy thử lại sau ít phút.",
+  tool_unavailable: "Công cụ này chưa bật trên máy chủ.",
+  tool_failed: "Công cụ không chạy xong; xem thẻ công cụ để biết lý do.",
+  tool_arguments_invalid: "Lệnh công cụ thiếu hoặc sai đối số.",
+  tool_evidence_full: "Lượt này đã có 4 tệp đính kèm nên không còn chỗ cho kết quả công cụ.",
+  chat_tools_unavailable: "Máy chủ chưa bật công cụ trong chat.",
+  tool_internal_error: "Công cụ gặp lỗi nội bộ.",
+  tool_cancelled: "Đã dừng trước khi công cụ chạy xong.",
+  search_unavailable: "Máy chủ chưa bật tìm kiếm web (SearXNG).",
+  fetch_disabled: "Máy chủ đã tắt /fetch (ASSISTANT_WEB_FETCH_ENABLED=0).",
+  calc_invalid: "Biểu thức không hợp lệ.",
+  calc_unsupported: "Biểu thức dùng phép toán hoặc tên không được phép.",
+  calc_too_complex: "Biểu thức quá dài hoặc quá phức tạp.",
+  calc_overflow: "Kết quả quá lớn.",
+  calc_division_by_zero: "Chia cho 0.",
+  calc_math_error: "Phép toán không xác định (ví dụ căn của số âm).",
+  time_zone_unknown: "Không biết múi giờ này; dùng tên IANA như Asia/Tokyo.",
+  read_unavailable: "Máy chủ chưa bật /read (thiếu kho tệp hoặc sandbox).",
+  read_busy: "Sandbox đang xử lý tệp khác; hãy thử /read lại sau.",
+  read_file_not_found: "Không tìm thấy tệp; gõ /read để xem danh sách tệp đã lưu.",
+  read_type_unsupported: "/read chỉ đọc PDF, DOCX, XLSX, PPTX, CSV, MD và TXT.",
+  read_range_invalid: "Khoảng trang không hợp lệ hoặc vượt quá số trang của tệp.",
+  read_empty: "Phần được chọn không có chữ.",
+  read_failed: "Không đọc được tệp.",
+  create_cleanup_uncertain: "Không xác nhận được sandbox đã dừng hẳn; hãy thử lại sau.",
+  web_search_query_invalid: "Câu tìm kiếm không hợp lệ.",
+  web_search_selector_forbidden: "Câu tìm kiếm dùng cú pháp chọn máy tìm kiếm không được phép.",
+  web_search_owner_invalid: "Không xác định được người dùng cho tìm kiếm.",
+  web_search_rate_limited: "Đã vượt hạn mức tìm kiếm; hãy thử lại sau.",
+  web_search_busy: "Tìm kiếm đang bận; hãy thử lại sau.",
+  web_search_unavailable: "Tìm kiếm web chưa sẵn sàng.",
+  web_search_provider_unavailable: "SearXNG không phản hồi.",
+  web_search_model_unavailable: "Tìm kiếm web cần model nhưng model không phản hồi.",
+  web_search_pipeline_invalid: "Tìm kiếm trả về dữ liệu không hợp lệ.",
+  web_search_timeout: "Tìm kiếm quá thời gian cho phép.",
+  web_fetch_url_invalid: "URL không hợp lệ.",
+  web_fetch_address_denied: "Địa chỉ bị chặn (mạng nội bộ, loopback, IP trực tiếp hoặc có thông tin đăng nhập).",
+  web_fetch_dns_invalid: "Không phân giải được tên miền hoặc tên miền trỏ vào mạng nội bộ.",
+  web_fetch_peer_invalid: "Máy chủ đích không hợp lệ.",
+  web_fetch_tls_failed: "Không thiết lập được HTTPS an toàn tới trang này.",
+  web_fetch_transport_failed: "Không kết nối được tới trang.",
+  web_fetch_http_invalid: "Trang trả về phản hồi HTTP không hợp lệ.",
+  web_fetch_http_status: "Trang trả về mã lỗi HTTP.",
+  web_fetch_header_limit: "Phản hồi của trang có phần đầu quá lớn.",
+  web_fetch_body_limit: "Trang quá lớn để đọc.",
+  web_fetch_text_limit: "Trang có quá nhiều chữ để đọc.",
+  web_fetch_encoding_unsupported: "Trang dùng bảng mã không hỗ trợ.",
+  web_fetch_media_unsupported: "Chỉ đọc được trang HTML hoặc văn bản.",
+  web_fetch_html_invalid: "Không phân tích được HTML của trang.",
+  web_fetch_redirect_invalid: "Trang chuyển hướng tới địa chỉ không hợp lệ.",
+  web_fetch_redirect_limit: "Trang chuyển hướng quá nhiều lần.",
+  web_fetch_response_invalid: "Trang trả về phản hồi không hợp lệ.",
+  web_fetch_canonical_invalid: "Địa chỉ trang không hợp lệ.",
+  web_fetch_timeout: "Tải trang quá thời gian cho phép.",
+  web_fetch_busy: "Đang tải trang khác; hãy thử lại sau.",
+  web_fetch_closed: "Bộ tải trang đã đóng.",
+  web_fetch_internal: "Bộ tải trang gặp lỗi nội bộ.",
+  plan_invalid: "Mô hình viết kế hoạch tệp không hợp lệ; hãy thử diễn đạt yêu cầu khác.",
+  plan_truncated: "Kế hoạch tệp quá dài nên bị cắt; hãy chia yêu cầu nhỏ hơn.",
+  plan_too_large: "Kế hoạch tệp vượt giới hạn kích thước.",
+  plan_context_overflow: "Cuộc trò chuyện quá dài để viết kế hoạch tệp; hãy bắt đầu chat mới.",
+  plan_unavailable: "Không gọi được mô hình để viết kế hoạch tệp.",
+  plan_timeout: "Mô hình viết kế hoạch tệp quá thời gian cho phép.",
+  plan_image_invalid: "Kế hoạch tệp dùng ảnh không hợp lệ.",
+  formula_refused: "Kế hoạch có công thức không được phép (chỉ cho phép hàm trong danh sách, không liên kết ngoài, HYPERLINK hay WEBSERVICE).",
+  output_formula_refused: "Tệp kết quả có công thức không được phép nên đã bị từ chối.",
+  output_rejected: "Tệp tạo ra không qua được bước kiểm tra an toàn.",
+  output_limits_exceeded: "Tệp tạo ra vượt giới hạn kích thước.",
+  create_unavailable: "Máy chủ chưa bật công cụ tạo tệp (thiếu sandbox hoặc thư viện).",
+  create_failed: "Không tạo được tệp.",
+  create_timeout: "Tạo tệp quá thời gian cho phép.",
+  create_busy: "Đang tạo một tệp khác; hãy thử lại sau.",
+  create_image_not_found: "Không tìm thấy ảnh mà kế hoạch muốn chèn.",
+  create_image_unsupported: "Ảnh không dùng được trong tài liệu (chỉ PNG, JPG, WEBP tối đa 5 MB).",
+  convert_unavailable: "Máy chủ chưa bật chuyển đổi tệp (thiếu sandbox hoặc LibreOffice).",
+  convert_pair_unsupported: "Không hỗ trợ cặp định dạng này. Hỗ trợ: DOCX, XLSX, PPTX, MD, TXT, CSV sang PDF; MD, TXT sang DOCX; CSV sang XLSX; XLSX sang CSV.",
+  convert_file_not_found: "Không tìm thấy tệp cần chuyển.",
+  convert_failed: "LibreOffice không chuyển được tệp này.",
+  convert_timeout: "Chuyển đổi tệp quá 60 giây và đã dừng.",
+  edit_unavailable: "Máy chủ chưa bật sửa tệp Word (thiếu sandbox hoặc kho tệp).",
+  edit_busy: "Sandbox đang xử lý tệp khác; hãy thử lại sau.",
+  edit_timeout: "Sửa tệp Word quá thời gian cho phép.",
+  edit_source_required: "Hãy đính kèm một tệp .docx hoặc ghi tên tệp: /edit-docx <tệp> <yêu cầu>.",
+  edit_source_ambiguous: "Lượt này có nhiều tệp .docx; hãy ghi tên tệp cần sửa sau /edit-docx.",
+  edit_file_not_found: "Không tìm thấy tệp Word cần sửa.",
+  edit_type_unsupported: "/edit-docx chỉ sửa được tệp .docx.",
+  edit_source_invalid: "Tệp Word bị hỏng hoặc chứa nội dung không được phép.",
+  edit_too_large: "Tệp Word vượt giới hạn sửa (25 MB).",
+  edit_range_invalid: "Khoảng đoạn không hợp lệ hoặc vượt quá số đoạn của tệp.",
+  edit_nothing_editable: "Tệp không có đoạn chữ nào sửa được bằng /edit-docx.",
+  edit_target_invalid: "Kế hoạch sửa nhắm vào đoạn không có hoặc bị khóa (có liên kết, trường, ảnh hoặc sửa đổi theo dõi).",
+  edit_no_changes: "Kế hoạch sửa không thay đổi chữ nào.",
+  edit_source_changed: "Tệp gốc đã thay đổi trong lúc sửa; hãy thử lại.",
+  edit_verify_failed: "Bản sửa không qua bước kiểm tra so với tệp gốc nên đã bị bỏ.",
+  edit_failed: "Không sửa được tệp Word.",
+  preview_unsupported: "Chưa xem trước được loại tệp này; hãy tải về.",
+  preview_page_invalid: "Trang cần xem không có trong tệp.",
+  preview_busy: "Sandbox đang xử lý tệp khác; hãy thử xem trước lại sau ít giây.",
+  preview_timeout: "Tạo bản xem trước quá thời gian cho phép.",
+  preview_unavailable: "Máy chủ chưa bật xem trước cho loại tệp này (thiếu sandbox hoặc LibreOffice).",
+  preview_failed: "Không tạo được bản xem trước; hãy tải tệp về.",
+  preview_refused: "Tệp không qua được bước kiểm tra an toàn nên không xem trước.",
+  preview_too_large: "Tệp hoặc trang quá lớn để xem trước; hãy tải về.",
+  open_unavailable: "Chỉ ứng dụng Aevra trên máy tính mở được tệp bằng ứng dụng khác; hãy tải về.",
+  open_refused: "Ứng dụng từ chối yêu cầu mở tệp này.",
+  open_invalid: "Mã tệp không hợp lệ.",
+  open_busy: "Tệp này đang được mở hoặc đang mở quá nhiều tệp; hãy thử lại sau.",
+  open_timeout: "Tải tệp để mở quá thời gian cho phép.",
+  open_too_large: "Tệp quá lớn để mở bằng ứng dụng.",
+  open_type_unsupported: "Loại tệp này chỉ tải về được, không mở trực tiếp.",
+  open_cancelled: "Đã hủy tải tệp để mở.",
+  open_no_application: "Máy không có ứng dụng nào mở được loại tệp này; hãy tải về.",
+  open_failed: "Không mở được tệp; hãy tải về.",
+  route_hint_rate_limited: "Quá nhiều sự kiện gợi ý trong một phút.",
+  artifact_store_full: "Ổ đĩa máy chủ không còn đủ chỗ để lưu tệp.",
+  artifact_too_large: "Tệp vượt giới hạn của kho artifact.",
+  artifact_run_limit: "Lượt này đã tạo đủ số tệp cho phép.",
+  artifact_not_found: "Không tìm thấy artifact.",
+  file_not_found: "Không tìm thấy tệp đã tải lên.",
+  file_not_kept: "Tệp đính kèm này chưa được lưu vào kho (đã tắt lưu tệp, kho đầy hoặc lỗi ghi), nên công cụ không mở được đúng tệp đó. Hãy đính kèm lại hoặc dùng mã tệp.",
+  artifact_quota_exceeded: "Kho tệp của bạn đã đầy (1 GiB) và không thể dọn đủ chỗ; hãy xóa bớt tệp cũ.",
+  artifact_empty: "Tệp tạo ra rỗng nên không được lưu.",
+  invalid_artifact_name: "Tên tệp không hợp lệ.",
+  artifact_type_unsupported: "Kho tệp không lưu loại tệp này.",
+  invalid_artifact_request: "Yêu cầu lưu tệp không hợp lệ.",
+  plan_kind_unsupported: "Công cụ không hỗ trợ loại tệp này.",
+  tool_evidence_omitted: "Kết quả công cụ không vừa ngữ cảnh của mô hình nên lượt này dừng lại; hãy bỏ bớt tệp đính kèm hoặc bắt đầu chat mới.",
+  artifact_unavailable: "Artifact bị hỏng hoặc không đọc được.",
+  skill_store_unavailable: "Không lưu được skill xuống đĩa; skill chưa được cài.",
+  invalid_pdf_content: "PDF bị hỏng, có mật khẩu hoặc chứa nội dung chủ động.",
+  ocr_processing_timeout: "Chuyển trang thành ảnh quá thời gian cho phép.",
+  ocr_processing_unavailable: "Không chuyển được trang thành ảnh.",
+  ocr_limits_exceeded: "Trang hoặc ảnh vượt giới hạn xử lý.",
+  request_timeout: "Tải tệp lên quá thời gian cho phép.",
+  voice_unavailable: "Stack này chưa bật giọng nói.",
+  voice_invalid_input: "Dữ liệu giọng nói không hợp lệ.",
+  voice_no_speech: "Không nghe thấy lời nói trong bản ghi.",
+  voice_busy: "Giọng nói đang bận với thao tác khác.",
+  voice_closed: "Phiên giọng nói đã đóng hoặc hết lượt.",
+  voice_gpu_busy: "GPU không đủ chỗ để nạp nhận dạng giọng nói.",
+  voice_cancelled: "Đã hủy thao tác giọng nói.",
+  voice_timeout: "Xử lý giọng nói quá thời gian và đã dừng.",
+  voice_invalid_result: "Bộ giọng nói trả về kết quả không hợp lệ.",
+  voice_dependency_failed: "Không nạp hoặc chạy được bộ giọng nói local.",
 };
 
 export class ApiError extends Error {
@@ -109,8 +277,8 @@ async function errorFrom(response) {
 }
 
 async function send(url, options, retry) {
-  const headers = { "X-Harness-UI": "1" };
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const headers = { "X-Harness-UI": "1", ...(options.headers || {}) };
+  if (options.body !== undefined && !Object.hasOwn(headers, "Content-Type")) headers["Content-Type"] = "application/json";
   let response;
   try {
     response = await fetch(url, { ...options, credentials: "same-origin", headers });
@@ -148,8 +316,12 @@ function parseEvent(raw) {
   return { event, data: data.join("\n") };
 }
 
-/** Stream one chat completion; resolves on [DONE], rejects with ApiError, AbortError on stop. */
-export async function streamChat(body, { signal, onContext, onDelta, onUsage }) {
+/**
+ * Stream one chat completion; resolves on [DONE], rejects with ApiError, AbortError on stop.
+ * Tool turns first send `event: status` (waiting for the model slot), `event: tool` (running, then done
+ * or failed) and `event: artifact` frames (ADR-202 D8); they go to onStatus, onTool and onArtifact.
+ */
+export async function streamChat(body, { signal, onContext, onDelta, onUsage, onStatus, onTool, onArtifact }) {
   const response = await send(`${API}/chat/stream`, { method: "POST", body: JSON.stringify(body), signal }, true);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -180,6 +352,9 @@ export async function streamChat(body, { signal, onContext, onDelta, onUsage }) 
       let payload;
       try { payload = JSON.parse(data); } catch { continue; }
       if (event === "context") { onContext?.(payload); continue; }
+      if (event === "status") { onStatus?.(payload); continue; }
+      if (event === "tool") { onTool?.(payload); continue; }
+      if (event === "artifact") { onArtifact?.(payload); continue; }
       if (payload?.error) throw new ApiError(payload.error.code || "inference_unavailable", 200);
       if (payload?.usage) onUsage?.(payload.usage);
       const choice = payload?.choices?.[0];
@@ -189,3 +364,124 @@ export async function streamChat(body, { signal, onContext, onDelta, onUsage }) 
   }
   throw new ApiError("incomplete_completion", 200);
 }
+
+const ITEM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function itemPath(kind, id) {
+  if (!["artifacts", "files"].includes(kind) || typeof id !== "string" || !ITEM_ID.test(id)) throw new ApiError("artifact_not_found", 404);
+  return `${API}/${kind}/${id}`;
+}
+
+/** Download one stored artifact (or kept upload) as a Blob through the same session recovery as other requests. */
+export async function downloadItem(id, { kind = "artifacts", signal } = {}) {
+  const response = await send(`${itemPath(kind, id)}/content`, { method: "GET", cache: "no-store", signal }, true);
+  return response.blob();
+}
+
+/** One page (pages and images) or the whole bounded preview of a stored artifact or kept upload. */
+export function previewItem(id, { kind = "artifacts", page = 1, signal } = {}) {
+  const number = Number.isInteger(page) && page >= 1 && page <= 1000 ? page : 1;
+  return request(`${itemPath(kind, id)}/preview?page=${number}`, { cache: "no-store", signal });
+}
+
+/**
+ * Report one content-free pre-router outcome for TPE-2. Fire and forget: no session recovery and no
+ * error screen, so a lost session or an older server never interrupts the owner.
+ */
+export function reportRouteHint(body) {
+  if (!body || session.signedOut) return;
+  fetch(`${API}/route-hints`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-Harness-UI": "1" },
+    body: JSON.stringify(body),
+  }).catch(() => {});
+}
+
+/**
+ * Upload one PDF or image to the extraction route as a raw body, with progress. The filename travels
+ * percent-encoded in a header, never in the URL. Resolves with the extracted attachment; rejects with
+ * ApiError, or an AbortError when the signal aborts.
+ */
+export function uploadAttachment(file, name, { signal, onProgress } = {}) {
+  const attempt = (retry) => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload aborted", "AbortError"));
+      return;
+    }
+    const xhr = new globalThis.XMLHttpRequest();
+    const abort = () => xhr.abort();
+    const done = () => signal?.removeEventListener("abort", abort);
+    xhr.open("POST", `${API}/attachments/extract`);
+    xhr.responseType = "text";
+    xhr.setRequestHeader("X-Harness-UI", "1");
+    xhr.setRequestHeader("X-Aevra-Filename", encodeURIComponent(name));
+    xhr.setRequestHeader("Content-Type", DOCUMENT_MEDIA.has(file.type) ? file.type : "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress?.({ phase: "upload", fraction: Math.min(1, event.loaded / event.total) });
+    };
+    xhr.upload.onload = () => onProgress?.({ phase: "extract", fraction: 1 });
+    xhr.onabort = () => {
+      done();
+      reject(new DOMException("Upload aborted", "AbortError"));
+    };
+    xhr.onerror = () => {
+      done();
+      reject(new ApiError("network_unavailable", 0));
+    };
+    xhr.onload = () => {
+      done();
+      let body = null;
+      try { body = JSON.parse(xhr.responseText || "null"); } catch { body = null; }
+      if (xhr.status === 401) {
+        resolve({ retry: retry && !session.signedOut });
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && body && typeof body.content === "string") {
+        resolve({ body });
+        return;
+      }
+      const detail = body?.detail;
+      reject(new ApiError((typeof detail === "string" ? detail : detail?.code) || body?.error?.code || "request_failed", xhr.status));
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    xhr.send(file);
+  });
+  return attempt(true).then(async (outcome) => {
+    if (outcome.body) return outcome.body;
+    // Same session recovery as fetch requests: bootstrap once, then retry the upload.
+    const bootstrap = outcome.retry ? await bootstrapSession() : { ok: false, code: "" };
+    if (bootstrap.ok) {
+      const again = await attempt(false);
+      if (again.body) return again.body;
+    }
+    session.onRequired(sessionMessage(bootstrap.code));
+    throw new ApiError("session_required", 401);
+  });
+}
+
+/**
+ * Dictation and read-aloud routes (ADR-201 S4). Audio goes up as a raw WAV body and comes back as base64 in
+ * JSON; nothing is cached or stored. Every operation carries one random X-Voice-Id so it can be cancelled.
+ */
+export const voiceApi = {
+  status: () => request(`${API}/voice/status`, { cache: "no-store" }),
+  prepare: () => request(`${API}/voice/prepare`, { method: "POST", cache: "no-store" }),
+  release: () => request(`${API}/voice/release`, { method: "POST", cache: "no-store" }),
+  transcribe: (blob, id, signal) => request(`${API}/voice/transcribe`, { method: "POST", cache: "no-store", body: blob, signal, headers: { "Content-Type": "audio/wav", "X-Voice-Id": id } }),
+  speak: (text, id, signal) => request(`${API}/voice/speak`, { method: "POST", cache: "no-store", body: JSON.stringify({ text }), signal, headers: { "X-Voice-Id": id } }),
+  // keepalive lets the cancel reach the server while the page is being hidden or closed.
+  cancel: (id) => request(`${API}/voice/cancel`, { method: "POST", cache: "no-store", keepalive: true, body: JSON.stringify({ id }) }),
+};
+
+const DOCUMENT_MEDIA = new Set([
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "text/markdown",
+  "text/csv",
+]);

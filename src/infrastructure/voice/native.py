@@ -1,4 +1,4 @@
-"""Compose the exact retained voice lane using explicit artifacts and externally owned attested CORE."""
+"""Compose the exact retained voice lane using explicit artifacts and an optional externally owned attested CORE."""
 
 import asyncio
 import base64
@@ -12,7 +12,7 @@ import httpx
 from apps.api.services.llama_gateway import LlamaGateway
 from src.application.ports.inference import CompletionResult
 from src.application.ports.voice import VoiceSpeech, VoiceTranscript
-from src.application.services.voice_pipeline import VoiceError, digest
+from src.application.services.voice_pipeline import VoiceError, digest, text
 from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
 from src.infrastructure.audio_normalizer import NativeAudioNormalizer
 from src.infrastructure.voice.audio import decode_wave, encode_wave
@@ -20,8 +20,17 @@ from src.infrastructure.voice.core import BorrowedCore
 from src.infrastructure.voice.detector import ViewDetector
 from src.infrastructure.voice.detector_types import ViewObservation
 from src.infrastructure.voice.presence import WholeClipASR
-from src.infrastructure.voice.reading_bridge import compose_workflow, verify_native
-from src.infrastructure.voice.reading_policy import MODEL, POLICY, VOICE
+from src.infrastructure.voice.reading_bridge import (
+    ReadingTTS,
+    compose_workflow,
+    verify_native,
+)
+from src.infrastructure.voice.reading_policy import (
+    MODEL,
+    POLICY,
+    VOICE,
+    prepare_answer,
+)
 from src.infrastructure.voice.resources import (
     joined_io,
     mem_available,
@@ -33,6 +42,7 @@ from src.infrastructure.voice.ipc import IPCWorker, Monitor
 
 LOGGER = logging.getLogger(__name__)
 RAM_LIMIT = 64 * 1024**2
+STAGE_SECONDS = 60
 
 
 class BorrowedGateway(LlamaGateway):
@@ -54,8 +64,11 @@ class Ports:
         """Associate one original recording with single-use detector/ASR/TTS capabilities."""
         self.runtime, self.audio, self.identity = (runtime, audio, identity)
         self.used = set()
-        self.gateway = BorrowedGateway(
-            base_url=runtime.settings.value["core"]["URL"], model_id="qwen3.5-9b-core"
+        core = runtime.settings.value.get("core")
+        self.gateway = (
+            None
+            if core is None
+            else BorrowedGateway(base_url=core["URL"], model_id="qwen3.5-9b-core")
         )
 
     def admit(self, stage):
@@ -140,7 +153,7 @@ class Ports:
             kwargs["preset"],
             kwargs["max_tokens"],
             kwargs["temperature"],
-        ) != ("core", "fast", 512, 0):
+        ) != ("core", "fast", 512, 0) or self.gateway is None:
             raise VoiceError("invalid_input")
         self.admit("core")
         value = await self.runtime.core_complete(self.gateway, kwargs["messages"])
@@ -189,10 +202,14 @@ async def audit_redacted(value):
 
 
 class NativeRuntime:
-    """Own VAD/ASR/TTS workers while borrowing, attesting and draining the existing CORE backend."""
+    """Own VAD/ASR/TTS workers and, only when the manifest attests one, borrow and drain the existing CORE."""
 
-    def __init__(self, settings, owner, admission, lease):
-        """Bind explicit approved settings and stable principal without model allocation or backend calls."""
+    def __init__(self, settings, owner, admission, lease, llama_port=None):
+        """Bind explicit approved settings and stable principal without model allocation or backend calls.
+
+        llama_port names the active profile's loopback llama-server; it is used only without an
+        attested CORE, so that stack llama gets its own VRAM cap instead of the foreign budget.
+        """
         self.settings, self.owner, self.admission, self.lease = (
             settings,
             owner,
@@ -200,7 +217,9 @@ class NativeRuntime:
             lease,
         )
         self.root = self.temp = self.monitor = None
-        self.core = BorrowedCore(settings.value["core"])
+        core = settings.value.get("core")
+        self.core = None if core is None else BorrowedCore(core)
+        self.llama_port = None if core is not None else llama_port
         self.workers = []
         self.counts = dict(vad=0, asr=0, core=0, tts=0)
         self.binding = settings.value["reading_binding"]
@@ -217,12 +236,13 @@ class NativeRuntime:
         if not Path(tempfile.gettempdir()).resolve().is_relative_to(Path("/dev/shm")):
             raise ValueError("voice_requires_RAM_tempdir")
         await joined_io(self.settings.verify)
-        try:
-            await self.core.verify()
-            self.core_verified = True
-        except Exception:
-            self.startup_error = "core_not_ready"
-            raise
+        if self.core is not None:
+            try:
+                await self.core.verify()
+                self.core_verified = True
+            except Exception:
+                self.startup_error = "core_not_ready"
+                raise
         if mem_available() < 14 * 1024**3:
             raise VoiceError("dependency_failed")
         self.temp = tempfile.TemporaryDirectory(prefix="main-voice-", dir="/dev/shm")
@@ -249,11 +269,13 @@ class NativeRuntime:
         now = time.monotonic()
         if now >= self.deadline:
             raise VoiceError("timeout")
-        if now - self.last_core_check > 1:
-            self.core.check()
-            self.last_core_check = now
-        aggregate = sum(rss_bytes(p) for p in process_tree(self.core.pid))
-        allowed = set(process_tree(self.core.pid))
+        aggregate, allowed = 0, set()
+        if self.core is not None:
+            if now - self.last_core_check > 1:
+                self.core.check()
+                self.last_core_check = now
+            allowed.update(process_tree(self.core.pid))
+            aggregate = sum(rss_bytes(p) for p in allowed)
         if rss_bytes(os.getpid()) > 1024**3:
             raise VoiceError("dependency_failed")
         for worker in self.workers:
@@ -280,7 +302,7 @@ class NativeRuntime:
         if aggregate > 8 * 1024**3:
             raise VoiceError("dependency_failed")
         if self.monitor:
-            self.monitor.require_owned_compute(allowed)
+            self.monitor.require_owned_compute(allowed, self.llama_port)
         if (
             self.root
             and sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file())
@@ -300,6 +322,8 @@ class NativeRuntime:
 
     async def core_complete(self, gateway, messages):
         """Retain exclusive admission until a borrowed CORE request actually completes, including cancellation."""
+        if self.core is None:
+            raise VoiceError("closed")
         self.core.check()
 
         async def generate():
@@ -327,6 +351,8 @@ class NativeRuntime:
 
     async def ask(self, raw, identity):
         """Process original complete VI PCM under the authenticated principal and erase joined turn files."""
+        if self.core is None:
+            raise VoiceError("closed")
         if self.lock.locked():
             raise VoiceError("busy")
         async with self.lock:
@@ -363,6 +389,80 @@ class NativeRuntime:
             finally:
                 await finish_owned(spawn_owned(pipeline.shutdown()))
                 await finish_owned(spawn_owned(gated.shutdown()))
+                self.erase_turn()
+
+    async def transcribe(self, raw, identity):
+        """Run only VAD and ASR on complete VI PCM for dictation and erase joined turn files."""
+        if self.lock.locked():
+            raise VoiceError("busy")
+        async with self.lock:
+            self.health()
+            audio = decode_wave(raw)
+            ports = Ports(self, audio, identity)
+            gated = WholeClipASR(
+                detector=ViewDetector(ports, audit_redacted),
+                asr=ports,
+                asr_model="qwen3-asr-0.6b",
+            )
+            started = time.monotonic()
+            try:
+                async with asyncio.timeout(STAGE_SECONDS):
+                    transcript = await gated.transcribe(self.owner, audio, "vi")
+                if transcript.text == "":
+                    raise VoiceError("no_speech")
+                text(transcript.text, 8192)
+                self.check_resources()
+                return dict(
+                    transcript=transcript.text,
+                    stages=dict(asr=time.monotonic() - started),
+                )
+            except TimeoutError:
+                raise VoiceError("timeout") from None
+            finally:
+                await finish_owned(spawn_owned(gated.shutdown()))
+                self.erase_turn()
+
+    async def speak(self, answer, identity):
+        """Run only the reading-policy TTS on one bounded text chunk and erase joined native output."""
+        try:
+            if type(answer) is not str:
+                raise ValueError("workflow_reading_text_contract")
+            prepare_answer(answer)
+        except ValueError:
+            raise VoiceError("invalid_input") from None
+        if self.lock.locked():
+            raise VoiceError("busy")
+        async with self.lock:
+            self.health()
+            ports = Ports(self, None, identity)
+            reader = ReadingTTS(ports, audit_redacted)
+            started = time.monotonic()
+            try:
+                async with asyncio.timeout(STAGE_SECONDS):
+                    speech = await reader.synthesize(self.owner, answer, "vi")
+                if (
+                    speech.owner_id,
+                    speech.text_sha256,
+                    speech.language,
+                    speech.model_id,
+                    speech.complete,
+                ) != (self.owner, digest(answer.encode()), "vi", MODEL, True):
+                    raise VoiceError("invalid_result")
+                self.check_resources()
+                return dict(
+                    audio_base64=base64.b64encode(
+                        encode_wave(speech.pcm_s16le)
+                    ).decode(),
+                    sample_count=speech.sample_count,
+                    stages=dict(tts=time.monotonic() - started),
+                )
+            except TimeoutError:
+                raise VoiceError("timeout") from None
+            except (VoiceError, asyncio.CancelledError):
+                raise
+            except Exception:
+                raise VoiceError("dependency_failed") from None
+            finally:
                 self.erase_turn()
 
     def erase_turn(self):

@@ -324,9 +324,15 @@ def test_product_shell_serves_only_listed_modules(product_client):
         "/aevra/store.js",
         "/aevra/ui/composer.js",
         "/aevra/app.css",
+        "/aevra/voice/voice.js",
+        "/aevra/voice/recorder.js",
+        "/aevra/voice/capture-worklet.js",
     ):
         response = client.get(module)
         assert response.status_code == 200, module
+        if module.endswith(".js"):
+            # AudioWorklet modules must be served as JavaScript to load under the CSP.
+            assert response.headers["content-type"].startswith("text/javascript")
         assert response.headers["cache-control"] == "no-store"
         assert response.headers["x-content-type-options"] == "nosniff"
     assert client.get("/aevra/ui/missing.js").status_code == 401
@@ -1361,3 +1367,483 @@ def test_pinned_ui_shows_a_failed_stream_as_an_error(auth_settings, tmp_path):
     # The pinned UI ignores SSE error events: with [DONE] the partial answer completes.
     assert seen["error_then_done"]["complete"] == "partial"
     assert seen["error_then_done"]["error"] is None
+
+
+def deployed(monkeypatch, profile):
+    """Select one deployment profile (with the testing opt-in) for the next composition."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", profile)
+    monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    deployment.reset_for_tests()
+
+
+@pytest.fixture
+def unrestricted_client(auth_settings, tmp_path, monkeypatch):
+    """Compose the fixture harness while the unrestricted profile is the deployment profile."""
+    deployed(monkeypatch, "unrestricted")
+    inference = FixtureInference()
+    app = compose(FastAPI(), inference=inference, asset_root=fixture_assets(tmp_path))
+    with TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    ) as client:
+        yield client, inference, auth_settings, app
+
+
+@pytest.mark.parametrize(
+    "profile,status,authorized",
+    [("core", "approved", True), ("unrestricted", "testing", False)],
+)
+def test_status_reports_the_deployment_profile(
+    auth_settings, tmp_path, monkeypatch, profile, status, authorized
+):
+    """ADR-201: /status names the profile, its review status and what that profile may do."""
+    deployed(monkeypatch, profile)
+    app = compose(
+        FastAPI(), inference=FixtureInference(), asset_root=fixture_assets(tmp_path)
+    )
+    with TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    ) as client:
+        body = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+        # A workspace service exists, but tool authority still decides workspace_tools.
+        app.state.product_harness.workspace = object()
+        again = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+    assert body["profile"] == profile and body["model_status"] == status
+    assert body["tools_authorized"] is authorized
+    assert body["grounded_extract"] is authorized
+    assert body["coding_reasoning"] is authorized
+    assert body["workspace_tools"] is False
+    assert again["workspace_tools"] is authorized
+    assert body["autonomous_tool_selection"] is False
+
+
+def test_browser_gateway_serves_only_the_unrestricted_alias(unrestricted_client):
+    """Under unrestricted the browser surface names its alias and refuses the CORE alias as unapproved."""
+    client, inference, settings, _ = unrestricted_client
+    pair(client, settings)
+    alias = "qwen3.5-9b-unrestricted"
+    assert client.get("/v1/models").json()["data"][0]["id"] == alias
+    assert client.get("/props").json()["model_path"] == alias
+    user = [{"role": "user", "content": "Hello"}]
+    refused = client.post(
+        "/v1/chat/completions",
+        headers=UI_HEADERS,
+        json={"messages": user, "stream": True, "model": "qwen3.5-9b-core"},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "unapproved_model"
+    assert inference.calls == []
+    accepted = client.post(
+        "/v1/chat/completions",
+        headers=UI_HEADERS,
+        json={"messages": user, "stream": True, "model": alias},
+    )
+    assert accepted.status_code == 200 and "fixture" in accepted.text
+    assert len(inference.calls) == 1
+
+
+def test_full_core_mode_is_ignored_under_unrestricted(unrestricted_client, monkeypatch):
+    """The llama UI compatibility proxy, and its /tools, stay off while a non-core profile runs."""
+    from apps.harness import browser
+
+    client, inference, settings, _ = unrestricted_client
+    monkeypatch.setattr(browser, "FULL_CORE", True)
+    pair(client, settings)
+    assert client.get("/tools").json() == []
+    # Without the full mode the CORE proxy routes refuse instead of forwarding.
+    slots = client.get("/slots", headers=UI_HEADERS)
+    assert slots.status_code == 403
+    assert slots.json()["error"]["code"] == "unsupported_capability"
+    response = client.post(
+        "/v1/chat/completions",
+        headers=UI_HEADERS,
+        json={"messages": [{"role": "user", "content": "Hello"}], "stream": True},
+    )
+    assert response.status_code == 200 and "fixture" in response.text
+    with pytest.raises(Exception) as refused:
+        asyncio.run(browser.proxy_core(object(), "/health"))
+    assert getattr(refused.value, "detail", None) == {"code": "unsupported_capability"}
+
+
+def test_tools_are_refused_without_constructing_a_run_under_unrestricted(
+    unrestricted_client, monkeypatch
+):
+    """ADR-201: request.tools under a non-core profile is 403 before any tool run or task exists."""
+    from apps.harness import service as service_module
+
+    client, inference, settings, app = unrestricted_client
+
+    def forbidden(*args, **kwargs):
+        """Fail loudly if a tool run is ever built."""
+        raise AssertionError("tool_run_constructed")
+
+    monkeypatch.setattr(service_module, "HarnessToolRun", forbidden)
+    monkeypatch.setattr(service_module, "SkillToolRun", forbidden)
+    product = app.state.product_harness
+    product.workspace = object()
+    response = client.post(
+        PREFIX + "/runs",
+        headers=bearer(settings),
+        json={
+            "workspace_id": str(uuid4()),
+            "task": "Explain",
+            "tools": [{"name": "workspace.read", "arguments": {"path": "a.py"}}],
+        },
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": {"code": "tools_not_authorized_for_profile"}}
+    assert product.runs == {} and product.tasks == {}
+    assert inference.calls == []
+    plain = client.post(
+        PREFIX + "/runs",
+        headers=bearer(settings),
+        json={"workspace_id": str(uuid4()), "task": "Explain"},
+    )
+    assert plain.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_tools_refusal_precedes_workspace_and_capacity_checks():
+    """The profile refusal comes first even with no workspace, and a later run still schedules and cancels."""
+    owner, workspace_id = uuid4(), uuid4()
+    inference = FixtureInference()
+    inference.block = asyncio.Event()
+    service = ProductHarness(inference, None, profile="unrestricted")
+    request = RunInput(
+        workspace_id=workspace_id,
+        task="Task",
+        tools=[{"name": "workspace.read", "arguments": {"path": "a.py"}}],
+    )
+    with pytest.raises(HarnessError) as refused:
+        service.start(owner, request)
+    assert (refused.value.code, refused.value.status) == (
+        "tools_not_authorized_for_profile",
+        403,
+    )
+    assert service.runs == {}
+    identifier = UUID(
+        service.start(owner, RunInput(workspace_id=workspace_id, task="Wait"))["id"]
+    )
+    await asyncio.sleep(0)
+    assert (await service.cancel(owner, identifier))["state"] == "cancelled"
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_refuses_tools_if_the_profile_changes_after_admission():
+    """Defence in depth: the worker re-checks authority before it builds a tool run."""
+    owner, workspace_id = uuid4(), uuid4()
+    service = ProductHarness(FixtureInference(), object())
+    request = RunInput(
+        workspace_id=workspace_id,
+        task="Task",
+        tools=[{"name": "workspace.read", "arguments": {"path": "a.py"}}],
+    )
+    service.profile = "unrestricted"
+    row = dict(id=str(uuid4()), owner=owner, state="created", events=[])
+    await service.execute(owner, row, request, None)
+    assert row["state"] == "failed" and row["error"] == {"code": "run_failed"}
+    await service.close()
+
+
+def freeze_host_clock(monkeypatch, *instants):
+    """Serve the given server instants in order to chat_options (QW2 frozen clock)."""
+    from src.application.services import host_clock
+
+    pending = list(instants)
+    monkeypatch.setattr(host_clock, "host_now", lambda: pending.pop(0))
+    return pending
+
+
+def test_chat_composes_the_frozen_server_date_and_time(product_client, monkeypatch):
+    """Each /chat turn reads the server clock: date in the policy, minute in the current turn."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.application.services.context_composer import POLICY, compose_context
+    from src.application.services.host_clock import host_timezone
+
+    client, inference, settings, _ = product_client
+    evening = datetime(2026, 11, 30, 23, 59, 30, tzinfo=host_timezone())
+    # The second turn arrives as UTC; it is still rendered in Ho Chi Minh time.
+    midnight = (evening + timedelta(minutes=1)).astimezone(timezone.utc)
+    pending = freeze_host_clock(monkeypatch, evening, midnight)
+    fitted_turns = []
+
+    async def complete(messages, **options):
+        """Run the real composer with a character counter and record the fitted messages."""
+
+        async def count(rows):
+            """Count characters so the clock lines have an exact cost."""
+            return sum(len(row["content"]) for row in rows)
+
+        fitted, report = await compose_context(
+            messages,
+            count_tokens=count,
+            preset=options["preset"],
+            strategy=options["context_strategy"],
+            now=options["now"],
+        )
+        fitted_turns.append(fitted)
+        return {"choices": [{"message": {"content": "fixture"}}]}, report
+
+    monkeypatch.setattr(inference, "complete", complete)
+    history = [
+        dict(role="user", content="Earlier question"),
+        dict(role="assistant", content="Earlier answer"),
+    ]
+    question = dict(role="user", content="Hôm nay ngày mấy, mấy giờ rồi?")
+    for _ in range(2):
+        response = client.post(
+            PREFIX + "/chat",
+            json=dict(messages=history + [question]),
+            headers=bearer(settings),
+        )
+        assert response.status_code == 200
+    assert pending == []
+    first, second = fitted_turns
+    assert first[0]["content"] == (
+        POLICY + "\nHôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
+    )
+    assert first[1:3] == history
+    assert first[-1]["content"] == (
+        question["content"] + "\n\n[Host] Bây giờ là 23:59."
+    )
+    assert second[0]["content"] == (
+        POLICY + "\nHôm nay là 2026-12-01 (thứ Ba), múi giờ Asia/Ho_Chi_Minh."
+    )
+    assert second[1:3] == history
+    assert second[-1]["content"].endswith("[Host] Bây giờ là 00:00.")
+    assert response.json()["context"]["input_tokens"] == sum(
+        len(row["content"]) for row in second
+    )
+
+
+def test_chat_stream_passes_the_frozen_server_clock(product_client, monkeypatch):
+    """/chat/stream reads the server clock once per request, as /chat does."""
+    from datetime import datetime
+
+    from src.application.services.host_clock import host_timezone
+
+    client, inference, settings, _ = product_client
+    instant = datetime(2026, 11, 30, 14, 5, 42, tzinfo=host_timezone())
+    pending = freeze_host_clock(monkeypatch, instant)
+    response = client.post(
+        PREFIX + "/chat/stream",
+        json=dict(messages=[dict(role="user", content="Mấy giờ rồi?")]),
+        headers=bearer(settings),
+    )
+    assert response.status_code == 200 and "data: [DONE]" in response.text
+    assert pending == []
+    assert [options["now"] for _, options in inference.calls] == [instant]
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+def test_chat_reads_the_server_clock_only_while_holding_admission(
+    product_client, monkeypatch, path
+):
+    """A turn queued behind another answer (up to 120 s) gets the time it runs, not the time it arrived."""
+    from datetime import datetime
+
+    from src.application.services import host_clock
+    from src.application.services.host_clock import host_timezone
+
+    client, inference, settings, _ = product_client
+    admission = client.app.state.product_harness.admission
+    instant = datetime(2026, 11, 30, 14, 5, 42, tzinfo=host_timezone())
+    held = []
+
+    def clock():
+        """Record whether admission is held when the clock is read."""
+        held.append(admission.locked())
+        return instant
+
+    monkeypatch.setattr(host_clock, "host_now", clock)
+    response = client.post(
+        PREFIX + path,
+        json=dict(messages=[dict(role="user", content="Mấy giờ rồi?")]),
+        headers=bearer(settings),
+    )
+    assert response.status_code == 200
+    assert held == [True]
+    assert [options["now"] for _, options in inference.calls] == [instant]
+    assert not admission.locked()
+
+
+@pytest.mark.parametrize("field", ["now", "time", "timezone", "date", "clock"])
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+def test_chat_refuses_a_client_supplied_clock(product_client, monkeypatch, field, path):
+    """The time never comes from the client: any clock field is an unknown field and refused."""
+    client, inference, settings, _ = product_client
+    pending = freeze_host_clock(monkeypatch)
+    body = {
+        "messages": [dict(role="user", content="Mấy giờ rồi?")],
+        field: "2001-01-01T00:00:00+00:00",
+    }
+    response = client.post(PREFIX + path, json=body, headers=bearer(settings))
+    assert response.status_code == 422
+    assert response.json() == {"detail": {"code": "invalid_context_request"}}
+    assert inference.calls == [] and pending == []
+
+
+SERVICE_FLAGS = {
+    "web_search": "ASSISTANT_WEB_SEARCH_ENABLED",
+    "retrieval": "ASSISTANT_RETRIEVAL_ENABLED",
+    "ingestion": "ASSISTANT_INGESTION_ENABLED",
+    "files": "ASSISTANT_FILES_ENABLED",
+    "memory": "ASSISTANT_MEMORY_ENABLED",
+}
+SERVICE_NAMES = [*SERVICE_FLAGS, "mcp"]
+
+
+def clear_service_env(monkeypatch):
+    """Remove every opt-in flag and DATABASE_URL so each case sets only what it names."""
+    for flag in SERVICE_FLAGS.values():
+        monkeypatch.delenv(flag, raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+
+def read_status(client, settings):
+    """Read /status with the bearer principal."""
+    response = client.get(PREFIX + "/status", headers=bearer(settings))
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_status_services_default_to_not_configured(product_client, monkeypatch):
+    """QW4: with no flags every service is off with a finite reason and MCP waits for its ADR."""
+    client, _, settings, _ = product_client
+    clear_service_env(monkeypatch)
+    body = read_status(client, settings)
+    for name in SERVICE_FLAGS:
+        assert body[name] == dict(enabled=False, chat=False, reason="not_configured")
+    assert body["mcp"] == dict(enabled=False, chat=False, reason="adr_pending")
+    # Existing keys keep their meaning.
+    assert (
+        body["autonomous_tool_selection"] is False and body["durable_resume"] is False
+    )
+
+
+def test_status_flag_without_database_reports_missing_service(
+    product_client, monkeypatch
+):
+    """A flag that is on while startup left the service out says what is missing."""
+    client, _, settings, _ = product_client
+    clear_service_env(monkeypatch)
+    for flag in SERVICE_FLAGS.values():
+        monkeypatch.setenv(flag, "1")
+    body = read_status(client, settings)
+    for name in ("retrieval", "ingestion", "files", "memory"):
+        assert body[name] == dict(
+            enabled=False, chat=False, reason="missing_service", missing="database"
+        )
+    # Web search needs no database; its absence with the flag on is a startup gap.
+    assert body["web_search"] == dict(
+        enabled=False, chat=False, reason="missing_service", missing="startup"
+    )
+    monkeypatch.setenv("DATABASE_URL", "postgresql://PRIVATE_DSN_VALUE@127.0.0.1/x")
+    response = client.get(PREFIX + "/status", headers=bearer(settings))
+    assert "PRIVATE_DSN_VALUE" not in response.text
+    assert "ASSISTANT_" not in response.text
+    for name in SERVICE_FLAGS:
+        assert response.json()[name]["missing"] == "startup"
+
+
+@pytest.mark.parametrize("value", ["0", "", "true", "yes", " 1", "1 ", "01", "2"])
+def test_status_flag_parsing_matches_the_initializers(
+    product_client, monkeypatch, value
+):
+    """Only the exact value 1 counts as requested, the same test every initializer uses."""
+    client, _, settings, _ = product_client
+    clear_service_env(monkeypatch)
+    for flag in SERVICE_FLAGS.values():
+        monkeypatch.setenv(flag, value)
+    body = read_status(client, settings)
+    for name in SERVICE_FLAGS:
+        assert body[name]["reason"] == "not_configured"
+
+
+def test_status_running_service_is_not_wired_to_chat(product_client, monkeypatch):
+    """A composed service runs but is not usable from chat, except web search via /search."""
+    client, _, settings, _ = product_client
+    clear_service_env(monkeypatch)
+    for attribute in ("web_search_service", "file_service", "memory_service"):
+        setattr(client.app.state, attribute, object())
+    try:
+        body = read_status(client, settings)
+    finally:
+        for attribute in ("web_search_service", "file_service", "memory_service"):
+            setattr(client.app.state, attribute, None)
+    for name in ("files", "memory"):
+        assert body[name] == dict(enabled=True, chat=False, reason="not_wired")
+    # ADR-202 D8: the core profile reaches web search through the explicit /search tool.
+    assert body["web_search"] == dict(enabled=True, chat=True, reason="explicit_tool")
+    assert body["chat_tools"]["tools"]["search"] is True
+    for name in ("retrieval", "ingestion"):
+        assert body[name]["reason"] == "not_configured"
+    # A service set back to None is off again.
+    assert read_status(client, settings)["web_search"]["enabled"] is False
+
+
+def test_status_service_reasons_are_finite(product_client, monkeypatch):
+    """Every combination of flag, database and service yields a reason from the finite set."""
+    from apps.harness.routes import CAPABILITY_REASONS
+
+    client, _, settings, _ = product_client
+    seen = set()
+    for flag_on in (False, True):
+        for database in (False, True):
+            for running in (False, True):
+                clear_service_env(monkeypatch)
+                if database:
+                    monkeypatch.setenv("DATABASE_URL", "postgresql://x@127.0.0.1/x")
+                for flag in SERVICE_FLAGS.values():
+                    monkeypatch.setenv(flag, "1" if flag_on else "0")
+                client.app.state.retrieval_service = object() if running else None
+                client.app.state.web_search_service = object() if running else None
+                body = read_status(client, settings)
+                for name in SERVICE_NAMES:
+                    entry = body[name]
+                    assert entry["chat"] is (entry["reason"] == "explicit_tool")
+                    assert entry["reason"] in CAPABILITY_REASONS
+                    assert set(entry) <= {"enabled", "chat", "reason", "missing"}
+                    assert ("missing" in entry) == (
+                        entry["reason"] == "missing_service"
+                    )
+                    seen.add(entry["reason"])
+    client.app.state.retrieval_service = None
+    client.app.state.web_search_service = None
+    assert seen == CAPABILITY_REASONS
+
+
+def test_status_service_table_matches_the_storage_initializers():
+    """Each reported flag is the one its initializer reads and each attribute is one the lifespan sets."""
+    from apps.harness.routes import SERVICE_CAPABILITIES
+
+    assert list(SERVICE_CAPABILITIES) == list(SERVICE_FLAGS)
+    lifecycle = Path("apps/api/storage/lifecycle.py").read_text()
+    modules = {
+        "web_search": "web_search",
+        "retrieval": "retrieval",
+        "ingestion": "ingestion",
+        "files": "files",
+        "memory": "memory",
+    }
+    for name, (flag, attribute, needs_database) in SERVICE_CAPABILITIES.items():
+        assert flag == SERVICE_FLAGS[name]
+        source = Path(f"apps/api/storage/{modules[name]}.py").read_text()
+        assert f'os.environ.get("{flag}", "0") != "1"' in source
+        assert f"app.state.{attribute} = None" in lifecycle
+        assert f"app.state.{attribute} = await initialize_" in lifecycle
+        # Only web search starts outside the DATABASE_URL branch.
+        assert needs_database is (name != "web_search")
+
+
+def test_capabilities_panel_uses_the_status_reasons():
+    """The Hooks / Plugins and Memory panels render service reasons instead of a fixed off text."""
+    panels = Path("apps/harness/static/aevra/ui/panels.js").read_text()
+    assert 'from "../capabilities.js"' in panels
+    assert "serviceRows(status)" in panels
+    assert 'serviceReason("mcp", status.mcp)' in panels
+    assert 'serviceReason("memory", status.memory)' in panels
+    assert 'capability("MCP", false' not in panels

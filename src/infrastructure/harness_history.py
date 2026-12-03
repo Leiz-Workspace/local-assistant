@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 LOGGER = logging.getLogger(__name__)
 STATES = {"created", "running", "succeeded", "failed", "cancelled", "interrupted"}
+STORE_DIRECTORIES = frozenset({"artifacts", "files", "skills"})
 ERRORS = {
     None,
     "run_failed",
@@ -211,6 +212,12 @@ class HarnessHistoryStore:
         records = []
         for name in names:
             if name in {"history.key", "history.lock"}:
+                continue
+            if name in STORE_DIRECTORIES:
+                # The artifact and skill stores own these subdirectories (ADR-202); a file or link there is unknown.
+                info = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise HistoryError("history_unavailable")
                 continue
             if re.fullmatch(r"pending-[0-9a-f]{32}", name):
                 self.read(name)

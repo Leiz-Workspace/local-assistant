@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  NO_TOOLS_TEXT,
+  SWITCH_TEXT,
+  activeModel,
+  connectionText,
+  modelNote,
+  profileBadge,
+  profileName,
+} from "../apps/harness/static/aevra/profile.js";
+
+const listing = (active) => ({
+  active,
+  models: [
+    { profile: "core", id: "qwen3.5-9b-core", status: "approved", selectable: active === "core" },
+    { profile: "unrestricted", id: "qwen3.5-9b-unrestricted", status: "testing", selectable: active === "unrestricted" },
+  ],
+});
+
+test("approved core shows no badge", () => {
+  assert.equal(profileBadge(listing("core")), null);
+  assert.equal(profileBadge({ profile: "core", model_status: "approved" }), null);
+});
+
+test("unrestricted testing shows the ADR-201 badge with the no-tools text", () => {
+  const badge = profileBadge(listing("unrestricted"));
+  assert.deepEqual(badge, {
+    label: "UNRESTRICTED · testing",
+    note: NO_TOOLS_TEXT,
+    title: `UNRESTRICTED · testing — ${NO_TOOLS_TEXT}`,
+  });
+  assert.equal(NO_TOOLS_TEXT, "không có quyền công cụ");
+  assert.deepEqual(profileBadge({ profile: "unrestricted", model_status: "testing" }), badge);
+});
+
+test("a testing core profile is still flagged but keeps tool authority", () => {
+  const badge = profileBadge({ profile: "core", model_status: "testing" });
+  assert.equal(badge.label, "CORE · testing");
+  assert.equal(badge.note, "");
+});
+
+test("missing or unknown data never invents a badge", () => {
+  assert.equal(profileBadge(null), null);
+  assert.equal(profileBadge({}), null);
+  assert.equal(profileBadge({ active: null, fallback: true, models: [] }), null);
+  assert.deepEqual(profileBadge({ active: "unrestricted", models: [] }).label, "UNRESTRICTED");
+});
+
+test("the active row comes from the listing's active profile", () => {
+  assert.equal(activeModel(listing("unrestricted")).id, "qwen3.5-9b-unrestricted");
+  assert.equal(activeModel(listing("core")).id, "qwen3.5-9b-core");
+  assert.equal(activeModel({ active: "core", models: [] }), null);
+  assert.equal(activeModel(null), null);
+});
+
+test("model notes give the stack switch text or the no-tools text", () => {
+  const unrestricted = listing("unrestricted");
+  assert.equal(modelNote(unrestricted.models[0], "unrestricted"), SWITCH_TEXT);
+  assert.equal(modelNote(unrestricted.models[1], "unrestricted"), NO_TOOLS_TEXT);
+  const core = listing("core");
+  assert.equal(modelNote(core.models[0], "core"), "");
+  assert.equal(modelNote(core.models[1], "core"), SWITCH_TEXT);
+  assert.equal(modelNote(null, "core"), "");
+  assert.match(SWITCH_TEXT, /stack/);
+  assert.match(SWITCH_TEXT, /owner duyệt/);
+});
+
+test("status chip text names the active profile", () => {
+  assert.equal(profileName("core"), "CORE");
+  assert.equal(profileName("unrestricted"), "UNRESTRICTED");
+  assert.equal(profileName(null), "Model");
+  assert.equal(connectionText("core", true), "Đã kết nối · CORE sẵn sàng");
+  assert.equal(connectionText("unrestricted", false), "Web đã kết nối · UNRESTRICTED không phản hồi");
+  assert.equal(connectionText(null, true), "Đã kết nối · CORE sẵn sàng");
+  assert.equal(connectionText("unrestricted", null), "Đã kết nối · local");
+});

@@ -1,4 +1,3 @@
-
 """
 Tests for runtime presets and token budget.
 
@@ -9,11 +8,18 @@ They verify policy configuration, budgeting and payloads.
 import pytest
 
 from apps.api.runtime.presets import (
+    ANSWER_RESERVE,
+    CONTEXT_LADDER,
+    CONTEXT_RESERVE,
+    CONTEXT_SIZE,
+    PRESETS,
     PresetError,
+    RuntimePreset,
     build_generation_params,
     calculate_budget,
     classify_completion,
     get_preset,
+    presets_for,
 )
 
 
@@ -102,10 +108,7 @@ def test_fast_disables_thinking():
     params = build_generation_params(plan)
 
     assert params["max_tokens"] == 4096
-    assert (
-        params["chat_template_kwargs"]["enable_thinking"]
-        is False
-    )
+    assert params["chat_template_kwargs"]["enable_thinking"] is False
     assert "thinking_budget_tokens" not in params
 
 
@@ -119,10 +122,7 @@ def test_balanced_reasoning_budget():
 
     assert params["max_tokens"] == 8192
     assert params["thinking_budget_tokens"] == 4096
-    assert (
-        params["chat_template_kwargs"]["enable_thinking"]
-        is True
-    )
+    assert params["chat_template_kwargs"]["enable_thinking"] is True
 
 
 def test_deep_reasoning_budget():
@@ -174,3 +174,90 @@ def test_completion_classification(
     }
 
     assert classify_completion(response) == expected
+
+
+# Plan section 3.7: fast output, balanced (reasoning, output), deep (reasoning, output).
+PLAN_LADDER = {
+    32768: (4096, (4096, 8192), (8192, 16384)),
+    24576: (3072, (3072, 6144), (6144, 12288)),
+    16384: (2048, (2048, 4096), (4096, 8192)),
+}
+
+
+def test_context_size_is_unchanged_and_owns_the_preset_budgets():
+    """QW7 prepares the ladder without applying it: 32768 and the same budgets as before."""
+    assert CONTEXT_SIZE == 32768
+    assert PRESETS == presets_for(CONTEXT_SIZE)
+    assert {
+        name: (c.thinking, c.reasoning_budget, c.max_output)
+        for name, c in PRESETS.items()
+    } == {
+        RuntimePreset.FAST: (False, None, 4096),
+        RuntimePreset.BALANCED: (True, 4096, 8192),
+        RuntimePreset.DEEP: (True, 8192, 16384),
+        RuntimePreset.UNLIMITED: (True, -1, None),
+    }
+
+
+def test_ladder_matches_the_plan_largest_first():
+    """The prepared rungs are exactly the plan's table, in descending order."""
+    assert CONTEXT_LADDER == PLAN_LADDER
+    assert list(CONTEXT_LADDER) == sorted(CONTEXT_LADDER, reverse=True)
+    assert next(iter(CONTEXT_LADDER)) == CONTEXT_SIZE
+
+
+@pytest.mark.parametrize("size", sorted(PLAN_LADDER))
+def test_each_rung_scales_the_current_budgets(size):
+    """Every finite budget shrinks in proportion to the context; Unlimited stays unbounded."""
+    rung, current = presets_for(size), presets_for(CONTEXT_SIZE)
+    for name in (RuntimePreset.FAST, RuntimePreset.BALANCED, RuntimePreset.DEEP):
+        assert rung[name].thinking == current[name].thinking
+        assert rung[name].max_output * CONTEXT_SIZE == current[name].max_output * size
+        if current[name].reasoning_budget is None:
+            assert rung[name].reasoning_budget is None
+        else:
+            assert (
+                rung[name].reasoning_budget * CONTEXT_SIZE
+                == current[name].reasoning_budget * size
+            )
+    assert rung[RuntimePreset.UNLIMITED] == current[RuntimePreset.UNLIMITED]
+
+
+@pytest.mark.parametrize("size", sorted(PLAN_LADDER))
+@pytest.mark.parametrize("preset", ["fast", "balanced", "deep"])
+def test_each_rung_leaves_room_for_input_and_the_answer(size, preset):
+    """At every rung the full output fits in half the context, after reasoning and the reserve."""
+    config = presets_for(size)[RuntimePreset(preset)]
+    assert config.max_output <= size // 2
+    if config.reasoning_budget is not None:
+        assert config.reasoning_budget + ANSWER_RESERVE <= config.max_output
+
+
+@pytest.mark.parametrize("preset", ["fast", "balanced", "deep"])
+def test_live_rung_budget_boundary(preset):
+    """calculate_budget reads the live rung: full output up to the edge, one token less past it."""
+    config = PRESETS[RuntimePreset(preset)]
+    edge = CONTEXT_SIZE - CONTEXT_RESERVE - config.max_output
+    plan = calculate_budget(preset=preset, input_tokens=edge)
+    assert plan.max_tokens == config.max_output and plan.context_size == CONTEXT_SIZE
+    plan = calculate_budget(preset=preset, input_tokens=edge + 1)
+    assert plan.max_tokens == config.max_output - 1
+
+
+@pytest.mark.parametrize(
+    "size",
+    [0, -1, 1, 20000, 32767, 32769, 65536, 32768.0, True, "32768", None, [32768]],
+    ids=repr,
+)
+def test_presets_for_refuses_values_off_the_ladder(size):
+    """Only exact integer rungs are accepted; bool, float and string forms are not."""
+    with pytest.raises(PresetError, match="ladder rung"):
+        presets_for(size)
+
+
+def test_presets_for_returns_a_fresh_mapping():
+    """Changing a returned mapping never changes the live presets."""
+    rung = presets_for(CONTEXT_SIZE)
+    rung.clear()
+    assert get_preset("fast").max_output == 4096
+    assert presets_for(CONTEXT_SIZE) == PRESETS

@@ -1,6 +1,9 @@
-const { app, BrowserWindow, session } = require("electron");
+const { app, BrowserWindow, ipcMain, session, shell } = require("electron");
+const fs = require("node:fs");
 const { request } = require("node:http");
 const path = require("node:path");
+const { OPEN_CHANNEL, createDownloads } = require("./downloads.cjs");
+const { installPermissions } = require("./permissions.cjs");
 
 function webOrigin(value) {
   const parsed = new URL(value);
@@ -12,7 +15,9 @@ function webOrigin(value) {
 
 const origin = webOrigin(process.env.AEVRA_WEB_URL || "http://127.0.0.1:7090");
 const healthUrl = new URL("/healthz", origin);
-const START_COMMAND = "docker compose -f docker-compose.web.yaml up -d --build aevra-web";
+// The stack guard runs the app natively, so voice and PDF/image extraction work (ADR-201 amendment);
+// the container web cannot sandbox on hosts that restrict unprivileged user namespaces.
+const START_COMMAND = "stacks/bin/aevra-stack up core";
 
 function isReady() {
   return new Promise((resolve) => {
@@ -77,16 +82,16 @@ function createWindow() {
   window.webContents.on("did-fail-load", (_event, _code, _description, url, isMainFrame) => {
     if (isMainFrame && url.startsWith(origin)) connect(window).catch(() => {});
   });
-  // Only clipboard writes from the Aevra origin are granted; camera, microphone and the rest stay denied.
-  const fromAevra = (webContents) => webContents && new URL(webContents.getURL() || "about:blank").origin === origin;
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => callback(permission === "clipboard-sanitized-write" && fromAevra(webContents)));
-  session.defaultSession.setPermissionCheckHandler((webContents, permission) => permission === "clipboard-sanitized-write" && fromAevra(webContents));
-  // Downloads are limited to conversation exports (same-origin blobs) and generation artifacts; Electron shows a save dialog.
-  session.defaultSession.on("will-download", (event, item) => {
-    const url = item.getURL();
-    const allowed = url.startsWith(`blob:${origin}/`) || url.startsWith(`${origin}/api/v1/harness/generations/`);
-    if (!allowed) event.preventDefault();
-  });
+  // Only clipboard writes and audio-only capture (dictation) from the Aevra origin are granted; camera,
+  // screen capture and every other permission stay denied (ADR-201 S5).
+  installPermissions(session.defaultSession, origin);
+  // Downloads are limited to same-origin blobs (exports, Tải về), generation artifacts and stored artifact
+  // contents (downloads.cjs); Electron shows a save dialog unless the page asked to open the artifact.
+  // "Mở bằng ứng dụng" saves a private copy under userData and hands it to the desktop's default application.
+  const downloads = createDownloads({ origin, shell, fs, path, directory: path.join(app.getPath("userData"), "opened-artifacts") });
+  downloads.sweep();
+  session.defaultSession.on("will-download", (event, item) => downloads.onWillDownload(event, item));
+  ipcMain.handle(OPEN_CHANNEL, (event, id) => downloads.openArtifact(event, id));
   connect(window).catch((error) => console.error("aevra_desktop_connect_failed", error.message));
 }
 

@@ -33,7 +33,9 @@ TOTAL_SECONDS = 25
 class ResearchReportService:
     """Compose reproducible complete reports from one owned accepted claim assessment and authenticate later reuse within original proof lifetime."""
 
-    def __init__(self, *, evidence, inference, expected_model, quota=None):
+    def __init__(
+        self, *, evidence, inference, expected_model, quota=None, profile="core"
+    ):
         """Bind inert dependencies, an owned validator and an ephemeral report key without source/model/filesystem activity."""
         self.evidence = evidence
         self.validator = ClaimValidationService(
@@ -41,6 +43,7 @@ class ResearchReportService:
             inference=inference,
             expected_model=expected_model,
             quota=quota,
+            profile=profile,
         )
         self.proof_key = secrets.token_bytes(32)
         self.admission = asyncio.Lock()

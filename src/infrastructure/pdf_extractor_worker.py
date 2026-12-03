@@ -9,6 +9,33 @@ import sys
 logger = logging.getLogger(__name__)
 
 
+def worker_options(arguments, default):
+    """Read the optional source size bound, prefix text budget and first page; none keeps the defaults."""
+    from dataclasses import replace
+
+    from src.infrastructure.file_verifier import MAX_WORKER_SOURCE_BYTES
+    from src.infrastructure.pdf_extractor import (
+        MAX_EXTRACTION_PAGES,
+        MAX_PREFIX_TEXT_BYTES,
+    )
+
+    if not arguments:
+        return default, None, 1
+    if len(arguments) not in (2, 3) or not all(
+        value.isascii() and value.isdigit() and len(value) <= 9 for value in arguments
+    ):
+        raise ValueError("invalid_extractor_options")
+    size, budget, *rest = (int(value) for value in arguments)
+    first = rest[0] if rest else 1
+    if (
+        not default.chunk_bytes <= size <= MAX_WORKER_SOURCE_BYTES
+        or not 1 <= budget <= MAX_PREFIX_TEXT_BYTES
+        or not 1 <= first <= MAX_EXTRACTION_PAGES
+    ):
+        raise ValueError("invalid_extractor_options")
+    return replace(default, max_file_bytes=size), budget, first
+
+
 def main() -> int:
     """Set hard limits before parser imports and never serialize parser exception details."""
     from src.infrastructure.file_verifier import (
@@ -41,22 +68,30 @@ def main() -> int:
 
         from src.infrastructure.file_content_verifier import verify_pdf
 
+        policy, budget, first = worker_options(sys.argv[1:], DEFAULT_POLICY)
         with os.fdopen(os.dup(0), "rb") as source:
-            if os.fstat(source.fileno()).st_size > DEFAULT_POLICY.max_file_bytes:
+            if os.fstat(source.fileno()).st_size > policy.max_file_bytes:
                 raise StoragePolicyError("extraction_limits_exceeded", 413)
-            verify_pdf(source, DEFAULT_POLICY)
+            verify_pdf(source, policy)
             source.seek(0)
             reader = PdfReader(source, strict=True)
             pages = []
             total = 0
             for number, page in enumerate(reader.pages, 1):
+                if number < first:
+                    # Pages before a requested range are counted but never parsed for text.
+                    continue
                 text = page.extract_text(extraction_mode="plain") or ""
                 size = len(text.encode("utf-8"))
                 total += size
                 if size > MAX_PAGE_TEXT_BYTES or total > MAX_DOCUMENT_TEXT_BYTES:
                     raise StoragePolicyError("extraction_limits_exceeded", 413)
                 pages.append({"page_number": number, "text": text})
+                if budget is not None and total > budget:
+                    break
         result = {"extractor": EXTRACTOR_VERSION, "pages": pages}
+        if budget is not None:
+            result["page_count"] = len(reader.pages)
     except MemoryError:
         result = {"error": "extraction_limits_exceeded"}
     except StoragePolicyError as error:

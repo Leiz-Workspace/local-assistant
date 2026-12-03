@@ -1,0 +1,1101 @@
+"""Validate the typed document, workbook and text plans CORE writes for the host creation tools (ADR-202 D9).
+
+CORE never writes code, paths, markup or package parts. It writes one JSON plan under a
+``response_format`` schema; the host validates it here, completely and without repair, and a
+sandboxed worker renders it. Workbook formulas pass a closed function allowlist with no external,
+structured or dynamic references. The same validators run again inside the worker.
+"""
+
+import json
+import logging
+import math
+import re
+import unicodedata
+from uuid import UUID
+
+LOGGER = logging.getLogger(__name__)
+PLAN_SCHEMA = "office-plan-v1"
+MAX_PLAN_BYTES = 131072
+MAX_PAYLOAD_BYTES = 24 * 1024 * 1024
+TITLE_CHARS = 120
+TEXT_CHARS = 8000
+SHORT_CHARS = 2000
+MAX_BLOCKS = 500
+MAX_LIST_ITEMS = 200
+MAX_TABLE_ROWS = 500
+MAX_TABLE_COLUMNS = 20
+MAX_IMAGES = 8
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_SHEETS = 12
+MAX_SHEET_ROWS = 2000
+MAX_SHEET_COLUMNS = 50
+MAX_CELLS = 50000
+CELL_CHARS = 4000
+FORMULA_CHARS = 1000
+FORMULA_TOKENS = 400
+FORMULA_DEPTH = 32
+MAX_CHARTS = 8
+MAX_CSV_ROWS = 10000
+MAX_CSV_COLUMNS = 100
+MAX_SVG_SHAPES = 500
+MAX_JSON_DEPTH = 16
+MAX_COLUMN = 16384
+MAX_ROW = 1048576
+KINDS = ("docx", "xlsx", "md", "csv", "json", "html", "svg")
+SUFFIX = {kind: kind for kind in KINDS}
+NUMBER_FORMATS = (
+    "General",
+    "0",
+    "0.00",
+    "#,##0",
+    "#,##0.00",
+    "0%",
+    "0.00%",
+    "yyyy-mm-dd",
+    "dd/mm/yyyy",
+    "@",
+)
+ALIGN = ("left", "center", "right", "justify")
+CHART_TYPES = ("column", "bar", "line", "pie", "area", "scatter")
+# Functions a workbook formula may call. Everything else is refused, including HYPERLINK,
+# WEBSERVICE, FILTERXML, INDIRECT, OFFSET, CALL, REGISTER, RTD, DDE, INFO, CELL and IMAGE.
+# Functions that need an _xlfn prefix in OOXML (CONCAT, IFS, XLOOKUP, ...) are left out too.
+FORMULA_FUNCTIONS = frozenset(
+    {
+        "ABS",
+        "AND",
+        "AVERAGE",
+        "AVERAGEIF",
+        "AVERAGEIFS",
+        "CEILING",
+        "CHOOSE",
+        "CONCATENATE",
+        "COUNT",
+        "COUNTA",
+        "COUNTBLANK",
+        "COUNTIF",
+        "COUNTIFS",
+        "DATE",
+        "DAY",
+        "EDATE",
+        "EOMONTH",
+        "EXP",
+        "FLOOR",
+        "FV",
+        "HLOOKUP",
+        "IF",
+        "IFERROR",
+        "INDEX",
+        "INT",
+        "IRR",
+        "ISBLANK",
+        "ISNUMBER",
+        "ISTEXT",
+        "LARGE",
+        "LEFT",
+        "LEN",
+        "LN",
+        "LOG",
+        "LOG10",
+        "LOWER",
+        "MATCH",
+        "MAX",
+        "MEDIAN",
+        "MID",
+        "MIN",
+        "MOD",
+        "MONTH",
+        "NETWORKDAYS",
+        "NOT",
+        "NOW",
+        "NPV",
+        "OR",
+        "PI",
+        "PMT",
+        "POWER",
+        "PRODUCT",
+        "PROPER",
+        "PV",
+        "RANK",
+        "RATE",
+        "REPLACE",
+        "REPT",
+        "RIGHT",
+        "ROUND",
+        "ROUNDDOWN",
+        "ROUNDUP",
+        "SIGN",
+        "SMALL",
+        "SQRT",
+        "STDEV",
+        "SUBSTITUTE",
+        "SUM",
+        "SUMIF",
+        "SUMIFS",
+        "SUMPRODUCT",
+        "TEXT",
+        "TODAY",
+        "TRIM",
+        "UPPER",
+        "VALUE",
+        "VAR",
+        "VLOOKUP",
+        "WEEKDAY",
+        "YEAR",
+    }
+)
+SHEET_FORBIDDEN = set("[]:*?/\\")
+COLOR = re.compile(r"[0-9A-Fa-f]{6}")
+CELL = re.compile(r"\$?([A-Za-z]{1,3})\$?([0-9]{1,7})")
+PLAIN_CELL = re.compile(r"([A-Z]{1,3})([0-9]{1,7})")
+FORMULA_TOKEN = re.compile(
+    r"""
+    (?P<space>[ ]+)
+    |(?P<string>"(?:[^"]|"")*")
+    |(?P<sheet>(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)
+    |(?P<function>[A-Za-z][A-Za-z0-9.]*(?=\())
+    |(?P<range>\$?[A-Za-z]{1,3}\$?[0-9]{1,7}(?::\$?[A-Za-z]{1,3}\$?[0-9]{1,7})?
+        |\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}
+        |\$?[0-9]{1,7}:\$?[0-9]{1,7})(?![A-Za-z0-9_.(!])
+    |(?P<number>(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)
+    |(?P<boolean>(?:TRUE|FALSE)(?![A-Za-z0-9_.(]))
+    |(?P<operator><>|<=|>=|[-+*/^&=<>%,()])
+    """,
+    re.VERBOSE,
+)
+
+
+class OfficePlanError(Exception):
+    """Carry one finite plan code without plan text."""
+
+    def __init__(self, code="plan_invalid"):
+        """Keep the public code."""
+        self.code = code
+        super().__init__(code)
+
+
+def refuse(code="plan_invalid"):
+    """Raise the finite plan refusal."""
+    raise OfficePlanError(code)
+
+
+def unique_pairs(pairs):
+    """Refuse duplicate JSON keys instead of keeping the last one."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_json_field")
+        result[key] = value
+    return result
+
+
+def reject_constant(value):
+    """Refuse NaN and Infinity in transport JSON."""
+    raise ValueError("nonfinite_json")
+
+
+def decode_plan(raw):
+    """Parse the model's JSON text strictly: one object, no duplicates or non-finite numbers."""
+    try:
+        if type(raw) is str:
+            raw = raw.encode("utf-8")
+        if type(raw) is not bytes or not 1 <= len(raw) <= MAX_PLAN_BYTES:
+            refuse("plan_too_large" if type(raw) is bytes and raw else "plan_invalid")
+        value = json.loads(
+            raw, object_pairs_hook=unique_pairs, parse_constant=reject_constant
+        )
+    except OfficePlanError:
+        raise
+    except (ValueError, UnicodeError, RecursionError):
+        refuse()
+    if type(value) is not dict:
+        refuse()
+    return value
+
+
+def text(value, limit=TEXT_CHARS, *, empty=True, single_line=False):
+    """Accept XML-representable text within a character bound."""
+    if (
+        type(value) is not str
+        or len(value) > limit
+        or (not empty and not value.strip())
+    ):
+        refuse()
+    for character in value:
+        code = ord(character)
+        if not (
+            code in (9, 10, 13)
+            or 0x20 <= code <= 0xD7FF
+            or 0xE000 <= code <= 0xFFFD
+            or 0x10000 <= code <= 0x10FFFF
+        ):
+            refuse()
+    if single_line and ("\n" in value or "\r" in value):
+        refuse()
+    return value
+
+
+def keys(value, required, optional=()):
+    """Require an object with exactly the required keys and only known optional ones."""
+    if type(value) is not dict:
+        refuse()
+    present = set(value)
+    if not set(required) <= present or present - set(required) - set(optional):
+        refuse()
+    return value
+
+
+def boolean(value, default=False):
+    """Accept an optional JSON boolean."""
+    if value is None:
+        return default
+    if type(value) is not bool:
+        refuse()
+    return value
+
+
+def number(value, low, high):
+    """Accept a finite JSON number within bounds (booleans are not numbers)."""
+    if type(value) not in (int, float) or not math.isfinite(value):
+        refuse()
+    if not low <= value <= high:
+        refuse()
+    return value
+
+
+def choice(value, options, default=None):
+    """Accept one value of a closed list, or the default when absent."""
+    if value is None:
+        return default
+    if value not in options:
+        refuse()
+    return value
+
+
+def title_of(value):
+    """Validate the plan title used for the file name and document properties."""
+    return text(value, TITLE_CHARS, empty=False, single_line=True).strip()
+
+
+def file_name(title, suffix):
+    """Derive a store display name from the plan title: letters, digits and a few separators."""
+    name = unicodedata.normalize("NFC", title)
+    kept = []
+    for character in name:
+        category = unicodedata.category(character)
+        if category[0] in ("L", "N") or character in " -_()":
+            kept.append(character)
+        else:
+            kept.append("-")
+    stem = re.sub(
+        r"[-\s]+", lambda match: "-" if "-" in match[0] else " ", "".join(kept)
+    )
+    stem = stem.strip(" -_")[:80]
+    while len(stem.encode("utf-8")) > 200:
+        stem = stem[:-1]
+    stem = stem.strip(" -_")
+    if not stem or re.fullmatch(
+        r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", stem, re.IGNORECASE
+    ):
+        stem = "aevra-" + suffix
+    return f"{stem}.{suffix}"
+
+
+# ---------------------------------------------------------------------------------------------
+# Document plans (docx, md, html).
+
+
+def document_block(block, allow_images):
+    """Validate and normalize one typed document block."""
+    if type(block) is not dict or "type" not in block:
+        refuse()
+    kind = block["type"]
+    if kind == "heading":
+        keys(block, ("type", "level", "text"))
+        if block["level"] not in (1, 2, 3) or type(block["level"]) is not int:
+            refuse()
+        return dict(
+            type=kind,
+            level=block["level"],
+            text=text(block["text"], SHORT_CHARS, empty=False, single_line=True),
+        )
+    if kind == "paragraph":
+        keys(block, ("type", "text"), ("style", "bold", "italic", "align"))
+        return dict(
+            type=kind,
+            text=text(block["text"], empty=False),
+            style=choice(block.get("style"), ("normal", "quote"), "normal"),
+            bold=boolean(block.get("bold")),
+            italic=boolean(block.get("italic")),
+            align=choice(block.get("align"), ALIGN, "left"),
+        )
+    if kind == "list":
+        keys(block, ("type", "items"), ("ordered",))
+        items = block["items"]
+        if type(items) is not list or not 1 <= len(items) <= MAX_LIST_ITEMS:
+            refuse()
+        return dict(
+            type=kind,
+            ordered=boolean(block.get("ordered")),
+            items=[text(item, SHORT_CHARS, empty=False) for item in items],
+        )
+    if kind == "table":
+        keys(block, ("type", "rows"), ("header",))
+        header = block.get("header", [])
+        rows = block["rows"]
+        if type(header) is not list or type(rows) is not list:
+            refuse()
+        if not 1 <= len(rows) + bool(header) <= MAX_TABLE_ROWS:
+            refuse()
+        width = max(
+            [len(header)] + [len(row) if type(row) is list else 0 for row in rows]
+        )
+        if not 1 <= width <= MAX_TABLE_COLUMNS:
+            refuse()
+        clean = []
+        for row in rows:
+            if type(row) is not list or not row:
+                refuse()
+            clean.append([text(cell, SHORT_CHARS) for cell in row])
+        return dict(
+            type=kind,
+            header=[text(cell, SHORT_CHARS, single_line=True) for cell in header],
+            rows=clean,
+            columns=width,
+        )
+    if kind == "code":
+        keys(block, ("type", "text"), ("language",))
+        language = block.get("language", "")
+        if type(language) is not str or not re.fullmatch(
+            r"[A-Za-z0-9_+#.-]{0,20}", language
+        ):
+            refuse()
+        return dict(type=kind, text=text(block["text"], empty=False), language=language)
+    if kind == "page_break":
+        keys(block, ("type",))
+        return dict(type=kind)
+    if kind == "image" and allow_images:
+        keys(block, ("type", "artifact_id"), ("caption", "width_cm"))
+        try:
+            identifier = str(UUID(block["artifact_id"]))
+        except (TypeError, ValueError, AttributeError):
+            refuse("plan_image_invalid")
+        caption = block.get("caption", "")
+        return dict(
+            type=kind,
+            artifact_id=identifier,
+            caption=text(caption, SHORT_CHARS, single_line=True),
+            width_cm=float(number(block.get("width_cm", 15), 2, 17)),
+        )
+    refuse()
+
+
+def validate_document_plan(value, *, allow_images=False):
+    """Validate a whole document plan; refuse rather than repair any deviation."""
+    keys(value, ("title", "blocks"))
+    blocks = value["blocks"]
+    if type(blocks) is not list or not 1 <= len(blocks) <= MAX_BLOCKS:
+        refuse()
+    clean = [document_block(block, allow_images) for block in blocks]
+    if sum(block["type"] == "image" for block in clean) > MAX_IMAGES:
+        refuse("plan_image_invalid")
+    if all(block["type"] == "page_break" for block in clean):
+        refuse()
+    return dict(title=title_of(value["title"]), blocks=clean)
+
+
+# ---------------------------------------------------------------------------------------------
+# Workbook plans (xlsx).
+
+
+def column_number(letters):
+    """Convert A..XFD to 1..16384."""
+    result = 0
+    for character in letters.upper():
+        result = result * 26 + ord(character) - 64
+    return result
+
+
+def column_letters(number_value):
+    """Convert 1..16384 to A..XFD."""
+    letters = ""
+    while number_value:
+        number_value, remainder = divmod(number_value - 1, 26)
+        letters = chr(65 + remainder) + letters
+    return letters
+
+
+def plain_cell(value):
+    """Parse an unqualified A1 cell (no $) into (row, column) within the sheet limits."""
+    if type(value) is not str:
+        refuse()
+    match = PLAIN_CELL.fullmatch(value)
+    if match is None:
+        refuse()
+    column, row = column_number(match[1]), int(match[2])
+    if not 1 <= column <= MAX_COLUMN or not 1 <= row <= MAX_ROW:
+        refuse()
+    return row, column
+
+
+def plain_range(value):
+    """Parse an unqualified A1:B5 range into (row1, col1, row2, col2), ordered."""
+    if type(value) is not str or value.count(":") != 1:
+        refuse()
+    first, last = (plain_cell(part) for part in value.split(":"))
+    if first[0] > last[0] or first[1] > last[1]:
+        refuse()
+    return (*first, *last)
+
+
+def sheet_name(value):
+    """Accept an Excel-valid sheet name."""
+    name = text(value, 31, empty=False, single_line=True)
+    if (
+        name != name.strip()
+        or SHEET_FORBIDDEN & set(name)
+        or name.startswith("'")
+        or name.endswith("'")
+        or name.casefold() == "history"
+    ):
+        refuse()
+    return name
+
+
+def check_reference(token):
+    """Bound the rows and columns of one A1, A:A or 1:1 reference token."""
+    for part in token.replace("$", "").split(":"):
+        if part.isdigit():
+            if not 1 <= int(part) <= MAX_ROW:
+                refuse("formula_refused")
+            continue
+        match = re.fullmatch(r"([A-Za-z]{1,3})([0-9]{1,7})?", part)
+        if match is None or not 1 <= column_number(match[1]) <= MAX_COLUMN:
+            refuse("formula_refused")
+        if match[2] is not None and not 1 <= int(match[2]) <= MAX_ROW:
+            refuse("formula_refused")
+
+
+def check_formula(formula, sheets):
+    """Accept one formula built only from allowlisted functions, local references and literals.
+
+    Refused: external workbooks (``[1]Sheet!A1``), unknown sheets, structured and dynamic
+    references, defined names, array braces, ``@``, ``#`` error literals, DDE ``|`` syntax and
+    every function outside FORMULA_FUNCTIONS. Returns the formula unchanged.
+    """
+    if (
+        type(formula) is not str
+        or not formula.startswith("=")
+        or not 2 <= len(formula) <= FORMULA_CHARS
+    ):
+        refuse("formula_refused")
+    try:
+        text(formula, FORMULA_CHARS, single_line=True)
+    except OfficePlanError:
+        refuse("formula_refused")
+    known = {name.casefold() for name in sheets}
+    body, position, depth, tokens = formula[1:], 0, 0, 0
+    while position < len(body):
+        match = FORMULA_TOKEN.match(body, position)
+        if match is None:
+            refuse("formula_refused")
+        kind, token = match.lastgroup, match[0]
+        position = match.end()
+        tokens += 1
+        if tokens > FORMULA_TOKENS:
+            refuse("formula_refused")
+        if kind == "sheet":
+            name = token[:-1]
+            if name.startswith("'"):
+                name = name[1:-1].replace("''", "'")
+            if name.casefold() not in known:
+                refuse("formula_refused")
+            following = FORMULA_TOKEN.match(body, position)
+            if following is None or following.lastgroup != "range":
+                refuse("formula_refused")
+        elif kind == "function":
+            if token.upper() not in FORMULA_FUNCTIONS:
+                refuse("formula_refused")
+        elif kind == "range":
+            check_reference(token)
+        elif token == "(":
+            depth += 1
+            if depth > FORMULA_DEPTH:
+                refuse("formula_refused")
+        elif token == ")":
+            depth -= 1
+            if depth < 0:
+                refuse("formula_refused")
+    if depth != 0:
+        refuse("formula_refused")
+    return formula
+
+
+def workbook_cell(value, sheets):
+    """Normalize one cell: a plain value, or an object with a value or an allowlisted formula."""
+    if value is None or type(value) in (str, bool, int, float):
+        value = {"value": value}
+    keys(
+        value,
+        (),
+        (
+            "value",
+            "formula",
+            "bold",
+            "italic",
+            "fill",
+            "color",
+            "number_format",
+            "align",
+            "wrap",
+        ),
+    )
+    if "value" in value and "formula" in value:
+        refuse()
+    raw = value.get("value")
+    if type(raw) is str:
+        text(raw, CELL_CHARS)
+    elif type(raw) in (int, float):
+        if not math.isfinite(raw) or abs(raw) > 1e15:
+            refuse()
+    elif raw is not None and type(raw) is not bool:
+        refuse()
+    formula = value.get("formula")
+    if formula is not None:
+        check_formula(formula, sheets)
+    for key in ("fill", "color"):
+        if key in value and (
+            type(value[key]) is not str
+            or COLOR.fullmatch(value[key].lstrip("#")) is None
+        ):
+            refuse()
+    return dict(
+        value=raw,
+        formula=formula,
+        bold=boolean(value.get("bold")),
+        italic=boolean(value.get("italic")),
+        fill=value["fill"].lstrip("#").upper() if "fill" in value else None,
+        color=value["color"].lstrip("#").upper() if "color" in value else None,
+        number_format=choice(value.get("number_format"), NUMBER_FORMATS),
+        align=choice(value.get("align"), ALIGN[:3]),
+        wrap=boolean(value.get("wrap")),
+    )
+
+
+def workbook_chart(chart, rows, columns):
+    """Validate one native chart over ranges of its own sheet."""
+    keys(chart, ("type", "data"), ("title", "categories", "anchor", "titles_from_data"))
+    kind = choice(chart["type"], CHART_TYPES)
+    data = plain_range(chart["data"])
+    if data[2] > rows or data[3] > columns:
+        refuse()
+    categories = None
+    if chart.get("categories") is not None:
+        categories = plain_range(chart["categories"])
+        if categories[2] > rows or categories[3] > columns:
+            refuse()
+        if categories[1] != categories[3] and categories[0] != categories[2]:
+            refuse()
+    anchor = chart.get("anchor", column_letters(min(columns + 2, MAX_COLUMN)) + "2")
+    plain_cell(anchor)
+    return dict(
+        type=kind,
+        title=text(chart.get("title", ""), TITLE_CHARS, single_line=True),
+        data=chart["data"],
+        categories=chart.get("categories"),
+        anchor=anchor,
+        titles_from_data=boolean(chart.get("titles_from_data"), True),
+    )
+
+
+def validate_workbook_plan(value):
+    """Validate a whole workbook plan: sheets, cells, formulas and charts."""
+    keys(value, ("title", "sheets"))
+    sheets = value["sheets"]
+    if type(sheets) is not list or not 1 <= len(sheets) <= MAX_SHEETS:
+        refuse()
+    names = []
+    for sheet in sheets:
+        keys(sheet, ("name", "rows"), ("header", "column_widths", "freeze", "charts"))
+        names.append(sheet_name(sheet["name"]))
+    if len({name.casefold() for name in names}) != len(names):
+        refuse()
+    clean, cells, charts = [], 0, 0
+    for name, sheet in zip(names, sheets, strict=True):
+        rows = sheet["rows"]
+        if type(rows) is not list or len(rows) > MAX_SHEET_ROWS:
+            refuse("plan_too_large")
+        normalized = []
+        for row in rows:
+            if type(row) is not list or len(row) > MAX_SHEET_COLUMNS:
+                refuse("plan_too_large")
+            normalized.append([workbook_cell(cell, names) for cell in row])
+            cells += len(row)
+        if cells > MAX_CELLS:
+            refuse("plan_too_large")
+        columns = max([len(row) for row in normalized] + [1])
+        widths = sheet.get("column_widths", [])
+        if type(widths) is not list or len(widths) > MAX_SHEET_COLUMNS:
+            refuse()
+        widths = [float(number(width, 2, 100)) for width in widths]
+        freeze = sheet.get("freeze")
+        if freeze is not None:
+            plain_cell(freeze)
+        chart_rows = sheet.get("charts", [])
+        if type(chart_rows) is not list:
+            refuse()
+        charts += len(chart_rows)
+        if charts > MAX_CHARTS:
+            refuse("plan_too_large")
+        clean.append(
+            dict(
+                name=name,
+                rows=normalized,
+                header=boolean(sheet.get("header")),
+                column_widths=widths,
+                freeze=freeze,
+                charts=[
+                    workbook_chart(chart, max(len(normalized), 1), columns)
+                    for chart in chart_rows
+                ],
+            )
+        )
+    if cells == 0:
+        refuse()
+    return dict(title=title_of(value["title"]), sheets=clean)
+
+
+# ---------------------------------------------------------------------------------------------
+# Text plans (csv, json, svg).
+
+
+def validate_table_plan(value):
+    """Validate a CSV plan: a header and rows of scalar cells."""
+    keys(value, ("title", "rows"), ("header",))
+    header = value.get("header", [])
+    rows = value["rows"]
+    if type(header) is not list or type(rows) is not list:
+        refuse()
+    if len(rows) > MAX_CSV_ROWS or len(header) > MAX_CSV_COLUMNS:
+        refuse("plan_too_large")
+    if not header and not rows:
+        refuse()
+    clean = []
+    for row in rows:
+        if type(row) is not list or len(row) > MAX_CSV_COLUMNS:
+            refuse("plan_too_large")
+        cells = []
+        for cell in row:
+            if type(cell) is str:
+                text(cell, CELL_CHARS)
+            elif type(cell) in (int, float):
+                if not math.isfinite(cell):
+                    refuse()
+            elif cell is not None and type(cell) is not bool:
+                refuse()
+            cells.append(cell)
+        clean.append(cells)
+    return dict(
+        title=title_of(value["title"]),
+        header=[text(cell, SHORT_CHARS, single_line=True) for cell in header],
+        rows=clean,
+    )
+
+
+def json_value(value, depth=0):
+    """Accept bounded JSON data: finite numbers, XML-safe strings, nested at most 16 deep."""
+    if depth > MAX_JSON_DEPTH:
+        refuse()
+    if type(value) is str:
+        return text(value)
+    if type(value) in (int, float):
+        if not math.isfinite(value):
+            refuse()
+        return value
+    if value is None or type(value) is bool:
+        return value
+    if type(value) is list:
+        return [json_value(item, depth + 1) for item in value]
+    if type(value) is dict:
+        return {
+            text(key, 256): json_value(item, depth + 1) for key, item in value.items()
+        }
+    refuse()
+
+
+def validate_json_plan(value):
+    """Validate a JSON-file plan: a title and any bounded JSON value."""
+    keys(value, ("title", "data"))
+    return dict(title=title_of(value["title"]), data=json_value(value["data"]))
+
+
+SVG_SHAPES = {
+    "rect": (("x", "y", "width", "height"), ("rx",)),
+    "circle": (("cx", "cy", "r"), ()),
+    "ellipse": (("cx", "cy", "rx", "ry"), ()),
+    "line": (("x1", "y1", "x2", "y2"), ()),
+    "polyline": (("points",), ()),
+    "polygon": (("points",), ()),
+    "text": (("x", "y", "text"), ("size", "anchor")),
+}
+
+
+def svg_shape(shape, width, height):
+    """Validate one typed SVG shape with numeric geometry and hex colours only."""
+    if type(shape) is not dict or shape.get("type") not in SVG_SHAPES:
+        refuse()
+    required, optional = SVG_SHAPES[shape["type"]]
+    keys(shape, ("type", *required), (*optional, "fill", "stroke", "stroke_width"))
+    limit = max(width, height) * 4
+    clean = dict(type=shape["type"])
+    for key in required + optional:
+        if key not in shape:
+            continue
+        if key == "points":
+            points = shape[key]
+            if type(points) is not list or not 2 <= len(points) <= 500:
+                refuse()
+            clean[key] = [
+                [number(pair[0], -limit, limit), number(pair[1], -limit, limit)]
+                if type(pair) is list and len(pair) == 2
+                else refuse()
+                for pair in points
+            ]
+        elif key == "text":
+            clean[key] = text(shape[key], SHORT_CHARS, empty=False, single_line=True)
+        elif key == "anchor":
+            clean[key] = choice(shape[key], ("start", "middle", "end"))
+        elif key == "size":
+            clean[key] = number(shape[key], 4, 200)
+        else:
+            clean[key] = number(shape[key], -limit, limit)
+    for key in ("fill", "stroke"):
+        if key in shape:
+            if type(shape[key]) is not str or (
+                shape[key] != "none" and COLOR.fullmatch(shape[key].lstrip("#")) is None
+            ):
+                refuse()
+            clean[key] = (
+                shape[key]
+                if shape[key] == "none"
+                else "#" + shape[key].lstrip("#").upper()
+            )
+    if "stroke_width" in shape:
+        clean["stroke_width"] = number(shape["stroke_width"], 0, 50)
+    return clean
+
+
+def validate_svg_plan(value):
+    """Validate an SVG plan: a canvas and typed shapes; no markup, links, styles or scripts."""
+    keys(value, ("title", "width", "height", "shapes"), ("background",))
+    width = number(value["width"], 16, 4096)
+    height = number(value["height"], 16, 4096)
+    shapes = value["shapes"]
+    if type(shapes) is not list or not 1 <= len(shapes) <= MAX_SVG_SHAPES:
+        refuse()
+    background = value.get("background")
+    if background is not None and (
+        type(background) is not str or COLOR.fullmatch(background.lstrip("#")) is None
+    ):
+        refuse()
+    return dict(
+        title=title_of(value["title"]),
+        width=width,
+        height=height,
+        background=None if background is None else "#" + background.lstrip("#").upper(),
+        shapes=[svg_shape(shape, width, height) for shape in shapes],
+    )
+
+
+def validate_plan(kind, value, *, allow_images=False):
+    """Dispatch one decoded plan to the validator of its output kind."""
+    if kind in ("docx", "md", "html"):
+        return validate_document_plan(
+            value, allow_images=allow_images and kind == "docx"
+        )
+    if kind == "xlsx":
+        return validate_workbook_plan(value)
+    if kind == "csv":
+        return validate_table_plan(value)
+    if kind == "json":
+        return validate_json_plan(value)
+    if kind == "svg":
+        return validate_svg_plan(value)
+    refuse("plan_kind_unsupported")
+
+
+# ---------------------------------------------------------------------------------------------
+# Response schemas for CORE (structure only; bounds are enforced by the validators above).
+
+STRING = {"type": "string"}
+
+
+def strict(properties, required):
+    """Return a closed object schema."""
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(required),
+        "additionalProperties": False,
+    }
+
+
+def document_schema(allow_images):
+    """Return the document plan schema for docx (with images) or md/html (without)."""
+    blocks = [
+        strict(
+            {
+                "type": {"const": "heading"},
+                "level": {"enum": [1, 2, 3]},
+                "text": STRING,
+            },
+            ("type", "level", "text"),
+        ),
+        strict(
+            {
+                "type": {"const": "paragraph"},
+                "text": STRING,
+                "style": {"enum": ["normal", "quote"]},
+                "bold": {"type": "boolean"},
+                "italic": {"type": "boolean"},
+                "align": {"enum": list(ALIGN)},
+            },
+            ("type", "text"),
+        ),
+        strict(
+            {
+                "type": {"const": "list"},
+                "ordered": {"type": "boolean"},
+                "items": {"type": "array", "items": STRING, "minItems": 1},
+            },
+            ("type", "ordered", "items"),
+        ),
+        strict(
+            {
+                "type": {"const": "table"},
+                "header": {"type": "array", "items": STRING},
+                "rows": {
+                    "type": "array",
+                    "items": {"type": "array", "items": STRING, "minItems": 1},
+                },
+            },
+            ("type", "header", "rows"),
+        ),
+        strict(
+            {"type": {"const": "code"}, "language": STRING, "text": STRING},
+            ("type", "text"),
+        ),
+        strict({"type": {"const": "page_break"}}, ("type",)),
+    ]
+    if allow_images:
+        blocks.append(
+            strict(
+                {
+                    "type": {"const": "image"},
+                    "artifact_id": STRING,
+                    "caption": STRING,
+                    "width_cm": {"type": "number"},
+                },
+                ("type", "artifact_id"),
+            )
+        )
+    return strict(
+        {
+            "title": STRING,
+            "blocks": {"type": "array", "items": {"anyOf": blocks}, "minItems": 1},
+        },
+        ("title", "blocks"),
+    )
+
+
+def workbook_schema():
+    """Return the workbook plan schema."""
+    style = {
+        "bold": {"type": "boolean"},
+        "italic": {"type": "boolean"},
+        "fill": STRING,
+        "color": STRING,
+        "number_format": {"enum": list(NUMBER_FORMATS)},
+        "align": {"enum": list(ALIGN[:3])},
+        "wrap": {"type": "boolean"},
+    }
+    scalar = [
+        STRING,
+        {"type": "number"},
+        {"type": "boolean"},
+        {"type": "null"},
+    ]
+    cell = {
+        "anyOf": [
+            *scalar,
+            strict({"value": {"anyOf": scalar}, **style}, ("value",)),
+            strict({"formula": STRING, **style}, ("formula",)),
+        ]
+    }
+    chart = strict(
+        {
+            "type": {"enum": list(CHART_TYPES)},
+            "title": STRING,
+            "data": STRING,
+            "categories": STRING,
+            "anchor": STRING,
+            "titles_from_data": {"type": "boolean"},
+        },
+        ("type", "data"),
+    )
+    sheet = strict(
+        {
+            "name": STRING,
+            "header": {"type": "boolean"},
+            "column_widths": {"type": "array", "items": {"type": "number"}},
+            "freeze": STRING,
+            "rows": {"type": "array", "items": {"type": "array", "items": cell}},
+            "charts": {"type": "array", "items": chart},
+        },
+        ("name", "rows"),
+    )
+    return strict(
+        {
+            "title": STRING,
+            "sheets": {"type": "array", "items": sheet, "minItems": 1},
+        },
+        ("title", "sheets"),
+    )
+
+
+def table_schema():
+    """Return the CSV plan schema."""
+    scalar = {
+        "anyOf": [STRING, {"type": "number"}, {"type": "boolean"}, {"type": "null"}]
+    }
+    return strict(
+        {
+            "title": STRING,
+            "header": {"type": "array", "items": STRING},
+            "rows": {"type": "array", "items": {"type": "array", "items": scalar}},
+        },
+        ("title", "header", "rows"),
+    )
+
+
+def response_schema(kind, *, allow_images=False):
+    """Return the response_format schema CORE must follow for one output kind."""
+    if kind == "docx":
+        return document_schema(allow_images)
+    if kind in ("md", "html"):
+        return document_schema(False)
+    if kind == "xlsx":
+        return workbook_schema()
+    if kind == "csv":
+        return table_schema()
+    refuse("plan_kind_unsupported")
+
+
+# ---------------------------------------------------------------------------------------------
+# Worker transport.
+
+
+def worker_payload(kind, plan, images=()):
+    """Encode the decoded plan and verified image bytes (base64) for the sandboxed worker."""
+    import base64
+
+    raw = json.dumps(
+        dict(
+            schema=PLAN_SCHEMA,
+            kind=kind,
+            plan=plan,
+            images={
+                identifier: base64.b64encode(data).decode("ascii")
+                for identifier, data in images
+            },
+        ),
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    if len(raw) > MAX_PAYLOAD_BYTES:
+        refuse("plan_too_large")
+    return raw
+
+
+def parse_worker_payload(raw):
+    """Decode the worker payload and validate its plan again, inside the sandbox."""
+    import base64
+
+    try:
+        if type(raw) is not bytes or not 1 <= len(raw) <= MAX_PAYLOAD_BYTES:
+            refuse()
+        value = json.loads(
+            raw, object_pairs_hook=unique_pairs, parse_constant=reject_constant
+        )
+    except OfficePlanError:
+        raise
+    except (ValueError, UnicodeError, RecursionError):
+        refuse()
+    keys(value, ("schema", "kind", "plan", "images"))
+    if value["schema"] != PLAN_SCHEMA or value["kind"] not in KINDS:
+        refuse()
+    if type(value["images"]) is not dict or len(value["images"]) > MAX_IMAGES:
+        refuse()
+    plan = validate_plan(value["kind"], value["plan"], allow_images=True)
+    images = {}
+    for identifier, encoded in value["images"].items():
+        try:
+            if str(UUID(identifier)) != identifier or type(encoded) is not str:
+                refuse()
+            data = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError):
+            refuse()
+        if not 1 <= len(data) <= MAX_IMAGE_BYTES:
+            refuse()
+        images[identifier] = data
+    wanted = {
+        block["artifact_id"]
+        for block in plan.get("blocks", [])
+        if block["type"] == "image"
+    }
+    if wanted != set(images):
+        refuse("plan_image_invalid")
+    return value["kind"], plan, images
+
+
+# ---------------------------------------------------------------------------------------------
+# Conversion pairs (file.convert).
+
+# (source suffix, target suffix) -> (LibreOffice input filter or None, --convert-to argument).
+PDF_OPTIONS = json.dumps(
+    {
+        name: dict(type="boolean", value=value)
+        for name, value in {
+            "ExportFormFields": False,
+            "ExportNotes": False,
+            "ExportBookmarks": False,
+            "UseTaggedPDF": True,
+        }.items()
+    },
+    separators=(",", ":"),
+)
+TEXT_FILTER = "Text (encoded):UTF8"
+# Comma-separated UTF-8 import with quoted fields kept as text, no special-number detection
+# and formula evaluation off, so a cell like "=WEBSERVICE(...)" stays text.
+CSV_IMPORT = "CSV:44,34,76,1,,,true,false,,,false,,false"
+CONVERT_PAIRS = {
+    ("docx", "pdf"): (None, "pdf:writer_pdf_Export:" + PDF_OPTIONS),
+    ("xlsx", "pdf"): (None, "pdf:calc_pdf_Export:" + PDF_OPTIONS),
+    ("pptx", "pdf"): (None, "pdf:impress_pdf_Export:" + PDF_OPTIONS),
+    ("md", "pdf"): (TEXT_FILTER, "pdf:writer_pdf_Export:" + PDF_OPTIONS),
+    ("txt", "pdf"): (TEXT_FILTER, "pdf:writer_pdf_Export:" + PDF_OPTIONS),
+    ("csv", "pdf"): (CSV_IMPORT, "pdf:calc_pdf_Export:" + PDF_OPTIONS),
+    ("md", "docx"): (TEXT_FILTER, "docx:MS Word 2007 XML"),
+    ("txt", "docx"): (TEXT_FILTER, "docx:MS Word 2007 XML"),
+    ("csv", "xlsx"): (CSV_IMPORT, "xlsx:Calc MS Excel 2007 XML"),
+    ("xlsx", "csv"): (None, "csv:Text - txt - csv (StarCalc):44,34,76,1"),
+}
+
+
+def convert_pair(source, target):
+    """Return the fixed LibreOffice filters for an allowlisted pair, or refuse."""
+    pair = (source, target)
+    if pair not in CONVERT_PAIRS:
+        refuse("convert_pair_unsupported")
+    return CONVERT_PAIRS[pair]

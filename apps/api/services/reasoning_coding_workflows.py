@@ -20,7 +20,9 @@ class ReasoningCodingWorkflowService(ControlledCodingWorkflowService):
 
     _proposal_preset = MODE
 
-    def __init__(self, workspace, approvals, patches, checks, *, inference=None):
+    def __init__(
+        self, workspace, approvals, patches, checks, *, inference=None, profile="core"
+    ):
         """Bind the explicit new adapter only for this opt-in service without registering routes or granting actions."""
         super().__init__(
             workspace,
@@ -28,6 +30,7 @@ class ReasoningCodingWorkflowService(ControlledCodingWorkflowService):
             patches,
             checks,
             inference=inference if inference is not None else CodingReasoningAdapter(),
+            profile=profile,
         )
         logger.info(
             "reasoning_coding_workflow_initialized mode=%s", self._proposal_preset
@@ -39,7 +42,9 @@ class ReasoningCodingV2WorkflowService(ReasoningCodingWorkflowService):
 
     _proposal_preset = V2_MODE
 
-    def __init__(self, workspace, approvals, patches, checks, *, inference=None):
+    def __init__(
+        self, workspace, approvals, patches, checks, *, inference=None, profile="core"
+    ):
         """Bind the separately assessed adapter without replacing the first mode or registering an endpoint/default."""
         super().__init__(
             workspace,
@@ -49,4 +54,5 @@ class ReasoningCodingV2WorkflowService(ReasoningCodingWorkflowService):
             inference=inference
             if inference is not None
             else CodingReasoningV2Adapter(),
+            profile=profile,
         )

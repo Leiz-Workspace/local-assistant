@@ -21,6 +21,7 @@ ERROR_CODES = frozenset(
         "search_response_invalid",
         "search_answer_invalid",
         "search_provider_identity_invalid",
+        "search_profile_invalid",
         "search_provider_unconfigured",
         "search_busy",
         "search_model_incomplete",
@@ -197,6 +198,7 @@ class SearchPipeline:
         provider_id: str,
         provider: SearchPort | None,
         inference: InferencePort,
+        profile: str = "core",
     ):
         """Bind trusted dependencies without reading credentials or contacting any endpoint."""
         if (
@@ -204,11 +206,57 @@ class SearchPipeline:
             or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", provider_id) is None
         ):
             raise SearchPipelineError("search_provider_identity_invalid")
+        if (
+            type(profile) is not str
+            or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", profile) is None
+        ):
+            raise SearchPipelineError("search_profile_invalid")
+        self.profile = profile
         self.provider_id = provider_id
         self.provider = provider
         self.inference = inference
         self.admission = asyncio.Lock()
         logger.info("search_pipeline_constructed configured=%s", provider is not None)
+
+    async def sources(self, query):
+        """Make one provider call and return validated snippets without any CORE call.
+
+        Host-run chat tools (ADR-202) put these snippets into the single chat completion as
+        untrusted evidence, so the search answer is not generated twice.
+        """
+        validate_query(query)
+        if self.provider is None:
+            raise SearchPipelineError("search_provider_unconfigured")
+        if self.admission.locked():
+            raise SearchPipelineError("search_busy")
+        async with self.admission:
+            logger.info("search_sources_started")
+            try:
+                async with asyncio.timeout(SEARCH_SECONDS):
+                    batch = await self.provider.search(
+                        query=query, max_results=MAX_RESULTS
+                    )
+                hits = validate_batch(batch, self.provider_id)
+            except asyncio.CancelledError:
+                logger.info("search_sources_cancelled")
+                raise
+            except TimeoutError:
+                logger.info("search_sources_timeout")
+                raise SearchPipelineError("search_provider_timeout") from None
+            except SearchPipelineError:
+                logger.info("search_sources_rejected")
+                raise
+            except Exception:
+                logger.info("search_sources_failed")
+                raise SearchPipelineError("search_provider_failed") from None
+        logger.info("search_sources_completed count=%d", len(hits))
+        return dict(
+            status="sources" if hits else "no_sources",
+            hits=hits,
+            evidence_kind="provider_snippet_not_fetched",
+            content_trust="untrusted",
+            semantic_validation=False,
+        )
 
     async def run(self, query):
         """Make at most one provider and CORE call, releasing admission after awaited cleanup."""
@@ -239,7 +287,7 @@ class SearchPipeline:
                 stage = "model"
                 async with asyncio.timeout(CORE_SECONDS):
                     completion = await self.inference.complete(
-                        profile="core",
+                        profile=self.profile,
                         messages=search_messages(query, hits),
                         preset="fast",
                         temperature=0,
