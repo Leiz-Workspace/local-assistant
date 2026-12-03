@@ -186,3 +186,24 @@ Câu hỏi: model 9B có ra quyết định tốt hơn không nếu được vi�
 - **Phát hiện tích cực ở baseline:** chuỗi 3 bước T đạt 40/40 và grounding đạt 80/80, tức câu trả lời cuối có dùng dữ kiện từ tool. Khôi phục sau lỗi provider vẫn là 0/40 ở cả hai arm; đây là giới hạn của model 9B.
 - Raw (ngoài git): `baseline-480.jsonl` SHA-256 `779ec9d70539a79009d069ac950ddeb779d088987d5af1e34e040b07ab1ffa08`; `thought-480.jsonl` SHA-256 `cf108d376c4ff5b3807e5a81b27293b5ff3a57e696f3d1143df06672019e44b1`.
 - Lệnh: `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata N S I M A R J L F W R2 T [--thought] --output data/evaluations/tpe2-react-20261203/<arm>-480.json`.
+
+## 2026-12-03 (tiếp) — Nhận biết câu hỏi cần dữ liệu mới và câu phụ thuộc ngữ cảnh
+
+Lý do làm: trong một lần thử trực tiếp, "Dạo này thời tiết ở đó thế nào?" (lượt trước nói về Đà Lạt) được trả lời từ trí nhớ mà không tìm kiếm. Runner được thêm các tầng riêng (không đổi corpus gốc):
+
+- **I2:** 40 câu một lượt, chỉ ngầm cần dữ liệu mới ("dạo này", "hiện nay", "tuần này", giá, tỷ giá, tin tức).
+- **N2:** 40 câu kiến thức không đổi, dùng làm đối chứng (không được gọi tool).
+- **I3 / N3:** 40 + 40 hội thoại hai lượt; câu cuối dùng đại từ trỏ về lượt trước ("ở đó", "nó"). I3 cần dữ liệu mới, N3 thì không. Có thêm `--natural-ack` để lượt trước là một câu xã giao tự nhiên thay cho "Được, tôi ghi nhận."
+- **Arm `--recency`:** thêm vào policy một quy tắc về tín hiệu thời gian (tắt mặc định).
+
+| Tầng | Baseline | `--recency` |
+|---|---:|---:|
+| I2: recall tìm kiếm | **38/40** | 38/40 |
+| N2: tỷ lệ gọi tool thừa | **0/40** | 0/40 |
+| I3 (ack "Được, tôi ghi nhận"): recall | **39/40** | 38/40 |
+| I3 (`--natural-ack`): recall | **38/40** | 38/40 |
+| N3: tỷ lệ gọi tool thừa | **0/40** | 0/40 |
+
+- **Kết luận:** bản production đã nhận ra nhu cầu dữ liệu mới, kể cả khi chỉ được ngụ ý hoặc phải suy ra từ lượt trước, ở mức 95–97.5%, và không tìm kiếm thừa với kiến thức không đổi. `--recency` không cải thiện nên **không áp dụng**. Các lần trượt là câu mơ hồ ("Bây giờ ở Tokyo là mấy độ?" bị hiểu là hỏi giờ; "dạo này có dịch bệnh gì").
+- **Truy nguyên ca thất bại trực tiếp:** đã tái lập cả trên runner lẫn trên `/chat`. Số token đầu vào khớp nhau (852), và đồng hồ không ảnh hưởng. Yếu tố quyết định là lượt trước của trợ lý tự đưa ra một nhận định về mùa ("Đà Lạt rất đẹp vào mùa này!"); với lượt trước trung tính, `/chat` có tìm kiếm (2/2). Production giờ ghi log audit `agent_action_catalog` (chỉ tên các tool được offer ở mỗi bước) để soát những trường hợp như vậy.
+- Lệnh: `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata I2 N2 [--recency]` và `--strata I3 N3 [--natural-ack] [--recency]`; raw nằm trong `data/evaluations/tpe2-recency-20261203/` (ngoài git).

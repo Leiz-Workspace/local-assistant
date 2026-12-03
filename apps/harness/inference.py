@@ -288,6 +288,21 @@ CREATE_ACTION_POLICY = (
 
 
 # Optional ReAct-style note (experimental; off unless the caller passes thought=True).
+# Experimental rule for implicit recency (off unless the caller passes recency=True).
+RECENCY_RULE = (
+    "[Host: current information]\n"
+    "Your knowledge has a cutoff. Questions about things that change over time need "
+    "web.search even when you think you know: weather, prices, exchange rates, news, scores, "
+    "schedules, traffic, who currently holds a role, or anything asked with today, now, "
+    "recently, these days, this week, this year or currently. Timeless facts (definitions, "
+    "history, science, how-to, general knowledge) do not need a tool. "
+    "Kiến thức của bạn có hạn: câu hỏi về thứ thay đổi theo thời gian (thời tiết, giá, tỷ "
+    "giá, tin tức, tỉ số, lịch, ai đang giữ chức vụ) hoặc có 'hôm nay, bây giờ, dạo này, "
+    "gần đây, hiện nay, tuần này, năm nay' thì gọi web.search; kiến thức không đổi thì trả "
+    "lời ngay."
+)
+
+
 THOUGHT_RULE = (
     "[Host: think first]\n"
     'Write "thought" before "action": one short sentence saying what the user needs, what '
@@ -306,6 +321,7 @@ def build_action_request(
     action_history=(),
     skill_catalog=(),
     thought=False,
+    recency=False,
 ):
     """Build the exact O2 action messages, grammar and evidence the product sends to CORE.
 
@@ -345,6 +361,8 @@ def build_action_request(
         if isinstance(item, dict)
     )
     blocks.append(CREATE_ACTION_POLICY if creating else ACTION_POLICY)
+    if recency:
+        blocks.append(RECENCY_RULE)
     if thought:
         blocks.append(THOUGHT_RULE)
     if catalog:
@@ -592,6 +610,7 @@ class ProductInference:
             action_history=action_history,
             skill_catalog=skill_catalog,
             thought=options.get("thought") is True,
+            recency=options.get("recency") is True,
         )
         # The action call always uses the bounded fast plan; do not forward the chat
         # completion preset or other generation options as duplicate keyword arguments.

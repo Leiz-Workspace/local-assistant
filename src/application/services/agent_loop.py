@@ -389,6 +389,12 @@ class AgentLoop:
             if index > 0:
                 catalog = next_catalog(catalog, action_history)
             offered = {item["name"] for item in catalog}
+            # Audit: which host tools this step offered (names only, never arguments).
+            logger.info(
+                "agent_action_catalog step=%d tools=%s",
+                index,
+                ",".join(item["name"] for item in catalog) or "-",
+            )
             try:
                 raw = await asyncio.wait_for(
                     self.inference.action(
