@@ -1,4 +1,5 @@
-import { ApiError, api, bootstrapSession, describe, downloadItem, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { agentStepView, mergeAgentStep, normalizeAgentEvent, settleAgentSteps } from "./agent.js";
+import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
 import { classifyOmitted, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
@@ -419,9 +420,10 @@ async function openArtifactInApp(artifact, trigger) {
   }
 }
 
-/** A stopped or failed stream leaves no tool running; the waiting notice is never stored. */
+/** A stopped or failed stream leaves no tool or agent step running; the waiting notice is never stored. */
 function settleTools(assistant) {
   delete assistant.waiting;
+  if (Array.isArray(assistant.agentSteps)) assistant.agentSteps = settleAgentSteps(assistant.agentSteps, { stopped: assistant.status === "stopped", code: assistant.error });
   if (!Array.isArray(assistant.tools)) return;
   assistant.tools = assistant.tools.map((record) => (record.state === "running" ? { ...record, state: "failed", code: assistant.status === "stopped" ? "tool_cancelled" : record.code || "tool_failed" } : record));
 }
@@ -476,6 +478,15 @@ async function generate(active, assistantId) {
         delete assistant.waiting;
         redraw();
         if (state.active === active && record.state !== "running") announce(record.state === "done" ? `Công cụ /${record.name} đã chạy xong.` : `Công cụ /${record.name} lỗi: ${describe({ code: record.code || "tool_failed" })}`);
+      },
+      onAgent: (event, payload) => {
+        const record = normalizeAgentEvent(event, payload);
+        if (!record) return;
+        assistant.agentSteps = mergeAgentStep(assistant.agentSteps, record);
+        delete assistant.waiting;
+        redraw();
+        const step = assistant.agentSteps.find((item) => item.call_id === record.call_id && item.tool === record.tool);
+        if (state.active === active && step) announce(agentStepView(step, (code) => ERRORS[code]).text);
       },
       onArtifact: (payload) => {
         const record = normalizeArtifact(payload);

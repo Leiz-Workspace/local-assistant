@@ -354,6 +354,20 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .artifact-info { display: grid; min-width: 0; max-width: 300px; }
 .artifact-info small { color: var(--muted); }
 .artifact-actions { display: inline-flex; gap: 4px; }
+/* Live O2 agent steps (ADR-203 §8) and inline image thumbnails. */
+.agent-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.agent-step { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
+.agent-step > .icon { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.agent-step.tool-ok > .icon { color: var(--ok); }
+.agent-step.tool-error > .icon, .agent-step.tool-error .agent-step-text { color: var(--danger); }
+.agent-step.running > .icon { animation: agent-pulse 1s ease-in-out infinite alternate; }
+.agent-step-text { overflow-wrap: anywhere; }
+@keyframes agent-pulse { from { opacity: 1; } to { opacity: .35; } }
+.artifact-thumbs { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.artifact-thumb { padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); cursor: zoom-in; overflow: hidden; max-width: min(320px, 100%); line-height: 0; }
+.artifact-thumb:hover, .artifact-thumb:focus-visible { border-color: var(--accent); }
+.artifact-thumb img { display: block; max-width: min(320px, 100%); max-height: 320px; width: auto; height: auto; object-fit: contain; }
+.artifact-thumb.failed { cursor: pointer; line-height: normal; padding: 8px 12px; font-size: 13px; color: var(--muted); }
 .chip-action { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 8px; padding: 3px 8px; font-size: 12px; cursor: pointer; }
 .chip-action:hover { background: var(--surface-3); }
 .chip-action .icon { width: 14px; height: 14px; }
