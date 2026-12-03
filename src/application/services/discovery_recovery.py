@@ -35,14 +35,18 @@ class DiscoveryRecoveryService:
         expected_model,
         quota=None,
         utcnow=None,
+        profile="core",
     ):
         """Bind a trusted pinned catalog, model and clock while leaving their lifetimes externally owned."""
         if (
             type(checkpoint) is not DiscoveryCheckpoint
             or type(expected_model) is not str
             or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", expected_model) is None
+            or type(profile) is not str
+            or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", profile) is None
         ):
             raise DiscoveryRecoveryError("recovery_invalid")
+        self.profile = profile
         self.checkpoint, self.pins = checkpoint, (archive_sha256, corpus_sha256)
         self.inference, self.expected_model = inference, expected_model
         self.quota = quota if quota is not None else WebSearchQuota()
@@ -110,7 +114,7 @@ class DiscoveryRecoveryService:
                 try:
                     async with asyncio.timeout(MODEL_SECONDS) as model:
                         completion = await self.inference.complete(
-                            profile="core",
+                            profile=self.profile,
                             messages=messages,
                             preset="fast",
                             temperature=0,

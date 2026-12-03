@@ -255,3 +255,56 @@ Xem [guide đầy đủ](CONTEXT_MANAGEMENT_STRATEGIES.md) cho bảy methods, CL
 ## 13. Aevra identity và native host
 
 [Aevra desktop guide](AEVRA_DESKTOP.md) là mô tả hiện tại: shared owner-provided logo, primary CLI/desktop entries, response-only upstream branding, native GTK/WebKit, optional owned backend lifecycle và installed Linux shortcut.498 related PASS/0FAIL/0SKIP/5.14s; native UI thật nhận synthetic stream, không gọi model.70pinned UI files giữ nguyên; history trên thiết bị tách khỏi Brave, scoped theo endpoint/credential hash, không tự đồng bộ DB. Cross-platform/bundled installers, full UX/device/release acceptance và UI controls context/task/skills còn pending.
+
+## 14. CLI ngang web: giọng nói, tệp đính kèm, status (ADR-201)
+
+**Cập nhật 2026-11-30.** CLI gọi đúng các route harness mà web dùng, bằng bearer credential của CLI (`--token-file`). Web, app desktop Electron và CLI cùng trỏ tới một backend (`http://127.0.0.1:7090`). Muốn có giọng nói và trích PDF/ảnh, app phải chạy native qua `stacks/bin/aevra-stack up core` (xem [AEVRA_STACKS_RUNBOOK](AEVRA_STACKS_RUNBOOK.md)); app trong container không dựng được sandbox bwrap trên host này.
+
+### Status
+
+```bash
+uv run --no-sync aevra status          # tóm tắt cho người đọc
+uv run --no-sync aevra --json status   # nguyên văn /api/v1/harness/status, cho script
+```
+
+Bản tóm tắt in profile, trạng thái model, khả năng đính kèm (PDF, ảnh, giới hạn tải lên, số trang OCR), giọng nói (bật/tắt kèm lý do `vram_low`/`operator_disabled`/`gpu_unknown`, và trạng thái nhóm giọng nói của credential này nếu đọc được), công cụ workspace và tạo ảnh/video. **Thay đổi:** trước đây `aevra status` không có `--json` in JSON; script cần JSON phải dùng `--json`.
+
+### Giọng nói
+
+```bash
+uv run --no-sync aevra voice status
+uv run --no-sync aevra voice prepare            # nạp sẵn ASR/TTS, chờ tới ready
+uv run --no-sync aevra voice transcribe clip.wav
+uv run --no-sync aevra voice transcribe clip.wav --release
+uv run --no-sync aevra voice speak "Xin chào, đây là Aevra." -o loi-chao.wav
+uv run --no-sync aevra voice speak - -o tra-loi.wav < tra-loi.md
+uv run --no-sync aevra voice speak "Đọc thử." --play
+uv run --no-sync aevra voice release            # "Tắt giọng nói", giải phóng GPU
+```
+
+- `transcribe` chỉ nhận WAV PCM 16 kHz, mono, 16 bit, dài 1–20 giây (giới hạn như bộ ghi của web; tệp vào tối đa 4 MiB). CLI bỏ các chunk phụ (LIST…) và gửi đúng header chuẩn mà server đòi; không resample. Tệp khác định dạng: `voice_wav_format_unsupported` (exit 2). Đổi định dạng trước, ví dụ `ffmpeg -i "${IN}" -ac 1 -ar 16000 -sample_fmt s16 "${OUT}"`. Văn bản nhận dạng chỉ được in ra, không tự gửi vào chat.
+- `speak` nhận văn bản hoặc Markdown (tối đa 64 KiB; `-` đọc stdin), làm sạch và chia đoạn như nút "Đọc to" của web (≤ 160 ký tự, ≤ 3 câu, ≤ 2048 byte mỗi đoạn), gửi lần lượt từng đoạn rồi ghép thành một WAV 16 kHz. Cần `-o` hoặc `--play`. `-o` tạo tệp mới quyền `0600`, không ghi đè (`output_exists`, exit 5). `--play` dùng `pw-play`, `paplay` hoặc `aplay` nếu có (`audio_player_unavailable`, exit 6 nếu không có). Đoạn bị chính sách đọc từ chối sẽ bị bỏ qua; nếu phiên hết lượt đọc thì chỉ đọc phần đầu, `truncated: true` và có thông báo trên stderr.
+- Chuẩn bị và chờ giống web client: phiên `idle` thì gọi Prepare một lần; các trạng thái `preparing`, `busy`, `retiring` được hỏi lại mỗi 0,5 giây, tối đa 180 giây (`voice_timeout`, exit 7). Nhóm đã hết lượt cho loại thao tác đó thì được release và Prepare lại một lần. Prepare bị giới hạn 3 lần mỗi 10 phút: `voice_rate_limited` (exit 7), CLI không thử lại. Một lần `voice_busy` khi gửi thao tác thì CLI chờ ready rồi gửi lại một lần với `X-Voice-Id` mới; lần thứ hai thì exit 5.
+- Nhóm giọng nói thuộc về một credential. Khi web/app đang giữ nhóm (phiên trình duyệt), CLI nhận `voice_busy` (exit 5) ngay: tắt giọng nói ở web hoặc chờ server tự giải phóng sau 120 giây không dùng. Ngược lại, nhóm của CLI cũng chặn web cho tới `aevra voice release`, `--release` hoặc 120 giây không dùng.
+- Stack không bật giọng nói: `{"error": "voice_unavailable", "reason": "vram_low"}` (exit 6), không gửi request giọng nói nào. Ctrl+C khi đang nhận dạng ngắt kết nối; server hủy thao tác và tắt nhóm (lần sau phải Prepare lại).
+
+### Tệp đính kèm
+
+```bash
+uv run --no-sync aevra attach bao-cao.pdf                 # in phần chữ trích được
+uv run --no-sync aevra attach anh-chup.png -o anh-chup.txt
+uv run --no-sync aevra --json attach bao-cao.pdf          # kèm trang, OCR, truncated
+uv run --no-sync aevra chat --attach ghi-chu.md --attach bao-cao.pdf
+uv run --no-sync aevra --json chat --message 'Tóm tắt các tệp' --attach bao-cao.pdf
+```
+
+- `attach` gửi đúng hợp đồng tải lên của web tới `/api/v1/harness/attachments/extract`: body thô, `Content-Type` theo đuôi tệp, tên hiển thị đã làm sạch như web và percent-encode trong header `X-Aevra-Filename` (không bao giờ nằm trong URL). Hỗ trợ PDF, PNG, JPG/JPEG, WEBP, tối đa 10 MB (hoặc giới hạn nhỏ hơn mà `/status` báo). Kiểm tra trước khi tải lên: đuôi không hỗ trợ `attachment_type_unsupported` (exit 2), tệp rỗng `attachment_empty` (exit 2), quá lớn `attachment_upload_too_large` (exit 2), stack chưa có sandbox `attachments_unavailable` (exit 6), ảnh trên profile không có vision `vision_unavailable` (exit 6). Lỗi từ server giữ nguyên mã: `attachment_busy` (429, exit 7), `attachment_text_limit`/`file_type_mismatch` (413/415, exit 1). Trang đọc bằng OCR và tệp bị cắt được báo trên stderr; nội dung luôn là `untrusted`.
+- `chat --attach` lặp tối đa 4 lần. Tệp văn bản/code (UTF-8, không có byte NUL) được đính nguyên văn; PDF và ảnh được trích qua route trên. Giới hạn giống web: mỗi tệp tối đa 64 KiB tính cả dòng `Attached file: <tên>`, tổng 192 KiB (`attachment_too_large`, exit 2), quá 4 tệp `too_many_attachments` (exit 2). Tệp văn bản được kiểm trước khi trích tài liệu. Như web, tệp chỉ thuộc lượt chat đầu tiên của lệnh, không gửi lại ở các lượt sau.
+
+### Electron
+
+`desktop/electron/main.cjs` chỉ tải `AEVRA_WEB_URL` (mặc định `http://127.0.0.1:7090`, chỉ chấp nhận origin loopback HTTP), nên dùng chung backend với web và CLI. `permissions.cjs` chỉ cấp quyền ghi clipboard và micro (audio-only, main frame) cho đúng origin Aevra; camera và chia sẻ màn hình vẫn bị từ chối. Trang chờ khi chưa có backend nay hướng dẫn `stacks/bin/aevra-stack up core` thay cho container `aevra-web`.
+
+### Kiểm chứng
+
+`tests/test_cli_voice_attachments.py` (HTTP giả lập: WAV, chia đoạn, prepare/poll/busy/rate limit/timeout, giọng nói tắt, profile không có vision, quá lớn, sai loại, giới hạn đính kèm, status) và `tests/test_cli_harness_parity.py` (CLI thật trên route harness thật với runtime giọng nói giả, và một PDF thật qua sandbox bwrap). Không gọi model; chưa thử với giọng nói thật trên stack đang chạy.

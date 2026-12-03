@@ -1,0 +1,65 @@
+# Aevra core stack (ADR-201 slice S7, option A): llama.cpp serving qwen3.5-9b-core on 127.0.0.1:8080.
+# The Aevra harness on 127.0.0.1:7090 is not a compose service: aevra-stack runs it natively as the
+# systemd user unit aevra-app-core.service. Start, stop and inspect the stack only with:
+#   stacks/bin/aevra-stack up|down|status core
+# The guard refuses to start while the other stack, a native llama-server or anything on 8080/7090 runs.
+# Model, projector and alias must equal configs/models.yaml (core); tests/test_stack_compose.py checks it.
+name: aevra-core-stack
+
+services:
+  aevra-llama:
+    extends:
+      file: ../base/compose.base.yaml
+      service: llama
+    # D74/B4 flag set (benchmarks/scripts/d14_completion.py) on port 8080 with the projector (ADR-201
+    # D6). Draft-MTP stays off: it costs VRAM headroom the ASR gate needs and was not used in D74.
+    command:
+      - --model
+      # The :? form makes a hand-run compose without the guard's values fail before anything starts.
+      - "${AEVRA_ROOT:?set by aevra-stack}/models/core/qwen3.5-9b/Qwen_Qwen3.5-9B-Q6_K.gguf"
+      - --mmproj
+      - "${AEVRA_ROOT}/models/core/qwen3.5-9b/mmproj-Qwen_Qwen3.5-9B-bf16.gguf"
+      - --alias
+      - qwen3.5-9b-core
+      - --host
+      - 127.0.0.1
+      - --port
+      - "8080"
+      - --n-gpu-layers
+      - "99"
+      - --ctx-size
+      - "32768"
+      - --parallel
+      - "1"
+      - --reasoning
+      - "off"
+      - --threads
+      - "2"
+      - --threads-batch
+      - "2"
+      - --threads-http
+      - "2"
+      - --batch-size
+      - "512"
+      - --ubatch-size
+      - "128"
+      - --spec-type
+      - none
+      - --offline
+      - --no-warmup
+      - --no-webui
+      - --slots
+    volumes:
+      # The model and projector only, read-only at their identical absolute paths.
+      - type: bind
+        source: "${AEVRA_ROOT}/models/core/qwen3.5-9b/Qwen_Qwen3.5-9B-Q6_K.gguf"
+        target: "${AEVRA_ROOT}/models/core/qwen3.5-9b/Qwen_Qwen3.5-9B-Q6_K.gguf"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${AEVRA_ROOT}/models/core/qwen3.5-9b/mmproj-Qwen_Qwen3.5-9B-bf16.gguf"
+        target: "${AEVRA_ROOT}/models/core/qwen3.5-9b/mmproj-Qwen_Qwen3.5-9B-bf16.gguf"
+        read_only: true
+        bind:
+          create_host_path: false

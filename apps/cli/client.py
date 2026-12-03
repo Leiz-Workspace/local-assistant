@@ -17,6 +17,7 @@ LOGGER = logging.getLogger(__name__)
 DEFAULT_TOKEN = Path.home() / ".local/state/local-assistant/token"
 DEFAULT_AUTH = DEFAULT_TOKEN.with_name("principals.json")
 ERROR_BODY_LIMIT = 16384
+RESPONSE_LIMIT = 524288
 ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # Codes the client raises itself for transport failures; a server cannot claim them.
 LOCAL_CODES = frozenset({"server_unavailable", "invalid_server_response"})
@@ -69,9 +70,9 @@ def initialize_auth(token_path, auth_path):
 class ClientError(Exception):
     """Carry a redacted error code and stable CLI exit category."""
 
-    def __init__(self, code, exit_code=1):
+    def __init__(self, code, exit_code=1, reason=None):
         """Expose only a finite public diagnostic instead of arbitrary HTTP response bodies."""
-        self.code, self.exit_code = code, exit_code
+        self.code, self.exit_code, self.reason = code, exit_code, reason
         super().__init__(code)
 
 
@@ -160,9 +161,26 @@ class ApiClient:
             raise ClientError("direct_loopback_url_required", 2)
         self.url, self.token, self.transport = url.rstrip("/"), token, transport
 
-    def request(self, method, path, payload=None, *, timeout=125):
-        """Return a bounded JSON response and map HTTP failures to safe stable exit categories."""
-        headers = {"Content-Type": "application/json"}
+    def request(
+        self,
+        method,
+        path,
+        payload=None,
+        *,
+        timeout=125,
+        content=None,
+        headers=None,
+        limit=RESPONSE_LIMIT,
+    ):
+        """Return a bounded JSON response and map HTTP failures to safe stable exit categories.
+
+        A raw ``content`` body replaces the JSON payload; ``headers`` may set its media type and
+        operation headers but never the credential.
+        """
+        extra = dict(headers or {})
+        if any(name.lower() == "authorization" for name in extra):
+            raise ClientError("invalid_request_headers", 2)
+        headers = {"Content-Type": "application/json", **extra}
         if self.token is not None:
             headers["Authorization"] = "Bearer " + validate_token(self.token)
         try:
@@ -174,7 +192,10 @@ class ApiClient:
                 follow_redirects=False,
                 transport=self.transport,
             ) as client:
-                response = client.request(method, path, json=payload)
+                if content is not None:
+                    response = client.request(method, path, content=content)
+                else:
+                    response = client.request(method, path, json=payload)
         except httpx.HTTPError:
             raise ClientError("server_unavailable", 6) from None
         if response.status_code >= 300:
@@ -185,7 +206,7 @@ class ApiClient:
                 server_code(response) or f"http_{response.status_code}", category
             )
         try:
-            if len(response.content) > 524288:
+            if len(response.content) > limit:
                 raise ValueError()
             return response.json()
         except ValueError:

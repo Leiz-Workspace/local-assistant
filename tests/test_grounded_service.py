@@ -238,3 +238,60 @@ def test_invalid_timeout(timeout):
     """Reject invalid model deadlines before constructing resources or making any request."""
     with pytest.raises(ValueError):
         GroundedService(None, model_timeout=timeout)
+
+
+@pytest.mark.asyncio
+async def test_grounded_answer_uses_the_injected_profile(hits):
+    """ADR-201: the composition root injects the deployment profile; answers use it, everything else is unchanged."""
+    dense = Retrieval(hits)
+    port = Port(dense)
+    service = GroundedService(dense, inference=port, profile="unrestricted")
+    async with service.operation("owner", "query", top_k=1) as (data, _):
+        assert data["status"] == "answered"
+    call = port.calls[0]
+    assert {
+        key: call[key] for key in ("profile", "preset", "temperature", "max_tokens")
+    } == dict(profile="unrestricted", preset="fast", temperature=0, max_tokens=512)
+
+
+@pytest.mark.parametrize("profile", [None, "", 1])
+def test_invalid_profile_is_refused_at_construction(profile):
+    """A missing or non-string profile cannot be bound."""
+    with pytest.raises(ValueError, match="grounded_profile_invalid"):
+        GroundedService(Retrieval([]), inference=object(), profile=profile)
+
+
+@pytest.mark.asyncio
+async def test_extraction_is_core_only_and_sends_nothing(hits):
+    """Under unrestricted extraction is 503 extract_model_unavailable with no retrieval or model call."""
+    dense = Retrieval(hits)
+    port = Port(dense)
+    service = GroundedService(dense, inference=port, profile="unrestricted")
+    with pytest.raises(StoragePolicyError) as caught:
+        async with service.extraction("owner", "query", []):
+            pass
+    assert caught.value.code == "extract_model_unavailable"
+    assert caught.value.status_code == 503
+    assert dense.options is None and port.calls == []
+    assert not service.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_answer_under_unrestricted_still_joins_the_model(hits):
+    """Cancellation behaviour is unchanged by profile injection: the model task is joined before release."""
+    dense = Retrieval(hits)
+    port = Port(dense, blocking=True)
+    service = GroundedService(dense, inference=port, profile="unrestricted")
+
+    async def use():
+        """Hold one grounded operation open."""
+        async with service.operation("owner", "query", top_k=1):
+            pass
+
+    task = asyncio.create_task(use())
+    await port.entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert port.joined and not dense.held and not service.admission.locked()
+    assert port.calls[0]["profile"] == "unrestricted"

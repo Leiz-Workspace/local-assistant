@@ -23,9 +23,13 @@ ACTION_STATES = {
 class ControlledCodingWorkflowService(CodingWorkflowService):
     """Keep all accepted domain actions while binding finite lineage/task ownership and cancellation outside normal action admission."""
 
-    def __init__(self, workspace, approvals, patches, checks, *, inference=None):
+    def __init__(
+        self, workspace, approvals, patches, checks, *, inference=None, profile="core"
+    ):
         """Own only bounded process-local control metadata and task associations without opening roots or changing inference configuration."""
-        super().__init__(workspace, approvals, patches, checks, inference=inference)
+        super().__init__(
+            workspace, approvals, patches, checks, inference=inference, profile=profile
+        )
         self.controls, self.active_tasks = {}, {}
         self.cancel_requests, self.cancel_workers = set(), set()
         self.cancel_admission = asyncio.Lock()

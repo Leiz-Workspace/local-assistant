@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -26,10 +27,18 @@ TOTAL_SECONDS = 20
 class ClaimValidationService:
     """Keep claim/source integrity and model assessment separate under one nonqueued owner-bound operation and finite quota."""
 
-    def __init__(self, *, evidence, inference, expected_model, quota=None):
+    def __init__(
+        self, *, evidence, inference, expected_model, quota=None, profile="core"
+    ):
         """Bind inert trusted dependencies without fetching sources, accessing private context, starting models or modifying shared services."""
-        if type(expected_model) is not str or not 1 <= len(expected_model) <= 128:
+        if (
+            type(expected_model) is not str
+            or not 1 <= len(expected_model) <= 128
+            or type(profile) is not str
+            or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", profile) is None
+        ):
             raise ClaimValidationError("claim_invalid")
+        self.profile = profile
         self.evidence, self.inference, self.expected_model = (
             evidence,
             inference,
@@ -125,7 +134,7 @@ class ClaimValidationService:
                 try:
                     async with asyncio.timeout(MODEL_SECONDS) as deadline:
                         completion = await self.inference.complete(
-                            profile="core",
+                            profile=self.profile,
                             messages=messages,
                             preset="fast",
                             temperature=0,

@@ -326,3 +326,70 @@ async def test_suppressed_model_info_cancellation_cannot_start_image_disclosure(
     logging.getLogger(__name__).info(
         "core_image_disclosure_cancellation_fence_verified"
     )
+
+
+@pytest.mark.asyncio
+async def test_injected_profile_and_endpoint_reach_the_validated_profile_url(
+    image, monkeypatch
+):
+    """ADR-201: the composition root injects profile, alias and the validated endpoint; requests go only there."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    monkeypatch.setenv("AEVRA_MODEL_BASE_URL", "http://127.0.0.1:18085")
+    deployment.reset_for_tests()
+    alias = "qwen3.5-9b-unrestricted"
+    requests = []
+
+    def handler(request):
+        """Serve the unrestricted alias with image capability."""
+        requests.append(request)
+        if request.method == "GET":
+            listing = models()
+            listing["data"][0]["id"] = alias
+            return httpx.Response(200, json=listing)
+        return httpx.Response(200, json={**reply(), "model": alias})
+
+    adapter = CoreVisionChatAdapter(
+        transport=httpx.MockTransport(handler),
+        profile="unrestricted",
+        expected_model=alias,
+        endpoint=deployment.active_model()["base_url"],
+    )
+    result = await adapter.complete_image(image=image, question="Question")
+    assert result.model_id == alias
+    assert all(str(r.url).startswith("http://127.0.0.1:18085/") for r in requests)
+    assert json.loads(requests[1].content)["model"] == alias
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,code",
+    [
+        (dict(endpoint="http://127.0.0.1:18085"), "image_chat_unavailable"),
+        (dict(profile="unrestricted"), "image_chat_model_mismatch"),
+        (
+            dict(profile="unrestricted", expected_model="qwen3.5-9b-unrestricted"),
+            "image_chat_model_mismatch",
+        ),
+    ],
+)
+async def test_endpoint_or_alias_mismatch_never_sends(image, options, code):
+    """A profile URL that differs from the injected endpoint, or an alias that differs, refuses before any request."""
+    calls = []
+
+    def handler(request):
+        """Record an unauthorized call."""
+        calls.append(request)
+        return httpx.Response(200, json=models())
+
+    adapter = CoreVisionChatAdapter(transport=httpx.MockTransport(handler), **options)
+    if code == "image_chat_model_mismatch" and "expected_model" in options:
+        # The alias matches the profile, so only the server identity check is left.
+        with pytest.raises(ImageChatError, match=code):
+            await adapter.complete_image(image=image, question="Question")
+        assert [r.url.path for r in calls] == ["/v1/models"]
+        return
+    with pytest.raises(ImageChatError, match=code):
+        await adapter.complete_image(image=image, question="Question")
+    assert not calls

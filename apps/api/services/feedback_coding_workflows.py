@@ -28,9 +28,13 @@ def evidence_digest(value):
 class FeedbackCodingWorkflowService(ControlledCodingWorkflowService):
     """Keep the accepted service intact and add an optional process-local two-proposal feedback path with no automatic actions."""
 
-    def __init__(self, workspace, approvals, patches, checks, *, inference=None):
+    def __init__(
+        self, workspace, approvals, patches, checks, *, inference=None, profile="core"
+    ):
         """Initialize only bounded feedback metadata and nonqueued admission over already authorized dependencies."""
-        super().__init__(workspace, approvals, patches, checks, inference=inference)
+        super().__init__(
+            workspace, approvals, patches, checks, inference=inference, profile=profile
+        )
         self.feedback_pairs, self.feedback_children = {}, {}
         self.feedback_admission = asyncio.Lock()
         self.feedback_context = ContextVar("coding_feedback_parent", default=None)

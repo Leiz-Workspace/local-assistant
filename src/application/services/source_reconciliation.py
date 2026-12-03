@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -42,10 +43,17 @@ class SourceReconciliationService:
         expected_model,
         source_quota=None,
         model_quota=None,
+        profile="core",
     ):
         """Bind inert trusted dependencies and independent finite source/model counters without credentials, network, browser or startup."""
-        if type(expected_model) is not str or not 1 <= len(expected_model) <= 128:
+        if (
+            type(expected_model) is not str
+            or not 1 <= len(expected_model) <= 128
+            or type(profile) is not str
+            or re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", profile) is None
+        ):
             raise SourceComparisonError("source_invalid")
+        self.profile = profile
         self.evidence, self.inference, self.expected_model = (
             evidence,
             inference,
@@ -333,7 +341,7 @@ class SourceReconciliationService:
                 try:
                     async with asyncio.timeout(MODEL_SECONDS) as deadline:
                         completion = await self.inference.complete(
-                            profile="core",
+                            profile=self.profile,
                             messages=messages,
                             preset="fast",
                             temperature=0,

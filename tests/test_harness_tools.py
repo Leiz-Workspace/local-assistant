@@ -238,3 +238,25 @@ async def test_invalid_attempts_share_the_router_budget(patch_service):
         await value.execute(envelope("workspace.discover"))
     assert not value.guard.events
     await value.close()
+
+
+@pytest.mark.parametrize("deployment", [None, "core", "unrestricted"])
+def test_harness_tool_gate_stays_literal_core_whatever_the_deployment_profile(
+    patch_service, monkeypatch, deployment
+):
+    """ADR-201: an unrestricted deployment never lets HarnessToolRun bind the unrestricted profile."""
+    from apps.api.core import deployment as selection
+
+    if deployment is not None:
+        monkeypatch.setenv("AEVRA_PROFILE", deployment)
+        monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
+    selection.reset_for_tests()
+    assert selection.active_profile() == (deployment or "core")
+    service, spec = patch_service
+    with pytest.raises(HookError):
+        HarnessToolRun(
+            spec.owner_id,
+            spec.workspace_id,
+            profile="unrestricted",
+            workspace_service=service.workspace,
+        )

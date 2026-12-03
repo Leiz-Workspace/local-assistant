@@ -12,6 +12,7 @@ def test_electron_package_targets_deb_and_pins_security_surface():
     assert package["build"]["linux"]["target"] == ["deb"]
     assert package["devDependencies"]["electron"] == "39.2.6"
     assert package["build"]["afterPack"] == "after-pack.cjs"
+    assert "permissions.cjs" in package["build"]["files"]
     assert (ELECTRON / "after-pack.cjs").read_text().find("0o4755") >= 0
 
     main = (ELECTRON / "main.cjs").read_text()
@@ -21,9 +22,14 @@ def test_electron_package_targets_deb_and_pins_security_surface():
     assert "webviewTag: false" in main
     assert 'new URL("/healthz", origin)' in main
     assert 'window.loadURL(origin + "/")' in main
+    assert 'process.env.AEVRA_WEB_URL || "http://127.0.0.1:7090"' in main
+    # The help page names the stack guard, which runs the app natively with voice and extraction.
+    assert 'START_COMMAND = "stacks/bin/aevra-stack up core"' in main
+    assert "docker-compose.web.yaml" not in main
     assert 'parsed.pathname !== "/"' in main and "parsed.search" in main
     assert "spawn" not in main and "child_process" not in main
-    assert 'permission === "clipboard-sanitized-write" && fromAevra' in main
+    assert "installPermissions(session.defaultSession, origin)" in main
+    assert "setPermissionRequestHandler" not in main
     assert "blob:${origin}/" in main and "/api/v1/harness/generations/" in main
     assert "Authorization" not in main
     assert "token" not in main.lower()
@@ -34,3 +40,18 @@ def test_electron_renderer_only_receives_non_sensitive_product_metadata():
     assert "contextBridge.exposeInMainWorld" in preload
     assert "ipcRenderer" not in preload
     assert "process.env" not in preload
+
+
+def test_electron_permissions_grant_audio_only_from_the_aevra_origin():
+    """Only clipboard writes and microphone-only capture from the Aevra page are granted (ADR-201 S5)."""
+    permissions = (ELECTRON / "permissions.cjs").read_text()
+    assert (
+        'details.mediaTypes.length === 1 && details.mediaTypes[0] === "audio"'
+        in permissions
+    )
+    assert 'details?.mediaType === "audio"' in permissions
+    assert "fromAevra(origin, webContents)" in permissions
+    assert 'permission === "clipboard-sanitized-write"' in permissions
+    assert "setDisplayMediaRequestHandler" not in permissions
+    assert "video" not in permissions.replace("video, screen", "")
+    assert "require(" not in permissions

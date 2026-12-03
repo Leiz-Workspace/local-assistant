@@ -1,15 +1,17 @@
-import { ApiError, api, bootstrapSession, describe, request, session, sessionMessage, streamChat } from "./api.js";
+import { ApiError, api, bootstrapSession, describe, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
 import { classifyOmitted } from "./limits.js";
+import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
-import { downloadConversation, loadSettings, onSettings, openSettings, settings } from "./settings.js";
-import { deleteConversation, deleteMessages, exportConversations, listConversations, loadConversation, newId, saveConversation, saveMessages } from "./store.js";
+import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
+import { deleteConversation, deleteMessages, exportConversations, listConversations, loadConversation, newId, profileLock, saveConversation, saveMessages, validProfile } from "./store.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
 import { PANELS, handlePanelAction, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
 import { createSidebar } from "./ui/sidebar.js";
+import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
 
 const DRAFT = "draft";
 const state = {
@@ -23,18 +25,52 @@ const state = {
   draftPreset: null,
   draftSystemPrompt: null,
 };
-// The status chip reports the web session and CORE readiness (true, false or null when not known yet).
-const connection = { web: false, core: null };
+// The status chip reports the web session and the active model's readiness (true, false or null when not known yet).
+const connection = { web: false, core: null, profile: null };
+// The active stack profile from /status. Both stacks share this browser's conversations (same origin), so new
+// conversations are stamped with it and conversations of another profile open read-only (ADR-201).
+let stackProfile = null;
 
 loadSettings();
 
 const title = h("h1", { id: "title", tabindex: "-1", text: "Aevra" });
 const subtitle = h("p", { id: "subtitle", text: "Local assistant" });
 const statusChip = h("span", { class: "status-chip", role: "status" });
+// Visible whenever the stack serves a non-core or testing profile (ADR-201 D2).
+const profileChip = h("span", { class: "profile-badge", hidden: true });
 const conversationMenu = h("button", { type: "button", class: "icon-button", title: "Thao tác hội thoại", "aria-label": "Thao tác hội thoại", "aria-haspopup": "menu", hidden: true }, icon("more"));
 const menuButton = h("button", { type: "button", class: "icon-button mobile-only", title: "Mở thanh bên", "aria-label": "Mở thanh bên", "aria-controls": "sidebar", "aria-expanded": "false" }, icon("sidebar"));
 const panelHost = h("section", { class: "panel-view", hidden: true });
-const dropOverlay = h("div", { class: "drop-overlay", hidden: true }, h("p", { text: "Thả tệp văn bản/code để đính kèm" }));
+const dropOverlay = h("div", { class: "drop-overlay", hidden: true }, h("p", { text: "Thả tệp văn bản/code, PDF hoặc ảnh để đính kèm" }));
+
+// Dictation and read-aloud (ADR-201 S5). Nothing touches the microphone until the owner presses the mic button.
+const player = browserPlayer();
+const voice = new VoiceController({
+  api: voiceApi,
+  recorder: {
+    getUserMedia: (options) => (navigator.mediaDevices?.getUserMedia ? navigator.mediaDevices.getUserMedia(options) : Promise.reject(new DOMException("Microphone API unavailable", "NotFoundError"))),
+    createContext: (options) => new AudioContext(options),
+    createNode: (context, name) => new AudioWorkletNode(context, name),
+    setTimer: (callback, delay) => window.setTimeout(callback, delay),
+    clearTimer: (timer) => window.clearTimeout(timer),
+  },
+  consented: settings.voiceNotice,
+  confirmConsent: () => confirmDialog({ title: "Nhập bằng giọng nói", message: CONSENT_TEXT, confirmLabel: "Đồng ý và ghi âm" }),
+  onConsent: () => updateSettings({ voiceNotice: true }),
+  insert: (target, text) => composer.insertDictation(target, text),
+  unlockAudio: () => player.unlock(),
+  playAudio: (audio, current) => player.play(audio, current),
+  stopAudio: () => player.stop(),
+  setTimer: (callback, delay) => window.setTimeout(callback, delay),
+  clearTimer: (timer) => window.clearTimeout(timer),
+  now: () => performance.now(),
+  uuid: () => crypto.randomUUID(),
+  autoRelease: () => settings.voiceAutoRelease,
+  hidden: () => document.hidden,
+  onChange: () => voiceChanged(),
+});
+voice.enabled = settings.voiceEnabled;
+let voiceReadable = false;
 
 const activeId = () => state.active?.conversation.id || null;
 const isBusy = (id) => Boolean(id && (state.streams.has(id) || state.pending.has(id)));
@@ -48,15 +84,22 @@ const chatView = createChatView({
   onFork: (id) => forkFrom(id),
   onSwitch: (id, delta) => switchVersion(id, delta),
   onRerender: () => renderChat(),
+  readAloud: {
+    available: () => voice.canRead,
+    state: (id) => voice.readingState(id),
+    toggle: (message) => voice.read(message.id, message.content),
+  },
 });
 
 const composer = createComposer({
+  voice,
   getConversation: () => state.active?.conversation || null,
   getPreset: () => state.active?.conversation.preset || state.draftPreset || settings.preset,
   getSystemPrompt: () => (state.active ? state.active.conversation.systemPrompt || "" : state.draftSystemPrompt ?? settings.systemPrompt),
   onSend: (draft) => send(draft),
   onStop: () => state.streams.get(activeId())?.controller.abort(),
   setPreset: async (preset) => {
+    if (state.active && !writable(state.active.conversation)) return;
     if (state.active) {
       state.active.conversation.preset = preset;
       await updateConversation(state.active.conversation.id, { preset });
@@ -65,6 +108,7 @@ const composer = createComposer({
     }
   },
   setSystemPrompt: async (value) => {
+    if (state.active && !writable(state.active.conversation)) return;
     if (state.active) await updateConversation(state.active.conversation.id, { systemPrompt: value });
     else state.draftSystemPrompt = value;
   },
@@ -72,8 +116,12 @@ const composer = createComposer({
   onModels: (models) => {
     // The fallback list comes from the web process without probing CORE, so it says nothing about readiness.
     if (!models || models.fallback) return;
-    const active = models.models?.find((model) => model.profile === models.active);
+    const active = activeModel(models);
     connection.web = true;
+    connection.profile = models.active || null;
+    // A listing that names another profile means the stack changed; read /status again before any write.
+    if (models.active && models.active !== stackProfile) loadAttachmentCapabilities();
+    showProfile(models);
     if (active?.online === false || active?.loaded === false) setCoreReady(false);
     else if (active?.online === true) setCoreReady(true);
     else showConnected();
@@ -105,7 +153,7 @@ const sidebar = createSidebar({
 });
 
 const main = h("main", { class: "main" },
-  h("header", { class: "topbar" }, menuButton, h("div", { class: "heading" }, title, subtitle), h("div", { class: "topbar-actions" }, statusChip, conversationMenu)),
+  h("header", { class: "topbar" }, menuButton, h("div", { class: "heading" }, title, subtitle), h("div", { class: "topbar-actions" }, profileChip, statusChip, conversationMenu)),
   h("div", { class: "workspace" }, chatHost, panelHost));
 document.getElementById("app").replaceChildren(sidebar.node, sidebar.backdrop, main, dropOverlay);
 
@@ -123,8 +171,45 @@ function setStatus(text, tone = "ok") {
 
 function showConnected() {
   if (state.sessionLost || session.signedOut || !connection.web) return;
-  if (connection.core === false) setStatus("Web đã kết nối · CORE không phản hồi", "warn");
-  else setStatus(connection.core ? "Đã kết nối · CORE sẵn sàng" : "Đã kết nối · local");
+  setStatus(connectionText(connection.profile, connection.core), connection.core === false ? "warn" : "ok");
+}
+
+function showProfile(models) {
+  const badge = profileBadge(models);
+  profileChip.hidden = !badge;
+  if (!badge) return profileChip.replaceChildren();
+  profileChip.title = badge.title;
+  profileChip.replaceChildren(h("strong", { text: badge.label }), ...(badge.note ? [h("span", { class: "profile-note", text: badge.note })] : []));
+}
+
+/** The read-only notice for a conversation of another profile. */
+function lockNote(lock) {
+  const active = profileName(lock.active);
+  return `Hội thoại này thuộc profile ${profileName(lock.owner)}, còn stack đang chạy ${active}, nên chỉ xem được. Dùng "Tách nhánh" ở một tin nhắn để tiếp tục trong hội thoại mới của ${active}.`;
+}
+
+/** Whether this conversation may be written now; otherwise explain why and return false. */
+function writable(conversation) {
+  if (!stackProfile) {
+    loadAttachmentCapabilities();
+    toast("Đang kiểm tra profile của stack đang chạy. Thử lại sau giây lát.", "error");
+    return false;
+  }
+  const lock = conversation ? profileLock(conversation, stackProfile) : null;
+  if (lock) {
+    toast(lockNote(lock), "error");
+    return false;
+  }
+  return true;
+}
+
+function voiceChanged() {
+  composer.renderVoice();
+  // Read-aloud buttons appear or disappear with the capability; otherwise only their state changes.
+  if (voice.canRead !== voiceReadable) {
+    voiceReadable = voice.canRead;
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  } else chatView.updateSpeakers();
 }
 
 function setCoreReady(ready) {
@@ -173,7 +258,8 @@ function titleFrom(text) {
 async function ensureConversation() {
   if (state.active) return state.active;
   const now = Date.now();
-  const conversation = { id: newId(), title: "Hội thoại mới", createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? settings.systemPrompt ?? "" };
+  if (!stackProfile) throw new ApiError("profile_unknown", 409);
+  const conversation = { id: newId(), title: "Hội thoại mới", createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? settings.systemPrompt ?? "", profile: stackProfile };
   await saveConversation(conversation);
   state.active = { conversation, nodes: new Map() };
   state.draftPreset = null;
@@ -226,6 +312,10 @@ async function removeConversation(conversation) {
 function showSettings(section) {
   openSettings({
     section,
+    voice: {
+      describe: () => (voice.capabilities ? `Stack này đã bật giọng nói${voice.resident ? " và đang giữ nó trên GPU" : ""}.` : "Stack này chưa bật giọng nói (ASSISTANT_VOICE_ENABLED=0, hoặc máy chủ khởi động thiếu VRAM)."),
+      release: voice.capabilities ? () => voice.release("owner") : null,
+    },
     onBeforeDeleteAll: () => {
       state.conversations.forEach((conversation) => forget(conversation.id));
       state.streams.forEach((_, id) => forget(id));
@@ -261,7 +351,9 @@ function renderChat({ reveal = false } = {}) {
   const path = activePath();
   const id = activeId();
   const stream = id ? state.streams.get(id) : null;
-  chatView.render({ conversation: state.active?.conversation || null, nodes: state.active?.nodes || new Map(), path, streamingId: stream?.messageId || null, busy: isBusy(id), reveal });
+  const lock = state.active ? profileLock(state.active.conversation, stackProfile) : null;
+  chatView.render({ conversation: state.active?.conversation || null, nodes: state.active?.nodes || new Map(), path, streamingId: stream?.messageId || null, busy: isBusy(id), locked: Boolean(lock), reveal });
+  composer.setReadOnly(lock ? lockNote(lock) : null);
   const lastAssistant = [...path].reverse().find((message) => message.role === "assistant" && message.context);
   // A stopped answer has no usage frame; estimate its tokens because it is sent as history.
   const usage = lastAssistant?.usage || (lastAssistant ? { completion_tokens: estimateTokens(lastAssistant.content) } : null);
@@ -375,6 +467,7 @@ async function generate(active, assistantId) {
 function send({ text, attachments, skill }) {
   const key = activeId() || DRAFT;
   if (isBusy(key) || state.sessionLost) return false;
+  if (!writable(state.active?.conversation || null)) return false;
   const system = (state.active ? state.active.conversation.systemPrompt : state.draftSystemPrompt ?? settings.systemPrompt)?.trim() || "";
   if (tooLarge(system, attachments, text)) return false;
   state.pending.add(key);
@@ -407,7 +500,7 @@ function send({ text, attachments, skill }) {
 
 async function regenerate(assistantId) {
   const active = state.active;
-  if (!active || isBusy(active.conversation.id)) return;
+  if (!active || isBusy(active.conversation.id) || !writable(active.conversation)) return;
   const { conversation, nodes } = active;
   const old = nodes.get(assistantId);
   const user = old?.parent ? nodes.get(old.parent) : null;
@@ -431,7 +524,7 @@ async function regenerate(assistantId) {
 /** Edit a user turn into a sibling branch and regenerate; returns false when the edit is refused. */
 function editMessage(userId, text) {
   const active = state.active;
-  if (!active || isBusy(active.conversation.id)) return false;
+  if (!active || isBusy(active.conversation.id) || !writable(active.conversation)) return false;
   const { conversation, nodes } = active;
   const original = nodes.get(userId);
   if (!original) return false;
@@ -460,7 +553,7 @@ function editMessage(userId, text) {
 /** Replace an answer's text locally; returns false when the edit is refused. */
 function editAssistant(id, text) {
   const active = state.active;
-  if (!active || isBusy(active.conversation.id)) return false;
+  if (!active || isBusy(active.conversation.id) || !writable(active.conversation)) return false;
   const message = active.nodes.get(id);
   if (!message) return false;
   message.content = text;
@@ -474,7 +567,7 @@ function editAssistant(id, text) {
 
 async function deleteMessage(id) {
   const active = state.active;
-  if (!active || isBusy(active.conversation.id)) return;
+  if (!active || isBusy(active.conversation.id) || !writable(active.conversation)) return;
   const { conversation, nodes } = active;
   const count = subtree(nodes, id).length;
   if (!await confirmDialog({ title: "Xóa tin nhắn", message: count > 1 ? `Xóa tin nhắn này và ${count - 1} tin nhắn sau nó trong nhánh? Không thể hoàn tác.` : "Xóa tin nhắn này? Không thể hoàn tác.", confirmLabel: count > 1 ? `Xóa ${count} tin nhắn` : "Xóa", danger: true })) return;
@@ -485,14 +578,15 @@ async function deleteMessage(id) {
   renderChat();
 }
 
+/** Copy a branch into a new conversation of the active profile; this is the only write a read-only conversation allows. */
 async function forkFrom(id) {
   const active = state.active;
-  if (!active) return;
+  if (!active || !writable(null)) return;
   const target = active.nodes.get(id);
   const draft = target?.role === "user" ? target.content : "";
   const path = target?.role === "user" ? pathTo(active.nodes, target.parent) : pathTo(active.nodes, id);
   const now = Date.now();
-  const conversation = { ...active.conversation, id: newId(), title: `Nhánh của ${active.conversation.title}`.slice(0, 120), createdAt: now, updatedAt: now, pinned: false };
+  const conversation = { ...active.conversation, id: newId(), title: `Nhánh của ${active.conversation.title}`.slice(0, 120), createdAt: now, updatedAt: now, pinned: false, profile: stackProfile };
   if (!path.length && !draft) return;
   const ids = new Map(path.map((message) => [message.id, newId()]));
   const messages = path.map((message, index) => ({ ...message, id: ids.get(message.id), convId: conversation.id, parent: index ? ids.get(path[index - 1].id) : null, children: index < path.length - 1 ? [ids.get(path[index + 1].id)] : [], status: message.status === "streaming" ? "stopped" : message.status }));
@@ -563,6 +657,7 @@ async function openConversation(id) {
 
 function showSessionRequired(message) {
   state.sessionLost = true;
+  voice.shutdown("session_lost");
   stopPanels();
   state.panel = null;
   chatHost.hidden = true;
@@ -589,12 +684,17 @@ async function reconnect() {
   }
   state.sessionLost = false;
   showConnected();
+  // The stack may have been switched to another profile while the session was gone.
+  loadAttachmentCapabilities();
   composer.refreshModels();
   await route(true, { resume: true });
   title.focus();
 }
 
 async function logout() {
+  // Free the voice group while the session cookie still works.
+  if (voice.resident) await voiceApi.release().catch(() => {});
+  voice.shutdown("logout");
   session.setSignedOut(true);
   state.streams.forEach((stream) => stream.controller.abort());
   try {
@@ -658,6 +758,13 @@ conversationMenu.addEventListener("click", () => {
 });
 menuButton.addEventListener("click", () => sidebar.toggle(true));
 
+// Escape, a hidden tab and leaving the page stop recording and release the microphone at once.
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.defaultPrevented && !hasOpenDialog() && voice.handleKey(event)) event.preventDefault();
+});
+document.addEventListener("visibilitychange", () => voice.onVisibility(document.hidden));
+window.addEventListener("pagehide", () => voice.pageExit());
+
 document.addEventListener("keydown", (event) => {
   const modifier = event.ctrlKey || event.metaKey;
   if (!modifier || hasOpenDialog()) return;
@@ -701,9 +808,33 @@ document.addEventListener("drop", (event) => {
   if (event.dataTransfer?.files?.length) composer.addFiles([...event.dataTransfer.files]);
 });
 
+// The composer offers PDF and image input only after /status says the server supports it.
+let attachmentsKnown = false;
+let statusLoad = null;
+function applyStatus(status) {
+  const profile = validProfile(status?.profile) ? status.profile : null;
+  if (profile !== stackProfile) {
+    stackProfile = profile;
+    // Lock or unlock the open conversation for the profile now known.
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  }
+  attachmentsKnown = Boolean(status?.attachments);
+  composer.setAttachmentCapabilities(status?.attachments || null);
+  voice.setCapabilities(status?.voice || null);
+  // Learn whether a voice group is already resident (for example after a reload); this never loads a model.
+  if (voice.available) voice.refresh();
+}
+function loadAttachmentCapabilities() {
+  statusLoad ??= api("/status").then(applyStatus).catch(() => {}).finally(() => { statusLoad = null; });
+}
+
 session.onRequired = (message) => showSessionRequired(message);
-session.onConnected = () => webConnected();
+session.onConnected = () => {
+  webConnected();
+  if (!attachmentsKnown) loadAttachmentCapabilities();
+};
 onSettings(() => {
+  voice.setEnabled(settings.voiceEnabled);
   sidebar.apply();
   if (state.panel) refreshSettingsViews(state.panel, panelHost);
   else if (!state.sessionLost) renderChat();
@@ -712,7 +843,7 @@ window.addEventListener("hashchange", () => route());
 
 async function checkStatus() {
   try {
-    await api("/status");
+    applyStatus(await api("/status"));
     webConnected();
   } catch (error) {
     if (error instanceof ApiError && error.code === "session_required") return;

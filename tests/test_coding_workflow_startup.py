@@ -101,6 +101,54 @@ async def test_explicit_live_workflow_initialization_creates_no_approval_or_mode
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("controls", ["0", "1"])
+async def test_unrestricted_profile_refuses_coding_workflows(
+    workflow_service, monkeypatch, caplog, controls
+):
+    """ADR-201 2.6: outside core the initializer logs a refusal and returns None so routes answer 503."""
+    from apps.api.core import deployment
+
+    caplog.set_level("INFO")
+    original = workflow_service[0]
+    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED", controls)
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    deployment.reset_for_tests()
+
+    def forbidden(*arguments, **options):
+        """Fail if a refused profile constructs a model-facing workflow service."""
+        pytest.fail("coding workflow constructed under unrestricted")
+
+    monkeypatch.setattr(module, "CodingWorkflowService", forbidden)
+    monkeypatch.setattr(module, "ControlledCodingWorkflowService", forbidden)
+    assert (
+        await module.initialize_coding_workflow_service(
+            original.workspace, original.approvals, original.patches, original.checks
+        )
+        is None
+    )
+    assert (
+        "coding_workflow_refused profile=unrestricted code=profile_not_supported"
+        in caplog.text
+    )
+    assert "coding_workflow_initialized" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_unrestricted_refusal_still_checks_composition_first(
+    workflow_service, monkeypatch
+):
+    """A broken composition still fails startup under unrestricted rather than being hidden by the refusal."""
+    from apps.api.core import deployment
+
+    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    deployment.reset_for_tests()
+    with pytest.raises(RuntimeError, match="require live durable"):
+        await module.initialize_coding_workflow_service(None, None, None, None)
+
+
 def test_later_lifespan_failure_drains_actual_controller_before_native_authorities(
     job_store, tmp_path, monkeypatch
 ):

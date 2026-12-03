@@ -5,6 +5,7 @@ import os
 
 from sqlalchemy import text
 
+from apps.api.core.deployment import active_profile
 from apps.api.services.memory import MemoryService
 from apps.api.services.memory_extraction import MemoryExtractor
 from apps.api.services.memory_retention import MemoryRetention
@@ -38,7 +39,9 @@ async def initialize_memory_service(sessions):
     journal = PostgresMessageMemoryJournal(sessions)
     retention = MemoryRetention(journal)
     service = MemoryService(
-        journal, extractor=MemoryExtractor(journal), retention=retention
+        journal,
+        extractor=MemoryExtractor(journal, profile=active_profile()),
+        retention=retention,
     )
     retention.start()
     return service

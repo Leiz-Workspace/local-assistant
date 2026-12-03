@@ -32,6 +32,61 @@ async def test_enabled_explanations_require_live_workspace(
         await initialize_workspace_explanations(workspace)
 
 
+@pytest.mark.asyncio
+async def test_unrestricted_profile_refuses_explanations(
+    source_workspace, monkeypatch, caplog
+):
+    """ADR-201 2.6: outside core the initializer logs a refusal and returns None so the route answers 503."""
+    from apps.api.core import deployment
+    from apps.api.storage import workspace_explanations as module
+
+    caplog.set_level("INFO")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", "1")
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    deployment.reset_for_tests()
+
+    def forbidden(*arguments, **options):
+        """Fail if a refused profile constructs the model-facing service."""
+        pytest.fail("explanation service constructed under unrestricted")
+
+    monkeypatch.setattr(module, "WorkspaceExplanationService", forbidden)
+    workspace = WorkspaceService(source_workspace[0])
+    try:
+        assert await initialize_workspace_explanations(workspace) is None
+    finally:
+        await workspace.shutdown()
+    assert (
+        "workspace_explanation_refused profile=unrestricted code=profile_not_supported"
+        in caplog.text
+    )
+    assert "workspace_explanation_initialized" not in caplog.text
+    with pytest.raises(RuntimeError):
+        await initialize_workspace_explanations(None)
+
+
+def test_explanation_route_answers_503_when_refused():
+    """With no service bound the route dependency answers explanation_unavailable 503."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from apps.api.routes.workspace_explanations import get_explanation_service
+
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(workspace_explanation_service=None))
+    )
+
+    async def run():
+        """Enter the dependency generator."""
+        await get_explanation_service(request).__anext__()
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(run())
+    assert error.value.status_code == 503
+    assert error.value.detail == {"code": "explanation_unavailable"}
+
+
 def test_later_startup_failure_drains_explanation_before_workspace(
     workspace_config, monkeypatch
 ):

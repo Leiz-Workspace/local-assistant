@@ -1,12 +1,23 @@
 /** Chat composer: attachments, skill, system message, reasoning, model, context ring, mic, send/stop. */
-import { api } from "../api.js";
-import { MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, PASTE_FILE_NAME, attachedBytes, evidenceBytes, pastePlacement } from "../limits.js";
+import { api, describe, uploadAttachment } from "../api.js";
+import { DOCUMENT_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, attachedBytes, documentAllowed, documentBadges, documentKind, evidenceBytes, pastePlacement, pastedImageName, safeUploadName } from "../limits.js";
 import { PRESETS, labelOf, settings } from "../settings.js";
 import { formatBytes, h, icon, menu, popover, promptDialog, toast } from "./dom.js";
 import { loadModels } from "./panels.js";
+import { activeModel, modelNote, profileName } from "../profile.js";
+import { joinDictation, voiceOffNote } from "../voice/voice.js";
 
 const TEXT_EXTENSIONS = ["txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "ini", "cfg", "conf", "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs", "php", "sh", "bash", "zsh", "sql", "swift", "dart", "lua", "r", "scala", "vue", "svelte", "tex", "rst", "adoc", "bib", "proto", "graphql", "gradle", "dockerfile", "makefile"];
 const ACCEPT = TEXT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + ",text/*";
+const PDF_ACCEPT = ".pdf,application/pdf";
+const DOCUMENT_ACCEPT = DOCUMENT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + ",application/pdf,image/png,image/jpeg,image/webp";
+const GENERIC_PASTE_NAME = /^(image\.(png|jpe?g|webp|gif))?$/i;
+
+function progressText(attachment) {
+  if (attachment.phase === "upload") return `Đang tải ${Math.round((attachment.fraction || 0) * 100)}%`;
+  if (attachment.phase === "extract") return attachment.kind === "image" ? "Đang đọc ảnh…" : "Đang trích…";
+  return "Đang chờ…";
+}
 
 export function estimateTokens(text) {
   return Math.ceil(String(text || "").length / 3);
@@ -37,7 +48,10 @@ function ring(percent, level) {
 }
 
 export function createComposer(handlers) {
-  const state = { attachments: [], skill: null, busy: false, context: null, models: null, historyTokens: 0 };
+  const state = { attachments: [], skill: null, busy: false, readOnly: null, context: null, models: null, historyTokens: 0, documents: null };
+  // The server extracts one document at a time, so uploads run one after another.
+  let uploads = Promise.resolve();
+  const progressNodes = new Map();
   // One unsent draft (text, files, skill) per conversation, so nothing follows the user into another chat.
   const drafts = new Map();
   let draftKey = null;
@@ -48,9 +62,22 @@ export function createComposer(handlers) {
   const reasoningButton = h("button", { type: "button", class: "pill", "aria-haspopup": "menu", title: "Mức reasoning" });
   const modelButton = h("button", { type: "button", class: "pill", "aria-haspopup": "menu", title: "Model" });
   const ringButton = h("button", { type: "button", class: "icon-button ring-button", "aria-haspopup": "dialog" });
-  const micButton = h("button", { type: "button", class: "icon-button mic-button", "aria-disabled": "true", title: "Nhập bằng giọng nói: cần bật ASR local (đang chờ owner duyệt)", "aria-label": "Nhập bằng giọng nói (chưa bật)" }, icon("mic"));
+  const voice = handlers.voice || null;
+  const micButton = h("button", { type: "button", class: "icon-button mic-button", "aria-disabled": "true", "aria-pressed": "false", title: "Nhập bằng giọng nói (stack chưa bật)", "aria-label": "Nhập bằng giọng nói (stack chưa bật)" }, icon("mic"));
+  // Recording, transcribing and reading indicator with the controls that apply, including "Tắt giọng nói".
+  const voiceText = h("span", { class: "voice-text", role: "status" });
+  const voiceTimerText = h("span", { class: "voice-timer", "aria-hidden": "true" });
+  const voiceActions = h("span", { class: "voice-actions" });
+  const voiceBar = h("div", { class: "voice-bar", hidden: true }, h("span", { class: "voice-dot", "aria-hidden": "true" }), voiceText, voiceTimerText, voiceActions);
+  let voiceTicker = 0;
+  // The draft that was open when the current dictation started; a new chat may re-key it meanwhile.
+  let dictationTarget = null;
   const sendButton = h("button", { type: "submit", class: "send-button", title: "Gửi", "aria-label": "Gửi" }, icon("send"));
+  // Shown while the open conversation belongs to another stack profile and is read-only (ADR-201).
+  const readOnlyNote = h("p", { class: "composer-readonly", role: "note", id: "composer-readonly", hidden: true });
   const form = h("form", { class: "composer", "aria-label": "Soạn tin nhắn" },
+    readOnlyNote,
+    voiceBar,
     chips,
     textarea,
     h("div", { class: "composer-actions" },
@@ -63,8 +90,22 @@ export function createComposer(handlers) {
     updateRing();
   }
 
+  function attachmentChip(attachment) {
+    const meta = h("small", { class: attachment.pending ? "chip-progress" : null, text: attachment.pending ? progressText(attachment) : formatBytes(attachment.size) });
+    if (attachment.pending) progressNodes.set(attachment.id, meta);
+    const badges = (attachment.badges || []).map((badge) => h("span", { class: `chip-badge chip-badge-${badge.tone}`, text: badge.label }));
+    const label = attachment.pending ? `Hủy tải tệp ${attachment.name}` : `Bỏ tệp ${attachment.name}`;
+    return h("span", { class: `chip-file${attachment.pending ? " chip-pending" : ""}`, "aria-busy": attachment.pending ? "true" : null },
+      icon(attachment.kind === "image" ? "image" : "file"),
+      h("span", { class: "chip-name", text: attachment.name, title: attachment.name }),
+      meta,
+      badges,
+      h("button", { type: "button", class: "chip-remove", "aria-label": label, title: attachment.pending ? "Hủy" : "Bỏ", on: { click: () => removeAttachment(attachment.id) } }, icon("close")));
+  }
+
   function renderChips() {
-    const items = state.attachments.map((attachment) => h("span", { class: "chip-file" }, icon("file"), h("span", { class: "chip-name", text: attachment.name, title: attachment.name }), h("small", { text: formatBytes(attachment.size) }), h("button", { type: "button", class: "chip-remove", "aria-label": `Bỏ tệp ${attachment.name}`, title: "Bỏ", on: { click: () => removeAttachment(attachment.id) } }, icon("close"))));
+    progressNodes.clear();
+    const items = state.attachments.map(attachmentChip);
     if (state.skill) items.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${state.skill.label}` }), h("button", { type: "button", class: "chip-remove", "aria-label": "Bỏ skill", title: "Bỏ", on: { click: () => { state.skill = null; renderChips(); } } }, icon("close"))));
     if (handlers.getSystemPrompt()) items.push(h("span", { class: "chip-file chip-system" }, icon("system"), h("button", { type: "button", class: "chip-link", text: "System message", title: "Sửa system message", on: { click: () => editSystemPrompt() } })));
     chips.replaceChildren(...items);
@@ -73,12 +114,103 @@ export function createComposer(handlers) {
   }
 
   function removeAttachment(id) {
+    state.attachments.find((attachment) => attachment.id === id)?.controller?.abort();
     state.attachments = state.attachments.filter((attachment) => attachment.id !== id);
     renderChips();
   }
 
+  /** The list holding an attachment, whether it is in the open draft or a parked one. */
+  function holder(id) {
+    if (state.attachments.some((attachment) => attachment.id === id)) return state.attachments;
+    for (const stored of drafts.values()) if (stored.attachments?.some((attachment) => attachment.id === id)) return stored.attachments;
+    return null;
+  }
+
+  function discard(id) {
+    if (state.attachments.some((attachment) => attachment.id === id)) {
+      state.attachments = state.attachments.filter((attachment) => attachment.id !== id);
+      renderChips();
+      return;
+    }
+    for (const [key, stored] of drafts) {
+      if (stored.attachments?.some((attachment) => attachment.id === id)) drafts.set(key, { ...stored, attachments: stored.attachments.filter((attachment) => attachment.id !== id) });
+    }
+  }
+
+  function abortPending(attachments) {
+    for (const attachment of attachments || []) attachment.controller?.abort();
+  }
+
+  function showProgress(attachment) {
+    const node = progressNodes.get(attachment.id);
+    if (node && state.attachments.includes(attachment)) node.textContent = progressText(attachment);
+  }
+
+  function documentRefusal(name, kind) {
+    if (!state.documents) return `${name}: chưa đọc được khả năng trích tệp của máy chủ, hãy thử lại sau.`;
+    if (!state.documents.pdf) return `${name}: máy chủ chưa bật trích PDF và ảnh.`;
+    return `${name}: profile đang chạy chưa bật đọc ảnh; chỉ trích được chữ có sẵn trong PDF.`;
+  }
+
+  /** Queue one PDF or image for server-side extraction behind a pending chip. */
+  function addDocument(key, file, kind) {
+    if (!documentAllowed(kind, state.documents)) {
+      toast(documentRefusal(file.name, kind), "error");
+      return;
+    }
+    const limit = state.documents.max_upload_bytes || MAX_DOCUMENT_UPLOAD_BYTES;
+    if (file.size === 0) {
+      toast(`${file.name}: tệp rỗng.`, "error");
+      return;
+    }
+    if (file.size > limit) {
+      toast(`${file.name}: vượt giới hạn tải lên ${formatBytes(limit)}.`, "error");
+      return;
+    }
+    const attachment = { id: crypto.randomUUID(), name: safeUploadName(file.name, file.type), size: file.size, content: "", kind, pending: true, phase: "queued", fraction: 0, file, controller: new AbortController() };
+    attach(key, attachment);
+    uploads = uploads.then(() => runUpload(attachment)).catch(() => {});
+  }
+
+  async function runUpload(attachment) {
+    if (attachment.controller.signal.aborted) return;
+    attachment.phase = "upload";
+    showProgress(attachment);
+    try {
+      const result = await uploadAttachment(attachment.file, attachment.name, {
+        signal: attachment.controller.signal,
+        onProgress: ({ phase, fraction }) => {
+          attachment.phase = phase;
+          attachment.fraction = fraction;
+          showProgress(attachment);
+        },
+      });
+      const list = holder(attachment.id);
+      if (!list) return;
+      const name = typeof result.name === "string" && result.name && result.name.length <= 256 ? result.name : attachment.name;
+      const bytes = evidenceBytes(name, result.content);
+      const others = list.filter((item) => item.id !== attachment.id && !item.pending);
+      if (!result.content.trim() || bytes > MAX_ATTACHMENT_BYTES || attachedBytes(others) + bytes > MAX_ATTACHMENTS_TOTAL) {
+        discard(attachment.id);
+        toast(`${name}: tổng tệp đính kèm vượt ${MAX_ATTACHMENTS_TOTAL / 1024} KB văn bản.`, "error");
+        return;
+      }
+      Object.assign(attachment, { name, content: result.content, size: result.size ?? bytes, pending: false, phase: "done", badges: documentBadges(result), file: null, controller: null });
+      if (result.omitted_pages?.length) toast(`${name}: ${result.omitted_pages.length} trang quét chưa đọc (xem đầu tệp).`);
+      if (state.attachments.includes(attachment)) renderChips();
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+      discard(attachment.id);
+      if (error?.code !== "session_required") toast(`${attachment.name}: ${describe(error)}`, "error");
+    }
+  }
+
   /** Attach files to the draft that was open when they were chosen, even if the user switches chats while they load. */
   async function addFiles(files) {
+    if (state.readOnly) {
+      toast(state.readOnly, "error");
+      return;
+    }
     const key = draftKey;
     const listFor = () => (key === draftKey ? state.attachments : drafts.get(key)?.attachments || []);
     for (const file of files) {
@@ -87,7 +219,9 @@ export function createComposer(handlers) {
         break;
       }
       if (!isTextFile(file)) {
-        toast(`${file.name}: hiện chỉ hỗ trợ tệp văn bản/code. Ảnh và PDF cần owner duyệt.`, "error");
+        const kind = documentKind(file);
+        if (kind) addDocument(key, file, kind);
+        else toast(`${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF và ảnh PNG, JPG, WEBP.`, "error");
         continue;
       }
       const text = await file.text().catch(() => null);
@@ -171,7 +305,7 @@ export function createComposer(handlers) {
   }
 
   function renderModel() {
-    const active = state.models?.models?.find((model) => model.profile === state.models.active);
+    const active = activeModel(state.models);
     const online = active ? active.online !== false && active.loaded !== false : null;
     modelButton.replaceChildren(h("span", { class: `dot ${online === null ? "unknown" : online ? "on" : "off"}`, "aria-hidden": "true" }), h("span", { class: "model-name", text: active?.id || "Model" }), icon("chevronDown"));
     modelButton.setAttribute("aria-label", `Model: ${active?.id || "chưa rõ"}${online === false ? " (không phản hồi)" : ""}`);
@@ -218,12 +352,100 @@ export function createComposer(handlers) {
     return h("div", { class: "context-popover" }, h("h3", { text: "Context" }), h("dl", {}, rows.map(([label, value]) => [h("dt", { text: label }), h("dd", { text: value })])), h("p", { class: "muted", text: "Số liệu chính xác lấy từ máy chủ sau mỗi lần gửi; phần bản nháp là ước tính." }));
   }
 
+  function voiceButton(label, onClick, className = "secondary") {
+    return h("button", { type: "button", class: `${className} voice-action`, text: label, on: { click: onClick } });
+  }
+
+  function renderVoice() {
+    if (!voice) return;
+    const mic = voice.micView();
+    micButton.replaceChildren(icon(mic.icon));
+    micButton.title = mic.label;
+    micButton.setAttribute("aria-label", mic.label);
+    micButton.setAttribute("aria-disabled", String(mic.disabled || Boolean(state.readOnly)));
+    micButton.setAttribute("aria-pressed", String(mic.pressed));
+    micButton.dataset.tone = mic.tone;
+    const view = voice.view();
+    window.clearInterval(voiceTicker);
+    voiceTicker = 0;
+    voiceBar.hidden = !view;
+    if (!view) {
+      voiceText.textContent = "";
+      voiceActions.replaceChildren();
+      return;
+    }
+    voiceBar.dataset.kind = view.kind;
+    voiceBar.dataset.tone = view.tone || "";
+    if (voiceText.textContent !== view.text) voiceText.textContent = view.text;
+    voiceTimerText.textContent = view.timer || "";
+    voiceActions.replaceChildren(...[
+      view.stop ? voiceButton("Dừng và nhận dạng", () => voice.toggleDictation(), "primary") : null,
+      view.cancel ? voiceButton("Hủy", () => voice.cancelDictation("user_cancelled")) : null,
+      view.stopReading ? voiceButton("Dừng đọc", () => voice.stopReading("user_stopped")) : null,
+      view.release ? voiceButton("Tắt giọng nói", () => voice.release("owner")) : null,
+      view.dismiss ? h("button", { type: "button", class: "icon-button small", title: "Đóng thông báo", "aria-label": "Đóng thông báo", on: { click: () => voice.dismiss() } }, icon("close")) : null,
+    ].filter(Boolean));
+    if (view.timer) {
+      voiceTicker = window.setInterval(() => {
+        voiceTimerText.textContent = voice.view()?.timer || "";
+      }, 250);
+    }
+  }
+
+  function voiceUnavailableNote() {
+    if (!voice?.capabilities) return voiceOffNote(voice?.offReason);
+    if (!voice.enabled) return "Giọng nói đang tắt trong Cài đặt › Giọng nói.";
+    return "Stack này không bật đọc chính tả.";
+  }
+
+  function insertDictation(target, text) {
+    const key = target ? target.key : draftKey;
+    if (dictationTarget === target) dictationTarget = null;
+    if (key === draftKey) {
+      const { value, caret } = joinDictation(textarea.value, text, textarea.selectionStart ?? textarea.value.length, textarea.selectionEnd ?? textarea.value.length);
+      textarea.value = value;
+      resize();
+      textarea.focus();
+      textarea.setSelectionRange(caret, caret);
+      return;
+    }
+    const stored = drafts.get(key) || { text: "", attachments: [], skill: null };
+    drafts.set(key, { ...stored, text: joinDictation(stored.text, text).value });
+    toast("Đã chèn văn bản đọc chính tả vào bản nháp của hội thoại lúc bắt đầu ghi.");
+  }
+
+  /** A dictation whose draft is being dropped has nowhere to go, so it is cancelled. */
+  function dropDictation(key) {
+    if (dictationTarget && (key === undefined || dictationTarget.key === key)) {
+      dictationTarget = null;
+      voice?.cancelDictation("draft_dropped");
+    }
+  }
+
   function setBusy(busy) {
     state.busy = busy;
     sendButton.replaceChildren(icon(busy ? "stop" : "send"));
     sendButton.title = busy ? "Dừng" : "Gửi";
     sendButton.setAttribute("aria-label", busy ? "Dừng tạo câu trả lời" : "Gửi");
     sendButton.classList.toggle("stop", busy);
+    // A read-only conversation cannot send, but a running answer can still be stopped.
+    sendButton.disabled = Boolean(state.readOnly) && !busy;
+  }
+
+  /** Lock the composer for a conversation of another profile (note text), or unlock it (null). */
+  function setReadOnly(note) {
+    const locked = typeof note === "string" && note ? note : null;
+    state.readOnly = locked;
+    readOnlyNote.hidden = !locked;
+    readOnlyNote.textContent = locked || "";
+    form.classList.toggle("read-only", Boolean(locked));
+    textarea.disabled = Boolean(locked);
+    if (locked) textarea.setAttribute("aria-describedby", readOnlyNote.id);
+    else textarea.removeAttribute("aria-describedby");
+    plusButton.disabled = Boolean(locked);
+    reasoningButton.disabled = Boolean(locked);
+    setBusy(state.busy);
+    renderVoice();
   }
 
   function submit() {
@@ -231,9 +453,14 @@ export function createComposer(handlers) {
       handlers.onStop();
       return;
     }
+    if (state.readOnly) return;
     const text = textarea.value.trim();
     if (!text) {
       textarea.focus();
+      return;
+    }
+    if (state.attachments.some((attachment) => attachment.pending)) {
+      toast("Tệp đính kèm đang được xử lý. Chờ xong hoặc bỏ tệp đó trước khi gửi.", "error");
       return;
     }
     const attachments = state.attachments.map(({ name, content, size }) => ({ name, content, size }));
@@ -285,7 +512,8 @@ export function createComposer(handlers) {
     }
   });
   textarea.addEventListener("paste", (event) => {
-    const files = [...(event.clipboardData?.files || [])];
+    // Pasted screenshots all arrive as image.png; give each a distinct name before extraction.
+    const files = [...(event.clipboardData?.files || [])].map((file) => (documentKind(file) === "image" && GENERIC_PASTE_NAME.test(file.name) ? new File([file], pastedImageName(file.type), { type: file.type }) : file));
     if (files.length) {
       event.preventDefault();
       addFiles(files);
@@ -313,12 +541,25 @@ export function createComposer(handlers) {
     addFiles([...fileInput.files]);
     fileInput.value = "";
   });
+  function chooseFiles(accept) {
+    fileInput.accept = accept;
+    fileInput.click();
+  }
+
+  function documentItem() {
+    const capability = state.documents;
+    const megabytes = Math.round((capability?.max_upload_bytes || MAX_DOCUMENT_UPLOAD_BYTES) / (1024 * 1024));
+    if (!capability) return { label: "Ảnh / PDF", description: "Đang kiểm tra máy chủ…", icon: "image", disabled: true };
+    if (!capability.pdf) return { label: "Ảnh / PDF", description: "Máy chủ chưa bật trích PDF và ảnh", icon: "image", disabled: true };
+    if (!capability.image) return { label: "PDF", description: `Trích chữ có sẵn trong PDF, tối đa ${megabytes} MB; profile này chưa đọc ảnh và trang quét`, icon: "file", onSelect: () => chooseFiles(PDF_ACCEPT) };
+    return { label: "Ảnh / PDF", description: `Tối đa ${megabytes} MB; ảnh và trang quét (tối đa ${capability.max_vlm_pages} trang) đọc bằng vision local, cần kiểm tra`, icon: "image", onSelect: () => chooseFiles(DOCUMENT_ACCEPT) };
+  }
+
   plusButton.addEventListener("click", () => menu(plusButton, [
-    { label: "Thêm tệp văn bản/code", description: `Tối đa ${MAX_ATTACHMENTS} tệp, mỗi tệp ${MAX_ATTACHMENT_BYTES / 1024} KB`, icon: "file", onSelect: () => fileInput.click() },
+    { label: "Thêm tệp văn bản/code", description: `Tối đa ${MAX_ATTACHMENTS} tệp, mỗi tệp ${MAX_ATTACHMENT_BYTES / 1024} KB`, icon: "file", onSelect: () => chooseFiles(ACCEPT) },
+    documentItem(),
     { label: "Dùng skill", description: "Skill đã review và cài", icon: "skills", onSelect: () => chooseSkill() },
     { label: "System message", description: "Chỉ dẫn hệ thống cho hội thoại này", icon: "system", onSelect: () => editSystemPrompt() },
-    { separator: true },
-    { label: "Ảnh / PDF", description: "Cần owner duyệt vision và trích PDF", icon: "upload", disabled: true },
   ]));
   reasoningButton.addEventListener("click", () => menu(reasoningButton, PRESETS.map(([value, label, description]) => ({
     label,
@@ -344,18 +585,28 @@ export function createComposer(handlers) {
     const models = state.models?.models || [];
     menu(modelButton, models.length ? models.map((model) => ({
       label: model.id,
-      description: [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? "CORE không phản hồi" : "", model.selectable ? "" : "Đổi profile phải khởi động lại CORE dùng chung, cần owner duyệt"].filter(Boolean).join(" · "),
+      description: [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? `${profileName(model.profile)} không phản hồi` : "", modelNote(model, state.models.active)].filter(Boolean).join(" · "),
       icon: "cpu",
       checked: model.profile === state.models.active,
       disabled: !model.selectable,
     })) : [{ label: "Không đọc được danh sách model", disabled: true }], { toggle: false });
   });
   ringButton.addEventListener("click", () => popover(ringButton, contextDetails(), { label: "Chi tiết context" }));
-  micButton.addEventListener("click", () => popover(micButton, h("div", { class: "context-popover", "aria-label": "Nhập bằng giọng nói" }, h("h3", { text: "Nhập bằng giọng nói" }), h("p", { text: "Cần một bộ nhận dạng giọng nói chạy local. Aevra không gửi âm thanh ra dịch vụ bên ngoài, nên nút này chỉ bật sau khi owner duyệt ASR local." })), { label: "Nhập bằng giọng nói" }));
+  micButton.addEventListener("click", () => {
+    // Dictation into a read-only conversation is refused, but a running one can still be stopped.
+    if (state.readOnly && voice?.mode === "idle") return;
+    if (!voice || voice.micView().disabled) {
+      popover(micButton, h("div", { class: "context-popover", "aria-label": "Nhập bằng giọng nói" }, h("h3", { text: "Nhập bằng giọng nói" }), h("p", { text: voiceUnavailableNote() })), { label: "Nhập bằng giọng nói" });
+      return;
+    }
+    if (voice.mode === "idle") dictationTarget = { key: draftKey };
+    voice.toggleDictation(dictationTarget);
+  });
 
   renderReasoning();
   renderModel();
   renderChips();
+  renderVoice();
   setBusy(false);
   refreshModels();
 
@@ -363,6 +614,7 @@ export function createComposer(handlers) {
     node: form,
     focus: () => textarea.focus(),
     setBusy,
+    setReadOnly,
     addFiles,
     setContext(context, historyTokens = 0) {
       state.context = context;
@@ -376,8 +628,16 @@ export function createComposer(handlers) {
     },
     refreshModels,
     useDraft,
+    renderVoice,
+    /** Put a transcript into the draft that was open when recording started; it is never sent from here. */
+    insertDictation,
+    /** Apply the server's /status attachment capabilities (pdf, image and limits), or null when unknown. */
+    setAttachmentCapabilities(capabilities) {
+      state.documents = capabilities && typeof capabilities === "object" ? { ...capabilities } : null;
+    },
     /** Hand the current draft to a key without swapping, for a new chat that just got its conversation id. */
     rekeyDraft(from, to) {
+      if (dictationTarget?.key === from) dictationTarget.key = to;
       if (draftKey === from) draftKey = to;
       else if (drafts.has(from)) {
         drafts.set(to, drafts.get(from));
@@ -391,12 +651,24 @@ export function createComposer(handlers) {
       else drafts.set(key, seeded);
     },
     dropDraft(key) {
+      dropDictation(key);
+      abortPending(drafts.get(key)?.attachments);
       drafts.delete(key);
-      if (draftKey === key) draftKey = null;
+      if (draftKey === key) {
+        abortPending(state.attachments);
+        state.attachments = state.attachments.filter((attachment) => !attachment.pending);
+        draftKey = null;
+        renderChips();
+      }
     },
     clearDrafts() {
+      dropDictation();
+      for (const stored of drafts.values()) abortPending(stored.attachments);
+      abortPending(state.attachments);
+      state.attachments = state.attachments.filter((attachment) => !attachment.pending);
       drafts.clear();
       draftKey = null;
+      renderChips();
     },
   };
 }

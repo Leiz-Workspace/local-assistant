@@ -3,6 +3,7 @@
 import logging
 from uuid import UUID
 
+from apps.api.core.deployment import active_profile
 from apps.api.core.model_config import get_model_profile
 from src.application.services.conversation_manager import (
     ConversationError,
@@ -46,8 +47,20 @@ class ConversationService:
             )
         return conversation
 
+    @staticmethod
+    def require_active_profile(profile):
+        """Refuse a conversation whose profile is not the one this process serves."""
+        if profile != active_profile():
+            logger.warning("conversation_profile_not_active profile=%s", profile)
+            raise ConversationError(
+                "The conversation's model profile is not active.",
+                code="profile_not_active",
+                status_code=409,
+            )
+
     async def create(self, **values):
-        """Commit a new conversation without invoking inference."""
+        """Commit a new conversation for the active profile without invoking inference."""
+        self.require_active_profile(values.get("profile", "core"))
         async with self.session_factory() as session, session.begin():
             result = await PostgresConversationRepository(session).create(
                 **values, **self._scope()
@@ -134,6 +147,7 @@ class ConversationService:
     async def send(self, conversation_id: UUID, **values):
         """Resolve stored profile and default preset before invoking persistent chat."""
         conversation = await self.get(conversation_id)
+        self.require_active_profile(conversation.profile)
         config = get_model_profile(conversation.profile)
         values["preset"] = values.get("preset") or conversation.preset_default
         logger.info("conversation_send_started conversation_id=%s", conversation_id)

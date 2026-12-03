@@ -8,10 +8,12 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
 from apps.api.core.conversation_auth import authenticate_principal
+from apps.api.core.deployment import active_profile
 from apps.api.core.model_config import ModelConfigError, get_model_profile
 from apps.api.routes.conversations import require_local_client
 from apps.api.runtime.presets import RuntimePreset
 from apps.api.services.llama_gateway import GatewayError, LlamaGateway
+from src.application.services.special_literals import require_current_binding
 
 logger = logging.getLogger(__name__)
 PRIVATE_HEADERS = {
@@ -81,12 +83,33 @@ class ChatRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1, le=32768)
 
 
+def request_profile(request):
+    """Use the active profile when none is named; naming another profile is refused with 409."""
+    active = active_profile()
+    if "profile" not in request.model_fields_set:
+        return active
+    if request.profile != active:
+        logger.warning("stateless_profile_not_active profile=%s", request.profile)
+        raise HTTPException(
+            409,
+            detail=dict(
+                code="profile_not_active",
+                message="The requested model profile is not active.",
+            ),
+            headers=PRIVATE_HEADERS,
+        )
+    return active
+
+
 @router.post("/completions")
 async def chat_completion(request: ChatRequest, response: Response):
     """Delegate the unchanged stateless request to the verified gateway and expose only finite safe failure codes."""
     response.headers.update(PRIVATE_HEADERS)
+    # A stale special-literal binding refuses every profile before the profile check (ADR-195).
+    require_current_binding()
     try:
-        config = get_model_profile(request.profile)
+        profile = request_profile(request)
+        config = get_model_profile(profile)
         gateway = LlamaGateway(base_url=config["base_url"], model_id=config["model_id"])
         result = await gateway.complete(
             messages=[message.model_dump() for message in request.messages],
@@ -94,7 +117,7 @@ async def chat_completion(request: ChatRequest, response: Response):
             max_tokens=request.max_tokens,
             preset=request.preset,
         )
-        logger.info("stateless_inference_completed profile=%s", request.profile)
+        logger.info("stateless_inference_completed profile=%s", profile)
         return result
     except ModelConfigError:
         logger.error("stateless_model_configuration_unavailable")
