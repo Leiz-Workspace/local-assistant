@@ -9,6 +9,8 @@ import logging
 import os
 from pathlib import Path
 
+from types import SimpleNamespace
+
 import pytest
 from PIL import Image
 
@@ -175,6 +177,9 @@ def killed(monkeypatch):
     registry = FakeChild.live
 
     def killpg(pid, signal_number):
+        if signal_number == 0:
+            # Liveness probe from wait_group_gone: a killed fake child has no group left.
+            raise ProcessLookupError
         groups.append((pid, signal_number))
         child = registry.get(pid)
         if child is not None:
@@ -1079,3 +1084,317 @@ def test_worker_accepts_numpy_boolean_verdicts():
     worker = worker_module()
     assert worker.verdict_code([numpy.bool_(False)]) is None
     assert worker.verdict_code([numpy.bool_(True)]) == "image_safety_refused"
+
+
+# --- GPU lease shared with voice --------------------------------------------------------------
+
+
+class FakeCoordinator:
+    """Lend one non-blocking GPU lease like the voice admission, recording every call."""
+
+    def __init__(self, *, available=True, on_release=None, release_error=None):
+        self.available, self.on_release = available, on_release
+        self.release_error = release_error
+        self.lease, self.events = None, []
+
+    def try_image_lease(self):
+        self.events.append("try")
+        if not self.available or self.lease is not None:
+            return None
+        self.lease = object()
+        return self.lease
+
+    def release_image_lease(self, lease):
+        self.events.append("release")
+        assert lease is self.lease
+        if self.on_release is not None:
+            self.on_release()
+        self.lease = None
+        if self.release_error is not None:
+            raise self.release_error
+
+
+def held_during(coordinator, seen, script):
+    """Wrap a worker script to record whether the lease was held while the worker ran."""
+
+    async def wrapped(child, argv):
+        seen.append((coordinator.lease is not None, argv[argv.index("--device") + 1]))
+        await script(child, argv)
+
+    return wrapped
+
+
+@pytest.mark.asyncio
+async def test_gpu_job_holds_the_lease_while_the_worker_runs_and_returns_it(
+    layout, caplog
+):
+    """With a coordinator the lease is taken before the probe, held by the worker, then returned."""
+    caplog.set_level(logging.INFO)
+    coordinator, seen, probed = FakeCoordinator(), [], []
+    spawn = FakeSpawner(held_during(coordinator, seen, success()))
+    backend = backend_for(layout, spawn, gpu_coordinator=coordinator)
+    original = backend.gpu_probe
+
+    async def probe():
+        probed.append(coordinator.lease is not None)
+        return await original()
+
+    backend.gpu_probe = probe
+    media = await backend.generate(request())
+    assert media.details["device"] == "cuda"
+    assert probed == [True] and seen == [(True, "cuda")]
+    assert coordinator.events == ["try", "release"] and coordinator.lease is None
+    assert "image_gpu_lease_acquired" in caplog.text
+    assert "image_gpu_lease_released" in caplog.text
+    assert "PRIVATE-PROMPT" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_lease_unavailable_falls_back_to_cpu_without_probing(layout, caplog):
+    """While voice holds the GPU the job runs on the CPU with no GPU visible and no probe."""
+    caplog.set_level(logging.INFO)
+    coordinator = FakeCoordinator(available=False)
+    spawn = FakeSpawner(success(device="cpu"))
+    backend = backend_for(layout, spawn, gpu_coordinator=coordinator)
+
+    async def probe():
+        raise AssertionError("the GPU must not be probed without a lease")
+
+    backend.gpu_probe = probe
+    media = await backend.generate(request())
+    argv, kwargs = spawn.calls[0]
+    assert media.details["device"] == "cpu" and argv[-1] == "cpu"
+    assert media.details["steps"] == module.DEVICE_STEPS["cpu"]
+    assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    assert coordinator.events == ["try"]
+    assert "image_gpu_lease_unavailable device=cpu" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [module.MIN_AVAILABLE_MIB["cpu"] - 1, None])
+async def test_lease_unavailable_without_cpu_ram_is_busy(layout, available, caplog):
+    """No GPU lease and too little RAM for the CPU refuses as image_busy without launching."""
+    coordinator = FakeCoordinator(available=False)
+    spawn = FakeSpawner(success())
+    backend = backend_for(
+        layout, spawn, gpu_coordinator=coordinator, memory_probe=lambda: available
+    )
+    with pytest.raises(GenerationError) as caught:
+        await backend.generate(request())
+    assert caught.value.code == "image_busy"
+    assert spawn.calls == [] and coordinator.events == ["try"]
+    assert "reason=gpu_busy device=cpu" in caplog.text
+    assert not backend.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_cpu_plan_returns_the_lease_before_the_worker_starts(layout):
+    """A probe that finds no usable GPU returns the lease at once so voice is not blocked."""
+    coordinator, seen = FakeCoordinator(), []
+    spawn = FakeSpawner(held_during(coordinator, seen, success(device="cpu")))
+    backend = backend_for(layout, spawn, gpus=((0, 1000),), gpu_coordinator=coordinator)
+    media = await backend.generate(request())
+    assert media.details["device"] == "cpu"
+    assert seen == [(False, "cpu")]
+    assert coordinator.events == ["try", "release"] and coordinator.lease is None
+
+
+@pytest.mark.asyncio
+async def test_ram_refusal_on_a_gpu_plan_returns_the_lease(layout):
+    """A leased GPU plan refused for RAM keeps image_memory_insufficient and returns the lease."""
+    coordinator = FakeCoordinator()
+    spawn = FakeSpawner(success())
+    backend = backend_for(
+        layout, spawn, gpu_coordinator=coordinator, memory_probe=lambda: 100
+    )
+    with pytest.raises(GenerationError) as caught:
+        await backend.generate(request())
+    assert caught.value.code == "image_memory_insufficient"
+    assert spawn.calls == [] and coordinator.events == ["try", "release"]
+
+
+@pytest.mark.asyncio
+async def test_worker_failure_returns_the_lease(layout):
+    """A finite worker failure keeps its code and returns the lease."""
+    coordinator = FakeCoordinator()
+    backend = backend_for(
+        layout,
+        FakeSpawner(failure("image_safety_refused")),
+        gpu_coordinator=coordinator,
+    )
+    with pytest.raises(GenerationError) as caught:
+        await backend.generate(request())
+    assert caught.value.code == "image_safety_refused"
+    assert coordinator.events == ["try", "release"] and coordinator.lease is None
+
+
+@pytest.mark.asyncio
+async def test_timeout_returns_the_lease_only_after_the_reap(
+    layout, killed, monkeypatch
+):
+    """A timed-out GPU job is killed and reaped before its lease goes back to voice."""
+    _, registry = killed
+    monkeypatch.setitem(module.DEVICE_TIMEOUTS, "cuda", 0.05)
+    spawn = FakeSpawner(hang(registry))
+    reaped = []
+    coordinator = FakeCoordinator(
+        on_release=lambda: reaped.append(spawn.children[0].returncode)
+    )
+    backend = backend_for(layout, spawn, gpu_coordinator=coordinator)
+    with pytest.raises(GenerationError) as caught:
+        await backend.generate(request())
+    assert caught.value.code == "image_timeout"
+    assert reaped == [-9] and coordinator.lease is None
+
+
+@pytest.mark.asyncio
+async def test_cancellation_returns_the_lease_only_after_the_reap(layout, killed):
+    """Cancelling a GPU job kills and reaps the worker, then returns the lease."""
+    groups, registry = killed
+    spawn = FakeSpawner(hang(registry))
+    reaped = []
+    coordinator = FakeCoordinator(
+        on_release=lambda: reaped.append(spawn.children[0].returncode)
+    )
+    backend = backend_for(layout, spawn, gpu_coordinator=coordinator)
+    task = asyncio.ensure_future(backend.generate(request()))
+    for _ in range(50):
+        await asyncio.sleep(0)
+        if spawn.children and spawn.children[0].stdin.closed:
+            break
+    assert coordinator.lease is not None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert reaped == [-9] and coordinator.lease is None
+    assert groups == [(spawn.children[0].pid, module.signal.SIGKILL)]
+    assert list(layout["temp"].iterdir()) == []
+    assert not backend.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_or_failure_during_the_probe_returns_the_lease(layout):
+    """The lease is returned when the probe is cancelled or raises, and nothing launches."""
+    coordinator = FakeCoordinator()
+    spawn = FakeSpawner(success())
+    backend = backend_for(layout, spawn, gpu_coordinator=coordinator)
+    started = asyncio.Event()
+
+    async def stalled():
+        started.set()
+        await asyncio.Event().wait()
+
+    backend.gpu_probe = stalled
+    task = asyncio.ensure_future(backend.generate(request()))
+    await asyncio.wait_for(started.wait(), 5)
+    assert coordinator.lease is not None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert coordinator.events == ["try", "release"] and coordinator.lease is None
+
+    async def broken():
+        raise RuntimeError("probe")
+
+    backend.gpu_probe = broken
+    with pytest.raises(RuntimeError):
+        await backend.generate(request())
+    assert coordinator.events[-2:] == ["try", "release"] and coordinator.lease is None
+    assert spawn.calls == [] and not backend.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_release_is_logged_and_does_not_mask_the_result(layout, caplog):
+    """A coordinator that raises on release cannot turn a finished job into a failure."""
+    coordinator = FakeCoordinator(release_error=RuntimeError("PRIVATE"))
+    backend = backend_for(layout, FakeSpawner(success()), gpu_coordinator=coordinator)
+    media = await backend.generate(request())
+    assert media.details["device"] == "cuda"
+    assert "image_gpu_lease_release_failed" in caplog.text
+    assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_voice_admission_is_refused_during_a_gpu_image_job(layout, killed):
+    """With the real voice admission, Prepare is refused while the GPU job runs, allowed after."""
+    from apps.harness.voice import HarnessGPUAdmission
+    from src.application.services.gpu_admission import AdmissionBusy
+
+    admission = HarnessGPUAdmission()
+    gate, running = asyncio.Event(), asyncio.Event()
+    inner = success()
+
+    async def script(child, argv):
+        running.set()
+        await gate.wait()
+        await inner(child, argv)
+
+    backend = backend_for(layout, FakeSpawner(script), gpu_coordinator=admission)
+    task = asyncio.ensure_future(backend.generate(request()))
+    await asyncio.wait_for(running.wait(), 5)
+    with pytest.raises(AdmissionBusy, match="gpu_busy"):
+        admission.acquire()
+    assert admission.residency is None and not admission.poisoned
+    gate.set()
+    media = await task
+    assert media.details["device"] == "cuda" and admission.image_lease is None
+    lease = admission.acquire()
+    admission.release(lease)
+    assert admission.residency is None and not admission.poisoned
+
+
+@pytest.mark.asyncio
+async def test_resident_voice_sends_the_image_job_to_the_cpu(layout):
+    """While voice is resident the real admission lends no lease and the job runs on the CPU."""
+    from apps.harness.voice import HarnessGPUAdmission
+
+    admission = HarnessGPUAdmission()
+    lease = admission.acquire()
+    spawn = FakeSpawner(success(device="cpu"))
+    backend = backend_for(layout, spawn, gpu_coordinator=admission)
+    media = await backend.generate(request())
+    assert media.details["device"] == "cpu" and spawn.calls[0][0][-1] == "cpu"
+    assert admission.image_lease is None and admission.residency is lease
+    admission.release(lease)
+    assert not admission.poisoned
+
+
+def test_create_image_backend_forwards_the_coordinator(layout):
+    """The factory hands the injected coordinator to the backend; without one it stays None."""
+    coordinator = FakeCoordinator()
+    options = dict(
+        model_dir=layout["model"],
+        manifest=layout["manifest"],
+        worker=layout["worker"],
+        lock=layout["lock"],
+        environ={module.FLAG: "1", "PATH": "/opt/fake/bin"},
+        which=lambda name, path=None: UV,
+    )
+    backend, readiness = create_image_backend(gpu_coordinator=coordinator, **options)
+    assert readiness.ready and backend.gpu_coordinator is coordinator
+    backend, _ = create_image_backend(**options)
+    assert backend.gpu_coordinator is None
+
+
+@pytest.mark.asyncio
+async def test_group_wait_returns_once_the_worker_group_is_gone(monkeypatch):
+    """The lease is returned only after every process of the worker group has exited."""
+    probes = []
+
+    def killpg(pid, sig):
+        probes.append((pid, sig))
+        if len(probes) >= 3:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(module.os, "killpg", killpg)
+    child = SimpleNamespace(pid=4242)
+    await module.wait_group_gone(child, seconds=2)
+    assert probes == [(4242, 0)] * 3
+    await module.wait_group_gone(None)
+
+
+@pytest.mark.asyncio
+async def test_group_wait_is_bounded(monkeypatch, caplog):
+    monkeypatch.setattr(module.os, "killpg", lambda pid, sig: None)
+    await module.wait_group_gone(SimpleNamespace(pid=1), seconds=0.12)
+    assert "image_worker_group_still_alive" in caplog.text

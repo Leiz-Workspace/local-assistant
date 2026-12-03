@@ -208,7 +208,13 @@ def compose(
                 product.chat_tools = tools
                 # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
                 # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
-                image_backend, app.state.image_readiness = create_image_backend()
+                # With voice composed, image GPU jobs take a lease from the voice admission;
+                # without voice the backend is built exactly as before (no coordinator).
+                image_backend, app.state.image_readiness = (
+                    create_image_backend()
+                    if voice is None
+                    else create_image_backend(gpu_coordinator=voice.admission)
+                )
                 app.state.image_backend = image_backend
                 jobs = GenerationJobs(
                     product.admission,

@@ -4,7 +4,7 @@
 
 **Status:** Accepted for local personal use. The owner approved Stable Diffusion 1.5 on 2026-12-03 for local personal use. The flag defaults to off. A first resource and quality measurement on this host was made on 2026-12-03 at 512×512 (section 4.1); a frozen quality corpus is still open (section 9).
 
-**Scope:** `ai/` only: `src/infrastructure/image_generation.py`, `scripts/image_generation_worker.py` and its lock, `apps/harness/generation.py`, `apps/harness/image_tool.py`, the `/image` chat tool, `/status` and the web and CLI surfaces. No model replaces CORE, embedding or voice.
+**Scope:** `ai/` only: `src/infrastructure/image_generation.py`, `scripts/image_generation_worker.py` and its lock, `apps/harness/generation.py`, `apps/harness/image_tool.py`, the GPU lease in `apps/harness/voice.py` and its injection in `apps/harness/main.py`, the `/image` chat tool, `/status` and the web and CLI surfaces. No model replaces CORE, embedding or voice.
 
 **Relates to:** ADR-181 (harness and admission), ADR-201 (stacks and `common.env`), ADR-202 (explicit chat tools and the artifact store), `docs/GENERATION_CANDIDATE_SCREENING.md` (the 2026-12-01 NO-GO record and acceptance protocol).
 
@@ -80,7 +80,16 @@ Image generation shares the single CORE admission lock:
 
 While an image is being generated no chat answer runs. The `/image` chat tool bound (`IMAGE_TOOL_SECONDS` in `apps/harness/chat_tools.py`) is 960 s (the 930 s whole-job bound plus 30 s for the artifact write), so a `/chat` call can hold the slot for up to 120 s + 960 s.
 
-**Known limitation: no coordination with the voice GPU admission.** The image path shares only the CORE admission. It does not take the voice service's `GPUAdmission`, so a voice job that starts on the same GPU after the image probe is not seen. The free-VRAM probe and the `MemAvailable` check are time-of-check only: memory can shrink between the check and the worker's allocations, in which case the worker fails with `image_vram_insufficient` (CUDA out of memory) or the job is slower in `cuda-offload`, rather than being refused up front.
+### 5.1 GPU lease shared with voice
+
+When voice is composed (`ASSISTANT_VOICE_ENABLED=1`), `apps/harness/main.py` injects the voice residency admission (`HarnessGPUAdmission` in `apps/harness/voice.py`, a subclass of `GPUAdmission`) into `LocalImageBackend` as its `gpu_coordinator`. The lease is non-blocking and single-process (the harness runs one worker):
+
+- Before the GPU probe, the job calls `try_image_lease()`. It returns a lease only when voice has no residency, no voice inference is counted and the admission is not quarantined; it never waits.
+- **Lease granted:** the probe runs and the device is chosen as in section 4. If the probe still picks `cpu`, the lease is returned at once so voice is not blocked by a CPU job. For `cuda` or `cuda-offload` the lease is held until the worker's process group has been killed (if needed) and reaped, and is returned on every exit path: success, worker failure, RAM refusal, timeout, cancellation (including cancellation during the probe). While it is held, voice Prepare's `acquire()` raises the existing `AdmissionBusy("gpu_busy")`, which the voice route returns as `409 voice_gpu_busy` ("GPU không đủ chỗ để nạp nhận dạng giọng nói."); no voice state changes and no model loads.
+- **Lease refused** (voice is resident, busy or quarantined): no probe runs and the job uses the `cpu` device with `CUDA_VISIBLE_DEVICES` empty. If `MemAvailable` is below the CPU floor (9 216 MiB) or unreadable, the job is refused with `image_busy` (the GPU is busy and the CPU has no room) and no worker starts.
+- Without voice there is no coordinator: the factory is called exactly as before and the device choice is the probe alone. Voice decisions while no image lease is held are exactly those of `GPUAdmission`.
+
+**Remaining limitation.** The lease coordinates voice and image only inside this process. Other GPU users (CORE's llama server, other processes) are still seen only through the free-VRAM probe and the `MemAvailable` check, which are time-of-check: memory can shrink between the check and the worker's allocations, in which case the worker fails with `image_vram_insufficient` (CUDA out of memory) or the job is slower in `cuda-offload`, rather than being refused up front. A resident voice group sends image jobs to the CPU (about 45 s at 512×512 instead of about 10 s) until voice is released ("Tắt giọng nói" or the 120 s idle release).
 
 ## 6. Failure codes
 
@@ -89,7 +98,7 @@ Finite codes only; prompts, paths and exception text never leave the adapter.
 | Code | Meaning | HTTP (chat tool) |
 |---|---|---|
 | `image_unavailable` | backend not wired or readiness failed at job time (for example the snapshot no longer matches the manifest) | 503 |
-| `image_busy` | another image job holds the backend | 429 |
+| `image_busy` | another image job holds the backend, or voice holds the GPU and `MemAvailable` is below the CPU floor (section 5.1) | 429 |
 | `image_request_invalid` | the request is larger than 512×512 pixels, not an image request, or the worker refused it | 422 |
 | `image_worker_paths_invalid` | model directory or output path refused by the worker | 502 |
 | `image_safety_refused` | the safety checker flagged the image | 422 |
@@ -123,7 +132,7 @@ Against the protocol in `docs/GENERATION_CANDIDATE_SCREENING.md` section 4:
 |---|---|
 | 1. Candidate, provenance, license | done: SD 1.5 at the pinned revision, CreativeML OpenRAIL-M, safety checker required; owner approval 2026-12-03; snapshot verified against `configs/image-model-selected.json` at every readiness check |
 | 2. Isolated runtime | done: separate locked uv script environment, offline at run time |
-| 3. Resource preflight | measured 2026-12-03 at 512×512 (section 4.1); thresholds and RAM floors set from it; sizes above 512×512 pixels refused until measured; no coordination with the voice GPU admission (section 5) |
+| 3. Resource preflight | measured 2026-12-03 at 512×512 (section 4.1); thresholds and RAM floors set from it; sizes above 512×512 pixels refused until measured; GPU lease shared with voice (section 5.1) |
 | 4. Sandbox and policy boundary | implemented: host-fixed paths, minimal env, per-job process group, bounded I/O, safety checker fail-closed, cancellation and cleanup; covered by software tests with fakes |
 | 5. Artifact contract | implemented: PNG signature, Pillow verify, exact dimensions, 8 MiB cap, provenance (model id, revision, seed, steps, device); tool writes never evict uploads |
 | 6. Quality and reliability | first samples good and prompt-faithful (2026-12-03); a frozen corpus with safety false-positive/negative rates is not done |
