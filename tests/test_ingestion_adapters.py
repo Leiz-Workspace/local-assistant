@@ -483,7 +483,22 @@ async def test_read_verification_rejects_foreign_model_before_request(vector_con
 
 
 @pytest.mark.asyncio
-async def test_pipe_failure_is_sanitized_and_admission_reusable(monkeypatch):
+async def test_memory_preflight_fails_closed_before_launcher(monkeypatch):
+    """Refuse the model worker before spawning when the host cannot honor its memory budget."""
+    plan = plan_ingestion(*sample())
+    launched = False
+
+    def forbidden(*args, **kwargs):
+        nonlocal launched
+        launched = True
+        raise AssertionError("worker must not launch after memory preflight failure")
+
+    monkeypatch.setattr(encoder, "available_memory_bytes", lambda: 1)
+    monkeypatch.setattr(encoder.asyncio, "create_subprocess_exec", forbidden)
+    with pytest.raises(StoragePolicyError, match="memory_unavailable"):
+        await encoder.QwenEmbedding().encode(plan)
+    assert not launched
+
     """Avoid replacing a safe worker failure with a private pipe exception during final cleanup."""
     plan = plan_ingestion(*sample())
     monkeypatch.setattr(encoder.shutil, "which", lambda value: "/trusted/uv")

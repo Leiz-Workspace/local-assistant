@@ -49,6 +49,38 @@ class PlanCheckpoint:
     sha256: str
 
 
+def serialize_checkpoint(reference):
+    """Serialize only the exact signed checkpoint identity for a client round trip."""
+    if type(reference) is not PlanCheckpoint:
+        raise CheckpointError("invalid")
+    if (
+        type(reference.revision) is not int
+        or not 1 <= reference.revision <= 32
+        or type(reference.sha256) is not str
+        or len(reference.sha256) != 64
+        or any(char not in "0123456789abcdef" for char in reference.sha256)
+    ):
+        raise CheckpointError("invalid")
+    return {
+        "run_id": str(reference.run_id),
+        "revision": reference.revision,
+        "sha256": reference.sha256,
+    }
+
+
+def parse_checkpoint(value):
+    """Parse a strict public checkpoint reference without accepting state or authority fields."""
+    try:
+        if type(value) is not dict or set(value) != {"run_id", "revision", "sha256"}:
+            raise ValueError()
+        run_id = UUID(value["run_id"])
+        reference = PlanCheckpoint(run_id, value["revision"], value["sha256"])
+        serialize_checkpoint(reference)
+        return reference
+    except (ValueError, TypeError, CheckpointError):
+        raise CheckpointError("invalid") from None
+
+
 def validate_state(value):
     """Reject raw bodies, forged shapes, invalid budgets and inconsistent step progress before signing or recovering state."""
     try:

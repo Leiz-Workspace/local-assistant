@@ -48,6 +48,30 @@ async def get_approval_store(request: Request):
         raise HTTPException(503, detail=dict(code="approval_unavailable")) from None
 
 
+@router.get("")
+async def list_approvals(principal: Principal, store=Depends(get_approval_store)):
+    """List only pending or approved owner requests as safe card metadata."""
+    return JSONResponse({"approvals": store.list(principal)}, headers=HEADERS)
+
+
+@router.get("/{request_id}/events")
+async def approval_events(
+    request_id: UUID, principal: Principal, store=Depends(get_approval_store)
+):
+    """Return owner-scoped transition events without artifact or nonce material."""
+    return JSONResponse(
+        {"events": store.events(principal, request_id)}, headers=HEADERS
+    )
+
+
+@router.post("/{request_id}/expire")
+async def expire_approval(
+    request_id: UUID, principal: Principal, store=Depends(get_approval_store)
+):
+    """Apply expiry for a card that may have remained open in the browser."""
+    return JSONResponse(store.expire(principal, request_id), headers=HEADERS)
+
+
 @router.get("/{request_id}")
 async def review_approval(
     request_id: UUID, principal: Principal, store=Depends(get_approval_store)

@@ -38,7 +38,7 @@ export const VOICE_TEXT = {
   disabled: "Giọng nói đang tắt trong Cài đặt › Giọng nói.",
   rate_limited: "Đã chuẩn bị giọng nói 3 lần trong 10 phút. Hãy chờ vài phút rồi thử lại.",
   busy: "Giọng nói đang bận với thao tác khác. Thử lại sau giây lát.",
-  gpu_busy: "GPU không đủ chỗ để nạp nhận dạng giọng nói (cần khoảng 6 GiB trống).",
+  gpu_busy: "GPU đang bận (đang tạo ảnh hoặc không đủ khoảng 6 GiB trống để nạp nhận dạng giọng nói); hãy thử lại sau.",
   closed: "Phiên giọng nói đã đóng hoặc hết lượt. Bấm lại để chuẩn bị phiên mới.",
   timeout: "Xử lý giọng nói quá thời gian và đã dừng.",
   invalid_input: "Dữ liệu giọng nói không hợp lệ.",

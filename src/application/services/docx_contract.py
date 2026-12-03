@@ -32,10 +32,16 @@ class RunEdit(StrictModel):
 
 
 class RewritePlan(StrictModel):
-    """Require a source hash precondition and bounded unique run edits."""
+    """Require a source hash precondition and bounded unique run edits.
+
+    ``tracked_changes`` is host-owned policy. It is optional for compatibility with the
+    phase-one replacement protocol, but when enabled the worker emits Word revision
+    markup rather than silently replacing the original text.
+    """
 
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     edits: list[RunEdit] = Field(min_length=1, max_length=100)
+    tracked_changes: bool = False
 
 
 def validate_plan(payload) -> RewritePlan:

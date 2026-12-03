@@ -125,6 +125,8 @@ class Feature:
     # Write capabilities stay off until the UI has an approval flow (plan QW6).
     writes: bool = False
     core_only: bool = False
+    # The feature keeps signed state under ASSISTANT_HARNESS_STATE_DIR, which app_env always sets.
+    harness_state: bool = False
 
 
 FEATURES = (
@@ -148,6 +150,9 @@ FEATURES = (
         core_only=True,
     ),
     Feature("approval", "ASSISTANT_APPROVAL_ENABLED", ("workspace",)),
+    Feature(
+        "planning", "ASSISTANT_PLANNING_ENABLED", ("workspace",), harness_state=True
+    ),
     Feature("patch", "ASSISTANT_PATCH_ENABLED", ("workspace", "approval"), writes=True),
     Feature("checkpoint", "ASSISTANT_CHECKPOINT_ENABLED", ("patch",), writes=True),
     Feature("checks", "ASSISTANT_CHECKS_ENABLED", ("checkpoint",), writes=True),
@@ -1146,6 +1151,8 @@ class Guard:
                             {"feature": feature.name, "requires": need},
                         )
                     )
+            if feature.harness_state:
+                refusals.extend(self.check_harness_state(stack))
             if feature.core_only and stack != "core":
                 # The app starts and leaves the feature off (ADR-201 2.6); a shared common.env is fine.
                 LOGGER.warning(
@@ -1224,6 +1231,51 @@ class Guard:
                 refusals.append(
                     Refusal("database_grants_unexpected", {"feature": name})
                 )
+        return refusals
+
+    def check_harness_state(self, stack):
+        """Refusals for the harness state the app opens for signed plan checkpoints.
+
+        up creates the directory with mode 0700; an existing one must already be a real directory
+        of this uid with exactly that mode (the history store refuses anything else), and an
+        existing plans/ inside it must be private (the checkpoint store refuses group or other
+        bits), so the app does not fail at startup or silently start with planning off.
+        """
+        harness = self.state(stack)[0]
+        refusals = []
+        for path, code, private in (
+            (harness, "harness_state", lambda mode: mode == 0o700),
+            (harness / "plans", "plan_state", lambda mode: not mode & 0o077),
+        ):
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                break
+            except OSError:
+                refusals.append(Refusal(code + "_permissions"))
+                break
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid()
+                or not private(stat.S_IMODE(info.st_mode))
+            ):
+                refusals.append(Refusal(code + "_permissions"))
+                break
+        else:
+            # The checkpoint store also reads plans/signing.key and refuses a key that is
+            # not a private regular file of this uid; check that leaf too when it exists.
+            try:
+                info = os.lstat(harness / "plans" / "signing.key")
+            except FileNotFoundError:
+                return refusals
+            except OSError:
+                return refusals + [Refusal("plan_state_permissions")]
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) & 0o077
+            ):
+                refusals.append(Refusal("plan_state_permissions"))
         return refusals
 
     def preflight(self, stack, *, features=False):

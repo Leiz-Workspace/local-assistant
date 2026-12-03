@@ -41,6 +41,7 @@ class McpError(Exception):
                 "closed",
                 "limit",
                 "timeout",
+                "approval_required",
             }
             else "invalid_response"
         )

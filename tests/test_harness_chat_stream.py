@@ -1,6 +1,7 @@
 """Verify the product chat stream, chat attachments/skills, the models listing and the CORE URL override."""
 
 import asyncio
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -16,6 +17,7 @@ from apps.harness import routes
 from apps.harness.inference import ProductInference, input_ceiling
 from apps.harness.main import compose
 from src.application.ports.inference import InferenceFailure
+from src.application.services.agent_loop import AgentResult
 from src.application.services.context_inspection import _budget
 from tests.test_product_harness import (
     PREFIX,
@@ -1002,3 +1004,154 @@ def test_stream_sends_the_frozen_server_date_and_time_to_core(
         "content": current["content"] + "\n\n[Host] Bây giờ là 09:30.",
     }
     assert counted and counted[-1] == sent
+
+
+# --- live O2 frames (agent_frames) -------------------------------------------------------------
+
+
+def agent_body():
+    """A minimal validated chat body for agent_frames."""
+    return routes.ChatInput(messages=[{"role": "user", "content": "Hi"}])
+
+
+class ScriptedAgent:
+    """Stand in for run_agent: emit events, block on a gate, then answer or raise."""
+
+    def __init__(self, *, error=None, gate=None, cleanup=0.0):
+        self.error, self.gate, self.cleanup = error, gate, cleanup
+        self.emitted, self.cancelled, self.finished = asyncio.Event(), False, False
+
+    async def __call__(self, body, owner, service, options, *, on_event, **kwargs):
+        try:
+            await on_event(
+                "tool_call",
+                {"call_id": "0", "index": 0, "tool": "web.search", "effect": "R"},
+            )
+            self.emitted.set()
+            if self.gate is not None:
+                await self.gate.wait()
+            await on_event("tool_result", {"call_id": "0", "state": "completed"})
+            if self.error is not None:
+                raise self.error
+            return AgentResult("Xong.", [{"index": 0, "tool": "web.search"}], [], [])
+        except asyncio.CancelledError:
+            self.cancelled = True
+            # A bounded tool cleanup that the join must wait for.
+            await asyncio.sleep(self.cleanup)
+            raise
+        finally:
+            self.finished = True
+
+
+@pytest.mark.asyncio
+async def test_agent_frames_yield_each_event_before_the_loop_ends(monkeypatch):
+    """The first tool_call frame reaches the stream while the loop is still running."""
+    gate = asyncio.Event()
+    agent = ScriptedAgent(gate=gate)
+    monkeypatch.setattr(routes, "run_agent", agent)
+    frames_out = routes.agent_frames(agent_body(), "owner", None, {}, None, None)
+    first = await asyncio.wait_for(frames_out.__anext__(), 2)
+    assert first.startswith(b"event: tool_call\n")
+    assert not agent.finished
+    gate.set()
+    rest = [frame async for frame in frames_out]
+    assert [frames(frame.decode())[0][0] for frame in rest] == [
+        "tool_result",
+        "message",
+        "message",
+    ]
+    assert rest[-1] == b"data: [DONE]\n\n"
+    assert json.loads(frames(rest[1].decode())[0][1]) == {
+        "choices": [{"delta": {"content": "Xong."}}]
+    }
+
+
+@pytest.mark.asyncio
+async def test_agent_frames_raise_the_loop_failure_after_its_frames(monkeypatch):
+    """A failing loop still shows the steps that ran, then raises once (no answer, no [DONE])."""
+    agent = ScriptedAgent(error=routes.HarnessError("agent_invalid_action", 422))
+    monkeypatch.setattr(routes, "run_agent", agent)
+    seen = []
+    with pytest.raises(routes.HarnessError) as raised:
+        async for frame in routes.agent_frames(
+            agent_body(), "owner", None, {}, None, None
+        ):
+            seen.append(frames(frame.decode())[0][0])
+    assert raised.value.code == "agent_invalid_action"
+    assert seen == ["tool_call", "tool_result"]
+    assert routes.stream_error_code(raised.value, False, True) == "agent_invalid_action"
+
+
+@pytest.mark.asyncio
+async def test_closing_agent_frames_cancels_and_joins_the_loop(monkeypatch):
+    """aclose() mid-turn cancels the loop task and returns only after its cleanup finished."""
+    agent = ScriptedAgent(gate=asyncio.Event(), cleanup=0.05)
+    monkeypatch.setattr(routes, "run_agent", agent)
+    frames_out = routes.agent_frames(agent_body(), "owner", None, {}, None, None)
+    await frames_out.__anext__()
+    await frames_out.aclose()
+    assert agent.cancelled and agent.finished
+
+
+@pytest.mark.asyncio
+async def test_cancelled_reader_still_joins_the_loop_under_an_anyio_scope(monkeypatch):
+    """A level-triggered anyio cancellation (Starlette's disconnect) cannot skip the join."""
+    import anyio
+
+    agent = ScriptedAgent(gate=asyncio.Event(), cleanup=0.05)
+    monkeypatch.setattr(routes, "run_agent", agent)
+
+    scopes = []
+
+    async def read():
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            async with contextlib.aclosing(
+                routes.agent_frames(agent_body(), "owner", None, {}, None, None)
+            ) as frames_out:
+                async for _ in frames_out:
+                    pass
+
+    reader = asyncio.ensure_future(read())
+    await asyncio.wait_for(agent.emitted.wait(), 2)
+    scopes[0].cancel()
+    await asyncio.wait_for(reader, 2)
+    assert agent.cancelled and agent.finished
+
+
+@pytest.mark.asyncio
+async def test_agent_frames_cancel_a_loop_that_fails_while_cancelling(monkeypatch):
+    """A loop failing during its own cancellation never leaves an unretrieved task error."""
+    gate = asyncio.Event()
+
+    async def broken(body, owner, service, options, *, on_event, **kwargs):
+        await on_event("tool_call", {"call_id": "0"})
+        try:
+            await gate.wait()
+        except asyncio.CancelledError:
+            raise RuntimeError("cleanup failed") from None
+
+    monkeypatch.setattr(routes, "run_agent", broken)
+    frames_out = routes.agent_frames(agent_body(), "owner", None, {}, None, None)
+    await frames_out.__anext__()
+    await frames_out.aclose()
+
+
+def test_agent_call_record_is_closed():
+    """tool_call frames carry only the step id, index, tool, effect and approval."""
+    record = routes.agent_call(
+        {
+            "index": 2,
+            "tool": "image.generate",
+            "effect": "A",
+            "approval": "none",
+            "args": {"prompt": "secret prompt"},
+        }
+    )
+    assert record == {
+        "call_id": "2",
+        "index": 2,
+        "tool": "image.generate",
+        "effect": "A",
+        "approval": "none",
+    }
