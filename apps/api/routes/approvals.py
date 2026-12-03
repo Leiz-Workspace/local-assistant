@@ -59,7 +59,9 @@ async def approval_events(
     request_id: UUID, principal: Principal, store=Depends(get_approval_store)
 ):
     """Return owner-scoped transition events without artifact or nonce material."""
-    return JSONResponse({"events": store.events(principal, request_id)}, headers=HEADERS)
+    return JSONResponse(
+        {"events": store.events(principal, request_id)}, headers=HEADERS
+    )
 
 
 @router.post("/{request_id}/expire")
