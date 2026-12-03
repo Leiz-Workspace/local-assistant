@@ -690,3 +690,43 @@ def test_stream_maps_agent_outcomes_to_their_own_code():
         stream_error_code(HarnessError("something_else", 500), None, started=True)
         != "something_else"
     )
+
+
+def test_thought_is_optional_bounded_and_never_authority():
+    """A ReAct thought may precede the action; it is length-bounded model text only."""
+    from src.application.services.agent_loop import THOUGHT_CHARS
+
+    action = call("web.search", {"query": "x"})
+    assert parse_action(
+        dict(action, thought="Need current facts, so search.")
+    ).tool == ("web.search")
+    assert parse_action(action).tool == "web.search"
+    for bad in (
+        dict(action, thought="x" * (THOUGHT_CHARS + 1)),
+        dict(action, thought=3),
+        dict(action, thought="ok", extra=1),
+        {"thought": "only a thought"},
+    ):
+        with pytest.raises(AgentError):
+            parse_action(bad)
+
+
+def test_thought_schema_writes_the_thought_first_and_is_off_by_default():
+    from apps.harness.inference import ACTION_POLICY, THOUGHT_RULE, build_action_request
+
+    catalog = builtin_registry().catalog()
+    plain = build_action_schema(catalog)
+    assert plain["required"] == ["action"] and "thought" not in plain["properties"]
+    with_thought = build_action_schema(catalog, thought=True)
+    assert list(with_thought["properties"]) == ["thought", "action"]
+    assert with_thought["required"] == ["thought", "action"]
+    assert conforms(
+        with_thought, dict(call("calc", {"expression": "1+1"}), thought="t")
+    )
+    assert not conforms(with_thought, call("calc", {"expression": "1+1"}))
+    messages = [{"role": "user", "content": "hi"}]
+    content, schema, _ = build_action_request(messages, catalog=catalog)
+    assert THOUGHT_RULE not in content[-1]["content"] and schema == plain
+    assert ACTION_POLICY in content[-1]["content"]
+    content, schema, _ = build_action_request(messages, catalog=catalog, thought=True)
+    assert THOUGHT_RULE in content[-1]["content"] and schema == with_thought

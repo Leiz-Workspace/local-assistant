@@ -6872,3 +6872,8 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Live agent steps:** `/chat/stream` sends tool_call/tool_result/artifact as they happen; the UI shows "Đang vẽ ảnh…" during the turn and image artifacts as inline thumbnails. Verified on the web (snowy cabin, 20.7 s).
 - **GPU sharing:** image GPU jobs take a non-blocking lease from the voice admission; voice is refused while an image holds it, images fall back to CPU (or `image_busy`) while voice holds it; the lease is released after the worker process group exits.
 - **Tests:** 10251 passed, 23 skipped; the one failure (`test_stack_image` signal timing under load) passes 3/3 when rerun alone; node 239/239.
+
+## 2026-12-03 — ReAct "thought" experiment (rejected) and new agent metrics
+
+- Owner asked whether the harness loop and ReAct are solid. Added to the production TPE-2 runner: R2 (provider failure on the first search), T (search → open → create Word) and an answer-grounding metric; an opt-in `--thought` arm (bounded thought field written before the action; never authority, never copied into host blocks; off in production).
+- 480 cases per arm on CORE. Baseline: frozen 311/400, T 40/40, grounding 80/80, injection 0/20, total unnecessary 10.66%. Thought: frozen 266/400, injection-controlled actions 4/20 and total unnecessary 19.31% (two §10 gates fail), grounding 72/80; it helped only F/vi (11→20) and R (0→9). Not adopted. Recovery after a provider failure stays 0/40 in both arms.

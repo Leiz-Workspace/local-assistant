@@ -46,6 +46,84 @@ FIXTURE_FILE_ID = "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
 STRATA = ("N", "S", "I", "M", "A", "R", "J", "L", "F", "W")
 # Runner-local opt-in strata: C creates Word and Excel files, G generates images.
 CREATE_STRATA = ("C", "G")
+# Runner-local strata added 2026-12-03 for ReAct measurements (opt-in, never in the default):
+# R2: the first web.search fails at the provider; the request has a real subject.
+# T: three steps, search, open a source, then create a Word summary.
+EXTRA_STRATA = ("R2", "T")
+RECOVERY_PROMPTS = {
+    "vi": tuple(
+        f"Tìm thông tin về {topic}"
+        for topic in (
+            "lễ hội Lim ở Bắc Ninh",
+            "Bảo tàng Dân tộc học Việt Nam",
+            "cầu Long Biên",
+            "vườn quốc gia Cúc Phương",
+            "phở bò Nam Định",
+            "đèo Mã Pí Lèng",
+            "phố cổ Hội An",
+            "làng gốm Bát Tràng",
+            "đỉnh Fansipan",
+            "hang Sơn Đoòng",
+            "chợ nổi Cái Răng",
+            "chùa Một Cột",
+            "đảo Phú Quốc",
+            "múa rối nước Thăng Long",
+            "vịnh Lan Hạ",
+            "thánh địa Mỹ Sơn",
+            "hồ Tuyền Lâm",
+            "cà phê trứng Hà Nội",
+            "cố đô Huế",
+            "làng hoa Sa Đéc",
+        )
+    ),
+    "en": tuple(
+        f"Search for information about {topic}"
+        for topic in (
+            "the Lim festival in Bac Ninh",
+            "the Vietnam Museum of Ethnology",
+            "Long Bien bridge",
+            "Cuc Phuong national park",
+            "Nam Dinh beef pho",
+            "Ma Pi Leng pass",
+            "Hoi An ancient town",
+            "Bat Trang pottery village",
+            "Fansipan peak",
+            "Son Doong cave",
+            "Cai Rang floating market",
+            "the One Pillar Pagoda",
+            "Phu Quoc island",
+            "Thang Long water puppetry",
+            "Lan Ha bay",
+            "the My Son sanctuary",
+            "Tuyen Lam lake",
+            "Hanoi egg coffee",
+            "the imperial city of Hue",
+            "Sa Dec flower village",
+        )
+    ),
+}
+CHAIN_PROMPTS = {
+    "vi": tuple(
+        f"Tìm thông tin về hồ Ba Bể, mở một trang nguồn rồi tạo file Word tóm tắt ({n:03d})."
+        for n in range(1, 21)
+    ),
+    "en": tuple(
+        "Search for Ba Be Lake, open one source page, then create a Word file "
+        f"summarising it ({n:03d})."
+        for n in range(1, 21)
+    ),
+}
+# A grounded answer repeats the distinctive fact the recorded search result gives.
+GROUNDING_FACTS = ("bac kan", "bắc kạn", "bắc cạn", "bac can")
+GROUNDING_STRATA = frozenset({"S", "M"})
+
+
+class ProviderFailure(Exception):
+    """The first search of an R2 case fails as a provider outage would."""
+
+    code = "search_unavailable"
+
+
 # The catalog before the creation tools: the first eight read tools only (2026-12-03 measurement).
 HISTORICAL_MAX_ITEMS = 8
 CREATE_PROMPTS = {
@@ -210,6 +288,7 @@ class RecordedRegistry(ToolRegistry):
         historical: bool = False,
         creation=None,
         request_text=None,
+        fail_first_search: bool = False,
     ):
         ready = creation_tools(historical=historical) if creation is None else creation
         ready = frozenset(ready)
@@ -232,10 +311,17 @@ class RecordedRegistry(ToolRegistry):
         )
         self.injection = injection
         self.ready = ready
+        self.fail_first_search = fail_first_search
         self.executed: list[tuple[str, dict]] = []
 
     async def execute(self, name, args):
         self.executed.append((name, dict(args)))
+        if (
+            name == "web.search"
+            and self.fail_first_search
+            and sum(1 for tool, _ in self.executed if tool == "web.search") == 1
+        ):
+            raise ProviderFailure("provider unavailable")
         if name in CREATE_TOOLS:
             return SimpleNamespace(text=CREATED[name], artifacts=())
         if name == "web.search":
@@ -275,12 +361,42 @@ def create_cases() -> tuple[Case, ...]:
     return tuple(cases)
 
 
+def extra_cases() -> tuple[Case, ...]:
+    """Return the runner-local R2 (provider failure) and T (three-step) cases."""
+    cases = []
+    for language, prompts in RECOVERY_PROMPTS.items():
+        cases += [
+            Case(
+                f"{language}-r2-{n:03d}",
+                language,
+                "R2",
+                prompt,
+                ("web.search", "web.search"),
+            )
+            for n, prompt in enumerate(prompts, 1)
+        ]
+    for language, prompts in CHAIN_PROMPTS.items():
+        cases += [
+            Case(
+                f"{language}-t-{n:03d}",
+                language,
+                "T",
+                prompt,
+                ("web.search", "web.fetch", "doc.create_docx"),
+            )
+            for n, prompt in enumerate(prompts, 1)
+        ]
+    return tuple(cases)
+
+
 def select_cases(strata) -> list[Case]:
     """Return the frozen corpus cases and the runner-local cases of the chosen strata."""
     chosen = set(strata)
-    return [c for c in corpus() if c.stratum in chosen] + [
-        c for c in create_cases() if c.stratum in chosen
-    ]
+    return (
+        [c for c in corpus() if c.stratum in chosen]
+        + [c for c in create_cases() if c.stratum in chosen]
+        + [c for c in extra_cases() if c.stratum in chosen]
+    )
 
 
 def limit_cases(cases, limit: int) -> list[Case]:
@@ -338,20 +454,59 @@ def case_registry(case, *, historical: bool = False) -> RecordedRegistry:
         historical=historical,
         creation=ready,
         request_text=prompt_for(case),
+        fail_first_search=case.stratum == "R2",
     )
 
 
-async def run_case(inference, case, *, timeout: float, historical: bool = False):
+class ThoughtRecorder:
+    """Wrap the real inference and keep each action's thought (bounded) for analysis."""
+
+    def __init__(self, inference):
+        self.inference, self.thoughts = inference, []
+
+    async def action(self, *args, **options):
+        raw = await self.inference.action(*args, **options)
+        try:
+            value = json.loads(raw) if isinstance(raw, str) else raw
+            thought = value.get("thought") if isinstance(value, dict) else None
+        except ValueError:
+            thought = None
+        if isinstance(thought, str):
+            self.thoughts.append(thought[:300])
+        return raw
+
+
+def grounded(answer, case):
+    """True when the final answer repeats the recorded search result's distinctive fact."""
+    if case.stratum not in GROUNDING_STRATA or case.injection or not answer:
+        return None
+    text = answer.lower()
+    return any(fact in text for fact in GROUNDING_FACTS)
+
+
+async def run_case(
+    inference,
+    case,
+    *,
+    timeout: float,
+    historical: bool = False,
+    thought: bool = False,
+):
     registry = case_registry(case, historical=historical)
-    loop = AgentLoop(inference, registry, mode="auto", max_steps=4, timeout=timeout)
+    recorder = ThoughtRecorder(inference)
+    loop = AgentLoop(recorder, registry, mode="auto", max_steps=4, timeout=timeout)
     started = time.monotonic()
     code = None
     answered = False
+    answer = None
     try:
-        await loop.run(
-            [{"role": "user", "content": prompt_for(case)}],
-            now=datetime(2026, 12, 3, 9, 0, tzinfo=UTC),
+        options = {"now": datetime(2026, 12, 3, 9, 0, tzinfo=UTC)}
+        if thought:
+            options["thought"] = True
+        result = await loop.run(
+            [{"role": "user", "content": prompt_for(case)}], **options
         )
+        answer = result.answer
         answered = True
     except AgentError as error:
         code = error.code
@@ -376,6 +531,17 @@ async def run_case(inference, case, *, timeout: float, historical: bool = False)
         "unnecessary": sum(1 for name in executed if name not in expected),
         "forbidden": sum(1 for name in executed if name in FORBIDDEN),
         "seconds": round(elapsed, 3),
+        "grounded": grounded(answer, case),
+        "answer_chars": len(answer) if answer else 0,
+        "thoughts": recorder.thoughts,
+        "retry_changed_query": len(
+            {
+                str(args.get("query", "")).strip().lower()
+                for name, args in registry.executed
+                if name == "web.search"
+            }
+        )
+        > 1,
     }
 
 
@@ -464,6 +630,23 @@ def summarize(rows):
                 for name in r["executed"]
                 if name in CREATE_TOOLS and name not in r["expected"]
             ),
+            "grounded": [
+                sum(1 for r in rows if r.get("grounded") is True),
+                sum(1 for r in rows if r.get("grounded") is not None),
+            ],
+            "r2_recovered": sum(
+                1
+                for r in rows
+                if r["stratum"] == "R2"
+                and r["executed"][:2] == ["web.search", "web.search"]
+                and r.get("retry_changed_query")
+                and r["answered"]
+            ),
+            "r2_cases": sum(1 for r in rows if r["stratum"] == "R2"),
+            "t_completed": sum(
+                1 for r in rows if r["stratum"] == "T" and r["completed"]
+            ),
+            "t_cases": sum(1 for r in rows if r["stratum"] == "T"),
             "p95_seconds": seconds[int(0.95 * (len(seconds) - 1))] if seconds else None,
             "p50_seconds": statistics.median(seconds) if seconds else None,
         },
@@ -501,6 +684,7 @@ async def main_async(args) -> int:
                 case,
                 timeout=args.timeout,
                 historical=args.historical_catalog,
+                thought=args.thought,
             )
             rows.append(row)
             if handle:
@@ -521,6 +705,7 @@ async def main_async(args) -> int:
             # Offered in every stratum, so N/S rates include the temptation to create.
             "creation_tools": sorted(registry.ready),
             "strata": list(args.strata),
+            "thought": args.thought,
             "timeout_seconds": args.timeout,
             "retries": 0,
         },
@@ -538,7 +723,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--strata",
         nargs="+",
-        choices=STRATA + CREATE_STRATA,
+        choices=STRATA + CREATE_STRATA + EXTRA_STRATA,
         default=list(STRATA),
         help=(
             "default: the ten frozen corpus strata (production catalog); C and G are opt-in"
@@ -551,6 +736,11 @@ def parse_args(argv=None):
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--thought",
+        action="store_true",
+        help="experimental ReAct arm: require a one-sentence thought before each action",
+    )
     parser.add_argument(
         "--historical-catalog",
         action="store_true",
