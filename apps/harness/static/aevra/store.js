@@ -1,6 +1,7 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
 import { DEFAULT_PRESET } from "./preferences.js";
 import { keptFileId } from "./limits.js";
+import { MAX_AGENT_STEPS, normalizeStoredStep } from "./agent.js";
 import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
 
 const DB_NAME = "aevra";
@@ -207,6 +208,7 @@ function validMessage(message, convId) {
     && validSkill(message.skill)
     && (message.tools === undefined || (Array.isArray(message.tools) && message.tools.length <= MAX_TOOLS_PER_MESSAGE))
     && (message.artifacts === undefined || (Array.isArray(message.artifacts) && message.artifacts.length <= MAX_ARTIFACTS_PER_MESSAGE))
+    && (message.agentSteps === undefined || (Array.isArray(message.agentSteps) && message.agentSteps.length <= MAX_AGENT_STEPS))
     && (message.error === undefined || message.error === null || (typeof message.error === "string" && ERROR_CODE.test(message.error)))
     && (message.edited === undefined || typeof message.edited === "boolean")
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
@@ -291,6 +293,8 @@ export async function importConversations(data) {
       // Tool records and artifact rows are re-validated field by field; malformed entries are dropped.
       ...(message.role === "assistant" && message.tools?.length ? { tools: message.tools.map((record) => normalizeTool(record?.state === "running" ? { ...record, state: "failed", code: "tool_cancelled" } : record)).filter(Boolean) } : {}),
       ...(message.role === "assistant" && message.artifacts?.length ? { artifacts: message.artifacts.map(normalizeArtifact).filter(Boolean) } : {}),
+      // Agent steps keep only their closed fields; a step still running in the file becomes cancelled.
+      ...(message.role === "assistant" && message.agentSteps?.length ? { agentSteps: message.agentSteps.map(normalizeStoredStep).filter(Boolean) } : {}),
       ...(message.usage ? { usage: pick(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"]) } : {}),
       ...(message.timing ? { timing: pick(message.timing, ["totalMs", "firstTokenMs", "generationMs"]) } : {}),
       ...(message.context ? { context: pick(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]) } : {}),

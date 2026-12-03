@@ -560,3 +560,96 @@ def test_reuse_returns_the_same_kept_file_and_marks_it_used(state, caplog):
     )
     assert stranger["id"] != first["id"]
     store.close()
+
+
+def test_tool_write_never_evicts_the_owners_uploads(state):
+    """A tool artifact over quota evicts only older tool artifacts, never kept uploads."""
+    store = open_store(state, quota_bytes=10)
+    owner = uuid4()
+    upload = store.put(owner, b"1234", name="kept.pdf", kind="files", source="upload")
+    old_tool = store.put(owner, b"1234", name="old.png", tool="image.generate")
+    new_tool = store.put(owner, b"1234", name="new.png", tool="image.generate")
+    assert [row["id"] for row in store.list(owner, "files")] == [upload["id"]]
+    assert [row["id"] for row in store.list(owner)] == [new_tool["id"]]
+    assert old_tool["id"] not in {row["id"] for row in store.list(owner)}
+    store.close()
+
+
+def test_tool_write_is_refused_when_only_uploads_could_make_room(state):
+    """With no tool artifact left to evict, the tool write is refused and uploads stay."""
+    store = open_store(state, quota_bytes=10)
+    owner = uuid4()
+    uploads = [
+        store.put(owner, b"1234", name=f"{n}.pdf", kind="files", source="upload")
+        for n in range(2)
+    ]
+    with pytest.raises(ArtifactStoreError) as error:
+        store.put(owner, b"1234", name="new.png", tool="image.generate")
+    assert (error.value.code, error.value.status) == ("artifact_quota_exceeded", 413)
+    assert {row["id"] for row in store.list(owner, "files")} == {
+        row["id"] for row in uploads
+    }
+    assert store.list(owner) == []
+    directory = state / "artifacts" / str(owner)
+    assert not directory.exists() or not [
+        name for name in os.listdir(directory) if name.startswith("pending-")
+    ]
+    store.close()
+
+
+def test_tool_write_at_quota_keeps_uploads_even_if_tool_items_are_too_small(state):
+    """Evicting every tool artifact is still not enough: refused, nothing deleted."""
+    store = open_store(state, quota_bytes=10)
+    owner = uuid4()
+    upload = store.put(
+        owner, b"12345678", name="big.pdf", kind="files", source="upload"
+    )
+    tool = store.put(owner, b"12", name="small.png", tool="image.generate")
+    with pytest.raises(ArtifactStoreError) as error:
+        store.put(owner, b"123", name="new.png", tool="image.generate")
+    assert error.value.code == "artifact_quota_exceeded"
+    assert [row["id"] for row in store.list(owner, "files")] == [upload["id"]]
+    assert [row["id"] for row in store.list(owner)] == [tool["id"]]
+    store.close()
+
+
+def test_upload_write_keeps_evicting_any_least_recently_used_item(state):
+    """Uploads keep the earlier behaviour: the owner's oldest-used item goes, whatever made it."""
+    store = open_store(state, quota_bytes=8)
+    owner = uuid4()
+    store.put(owner, b"1234", name="b.png", tool="image.generate")
+    first = store.put(owner, b"1234", name="a.pdf", kind="files", source="upload")
+    store.put(owner, b"1234", name="c.pdf", kind="files", source="upload")
+    assert store.list(owner) == []
+    assert first["id"] in {row["id"] for row in store.list(owner, "files")}
+    store.put(owner, b"1234", name="d.pdf", kind="files", source="upload")
+    assert first["id"] not in {row["id"] for row in store.list(owner, "files")}
+    store.close()
+
+
+def test_tool_write_at_the_item_limit_evicts_only_tool_artifacts(state, monkeypatch):
+    """At the per-owner item count, a tool write evicts a tool artifact or is refused."""
+    monkeypatch.setattr(artifact_store, "MAX_OWNER_ITEMS", 3)
+    store = open_store(state)
+    owner = uuid4()
+    uploads = [
+        store.put(owner, b"u", name=f"{n}.pdf", kind="files", source="upload")
+        for n in range(2)
+    ]
+    old_tool = store.put(owner, b"t", name="old.png", tool="image.generate")
+    new_tool = store.put(owner, b"t", name="new.png", tool="image.generate")
+    assert [row["id"] for row in store.list(owner)] == [new_tool["id"]]
+    assert old_tool["id"] != new_tool["id"]
+    assert {row["id"] for row in store.list(owner, "files")} == {
+        row["id"] for row in uploads
+    }
+    store.remove(owner, UUID(new_tool["id"]))
+    store.put(owner, b"u", name="third.pdf", kind="files", source="upload")
+    with pytest.raises(ArtifactStoreError) as error:
+        store.put(owner, b"t", name="refused.png", tool="image.generate")
+    assert (error.value.code, error.value.status) == ("artifact_quota_exceeded", 413)
+    assert len(store.list(owner, "files")) == 3 and store.list(owner) == []
+    # An upload at the same limit still evicts the oldest-used item as before.
+    store.put(owner, b"u", name="fourth.pdf", kind="files", source="upload")
+    assert uploads[0]["id"] not in {row["id"] for row in store.list(owner, "files")}
+    store.close()

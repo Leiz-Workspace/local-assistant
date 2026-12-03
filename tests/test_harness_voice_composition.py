@@ -1162,3 +1162,116 @@ def test_unreadable_model_config_disables_the_llama_allowance(monkeypatch, caplo
     with caplog.at_level("WARNING"):
         assert harness_voice.stack_llama_port() is None
     assert "harness_voice_llama_port_unavailable" in caplog.text
+
+
+# --- GPU lease shared with image generation (ADR-204) ----------------------------------------
+
+
+def test_image_lease_is_lent_only_while_voice_leaves_the_gpu_free():
+    """The admission lends one image lease when idle and none while voice holds or may hold the GPU."""
+    from apps.harness.voice import HarnessGPUAdmission
+
+    admission = HarnessGPUAdmission()
+    lease = admission.try_image_lease()
+    assert lease is not None and admission.try_image_lease() is None
+    admission.release_image_lease(lease)
+    assert admission.image_lease is None
+    residency = admission.acquire()
+    assert admission.try_image_lease() is None
+    admission.release(residency)
+    admission.calls[object()] = 1
+    assert admission.try_image_lease() is None
+    admission.calls.clear()
+    admission.quarantine()
+    assert admission.try_image_lease() is None and admission.image_lease is None
+
+
+def test_voice_residency_is_refused_during_an_image_lease_with_the_busy_error(caplog):
+    """Prepare's acquire raises the existing AdmissionBusy while an image job holds the GPU."""
+    from apps.harness.voice import HarnessGPUAdmission
+
+    admission = HarnessGPUAdmission()
+    lease = admission.try_image_lease()
+    with pytest.raises(gpu_admission.AdmissionBusy, match="gpu_busy"):
+        admission.acquire()
+    assert admission.residency is None and not admission.poisoned
+    assert "gpu_residency_denied reason=image_job" in caplog.text
+    admission.release_image_lease(object())
+    assert admission.image_lease is lease
+    assert "gpu_image_lease_release_mismatch" in caplog.text
+    admission.release_image_lease(lease)
+    residency = admission.acquire()
+    admission.release(residency)
+    assert admission.residency is None and not admission.poisoned
+
+
+def test_voice_admission_is_unchanged_without_an_image_lease():
+    """Without an image lease acquire, release and quarantine behave exactly as GPUAdmission."""
+    from apps.harness.voice import HarnessGPUAdmission
+
+    for admission in (HarnessGPUAdmission(), gpu_admission.GPUAdmission()):
+        lease = admission.acquire()
+        with pytest.raises(gpu_admission.AdmissionBusy, match="gpu_busy"):
+            admission.acquire()
+        admission.release(lease)
+        with pytest.raises(gpu_admission.AdmissionBusy, match="unverified"):
+            admission.release(object())
+        assert admission.poisoned
+        with pytest.raises(gpu_admission.AdmissionBusy, match="gpu_busy"):
+            admission.acquire()
+
+
+@pytest.mark.asyncio
+async def test_composed_voice_hands_its_admission_to_the_image_backend(
+    tmp_path, monkeypatch, auth_settings
+):
+    """main.py injects the voice admission; Prepare is voice_gpu_busy during an image GPU lease."""
+    from src.infrastructure import image_generation
+
+    received = []
+
+    def factory(**options):
+        received.append(options)
+        return None, image_generation.ImageReadiness(False, "image_generation_disabled")
+
+    monkeypatch.setattr("apps.harness.main.create_image_backend", factory)
+    app, harness, _ = build(tmp_path, monkeypatch)
+    async with app.router.lifespan_context(app), client(app) as http:
+        await pair(http, auth_settings)
+        admission = app.state.harness_voice.admission
+        assert received == [dict(gpu_coordinator=admission)]
+        lease = admission.try_image_lease()
+        response = await http.post(VOICE + "/prepare", headers=UI)
+        assert response.status_code == 409 and code(response) == "voice_gpu_busy"
+        status = (await http.get(VOICE + "/status", headers=UI)).json()
+        assert status["state"] == "idle" and not harness.runtimes
+        assert admission.residency is None and not admission.poisoned
+        admission.release_image_lease(lease)
+        await ready(http)
+        assert admission.try_image_lease() is None
+        response = await transcribe(http)
+        assert response.status_code == 200
+        response = await http.post(VOICE + "/release", headers=UI)
+        assert response.status_code == 200
+        lease = admission.try_image_lease()
+        assert lease is not None
+        admission.release_image_lease(lease)
+
+
+@pytest.mark.asyncio
+async def test_image_backend_gets_no_coordinator_without_voice(tmp_path, monkeypatch):
+    """With voice disabled the backend factory is called exactly as before, with no arguments."""
+    from src.infrastructure import image_generation
+
+    received = []
+
+    def factory(*args, **options):
+        received.append((args, options))
+        return None, image_generation.ImageReadiness(False, "image_generation_disabled")
+
+    monkeypatch.setattr("apps.harness.main.create_image_backend", factory)
+    monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
+    app, _, _ = build(tmp_path, monkeypatch, voice=False)
+    async with app.router.lifespan_context(app):
+        assert getattr(app.state, "harness_voice", None) is None
+    assert received == [((), {})]

@@ -235,7 +235,7 @@ class PublicHTTPSClient:
                     (b"Host", target.host.encode("ascii")),
                     (
                         b"User-Agent",
-                        b"Aevra/0.1 (+https://github.com/Leiz-Workspace/local-assistant)",
+                        b"Aevra/0.1 (+https://github.com/Leiz-Workspace/local-assistant/issues)",
                     ),
                     (b"Accept", b"text/html, text/plain"),
                     (b"Accept-Encoding", b"identity"),

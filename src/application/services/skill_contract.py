@@ -14,6 +14,8 @@ from src.application.services.workspace_tool_contracts import TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
 MAX_MANIFEST_BYTES = 32768
+MAX_SKILL_BODY_BYTES = 12000
+MAX_SKILL_CATALOG_BYTES = 2400  # approximately 600 UTF-8 prompt tokens
 MAX_REVIEWS = 32
 MAX_INSTALLATIONS = 64
 REVIEW_SECONDS = 120
@@ -102,7 +104,10 @@ def parse_manifest(raw):
             is None
         ):
             raise ValueError()
-        for name, bound in (("description", 512), ("instructions", 24000)):
+        for name, bound in (
+            ("description", 512),
+            ("instructions", MAX_SKILL_BODY_BYTES),
+        ):
             item = value[name]
             if (
                 type(item) is not str
@@ -166,6 +171,74 @@ class InstalledSkill:
 
 class SkillRegistry:
     """Own bounded process-local trust reviews and installations with exact scope, expiry, replay and revocation controls."""
+
+    def catalog_for(self, owner, *, max_bytes=MAX_SKILL_CATALOG_BYTES):
+        """Return only owner-visible names and descriptions for progressive disclosure.
+
+        The catalog is deliberately smaller than a manifest: it contains no body,
+        permissions, hash, or executable metadata. Descriptions are truncated at a
+        UTF-8 boundary so a large persisted installation set cannot expand policy.
+        """
+        if type(max_bytes) is not int or max_bytes < 1:
+            raise SkillError("invalid_scope")
+        rows = []
+        with self.lock:
+            if self.closed:
+                raise SkillError("closed")
+            if type(owner) is not UUID:
+                raise SkillError("invalid_scope")
+            installations = sorted(
+                (row for row in self.installed.values() if row.owner_id == owner),
+                key=lambda row: (row.manifest.identifier, row.manifest.version),
+            )
+            for row in installations:
+                description = row.manifest.description
+                candidate = {
+                    "name": row.manifest.identifier,
+                    "description": description,
+                }
+                while (
+                    len(
+                        json.dumps(
+                            [*rows, candidate],
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ).encode("utf-8")
+                    )
+                    > max_bytes
+                    and description
+                ):
+                    description = description[:-1]
+                    candidate["description"] = description
+                if (
+                    len(
+                        json.dumps(
+                            [*rows, candidate],
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ).encode("utf-8")
+                    )
+                    > max_bytes
+                ):
+                    break
+                rows.append(candidate)
+        return tuple(rows)
+
+    def load_body(self, owner, workspace, installed, *, max_bytes=MAX_SKILL_BODY_BYTES):
+        """Explicitly disclose one exact installed body as bounded untrusted text."""
+        if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_SKILL_BODY_BYTES:
+            raise SkillError("invalid_scope")
+        self.authorize(owner, workspace, installed, installed.manifest.permissions[0])
+        body = installed.manifest.instructions
+        raw = body.encode("utf-8")
+        if len(raw) > max_bytes:
+            raw = raw[:max_bytes].decode("utf-8", "ignore").encode("utf-8")
+        return {
+            "name": installed.manifest.identifier,
+            "sha256": installed.manifest.raw_sha256,
+            "body": raw.decode("utf-8"),
+            "untrusted": True,
+        }
 
     def __init__(self, *, clock=time.monotonic):
         """Initialize empty trusted state without reading packages, contacting providers or opening workspace roots."""

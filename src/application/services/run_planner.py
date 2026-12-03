@@ -121,7 +121,7 @@ def parse_plan(raw, tools):
             or type(value["version"]) is not int
             or value["version"] != 1
             or type(value["steps"]) is not list
-            or not 1 <= len(value["steps"]) <= 8
+            or not 1 <= len(value["steps"]) <= 6
         ):
             raise ValueError()
         steps = []
@@ -190,6 +190,7 @@ class BoundedPlanRunner:
         self.pending = None
         self.pausing = False
         self.run_id = None
+        self.plan = None
         self.last_time = None
 
     async def admit(self, operation):
@@ -266,6 +267,7 @@ class BoundedPlanRunner:
         """Create the first durable record under the run lock before executing any admitted step."""
         run_id = uuid4()
         self.run_id = run_id
+        self.plan = plan
         self.pausing = False
         now = self.now()
         state = dict(
@@ -321,6 +323,7 @@ class BoundedPlanRunner:
             if state["step_attempts"][state["next_step"]] >= 2:
                 raise PlanError("budget")
             self.run_id = reference.run_id
+            self.plan = plan
             self.pausing = False
             return await self.execute(plan, state, latest)
 
