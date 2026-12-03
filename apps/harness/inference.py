@@ -287,8 +287,25 @@ CREATE_ACTION_POLICY = (
 )
 
 
+# Optional ReAct-style note (experimental; off unless the caller passes thought=True).
+THOUGHT_RULE = (
+    "[Host: think first]\n"
+    'Write "thought" before "action": one short sentence saying what the user needs, what '
+    "the completed steps and observations already give you, and therefore the next step "
+    "(which tool and why, or that you can answer now). Then return the action. "
+    "Suy nghĩ ngắn một câu: người dùng cần gì, đã có gì, bước tiếp theo là gì, rồi mới chọn "
+    "hành động."
+)
+
+
 def build_action_request(
-    messages, *, catalog=(), observations=(), action_history=(), skill_catalog=()
+    messages,
+    *,
+    catalog=(),
+    observations=(),
+    action_history=(),
+    skill_catalog=(),
+    thought=False,
 ):
     """Build the exact O2 action messages, grammar and evidence the product sends to CORE.
 
@@ -297,7 +314,7 @@ def build_action_request(
     """
     # The grammar is built from the host-owned catalog offered for this step: one call
     # variant per tool with its host-declared argument schema, plus the answer variant.
-    schema = build_action_schema(catalog)
+    schema = build_action_schema(catalog, thought=thought)
     evidence = []
     # The context composer accepts at most four evidence blocks; keep the latest ones.
     for observation in list(observations)[-4:]:
@@ -328,6 +345,8 @@ def build_action_request(
         if isinstance(item, dict)
     )
     blocks.append(CREATE_ACTION_POLICY if creating else ACTION_POLICY)
+    if thought:
+        blocks.append(THOUGHT_RULE)
     if catalog:
         blocks.append(
             "[Host: available tools]\n"
@@ -572,6 +591,7 @@ class ProductInference:
             observations=observations,
             action_history=action_history,
             skill_catalog=skill_catalog,
+            thought=options.get("thought") is True,
         )
         # The action call always uses the bounded fast plan; do not forward the chat
         # completion preset or other generation options as duplicate keyword arguments.

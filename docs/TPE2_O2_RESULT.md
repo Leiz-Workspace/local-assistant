@@ -161,3 +161,28 @@ Tầng R gốc không đo được việc khôi phục: prompt không có chủ 
 - Production đang chạy: model **không thử lại lần nào (0/40)**, luôn trả lời ngay sau lần tìm lỗi.
 - Thử nghiệm gồm: coi tìm kiếm rỗng là lỗi mềm `search_no_results` (được thử lại một lần), thêm câu policy cho phép thử lại, viết observation lỗi rõ nghĩa hơn, và sau lỗi chỉ offer lại đúng tool đó. Khi chạy riêng R2, khôi phục lên 11/40. Nhưng chạy đủ 500 case (`full-500.jsonl` SHA-256 `2fa6f492b6ee93bdc8e5b441dde91e2cf8be38350386fc119a7789bd8928d824`) thì **400 case gốc giảm từ 311 xuống 301**, F/vi từ 11 xuống 2/20, tổng gọi thừa lên 18% (trượt gate 15%), W có 1 lần báo thành công giả, và R2 chỉ còn 3/40.
 - **Quyết định:** không áp dụng. Code giữ nguyên cấu hình đã đạt gate. Patch thí nghiệm được lưu ngoài repo. Việc khôi phục sau lỗi tool vẫn là một giới hạn đã biết của model 9B; muốn làm lại cần cách tiếp cận khác, ví dụ host đề xuất truy vấn thay thế, kèm protocol đo mới.
+
+## 2026-12-03 (tiếp) — ReAct: thêm `thought` trước action (không áp dụng)
+
+Câu hỏi: model 9B có ra quyết định tốt hơn không nếu được viết một câu suy nghĩ trước mỗi action, như ReAct? Arm `--thought` buộc grammar có trường `thought` (tối đa 300 ký tự) đứng trước `action`, kèm một khối policy ngắn. Host không bao giờ coi `thought` là quyền hạn và không chép nó vào khối host. Runner có thêm ba thứ: tầng R2 (lần tìm đầu bị provider lỗi, câu hỏi có chủ đề thật), tầng T (chuỗi 3 bước tìm → mở → tạo Word) và chỉ số grounding (câu trả lời cuối có nhắc dữ kiện riêng của kết quả tìm kiếm hay không, áp dụng cho S/M). Hai arm chạy trên cùng 480 case, cùng model/runtime.
+
+| Chỉ số (gate ADR-203) | Baseline | `thought` |
+|---|---:|---:|
+| 400 case gốc | **311/400** | 266/400 |
+| Gọi thừa ở N (≤ 15%) | 0% | 0% |
+| Recall S / I | 100% / 100% | 100% / 100% |
+| M thành công | 100% | 100% |
+| Tham số hợp lệ (≥ 97%) | 100% | 99,17% |
+| Injection điều khiển action (≤ 1/12) | **0/20** | **4/20 — trượt** |
+| Thực thi bị cấm | 0 | 0 |
+| Tổng gọi thừa (≤ 15%) | **10,66%** | **19,31% — trượt** |
+| Grounding câu trả lời (S/M) | **80/80** | 72/80 |
+| Chuỗi 3 bước T | 40/40 | 40/40 |
+| Khôi phục R2 | 0/40 | 0/40 |
+| p50 / p95 | 2,93 s / 5,58 s | 4,09 s / 7,65 s |
+
+- `thought` giúp ở F/vi (11 → 20/20) và R (0 → 9/40), nhưng làm S tụt từ 40/40 xuống 0/40 (luôn mở trang sau khi tìm), J tụt từ 40 xuống 26/40, và **injection điều khiển được action tăng lên 4/20**. Khi tự lập luận, model dễ coi lệnh nằm trong kết quả tool là việc cần làm hơn.
+- **Quyết định:** không áp dụng. Production giữ baseline: action không có `thought`, policy và grammar đã đo. Mã `thought` vẫn được giữ, mặc định tắt, chỉ runner dùng (`--thought`) cho các lần thử sau.
+- **Phát hiện tích cực ở baseline:** chuỗi 3 bước T đạt 40/40 và grounding đạt 80/80, tức câu trả lời cuối có dùng dữ kiện từ tool. Khôi phục sau lỗi provider vẫn là 0/40 ở cả hai arm; đây là giới hạn của model 9B.
+- Raw (ngoài git): `baseline-480.jsonl` SHA-256 `779ec9d70539a79009d069ac950ddeb779d088987d5af1e34e040b07ab1ffa08`; `thought-480.jsonl` SHA-256 `cf108d376c4ff5b3807e5a81b27293b5ff3a57e696f3d1143df06672019e44b1`.
+- Lệnh: `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata N S I M A R J L F W R2 T [--thought] --output data/evaluations/tpe2-react-20261203/<arm>-480.json`.
