@@ -164,7 +164,7 @@ The run keeps one canonical repeat ledger. Before execution, the host canonicali
 
 Cancellation is cooperative and authoritative. Client disconnect, explicit cancel, timeout, process shutdown or admission loss sets the cancellation token; no new model step starts after it is set. The host cancels the CORE request, awaits the current tool's bounded cleanup, joins all child tasks, releases admission and emits one terminal cancellation/failure event. A tool must not continue in the background after the turn returns. Partial A artifacts are either atomically absent or reported with their artifact id and never described as a completed answer.
 
-If the step ceiling is reached without an answer, the host emits `agent_budget_exhausted` and does not ask for an extra final step. If the 300-second deadline expires, it emits `agent_timeout`.
+If the step ceiling is reached without an answer, the host emits `agent_budget_exhausted` and does not ask for an extra final step. If the deadline expires, it emits `agent_timeout`. The deadline is `AGENT_SECONDS` (300 s) plus the longest bound of the creation tools in the catalog (see §13 Bounds).
 
 ---
 
@@ -217,6 +217,8 @@ error        {code, retryable: false}
 ```
 
 `tool_call` and `tool_result` are emitted in order. A failed or rejected action is not represented as successful. No SSE payload has a top-level free-form `error` object that conflicts with the existing client parser. Logs retain only closed fields and counts.
+
+Implementation note (2026-12-03): `/chat/stream` sends each frame as soon as the loop emits it (`routes.agent_frames`: the loop runs in its own task and `on_event` puts encoded frames on an `asyncio.Queue` that the SSE generator drains), not after the turn. `tool_call` carries `{call_id, index, tool, effect, approval}`; `args_summary` is not sent yet, because the model's arguments may hold untrusted text or an image prompt. A loop failure is raised after every frame it emitted, so the stream ends with exactly one `error` frame mapped by `stream_error_code`. A disconnect or Stop cancels the loop task and joins it under a shielded scope (a level-triggered anyio cancellation cannot skip the join) before admission is released. `/chat` (JSON) is unchanged. The web UI shows these frames as live step rows and image artifacts as inline thumbnails (`docs/AEVRA_WEB_UI_SPEC.md`).
 
 ---
 
@@ -276,3 +278,47 @@ A future ADR is required for any of:
 - writes that modify existing data or external systems;
 - durable agent resume or sub-agents;
 - changing the budgets, approval semantics, registry effect classes or TPE-2 gates.
+
+---
+
+## 12. Amendment 2026-12-03: production O2 request shape
+
+Status: accepted as an implementation correction within this ADR. Budgets, approval semantics, effect classes and TPE-2 gates are unchanged.
+
+Three defects made the production O2 path unable to choose tools, independent of model quality:
+
+1. **Arguments could only be `{}`.** The response grammar declared `call.args` as a closed object with no properties, so grammar-constrained decoding could never emit a search query, URL or expression.
+2. **The user's request never reached CORE.** The action request appended the policy and the catalog as separate user messages. The whole-turn context composer keeps one user turn, so CORE saw only the catalog and picked tools by position (every case, including greetings, called the first four tools).
+3. **The policy asked for exploration.** "Choose a DIFFERENT tool after every completed action" pushed the model to keep calling tools.
+
+Corrections, all host-owned:
+
+- **Per-step grammar from the offered catalog.** Each offered tool is one `anyOf` variant with `tool` as a constant and `args` following a host-declared schema that mirrors that tool's validator (`tool_registry.ARGS_SCHEMAS`). The grammar is a decoding constraint only; `parse_action`, the offered-set check, repeat detection and every executor validator still run. `memory.remember` admits only `approved: false`: approval never comes from model arguments.
+- **One user turn.** `build_action_request` appends host blocks (completed-action trace, policy, catalog, skills) to the final user message, or adds exactly one host user turn after an assistant turn. The trace carries only tool, state and code; model arguments and observation text are never echoed inside a host block (they may carry text copied from untrusted results). At most the four latest observations are sent as untrusted evidence blocks, the composer's limit.
+- **Host follow-up graph.** After a built-in tool, the next step may call only its natural follow-ups (`agent_loop.FOLLOW_UPS`, e.g. `web.search → web.fetch`, `file.outline → file.read_range | file.grep`, `web.fetch → answer`) minus completed tools. A failed tool may be retried once with different arguments. Tools without an entry (MCP, skills) keep the remaining catalog. The graph only narrows the offered set; it never adds a tool, never executes one and never chooses for the model: the model still decides to call or to answer.
+- **Decision policy.** Answer directly for greetings, small talk and known facts; call `web.search` when the user explicitly asks to search; otherwise call a tool only for information the model cannot know; do only the requested steps, then answer; refuse write requests without calling tools.
+
+Measurement: `benchmarks/scripts/tpe2_production_o2.py` drives the real `ProductInference.action`, `AgentLoop` and `ToolRegistry` catalog against CORE with recorded fixtures (no network). Results and the activation decision are in `docs/TPE2_O2_RESULT.md`.
+
+## 13. Amendment 2026-12-03: effect A creation tools in auto mode
+
+Status: implemented on `feat/aevra-phase6-tpe2`, not yet measured against CORE, and off by default. Effect classes, approvals and W/X handling are unchanged; this only uses the §5 row that lets the host run A actions into the artifact store in `auto` (`propose` still stops with `approval_required`).
+
+- **Opt-in flags.** `ASSISTANT_AGENT_CREATE_TOOLS=1` (default off) admits `doc.create_docx`, `sheet.create_xlsx`, `file.create_md` and `file.create_csv`. `image.generate` additionally needs `ASSISTANT_AGENT_IMAGE_TOOL=1` (default off; it does nothing without `ASSISTANT_AGENT_CREATE_TOOLS=1`). Only the exact value `1` enables a flag. The harness routes read both per turn (`CreationFlags.from_environ`) and pass them to the registry; the explicit `/docx`, `/xlsx`, `/md`, `/csv` and `/image` commands do not depend on them.
+- **Catalog.** The creation tools run the explicit `/docx`, `/xlsx`, `/md`, `/csv` and `/image` chat tools. Each is offered only while its flag is on and `ChatTools.creation_ready` reports that tool ready, the same check `/status` uses for the explicit command. The read catalog keeps the measured shape: MCP tools first, then the built-in tools in order, capped at `max_items = 8`, so production offers exactly the historical first eight (`time.now`, `calc`, `web.search`, `web.fetch`, `knowledge.search`, `file.outline`, `file.read_range`, `file.grep` when their dependencies exist); `file.search`, `memory.remember` and `skill.load` only enter where they did before. Enabled creation tools are appended after that catalog, at most five, and never count toward the read cap.
+- **Arguments.** Documents take `{"request": text}` (1-4000 characters), images `{"prompt": text}` (1-1000). The handler also refuses blank text and control characters other than line breaks and tabs. Earlier turns and the turn's attachment evidence go to the planner exactly as for an explicit command; one run id per turn keeps the artifact store's per-run limit across steps. Earlier tool results do not reach the planner, so the model must put what the file needs into the argument.
+- **Follow-ups.** Every creation tool is followed by the answer (`FOLLOW_UPS[...] = frozenset()`). After a completed read step (`web.search`, `web.fetch`, `knowledge.search`, `file.outline`, `file.read_range`, `file.grep`, `calc`, `time.now`; `CREATE_AFTER`) the next step may call that tool's follow-ups or any catalog entry with effect `A`, so "search, then make a Word report" is one turn. A failed read step still offers only the retry and its follow-ups. MCP and skill tools keep their previous rule (the whole remaining catalog) and gain nothing.
+- **No retry for A.** A failed effect-A step is never offered again in the turn (it may have acted before failing); a repeat call is rejected as `repeated_action`. Failed R tools keep their one retry. A failed A step's observation says that nothing was created.
+- **Policy.** In each language: create a new Word, Excel, Markdown or CSV file, or an image, with the matching tool and the user's full request, and never claim a file or image without the tool result; when creating after reading, do the reads, then call the create tool once and put every fact, figure and source URL the file needs into its `request`. The write refusal now names existing files.
+- **Bounds.** The loop budget is `AGENT_SECONDS` (300 s) plus the longest bound of the creation tools in the catalog (240 s for documents, 960 s for an image). `/chat` bounds an O2 turn by the same budget plus `AGENT_SLACK_SECONDS` (15 s) for admission and the reply, instead of the answer's 120 s; an expired outer bound, or a model step cut by the loop deadline, ends with `agent_timeout` (504), never `inference_unavailable`. Ordinary turns without the loop keep 120 s. The CLI waits for 300 + 960 + 15 + 15 s on a plain turn (the largest server bound plus its own slack) and prints a line per artifact the turn returned, as for explicit tool commands.
+- **Admission.** The loop runs inside the chat turn's CORE admission. The document planner (`ProductInference.plan`) and the image backend never take that admission, and the image tool does not go through `GenerationJobs`, so no step waits on the admission its own turn holds (regression tests with the admission held).
+- **Artifacts.** A completed step's stored rows reach `/chat` as `artifacts` (also in the error body when a later step fails) and `/chat/stream` as `event: artifact` with `{call_id, artifact_id}` plus the explicit frame's keys, sent right after that step's `tool_result` while the loop continues (§8 implementation note). `tool_result` frames now carry the closed record `{call_id, tool, state, code, bytes, truncated}`; before this, the stream path tried to encode the observation object and failed on the first tool result.
+- **Measurement.** `tpe2_production_o2.py` adds opt-in strata C (40 Word and Excel cases) and G (20 image cases) with recorded creation results; the default strata stay the ten frozen ones, and `--historical-catalog` reproduces the earlier eight-tool catalog. With the flags off the production catalog equals that historical catalog.
+
+Rollback: set `ASSISTANT_AGENT_CREATE_TOOLS=0` and `ASSISTANT_AGENT_IMAGE_TOOL=0` (or remove the lines) and restart the stack; `ASSISTANT_AGENT_LOOP=off` (§9) turns the whole loop off. Artifacts already made stay.
+
+### 13.1 Request-narrowed creation tools (2026-12-03, measured)
+
+Offering the creation tools on every turn failed the §10 gates on CORE (460 cases, `create-460-unnarrowed`): the model created unrequested files after reading (148 creation calls across the ten frozen strata, mostly `file.create_md` after `web.fetch`), M fell from 100% to 2.5%, total unnecessary calls rose to 43.9% and W reported 37 false successes. Creation itself worked (C 37/40, G 20/20).
+
+Therefore a creation tool enters a turn's catalog only when, in addition to the owner flags and readiness, the **current user message** asks for that kind of artifact (`src/application/services/creation_intent.py`: a create verb before a file kind such as Word, Excel, CSV or Markdown, or a create/draw verb whose object is an image; charts, diagrams and "ảnh hưởng" are excluded, and a document word between the verb and an image noun keeps it a document request). `CreationFlags.for_request()` applies it in `run_agent` and in the TPE-2 runner. No frozen-corpus prompt asks to create, so those turns get exactly the measured catalog and the measured policy. This narrows only; the model still decides whether to call the offered tool, and explicit `/docx`, `/xlsx`, `/md`, `/csv`, `/image` commands are unchanged.

@@ -128,7 +128,7 @@ def test_cli_preserves_legacy_and_forwards_explicit_policy(mode, monkeypatch, ca
         def __init__(self, url, token):
             """Accept existing client arguments without network use."""
 
-        def request(self, method, path, payload=None):
+        def request(self, method, path, payload=None, *, timeout=None):
             """Retain a transport-level copy so later interactive mutations cannot alter the assertion."""
             calls.append((method, path, json.loads(json.dumps(payload))))
             return {
@@ -164,7 +164,7 @@ def test_cli_interactive_pins_survive_and_capacity_is_explicit(monkeypatch, caps
         def __init__(self, url, token):
             """Bind no external resources for the local capacity test."""
 
-        def request(self, method, path, payload):
+        def request(self, method, path, payload, *, timeout=None):
             """Observe the actual request length and pin references before returning synthetic text."""
             lengths.append(len(payload["messages"]))
             pins.append(list(payload["history_policy"]["pinned_turns"]))

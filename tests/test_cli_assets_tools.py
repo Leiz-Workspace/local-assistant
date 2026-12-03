@@ -490,6 +490,7 @@ def test_search_sends_one_chat_turn_and_prints_answer_and_sources(run):
         (["fetch", "https://example.org/a"], "/fetch https://example.org/a"),
         (["read"], "/read"),
         (["read", "báo cáo.pdf", "3-5"], "/read báo cáo.pdf 3-5"),
+        (["kb", "điều", "khoản", "phạt"], "/kb điều khoản phạt"),
         (["docx", "Biên", "bản", "họp"], "/docx Biên bản họp"),
         (["xlsx", "Bảng chi tiêu"], "/xlsx Bảng chi tiêu"),
         (
@@ -524,8 +525,8 @@ def test_invalid_command_lines_are_refused_locally(run, words):
 
 
 def test_tools_that_need_an_argument_require_one():
-    """argparse requires words for search, fetch, docx and xlsx; read and edit-docx may omit them."""
-    for name in ("search", "fetch", "docx", "xlsx"):
+    """argparse requires words for search, fetch, kb, docx and xlsx; read and edit-docx may omit them."""
+    for name in ("search", "fetch", "kb", "docx", "xlsx"):
         with pytest.raises(SystemExit):
             cli.parser().parse_args([name])
     assert cli.parser().parse_args(["read"]).words == []
@@ -728,8 +729,11 @@ def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     assert cli_tools.chat_seconds("/md ghi chú\nchi tiết") == 120 + 240 + 15
     assert cli_tools.chat_seconds("/convert a.docx pdf") == 120 + 100 + 15
     assert cli_tools.chat_seconds("/time") == 120 + 2 + 15
+    # A plain turn may run the O2 loop with creation tools: the server's bound plus slack.
+    agent = 300 + 960 + 15 + 15
+    assert cli_tools.agent_turn_seconds() == agent
     for text in ("Chào", "/unknown x", " /md x", "/mdx", "x\n/md y"):
-        assert cli_tools.chat_seconds(text) is None, text
+        assert cli_tools.chat_seconds(text) == agent, text
     seen = []
     original = ApiClient.request
 
@@ -742,4 +746,48 @@ def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     server = chat_server(reply)
     run(server, "chat", "--message", "/csv danh sách")
     run(server, "chat", "--message", "Chào")
-    assert seen == [375, None]
+    # 300 s loop + the slowest creation tool (image, 960 s) + 15 s + 15 s client slack.
+    assert seen == [375, cli_tools.agent_turn_seconds()]
+    assert cli_tools.agent_turn_seconds() == 300 + 960 + 15 + 15
+
+
+def test_agent_turn_bound_matches_the_server_constants():
+    """The CLI's O2 constants mirror the harness routes and the creation tool bounds."""
+    from apps.harness import chat_tools as server_tools
+    from apps.harness import routes as server_routes
+
+    assert cli_tools.AGENT_SECONDS == server_routes.AGENT_SECONDS
+    assert cli_tools.AGENT_SLACK_SECONDS == server_routes.AGENT_SLACK_SECONDS
+    for name in cli_tools.CREATION_TOOLS:
+        assert cli_tools.CHAT_TOOL_SECONDS[name] == server_tools.TOOLS[name].seconds
+    assert max(
+        cli_tools.CHAT_TOOL_SECONDS[name] for name in cli_tools.CREATION_TOOLS
+    ) == max(server_tools.TOOLS[name].seconds for name in cli_tools.CREATION_TOOLS)
+
+
+def test_interactive_chat_names_files_an_agent_turn_stored(run, monkeypatch):
+    """A plain interactive turn prints the answer, then one escaped note per stored file."""
+    stored = dict(id=ARTIFACT_ID, name="Báo cáo\x1b[2J.docx", size=12)
+    reply = dict(
+        result=dict(choices=[dict(message=dict(content="Đã tạo báo cáo."))]),
+        context={},
+        agent_steps=[dict(index=0, tool="doc.create_docx", state="completed")],
+        artifacts=[stored, "not a row"],
+    )
+    typed = iter(["Tạo file Word báo cáo tuần", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(typed))
+    server = chat_server(reply)
+    code, out, err = run(server, "chat")
+    assert code == 0
+    assert "Đã tạo báo cáo." in out
+    notes = [line for line in err.splitlines() if line.startswith("Tệp mới:")]
+    assert len(notes) == 1
+    assert f"id {ARTIFACT_ID}" in notes[0]
+    assert f"aevra assets get {ARTIFACT_ID}" in notes[0]
+    assert "\x1b" not in err
+    # A turn without artifacts prints no note.
+    typed = iter(["Chào", "/exit"])
+    plain = dict(reply)
+    plain.pop("artifacts")
+    code, out, err = run(chat_server(plain), "chat")
+    assert code == 0 and "Tệp mới:" not in err

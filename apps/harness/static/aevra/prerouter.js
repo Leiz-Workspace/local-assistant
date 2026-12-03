@@ -6,7 +6,7 @@
 import { TOOL_NAMES, commandTool } from "./tools.js";
 
 // Rule identifiers in evaluation order; route_hints.py accepts exactly these.
-export const ROUTE_RULES = Object.freeze(["url", "attachment_edit", "create_word", "create_excel", "date_question", "search_keyword"]);
+export const ROUTE_RULES = Object.freeze(["url", "attachment_edit", "create_word", "create_excel", "create_image", "date_question", "kb_documents", "search_keyword"]);
 export const MAX_SUGGESTIONS = 3;
 // Longer drafts get no suggestion, so the rules stay cheap on every keystroke.
 export const MAX_ROUTE_TEXT = 4000;
@@ -24,13 +24,29 @@ const URL_TEXT = /(?:https?:\/\/|(?<![\p{L}\p{N}@.\/])www\.)[^\s<>"'`]+/iu;
 // "giá" (price) but not "giá trị" (value) or "đánh giá" (review).
 const SEARCH = words("tìm|search|mới nhất|(?<!đánh )giá(?! trị)");
 const DATE = words("hôm nay là ngày|hôm nay ngày|ngày hôm nay|ngày mấy|ngày bao nhiêu|thứ mấy|mấy giờ|bây giờ là|what time|what day|today'?s date|what is the date|what's the date");
+// Questions about the owner's own uploads: "tài liệu đã tải lên", "trong tệp", "in my files".
+const KB = words("(?:tài liệu|tệp|file)(?: [\\p{L}]+){0,2} đã (?:tải lên|upload|index)|trong (?:các |những )?(?:tệp|tài liệu|file)(?: đã tải lên)?|in my (?:files|documents|uploads)|uploaded (?:files|documents)");
 const EDIT = words("sửa|chỉnh|chỉnh sửa|edit");
 const CREATE = "(?:tạo|create|make)";
 const WORD_TARGET = "(?:word|docx)";
 const EXCEL_TARGET = "(?:excel|xlsx|bảng tính)";
-const near = (target) => new RegExp(`(?<![${LETTER}])${CREATE}(?![${LETTER}])[^\\n]{0,40}?(?<![${LETTER}])${target}(?![${LETTER}])`, "u");
+const near = (target, verb = CREATE) => new RegExp(`(?<![${LETTER}])${verb}(?![${LETTER}])[^\\n]{0,40}?(?<![${LETTER}])${target}(?![${LETTER}])`, "u");
 const CREATE_WORD = near(WORD_TARGET);
 const CREATE_EXCEL = near(EXCEL_TARGET);
+// Words that may stand between a verb and its object: "tạo cho tôi một bức ảnh", "make me a picture".
+const FILLER = "(?:một|1|cái|bức|tấm|vài|mấy|những|các|cho|tôi|mình|em|giúp|hộ|giùm|dùm|a|an|the|some|me|us|one|new)";
+// The target is the verb's object: only filler words may stand between them, so "tạo file Word có
+// hình ảnh minh họa" does not make "hình ảnh" the thing being created.
+const object = (target, verb, filler = FILLER) => new RegExp(`(?<![${LETTER}])${verb}(?![${LETTER}])(?:\\s+${filler}(?![${LETTER}])){0,4}\\s+${target}(?![${LETTER}])`, "u");
+// "tạo ảnh", "vẽ con mèo", "generate an image"; not "ảnh hưởng" (influence), "hình thức" (form),
+// "tranh luận" (debate) or drawing a chart or diagram, which is a document task.
+const IMAGE_TARGET = "(?:hình ảnh|ảnh(?! hưởng)|hình(?! thức| như)|tranh(?! luận| chấp| cãi| thủ| cử| giành)|image|picture|illustration)";
+const CREATE_IMAGE = object(IMAGE_TARGET, "(?:tạo|create|make|generate)");
+// Creating a document, slide deck or table whose content may mention pictures: no /image chip then.
+const DOCUMENT_TARGET = "(?:slides?|trình chiếu|powerpoint|pptx|báo cáo|tài liệu|văn bản|bảng|document|report|presentation|spreadsheet|table)";
+const CREATE_DOCUMENT = object(DOCUMENT_TARGET, "(?:tạo|create|make|generate|soạn|viết|write)", `(?:${FILLER}|file|tệp|bài|bản|bộ)`);
+const DRAW = words("vẽ|draw|sketch|paint");
+const CHART = words("biểu đồ|đồ thị|sơ đồ|lưu đồ|bảng|chart|graph|diagram|plot|table|flowchart");
 
 function normalized(text) {
   return text.normalize("NFC").toLowerCase();
@@ -111,6 +127,11 @@ export function suggestTools(text, { attachments = [], available = null } = {}) 
 
   const url = firstUrl(draft);
   if (url) offer("url", "fetch", `/fetch ${url}\n${draft}`, `/fetch ${url.replace(/^https?:\/\//i, "")}`);
+  // Explicitly suggest the two-step path for Vietnamese/English "search then open/read" requests.
+  const chain = /(?:tìm|search|find|tra cứu)[^\n]{0,80}(?:rồi|sau đó|then|and then|mở|open|đọc|read)/iu.test(draft);
+  if (chain && available.has("search") && available.has("fetch") && url === null) {
+    offer("search_keyword", "search", `/search ${searchQuery(draft)}`, "/search: tìm trước, mở nguồn sau");
+  }
 
   const docx = docxAttachments(attachments);
   if (docx.length && EDIT.test(lower)) {
@@ -123,10 +144,25 @@ export function suggestTools(text, { attachments = [], available = null } = {}) 
       }
     }
   }
-  if (CREATE_WORD.test(lower)) offer("create_word", "docx", `/docx ${draft}`, "/docx: tạo tệp Word");
-  if (CREATE_EXCEL.test(lower)) offer("create_excel", "xlsx", `/xlsx ${draft}`, "/xlsx: tạo bảng tính Excel");
+  const createWord = CREATE_WORD.test(lower);
+  const createExcel = CREATE_EXCEL.test(lower);
+  if (createWord) offer("create_word", "docx", `/docx ${draft}`, "/docx: tạo tệp Word");
+  if (createExcel) offer("create_excel", "xlsx", `/xlsx ${draft}`, "/xlsx: tạo bảng tính Excel");
+  // An attached file is this turn's subject ("tạo ảnh từ tệp này" means reading it), so no chip then.
+  const noFiles = !(Array.isArray(attachments) && attachments.length);
+  // A picture asked for inside a document ("tạo file Word có hình ảnh minh họa") belongs to that document.
+  const documentTask = createWord || createExcel || CREATE_DOCUMENT.test(lower);
+  if (noFiles && !documentTask && (CREATE_IMAGE.test(lower) || (DRAW.test(lower) && !CHART.test(lower)))) offer("create_image", "image", `/image ${oneLine(draft)}`, "/image: tạo ảnh");
   if (DATE.test(lower)) offer("date_question", "time", `/time\n${draft}`, "/time: ngày giờ máy chủ");
-  if (SEARCH.test(lower)) {
+  // An attached file is already evidence for this turn; /kb is for files uploaded earlier.
+  // A question about the owner's own documents goes to /kb first and is not sent to web search.
+  const kb = !(Array.isArray(attachments) && attachments.length) && KB.test(lower);
+  if (kb) {
+    const query = searchQuery(draft);
+    const rest = query === oneLine(draft) && !draft.includes("\n") ? "" : `\n${draft}`;
+    offer("kb_documents", "kb", `/kb ${query}${rest}`, "/kb: tra tài liệu đã index");
+  }
+  if (SEARCH.test(lower) && !(kb && available.has("kb"))) {
     const query = searchQuery(draft);
     const rest = query === oneLine(draft) && !draft.includes("\n") ? "" : `\n${draft}`;
     offer("search_keyword", "search", `/search ${query}${rest}`, `/search ${query}`);

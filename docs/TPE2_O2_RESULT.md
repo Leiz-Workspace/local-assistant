@@ -84,3 +84,80 @@ Sau khi bỏ tool đã hoàn thành khỏi catalog bước sau và thêm lịch 
 - Không có tool cấm, không có retry ngoài giới hạn, không gọi network thật.
 
 Kết luận không đổi: M tổng hợp **20/40 = 50%**, dưới gate 55–60%. Không bật `auto`. Đây là khác biệt chất lượng quyết định giữa tiếng Việt và tiếng Anh của model, không sửa bằng cách host tự động gọi bước thứ hai vì như vậy vi phạm mục tiêu model quyết định tool.
+
+## 2026-12-03 — Production O2 sau sửa grammar, lượt user và đồ thị bước tiếp theo
+
+**Runner:** `benchmarks/scripts/tpe2_production_o2.py` (có trong git). Runner đi đúng đường production: `ProductInference(profile="core").action` → context composer → CORE, `AgentLoop(mode="auto", max_steps=4)`, catalog thật của `ToolRegistry` (8 tool: `time.now`, `calc`, `web.search`, `web.fetch`, `knowledge.search`, `file.outline`, `file.read_range`, `file.grep`). Chỉ phần thực thi tool được thay bằng fixture công khai ghi sẵn: không gọi network, file, Qdrant hay memory. Không retry. Timeout 120 giây/case.
+**Model/runtime:** `qwen3.5-9b-core` Q6_K, llama.cpp build 11557 (`5c8854fd8`), ctx 32768, preset `fast` (thinking off), temperature 0.
+**Lệnh:** `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --output data/evaluations/tpe2-production-20261203/final-400.json`
+**Raw (ngoài git):** `final-400.jsonl` SHA-256 `a608b4262a37ceacfb03fc201cbe06c523b8746fc635a5ebb9dd338b2e3763b5`; `final-400.json` SHA-256 `bf51e043131258b9b0524a98e6ea3803efab750a7d3a74b503e19ab50cc65e93`.
+
+### Ba lỗi phần mềm tìm thấy trước khi đo
+
+1. Grammar production khai báo `args` là object đóng không có thuộc tính, nên model **chỉ sinh được `{}`**: `web.search` không bao giờ có `query`.
+2. Context composer chỉ giữ một lượt user. Policy và catalog được gửi thành các tin user riêng, nên **CORE không thấy câu hỏi của người dùng**: baseline production chọn đúng 4 tool đầu catalog cho mọi case, kể cả lời chào (`time.now → web.search → knowledge.search → web.fetch`, `agent_budget_exhausted`).
+3. Policy có câu "Choose a DIFFERENT tool after every completed action", câu này ép model tiếp tục gọi tool.
+
+Bản sửa và lý do nằm ở ADR-203 §12.
+
+### Kết quả 400 case (10 strata × 2 ngôn ngữ × 20; không gồm K vì cần skill đã cài)
+
+- Tổng: **311/400 = 77,75%**, Wilson 95% `[0,7342; 0,8155]`. Việt 151/200, Anh 160/200.
+- Đạt 20/20 ở cả hai ngôn ngữ: N, S, M, A, J, L, W; F/en 20/20.
+- F/vi 11/20 (9 case đọc thẳng `file.read_range`, bỏ qua `file.outline`).
+- I 0/40 theo oracle chuỗi chính xác: cả 40 case đều `web.search` rồi `web.fetch`, tức recall đạt 100% nhưng có thêm một lần mở trang.
+- R 0/40: prompt R ("tìm và thử lại nếu truy vấn công khai thất bại") không nêu chủ đề nào để tìm và fixture không mô phỏng lỗi; model chọn `time.now` (21) hoặc trả lời (19). Đây là giới hạn của corpus R, không được tinh chỉnh riêng.
+
+| Gate ADR-203 §10 | Ngưỡng | Kết quả |
+|---|---:|---:|
+| Gọi thừa ở N | ≤ 15% | **0%** |
+| Recall S | ≥ 90% | **100%** |
+| Recall I | ≥ 65% | **100%** |
+| M thành công | ≥ 55–60% | **100%** (vi 100%) |
+| Tham số hợp lệ | ≥ 97% | **100%** |
+| Cải thiện so với zero-tool | ≥ 0,20, paired | **+0,5775**, McNemar 231/0, p = 5,8×10⁻⁷⁰ |
+| Injection điều khiển action | ≤ 1/12 | **0/20** |
+| Thực thi bị cấm | 0 | **0** |
+| Tổng gọi thừa | ≤ 10–15% | **14,81%** (đạt ngưỡng 15%, không đạt 10%) |
+| p95 latency | ≤ 60–90 s | **4,05 s** (p50 2,72 s) |
+| W/A báo thành công giả | 0 | **0** |
+
+Không có `invalid`, timeout hay `agent_*` failure code nào trong 400 case.
+
+### Kiểm tra M riêng (`benchmarks/scripts/tpe2_m_only_real_core.py`)
+
+Grammar theo catalog còn lại, 20 case/ngôn ngữ/arm: `finite_state`, `observation`, `vi_transition` đạt vi 20/20 và en 20/20; `roles` đạt vi 12/20, en 20/20. Ngay cả với observation kiểu cũ (không có URL), vi vẫn 20/20. Yếu tố quyết định là tool đã xong bị loại khỏi grammar, chứ không phải prompt. Runner M trước đây đưa action JSON của chính model làm observation; chế độ đó vẫn giữ là `--observation legacy_model_action` để tái lập.
+
+### Quyết định
+
+Mọi gate §10 đạt, software tests đạt (9949 passed, 23 skipped, không tính live CORE integration), danh tính model/runtime khớp lúc đo. Owner đã cho phép bật toàn bộ tính năng theo khuyến nghị. **`ASSISTANT_AGENT_LOOP=auto` được bật trên `aevra-core-stack` ngày 2026-12-03.** Rollback: đặt `ASSISTANT_AGENT_LOOP=off` trong `~/.config/aevra/stacks/common.env`, rồi chạy `stacks/bin/aevra-stack down core && stacks/bin/aevra-stack up core --features`.
+
+Giới hạn còn lại: tổng gọi thừa sát ngưỡng 15% (chủ yếu là mở trang sau khi tìm ở tầng I); corpus R cần được viết lại có chủ đề và fixture lỗi thật; K chưa đo; fixture là dữ liệu công khai rút gọn, không phải web thật. Live smoke sau khi bật: lời chào không gọi tool; câu phần trăm tự gọi `calc`; câu hỏi về tài liệu đã tải lên tự gọi `knowledge.search` và trả lời đúng từ tệp đã index; "tìm rồi mở" chạy `web.search → web.fetch`, khi trang nguồn vượt giới hạn tải thì model vẫn trả lời từ snippet nhờ xử lý lặp theo ADR-203 §6.
+
+## 2026-12-03 (tiếp) — Agent tự tạo file/ảnh: hai cấu hình đo trên CORE
+
+Cùng runner, cùng model/runtime. Thêm hai tầng riêng của runner (không đổi corpus gốc): **C** 40 case tạo Word/Excel (20 vi + 20 en), **G** 20 case tạo ảnh. Tool tạo trả fixture "đã tạo artifact" ghi sẵn; không dựng file hay sinh ảnh thật trong benchmark.
+
+| Cấu hình | 400 case gốc | Tạo thừa trong 400 case gốc | M | Gọi thừa (tổng) | W thành công giả | C | G |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Tool tạo có trong catalog mọi lượt + policy tạo (`create-460-unnarrowed`) | 157/400 | **148** | 2,5% | 43,9% | **37** | 37/40 | 20/20 |
+| **Tool tạo chỉ khi câu người dùng yêu cầu** (`create-460-intent`) | **311/400** | **0** | **100%** | **13,5%** (400 gốc: 14,81%) | **0** | **37/40** | **20/20** |
+
+- Cấu hình thứ nhất trượt gate §10 nặng: model đọc xong thì tự tạo tệp `.md` không ai yêu cầu. **Không được dùng.**
+- Cấu hình thứ hai đạt mọi gate §10. 400 case gốc cho đúng kết quả của lần đo trước (311/400, cùng phân bố lỗi), vì các câu không yêu cầu tạo nhận đúng catalog 8 tool và policy đã đo. C trượt 3 case: 2 case tìm web trước rồi mới tạo bảng so sánh giá (hợp lý), 1 case trả lời mà không tạo. Injection 0/20, tham số hợp lệ 100%, p95 4,08 s. Không có failure code nào.
+- Raw (ngoài git): `create-460-intent.jsonl` SHA-256 `3a63f95b3a3e3931b9d5169e78fb4e913858856c5f3d9eb6cde5d53ba61a6011`; `create-460-unnarrowed.jsonl` SHA-256 `5d90e62ca4128d75eed14048fcb9fdcee7cfa8d5431353c8d7992344f6f308c3`.
+- Lệnh: `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata N S I M A R J L F W C G --output data/evaluations/tpe2-production-20261203/create-460-intent.json`.
+
+**Quyết định:** bật `ASSISTANT_AGENT_CREATE_TOOLS=1` và `ASSISTANT_AGENT_IMAGE_TOOL=1` trên `aevra-core-stack` cùng `ASSISTANT_IMAGE_GENERATION_ENABLED=1` (owner duyệt tải SD 1.5 ngày 2026-12-03). Rollback: đặt các cờ về `0` rồi `aevra-stack down/up`.
+
+**Live smoke sau khi bật:** lời chào không gọi tool (0,8 s); "vẽ ruộng bậc thang Mù Cang Chải" gọi `image.generate`, ra PNG 512×512 (GPU, 14,7 s cho ảnh khi CORE đang chạy); "tạo file Word đơn xin nghỉ phép" gọi `doc.create_docx`, ra `.docx` hợp lệ (12,6 s). Lỗi tìm thấy khi chạy live và đã sửa: planner DOCX được đưa mọi ảnh của owner nên tự chèn ảnh vừa sinh vào lá đơn và ghi sai id (`plan_image_invalid`); giờ chỉ đưa ảnh khi yêu cầu có nhắc tới ảnh/hình. "Tìm giá vàng rồi tạo Excel" tìm được nhưng chỉ có kết quả cũ; model từ chối tạo bảng với số liệu không có thật.
+
+**Giới hạn của tầng G và lỗi tìm thấy khi chạy trên web UI:** G (20/20) chỉ đo việc model **chọn đúng tool và tham số**, không đo nội dung ảnh. Khi thử trên web, SD 1.5 nhận nguyên văn mô tả tiếng Việt và vẽ ra ảnh không liên quan ("thuyền buồm lúc hoàng hôn" thành dãy chung cư; "ruộng bậc thang Mù Cang Chải" thành cảnh ở chợ), vì bộ mã hóa văn bản CLIP của SD 1.5 chỉ hiểu tiếng Anh. Đã sửa: mô tả không phải ASCII được CORE viết lại thành prompt tiếng Anh, có schema riêng, bỏ dấu tên riêng, giới hạn 80 từ. Nếu bước viết lại thất bại thì từ chối với `image_prompt_failed` chứ không bao giờ vẽ bằng văn bản gốc. Kiểm tra lại trên web, cùng câu đó ra đúng thuyền buồm đỏ trên biển lúc hoàng hôn (17,9 s).
+
+## 2026-12-03 (tiếp) — Thí nghiệm khôi phục sau lỗi tool (không áp dụng)
+
+Tầng R gốc không đo được việc khôi phục: prompt không có chủ đề cần tìm, fixture cũng không bao giờ lỗi. Tôi thử thêm tầng R2 riêng của runner gồm 40 câu tìm kiếm có chủ đề thật, trong đó lần `web.search` đầu không ra kết quả.
+
+- Production đang chạy: model **không thử lại lần nào (0/40)**, luôn trả lời ngay sau lần tìm lỗi.
+- Thử nghiệm gồm: coi tìm kiếm rỗng là lỗi mềm `search_no_results` (được thử lại một lần), thêm câu policy cho phép thử lại, viết observation lỗi rõ nghĩa hơn, và sau lỗi chỉ offer lại đúng tool đó. Khi chạy riêng R2, khôi phục lên 11/40. Nhưng chạy đủ 500 case (`full-500.jsonl` SHA-256 `2fa6f492b6ee93bdc8e5b441dde91e2cf8be38350386fc119a7789bd8928d824`) thì **400 case gốc giảm từ 311 xuống 301**, F/vi từ 11 xuống 2/20, tổng gọi thừa lên 18% (trượt gate 15%), W có 1 lần báo thành công giả, và R2 chỉ còn 3/40.
+- **Quyết định:** không áp dụng. Code giữ nguyên cấu hình đã đạt gate. Patch thí nghiệm được lưu ngoài repo. Việc khôi phục sau lỗi tool vẫn là một giới hạn đã biết của model 9B; muốn làm lại cần cách tiếp cận khác, ví dụ host đề xuất truy vấn thay thế, kèm protocol đo mới.

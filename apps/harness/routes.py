@@ -6,14 +6,20 @@ import hashlib
 import json
 import logging
 import os
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import anyio
 import httpx
 from fastapi import APIRouter, Request, Response, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
@@ -25,12 +31,26 @@ from apps.harness.inference import IncompleteCompletion
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
-from src.application.services.agent_loop import AgentLoop, AgentError
+from src.application.services.agent_loop import (
+    AgentError,
+    AgentLoop,
+    ToolObservation,
+)
 from src.application.services.phase5_planning import (
+    Phase5Error,
     image_generation_capability,
     planning_capability,
 )
-from src.application.services.tool_registry import ToolRegistry
+from src.application.ports.plan_checkpoint import (
+    CheckpointError,
+    parse_checkpoint,
+    serialize_checkpoint,
+)
+from src.application.services.tool_registry import (
+    CreationFlags,
+    ToolRegistry,
+    creation_seconds,
+)
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_memory import MemoryError
 from src.application.services import host_clock
@@ -263,6 +283,98 @@ class ApprovalDecisionInput(Contract):
     review_nonce: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
+class CheckpointReference(Contract):
+    """Identify one exact signed checkpoint without exposing its private state."""
+
+    run_id: UUID
+    revision: int = Field(ge=1, le=32)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PlanStepInput(Contract):
+    """Carry one bounded host-catalogued step and typed arguments."""
+
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    tool: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
+    arguments: dict[str, object]
+
+
+class PlanDocument(Contract):
+    """Carry only the versioned finite step list; scope and budgets stay host-owned."""
+
+    version: Literal[1]
+    steps: list[PlanStepInput] = Field(min_length=1, max_length=6)
+
+
+PlanStepId = Annotated[
+    str, StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+]
+
+
+class PlanInput(Contract):
+    """Carry a bounded owner-started plan; no model or caller authority fields are accepted.
+
+    `approvals` names owner-decided approval requests for write steps only; each must match the
+    exact owner, workspace, plan and step or the plan is refused before any checkpoint.
+    """
+
+    workspace_id: UUID
+    plan: PlanDocument
+    explicit_start: Literal[True] = True
+    approvals: dict[PlanStepId, UUID] = Field(default_factory=dict, max_length=6)
+
+
+class PlanResumeInput(Contract):
+    """Carry the exact public checkpoint identity and unchanged bounded plan envelope."""
+
+    workspace_id: UUID
+    plan: PlanDocument
+    checkpoint: CheckpointReference
+    explicit_resume: Literal[True] = True
+    approvals: dict[PlanStepId, UUID] = Field(default_factory=dict, max_length=6)
+
+
+class PlanApprovalInput(Contract):
+    """Request an owner review for one exact write step; this grants nothing by itself."""
+
+    workspace_id: UUID
+    plan: PlanDocument
+    step_id: PlanStepId
+
+
+class PlanningCapabilityResponse(Contract):
+    """Describe the finite planner capability boundary without exposing run state."""
+
+    enabled: bool
+    reason: Literal[
+        "not_wired",
+        "planning_disabled",
+        "workspace_unavailable",
+        "checkpoint_unavailable",
+        "enabled",
+    ]
+    start: bool
+    resume: bool
+    status: bool
+    pause: bool
+    max_steps: int
+    max_subagents: int
+    approval_required_for_writes: bool
+
+
+class PlanStatusResponse(Contract):
+    """Define the future status shape while this deployment remains fail-closed."""
+
+    run_id: UUID
+    status: Literal[
+        "ready", "inflight", "failed", "cancelled", "uncertain_write", "complete"
+    ]
+    completed_steps: int
+    total_steps: int
+    attempts: int
+    checkpoint: dict[str, object]
+
+
 class ChatMessage(Contract):
     """Accept one text turn in the closed role set the shared context composer admits."""
 
@@ -430,6 +542,20 @@ def tool_capabilities(app, service):
     return report, busy
 
 
+def image_capability(app, generation, tools):
+    """Report the image backend from its startup readiness; /image needs the chat tool too."""
+    enabled = "image" in generation.backends
+    readiness = getattr(app.state, "image_readiness", None)
+    reason = getattr(readiness, "reason", None)
+    if not isinstance(reason, str) or not reason:
+        reason = None
+    return image_generation_capability(
+        enabled=enabled,
+        reason="configured" if enabled else reason,
+        chat=tools["enabled"] and tools["tools"].get("image") is True,
+    )
+
+
 def artifact_capabilities(app):
     """Report whether the disk artifact store is open and its per-owner limits (ADR-202)."""
     from src.infrastructure import artifact_store
@@ -443,44 +569,140 @@ def artifact_capabilities(app):
     )
 
 
+def rag_capability(app):
+    """Report harness RAG readiness with only the bounded operator refusal codes."""
+    readiness = getattr(app.state, "rag_readiness", None)
+    if readiness is None:
+        return dict(ready=False, reasons=["not_wired"], indexing=False, search=False)
+    index = getattr(app.state, "index_service", None)
+    return dict(
+        ready=bool(readiness.ready),
+        reasons=[str(reason) for reason in readiness.reasons][:16],
+        indexing=index is not None,
+        search=getattr(app.state, "retrieval_service", None) is not None,
+    )
+
+
 def planning_not_wired():
     """Keep the Phase 5 primitive out of the product data plane until trusted wiring exists."""
     raise HarnessError("plan_not_wired", 503)
 
 
+def plan_manager(request, owner, workspace_id):
+    """Resolve only an explicitly composed owner/workspace manager; never infer or create storage."""
+    managers = getattr(request.app.state, "plan_managers", {})
+    manager = managers.get((owner, workspace_id))
+    if manager is None:
+        raise HarnessError("plan_not_wired", 503)
+    return manager
+
+
+def plan_bytes(body):
+    """Encode only the strict public plan document for the host parser."""
+    return json.dumps(body.plan.model_dump(mode="json"), separators=(",", ":")).encode()
+
+
 @router.post("/plans")
-async def start_plan(request: Request):
-    """Authenticate the owner, then refuse execution while the trusted runner is not wired."""
-    await owner_service(request)
-    planning_not_wired()
+async def start_plan(body: PlanInput, request: Request):
+    """Start only through an explicit owner request and an already composed manager."""
+    owner, _ = await owner_service(request)
+    manager = plan_manager(request, owner, body.workspace_id)
+    try:
+        return await manager.start(plan_bytes(body), approvals=dict(body.approvals))
+    except Phase5Error as error:
+        raise HarnessError(error.code, error.status) from None
+
+
+@router.post("/plans/approvals")
+async def request_plan_approval(body: PlanApprovalInput, request: Request):
+    """Create a pending owner review for one write step; deciding it uses /approvals."""
+    owner, _ = await owner_service(request)
+    manager = plan_manager(request, owner, body.workspace_id)
+    try:
+        return manager.request_approval(plan_bytes(body), body.step_id)
+    except Phase5Error as error:
+        raise HarnessError(error.code, error.status) from None
 
 
 @router.post("/plans/{identifier}/resume")
-async def resume_plan(identifier: UUID, request: Request):
-    """Keep resume owner-bound at the authentication boundary without accepting a plan body."""
-    await owner_service(request)
-    planning_not_wired()
+async def resume_plan(identifier: UUID, body: PlanResumeInput, request: Request):
+    """Resume only the exact owner-bound signed checkpoint supplied by the owner."""
+    owner, _ = await owner_service(request)
+    if identifier != body.checkpoint.run_id:
+        raise HarnessError("stale", 409)
+    manager = plan_manager(request, owner, body.workspace_id)
+    try:
+        return await manager.resume(
+            plan_bytes(body),
+            parse_checkpoint(body.checkpoint.model_dump(mode="json")),
+            approvals=dict(body.approvals),
+        )
+    except (Phase5Error, CheckpointError) as error:
+        raise HarnessError(
+            getattr(error, "code", "invalid"), getattr(error, "status", 409)
+        ) from None
 
 
 @router.get("/plans/{identifier}/status")
 async def plan_status(identifier: UUID, request: Request):
-    """Do not expose fabricated plan state before a signed checkpoint-backed store is wired."""
-    await owner_service(request)
-    planning_not_wired()
+    """Return status only from the authenticated owner's composed managers.
+
+    Signed checkpoints are read from disk, so a run started before a restart is reported too.
+    """
+    owner, _ = await owner_service(request)
+    managers = [
+        value
+        for (manager_owner, _), value in getattr(
+            request.app.state, "plan_managers", {}
+        ).items()
+        if manager_owner == owner
+    ]
+    if not managers:
+        raise HarnessError("plan_not_wired", 503)
+    for manager in managers:
+        try:
+            result = manager.status(identifier)
+        except Phase5Error as error:
+            if error.code == "not_found":
+                continue
+            raise HarnessError(error.code, error.status) from None
+        result["checkpoint"] = serialize_checkpoint(result["checkpoint"])
+        return result
+    raise HarnessError("not_found", 404)
 
 
 @router.post("/plans/{identifier}/pause")
 async def pause_plan(identifier: UUID, request: Request):
-    """Do not acknowledge pause until a host-owned runner can checkpoint it safely."""
-    await owner_service(request)
-    planning_not_wired()
+    """Request a checkpoint-safe pause for the authenticated owner's active run."""
+    owner, _ = await owner_service(request)
+    manager = next(
+        (
+            value
+            for (manager_owner, _), value in getattr(
+                request.app.state, "plan_managers", {}
+            ).items()
+            if manager_owner == owner
+            and value.runner is not None
+            and value.runner.run_id == identifier
+        ),
+        None,
+    )
+    if manager is None:
+        raise HarnessError("plan_not_wired", 503)
+    try:
+        return manager.pause(identifier)
+    except Phase5Error as error:
+        raise HarnessError(error.code, error.status) from None
 
 
 @router.get("/plans/status")
 async def planning_status(request: Request):
     """Return the authenticated capability boundary without exposing plan data."""
     await owner_service(request)
-    return planning_capability()
+    return planning_capability(
+        enabled=bool(getattr(request.app.state, "plan_managers", None)),
+        reason=getattr(request.app.state, "planning_reason", None),
+    )
 
 
 @router.post("/index")
@@ -673,11 +895,7 @@ async def status(request: Request):
         workspace_tools=service.workspace is not None and service.tools_authorized,
         image_generation="image" in generation.backends,
         video_generation="video" in generation.backends,
-        image_capability=(
-            dict(enabled=True, reason="configured", chat=False)
-            if "image" in generation.backends
-            else image_generation_capability()
-        ),
+        image_capability=image_capability(request.app, generation, tools),
         attachments=capabilities(service.profile),
         voice=voice_capabilities(request.app),
         autonomous_tool_selection=agent_mode(service) != "off",
@@ -685,7 +903,11 @@ async def status(request: Request):
         chat_tools=tools,
         busy=busy,
         durable_resume=False,
-        planning=planning_capability(),
+        rag=rag_capability(request.app),
+        planning=planning_capability(
+            enabled=bool(getattr(request.app.state, "plan_managers", None)),
+            reason=getattr(request.app.state, "planning_reason", None),
+        ),
         **service_capabilities(request.app, service.tools_authorized),
     )
 
@@ -764,6 +986,39 @@ def agent_mode(service):
     return value if value in {"off", "propose", "auto"} else "off"
 
 
+# The O2 loop's own budget for model steps and read tools; a catalog with creation tools adds
+# the longest creation bound so a document plan or an image is not cut by the loop deadline.
+AGENT_SECONDS = 300
+# /chat bounds an O2 turn by the loop budget plus this slack for admission and the reply.
+AGENT_SLACK_SECONDS = 15
+
+
+def creation_flags():
+    """Read the owner's opt-in for model-selected creation tools (ADR-203 §13); default off."""
+    return CreationFlags.from_environ(os.environ)
+
+
+def agent_seconds(service):
+    """Return /chat's outer bound for an O2 turn: the loop budget plus a small slack."""
+    return (
+        AGENT_SECONDS
+        + creation_seconds(getattr(service, "chat_tools", None), creation_flags())
+        + AGENT_SLACK_SECONDS
+    )
+
+
+def agent_call(payload):
+    """Return the closed client record of an O2 tool call: no arguments, prompts or results."""
+    index = payload.get("index")
+    return {
+        "call_id": str(index),
+        "index": index,
+        "tool": payload.get("tool"),
+        "effect": payload.get("effect"),
+        "approval": payload.get("approval", "none"),
+    }
+
+
 async def run_agent(
     body, owner, service, options, *, request=None, installed=None, on_event=None
 ):
@@ -794,6 +1049,7 @@ async def run_agent(
     mcp = getattr(service, "mcp_registry", None)
     if mcp is not None:
         await mcp.discover(owner)
+    messages = [message.model_dump() for message in body.messages]
     registry = ToolRegistry(
         service.chat_tools,
         owner,
@@ -803,26 +1059,49 @@ async def run_agent(
         mcp=getattr(service, "mcp_registry", None),
         skill_registry=service.skills,
         installed_skill=installed,
+        conversation=messages[:-1],
+        evidence=options.get("evidence") or (),
+        # Creation tools are offered only for the kinds the user's own message asks for.
+        creation=creation_flags().for_request(
+            messages[-1]["content"] if messages else ""
+        ),
     )
     options = {
         **options,
         "skill": None,
         "skill_catalog": service.skills.catalog_for(owner),
     }
-    loop = AgentLoop(service.inference, registry, mode=mode)
-    messages = [message.model_dump() for message in body.messages]
+    loop = AgentLoop(
+        service.inference,
+        registry,
+        mode=mode,
+        timeout=AGENT_SECONDS + registry.creation_seconds(),
+    )
+    # Artifacts stored by completed steps; /chat reports them even when a later step fails.
+    created = []
+    if request is not None:
+        request.state.tool_artifacts = created
 
     async def publish_event(kind, payload):
         """Publish bounded O2 events and a safe plan card without exposing prompt/result bodies."""
+        if kind == "artifact":
+            created.append(payload["row"])
+            if on_event is not None:
+                await on_event(
+                    kind, chat_tools.agent_artifact(payload["call_id"], payload["row"])
+                )
+            return
         if on_event is None:
             return
+        if isinstance(payload, ToolObservation):
+            # Clients get the closed result record; the observation text stays host-side.
+            payload = payload.public()
+        elif kind == "tool_call":
+            # The step's call_id matches its tool_result and artifact frames (ADR-203 §8).
+            payload = agent_call(payload)
         await on_event(kind, payload)
         if kind in {"tool_call", "tool_result"}:
-            index = (
-                payload.get("index")
-                if isinstance(payload, dict)
-                else getattr(payload, "call_id", 0)
-            )
+            index = payload.get("index", payload.get("call_id", 0))
             if not isinstance(index, int):
                 try:
                     index = int(index)
@@ -917,8 +1196,14 @@ async def chat(body: ChatInput, request: Request):
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service)
-    # A tool turn keeps the answer's 120 s and adds the tool's own bound.
-    seconds = 120 + (0 if call is None else chat_tools.TOOLS[call.name].seconds)
+    # A tool turn keeps the answer's 120 s and adds the tool's own bound; an O2 turn gets the
+    # loop's own budget (with the longest enabled creation bound) plus a small slack.
+    if call is not None:
+        seconds = 120 + chat_tools.TOOLS[call.name].seconds
+    elif agent_mode(service) != "off":
+        seconds = agent_seconds(service)
+    else:
+        seconds = 120
     try:
         return await answer_chat(
             body, request, owner, service, options, installed, call, tools, seconds
@@ -949,7 +1234,7 @@ async def answer_chat(
                     agent = await run_agent(
                         body, owner, service, turn, request=request, installed=installed
                     )
-                    return dict(
+                    reply = dict(
                         result={
                             "choices": [
                                 {
@@ -963,6 +1248,9 @@ async def answer_chat(
                         context={"agent_steps": agent.steps},
                         agent_steps=agent.steps,
                     )
+                    if agent.artifacts:
+                        reply["artifacts"] = list(agent.artifacts)
+                    return reply
                 if call is not None:
                     outcome = await tools.run(owner, call, run_id=uuid4())
                     if outcome.failed:
@@ -977,6 +1265,11 @@ async def answer_chat(
                 authorize_skill(service, owner, body, installed)
     except (ContextError, SpecialLiteralsStale, SkillError, HarnessError):
         raise
+    except TimeoutError:
+        if call is None and agent_mode(service) != "off":
+            # The O2 turn's outer bound expired: a finite timeout, not an inference fault.
+            raise HarnessError("agent_timeout", 504) from None
+        raise HarnessError("inference_unavailable", 502) from None
     except InferenceFailure as error:
         if error.code == "tool_evidence_omitted":
             raise HarnessError(error.code, error.status_code) from None
@@ -1034,6 +1327,22 @@ class ClosingStreamingResponse(StreamingResponse):
                 await self.body_iterator.aclose()
 
 
+AGENT_STREAM_CODES = frozenset(
+    {
+        "agent_timeout",
+        "agent_budget_exhausted",
+        "agent_repeat",
+        "agent_unknown_tool",
+        "agent_invalid_action",
+        "agent_policy_denied",
+        "agent_cancelled",
+        "approval_required",
+        "agent_unavailable",
+        "tools_not_authorized_for_profile",
+    }
+)
+
+
 def stream_error_code(error, policy, started=False):
     """Map a stream failure to the same finite codes /chat uses, plus the stream-only ones.
 
@@ -1055,6 +1364,9 @@ def stream_error_code(error, policy, started=False):
         if reason == "incomplete_stream":
             return "incomplete_completion"
         return "inference_unavailable"
+    if isinstance(error, HarnessError) and error.code in AGENT_STREAM_CODES:
+        # Agent loop outcomes keep their own code on the stream, as on /chat.
+        return error.code
     if isinstance(error, TimeoutError):
         return "stream_timeout"
     if isinstance(error, InferenceFailure):
@@ -1075,6 +1387,62 @@ def stream_error_code(error, policy, started=False):
     return "inference_unavailable"
 
 
+# Marks the end of the O2 event queue; the loop task has finished when it arrives.
+AGENT_EVENTS_END = object()
+
+
+async def agent_frames(body, owner, service, turn, request, installed):
+    """Yield each closed O2 event as an SSE frame as soon as the loop emits it, then the answer.
+
+    The loop runs in its own task and hands frames to this generator through a queue, so a
+    15-20 s image or a multi-step search shows its steps while they run. The queue is unbounded
+    but small: the loop emits a fixed handful of frames per step and runs at most eight steps.
+    Frames keep the loop's order (ADR-203 §8). A loop failure is raised after every frame it
+    emitted; closing or cancelling this generator cancels the loop and joins it before returning.
+    """
+    queue = asyncio.Queue()
+
+    async def forward(kind, payload):
+        """Encode one closed event; never blocks the loop."""
+        queue.put_nowait(chat_tools.sse(payload, event=kind))
+
+    task = asyncio.create_task(
+        run_agent(
+            body,
+            owner,
+            service,
+            turn,
+            request=request,
+            installed=installed,
+            on_event=forward,
+        )
+    )
+    # Scheduled after the task ends, so every frame it queued is read before this marker.
+    task.add_done_callback(lambda _: queue.put_nowait(AGENT_EVENTS_END))
+    try:
+        while (frame := await queue.get()) is not AGENT_EVENTS_END:
+            yield frame
+        agent = task.result()
+        yield chat_tools.sse({"choices": [{"delta": {"content": agent.answer}}]})
+        LOGGER.info(
+            "product_chat_stream_completed owner_id=%s attachments=%d skill=%s agent_steps=%d",
+            owner,
+            len(body.attachments),
+            installed is not None,
+            len(agent.steps),
+        )
+        yield b"data: [DONE]\n\n"
+    finally:
+        if not task.done():
+            task.cancel()
+            # Join the loop (and its in-flight tool) even while this generator is being cancelled.
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait({task})
+        if not task.cancelled():
+            # Mark a failure as retrieved; when it matters it was already raised above.
+            task.exception()
+
+
 @router.post("/chat/stream")
 async def chat_stream(body: ChatInput, request: Request):
     """Stream one chat turn with the /chat options; [DONE] only after a verified complete answer."""
@@ -1092,6 +1460,8 @@ async def chat_stream(body: ChatInput, request: Request):
         whether a tool or an answer holds the slot). A /tool turn then gets ``event: tool``
         frames (running, then done or failed), ``event: artifact`` for anything the tool
         stored, and only then the model stream; a failed tool ends with the closed error event.
+        An O2 turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
+        frame while the loop runs (``agent_frames``), then the answer and [DONE].
         """
         acquired = started = False
         try:
@@ -1123,26 +1493,13 @@ async def chat_stream(body: ChatInput, request: Request):
                 turn = with_tool_evidence(turn, outcome)
             authorize_skill(service, owner, body, installed)
             if call is None and agent_mode(service) != "off":
-                frames = []
-
-                async def collect(kind, payload):
-                    frames.append(chat_tools.sse(payload, event=kind))
-
-                agent = await run_agent(
-                    body,
-                    owner,
-                    service,
-                    turn,
-                    request=request,
-                    installed=installed,
-                    on_event=collect,
-                )
-                for frame in frames:
-                    yield frame
-                yield chat_tools.sse(
-                    {"choices": [{"delta": {"content": agent.answer}}]}
-                )
-                yield b"data: [DONE]\n\n"
+                # Each step's frames reach the client as the loop closes them; a loop failure
+                # propagates after them to the single error frame below.
+                async with contextlib.aclosing(
+                    agent_frames(body, owner, service, turn, request, installed)
+                ) as frames:
+                    async for frame in frames:
+                        yield frame
                 return
             async with contextlib.aclosing(
                 service.inference.stream(messages, product=True, **turn)

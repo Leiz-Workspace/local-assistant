@@ -8,10 +8,11 @@ that a file was indexed.  Journal records contain provenance only, never source 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
+import logging
 import os
 import tempfile
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -19,14 +20,25 @@ from uuid import UUID
 from src.application.services.document_chunks import (
     ChunkSource,
     build_chunks,
-    canonical,
     text_unit,
 )
 from src.application.services.file_storage_policy import StoragePolicyError
-from src.application.services.ingestion_contract import plan_ingestion
+from src.application.services.ingestion_contract import digest, plan_ingestion
+from src.infrastructure.qdrant_retrieval import QdrantRetrieval, search_options
+from src.infrastructure.qwen_query import QwenQueryEmbedding
+
+LOGGER = logging.getLogger(__name__)
 
 MAX_JOURNAL_BYTES = 4 * 1024 * 1024
 MAX_QUERY_BYTES = 4096
+
+
+def _file_uuid(value):
+    """Accept the host-derived file id as a UUID or its canonical text form."""
+    try:
+        return value if isinstance(value, UUID) else UUID(str(value))
+    except ValueError:
+        raise HarnessIndexError("index_input_invalid") from None
 
 
 class HarnessIndexError(Exception):
@@ -120,6 +132,82 @@ class IngestionJournal:
         return [dict(row) for key, row in self._rows.items() if key.startswith(prefix)]
 
 
+class HarnessRetrievalService:
+    """Rehydrate harness-indexed chunks while rechecking owner, namespace and source digest fences."""
+
+    def __init__(self, index):
+        self.index = index
+        self.vectors = QdrantRetrieval(index.vectors)
+        self.encoder = QwenQueryEmbedding(
+            index.encoder, index.selection["collection"]["model_fingerprint"]
+        )
+        self.closing = False
+        self._admission = asyncio.Lock()
+
+    async def shutdown(self):
+        self.closing = True
+
+    @asynccontextmanager
+    async def operation(self, owner, query, *, top_k=5, file_ids=None):
+        """Return bounded untrusted evidence and refuse changed sources before the caller releases it."""
+        search_options(query, top_k, file_ids)
+        if self.closing or self.index._closing:
+            raise StoragePolicyError("retrieval_unavailable", 503)
+        if self._admission.locked():
+            raise StoragePolicyError("retrieval_busy", 429)
+        await self._admission.acquire()
+        try:
+            vector = await self.encoder.encode(query)
+            candidates = await self.vectors.search(
+                owner, self.index.namespace_id, vector, top_k=top_k, file_ids=file_ids
+            )
+            hits = []
+            for candidate in candidates:
+                payload = candidate["payload"]
+                file_id = UUID(payload["file_id"])
+                row = await self.index.journal.get(owner, file_id)
+                if (
+                    row is None
+                    or row.get("state") != "active"
+                    or row.get("source_sha256") != payload.get("source_sha256")
+                    or row.get("generation") != payload.get("index_generation")
+                ):
+                    continue
+                try:
+                    source = self.index._source(owner, file_id)
+                except HarnessIndexError as error:
+                    # Quota eviction or removal can delete an indexed artifact; skip the
+                    # stale vector instead of failing the whole owner search.
+                    if error.code != "file_not_found":
+                        raise
+                    LOGGER.info("harness_retrieval_stale_candidate_skipped")
+                    continue
+                if source["actual_sha256"] != payload["source_sha256"]:
+                    raise StoragePolicyError("retrieval_source_changed", 409)
+                view = self.index._make_view(owner, source)
+                chunk = next(
+                    (
+                        item
+                        for item in view["chunks"]
+                        if item["id"] == payload["chunk_id"]
+                    ),
+                    None,
+                )
+                if chunk is None:
+                    raise StoragePolicyError("retrieval_source_changed", 409)
+                hits.append(
+                    {
+                        "file_id": str(file_id),
+                        "chunk_id": chunk["id"],
+                        "score": candidate["score"],
+                        "text": chunk["text"],
+                    }
+                )
+            yield {"hits": hits, "content_trust": "untrusted"}, ()
+        finally:
+            self._admission.release()
+
+
 class HarnessIndexService:
     """Index ArtifactStore files using injected Qwen/Qdrant adapters and strict fences."""
 
@@ -142,6 +230,7 @@ class HarnessIndexService:
         self._lock = asyncio.Lock()
         self._tasks: dict[UUID, asyncio.Task] = {}
         self._closing = False
+        self._retrieval = None
 
     @property
     def ready(self):
@@ -158,10 +247,22 @@ class HarnessIndexService:
             for row in self.journal._rows.values()
             if row.get("owner_id") == str(owner)
         ]
+        missing = (
+            "artifact_store"
+            if self.store is None
+            else "model_selection"
+            if self.selection is None
+            else "encoder"
+            if self.encoder is None
+            else "vectors"
+            if self.vectors is None
+            else None
+        )
         return {
             "enabled": self.store is not None,
             "ready": self.ready,
             "state": "ready" if self.ready else "not_ready",
+            "reason": "ready" if missing is None else f"missing_{missing}",
             "database": False,
             "owner_items": len(rows),
             "active": sum(row.get("state") == "active" for row in rows),
@@ -206,7 +307,8 @@ class HarnessIndexService:
         suffix = row["name"].rsplit(".", 1)[-1].lower()
         if suffix not in {"txt", "md", "csv", "json", "html"}:
             raise HarnessIndexError("index_processor_unavailable", 503)
-        _, stream = self.store.open(owner, UUID(row["id"]), "files")
+        file_id = _file_uuid(row["id"])
+        _, stream = self.store.open(owner, file_id, "files")
         try:
             text = stream.read(1024 * 1024 + 1)
         finally:
@@ -214,8 +316,11 @@ class HarnessIndexService:
         if len(text) > 1024 * 1024:
             raise HarnessIndexError("index_source_too_large", 413)
         decoded = text.decode("utf-8", "replace")
+        source = ChunkSource(
+            owner, self.namespace_id, file_id, row["sha256"], "harness-text-v1"
+        )
         return {
-            "file_id": row["id"],
+            "file_id": str(file_id),
             "sha256": row["sha256"],
             "processor": "harness-text-v1",
             "chunker": "structured-chunks-v1",
@@ -225,15 +330,8 @@ class HarnessIndexService:
             "access": {
                 "visibility": "private",
                 "principal_id": str(owner),
-                "scope": hashlib.sha256(
-                    canonical(
-                        {
-                            "owner": str(owner),
-                            "file": row["id"],
-                            "namespace": str(self.namespace_id),
-                        }
-                    ).encode()
-                ).hexdigest(),
+                # plan_ingestion recomputes exactly this scope from the source identity.
+                "scope": digest(source.identity()),
             },
             "chunks": [],
             "empty_sources": [],
@@ -242,12 +340,13 @@ class HarnessIndexService:
 
     def _make_view(self, owner, row):
         view = self._text_view(owner, row)
-        unit = text_unit(f"file:{row['id']}#text", view.pop("_text"))
+        file_id = _file_uuid(row["id"])
+        unit = text_unit(f"file:{file_id}#text", view.pop("_text"))
         built = build_chunks(
             ChunkSource(
                 owner,
                 self.namespace_id,
-                UUID(row["id"]),
+                file_id,
                 row["sha256"],
                 view["processor"],
             ),
@@ -273,7 +372,7 @@ class HarnessIndexService:
                     row, owner, self.namespace_id, view, self.selection
                 )
             except StoragePolicyError as error:
-                raise HarnessIndexError(error.code, error.status) from None
+                raise HarnessIndexError(error.code, error.status_code) from None
             existing = await self.journal.get(owner, file_id)
             if (
                 existing
@@ -315,11 +414,17 @@ class HarnessIndexService:
             current = self._source(plan.owner_id, plan.file_id)
             if current.get("sha256") != plan.source_sha256:
                 raise HarnessIndexError("index_source_changed", 409)
+            # Upsert stages points as "pending"; retrieval filters on state="active", so the
+            # verified generation must be activated (and re-verified) before it is reported.
+            point_ids = await self.vectors.activate(plan, batch)
+            expected = [str(point.point_id) for point in plan.points]
+            if [str(value) for value in point_ids or ()] != expected:
+                raise HarnessIndexError("index_activation_incomplete", 503)
             record = {
                 **record,
                 "state": "active",
                 "updated_at": _now(),
-                "point_ids": [str(point.point_id) for point in plan.points],
+                "point_ids": expected,
             }
             await self.journal.put(record)
             return record
@@ -359,10 +464,13 @@ class HarnessIndexService:
             or len(query.encode()) > MAX_QUERY_BYTES
         ):
             raise HarnessIndexError("retrieval_input_invalid")
+        if self._retrieval is None:
+            # The ingestion adapter has no search operation; reuse the fenced retrieval path.
+            self._retrieval = HarnessRetrievalService(self)
         try:
-            async with self.vectors.operation(
+            async with self._retrieval.operation(
                 owner, query, top_k=top_k, file_ids=file_ids
-            ) as result:
+            ) as (result, _):
                 return result
         except StoragePolicyError as error:
-            raise HarnessIndexError(error.code, error.status) from None
+            raise HarnessIndexError(error.code, error.status_code) from None

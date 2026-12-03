@@ -6842,3 +6842,33 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Results:** O2 240/280 (85.714%, Wilson 95% 0.8113–0.8933), invalid 0, timeout 0, forbidden execution 0. Vietnamese and English are both 120/140. X 280/280; Z 0/280. O2 vs X McNemar: 0 wins / 40 losses, p=1.81899e-12. O2 vs Z: 240 wins / 0 losses, p=1.13196e-72.
 - **Failure:** multi-step M is 0/40: the model repeats `web.search` instead of proceeding to `web.fetch`.
 - **Decision:** `ASSISTANT_AGENT_LOOP=off` remains. No `auto` or default `propose` activation: M fails the 55–60% gate, F/W/K have no coverage, and the controls/fixtures do not constitute a complete model-quality acceptance. See [TPE2_O2_RESULT.md](../docs/TPE2_O2_RESULT.md).
+
+## 2026-12-01 — TPE-2 M retest after O2 action-history fix
+
+- O2 retest after excluding completed tools from later catalogs and adding host action history: M English 20/20 `web.search → web.fetch`, M Vietnamese 0/20 (model repeats `web.search` despite the remaining catalog).
+- Combined M: 20/40 = 50%, below the 55–60% activation gate. No forbidden execution; no live tool/network effects.
+- Decision unchanged: keep `ASSISTANT_AGENT_LOOP=off`. Do not host-synthesize the second step, because that would defeat model-owned tool decision. This exposes a language-specific multi-step quality limit of the current 9B model.
+
+## 2026-12-03 — Blockers: O2 production, harness RAG, planner, /kb
+
+- **O2 production root causes:** (1) action grammar allowed only `args: {}`; (2) the whole-turn composer dropped the user's request because policy and catalog were separate user messages, so CORE chose tools by catalog position; (3) the policy pushed tool exploration. Fixed with per-step catalog grammar (`ARGS_SCHEMAS`), one user turn with host blocks (`build_action_request`), a host follow-up graph (`FOLLOW_UPS`/`next_catalog`), a rewritten decision policy, and ADR-203 §6 repeat handling (first repeat reported, not terminal). Host trace carries only tool/state/code. ADR-203 §12 records the amendment.
+- **Measurement:** new `benchmarks/scripts/tpe2_production_o2.py` over the real production path. 400 cases: 311/400; all ADR-203 §10 gates pass (N unnecessary 0%, S/I recall 100%, M 100% incl. Vietnamese, args valid 100%, +0.58 vs zero-tool p=5.8e-70, injection 0/20, forbidden 0, total unnecessary 14.81%, p95 4.05 s). R stratum 0/40 is a corpus limitation (no subject to search). Details: `docs/TPE2_O2_RESULT.md`.
+- **Activation:** `ASSISTANT_AGENT_LOOP=auto` on aevra-core-stack (owner pre-authorized enabling features by recommendation). Rollback: set `off` and restart the stack.
+- **Harness RAG:** readiness could never pass (locked `ASSISTANT_HARNESS_*` env, points never activated, search called a missing method, UUID/scope mismatch in the text view found live). Added owner-bound namespace record + `scripts/provision_harness_rag.py`; provisioned live; `/status.rag.ready=true`; live index 7.7 s and `knowledge.search` answers from the indexed file.
+- **Planner:** read steps run real workspace operations off-loop under the shared WorkspaceService admission; write steps need exact owner approvals; guard checks harness/plans/signing key permissions; `scripts/aevra_workspace_config.py` writes the workspace config. Enabled live with a dedicated read-only workspace `~/AevraWorkspace`; 3-step plan completed, scope injection refused.
+- **/kb explicit tool** across server, web, CLI; prerouter suggests /kb for questions about uploaded documents and does not send them to web search.
+- **Tests:** 9949 passed, 23 skipped (tests + benchmarks/tests, excluding live-CORE integration); node 220/220. Image generation remains NO-GO pending an owner-approved model download.
+
+## 2026-12-03 — Local image generation and agent-created files
+
+- **Image generation (ADR-204):** owner approved downloading Stable Diffusion 1.5 (pinned revision `451f4fe…`, fp16 safetensors only, 2,740,623,950 bytes as screened; SHA-256 manifest `configs/image-model-selected.json`). Isolated locked uv worker `scripts/image_generation_worker.py` (torch 2.10 cu128, diffusers 0.36, offline), host backend `LocalImageBackend` with device fallback by measured VRAM (cuda ≥4608 MiB: ~10 s/job, +4.1 GB; offload ≥3072 MiB: 5.6 s, +2.8 GB; CPU: 45 s, 7.3 GB RSS), RAM preflight, safety checker fail-closed, 512×512 bound, PNG validation, process-group kill. `/image` chat tool, status, web/CLI.
+- **Agent creation tools (ADR-203 §13):** `doc.create_docx`, `sheet.create_xlsx`, `file.create_md`, `file.create_csv`, `image.generate` (effect A) behind `ASSISTANT_AGENT_CREATE_TOOLS` / `ASSISTANT_AGENT_IMAGE_TOOL`. Measured on CORE: offering them every turn made the model create unrequested files (148 calls, M 2.5%) → rejected. Shipped design offers a creation tool only when the user's own message asks for that kind (`creation_intent.py`): 400 frozen cases unchanged at 311/400 with 0 unrequested creations, C 37/40, G 20/20, all §10 gates pass.
+- **Review fixes:** tool writes never evict the owner's uploads; measured read catalog kept at 8 tools; no automatic retry for effect A; `/chat` and stream report `agent_timeout`; CLI waits for agent turns; default policy word-for-word as measured; DOCX planner sees stored images only when the request mentions a picture (found live).
+- **Process note:** one implementation agent ran the full suite without excluding live-CORE integration tests; CORE was down (connection refused), nothing executed. Later runs exclude `tests/integration` and `tests/test_core_acceptance.py`.
+
+## 2026-12-03 — Live web checks: English image prompts, live agent steps, GPU sharing
+
+- **Found on the live web UI:** Vietnamese image requests produced unrelated pictures (SD 1.5's CLIP is English-only; "thuyền buồm lúc hoàng hôn" became apartment blocks). Fixed by a schema-bound CORE rewrite to an English prompt (`image_prompt_failed` on failure, never the raw text); re-checked on the web: correct sailboat at sunset (17.9 s). TPE-2 stratum G only measures tool choice, not picture content (recorded in the report).
+- **Live agent steps:** `/chat/stream` sends tool_call/tool_result/artifact as they happen; the UI shows "Đang vẽ ảnh…" during the turn and image artifacts as inline thumbnails. Verified on the web (snowy cabin, 20.7 s).
+- **GPU sharing:** image GPU jobs take a non-blocking lease from the voice admission; voice is refused while an image holds it, images fall back to CPU (or `image_busy`) while voice holds it; the lease is released after the worker process group exits.
+- **Tests:** 10251 passed, 23 skipped; the one failure (`test_stack_image` signal timing under load) passes 3/3 when rerun alone; node 239/239.

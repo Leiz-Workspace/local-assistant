@@ -1,5 +1,6 @@
-/** Conversation view: messages, tool cards, artifact chips, reasoning, statistics, actions and version navigation. */
-import { describe } from "../api.js";
+/** Conversation view: messages, tool cards, live agent steps, artifact chips and thumbnails, reasoning, statistics, actions and version navigation. */
+import { agentStepView, artifactContentUrl, thumbnailArtifacts } from "../agent.js";
+import { ERRORS, describe } from "../api.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
 import { settings } from "../settings.js";
@@ -43,6 +44,8 @@ function hostOf(url) {
 }
 
 const ARTIFACT_ICONS = { table: "table", image: "image", svg: "image" };
+// Thumbnail elements kept across re-renders so an image is fetched once per page, not on every render.
+const MAX_THUMBNAILS = 48;
 
 function stats(message) {
   const parts = [];
@@ -66,6 +69,8 @@ export function createChatView(handlers) {
   const reasoningOpen = createReasoningState();
   // Manual open/close choices on tool cards, by tool call id, kept across re-renders for this page only.
   const toolOpen = new Map();
+  // Message id + artifact id -> thumbnail button; oldest entries are dropped first.
+  const thumbnails = new Map();
   let streamingNodes = null;
   let pendingFocus = null;
   let pendingFrame = 0;
@@ -222,6 +227,46 @@ export function createChatView(handlers) {
         handlers.canOpen?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "open" }, "aria-label": `Mở ${artifact.name} bằng ứng dụng`, on: { click: (event) => handlers.onOpen?.(artifact, event.currentTarget) } }, icon("external"), h("span", { text: "Mở bằng ứng dụng" })) : null));
   }
 
+  /** One compact row per O2 step: what Aevra is doing now, then Đã xong or the Vietnamese failure text. */
+  function agentSteps(message) {
+    const steps = Array.isArray(message.agentSteps) ? message.agentSteps.filter(Boolean) : [];
+    if (!steps.length) return null;
+    return h("ol", { class: "agent-steps", "aria-label": "Các bước Aevra đã làm" }, steps.map((step) => {
+      const view = agentStepView(step, (code) => ERRORS[code]);
+      return h("li", { class: `tool-card agent-step tool-${view.tone}${view.running ? " running" : ""}`, dataset: { step: step.call_id }, role: view.running ? "status" : null },
+        icon(view.icon),
+        h("span", { class: "agent-step-text", text: view.text }));
+    }));
+  }
+
+  /**
+   * An inline thumbnail of a stored raster image, loaded from the same-origin artifact content route with
+   * the session cookie. The element is reused across re-renders; a click opens the preview pane.
+   */
+  function thumbnail(message, artifact) {
+    const key = `${message.id}:${artifact.id}`;
+    const kept = thumbnails.get(key);
+    // A thumbnail that failed to load is dropped so the next render tries again.
+    if (kept && kept.classList.contains("failed")) thumbnails.delete(key);
+    else if (kept) {
+      thumbnails.delete(key);
+      thumbnails.set(key, kept);
+      return kept;
+    }
+    const url = artifactContentUrl(artifact.id);
+    if (!url) return null;
+    // loading/decoding before src: Firefox decides lazy loading when src is set.
+    const image = h("img", { loading: "lazy", decoding: "async", referrerpolicy: "no-referrer", draggable: "false", alt: artifact.name, src: url });
+    const button = h("button", { type: "button", class: "artifact-thumb", title: `Xem trước ${artifact.name}`, "aria-label": `Xem trước ảnh ${artifact.name}`, "aria-controls": "preview-panel", dataset: { act: "thumbnail", thumb: artifact.id }, on: { click: (event) => handlers.onPreview?.(artifact, event.currentTarget) } }, image);
+    image.addEventListener("error", () => {
+      button.classList.add("failed");
+      image.replaceWith(h("span", { class: "thumb-error", text: "Không tải được ảnh xem trước." }));
+    }, { once: true });
+    thumbnails.set(key, button);
+    while (thumbnails.size > MAX_THUMBNAILS) thumbnails.delete(thumbnails.keys().next().value);
+    return button;
+  }
+
   function assistantMessage(nodes, message, busy, streaming) {
     const raw = rawViews.has(message.id) && !streaming;
     const editingThis = editing?.id === message.id && !streaming;
@@ -231,7 +276,9 @@ export function createChatView(handlers) {
     if (!raw && !editingThis) addCodeCopy(body, handlers.onCopy);
     const tools = Array.isArray(message.tools) ? message.tools.filter(Boolean) : [];
     const artifacts = Array.isArray(message.artifacts) ? message.artifacts.filter(Boolean) : [];
-    const toolRunning = tools.some((record) => record.state === "running");
+    const toolRunning = tools.some((record) => record.state === "running")
+      || (Array.isArray(message.agentSteps) && message.agentSteps.some((step) => step?.state === "running"));
+    const images = thumbnailArtifacts(artifacts);
     const notices = [];
     if (streaming && !message.content && !message.reasoning && !toolRunning) notices.push(h("p", { class: "pending", text: message.waiting || "Aevra đang xử lý…" }));
     if (message.status === "stopped") notices.push(h("div", { class: "message-note" }, h("p", { class: "note", text: "Đã dừng theo yêu cầu." }), retryButton(message, busy)));
@@ -243,7 +290,9 @@ export function createChatView(handlers) {
     const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },
       speaker("Aevra"),
       tools.length ? h("div", { class: "tool-cards" }, tools.map(toolCard)) : null,
+      agentSteps(message),
       artifacts.length ? h("div", { class: "artifact-chips", role: "group", "aria-label": "Tệp Aevra đã tạo" }, artifacts.map(artifactChip)) : null,
+      images.length ? h("div", { class: "artifact-thumbs", role: "group", "aria-label": "Ảnh Aevra đã tạo" }, images.map((artifact) => thumbnail(message, artifact))) : null,
       reasoningBlock(message, streaming),
       body,
       notices,
