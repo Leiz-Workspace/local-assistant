@@ -10,7 +10,9 @@ kinds and sizes only, never the request, the plan or the content.
 
 import asyncio
 import logging
+import re
 import tempfile
+import unicodedata
 from uuid import UUID
 
 import httpx
@@ -109,6 +111,18 @@ def request_text(call):
     content = call.messages[-1]["content"] if call.messages else ""
     rest = content.split("\n", 1)[1].strip() if "\n" in content else ""
     return (call.argument + ("\n" + rest if rest else "")).strip()
+
+
+IMAGE_WORDS = re.compile(
+    r"(?<![^\W_])(?:ảnh(?! hưởng)|hình|minh họa|tranh(?! luận| chấp| cãi)|logo|"
+    r"image|images|picture|pictures|photo|photos|illustration|figure|diagram)(?![^\W_])",
+    re.IGNORECASE,
+)
+
+
+def mentions_image(text):
+    """Say whether a document request asks to include a picture."""
+    return bool(IMAGE_WORDS.search(unicodedata.normalize("NFC", text or "")))
 
 
 def image_listing(store, owner):
@@ -342,7 +356,13 @@ async def create_document(tools, owner, call, run_id):
     store = getattr(tools.app.state, "artifact_store", None)
     if store is None or not office_create.ready(kind):
         raise CreationFailure("create_unavailable")
-    images = image_listing(store, owner) if kind == "docx" else []
+    # Offer stored images only when the request asks for a picture: otherwise the planner may
+    # decorate an unrelated document (a leave request) with the owner's latest image.
+    images = (
+        image_listing(store, owner)
+        if kind == "docx" and mentions_image(request_text(call))
+        else []
+    )
     decoded, plan = await write_plan(tools, owner, call, kind, images)
     blobs = []
     if kind == "docx":

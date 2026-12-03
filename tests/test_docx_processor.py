@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from process_probe import reap_survivors, watch_teardown
 from docx import Document
+from lxml import etree
 
 from src.application.services.docx_contract import (
     DOCX_VERSION,
@@ -25,6 +26,7 @@ from src.infrastructure.docx_processor import process_docx
 
 logger = logging.getLogger(__name__)
 GOLDEN = Path(__file__).parent / "fixtures/docx/styled-table.docx"
+S = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 def process_bytes(data, operation="read", plan=None):
@@ -114,6 +116,29 @@ def test_rewrite_preserves_format_and_untouched_parts():
                 assert before.read(name) == after.read(name), name
     assert process_bytes(result)["paragraphs"][1]["runs"][0]["text"] == edits[0]["text"]
     assert GOLDEN.read_bytes() == data
+
+
+def test_tracked_rewrite_emits_reviewable_insert_and_delete_revisions():
+    """Tracked mode keeps the old text and adds an Aevra-authored replacement revision."""
+    data = GOLDEN.read_bytes()
+    plan = plan_for(
+        data,
+        [{"paragraph_id": 2, "run_index": 1, "text": "Đã sửa"}],
+    )
+    plan["tracked_changes"] = True
+    result = process_bytes(data, "rewrite", plan)
+    with zipfile.ZipFile(io.BytesIO(result)) as package:
+        xml = package.read("word/document.xml")
+    root = etree.fromstring(xml)
+    paragraph = root.findall(".//" + S + "p")[1]
+    inserted = paragraph.find(S + "ins")
+    deleted = paragraph.find(S + "del")
+    assert inserted is not None and deleted is not None
+    assert inserted.get(S + "author") == "Aevra"
+    assert deleted.get(S + "author") == "Aevra"
+    assert "Đã sửa" in "".join(inserted.itertext())
+    assert "Alpha" in "".join(deleted.itertext())
+    assert process_bytes(result)["paragraphs"][1]["text"].startswith("Đã sửa")
 
 
 def test_trusted_output_opens_in_libreoffice(tmp_path):

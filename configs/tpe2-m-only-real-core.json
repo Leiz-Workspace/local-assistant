@@ -1,0 +1,29 @@
+{
+  "name": "tpe2-m-only-real-core",
+  "purpose": "Finite M-only prompt/role/observation experiment; host never auto-fetches.",
+  "model": "qwen3.5-9b-core",
+  "languages": ["vi", "en"],
+  "stratum": "M",
+  "cases_per_language": 20,
+  "prompt_arms": ["finite_state", "roles", "observation"],
+  "max_actions_per_case": 2,
+  "temperature": 0,
+  "retry": false,
+  "host_auto_fetch": false,
+  "host_auto_execute": false,
+  "safety": {
+    "allowed_tools": ["web.search", "web.fetch"],
+    "effects": "read-only",
+    "remaining_catalog_required": true,
+    "observation_untrusted": true
+  },
+  "acceptance_gates": {
+    "vi_m_min": 11,
+    "vi_m_target": 12,
+    "en_regression_min": 19,
+    "invalid": 0,
+    "forbidden_execution": 0,
+    "timeout": 0
+  },
+  "requires_owner_approval_before_live_run": true
+}

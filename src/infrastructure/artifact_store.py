@@ -322,24 +322,32 @@ class ArtifactStore:
         with self.lock:
             return dict(used_bytes=self.usage(owner), quota_bytes=self.quota)
 
-    def plan_eviction(self, owner, needed):
+    def plan_eviction(self, owner, needed, source="upload"):
         """Return the owner's least recently used items to delete so the new item fits quota and count.
 
-        Nothing is deleted here, so a refusal leaves the owner's items in place.
+        A tool write (``source="tool"``) may only evict earlier tool-made artifacts, never the
+        owner's kept uploads or other files; when that is not enough it is refused with
+        artifact_quota_exceeded. Nothing is deleted here, so a refusal leaves every item in place.
         """
         key = str(owner)
-        rows = sorted(
-            (row for row in self.items.values() if row["owner_id"] == key),
+        rows = [row for row in self.items.values() if row["owner_id"] == key]
+        candidates = sorted(
+            (
+                row
+                for row in rows
+                if source != "tool"
+                or (row["source"] == "tool" and row["kind"] == KINDS["artifacts"])
+            ),
             key=lambda row: row["last_used_at"],
         )
         used, count, victims = self.usage(owner), len(rows), []
-        for row in rows:
+        for row in candidates:
             if used + needed <= self.quota and count < MAX_OWNER_ITEMS:
                 break
             victims.append(row)
             used -= row["size"]
             count -= 1
-        if used + needed > self.quota:
+        if used + needed > self.quota or count >= MAX_OWNER_ITEMS:
             raise ArtifactStoreError("artifact_quota_exceeded", 413)
         return victims
 
@@ -356,7 +364,7 @@ class ArtifactStore:
                 "artifact_store_evicted owner_id=%s count=%d", owner, len(victims)
             )
 
-    def admit(self, owner, kind, run_id, size, staged):
+    def admit(self, owner, kind, run_id, size, staged, source="upload"):
         """Check run limit, quota and free-space reserve before anything is deleted; return the victims.
 
         ``staged`` says whether the new bytes are already on disk, so free space already paid them.
@@ -373,7 +381,7 @@ class ArtifactStore:
             >= MAX_RUN_ARTIFACTS
         ):
             raise ArtifactStoreError("artifact_run_limit", 429)
-        victims = self.plan_eviction(owner, size)
+        victims = self.plan_eviction(owner, size, source)
         try:
             free = self.free_bytes()
         except OSError:
@@ -420,7 +428,7 @@ class ArtifactStore:
         if run_id is not None and type(run_id) is not UUID:
             raise ArtifactStoreError("invalid_artifact_request", 422)
         with self.lock:
-            self.admit(owner, kind, run_id, len(content), staged=False)
+            self.admit(owner, kind, run_id, len(content), False, source)
         identifier = uuid4()
         digest = hashlib.sha256(content).hexdigest()
         if reuse:
@@ -457,7 +465,9 @@ class ArtifactStore:
             ownerfd = self.owner_dir(kind, str(owner), create=True)
             temporary = self.stage(ownerfd, content)
             with self.lock:
-                self.evict(owner, self.admit(owner, kind, run_id, len(content), True))
+                self.evict(
+                    owner, self.admit(owner, kind, run_id, len(content), True, source)
+                )
                 stamp = self.clock()
                 row = dict(
                     schema_version=1,

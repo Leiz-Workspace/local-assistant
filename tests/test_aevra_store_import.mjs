@@ -155,3 +155,29 @@ test("an invalid file is rejected before anything is written", async () => {
   await assert.rejects(store.importConversations(bad), /invalid_import/);
   assert.deepEqual(snapshot(), before);
 });
+
+test("imported agent steps keep only closed fields and a running step comes back cancelled", async () => {
+  const data = file("steps");
+  data.conversations[0].messages[1].agentSteps = [
+    { call_id: "0", tool: "web.search", state: "completed", effect: "R", code: null, text: "observation" },
+    { call_id: "1", tool: "image.generate", state: "running", effect: "A" },
+    { call_id: "2", tool: "<b>", state: "completed" },
+  ];
+  // A user message never keeps agent steps.
+  data.conversations[0].messages[0].agentSteps = [{ call_id: "0", tool: "calc", state: "completed" }];
+  assert.equal(await store.importConversations(data), 1);
+  const stored = [...committed.messages.values()].filter((message) => message.content === "ok" && message.agentSteps);
+  const steps = stored.at(-1).agentSteps;
+  assert.deepEqual(steps, [
+    { call_id: "0", tool: "web.search", state: "completed", code: null, truncated: false, effect: "R" },
+    { call_id: "1", tool: "image.generate", effect: "A", state: "cancelled", code: "tool_cancelled" },
+  ]);
+  const user = [...committed.messages.values()].filter((message) => message.role === "user" && message.content === "hi").at(-1);
+  assert.equal(user.agentSteps, undefined);
+});
+
+test("an import with too many agent steps on one message is rejected", async () => {
+  const data = file("many");
+  data.conversations[0].messages[1].agentSteps = Array.from({ length: 13 }, (_, index) => ({ call_id: String(index), tool: "calc", state: "completed" }));
+  await assert.rejects(store.importConversations(data), /invalid_import/);
+});
