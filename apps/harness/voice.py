@@ -95,6 +95,50 @@ def credential_valid(actor):
         return False
 
 
+class HarnessGPUAdmission(GPUAdmission):
+    """Voice residency admission that also lends one short non-blocking GPU lease to image jobs.
+
+    Voice and the local image worker share one GPU. While an image job holds the lease, voice
+    Prepare is refused with the existing AdmissionBusy (voice_gpu_busy); while voice is resident,
+    running inference or quarantined, no image lease is lent and the image job uses the CPU.
+    Without an image lease every voice decision is exactly the parent's.
+    """
+
+    def __init__(self):
+        """Start idle with no image lease outstanding."""
+        super().__init__()
+        self.image_lease = None
+
+    def acquire(self):
+        """Refuse voice residency while an image GPU job holds the lease, else defer to the parent."""
+        if self.image_lease is not None:
+            LOGGER.warning("gpu_residency_denied reason=image_job")
+            raise AdmissionBusy("gpu_busy")
+        return super().acquire()
+
+    def try_image_lease(self):
+        """Lend the GPU to one image job without waiting; None when voice holds or may hold it."""
+        if (
+            self.poisoned
+            or self.residency is not None
+            or self.calls
+            or self.image_lease is not None
+        ):
+            LOGGER.info("gpu_image_lease_denied")
+            return None
+        self.image_lease = object()
+        LOGGER.info("gpu_image_lease_acquired")
+        return self.image_lease
+
+    def release_image_lease(self, lease):
+        """Return the exact image lease; a stale or foreign token changes nothing."""
+        if lease is None or lease is not self.image_lease:
+            LOGGER.warning("gpu_image_lease_release_mismatch")
+            return
+        self.image_lease = None
+        LOGGER.info("gpu_image_lease_released")
+
+
 class HarnessVoice:
     """Own the product manifest, a residency-only GPU lease and one voice session for the harness."""
 
@@ -103,8 +147,9 @@ class HarnessVoice:
         self.manifest_path = manifest
         self.runtime_factory = runtime_factory or native_runtime
         self.settings = self.watcher = None
-        # Residency lease only: chat inference paths are never bound to this coordinator.
-        self.admission = GPUAdmission()
+        # Residency lease only: chat inference paths are never bound to this coordinator. The
+        # image backend borrows it as its GPU coordinator (ADR-204).
+        self.admission = HarnessGPUAdmission()
         self.service = VoiceSession(
             self.build_runtime,
             self.admission,

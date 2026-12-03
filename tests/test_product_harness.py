@@ -1824,7 +1824,7 @@ def test_planning_capability_is_authenticated_and_not_wired(product_client):
     assert status.status_code == 200
     assert status.json() == {
         "enabled": False,
-        "reason": "not_wired",
+        "reason": "planning_disabled",
         "start": False,
         "resume": False,
         "status": False,
@@ -1833,6 +1833,9 @@ def test_planning_capability_is_authenticated_and_not_wired(product_client):
         "max_subagents": 3,
         "approval_required_for_writes": True,
     }
+    product_status = client.get(PREFIX + "/status", headers=bearer(settings))
+    assert product_status.status_code == 200
+    assert product_status.json()["planning"] == status.json()
     identifier = str(uuid4())
     for method, path in (
         ("post", PREFIX + "/plans"),
@@ -1843,7 +1846,29 @@ def test_planning_capability_is_authenticated_and_not_wired(product_client):
         if method == "get":
             response = client.get(path, headers=bearer(settings))
         else:
-            response = client.post(path, headers=bearer(settings), json={})
+            body = (
+                {
+                    "workspace_id": str(uuid4()),
+                    "plan": {
+                        "version": 1,
+                        "steps": [{"id": "one", "tool": "echo", "arguments": {}}],
+                    },
+                }
+                if path.endswith("/plans")
+                else {
+                    "workspace_id": str(uuid4()),
+                    "plan": {
+                        "version": 1,
+                        "steps": [{"id": "one", "tool": "echo", "arguments": {}}],
+                    },
+                    "checkpoint": {
+                        "run_id": identifier,
+                        "revision": 1,
+                        "sha256": "0" * 64,
+                    },
+                }
+            )
+            response = client.post(path, headers=bearer(settings), json=body)
         assert response.status_code == 503
         assert response.json() == {"detail": {"code": "plan_not_wired"}}
     assert inference.calls == []
@@ -1892,3 +1917,234 @@ def test_capabilities_panel_uses_the_status_reasons():
     assert 'serviceReason("mcp", status.mcp)' in panels
     assert 'serviceReason("memory", status.memory)' in panels
     assert 'capability("MCP", false' not in panels
+
+
+PLAN_WORKSPACE = UUID("8d1c1e2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b")
+
+
+def planning_app(tmp_path, owner, history, *, workspaces=1):
+    """Compose the harness over a base lifespan that supplies a real read-only workspace."""
+    from contextlib import asynccontextmanager
+
+    from src.application.services.workspace_policy import WorkspaceSpec
+    from src.infrastructure.readonly_workspace import WorkspaceCatalog
+
+    root = tmp_path / "repo"
+    if not root.exists():
+        root.mkdir()
+        (root / "main.py").write_text("class Cedar:\n    pass\n")
+        (root / ".env").write_text("HIDDEN-CANARY")
+    spec = WorkspaceSpec(owner, PLAN_WORKSPACE, str(root), "demo")
+    catalog = WorkspaceCatalog([spec][:workspaces]) if workspaces is not None else None
+
+    @asynccontextmanager
+    async def base_lifespan(app):
+        app.state.workspace_service = (
+            WorkspaceService(catalog) if catalog is not None else None
+        )
+        try:
+            yield
+        finally:
+            if app.state.workspace_service is not None:
+                await app.state.workspace_service.shutdown()
+            app.state.workspace_service = None
+
+    assets = tmp_path / "assets"
+    if not assets.exists():
+        fixture_assets(tmp_path)
+    app = compose(
+        FastAPI(lifespan=base_lifespan),
+        inference=FixtureInference(),
+        asset_root=assets,
+        history_dir=history,
+    )
+    return app, spec
+
+
+def planning_client(app):
+    return TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    )
+
+
+def plan_body(workspace, **extra):
+    return {
+        "workspace_id": str(workspace),
+        "plan": {
+            "version": 1,
+            "steps": [
+                {"id": "list", "tool": "workspace.inventory", "arguments": {}},
+                {
+                    "id": "read",
+                    "tool": "workspace.read",
+                    "arguments": {"path": "main.py"},
+                },
+            ],
+        },
+        **extra,
+    }
+
+
+def test_enabled_planning_runs_real_reads_and_recovers_after_restart(
+    auth_settings, tmp_path, monkeypatch
+):
+    """Planning is enabled only with managers, runs read steps, and status survives a restart."""
+    monkeypatch.setenv("ASSISTANT_PLANNING_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_APPROVAL_ENABLED", "1")
+    history = str(tmp_path / "history")
+    owner = auth_settings["principals"][0]
+    app, spec = planning_app(tmp_path, owner, history)
+    with planning_client(app) as client:
+        managers = app.state.plan_managers
+        assert set(managers) == {(spec.owner_id, spec.workspace_id)}
+        # The harness approval store is wired into every manager.
+        assert app.state.approval_store is not None
+        assert all(m.approval is app.state.approval_store for m in managers.values())
+        capability = client.get(PREFIX + "/plans/status", headers=bearer(auth_settings))
+        assert capability.json()["enabled"] is True
+        assert capability.json()["reason"] == "enabled"
+        status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+        assert status["planning"] == capability.json()
+        response = client.post(
+            PREFIX + "/plans",
+            headers=bearer(auth_settings),
+            json=plan_body(spec.workspace_id),
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == "complete"
+        assert [row["step_id"] for row in body["outputs"]] == ["list", "read"]
+        assert all(row["content_trust"] == "untrusted" for row in body["outputs"])
+        assert body["outputs"][1]["result"]["lines"][0]["line_text"] == "class Cedar:"
+        assert "HIDDEN-CANARY" not in response.text
+        run_id = body["run_id"]
+        assert body["checkpoint"]["run_id"] == run_id
+        # Approvals may only name write steps; the harness catalogue has none.
+        refused = client.post(
+            PREFIX + "/plans",
+            headers=bearer(auth_settings),
+            json=plan_body(spec.workspace_id, approvals={"list": str(uuid4())}),
+        )
+        assert refused.status_code == 422
+        assert refused.json() == {"detail": {"code": "invalid_approvals"}}
+        review = client.post(
+            PREFIX + "/plans/approvals",
+            headers=bearer(auth_settings),
+            json={**plan_body(spec.workspace_id), "step_id": "list"},
+        )
+        assert review.status_code == 422
+        assert review.json() == {"detail": {"code": "not_write_step"}}
+        # Scope fields inside plan arguments are rejected before any checkpoint.
+        scoped = plan_body(spec.workspace_id)
+        scoped["plan"]["steps"][0]["arguments"] = {"root": "/"}
+        response = client.post(
+            PREFIX + "/plans", headers=bearer(auth_settings), json=scoped
+        )
+        assert response.status_code == 422
+        assert response.json() == {"detail": {"code": "invalid_plan"}}
+        # Another owner has no manager and cannot probe the run.
+        other = client.get(
+            PREFIX + f"/plans/{run_id}/status", headers=bearer(auth_settings, 1)
+        )
+        assert other.status_code == 503
+        assert other.json() == {"detail": {"code": "plan_not_wired"}}
+        foreign = client.post(
+            PREFIX + "/plans",
+            headers=bearer(auth_settings, 1),
+            json=plan_body(spec.workspace_id),
+        )
+        assert foreign.status_code == 503
+    assert app.state.plan_managers == {}
+
+    restarted, _ = planning_app(tmp_path, owner, history)
+    with planning_client(restarted) as client:
+        recovered = client.get(
+            PREFIX + f"/plans/{run_id}/status", headers=bearer(auth_settings)
+        )
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json() == {
+            "run_id": run_id,
+            "status": "complete",
+            "completed_steps": 2,
+            "total_steps": 2,
+            "attempts": 2,
+            "checkpoint": body["checkpoint"],
+        }
+        missing = client.get(
+            PREFIX + f"/plans/{uuid4()}/status", headers=bearer(auth_settings)
+        )
+        assert missing.status_code == 404
+        assert missing.json() == {"detail": {"code": "not_found"}}
+
+
+def test_planning_managers_have_no_approval_without_the_flag(
+    auth_settings, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ASSISTANT_PLANNING_ENABLED", "1")
+    monkeypatch.delenv("ASSISTANT_APPROVAL_ENABLED", raising=False)
+    app, _ = planning_app(
+        tmp_path, auth_settings["principals"][0], str(tmp_path / "history")
+    )
+    with planning_client(app):
+        assert app.state.approval_store is None
+        assert app.state.plan_managers
+        assert all(m.approval is None for m in app.state.plan_managers.values())
+
+
+@pytest.mark.parametrize(
+    ("planning", "history", "workspaces", "reason"),
+    [
+        ("0", True, 1, "planning_disabled"),
+        ("1", False, 1, "checkpoint_unavailable"),
+        ("1", True, None, "workspace_unavailable"),
+        ("1", True, 0, "workspace_unavailable"),
+    ],
+)
+def test_planning_reports_disabled_without_managers(
+    auth_settings, tmp_path, monkeypatch, planning, history, workspaces, reason
+):
+    monkeypatch.setenv("ASSISTANT_PLANNING_ENABLED", planning)
+    app, spec = planning_app(
+        tmp_path,
+        auth_settings["principals"][0],
+        str(tmp_path / "history") if history else None,
+        workspaces=workspaces,
+    )
+    with planning_client(app) as client:
+        assert app.state.plan_managers == {}
+        capability = client.get(PREFIX + "/plans/status", headers=bearer(auth_settings))
+        assert capability.json()["enabled"] is False
+        assert capability.json()["reason"] == reason
+        status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+        assert status["planning"] == capability.json()
+        response = client.post(
+            PREFIX + "/plans",
+            headers=bearer(auth_settings),
+            json=plan_body(spec.workspace_id),
+        )
+        assert response.status_code == 503
+        assert response.json() == {"detail": {"code": "plan_not_wired"}}
+    if history and workspaces == 0:
+        # An empty catalogue leaves no checkpoint store open and writes no plan state.
+        plans = tmp_path / "history" / "plans"
+        assert not plans.exists() or not any(plans.glob("*.json"))
+
+
+def test_status_reports_bounded_rag_readiness(product_client):
+    """/status exposes RAG readiness codes so the owner sees why search is off."""
+    from types import SimpleNamespace
+
+    client, _, settings, _ = product_client
+    rag = client.get(PREFIX + "/status", headers=bearer(settings)).json()["rag"]
+    assert rag["ready"] is False and rag["search"] is False
+    assert isinstance(rag["reasons"], list) and rag["reasons"]
+    previous = getattr(client.app.state, "rag_readiness", None)
+    client.app.state.rag_readiness = SimpleNamespace(
+        ready=False, reasons=tuple(f"r{index}" for index in range(40))
+    )
+    try:
+        rag = client.get(PREFIX + "/status", headers=bearer(settings)).json()["rag"]
+        assert rag["ready"] is False
+        assert rag["reasons"] == [f"r{index}" for index in range(16)]
+    finally:
+        client.app.state.rag_readiness = previous

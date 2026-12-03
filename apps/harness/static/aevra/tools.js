@@ -1,7 +1,7 @@
 /** Phase 1 chat tools in the web UI: catalog, slash entries, frame normalization, card text and preview data (no DOM, unit-tested in Node). */
 
 // Same names as chat_tools.TOOLS on the server, in menu order.
-export const TOOL_NAMES = Object.freeze(["search", "fetch", "time", "calc", "read", "docx", "xlsx", "md", "csv", "convert", "edit-docx"]);
+export const TOOL_NAMES = Object.freeze(["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx", "image"]);
 export const MAX_TOOLS_PER_MESSAGE = 4;
 export const MAX_ARTIFACTS_PER_MESSAGE = 8;
 const MAX_TEXT = 500;
@@ -21,12 +21,14 @@ export const TOOL_CATALOG = Object.freeze([
   { name: "time", effect: "R", icon: "clock", usage: "/time [múi giờ]", title: "Ngày giờ máy chủ", description: "Ngày giờ của máy chủ, mặc định Asia/Ho_Chi_Minh" },
   { name: "calc", effect: "R", icon: "calc", usage: "/calc <biểu thức>", title: "Tính toán", description: "Bộ tính an toàn: số, phép toán, hàm math" },
   { name: "read", effect: "R", icon: "file", usage: "/read [tệp] [N | N-M]", title: "Đọc tệp", description: "Đọc tệp đã tải lên hoặc artifact theo trang, slide, trang tính" },
+  { name: "kb", effect: "R", icon: "search", usage: "/kb <câu hỏi>", title: "Tra tài liệu đã index", description: "Tìm ngữ nghĩa trong tệp đã tải lên và index (RAG), trả đoạn trích [K1]" },
   { name: "docx", effect: "A", icon: "file", usage: "/docx <yêu cầu>", title: "Tạo tệp Word", description: "Tạo tài liệu Word (DOCX) mới" },
   { name: "xlsx", effect: "A", icon: "table", usage: "/xlsx <yêu cầu>", title: "Tạo bảng tính Excel", description: "Tạo bảng tính (XLSX) mới, công thức theo danh sách cho phép" },
   { name: "md", effect: "A", icon: "file", usage: "/md <yêu cầu>", title: "Tạo tệp Markdown", description: "Tạo tệp Markdown mới" },
   { name: "csv", effect: "A", icon: "table", usage: "/csv <yêu cầu>", title: "Tạo tệp CSV", description: "Tạo tệp CSV mới (UTF-8)" },
   { name: "convert", effect: "A", icon: "refresh", usage: "/convert <tệp> <pdf|docx|xlsx|csv>", title: "Chuyển định dạng", description: "Chuyển tệp bằng LibreOffice ra bản mới; tệp gốc giữ nguyên" },
   { name: "edit-docx", effect: "A", icon: "edit", usage: "/edit-docx [tệp] <yêu cầu>", title: "Sửa tệp Word", description: "Sửa chữ trong DOCX ra bản mới; bản gốc giữ nguyên" },
+  { name: "image", effect: "A", icon: "image", usage: "/image <mô tả>", title: "Tạo ảnh", description: "Tạo một ảnh PNG bằng Stable Diffusion 1.5 chạy trên máy chủ" },
 ]);
 
 export function toolSpec(name) {
@@ -218,6 +220,26 @@ export function toolSummary(record) {
         if (Number.isInteger(result.first) && Number.isInteger(result.last)) rows.push(["Phạm vi", `${unit} ${result.first}–${result.last}${Number.isInteger(result.total) ? ` / ${result.total}` : ""}`]);
       }
       break;
+    case "kb":
+      if (Number.isInteger(result.count)) summary = result.count ? plural(result.count, "đoạn trích") : "Không có đoạn trích phù hợp";
+      if (text(result.query)) rows.push(["Truy vấn", text(result.query)]);
+      // Indexed files have no URL: each cited excerpt is a plain row, never a link.
+      for (const source of (Array.isArray(result.sources) ? result.sources : []).slice(0, MAX_LIST)) {
+        const id = text(source?.id);
+        const name = text(source?.name) || text(source?.file_id);
+        if (!id || !name) continue;
+        const score = typeof source.score === "number" && Number.isFinite(source.score) ? ` (điểm ${source.score.toFixed(2)})` : "";
+        rows.push([`[${id}]`, `${name}${score}`]);
+      }
+      break;
+    case "image": {
+      if (text(result.name)) summary = text(result.name);
+      if (Number.isInteger(result.width) && Number.isInteger(result.height)) rows.push(["Kích thước", `${result.width}×${result.height} px`]);
+      if (Number.isInteger(result.steps)) rows.push(["Số bước", String(result.steps)]);
+      if (Number.isInteger(result.seed)) rows.push(["Seed", String(result.seed)]);
+      if (text(result.device)) rows.push(["Thiết bị", text(result.device)]);
+      break;
+    }
     default:
       if (text(result.name)) summary = text(result.name);
       for (const [key, label] of [["blocks", "Khối"], ["tables", "Bảng"], ["images", "Ảnh"], ["sheets", "Trang tính"], ["formulas", "Công thức"], ["charts", "Biểu đồ"], ["rows", "Dòng"], ["columns", "Cột"], ["pages", "Trang"], ["paragraphs", "Đoạn đã sửa"], ["run_edits", "Lượt sửa run"]]) {

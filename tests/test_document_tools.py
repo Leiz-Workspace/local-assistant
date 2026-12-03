@@ -259,7 +259,9 @@ async def test_docx_places_only_offered_images(store):
     with stream:
         assert len(Document(io.BytesIO(stream.read())).inline_shapes) == 1
     foreign = dict(plan, blocks=[{"type": "image", "artifact_id": str(uuid4())}])
-    outcome = await run_turn(tools_for(store, Planner(foreign)), "/docx x", owner=owner)
+    outcome = await run_turn(
+        tools_for(store, Planner(foreign)), "/docx chèn ảnh", owner=owner
+    )
     assert outcome.code == "create_image_not_found" and outcome.status == 404
 
 
@@ -592,3 +594,21 @@ async def test_storing_the_output_runs_off_the_event_loop(store, monkeypatch):
     )
     assert row["size"] == 7
     assert threads and threads[0] != loop_thread
+
+
+@pytest.mark.asyncio
+async def test_docx_without_image_wording_offers_no_images(store):
+    """A request that does not ask for a picture plans without the owner's stored images."""
+    owner = uuid4()
+    picture = io.BytesIO()
+    Image.new("RGB", (30, 30), (0, 90, 200)).save(picture, format="PNG")
+    store.put(owner, picture.getvalue(), name="latest.png", tool="test.tool")
+    planner = Planner(DOCUMENT_PLAN)
+    outcome = await run_turn(
+        tools_for(store, planner), "/docx đơn xin nghỉ phép", owner=owner
+    )
+    assert outcome.state == "done"
+    assert planner.calls[0]["schema"] == response_schema("docx", allow_images=False)
+    assert (
+        "No stored images are available" in planner.calls[0]["messages"][-1]["content"]
+    )

@@ -135,3 +135,31 @@ def test_generation_api_unavailable_without_backend_and_no_job_retained(product_
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "generation_capability_unavailable"
     assert client.get("/api/v1/harness/generations", headers=headers).json() == []
+
+
+@pytest.mark.asyncio
+async def test_image_job_runs_under_the_backends_whole_job_bound(monkeypatch):
+    """The job manager bounds a local image job by the 930 s total, not the 900 s worker bound."""
+    from apps.harness import generation
+    from src.infrastructure.image_generation import TOTAL_SECONDS, LocalImageBackend
+
+    bounds = []
+    real_timeout = asyncio.timeout
+
+    def recording_timeout(delay):
+        bounds.append(delay)
+        return real_timeout(delay)
+
+    class BoundBackend(FixtureBackend):
+        timeout_seconds = LocalImageBackend.timeout_seconds
+
+    monkeypatch.setattr(generation.asyncio, "timeout", recording_timeout)
+    owner = uuid4()
+    jobs = GenerationJobs(asyncio.Lock(), backends={"image": BoundBackend()})
+    identifier = UUID(
+        jobs.start(owner, GenerationRequest(kind="image", prompt="fixture"))["id"]
+    )
+    await jobs.tasks[identifier]
+    assert jobs.get(owner, identifier)["state"] == "succeeded"
+    assert TOTAL_SECONDS == 930 and bounds[-1] == TOTAL_SECONDS
+    await jobs.close()

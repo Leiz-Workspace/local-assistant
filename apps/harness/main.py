@@ -3,7 +3,6 @@
 import logging
 import os
 from contextlib import asynccontextmanager
-from uuid import UUID
 
 from fastapi import APIRouter, FastAPI, Request, HTTPException
 from fastapi.exception_handlers import http_exception_handler
@@ -28,8 +27,13 @@ from src.application.services.harness_memory import HarnessMemoryStore, MemoryEr
 from src.application.services.harness_index import (
     HarnessIndexError,
     HarnessIndexService,
+    HarnessRetrievalService,
 )
 from src.application.services.approvals import ApprovalStore
+from src.application.services.phase5_planning import PlanManager
+from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
+from src.infrastructure.image_generation import create_image_backend
+from src.infrastructure.rag_deployment import create_harness_rag
 
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
@@ -96,6 +100,13 @@ def compose(
             )
             product, jobs, voice_started = None, None, False
             artifacts = skills = tools = None
+            plan_store = None
+            plan_managers = {}
+            app.state.plan_managers = {}
+            app.state.planning_reason = "not_wired"
+            app.state.rag_deployment = None
+            app.state.image_backend = None
+            app.state.image_readiness = None
             try:
                 artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
@@ -107,7 +118,62 @@ def compose(
                     and getattr(app.state, "workspace_service", None) is not None
                     else None
                 )
+                # Phase 5 is explicitly opt-in and remains disabled when either trusted prerequisite is absent.
+                workspace = getattr(app.state, "workspace_service", None)
+                planning_enabled = (
+                    os.environ.get("ASSISTANT_PLANNING_ENABLED", "0") == "1"
+                )
+                if not planning_enabled:
+                    app.state.planning_reason = "planning_disabled"
+                elif history_dir is None:
+                    app.state.planning_reason = "checkpoint_unavailable"
+                elif workspace is None:
+                    app.state.planning_reason = "workspace_unavailable"
+                else:
+                    try:
+                        plan_store = PlanCheckpointStore(
+                            os.path.join(history_dir, "plans")
+                        )
+                        # Write steps need the process-local approval store; without it they are refused.
+                        plan_managers = {
+                            (spec.owner_id, spec.workspace_id): PlanManager(
+                                spec.owner_id,
+                                spec.workspace_id,
+                                store=plan_store,
+                                catalog=workspace.catalog,
+                                approval=app.state.approval_store,
+                                admission=getattr(workspace, "admission", None),
+                            )
+                            for spec in workspace.catalog.specifications
+                        }
+                        if plan_managers:
+                            app.state.plan_managers = plan_managers
+                            app.state.planning_reason = "enabled"
+                        else:
+                            plan_store.close()
+                            plan_store = None
+                            app.state.planning_reason = "workspace_unavailable"
+                        LOGGER.info(
+                            "product_plan_managers count=%d approval=%s",
+                            len(plan_managers),
+                            app.state.approval_store is not None,
+                        )
+                    except (CheckpointError, OSError, TypeError, ValueError):
+                        LOGGER.error(
+                            "product_plan_disabled reason=checkpoint_unavailable"
+                        )
+                        app.state.planning_reason = "checkpoint_unavailable"
                 ingestion = getattr(app.state, "ingestion_service", None)
+                rag_deployment, readiness = create_harness_rag(artifacts, history_dir)
+                app.state.rag_deployment = rag_deployment
+                if rag_deployment is not None:
+                    ingestion = rag_deployment
+                app.state.rag_readiness = readiness
+                LOGGER.info(
+                    "harness_rag_readiness ready=%s reasons=%s",
+                    readiness.ready,
+                    ",".join(readiness.reasons) or "ready",
+                )
                 app.state.index_service = (
                     HarnessIndexService(
                         artifacts,
@@ -115,15 +181,15 @@ def compose(
                         selection=getattr(ingestion, "selection", None),
                         encoder=getattr(ingestion, "encoder", None),
                         vectors=getattr(ingestion, "vectors", None),
-                        namespace_id=UUID(os.environ["ASSISTANT_HARNESS_NAMESPACE_ID"])
-                        if os.environ.get("ASSISTANT_HARNESS_NAMESPACE_ID")
-                        else getattr(
-                            getattr(getattr(ingestion, "files", None), "storage", None),
-                            "namespace_id",
-                            UUID(int=0),
-                        ),
+                        namespace_id=readiness.namespace_id,
                     )
-                    if history_dir is not None
+                    if readiness.ready
+                    else None
+                )
+                app.state.retrieval_service = (
+                    HarnessRetrievalService(app.state.index_service)
+                    if app.state.index_service is not None
+                    and app.state.index_service.ready
                     else None
                 )
                 tools = app.state.chat_tools = ChatTools(app)
@@ -140,7 +206,22 @@ def compose(
                 )
                 app.state.product_harness = product
                 product.chat_tools = tools
-                jobs = GenerationJobs(product.admission)
+                # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
+                # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
+                # With voice composed, image GPU jobs take a lease from the voice admission;
+                # without voice the backend is built exactly as before (no coordinator).
+                image_backend, app.state.image_readiness = (
+                    create_image_backend()
+                    if voice is None
+                    else create_image_backend(gpu_coordinator=voice.admission)
+                )
+                app.state.image_backend = image_backend
+                jobs = GenerationJobs(
+                    product.admission,
+                    backends=None
+                    if image_backend is None
+                    else {"image": image_backend},
+                )
                 app.state.generation_jobs = jobs
                 if voice is not None:
                     voice_started = True
@@ -159,14 +240,32 @@ def compose(
                             await jobs.close()
                         if product is not None:
                             await product.close()
+                        retrieval_service = getattr(
+                            app.state, "retrieval_service", None
+                        )
+                        if retrieval_service is not None:
+                            await retrieval_service.shutdown()
                         index_service = getattr(app.state, "index_service", None)
                         if index_service is not None:
                             await index_service.close()
+                        rag_deployment = getattr(app.state, "rag_deployment", None)
+                        if rag_deployment is not None:
+                            await rag_deployment.shutdown()
                     finally:
+                        if plan_managers:
+                            for manager in plan_managers.values():
+                                await manager.close()
+                        if plan_store is not None:
+                            plan_store.close()
+                        app.state.plan_managers = {}
+                        app.state.planning_reason = "not_wired"
                         app.state.chat_tools = None
                         app.state.artifact_store = None
                         app.state.memory_store = None
                         app.state.index_service = None
+                        app.state.retrieval_service = None
+                        app.state.rag_deployment = None
+                        app.state.image_backend = None
                         approval_store = getattr(app.state, "approval_store", None)
                         if approval_store is not None:
                             approval_store.close()
