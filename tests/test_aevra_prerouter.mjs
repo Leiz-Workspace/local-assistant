@@ -9,7 +9,7 @@ const route = (text, options = {}) => suggestTools(text, { available: ALL, ...op
 const tools = (text, options) => route(text, options).suggestions.map((item) => item.tool);
 
 test("the rule vocabulary matches route_hints.py in evaluation order", () => {
-  assert.deepEqual(ROUTE_RULES, ["url", "attachment_edit", "create_word", "create_excel", "date_question", "search_keyword"]);
+  assert.deepEqual(ROUTE_RULES, ["url", "attachment_edit", "create_word", "create_excel", "create_image", "date_question", "kb_documents", "search_keyword"]);
   assert.ok(Object.isFrozen(ROUTE_RULES));
 });
 
@@ -57,6 +57,33 @@ test("an attached .docx plus an edit word suggests /edit-docx; without a docx no
   assert.deepEqual(tools("xem tệp này", { attachments: ["a.docx"] }), []);
 });
 
+test("a question about uploaded documents suggests /kb only when the server runs it", () => {
+  for (const text of ["Trong tài liệu đã tải lên, điều khoản phạt là gì?", "hợp đồng nói gì trong tệp?", "tài liệu tôi đã tải lên nói gì về bảo hành", "what do my uploaded documents say about refunds"]) {
+    const result = route(text);
+    assert.ok(result.rules.includes("kb_documents"), text);
+    assert.deepEqual(result.suggestions.filter((item) => item.tool === "kb").map((item) => item.label), ["/kb: tra tài liệu đã index"], text);
+  }
+  assert.deepEqual(route("trong tệp có gì?").suggestions, [{ tool: "kb", rule: "kb_documents", command: "/kb trong tệp có gì?", label: "/kb: tra tài liệu đã index" }]);
+  // A multi-line draft keeps the question below the one-line query.
+  assert.equal(route("trong tài liệu\nđiều 5 nói gì").suggestions[0].command, "/kb trong tài liệu điều 5 nói gì\ntrong tài liệu\nđiều 5 nói gì");
+  // Not offered when the server has no ready index; the rule still counts.
+  const off = suggestTools("trong tệp có gì?", { available: new Set(["search"]) });
+  assert.deepEqual(off, { rules: ["kb_documents"], suggestions: [] });
+  // An attachment is already this turn's evidence, so no /kb chip.
+  assert.deepEqual(tools("trong tệp có gì?", { attachments: [{ name: "a.pdf" }] }), []);
+  for (const text of ["tệp này nặng bao nhiêu", "tài liệu hướng dẫn cài đặt", "tròng tệp"]) assert.deepEqual(tools(text), [], text);
+});
+
+test("a search-worded question about my own documents goes to /kb, not web search", () => {
+  const text = "tìm trong tài liệu đã tải lên giá hợp đồng";
+  const result = route(text);
+  assert.equal(result.suggestions[0].tool, "kb", text);
+  assert.ok(!result.suggestions.some((item) => item.tool === "search"), text);
+  // Without a ready index the web search chip is still offered.
+  const off = suggestTools(text, { available: new Set(["search"]) });
+  assert.deepEqual(off.suggestions.map((item) => item.tool), ["search"]);
+});
+
 test("creating a Word or Excel file suggests /docx or /xlsx", () => {
   assert.deepEqual(route("Tạo file Word báo cáo tuần").suggestions[0], { tool: "docx", rule: "create_word", command: "/docx Tạo file Word báo cáo tuần", label: "/docx: tạo tệp Word" });
   assert.deepEqual(tools("tạo tệp excel chi tiêu tháng 11"), ["xlsx"]);
@@ -64,6 +91,41 @@ test("creating a Word or Excel file suggests /docx or /xlsx", () => {
   assert.deepEqual(tools("Create a Word document for the meeting"), ["docx"]);
   assert.deepEqual(tools("word nào hay hơn"), []);
   assert.deepEqual(tools("tạo một danh sách việc cần làm"), []);
+});
+
+test("asking for a picture suggests /image with the draft as one line; charts, influence and attachments do not", () => {
+  assert.deepEqual(route("Tạo ảnh con mèo ngồi trên bậu cửa sổ").suggestions, [{ tool: "image", rule: "create_image", command: "/image Tạo ảnh con mèo ngồi trên bậu cửa sổ", label: "/image: tạo ảnh" }]);
+  for (const text of ["vẽ một con rồng bay trên núi", "tạo hình ảnh hoàng hôn trên biển", "tạo một bức hình phong cảnh", "Draw a cat in watercolor", "generate an image of a red bicycle", "make a picture of a forest"]) {
+    assert.deepEqual(tools(text), ["image"], text);
+  }
+  assert.equal(route("vẽ con mèo\nphong cách tranh sơn dầu").suggestions[0].command, "/image vẽ con mèo phong cách tranh sơn dầu");
+  for (const text of ["vẽ biểu đồ doanh thu", "draw a chart of sales", "tạo ảnh hưởng tích cực", "tạo hình thức thanh toán", "ảnh này là gì", "hình ảnh trong báo cáo"]) assert.deepEqual(tools(text), [], text);
+  // An attached file is the turn's subject, so no /image chip; and none when the server cannot run it.
+  assert.deepEqual(tools("tạo ảnh từ tệp này", { attachments: [{ name: "a.png" }] }), []);
+  const off = suggestTools("vẽ con mèo", { available: new Set(["search"]) });
+  assert.deepEqual(off, { rules: ["create_image"], suggestions: [] });
+});
+
+test("a picture inside a requested document is not an /image request; a picture as the verb's object is", () => {
+  const word = route("tạo file Word có hình ảnh minh họa");
+  assert.deepEqual(word.rules, ["create_word"]);
+  assert.deepEqual(word.suggestions.map((item) => item.tool), ["docx"]);
+  assert.deepEqual(tools("tạo tệp excel kèm hình ảnh sản phẩm"), ["xlsx"]);
+  for (const text of ["tạo slide giới thiệu có hình ảnh", "tạo báo cáo có ảnh minh họa", "soạn tài liệu hướng dẫn kèm hình ảnh", "tạo bảng có hình ảnh sản phẩm", "tạo một bài trình chiếu và vẽ con mèo", "create a report with a picture", "tạo file có hình ảnh minh họa", "tạo tranh luận về ảnh"]) {
+    assert.ok(!route(text).rules.includes("create_image"), text);
+    assert.ok(!tools(text).includes("image"), text);
+  }
+  for (const text of ["vẽ một bức tranh hoàng hôn", "tạo hình ảnh con mèo", "tạo cho tôi một bức ảnh chú chó", "tạo một bức tranh phong cảnh", "tạo ảnh con mèo để dùng trong báo cáo"]) {
+    assert.deepEqual(route(text).suggestions, [{ tool: "image", rule: "create_image", command: `/image ${text}`, label: "/image: tạo ảnh" }], text);
+  }
+});
+
+test("the image backend's safety-filter outage has its own Vietnamese message", async () => {
+  // api.js listens for storage events at load time; Node has no window.
+  globalThis.window ??= { addEventListener() {} };
+  const { ERRORS, describe } = await import("../apps/harness/static/aevra/api.js");
+  assert.equal(ERRORS.image_safety_unavailable, "Bộ lọc an toàn của mô hình ảnh không sẵn sàng nên không tạo ảnh.");
+  assert.equal(describe({ code: "image_safety_unavailable" }), "Bộ lọc an toàn của mô hình ảnh không sẵn sàng nên không tạo ảnh. (image_safety_unavailable)");
 });
 
 test("several rules fire in a fixed order, at most three chips, one per command", () => {

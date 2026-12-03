@@ -2,7 +2,9 @@
 
 import io
 import logging
+import uuid
 import zipfile
+from datetime import datetime, timezone
 
 from lxml import etree
 
@@ -17,6 +19,7 @@ from src.application.services.file_storage_policy import StoragePolicyError
 logger = logging.getLogger(__name__)
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+REVISION_AUTHOR = "Aevra"
 
 
 def parse_xml(data):
@@ -36,17 +39,31 @@ def value(node, path):
 
 
 def text_of(node):
-    """Read native text, tabs and explicit line breaks in XML document order."""
-    return "".join(
-        (item.text or "")
-        if item.tag == W + "t"
-        else "\t"
-        if item.tag == W + "tab"
-        else "\n"
-        if item.tag == W + "br"
-        else ""
-        for item in node.iter()
-    )
+    """Read effective native text, excluding deleted revisions and retaining inserted text."""
+    parts = []
+    for item in node.iter():
+        if item.tag == W + "del":
+            continue
+        if any(parent.tag == W + "del" for parent in item.iterancestors()):
+            continue
+        if item.tag in (W + "t", W + "delText"):
+            parts.append(item.text or "")
+        elif item.tag == W + "tab":
+            parts.append("\t")
+        elif item.tag == W + "br":
+            parts.append("\n")
+    return "".join(parts)
+
+
+def effective_runs(paragraph):
+    """Return direct runs and inserted runs, excluding deleted revision content."""
+    runs = []
+    for child in paragraph:
+        if child.tag == W + "r":
+            runs.append(child)
+        elif child.tag == W + "ins":
+            runs.extend(child.findall(W + "r"))
+    return runs
 
 
 def direct_flag(run, name):
@@ -70,7 +87,8 @@ def editable(paragraph):
             for child in run
         )
         and not any(
-            node.tag in (W + "rPrChange", W + "pPrChange") for node in paragraph.iter()
+            node.tag in (W + "rPrChange", W + "pPrChange", W + "ins", W + "del")
+            for node in paragraph.iter()
         )
         and all(
             node.get(W + "type", "textWrapping") == "textWrapping"
@@ -85,7 +103,7 @@ def inspect_document(package, root):
     if body is None:
         raise StoragePolicyError("invalid_docx_content", 415)
     nodes = list(body.iter(W + "p"))
-    if len(nodes) > 10000 or sum(len(node.findall(W + "r")) for node in nodes) > 20000:
+    if len(nodes) > 10000 or sum(len(effective_runs(node)) for node in nodes) > 20000:
         raise StoragePolicyError("docx_limits_exceeded", 413)
     paragraphs = []
     ids = {node: number for number, node in enumerate(nodes, 1)}
@@ -99,7 +117,7 @@ def inspect_document(package, root):
                 "italic": direct_flag(run, "i"),
                 "underline": value(run, W + "rPr/" + W + "u"),
             }
-            for index, run in enumerate(node.findall(W + "r"), 1)
+            for index, run in enumerate(effective_runs(node), 1)
         ]
         paragraphs.append(
             {
@@ -182,22 +200,109 @@ def replace_run(run, text):
             buffer.append(character)
 
 
+def revision_attrs():
+    """Return deterministic, auditable Word revision metadata for this output."""
+    return {
+        W + "id": str(uuid.uuid4().int % 2147483647),
+        W + "author": REVISION_AUTHOR,
+        W + "date": datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
+    }
+
+
+def revision_run(run, text, tag):
+    """Clone direct formatting into an insertion/deletion revision containing replacement text."""
+    revision = etree.Element(W + tag, nsmap=run.nsmap)
+    revision.attrib.update(revision_attrs())
+    replacement = etree.SubElement(revision, W + "r")
+    properties = run.find(W + "rPr")
+    if properties is not None:
+        replacement.append(etree.fromstring(etree.tostring(properties)))
+    buffer = []
+    for character in text + "\0":
+        if character in ("\t", "\n", "\0"):
+            if buffer:
+                node = etree.SubElement(
+                    replacement, W + "delText" if tag == "del" else W + "t"
+                )
+                node.set(XML_SPACE, "preserve")
+                node.text = "".join(buffer)
+                buffer.clear()
+            if character != "\0":
+                etree.SubElement(
+                    replacement,
+                    W
+                    + (
+                        "delText"
+                        if tag == "del"
+                        else "tab"
+                        if character == "\t"
+                        else "br"
+                    ),
+                )
+        else:
+            buffer.append(character)
+    return revision
+
+
+def rewrite_tracked_run(run, text):
+    """Replace a run with adjacent deletion and insertion revisions while preserving its formatting."""
+    parent = run.getparent()
+    position = parent.index(run)
+    old = text_of(run)
+    parent.remove(run)
+    if old:
+        parent.insert(position, revision_run(run, old, "del"))
+        position += 1
+    if text:
+        parent.insert(position, revision_run(run, text, "ins"))
+
+
+def diff_document(before, after):
+    """Return a bounded semantic diff of two inspected DOCX views without exposing package bytes."""
+    if len(before["paragraphs"]) != len(after["paragraphs"]):
+        raise StoragePolicyError("unsupported_docx_edit", 422)
+    changes = []
+    for old, new in zip(before["paragraphs"], after["paragraphs"]):
+        if old["paragraph_id"] != new["paragraph_id"]:
+            raise StoragePolicyError("unsupported_docx_edit", 422)
+        if old["text"] != new["text"]:
+            changes.append(
+                {
+                    "paragraph_id": old["paragraph_id"],
+                    "before": old["text"],
+                    "after": new["text"],
+                }
+            )
+    if len(changes) > 100:
+        raise StoragePolicyError("docx_limits_exceeded", 413)
+    return {"paragraphs": changes, "count": len(changes)}
+
+
 def rewrite_document(package, root, payload):
     """Change only requested supported runs and preserve every unrelated decompressed ZIP member."""
     plan = validate_plan(payload)
     if any(name.lower().startswith("_xmlsignatures/") for name in package.namelist()):
         raise StoragePolicyError("unsupported_docx_edit", 422)
     paragraphs = list(root.find(W + "body").iter(W + "p"))
+    validated = set()
     for edit in plan.edits:
         if edit.paragraph_id > len(paragraphs):
             raise StoragePolicyError("docx_edit_not_found", 422)
         paragraph = paragraphs[edit.paragraph_id - 1]
-        if not editable(paragraph):
-            raise StoragePolicyError("unsupported_docx_edit", 422)
-        runs = paragraph.findall(W + "r")
+        if edit.paragraph_id not in validated:
+            if not editable(paragraph):
+                raise StoragePolicyError("unsupported_docx_edit", 422)
+            validated.add(edit.paragraph_id)
+        runs = effective_runs(paragraph)
         if edit.run_index > len(runs):
             raise StoragePolicyError("docx_edit_not_found", 422)
-        replace_run(runs[edit.run_index - 1], edit.text)
+        if plan.tracked_changes:
+            rewrite_tracked_run(runs[edit.run_index - 1], edit.text)
+        else:
+            replace_run(runs[edit.run_index - 1], edit.text)
     inspect_document(package, root)
     xml = etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
     if len(xml) > 2 * 1024 * 1024:

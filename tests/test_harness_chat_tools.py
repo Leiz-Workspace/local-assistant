@@ -251,11 +251,13 @@ def test_status_reports_the_chat_tools(product_client, monkeypatch):
             time=True,
             calc=True,
             read=False,
+            kb=False,
             docx=False,
             xlsx=False,
             md=False,
             csv=False,
             convert=False,
+            image=False,
             **{"edit-docx": False},
         ),
         max_evidence_bytes=chat_tools.TOOL_EVIDENCE_BYTES,
@@ -657,3 +659,23 @@ def test_kept_images_are_offered_to_docx_and_repeat_uploads_are_reused(
         assert [row["id"] for row in offered] == [first]
     finally:
         store.close()
+
+
+def test_docx_planner_sees_stored_images_only_when_the_request_asks_for_one():
+    """A leave request must not be decorated with the owner's latest generated image."""
+    from apps.harness.document_tools import mentions_image
+
+    for text in (
+        "Tạo file Word giới thiệu sản phẩm có hình minh họa",
+        "Make a Word report with the logo and two pictures",
+        "chèn ảnh vừa tạo vào tài liệu",
+    ):
+        assert mentions_image(text), text
+    for text in (
+        "Tạo file Word đơn xin nghỉ phép 2 ngày",
+        "Ảnh hưởng của lạm phát tới tiêu dùng",
+        "Write a Word memo about the budget",
+        "",
+        None,
+    ):
+        assert not mentions_image(text), text

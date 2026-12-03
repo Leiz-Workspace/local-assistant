@@ -89,6 +89,10 @@ export const ERRORS = {
   read_range_invalid: "Khoảng trang không hợp lệ hoặc vượt quá số trang của tệp.",
   read_empty: "Phần được chọn không có chữ.",
   read_failed: "Không đọc được tệp.",
+  kb_unavailable: "Máy chủ chưa bật /kb (chỉ mục tài liệu RAG chưa sẵn sàng).",
+  kb_busy: "Chỉ mục tài liệu đang xử lý truy vấn khác; hãy thử /kb lại sau.",
+  kb_query_invalid: "Câu hỏi cho /kb trống hoặc quá dài.",
+  kb_failed: "Không tra được tài liệu đã index; hãy thử lại sau.",
   create_cleanup_uncertain: "Không xác nhận được sandbox đã dừng hẳn; hãy thử lại sau.",
   web_search_query_invalid: "Câu tìm kiếm không hợp lệ.",
   web_search_selector_forbidden: "Câu tìm kiếm dùng cú pháp chọn máy tìm kiếm không được phép.",
@@ -145,6 +149,33 @@ export const ERRORS = {
   convert_failed: "LibreOffice không chuyển được tệp này.",
   convert_timeout: "Chuyển đổi tệp quá 60 giây và đã dừng.",
   edit_unavailable: "Máy chủ chưa bật sửa tệp Word (thiếu sandbox hoặc kho tệp).",
+  image_unavailable: "Máy chủ chưa bật tạo ảnh (/image cần ASSISTANT_IMAGE_GENERATION_ENABLED=1, trọng số mô hình và môi trường worker).",
+  image_busy: "Máy chủ đang bận GPU (đang tạo ảnh khác hoặc giọng nói đang dùng GPU) và không đủ RAM để vẽ bằng CPU; hãy thử lại sau hoặc tắt giọng nói.",
+  image_request_invalid: "Yêu cầu tạo ảnh không hợp lệ (mô tả trống hoặc quá dài, hoặc kích thước không được phép).",
+  image_worker_paths_invalid: "Worker tạo ảnh không dùng được thư mục mô hình hoặc tệp đầu ra.",
+  image_safety_refused: "Bộ lọc an toàn của mô hình đã chặn ảnh này; hãy thử mô tả khác.",
+  image_safety_unavailable: "Bộ lọc an toàn của mô hình ảnh không sẵn sàng nên không tạo ảnh.",
+  image_vram_insufficient: "GPU không đủ bộ nhớ để tạo ảnh lúc này; hãy thử lại sau.",
+  image_memory_insufficient: "Máy chủ không đủ RAM trống để tạo ảnh lúc này; hãy đóng bớt ứng dụng rồi thử lại.",
+  image_prompt_failed: "Không chuyển được mô tả sang tiếng Anh cho mô hình ảnh; hãy thử lại hoặc viết mô tả bằng tiếng Anh.",
+  agent_timeout: "Aevra làm quá thời gian cho phép của một lượt; hãy chia nhỏ yêu cầu rồi thử lại.",
+  agent_budget_exhausted: "Aevra đã dùng hết số bước cho phép mà chưa xong; hãy nói rõ hơn hoặc chia nhỏ yêu cầu.",
+  agent_repeat: "Aevra lặp lại cùng một thao tác nên đã dừng; hãy thử diễn đạt lại yêu cầu.",
+  approval_required: "Thao tác này cần bạn duyệt trước khi chạy.",
+  repeated_action: "Aevra định lặp lại đúng thao tác đã làm nên máy chủ bỏ qua.",
+  agent_cancelled: "Lượt của Aevra đã bị hủy.",
+  agent_unknown_tool: "Model chọn một công cụ không có trong danh sách nên lượt đã dừng.",
+  agent_invalid_action: "Model trả về bước không hợp lệ nên lượt đã dừng; hãy thử lại.",
+  agent_policy_denied: "Thao tác này không được phép trong lượt hiện tại.",
+  approval_denied: "Thao tác không được duyệt nên không chạy.",
+  agent_unavailable: "Chế độ Aevra tự dùng công cụ chưa sẵn sàng trên máy chủ này.",
+  invalid_tool_args: "Model gửi tham số công cụ không hợp lệ.",
+  image_worker_failed: "Worker tạo ảnh gặp lỗi và không tạo được ảnh.",
+  image_timeout: "Tạo ảnh quá thời gian cho phép và đã bị dừng.",
+  image_output_invalid: "Ảnh tạo ra không qua được bước kiểm tra (PNG hoặc kích thước không khớp).",
+  generation_busy: "Model đang bận nên tác vụ tạo ảnh/video chưa chạy được; hãy thử lại sau.",
+  generation_timeout: "Tác vụ tạo ảnh/video quá thời gian cho phép.",
+  generation_failed: "Tác vụ tạo ảnh/video không thành công.",
   edit_busy: "Sandbox đang xử lý tệp khác; hãy thử lại sau.",
   edit_timeout: "Sửa tệp Word quá thời gian cho phép.",
   edit_source_required: "Hãy đính kèm một tệp .docx hoặc ghi tên tệp: /edit-docx <tệp> <yêu cầu>.",
@@ -320,8 +351,10 @@ function parseEvent(raw) {
  * Stream one chat completion; resolves on [DONE], rejects with ApiError, AbortError on stop.
  * Tool turns first send `event: status` (waiting for the model slot), `event: tool` (running, then done
  * or failed) and `event: artifact` frames (ADR-202 D8); they go to onStatus, onTool and onArtifact.
+ * Agent turns (ADR-203 §8) send `event: tool_call` and `event: tool_result` while each step runs; they
+ * go to onAgent(event, payload). `plan.update` frames are not used by the web UI.
  */
-export async function streamChat(body, { signal, onContext, onDelta, onUsage, onStatus, onTool, onArtifact }) {
+export async function streamChat(body, { signal, onContext, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent }) {
   const response = await send(`${API}/chat/stream`, { method: "POST", body: JSON.stringify(body), signal }, true);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -355,6 +388,8 @@ export async function streamChat(body, { signal, onContext, onDelta, onUsage, on
       if (event === "status") { onStatus?.(payload); continue; }
       if (event === "tool") { onTool?.(payload); continue; }
       if (event === "artifact") { onArtifact?.(payload); continue; }
+      if (event === "tool_call" || event === "tool_result") { onAgent?.(event, payload); continue; }
+      if (event === "plan.update") continue;
       if (payload?.error) throw new ApiError(payload.error.code || "inference_unavailable", 200);
       if (payload?.usage) onUsage?.(payload.usage);
       const choice = payload?.choices?.[0];

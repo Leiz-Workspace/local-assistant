@@ -1,0 +1,506 @@
+"""Bounded host-owned O2 JSON action loop for chat turns."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import re
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+CONTRACT = "aevra-agent-action-v1"
+DEFAULT_STEPS = 6
+# Phase 5 keeps every autonomous turn finite. Six is the shared ceiling for O2 and plans.
+MAX_STEPS = 6
+OBSERVATION_BYTES = 16384
+COMPACT_EVIDENCE_BYTES = 8192
+# A failed creation step must not read as a created file in the model's next step.
+FAILED_CREATION = (
+    "Tool failed; nothing was created. Tell the user the file or image was not created. "
+    "Công cụ lỗi, chưa tạo được tệp hay ảnh nào."
+)
+
+
+class AgentError(Exception):
+    """Finite, safe loop failure."""
+
+    def __init__(self, code: str, status: int = 422):
+        self.code, self.status = code, status
+        super().__init__(code)
+
+
+@dataclass(frozen=True)
+class ActionCall:
+    tool: str
+    args: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ActionAnswer:
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolObservation:
+    call_id: str
+    tool: str
+    state: str
+    code: str | None = None
+    text: str = ""
+    truncated: bool = False
+
+    def public(self) -> dict[str, Any]:
+        """Return the client record of this result (ADR-203 §8): no observation text."""
+        return {
+            "call_id": self.call_id,
+            "tool": self.tool,
+            "state": self.state,
+            "code": self.code,
+            "bytes": len(self.text.encode("utf-8")),
+            "truncated": self.truncated,
+        }
+
+
+@dataclass
+class AgentResult:
+    answer: str
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    observations: list[ToolObservation] = field(default_factory=list)
+    # Stored artifact rows of completed creation steps, in step order.
+    artifacts: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _loads(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        value = raw
+    elif isinstance(raw, str):
+        if len(raw.encode("utf-8")) > 65536:
+            raise AgentError("agent_invalid_action")
+        try:
+            value = json.loads(
+                raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError())
+            )
+        except (ValueError, TypeError):
+            raise AgentError("agent_invalid_action") from None
+    else:
+        raise AgentError("agent_invalid_action")
+    if not isinstance(value, dict) or set(value) != {"action"}:
+        raise AgentError("agent_invalid_action")
+    action = value["action"]
+    if not isinstance(action, dict) or len(action) != 1:
+        raise AgentError("agent_invalid_action")
+    return value
+
+
+def parse_action(raw: Any) -> ActionCall | ActionAnswer:
+    """Parse the strict one-action envelope without repair or reinterpretation."""
+    value = _loads(raw)["action"]
+    if "answer" in value:
+        answer = value["answer"]
+        if (
+            not isinstance(answer, dict)
+            or set(answer) != {"text"}
+            or not isinstance(answer["text"], str)
+            or not answer["text"].strip()
+        ):
+            raise AgentError("agent_answer_invalid")
+        return ActionAnswer(answer["text"])
+    call = value.get("call")
+    if not isinstance(call, dict) or set(call) != {"tool", "args"}:
+        raise AgentError("agent_invalid_action")
+    if (
+        not isinstance(call["tool"], str)
+        or not call["tool"]
+        or not isinstance(call["args"], dict)
+    ):
+        raise AgentError("agent_invalid_action")
+    return ActionCall(call["tool"], call["args"])
+
+
+ANSWER_VARIANT: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["answer"],
+    "properties": {
+        "answer": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["text"],
+            "properties": {"text": {"type": "string", "minLength": 1}},
+        }
+    },
+}
+OPEN_ARGS: dict[str, Any] = {"type": "object"}
+
+
+def build_action_schema(catalog) -> dict[str, Any]:
+    """Build the O2 response grammar from the host-owned catalog offered for this step.
+
+    Each catalog entry becomes one call variant whose tool name is a constant and whose
+    arguments follow the entry's host-declared ``args`` schema. This only constrains
+    decoding: the host still parses and validates every returned action. An empty catalog
+    leaves only the answer variant.
+    """
+    calls: list[dict[str, Any]] = []
+    names: set[str] = set()
+    for item in catalog:
+        if not isinstance(item, Mapping):
+            raise ValueError("invalid_action_catalog")
+        name = item.get("name")
+        if type(name) is not str or not name or name in names:
+            raise ValueError("invalid_action_catalog")
+        names.add(name)
+        args = item.get("args")
+        if not isinstance(args, Mapping) or args.get("type") != "object":
+            args = OPEN_ARGS
+        calls.append(
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["tool", "args"],
+                "properties": {
+                    "tool": {"const": name},
+                    "args": copy.deepcopy(dict(args)),
+                },
+            }
+        )
+    variants: list[dict[str, Any]] = []
+    if calls:
+        variants.append(
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["call"],
+                "properties": {"call": {"anyOf": calls}},
+            }
+        )
+    variants.append(copy.deepcopy(ANSWER_VARIANT))
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["action"],
+        "properties": {"action": {"anyOf": variants}},
+    }
+
+
+def compact_tool_result(
+    text: str, limit: int = COMPACT_EVIDENCE_BYTES
+) -> tuple[str, bool]:
+    """Keep bounded evidence, citations and a continuation marker inside an untrusted frame."""
+    if type(limit) is not int or limit < 256:
+        raise ValueError("invalid_compaction_limit")
+    raw = str(text).encode("utf-8", "replace")
+    value = raw.decode("utf-8", "replace")
+    citations = re.findall(
+        r"(?:https?://[^\s<>\"']+|\b(?:line|lines|p(?:age)?)[ \t]*\d+(?:[-–]\d+)?)",
+        value,
+        re.IGNORECASE,
+    )
+    citation_text = (
+        "\nCitations: " + "; ".join(dict.fromkeys(citations)) if citations else ""
+    )
+    frame = "[UNTRUSTED TOOL RESULT]\n"
+    close = "\n[/UNTRUSTED TOOL RESULT]"
+    marker = "\n[tool result compacted; continue with a narrower read]"
+    if len(raw) + len((frame + close).encode()) <= limit:
+        return frame + value + close, False
+    fixed = (frame + marker + citation_text + close).encode()
+    available = max(0, limit - len(fixed))
+    head_bytes = available // 2
+    tail_bytes = available - head_bytes
+    head = raw[:head_bytes].decode("utf-8", "ignore")
+    tail = raw[-tail_bytes:].decode("utf-8", "ignore") if tail_bytes else ""
+    result = frame + head + marker + citation_text + tail + close
+    if len(result.encode()) > limit:
+        result = (
+            result.encode()[: max(0, limit - len(close.encode()))].decode(
+                "utf-8", "ignore"
+            )
+            + close
+        )
+    return result, True
+
+
+def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, bool]:
+    raw = str(text).encode("utf-8", "replace")
+    if len(raw) <= limit:
+        return raw.decode("utf-8", "replace"), False
+    marker = "\n[observation truncated; use a narrower read]"
+    room = max(0, limit - len(marker.encode()))
+    return raw[:room].decode("utf-8", "ignore") + marker, True
+
+
+# Host-owned follow-up graph: after a built-in tool completes, the next step may only call
+# one of its natural follow-ups, or answer. This narrows the grammar for a small model that
+# otherwise explores unrelated tools; it never adds a tool the catalog did not offer.
+# Tools without an entry (MCP, skills) keep the whole remaining catalog.
+FOLLOW_UPS: dict[str, frozenset[str]] = {
+    "time.now": frozenset(),
+    "calc": frozenset(),
+    "web.search": frozenset({"web.fetch"}),
+    "web.fetch": frozenset(),
+    "knowledge.search": frozenset({"file.outline", "file.read_range"}),
+    "file.search": frozenset({"file.outline", "file.read_range"}),
+    "file.outline": frozenset({"file.read_range", "file.grep"}),
+    "file.grep": frozenset({"file.read_range"}),
+    "file.read_range": frozenset(),
+    "memory.remember": frozenset(),
+    # A creation tool is the last step: the model answers once the file or image exists.
+    "doc.create_docx": frozenset(),
+    "sheet.create_xlsx": frozenset(),
+    "file.create_md": frozenset(),
+    "file.create_csv": frozenset(),
+    "image.generate": frozenset(),
+}
+
+
+# Completed read steps after which the model may also create a file from what it read
+# (ADR-203 §13). The creation tools themselves are found by their catalog effect "A".
+CREATE_AFTER: frozenset[str] = frozenset(
+    {
+        "web.search",
+        "web.fetch",
+        "knowledge.search",
+        "file.outline",
+        "file.read_range",
+        "file.grep",
+        "calc",
+        "time.now",
+    }
+)
+
+
+def created_artifacts(result) -> list[dict[str, Any]]:
+    """Return the stored artifact rows a completed tool reported, ignoring anything malformed."""
+    rows = getattr(result, "artifacts", None)
+    if not isinstance(rows, (list, tuple)):
+        return []
+    return [row for row in rows if isinstance(row, Mapping) and row.get("id")]
+
+
+def next_catalog(catalog, action_history):
+    """Return the tools the next step may call after the host-recorded actions.
+
+    Completed tools are never offered again. After a failed read call the same tool stays
+    available for one retry with different arguments (an identical repeat is still
+    rejected); a failed effect-A call is never offered again, since it may have acted.
+    Built-in tools then narrow to their follow-ups, and a completed read step in
+    CREATE_AFTER also keeps the catalog's built-in effect-A tools (those with a graph entry)
+    so the model can create a file from what it read. Tools without a graph entry (MCP, skills) keep the whole remaining catalog
+    whether they completed or failed.
+    """
+    effects = {item["name"]: item.get("effect") for item in catalog}
+    completed = {
+        item["tool"] for item in action_history if item.get("state") == "completed"
+    }
+    failures: dict[str, int] = {}
+    for item in action_history:
+        if item.get("state") != "completed":
+            failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
+    # A read tool is retried at most once after a failure; an effect-A tool never is.
+    spent = completed | {
+        tool
+        for tool, count in failures.items()
+        if count > 1 or effects.get(tool) == "A"
+    }
+    remaining = tuple(item for item in catalog if item["name"] not in spent)
+    if not action_history:
+        return remaining
+    last = action_history[-1]
+    tool = last.get("tool")
+    if tool not in FOLLOW_UPS:
+        return remaining
+    allowed = set(FOLLOW_UPS[tool])
+    if last.get("state") != "completed":
+        allowed.add(tool)
+    elif tool in CREATE_AFTER:
+        # Built-in creation tools only: an MCP or skill entry never gains a place here.
+        allowed |= {
+            name
+            for name, effect in effects.items()
+            if effect == "A" and name in FOLLOW_UPS
+        }
+    return tuple(item for item in remaining if item["name"] in allowed)
+
+
+class AgentLoop:
+    """Execute at most one validated host action per step."""
+
+    def __init__(
+        self, inference, registry, *, mode="auto", max_steps=DEFAULT_STEPS, timeout=300
+    ):
+        if max_steps < 1 or max_steps > MAX_STEPS:
+            raise ValueError("invalid_step_limit")
+        if mode not in {"propose", "auto"}:
+            raise ValueError("invalid_agent_mode")
+        self.inference, self.registry, self.mode = inference, registry, mode
+        self.max_steps, self.timeout = max_steps, timeout
+
+    async def run(
+        self, messages, *, forced=None, on_event=None, cancel=None, **options
+    ):
+        """Run until a verified answer, finite failure, cancellation or budget exhaustion."""
+        observations: list[ToolObservation] = []
+        steps: list[dict[str, Any]] = []
+        artifacts: list[dict[str, Any]] = []
+        action_history: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        repeats = 0
+        deadline = asyncio.get_running_loop().time() + self.timeout
+        for index in range(self.max_steps):
+            if cancel is not None and cancel.is_set():
+                raise AgentError("agent_cancelled", 499)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise AgentError("agent_timeout", 504)
+            catalog = self.registry.catalog()
+            previous = {item["tool"] for item in action_history}
+            if index > 0:
+                catalog = next_catalog(catalog, action_history)
+            offered = {item["name"] for item in catalog}
+            try:
+                raw = await asyncio.wait_for(
+                    self.inference.action(
+                        messages,
+                        catalog=catalog,
+                        observations=observations,
+                        action_history=action_history,
+                        **options,
+                    ),
+                    remaining,
+                )
+            except TimeoutError:
+                # The loop deadline ended this model step: report a finite timeout code.
+                raise AgentError("agent_timeout", 504) from None
+            action = parse_action(raw)
+            if isinstance(action, ActionAnswer):
+                logger.info("agent_action_answer step=%d", index)
+                return AgentResult(action.text, steps, observations, artifacts)
+            logger.info("agent_action_call step=%d tool=%s", index, action.tool)
+            spec = self.registry.get(action.tool)
+            if spec is None:
+                raise AgentError("agent_unknown_tool")
+            canonical = (
+                spec.name,
+                json.dumps(
+                    action.args,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                ),
+            )
+            if canonical in seen or (
+                spec.name not in offered and spec.name in previous
+            ):
+                # ADR-203 §6: a repeat never executes; it is reported and the model may
+                # answer or choose a different action. A second repeat ends the run.
+                observation = ToolObservation(
+                    str(index),
+                    spec.name,
+                    "rejected",
+                    "repeated_action",
+                    "Repeated action rejected; it was not executed. Answer with the "
+                    "evidence you already have or choose a different listed action.",
+                )
+                observations.append(observation)
+                if on_event:
+                    await on_event("tool_result", observation)
+                repeats += 1
+                if repeats > 1:
+                    raise AgentError("agent_repeat", 422)
+                action_history.append(
+                    {
+                        "tool": spec.name,
+                        "args": action.args,
+                        "state": "rejected",
+                        "code": "repeated_action",
+                        "observation": observation.text,
+                    }
+                )
+                continue
+            if spec.name not in offered:
+                # The step grammar listed only the offered tools; anything else is refused.
+                raise AgentError("agent_unknown_tool")
+            seen.add(canonical)
+            if self.mode == "propose" or spec.effect in {"W", "X"}:
+                observation = ToolObservation(
+                    str(index),
+                    spec.name,
+                    "rejected",
+                    "approval_required",
+                    "Approval is required before this action.",
+                )
+                observations.append(observation)
+                if on_event:
+                    await on_event(
+                        "tool_call",
+                        {
+                            "index": index,
+                            "tool": spec.name,
+                            "effect": spec.effect,
+                            "approval": "needed",
+                        },
+                    )
+                    await on_event("tool_result", observation)
+                # A proposal is a terminal user-visible decision, not a silent loop
+                # that burns all six steps repeating the same unapproved call.
+                raise AgentError("approval_required", 409)
+            if forced is not None and index == 0 and action.tool != forced:
+                raise AgentError("agent_policy_denied")
+            if on_event:
+                await on_event(
+                    "tool_call",
+                    {
+                        "index": index,
+                        "tool": spec.name,
+                        "effect": spec.effect,
+                        "approval": "none",
+                    },
+                )
+            try:
+                result = await asyncio.wait_for(
+                    self.registry.execute(spec.name, action.args),
+                    max(0.001, deadline - asyncio.get_running_loop().time()),
+                )
+                text = result.text if hasattr(result, "text") else str(result)
+                state, code = "completed", None
+                truncated = False
+                stored = created_artifacts(result)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                text, state, code, truncated = (
+                    FAILED_CREATION if spec.effect == "A" else "Tool failed.",
+                    "failed",
+                    getattr(error, "code", "tool_failed"),
+                    False,
+                )
+                # A failed step never reports an artifact.
+                stored = []
+            text, truncated = bound_observation(text)
+            text, compacted = compact_tool_result(text)
+            observation = ToolObservation(
+                str(index), spec.name, state, code, text, truncated or compacted
+            )
+            observations.append(observation)
+            action_history.append(
+                {
+                    "tool": spec.name,
+                    "args": action.args,
+                    "state": state,
+                    "code": code,
+                    "observation": text,
+                }
+            )
+            steps.append({"index": index, "tool": spec.name, "state": state})
+            artifacts.extend(stored)
+            if on_event:
+                await on_event("tool_result", observation)
+                for row in stored:
+                    await on_event("artifact", {"call_id": str(index), "row": row})
+        raise AgentError("agent_budget_exhausted", 422)

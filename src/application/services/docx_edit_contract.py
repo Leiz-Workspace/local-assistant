@@ -52,7 +52,11 @@ def response_schema():
         ("paragraph_id", "text"),
     )
     return strict(
-        {"edits": {"type": "array", "items": edit, "minItems": 1}}, ("edits",)
+        {
+            "edits": {"type": "array", "items": edit, "minItems": 1},
+            "tracked_changes": {"type": "boolean"},
+        },
+        ("edits",),
     )
 
 
@@ -175,6 +179,8 @@ def expand_edits(decoded, offered, source_sha256):
     if len(edits) > MAX_EDITS:
         raise DocxEditError("plan_too_large")
     payload = dict(source_sha256=source_sha256, edits=edits)
+    if decoded.get("tracked_changes", False):
+        payload["tracked_changes"] = True
     try:
         validate_rewrite(payload)
     except StoragePolicyError:
@@ -214,7 +220,10 @@ def check_rewrite(before, after, payload):
         if (
             old["paragraph_id"] != new["paragraph_id"]
             or old["style_id"] != new["style_id"]
-            or old["editable"] != new["editable"]
+            or (
+                old["editable"] != new["editable"]
+                and not payload.get("tracked_changes", False)
+            )
             or len(old["runs"]) != len(new["runs"])
         ):
             raise DocxEditError("edit_verify_failed")

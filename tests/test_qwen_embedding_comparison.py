@@ -198,6 +198,46 @@ def test_worker_uses_credential_free_bounded_environment(monkeypatch, kind):
     assert runner.run_one(kind)["candidate"] == kind
 
 
+def test_systemd_scope_argv_contains_only_resource_properties(monkeypatch):
+    monkeypatch.setattr(runner.shutil, "which", lambda value: "/usr/bin/systemd-run")
+    assert runner.systemd_scope_command(["trusted-worker", "qwen"]) == [
+        "/usr/bin/systemd-run",
+        "--user",
+        "--scope",
+        "--wait",
+        "--collect",
+        "--property=MemoryAccounting=yes",
+        "--property=MemoryMax=8G",
+        "--property=MemorySwapMax=0",
+        "--property=TasksMax=128",
+        "--",
+        "trusted-worker",
+        "qwen",
+    ]
+
+
+def test_systemd_scope_fails_closed_when_systemd_run_is_unavailable(monkeypatch):
+    monkeypatch.setattr(runner.shutil, "which", lambda value: None)
+    with pytest.raises(ValueError, match="embedding_systemd_user_manager_unavailable"):
+        runner.systemd_scope_command(["trusted-worker"])
+
+
+def test_systemd_scope_failure_is_explicit_and_secret_free(monkeypatch):
+    monkeypatch.setenv(runner.SYSTEMD_SCOPE_ENV, "1")
+    monkeypatch.setattr(
+        runner, "comparison_command", lambda candidate: ["trusted-worker", candidate]
+    )
+    monkeypatch.setattr(runner.shutil, "which", lambda value: "/usr/bin/systemd-run")
+    monkeypatch.setattr(
+        runner.subprocess,
+        "Popen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("private-marker")),
+    )
+    result = runner.run_one("qwen")
+    assert result == {"candidate": "qwen", "error": "comparison_worker_failed"}
+    assert "private-marker" not in json.dumps(result)
+
+
 def test_failed_child_does_not_leak_exception_or_stdout(monkeypatch):
     """Retain only a fixed error category from failed worker diagnostics."""
     monkeypatch.setattr(

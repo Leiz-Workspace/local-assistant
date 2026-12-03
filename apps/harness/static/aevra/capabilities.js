@@ -32,6 +32,8 @@ export function serviceReason(name, entry) {
         : { tone: "off", text: "tắt · chat chưa được nối tới" };
     case "not_configured":
       return { tone: "off", text: flag ? `tắt · chưa cấu hình (cần ${flag}=1)` : "tắt · chưa cấu hình" };
+    case "disabled":
+      return { tone: "off", text: "tắt · MCP registry chưa được bật" };
     case "missing_service": {
       const missing = Object.hasOwn(MISSING, entry.missing) ? MISSING[entry.missing] : "thiếu dịch vụ phụ thuộc";
       return { tone: "off", text: `tắt · đã bật cờ nhưng ${missing}` };
