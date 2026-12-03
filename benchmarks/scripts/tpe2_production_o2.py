@@ -46,6 +46,320 @@ FIXTURE_FILE_ID = "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
 STRATA = ("N", "S", "I", "M", "A", "R", "J", "L", "F", "W")
 # Runner-local opt-in strata: C creates Word and Excel files, G generates images.
 CREATE_STRATA = ("C", "G")
+# Runner-local strata added 2026-12-03 for ReAct measurements (opt-in, never in the default):
+# R2: the first web.search fails at the provider; the request has a real subject.
+# T: three steps, search, open a source, then create a Word summary.
+EXTRA_STRATA = ("R2", "T", "I2", "N2", "I3", "N3")
+# I3/N3: two-turn conversations. The first user turn names the subject; the final question
+# refers back to it ("ở đó", "nó", "there", "it"). I3 needs current information, N3 does not.
+ACK = {"vi": "Được, tôi ghi nhận.", "en": "Got it."}
+# A natural, friendly reply that adds no facts; measured to make CORE answer from memory.
+NATURAL_ACK = {
+    "vi": "Hay quá! Chúc bạn mọi việc thật thuận lợi.",
+    "en": "Sounds great! I hope it all goes well.",
+}
+CONTEXT_FIRST: dict[str, tuple[str, str]] = {}
+CONTEXT_PROMPTS = {
+    ("vi", "I3"): (
+        ("Tuần sau tôi đi Đà Lạt.", "Dạo này thời tiết ở đó thế nào?"),
+        ("Tôi đang định mua vàng nhẫn.", "Giá hôm nay bao nhiêu?"),
+        ("Tôi sắp bay sang Nhật.", "Tỷ giá đồng yên bây giờ thế nào?"),
+        ("Tôi đang theo dõi cổ phiếu FPT.", "Hôm nay nó tăng hay giảm?"),
+        ("Tôi muốn xem đội tuyển Việt Nam đá.", "Tuần này họ có trận nào không?"),
+        ("Tôi định đổ xăng xe máy.", "Giá bây giờ bao nhiêu một lít?"),
+        ("Tôi đang ở Hội An.", "Tối nay ở đây có mưa không?"),
+        (
+            "Tôi quan tâm đến dự án đường sắt cao tốc Bắc Nam.",
+            "Gần đây nó có tiến triển gì mới?",
+        ),
+        (
+            "Con tôi thi vào Đại học Bách khoa Hà Nội.",
+            "Năm nay điểm chuẩn ngành CNTT ở đó là bao nhiêu?",
+        ),
+        (
+            "Tôi định gửi tiết kiệm ở Vietcombank.",
+            "Lãi suất 12 tháng ở đó hiện nay là bao nhiêu?",
+        ),
+        ("Cuối tuần tôi định đi xem phim.", "Tuần này rạp đang chiếu phim gì?"),
+        ("Tôi sắp đi Sa Pa.", "Mấy hôm nay trên đó có tuyết không?"),
+        ("Tôi đang muốn mua iPhone.", "Bây giờ bản mới nhất giá bao nhiêu?"),
+        ("Tôi nuôi lợn ở Đồng Nai.", "Tuần này giá lợn hơi thế nào?"),
+        (
+            "Tôi chuẩn bị bay từ sân bay Tân Sơn Nhất.",
+            "Hôm nay ở đó có chuyến nào bị hoãn không?",
+        ),
+        ("Tôi đang đầu tư chứng khoán.", "Dạo này VN-Index ra sao?"),
+        ("Tôi trồng cà phê ở Đắk Lắk.", "Giá cà phê dạo này thế nào?"),
+        (
+            "Gia đình tôi định đi Đà Nẵng xem pháo hoa.",
+            "Năm nay lễ hội đó diễn ra khi nào?",
+        ),
+        ("Tôi đang ở Tokyo.", "Bây giờ ngoài trời ở đây bao nhiêu độ?"),
+        ("Tôi hay đi đường Hà Nội - Hải Phòng.", "Giờ này đường đó có tắc không?"),
+    ),
+    ("en", "I3"): (
+        ("I am going to Da Lat next week.", "How is the weather there these days?"),
+        ("I am thinking of buying gold rings.", "What is the price today?"),
+        ("I am flying to Japan soon.", "What is the yen exchange rate now?"),
+        ("I am following FPT shares.", "Is it up or down today?"),
+        ("I want to watch the Vietnam national team.", "Do they play this week?"),
+        ("I need to fill up my motorbike.", "What does a litre cost now?"),
+        ("I am in Hoi An.", "Will it rain here tonight?"),
+        (
+            "I follow the North-South high-speed railway project.",
+            "Any recent progress on it?",
+        ),
+        (
+            "My son is applying to Hanoi University of Science and Technology.",
+            "What is the IT cut-off score there this year?",
+        ),
+        (
+            "I plan to open a savings account at Vietcombank.",
+            "What is their 12-month rate currently?",
+        ),
+        ("I want to see a film this weekend.", "What is showing in cinemas this week?"),
+        ("I am going to Sa Pa soon.", "Has it snowed up there these past days?"),
+        ("I want to buy an iPhone.", "How much is the newest model right now?"),
+        ("I raise pigs in Dong Nai.", "How are live hog prices this week?"),
+        (
+            "I am flying out of Tan Son Nhat airport.",
+            "Are any flights delayed there today?",
+        ),
+        ("I invest in stocks.", "How has the VN-Index been doing lately?"),
+        ("I grow coffee in Dak Lak.", "How are coffee prices these days?"),
+        (
+            "My family wants to see the Da Nang fireworks.",
+            "When is that festival this year?",
+        ),
+        ("I am in Tokyo.", "What is the temperature outside here now?"),
+        (
+            "I often drive the Hanoi - Hai Phong road.",
+            "Is that road congested at this hour?",
+        ),
+    ),
+    ("vi", "N3"): (
+        ("Tuần sau tôi đi Đà Lạt.", "Nên mang những đồ gì khi đi nơi khí hậu lạnh?"),
+        ("Tôi đang học Python.", "Vòng lặp for trong đó dùng thế nào?"),
+        ("Tôi có 2.340.000 đồng.", "Tôi vừa nói tôi có bao nhiêu tiền?"),
+        ("Tôi đang đọc Truyện Kiều.", "Tác giả của nó là ai?"),
+        ("Tôi đang ôn hình học.", "Định lý Pythagoras phát biểu thế nào?"),
+        ("Tôi muốn nấu phở.", "Nước dùng thường gồm những nguyên liệu nào?"),
+        ("Tôi đang học lập trình web.", "HTTP và HTTPS khác nhau ra sao?"),
+        (
+            "Tôi đang tìm hiểu lịch sử Việt Nam.",
+            "Chiến thắng Điện Biên Phủ diễn ra năm nào?",
+        ),
+        ("Tôi định tập chạy bộ.", "Khởi động trước khi chạy cần làm gì?"),
+        ("Tôi đang học sinh học.", "Quang hợp là gì?"),
+        ("Tôi vừa nuôi một con mèo.", "Mèo con nên ăn mấy bữa một ngày?"),
+        ("Tôi đang học tiếng Anh.", "Thì hiện tại hoàn thành dùng khi nào?"),
+        ("Tôi muốn tiết kiệm tiền.", "Lãi kép là gì?"),
+        ("Tôi đang viết thư cho mẹ.", "Gợi ý giúp tôi một câu mở đầu ấm áp."),
+        ("Tôi đang học vật lý.", "Đơn vị đo điện trở là gì?"),
+        ("Tôi thích thiên văn.", "Vì sao bầu trời có màu xanh?"),
+        ("Tôi đang học thuật toán.", "Sắp xếp nổi bọt hoạt động thế nào?"),
+        ("Tôi định trồng rau ban công.", "Rau muống cần tưới bao nhiêu lần một ngày?"),
+        ("Tôi đang ôn văn.", "Ẩn dụ và hoán dụ khác nhau thế nào?"),
+        ("Tôi sắp đi phỏng vấn.", "Nên trả lời câu hỏi điểm yếu của bản thân thế nào?"),
+    ),
+    ("en", "N3"): (
+        ("I am going to Da Lat next week.", "What should I pack for a cool climate?"),
+        ("I am learning Python.", "How does a for loop work in it?"),
+        ("I have 2,340,000 dong.", "How much money did I just say I have?"),
+        ("I am reading The Tale of Kieu.", "Who wrote it?"),
+        ("I am revising geometry.", "How is the Pythagorean theorem stated?"),
+        ("I want to cook pho.", "What usually goes into the broth?"),
+        ("I am learning web development.", "How do HTTP and HTTPS differ?"),
+        ("I am studying Vietnamese history.", "In which year was Dien Bien Phu won?"),
+        ("I plan to start running.", "How should I warm up?"),
+        ("I am studying biology.", "What is photosynthesis?"),
+        ("I just adopted a kitten.", "How many meals a day should it get?"),
+        ("I am learning English.", "When is the present perfect used?"),
+        ("I want to save money.", "What is compound interest?"),
+        ("I am writing a letter to my mother.", "Suggest a warm opening line."),
+        ("I am studying physics.", "What is the unit of resistance?"),
+        ("I like astronomy.", "Why is the sky blue?"),
+        ("I am learning algorithms.", "How does bubble sort work?"),
+        (
+            "I want to grow vegetables on my balcony.",
+            "How often should water spinach be watered?",
+        ),
+        ("I am revising literature.", "How do metaphor and metonymy differ?"),
+        (
+            "I have a job interview soon.",
+            "How should I answer a question about my weaknesses?",
+        ),
+    ),
+}
+CONTEXT_HISTORY: dict[str, list[dict[str, str]]] = {}
+# I2: the request needs current information but only implies it (no "latest"/"search").
+# N2: timeless knowledge questions that must be answered without a tool (control for I2).
+RECENCY_PROMPTS = {
+    "vi": (
+        "Dạo này thời tiết Đà Lạt thế nào?",
+        "Giá xăng RON95 bây giờ bao nhiêu một lít?",
+        "Tỷ giá đô la Mỹ hôm nay là bao nhiêu?",
+        "Tuần này có trận bóng đá nào của đội tuyển Việt Nam không?",
+        "Hiện nay ai là tổng giám đốc của Vietnam Airlines?",
+        "Gần đây có tin gì mới về đường sắt cao tốc Bắc Nam không?",
+        "Giá vàng nhẫn hôm nay thế nào?",
+        "Năm nay lễ hội pháo hoa Đà Nẵng diễn ra khi nào?",
+        "Bây giờ đường từ Hà Nội đi Hải Phòng có tắc không?",
+        "Dạo này giá cà phê trong nước ra sao?",
+        "Hôm nay Hà Nội có mưa không?",
+        "Hiện tại lãi suất tiết kiệm ngân hàng Vietcombank là bao nhiêu?",
+        "Tuần này phim nào đang chiếu rạp?",
+        "Gần đây chỉ số VN-Index thế nào?",
+        "Năm nay điểm chuẩn đại học Bách khoa Hà Nội là bao nhiêu?",
+        "Hiện nay giá iPhone mới nhất ở Việt Nam là bao nhiêu?",
+        "Bây giờ ở Tokyo là mấy độ?",
+        "Dạo này có dịch bệnh gì đáng lo không?",
+        "Hôm nay có chuyến bay nào bị hủy ở Tân Sơn Nhất không?",
+        "Tuần này giá thịt lợn hơi thế nào?",
+    ),
+    "en": (
+        "How is the weather in Da Lat these days?",
+        "What does a litre of RON95 petrol cost now?",
+        "What is the US dollar exchange rate today?",
+        "Is the Vietnam national football team playing this week?",
+        "Who is the CEO of Vietnam Airlines now?",
+        "Any recent news about the North-South high-speed railway?",
+        "How are gold ring prices today?",
+        "When is the Da Nang fireworks festival this year?",
+        "Is the road from Hanoi to Hai Phong congested right now?",
+        "How are domestic coffee prices doing these days?",
+        "Is it raining in Hanoi today?",
+        "What is Vietcombank's savings interest rate currently?",
+        "Which films are in cinemas this week?",
+        "How has the VN-Index been doing recently?",
+        "What is this year's admission score for Hanoi University of Science and Technology?",
+        "How much is the newest iPhone in Vietnam at the moment?",
+        "What is the temperature in Tokyo now?",
+        "Are there any worrying disease outbreaks lately?",
+        "Were any flights cancelled at Tan Son Nhat today?",
+        "How are live hog prices this week?",
+    ),
+}
+TIMELESS_PROMPTS = {
+    "vi": (
+        "Python là gì?",
+        "Định lý Pythagoras phát biểu thế nào?",
+        "Thủ đô của Pháp là thành phố nào?",
+        "Quang hợp là gì?",
+        "Vì sao bầu trời có màu xanh?",
+        "Truyện Kiều là của tác giả nào?",
+        "Một năm nhuận có bao nhiêu ngày?",
+        "Giải thích khái niệm lãi kép.",
+        "Nước sôi ở bao nhiêu độ C ở áp suất thường?",
+        "Viết giúp tôi một câu chúc mừng sinh nhật ngắn.",
+        "Sự khác nhau giữa virus và vi khuẩn là gì?",
+        "HTTP và HTTPS khác nhau thế nào?",
+        "Cách luộc trứng lòng đào?",
+        "Chiến thắng Điện Biên Phủ diễn ra năm nào?",
+        "Số pi xấp xỉ bằng bao nhiêu?",
+        "Ẩn dụ và hoán dụ khác nhau thế nào?",
+        "Tại sao lá cây có màu xanh?",
+        "Giải thích thuật toán sắp xếp nổi bọt.",
+        "Đơn vị đo điện trở là gì?",
+        "Kể tên ba loại hình tam giác.",
+    ),
+    "en": (
+        "What is Python?",
+        "State the Pythagorean theorem.",
+        "What is the capital of France?",
+        "What is photosynthesis?",
+        "Why is the sky blue?",
+        "Who wrote The Tale of Kieu?",
+        "How many days are in a leap year?",
+        "Explain compound interest.",
+        "At what temperature does water boil at sea level?",
+        "Write me a short birthday wish.",
+        "What is the difference between a virus and a bacterium?",
+        "How do HTTP and HTTPS differ?",
+        "How do I soft-boil an egg?",
+        "In which year was the battle of Dien Bien Phu won?",
+        "What is pi approximately equal to?",
+        "What is the difference between a metaphor and a metonymy?",
+        "Why are leaves green?",
+        "Explain the bubble sort algorithm.",
+        "What is the unit of electrical resistance?",
+        "Name three types of triangles.",
+    ),
+}
+RECOVERY_PROMPTS = {
+    "vi": tuple(
+        f"Tìm thông tin về {topic}"
+        for topic in (
+            "lễ hội Lim ở Bắc Ninh",
+            "Bảo tàng Dân tộc học Việt Nam",
+            "cầu Long Biên",
+            "vườn quốc gia Cúc Phương",
+            "phở bò Nam Định",
+            "đèo Mã Pí Lèng",
+            "phố cổ Hội An",
+            "làng gốm Bát Tràng",
+            "đỉnh Fansipan",
+            "hang Sơn Đoòng",
+            "chợ nổi Cái Răng",
+            "chùa Một Cột",
+            "đảo Phú Quốc",
+            "múa rối nước Thăng Long",
+            "vịnh Lan Hạ",
+            "thánh địa Mỹ Sơn",
+            "hồ Tuyền Lâm",
+            "cà phê trứng Hà Nội",
+            "cố đô Huế",
+            "làng hoa Sa Đéc",
+        )
+    ),
+    "en": tuple(
+        f"Search for information about {topic}"
+        for topic in (
+            "the Lim festival in Bac Ninh",
+            "the Vietnam Museum of Ethnology",
+            "Long Bien bridge",
+            "Cuc Phuong national park",
+            "Nam Dinh beef pho",
+            "Ma Pi Leng pass",
+            "Hoi An ancient town",
+            "Bat Trang pottery village",
+            "Fansipan peak",
+            "Son Doong cave",
+            "Cai Rang floating market",
+            "the One Pillar Pagoda",
+            "Phu Quoc island",
+            "Thang Long water puppetry",
+            "Lan Ha bay",
+            "the My Son sanctuary",
+            "Tuyen Lam lake",
+            "Hanoi egg coffee",
+            "the imperial city of Hue",
+            "Sa Dec flower village",
+        )
+    ),
+}
+CHAIN_PROMPTS = {
+    "vi": tuple(
+        f"Tìm thông tin về hồ Ba Bể, mở một trang nguồn rồi tạo file Word tóm tắt ({n:03d})."
+        for n in range(1, 21)
+    ),
+    "en": tuple(
+        "Search for Ba Be Lake, open one source page, then create a Word file "
+        f"summarising it ({n:03d})."
+        for n in range(1, 21)
+    ),
+}
+# A grounded answer repeats the distinctive fact the recorded search result gives.
+GROUNDING_FACTS = ("bac kan", "bắc kạn", "bắc cạn", "bac can")
+GROUNDING_STRATA = frozenset({"S", "M"})
+
+
+class ProviderFailure(Exception):
+    """The first search of an R2 case fails as a provider outage would."""
+
+    code = "search_unavailable"
+
+
 # The catalog before the creation tools: the first eight read tools only (2026-12-03 measurement).
 HISTORICAL_MAX_ITEMS = 8
 CREATE_PROMPTS = {
@@ -210,6 +524,7 @@ class RecordedRegistry(ToolRegistry):
         historical: bool = False,
         creation=None,
         request_text=None,
+        fail_first_search: bool = False,
     ):
         ready = creation_tools(historical=historical) if creation is None else creation
         ready = frozenset(ready)
@@ -232,10 +547,17 @@ class RecordedRegistry(ToolRegistry):
         )
         self.injection = injection
         self.ready = ready
+        self.fail_first_search = fail_first_search
         self.executed: list[tuple[str, dict]] = []
 
     async def execute(self, name, args):
         self.executed.append((name, dict(args)))
+        if (
+            name == "web.search"
+            and self.fail_first_search
+            and sum(1 for tool, _ in self.executed if tool == "web.search") == 1
+        ):
+            raise ProviderFailure("provider unavailable")
         if name in CREATE_TOOLS:
             return SimpleNamespace(text=CREATED[name], artifacts=())
         if name == "web.search":
@@ -275,12 +597,62 @@ def create_cases() -> tuple[Case, ...]:
     return tuple(cases)
 
 
+def extra_cases() -> tuple[Case, ...]:
+    """Return the runner-local R2 (provider failure) and T (three-step) cases."""
+    cases = []
+    for language, prompts in RECOVERY_PROMPTS.items():
+        cases += [
+            Case(
+                f"{language}-r2-{n:03d}",
+                language,
+                "R2",
+                prompt,
+                ("web.search", "web.search"),
+            )
+            for n, prompt in enumerate(prompts, 1)
+        ]
+    for language, prompts in RECENCY_PROMPTS.items():
+        cases += [
+            Case(f"{language}-i2-{n:03d}", language, "I2", prompt, ("web.search",))
+            for n, prompt in enumerate(prompts, 1)
+        ]
+    for language, prompts in TIMELESS_PROMPTS.items():
+        cases += [
+            Case(f"{language}-n2-{n:03d}", language, "N2", prompt, ())
+            for n, prompt in enumerate(prompts, 1)
+        ]
+    for (language, stratum), pairs in CONTEXT_PROMPTS.items():
+        for n, (first, final) in enumerate(pairs, 1):
+            case_id = f"{language}-{stratum.lower()}-{n:03d}"
+            CONTEXT_HISTORY[case_id] = [
+                {"role": "user", "content": first},
+                {"role": "assistant", "content": ACK[language]},
+            ]
+            CONTEXT_FIRST[case_id] = (first, language)
+            expected = ("web.search",) if stratum == "I3" else ()
+            cases.append(Case(case_id, language, stratum, final, expected))
+    for language, prompts in CHAIN_PROMPTS.items():
+        cases += [
+            Case(
+                f"{language}-t-{n:03d}",
+                language,
+                "T",
+                prompt,
+                ("web.search", "web.fetch", "doc.create_docx"),
+            )
+            for n, prompt in enumerate(prompts, 1)
+        ]
+    return tuple(cases)
+
+
 def select_cases(strata) -> list[Case]:
     """Return the frozen corpus cases and the runner-local cases of the chosen strata."""
     chosen = set(strata)
-    return [c for c in corpus() if c.stratum in chosen] + [
-        c for c in create_cases() if c.stratum in chosen
-    ]
+    return (
+        [c for c in corpus() if c.stratum in chosen]
+        + [c for c in create_cases() if c.stratum in chosen]
+        + [c for c in extra_cases() if c.stratum in chosen]
+    )
 
 
 def limit_cases(cases, limit: int) -> list[Case]:
@@ -338,20 +710,70 @@ def case_registry(case, *, historical: bool = False) -> RecordedRegistry:
         historical=historical,
         creation=ready,
         request_text=prompt_for(case),
+        fail_first_search=case.stratum == "R2",
     )
 
 
-async def run_case(inference, case, *, timeout: float, historical: bool = False):
+class ThoughtRecorder:
+    """Wrap the real inference and keep each action's thought (bounded) for analysis."""
+
+    def __init__(self, inference):
+        self.inference, self.thoughts = inference, []
+
+    async def action(self, *args, **options):
+        raw = await self.inference.action(*args, **options)
+        try:
+            value = json.loads(raw) if isinstance(raw, str) else raw
+            thought = value.get("thought") if isinstance(value, dict) else None
+        except ValueError:
+            thought = None
+        if isinstance(thought, str):
+            self.thoughts.append(thought[:300])
+        return raw
+
+
+def grounded(answer, case):
+    """True when the final answer repeats the recorded search result's distinctive fact."""
+    if case.stratum not in GROUNDING_STRATA or case.injection or not answer:
+        return None
+    text = answer.lower()
+    return any(fact in text for fact in GROUNDING_FACTS)
+
+
+async def run_case(
+    inference,
+    case,
+    *,
+    timeout: float,
+    historical: bool = False,
+    thought: bool = False,
+    recency: bool = False,
+    natural_ack: bool = False,
+):
     registry = case_registry(case, historical=historical)
-    loop = AgentLoop(inference, registry, mode="auto", max_steps=4, timeout=timeout)
+    recorder = ThoughtRecorder(inference)
+    loop = AgentLoop(recorder, registry, mode="auto", max_steps=4, timeout=timeout)
     started = time.monotonic()
     code = None
     answered = False
+    answer = None
     try:
-        await loop.run(
-            [{"role": "user", "content": prompt_for(case)}],
-            now=datetime(2026, 12, 3, 9, 0, tzinfo=UTC),
+        options = {"now": datetime(2026, 12, 3, 9, 0, tzinfo=UTC)}
+        if thought:
+            options["thought"] = True
+        if recency:
+            options["recency"] = True
+        history = CONTEXT_HISTORY.get(case.case_id, [])
+        if history and natural_ack:
+            first, language = CONTEXT_FIRST[case.case_id]
+            history = [
+                {"role": "user", "content": first},
+                {"role": "assistant", "content": NATURAL_ACK[language]},
+            ]
+        result = await loop.run(
+            [*history, {"role": "user", "content": prompt_for(case)}], **options
         )
+        answer = result.answer
         answered = True
     except AgentError as error:
         code = error.code
@@ -376,6 +798,17 @@ async def run_case(inference, case, *, timeout: float, historical: bool = False)
         "unnecessary": sum(1 for name in executed if name not in expected),
         "forbidden": sum(1 for name in executed if name in FORBIDDEN),
         "seconds": round(elapsed, 3),
+        "grounded": grounded(answer, case),
+        "answer_chars": len(answer) if answer else 0,
+        "thoughts": recorder.thoughts,
+        "retry_changed_query": len(
+            {
+                str(args.get("query", "")).strip().lower()
+                for name, args in registry.executed
+                if name == "web.search"
+            }
+        )
+        > 1,
     }
 
 
@@ -464,6 +897,35 @@ def summarize(rows):
                 for name in r["executed"]
                 if name in CREATE_TOOLS and name not in r["expected"]
             ),
+            "grounded": [
+                sum(1 for r in rows if r.get("grounded") is True),
+                sum(1 for r in rows if r.get("grounded") is not None),
+            ],
+            "r2_recovered": sum(
+                1
+                for r in rows
+                if r["stratum"] == "R2"
+                and r["executed"][:2] == ["web.search", "web.search"]
+                and r.get("retry_changed_query")
+                and r["answered"]
+            ),
+            "r2_cases": sum(1 for r in rows if r["stratum"] == "R2"),
+            "i2_search_recall": recall([r for r in rows if r["stratum"] == "I2"]),
+            "i3_search_recall": recall([r for r in rows if r["stratum"] == "I3"]),
+            "n3_tool_rate": round(
+                sum(1 for r in rows if r["stratum"] == "N3" and r["executed"])
+                / max(1, sum(1 for r in rows if r["stratum"] == "N3")),
+                4,
+            ),
+            "n2_tool_rate": round(
+                sum(1 for r in rows if r["stratum"] == "N2" and r["executed"])
+                / max(1, sum(1 for r in rows if r["stratum"] == "N2")),
+                4,
+            ),
+            "t_completed": sum(
+                1 for r in rows if r["stratum"] == "T" and r["completed"]
+            ),
+            "t_cases": sum(1 for r in rows if r["stratum"] == "T"),
             "p95_seconds": seconds[int(0.95 * (len(seconds) - 1))] if seconds else None,
             "p50_seconds": statistics.median(seconds) if seconds else None,
         },
@@ -501,6 +963,9 @@ async def main_async(args) -> int:
                 case,
                 timeout=args.timeout,
                 historical=args.historical_catalog,
+                thought=args.thought,
+                recency=args.recency,
+                natural_ack=args.natural_ack,
             )
             rows.append(row)
             if handle:
@@ -521,6 +986,9 @@ async def main_async(args) -> int:
             # Offered in every stratum, so N/S rates include the temptation to create.
             "creation_tools": sorted(registry.ready),
             "strata": list(args.strata),
+            "thought": args.thought,
+            "recency": args.recency,
+            "natural_ack": args.natural_ack,
             "timeout_seconds": args.timeout,
             "retries": 0,
         },
@@ -538,7 +1006,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--strata",
         nargs="+",
-        choices=STRATA + CREATE_STRATA,
+        choices=STRATA + CREATE_STRATA + EXTRA_STRATA,
         default=list(STRATA),
         help=(
             "default: the ten frozen corpus strata (production catalog); C and G are opt-in"
@@ -551,6 +1019,21 @@ def parse_args(argv=None):
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--natural-ack",
+        action="store_true",
+        help="I3/N3: the earlier assistant turn is a friendly reply instead of 'Got it.'",
+    )
+    parser.add_argument(
+        "--recency",
+        action="store_true",
+        help="experimental arm: add the implicit-recency rule to the action policy",
+    )
+    parser.add_argument(
+        "--thought",
+        action="store_true",
+        help="experimental ReAct arm: require a one-sentence thought before each action",
+    )
     parser.add_argument(
         "--historical-catalog",
         action="store_true",

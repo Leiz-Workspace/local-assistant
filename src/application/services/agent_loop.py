@@ -89,7 +89,18 @@ def _loads(raw: Any) -> dict[str, Any]:
             raise AgentError("agent_invalid_action") from None
     else:
         raise AgentError("agent_invalid_action")
-    if not isinstance(value, dict) or set(value) != {"action"}:
+    # "thought" is an optional, bounded one-sentence reasoning note written before the
+    # action (ReAct style). It is model text: never authority, never executed, never copied
+    # into a host block.
+    if (
+        not isinstance(value, dict)
+        or "action" not in value
+        or not set(value) <= {"action", "thought"}
+    ):
+        raise AgentError("agent_invalid_action")
+    if "thought" in value and (
+        not isinstance(value["thought"], str) or len(value["thought"]) > THOUGHT_CHARS
+    ):
         raise AgentError("agent_invalid_action")
     action = value["action"]
     if not isinstance(action, dict) or len(action) != 1:
@@ -138,7 +149,10 @@ ANSWER_VARIANT: dict[str, Any] = {
 OPEN_ARGS: dict[str, Any] = {"type": "object"}
 
 
-def build_action_schema(catalog) -> dict[str, Any]:
+THOUGHT_CHARS = 300
+
+
+def build_action_schema(catalog, *, thought: bool = False) -> dict[str, Any]:
     """Build the O2 response grammar from the host-owned catalog offered for this step.
 
     Each catalog entry becomes one call variant whose tool name is a constant and whose
@@ -183,8 +197,20 @@ def build_action_schema(catalog) -> dict[str, Any]:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["action"],
-        "properties": {"action": {"anyOf": variants}},
+        "required": ["thought", "action"] if thought else ["action"],
+        "properties": (
+            # Declared first so constrained decoding writes the thought before the action.
+            {
+                "thought": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": THOUGHT_CHARS,
+                },
+                "action": {"anyOf": variants},
+            }
+            if thought
+            else {"action": {"anyOf": variants}}
+        ),
     }
 
 
@@ -363,6 +389,12 @@ class AgentLoop:
             if index > 0:
                 catalog = next_catalog(catalog, action_history)
             offered = {item["name"] for item in catalog}
+            # Audit: which host tools this step offered (names only, never arguments).
+            logger.info(
+                "agent_action_catalog step=%d tools=%s",
+                index,
+                ",".join(item["name"] for item in catalog) or "-",
+            )
             try:
                 raw = await asyncio.wait_for(
                     self.inference.action(
