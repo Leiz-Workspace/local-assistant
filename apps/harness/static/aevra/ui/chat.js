@@ -1,6 +1,7 @@
 /** Conversation view: messages, reasoning, statistics, actions and version navigation. */
 import { describe } from "../api.js";
 import { renderMarkdown } from "../markdown.js";
+import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
 import { settings } from "../settings.js";
 import { siblings } from "../tree.js";
 import { MOD_KEY, confirmDialog, formatDuration, h, icon } from "./dom.js";
@@ -54,6 +55,8 @@ export function createChatView(handlers) {
   const node = h("div", { class: "chat-view" }, scroller, toBottom);
   let follow = true;
   const rawViews = new Set();
+  // Manual open/close choices on reasoning blocks, kept across re-renders for this page only.
+  const reasoningOpen = createReasoningState();
   let streamingNodes = null;
   let pendingFocus = null;
   let pendingFrame = 0;
@@ -162,8 +165,14 @@ export function createChatView(handlers) {
   }
 
   function reasoningBlock(message, streaming) {
-    if (!settings.showReasoning || !message.reasoning) return null;
-    const details = h("details", { class: "reasoning", open: streaming }, h("summary", { text: streaming && !message.content ? "Đang suy nghĩ…" : "Suy nghĩ" }), h("div", { class: "md", html: renderMarkdown(message.reasoning) }));
+    if (!settings.showReasoning || !message.reasoning) {
+      const hint = reasoningHint(message, { showReasoning: settings.showReasoning, streaming });
+      return hint ? h("p", { class: "note muted reasoning-hint", text: hint }) : null;
+    }
+    const automatic = automaticOpen({ streaming, expand: settings.expandReasoning });
+    const details = h("details", { class: "reasoning", open: reasoningOpen.isOpen(message.id, automatic) }, h("summary", { text: streaming && !message.content ? "Đang suy nghĩ…" : "Suy nghĩ" }), h("div", { class: "md", html: renderMarkdown(message.reasoning) }));
+    // Toggles the page causes match the automatic state and are dropped; only the user's choices stay.
+    details.addEventListener("toggle", () => reasoningOpen.record(message.id, details.open, automatic));
     return details;
   }
 

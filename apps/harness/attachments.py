@@ -5,7 +5,10 @@ import hashlib
 import logging
 import os
 import re
+import stat
 import tempfile
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote
 
@@ -28,18 +31,24 @@ from apps.harness.routes import (
 )
 from apps.harness.service import HarnessError
 from src.application.services.file_storage_policy import (
+    DEFAULT_POLICY,
     MEDIA_BY_EXTENSION,
     StoragePolicyError,
     normalize_filename,
 )
 from src.infrastructure.file_verifier import verify_file
 from src.infrastructure.page_ocr import prepare_page
-from src.infrastructure.pdf_extractor import extract_pdf
+from src.infrastructure.pdf_extractor import extract_pdf_prefix
 
 LOGGER = logging.getLogger(__name__)
 ENABLED_ENV = "ASSISTANT_ATTACHMENTS_ENABLED"
+SPOOL_ENV = "ASSISTANT_ATTACHMENTS_SPOOL_DIR"
 FILENAME_HEADER = "x-aevra-filename"
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# The sandboxed verifier and workers accept the whole upload; the shared files policy stays at 25 MiB.
+SOURCE_POLICY = replace(DEFAULT_POLICY, max_file_bytes=MAX_UPLOAD_BYTES)
+# Free space the spool must keep after the largest upload it could receive.
+SPOOL_RESERVE_BYTES = DEFAULT_POLICY.min_free_bytes
 UPLOAD_SECONDS = 60
 MAX_VLM_PAGES = 4
 VLM_MAX_TOKENS = 1024
@@ -167,6 +176,59 @@ def declared_length(request):
     if length == 0:
         raise HarnessError("attachment_empty", 422)
     return length
+
+
+def spool_directory():
+    """Return the private on-disk spool directory, or None for the process temp directory.
+
+    The stack runs the app with TMPDIR=/dev/shm for voice, so an upload spooled there would sit in
+    RAM; aevra-stack points this variable at a 0700 directory under the stack state on disk.
+    """
+    value = os.environ.get(SPOOL_ENV, "")
+    if not value:
+        return None
+    path = Path(value)
+    try:
+        if not path.is_absolute():
+            raise ValueError()
+        path.mkdir(mode=0o700, exist_ok=True)
+        info = os.lstat(path)
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077
+        ):
+            raise ValueError()
+    except (OSError, ValueError):
+        LOGGER.error("product_attachment_spool_invalid")
+        raise HarnessError("attachments_unavailable", 503) from None
+    return path
+
+
+def free_bytes(path):
+    """Return the bytes an unprivileged writer may still use on the filesystem holding path."""
+    info = os.statvfs(path)
+    return info.f_bavail * info.f_frsize
+
+
+def spool_file(declared):
+    """Open an unlinked spool file after checking the filesystem keeps its free-space reserve.
+
+    Returns the open file and the audit label of where it lives ("disk" or "tempdir").
+    """
+    directory = spool_directory()
+    try:
+        free = free_bytes(directory or tempfile.gettempdir())
+    except OSError:
+        LOGGER.error("product_attachment_spool_invalid")
+        raise HarnessError("attachments_unavailable", 503) from None
+    need = (MAX_UPLOAD_BYTES if declared is None else declared) + SPOOL_RESERVE_BYTES
+    if free < need:
+        LOGGER.warning(
+            "product_attachment_spool_full free_mib=%d", free // (1024 * 1024)
+        )
+        raise HarnessError("attachment_spool_full", 507)
+    return tempfile.TemporaryFile(dir=directory), "disk" if directory else "tempdir"
 
 
 def upload_slot(app):
@@ -380,7 +442,9 @@ def assemble(name, document, sections):
 async def extract_document(service, source, name, suffix, declared):
     """Verify, extract and, where allowed, read scanned pages with vision, in page order."""
     vision = vision_allowed(service.profile)
-    media = await file_io(verify_file, source, name, declared_media=declared)
+    media = await file_io(
+        verify_file, source, name, policy=SOURCE_POLICY, declared_media=declared
+    )
     document = dict(
         kind=KINDS[suffix],
         suffix=suffix,
@@ -397,14 +461,20 @@ async def extract_document(service, source, name, suffix, declared):
     if document["kind"] == "image":
         if not vision:
             raise HarnessError("vision_unavailable", 503)
-        page = await file_io(prepare_page, source, suffix, 1, "vlm")
+        page = await file_io(
+            prepare_page, source, suffix, 1, "vlm", SOURCE_POLICY.max_file_bytes
+        )
         result = await read_with_vision(service, page["image_base64"])
         sections.append(section(1, "local_vlm", vision_text(result)))
         document["included_pages"].append(1)
         document["vlm_pages"].append(1)
         return document, assemble(name, document, sections)
-    pages = await file_io(extract_pdf, source)
-    document["page_count"] = len(pages)
+    pages, document["page_count"] = await file_io(
+        extract_pdf_prefix,
+        source,
+        max_file_bytes=SOURCE_POLICY.max_file_bytes,
+        text_budget=ATTACHMENT_BYTES,
+    )
     reads = 0
     for page in pages:
         number = page["page_number"]
@@ -417,7 +487,9 @@ async def extract_document(service, source, name, suffix, declared):
                 document["truncated"] = True
                 break
             reads += 1
-            raster = await file_io(prepare_page, source, "pdf", number, "vlm")
+            raster = await file_io(
+                prepare_page, source, "pdf", number, "vlm", SOURCE_POLICY.max_file_bytes
+            )
             result = await read_with_vision(service, raster["image_base64"])
             method, body = "local_vlm", vision_text(result)
         block = section(number, method, body)
@@ -434,6 +506,9 @@ async def extract_document(service, source, name, suffix, declared):
         if document["omitted_pages"] and not document["truncated"]:
             raise HarnessError("vision_unavailable", 503)
         raise HarnessError("attachment_text_limit", 413)
+    if len(pages) < document["page_count"]:
+        # The extractor stopped past the text budget; whatever follows is cut, never refused.
+        document["truncated"] = True
     return document, assemble(name, document, sections)
 
 
@@ -454,7 +529,8 @@ async def extract_attachment(request: Request):
         raise HarnessError("attachment_busy", 429)
     await slot.acquire()
     try:
-        with tempfile.TemporaryFile() as source:
+        spooled, spool = spool_file(length)
+        with spooled as source:
             size, digest = await receive_upload(request, source, length)
             document, content = await until_disconnect(
                 request, extract_document(service, source, name, suffix, declared)
@@ -471,7 +547,7 @@ async def extract_attachment(request: Request):
         slot.release()
     LOGGER.info(
         "product_attachment_extracted owner_id=%s media_type=%s pages=%d included=%d "
-        "vlm_pages=%d omitted=%d truncated=%s upload_bytes=%d text_bytes=%d",
+        "vlm_pages=%d omitted=%d truncated=%s upload_bytes=%d text_bytes=%d spool=%s",
         owner,
         document["media_type"],
         document["page_count"],
@@ -481,6 +557,7 @@ async def extract_attachment(request: Request):
         document["truncated"],
         size,
         len(content.encode("utf-8")),
+        spool,
     )
     return dict(
         name=name,

@@ -226,3 +226,192 @@ def test_extraction_logs_keep_page_content_private(caplog):
         run_bytes(GOLDEN.read_bytes())
     assert "pdf_extraction_completed" in caplog.text
     assert "Alpha 123" not in caplog.text and "Xin ệ" not in caplog.text
+
+
+# --- page prefix and raised source bound (QW5) --------------------------------------------------
+
+FIFTY_MIB = 50 * 1024 * 1024
+
+
+def text_pages_pdf(count, length):
+    """Build a real PDF of count pages, each with one line of length ASCII letters."""
+    writer = PdfWriter()
+    for _ in range(count):
+        page = writer.add_page(PdfReader(GOLDEN).pages[0])
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf (" + b"A" * length + b") Tj ET")
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def padded_golden(size):
+    """Pad the golden PDF past size with an unreferenced stream the verifier never decodes."""
+    writer = PdfWriter(clone_from=GOLDEN)
+    stream = DecodedStreamObject()
+    stream.set_data(b"\0" * size)
+    writer._add_object(stream)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def run_prefix(data, budget, size=FIFTY_MIB):
+    """Run the production prefix extractor on a regular descriptor holding data."""
+    with tempfile.TemporaryFile() as source:
+        source.write(data)
+        source.seek(0)
+        result = module.extract_pdf_prefix(
+            source, max_file_bytes=size, text_budget=budget
+        )
+        assert source.tell() == 0
+        return result
+
+
+def test_prefix_returns_every_page_when_the_budget_holds_them():
+    """A budget above the document's text returns the same pages as the full extractor."""
+    pages, count = run_prefix(GOLDEN.read_bytes(), 64 * 1024)
+    assert count == 3 and pages == run_bytes(GOLDEN.read_bytes())
+
+
+def test_prefix_stops_one_page_after_the_budget():
+    """The worker includes the page that passes the budget and then stops, reporting the count."""
+    first = len("Page one: Alpha 123\nSecond line.".encode())
+    assert run_prefix(GOLDEN.read_bytes(), first - 1) == (
+        run_bytes(GOLDEN.read_bytes())[:1],
+        3,
+    )
+    pages, count = run_prefix(GOLDEN.read_bytes(), first)
+    assert count == 3 and [page["page_number"] for page in pages] == [1, 2]
+
+
+def test_prefix_reads_a_document_whose_whole_text_is_refused():
+    """1.1 MB of text is refused by the full extractor but a 64 KiB prefix reads its first pages."""
+    data = text_pages_pdf(10, 110000)
+    with pytest.raises(StoragePolicyError, match="extraction_limits_exceeded"):
+        run_bytes(data)
+    pages, count = run_prefix(data, 64 * 1024)
+    assert count == 10 and len(pages) == 1
+    assert len(pages[0]["text"]) == 110000
+
+
+def test_prefix_still_refuses_a_single_oversized_page():
+    """The per-page cap holds in prefix mode: one page over 128 KiB is still refused."""
+    with pytest.raises(StoragePolicyError, match="extraction_limits_exceeded"):
+        run_prefix(text_pages_pdf(1, 131073), 64 * 1024)
+
+
+def test_raised_source_bound_reads_a_source_over_the_shared_policy():
+    """A 30 MiB source passes only when the caller raises the bound; the shared policy is unchanged."""
+    data = padded_golden(30 * 1024 * 1024)
+    assert 25 * 1024 * 1024 < len(data) <= FIFTY_MIB
+    with pytest.raises(StoragePolicyError, match="extraction_limits_exceeded"):
+        run_bytes(data)
+    with pytest.raises(StoragePolicyError, match="extraction_limits_exceeded"):
+        run_prefix(data, 64 * 1024, size=25 * 1024 * 1024)
+    pages, count = run_prefix(data, 64 * 1024)
+    assert count == 3 and pages == run_bytes(GOLDEN.read_bytes())
+
+
+@pytest.mark.parametrize(
+    ("size", "budget"),
+    [
+        (True, 1024),
+        (64 * 1024 - 1, 1024),
+        (module.MAX_WORKER_SOURCE_BYTES + 1, 1024),
+        ("52428800", 1024),
+        (FIFTY_MIB, 0),
+        (FIFTY_MIB, module.MAX_PREFIX_TEXT_BYTES + 1),
+        (FIFTY_MIB, 1.5),
+        (FIFTY_MIB, False),
+    ],
+)
+def test_prefix_options_are_checked_before_any_sandbox(monkeypatch, size, budget):
+    """Out-of-range or mistyped options never reach the worker."""
+
+    def never(*args, **kwargs):
+        """Fail if a sandbox would start."""
+        raise AssertionError("sandbox started")
+
+    monkeypatch.setattr(module, "run_sandbox", never)
+    with tempfile.TemporaryFile() as source:
+        source.write(b"%PDF-1.4")
+        with pytest.raises(StoragePolicyError, match="extraction_unavailable"):
+            module.extract_pdf_prefix(source, max_file_bytes=size, text_budget=budget)
+
+
+def test_prefix_budget_edges_are_accepted():
+    """The smallest and largest budgets and both source bounds are valid options."""
+    assert module.MAX_PREFIX_TEXT_BYTES == 1024 * 1024 - 128 * 1024
+    assert run_prefix(GOLDEN.read_bytes(), 1)[1] == 3
+    assert run_prefix(GOLDEN.read_bytes(), module.MAX_PREFIX_TEXT_BYTES)[1] == 3
+    assert (
+        run_prefix(GOLDEN.read_bytes(), 1, size=module.MAX_WORKER_SOURCE_BYTES)[1] == 3
+    )
+    assert run_prefix(GOLDEN.read_bytes(), 1, size=64 * 1024)[1] == 3
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["52428800"],
+        ["52428800", "65536", "1"],
+        ["abc", "65536"],
+        ["52428800", "-1"],
+        ["52428800", "0"],
+        ["1024", "65536"],
+        ["9999999999", "65536"],
+        ["52428800", "١٢"],
+    ],
+)
+def test_worker_refuses_malformed_options(arguments):
+    """The real worker fails closed on options the parent would never send."""
+    with tempfile.TemporaryFile() as source:
+        source.write(GOLDEN.read_bytes())
+        source.seek(0)
+        with pytest.raises(StoragePolicyError) as error:
+            module.run_extractor(source, arguments)
+    assert error.value.code == "invalid_pdf_content"
+
+
+def prefix_payload(sizes, count):
+    """Build a prefix reply with one page per entry of sizes."""
+    return {
+        "extractor": EXTRACTOR_VERSION,
+        "pages": [
+            {"page_number": number, "text": "a" * size}
+            for number, size in enumerate(sizes, 1)
+        ],
+        "page_count": count,
+    }
+
+
+@pytest.mark.parametrize(
+    ("payload", "budget"),
+    [
+        (
+            {"extractor": EXTRACTOR_VERSION, "pages": [{"page_number": 1, "text": ""}]},
+            10,
+        ),
+        (prefix_payload([1], True), 10),
+        (prefix_payload([1], 1.0), 10),
+        (prefix_payload([1, 1], 1), 10),
+        (prefix_payload([1], 1001), 10),
+        (prefix_payload([5, 5], 3), 10),
+        (prefix_payload([6, 5, 1], 3), 10),
+        ({**prefix_payload([1], 1), "extra": 1}, 10),
+        ({**prefix_payload([1], 1), "extractor": "wrong"}, 10),
+    ],
+)
+def test_prefix_protocol_rejects_inconsistent_replies(payload, budget):
+    """A reply that stops early without passing the budget, or runs past it, is not trusted."""
+    with pytest.raises(StoragePolicyError, match="extraction_unavailable"):
+        module.validate_prefix(payload, budget)
+
+
+def test_prefix_protocol_accepts_a_consistent_stop():
+    """Stopping one page past the budget, or at the last page, is the expected reply."""
+    assert module.validate_prefix(prefix_payload([5, 6], 9), 10)[1] == 9
+    assert module.validate_prefix(prefix_payload([5, 5], 2), 10)[1] == 2
+    assert module.validate_prefix(prefix_payload([20], 1), 10)[1] == 1

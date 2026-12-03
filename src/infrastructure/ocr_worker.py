@@ -133,7 +133,7 @@ def recognize(png, page):
     return page
 
 
-def process(source, suffix, number, mode):
+def process(source, suffix, number, mode, policy=None):
     """Prefer native text or normalize one image/PDF page before OCR or explicit VLM preparation."""
     from PIL import Image, ImageOps
     from pypdf import PdfReader
@@ -149,7 +149,7 @@ def process(source, suffix, number, mode):
     )
     from src.infrastructure.file_content_verifier import detect_content
 
-    detect_content(source, suffix, DEFAULT_POLICY)
+    detect_content(source, suffix, DEFAULT_POLICY if policy is None else policy)
     source.seek(0)
     count = 1
     if suffix == "pdf":
@@ -211,6 +211,28 @@ def process(source, suffix, number, mode):
     return recognize(png, page)
 
 
+def source_policy(options):
+    """Return None for the shared policy, or the shared policy with one raised source size bound."""
+    from dataclasses import replace
+
+    from src.application.services.file_storage_policy import (
+        DEFAULT_POLICY,
+        StoragePolicyError,
+    )
+    from src.infrastructure.file_verifier import MAX_WORKER_SOURCE_BYTES
+
+    if not options:
+        return None
+    value = options[0]
+    if (
+        len(options) != 1
+        or not (value.isascii() and value.isdigit() and len(value) <= 9)
+        or not DEFAULT_POLICY.chunk_bytes <= int(value) <= MAX_WORKER_SOURCE_BYTES
+    ):
+        raise StoragePolicyError("invalid_ocr_request", 422)
+    return replace(DEFAULT_POLICY, max_file_bytes=int(value))
+
+
 def main():
     """Set kernel limits before parser imports and replace temporary output with safe final JSON."""
     resource.setrlimit(resource.RLIMIT_AS, (512 * 1024**2, 512 * 1024**2))
@@ -223,15 +245,16 @@ def main():
     from src.application.services.ocr_contract import validate_page
 
     try:
-        suffix, number, mode = sys.argv[1:]
+        suffix, number, mode, *options = sys.argv[1:]
         if suffix not in ("pdf", "png", "jpg", "jpeg", "webp") or mode not in (
             "auto",
             "ocr",
             "vlm",
         ):
             raise StoragePolicyError("invalid_ocr_request", 422)
+        policy = source_policy(options)
         with os.fdopen(os.dup(0), "rb") as source:
-            result = validate_page(process(source, suffix, int(number), mode))
+            result = validate_page(process(source, suffix, int(number), mode, policy))
     except MemoryError:
         result = {"error": "ocr_limits_exceeded"}
     except StoragePolicyError as error:
