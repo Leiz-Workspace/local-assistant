@@ -344,3 +344,88 @@ async def test_history_policy_path_carries_both_lines_and_recalls_on_user_words(
     assert report["schema_version"] == 2
     assert report["input_tokens"] == await count(fitted)
     LOGGER.info("test_host_clock_history_path_verified")
+
+
+@pytest.mark.asyncio
+async def test_answer_language_rule_closes_the_policy_of_a_text_answer_only():
+    """The host lines are Vietnamese; an answer to an English message names English."""
+    from src.application.services.context_composer import ANSWER_LANGUAGE_RULE
+
+    rows = [{"role": "user", "content": "What are three tips for focus?"}]
+    plain, _ = await compose_context(
+        rows, count_tokens=count, preset="fast", now=FROZEN
+    )
+    vietnamese = [{"role": "user", "content": "Cho mình ba mẹo để tập trung."}]
+    unchanged, _ = await compose_context(
+        vietnamese, count_tokens=count, preset="fast", now=FROZEN, answer_language=True
+    )
+    assert unchanged[0]["content"] == POLICY + "\n" + date_line(FROZEN)
+    answer, report = await compose_context(
+        rows, count_tokens=count, preset="fast", now=FROZEN, answer_language=True
+    )
+    assert plain[0]["content"] == POLICY + "\n" + date_line(FROZEN)
+    assert answer[0]["content"] == (
+        POLICY + "\n" + date_line(FROZEN) + "\n" + ANSWER_LANGUAGE_RULE
+    )
+    assert answer[-1]["content"] == plain[-1]["content"]
+    assert report["input_tokens"] == await count(answer)
+    structured, _ = await compose_context(
+        rows,
+        count_tokens=count,
+        preset="fast",
+        output_contract="source-value-quote-v1",
+        answer_language=True,
+    )
+    assert ANSWER_LANGUAGE_RULE not in structured[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_answer_requests_carry_the_language_rule_and_decision_requests_do_not():
+    """complete and stream answer; plan decides and keeps the measured request shape."""
+    import httpx
+
+    from apps.harness.inference import ProductInference
+
+    class Stop(Exception):
+        """Raised by the spy so no request leaves the test."""
+
+    seen = []
+    inference = ProductInference(
+        transport=httpx.MockTransport(lambda request: httpx.Response(404))
+    )
+
+    async def prepare(messages, **options):
+        seen.append(options.get("answer_language", False))
+        raise Stop
+
+    inference.prepare = prepare
+    rows = [{"role": "user", "content": "hi"}]
+    with pytest.raises(Stop):
+        await inference.complete(rows)
+    with pytest.raises(Stop):
+        await inference.plan(rows, schema={})
+    with pytest.raises(Stop):
+        async for _ in inference.stream(rows, product=True):
+            pass
+    assert seen == [True, False, True]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("What are three tips for staying focused?", True),
+        ("List the expenses in the attached file.", True),
+        ("How much is 15% of 200?", True),
+        ("Cho mình ba mẹo để tập trung.", False),
+        ("cho minh 3 meo de tap trung", False),
+        ("can the to do it", False),
+        ("What is mức lương trung bình?", False),
+        ("/calc 15% of 200", False),
+        ("Bonjour, comment allez-vous?", False),
+        ("", False),
+    ],
+)
+def test_writes_english_detects_english_messages_only(text, expected):
+    from src.application.services.context_composer import writes_english
+
+    assert writes_english(text) is expected

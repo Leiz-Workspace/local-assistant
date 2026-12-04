@@ -12,7 +12,11 @@ from apps.api.runtime.presets import (
     get_preset,
 )
 from src.application.ports.inference import InferenceFailure
-from src.application.services.context_composer import POLICY, evidence_block
+from src.application.services.context_composer import (
+    ANSWER_LANGUAGE_RULE,
+    POLICY,
+    evidence_block,
+)
 from src.application.services.conversation_context import (
     fit_token_budget,
     select_whole_turns,
@@ -91,7 +95,7 @@ def _valid_rows(rows):
 def _contract_matches(segment, output_contract):
     """Check that the system segment between policy and skill is exactly the selected host contract."""
     if output_contract == "text":
-        return segment == ""
+        return segment in ("", "\n" + ANSWER_LANGUAGE_RULE)
     if output_contract == NAME:
         return segment == "\n" + INSTRUCTIONS
     if output_contract not in {REVIEW_NAME, QUOTE_FIRST_NAME}:

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import re
 
 from src.application.services.conversation_context import (
     fit_token_budget,
@@ -43,6 +44,36 @@ POLICY = (
 )
 
 
+# The host date and time lines and the evidence labels are Vietnamese, and CORE answered
+# English questions in Vietnamese (3/3 live, also with no evidence); a general "reply in the
+# user's language" rule did not change that, naming the language did. Only answer requests
+# of an English message carry it; Vietnamese messages and decision requests keep the
+# measured shape (ADR-203 §16).
+ANSWER_LANGUAGE_RULE = (
+    "The user wrote in English; write the whole answer in English, even if evidence or host "
+    "lines are Vietnamese."
+)
+# Vietnamese letters with diacritics; unaccented Vietnamese ("can", "the", "to", "do") is
+# never counted as English because only words without a Vietnamese reading are.
+_VIETNAMESE_LETTER = re.compile(
+    "[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]",
+    re.IGNORECASE,
+)
+_ENGLISH_WORDS = frozenset(
+    "what how why which who where when is are was were does did please could would should"
+    " you your of and with from this that these those have has list give write tell explain"
+    " find attached there their they about into for".split()
+)
+
+
+def writes_english(text):
+    """Whether a message is English: two English function words and no Vietnamese letters."""
+    words = re.findall(r"[^\W\d_]+", text.lower())
+    if not words or any(_VIETNAMESE_LETTER.search(word) for word in words):
+        return False
+    return sum(word in _ENGLISH_WORDS for word in words) >= 2
+
+
 def with_time_line(messages, now):
     """Close a current user turn with the host time line; history turns stay as the client sent them."""
     if messages[-1]["role"] != "user":
@@ -80,11 +111,14 @@ async def compose_context(
     summary_debug=False,
     now=None,
     memory=None,
+    answer_language=False,
 ):
     """Fit mandatory policy/task/skill and recent whole turns, omitting oversized evidence explicitly.
 
     ``now`` (an aware server instant) adds the host date to the system policy and the exact
     time to the end of the current user turn; both are counted like any other input.
+    ``answer_language`` adds the English answer rule to the policy of a text answer to an
+    English message.
     """
     require_current_binding()
     if not messages or len(messages) > 256:
@@ -114,6 +148,8 @@ async def compose_context(
     if now is not None:
         policy += "\n" + date_line(now)
         messages = with_time_line(messages, now)
+    if answer_language and output_contract == "text" and writes_english(query):
+        policy += "\n" + ANSWER_LANGUAGE_RULE
     if output_contract == NAME:
         policy += "\n" + INSTRUCTIONS
     elif output_contract in {REVIEW_NAME, QUOTE_FIRST_NAME}:
