@@ -14,12 +14,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.application.services.fetch_provenance import (
+    URL_TOKEN,
     fetch_target,
     fetch_url_trusted,
     message_text,
+    newest,
     owner_targets,
     owner_text,
     search_targets,
+    trims,
 )
 
 logger = logging.getLogger(__name__)
@@ -411,18 +414,54 @@ def page_key(target):
     return re.sub(r"^(https://)www\.", r"\1", value, flags=re.IGNORECASE)
 
 
-def latest_owner_urls(messages):
-    """Return the exact fetch addresses the owner's latest message names.
-
-    Earlier turns stay trusted for web.fetch, but only the latest request decides which
-    pages this turn still has to read.
-    """
+def latest_user_text(messages):
+    """Return the text of the owner's latest message, or "" when there is none."""
     if not isinstance(messages, (list, tuple)):
-        return set()
+        return ""
     for item in reversed(messages):
         if isinstance(item, Mapping) and item.get("role") == "user":
-            return owner_targets(message_text(item))
-    return set()
+            return message_text(item)
+    return ""
+
+
+def latest_owner_urls(messages):
+    """Return the exact fetch addresses of the http(s) URLs the owner's latest message types.
+
+    Earlier turns stay trusted for web.fetch, but only the latest request decides which
+    pages this turn still has to read. Bare hosts are left out: owner_targets also turns a
+    file name or dotted word ("giavang.xlsx", "report.md", "Node.js") into a host, and
+    counting those as unread pages would hold back the measured creation rules (round 13
+    review). They stay trusted for web.fetch; only this "unread page" set ignores them.
+    """
+    targets = set()
+    for token in newest(
+        match[0] for match in URL_TOKEN.finditer(latest_user_text(messages))
+    ):
+        for form in trims(token):
+            target = fetch_target(form)
+            if target is not None:
+                targets.add(target)
+    return targets
+
+
+# Wording that offers file kinds as alternatives or a fallback ("Excel hoặc CSV", "a CSV, or
+# an Excel file if you prefer", "nếu không được thì tạo CSV"). creation_intent then returns
+# both kinds, but the user wants one file (round 13 review), so no second file is offered.
+# A false match only falls back to the one-file turn measured before round 13.
+ALTERNATIVE_FILES = re.compile(
+    r"(?<!\w)(?:hoặc|hay|nếu không|không được thì|thay vì|thay cho|tùy|tuỳ|cũng được|"
+    r"or|either|otherwise|instead|alternatively|prefer|preferably|fallback|fall back|"
+    r"whichever|rather|if not|if that|if it|if this|if you can't|if you cannot)(?!\w)|"
+    r"(?<!\w)(?:word|docx|excel|xlsx|csv|markdown|md|ảnh|image)\s*/\s*"
+    r"(?:word|docx|excel|xlsx|csv|markdown|md|ảnh|image)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def alternative_files(messages):
+    """True when the owner's latest message offers file kinds as alternatives or a fallback."""
+    text = unicodedata.normalize("NFC", latest_user_text(messages)).casefold()
+    return bool(ALTERNATIVE_FILES.search(URL_TOKEN.sub(" ", text)))
 
 
 def unread_owner_urls(owner_urls, action_history):
@@ -481,7 +520,9 @@ def failure_code(error: BaseException) -> str:
     return "tool_failed"
 
 
-def next_catalog(catalog, action_history, calc_after_reads=False, owner_urls=()):
+def next_catalog(
+    catalog, action_history, calc_after_reads=False, owner_urls=(), more_files=False
+):
     """Return the tools the next step may call after the host-recorded actions.
 
     Completed tools are never offered again. After a failed read call the same tool stays
@@ -490,8 +531,9 @@ def next_catalog(catalog, action_history, calc_after_reads=False, owner_urls=())
     Built-in tools then narrow to their follow-ups. A completed read step in CALC_AFTER
     also keeps calc, so the model can compute over what it read, and a completed or failed
     step in CREATE_AFTER keeps the catalog's built-in effect-A tools (those with a graph
-    entry) so the model can create the requested file from what it read, or without it. A
-    creation step keeps the other built-in creation tools not yet tried: the catalog holds
+    entry) so the model can create the requested file from what it read, or without it. With
+    ``more_files`` (the user's message asks for several separate files, never alternatives),
+    a creation step keeps the other built-in creation tools not yet tried: the catalog holds
     them only because the user's message asked for that kind too. A completed web.fetch is
     followed by web.fetch again while a page in ``owner_urls`` (the exact addresses the
     owner's latest message names) is unread, up to MAX_FETCHES fetches. A rejected step never
@@ -544,6 +586,7 @@ def next_catalog(catalog, action_history, calc_after_reads=False, owner_urls=())
                     action_history[: executed[-1] + 1],
                     calc_after_reads,
                     owner_urls,
+                    more_files,
                 )
             }
             return tuple(item for item in remaining if item["name"] in before)
@@ -560,7 +603,9 @@ def next_catalog(catalog, action_history, calc_after_reads=False, owner_urls=())
     creation = {
         name for name, effect in effects.items() if effect == "A" and name in FOLLOW_UPS
     }
-    if last.get("state") in EXECUTED and (tool in CREATE_AFTER or tool in creation):
+    if last.get("state") in EXECUTED and (
+        tool in CREATE_AFTER or (more_files and tool in creation)
+    ):
         # Built-in creation tools only: an MCP or skill entry never gains a place here. A
         # failed read keeps them too (ADR-203 §19 item 8): they are in the catalog only when
         # the user's own message asks for that file, so a provider outage must not take the
@@ -570,23 +615,27 @@ def next_catalog(catalog, action_history, calc_after_reads=False, owner_urls=())
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
-def note_unmade(observations, action_history, requested):
+def note_unmade(observations, action_history, requested, alternatives=False):
     """Name requested file kinds no step created in the latest executed result, in place.
 
     The reply reads the executed results only (routes.agent_answer_options), so the note goes
-    after the latest one; a loop that executed nothing answers as a non-agent turn.
+    after the latest one; a loop that executed nothing answers as a non-agent turn. When the
+    message offers the kinds as ``alternatives``, one created kind satisfies it and no note
+    is added; otherwise the note names the kinds as alternatives.
     """
     tried = {
         item.get("tool") for item in action_history if item.get("state") in EXECUTED
     }
     missing = [name for name in requested if name not in tried]
-    if not missing:
+    if not missing or (alternatives and len(missing) < len(requested)):
         return
     for position in range(len(observations) - 1, -1, -1):
         observation = observations[position]
         if observation.state in EXECUTED:
             note = UNMADE_NOTE.format(
-                kinds=", ".join(CREATION_KINDS[name] for name in missing)
+                kinds=(" or " if alternatives else ", ").join(
+                    CREATION_KINDS[name] for name in missing
+                )
             )
             observations[position] = dataclasses.replace(
                 observation, text=observation.text + "\n\n" + note
@@ -702,6 +751,8 @@ class AgentLoop:
         owner_urls = latest_owner_urls(messages)
         # Built-in creation tools in the turn's catalog: the kinds the user's message asks for.
         requested: list[str] = []
+        # The kinds are alternatives or a fallback ("Excel hoặc CSV"): one file is wanted.
+        alternatives = alternative_files(messages)
         deadline = asyncio.get_running_loop().time() + self.timeout
         for index in range(self.max_steps):
             if cancel is not None and cancel.is_set():
@@ -725,6 +776,7 @@ class AgentLoop:
                     calc_after_reads=getattr(self.registry, "calc_requested", False)
                     is True,
                     owner_urls=owner_urls,
+                    more_files=len(requested) > 1 and not alternatives,
                 )
             offered = {item["name"] for item in catalog}
             # Audit: which host tools this step offered (names only, never arguments).
@@ -766,7 +818,7 @@ class AgentLoop:
                     self.memory_fallback(offered, previous, index) if answered else None
                 )
                 if fallback is None:
-                    note_unmade(observations, action_history, requested)
+                    note_unmade(observations, action_history, requested, alternatives)
                     return AgentResult(
                         "",
                         steps,
@@ -781,7 +833,7 @@ class AgentLoop:
                 fallback = self.memory_fallback(offered, previous, index)
                 if fallback is None:
                     logger.info("agent_action_answer step=%d", index)
-                    note_unmade(observations, action_history, requested)
+                    note_unmade(observations, action_history, requested, alternatives)
                     return AgentResult(action.text, steps, observations, artifacts)
                 action = fallback
             logger.info("agent_action_call step=%d tool=%s", index, action.tool)

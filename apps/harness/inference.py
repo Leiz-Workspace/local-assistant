@@ -26,6 +26,7 @@ from apps.harness.summarizer import GatewaySummarizer
 from src.application.services.agent_loop import (
     CALC_AFTER,
     CREATE_AFTER,
+    alternative_files,
     build_action_schema,
     is_answer_prefix,
     last_executed,
@@ -419,7 +420,10 @@ CREATE_NEXT_FILE_RULE = (
 
 
 def unread_url_offered(messages, catalog, action_history):
-    """True when web.fetch is offered and a URL the user's latest message names is untried."""
+    """True when web.fetch is offered and a typed http(s) URL of the latest message is untried.
+
+    A file name or dotted word ("giavang.xlsx") is never an unread URL (latest_owner_urls).
+    """
     offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
     if "web.fetch" not in offered:
         return False
@@ -604,7 +608,8 @@ def build_action_request(
         )
     if create_after_reads(catalog, action_history):
         blocks.append(CREATE_AFTER_READS_RULE)
-    if create_next_file(catalog, action_history):
+    if create_next_file(catalog, action_history) and not alternative_files(messages):
+        # Kinds offered as alternatives ("Excel hoặc CSV") ask for one file, not another.
         blocks.append(CREATE_NEXT_FILE_RULE)
     if thought:
         blocks.append(THOUGHT_RULE)
