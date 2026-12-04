@@ -490,6 +490,25 @@ Status: accepted as an implementation correction within this ADR. `history_summa
      - The class list, the 12-month savings sheet and the three Word cases were all created.
      - Three phone-price runs got `web_search_provider_unavailable`. A direct SearXNG query showed `brave: too many requests` after the session's many probes, which is an upstream rate limit. The host failed closed correctly, and CORE offered a template in text without creating a file.
    - Residual: for the user-given table, the reply described the columns correctly in 1 of 2 runs. In the other it still spoke of "5 cột" although the observation says "(2 cột)". The class list and savings replies named the real columns.
-Verification: `tests/test_document_summary_preview.py` covers items 4 and 6. `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
+7. **The creation reply reports gaps only when they are real, and the table preview shows rows as rows.**
+   - Live measurement before the fix used 11 runs of a table whose figures the user gave ("ăn uống 3.200.000, xăng 650.000, điện 820.000, nước 140.000, có dòng tổng"). The file was right every time: 4 numbers and `=SUM(B2:B5)`. The replies were not:
+     - 6 of 11 invented a gap ("chưa cung cấp tên tài khoản", a meaningless note about 650.000, "chưa đúng với yêu cầu").
+     - One computed the formula itself as 1,890,000; the true total is 4,810,000.
+     - Some read the row labels as columns ("5 cột", "cột Tổng cộng").
+   - Root causes:
+     - The instruction "nói rõ phần nào của yêu cầu chưa làm được" forced a gap even when there was none.
+     - The preview listed row labels on one line, which CORE could read as column names.
+   - Fix:
+     - Creation replies (`document_tools`) and `/edit-docx` replies now say what was not done only when something really was not done.
+     - A creation reply must not compute a formula's result, and describes the content exactly as the observation states it.
+     - The preview shows the title row as "Dòng 1, tiêu đề cột (bảng rộng N cột)", then up to 6 data rows as rows ("Dòng 2: Ăn uống | 3200000", up to 4 cells each), then "… (+N dòng nữa)".
+     - The planner is asked for a readable title in the request's language. Earlier titles such as "Bao_Chi_Troi_Thang" were the model's own typos; `file_name` keeps diacritics.
+   - Live A/B on that request:
+     - Before: 6 of 11 invented gaps, 1 wrong total.
+     - With only the instruction changed: 0 of 10 gaps and 0 wrong numbers, but 7 of 10 still described 5 or 6 columns, because asking for "số cột" invited counting.
+     - With rows shown as rows and a neutral instruction: 10 of 10 described the structure correctly ("Cột A: Hạng mục, Cột B: Số tiền", "2 cột", or a two-column table), 0 gaps, 0 wrong numbers, and the file was right 10 of 10.
+     - The class-list request described its 2 columns correctly 3 of 3 times.
+   - Behaviour change from item 6: the class-list request now yields a sheet with the titles only, no invented names or scores, and the reply says so. Before item 6 it held five made-up students.
+Verification: `tests/test_document_summary_preview.py` covers items 4, 6 and 7. `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
 
-Rollback: revert `apps/harness/summarizer.py`, and the preview and the planner rule in `apps/harness/document_tools.py`.
+Rollback: revert `apps/harness/summarizer.py`, the preview, planner rule and reply instruction in `apps/harness/document_tools.py`, and the reply instruction in `apps/harness/docx_edit_tool.py`.
