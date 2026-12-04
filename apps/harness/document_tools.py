@@ -530,7 +530,7 @@ CHART_TITLE_CHARS = 60
 CHART_CUT = "  (các biểu đồ còn lại được lược để kết quả ngắn gọn)"
 
 
-def chart_lines(sheet, spent):
+def chart_lines(sheet, spent, limit=CHART_BYTES):
     """One line per native chart of a sheet: kind, title, anchor and the ranges it reads.
 
     Live 2026-12-05: with only "1 biểu đồ" in the summary CORE told the user the column
@@ -557,18 +557,44 @@ def chart_lines(sheet, spent):
         lines.append("".join(parts))
     if len(charts) > SUMMARY_CHARTS:
         lines.append(f"  … và {len(charts) - SUMMARY_CHARTS} biểu đồ khác")
-    return budgeted(lines, spent, CHART_BYTES, CHART_CUT)
+    return budgeted(lines, spent, limit, CHART_CUT)
 
 
 HEADING_BYTES = 2048
 HEADING_CUT = "  (các đề mục còn lại được lược để kết quả ngắn gọn)"
 
 
-def describe_plan(kind, plan, preview_bytes=PREVIEW_BYTES):
+def formula_facts(plan):
+    """Per-sheet formula counts and the text-kept "=" cells of a workbook plan.
+
+    Counting walks every cell, so creation_text computes this once while it searches
+    the preview budget.
+    """
+    from src.infrastructure.office_create_worker import (
+        cell_formula,
+        formula_text_cells,
+    )
+
+    names = [sheet["name"] for sheet in plan["sheets"]]
+    counts = [
+        sum(
+            cell_formula(cell, names) is not None
+            for row in sheet["rows"]
+            for cell in row
+        )
+        for sheet in plan["sheets"]
+    ]
+    return counts, formula_text_cells(plan)
+
+
+def describe_plan(
+    kind, plan, preview_bytes=PREVIEW_BYTES, chart_bytes=CHART_BYTES, facts=None
+):
     """Summarize the plan for the answer: counts and the outline, never the whole content.
 
-    ``preview_bytes`` is the shared budget of the row previews; creation_text lowers it
-    when the whole summary would pass the agent loop's compaction limit.
+    ``preview_bytes`` and ``chart_bytes`` are the shared budgets of the row previews and
+    chart lines; creation_text lowers them when the whole summary would pass the agent
+    loop's compaction limit.
     """
     lines = []
     if kind in ("docx", "md"):
@@ -610,20 +636,11 @@ def describe_plan(kind, plan, preview_bytes=PREVIEW_BYTES):
         stats = dict(blocks=len(blocks), tables=count["table"], images=count["image"])
     elif kind == "xlsx":
         lines.append(f"Bảng tính có {len(plan['sheets'])} trang tính:")
-        from src.infrastructure.office_create_worker import (
-            cell_formula,
-            formula_text_cells,
-        )
-
+        sheet_counts, text_cells = facts if facts is not None else formula_facts(plan)
         formulas = charts = 0
         spent, chart_spent = [0, False], [0, False]
-        names = [sheet["name"] for sheet in plan["sheets"]]
         for index, sheet in enumerate(plan["sheets"]):
-            sheet_formulas = sum(
-                cell_formula(cell, names) is not None
-                for row in sheet["rows"]
-                for cell in row
-            )
+            sheet_formulas = sheet_counts[index]
             formulas += sheet_formulas
             charts += len(sheet["charts"])
             lines.append(
@@ -639,7 +656,7 @@ def describe_plan(kind, plan, preview_bytes=PREVIEW_BYTES):
                         preview_bytes,
                     )
                 )
-            lines.extend(chart_lines(sheet, chart_spent))
+            lines.extend(chart_lines(sheet, chart_spent, chart_bytes))
         if charts:
             lines.append(
                 "Biểu đồ là biểu đồ gốc của Excel, đã nằm trong tệp và hiện ra khi mở tệp."
@@ -648,7 +665,6 @@ def describe_plan(kind, plan, preview_bytes=PREVIEW_BYTES):
             "Công thức được ghi dạng văn bản theo danh sách hàm cho phép; Excel hoặc "
             "LibreOffice tính lại khi mở tệp."
         )
-        text_cells = formula_text_cells(plan)
         if text_cells:
             lines.append(text_formula_note(text_cells))
         counts = text_formula_counts(text_cells)
@@ -729,15 +745,29 @@ def creation_text(kind, row, plan):
     """The creation tool's observation text and result for a stored artifact and its plan.
 
     Headings, charts and the text-formula note are bounded on their own; when a maximal
-    plan still passes SUMMARY_BYTES, the row previews give up the difference, so the loop
-    never compacts the middle of the summary away.
+    plan still passes SUMMARY_BYTES, the row previews get the largest budget that fits, and
+    with no preview left the chart lines go too, so the loop never compacts the middle of
+    the summary away. The budget is searched, not derived from the overflow: previews
+    often spend far less than PREVIEW_BYTES (review of 7e788d5).
     """
-    text, stats = summary_text(kind, row, plan, PREVIEW_BYTES)
-    over = len(text.encode()) - SUMMARY_BYTES
-    if over > 0:
-        # A lower budget only drops preview lines; the cut note may appear once more.
-        budget = max(0, PREVIEW_BYTES - over - len(PREVIEW_CUT.encode()) - 1)
-        text, stats = summary_text(kind, row, plan, budget)
+
+    facts = formula_facts(plan) if kind == "xlsx" else None
+
+    def fits(preview_bytes, chart_bytes=CHART_BYTES):
+        text, stats = summary_text(kind, row, plan, preview_bytes, chart_bytes, facts)
+        return len(text.encode()) <= SUMMARY_BYTES, text, stats
+
+    good, text, stats = fits(PREVIEW_BYTES)
+    if not good:
+        chart_bytes = CHART_BYTES if fits(0)[0] else 0
+        low, high = 0, PREVIEW_BYTES
+        while low < high:
+            middle = (low + high + 1) // 2
+            if fits(middle, chart_bytes)[0]:
+                low = middle
+            else:
+                high = middle - 1
+        _, text, stats = fits(low, chart_bytes)
     result = dict(
         artifact_id=row["id"],
         name=row["name"],
@@ -749,8 +779,8 @@ def creation_text(kind, row, plan):
     return text, result, [row]
 
 
-def summary_text(kind, row, plan, preview_bytes):
-    """The observation text of one created file with the given row-preview budget."""
+def summary_text(kind, row, plan, preview_bytes, chart_bytes=CHART_BYTES, facts=None):
+    """The observation text of one created file with the given preview and chart budgets."""
     lines = [
         f"Host đã tạo tệp qua /{kind} (công cụ {TOOL_NAMES[kind]}, lớp A, chỉ tạo tệp mới) "
         "từ kế hoạch JSON có kiểu do mô hình viết; host dựng tệp trong sandbox không mạng "
@@ -758,7 +788,7 @@ def summary_text(kind, row, plan, preview_bytes):
         "theo danh sách cho phép). " + UNTRUSTED,
         *artifact_lines(row),
     ]
-    summary, stats = describe_plan(kind, plan, preview_bytes)
+    summary, stats = describe_plan(kind, plan, preview_bytes, chart_bytes, facts)
     lines.extend(summary)
     lines.append(
         "Hãy báo ngắn gọn rằng tệp đã được tạo và nêu nội dung chính đúng như mô tả ở trên. "
