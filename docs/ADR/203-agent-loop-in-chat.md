@@ -449,3 +449,23 @@ Live on the restarted core stack with the released wording:
 The C stratum re-run with the released wording kept C/en 18, C/vi 15 and c_recall 0.975, and completed `vi-c-xlsx-003`.
 
 Rollback: revert this amendment's code. `ASSISTANT_AGENT_LOOP=off` (§9) still turns the loop off.
+
+## 19. Amendment 2026-12-04 (round 12): the summary port, grounded extract and the r8 differences
+
+Status: accepted as an implementation correction within this ADR. `history_summary.py`, the summary v2 schema and prompt, and the D81 grounded-extract protocol are byte-identical; their pinned hashes still pass.
+
+1. **The summary port refuses a string the grammar closed (`apps/harness/summarizer.value_at_bound`).** The frozen v2 schema bounds each note text, assistant-claim text, uncertain text and quote at exactly the host bound (160, 160, 120, 120). The grammar therefore closes a longer string at the bound, and `history_summary.parse` accepts the cut value: a note cut after "gpu-04" would lose "was retired". §18 left this as an owner decision because the schema is pinned. The fix sits in `GatewaySummarizer.generate`, outside the pinned files. Before the content reaches the parser, the port counts grammar units in each of these strings (one per character or JSON escape, with the same decoder hook as `source_output_contract`). It raises `SummaryUnavailable("invalid_output")` when any string reaches its bound. The fit then continues without a capsule, exactly as for any other invalid output.
+   - The whole output is refused rather than one item, because dropping a single note would require renumbering the `superseded_by` indices.
+   - In the recorded v2 runs, 0 of 429 texts and 1 of 350 quotes sat at a bound, so the measured gain is essentially unchanged.
+   - Request bytes, statuses and logs are unchanged; the evicted summary is still opt-in (`history_policy.evicted_summary`).
+   - Only outputs with `version` 2 are checked. The v1 control arm of the context-summary campaign shares this port and keeps its recorded behavior; an adversarial review found that the first version checked v1 `uncertain` entries but not v1 items.
+2. **Grounded extract has no grammar cut in production.** `grounded_extract.LITERAL_STRINGS` is `True`, and the provenance check refuses any other value. With it, each string fact's schema carries an `enum` of whole source spans of 1 to 24 characters. The pinned llama.cpp builds an `enum` node before it looks at `type` or `maxLength` (`common/json-schema.cpp`, `build_node`). The grammar can therefore emit only a whole listed span, and `maxLength` 24 never applies. Integer facts are safe as §18 states. §18 item 4 was imprecise: the remaining limit is the protocol's 24-character domain. A fact longer than 24 characters cannot be expressed, and the model may pick a shorter listed span. Changing that domain is a D81 v4 protocol decision, which the outstanding-work audit of 2026-11-11 lists as owner-only. The bounded-string path without literals is reachable only from tests and the offline evaluation script `scripts/structured_excerpt_evaluation.py`; the published route refuses it.
+3. **The three r8 cases below r7 are run-to-run variance.** `vi-s-011` and `vi-c-docx-004` were decision-capped, and `vi-t-007` failed with a `RemoteProtocolError`.
+   - Alone, each of the three completed 8 of 8 runs both on 0bd8dd0 (before §18) and on the §18 tree.
+   - Run in sequence over the whole Vietnamese S and C strata, both trees failed exactly the same four cases: `vi-c-docx-002`, `-003` and `-005` (decision-capped) and `vi-c-xlsx-007`. Both trees passed `vi-s-011` and `vi-c-docx-004`.
+   - The T re-run gave 20 of 20.
+   - The differences do not follow the code change. The four shared failures occur equally before and after §18, so §18 neither caused nor fixed them.
+
+Verification: `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
+
+Rollback: revert `apps/harness/summarizer.py`.
