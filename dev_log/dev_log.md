@@ -7018,3 +7018,22 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Còn lại: với bảng do người dùng đưa số, 1/2 lượt vẫn nói "5 cột" dù observation ghi "(2 cột)". Đây là cách diễn đạt của CORE; dữ liệu đưa vào đã đúng.
   - 3 lượt so giá gặp `web_search_provider_unavailable`. Gọi thẳng SearXNG thấy `brave: too many requests` (giới hạn tần suất phía nhà cung cấp sau nhiều lượt probe). Host fail-closed đúng.
 - **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (12 test); full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12432 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp 3): câu trả lời sau khi tạo tệp không bịa "phần chưa làm", không tự tính công thức, xem trước bảng theo dòng (ADR-203 §19 mục 7)
+
+- **Đo live trước khi sửa** (11 lượt, bảng chi tiêu do người dùng đưa số): tệp luôn đúng (4 số và `=SUM(B2:B5)`), nhưng câu trả lời thì không:
+  - 6/11 lượt bịa "phần chưa làm được" (thiếu tên tài khoản, lưu ý vô nghĩa về 650.000, "chưa đúng với yêu cầu").
+  - 1 lượt tự tính tổng ra 1.890.000; tổng đúng là 4.810.000.
+  - Vài lượt đọc nhãn dòng thành cột.
+- **Nguyên nhân:** câu chỉ dẫn bắt buộc "nói rõ phần nào của yêu cầu chưa làm được"; phần xem trước đặt nhãn các dòng trên một dòng nên dễ đọc thành tên cột.
+- **Sửa:**
+  - Câu trả lời sau khi tạo tệp và sau `/edit-docx` chỉ nói phần chưa làm khi thật sự có.
+  - Sau khi tạo tệp, câu trả lời không tự tính kết quả công thức và nêu nội dung đúng như mô tả.
+  - Phần xem trước in dòng tiêu đề kèm độ rộng thật, rồi tối đa 6 dòng dữ liệu đúng dạng dòng (mỗi dòng tối đa 4 ô).
+  - Planner đặt tên tệp dễ đọc theo ngôn ngữ của yêu cầu. Trước đây "Bao_Chi_Troi_Thang" là do mô hình gõ nhầm; code đặt tên vẫn giữ dấu.
+- **A/B live:**
+  - Trước sửa: 6/11 bịa phần chưa làm, 1 tổng sai.
+  - Chỉ đổi câu chỉ dẫn: 0/10 bịa, 0 số sai, nhưng 7/10 nói 5–6 cột vì câu chỉ dẫn nhắc "số cột".
+  - Xem trước theo dòng kèm câu chỉ dẫn trung tính: 10/10 mô tả đúng cấu trúc, 0 bịa, 0 số sai, tệp đúng 10/10. Danh sách lớp: 3/3 đúng 2 cột.
+- **Thay đổi hành vi do quy tắc planner (mục 6):** danh sách lớp giờ chỉ có tiêu đề, không bịa tên và điểm; câu trả lời nói rõ điều này.
+- **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (14 test) cùng các test tạo tệp và sửa docx (335 passed); full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12434 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
