@@ -528,7 +528,8 @@ def build_xlsx(plan):
                     target.value = formula
                     formulas += 1
                 elif cell["formula"] is not None:
-                    # An incomplete formula from the explicit slot is shown as text.
+                    # An incomplete formula from the explicit slot is shown as text (the
+                    # contract already moved harmless refused ones to the value slot).
                     target.value = cell["formula"]
                     target.data_type = "s"
                 elif cell["value"] is not None:
@@ -587,10 +588,17 @@ def build_xlsx(plan):
                 )
             if spec["type"] == "scatter":
                 chart = ScatterChart()
-                for column in range(column1, column2 + 1):
-                    values = Reference(
-                        source, min_col=column, min_row=row1, max_row=row2
-                    )
+                if spec["from_rows"]:
+                    lines = [
+                        Reference(source, min_col=column1, max_col=column2, min_row=row)
+                        for row in range(row1, row2 + 1)
+                    ]
+                else:
+                    lines = [
+                        Reference(source, min_col=column, min_row=row1, max_row=row2)
+                        for column in range(column1, column2 + 1)
+                    ]
+                for values in lines:
                     series = Series(
                         values, categories, title_from_data=spec["titles_from_data"]
                     )
@@ -605,7 +613,11 @@ def build_xlsx(plan):
                 }[spec["type"]]()
                 if spec["type"] in ("column", "bar"):
                     chart.type = "col" if spec["type"] == "column" else "bar"
-                chart.add_data(data, titles_from_data=spec["titles_from_data"])
+                chart.add_data(
+                    data,
+                    from_rows=spec["from_rows"],
+                    titles_from_data=spec["titles_from_data"],
+                )
                 if categories is not None:
                     chart.set_categories(categories)
             if spec["title"]:
