@@ -224,6 +224,71 @@ def test_workbook_plan_normalizes_cells_styles_and_charts():
     assert second["rows"][0][0]["formula"] == "='Doanh thu'!B4*2"
 
 
+def test_chart_ranges_may_name_their_own_sheet_or_another():
+    """CORE wrote "'Biểu Đồ Chiều Cao'!A2:B6" and charts over another sheet; both were refused.
+
+    A qualifier naming a sheet of the plan is accepted (case-insensitively, quoted or not,
+    with '' for an apostrophe) and bounded by that sheet's size; the anchor stays on the
+    chart's own sheet. An unknown sheet, an empty qualifier or a range past the named
+    sheet's data is still refused.
+    """
+    rows = [["Tên", "Cao"], ["A", 828], ["B", 679], ["C", 632]]
+
+    def chart_plan(name, **chart):
+        return workbook(
+            {"name": name, "header": True, "rows": rows, "charts": [chart]},
+            {"name": "Khác", "rows": [["x", 1, 5], ["y", 2, 6], ["z", 3, 7]]},
+        )
+
+    plan = validate_plan(
+        "xlsx",
+        chart_plan(
+            "Biểu Đồ Chiều Cao",
+            type="column",
+            data="'Biểu Đồ Chiều Cao'!A2:B4",
+            categories="'biểu đồ chiều cao'!A2:A4",
+            anchor="Biểu Đồ Chiều Cao!D1",
+        ),
+    )
+    chart = plan["sheets"][0]["charts"][0]
+    assert (chart["data"], chart["categories"], chart["anchor"]) == (
+        "A2:B4",
+        "A2:A4",
+        "D1",
+    )
+    assert chart["data_sheet"] == chart["categories_sheet"] == "Biểu Đồ Chiều Cao"
+    plain = validate_plan("xlsx", chart_plan("Số liệu", type="line", data="B1:B4"))
+    plain_chart = plain["sheets"][0]["charts"][0]
+    assert plain_chart["data_sheet"] == "Số liệu"
+    assert plain_chart["categories"] is None and plain_chart["categories_sheet"] is None
+    quoted = validate_plan(
+        "xlsx", chart_plan("Bob's", type="pie", data="'Bob''s'!B1:B4")
+    )
+    assert quoted["sheets"][0]["charts"][0]["data"] == "B1:B4"
+    across = validate_plan(
+        "xlsx",
+        chart_plan(
+            "Số liệu", type="column", data="'khác'!B1:C3", categories="Khác!A1:A3"
+        ),
+    )
+    chart = across["sheets"][0]["charts"][0]
+    assert (chart["data_sheet"], chart["data"]) == ("Khác", "B1:C3")
+    assert (chart["categories_sheet"], chart["categories"]) == ("Khác", "A1:A3")
+    for chart in (
+        dict(type="line", data="Không có!A1:B4"),
+        dict(type="line", data="!A1:B4"),
+        dict(type="line", data="Số liệu!Khác!A1:B4"),
+        dict(type="line", data="Khác!A1:C4"),
+        dict(type="line", data="Khác!A1:D3"),
+        dict(type="line", data="A1:B4", categories="Khác!A1:A4"),
+        dict(type="line", data="A1:B4", anchor="Khác!D1"),
+        dict(type="line", data="'Số liệu'!A1:B9"),
+    ):
+        assert code_of(validate_plan, "xlsx", chart_plan("Số liệu", **chart)) == (
+            "plan_invalid"
+        )
+
+
 @pytest.mark.parametrize(
     "formula",
     [

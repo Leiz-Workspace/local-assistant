@@ -512,8 +512,12 @@ def build_xlsx(plan):
     workbook.remove(workbook.active)
     formulas = charts = 0
     names = [sheet["name"] for sheet in plan["sheets"]]
+    # Every sheet exists before any chart, since a chart may read a later sheet.
+    worksheets = {
+        sheet["name"]: workbook.create_sheet(sheet["name"]) for sheet in plan["sheets"]
+    }
     for sheet in plan["sheets"]:
-        worksheet = workbook.create_sheet(sheet["name"])
+        worksheet = worksheets[sheet["name"]]
         widths = {}
         for row_index, row in enumerate(sheet["rows"], 1):
             header = sheet["header"] and row_index == 1
@@ -561,8 +565,9 @@ def build_xlsx(plan):
             worksheet.freeze_panes = freeze
         for spec in sheet["charts"]:
             row1, column1, row2, column2 = plain_range(spec["data"])
+            source = worksheets[spec["data_sheet"]]
             data = Reference(
-                worksheet,
+                source,
                 min_col=column1,
                 min_row=row1,
                 max_col=column2,
@@ -574,7 +579,7 @@ def build_xlsx(plan):
                     spec["categories"]
                 )
                 categories = Reference(
-                    worksheet,
+                    worksheets[spec["categories_sheet"]],
                     min_col=first_column,
                     min_row=first_row,
                     max_col=last_column,
@@ -584,7 +589,7 @@ def build_xlsx(plan):
                 chart = ScatterChart()
                 for column in range(column1, column2 + 1):
                     values = Reference(
-                        worksheet, min_col=column, min_row=row1, max_row=row2
+                        source, min_col=column, min_row=row1, max_row=row2
                     )
                     series = Series(
                         values, categories, title_from_data=spec["titles_from_data"]

@@ -645,27 +645,62 @@ def workbook_cell(value, sheets):
     )
 
 
-def workbook_chart(chart, rows, columns):
-    """Validate one native chart over ranges of its own sheet."""
+def sheet_reference(value, sheet, names):
+    """Split an optional sheet qualifier off a chart reference: (sheet name, plain part).
+
+    CORE often qualifies chart ranges the way formulas are written ("'Sales'!A1:B3"), and a
+    chart may read another sheet of the workbook, as in Excel. The qualifier must name a
+    sheet of this plan (compared case-insensitively, as Excel does); the canonical name is
+    returned. A plain reference belongs to the chart's own sheet.
+    """
+    if type(value) is not str or "!" not in value:
+        return sheet, value
+    prefix, _, reference = value.rpartition("!")
+    if len(prefix) >= 2 and prefix[0] == prefix[-1] == "'":
+        prefix = prefix[1:-1].replace("''", "'")
+    for name in names:
+        if name.casefold() == prefix.casefold():
+            return name, reference
+    refuse()
+
+
+def workbook_chart(chart, sheet, sizes):
+    """Validate one native chart: its ranges may read any sheet, its anchor is its own."""
     keys(chart, ("type", "data"), ("title", "categories", "anchor", "titles_from_data"))
     kind = choice(chart["type"], CHART_TYPES)
-    data = plain_range(chart["data"])
+    data_sheet, reference = sheet_reference(chart["data"], sheet, sizes)
+    data = plain_range(reference)
+    rows, columns = sizes[data_sheet]
     if data[2] > rows or data[3] > columns:
         refuse()
-    categories = None
-    if chart.get("categories") is not None:
-        categories = plain_range(chart["categories"])
+    categories_sheet, category_reference = sheet_reference(
+        chart.get("categories"), sheet, sizes
+    )
+    if category_reference is not None:
+        categories = plain_range(category_reference)
+        rows, columns = sizes[categories_sheet]
         if categories[2] > rows or categories[3] > columns:
             refuse()
         if categories[1] != categories[3] and categories[0] != categories[2]:
             refuse()
-    anchor = chart.get("anchor", column_letters(min(columns + 2, MAX_COLUMN)) + "2")
+    else:
+        categories_sheet = None
+    own_columns = sizes[sheet][1]
+    anchor_sheet, anchor = sheet_reference(
+        chart.get("anchor", column_letters(min(own_columns + 2, MAX_COLUMN)) + "2"),
+        sheet,
+        sizes,
+    )
+    if anchor_sheet != sheet:
+        refuse()
     plain_cell(anchor)
     return dict(
         type=kind,
         title=text(chart.get("title", ""), TITLE_CHARS, single_line=True),
-        data=chart["data"],
-        categories=chart.get("categories"),
+        data=reference,
+        data_sheet=data_sheet,
+        categories=category_reference,
+        categories_sheet=categories_sheet,
         anchor=anchor,
         titles_from_data=boolean(chart.get("titles_from_data"), True),
     )
@@ -683,7 +718,7 @@ def validate_workbook_plan(value):
         names.append(sheet_name(sheet["name"]))
     if len({name.casefold() for name in names}) != len(names):
         refuse()
-    clean, cells, charts = [], 0, 0
+    clean, cells, charts, sizes = [], 0, 0, {}
     for name, sheet in zip(names, sheets, strict=True):
         rows = sheet["rows"]
         if type(rows) is not list or len(rows) > MAX_SHEET_ROWS:
@@ -710,6 +745,7 @@ def validate_workbook_plan(value):
         charts += len(chart_rows)
         if charts > MAX_CHARTS:
             refuse("plan_too_large")
+        sizes[name] = (max(len(normalized), 1), columns)
         clean.append(
             dict(
                 name=name,
@@ -717,14 +753,16 @@ def validate_workbook_plan(value):
                 header=boolean(sheet.get("header")),
                 column_widths=widths,
                 freeze=freeze,
-                charts=[
-                    workbook_chart(chart, max(len(normalized), 1), columns)
-                    for chart in chart_rows
-                ],
+                charts=chart_rows,
             )
         )
     if cells == 0:
         refuse()
+    # Charts are checked once every sheet's size is known, since one may read a later sheet.
+    for entry in clean:
+        entry["charts"] = [
+            workbook_chart(chart, entry["name"], sizes) for chart in entry["charts"]
+        ]
     return dict(title=title_of(value["title"]), sheets=clean)
 
 

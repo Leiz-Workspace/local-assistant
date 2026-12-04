@@ -168,6 +168,48 @@ async def test_xlsx_keeps_text_as_text_and_writes_allowlisted_formulas_and_chart
 
 @needs_sandbox
 @pytest.mark.asyncio
+async def test_chart_ranges_naming_a_sheet_build_native_charts():
+    """Plans with "'Biểu đồ'!B1:B4", on that sheet or another, were refused live."""
+    plan = {
+        "title": "Tòa nhà",
+        "sheets": [
+            {
+                "name": "Biểu đồ",
+                "header": True,
+                "rows": [["Tên", "Cao"], ["A", 828], ["B", 679], ["C", 632]],
+                "charts": [
+                    {
+                        "type": "column",
+                        "data": "'Biểu đồ'!B1:B4",
+                        "categories": "'Biểu đồ'!A2:A4",
+                        "anchor": "'Biểu đồ'!D2",
+                    }
+                ],
+            }
+        ],
+    }
+    plan["sheets"].insert(
+        0, {"name": "Tổng hợp", "rows": [["Xem biểu đồ"]], "charts": []}
+    )
+    # A chart on the first sheet over the data of a later one, as CORE wrote it live.
+    plan["sheets"][0]["charts"].append(
+        {"type": "bar", "data": "'Biểu đồ'!B1:B4", "categories": "'Biểu đồ'!A2:A4"}
+    )
+    content, checks = await OfficeWorker().create("xlsx", plan)
+    assert checks["charts"] == 2
+    with zipfile.ZipFile(io.BytesIO(content)) as package:
+        charts = [
+            package.read(name).decode()
+            for name in package.namelist()
+            if name.startswith("xl/charts/chart")
+        ]
+    assert len(charts) == 2
+    for chart in charts:
+        assert "'Biểu đồ'!$B$2:$B$4" in chart and "'Biểu đồ'!$A$2:$A$4" in chart
+
+
+@needs_sandbox
+@pytest.mark.asyncio
 async def test_text_outputs_are_sanitized():
     """Markdown drops raw HTML and unsafe links, CSV guards formula-like text, HTML and SVG escape text."""
     worker = OfficeWorker()
