@@ -172,6 +172,175 @@ def verify_docx(data, expected, tables):
 # XLSX
 
 
+# Allowlisted functions that take no argument; every other one needs at least one.
+NO_ARGUMENT_FUNCTIONS = frozenset({"NOW", "PI", "TODAY"})
+COMPARISON_OPERATORS = frozenset({"=", "<>", "<", ">", "<=", ">="})
+# Binary operators by precedence, loosest first.
+BINARY_LEVELS = (COMPARISON_OPERATORS, {"&"}, {"+", "-"}, {"*", "/"}, {"^"})
+
+
+class FormulaShape:
+    """Recursive-descent check that a token list is one complete Excel expression."""
+
+    def __init__(self, tokens, allow_empty_arguments=False):
+        """Keep the tokens without spaces; a space is never an operand or an operator here.
+
+        With allow_empty_arguments a call may leave an argument empty, as Excel allows for
+        optional arguments (``=VLOOKUP(A1,B1:C3,2,)``, ``=IF(A1,,1)``); a call with no
+        argument at all (``=SUM()``) is still refused.
+        """
+        self.tokens = [token for token in tokens if token[0] != "space"]
+        self.position = 0
+        self.allow_empty_arguments = allow_empty_arguments
+
+    def peek(self):
+        """Return the next token, or None at the end."""
+        if self.position < len(self.tokens):
+            return self.tokens[self.position]
+        return None
+
+    def take(self, kind=None, value=None):
+        """Consume the next token when it matches, returning it, or None."""
+        token = self.peek()
+        if (
+            token is None
+            or (kind is not None and token[0] != kind)
+            or (value is not None and token[1] != value)
+        ):
+            return None
+        self.position += 1
+        return token
+
+    def complete(self):
+        """Return True only when every token forms exactly one expression."""
+        return bool(self.tokens) and self.expression(0) and self.peek() is None
+
+    def expression(self, level):
+        """Parse one binary level: operand (operator operand)*."""
+        if level == len(BINARY_LEVELS):
+            return self.unary()
+        if not self.expression(level + 1):
+            return False
+        while True:
+            token = self.peek()
+            if (
+                token is None
+                or token[0] != "operator"
+                or token[1] not in BINARY_LEVELS[level]
+            ):
+                return True
+            self.position += 1
+            if not self.expression(level + 1):
+                return False
+
+    def unary(self):
+        """Parse leading signs, one primary and trailing percent marks."""
+        while self.take("operator", "+") or self.take("operator", "-"):
+            pass
+        if not self.primary():
+            return False
+        while self.take("operator", "%"):
+            pass
+        return True
+
+    def primary(self):
+        """Parse a literal, a reference, a parenthesized expression or a function call."""
+        token = self.peek()
+        if token is None:
+            return False
+        kind, value = token
+        if kind in ("number", "string", "boolean", "range"):
+            self.position += 1
+            return True
+        if kind == "sheet":
+            self.position += 1
+            return self.take("range") is not None
+        if kind == "function":
+            self.position += 1
+            if self.take("operator", "(") is None:
+                return False
+            if value.upper() in NO_ARGUMENT_FUNCTIONS:
+                return self.take("operator", ")") is not None
+            # An empty first argument is only allowed when a comma follows it, so the
+            # call always has at least one argument slot besides the empty ones.
+            if not self.argument((",",)):
+                return False
+            while self.take("operator", ","):
+                if not self.argument((",", ")")):
+                    return False
+            return self.take("operator", ")") is not None
+        if kind == "operator" and value == "(":
+            self.position += 1
+            return self.expression(0) and self.take("operator", ")") is not None
+        return False
+
+    def argument(self, empty_before):
+        """Parse one call argument, or accept it empty when the next token closes the slot."""
+        token = self.peek()
+        if (
+            self.allow_empty_arguments
+            and token is not None
+            and token[0] == "operator"
+            and token[1] in empty_before
+        ):
+            return True
+        return self.expression(0)
+
+
+def complete_formula(formula, allow_empty_arguments=False):
+    """Return True when an allowlisted formula is also one complete, well-formed expression.
+
+    The allowlist checks tokens, functions, references and parenthesis balance; this adds the
+    grammar: no trailing or doubled operator, no two operands in a row, no empty argument
+    (unless allow_empty_arguments) and no call without its arguments (``=SUM()``), so a
+    divider such as "=====" is never a formula.
+    """
+    from src.application.services.office_plan_contract import (
+        OfficePlanError,
+        formula_tokens,
+    )
+
+    if not isinstance(formula, str) or not formula.startswith("="):
+        return False
+    try:
+        tokens = formula_tokens(formula[1:])
+    except OfficePlanError:
+        return False
+    return FormulaShape(tokens, allow_empty_arguments).complete()
+
+
+def cell_formula(cell, sheet_names):
+    """Return the formula a planned cell holds, or None when it holds a value.
+
+    A plain text value that starts with "=", passes the formula allowlist and is one complete
+    expression is a formula the planner wrote in the value slot. Any other text, including a
+    refused or incomplete formula ("=A1+", "=SUM()", "=====", "= "), stays text, so one odd
+    label never turns into a corrupt cell or fails the whole workbook.
+    """
+    from src.application.services.office_plan_contract import (
+        OfficePlanError,
+        check_formula,
+    )
+
+    if cell["formula"] is not None:
+        # The explicit slot gets the grammar check too: an incomplete formula is not a
+        # formula (the caller then keeps it as text instead of writing a corrupt cell).
+        # Empty optional arguments are valid Excel here; the value slot stays strict so a
+        # label such as "=SUM(A1,)" typed as text keeps being text.
+        explicit = cell["formula"]
+        return (
+            explicit if complete_formula(explicit, allow_empty_arguments=True) else None
+        )
+    value = cell["value"]
+    if not isinstance(value, str) or not value.startswith("="):
+        return None
+    try:
+        stored = check_formula(value, sheet_names)
+    except OfficePlanError:
+        return None
+    return stored if complete_formula(stored) else None
+
+
 def build_xlsx(plan):
     """Build a workbook with openpyxl: typed values, styles, allowlisted formulas and native charts."""
     from openpyxl import Workbook
@@ -192,6 +361,7 @@ def build_xlsx(plan):
     workbook = Workbook()
     workbook.remove(workbook.active)
     formulas = charts = 0
+    names = [sheet["name"] for sheet in plan["sheets"]]
     for sheet in plan["sheets"]:
         worksheet = workbook.create_sheet(sheet["name"])
         widths = {}
@@ -199,13 +369,18 @@ def build_xlsx(plan):
             header = sheet["header"] and row_index == 1
             for column_index, cell in enumerate(row, 1):
                 target = worksheet.cell(row=row_index, column=column_index)
-                if cell["formula"] is not None:
-                    target.value = cell["formula"]
+                formula = cell_formula(cell, names)
+                if formula is not None:
+                    target.value = formula
                     formulas += 1
+                elif cell["formula"] is not None:
+                    # An incomplete formula from the explicit slot is shown as text.
+                    target.value = cell["formula"]
+                    target.data_type = "s"
                 elif cell["value"] is not None:
                     target.value = cell["value"]
                     if isinstance(cell["value"], str):
-                        # A text cell is always text, even when it starts with "=".
+                        # Text that is not an allowed formula stays text, even with "=".
                         target.data_type = "s"
                 shown = "" if cell["value"] is None else str(cell["value"])
                 widths[column_index] = max(widths.get(column_index, 0), len(shown))

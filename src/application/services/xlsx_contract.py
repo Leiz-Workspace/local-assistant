@@ -17,6 +17,9 @@ XLSX_VERSION = "xlsx-literals-v1:lxml-" + version("lxml")
 CACHE_STATUS = "preserved_not_recalculated"
 MAX_PLAN_BYTES = 64 * 1024
 MAX_READ_BYTES = 8 * 1024 * 1024
+# A "display" read may add one ``,"display":"..."`` field (at most 32 bytes) to each of the
+# 50,000 cells a read view may hold, on top of a lexical view that fits MAX_READ_BYTES.
+MAX_DISPLAY_BYTES = MAX_READ_BYTES + 50000 * 48
 MAX_OUTPUT_BYTES = 25 * 1024 * 1024
 MAX_TEXT_BYTES = 1024 * 1024
 MAX_CELL_BYTES = 64 * 1024
@@ -133,6 +136,12 @@ class CellView(StrictModel):
     cached_value: str | None
     style_index: int = Field(ge=0, le=9999)
     editable: bool
+    # Only on model-facing "display" reads: the ISO date/time a date-styled number shows.
+    display: str | None = Field(
+        default=None,
+        max_length=32,
+        pattern=r"^(?:\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}(?::\d{2})?)?|\d{1,9}:\d{2}(?::\d{2})?)$",
+    )
 
 
 class SheetView(StrictModel):
@@ -202,4 +211,10 @@ def validate_view(payload):
             raise StoragePolicyError("xlsx_limits_exceeded", 413)
     except (ValidationError, ValueError, UnicodeError, InvalidOperation, OverflowError):
         raise StoragePolicyError("xlsx_processing_unavailable", 503) from None
-    return view.model_dump()
+    dumped = view.model_dump()
+    # The native read view keeps its exact shape: "display" appears only where it was set.
+    for sheet in dumped["sheets"]:
+        for cell in sheet["cells"]:
+            if cell["display"] is None:
+                del cell["display"]
+    return dumped

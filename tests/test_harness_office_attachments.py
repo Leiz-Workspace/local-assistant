@@ -241,6 +241,23 @@ def test_whole_sections_fit_without_a_cut():
     assert body == "--- Slide 1 ---\na\n\n--- Slide 3 ---\nb\nc"
 
 
+def test_partial_last_section_is_reported_and_named_in_the_header():
+    """A later sheet cut partway is flagged, unlike a next sheet that did not fit at all."""
+    from apps.harness.office_text import fit_sections_detail, office_header
+
+    sections = [(1, "Nhỏ", ["A1: a"]), (2, "Lớn", ["A1: " + "x" * 80] * 20)]
+    body, included, truncated, partial = fit_sections_detail("xlsx", sections, 400)
+    assert included == [1, 2] and truncated is True and partial is True
+    header = office_header("xlsx", 2, included, truncated, 64, False, partial)
+    assert "chỉ gồm đến trang tính 2 (trang tính 2 chỉ có phần đầu)" in header
+    # Sheet 2's first line alone does not fit: it is left out and sheet 1 is complete.
+    sections = [(1, "Nhỏ", ["A1: a"]), (2, "Lớn", ["A1: " + "x" * 500])]
+    body, included, truncated, partial = fit_sections_detail("xlsx", sections, 400)
+    assert included == [1] and truncated is True and partial is False
+    header = office_header("xlsx", 2, included, truncated, 64, False, partial)
+    assert "chỉ gồm đến trang tính 1 vì" in header
+
+
 # --- refusals ---------------------------------------------------------------------------------
 
 

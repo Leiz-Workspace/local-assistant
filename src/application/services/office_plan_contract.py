@@ -145,6 +145,11 @@ FORMULA_FUNCTIONS = frozenset(
     }
 )
 SHEET_FORBIDDEN = set("[]:*?/\\")
+# Extensions a model may write into a plan title; file_name drops them before adding its own.
+TITLE_EXTENSION = re.compile(
+    r"\.(?:docx?|xlsx?|xlsm|csv|tsv|md|markdown|txt|pdf|pptx?|html?|json|odt|ods)$",
+    re.IGNORECASE,
+)
 COLOR = re.compile(r"[0-9A-Fa-f]{6}")
 CELL = re.compile(r"\$?([A-Za-z]{1,3})\$?([0-9]{1,7})")
 PLAIN_CELL = re.compile(r"([A-Z]{1,3})([0-9]{1,7})")
@@ -152,14 +157,14 @@ FORMULA_TOKEN = re.compile(
     r"""
     (?P<space>[ ]+)
     |(?P<string>"(?:[^"]|"")*")
-    |(?P<sheet>(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)
+    |(?P<sheet>(?:'(?:[^']|'')+'|[^\W\d][\w.]*)!)
     |(?P<function>[A-Za-z][A-Za-z0-9.]*(?=\())
     |(?P<range>\$?[A-Za-z]{1,3}\$?[0-9]{1,7}(?::\$?[A-Za-z]{1,3}\$?[0-9]{1,7})?
         |\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}
         |\$?[0-9]{1,7}:\$?[0-9]{1,7})(?![A-Za-z0-9_.(!])
     |(?P<number>(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)
     |(?P<boolean>(?:TRUE|FALSE)(?![A-Za-z0-9_.(]))
-    |(?P<operator><>|<=|>=|[-+*/^&=<>%,()])
+    |(?P<operator><>|<=|>=|[-+*/^&=<>%,;()])
     """,
     re.VERBOSE,
 )
@@ -278,8 +283,17 @@ def title_of(value):
 
 
 def file_name(title, suffix):
-    """Derive a store display name from the plan title: letters, digits and a few separators."""
-    name = unicodedata.normalize("NFC", title)
+    """Derive a store display name from the plan title: letters, digits and a few separators.
+
+    A file extension the model wrote into the title ("Bảng lương.xlsx") is dropped first, so
+    the name never ends in a doubled or mismatched suffix ("Bảng lương-xlsx.xlsx").
+    """
+    name = unicodedata.normalize("NFC", title).strip()
+    while True:
+        stem = TITLE_EXTENSION.sub("", name).rstrip()
+        if stem == name:
+            break
+        name = stem
     kept = []
     for character in name:
         category = unicodedata.category(character)
@@ -476,12 +490,62 @@ def check_reference(token):
             refuse("formula_refused")
 
 
+def formula_tokens(body):
+    """Split a formula body into (kind, token) pairs, refusing any text outside the grammar."""
+    position, tokens = 0, []
+    while position < len(body):
+        match = FORMULA_TOKEN.match(body, position)
+        if match is None:
+            refuse("formula_refused")
+        tokens.append((match.lastgroup, match[0]))
+        position = match.end()
+        if len(tokens) > FORMULA_TOKENS:
+            refuse("formula_refused")
+    return tokens
+
+
+def locale_separators(tokens):
+    """Rewrite Vietnamese-locale ';' argument separators to the ',' that OOXML stores.
+
+    In that locale a comma is the decimal mark, so with ';' present a comma is accepted only
+    between two digit runs ("1,5" becomes 1.5); any other comma is refused as ambiguous.
+    """
+    if not any(kind == "operator" and token == ";" for kind, token in tokens):
+        return tokens
+    result, index = [], 0
+    while index < len(tokens):
+        kind, token = tokens[index]
+        if kind == "operator" and token == ",":
+            before = result[-1] if result else None
+            after = tokens[index + 1] if index + 1 < len(tokens) else None
+            if (
+                before is None
+                or after is None
+                or before[0] != "number"
+                or after[0] != "number"
+                or not before[1].isdigit()
+                or not after[1][:1].isdigit()
+            ):
+                refuse("formula_refused")
+            result[-1] = ("number", before[1] + "." + after[1])
+            index += 2
+            continue
+        result.append(
+            ("operator", ",") if token == ";" and kind == "operator" else (kind, token)
+        )
+        index += 1
+    return result
+
+
 def check_formula(formula, sheets):
     """Accept one formula built only from allowlisted functions, local references and literals.
 
     Refused: external workbooks (``[1]Sheet!A1``), unknown sheets, structured and dynamic
-    references, defined names, array braces, ``@``, ``#`` error literals, DDE ``|`` syntax and
-    every function outside FORMULA_FUNCTIONS. Returns the formula unchanged.
+    references, defined names, array braces, ``@``, ``#`` error literals, DDE ``|`` syntax,
+    a comma outside every function call (a decimal comma Excel cannot read) and every function
+    outside FORMULA_FUNCTIONS. Returns the formula in the form the workbook stores: Vietnamese
+    ';' separators become ',' and an unquoted non-ASCII sheet name is quoted; any other
+    accepted formula is returned unchanged.
     """
     if (
         type(formula) is not str
@@ -494,24 +558,19 @@ def check_formula(formula, sheets):
     except OfficePlanError:
         refuse("formula_refused")
     known = {name.casefold() for name in sheets}
-    body, position, depth, tokens = formula[1:], 0, 0, 0
-    while position < len(body):
-        match = FORMULA_TOKEN.match(body, position)
-        if match is None:
-            refuse("formula_refused")
-        kind, token = match.lastgroup, match[0]
-        position = match.end()
-        tokens += 1
-        if tokens > FORMULA_TOKENS:
-            refuse("formula_refused")
+    tokens = locale_separators(formula_tokens(formula[1:]))
+    depth, pieces = 0, []
+    for index, (kind, token) in enumerate(tokens):
         if kind == "sheet":
             name = token[:-1]
             if name.startswith("'"):
                 name = name[1:-1].replace("''", "'")
+            elif not name.isascii():
+                token = f"'{name}'!"
             if name.casefold() not in known:
                 refuse("formula_refused")
-            following = FORMULA_TOKEN.match(body, position)
-            if following is None or following.lastgroup != "range":
+            following = tokens[index + 1] if index + 1 < len(tokens) else None
+            if following is None or following[0] != "range":
                 refuse("formula_refused")
         elif kind == "function":
             if token.upper() not in FORMULA_FUNCTIONS:
@@ -526,9 +585,13 @@ def check_formula(formula, sheets):
             depth -= 1
             if depth < 0:
                 refuse("formula_refused")
+        elif kind == "operator" and token == "," and depth == 0:
+            refuse("formula_refused")
+        pieces.append(token)
     if depth != 0:
         refuse("formula_refused")
-    return formula
+    rebuilt = "=" + "".join(pieces)
+    return formula if rebuilt == formula else rebuilt
 
 
 def workbook_cell(value, sheets):
@@ -562,7 +625,7 @@ def workbook_cell(value, sheets):
         refuse()
     formula = value.get("formula")
     if formula is not None:
-        check_formula(formula, sheets)
+        formula = check_formula(formula, sheets)
     for key in ("fill", "color"):
         if key in value and (
             type(value[key]) is not str
