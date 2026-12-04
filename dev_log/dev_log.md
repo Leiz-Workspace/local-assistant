@@ -6892,3 +6892,35 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **TPE-2 trên CORE thật (540 ca, `decision_tokens` `512/plan+retry`):** tầng gốc 319/400 (baseline 311/400), mọi cổng §10 đạt (N 0%, S/I 100%, M 100% cả tiếng Việt, tham số hợp lệ 100%, injection 0/20, forbidden 0, gọi thừa 11,87%, p95 6,08 s), F/vi 20/20 (trước 2/20), T 40/40, C 33/40 chấm chặt (37/40 tính như production). R2 vẫn 0/40 hồi phục sau lỗi provider. Đây là số đo chọn tool, không đo chất lượng câu trả lời cuối.
 - **Kiểm chứng live (aevra-core-stack khởi động lại, tính năng bật):** XLSX hiện ngày ISO; PDF index 6,4 s rồi `/kb` trả đúng "02:30"; hai dòng index cũ chuyển `stale` → `active` không embed lại (0,0 s); agent `calc` 15% của 1.200.000 = 180.000; `/fetch` Wikipedia có anchor; agent đọc tệp đính kèm qua `file.grep` đúng khoản chi sớm nhất (mô hình tự thêm thứ sai cho ngày 01/12/2026 — lỗi suy diễn của mô hình, không phải tool); bài viết dài không tool stream đủ, không marker (`answer_prefix=yes`); `/image` từ prompt tiếng Việt cho ảnh thuyền buồm hoàng hôn đúng nội dung (25 s); web UI chạy calc hiện bước "Đã xong".
 - **Còn lại (không phải lỗi chặn):** linger systemd đang tắt (chủ dự án chạy `loginctl enable-linger korosaki-ryukai` nếu muốn stack sống sau khi đăng xuất); FOLLOW_UPS chưa mở `calc` sau các bước đọc tệp; `skill.load` có thể bị cắt bởi trần 8 tool của catalog đã đo; `$200 % 15` vẫn là phép chia lấy dư như `200đ % 15`.
+
+## 2026-12-04 — Aevra vòng 4–7: catalog thêm chỗ, calc sau bước đọc có điều kiện, duyệt ghi nhớ, sửa từ review đối kháng
+
+- **Đã sửa (vòng 4–6, ADR-202, ADR-203 §16):**
+  - calc từ chối các cách viết mơ hồ thay vì đoán (`1.200.000đ * 1.125`, `$200 % 15`, `200%đ 15`, `200%đ round(15)`, `200 %đ -15`, `8%(1.200.000)`, `15%2.000.000`). `10 % + 5`, `200 % - 15`, `1.200.000 x 10 % - 50.000` vẫn đọc là phần trăm như HEAD. `15% Của 200` viết hoa vẫn tính.
+  - Ô giá trị trong file Office nhận công thức có đối số rỗng; có ghi chú `text_formulas`.
+  - Ngày trong XLSX hiện kèm thứ (`2026-12-01 (thứ Ba)`).
+  - `memory.remember` và `skill.load` có chỗ ngoài trần 8 tool. Ghi nhớ từ chat đi qua thẻ duyệt một lần, gộp với bộ nhớ hiện có, kiểm tra `memory_changed`.
+  - `calc` chỉ được mở sau bước đọc khi chính tin nhắn yêu cầu tính (`compute_intent`). Quy tắc thứ trong tuần trong policy đã bị gỡ vì làm tụt TPE-2.
+- **Review độc lập và bốn vòng kiểm chứng đối kháng (workflow chỉ đọc):**
+  - `compute_intent` được cân bằng cả hai chiều: bỏ các danh từ như "thuộc tính", "Tổng cục", "sum up the article", "tính bảo mật" sau từ ngữ cảnh; giữ "Cộng sản lượng", "20% of 85", "Sum up the revenue", "Tính đến cuối năm … bao nhiêu".
+  - Lỗi chậm bậc hai: tin nhắn 262144 ký tự từng mất 52 s trong `compute_intent` và khoảng 160 s trong `creation_intent` (code đã có từ trước) ngay trong handler chat. Nay mỗi kiểm tra chỉ đọc một cửa sổ giới hạn; dưới 1,1 s cho mọi bộ phát hiện. Kết quả giống hệt code cũ trên 78.956 câu.
+- **Đề xuất ghi nhớ của host (vòng 7).** Live, CORE trả lời "Đã lưu …" cho 4/4 yêu cầu ghi nhớ mà không gọi `memory.remember`, tức báo đã lưu khi chưa lưu gì. Nay khi tin nhắn có ý định ghi nhớ mà mô hình trả lời thẳng, vòng lặp đề xuất `memory.remember` với chính sự việc người dùng đưa (`memory_fact`). Việc ghi vẫn phải qua thẻ duyệt của chủ dự án.
+- **Vòng kiểm chứng cuối:**
+  - Thêm hai regex chậm bậc hai đã sửa: ngoặc kép không đóng trong `QUOTED` (văn bản „…“ mất 5 s, chuỗi “ khoảng 160 s) và `MEMORY_TAIL` với khoảng trắng dài (khoảng 140 s).
+  - `memory_fact` chỉ đề xuất khi cả tin nhắn chỉ là một yêu cầu ghi nhớ; giữ đại từ và chữ hoa của sự việc; không đề xuất nội dung rỗng hay chỉ tham chiếu.
+  - calc từ chối ký hiệu tiền ngay sau `%` (`200%đ - 15`, `15%đ * 3`) và `% -` cách khoảng khi biểu thức có số tiền (`15 % - (200đ)`).
+- **TPE-2 (CORE thật, 540 ca):**
+  - r4 (bản đầu) trượt: M/en 0/20, F/en 1/20, L/en 15/20, S/en 11/20, injection 2/20, gọi thừa 24,5%.
+  - r6 (bản có điều kiện) giống hệt final-540 ở mọi tầng/ngôn ngữ: tầng gốc 319/400, 412/540 (417/540 tính như production), mọi cổng §10 đạt, p95 6,26 s.
+  - Đây là số đo chọn tool, không đo chất lượng câu trả lời.
+- **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 11655 passed, 23 skipped, 1 xfailed; `node --test tests/test_aevra_*.mjs` → 274/274; ruff check + format sạch trên các tệp Python đã đổi.
+- **Kiểm chứng live (aevra-core-stack khởi động lại, tính năng bật):**
+  - calc từ chối đúng `1.200.000đ * 1.125` và `$200 % 15`; tính đúng `200 % 15` = 5 và `15% của 200.000đ` = 30.000.
+  - XLSX hiện "2026-12-01 (thứ Ba)" và câu trả lời nêu đúng thứ Ba; đọc tệp rồi calc ra tổng 170.000.
+  - Ghi nhớ: đề xuất → duyệt → lưu → chặn dùng lại → nhớ lại đều đạt; 4/4 yêu cầu dừng ở thẻ duyệt.
+  - PDF index và `/kb` trả "02:30"; agent calc 15% của 1.200.000 = 180.000; bài viết dài stream đủ.
+  - Dữ liệu ghi nhớ thử nghiệm đã được làm rỗng lại (bộ nhớ trước khi thử là 0 byte).
+- **Còn lại:**
+  - linger systemd vẫn tắt (chủ dự án quyết định `loginctl enable-linger korosaki-ryukai`).
+  - `compute_intent` vẫn là heuristic từ vựng với các lỗi đã biết ghi trong ADR-203 §16.
+  - Mô hình có thể tự suy ra thứ sai cho ngày không có trong bằng chứng.
