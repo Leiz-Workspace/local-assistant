@@ -236,7 +236,7 @@ def test_creation_and_edit_answers_report_gaps_only_when_real():
 
     from apps.harness import docx_edit_tool
 
-    create = inspect.getsource(document_tools.create_document)
+    create = inspect.getsource(document_tools.summary_text)
     assert "Chỉ nói phần nào của yêu cầu chưa làm" in create
     assert "đừng tự tính kết quả của công thức" in create
     assert "nêu nội dung chính đúng như mô tả ở trên" in create
@@ -504,3 +504,115 @@ def test_chart_lines_are_bounded_per_sheet():
     lines, _ = describe_plan("xlsx", workbook([sheet]))
     assert sum(line.startswith("  Biểu đồ đường") for line in lines) == 4
     assert "  … và 2 biểu đồ khác" in lines
+
+
+def maximal_workbook():
+    """Twelve sheets, 31-character CJK names, dense cells, text "=" cells and eight charts."""
+    names = [f"{'表' * 29}{index:02d}" for index in range(12)]
+    long = "中文词汇" * 30
+    rows = [["名称", "数值"] + [long] * 8]
+    rows += [[f"项目{n}", n, *[long] * 7, f"=NOTAFUNCTION({n})"] for n in range(1, 9)]
+    sheets = [
+        {"name": name, "header": True, "rows": rows, "charts": []} for name in names
+    ]
+    for index in range(8):
+        other = names[(index + 1) % 12]
+        sheets[index]["charts"].append(
+            {
+                "type": "column",
+                "title": "图表标题" * 30,
+                "data": f"'{other}'!B1:B9",
+                "categories": f"'{other}'!A2:A9",
+            }
+        )
+    return validate_plan("xlsx", {"title": "大" * 120, "sheets": sheets})
+
+
+def test_a_maximal_workbook_summary_is_never_compacted():
+    """Review of 15e6235: unbudgeted chart lines pushed the summary past 8 KiB."""
+    from src.application.services.agent_loop import (
+        bound_observation,
+        compact_tool_result,
+    )
+
+    plan = maximal_workbook()
+    row = {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "大" * 120 + ".xlsx",
+        "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "size": 10**8,
+        "sha256": "0" * 64,
+    }
+    text, result, _ = document_tools.creation_text("xlsx", row, plan)
+    assert result["charts"] == 8
+    bounded, cut = bound_observation(text)
+    framed, compacted = compact_tool_result(bounded)
+    assert not cut and not compacted
+    assert all(f"- {sheet['name']}:" in framed for sheet in plan["sheets"])
+    assert "  Biểu đồ cột “" in framed and "Hãy báo ngắn gọn" in framed
+    chart_bytes = sum(
+        len(line.encode()) + 1
+        for line in text.splitlines()
+        if line.startswith("  Biểu đồ") or line == document_tools.CHART_CUT
+    )
+    assert (
+        chart_bytes
+        <= document_tools.CHART_BYTES + len(document_tools.CHART_CUT.encode()) + 1
+    )
+
+
+def test_a_long_chart_title_is_cut_on_a_whole_character():
+    rows = [["Tháng", "A"], ["T1", 1], ["T2", 2]]
+    title = "Doanh thu theo tháng của chi nhánh " * 4
+    chart = {
+        "type": "line",
+        "title": title[:120],
+        "data": "B1:B3",
+        "categories": "A2:A3",
+    }
+    sheet = {"name": "S", "header": True, "rows": rows, "charts": [chart]}
+    line = next(
+        line
+        for line in describe_plan("xlsx", workbook([sheet]))[0]
+        if line.startswith("  Biểu đồ")
+    )
+    shown = line.split("“", 1)[1].split("”", 1)[0]
+    assert len(shown) == document_tools.CHART_TITLE_CHARS and shown.endswith("…")
+
+
+def test_a_maximal_document_summary_is_never_compacted():
+    """24 long headings and dense tables once summed past the 8 KiB compaction limit."""
+    from src.application.services.agent_loop import compact_tool_result
+
+    heading = {"type": "heading", "level": 3, "text": "标题文字" * 30}
+    dense = {
+        "type": "table",
+        "header": ["中文词汇" * 30] * 10,
+        "rows": [["中文词汇" * 30] * 10] * 8,
+    }
+    for kind in ("docx", "md"):
+        plan = document(kind, [heading] * 40 + [dense] * 6)
+        row = {
+            "id": "00000000-0000-0000-0000-000000000002",
+            "name": "大" * 120 + "." + kind,
+            "media_type": "text/markdown",
+            "size": 10**8,
+            "sha256": "0" * 64,
+        }
+        text, _, _ = document_tools.creation_text(kind, plan=plan, row=row)
+        framed, compacted = compact_tool_result(text)
+        assert not compacted and "Hãy báo ngắn gọn" in framed
+        assert document_tools.HEADING_CUT in text and "- Bảng 4:" in text
+
+
+def test_a_small_plan_keeps_its_whole_preview_budget():
+    plan = workbook([phone_sheet()])
+    row = {
+        "id": "i",
+        "name": "a.xlsx",
+        "media_type": "m",
+        "size": 1,
+        "sha256": "0" * 64,
+    }
+    text, _, _ = document_tools.creation_text("xlsx", row, plan)
+    assert "\n".join(describe_plan("xlsx", plan)[0]) in text
