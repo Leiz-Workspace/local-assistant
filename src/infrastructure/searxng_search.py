@@ -71,7 +71,7 @@ def decode_response(raw, query):
                 or not bounded_text(failure[1], 256)
             ):
                 raise ValueError()
-        hits = []
+        hits, skipped = [], 0
         for row in rows:
             if (
                 type(row) is not dict
@@ -92,11 +92,21 @@ def decode_response(raw, query):
             if isinstance(url, str) and url.startswith("http:///"):
                 logger.info("search_searxng_wrapper_skipped")
                 continue
-            hit = SearchHit(row["title"], url, row["content"])
-            validate_batch(SearchBatch("searxng", (hit,)), "searxng")
+            # One odd hit (empty snippet, plain-http or non-ASCII URL) is dropped, not trusted or
+            # repaired, so the remaining valid hits still answer the search.
+            try:
+                hit = SearchHit(row["title"], url, row["content"])
+                validate_batch(SearchBatch("searxng", (hit,)), "searxng")
+            except (KeyError, TypeError, ValueError, SearchPipelineError):
+                skipped += 1
+                continue
             hits.append(hit)
+        if skipped:
+            logger.info("search_searxng_invalid_rows_skipped count=%d", skipped)
         if not hits and failures:
             raise SearxNGError("searxng_upstream_unavailable")
+        if not hits and skipped:
+            raise SearxNGError("searxng_response_invalid")
         selected = tuple(hits[:5])
         logger.info(
             "search_searxng_window received=%d selected=%d omitted=%d upstream_failures=%d",

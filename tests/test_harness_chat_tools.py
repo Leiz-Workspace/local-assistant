@@ -145,6 +145,34 @@ def test_failed_tool_ends_with_an_umbrella_error_and_no_core_call(
     assert "[DONE]" not in response.text and backend.payloads == []
 
 
+@pytest.mark.parametrize(
+    ("line", "asked"),
+    [
+        (
+            "/fetch https://en.wikipedia.org/wiki/Hanoi#History",
+            "https://en.wikipedia.org/wiki/Hanoi",
+        ),
+        (
+            "/fetch https://example.com/search?q=phở+bò",
+            "https://example.com/search?q=ph%E1%BB%9F+b%C3%B2",
+        ),
+    ],
+)
+def test_fetch_line_with_anchor_or_unicode_reaches_the_fetcher(
+    auth_settings, tmp_path, line, asked
+):
+    """Review round 2: '/fetch <url>#anchor' and a Unicode query were refused with 422."""
+    backend = Backend(upstream(chunk(content="x"), chunk(finish="stop")))
+    inference = ProductInference(transport=httpx.MockTransport(backend))
+    with client_for(tmp_path, inference) as client:
+        fetcher = FakeFetcher(page())
+        client.app.state.chat_tools.fetcher = fetcher
+        response = client.post(STREAM, headers=bearer(auth_settings), json=turn(line))
+    assert response.status_code == 200
+    done = tool_events(frames(response.text))[1]
+    assert done["state"] == "done" and fetcher.urls == [asked]
+
+
 def test_tool_evidence_comes_first_and_slots_are_bounded(product_client):
     """The tool result takes evidence slot 0 ahead of attachments; four attachments leave no slot."""
     client, inference, settings, _ = product_client
@@ -631,6 +659,40 @@ def test_every_tool_store_and_stream_code_has_a_vietnamese_message():
     assert sorted(store_codes - set(chat_tools.STATUS)) == []
 
 
+def test_every_status_map_and_new_finite_code_has_a_vietnamese_message():
+    """Review round 2: codes from every status map, the agent loop and the upload verifier have UI text."""
+    import re
+    from pathlib import Path
+
+    from apps.harness import artifact_preview
+    from src.application.services import web_search_policy
+
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "apps/harness/static/aevra/api.js").read_text()
+    messages = dict(re.findall(r'^  ([a-z0-9_]+): "(.+)",$', source, re.M))
+    agent = (root / "src/application/services/agent_loop.py").read_text()
+    codes = (
+        set(chat_tools.STATUS)
+        | set(routes.STREAM_MESSAGES)
+        | set(artifact_preview.STATUS)
+        | set(web_search_policy.ERROR_STATUS)
+        | set(chat_tools.KB_CODES.values())
+        | set(re.findall(r'AgentError\(\s*"([a-z0-9_]+)"', agent))
+        | {
+            "agent_answer_invalid",
+            "tool_evidence_full",
+            "invalid_tool_args",
+            "text_encoding_unsupported",
+            "calc_ambiguous_number",
+            "archive_limits_exceeded",
+        }
+    )
+    assert sorted(codes - set(messages)) == []
+    # read_busy is raised by /read and by the agent's file tools, so it names no command.
+    assert "/read" not in messages["read_busy"]
+    assert "UTF-8" in messages["text_encoding_unsupported"]
+
+
 def test_kept_images_are_offered_to_docx_and_repeat_uploads_are_reused(
     tmp_path, monkeypatch
 ):
@@ -691,10 +753,11 @@ def test_docx_planner_sees_stored_images_only_when_the_request_asks_for_one():
         ("1.200.000*0.15", 180000.0),
         ("100%", 1.0),
         ("15%+1", 1.15),
-        # Unchanged: modulo, decimals and a single ambiguous dot group.
+        # Unchanged: modulo and decimals.
         ("10 % 3", 1),
         ("1.5*2", 3.0),
-        ("1.200*2", 2.4),
+        # A single group is thousands when the expression shows Vietnamese grouping.
+        ("1.200*2.000đ", 2400000),
     ],
 )
 def test_calc_understands_everyday_percent_and_grouping(expression, value):
@@ -702,3 +765,31 @@ def test_calc_understands_everyday_percent_and_grouping(expression, value):
     from apps.harness.chat_tools import calculate
 
     assert calculate(expression)[1] == pytest.approx(value)
+
+
+def test_calc_refuses_a_lone_ambiguous_dot_group():
+    """Found live: '1.200*2' returned 2.4 although a Vietnamese user means 2400; now refused."""
+    from apps.harness.chat_tools import ToolFailure, calculate
+
+    with pytest.raises(ToolFailure) as error:
+        calculate("1.200*2")
+    assert error.value.code == "calc_ambiguous_number" and error.value.status == 422
+    # Review round 3: a marker on an ungrouped amount is not grouping evidence either.
+    with pytest.raises(ToolFailure) as error:
+        calculate("1.200*2đ")
+    assert error.value.code == "calc_ambiguous_number"
+
+
+def test_calc_ambiguous_number_reaches_the_client_as_422(product_client):
+    """The /calc route answers the finite code without a CORE call; the web UI explains it."""
+    client, inference, settings, _ = product_client
+    calls = len(inference.calls)
+    response = client.post(
+        CHAT, headers=bearer(settings), json=turn("/calc 50.000 * 12")
+    )
+    assert response.status_code == 422 and detail(response) == "calc_ambiguous_number"
+    assert len(inference.calls) == calls
+    done = client.post(CHAT, headers=bearer(settings), json=turn("/calc 50.000đ * 12"))
+    assert done.json()["tools"][0]["result"] == dict(
+        expression="50000 * 12", value="600000"
+    )

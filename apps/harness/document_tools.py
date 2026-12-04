@@ -114,15 +114,43 @@ def request_text(call):
 
 
 IMAGE_WORDS = re.compile(
-    r"(?<![^\W_])(?:ảnh(?! hưởng)|hình|minh họa|tranh(?! luận| chấp| cãi)|logo|"
+    r"(?<![^\W_])(?:ảnh|hình|minh họa|tranh|logo|"
     r"image|images|picture|pictures|photo|photos|illustration|figure|diagram)(?![^\W_])",
+    re.IGNORECASE,
+)
+# Everyday compounds that contain an image word but do not ask for a picture ("tình hình" is a
+# situation, "cạnh tranh" competition, "figure out" to work out). They are blanked before the
+# image words are searched, so "báo cáo tình hình kèm hình minh họa" still asks for one.
+NOT_IMAGE_WORDS = re.compile(
+    r"(?<![^\W_])(?:"
+    r"ảnh hưởng|phản ảnh|"
+    r"tình hình|mô hình|hình thức|loại hình|địa hình|điển hình|màn hình|hình thành|"
+    r"hình dung|hình phạt|hình sự|hình học|hình dạng|hình dáng|hình mẫu|hình tượng|"
+    r"vô hình|hữu hình|hình vuông|hình tròn|hình chữ nhật|hình tam giác|"
+    r"cạnh tranh|tranh luận|tranh chấp|tranh cãi|tranh thủ|đấu tranh|chiến tranh|"
+    r"tranh giành|tranh cử|"
+    r"figure(?:s|d)? out|figure (?:it|this|that|them) out"
+    r")(?![^\W_])",
+    re.IGNORECASE,
+)
+
+
+# A screenshot is a picture even though "màn hình" alone (a screen) is not one; it is checked
+# before the everyday compounds are blanked.
+SCREENSHOT_WORDS = re.compile(
+    r"(?<![^\W_])(?:chụp(?:\s+lại)?\s+màn\s+hình|screen\s*shots?|screen\s+captures?)"
+    r"(?![^\W_])",
     re.IGNORECASE,
 )
 
 
 def mentions_image(text):
     """Say whether a document request asks to include a picture."""
-    return bool(IMAGE_WORDS.search(unicodedata.normalize("NFC", text or "")))
+    normalized = unicodedata.normalize("NFC", text or "")
+    if SCREENSHOT_WORDS.search(normalized):
+        return True
+    plain = NOT_IMAGE_WORDS.sub(" ", normalized)
+    return bool(IMAGE_WORDS.search(plain))
 
 
 def image_listing(store, owner):
@@ -315,10 +343,15 @@ def describe_plan(kind, plan):
         stats = dict(blocks=len(blocks), tables=count["table"], images=count["image"])
     elif kind == "xlsx":
         lines.append(f"Bảng tính có {len(plan['sheets'])} trang tính:")
+        from src.infrastructure.office_create_worker import cell_formula
+
         formulas = charts = 0
+        names = [sheet["name"] for sheet in plan["sheets"]]
         for sheet in plan["sheets"]:
             sheet_formulas = sum(
-                cell["formula"] is not None for row in sheet["rows"] for cell in row
+                cell_formula(cell, names) is not None
+                for row in sheet["rows"]
+                for cell in row
             )
             formulas += sheet_formulas
             charts += len(sheet["charts"])

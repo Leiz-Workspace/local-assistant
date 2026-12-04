@@ -612,3 +612,179 @@ async def test_docx_without_image_wording_offers_no_images(store):
     assert (
         "No stored images are available" in planner.calls[0]["messages"][-1]["content"]
     )
+
+
+def test_plain_text_formula_cell_is_stored_as_a_formula_when_allowlisted():
+    """'=SUM(B2:B4)' in a plain value slot must not show as literal text (live audit).
+
+    A refused look-alike stays text, and the summary counts the promoted formula.
+    """
+    from src.application.services.office_plan_contract import validate_plan
+    from src.infrastructure.office_create_worker import build_xlsx, verify_xlsx
+    from src.infrastructure.office_output_checks import normalize_targets
+
+    plan = validate_plan(
+        "xlsx",
+        {
+            "title": "Bảng lương",
+            "sheets": [
+                {
+                    "name": "Lương",
+                    "header": True,
+                    "rows": [
+                        ["Tên", "Lương", "BHXH"],
+                        ["An", 12000000, {"formula": "=B2*10.5%"}],
+                        ["Bình", 15500000, {"formula": "=B3*10.5%"}],
+                        ["Tổng", "=SUM(B2:B3)", {"formula": "=SUM(C2:C3)"}],
+                        ['=HYPERLINK("https://evil.example")', "= ghi chú", None],
+                    ],
+                }
+            ],
+        },
+    )
+    content, formulas, charts = build_xlsx(plan)
+    assert formulas == 4
+    content = normalize_targets(content)
+    checks = verify_xlsx(content, plan, formulas, charts)
+    assert checks["formulas"] == 4
+    sheet = load_workbook(io.BytesIO(content))["Lương"]
+    assert sheet["B4"].value == "=SUM(B2:B3)" and sheet["B4"].data_type == "f"
+    assert sheet["A5"].data_type == "s"
+    assert sheet["A5"].value == '=HYPERLINK("https://evil.example")'
+    assert sheet["B5"].data_type == "s" and sheet["B5"].value == "= ghi chú"
+    lines, stats = document_tools.describe_plan("xlsx", plan)
+    assert stats["formulas"] == 4 and "4 công thức" in "\n".join(lines)
+
+
+INCOMPLETE_FORMULA_TEXT = [
+    "==========",
+    "=-----",
+    "= ",
+    "=A1+",
+    "=SUM()",
+    "=1 2",
+    "=SUM(A1,)",
+    "=(A1",
+    "=A1*/B1",
+    "=TODAY(1)",
+    "=Sheet1!",
+]
+
+
+def test_incomplete_formula_text_stays_text_and_the_workbook_is_created():
+    """A label that only looks like a formula stays inline text and never fails creation.
+
+    Before the round-2 fix '==========' became an empty <f>, '=A1+' and '=SUM()' became
+    corrupt formulas Excel repairs, and '= ' made verify_xlsx reject the whole workbook.
+    """
+    from src.application.services.office_plan_contract import validate_plan
+    from src.infrastructure.office_create_worker import create
+
+    rows = [["Nhãn", "Giá trị"]]
+    rows.extend([text, 1] for text in INCOMPLETE_FORMULA_TEXT)
+    rows.append(["=SUM(B2:B3)", "=TODAY()"])
+    rows.append(["=-B2%", '="Tổng: "&B2'])
+    plan = validate_plan(
+        "xlsx",
+        {
+            "title": "Nhãn",
+            "sheets": [{"name": "Sheet1", "header": True, "rows": rows}],
+        },
+    )
+    content, checks = create("xlsx", plan, ())
+    assert checks["formulas"] == 4
+    sheet = load_workbook(io.BytesIO(content))["Sheet1"]
+    for number, text in enumerate(INCOMPLETE_FORMULA_TEXT, 2):
+        assert sheet[f"A{number}"].data_type == "s", text
+        assert sheet[f"A{number}"].value == text
+    last = len(INCOMPLETE_FORMULA_TEXT) + 2
+    assert sheet[f"A{last}"].data_type == "f" and sheet[f"B{last}"].data_type == "f"
+    assert sheet[f"A{last + 1}"].data_type == "f"
+    assert sheet[f"B{last + 1}"].data_type == "f"
+    lines, stats = document_tools.describe_plan("xlsx", plan)
+    assert stats["formulas"] == 4 and "4 công thức" in "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    ("formula", "complete"),
+    [
+        ("=SUM(B2:B4)", True),
+        ('=IF(A1>0,"có","không")', True),
+        ("=-(A1+B1)*2^3%", True),
+        ("=Sheet1!A1+'Thu chi'!B2", True),
+        ("=PI()", True),
+        ("=1+", False),
+        ("=+", False),
+        ("=()", False),
+        ("=IF(A1,,1)", False),
+        ("=SUM(A1)(B1)", False),
+        ("=A1 B1", False),
+    ],
+)
+def test_complete_formula_grammar(formula, complete):
+    from src.infrastructure.office_create_worker import complete_formula
+
+    assert complete_formula(formula) is complete
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Viết báo cáo tình hình kinh doanh quý 3",
+        "Phân tích đối thủ cạnh tranh trên thị trường",
+        "Mô tả mô hình kinh doanh của công ty",
+        "Soạn quy định về hình thức kỷ luật",
+        "Hướng dẫn cài đặt màn hình phụ",
+        "Báo cáo điển hình về chiến tranh thương mại",
+        "Help me figure out a budget plan",
+        "TÌNH HÌNH TÀI CHÍNH NĂM 2025",
+    ],
+)
+def test_image_detector_ignores_everyday_compounds(text):
+    """Common words that contain 'hình' or 'tranh' must not offer the owner's images."""
+    assert not document_tools.mentions_image(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Báo cáo tình hình kinh doanh, kèm hình minh họa sản phẩm",
+        "Tài liệu giới thiệu có tranh vẽ phong cảnh",
+        "chèn ảnh vừa tạo vào tài liệu",
+        "Add a figure showing the revenue",
+        "Tạo tài liệu hướng dẫn kèm chụp màn hình",
+        "Hướng dẫn cài đặt, CHỤP LẠI MÀN HÌNH từng bước",
+        "User guide with screenshots of each step",
+        "Hướng dẫn cài đặt màn hình phụ kèm ảnh chụp màn hình",
+    ],
+)
+def test_image_detector_still_sees_a_real_picture_request(text):
+    assert document_tools.mentions_image(text)
+
+
+def test_incomplete_formula_in_the_explicit_slot_is_kept_as_text():
+    """The explicit formula slot gets the same grammar check as the value slot."""
+    from src.application.services.office_plan_contract import validate_plan
+    from src.infrastructure.office_create_worker import create
+
+    plan = validate_plan(
+        "xlsx",
+        {
+            "title": "Công thức",
+            "sheets": [
+                {
+                    "name": "Sheet1",
+                    "header": False,
+                    "rows": [
+                        [{"formula": "=A1+"}, {"formula": "=SUM(B1:B2)"}],
+                        [1, 2],
+                    ],
+                }
+            ],
+        },
+    )
+    content, checks = create("xlsx", plan, ())
+    assert checks["formulas"] == 1
+    sheet = load_workbook(io.BytesIO(content))["Sheet1"]
+    assert sheet["A1"].data_type == "s" and sheet["A1"].value == "=A1+"
+    assert sheet["B1"].data_type == "f"

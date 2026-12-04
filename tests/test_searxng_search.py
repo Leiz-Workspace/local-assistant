@@ -153,8 +153,6 @@ async def test_legal_windows_preserve_order_and_complete_rows(count):
     "change",
     [
         "too_many",
-        "bad_tail",
-        "long_tail",
         "query",
         "missing",
         "rows_type",
@@ -168,10 +166,6 @@ async def test_legal_windows_preserve_order_and_complete_rows(count):
 async def test_invalid_whole_response_including_omitted_rows_is_rejected(change):
     """Prevent invalid late rows or malformed failure metadata from being hidden by the five-result projection."""
     payload = body(51 if change == "too_many" else 6)
-    if change == "bad_tail":
-        payload["results"][-1]["url"] = "https://user:secret@example.org/"
-    if change == "long_tail":
-        payload["results"][-1]["content"] = "x" * 2049
     if change == "query":
         payload["query"] = "rewritten"
     if change == "missing":
@@ -192,6 +186,82 @@ async def test_invalid_whole_response_including_omitted_rows_is_rejected(change)
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
     assert len(requests) == 1 and stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("content", ""),
+        ("content", "x" * 2049),
+        ("url", "http://giavang.org/"),
+        ("url", "https://vi.wikipedia.org/wiki/Vàng"),
+        ("url", "https://user:secret@example.org/"),
+        ("title", None),
+        ("content", None),
+    ],
+)
+async def test_one_invalid_hit_is_skipped_and_counted_not_whole_search(
+    field, value, caplog
+):
+    """Drop an odd row without repairing it and keep the remaining valid hits in order."""
+    caplog.set_level(logging.INFO)
+    payload = body(3)
+    if value is None:
+        del payload["results"][1][field]
+    else:
+        payload["results"][1][field] = value
+    adapter, requests, stream = fixture_adapter(payload=payload)
+    result = await adapter.search(query="atlas", max_results=5)
+    assert [hit.url for hit in result.hits] == [
+        "https://example.org/0",
+        "https://example.org/2",
+    ]
+    assert "search_searxng_invalid_rows_skipped count=1" in caplog.text
+    assert "giavang" not in caplog.text and "secret" not in caplog.text
+    assert len(requests) == 1 and stream.closed
+
+
+def test_vietnamese_query_keeps_valid_hits_beside_empty_snippet():
+    """Reproduce the audit case: one empty snippet next to a valid hit must not fail the search."""
+    query = "giá vàng hôm nay"
+    good = dict(
+        title="Giá vàng",
+        url="https://example.org/gia-vang",
+        content="Giá vàng hôm nay",
+        engine="brave",
+        engines=["brave"],
+    )
+    raw = json.dumps(
+        dict(
+            query=query, results=[good, dict(good, content="")], unresponsive_engines=[]
+        )
+    ).encode()
+    result = module.decode_response(raw, query)
+    assert [hit.url for hit in result.hits] == ["https://example.org/gia-vang"]
+
+
+@pytest.mark.asyncio
+async def test_only_invalid_hits_fail_closed():
+    """Refuse a response whose every row is invalid instead of reporting no sources."""
+    payload = body(2)
+    for row in payload["results"]:
+        row["url"] = "http://example.org/plain"
+    adapter, _, stream = fixture_adapter(payload=payload)
+    with pytest.raises(SearxNGError, match="searxng_response_invalid"):
+        await adapter.search(query="atlas", max_results=5)
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_only_invalid_hits_with_upstream_failure_report_unavailable():
+    """Keep the upstream failure distinction when nothing usable remains."""
+    payload = body(1)
+    payload["results"][0]["content"] = ""
+    payload["unresponsive_engines"] = [["brave", "timeout"]]
+    adapter, _, _ = fixture_adapter(payload=payload)
+    with pytest.raises(SearxNGError, match="searxng_upstream_unavailable"):
+        await adapter.search(query="atlas", max_results=5)
 
 
 @pytest.mark.asyncio

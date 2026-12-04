@@ -74,14 +74,33 @@ def test_lines_use_host_time_not_the_instant_offset():
     assert date_line(before) == (
         "Hôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
     )
-    assert time_line(before) == ("[Host] Bây giờ là 23:59.")
+    assert time_line(before) == (
+        "[Host] Bây giờ là 23:59 giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+07:00)."
+    )
     assert date_line(after) == (
         "Hôm nay là 2026-12-01 (thứ Ba), múi giờ Asia/Ho_Chi_Minh."
     )
-    assert time_line(after) == ("[Host] Bây giờ là 00:00.")
+    assert time_line(after) == (
+        "[Host] Bây giờ là 00:00 giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+07:00)."
+    )
     new_year = datetime(2026, 12, 31, 17, 0, tzinfo=timezone.utc)
     assert date_line(new_year).startswith("Hôm nay là 2027-01-01 (thứ Sáu)")
     assert local_time(FROZEN.astimezone(timezone(timedelta(hours=-5)))) == FROZEN
+
+
+@pytest.mark.parametrize(
+    ("offset", "text"),
+    [
+        (timedelta(hours=7), "UTC+07:00"),
+        (timedelta(0), "UTC"),
+        (timedelta(hours=-3, minutes=-30), "UTC-03:30"),
+        (timedelta(hours=5, minutes=45), "UTC+05:45"),
+    ],
+)
+def test_offset_text_names_the_utc_offset(offset, text):
+    """The time line names the offset, so the host minute is never read as another zone's."""
+    moment = datetime(2026, 11, 30, 14, 5, tzinfo=timezone(offset))
+    assert host_clock.offset_text(moment) == text
 
 
 @pytest.mark.parametrize(
@@ -129,7 +148,13 @@ def test_missing_timezone_database_falls_back_to_fixed_utc_plus_7(monkeypatch, c
         assert date_line(instant) == (
             "Hôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
         )
-        assert time_line(instant) == "[Host] Bây giờ là 14:05."
+        # The fixed fallback zone renders the same label and offset as the tz database.
+        assert time_line(instant) == (
+            "[Host] Bây giờ là 14:05 giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+07:00)."
+        )
+        assert time_line(instant + timedelta(minutes=1)).startswith(
+            "[Host] Bây giờ là 14:06 "
+        )
         assert "host_clock_timezone_database_missing" in caplog.text
     finally:
         host_clock.host_timezone.cache_clear()
@@ -159,7 +184,7 @@ async def test_clock_adds_date_to_policy_and_time_to_current_turn_only():
     )
     assert messages == original
     date = "Hôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
-    time = "[Host] Bây giờ là 14:05."
+    time = "[Host] Bây giờ là 14:05 giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+07:00)."
     assert fitted[0] == {"role": "system", "content": POLICY + "\n" + date}
     assert fitted[1:3] == original[:2]
     assert fitted[3] == {

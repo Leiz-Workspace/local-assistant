@@ -14,9 +14,14 @@ from test_public_https import (
 )
 
 from src.application.ports.web_fetch import PublicResponse
-from src.application.services.web_fetch_policy import WebFetchError
+from src.application.services.web_fetch_policy import (
+    FETCH_BODY_BYTES,
+    WebFetchError,
+    representation,
+)
 from src.infrastructure import public_https, web_fetch
 from src.infrastructure.public_https import PublicHTTPSClient
+from src.infrastructure.static_web_text import TRUNCATED_MARKER
 from src.infrastructure.web_fetch import BoundedWebFetcher
 
 logger = logging.getLogger(__name__)
@@ -113,14 +118,16 @@ async def test_three_validated_redirects_keep_complete_actual_chain():
         "https://127.0.0.1/",
         "https://user:pass@example.org/",
         "file:///etc/passwd",
-        "https://example.org/#fragment",
+        "http://example.org/#fragment",
+        "https://127.0.0.1/#top",
+        "#top",
         " https://example.org/",
         "",
         "//[::1",
     ],
 )
 async def test_redirect_authority_is_rejected_before_second_request(location):
-    """Reject private/downgrade/credential/fragment/ambiguous locations without automatic transport following."""
+    """Reject private/downgrade/credential/self/ambiguous locations without automatic transport following."""
     http = FixtureHTTP([PublicResponse(302, (("location", location),), b"", "8.8.8.8")])
     current = BoundedWebFetcher(client=http)
     with pytest.raises(WebFetchError, match="web_fetch_redirect_invalid"):
@@ -130,6 +137,83 @@ async def test_redirect_authority_is_rejected_before_second_request(location):
         and not current.operations
         and not current.admission.locked()
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "location,expected",
+    [
+        ("/path#top", "https://example.org/path"),
+        ("https://example.org/#fragment", "https://example.org/"),
+        (
+            "https://other.example.org/wiki/Hanoi#History",
+            "https://other.example.org/wiki/Hanoi",
+        ),
+    ],
+)
+async def test_redirect_location_fragment_is_dropped_before_validation(
+    location, expected
+):
+    """Follow a redirect whose Location carries a client-only fragment, never sending the fragment."""
+    http = FixtureHTTP(
+        [PublicResponse(302, (("location", location),), b"", "8.8.8.8"), page()]
+    )
+    result = await BoundedWebFetcher(client=http).fetch("https://example.org/start")
+    assert http.calls == ["https://example.org/start", expected]
+    assert result.final_url == expected and "#" not in "".join(http.calls)
+
+
+@pytest.mark.asyncio
+async def test_declared_length_above_one_mib_reaches_shared_fetch_ceiling():
+    """Let web.fetch read a page declared between 1 MiB and the 5 MiB ceiling, clipped and marked."""
+    raw = ("<html><body><p>" + "chữ " * 400000 + "</p></body></html>").encode()
+    headers = (("content-type", "text/html"), ("content-length", str(len(raw))))
+    http = FixtureHTTP([page(body=raw, headers=headers)])
+    result = await BoundedWebFetcher(client=http).fetch("https://example.org/")
+    assert result.text.endswith(TRUNCATED_MARKER)
+    assert result.body_sha256 == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_declared_length_above_fetch_ceiling_is_refused():
+    """Keep the 5 MiB declared-length refusal on the web.fetch path."""
+    headers = (("content-type", "text/html"), ("content-length", "5242881"))
+    http = FixtureHTTP([page(headers=headers)])
+    with pytest.raises(WebFetchError, match="web_fetch_body_limit"):
+        await BoundedWebFetcher(client=http).fetch("https://example.org/")
+
+
+@pytest.mark.parametrize(
+    "max_bytes,length,allowed",
+    [
+        (None, "1048576", True),
+        (None, "1048577", False),
+        (FETCH_BODY_BYTES, "5242880", True),
+        (FETCH_BODY_BYTES, "5242881", False),
+    ],
+)
+def test_representation_keeps_default_limit_for_other_evidence_paths(
+    max_bytes, length, allowed
+):
+    """Raise only the explicit fetch ceiling; browser/publisher callers keep 1 MiB by default."""
+    headers = (("content-type", "text/html"), ("content-length", length))
+    call = (
+        (lambda: representation(headers))
+        if max_bytes is None
+        else (lambda: representation(headers, max_bytes))
+    )
+    if allowed:
+        assert call() == ("text/html", "utf-8")
+    else:
+        with pytest.raises(WebFetchError, match="web_fetch_body_limit"):
+            call()
+
+
+@pytest.mark.parametrize("max_bytes", [0, FETCH_BODY_BYTES + 1, True, "5"])
+def test_representation_rejects_an_invalid_limit(max_bytes):
+    """Refuse a caller-supplied limit that would widen the shared ceiling."""
+    with pytest.raises(WebFetchError, match="web_fetch_internal"):
+        representation((("content-type", "text/html"),), max_bytes)
 
 
 @pytest.mark.asyncio

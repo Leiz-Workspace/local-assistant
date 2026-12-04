@@ -7,6 +7,10 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
+# One explicit web.fetch body ceiling shared by the pinned client, the declared-length check and the
+# static extractor. Other evidence paths keep their own smaller limits through the default below.
+FETCH_BODY_BYTES = 5242880
+DEFAULT_BODY_BYTES = 1048576
 ERROR_CODES = frozenset(
     {
         "web_fetch_url_invalid",
@@ -229,8 +233,10 @@ def header_map(headers):
     return result
 
 
-def representation(headers):
+def representation(headers, max_bytes=DEFAULT_BODY_BYTES):
     """Require one static identity-encoded UTF-8/ASCII representation without guessing another codec or media type."""
+    if type(max_bytes) is not int or not 1 <= max_bytes <= FETCH_BODY_BYTES:
+        raise WebFetchError("web_fetch_internal")
     values = header_map(headers)
     if values.get("content-encoding", "identity").lower() != "identity":
         raise WebFetchError("web_fetch_encoding_unsupported")
@@ -240,7 +246,7 @@ def representation(headers):
     if length is not None:
         if not length.isascii() or not length.isdigit() or len(length) > 10:
             raise WebFetchError("web_fetch_http_invalid")
-        if int(length) > 1048576:
+        if int(length) > max_bytes:
             raise WebFetchError("web_fetch_body_limit")
     fields = values.get("content-type", "").split(";")
     media = fields[0].strip().lower()
