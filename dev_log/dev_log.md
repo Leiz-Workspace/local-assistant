@@ -7037,3 +7037,18 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Xem trước theo dòng kèm câu chỉ dẫn trung tính: 10/10 mô tả đúng cấu trúc, 0 bịa, 0 số sai, tệp đúng 10/10. Danh sách lớp: 3/3 đúng 2 cột.
 - **Thay đổi hành vi do quy tắc planner (mục 6):** danh sách lớp giờ chỉ có tiêu đề, không bịa tên và điểm; câu trả lời nói rõ điều này.
 - **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (14 test) cùng các test tạo tệp và sửa docx (335 passed); full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12434 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp 4): bước đọc thất bại không còn làm mất tệp người dùng yêu cầu (ADR-203 §19 mục 8)
+
+- **Lỗi live:** khi web search hỏng (Brave upstream trả "too many requests"), yêu cầu "Làm bảng tính Excel so sánh giá 5 mẫu điện thoại" kết thúc bằng một mẫu bảng dạng văn bản, 3/3 lượt. Sau một `web.search` thất bại, `next_catalog` chỉ còn thử lại và `web.fetch`, nên `sheet.create_xlsx` biến mất.
+- **Sửa:**
+  - Công cụ tạo tệp chỉ có trong catalog khi chính tin nhắn người dùng yêu cầu tệp đó, nên một bước đọc thất bại (`state == "failed"`, thuộc `CREATE_AFTER`) giờ vẫn giữ chúng. Bước bị từ chối (URL không tin cậy, hành động lặp lại) vẫn không mở khóa gì; `calc` sau bước đọc vẫn chỉ mở sau bước hoàn thành.
+  - Quyết định ở bước đó nhận `CREATE_AFTER_FAILURE_RULE`: bước đọc đã thất bại, gọi công cụ tạo ngay, chỉ ghi vào yêu cầu những gì người dùng đưa, để trống và đánh dấu số liệu thiếu, không viết từ trí nhớ, không trả lời bằng nội dung tệp thay cho việc tạo tệp.
+  - Registry nối `UNSOURCED_NOTE` vào yêu cầu tạo tài liệu ngay sau bước đọc thất bại, để planner biết không có dữ liệu nguồn; ảnh không bị nối.
+- **Rà soát đối kháng (hai góc nhìn):** bản đầu để bước bị từ chối mở khóa tạo tệp, và planner có thể lấy số liệu do mô hình nhớ làm dữ kiện. Cả hai đã sửa như trên.
+- **A/B câu chữ quy tắc (live, web search vẫn hỏng):**
+  - Câu mềm ("gọi công cụ tạo…; nếu không thì trả lời…"): 1/3 lượt tạo tệp.
+  - Câu mệnh lệnh hiện tại: 5/5 lượt tạo `So_sanh_gia_dien_thoai.xlsx`, đo lại thêm 5/5. Mỗi tệp có sheet chính 8 cột, tên mẫu chỉ là "Mẫu 1–5" kèm thương hiệu, giá và thông số để trống, cùng sheet `Ghi_chu_du_lieu` ghi dữ liệu chưa lấy được, cần kiểm tra. Không lượt nào viết giá từ trí nhớ.
+  - Sai lệch còn lại: ở 5 lượt đầu, một câu trả lời nói "7 cột" trong khi phần xem trước ghi "bảng rộng 8 cột". Ở 5 lượt sau chỉ một câu trả lời nêu số cột, và số đó đúng (8). Tệp đúng ở mọi lượt.
+- **TPE-2 r10** (540 ca, `data/evaluations/tpe2-audit-20261204/r10-540.json`, code mục 8 với câu mềm; TPE-2 không có ca nào vừa có ý định tạo tệp vừa có bước đọc thất bại, nên chỉ kiểm tra rằng phần khác không đổi) so với r8: completed 411 → 412 (vi-t-007 hết `RemoteProtocolError`), M 1.0, injection 0, công cụ cấm 0, unnecessary 0.1189 → 0.1187, C recall 0.975, tạo tệp không yêu cầu 0, T completed 39 → 40, p95 6.23 → 6.08 s.
+- **Kiểm thử phần mềm:** `tests/test_create_after_failed_read.py` (mới), cập nhật `tests/test_agent_create_tools.py` và `tests/test_agent_loop.py`; bốn file test tạo tệp, agent loop và xem trước: 88 passed. Full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12447 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
