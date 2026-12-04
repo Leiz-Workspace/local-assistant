@@ -394,7 +394,7 @@ def test_the_unread_url_rule_comes_before_compute_and_then_stops():
     text = host_text(messages, catalog, first)
     assert UNREAD_URL in text and COMPUTE_RULE not in text
     # The rule names the owner-typed page still to read, not the one already read.
-    assert "not been read yet: https://b.vn/p." in text
+    assert "and https://b.vn/p is still unread" in text
     both = [*first, fetch("https://b.vn/p")]
     catalog = next_catalog(catalog_with(XLSX), both, True, owner_urls=owner)
     text = host_text(messages, catalog, both)

@@ -96,3 +96,75 @@ def test_an_answer_turn_with_a_typed_url_is_told_not_to_quote_unread_pages():
     assert TYPED_URL_ANSWER_RULE not in request(
         "Đọc trang https://example.org/hanoi", no_fetch
     )
+
+
+def fetch_step(text, catalog_items, history):
+    from src.application.services.agent_loop import latest_owner_urls, next_catalog
+
+    messages = [{"role": "user", "content": text}]
+    catalog = next_catalog(
+        catalog_items, history, owner_urls=latest_owner_urls(messages)
+    )
+    content, schema, _ = build_action_request(
+        messages, catalog=catalog, action_history=history
+    )
+    return catalog, content[-1]["content"], schema
+
+
+TWO = "Đọc hai trang https://a.example/p và https://b.example/q rồi so sánh dân số"
+READ_A = [
+    {
+        "tool": "web.fetch",
+        "state": "completed",
+        "code": None,
+        "args": {"url": "https://a.example/p"},
+    }
+]
+
+
+def test_the_step_after_one_of_two_typed_pages_can_only_fetch_the_other():
+    """Live 2026-12-05: the step with the unread-URL rule answered from memory instead."""
+    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
+    catalog, body, schema = fetch_step(TWO, reads, READ_A)
+    assert names(catalog) == ["web.fetch"]
+    assert (
+        "[Host: unread URL]" in body and "https://b.example/q is still unread" in body
+    )
+    variants = schema["properties"]["action"]["anyOf"]
+    assert len(variants) == 1 and "call" in variants[0]["properties"]
+    (call,) = variants[0]["properties"]["call"]["anyOf"]
+    assert call["properties"]["tool"] == {"const": "web.fetch"}
+    assert call["properties"]["args"]["properties"]["url"] == {
+        "enum": ["https://b.example/q"]
+    }
+
+
+def test_a_creation_turn_reads_the_other_page_before_creating():
+    catalog, _, schema = fetch_step(TWO + " rồi tạo file Excel", entries(), READ_A)
+    assert "web.fetch" in names(catalog) and len(names(catalog)) > 1
+    (variant,) = schema["properties"]["action"]["anyOf"]
+    (call,) = variant["properties"]["call"]["anyOf"]
+    assert call["properties"]["tool"] == {"const": "web.fetch"}
+
+
+def test_the_grammar_is_free_again_once_every_typed_page_was_tried():
+    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
+    both = [
+        *READ_A,
+        {
+            "tool": "web.fetch",
+            "state": "failed",
+            "code": "fetch_failed",
+            "args": {"url": "https://b.example/q"},
+        },
+    ]
+    _, body, schema = fetch_step(TWO, reads, both)
+    assert "[Host: unread URL]" not in body
+    assert any(
+        "answer" in v["properties"] for v in schema["properties"]["action"]["anyOf"]
+    )
+    # One typed URL read: no narrowing either.
+    _, _, schema = fetch_step("Đọc https://a.example/p", reads, READ_A)
+    assert any(
+        "answer" in v["properties"] for v in schema["properties"]["action"]["anyOf"]
+    )
