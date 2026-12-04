@@ -485,6 +485,28 @@ def budgeted(lines, spent):
     return kept
 
 
+def table_lines(kind, blocks):
+    """Size and first rows of the first PREVIEW_SHEETS tables of a Word or Markdown plan.
+
+    Tables are labelled by position ("Bảng 1") and share one PREVIEW_BYTES budget, like the
+    sheets of a workbook. Markdown has no table without a title row: its renderer makes the
+    first row the title row, so the summary says so too.
+    """
+    tables = [block for block in blocks if block["type"] == "table"]
+    if not tables:
+        return []
+    lines = ["Bảng:"]
+    spent = [0, False]
+    for number, block in enumerate(tables[:PREVIEW_SHEETS], 1):
+        rows = ([block["header"]] if block["header"] else []) + block["rows"]
+        header = bool(block["header"]) or kind == "md"
+        lines.append(f"- Bảng {number}: {shape(rows, header)}")
+        lines.extend(budgeted(preview_lines(rows, header), spent))
+    if len(tables) > PREVIEW_SHEETS:
+        lines.append(f"- … (+{len(tables) - PREVIEW_SHEETS} bảng nữa, không xem trước)")
+    return lines
+
+
 def describe_plan(kind, plan):
     """Summarize the plan for the answer: counts and the outline, never the whole content."""
     lines = []
@@ -492,12 +514,22 @@ def describe_plan(kind, plan):
         blocks = plan["blocks"]
         count = {
             name: sum(block["type"] == name for block in blocks)
-            for name in ("heading", "paragraph", "list", "table", "image", "page_break")
+            for name in (
+                "heading",
+                "paragraph",
+                "list",
+                "table",
+                "code",
+                "image",
+                "page_break",
+            )
         }
+        # Markdown renders page_break as "---", so it is a rule there, not a page break.
+        rule = "đường kẻ ngang" if kind == "md" else "ngắt trang"
         lines.append(
             f"Nội dung: {len(blocks)} khối ({count['heading']} đề mục, {count['paragraph']} đoạn, "
-            f"{count['list']} danh sách, {count['table']} bảng, {count['image']} ảnh, "
-            f"{count['page_break']} ngắt trang)."
+            f"{count['list']} danh sách, {count['table']} bảng, {count['code']} khối mã, "
+            f"{count['image']} ảnh, {count['page_break']} {rule})."
         )
         headings = [block for block in blocks if block["type"] == "heading"]
         if headings:
@@ -506,6 +538,7 @@ def describe_plan(kind, plan):
                 "  " * (block["level"] - 1) + "- " + block["text"]
                 for block in headings[:SUMMARY_HEADINGS]
             )
+        lines.extend(table_lines(kind, blocks))
         stats = dict(blocks=len(blocks), tables=count["table"], images=count["image"])
     elif kind == "xlsx":
         lines.append(f"Bảng tính có {len(plan['sheets'])} trang tính:")
