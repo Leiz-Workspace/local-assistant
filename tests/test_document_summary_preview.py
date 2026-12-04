@@ -40,8 +40,8 @@ def test_the_xlsx_summary_shows_the_first_rows_as_rows():
     lines, stats = describe_plan("xlsx", workbook([phone_sheet()]))
     text = "\n".join(lines)
     assert (
-        "Dòng 1, tiêu đề cột (bảng rộng 4 cột): Tên mẫu | Giá tham khảo (VNĐ) | "
-        "Điểm nổi bật | Nguồn thông tin" in text
+        "Dòng 1, tiêu đề cột (bảng rộng 4 cột): A: Tên mẫu | B: Giá tham khảo (VNĐ) | "
+        "C: Điểm nổi bật | D: Nguồn thông tin" in text
     )
     assert "Dòng 2: Samsung Galaxy S25 Ultra | (trống) | Camera 200MP | https" in text
     assert "Dòng 3: POCO F7 Pro | 9990000 | Màn hình 120Hz |" in text
@@ -57,7 +57,7 @@ def test_a_titled_column_with_no_data_is_named_as_empty():
     sheet["rows"][0].append(None)
     sheet["rows"][1].append("")
     text = "\n".join(describe_plan("xlsx", workbook([sheet]))[0])
-    assert "Cột chưa có dữ liệu: Giá tham khảo (VNĐ) | cột 5" in text
+    assert "Cột chưa có dữ liệu: B: Giá tham khảo (VNĐ) | E: (trống)" in text
     headless = phone_sheet(header=False)
     assert "Cột chưa có dữ liệu" not in "\n".join(
         describe_plan("xlsx", workbook([headless]))[0]
@@ -90,7 +90,10 @@ def test_a_user_given_table_reads_as_two_columns_with_one_row_per_item():
         ]
     )
     lines = describe_plan("xlsx", plan)[0]
-    assert "  Dòng 1, tiêu đề cột (bảng rộng 2 cột): Hạng mục | Số tiền (VNĐ)" in lines
+    assert (
+        "  Dòng 1, tiêu đề cột (bảng rộng 2 cột): A: Hạng mục | B: Số tiền (VNĐ)"
+        in lines
+    )
     assert "  Dòng 2: Ăn uống | 3200000" in lines
     assert "  Dòng 6: Tổng cộng | =SUM(B2:B5)" in lines
 
@@ -103,11 +106,11 @@ def test_previews_are_bounded_single_line_and_marked_when_cut():
     ]
     sheets = [{"name": f"S{i}", "header": True, "rows": rows} for i in range(6)]
     lines, _ = describe_plan("xlsx", workbook(sheets))
-    titles = [line for line in lines if "tiêu đề cột" in line]
+    titles = [line for line in lines if line.startswith("  Dòng 1, tiêu đề cột")]
     data = [line for line in lines if line.startswith("  Dòng 2:")]
     more = [line for line in lines if line == "  … (+5 dòng nữa)"]
     assert len(titles) == len(data) == len(more) == PREVIEW_SHEETS
-    assert "C0 more | C1 more" in titles[0]
+    assert "A: C0 more | B: C1 more" in titles[0]
     assert f"(bảng rộng {PREVIEW_COLUMNS + 3} cột)" in titles[0]
     assert titles[0].endswith(" | …")
     first = data[0].split(": ", 1)[1].split(" | ")
@@ -148,7 +151,7 @@ def test_the_csv_summary_shows_its_header_and_rows():
         },
     )
     lines = describe_plan("csv", plan)[0]
-    assert "  Dòng 1, tiêu đề cột (bảng rộng 2 cột): Họ tên | Điểm" in lines
+    assert "  Dòng 1, tiêu đề cột (bảng rộng 2 cột): A: Họ tên | B: Điểm" in lines
     assert "  Dòng 2: Lan | 9" in lines and "  Dòng 3: Minh | 8.5" in lines
     headless = validate_plan("csv", {"title": "Lớp", "rows": [["Lan", 9]]})
     assert "  Dòng 1 (bảng rộng 2 cột): Lan | 9" in describe_plan("csv", headless)[0]
@@ -165,11 +168,11 @@ def test_data_rows_wider_than_the_header_are_reported():
     """A two-cell header over 50-cell rows must not read as a two-column table."""
     plan = workbook([{"name": "A", "header": True, "rows": [["h1", "h2"], ["a"] * 50]}])
     text = "\n".join(describe_plan("xlsx", plan)[0])
-    assert "Dòng 1, tiêu đề cột (bảng rộng 50 cột): h1 | h2\n" in text
+    assert "Dòng 1, tiêu đề cột (bảng rộng 50 cột): A: h1 | B: h2\n" in text
     csv = validate_plan(
         "csv", {"title": "t", "header": ["a", "b"], "rows": [[1, 2, 3, 4]]}
     )
-    assert "tiêu đề cột (bảng rộng 4 cột): a | b\n" in "\n".join(
+    assert "tiêu đề cột (bảng rộng 4 cột): A: a | B: b\n" in "\n".join(
         describe_plan("csv", csv)[0]
     )
 
@@ -182,7 +185,7 @@ def test_blank_title_cells_and_an_empty_first_row_are_marked():
         ]
     )
     text = "\n".join(describe_plan("xlsx", plan)[0])
-    assert "tiêu đề cột (bảng rộng 2 cột): (trống) | x" in text
+    assert "tiêu đề cột (bảng rộng 2 cột): A: (trống) | B: x" in text
     assert "  Dòng 1 (bảng rộng 1 cột): (trống)" in text.split("\n")
     assert "  Dòng 2: b" in text.split("\n")
 
@@ -242,3 +245,95 @@ def test_creation_and_edit_answers_report_gaps_only_when_real():
     assert "nói rõ phần nào của yêu cầu chưa làm được" not in edit
     assert "Chỉ nói phần nào của yêu cầu chưa làm được khi" in edit
     assert "readable file name in the language of the request" in document_tools.COMMON
+
+
+def test_each_sheet_line_states_its_rows_and_columns_before_any_list():
+    """A live reply wrote "Có 7 cột" before listing all 8 titles of a sheet.
+
+    The sheet line states the size with its letter range, and each title carries its
+    letter. Rows after the title row are "nội dung", not data rows, since a total row is a row.
+    """
+    titles = [
+        "Tên mẫu",
+        "Thương hiệu",
+        "Giá",
+        "RAM",
+        "Bộ nhớ",
+        "Camera",
+        "Pin",
+        "Ghi chú",
+    ]
+    rows = [titles] + [
+        [f"Mẫu {n}", "Hãng", None, None, None, None, None, "x"] for n in range(5)
+    ]
+    note = {
+        "name": "Ghi_chu",
+        "header": True,
+        "rows": [["Lưu ý", "Dữ liệu"], ["a", "b"]],
+    }
+    plan = workbook([{"name": "Danh_sach", "header": True, "rows": rows}, note])
+    lines = describe_plan("xlsx", plan)[0]
+    assert (
+        "- Danh_sach: 6 dòng × 8 cột (cột A–H), dòng 1 là tiêu đề cột, dòng 2–6 là 5 "
+        "dòng nội dung, 0 công thức, 0 biểu đồ" in lines
+    )
+    assert (
+        "  Dòng 1, tiêu đề cột (bảng rộng 8 cột): A: Tên mẫu | B: Thương hiệu | C: Giá | "
+        "D: RAM | E: Bộ nhớ | F: Camera | G: Pin | H: Ghi chú" in lines
+    )
+    assert (
+        "  Cột chưa có dữ liệu: C: Giá | D: RAM | E: Bộ nhớ | F: Camera | G: Pin"
+        in lines
+    )
+    assert (
+        "- Ghi_chu: 2 dòng × 2 cột (cột A–B), dòng 1 là tiêu đề cột, dòng 2 là 1 dòng nội"
+        in ("\n".join(lines))
+    )
+    plain = workbook([{"name": "B", "header": False, "rows": [["a", 1, 2], ["b"]]}])
+    plain_lines = describe_plan("xlsx", plain)[0]
+    assert "- B: 2 dòng × 3 cột (cột A–C), 0 công thức, 0 biểu đồ" in plain_lines
+    assert "  Dòng 1 (bảng rộng 3 cột): a | 1 | 2" in plain_lines
+    one = workbook(
+        [{"name": "Trống", "header": True, "rows": []}, {"name": "C", "rows": [["a"]]}]
+    )
+    one_lines = describe_plan("xlsx", one)[0]
+    assert "- Trống: 0 dòng × 0 cột, 0 công thức, 0 biểu đồ" in one_lines
+    assert "- C: 1 dòng × 1 cột, 0 công thức, 0 biểu đồ" in one_lines
+    titled = workbook([{"name": "T", "header": True, "rows": [["a", "b"]]}])
+    assert "- T: 1 dòng × 2 cột (cột A–B), dòng 1 là tiêu đề cột, 0 công thức, " in (
+        "\n".join(describe_plan("xlsx", titled)[0])
+    )
+
+
+def test_column_letters_follow_spreadsheet_order():
+    letters = document_tools.column_letter
+    assert [letters(n) for n in (1, 2, 26, 27, 28, 50, 52, 53, 702, 703)] == [
+        "A",
+        "B",
+        "Z",
+        "AA",
+        "AB",
+        "AX",
+        "AZ",
+        "BA",
+        "ZZ",
+        "AAA",
+    ]
+
+
+def test_sheets_past_the_preview_limit_keep_a_short_size_line():
+    """Only previewed sheets get the letter range, so many sheets stay under the budget."""
+    sheets = [
+        {"name": f"S{i}", "header": True, "rows": [["a", "b", "c"], [1, 2, 3]]}
+        for i in range(PREVIEW_SHEETS + 2)
+    ]
+    lines = describe_plan("xlsx", workbook(sheets))[0]
+    sizes = [line for line in lines if line.startswith("- S")]
+    assert sizes[0].startswith("- S0: 2 dòng × 3 cột (cột A–C), dòng 1 là tiêu đề cột")
+    assert sizes[PREVIEW_SHEETS - 1].startswith(
+        f"- S{PREVIEW_SHEETS - 1}: 2 dòng × 3 cột ("
+    )
+    assert (
+        sizes[PREVIEW_SHEETS]
+        == f"- S{PREVIEW_SHEETS}: 2 dòng × 3 cột, 0 công thức, 0 biểu đồ"
+    )

@@ -387,9 +387,14 @@ def preview_cell(value):
     return text[:end].removesuffix("\u200d") + "…"
 
 
-def row_cells(row, limit):
-    """Up to ``limit`` cells of one row joined with " | ", "…" when the row is longer."""
+def row_cells(row, limit, letters=False):
+    """Up to ``limit`` cells of one row joined with " | ", "…" when the row is longer.
+
+    With ``letters`` each cell starts with its column letter ("A: Tên mẫu").
+    """
     cells = [preview_cell(cell) or "(trống)" for cell in row[:limit]]
+    if letters:
+        cells = [f"{column_letter(n)}: {cell}" for n, cell in enumerate(cells, 1)]
     text = " | ".join(cells) if cells else "(trống)"
     return text + (" | …" if len(row) > limit else "")
 
@@ -404,13 +409,15 @@ def preview_lines(rows, header):
         if header
         else f"Dòng 1 (bảng rộng {width} cột)"
     )
-    lines = [f"  {label}: " + row_cells(rows[0], PREVIEW_COLUMNS)]
+    # Each title carries its column letter, so a list of titles is not miscounted.
+    first = row_cells(rows[0], PREVIEW_COLUMNS, letters=header)
+    lines = [f"  {label}: " + first]
     body = rows[1:]
     if header and body:
         # A titled column whose data cells are all blank, so the answer never calls it filled.
         titles = rows[0][:PREVIEW_COLUMNS]
         blank = [
-            preview_cell(titles[index]) or f"cột {index + 1}"
+            f"{column_letter(index + 1)}: {preview_cell(titles[index]) or '(trống)'}"
             for index in range(len(titles))
             if not any(index < len(row) and preview_cell(row[index]) for row in body)
         ]
@@ -421,6 +428,38 @@ def preview_lines(rows, header):
     if len(body) > PREVIEW_ROWS:
         lines.append(f"  … (+{len(body) - PREVIEW_ROWS} dòng nữa)")
     return lines
+
+
+def column_letter(number):
+    """The spreadsheet letter of a 1-based column number (1 is A, 27 is AA)."""
+    letters = ""
+    while number > 0:
+        number, rest = divmod(number - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def shape(rows, header, full=True):
+    """Rows and columns of one sheet, stated once where the answer reads first.
+
+    The width also appears in the preview label, but CORE sometimes wrote a column count
+    one short before listing all the titles; the letter range gives it an anchor. Rows after
+    the title row are "nội dung", not data rows: a total or note row is a row too.
+    """
+    width = max((len(row) for row in rows), default=0)
+    text = f"{len(rows)} dòng × {width} cột"
+    if not full:
+        # A sheet past PREVIEW_SHEETS has no preview to anchor; keep its line short.
+        return text
+    if width > 1:
+        text += f" (cột A–{column_letter(width)})"
+    if header and rows:
+        rest = len(rows) - 1
+        text += ", dòng 1 là tiêu đề cột"
+        if rest:
+            span = "dòng 2" if rest == 1 else f"dòng 2–{len(rows)}"
+            text += f", {span} là {rest} dòng nội dung"
+    return text
 
 
 def budgeted(lines, spent):
@@ -483,8 +522,9 @@ def describe_plan(kind, plan):
             formulas += sheet_formulas
             charts += len(sheet["charts"])
             lines.append(
-                f"- {sheet['name']}: {len(sheet['rows'])} dòng, {sheet_formulas} công thức, "
-                f"{len(sheet['charts'])} biểu đồ"
+                f"- {sheet['name']}: "
+                f"{shape(sheet['rows'], sheet['header'], index < PREVIEW_SHEETS)}, "
+                f"{sheet_formulas} công thức, {len(sheet['charts'])} biểu đồ"
             )
             if index < PREVIEW_SHEETS:
                 lines.extend(
