@@ -181,3 +181,40 @@ async def test_source_cannot_swallow_cancel_and_publish_a_reusable_snapshot():
     assert (
         not current.cache and not current.operations and not current.admission.locked()
     )
+
+
+@pytest.mark.asyncio
+async def test_an_escaped_static_page_that_fits_the_fetch_also_fits_its_snapshot():
+    """Review of 57df25d: a page clipped to the whole fetch budget failed the snapshot cap.
+
+    The evidence reader clips the page EVIDENCE_PAGE_BYTES early, so the signed snapshot of
+    a 131072-backslash page (escaping doubles it) stays under its 262144-byte limit.
+    """
+    from uuid import uuid4
+
+    from src.application.services.web_evidence import WebEvidenceService
+    from src.application.services.web_evidence_policy import snapshot_bytes
+    from src.infrastructure.static_web_text import TRUNCATED_MARKER
+    from src.infrastructure.web_evidence_source import EVIDENCE_PAGE_BYTES
+
+    response = PublicResponse(
+        200, (("content-type", "text/plain"),), b"\\" * 131072, "8.8.8.8"
+    )
+    clock = datetime(2026, 10, 21, tzinfo=UTC)
+    source = ObservedWebSource(
+        static_client=AuthoredStaticClient({URL: response}), utcnow=lambda: clock
+    )
+    service = WebEvidenceService(source, utcnow=lambda: clock)
+    snapshot = (await service.read(uuid4(), URL, "static", use_cache=False)).snapshot
+    assert snapshot.text.endswith(TRUNCATED_MARKER)
+    size = len(snapshot_bytes(snapshot))
+    assert EVIDENCE_PAGE_BYTES - 4096 < size <= 262144
+    await service.shutdown()
+
+
+@pytest.mark.parametrize("limit", [0, 4095, 262145, 1.5, True])
+def test_the_fetch_result_budget_never_grows_or_vanishes(limit):
+    from src.infrastructure.web_fetch import BoundedWebFetcher
+
+    with pytest.raises(ValueError):
+        BoundedWebFetcher(client=object(), result_bytes=limit)

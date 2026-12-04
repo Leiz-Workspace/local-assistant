@@ -14,9 +14,13 @@ from src.infrastructure.browser_resources import BrowserResourceClient
 from src.infrastructure.evidence_metadata import source_dates
 from src.infrastructure.public_https import PublicHTTPSClient
 from src.infrastructure.readonly_browser import ReadOnlyBrowser
-from src.infrastructure.web_fetch import BoundedWebFetcher
+from src.infrastructure.web_fetch import RESULT_BYTES, BoundedWebFetcher
 
 logger = logging.getLogger(__name__)
+# A snapshot carries the page text plus up to four resource records (2048-byte URLs), four
+# date claims and fixed provenance fields under the same 262144-byte cap; a static page is
+# clipped this much earlier so an escaped page that fits the fetch also fits its snapshot.
+EVIDENCE_PAGE_BYTES = RESULT_BYTES - 16384
 
 
 class ResponseObservation:
@@ -103,7 +107,7 @@ class ObservedWebSource:
         reader = (
             ReadOnlyBrowser(resources=observer, worker_factory=self.worker_factory)
             if mode == "dynamic"
-            else BoundedWebFetcher(client=observer)
+            else BoundedWebFetcher(client=observer, result_bytes=EVIDENCE_PAGE_BYTES)
         )
         try:
             page = (
