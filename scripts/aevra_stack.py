@@ -169,6 +169,20 @@ FEATURES = (
         writes=True,
     ),
 )
+# ASSISTANT_AGENT_LOOP is a three-mode setting, not an on/off flag: any other value, "0" and "1"
+# included, stops the app at start (apps/harness/main.py agent_mode), so preflight refuses it.
+AGENT_LOOP_KEY = "ASSISTANT_AGENT_LOOP"
+AGENT_LOOP_MODES = frozenset({"off", "propose", "auto"})
+# App-only switches the guard does not otherwise check. The first four are on only for exactly
+# "1"; the last two default on and treat any value but "0" or "1" as off with only a log warning.
+APP_FLAGS = {
+    "ASSISTANT_IMAGE_GENERATION_ENABLED": frozenset({"", "0", "1"}),
+    "ASSISTANT_AGENT_CREATE_TOOLS": frozenset({"", "0", "1"}),
+    "ASSISTANT_AGENT_IMAGE_TOOL": frozenset({"", "0", "1"}),
+    "ASSISTANT_RAG_DEPLOYMENT_ENABLED": frozenset({"", "0", "1"}),
+    "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
+    "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
+}
 SEARXNG_PORT = 8889
 QDRANT_PORT = 6333
 DATABASE_SCHEME = "postgresql+psycopg://"
@@ -467,6 +481,23 @@ def feature_flags(common):
     return enabled, refusals
 
 
+def app_value_refusals(common):
+    """Refuse an ASSISTANT_AGENT_LOOP value the app would stop at start on (always checked)."""
+    value = common.get(AGENT_LOOP_KEY)
+    if value is not None and value not in AGENT_LOOP_MODES:
+        return [Refusal("agent_loop_flag_invalid", {"key": AGENT_LOOP_KEY})]
+    return []
+
+
+def app_flag_refusals(common):
+    """Refuse app-only switches whose value the app would silently read as off (--features)."""
+    return [
+        Refusal("feature_flag_invalid", {"key": key})
+        for key, allowed in APP_FLAGS.items()
+        if common.get(key) is not None and common[key] not in allowed
+    ]
+
+
 def private_config(path, code, *, max_bytes, exact_mode):
     """Read an owner-only, single-link regular file without following a final symlink.
 
@@ -738,6 +769,24 @@ class Host:
         if active_state not in UNIT_STATES:
             active_state = "unknown"
         return Unit(load_state, active_state)
+
+    def linger(self):
+        """Return "yes", "no" or "unknown": whether logind keeps this user's manager after logout."""
+        try:
+            result = self.run(
+                [
+                    "loginctl",
+                    "show-user",
+                    str(os.getuid()),
+                    "--property=Linger",
+                    "--value",
+                ],
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+        value = (result.stdout or "").strip()
+        return value if result.returncode == 0 and value in {"yes", "no"} else "unknown"
 
     def manager_env_names(self, env):
         """Return only the variable names of the user manager's environment; values are dropped."""
@@ -1013,12 +1062,18 @@ class Guard:
         before = len(refusals)
         collect(owner_only_file, common, "common_env", mode_mask=0o077)
         if len(refusals) == before:
-            collect(read_common_env, common)
+            try:
+                refusals.extend(app_value_refusals(read_common_env(common)))
+            except StackRefused as error:
+                refusals.extend(error.refusals)
         collect(
             owner_only_file, self.settings.principals, "principals", mode_mask=0o077
         )
         if self.settings.state_dir.exists():
             collect(owner_directory, self.settings.state_dir, "state_dir")
+        # The chat history store opens the harness dir at every start and refuses any mode but
+        # 0700, so this is checked whether or not planning is on.
+        refusals.extend(self.check_harness_state(stack, plans=False))
         for root in VOICE_ROOTS:
             if not (self.project / "data/backups" / root).is_dir():
                 refusals.append(Refusal("voice_root_missing", {"root": root}))
@@ -1136,6 +1191,7 @@ class Guard:
             # check_files already reports an unusable common.env.
             return []
         enabled, refusals = feature_flags(common)
+        refusals.extend(app_flag_refusals(common))
         for feature in FEATURES:
             if feature.name not in enabled:
                 continue
@@ -1233,20 +1289,23 @@ class Guard:
                 )
         return refusals
 
-    def check_harness_state(self, stack):
-        """Refusals for the harness state the app opens for signed plan checkpoints.
+    def check_harness_state(self, stack, *, plans=True):
+        """Refusals for the harness state the app opens for history and signed plan checkpoints.
 
         up creates the directory with mode 0700; an existing one must already be a real directory
-        of this uid with exactly that mode (the history store refuses anything else), and an
-        existing plans/ inside it must be private (the checkpoint store refuses group or other
-        bits), so the app does not fail at startup or silently start with planning off.
+        of this uid with exactly that mode (the history store refuses anything else), and, with
+        ``plans``, an existing plans/ inside it must be private (the checkpoint store refuses
+        group or other bits), so the app does not fail at startup or silently start with
+        planning off.
         """
         harness = self.state(stack)[0]
         refusals = []
-        for path, code, private in (
-            (harness, "harness_state", lambda mode: mode == 0o700),
-            (harness / "plans", "plan_state", lambda mode: not mode & 0o077),
-        ):
+        checks = [(harness, "harness_state", lambda mode: mode == 0o700)]
+        if plans:
+            checks.append(
+                (harness / "plans", "plan_state", lambda mode: not mode & 0o077)
+            )
+        for path, code, private in checks:
             try:
                 info = os.lstat(path)
             except FileNotFoundError:
@@ -1262,6 +1321,8 @@ class Guard:
                 refusals.append(Refusal(code + "_permissions"))
                 break
         else:
+            if not plans:
+                return refusals
             # The checkpoint store also reads plans/signing.key and refuses a key that is
             # not a private regular file of this uid; check that leaf too when it exists.
             try:
@@ -1284,7 +1345,28 @@ class Guard:
         refusals += self.check_host(stack)
         if features:
             refusals += self.check_features(stack)
-        return refusals
+        self.warn_linger()
+        # check_files and the planning check both look at the harness dir; report it once.
+        unique = []
+        for refusal in refusals:
+            if refusal not in unique:
+                unique.append(refusal)
+        return unique
+
+    def warn_linger(self):
+        """Warn, without refusing, when the user manager stops at logout and takes the app unit.
+
+        The app is a transient unit of `systemd --user`; without lingering, logind stops that
+        manager when the owner's last session ends, while the llama container keeps the GPU.
+        """
+        state = self.host.linger()
+        if state == "yes":
+            return
+        LOGGER.warning(
+            "aevra_stack_user_linger_off linger=%s effect=app_unit_stops_at_logout "
+            "fix=loginctl_enable-linger_<user>_run_by_the_owner",
+            state if state == "no" else "unknown",
+        )
 
     def prepare_state(self, stack):
         """Create the per-stack state directories owner-only (the manifest writer requires it)."""
@@ -1409,6 +1491,9 @@ class Guard:
         except StackRefused as error:
             # common.env changed after the preflight; llama already runs, so this is a failure.
             raise StackFailed(error.refusals[0].code) from None
+        late = app_value_refusals(common)
+        if late:
+            raise StackFailed(late[0].code)
         uv = self.uv()
         if not uv:
             raise StackFailed("uv_missing")

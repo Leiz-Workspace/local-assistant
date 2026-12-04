@@ -79,9 +79,15 @@ def no_symlink_components(path, code):
 
 
 def checked_root(root):
-    """Require an existing absolute real directory without symlinked components."""
+    """Require an existing absolute real directory without symlinked components.
+
+    One trailing slash, which shell tab-completion adds to a directory, is dropped; any other
+    non-normalized form ("..", ".", "//") is still refused.
+    """
     if not isinstance(root, str) or not os.path.isabs(root):
         raise ConfigRefused("root_relative")
+    if len(root) > 1 and root.endswith("/") and not root.endswith("//"):
+        root = root[:-1]
     if os.path.normpath(root) != root or "//" in root:
         raise ConfigRefused("root_not_normalized")
     no_symlink_components(root, "root")

@@ -111,7 +111,8 @@ def test_directory_output_with_replace_is_refused(paths, caplog):
         (lambda root, tmp: "relative/project", "root_relative"),
         (lambda root, tmp: str(tmp / "missing"), "root_missing"),
         (lambda root, tmp: str(root / "main.py"), "root_not_directory"),
-        (lambda root, tmp: str(root) + "/", "root_not_normalized"),
+        (lambda root, tmp: str(root) + "//", "root_not_normalized"),
+        (lambda root, tmp: str(root) + "/./", "root_not_normalized"),
         (lambda root, tmp: str(root) + "/../project", "root_not_normalized"),
     ],
 )
@@ -261,3 +262,11 @@ def test_replace_refuses_to_drop_other_workspaces(paths, tmp_path, caplog, chang
     assert run(*args(target, output, "--replace", owner=owner)) == helper.EXIT_REFUSED
     assert "code=replace_drops_workspaces" in caplog.text
     assert output.read_bytes() == first
+
+
+def test_root_with_one_trailing_slash_is_stored_normalized(paths):
+    """Audit finding 48: tab-completion adds a trailing slash to a directory."""
+    root, output = paths
+    assert run(*args(str(root) + "/", output)) == helper.EXIT_OK
+    (spec,) = load_workspace_catalog(str(output)).specifications
+    assert spec.root == str(root)

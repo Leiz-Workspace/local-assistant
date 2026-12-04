@@ -70,6 +70,10 @@ class FakeHost:
             guard.MEMORY_GRANTS_QUERY: guard.MEMORY_GRANTS,
         }
         self.database_down = set()
+        self.linger_state = "yes"
+
+    def linger(self):
+        return self.linger_state
 
     def native_llama(self):
         return self.native
@@ -2796,3 +2800,166 @@ def test_a_prepared_rung_applies_with_one_value_plus_models_yaml(layout, caplog,
     assert code == guard.EXIT_OK
     assert compose_contexts(host) == [("up", str(size))]
     assert f"context_size={size}" in caplog.text
+
+
+# --- audit findings 40, 42, 43: values and state the app refuses at start -------------------
+
+
+@pytest.mark.parametrize("value", ["0", "1", "", "auto # on", "AUTO", "on"])
+def test_preflight_refuses_an_agent_loop_value_the_app_stops_on(layout, caplog, value):
+    """ASSISTANT_AGENT_LOOP takes off|propose|auto; 0 or 1 would kill the app after llama loads."""
+    set_common(layout, f"ASSISTANT_AGENT_LOOP={value}")
+    code, host = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert "code=agent_loop_flag_invalid key=ASSISTANT_AGENT_LOOP" in caplog.text
+    # The refusal names the key, never the value.
+    assert "auto # on" not in caplog.text
+
+
+@pytest.mark.parametrize("value", ["off", "propose", "auto", None])
+def test_preflight_accepts_the_three_agent_loop_modes(layout, caplog, value):
+    set_common(layout, *([f"ASSISTANT_AGENT_LOOP={value}"] if value else []))
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_OK
+    assert "agent_loop_flag_invalid" not in caplog.text
+
+
+def test_agent_loop_edited_during_the_llama_wait_fails_before_the_app(layout, caplog):
+    host = FakeHost()
+    host.on_manifest = lambda: layout["common"].write_text("ASSISTANT_AGENT_LOOP=0\n")
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert not [c for c in host.calls if c[0] == "systemd_run"]
+    assert "cause=agent_loop_flag_invalid" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("ASSISTANT_AGENT_CREATE_TOOLS=1 # bật", "ASSISTANT_AGENT_CREATE_TOOLS"),
+        (
+            "ASSISTANT_IMAGE_GENERATION_ENABLED=yes",
+            "ASSISTANT_IMAGE_GENERATION_ENABLED",
+        ),
+        ("ASSISTANT_WEB_FETCH_ENABLED=false", "ASSISTANT_WEB_FETCH_ENABLED"),
+        ("ASSISTANT_KEEP_UPLOADS=", "ASSISTANT_KEEP_UPLOADS"),
+    ],
+)
+def test_features_refuse_app_flags_the_app_would_read_as_off(layout, line, key):
+    set_common(layout, line)
+    assert feature_lines(layout) == [f"code=feature_flag_invalid key={key}"]
+
+
+def test_features_accept_plain_app_flag_values(layout):
+    set_common(
+        layout,
+        "ASSISTANT_AGENT_CREATE_TOOLS=1",
+        "ASSISTANT_AGENT_IMAGE_TOOL=0",
+        "ASSISTANT_IMAGE_GENERATION_ENABLED=",
+        "ASSISTANT_WEB_FETCH_ENABLED=0",
+        "ASSISTANT_KEEP_UPLOADS=1",
+    )
+    assert feature_lines(layout) == []
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o750])
+def test_preflight_refuses_a_harness_dir_the_history_store_refuses(
+    layout, caplog, mode
+):
+    """The history store needs exactly 0700 even with planning off (it opens at every start)."""
+    make_harness(layout, mode)
+    try:
+        code, _ = run(layout, "preflight", "core")
+        assert code == guard.EXIT_REFUSED
+        assert caplog.text.count("code=harness_state_permissions") == 1
+    finally:
+        (layout["state"] / "aevra-core-stack/harness").chmod(0o700)
+
+
+def test_harness_dir_refusal_is_reported_once_with_planning_on(layout, tmp_path):
+    planning_common(layout, tmp_path)
+    make_harness(layout, 0o750)
+    try:
+        settings = guard.load_settings(layout["env_file"], layout["project"])
+        checker = guard.Guard(settings, services_up(), layout["project"])
+        lines = [r.line() for r in checker.preflight("core", features=True)]
+        assert lines.count("code=harness_state_permissions") == 1
+    finally:
+        (layout["state"] / "aevra-core-stack/harness").chmod(0o700)
+
+
+def test_preflight_accepts_a_private_harness_dir_with_planning_off(layout):
+    make_harness(layout, 0o700)
+    for path in (layout["state"], layout["state"] / "aevra-core-stack"):
+        path.chmod(0o700)
+    assert run(layout, "preflight", "core")[0] == guard.EXIT_OK
+
+
+@pytest.mark.parametrize("state", ["no", "unknown"])
+def test_preflight_warns_without_refusing_when_lingering_is_off(layout, caplog, state):
+    """Logout stops the user manager and the app unit while llama keeps the GPU."""
+    host = FakeHost()
+    host.linger_state = state
+    code, _ = run(layout, "preflight", "core", host=host)
+    assert code == guard.EXIT_OK
+    assert f"aevra_stack_user_linger_off linger={state}" in caplog.text
+    assert "loginctl_enable-linger" in caplog.text
+
+
+def test_no_linger_warning_when_lingering_is_on(layout, caplog):
+    assert run(layout, "preflight", "core")[0] == guard.EXIT_OK
+    assert "aevra_stack_user_linger_off" not in caplog.text
+
+
+def test_host_linger_probe_reads_only_the_linger_property(monkeypatch):
+    calls = []
+
+    def fake_run(self, argv, **options):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="no\n", stderr="")
+
+    monkeypatch.setattr(guard.Host, "run", fake_run)
+    assert guard.Host().linger() == "no"
+    assert calls == [
+        ["loginctl", "show-user", str(os.getuid()), "--property=Linger", "--value"]
+    ]
+    monkeypatch.setattr(
+        guard.Host,
+        "run",
+        lambda self, argv, **options: subprocess.CompletedProcess(argv, 1, "", ""),
+    )
+    assert guard.Host().linger() == "unknown"
+
+
+def test_runbook_and_template_document_the_app_only_keys_and_image_numbers():
+    """Audit findings 40, 42, 45, 47: operator docs name every app key with the code's numbers."""
+    from apps.harness import chat_tools
+    from src.infrastructure import image_generation as image
+
+    runbook = (ROOT / "docs/AEVRA_STACKS_RUNBOOK.md").read_text()
+    template = (ROOT / "stacks/common.env.example").read_text()
+    assert "| `ASSISTANT_AGENT_LOOP=off\\|propose\\|auto` |" in runbook
+    assert "never `0`" in runbook and "ASSISTANT_AGENT_LOOP=auto" in template
+    for key in guard.APP_FLAGS:
+        assert f"`{key}" in runbook and key in template, key
+    assert "| `ASSISTANT_WEB_FETCH_ENABLED=0` |" in runbook
+    assert "| `ASSISTANT_KEEP_UPLOADS=0` |" in runbook
+
+    def spaced(number):
+        return f"{number:,}".replace(",", " ")
+
+    for number in (
+        image.CUDA_MIN_FREE_MIB,
+        image.OFFLOAD_MIN_FREE_MIB,
+        *set(image.MIN_AVAILABLE_MIB.values()),
+    ):
+        assert f"{spaced(number)} MiB" in runbook, number
+        assert f"{number} MiB" in template, number
+    assert (
+        f"{image.TOTAL_SECONDS} s" in runbook and f"{image.TOTAL_SECONDS} s" in template
+    )
+    tool = chat_tools.IMAGE_TOOL_SECONDS
+    assert f"{tool} s" in runbook and f"{tool} s" in template
+    assert "4 096 MiB" not in runbook and "2 GiB free" not in template
+    assert "loginctl enable-linger <user>" in runbook
+    assert "--rebind-stale" in runbook and "--rebind-stale" in template
