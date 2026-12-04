@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 
 from src.application.ports.web_fetch import FetchedPage, PublicResponse
 from src.application.services.web_fetch_policy import (
+    FETCH_BODY_BYTES,
     WebFetchError,
     header_map,
     public_address,
@@ -36,7 +37,7 @@ class BoundedWebFetcher:
         logger.info("web_fetch_service_initialized")
 
     async def run(self, requested):
-        """Fetch at mostfour fully validated hops and bind complete static text to the actual final body/URL."""
+        """Fetch at most four fully validated hops and bind complete static text to the actual final body/URL."""
         target = public_url(requested)
         redirects, seen = [], set()
         async with asyncio.timeout(TOTAL_SECONDS):
@@ -63,8 +64,11 @@ class BoundedWebFetcher:
                         or location != location.strip()
                     ):
                         raise WebFetchError("web_fetch_redirect_invalid")
+                    # A fragment is client-only and never sent; drop it before the strict URL policy.
                     try:
-                        following = public_url(urljoin(target.url, location))
+                        following = public_url(
+                            urljoin(target.url, location.split("#", 1)[0])
+                        )
                     except (WebFetchError, ValueError):
                         raise WebFetchError("web_fetch_redirect_invalid") from None
                     redirects.append((target.url, following.url))
@@ -73,7 +77,7 @@ class BoundedWebFetcher:
                     continue
                 if response.status != 200:
                     raise WebFetchError("web_fetch_http_status")
-                media, encoding = representation(response.headers)
+                media, encoding = representation(response.headers, FETCH_BODY_BYTES)
                 title, text, canonical = extract_static(
                     response.body, media, encoding, target.url
                 )

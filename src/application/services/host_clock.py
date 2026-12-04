@@ -44,10 +44,23 @@ def date_line(now):
     )
 
 
+def offset_text(moment):
+    """Render the UTC offset of an aware datetime as UTC+07:00 (UTC for a zero offset)."""
+    offset = moment.strftime("%z")
+    if not offset or offset in ("+0000", "-0000"):
+        return "UTC"
+    return f"UTC{offset[:3]}:{offset[3:5]}"
+
+
 def time_line(now):
     """Return the host-written line closing the current user turn with the exact minute.
 
-    The date and zone come from the policy line built from the same instant, so the line
-    stays short (about 15 tokens).
+    The date comes from the policy line built from the same instant. The line names the zone
+    and its UTC offset, so a question about another city's time is never answered by echoing
+    the host minute as if it were that city's.
     """
-    return f"[Host] Bây giờ là {local_time(now):%H:%M}."
+    local = local_time(now)
+    return (
+        f"[Host] Bây giờ là {local:%H:%M} giờ Việt Nam "
+        f"({HOST_TIMEZONE}, {offset_text(local)})."
+    )
