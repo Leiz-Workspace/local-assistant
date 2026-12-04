@@ -161,7 +161,8 @@ def test_tools_without_readiness_or_raising_fail_closed():
 
 
 def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools():
-    """file.search, memory.remember and skill.load never enter through the creation tools."""
+    """file.search and memory.remember never enter through the creation tools; a selected
+    skill adds only skill.load beyond the eight measured reads (ADR-203 §16)."""
     installed = SimpleNamespace(manifest=SimpleNamespace(identifier="sheet-helper"))
     for creation in (CreationFlags(), ALL_ON):
         registry = full_registry(
@@ -172,9 +173,14 @@ def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools(
         )
         names = [item["name"] for item in registry.catalog()]
         assert names[:MAX_ITEMS] == READ_TOOLS
-        assert not {"file.search", "memory.remember", "skill.load"} & set(names)
+        assert names[MAX_ITEMS] == "skill.load"
+        assert not {"file.search", "memory.remember"} & set(names)
         created = [name for name in names if name in CREATE_TOOLS]
         assert created == (list(CREATE_TOOLS) if creation == ALL_ON else [])
+        # Without a selected skill the read catalog is exactly the measured eight.
+        plain = full_registry(ReadyTools(CREATE_TOOLS.values()), creation=creation)
+        plain_names = [item["name"] for item in plain.catalog()]
+        assert [name for name in plain_names if name not in CREATE_TOOLS] == READ_TOOLS
     assert (MAX_ITEMS, MAX_CREATE_ITEMS) == (8, 5)
     # An explicit larger read limit still cuts reads in catalog order; creation stays last.
     wide = full_registry(

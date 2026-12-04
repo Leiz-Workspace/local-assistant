@@ -1,5 +1,5 @@
 /** Conversation view: messages, tool cards, live agent steps, artifact chips and thumbnails, reasoning, statistics, actions and version navigation. */
-import { agentStepView, artifactContentUrl, thumbnailArtifacts } from "../agent.js";
+import { agentStepView, artifactContentUrl, memoryApprovalNotice, memoryApprovalView, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
@@ -227,11 +227,30 @@ export function createChatView(handlers) {
         handlers.canOpen?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "open" }, "aria-label": `Mở ${artifact.name} bằng ứng dụng`, on: { click: (event) => handlers.onOpen?.(artifact, event.currentTarget) } }, icon("external"), h("span", { text: "Mở bằng ứng dụng" })) : null));
   }
 
+  /**
+   * A memory.remember step stopped for approval (ADR-203 §16): the exact text the server bound to the pending
+   * request, with Xem và lưu / Bỏ qua while the request can still be decided, else the final outcome.
+   */
+  function memoryCard(message, step, view) {
+    const choose = (choice) => () => handlers.onMemoryApproval?.(message.id, step.call_id, choice);
+    return h("li", { class: `tool-card agent-step memory-approval tool-${view.tone}`, dataset: { step: step.call_id, approval: "memory" } },
+      h("div", { class: "memory-approval-body" },
+        h("strong", { text: view.title }),
+        view.text ? h("pre", { class: "raw memory-approval-text", text: view.text }) : null,
+        view.content ? h("details", { class: "memory-approval-content" }, h("summary", { text: view.contentLabel }), h("pre", { class: "raw", text: view.content })) : null,
+        h("p", { class: view.tone === "error" ? "tool-error-text" : "muted", role: "status", text: view.line }),
+        view.buttons ? h("div", { class: "button-row" },
+          h("button", { type: "button", class: "primary", dataset: { act: "memory-save" }, disabled: view.busy, on: { click: choose("save") }, text: "Xem và lưu" }),
+          h("button", { type: "button", class: "secondary", dataset: { act: "memory-skip" }, disabled: view.busy, on: { click: choose("skip") }, text: "Bỏ qua" })) : null));
+  }
+
   /** One compact row per O2 step: what Aevra is doing now, then Đã xong or the Vietnamese failure text. */
   function agentSteps(message) {
     const steps = Array.isArray(message.agentSteps) ? message.agentSteps.filter(Boolean) : [];
     if (!steps.length) return null;
     return h("ol", { class: "agent-steps", "aria-label": "Các bước Aevra đã làm" }, steps.map((step) => {
+      const card = memoryApprovalView(step);
+      if (card) return memoryCard(message, step, card);
       const view = agentStepView(step, (code) => ERRORS[code]);
       return h("li", { class: `tool-card agent-step tool-${view.tone}${view.running ? " running" : ""}`, dataset: { step: step.call_id }, role: view.running ? "status" : null },
         icon(view.icon),
@@ -286,7 +305,11 @@ export function createChatView(handlers) {
     if (message.omitted) notices.push(h("p", { class: "note", text: `Model không nhận được ${message.omitted} tệp đính kèm (vượt ngân sách context hoặc kích thước).` }));
     if (message.undecided) notices.push(h("p", { class: "note", text: "Lệnh gọi công cụ tiếp theo của Aevra bị cắt giữa chừng nên bước đó chưa chạy; Aevra đã trả lời từ những gì đang có." }));
     if (message.duplicates) notices.push(h("p", { class: "note muted", text: `${message.duplicates} tệp đính kèm trùng nội dung với tệp khác nên chỉ gửi cho model một lần.` }));
-    if (message.status === "error") notices.push(h("div", { class: "message-error" }, h("p", { text: describe({ code: message.error }) }), retryButton(message, busy)));
+    const memoryNote = memoryApprovalNotice(message);
+    if (memoryNote) {
+      // The turn stopped at a memory proposal: the card above shows its state, so no generic approval error.
+      notices.push(h("div", { class: "message-note", dataset: { memoryNote: memoryNote.kind } }, h("p", { class: "note", text: memoryNote.text }), memoryNote.retry ? retryButton(message, busy) : null));
+    } else if (message.status === "error") notices.push(h("div", { class: "message-error" }, h("p", { text: describe({ code: message.error }) }), retryButton(message, busy)));
     const info = settings.showStats && !streaming && message.status === "done" ? stats(message) : "";
     const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },
       speaker("Aevra"),

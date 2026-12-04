@@ -442,14 +442,17 @@ def test_selected_skill_is_honoured_on_an_agent_turn(
     assert response.status_code == 200, response.text
     (options,) = seen
     assert options["skill"].raw_sha256 == sha
-    # The read catalog is full, so skill.load is not offered and no hint names it.
-    assert "skill.load" not in options["catalog"]
-    content, _, _ = build_action_request(
+    # The selected skill gives skill.load one place beyond the full read catalog (ADR-203
+    # §16), so the step grammar and the skill catalog hint offer it.
+    assert options["catalog"][-1] == "skill.load"
+    assert len(options["catalog"]) == 9
+    content, schema, _ = build_action_request(
         [{"role": "user", "content": "Đọc nguồn"}],
         catalog=[{"name": name} for name in options["catalog"]],
         skill_catalog=options["skill_catalog"],
     )
-    assert "skill.load" not in content[-1]["content"]
+    assert "use skill.load to disclose a body" in content[-1]["content"]
+    assert "skill.load" in json.dumps(schema)
     ((_, final),) = inference.calls
     assert final["skill"].raw_sha256 == sha
 

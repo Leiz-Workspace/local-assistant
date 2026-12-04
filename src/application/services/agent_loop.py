@@ -53,10 +53,13 @@ class ToolObservation:
     code: str | None = None
     text: str = ""
     truncated: bool = False
+    # Host-owned fields of a step stopped for approval (ADR-203 §16), e.g. the pending
+    # request the host created. The model never authors them and never reads them.
+    approval: dict[str, Any] | None = field(default=None, compare=False, hash=False)
 
     def public(self) -> dict[str, Any]:
         """Return the client record of this result (ADR-203 §8): no observation text."""
-        return {
+        record = {
             "call_id": self.call_id,
             "tool": self.tool,
             "state": self.state,
@@ -64,6 +67,9 @@ class ToolObservation:
             "bytes": len(self.text.encode("utf-8")),
             "truncated": self.truncated,
         }
+        if self.approval is not None:
+            record["approval"] = dict(self.approval)
+        return record
 
 
 @dataclass
@@ -278,10 +284,8 @@ def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, b
 # one of its natural follow-ups, or answer. This narrows the grammar for a small model that
 # otherwise explores unrelated tools; it never adds a tool the catalog did not offer.
 # Tools without an entry (MCP, skills) keep the whole remaining catalog.
-# calc is deliberately not a follow-up of a read step: adding it would widen the measured
-# step grammar (TPE-2 2026-12-03), and ADR-203 §13.1 measured how extra tools offered after
-# reads turn into unrequested calls. Arithmetic on facts just read is left to the final
-# answer, which uses the user's preset (ADR-203 §14).
+# calc after a completed read is added by CALC_AFTER below, not here, so the catalog after a
+# failed read stays the measured retry plus these follow-ups.
 FOLLOW_UPS: dict[str, frozenset[str]] = {
     "time.now": frozenset(),
     "calc": frozenset(),
@@ -315,6 +319,16 @@ CREATE_AFTER: frozenset[str] = frozenset(
         "calc",
         "time.now",
     }
+)
+
+
+# Completed read steps whose result holds content to compute over (ADR-203 §16, 2026-12-04):
+# a fetched page, a read range, grep matches and knowledge hits. The next step may also call
+# calc (if the catalog offers it and it was not spent); file.outline returns structure only,
+# and a calc step is still followed by the answer (or a creation tool, CREATE_AFTER). This
+# widens later-step catalogs measured by TPE-2 on 2026-12-04, so TPE-2 must be re-run.
+CALC_AFTER: frozenset[str] = frozenset(
+    {"web.fetch", "knowledge.search", "file.read_range", "file.grep"}
 )
 
 
@@ -353,16 +367,17 @@ def failure_code(error: BaseException) -> str:
     return "tool_failed"
 
 
-def next_catalog(catalog, action_history):
+def next_catalog(catalog, action_history, calc_after_reads=False):
     """Return the tools the next step may call after the host-recorded actions.
 
     Completed tools are never offered again. After a failed read call the same tool stays
     available for one retry with different arguments (an identical repeat is still
     rejected); a failed effect-A call is never offered again, since it may have acted.
-    Built-in tools then narrow to their follow-ups, and a completed read step in
-    CREATE_AFTER also keeps the catalog's built-in effect-A tools (those with a graph entry)
-    so the model can create a file from what it read. Tools without a graph entry (MCP, skills) keep the whole remaining catalog
-    whether they completed or failed.
+    Built-in tools then narrow to their follow-ups. A completed read step in CALC_AFTER
+    also keeps calc, so the model can compute over what it read, and one in CREATE_AFTER
+    keeps the catalog's built-in effect-A tools (those with a graph entry) so the model can
+    create a file from what it read. Tools without a graph entry (MCP, skills) keep the
+    whole remaining catalog whether they completed or failed.
     """
     effects = {item["name"]: item.get("effect") for item in catalog}
     completed = {
@@ -388,13 +403,16 @@ def next_catalog(catalog, action_history):
     allowed = set(FOLLOW_UPS[tool])
     if last.get("state") != "completed":
         allowed.add(tool)
-    elif tool in CREATE_AFTER:
-        # Built-in creation tools only: an MCP or skill entry never gains a place here.
-        allowed |= {
-            name
-            for name, effect in effects.items()
-            if effect == "A" and name in FOLLOW_UPS
-        }
+    else:
+        if calc_after_reads and tool in CALC_AFTER:
+            allowed.add("calc")
+        if tool in CREATE_AFTER:
+            # Built-in creation tools only: an MCP or skill entry never gains a place here.
+            allowed |= {
+                name
+                for name, effect in effects.items()
+                if effect == "A" and name in FOLLOW_UPS
+            }
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
@@ -411,6 +429,7 @@ class AgentLoop:
         timeout=300,
         decision_only=False,
         incomplete=(),
+        approval=None,
     ):
         """``decision_only`` marks a caller that writes the reply itself afterwards.
 
@@ -419,7 +438,15 @@ class AgentLoop:
         "no tool" decision with ``AgentResult.decision == "incomplete"``, keeping the steps
         already executed. Without ``decision_only`` both stay finite failures, as TPE-2
         measures them.
+
+        ``approval`` is an optional host callback ``approval(tool, args)`` awaited exactly once
+        when a step stops for approval. It returns host-owned fields for that step's result
+        (for example the pending request it created) or None; an ``AgentError`` it raises
+        ends the step and the run with that finite code instead of ``approval_required``,
+        and any other failure ends them with ``approval_unavailable``.
         """
+        if approval is not None and not callable(approval):
+            raise ValueError("invalid_approval_callback")
         if max_steps < 1 or max_steps > MAX_STEPS:
             raise ValueError("invalid_step_limit")
         if mode not in {"propose", "auto"}:
@@ -435,6 +462,49 @@ class AgentLoop:
         self.inference, self.registry, self.mode = inference, registry, mode
         self.max_steps, self.timeout = max_steps, timeout
         self.decision_only, self.incomplete = decision_only is True, incomplete
+        self.approval = approval
+
+    async def request_approval(self, tool, args):
+        """Ask the host callback once for a stopped step; return (code, status, host fields)."""
+        if self.approval is None:
+            return "approval_required", 409, None
+        try:
+            host = await self.approval(tool, args)
+        except AgentError as error:
+            return error.code, error.status, None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Fail closed: nothing pending was reported, so nothing can be approved.
+            logger.warning("agent_approval_request_failed tool=%s", tool)
+            return "approval_unavailable", 503, None
+        if host is None:
+            return "approval_required", 409, None
+        if not isinstance(host, dict):
+            logger.warning("agent_approval_request_invalid tool=%s", tool)
+            return "approval_unavailable", 503, None
+        return "approval_required", 409, dict(host)
+
+    def memory_fallback(self, offered, previous, index):
+        """The host's memory.remember proposal when the model answered without one.
+
+        CORE answers "Đã lưu ..." to a request to remember without calling memory.remember
+        (live check 2026-12-04, 4 of 4), which claims a write that never happened. When the
+        user's own message asks to remember (ToolRegistry.memory_fact) and memory.remember
+        was offered on this turn and not yet tried, the loop proposes it with the user's fact
+        instead; it still stops for the owner's approval like any effect-W call (ADR-203 §16).
+        """
+        fact = getattr(self.registry, "memory_fact", None)
+        if not isinstance(fact, str) or not fact or "memory.remember" in previous:
+            return None
+        # Offered on this turn's first step (a later step may narrow it away after a read).
+        if "memory.remember" not in offered and not any(
+            item.get("name") == "memory.remember" for item in self.registry.catalog()
+        ):
+            return None
+        offered.add("memory.remember")
+        logger.info("agent_memory_host_proposal step=%d", index)
+        return ActionCall("memory.remember", {"text": fact, "approved": False})
 
     async def run(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
@@ -456,7 +526,13 @@ class AgentLoop:
             catalog = self.registry.catalog()
             previous = {item["tool"] for item in action_history}
             if index > 0:
-                catalog = next_catalog(catalog, action_history)
+                # calc follows a read only when the user's message asks to compute.
+                catalog = next_catalog(
+                    catalog,
+                    action_history,
+                    calc_after_reads=getattr(self.registry, "calc_requested", False)
+                    is True,
+                )
             offered = {item["name"] for item in catalog}
             # Audit: which host tools this step offered (names only, never arguments).
             logger.info(
@@ -493,17 +569,26 @@ class AgentLoop:
                     status if isinstance(status, str) and len(status) <= 32 else "-",
                     "yes" if answered else "no",
                 )
-                return AgentResult(
-                    "",
-                    steps,
-                    observations,
-                    artifacts,
-                    "answer" if answered else "incomplete",
+                fallback = (
+                    self.memory_fallback(offered, previous, index) if answered else None
                 )
-            action = parse_action(raw, decision_only=self.decision_only)
+                if fallback is None:
+                    return AgentResult(
+                        "",
+                        steps,
+                        observations,
+                        artifacts,
+                        "answer" if answered else "incomplete",
+                    )
+                action = fallback
+            else:
+                action = parse_action(raw, decision_only=self.decision_only)
             if isinstance(action, ActionAnswer):
-                logger.info("agent_action_answer step=%d", index)
-                return AgentResult(action.text, steps, observations, artifacts)
+                fallback = self.memory_fallback(offered, previous, index)
+                if fallback is None:
+                    logger.info("agent_action_answer step=%d", index)
+                    return AgentResult(action.text, steps, observations, artifacts)
+                action = fallback
             logger.info("agent_action_call step=%d tool=%s", index, action.tool)
             spec = self.registry.get(action.tool)
             if spec is None:
@@ -551,12 +636,14 @@ class AgentLoop:
                 raise AgentError("agent_unknown_tool")
             seen.add(canonical)
             if self.mode == "propose" or spec.effect in {"W", "X"}:
+                code, status, host = await self.request_approval(spec.name, action.args)
                 observation = ToolObservation(
                     str(index),
                     spec.name,
                     "rejected",
-                    "approval_required",
+                    code,
                     "Approval is required before this action.",
+                    approval=host,
                 )
                 observations.append(observation)
                 if on_event:
@@ -571,8 +658,20 @@ class AgentLoop:
                     )
                     await on_event("tool_result", observation)
                 # A proposal is a terminal user-visible decision, not a silent loop
-                # that burns all six steps repeating the same unapproved call.
-                raise AgentError("approval_required", 409)
+                # that burns all six steps repeating the same unapproved call. The error
+                # carries the executed steps plus this stopped one, so a caller can report
+                # what is pending (ADR-203 §16).
+                stopped = {
+                    "index": index,
+                    "tool": spec.name,
+                    "state": "rejected",
+                    "code": code,
+                }
+                if host is not None:
+                    stopped["approval"] = dict(host)
+                error = AgentError(code, status)
+                error.steps = [*steps, stopped]
+                raise error
             if forced is not None and index == 0 and action.tool != forced:
                 raise AgentError("agent_policy_denied")
             if on_event:
