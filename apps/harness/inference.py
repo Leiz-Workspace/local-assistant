@@ -25,6 +25,7 @@ from apps.api.services.llama_gateway import GatewayError, LlamaGateway
 from apps.harness.summarizer import GatewaySummarizer
 from src.application.services.agent_loop import (
     CALC_AFTER,
+    CREATE_AFTER,
     build_action_schema,
     is_answer_prefix,
 )
@@ -348,6 +349,37 @@ def compute_step(catalog, action_history):
     )
 
 
+# Shown only on a step that offers a creation tool right after a failed read (ADR-203 §19
+# item 8): next_catalog keeps the requested creation tools then, and the create tool sees
+# only the request the model writes, so the model must not fill it with remembered figures.
+CREATE_AFTER_FAILURE_RULE = (
+    "[Host: read failed]\n"
+    "The last read step failed, so its data is missing, but the user asked for a file and "
+    "the create tool is offered. Call it now: write in its request only what the user's "
+    "message gives, and ask for the missing figures and facts to be left empty and marked "
+    "as needing checking. Never write prices, figures or facts from memory, and never "
+    "answer with the file's content as text instead of creating it. "
+    "Bước đọc vừa rồi thất bại nên thiếu dữ liệu, nhưng người dùng đã yêu cầu tạo tệp: hãy "
+    "gọi tool tạo tệp ngay, chỉ ghi vào request những gì người dùng đã đưa và yêu cầu để "
+    "trống, ghi 'cần kiểm tra' cho số liệu còn thiếu; không tự điền giá, số liệu hay dữ "
+    "kiện từ trí nhớ, không trả lời bằng nội dung tệp dạng văn bản thay cho việc tạo tệp."
+)
+
+
+def create_after_failure(catalog, action_history):
+    """True when this step offers a creation tool right after a failed read step."""
+    if not action_history:
+        return False
+    last = action_history[-1]
+    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    return (
+        bool(offered & CREATE_TOOL_NAMES)
+        and isinstance(last, Mapping)
+        and last.get("state") == "failed"
+        and last.get("tool") in CREATE_AFTER
+    )
+
+
 THOUGHT_RULE = (
     "[Host: think first]\n"
     'Write "thought" before "action": one short sentence saying what the user needs, what '
@@ -445,6 +477,8 @@ def build_action_request(
         blocks.append(RECENCY_RULE)
     if compute_step(catalog, action_history):
         blocks.append(COMPUTE_RULE)
+    if create_after_failure(catalog, action_history):
+        blocks.append(CREATE_AFTER_FAILURE_RULE)
     if thought:
         blocks.append(THOUGHT_RULE)
     if catalog:

@@ -176,9 +176,11 @@ def test_next_catalog_never_retries_an_effect_a_tool():
     failed = lambda tool: {"tool": tool, "state": "failed"}  # noqa: E731
     assert names(next_catalog(full, [failed("file.create_md")])) == []
     assert "mcp.write_note" not in names(next_catalog(full, [failed("mcp.write_note")]))
+    # A failed read keeps its retry and the built-in creation entry, never the MCP A tool.
     assert names(next_catalog(full, [failed("web.search")])) == [
         "web.search",
         "web.fetch",
+        "file.create_md",
     ]
     # After a completed read only built-in creation entries join, never the spent one, and
     # an MCP A tool never gains a place.

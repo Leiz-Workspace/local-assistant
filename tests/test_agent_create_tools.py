@@ -487,13 +487,10 @@ def test_every_creation_tool_answers_next_and_is_never_retried():
             ],
         )
         assert name not in names(later)
-    # A failed read tool keeps its one retry.
+    # A failed read tool keeps its one retry, and the requested creation tools stay.
     assert names(
         next_catalog(catalog, [{"tool": "web.search", "state": "failed"}])
-    ) == [
-        "web.search",
-        "web.fetch",
-    ]
+    ) == ["web.search", "web.fetch", *CREATE_TOOLS]
 
 
 @pytest.mark.parametrize("tool", sorted(CREATE_AFTER))
@@ -508,9 +505,20 @@ def test_a_completed_read_step_may_be_followed_by_creation(tool):
     assert names(next_catalog(reads_only, [{"tool": tool, "state": "completed"}])) == (
         follow
     )
-    # A failed read step offers its retry and follow-ups, never creation.
+    # A failed read step offers its retry, its follow-ups and the requested creation tools:
+    # a search outage once left only a text template for "Làm bảng tính Excel ..." (§19).
     failed = names(next_catalog(catalog, [{"tool": tool, "state": "failed"}]))
-    assert not set(failed) & set(CREATE_TOOLS)
+    retry = [name for name in READ_TOOLS if name in FOLLOW_UPS[tool] | {tool}]
+    assert failed == retry + list(CREATE_TOOLS)
+    # calc after a read stays gated on a completed read.
+    if tool != "calc":
+        assert "calc" not in names(
+            next_catalog(
+                catalog + [{"name": "calc", "effect": "R"}],
+                [{"tool": tool, "state": "failed"}],
+                calc_after_reads=True,
+            )
+        )
 
 
 def test_creation_after_read_is_not_widened_for_other_tools():

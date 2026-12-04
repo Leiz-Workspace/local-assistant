@@ -360,6 +360,17 @@ def creation_seconds(tools, creation=CreationFlags()):
     )
 
 
+# Appended to a document creation request that directly follows a failed read (ADR-203 §19
+# item 8). The planner never sees the read or the user's own message, so without this it
+# would take figures the model wrote from memory as given by the request.
+UNSOURCED_NOTE = (
+    "[Host note: the read step this file depended on failed, so no source data reached "
+    "this request. Figures, prices, dates or facts that step should have provided are "
+    "unknown: leave them empty or write 'cần kiểm tra', never fill them from memory, and "
+    "say in the file that the data could not be retrieved. Use only what the user gave.]"
+)
+
+
 def creation_text(args, key, limit):
     """Return the one validated text argument of a creation tool."""
     if not isinstance(args, dict) or set(args) != {key}:
@@ -447,6 +458,9 @@ class ToolRegistry:
             dict(role=item["role"], content=item["content"]) for item in conversation
         )
         self.evidence = tuple(evidence)
+        # Set by the agent loop when a creation step directly follows a failed read: the
+        # planner is then told that no source data reached the request (ADR-203 §19 item 8).
+        self.after_failed_read = False
         self.run_id = uuid4()
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
@@ -932,6 +946,8 @@ class ToolRegistry:
             argument = self._argument(name, args)
             if name == "image.generate":
                 argument = " ".join(argument.split())
+            elif self.after_failed_read:
+                argument = argument.strip() + "\n\n" + UNSOURCED_NOTE
             # The empty last turn stands for the command line: the request is the argument and
             # the earlier turns stay planning history, as for /docx typed by the owner.
             call = chat_tools.ToolCall(

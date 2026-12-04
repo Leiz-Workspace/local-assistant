@@ -298,8 +298,8 @@ def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, b
 # one of its natural follow-ups, or answer. This narrows the grammar for a small model that
 # otherwise explores unrelated tools; it never adds a tool the catalog did not offer.
 # Tools without an entry (MCP, skills) keep the whole remaining catalog.
-# calc after a completed read is added by CALC_AFTER below, not here, so the catalog after a
-# failed read stays the measured retry plus these follow-ups.
+# calc after a completed read is added by CALC_AFTER below, not here. After a failed read the
+# catalog is the retry plus these follow-ups plus the requested creation tools (CREATE_AFTER).
 FOLLOW_UPS: dict[str, frozenset[str]] = {
     "time.now": frozenset(),
     "calc": frozenset(),
@@ -320,8 +320,9 @@ FOLLOW_UPS: dict[str, frozenset[str]] = {
 }
 
 
-# Completed read steps after which the model may also create a file from what it read
-# (ADR-203 §13). The creation tools themselves are found by their catalog effect "A".
+# Read steps after which the model may also create a file: from what it read when the step
+# completed (ADR-203 §13), or with the missing data marked when it failed (§19 item 8).
+# The creation tools themselves are found by their catalog effect "A".
 CREATE_AFTER: frozenset[str] = frozenset(
     {
         "web.search",
@@ -396,9 +397,9 @@ def next_catalog(catalog, action_history, calc_after_reads=False):
     available for one retry with different arguments (an identical repeat is still
     rejected); a failed effect-A call is never offered again, since it may have acted.
     Built-in tools then narrow to their follow-ups. A completed read step in CALC_AFTER
-    also keeps calc, so the model can compute over what it read, and one in CREATE_AFTER
-    keeps the catalog's built-in effect-A tools (those with a graph entry) so the model can
-    create a file from what it read. Tools without a graph entry (MCP, skills) keep the
+    also keeps calc, so the model can compute over what it read, and a completed or failed
+    (never a rejected) step in CREATE_AFTER keeps the catalog's built-in effect-A tools (those with a graph
+    entry) so the model can create the requested file from what it read, or without it. Tools without a graph entry (MCP, skills) keep the
     whole remaining catalog whether they completed or failed.
     """
     effects = {item["name"]: item.get("effect") for item in catalog}
@@ -425,16 +426,20 @@ def next_catalog(catalog, action_history, calc_after_reads=False):
     allowed = set(FOLLOW_UPS[tool])
     if last.get("state") != "completed":
         allowed.add(tool)
-    else:
-        if calc_after_reads and tool in CALC_AFTER:
-            allowed.add("calc")
-        if tool in CREATE_AFTER:
-            # Built-in creation tools only: an MCP or skill entry never gains a place here.
-            allowed |= {
-                name
-                for name, effect in effects.items()
-                if effect == "A" and name in FOLLOW_UPS
-            }
+    elif calc_after_reads and tool in CALC_AFTER:
+        allowed.add("calc")
+    if tool in CREATE_AFTER and last.get("state") in ("completed", "failed"):
+        # Built-in creation tools only: an MCP or skill entry never gains a place here. A
+        # failed read keeps them too (ADR-203 §19 item 8): they are in the catalog only when
+        # the user's own message asks for that file, so a provider outage must not take the
+        # requested file away. The decision then gets inference.CREATE_AFTER_FAILURE_RULE and
+        # the planner a host note (after_failed_read) to leave the missing data empty. A
+        # rejected step (an untrusted URL, a repeat) never ran and unlocks nothing.
+        allowed |= {
+            name
+            for name, effect in effects.items()
+            if effect == "A" and name in FOLLOW_UPS
+        }
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
@@ -750,6 +755,13 @@ class AgentLoop:
                         "effect": spec.effect,
                         "approval": "none",
                     },
+                )
+            if spec.effect == "A" and hasattr(self.registry, "after_failed_read"):
+                # Tell a creation tool when the read it follows failed (ADR-203 §19 item 8).
+                self.registry.after_failed_read = bool(
+                    action_history
+                    and action_history[-1].get("state") == "failed"
+                    and action_history[-1].get("tool") in CREATE_AFTER
                 )
             try:
                 result = await asyncio.wait_for(
