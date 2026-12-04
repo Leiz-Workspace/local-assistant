@@ -7003,3 +7003,18 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` mới (10 test); full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12430 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
 - **Chưa kiểm chứng live bản sửa xem trước:** để nạp code phải hạ cả stack, và sau đó stack bị từ chối khởi động (`vram_insufficient`, trống khoảng 14035–14195 MiB, ngưỡng ADR-201 là 14336 MiB) vì ứng dụng Lynxx giữ khoảng 1,2 GB GPU. Không tắt ứng dụng của chủ dự án và không hạ ngưỡng; stack đang dừng.
 - **Kiểm chứng live khác (stack khởi động lại sau commit 223ab26):** 7/7 kiểm tra vòng 11 (tính sau khi đọc, liệt kê không gọi `calc`, ghi nhớ dừng ở 409, giải thích rồi tính lại, dịch không gọi `calc`); fetch URL chủ dự án gõ và tệp có lệnh chèn không fetch đều OK; 12/12 câu nhờ tính trên bảng 2, 15 và 30 dòng gọi `calc` và đúng tổng.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp 2): planner không bịa số liệu cần nguồn, nhãn xem trước rõ hơn (ADR-203 §19 mục 4 và 6)
+
+- **Kiểm chứng live bản xem trước (sau khi chủ dự án đóng Lynxx, stack chạy lại có voice):** câu trả lời cho ca so giá điện thoại kể đúng 5 mẫu máy và đúng các cột. Còn hai chỗ sai:
+  - Một lượt nói giá trong tệp là "ước lượng", trong khi cột giá để trống. Đã thêm dòng "Cột chưa có dữ liệu" cho cột có tiêu đề mà mọi ô dữ liệu đều trống.
+  - Một lượt khác thì chính tệp chứa giá bịa (45.000.000, 42.000.000…) trong cột "Giá tham khảo (VNĐ)" mà không có ghi chú. Prompt planner đòi "nội dung hoàn chỉnh, không placeholder" nhưng không cấm bịa số không có nguồn.
+- **Sửa planner (`document_tools.COMMON`, mọi loại tệp tạo mới):** không bịa số liệu phải có nguồn và thay đổi theo thời gian (giá hiện hành, tỷ giá, thống kê, lịch) khi cả yêu cầu lẫn evidence đều không có; để trống hoặc ghi cần kiểm tra, và nói rõ trong tệp.
+- **Nhãn xem trước:** "Tiêu đề cột (N cột): …" với độ rộng thật; nhãn dòng ghi rõ "ô đầu mỗi dòng, không phải tên cột", vì có lượt đã đọc "Cột đầu" thành danh sách cột.
+- **Live sau sửa:**
+  - Ca so giá có search thành công: cột giá để trống, kèm trang ghi chú cần kiểm tra.
+  - Bảng có số do người dùng đưa vẫn giữ đủ 4 số (2/2 lượt).
+  - Danh sách lớp, bảng lãi tiết kiệm 12 tháng và 3 ca Word đều tạo được tệp; câu trả lời về danh sách lớp và bảng lãi nêu đúng các cột.
+  - Còn lại: với bảng do người dùng đưa số, 1/2 lượt vẫn nói "5 cột" dù observation ghi "(2 cột)". Đây là cách diễn đạt của CORE; dữ liệu đưa vào đã đúng.
+  - 3 lượt so giá gặp `web_search_provider_unavailable`. Gọi thẳng SearXNG thấy `brave: too many requests` (giới hạn tần suất phía nhà cung cấp sau nhiều lượt probe). Host fail-closed đúng.
+- **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (12 test); full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12432 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
