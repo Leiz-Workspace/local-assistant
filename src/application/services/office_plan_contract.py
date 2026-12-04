@@ -752,15 +752,18 @@ def sheet_reference(value, sheet, names):
     refuse()
 
 
-def text_label(cell):
-    """Say whether a normalized cell holds a non-empty text label (a usable series title)."""
-    return (
-        cell is not None
-        and cell["formula"] is None
-        and type(cell["value"]) is str
-        and cell["value"].strip() != ""
-        and not cell["value"].startswith("=")
-    )
+def text_label(cell, numbers=False):
+    """Say whether a normalized cell holds a usable series title.
+
+    A non-empty text label always qualifies; with numbers, a plain number (a year such as
+    2022) does too.
+    """
+    if cell is None or cell["formula"] is not None:
+        return False
+    value = cell["value"]
+    if numbers and type(value) in (int, float):
+        return True
+    return type(value) is str and value.strip() != "" and not value.startswith("=")
 
 
 def chart_layout(data, categories, same_sheet, titles, label):
@@ -768,13 +771,17 @@ def chart_layout(data, categories, same_sheet, titles, label):
 
     Coordinates are (position, series) pairs: (row, column) when the series run down columns,
     (column, row) when they run along rows. data is (p1, s1, p2, s2); categories is
-    (q1, t, q2, t) or None; label(p, s) says whether that data-sheet cell is a text label.
-    A first series that repeats the categories line on the same sheet is dropped. With
-    titles left true (or omitted) the titles line is chosen from the layout: the line just
-    before the categories; else the first data line when it is all text (the categories then
-    skip that header line too); else the line before the data when the data starts with the
-    categories and that line is all text; otherwise the series have no titles. An explicit
-    false is kept. Returns (data, categories, titles).
+    (q1, t, q2, t) or None; label(p, s, numbers) says whether that data-sheet cell is a text
+    label (or, with numbers, a plain number). A first series that repeats the categories
+    line on the same sheet is dropped. With titles left true (or omitted) the titles line is
+    chosen from the layout: the line just before the categories; else the first data line
+    when it is all text (the categories then skip that header line too); else the line
+    before the data when the data starts with the categories and that line is all text.
+    Otherwise an omitted titles_from_data gives no titles, while an explicit true is kept
+    (number titles such as years included): the first data line holds the titles, and when
+    same-sheet categories start on that line the categories skip it too, or the titles are
+    dropped if that line is not all titles. An explicit false is kept. Returns
+    (data, categories, titles).
     """
     p1, s1, p2, s2 = data
     if categories is not None:
@@ -782,23 +789,30 @@ def chart_layout(data, categories, same_sheet, titles, label):
         if same_sheet and t == s1 and s2 > s1:
             s1 += 1
     if titles is not False:
+        explicit = titles is True
         series = range(s1, s2 + 1)
+        aligned = categories is not None and same_sheet and q1 == p1
         if categories is not None and p1 == q1 - 1:
             titles = True
         elif all(label(p1, s) for s in series):
             titles = True
-            if categories is not None and same_sheet and q1 == p1 and q2 > q1:
+            if aligned and q2 > q1:
                 q1 += 1
         elif (
             categories is not None
             and p1 == q1
             and p1 > 1
-            and all(label(p1 - 1, s) for s in series)
+            and all(label(p1 - 1, s, explicit) for s in series)
         ):
             p1 -= 1
             titles = True
-        else:
+        elif not explicit:
             titles = False
+        elif aligned:
+            # Keeping the first line as titles would shift every value one category.
+            titles = q2 > q1 and all(label(p1, s, True) for s in series)
+            if titles:
+                q1 += 1
     if categories is not None:
         categories = (q1, t, q2, t)
     return (p1, s1, p2, s2), categories, titles
@@ -844,11 +858,11 @@ def workbook_chart(chart, sheet, sizes, cells):
     titles = None if titles is None else boolean(titles)
     rows = cells[data_sheet]
 
-    def label(position, series):
+    def label(position, series, numbers=False):
         row, column = (series, position) if from_rows else (position, series)
         if row > len(rows) or column > len(rows[row - 1]):
             return False
-        return text_label(rows[row - 1][column - 1])
+        return text_label(rows[row - 1][column - 1], numbers)
 
     def oriented(bounds):
         # (row1, col1, row2, col2) <-> (position1, series1, position2, series2).

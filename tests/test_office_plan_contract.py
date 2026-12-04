@@ -406,6 +406,75 @@ def test_chart_without_a_text_header_has_no_series_titles():
     assert chart_of(MONTHS, across, "S", other) == ("B1:B4", "A1:A3", True, False)
 
 
+YEARS = [["Vùng", 2022, 2023], ["Bắc", 10, 12], ["Nam", 8, 9]]
+
+
+def test_explicit_titles_from_data_true_is_kept_for_number_titles():
+    """Audit r13 review: an explicit true over years 2022/2023 was turned off.
+
+    With no categories the year row was then plotted as data points. An explicit true now
+    keeps the first data line as the titles, number titles included, while an omitted flag
+    still gives no titles over a number row.
+    """
+    chart = {"type": "column", "data": "B1:C3", "titles_from_data": True}
+    assert chart_of(YEARS, chart) == ("B1:C3", None, True, False)
+    assert chart_of(YEARS, {"type": "column", "data": "B1:C3"}) == (
+        "B1:C3",
+        None,
+        False,
+        False,
+    )
+    # Categories on another sheet do not stop an explicit true either.
+    other = {"name": "Nhãn", "rows": [["Bắc"], ["Nam"]]}
+    across = dict(chart, categories="Nhãn!A1:A2")
+    assert chart_of(YEARS, across, "S", other) == ("B1:C3", "A1:A2", True, False)
+    # Same-sheet categories starting on the year row skip it, so values stay aligned.
+    with_header = dict(chart, categories="A1:A3")
+    assert chart_of(YEARS, with_header) == ("B1:C3", "A2:A3", True, False)
+    # Values starting on the categories' first row take the year row just above.
+    values = dict(chart, data="B2:C3", categories="A2:A3")
+    assert chart_of(YEARS, values) == ("B1:C3", "A2:A3", True, False)
+    # An omitted flag keeps the text-only rule: years above the values are not titles.
+    assert chart_of(
+        YEARS, {"type": "column", "data": "B2:C3", "categories": "A2:A3"}
+    ) == (
+        "B2:C3",
+        "A2:A3",
+        False,
+        False,
+    )
+
+
+def test_explicit_titles_from_data_true_never_shifts_values_off_their_categories():
+    """Audit r13 review, boundary: an explicit true that cannot be honoured aligned.
+
+    Same-sheet categories starting on a first data line that is not all titles, or a single
+    category cell, would lose or shift a value, so the titles are dropped there.
+    """
+    gap = [[None, None], ["T1", 100], ["T2", None], ["T3", 130]]
+    chart = {
+        "type": "line",
+        "data": "B2:B4",
+        "categories": "A2:A4",
+        "titles_from_data": True,
+    }
+    # A filled first line is honoured as the titles and the categories skip it with them.
+    assert chart_of(gap, chart) == ("B2:B4", "A3:A4", True, False)
+    blank = [[None, None], ["T1", None], ["T2", 120]]
+    chart = dict(chart, data="B2:B3", categories="A2:A3")
+    assert chart_of(blank, chart) == ("B2:B3", "A2:A3", False, False)
+    single = [["T1", 100], ["T2", 120]]
+    one = dict(chart, data="B1:B1", categories="A1:A1")
+    assert chart_of(single, one) == ("B1:B1", "A1:A1", False, False)
+    formula = [["T1", {"formula": "=1+1"}], ["T2", 120]]
+    assert chart_of(formula, dict(chart, data="B1:B2", categories="A1:A2")) == (
+        "B1:B2",
+        "A1:A2",
+        False,
+        False,
+    )
+
+
 def test_chart_categories_along_a_row_make_series_along_rows():
     """Audit r13 finding 1: months across columns (categories "B1:D1") gave garbage.
 

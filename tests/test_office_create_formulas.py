@@ -292,6 +292,7 @@ def test_the_count_is_total_against_the_written_workbook():
 
 
 def test_explicit_slot_failures_get_a_reason_and_refused_functions_still_fail_closed():
+    """Round 3 counts plus audit r13 finding 2: harmless refusals are text, denied ones refuse."""
     from src.application.services.office_plan_contract import OfficePlanError
 
     plan = workbook(["=A1+", "=1 2", "=TODAY(1)", "=SUM()"])
@@ -306,8 +307,41 @@ def test_explicit_slot_failures_get_a_reason_and_refused_functions_still_fail_cl
         ],
         "2 chưa hoàn chỉnh, 2 sai cú pháp",
     )
-    # A refused function or a top-level comma in the explicit slot still refuses the plan.
-    for formula in ("=FOO(A1)", '=HYPERLINK("x")', "=A1,B1", "=SUM(A1))", "=SUM(A1"):
+    # Audit r13 finding 2: a harmless refusal in the explicit slot (unlisted function,
+    # top-level comma, unbalanced parenthesis) becomes counted text, never a formula.
+    harmless = workbook(["=FOO(A1)", "=A1,B1", "=SUM(A1))", "=SUM(A1"])
+    cells = harmless["sheets"][0]["rows"][1]
+    assert [cell["formula"] for cell in cells] == [None] * 4
+    assert [cell["value"] for cell in cells] == [
+        "=FOO(A1)",
+        "=A1,B1",
+        "=SUM(A1))",
+        "=SUM(A1",
+    ]
+    content, checks = create("xlsx", harmless, ())
+    assert checks["formulas"] == 0
+    stored = load_workbook(io.BytesIO(content))["Sheet1"]
+    assert [stored.cell(2, column).data_type for column in range(1, 5)] == ["s"] * 4
+    lines, counts = stats_of(harmless)
+    assert counts == (4, 1, 1, 2)
+    assert lines[-1] == note(
+        [
+            ("A2", "hàm không được phép"),
+            ("B2", "sai cú pháp"),
+            ("C2", "sai cú pháp"),
+            ("D2", "chưa hoàn chỉnh"),
+        ],
+        "1 chưa hoàn chỉnh, 1 hàm không được phép, 2 sai cú pháp",
+    )
+    # Denied functions, external workbooks and DDE in the explicit slot still refuse.
+    for formula in (
+        '=HYPERLINK("x")',
+        '=WEBSERVICE("http://example.com")',
+        "=INDIRECT(A1)",
+        '=CUBEVALUE("x")',
+        "=SUM([Book.xlsx]Sheet1!A1)",
+        "=cmd|'/c calc'!A1",
+    ):
         with pytest.raises(OfficePlanError):
             workbook([formula])
 
