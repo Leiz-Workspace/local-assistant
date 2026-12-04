@@ -48,13 +48,18 @@ def docx_sections(view):
         for cell in table["cells"]:
             for identifier in cell["paragraph_ids"]:
                 owner.setdefault(identifier, table["table_id"])
-            rows.setdefault(cell["row"], []).append(
+            row = rows.setdefault(cell["row"], [])
+            # A row starting further in the grid (w:gridBefore) keeps its cells aligned.
+            row.extend([""] * min(cell.get("grid_before") or 0, 64))
+            row.append(
                 " ".join(
                     texts[identifier]["text"]
                     for identifier in cell["paragraph_ids"]
                     if identifier in texts
                 )
             )
+            # A cell spanning grid columns keeps later cells under their own headers.
+            row.extend([""] * (min(cell.get("grid_span") or 1, 64) - 1))
         tables[table["table_id"]] = [pipe_row(rows[key]) for key in sorted(rows)]
     lines, emitted = [], set()
     for paragraph in view["paragraphs"]:
@@ -171,8 +176,9 @@ def fit_sections_detail(suffix, sections, budget):
             if used + size + cost > budget:
                 complete = False
                 if not blocks and len(kept) == (1 if title else 0):
-                    # Nothing fits yet: keep the start of an over-long first line.
-                    kept.append(cut_utf8(line, budget - used - size - 1))
+                    # Nothing fits yet: keep the start of an over-long first line. Its
+                    # leading whitespace is dropped, so the kept start shows text.
+                    kept.append(cut_utf8(line.lstrip(), budget - used - size - 1))
                 break
             kept.append(line)
             size += cost
@@ -186,6 +192,22 @@ def fit_sections_detail(suffix, sections, budget):
             truncated = True
             break
     return "\n\n".join(blocks), included, truncated, partial
+
+
+def last_content(sections):
+    """The number of the last of these slides or sheets holding any text (0 when none does).
+
+    Called with the requested range: picture-only slides or empty sheets at its end are never
+    shown, so the range is complete once its last unit with text is shown.
+    """
+    return max(
+        (
+            number
+            for number, _, lines in sections
+            if any(line.strip() for line in lines)
+        ),
+        default=0,
+    )
 
 
 def fit_sections(suffix, sections, budget):

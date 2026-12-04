@@ -328,3 +328,22 @@ def test_interactive_cards_are_bounded_and_never_list_review_material(approvals)
     clock[0] = 300
     assert store.expire(spec.owner_id, identifier)["state"] == "expired"
     assert store.list(spec.owner_id) == []
+
+
+def test_one_owner_cannot_fill_the_store_for_another():
+    from types import SimpleNamespace
+
+    first, second = uuid4(), uuid4()
+    spaces = {first: uuid4(), second: uuid4()}
+    catalog = SimpleNamespace(
+        specifications=[
+            SimpleNamespace(owner_id=owner, workspace_id=space)
+            for owner, space in spaces.items()
+        ]
+    )
+    store = ApprovalStore(catalog)
+    for number in range(32):
+        store.create(first, spaces[first], "memory_remember", f"fact {number}".encode())
+    with pytest.raises(ApprovalError, match="approval_capacity"):
+        store.create(first, spaces[first], "memory_remember", b"one more")
+    assert store.create(second, spaces[second], "memory_remember", b"owner fact")

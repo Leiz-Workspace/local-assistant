@@ -26,6 +26,9 @@ const state = {
   streams: new Map(),
   pending: new Set(),
   deleted: new Set(),
+  // Memory-card outcomes decided on this page, keyed [conversation, message, call], so a view
+  // opened while an outcome was being written still shows and keeps it.
+  outcomes: new Map(),
   sessionLost: false,
   draftPreset: null,
   draftSystemPrompt: null,
@@ -500,6 +503,11 @@ async function generate(active, assistantId) {
       onContext: (context) => {
         assistant.context = context;
         if (state.active === active) composer.setContext(context);
+        // The context frame comes once the request is admitted: it is no longer waiting.
+        if (assistant.waiting) {
+          delete assistant.waiting;
+          redraw();
+        }
       },
       onDelta: ({ content, reasoning }) => {
         if ((content || reasoning) && !first) first = performance.now();
@@ -649,24 +657,72 @@ async function decideMemoryApproval(id, callId, choice) {
   const view = memoryApprovalView(step);
   if (!approval || !view?.buttons || view.busy) return;
   const card = { request_id: approval.request_id, text: approval.text, content: approval.content };
-  const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
+  // Reopening the conversation loads a new node map from the device, so "still shown" means
+  // the same conversation is open, not the same map.
+  const conversationId = active.conversation.id;
+  const shown = () => state.active?.conversation.id === conversationId;
+  const redraw = () => { if (shown() && !state.panel) renderChat(); };
+  const key = JSON.stringify([conversationId, id, callId]);
+  const twinIn = (message) => Array.isArray(message?.agentSteps) ? message.agentSteps.find((item) => item?.call_id === callId && item.tool === "memory.remember") : null;
+  // A state the card passes through (busy, back to pending) also reaches a view reopened
+  // meanwhile, so it never offers the buttons twice or stays busy.
+  const publish = (approval) => {
+    state.outcomes.set(key, approval);
+    for (const view of [state.active, state.streams.get(conversationId)?.active]) {
+      const twin = twinIn(view?.nodes.get(id));
+      if (twin && twin !== step) twin.approval = { ...approval };
+    }
+  };
   step.approval = { ...card, status: "busy" };
+  publish(step.approval);
   redraw();
   try {
     const outcome = choice === "save" ? await saveMemoryApproval(approvalClient, card) : await skipMemoryApproval(approvalClient, card);
     step.approval = { ...card, status: outcome };
-    if (state.active === active) announce(outcome === "saved" ? "Đã lưu vào memory." : "Đã bỏ qua, không lưu vào memory.");
+    if (shown()) announce(outcome === "saved" ? "Đã lưu vào memory." : "Đã bỏ qua, không lưu vào memory.");
   } catch (error) {
     if (error?.code === "session_required") {
       step.approval = { ...card, status: "pending" };
+      publish(step.approval);
       redraw();
       return;
     }
     step.approval = failedApproval(card, error, (failure) => memoryApprovalErrorText(failure, describe));
-    if (state.active === active) announce(step.approval.message);
+    if (shown()) announce(step.approval.message);
   }
-  await saveMessages([message]).catch(() => toast("Không lưu được kết quả ghi nhớ trên thiết bị này.", "error"));
+  // While the request was in flight the owner may have deleted the message or the
+  // conversation, or reopened it and changed it there. Only the card's outcome is written,
+  // onto the message as it is now: the open view's copy, or else the device's copy, never
+  // the copy this card was drawn from. A message that no longer exists is not written back.
+  if (state.deleted.has(conversationId)) return;
+  // Live copies held in memory: the open view, and a view still streaming a later turn.
+  const views = () => [shown() ? state.active : null, state.streams.get(conversationId)?.active].filter(Boolean);
+  let live = views().map((view) => view.nodes.get(id)).find(Boolean) || null;
+  if (!live) {
+    const stored = await loadConversation(conversationId).catch(() => null);
+    // The conversation may have been opened while the device copy was read.
+    live = views().map((view) => view.nodes.get(id)).find(Boolean) || stored?.messages.find((item) => item.id === id) || null;
+  }
+  if (!live || !twinIn(live) || state.deleted.has(conversationId)) return;
+  const outcome = { ...step.approval };
+  state.outcomes.set(key, outcome);
+  // Every live copy of the message gets the outcome, so a later save from any of them keeps it.
+  for (const copy of new Set([live, ...views().map((view) => view.nodes.get(id)).filter(Boolean)])) {
+    const twin = twinIn(copy);
+    if (twin && twin !== step) twin.approval = { ...outcome };
+  }
+  await saveMessages([live]).catch(() => toast("Không lưu được kết quả ghi nhớ trên thiết bị này.", "error"));
   redraw();
+}
+
+/** Put the memory-card outcomes decided on this page onto a conversation's freshly loaded nodes. */
+function applyOutcomes(conversationId, nodes) {
+  for (const [key, outcome] of state.outcomes) {
+    const [owner, id, callId] = JSON.parse(key);
+    if (owner !== conversationId) continue;
+    const step = nodes.get(id)?.agentSteps?.find?.((item) => item?.call_id === callId && item.tool === "memory.remember");
+    if (step) step.approval = { ...outcome };
+  }
 }
 
 /** Replace an answer's text locally; returns false when the edit is refused. */
@@ -764,6 +820,7 @@ async function openConversation(id) {
     return;
   }
   const nodes = buildNodes(loaded.messages);
+  applyOutcomes(id, nodes);
   const conversation = { ...loaded.conversation };
   if (!nodes.has(conversation.currNode)) {
     const roots = [...nodes.values()].filter((message) => !message.parent);
