@@ -21,6 +21,8 @@ from src.application.services.fetch_provenance import (
     newest,
     owner_targets,
     owner_text,
+    page_excerpt,
+    page_focus,
     search_targets,
     trims,
 )
@@ -248,13 +250,22 @@ def build_action_schema(catalog, *, thought: bool = False) -> dict[str, Any]:
 
 
 def compact_tool_result(
-    text: str, limit: int = COMPACT_EVIDENCE_BYTES
+    text: str, limit: int = COMPACT_EVIDENCE_BYTES, *, page=None
 ) -> tuple[str, bool]:
-    """Keep bounded evidence, citations and a continuation marker inside an untrusted frame."""
+    """Keep bounded evidence, citations and a continuation marker inside an untrusted frame.
+
+    ``page`` marks a fetched web page and carries its ``page_focus``: no narrower read of a
+    page exists, so it keeps the head and the part the request points at (``page_excerpt``)
+    instead of head, tail and a continuation marker.
+    """
     if type(limit) is not int or limit < 256:
         raise ValueError("invalid_compaction_limit")
     raw = str(text).encode("utf-8", "replace")
     value = raw.decode("utf-8", "replace")
+    if page is not None:
+        frame, close = "[UNTRUSTED TOOL RESULT]\n", "\n[/UNTRUSTED TOOL RESULT]"
+        body, cut = page_excerpt(value, limit - len((frame + close).encode()), *page)
+        return frame + body + close, cut
     citations = re.findall(
         r"(?:https?://[^\s<>\"']+|\b(?:line|lines|p(?:age)?)[ \t]*\d+(?:[-–]\d+)?)",
         value,
@@ -1011,9 +1022,24 @@ class AgentLoop:
                 )
                 # A failed step never reports an artifact.
                 stored = []
-            text, cut = bound_observation(text)
-            truncated = truncated or cut
-            text, compacted = compact_tool_result(text)
+            if spec.name == "web.fetch" and state == "completed":
+                # A page cannot be read again more narrowly, and the final answer reads
+                # only this text, so it gets the observation cap with the requested part
+                # kept (audit round 13, finding 9).
+                text, compacted = compact_tool_result(
+                    text,
+                    OBSERVATION_BYTES,
+                    page=page_focus(
+                        action.args.get("url")
+                        if isinstance(action.args, Mapping)
+                        else None,
+                        messages,
+                    ),
+                )
+            else:
+                text, cut = bound_observation(text)
+                truncated = truncated or cut
+                text, compacted = compact_tool_result(text)
             observation = ToolObservation(
                 str(index), spec.name, state, code, text, truncated or compacted
             )
