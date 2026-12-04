@@ -471,9 +471,27 @@ def evaluate(node):
     raise ToolFailure("calc_unsupported")
 
 
+# Vietnamese thousands grouping with dots, at least two groups ("1.200.000"). A single group
+# ("1.200") is ambiguous with a decimal and is left as written.
+GROUPED_NUMBER = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{3}){2,}(?![\d.])")
+# "15% của X" / "15% of X" means 15 percent of X.
+PERCENT_OF = re.compile(r"%\s*(?:của|of)\s+", re.IGNORECASE)
+# A percent sign right after a number and not followed by an operand is a percentage;
+# "10 % 3" (followed by a number) stays the modulo operator.
+PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\w(.])")
+
+
+def user_notation(text):
+    """Rewrite everyday notation (1.200.000, 15%, 15% của X) into plain arithmetic."""
+    text = GROUPED_NUMBER.sub(lambda match: match.group(0).replace(".", ""), text)
+    text = PERCENT_OF.sub("% * ", text)
+    return PERCENT.sub(r"(\1/100)", text)
+
+
 def calculate(expression):
     """Parse and evaluate one bounded expression; every failure is a finite calc code."""
     text = expression.replace("×", "*").replace("÷", "/").replace("−", "-").strip()
+    text = user_notation(text)
     if not text or len(text) > CALC_CHARS or not text.isascii():
         raise ToolFailure("calc_invalid")
     try:
