@@ -5,6 +5,8 @@ import contextlib
 import copy
 import json
 import logging
+import re
+import unicodedata
 from collections.abc import Mapping
 
 import httpx
@@ -32,10 +34,12 @@ from src.application.services.agent_loop import (
     is_answer_prefix,
     last_executed,
     latest_owner_urls,
+    latest_user_text,
     page_key,
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
+from src.application.services.fetch_provenance import URL_TOKEN
 from src.application.services.context_inspection import inspect_context
 from src.application.services.context_reduction import HistoryPolicy
 from src.application.services.context_reduction import (
@@ -433,6 +437,48 @@ TYPED_URL_ANSWER_RULE = (
 )
 
 
+# The same step when the message does not ask to read the pages (a list of links to put in a
+# file, say): the grammar stays free and the rule only reminds (review of 63e80be).
+UNREAD_URL_SOFT_RULE = (
+    "[Host: unread URL]\n"
+    "The user's message also gives {urls}, which has not been read. If the request needs "
+    "that page's content, call web.fetch on that exact URL before creating a file or "
+    "answering; never say what a page says without having read it. "
+    "Tin nhắn của người dùng còn {urls} chưa được đọc: nếu yêu cầu cần nội dung trang đó, "
+    "hãy gọi web.fetch đúng URL ấy trước khi tạo tệp hay trả lời; không nói trang viết gì "
+    "khi chưa đọc."
+)
+
+
+# Words that ask for the content of the typed pages, and words that say not to open them.
+# Only such a message narrows the step after a fetch to the remaining typed pages; a false
+# match reads at most MAX_FETCHES owner-typed pages, a miss leaves the soft rule.
+READ_PAGES = re.compile(
+    r"(?<!\w)(?:đọc|xem|mở|truy cập|so sánh|đối chiếu|tóm tắt|tổng hợp|trích|cho biết|"
+    r"nói gì|viết gì|dựa (?:trên|vào)|lấy (?:dữ liệu|thông tin|số liệu|nội dung)|"
+    r"(?:theo|từ|trong) (?:các |hai |ba |những |cả hai )?(?:trang|link|liên kết|nguồn|bài)|"
+    r"read|open|visit|compare|contrast|summari[sz]e|summary|extract|according to|based on|"
+    r"what (?:do|does) .{0,80}say|"
+    r"(?:from|on|in|using) (?:these|the|both|those|each|all|the two) "
+    r"(?:pages|links|sites|urls|articles|sources)|"
+    r"(?:from|using|theo|từ|trên)\s+linktoken)(?!\w)",
+    re.IGNORECASE,
+)
+NO_READ = re.compile(
+    r"(?<!\w)(?:đừng|không cần|không|chớ|khỏi|don't|do not|dont|no need to|without) "
+    r"(?:phải )?(?:mở|đọc|truy cập|vào|open|read|visit|fetch|opening|reading|visiting)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def pages_requested(messages):
+    """True when the latest message asks about the content of the pages it types."""
+    text = unicodedata.normalize("NFC", latest_user_text(messages))
+    # A typed URL becomes one placeholder word, so "from <URL>" still reads as a source.
+    text = URL_TOKEN.sub(" linktoken ", text)
+    return bool(READ_PAGES.search(text)) and not NO_READ.search(text)
+
+
 # Shown when a creation step ran and only creation tools the user's message also asked for
 # remain (round 13 audit: "a Word report and an Excel file" created only the Word file).
 CREATE_NEXT_FILE_RULE = (
@@ -449,12 +495,43 @@ CREATE_NEXT_FILE_RULE = (
 )
 
 
+CLOSERS = {")": "(", "]": "[", "}": "{"}
+
+
+def typed_form(forms):
+    """The one address a typed URL most likely names among its trailing-punctuation forms.
+
+    Start from the longest form and drop trailing punctuation the way link detection does:
+    a closing bracket stays when it closes a bracket opened inside the URL
+    ("…/Mercury_(planet)"), anything else ("." "," ")" without its pair) is cut.
+    """
+    forms = set(forms)
+    form = max(forms, key=len)
+    while form and unicodedata.category(form[-1]).startswith("P"):
+        last = form[-1]
+        if last in CLOSERS and form.count(CLOSERS[last]) >= form.count(last):
+            break
+        if form[:-1] not in forms:
+            break
+        form = form[:-1]
+    return form
+
+
 def unread_urls(messages, action_history, limit=3):
-    """The exact typed http(s) URLs of the latest message that no web.fetch tried yet."""
+    """One exact address per typed http(s) page of the latest message not fetched yet.
+
+    Review of 63e80be: every trailing-punctuation form of one page used to be listed, the
+    shortest first ("…/Mercury_(planet" before "…/Mercury_(planet)"), so the narrowed
+    grammar offered a broken address and one page could fill the limit.
+    """
     history = [item for item in action_history if isinstance(item, Mapping)]
     owner = latest_owner_urls(messages)
     keys = unread_owner_urls(owner, history)
-    return sorted(url for url in owner if page_key(url) in keys)[:limit]
+    pages: dict[str, list[str]] = {}
+    for url in owner:
+        if page_key(url) in keys:
+            pages.setdefault(page_key(url), []).append(url)
+    return sorted(typed_form(forms) for forms in pages.values())[:limit]
 
 
 def fetch_only_schema(schema, urls):
@@ -630,7 +707,10 @@ def build_action_request(
     # The grammar is built from the host-owned catalog offered for this step: one call
     # variant per tool with its host-declared argument schema, plus the answer variant.
     schema = build_action_schema(catalog, thought=thought)
-    if unread_url_step(messages, catalog, action_history):
+    narrowed = unread_url_step(messages, catalog, action_history) and pages_requested(
+        messages
+    )
+    if narrowed:
         schema = fetch_only_schema(schema, unread_urls(messages, action_history))
     attachments = list(attachments)
     if len(attachments) > EVIDENCE_SLOTS:
@@ -684,10 +764,9 @@ def build_action_request(
     if unread_url_step(messages, catalog, action_history):
         # Reading the other typed page comes before computing over the first one. The URLs
         # are the owner's own typed addresses, never text from a tool result.
+        rule = UNREAD_URL_RULE if narrowed else UNREAD_URL_SOFT_RULE
         blocks.append(
-            UNREAD_URL_RULE.format(
-                urls=", ".join(unread_urls(messages, action_history))
-            )
+            rule.format(urls=", ".join(unread_urls(messages, action_history)))
         )
     elif compute_step(catalog, action_history):
         blocks.append(COMPUTE_RULE)
