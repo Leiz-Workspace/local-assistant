@@ -31,6 +31,7 @@ from src.application.services.agent_loop import (
     is_answer_prefix,
     last_executed,
     latest_owner_urls,
+    page_key,
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
@@ -396,10 +397,12 @@ CREATE_AFTER_FAILURE_URL_RULE = (
 # user's latest message names is unread (round 13 audit: two typed URLs, one page read).
 UNREAD_URL_RULE = (
     "[Host: unread URL]\n"
-    "The user's message gives another URL that has not been read yet. If the request needs "
-    "that page, call web.fetch on that exact URL now, before creating a file or answering. "
-    "Tin nhắn của người dùng còn URL chưa được đọc: nếu yêu cầu cần trang đó, hãy gọi "
-    "web.fetch đúng URL đó ngay, trước khi tạo tệp hay trả lời."
+    "The user's message gives another URL that has not been read yet: {urls}. If the "
+    "request needs that page, call web.fetch on that exact URL now, before creating a file "
+    "or answering; never answer about a page you have not read. "
+    "Tin nhắn của người dùng còn URL chưa được đọc: {urls}. Nếu yêu cầu cần trang đó, hãy "
+    "gọi web.fetch đúng URL đó ngay, trước khi tạo tệp hay trả lời; không trả lời về trang "
+    "chưa đọc."
 )
 
 
@@ -412,6 +415,19 @@ TYPED_URL_RULE = (
     "creating the file; do not web.search for that page, and never fill the file from memory. "
     "Tin nhắn của người dùng có URL: hãy đọc trang đó bằng web.fetch đúng URL ấy trước khi "
     "tạo tệp; không web.search cho trang đó, không điền tệp từ trí nhớ."
+)
+
+
+# Shown on the first step of a turn without creation tools whose latest message types a URL
+# (live 2026-12-05: "Đọc trang Https://... và cho biết diện tích" called no tool and the
+# answer still claimed to quote the page).
+TYPED_URL_ANSWER_RULE = (
+    "[Host: typed URL]\n"
+    "The user's message gives a URL. If the request is about that page's content, read it "
+    "with web.fetch on that exact URL before answering; never say what a page says without "
+    "having read it. "
+    "Tin nhắn của người dùng có URL: nếu yêu cầu hỏi về nội dung trang đó, hãy đọc nó bằng "
+    "web.fetch đúng URL ấy trước khi trả lời; không bao giờ nói trang viết gì khi chưa đọc."
 )
 
 
@@ -429,6 +445,14 @@ CREATE_NEXT_FILE_RULE = (
     "từ các kết quả ở trên; không trả lời bằng nội dung tệp dạng văn bản, không nói tệp đó "
     "đã có khi chưa có kết quả của tool."
 )
+
+
+def unread_urls(messages, action_history, limit=3):
+    """The exact typed http(s) URLs of the latest message that no web.fetch tried yet."""
+    history = [item for item in action_history if isinstance(item, Mapping)]
+    owner = latest_owner_urls(messages)
+    keys = unread_owner_urls(owner, history)
+    return sorted(url for url in owner if page_key(url) in keys)[:limit]
 
 
 def unread_url_offered(messages, catalog, action_history):
@@ -613,9 +637,18 @@ def build_action_request(
         and unread_url_offered(messages, catalog, action_history)
     ):
         blocks.append(TYPED_URL_RULE)
+    elif last_executed(action_history) is None and unread_url_offered(
+        messages, catalog, action_history
+    ):
+        blocks.append(TYPED_URL_ANSWER_RULE)
     if unread_url_step(messages, catalog, action_history):
-        # Reading the other typed page comes before computing over the first one.
-        blocks.append(UNREAD_URL_RULE)
+        # Reading the other typed page comes before computing over the first one. The URLs
+        # are the owner's own typed addresses, never text from a tool result.
+        blocks.append(
+            UNREAD_URL_RULE.format(
+                urls=", ".join(unread_urls(messages, action_history))
+            )
+        )
     elif compute_step(catalog, action_history):
         blocks.append(COMPUTE_RULE)
     if create_after_failure(catalog, action_history):

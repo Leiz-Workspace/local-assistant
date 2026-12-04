@@ -10,6 +10,7 @@ import pytest
 from apps.harness.inference import (
     ACTION_POLICY,
     CREATE_ACTION_POLICY,
+    TYPED_URL_ANSWER_RULE,
     TYPED_URL_RULE,
     build_action_request,
 )
@@ -53,6 +54,8 @@ def test_no_rule_without_creation_tools_or_without_web_fetch():
     reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
     body = request(ENGLISH, reads)
     assert ACTION_POLICY in body and TYPED_URL_RULE not in body
+    # A turn without creation tools gets the answer-turn wording instead.
+    assert TYPED_URL_ANSWER_RULE in body
     no_fetch = [item for item in entries() if item["name"] != "web.fetch"]
     assert "web.fetch" not in names(no_fetch)
     assert TYPED_URL_RULE not in request(ENGLISH, no_fetch)
@@ -75,3 +78,21 @@ def test_no_rule_once_a_step_ran_or_the_page_was_read():
 def test_a_rejected_first_step_keeps_the_rule():
     rejected = [{"tool": "web.search", "state": "rejected", "code": "repeated_action"}]
     assert TYPED_URL_RULE in request(ENGLISH, entries(), rejected)
+
+
+def test_an_answer_turn_with_a_typed_url_is_told_not_to_quote_unread_pages():
+    """Live 2026-12-05: "Đọc trang Https://..." called no tool and still quoted the page."""
+    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
+    body = request("Đọc trang Https://example.org/hanoi và cho biết diện tích", reads)
+    assert TYPED_URL_ANSWER_RULE in body and TYPED_URL_RULE not in body
+    assert body.index(ACTION_POLICY) < body.index(TYPED_URL_ANSWER_RULE)
+    # No typed URL, a step already run, or no web.fetch: no rule.
+    assert TYPED_URL_ANSWER_RULE not in request("Diện tích Hà Nội là bao nhiêu?", reads)
+    searched = [{"tool": "web.search", "state": "completed", "code": None}]
+    assert TYPED_URL_ANSWER_RULE not in request(
+        "Đọc trang https://example.org/hanoi", reads, searched
+    )
+    no_fetch = [item for item in reads if item["name"] != "web.fetch"]
+    assert TYPED_URL_ANSWER_RULE not in request(
+        "Đọc trang https://example.org/hanoi", no_fetch
+    )
