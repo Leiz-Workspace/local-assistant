@@ -231,7 +231,13 @@ def test_the_read_intent_check_stays_linear_on_a_maximal_message():
 
     from apps.harness.inference import pages_requested
 
-    for text in ("what do " * 32768, "đừng " * 52428, "theo các " * 29127):
+    for text in (
+        "what do " * 32768,
+        "đừng " * 52428,
+        "theo các " * 29127,
+        "đọc " + "giúp " * 40000,
+        "không mở cái " * 20000,
+    ):
         started = time.monotonic()
         pages_requested([{"role": "user", "content": text}])
         assert time.monotonic() - started < 2
@@ -258,3 +264,64 @@ def test_the_read_intent_of_a_message_with_several_urls(text, asked):
     from apps.harness.inference import pages_requested
 
     assert pages_requested([{"role": "user", "content": text}]) is asked
+
+
+A_URL, B_URL = "https://a.example/p", "https://b.example/q"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"So sánh giá vàng ở {A_URL} và {B_URL}, nếu không đọc được trang nào thì báo mình",
+        f"So sánh {A_URL} và {B_URL}, không mở rộng ra trang khác",
+        f"Compare {A_URL} and {B_URL} without opening any other site",
+        f"Đọc {A_URL} và {B_URL}, không cần đọc thêm trang khác",
+        f"Check {A_URL} and {B_URL} and tell me which is cheaper",
+        f"Phân tích {A_URL} và {B_URL}",
+        f"Đọc giúp mình {A_URL} và {B_URL}",
+        f"Open both pages {A_URL} {B_URL} and list the prices",
+    ],
+)
+def test_a_side_clause_never_hides_a_request_to_read_the_pages(text):
+    """Review of 7711b29: "không mở rộng", "nếu không đọc được" vetoed the read intent."""
+    from apps.harness.inference import pages_requested
+
+    assert pages_requested([{"role": "user", "content": text}]) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Tạo file Markdown tổng hợp các link: {A_URL} {B_URL}",
+        f"Make a CSV summary of these links: {A_URL} {B_URL}",
+        f"Lưu các link {A_URL} {B_URL} vào file Excel để mình mở sau",
+        f"Save {A_URL} and {B_URL} to a file I can open later",
+        f"Read {A_URL} but don't open the second link",
+        f"Đọc {A_URL}, không cần mở link thứ hai",
+    ],
+)
+def test_words_about_the_file_or_a_refused_page_never_force_a_fetch(text):
+    """Review of 7711b29: bare "mở", "summary" and "tổng hợp" read as a request to read."""
+    from apps.harness.inference import pages_requested
+
+    assert pages_requested([{"role": "user", "content": text}]) is False
+
+
+@pytest.mark.parametrize(
+    "typed, expected",
+    [
+        ("https://docs.example/3/", "https://docs.example/3/"),
+        ("https://docs.example/3/.", "https://docs.example/3/"),
+        ("https://a.example/x-", "https://a.example/x-"),
+        ("https://a.example/y_.", "https://a.example/y_"),
+        ("https://a.example/z*", "https://a.example/z*"),
+    ],
+)
+def test_a_slash_or_word_character_ending_a_url_stays_in_its_typed_form(
+    typed, expected
+):
+    """Review of 7711b29: "…/3/" was offered as "…/3", an address never typed."""
+    from apps.harness.inference import unread_urls
+
+    messages = [{"role": "user", "content": f"Đọc {A_URL} và {typed}"}]
+    assert unread_urls(messages, READ_A) == [expected]

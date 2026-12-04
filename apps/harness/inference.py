@@ -450,23 +450,55 @@ UNREAD_URL_SOFT_RULE = (
 )
 
 
-# Words that ask for the content of the typed pages, and words that say not to open them.
+# Words that ask for the content of the typed pages, and words that say not to open one.
 # Only such a message narrows the step after a fetch to the remaining typed pages; a false
-# match reads at most MAX_FETCHES owner-typed pages, a miss leaves the soft rule.
+# match reads at most MAX_FETCHES owner-typed pages, a miss leaves the soft rule. A typed
+# URL is replaced by the word "linktoken" first. Reading verbs count only next to a page
+# ("mở sau", "a file I can open later" and "file tổng hợp các link" are not reads), and a
+# refusal counts only aimed at one page, never "không mở rộng" or "nếu không đọc được"
+# (review of 7711b29).
+PAGE_WORD = (
+    r"(?:trang(?: web)?|link|liên kết|đường dẫn|nguồn|bài(?: viết)?|"
+    r"pages?|links?|sites?|websites?|urls?|articles?|sources?)"
+)
+PAGE_TARGET = (
+    r"(?:linktoken|them|both|cả hai|"
+    r"(?:(?:các|hai|ba|những|cả hai|cả|both|these|those|the|each|all(?: the)?|the two)\s+)?"
+    + PAGE_WORD
+    + ")"
+)
+READ_FILLER = (
+    r"(?:\s+(?:giúp|giùm|hộ|cho|mình|tôi|em|qua|kỹ|lại|hết|nội dung|thông tin|"
+    r"dữ liệu|số liệu|me|us|for|through|carefully|over|the content of|content of))*"
+)
 READ_PAGES = re.compile(
-    r"(?<!\w)(?:đọc|xem|mở|truy cập|so sánh|đối chiếu|tóm tắt|tổng hợp|trích|cho biết|"
-    r"nói gì|viết gì|dựa (?:trên|vào)|lấy (?:dữ liệu|thông tin|số liệu|nội dung)|"
-    r"(?:theo|từ|trong) (?:các |hai |ba |những |cả hai )?(?:trang|link|liên kết|nguồn|bài)|"
-    r"read|open|visit|compare|contrast|summari[sz]e|summary|extract|according to|based on|"
+    r"(?<!\w)(?:"
+    r"(?:đọc|xem|mở|truy cập|kiểm tra|phân tích|tóm tắt|trích|read|open|visit|check|"
+    r"review|analy[sz]e|look at|go to|summari[sz]e|extract)"
+    + READ_FILLER
+    + r"\s+"
+    + PAGE_TARGET
+    + r"|so sánh|đối chiếu|cho biết|nói gì|viết gì|dựa (?:trên|vào)|"
+    r"lấy (?:dữ liệu|thông tin|số liệu|nội dung)|"
+    r"(?:theo|từ|trong|trên) (?:các |hai |ba |những |cả hai )?(?:trang|link|liên kết|nguồn|bài)|"
+    r"compare|contrast|according to|based on|tell me which|"
     r"what (?:do|does) .{0,80}say|"
     r"(?:from|on|in|using) (?:these|the|both|those|each|all|the two) "
     r"(?:pages|links|sites|urls|articles|sources)|"
-    r"(?:from|using|theo|từ|trên)\s+linktoken)(?!\w)",
+    r"(?:from|using|theo|từ|trên)\s+linktoken"
+    r")(?!\w)",
     re.IGNORECASE,
 )
 NO_READ = re.compile(
-    r"(?<!\w)(?:đừng|không cần|không|chớ|khỏi|don't|do not|dont|no need to|without) "
-    r"(?:phải )?(?:mở|đọc|truy cập|vào|open|read|visit|fetch|opening|reading|visiting)(?!\w)",
+    r"(?<!\w)(?:đừng|không cần|không được|không|chớ|khỏi|don't|do not|dont|no need to|never)"
+    r"\s+(?:phải\s+)?"
+    r"(?:mở|đọc|truy cập|vào|xem|open|read|visit|fetch|check|load)\s+"
+    r"(?:linktoken|it|nó|cái đó|"
+    r"(?:(?:cái|the|that|this)\s+)?"
+    r"(?:trang|link|liên kết|page|site|url)\s+(?:thứ hai|thứ 2|thứ ba|thứ 3|cuối|kia|đó|này)|"
+    r"(?:the\s+)?(?:second|2nd|third|3rd|last|other) (?:one|page|link|site|url)|"
+    r"(?:that|this) (?:one|page|link|site|url))"
+    r"(?!\w)",
     re.IGNORECASE,
 )
 
@@ -496,18 +528,21 @@ CREATE_NEXT_FILE_RULE = (
 
 
 CLOSERS = {")": "(", "]": "[", "}": "{"}
+SENTENCE_END = frozenset(".,;:!?…'\"”’»›)]}>")
 
 
 def typed_form(forms):
     """The one address a typed URL most likely names among its trailing-punctuation forms.
 
-    Start from the longest form and drop trailing punctuation the way link detection does:
-    a closing bracket stays when it closes a bracket opened inside the URL
-    ("…/Mercury_(planet)"), anything else ("." "," ")" without its pair) is cut.
+    Start from the longest form and drop trailing sentence punctuation the way link
+    detection does: a closing bracket stays when it closes a bracket opened inside the URL
+    ("…/Mercury_(planet)"), "." "," ")" without its pair and the like are cut. A slash,
+    hyphen, underscore, "#", "%" or "*" is part of the address and always stays (review of
+    7711b29: "…/3/" was offered as "…/3").
     """
     forms = set(forms)
     form = max(forms, key=len)
-    while form and unicodedata.category(form[-1]).startswith("P"):
+    while form and form[-1] in SENTENCE_END:
         last = form[-1]
         if last in CLOSERS and form.count(CLOSERS[last]) >= form.count(last):
             break
