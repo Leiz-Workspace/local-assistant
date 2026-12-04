@@ -18,7 +18,11 @@ from src.application.services.web_fetch_policy import (
 )
 from src.application.services.web_fetch_tasks import finish_owned
 from src.infrastructure.public_https import REDIRECT_STATUSES, PublicHTTPSClient
-from src.infrastructure.static_web_text import TRUNCATED_MARKER, extract_static
+from src.infrastructure.static_web_text import (
+    MAX_TEXT_BYTES,
+    TRUNCATED_MARKER,
+    extract_static,
+)
 
 logger = logging.getLogger(__name__)
 TOTAL_SECONDS = 15
@@ -49,14 +53,19 @@ def fit_page(page, limit=RESULT_BYTES):
     own = len(json.dumps(page.text, ensure_ascii=False).encode())
     budget = limit - (len(encoded) - own)
 
-    def size(count):
+    def fits(count):
+        # The kept text also stays within MAX_TEXT_BYTES once the marker is added: an
+        # unclipped 131072-byte page could otherwise grow by the marker (review of 3b105a3).
         kept = text[:count].rstrip() + TRUNCATED_MARKER
-        return len(json.dumps(kept, ensure_ascii=False).encode())
+        return (
+            len(kept.encode()) <= MAX_TEXT_BYTES
+            and len(json.dumps(kept, ensure_ascii=False).encode()) <= budget
+        )
 
     low, high = 0, len(text)
     while low < high:
         middle = (low + high + 1) // 2
-        if size(middle) <= budget:
+        if fits(middle):
             low = middle
         else:
             high = middle - 1

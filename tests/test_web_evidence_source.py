@@ -218,3 +218,32 @@ def test_the_fetch_result_budget_never_grows_or_vanishes(limit):
 
     with pytest.raises(ValueError):
         BoundedWebFetcher(client=object(), result_bytes=limit)
+
+
+@pytest.mark.asyncio
+async def test_an_unclipped_page_never_grows_past_the_text_cap_when_clipped():
+    """Review of 3b105a3: removing a few escaped characters and adding the marker grew a
+    131072-byte page past MAX_TEXT_BYTES, which the evidence snapshot refuses."""
+    import json
+    from dataclasses import asdict
+    from uuid import uuid4
+
+    from src.application.ports.web_fetch import FetchedPage
+    from src.application.services.web_evidence import WebEvidenceService
+    from src.infrastructure.static_web_text import MAX_TEXT_BYTES, TRUNCATED_MARKER
+    from src.infrastructure.web_evidence_source import EVIDENCE_PAGE_BYTES
+
+    empty = FetchedPage(URL, URL, (), "text/plain", None, "", "0" * 64, "0" * 64, None)
+    frame = len(json.dumps(asdict(empty), ensure_ascii=False).encode())
+    quotes = EVIDENCE_PAGE_BYTES - frame + 1 - MAX_TEXT_BYTES
+    body = b"x" * (MAX_TEXT_BYTES - quotes) + b'"' * quotes
+    response = PublicResponse(200, (("content-type", "text/plain"),), body, "8.8.8.8")
+    clock = datetime(2026, 10, 21, tzinfo=UTC)
+    source = ObservedWebSource(
+        static_client=AuthoredStaticClient({URL: response}), utcnow=lambda: clock
+    )
+    service = WebEvidenceService(source, utcnow=lambda: clock)
+    snapshot = (await service.read(uuid4(), URL, "static", use_cache=False)).snapshot
+    assert snapshot.text.endswith(TRUNCATED_MARKER)
+    assert len(snapshot.text.encode()) <= MAX_TEXT_BYTES
+    await service.shutdown()
