@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import copy
 import json
 import logging
 from collections.abc import Mapping
@@ -393,16 +394,17 @@ CREATE_AFTER_FAILURE_URL_RULE = (
 )
 
 
-# Shown after a completed web.fetch while web.fetch is offered again because another URL the
-# user's latest message names is unread (round 13 audit: two typed URLs, one page read).
+# Shown after a completed web.fetch while another URL the user's latest message names is
+# unread (round 13 audit: two typed URLs, one page read); the step's grammar then allows only
+# web.fetch on those URLs (fetch_only_schema).
 UNREAD_URL_RULE = (
     "[Host: unread URL]\n"
-    "The user's message gives another URL that has not been read yet: {urls}. If the "
-    "request needs that page, call web.fetch on that exact URL now, before creating a file "
-    "or answering; never answer about a page you have not read. "
-    "Tin nhắn của người dùng còn URL chưa được đọc: {urls}. Nếu yêu cầu cần trang đó, hãy "
-    "gọi web.fetch đúng URL đó ngay, trước khi tạo tệp hay trả lời; không trả lời về trang "
-    "chưa đọc."
+    "The user's message names more than one page, and {urls} is still unread. Your next "
+    "action is web.fetch with that exact URL; answering or creating a file now would leave "
+    "out a page the user asked for. "
+    "Tin nhắn của người dùng nêu nhiều trang và {urls} chưa được đọc: hành động tiếp theo "
+    "là web.fetch đúng URL đó; trả lời hay tạo tệp bây giờ sẽ bỏ sót trang người dùng yêu "
+    "cầu."
 )
 
 
@@ -453,6 +455,42 @@ def unread_urls(messages, action_history, limit=3):
     owner = latest_owner_urls(messages)
     keys = unread_owner_urls(owner, history)
     return sorted(url for url in owner if page_key(url) in keys)[:limit]
+
+
+def fetch_only_schema(schema, urls):
+    """Narrow an action grammar to web.fetch on one of the owner-typed unread ``urls``.
+
+    Live 2026-12-05: with two typed URLs and the first page read, CORE answered from memory
+    for the second page although UNREAD_URL_RULE asked for it. The step right after a
+    completed web.fetch therefore reads the remaining typed pages first (at most MAX_FETCHES
+    fetches per turn); the URLs are the owner's own typed addresses, and the fetch still
+    passes the provenance and address checks.
+    """
+    if not urls:
+        return schema
+    schema = copy.deepcopy(schema)
+    action = schema["properties"]["action"]
+    kept = []
+    for variant in action["anyOf"]:
+        calls = variant.get("properties", {}).get("call", {}).get("anyOf", ())
+        fetch = [
+            call
+            for call in calls
+            if call.get("properties", {}).get("tool", {}).get("const") == "web.fetch"
+        ]
+        if fetch:
+            call = fetch[0]
+            call["properties"]["args"] = {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["url"],
+                "properties": {"url": {"enum": list(urls)}},
+            }
+            variant["properties"]["call"]["anyOf"] = [call]
+            kept.append(variant)
+    if kept:
+        action["anyOf"] = kept
+    return schema
 
 
 def unread_url_offered(messages, catalog, action_history):
@@ -592,6 +630,8 @@ def build_action_request(
     # The grammar is built from the host-owned catalog offered for this step: one call
     # variant per tool with its host-declared argument schema, plus the answer variant.
     schema = build_action_schema(catalog, thought=thought)
+    if unread_url_step(messages, catalog, action_history):
+        schema = fetch_only_schema(schema, unread_urls(messages, action_history))
     attachments = list(attachments)
     if len(attachments) > EVIDENCE_SLOTS:
         # The chat contract allows four attachments; anything more is refused, not cut.
