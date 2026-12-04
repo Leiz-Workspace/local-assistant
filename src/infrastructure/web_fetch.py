@@ -30,21 +30,24 @@ def encoded_page(page):
     return json.dumps(asdict(page), ensure_ascii=False, allow_nan=False).encode()
 
 
-def fit_page(page):
-    """Return the page and its encoded evidence within RESULT_BYTES, clipping text if needed.
+def fit_page(page, limit=RESULT_BYTES):
+    """Return the page and its encoded evidence within ``limit`` bytes, clipping text if needed.
 
     The text is already at most MAX_TEXT_BYTES, but JSON escaping (quotes, backslashes,
     control characters) can double it. Such a page used to fail the whole fetch (live
     2026-12-05: a shop page found by web.search failed with web_fetch_text_limit and the file
     was created without prices); the text is now clipped to the longest prefix that fits,
-    marked like any clipped page, and its hash covers the kept text.
+    marked like any clipped page, and its hash covers the kept text. A caller that wraps the
+    page in a larger record (web evidence) passes a smaller ``limit``.
     """
+    if type(limit) is not int or not 4096 <= limit <= RESULT_BYTES:
+        raise ValueError("invalid_result_limit")
     encoded = encoded_page(page)
-    if len(encoded) <= RESULT_BYTES:
+    if len(encoded) <= limit:
         return page, encoded
     text = page.text.removesuffix(TRUNCATED_MARKER)
     own = len(json.dumps(page.text, ensure_ascii=False).encode())
-    budget = RESULT_BYTES - (len(encoded) - own)
+    budget = limit - (len(encoded) - own)
 
     def size(count):
         kept = text[:count].rstrip() + TRUNCATED_MARKER
@@ -65,7 +68,7 @@ def fit_page(page):
         page, text=kept, text_sha256=hashlib.sha256(kept.encode()).hexdigest()
     )
     encoded = encoded_page(page)
-    if len(encoded) > RESULT_BYTES:
+    if len(encoded) > limit:
         raise WebFetchError("web_fetch_text_limit")
     logger.info("web_fetch_text_escaped_clip kept_chars=%d", len(kept))
     return page, encoded
@@ -77,9 +80,12 @@ create_task = asyncio.create_task
 class BoundedWebFetcher:
     """Retain one nonqueued fetch until owned DNS/TLS/request cleanup finishes, without API or model startup."""
 
-    def __init__(self, *, client=None):
+    def __init__(self, *, client=None, result_bytes=RESULT_BYTES):
         """Bind an inert trusted network port and finite in-memory ownership state without opening a socket."""
+        if type(result_bytes) is not int or not 4096 <= result_bytes <= RESULT_BYTES:
+            raise ValueError("invalid_result_limit")
         self.client = client if client is not None else PublicHTTPSClient()
+        self.result_bytes = result_bytes
         self.admission = asyncio.Lock()
         self.operations = set()
         self.closing = False
@@ -141,7 +147,7 @@ class BoundedWebFetcher:
                     hashlib.sha256(text.encode()).hexdigest(),
                     canonical,
                 )
-                result, encoded = fit_page(result)
+                result, encoded = fit_page(result, self.result_bytes)
                 logger.info("web_fetch_evidence_complete bytes=%d", len(encoded))
                 return result
 
