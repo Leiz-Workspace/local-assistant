@@ -679,3 +679,26 @@ def test_docx_planner_sees_stored_images_only_when_the_request_asks_for_one():
         None,
     ):
         assert not mentions_image(text), text
+
+
+@pytest.mark.parametrize(
+    "expression, value",
+    [
+        ("15% * 1200000", 180000.0),
+        ("15% của 1.200.000", 180000.0),
+        ("15% of 1200000", 180000.0),
+        ("17.5% * 2.340.000", 409500.0),
+        ("1.200.000*0.15", 180000.0),
+        ("100%", 1.0),
+        ("15%+1", 1.15),
+        # Unchanged: modulo, decimals and a single ambiguous dot group.
+        ("10 % 3", 1),
+        ("1.5*2", 3.0),
+        ("1.200*2", 2.4),
+    ],
+)
+def test_calc_understands_everyday_percent_and_grouping(expression, value):
+    """Found live: the model writes 15% and 1.200.000, which calc used to refuse."""
+    from apps.harness.chat_tools import calculate
+
+    assert calculate(expression)[1] == pytest.approx(value)
