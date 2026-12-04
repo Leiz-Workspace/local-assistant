@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import re
 import logging
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from src.application.services.fetch_provenance import (
+    fetch_target,
     fetch_url_trusted,
+    message_text,
     owner_targets,
     owner_text,
     search_targets,
@@ -347,6 +351,93 @@ CALC_AFTER: frozenset[str] = frozenset(
 )
 
 
+# States of a step that ran. A "rejected" step (a repeat, an untrusted URL) never ran.
+EXECUTED: frozenset[str] = frozenset({"completed", "failed"})
+
+# The built-in creation tools (tool_registry.CREATE_TOOLS; a test keeps them equal) and the
+# file kind each makes, as the host names it in UNMADE_NOTE.
+CREATION_KINDS: dict[str, str] = {
+    "doc.create_docx": "Word (.docx)",
+    "sheet.create_xlsx": "Excel (.xlsx)",
+    "file.create_md": "Markdown (.md)",
+    "file.create_csv": "CSV (.csv)",
+    "image.generate": "image / ảnh",
+}
+
+# At most this many web.fetch steps run in one turn. A completed fetch is followed by another
+# only while a page the owner's latest message names is still unread (round 13 audit: a
+# request naming two URLs could read only the first).
+MAX_FETCHES = 3
+
+# Added to the latest executed result the reply reads when a file kind the user's message
+# asked for (a creation tool in the turn's catalog) was never created (round 13 audit).
+UNMADE_NOTE = (
+    "[Host note: the user's message also asked for {kinds}, but no step created it on this "
+    "turn. Say plainly that it was not created; never say it exists. Người dùng còn yêu cầu "
+    "{kinds} nhưng lượt này chưa tạo; hãy nói rõ là chưa tạo, không nói là đã có.]"
+)
+
+
+def last_executed(action_history):
+    """Return the latest step that ran (completed or failed), past any rejected steps."""
+    for item in reversed(list(action_history)):
+        if isinstance(item, Mapping) and item.get("state") in EXECUTED:
+            return item
+    return None
+
+
+def source_step(action_history):
+    """Return the latest step that ran and is not a creation step: the data a file is made from."""
+    for item in reversed(list(action_history)):
+        if (
+            isinstance(item, Mapping)
+            and item.get("state") in EXECUTED
+            and item.get("tool") not in CREATION_KINDS
+        ):
+            return item
+    return None
+
+
+def page_key(target):
+    """Key one exact fetch address so the owner-text forms of one page share it.
+
+    owner_targets trusts a typed URL with its trailing punctuation cut and a bare host with
+    "www.", so those forms name the same page; only this "unread page" count uses the key,
+    never the provenance check, which stays exact.
+    """
+    value = target
+    while value and unicodedata.category(value[-1]).startswith("P"):
+        value = value[:-1]
+    return re.sub(r"^(https://)www\.", r"\1", value, flags=re.IGNORECASE)
+
+
+def latest_owner_urls(messages):
+    """Return the exact fetch addresses the owner's latest message names.
+
+    Earlier turns stay trusted for web.fetch, but only the latest request decides which
+    pages this turn still has to read.
+    """
+    if not isinstance(messages, (list, tuple)):
+        return set()
+    for item in reversed(messages):
+        if isinstance(item, Mapping) and item.get("role") == "user":
+            return owner_targets(message_text(item))
+    return set()
+
+
+def unread_owner_urls(owner_urls, action_history):
+    """Return the page keys of owner URLs that no web.fetch step has tried yet."""
+    tried = set()
+    for item in action_history:
+        if not isinstance(item, Mapping) or item.get("tool") != "web.fetch":
+            continue
+        args = item.get("args")
+        target = fetch_target(args.get("url")) if isinstance(args, Mapping) else None
+        if target is not None:
+            tried.add(page_key(target))
+    return {page_key(url) for url in owner_urls if isinstance(url, str)} - tried
+
+
 # A model-chosen web.fetch URL must be the exact address of one the owner typed or web.search
 # returned (ADR-203 §9, fetch_provenance); anything else is refused without a request.
 FETCH_URL_UNTRUSTED = (
@@ -390,7 +481,7 @@ def failure_code(error: BaseException) -> str:
     return "tool_failed"
 
 
-def next_catalog(catalog, action_history, calc_after_reads=False):
+def next_catalog(catalog, action_history, calc_after_reads=False, owner_urls=()):
     """Return the tools the next step may call after the host-recorded actions.
 
     Completed tools are never offered again. After a failed read call the same tool stays
@@ -398,9 +489,15 @@ def next_catalog(catalog, action_history, calc_after_reads=False):
     rejected); a failed effect-A call is never offered again, since it may have acted.
     Built-in tools then narrow to their follow-ups. A completed read step in CALC_AFTER
     also keeps calc, so the model can compute over what it read, and a completed or failed
-    (never a rejected) step in CREATE_AFTER keeps the catalog's built-in effect-A tools (those with a graph
-    entry) so the model can create the requested file from what it read, or without it. Tools without a graph entry (MCP, skills) keep the
-    whole remaining catalog whether they completed or failed.
+    step in CREATE_AFTER keeps the catalog's built-in effect-A tools (those with a graph
+    entry) so the model can create the requested file from what it read, or without it. A
+    creation step keeps the other built-in creation tools not yet tried: the catalog holds
+    them only because the user's message asked for that kind too. A completed web.fetch is
+    followed by web.fetch again while a page in ``owner_urls`` (the exact addresses the
+    owner's latest message names) is unread, up to MAX_FETCHES fetches. A rejected step never
+    ran and unlocks nothing: the next step offers what the step before it offered, minus the
+    tools it spent. Tools without a graph entry (MCP, skills) keep the whole remaining
+    catalog whether they completed or failed.
     """
     effects = {item["name"]: item.get("effect") for item in catalog}
     completed = {
@@ -410,8 +507,18 @@ def next_catalog(catalog, action_history, calc_after_reads=False):
     for item in action_history:
         if item.get("state") != "completed":
             failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
+    fetches = sum(
+        1
+        for item in action_history
+        if item.get("tool") == "web.fetch" and item.get("state") in EXECUTED
+    )
+    more_pages = (
+        bool(owner_urls)
+        and fetches < MAX_FETCHES
+        and bool(unread_owner_urls(owner_urls, action_history))
+    )
     # A read tool is retried at most once after a failure; an effect-A tool never is.
-    spent = completed | {
+    spent = (completed - ({"web.fetch"} if more_pages else set())) | {
         tool
         for tool, count in failures.items()
         if count > 1 or effects.get(tool) == "A"
@@ -420,6 +527,26 @@ def next_catalog(catalog, action_history, calc_after_reads=False):
     if not action_history:
         return remaining
     last = action_history[-1]
+    if last.get("state") == "rejected":
+        executed = [
+            position
+            for position, item in enumerate(action_history)
+            if item.get("state") in EXECUTED
+        ]
+        if executed:
+            # The catalog the rejected step was chosen from, minus what it spent (a second
+            # failure of a read tool), so a refused URL or repeat cannot take away the
+            # creation tools a completed or failed read had kept (round 13 audit).
+            before = {
+                item["name"]
+                for item in next_catalog(
+                    catalog,
+                    action_history[: executed[-1] + 1],
+                    calc_after_reads,
+                    owner_urls,
+                )
+            }
+            return tuple(item for item in remaining if item["name"] in before)
     tool = last.get("tool")
     if tool not in FOLLOW_UPS:
         return remaining
@@ -428,19 +555,45 @@ def next_catalog(catalog, action_history, calc_after_reads=False):
         allowed.add(tool)
     elif calc_after_reads and tool in CALC_AFTER:
         allowed.add("calc")
-    if tool in CREATE_AFTER and last.get("state") in ("completed", "failed"):
+    if tool == "web.fetch" and last.get("state") == "completed" and more_pages:
+        allowed.add("web.fetch")
+    creation = {
+        name for name, effect in effects.items() if effect == "A" and name in FOLLOW_UPS
+    }
+    if last.get("state") in EXECUTED and (tool in CREATE_AFTER or tool in creation):
         # Built-in creation tools only: an MCP or skill entry never gains a place here. A
         # failed read keeps them too (ADR-203 §19 item 8): they are in the catalog only when
         # the user's own message asks for that file, so a provider outage must not take the
         # requested file away. The decision then gets inference.CREATE_AFTER_FAILURE_RULE and
-        # the planner a host note (after_failed_read) to leave the missing data empty. A
-        # rejected step (an untrusted URL, a repeat) never ran and unlocks nothing.
-        allowed |= {
-            name
-            for name, effect in effects.items()
-            if effect == "A" and name in FOLLOW_UPS
-        }
+        # the planner a host note (after_failed_read) to leave the missing data empty.
+        allowed |= creation
     return tuple(item for item in remaining if item["name"] in allowed)
+
+
+def note_unmade(observations, action_history, requested):
+    """Name requested file kinds no step created in the latest executed result, in place.
+
+    The reply reads the executed results only (routes.agent_answer_options), so the note goes
+    after the latest one; a loop that executed nothing answers as a non-agent turn.
+    """
+    tried = {
+        item.get("tool") for item in action_history if item.get("state") in EXECUTED
+    }
+    missing = [name for name in requested if name not in tried]
+    if not missing:
+        return
+    for position in range(len(observations) - 1, -1, -1):
+        observation = observations[position]
+        if observation.state in EXECUTED:
+            note = UNMADE_NOTE.format(
+                kinds=", ".join(CREATION_KINDS[name] for name in missing)
+            )
+            observations[position] = dataclasses.replace(
+                observation, text=observation.text + "\n\n" + note
+            )
+            # Audit: tool names only.
+            logger.info("agent_creation_unmade tools=%s", ",".join(missing))
+            return
 
 
 class AgentLoop:
@@ -545,6 +698,10 @@ class AgentLoop:
         repeats = 0
         # Exact fetch addresses the owner typed; web.search hits are added as they arrive.
         trusted_urls = owner_targets(owner_text(messages))
+        # Pages the latest request names; a completed fetch may be followed by the next one.
+        owner_urls = latest_owner_urls(messages)
+        # Built-in creation tools in the turn's catalog: the kinds the user's message asks for.
+        requested: list[str] = []
         deadline = asyncio.get_running_loop().time() + self.timeout
         for index in range(self.max_steps):
             if cancel is not None and cancel.is_set():
@@ -554,13 +711,20 @@ class AgentLoop:
                 raise AgentError("agent_timeout", 504)
             catalog = self.registry.catalog()
             previous = {item["tool"] for item in action_history}
-            if index > 0:
+            if index == 0:
+                requested = [
+                    item["name"]
+                    for item in catalog
+                    if item.get("effect") == "A" and item["name"] in CREATION_KINDS
+                ]
+            else:
                 # calc follows a read only when the user's message asks to compute.
                 catalog = next_catalog(
                     catalog,
                     action_history,
                     calc_after_reads=getattr(self.registry, "calc_requested", False)
                     is True,
+                    owner_urls=owner_urls,
                 )
             offered = {item["name"] for item in catalog}
             # Audit: which host tools this step offered (names only, never arguments).
@@ -602,6 +766,7 @@ class AgentLoop:
                     self.memory_fallback(offered, previous, index) if answered else None
                 )
                 if fallback is None:
+                    note_unmade(observations, action_history, requested)
                     return AgentResult(
                         "",
                         steps,
@@ -616,6 +781,7 @@ class AgentLoop:
                 fallback = self.memory_fallback(offered, previous, index)
                 if fallback is None:
                     logger.info("agent_action_answer step=%d", index)
+                    note_unmade(observations, action_history, requested)
                     return AgentResult(action.text, steps, observations, artifacts)
                 action = fallback
             logger.info("agent_action_call step=%d tool=%s", index, action.tool)
@@ -757,11 +923,13 @@ class AgentLoop:
                     },
                 )
             if spec.effect == "A" and hasattr(self.registry, "after_failed_read"):
-                # Tell a creation tool when the read it follows failed (ADR-203 §19 item 8).
+                # Tell a creation tool when the read it follows failed (ADR-203 §19 item 8),
+                # past a rejected retry and past an earlier creation step of the same turn.
+                source = source_step(action_history)
                 self.registry.after_failed_read = bool(
-                    action_history
-                    and action_history[-1].get("state") == "failed"
-                    and action_history[-1].get("tool") in CREATE_AFTER
+                    source is not None
+                    and source.get("state") == "failed"
+                    and source.get("tool") in CREATE_AFTER
                 )
             try:
                 result = await asyncio.wait_for(

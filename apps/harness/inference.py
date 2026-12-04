@@ -28,6 +28,9 @@ from src.application.services.agent_loop import (
     CREATE_AFTER,
     build_action_schema,
     is_answer_prefix,
+    last_executed,
+    latest_owner_urls,
+    unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
 from src.application.services.context_inspection import inspect_context
@@ -339,10 +342,13 @@ COMPUTE_RULE = (
 
 
 def compute_step(catalog, action_history):
-    """True when this step offers calc right after a completed read (a computing request)."""
-    if not action_history:
+    """True when this step offers calc right after a completed read (a computing request).
+
+    A rejected step after the read never ran, so the read is still the last executed step.
+    """
+    last = last_executed(action_history)
+    if last is None:
         return False
-    last = action_history[-1]
     offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
     return (
         "calc" in offered
@@ -369,11 +375,86 @@ CREATE_AFTER_FAILURE_RULE = (
 )
 
 
-def create_after_failure(catalog, action_history):
-    """True when this step offers a creation tool right after a failed read step."""
-    if not action_history:
+# Replaces CREATE_AFTER_FAILURE_RULE while web.fetch is offered and a URL the user's latest
+# message names was not tried yet (round 13 audit: a failed web.search was followed by an
+# order to create the file with every figure empty although the typed page was reachable).
+CREATE_AFTER_FAILURE_URL_RULE = (
+    "[Host: read failed]\n"
+    "The last read step failed, so its data is missing, but the user's message gives a URL "
+    "that has not been read yet and web.fetch is offered. Call web.fetch on that exact URL "
+    "now, before creating the file. Never write prices, figures or facts from memory, and "
+    "never answer with the file's content as text instead of creating it. "
+    "Bước đọc vừa rồi thất bại nên thiếu dữ liệu, nhưng tin nhắn của người dùng có URL chưa "
+    "được đọc và web.fetch đang được cung cấp: hãy gọi web.fetch đúng URL đó ngay, trước khi "
+    "tạo tệp; không tự điền giá, số liệu hay dữ kiện từ trí nhớ, không trả lời bằng nội dung "
+    "tệp dạng văn bản thay cho việc tạo tệp."
+)
+
+
+# Shown after a completed web.fetch while web.fetch is offered again because another URL the
+# user's latest message names is unread (round 13 audit: two typed URLs, one page read).
+UNREAD_URL_RULE = (
+    "[Host: unread URL]\n"
+    "The user's message gives another URL that has not been read yet. If the request needs "
+    "that page, call web.fetch on that exact URL now, before creating a file or answering. "
+    "Tin nhắn của người dùng còn URL chưa được đọc: nếu yêu cầu cần trang đó, hãy gọi "
+    "web.fetch đúng URL đó ngay, trước khi tạo tệp hay trả lời."
+)
+
+
+# Shown when a creation step ran and only creation tools the user's message also asked for
+# remain (round 13 audit: "a Word report and an Excel file" created only the Word file).
+CREATE_NEXT_FILE_RULE = (
+    "[Host: another file requested]\n"
+    "The user's message asks for more than one file, and the create tool for a file not "
+    "made yet is still offered. Call it now with the user's request for that file and every "
+    "fact, figure and source URL it needs from the observations above; never answer with "
+    "the file's content as text instead of creating it, and never say that file exists "
+    "before its tool result. "
+    "Người dùng yêu cầu nhiều tệp và tool tạo tệp còn lại vẫn được cung cấp: hãy gọi nó ngay "
+    "với yêu cầu của người dùng cho tệp đó cùng mọi dữ kiện, số liệu và URL nguồn cần thiết "
+    "từ các kết quả ở trên; không trả lời bằng nội dung tệp dạng văn bản, không nói tệp đó "
+    "đã có khi chưa có kết quả của tool."
+)
+
+
+def unread_url_offered(messages, catalog, action_history):
+    """True when web.fetch is offered and a URL the user's latest message names is untried."""
+    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    if "web.fetch" not in offered:
         return False
-    last = action_history[-1]
+    history = [item for item in action_history if isinstance(item, Mapping)]
+    return bool(unread_owner_urls(latest_owner_urls(messages), history))
+
+
+def unread_url_step(messages, catalog, action_history):
+    """True right after a completed web.fetch while another typed URL is offered and unread."""
+    last = last_executed(action_history)
+    return (
+        last is not None
+        and last.get("tool") == "web.fetch"
+        and last.get("state") == "completed"
+        and unread_url_offered(messages, catalog, action_history)
+    )
+
+
+def create_next_file(catalog, action_history):
+    """True when a creation step ran and every tool still offered creates another file."""
+    last = last_executed(action_history)
+    if last is None or not catalog:
+        return False
+    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    return offered <= CREATE_TOOL_NAMES and last.get("tool") in CREATE_TOOL_NAMES
+
+
+def create_after_failure(catalog, action_history):
+    """True when this step offers a creation tool right after a failed read step.
+
+    A rejected retry after the failed read never ran, so it does not hide the failure.
+    """
+    last = last_executed(action_history)
+    if last is None:
+        return False
     offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
     return (
         bool(offered & CREATE_TOOL_NAMES)
@@ -399,10 +480,13 @@ CREATE_AFTER_READS_RULE = (
 
 
 def create_after_reads(catalog, action_history):
-    """True when a read step just completed and every tool still offered creates a file."""
-    if not action_history or not catalog:
+    """True when a read step just completed and every tool still offered creates a file.
+
+    A rejected step after the read (an untrusted URL, a repeat) never ran and is skipped.
+    """
+    last = last_executed(action_history)
+    if last is None or not catalog:
         return False
-    last = action_history[-1]
     offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
     return (
         offered <= CREATE_TOOL_NAMES
@@ -507,12 +591,21 @@ def build_action_request(
     blocks.append(CREATE_ACTION_POLICY if creating else ACTION_POLICY)
     if recency:
         blocks.append(RECENCY_RULE)
-    if compute_step(catalog, action_history):
+    if unread_url_step(messages, catalog, action_history):
+        # Reading the other typed page comes before computing over the first one.
+        blocks.append(UNREAD_URL_RULE)
+    elif compute_step(catalog, action_history):
         blocks.append(COMPUTE_RULE)
     if create_after_failure(catalog, action_history):
-        blocks.append(CREATE_AFTER_FAILURE_RULE)
+        blocks.append(
+            CREATE_AFTER_FAILURE_URL_RULE
+            if unread_url_offered(messages, catalog, action_history)
+            else CREATE_AFTER_FAILURE_RULE
+        )
     if create_after_reads(catalog, action_history):
         blocks.append(CREATE_AFTER_READS_RULE)
+    if create_next_file(catalog, action_history):
+        blocks.append(CREATE_NEXT_FILE_RULE)
     if thought:
         blocks.append(THOUGHT_RULE)
     if catalog:
