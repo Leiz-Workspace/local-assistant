@@ -337,3 +337,128 @@ def test_sheets_past_the_preview_limit_keep_a_short_size_line():
         sizes[PREVIEW_SHEETS]
         == f"- S{PREVIEW_SHEETS}: 2 dòng × 3 cột, 0 công thức, 0 biểu đồ"
     )
+
+
+def document(kind, blocks):
+    return validate_plan(kind, {"title": "So sánh điện thoại", "blocks": blocks})
+
+
+def phone_table(header=True):
+    titles = ["Tên mẫu", "Giá tham khảo (VNĐ)", "Điểm nổi bật", "Nguồn"]
+    rows = [["iPhone 16", "", "Chip A18", ""], ["Galaxy S25", " ", "Camera", ""]]
+    if header:
+        return {"type": "table", "header": titles, "rows": rows}
+    return {"type": "table", "rows": [titles, *rows]}
+
+
+def test_a_word_or_markdown_table_shows_its_titles_and_empty_columns():
+    """Audit r13 #7: "Tạo file Word so sánh giá 5 mẫu điện thoại" summarized as a bare count.
+
+    The reply then had to invent the columns and could describe prices the file left empty.
+    """
+    blocks = [
+        {"type": "paragraph", "text": "Bảng so sánh 5 mẫu điện thoại."},
+        phone_table(),
+    ]
+    for kind in ("docx", "md"):
+        lines, stats = describe_plan(kind, document(kind, blocks))
+        assert lines[1:] == [
+            "Bảng:",
+            "- Bảng 1: 3 dòng × 4 cột (cột A–D), dòng 1 là tiêu đề cột, dòng 2–3 là 2 "
+            "dòng nội dung",
+            "  Dòng 1, tiêu đề cột (bảng rộng 4 cột): A: Tên mẫu | "
+            "B: Giá tham khảo (VNĐ) | C: Điểm nổi bật | D: Nguồn",
+            "  Cột chưa có dữ liệu: B: Giá tham khảo (VNĐ) | D: Nguồn",
+            "  Dòng 2: iPhone 16 | (trống) | Chip A18 | (trống)",
+            "  Dòng 3: Galaxy S25 | (trống) | Camera | (trống)",
+        ]
+        assert stats == {"blocks": 2, "tables": 1, "images": 0}
+
+
+def test_a_table_without_titles_is_shown_as_the_file_renders_it():
+    """Audit r13 #7: Word keeps a title-less table plain; Markdown makes row 1 the title row."""
+    blocks = [phone_table(header=False)]
+    word = describe_plan("docx", document("docx", blocks))[0]
+    assert "- Bảng 1: 3 dòng × 4 cột (cột A–D)" in word
+    assert (
+        "  Dòng 1 (bảng rộng 4 cột): Tên mẫu | Giá tham khảo (VNĐ) | Điểm nổi bật | Nguồn"
+        in word
+    )
+    assert not any("Cột chưa có dữ liệu" in line for line in word)
+    markdown = describe_plan("md", document("md", blocks))[0]
+    assert (
+        "- Bảng 1: 3 dòng × 4 cột (cột A–D), dòng 1 là tiêu đề cột, dòng 2–3 là 2 "
+        "dòng nội dung" in markdown
+    )
+    assert "  Cột chưa có dữ liệu: B: Giá tham khảo (VNĐ) | D: Nguồn" in markdown
+    titles_only = [{"type": "table", "header": ["Tên"], "rows": []}]
+    assert describe_plan("docx", document("docx", titles_only))[0][1:] == [
+        "Bảng:",
+        "- Bảng 1: 1 dòng × 1 cột, dòng 1 là tiêu đề cột",
+        "  Dòng 1, tiêu đề cột (bảng rộng 1 cột): A: Tên",
+    ]
+
+
+def test_a_plan_without_tables_adds_no_table_section():
+    blocks = [
+        {"type": "heading", "level": 1, "text": "Mở đầu"},
+        {"type": "paragraph", "text": "x"},
+    ]
+    for kind in ("docx", "md"):
+        lines = describe_plan(kind, document(kind, blocks))[0]
+        assert "Bảng:" not in lines and not any("Dòng 1" in line for line in lines)
+
+
+def test_only_the_first_tables_are_previewed_within_one_byte_budget():
+    """Audit r13 #7: many dense tables stay under the observation compaction limit."""
+    cell = "中文词汇表" * 9
+    dense = {"type": "table", "header": [cell] * 10, "rows": [[cell] * 10] * 8}
+    extra = 3
+    lines = describe_plan("docx", document("docx", [dense] * (PREVIEW_SHEETS + extra)))[
+        0
+    ]
+    sizes = [line for line in lines if line.startswith("- Bảng ")]
+    assert [line.split(":")[0] for line in sizes] == [
+        f"- Bảng {n}" for n in range(1, PREVIEW_SHEETS + 1)
+    ]
+    assert lines[-1] == f"- … (+{extra} bảng nữa, không xem trước)"
+    preview = [line for line in lines if line.startswith("  ")]
+    assert sum(len(line.encode()) + 1 for line in preview) <= PREVIEW_BYTES + 200
+    assert sum("được lược" in line for line in preview) == 1
+    assert len("\n".join(lines).encode()) < 8192 - 1024
+    small = describe_plan("md", document("md", [phone_table()] * PREVIEW_SHEETS))[0]
+    assert not any("bảng nữa" in line for line in small)
+    assert sum(line.startswith("  Dòng 1, tiêu đề cột") for line in small) == (
+        PREVIEW_SHEETS
+    )
+
+
+def test_code_blocks_are_counted_and_a_markdown_rule_is_not_a_page_break():
+    """Audit r13 #8: an install guide's three command examples vanished from the summary.
+
+    The breakdown added up to 5 of 8 blocks, and Markdown's "---" was called a page break.
+    """
+    blocks = [
+        {"type": "heading", "level": 1, "text": "Cài đặt"},
+        {"type": "paragraph", "text": "Chạy lệnh sau."},
+        {"type": "code", "language": "bash", "text": "pip install x"},
+        {"type": "paragraph", "text": "Rồi chạy."},
+        {"type": "code", "language": "bash", "text": "x --run"},
+        {"type": "page_break"},
+        {"type": "heading", "level": 1, "text": "Ví dụ"},
+        {"type": "code", "language": "python", "text": "import x"},
+    ]
+    word = describe_plan("docx", document("docx", blocks))[0][0]
+    assert word == (
+        "Nội dung: 8 khối (2 đề mục, 2 đoạn, 0 danh sách, 0 bảng, 3 khối mã, 0 ảnh, "
+        "1 ngắt trang)."
+    )
+    markdown = describe_plan("md", document("md", blocks))[0][0]
+    assert markdown == (
+        "Nội dung: 8 khối (2 đề mục, 2 đoạn, 0 danh sách, 0 bảng, 3 khối mã, 0 ảnh, "
+        "1 đường kẻ ngang)."
+    )
+    breakdown = word.split("(", 1)[1].split(", ")
+    assert sum(int(part.split()[0]) for part in breakdown) == 8
+    short = describe_plan("md", document("md", blocks[:2]))[0][0]
+    assert short.endswith("0 bảng, 0 khối mã, 0 ảnh, 0 đường kẻ ngang).")
