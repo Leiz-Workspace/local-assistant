@@ -836,3 +836,22 @@ def test_convert_pairs_are_a_closed_list():
         assert (
             code_of(contract.convert_pair, source, target) == "convert_pair_unsupported"
         )
+
+
+def test_a_refusal_names_the_check_that_refused_without_plan_text():
+    """Operators see which contract check refused a plan, never the plan's own text."""
+    from src.application.services.office_plan_contract import (
+        OfficePlanError,
+        validate_plan,
+    )
+
+    secret = "Secret cell text 12345"
+    try:
+        validate_plan("xlsx", {"title": secret, "sheets": "not a list"})
+    except OfficePlanError as error:
+        assert error.code == "plan_invalid"
+        name, _, line = error.check.partition(":")
+        assert name and line.isdigit()
+        assert secret not in error.check and secret not in str(error)
+    else:
+        raise AssertionError("plan accepted")
