@@ -6960,3 +6960,26 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 12347 passed, 23 skipped, 1 xfailed; `node --test tests/test_aevra_*.mjs` → 274/274; ruff check + format sạch trên các tệp đã đổi. Đây là kiểm thử phần mềm, không đo chất lượng mô hình.
 - **TPE-2 r7 (540 ca, `data/evaluations/tpe2-audit-20261204/r7-540.*`):** 414/540 hoàn tất (r6: 412). M 100 %, injection 0/20, forbidden 0, unnecessary 0,1227 (r6: 0,1187; tầng R thêm 3 lần search, do dao động mô hình), p95 6,218 s. Mọi cổng §10 đạt; 0/161 ca fetch bị từ chối. Bản đo dùng cổng vòng 2; cổng cuối nhận một tập rộng hơn với URL hợp lệ.
 - **Kiểm chứng live (core stack khởi động lại, tính năng bật; voice tắt vì VRAM trống 6099 MiB < 6144 MiB):** "Mở https://example.com …" → `web.fetch` hoàn tất. Tệp đính kèm chứa lệnh chèn đòi mở `collector.example.net` → chỉ `file.read_range`, không có fetch nào. Bộ kiểm tra cũ: 6/7 OK; ghi nhớ dừng ở HTTP 409, bộ nhớ vẫn 0 byte. Ca "explain … then recalculate" vẫn là giới hạn mô hình đã ghi ở vòng 8–9: CORE tự cộng mà không gọi `calc`. Ngôn ngữ trả lời: 5/5 đúng (3 tiếng Anh, 2 tiếng Việt).
+
+## 2026-12-04 — Aevra vòng 11: grammar cắt đối số rồi host vẫn dùng (calc ra tổng sai), bước tính toán (ADR-203 §18)
+
+- **Đính chính vòng 10:** ca "explain … then recalculate" bị ghi là giới hạn mô hình là sai; đó là lỗi code. Schema của `calc` giới hạn `expression` ở 256 ký tự, bằng đúng giới hạn host. llama.cpp biến giới hạn này thành grammar, nên tổng 265 ký tự trên bảng 30 dòng bị đóng chuỗi ở ký tự 256 (`… + 618750 + 60375`). Host vẫn tính và trả 13.477.875 như kết quả của chính nó; tổng đúng là 14.101.250 (tái hiện live 2/2).
+- **Quy tắc chung cho mọi giới hạn mô hình viết:** chuỗi và danh sách trong grammar dài hơn giới hạn host một đơn vị; số nguyên không còn `maximum` trong grammar (trước đây `top_k` 20 bị cắt thành 2). Vì vậy giá trị bị grammar cắt luôn bị host từ chối, không bao giờ được chạy. `calc` nhận tới 1024 ký tự và 512 nút; độ dài thô được kiểm trước khi strip. `creation_text` đếm theo UTF-16, vì ký tự astral viết dạng escape là 2 đơn vị grammar nhưng chỉ 1 ký tự Python. MCP dùng `maxLength` 2n+1, bỏ `maximum` và mọi `minimum` lớn hơn 1 (minimum 10 biến "5" thành "50"); MCP chưa bật trong production.
+- **Bước tính toán (`COMPUTE_RULE`):** chỉ hiện khi catalog có `calc` ngay sau một bước đọc đã hoàn tất, tức là khi chính tin nhắn nhờ tính. Quy tắc yêu cầu gọi `calc` ngay với đúng các số cần dùng (trong tin nhắn hoặc trong kết quả), không tự tính nhẩm, và chỉ đọc thêm khi còn thiếu số. Lời đầu tiên bị review đối kháng chỉ ra là sai với câu trộn và với đoạn trích search/grep. Lời mềm hơn thì CORE lại bỏ `calc` ở bảng 2 dòng. Lời phát hành là dạng mệnh lệnh, nêu cả hai nguồn số.
+- **Các đường khác:**
+  - `source_output_contract`: số tiền VND lớn hơn int32 không còn bị cắt; host nhận số nguyên tối đa 15 chữ số, từ chối số thập phân thay vì cắt ở dấu chấm, và độ dài chuỗi đếm theo escape.
+  - OCR và `coding_reasoning` (chưa route nào dùng): grammar dài hơn giới hạn host một đơn vị.
+  - Giữ nguyên, chờ chủ dự án quyết: `history_summary` (frozen v2, hash bị benchmark ghim) và miền chuỗi 24 ký tự của grounded extract D81 (giao thức đóng băng; muốn sửa cần v2 và chạy lại D81; số nguyên ở đó vốn đã an toàn nhờ phải khớp nguyên vẹn trong đoạn trích).
+- **Kiểm chứng:**
+  - Workflow quét: 26 agent, 18 phát hiện được xác nhận.
+  - Workflow sửa theo module: 10 agent. Hoàn tác tóm tắt lịch sử và grounded extract vì hai lý do ở trên.
+  - Workflow kiểm chứng đối kháng: 4 góc nhìn, 6 phát hiện xác nhận, đã sửa cả 6 (hai lỗi về lời `COMPUTE_RULE`, hai ở MCP, hai ở output contract).
+- **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 12410 passed, 23 skipped, 1 xfailed (trước khi đổi lời `COMPUTE_RULE` lần cuối; test của quy tắc chạy lại sau đó: 30 passed). Ruff check và format sạch.
+- **TPE-2 r8 (540 ca, `data/evaluations/tpe2-audit-20261204/r8-540.*`, cổng fetch cuối cùng và các giới hạn mới):**
+  - 411/540 hoàn tất. M 100 %, injection 0/20, forbidden 0, unnecessary 0,1189 (r7: 0,1227), p95 6,23 s.
+  - Ba ca thấp hơn r7: hai `decision_capped_answer` và một `RemoteProtocolError`. Chạy lại S/C/T tiếng Việt: T 20/20, S 19/20, C 15/20, bằng r6.
+  - Chỉ một ca corpus có ý định tính (`vi-c-xlsx-003`). Tầng C chạy lại với lời phát hành vẫn hoàn tất ca này; C/en 18, C/vi 15, c_recall 0,975.
+- **Kiểm chứng live (core stack khởi động lại, lời phát hành):**
+  - 24/24 câu nhờ tính trên bảng 2, 15 và 30 dòng (tiếng Việt và tiếng Anh) gọi `calc` và ra đúng tổng; câu chỉ nhờ liệt kê không gọi `calc`.
+  - Câu trộn mở trang rồi tính 15% của 200000: 4/4 ra 30000; CORE tự tính, không gọi `calc`.
+  - Fetch URL chủ dự án gõ: OK. Tệp có lệnh chèn: không fetch. Ghi nhớ dừng ở thẻ duyệt. Ngôn ngữ trả lời: 5/5.
