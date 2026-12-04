@@ -338,7 +338,11 @@ def page_excerpt(
     ratio = len(raw) / len(text)
     span = int(window / ratio)
     shown = max(len(split), len(head) - int(MIN_SHOWN / ratio))
-    inside = best_window(found, len(split), shown, span, len(head))
+    # Words alone are a weak signal: a section of the plain head that holds them as well
+    # keeps the head (live 2026-12-05: the request's words picked a later pinnacle-height
+    # table over the main table near the top). A fragment names its section, so a mention
+    # inside the kept start (a table of contents) does not count against it.
+    inside = best_window(found, len(split) if phrases else 0, shown, span, len(head))
     outside = best_window(found, shown, len(text), span, len(text))
     if outside[1] is None or outside[0] < MIN_SCORE or outside[0] <= inside[0]:
         return head + PAGE_END, True
