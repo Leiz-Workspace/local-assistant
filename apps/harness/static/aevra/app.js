@@ -1,13 +1,13 @@
 import { agentStepView, mergeAgentStep, normalizeAgentEvent, settleAgentSteps } from "./agent.js";
 import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
-import { classifyOmitted, requestAttachment } from "./limits.js";
+import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
 import { deleteConversation, deleteMessages, exportConversations, listConversations, loadConversation, newId, profileLock, saveConversation, saveMessages, validProfile } from "./store.js";
-import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, waitingText } from "./tools.js";
+import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
@@ -425,7 +425,7 @@ function settleTools(assistant) {
   delete assistant.waiting;
   if (Array.isArray(assistant.agentSteps)) assistant.agentSteps = settleAgentSteps(assistant.agentSteps, { stopped: assistant.status === "stopped", code: assistant.error });
   if (!Array.isArray(assistant.tools)) return;
-  assistant.tools = assistant.tools.map((record) => (record.state === "running" ? { ...record, state: "failed", code: assistant.status === "stopped" ? "tool_cancelled" : record.code || "tool_failed" } : record));
+  assistant.tools = settleToolRecords(assistant.tools, { stopped: assistant.status === "stopped", code: assistant.error });
 }
 
 async function persistAfterStream(active, assistant) {
@@ -512,10 +512,14 @@ async function generate(active, assistantId) {
       setCoreReady(true);
       if (state.active === active) announce(`Aevra trả lời: ${plain(assistant.content)}`);
       // Duplicates whose first copy was included reached the model once; the rest were left out.
-      // A tool turn's result is evidence slot 0; the server fails the turn rather than drop it.
-      const { omitted, duplicates } = classifyOmitted(assistant.context, attachments, { toolSlot: Boolean(assistant.tools?.length) });
+      // A tool or agent turn's latest result is evidence slot 0; the server fails the turn rather
+      // than drop it, and an agent turn's older results follow the attachments.
+      const { omitted, duplicates } = classifyOmitted(assistant.context, attachments, evidenceLayout(assistant));
       if (omitted) assistant.omitted = omitted;
       if (duplicates) assistant.duplicates = duplicates;
+      // ADR-203 §15: the agent's next decision was cut inside a tool call (or before it could be
+      // read), so that step did not run; the answer uses the steps shown, if any.
+      if (assistant.context?.agent_decision === "incomplete") assistant.undecided = true;
     } else {
       assistant.status = "error";
       assistant.error = "empty_answer";

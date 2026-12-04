@@ -1,6 +1,7 @@
 /** Workspace panels: context archives, memory, skills, runs/jobs and capabilities. */
 import { API, ApiError, api, describe, post, remove, request } from "../api.js";
 import { serviceReason, serviceRows } from "../capabilities.js";
+import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
@@ -329,9 +330,16 @@ async function toggleDetail(root, id, loader) {
   }
 }
 
-async function act(promise, refresh) {
+/** Run one panel action, then refresh; `refreshOnError` also refreshes after a refusal (a stale list). */
+async function act(promise, refresh, { refreshOnError = false } = {}) {
   try {
     await promise;
+  } catch (error) {
+    if (error.code === "session_required") return;
+    toast(panelErrorText(error, describe), "error");
+    if (!refreshOnError) return;
+  }
+  try {
     await refresh();
   } catch (error) {
     if (error.code !== "session_required") toast(describe(error), "error");
@@ -355,7 +363,7 @@ export async function handlePanelAction(button, root, { openSettings }) {
         decision: button.dataset.decision,
         scope_digest: button.dataset.digest,
         review_nonce: button.dataset.nonce,
-      }), () => renderPanel("approvals", root));
+      }), () => renderPanel("approvals", root), { refreshOnError: true });
     }
     case "reload": return renderPanel(active, root);
     case "open-settings": return openSettings();
@@ -400,9 +408,9 @@ export async function handlePanelAction(button, root, { openSettings }) {
     case "run-remove":
       return confirmThen("Xóa run", "Xóa run và kết quả của nó? Không thể hoàn tác.", "Xóa", () => act(remove(`/runs/${encodeURIComponent(id)}`), () => refreshRuns(root)));
     case "generation-cancel":
-      return act(post(`/generations/${encodeURIComponent(id)}/cancel`), () => refreshRuns(root));
+      return act(post(`/generations/${encodeURIComponent(id)}/cancel`), () => refreshRuns(root), { refreshOnError: true });
     case "generation-remove":
-      return confirmThen("Xóa generation", "Xóa generation và artifact? Không thể hoàn tác.", "Xóa", () => act(remove(`/generations/${encodeURIComponent(id)}`), () => refreshRuns(root)));
+      return confirmThen("Xóa generation", "Xóa generation và artifact? Không thể hoàn tác.", "Xóa", () => act(remove(`/generations/${encodeURIComponent(id)}`), () => refreshRuns(root), { refreshOnError: true }));
     default:
       return undefined;
   }

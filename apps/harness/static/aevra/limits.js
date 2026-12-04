@@ -52,15 +52,33 @@ export function parsePasteThreshold(raw, current) {
   return Math.min(MAX_PASTE_THRESHOLD, Number(text));
 }
 
+// Agent step states whose result the server sends to the final answer (ANSWER_STATES in routes.py).
+const AGENT_RESULT_STATES = new Set(["completed", "failed"]);
+
+/**
+ * The evidence layout of an answered turn, for classifyOmitted. An explicit /tool turn sends
+ * [tool result, attachments...]; an agent turn that executed a completed or failed step sends
+ * [latest result, attachments..., older results...]; any other turn sends the attachments only.
+ */
+export function evidenceLayout(message) {
+  if (Array.isArray(message?.tools) && message.tools.length) return { toolSlot: true };
+  const steps = Array.isArray(message?.agentSteps) ? message.agentSteps : [];
+  if (steps.some((step) => AGENT_RESULT_STATES.has(step?.state))) return { toolSlot: true, olderResults: true };
+  return {};
+}
+
 /**
  * Split the server's omitted attachments into ones the model never saw and duplicates whose identical
- * earlier copy was included. Evidence indices follow the request's evidence order: on a /tool turn the
- * tool result takes slot 0 (`toolSlot`), so attachment i is evidence i + 1 and slot 0 is not an attachment.
+ * earlier copy was included. Evidence indices follow the request's evidence order: on a /tool or agent
+ * turn the latest tool result takes slot 0 (`toolSlot`), so attachment i is evidence i + 1 and slot 0 is
+ * not an attachment. On an agent turn older results follow the attachments (`olderResults`), so indices
+ * past the attachments are tool results and never counted as attachments.
  */
-export function classifyOmitted(context, attachments, { toolSlot = false } = {}) {
+export function classifyOmitted(context, attachments, { toolSlot = false, olderResults = false } = {}) {
   const offset = toolSlot ? 1 : 0;
+  const end = olderResults ? offset + attachments.length : Infinity;
   const omittedEvidence = (Array.isArray(context?.omitted_evidence) ? context.omitted_evidence : [])
-    .filter((entry) => !(Number.isInteger(entry?.index) && entry.index < offset));
+    .filter((entry) => !(Number.isInteger(entry?.index) && (entry.index < offset || entry.index >= end)));
   const included = new Set(Array.isArray(context?.included_evidence) ? context.included_evidence : []);
   let duplicates = 0;
   for (const entry of omittedEvidence) {

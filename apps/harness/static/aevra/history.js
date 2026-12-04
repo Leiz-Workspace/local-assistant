@@ -44,3 +44,23 @@ export function buildRequest(path, system, maxBytes) {
     droppedPairs: Math.ceil((turns.length - bounded.length) / 2),
   };
 }
+
+/**
+ * A conversation-search key: NFD with combining marks dropped, đ as d, lower case, spaces collapsed.
+ * Titles pasted as NFD and queries typed without diacritics ("hoa don" for "Hóa đơn") then match.
+ */
+export function searchKey(text) {
+  return String(text ?? "")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Whether a conversation title matches a search query, ignoring diacritics and Unicode form. */
+export function titleMatches(title, query) {
+  const key = searchKey(query);
+  return !key || searchKey(title).includes(key);
+}

@@ -228,7 +228,11 @@ def parser():
     speak.add_argument("--play", action="store_true")
     speak.add_argument("--release", action="store_true")
     attach = sub.add_parser("attach")
-    attach.add_argument("file", type=Path, help="PDF or PNG/JPG/WEBP image")
+    attach.add_argument(
+        "file",
+        type=Path,
+        help="PDF, PNG/JPG/WEBP image, DOCX/XLSX/PPTX, Markdown or CSV file",
+    )
     attach.add_argument("-o", "--output", type=Path)
     assets = sub.add_parser(
         "assets", help="list, show or download stored artifacts"
@@ -415,7 +419,7 @@ def voice_command(client, args, *, stdin=None):
 
 
 def attach_command(client, args):
-    """Extract one PDF or image through the server and print or save the text."""
+    """Extract one PDF, image, Office, Markdown or CSV file through the server and print or save the text."""
     from apps.cli.attachments import document_notes, extract_document
     from apps.cli.voice import write_exclusive
 
@@ -513,6 +517,36 @@ def tool_command(client, args):
         error.output = result
         raise error
     return result
+
+
+# Vietnamese text for the codes an interactive chat turn most often fails with.
+CHAT_FAILURES = {
+    "server_unavailable": "Không kết nối được máy chủ Aevra.",
+    "invalid_server_response": "Máy chủ trả lời không hợp lệ.",
+    "inference_busy": "Model đang bận trả lời yêu cầu khác.",
+    "stream_timeout": "Model trả lời quá lâu nên lượt này đã dừng.",
+    "agent_timeout": "Lượt này chạy quá thời gian cho phép.",
+    "context_overflow": "Hội thoại quá dài so với cửa sổ ngữ cảnh của model.",
+    "empty_message": "Tin nhắn trống.",
+}
+
+
+# Failures that say nothing about the attached files: the same files may succeed next turn.
+# Any other refusal (for example context_overflow from a large extracted file) would repeat
+# with the same files, so they are dropped instead of being re-sent forever.
+TRANSIENT_CHAT_FAILURES = frozenset(
+    {"server_unavailable", "inference_busy", "stream_timeout", "agent_timeout"}
+)
+DETACH_COMMAND = "/detach"
+
+
+def failed_turn_text(code):
+    """One stderr line for a failed interactive turn: what failed and that the chat goes on."""
+    reason = CHAT_FAILURES.get(code, "Lượt này không chạy được.")
+    return (
+        f"{reason} ({code}) Hội thoại vẫn được giữ; hãy gửi lại câu hỏi "
+        "hoặc nhập /exit để thoát."
+    )
 
 
 def approval_view(review):
@@ -799,10 +833,24 @@ def execute(args):
             text = (
                 args.message
                 if args.message is not None
-                else input("Bạn (/exit để thoát): ")
+                else input("Bạn (/exit để thoát, /detach để bỏ tệp đính kèm): ")
             )
             if text.strip() == "/exit":
                 return {"closed": True}
+            if args.message is None and text.strip() == DETACH_COMMAND:
+                # A local command: it never reaches the server or the conversation.
+                if attachments:
+                    print(
+                        f"Đã bỏ {len(attachments)} tệp đính kèm; lượt sau sẽ không gửi chúng.",
+                        file=sys.stderr,
+                    )
+                    attachments = []
+                else:
+                    print("Không có tệp đính kèm nào đang chờ gửi.", file=sys.stderr)
+                continue
+            if args.message is None and not text.strip():
+                # An accidental Enter sends nothing; the server would refuse an empty turn.
+                continue
             if policy is not None and len(messages) >= 256:
                 droppable = policy.get("working_state") or policy.get("evicted_summary")
                 if not droppable or policy["pinned_turns"]:
@@ -845,11 +893,39 @@ def execute(args):
             except ClientError as error:
                 for note in artifact_notes(error.artifacts):
                     print(terminal_text(note), file=sys.stderr)
-                raise
+                if args.message is not None:
+                    raise
+                # Interactive: keep the conversation, drop only the failed turn, like the web.
+                messages.pop()
+                failed_files = body.get("attachments") or []
+                carry = bool(failed_files) and error.code in TRANSIENT_CHAT_FAILURES
+                attachments = failed_files if carry else []
+                LOGGER.warning(
+                    "cli_chat_turn_failed code=%s attachments=%d carried=%s",
+                    error.code,
+                    len(failed_files),
+                    carry,
+                )
+                print(terminal_text(failed_turn_text(error.code)), file=sys.stderr)
+                if carry:
+                    print(
+                        "Tệp đính kèm của lượt này sẽ được gửi lại ở lượt sau "
+                        f"(nhập {DETACH_COMMAND} để bỏ chúng).",
+                        file=sys.stderr,
+                    )
+                elif failed_files:
+                    print(
+                        f"Đã bỏ {len(failed_files)} tệp đính kèm khỏi hội thoại vì lượt "
+                        "này bị từ chối; lượt sau sẽ không gửi chúng. Mở lại với --attach "
+                        "nếu cần.",
+                        file=sys.stderr,
+                    )
+                continue
             if args.message is not None:
                 return result
             answer = result["result"]["choices"][0]["message"]["content"]
-            print(answer)
+            # Model text may quote fetched pages or files, so it must not drive the terminal.
+            print(terminal_text(answer))
             # Files an agent step or a /tool command stored this turn, as `aevra <tool>` names them.
             for note in artifact_notes(result.get("artifacts") or []):
                 print(terminal_text(note), file=sys.stderr)

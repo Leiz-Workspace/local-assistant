@@ -1,4 +1,5 @@
 /** Collapsible sidebar: conversations, search, workspace tools, settings and session. */
+import { titleMatches } from "../history.js";
 import { settings } from "../settings.js";
 import { MOD_KEY, h, icon, menu } from "./dom.js";
 
@@ -27,7 +28,7 @@ export function createSidebar(handlers) {
     handlers.onNewChat();
     if (isMobile()) toggle(false);
   } } }, h("img", { src: "/aevra/brand/logo.svg", alt: "" }), h("strong", { class: "label", text: "Aevra" }));
-  const search = h("input", { type: "search", class: "sidebar-search", placeholder: "Tìm hội thoại…", "aria-label": "Tìm hội thoại", hidden: true, on: { input: () => { query = search.value.trim().toLowerCase(); renderList(); }, keydown: (event) => {
+  const search = h("input", { type: "search", class: "sidebar-search", placeholder: "Tìm hội thoại…", "aria-label": "Tìm hội thoại", hidden: true, on: { input: () => { query = search.value.trim(); renderList(); }, keydown: (event) => {
     if (event.key !== "Escape") return;
     // Escape closes only the search; on mobile the overlay stays open.
     event.stopPropagation();
@@ -125,7 +126,7 @@ export function createSidebar(handlers) {
   }
 
   function renderList() {
-    const items = model.conversations.filter((conversation) => !query || conversation.title.toLowerCase().includes(query));
+    const items = model.conversations.filter((conversation) => titleMatches(conversation.title, query));
     const pinned = items.filter((conversation) => conversation.pinned);
     const recent = items.filter((conversation) => !conversation.pinned);
     const groups = [];

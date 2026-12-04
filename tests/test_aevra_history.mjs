@@ -72,3 +72,15 @@ test("buildRequest puts the system message first and leaves room for it in the c
   assert.equal(request.messages.at(-1).content, "current");
   assert.equal(request.messages[1].role, "user");
 });
+
+test("conversation search ignores diacritics and Unicode normalization (audit finding 38)", async () => {
+  const { searchKey, titleMatches } = await import("../apps/harness/static/aevra/history.js");
+  const nfd = "Hội thoại về hợp đồng".normalize("NFD");
+  assert.ok(titleMatches(nfd, "hợp đồng".normalize("NFC")));
+  assert.ok(titleMatches(nfd, "hop dong"));
+  assert.ok(titleMatches("Hóa đơn tháng 3", "hoa don"));
+  assert.ok(titleMatches("Hóa đơn tháng 3", "HÓA  ĐƠN"));
+  assert.ok(titleMatches("Bất kỳ", ""));
+  assert.ok(!titleMatches("Hóa đơn tháng 3", "hợp đồng"));
+  assert.equal(searchKey("  Đà   Lạt "), "da lat");
+});

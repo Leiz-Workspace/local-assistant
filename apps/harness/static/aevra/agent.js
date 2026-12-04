@@ -1,4 +1,5 @@
 /** Live O2 agent steps in the web UI: event validation, step merging, Vietnamese labels and image thumbnails (no DOM, unit-tested in Node). */
+import { agentStepMessage } from "./codes.js";
 
 // Same prefix as API in api.js; kept here so this module loads without the browser session client.
 export const API_ROOT = "/api/v1/harness";
@@ -102,16 +103,14 @@ export function normalizeStoredStep(step) {
 
 /**
  * What a step chip shows: icon, one line of plain text (for textContent), tone and whether it is still running.
- * `messageFor(code)` gives the Vietnamese text of a finite failure code (api.js ERRORS); the code itself is the fallback.
+ * `messageFor(code)` gives the Vietnamese text of a finite failure code (api.js ERRORS); codes it does not know
+ * use codes.js (file, memory and knowledge tools), and the code itself is the last fallback.
  */
-export function agentStepView(step, messageFor = (code) => code) {
+export function agentStepView(step, messageFor = () => "") {
   const spec = AGENT_TOOLS[step?.tool];
   const name = typeof step?.tool === "string" ? step.tool : "";
   const title = spec?.title || `Công cụ ${name}`.trim();
-  const reason = (code) => {
-    const text = code ? messageFor(code) : "";
-    return typeof text === "string" && text ? text : code || "";
-  };
+  const reason = (code) => agentStepMessage(code, messageFor) || code || "";
   const view = { icon: spec?.icon || "tool", title, running: false, tone: "ok", text: "" };
   switch (step?.state) {
     case "running":
