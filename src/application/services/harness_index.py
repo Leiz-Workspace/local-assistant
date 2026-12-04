@@ -8,10 +8,12 @@ that a file was indexed.  Journal records contain provenance only, never source 
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
 import logging
 import os
 import tempfile
+import threading
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +33,100 @@ LOGGER = logging.getLogger(__name__)
 
 MAX_JOURNAL_BYTES = 4 * 1024 * 1024
 MAX_QUERY_BYTES = 4096
+# Plain-text sources are read directly (harness-text-v1).
+TEXT_TYPES = ("csv", "html", "json", "md", "txt")
+# PDF (its native text layer) and Office files go through the sandboxed readers /read uses.
+# When the host passes the process-wide extraction slot, an extraction that is not cached
+# takes it without waiting and a held slot answers busy (see HarnessIndexService._view).
+DOCUMENT_TYPES = ("pdf", "docx", "xlsx", "pptx")
+INDEX_TYPES = TEXT_TYPES + DOCUMENT_TYPES
+MAX_INDEX_TEXT_BYTES = 1024 * 1024
+TEXT_CACHE_ITEMS = 16
+# Journal rows record the collection and model they were embedded with.  A row written under
+# another binding (for example before ``provision_harness_rag.py --rebind-stale``) is reported
+# as stale and re-embedded, never reused as if its points were in the current collection.
+BINDING_KEYS = ("collection_name", "model_fingerprint")
+
+
+def document_text(stream, suffix):
+    """Extract a PDF's native text layer or an Office file's text through the sandboxed readers.
+
+    The same verifier and readers as /read; nothing is parsed in this process. Returns the
+    text and whether it was cut: text beyond MAX_INDEX_TEXT_BYTES is cut at a page boundary
+    (PDF) or, like /read, after the last whole sheet or slide that fits with the next one cut
+    at a line boundary, so an oversized single section is indexed in part, never dropped.
+    """
+    from apps.harness import office_text
+    from apps.harness.attachments import OFFICE_READERS, SOURCE_POLICY
+    from src.infrastructure.file_verifier import verify_file
+
+    sections = None
+    try:
+        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+        stream.seek(0)
+        if suffix == "pdf":
+            from src.infrastructure.pdf_extractor import (
+                MAX_PREFIX_TEXT_BYTES,
+                extract_pdf_range,
+            )
+
+            # The extractor refuses a budget above MAX_PREFIX_TEXT_BYTES and returns at most
+            # one page past the budget; the page loop below keeps the whole-page result
+            # within MAX_INDEX_TEXT_BYTES.
+            pages, count = extract_pdf_range(
+                stream,
+                max_file_bytes=SOURCE_POLICY.max_file_bytes,
+                first=1,
+                text_budget=min(MAX_INDEX_TEXT_BYTES, MAX_PREFIX_TEXT_BYTES),
+            )
+        else:
+            reader, render = OFFICE_READERS[suffix]
+            sections = list(render(reader(stream)))
+    except StoragePolicyError as error:
+        raise HarnessIndexError(error.code, error.status_code) from None
+    except HarnessIndexError:
+        raise
+    except Exception:
+        raise HarnessIndexError("index_extraction_failed", 502) from None
+    if sections is not None:
+        text, _, truncated, _ = office_text.fit_sections_detail(
+            suffix, sections, MAX_INDEX_TEXT_BYTES
+        )
+        if truncated:
+            LOGGER.warning("harness_index_text_cut suffix=%s", suffix)
+        return text, truncated
+    kept, used = [], 0
+    truncated = bool(pages) and pages[-1]["page_number"] < count
+    for page in pages:
+        body = page["text"].strip()
+        if not body:
+            continue
+        block = f"Trang {page['page_number']}\n{body}"
+        cost = len(block.encode("utf-8")) + 2
+        if used + cost > MAX_INDEX_TEXT_BYTES:
+            truncated = True
+            break
+        kept.append(block)
+        used += cost
+    if truncated:
+        LOGGER.warning("harness_index_text_cut suffix=pdf kept_pages=%d", len(kept))
+    return "\n\n".join(kept), truncated
+
+
+class _CacheMiss(Exception):
+    """A document view needs a sandboxed extraction the caller did not take the slot for."""
+
+
+class _View(dict):
+    """A chunk view; ``truncated`` stays outside the dict because the plan digests the dict."""
+
+    truncated = False
+
+
+def _retrieve(task):
+    """Consume the outcome of a view task whose caller was cancelled."""
+    if not task.cancelled():
+        task.exception()
 
 
 def _file_uuid(value):
@@ -184,7 +280,10 @@ class HarnessRetrievalService:
                     continue
                 if source["actual_sha256"] != payload["source_sha256"]:
                     raise StoragePolicyError("retrieval_source_changed", 409)
-                view = self.index._make_view(owner, source)
+                # Off the event loop; with a host slot, a first PDF/Office extraction takes it.
+                view = await self.index._view(
+                    owner, source, StoragePolicyError("retrieval_busy", 429)
+                )
                 chunk = next(
                     (
                         item
@@ -220,6 +319,7 @@ class HarnessIndexService:
         encoder=None,
         vectors=None,
         namespace_id=None,
+        slot=None,
     ):
         self.store = store
         self.journal = IngestionJournal(root)
@@ -228,6 +328,14 @@ class HarnessIndexService:
         self.vectors = vectors
         self.namespace_id = namespace_id
         self._lock = asyncio.Lock()
+        # Extracted text by (owner, file, digest): search re-reads chunks of every hit, and
+        # re-running a sandboxed PDF/Office extraction per hit would be slow.
+        # index() and retrieval build views in worker threads under separate locks.
+        self._texts = OrderedDict()
+        self._texts_lock = threading.Lock()
+        # The process-wide extraction slot (attachments.upload_slot) shared with /read, or
+        # None when the host does not pass it (extraction then runs outside the slot).
+        self._slot = slot
         self._tasks: dict[UUID, asyncio.Task] = {}
         self._closing = False
         self._retrieval = None
@@ -241,9 +349,32 @@ class HarnessIndexService:
             and self.vectors is not None
         )
 
+    def _binding(self):
+        """Return the collection and model the current selection embeds into, if any."""
+        if self.selection is None:
+            return None
+        collection = self.selection["collection"]
+        return {key: collection[key] for key in BINDING_KEYS}
+
+    def _effective(self, row):
+        """Report an active row not proven to be embedded under the current binding as stale.
+
+        A legacy row (written before rows recorded their binding) cannot be checked here, so
+        it is reported stale with ``binding_unverified``; ``index()`` reuses its points without
+        a new embedding when its generation matches and records the binding.
+        """
+        binding = self._binding()
+        if row.get("state") != "active" or binding is None:
+            return row
+        if not any(key in row for key in BINDING_KEYS):
+            return {**row, "state": "stale", "stale_reason": "binding_unverified"}
+        if all(row.get(key) == value for key, value in binding.items()):
+            return row
+        return {**row, "state": "stale", "stale_reason": "namespace_rebound"}
+
     def status(self, owner):
         rows = [
-            row
+            self._effective(row)
             for row in self.journal._rows.values()
             if row.get("owner_id") == str(owner)
         ]
@@ -268,6 +399,8 @@ class HarnessIndexService:
             "active": sum(row.get("state") == "active" for row in rows),
             "pending": sum(row.get("state") in {"queued", "indexing"} for row in rows),
             "failed": sum(row.get("state") == "failed" for row in rows),
+            "stale": sum(row.get("state") == "stale" for row in rows),
+            "supported_types": list(INDEX_TYPES),
         }
 
     async def close(self):
@@ -303,43 +436,77 @@ class HarnessIndexService:
             "policy_snapshot": {"_storage_namespace": str(self.namespace_id)},
         }
 
-    def _text_view(self, owner, row):
-        suffix = row["name"].rsplit(".", 1)[-1].lower()
-        if suffix not in {"txt", "md", "csv", "json", "html"}:
-            raise HarnessIndexError("index_processor_unavailable", 503)
-        file_id = _file_uuid(row["id"])
-        _, stream = self.store.open(owner, file_id, "files")
-        try:
-            text = stream.read(1024 * 1024 + 1)
-        finally:
-            stream.close()
-        if len(text) > 1024 * 1024:
-            raise HarnessIndexError("index_source_too_large", 413)
-        decoded = text.decode("utf-8", "replace")
-        source = ChunkSource(
-            owner, self.namespace_id, file_id, row["sha256"], "harness-text-v1"
-        )
-        return {
-            "file_id": str(file_id),
-            "sha256": row["sha256"],
-            "processor": "harness-text-v1",
-            "chunker": "structured-chunks-v1",
-            "max_bytes": 2048,
-            "span_unit": "unicode_code_points",
-            "content_trust": "untrusted",
-            "access": {
-                "visibility": "private",
-                "principal_id": str(owner),
-                # plan_ingestion recomputes exactly this scope from the source identity.
-                "scope": digest(source.identity()),
-            },
-            "chunks": [],
-            "empty_sources": [],
-            "_text": decoded,
-        }
+    def _extract(self, owner, row, suffix, *, sandboxed=True):
+        """Return (text, processor, truncated) for one stored file, bounded and cached by digest.
 
-    def _make_view(self, owner, row):
-        view = self._text_view(owner, row)
+        With sandboxed False a document that is not cached raises _CacheMiss instead of
+        running its extraction, because the caller does not hold the extraction slot.
+        """
+        file_id = _file_uuid(row["id"])
+        key = (owner, file_id, row["sha256"])
+        with self._texts_lock:
+            cached = self._texts.get(key)
+            if cached is not None:
+                self._texts.move_to_end(key)
+                return cached
+        if not sandboxed and suffix in DOCUMENT_TYPES:
+            raise _CacheMiss()
+        _, stream = self.store.open(owner, file_id, "files")
+        with stream:
+            if suffix in TEXT_TYPES:
+                raw = stream.read(MAX_INDEX_TEXT_BYTES + 1)
+                if len(raw) > MAX_INDEX_TEXT_BYTES:
+                    raise HarnessIndexError("index_source_too_large", 413)
+                result = raw.decode("utf-8", "replace"), "harness-text-v1", False
+            else:
+                text, truncated = document_text(stream, suffix)
+                result = text, f"harness-{suffix}-v1", truncated
+        if not result[0].strip():
+            raise HarnessIndexError("index_source_empty", 422)
+        with self._texts_lock:
+            self._texts[key] = result
+            self._texts.move_to_end(key)
+            while len(self._texts) > TEXT_CACHE_ITEMS:
+                self._texts.popitem(last=False)
+        return result
+
+    def _text_view(self, owner, row, *, sandboxed=True):
+        name = row["name"]
+        suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if suffix not in INDEX_TYPES:
+            raise HarnessIndexError("index_type_unsupported", 415)
+        file_id = _file_uuid(row["id"])
+        decoded, processor, truncated = self._extract(
+            owner, row, suffix, sandboxed=sandboxed
+        )
+        source = ChunkSource(
+            owner, self.namespace_id, file_id, row["sha256"], processor
+        )
+        view = _View(
+            {
+                "file_id": str(file_id),
+                "sha256": row["sha256"],
+                "processor": processor,
+                "chunker": "structured-chunks-v1",
+                "max_bytes": 2048,
+                "span_unit": "unicode_code_points",
+                "content_trust": "untrusted",
+                "access": {
+                    "visibility": "private",
+                    "principal_id": str(owner),
+                    # plan_ingestion recomputes exactly this scope from the source identity.
+                    "scope": digest(source.identity()),
+                },
+                "chunks": [],
+                "empty_sources": [],
+                "_text": decoded,
+            }
+        )
+        view.truncated = truncated
+        return view
+
+    def _make_view(self, owner, row, *, sandboxed=True):
+        view = self._text_view(owner, row, sandboxed=sandboxed)
         file_id = _file_uuid(row["id"])
         unit = text_unit(f"file:{file_id}#text", view.pop("_text"))
         built = build_chunks(
@@ -356,6 +523,37 @@ class HarnessIndexService:
         view.update(chunks=built["chunks"], empty_sources=built["empty_sources"])
         return view
 
+    async def _view(self, owner, row, busy):
+        """Build a view off the event loop; an uncached extraction holds the shared slot.
+
+        The slot is taken without waiting and a held slot raises ``busy``: retrieval runs
+        under the chat admission, and a vision extraction holds the slot while it waits for
+        that admission, so waiting here could deadlock. A cached view never touches the slot.
+        """
+        if self._slot is None:
+            return await asyncio.to_thread(self._make_view, owner, row)
+        try:
+            return await asyncio.to_thread(self._make_view, owner, row, sandboxed=False)
+        except _CacheMiss:
+            pass
+        slot = self._slot
+        if slot.locked():
+            raise busy
+        await slot.acquire()
+        try:
+            task = asyncio.ensure_future(asyncio.to_thread(self._make_view, owner, row))
+        except BaseException:
+            slot.release()
+            raise
+        # The sandboxed work cannot be interrupted, so a cancelled caller leaves the slot
+        # held until that work has finished.
+        task.add_done_callback(lambda _: slot.release())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(_retrieve)
+            raise
+
     async def index(self, owner, file_id, *, wait=True):
         if self._closing:
             raise HarnessIndexError("index_unavailable", 503)
@@ -365,7 +563,7 @@ class HarnessIndexService:
             raise HarnessIndexError("index_not_ready", 503)
         async with self._lock:
             row = self._source(owner, file_id)
-            view = self._make_view(owner, row)
+            view = await self._view(owner, row, HarnessIndexError("index_busy", 429))
             # plan_ingestion rechecks owner, namespace, digest, chunk and model fences.
             try:
                 plan = plan_ingestion(
@@ -373,18 +571,26 @@ class HarnessIndexService:
                 )
             except StoragePolicyError as error:
                 raise HarnessIndexError(error.code, error.status_code) from None
+            binding = self._binding()
             existing = await self.journal.get(owner, file_id)
+            # The generation digests the collection name and model fingerprint, so an active
+            # row is reused only when its points were written to the current collection.
             if (
                 existing
                 and existing.get("source_sha256") == row["actual_sha256"]
                 and existing.get("state") == "active"
+                and existing.get("generation") == plan.generation
             ):
+                if any(existing.get(key) != binding[key] for key in BINDING_KEYS):
+                    existing = {**existing, **binding}
+                    await self.journal.put(existing)
                 return existing
             queued = {
                 "key": f"{owner}:{file_id}",
                 "owner_id": str(owner),
                 "file_id": str(file_id),
                 "namespace_id": str(self.namespace_id),
+                **binding,
                 "source_sha256": row["actual_sha256"],
                 "generation": plan.generation,
                 "job_id": str(plan.job_id),
@@ -392,6 +598,9 @@ class HarnessIndexService:
                 "updated_at": _now(),
                 "chunks": len(plan.points),
             }
+            if getattr(view, "truncated", False):
+                # The source text passed MAX_INDEX_TEXT_BYTES; only its start is searchable.
+                queued["text_truncated"] = True
             await self.journal.put(queued, replace=True)
             task = asyncio.create_task(self._run(plan, row, queued))
             self._tasks[plan.job_id] = task
@@ -449,11 +658,15 @@ class HarnessIndexService:
 
     async def get_status(self, owner, file_id):
         row = await self.journal.get(owner, file_id)
-        return row or {
-            "owner_id": str(owner),
-            "file_id": str(file_id),
-            "state": "unindexed",
-        }
+        return (
+            self._effective(row)
+            if row
+            else {
+                "owner_id": str(owner),
+                "file_id": str(file_id),
+                "state": "unindexed",
+            }
+        )
 
     async def search(self, owner, query, *, top_k=5, file_ids=None):
         if not self.ready:

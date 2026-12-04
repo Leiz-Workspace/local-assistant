@@ -309,11 +309,12 @@ def test_cli_prints_refusal_without_secret(monkeypatch, paths, capsys):
     state, config = paths
     real = script.provision
 
-    async def fake_provision(state_dir, ingestion_config, *, apply):
+    async def fake_provision(state_dir, ingestion_config, *, apply, rebind_stale):
         return await real(
             state_dir,
             ingestion_config,
             apply=apply,
+            rebind_stale=rebind_stale,
             selection_loader=lambda: SELECTION,
             vectors_factory=lambda *a: FakeVectors(*a, state="foreign"),
             artifacts_present=lambda selection: True,
@@ -359,3 +360,307 @@ def test_reread_configuration_error_is_a_refusal(paths, monkeypatch):
     with pytest.raises(script.ProvisionRefused) as error:
         run(state, config, apply=True)
     assert error.value.code == "namespace_record_invalid"
+
+
+# --- audit finding 46: recovery from namespace_record_stale ---------------------------------
+
+
+def stale_record(state, owner=OWNER):
+    path = rag_deployment.namespace_record_path(state)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    record = rag_deployment.namespace_record(SELECTION, owner)
+    record["collection_name"] = "older_collection"
+    record["model_fingerprint"] = "0" * 64
+    path.write_text(json.dumps(record))
+    os.chmod(path, 0o600)
+    return path
+
+
+def test_dry_run_with_rebind_reports_the_stale_record_without_writing(paths):
+    state, config = paths
+    path = stale_record(state)
+    before = path.read_bytes()
+    report = run(
+        state, config, rebind_stale=True, vectors_factory=factory(state="owned")
+    )
+    assert report["record"] == "stale"
+    assert report["actions"] == [
+        "verify_payload_indexes",
+        "replace_stale_namespace_record",
+        "mark_index_journal_stale",
+    ]
+    assert report["journal_rows_rebound"] == 0
+    assert path.read_bytes() == before
+
+
+def test_apply_with_rebind_replaces_only_a_stale_record_of_the_same_owner(paths):
+    state, config = paths
+    stale_record(state)
+    report = run(state, config, apply=True, rebind_stale=True)
+    assert report["actions"] == [
+        "collection_created",
+        "index_journal_marked_stale",
+        "stale_namespace_record_replaced",
+    ]
+    assert report["record"] == "current"
+    path = rag_deployment.namespace_record_path(state)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert rag_deployment.load_namespace_record(state, SELECTION) == OWNER
+    # A rerun finds the record current and leaves it alone.
+    again = run(
+        state,
+        config,
+        apply=True,
+        rebind_stale=True,
+        vectors_factory=factory(state="owned"),
+    )
+    assert again["actions"] == ["collection_verified", "namespace_record_unchanged"]
+
+
+def test_rebind_never_replaces_a_stale_record_of_another_owner(paths):
+    state, config = paths
+    path = stale_record(state, owner=uuid4())
+    before = path.read_bytes()
+    with pytest.raises(script.ProvisionRefused) as error:
+        run(state, config, apply=True, rebind_stale=True)
+    assert error.value.code == "namespace_owner_mismatch"
+    assert FakeVectors.instances == []
+    assert path.read_bytes() == before
+
+
+def test_rebind_never_replaces_a_malformed_record(paths):
+    state, config = paths
+    path = rag_deployment.namespace_record_path(state)
+    path.parent.mkdir(mode=0o700)
+    path.write_text("{}")
+    os.chmod(path, 0o600)
+    with pytest.raises(script.ProvisionRefused) as error:
+        run(state, config, apply=True, rebind_stale=True)
+    assert error.value.code == "namespace_record_invalid"
+    assert path.read_text() == "{}"
+
+
+def test_cli_names_the_recovery_for_a_stale_record(monkeypatch, paths, capsys):
+    state, config = paths
+    stale_record(state)
+    monkeypatch.setattr(script, "approved_selection", lambda: SELECTION)
+    monkeypatch.setattr(script, "QdrantIngestion", factory())
+    argv = ["--state-dir", str(state), "--ingestion-config", str(config), "--apply"]
+    assert script.main(argv) == 2
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == {
+        "refused": "namespace_record_stale",
+        "recovery": "--apply --rebind-stale",
+    }
+    assert script.parse_args(argv + ["--rebind-stale"]).rebind_stale is True
+
+
+# --- round-2 review: a rebind must not leave old journal rows reported as active -------------
+
+
+def journal_path(state):
+    return state / "index" / "journal.json"
+
+
+def write_journal(state, rows):
+    path = journal_path(state)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(json.dumps(rows))
+    os.chmod(path, 0o600)
+    return path
+
+
+def journal_row(owner, state, **extra):
+    file_id = uuid4()
+    return f"{owner}:{file_id}", {
+        "key": f"{owner}:{file_id}",
+        "owner_id": str(owner),
+        "file_id": str(file_id),
+        "state": state,
+        "source_sha256": "a" * 64,
+        "generation": "g-old",
+        "point_ids": ["p1"],
+        **extra,
+    }
+
+
+def test_apply_rebind_marks_every_active_or_inflight_row_of_the_owner_stale(paths):
+    state, config = paths
+    stale_record(state)
+    other = uuid4()
+    rows = dict(
+        [
+            journal_row(OWNER, "active"),
+            journal_row(OWNER, "queued"),
+            journal_row(OWNER, "indexing"),
+            journal_row(OWNER, "failed"),
+            journal_row(other, "active"),
+        ]
+    )
+    path = write_journal(state, rows)
+    report = run(state, config, apply=True, rebind_stale=True)
+    assert report["journal_rows_rebound"] == 3
+    assert "index_journal_marked_stale" in report["actions"]
+    after = json.loads(path.read_text())
+    assert path.stat().st_mode & 0o777 == 0o600
+    for key, row in rows.items():
+        if row["owner_id"] == str(OWNER) and row["state"] != "failed":
+            assert after[key]["state"] == "stale"
+            assert after[key]["stale_reason"] == "namespace_rebound"
+            assert "point_ids" not in after[key]
+        else:
+            assert after[key] == row
+    # Dry run on the now-current record reports nothing more to rebind.
+    again = run(state, config, vectors_factory=factory(state="owned"))
+    assert again["record"] == "current" and "journal_rows_rebound" not in again
+
+
+def test_dry_run_rebind_counts_journal_rows_without_writing(paths):
+    state, config = paths
+    stale_record(state)
+    path = write_journal(state, dict([journal_row(OWNER, "active")]))
+    before = path.read_bytes()
+    report = run(
+        state, config, rebind_stale=True, vectors_factory=factory(state="owned")
+    )
+    assert report["journal_rows_rebound"] == 1
+    assert report["actions"][-1] == "mark_index_journal_stale"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("content", "code"),
+    [
+        ("not json", "index_journal_invalid"),
+        ("[]", "index_journal_invalid"),
+        ('{"k": 1}', "index_journal_invalid"),
+    ],
+)
+def test_malformed_journal_refuses_the_rebind_before_any_change(paths, content, code):
+    state, config = paths
+    record = stale_record(state)
+    record_before = record.read_bytes()
+    path = journal_path(state)
+    path.write_text(content)
+    os.chmod(path, 0o600)
+    with pytest.raises(script.ProvisionRefused) as error:
+        run(state, config, apply=True, rebind_stale=True)
+    assert error.value.code == code
+    assert FakeVectors.instances == []
+    assert record.read_bytes() == record_before
+    assert path.read_text() == content
+
+
+def test_symlinked_journal_refuses_the_rebind(paths, tmp_path):
+    state, config = paths
+    stale_record(state)
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps(dict([journal_row(OWNER, "active")])))
+    journal_path(state).symlink_to(target)
+    with pytest.raises(script.ProvisionRefused) as error:
+        run(state, config, apply=True, rebind_stale=True)
+    assert error.value.code == "index_journal_invalid"
+
+
+def test_journal_of_a_current_record_is_never_touched(paths):
+    state, config = paths
+    run(state, config, apply=True)
+    path = write_journal(state, dict([journal_row(OWNER, "active")]))
+    before = path.read_bytes()
+    report = run(
+        state,
+        config,
+        apply=True,
+        rebind_stale=True,
+        vectors_factory=factory(state="owned"),
+    )
+    assert report["actions"] == ["collection_verified", "namespace_record_unchanged"]
+    assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_rebind_then_index_reembeds_the_file_into_the_new_collection(
+    paths, tmp_path
+):
+    """Reviewer scenario: report indexed, selection changed, rebind, then /index the same file.
+
+    The journal row even carries the generation the current selection would produce, so only
+    the rebind's stale mark stops the old record from being returned unchanged.
+    """
+    from types import SimpleNamespace
+
+    from src.application.services.harness_index import HarnessIndexService
+    from src.application.services.ingestion_contract import plan_ingestion
+    from src.infrastructure.artifact_store import ArtifactStore
+
+    state, config = paths
+    stale_record(state)
+    store = ArtifactStore(tmp_path / "store")
+    stored = store.put(
+        OWNER,
+        b"# Report\n\nBackup at 02:30.\n",
+        name="report.md",
+        kind="files",
+        source="upload",
+    )
+    file_id = UUID(str(stored["id"]))
+
+    class Vectors:
+        def __init__(self):
+            self.calls = []
+
+        async def upsert(self, plan, batch):
+            self.calls.append(("upsert", plan.collection_name))
+
+        async def activate(self, plan, batch):
+            self.calls.append("activate")
+            return [point.point_id for point in plan.points]
+
+    class Encoder:
+        async def encode(self, plan):
+            return SimpleNamespace(model_fingerprint=plan.model_fingerprint)
+
+    def service(vectors):
+        return HarnessIndexService(
+            store,
+            state,
+            selection=SELECTION,
+            encoder=Encoder(),
+            vectors=vectors,
+            namespace_id=OWNER,
+        )
+
+    first = service(Vectors())
+    source = first._source(OWNER, file_id)
+    plan = plan_ingestion(
+        source, OWNER, OWNER, first._make_view(OWNER, source), SELECTION
+    )
+    write_journal(
+        state,
+        {
+            f"{OWNER}:{file_id}": {
+                "key": f"{OWNER}:{file_id}",
+                "owner_id": str(OWNER),
+                "file_id": str(file_id),
+                "namespace_id": str(OWNER),
+                "source_sha256": source["actual_sha256"],
+                "generation": plan.generation,
+                "state": "active",
+                "point_ids": [str(point.point_id) for point in plan.points],
+            }
+        },
+    )
+    await asyncio.to_thread(run, state, config, apply=True, rebind_stale=True)
+
+    vectors = Vectors()
+    harness = service(vectors)
+    assert (await harness.get_status(OWNER, file_id))["state"] == "stale"
+    assert harness.status(OWNER)["active"] == 0
+    result = await harness.index(OWNER, file_id)
+    assert vectors.calls == [
+        ("upsert", SELECTION["collection"]["collection_name"]),
+        "activate",
+    ]
+    assert result["state"] == "active"
+    assert result["collection_name"] == SELECTION["collection"]["collection_name"]
+    assert harness.status(OWNER)["active"] == 1
