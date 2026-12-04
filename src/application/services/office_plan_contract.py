@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+import sys
 import unicodedata
 from uuid import UUID
 
@@ -216,15 +217,17 @@ FORMULA_TOKEN = re.compile(
 class OfficePlanError(Exception):
     """Carry one finite plan code without plan text."""
 
-    def __init__(self, code="plan_invalid"):
-        """Keep the public code."""
+    def __init__(self, code="plan_invalid", check=""):
+        """Keep the public code and, for operator logs, the contract check that refused."""
         self.code = code
+        self.check = check
         super().__init__(code)
 
 
 def refuse(code="plan_invalid"):
-    """Raise the finite plan refusal."""
-    raise OfficePlanError(code)
+    """Raise the finite plan refusal, naming the refusing check (function and line only)."""
+    caller = sys._getframe(1)
+    raise OfficePlanError(code, f"{caller.f_code.co_name}:{caller.f_lineno}")
 
 
 def unique_pairs(pairs):

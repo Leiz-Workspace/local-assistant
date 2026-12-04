@@ -243,10 +243,11 @@ async def write_plan(tools, owner, call, kind, images):
         plan = validate_plan(kind, decoded, allow_images=bool(images))
     except OfficePlanError as error:
         LOGGER.warning(
-            "chat_tool_plan_refused tool_call_id=%s kind=%s code=%s",
+            "chat_tool_plan_refused tool_call_id=%s kind=%s code=%s check=%s",
             call.identifier,
             kind,
             error.code,
+            getattr(error, "check", "") or "-",
         )
         raise CreationFailure(error.code) from None
     LOGGER.info(
