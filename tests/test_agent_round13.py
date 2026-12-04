@@ -34,6 +34,7 @@ from src.application.services.agent_loop import (
     MAX_FETCHES,
     UNMADE_NOTE,
     AgentLoop,
+    alternative_files,
     latest_owner_urls,
     next_catalog,
     unread_owner_urls,
@@ -452,11 +453,13 @@ def test_a_creation_step_keeps_the_other_requested_kinds():
     catalog = catalog_with(DOCX, XLSX) + [{"name": "mcp.write_note", "effect": "A"}]
     for state in ("completed", "failed"):
         history = [{"tool": DOCX, "state": state}]
-        assert names(next_catalog(catalog, history)) == [XLSX]
+        assert names(next_catalog(catalog, history, more_files=True)) == [XLSX]
+        # Without more_files (alternatives, round 13 review) the answer follows.
+        assert next_catalog(catalog, history) == ()
         history = [{"tool": "web.search", "state": "completed"}, *history]
-        assert names(next_catalog(catalog, history)) == [XLSX]
+        assert names(next_catalog(catalog, history, more_files=True)) == [XLSX]
     both = [{"tool": DOCX, "state": "completed"}, {"tool": XLSX, "state": "completed"}]
-    assert next_catalog(catalog, both) == ()
+    assert next_catalog(catalog, both, more_files=True) == ()
     # One requested kind: the answer follows, as measured.
     assert (
         next_catalog(catalog_with(DOCX), [{"tool": DOCX, "state": "completed"}]) == ()
@@ -465,7 +468,7 @@ def test_a_creation_step_keeps_the_other_requested_kinds():
 
 def test_the_next_file_rule_follows_a_creation_with_only_creation_left():
     history = [{"tool": DOCX, "state": "completed"}]
-    catalog = next_catalog(catalog_with(DOCX, XLSX), history)
+    catalog = next_catalog(catalog_with(DOCX, XLSX), history, more_files=True)
     assert create_next_file(catalog, history)
     text = host_text(
         user("Tạo file Word báo cáo và file Excel số liệu"), catalog, history
@@ -565,3 +568,165 @@ async def test_a_second_file_after_a_failed_read_keeps_the_unsourced_note():
     )
     assert [item[1].name for item in tools.calls] == ["docx", "xlsx"]
     assert all(item[1].argument.endswith(UNSOURCED_NOTE) for item in tools.calls)
+
+
+# --- round 13 review: file names are not unread pages; alternatives ask for one file -------
+
+CSV = "file.create_csv"
+
+
+@pytest.mark.parametrize(
+    "text, typed",
+    [
+        (
+            "Đọc https://sjc.com.vn/gia-vang rồi tạo file Excel giavang.xlsx",
+            {"https://sjc.com.vn/gia-vang"},
+        ),
+        ("Tìm giá vàng SJC hôm nay rồi tạo file giavang.xlsx", set()),
+        ("Tóm tắt hướng dẫn Node.js vào report.md và data.csv", set()),
+        # A bare host is left out too; an http(s) URL ending in a file name still counts.
+        ("Đọc sjc.com.vn rồi lập bảng Excel", set()),
+        # Both trimmed forms are kept, as owner_targets does; page_key counts one page.
+        (
+            "Đọc https://example.com/data.csv.",
+            {"https://example.com/data.csv", "https://example.com/data.csv."},
+        ),
+    ],
+)
+def test_only_typed_http_urls_are_unread_pages(text, typed):
+    """Round 13 review (a, b): "giavang.xlsx" became https://giavang.xlsx/, an unread page."""
+    assert latest_owner_urls(user(text)) == typed
+    assert len(unread_owner_urls(typed, [])) <= 1
+
+
+def test_bare_hosts_stay_trusted_for_web_fetch():
+    """Boundary: only the unread-page set narrows; fetch provenance is unchanged."""
+    text = "Đọc sjc.com.vn rồi tạo file giavang.xlsx"
+    assert {"https://sjc.com.vn/", "https://giavang.xlsx/"} <= owner_targets(text)
+    assert not latest_owner_urls(user(text))
+
+
+def test_a_typed_url_plus_a_file_name_keeps_the_measured_reads_rule():
+    """Round 13 review (a): web.fetch stayed offered with UNREAD_URL_RULE after the page."""
+    messages = user("Đọc https://sjc.com.vn/gia-vang rồi tạo file Excel giavang.xlsx")
+    owner = latest_owner_urls(messages)
+    history = [fetch("https://sjc.com.vn/gia-vang")]
+    catalog = next_catalog(catalog_with(XLSX), history, owner_urls=owner)
+    assert names(catalog) == [XLSX]
+    text = host_text(messages, catalog, history)
+    assert CREATE_AFTER_READS_RULE in text and UNREAD_URL_RULE not in text
+
+
+@pytest.mark.asyncio
+async def test_a_read_page_plus_a_file_name_creates_a_sourced_file():
+    """Round 13 review (a) through the loop: no bogus fetch, so no unsourced note."""
+    tools, registry, executed = registry_for(
+        XLSX, outcomes={"web.fetch": [SimpleNamespace(text="SJC 80")]}
+    )
+    inference = Scripted(
+        [
+            call("web.fetch", {"url": "https://sjc.com.vn/gia-vang"}),
+            call(XLSX, {"request": "Bảng giá vàng SJC 80"}),
+            answer("Đã tạo."),
+        ]
+    )
+    result = await AgentLoop(inference, registry, decision_only=True).run(
+        user("Đọc https://sjc.com.vn/gia-vang rồi tạo file Excel giavang.xlsx")
+    )
+    assert inference.catalogs[1] == [XLSX]
+    assert [name for name, _ in executed] == ["web.fetch", XLSX]
+    assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
+    assert not tools.calls[0][1].argument.endswith(UNSOURCED_NOTE)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tìm giá vàng SJC hôm nay rồi tạo file giavang.xlsx",
+        "Tìm giá vàng SJC hôm nay rồi tạo file Excel",
+        "Tìm hướng dẫn Node.js rồi lập bảng Excel",
+        "Tìm giá vàng trên sjc.com.vn rồi lập bảng Excel",
+    ],
+)
+def test_a_failed_search_with_a_file_name_keeps_the_measured_failure_rule(text):
+    """Round 13 review (b): CREATE_AFTER_FAILURE_URL_RULE replaced §19 item 8's rule."""
+    messages = user(text)
+    history = [{"tool": "web.search", "state": "failed", "code": "search_rate_limited"}]
+    catalog = next_catalog(
+        catalog_with(XLSX), history, owner_urls=latest_owner_urls(messages)
+    )
+    text = host_text(messages, catalog, history)
+    assert CREATE_AFTER_FAILURE_RULE in text
+    assert CREATE_AFTER_FAILURE_URL_RULE not in text
+
+
+ALTERNATIVES = [
+    "Tạo file Excel hoặc CSV bảng giá vàng từ dữ liệu sau: SJC 80, PNJ 79",
+    "Tạo file Excel hay CSV bảng giá vàng: SJC 80, PNJ 79",
+    "Create an Excel or CSV file of these gold prices: SJC 80, PNJ 79",
+    "Make a CSV, or an Excel file if you prefer: SJC 80, PNJ 79",
+    "Tạo file Excel, nếu không được thì tạo CSV: SJC 80, PNJ 79",
+    "Xuất bảng giá vàng ra Excel/CSV: SJC 80, PNJ 79",
+    "TẠO FILE EXCEL HOẶC CSV: SJC 80, PNJ 79",
+]
+
+
+@pytest.mark.parametrize("text", ALTERNATIVES)
+def test_alternative_kinds_are_detected(text):
+    assert alternative_files(user(text))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tạo một file Word báo cáo doanh thu quý 3 và một file Excel số liệu chi tiết",
+        "Create a Word report and an Excel file with the figures",
+        # Words inside a typed URL are not the owner's wording.
+        "Đọc https://or.example/hoac-hay rồi tạo file Word và file Excel",
+        "",
+    ],
+)
+def test_separate_files_are_not_alternatives(text):
+    """Boundary: the measured two-file request keeps both files (audit finding 6)."""
+    assert not alternative_files(user(text) if text else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ALTERNATIVES[:5])
+async def test_alternative_kinds_create_one_file_and_no_unmade_note(text):
+    """Round 13 review: "Excel hoặc CSV" then offered CSV with CREATE_NEXT_FILE_RULE and,
+    when the model answered, a note claiming the CSV file was also asked for."""
+    _, registry, _ = registry_for(XLSX, CSV, outcomes={})
+    inference = Scripted([call(XLSX, {"request": "Bảng giá vàng"}), answer("Đã tạo.")])
+    result = await AgentLoop(inference, registry, decision_only=True).run(user(text))
+    assert inference.catalogs[1] == []
+    assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
+    assert all("[Host note" not in item.text for item in result.observations)
+
+
+def test_alternative_kinds_never_get_the_next_file_rule():
+    """Defence in depth: even a catalog holding the other kind gets no next-file order."""
+    history = [{"tool": XLSX, "state": "completed"}]
+    catalog = [{"name": CSV, "effect": "A"}]
+    assert create_next_file(catalog, history)
+    assert CREATE_NEXT_FILE_RULE not in host_text(
+        user(ALTERNATIVES[0]), catalog, history
+    )
+    assert CREATE_NEXT_FILE_RULE in host_text(
+        user("Tạo file Excel và file CSV bảng giá vàng"), catalog, history
+    )
+
+
+@pytest.mark.asyncio
+async def test_alternative_kinds_with_no_file_are_named_as_alternatives():
+    """Boundary: when neither alternative was created the reply still learns it, as "or"."""
+    tools, registry, _ = registry_for(
+        XLSX, CSV, outcomes={"web.search": [SimpleNamespace(text="[S1] x", urls=())]}
+    )
+    inference = Scripted([call("web.search", {"query": "giá"}), answer("Giá là ...")])
+    result = await AgentLoop(inference, registry, decision_only=True).run(
+        user("Tìm giá vàng rồi làm file Excel hoặc CSV")
+    )
+    note = UNMADE_NOTE.format(kinds="Excel (.xlsx) or CSV (.csv)")
+    assert result.observations[0].text.endswith(note)
+    assert tools.calls == []

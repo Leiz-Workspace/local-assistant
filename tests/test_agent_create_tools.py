@@ -475,7 +475,9 @@ def test_every_creation_tool_answers_next_and_is_never_retried():
 
     Round 13 audit: with "a Word report and an Excel file" requested, the Excel tool was
     never offered after the Word step. The catalog holds a creation tool only when the
-    user's message asks for that kind, so the other kinds stay; the one that ran never does.
+    user's message asks for that kind, so the other kinds stay when the message asks for
+    separate files (more_files); the one that ran never does. Round 13 review: without
+    more_files (one kind, or kinds offered as alternatives) only the answer follows.
     """
     for name in CREATE_TOOLS:
         assert FOLLOW_UPS[name] == frozenset()
@@ -487,7 +489,9 @@ def test_every_creation_tool_answers_next_and_is_never_retried():
         assert next_catalog(alone, [{"tool": name, "state": "failed"}]) == ()
         others = [other for other in CREATE_TOOLS if other != name]
         for state in ("completed", "failed"):
-            offered = names(next_catalog(catalog, [{"tool": name, "state": state}]))
+            history = [{"tool": name, "state": state}]
+            assert next_catalog(catalog, history) == ()
+            offered = names(next_catalog(catalog, history, more_files=True))
             assert offered == others
         # A failed creation step stays spent after later steps too.
         later = next_catalog(
