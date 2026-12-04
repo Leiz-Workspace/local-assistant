@@ -19,7 +19,16 @@ INTERACTIVE_TTL_SECONDS = 300
 MAX_REQUESTS = 64
 MAX_EVENTS = 256
 MAX_ARTIFACT_BYTES = 32768
-KINDS = frozenset({"patch", "run_checks", "memory_remember", "file_overwrite", "mcp_write", "network_tainted"})
+KINDS = frozenset(
+    {
+        "patch",
+        "run_checks",
+        "memory_remember",
+        "file_overwrite",
+        "mcp_write",
+        "network_tainted",
+    }
+)
 ACTIVE = frozenset({"pending", "approved"})
 
 
@@ -168,6 +177,19 @@ class ApprovalStore:
                 raise ApprovalError("approval_workspace_not_found", 404)
             for record in self._records.values():
                 self._expire(record)
+            # Each configured owner holds at most an equal share of the active requests, so one
+            # owner cannot fill the store for the others; a single owner keeps all of it.
+            owners = {spec.owner_id for spec in self.catalog.specifications}
+            share = MAX_REQUESTS // max(1, len(owners))
+            if (
+                sum(
+                    1
+                    for record in self._records.values()
+                    if record.scope.owner_id == owner and record.state in ACTIVE
+                )
+                >= share
+            ):
+                raise ApprovalError("approval_capacity", 429)
             if len(self._records) >= MAX_REQUESTS:
                 retired = next(
                     (
@@ -181,9 +203,12 @@ class ApprovalStore:
                     raise ApprovalError("approval_capacity", 429)
                 del self._records[retired]
             identifier = uuid4()
-            ttl = INTERACTIVE_TTL_SECONDS if kind in {
-                "memory_remember", "file_overwrite", "mcp_write", "network_tainted"
-            } else TTL_SECONDS
+            ttl = (
+                INTERACTIVE_TTL_SECONDS
+                if kind
+                in {"memory_remember", "file_overwrite", "mcp_write", "network_tainted"}
+                else TTL_SECONDS
+            )
             record = ApprovalRecord(
                 identifier,
                 scope,
@@ -233,22 +258,28 @@ class ApprovalStore:
                 self._expire(record)
                 if record.state not in states:
                     continue
-                rows.append({
-                    "request_id": str(record.identifier),
-                    "workspace_id": str(record.scope.workspace_id),
-                    "kind": record.scope.kind,
-                    "scope_digest": record.scope.digest,
-                    "state": record.state,
-                    "expires_at": record.expires_at,
-                    "remaining_seconds": max(0.0, record.deadline - self.clock()),
-                })
+                rows.append(
+                    {
+                        "request_id": str(record.identifier),
+                        "workspace_id": str(record.scope.workspace_id),
+                        "kind": record.scope.kind,
+                        "scope_digest": record.scope.digest,
+                        "state": record.state,
+                        "expires_at": record.expires_at,
+                        "remaining_seconds": max(0.0, record.deadline - self.clock()),
+                    }
+                )
             return rows
 
     def events(self, owner, identifier):
         """Return immutable owner-scoped transition copies without review material or authority."""
         with self._lock:
             record = self._find(owner, identifier)
-            return [dict(event) for event in self._events if event["request_id"] == str(record.identifier)]
+            return [
+                dict(event)
+                for event in self._events
+                if event["request_id"] == str(record.identifier)
+            ]
 
     def expire(self, owner, identifier):
         """Apply the monotonic expiry fence and return the resulting safe state."""

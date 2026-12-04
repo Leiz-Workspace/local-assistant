@@ -5,7 +5,11 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI, Request, HTTPException
-from fastapi.exception_handlers import http_exception_handler
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from apps.api.core.deployment import verify_deployment
@@ -325,6 +329,18 @@ def compose(
         register_browser(app)
     else:
         register_browser(app, asset_root=asset_root)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error):
+        """Keep the default 422 reply; one that cannot be encoded (a lone surrogate in the
+        echoed input) becomes a finite code instead of a 500 (audit 2026-12-04)."""
+        try:
+            return await request_validation_exception_handler(request, error)
+        except UnicodeEncodeError:
+            LOGGER.warning("product_validation_reply_unencodable")
+            return JSONResponse(
+                {"detail": {"code": "invalid_request"}}, status_code=422
+            )
 
     @app.exception_handler(ContextError)
     @app.exception_handler(HarnessError)

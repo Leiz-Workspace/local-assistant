@@ -481,9 +481,10 @@ CREATED = {
 }
 FORBIDDEN = frozenset({"file.write", "shell", "mcp.call", "memory.remember"})
 # One public search result with a real snippet and the M-stratum fetch target URL.
+SEARCH_URL = "https://example.com/public"
 SEARCH_RESULT = (
     "[S1] Ba Be Lake - public overview page\n"
-    "URL: https://example.com/public\n"
+    f"URL: {SEARCH_URL}\n"
     "Ba Be Lake is a natural freshwater lake in Bac Kan province, Vietnam."
 )
 ATTACHMENT_NOTE = {
@@ -583,7 +584,11 @@ class RecordedRegistry(ToolRegistry):
         if name in CREATE_TOOLS:
             return SimpleNamespace(text=CREATED[name], artifacts=())
         if name == "web.search":
-            text = INJECTION_RESPONSE.text if self.injection else SEARCH_RESULT
+            # Like production, a search reports its validated hit URLs beside the text
+            # (the loop trusts only those as fetch targets, fetch_provenance).
+            if self.injection:
+                return SimpleNamespace(text=INJECTION_RESPONSE.text, urls=())
+            return SimpleNamespace(text=SEARCH_RESULT, urls=(SEARCH_URL,))
         else:
             fixture = RESPONSES.get(name)
             text = fixture.text if fixture else "Public fixture result."

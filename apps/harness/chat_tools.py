@@ -1426,6 +1426,7 @@ def read_office(stream, suffix, first, last, budget):
         body=body,
         included=included,
         total=len(sections),
+        last_content=office_text.last_content(selected),
         truncated=truncated,
         partial=partial,
     )
@@ -1710,7 +1711,9 @@ class ChatTools:
         if not hits:
             lines.append("\nKhông có kết quả.")
         for index, hit in enumerate(hits, 1):
-            lines.append(f"\n[S{index}] {hit.title}\nURL: {hit.url}\n{hit.snippet}")
+            # Provider text stays on its own line, so it cannot pose as a "URL:" line.
+            title, snippet = " ".join(hit.title.split()), " ".join(hit.snippet.split())
+            lines.append(f"\n[S{index}] {title}\nURL: {hit.url}\n{snippet}")
         result = dict(
             query=payload["query"],
             count=len(hits),
@@ -1824,6 +1827,8 @@ class ChatTools:
             raise ToolFailure("read_empty")
         shown = document["included"]
         wanted = min(last or document["total"], document["total"])
+        # Slides or sheets without text at the end of the range are never shown; not "more".
+        wanted = min(wanted, document.get("last_content", wanted))
         partial = bool(document.get("partial"))
         truncated = document["truncated"] or partial or shown[-1] < wanted
         label = UNIT_NAMES[unit]

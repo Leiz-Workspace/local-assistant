@@ -11,6 +11,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from src.application.services.fetch_provenance import (
+    fetch_url_trusted,
+    owner_targets,
+    owner_text,
+    search_targets,
+)
+
 logger = logging.getLogger(__name__)
 
 CONTRACT = "aevra-agent-action-v1"
@@ -246,21 +253,28 @@ def compact_tool_result(
         value,
         re.IGNORECASE,
     )
-    citation_text = (
-        "\nCitations: " + "; ".join(dict.fromkeys(citations)) if citations else ""
-    )
+    # The citation list is bounded too (an eighth of the limit, whole items only), so a
+    # result full of URLs or line numbers cannot push out every byte of its content.
+    room, kept = limit // 8, []
+    for item in dict.fromkeys(citations):
+        if sum(len(entry.encode()) + 2 for entry in kept) + len(item.encode()) > room:
+            kept.append("…")
+            break
+        kept.append(item)
+    citation_text = "\nCitations: " + "; ".join(kept) if kept else ""
     frame = "[UNTRUSTED TOOL RESULT]\n"
     close = "\n[/UNTRUSTED TOOL RESULT]"
     marker = "\n[tool result compacted; continue with a narrower read]"
     if len(raw) + len((frame + close).encode()) <= limit:
         return frame + value + close, False
-    fixed = (frame + marker + citation_text + close).encode()
+    # The tail starts on its own line, never glued to the citation list.
+    fixed = (frame + marker + citation_text + "\n" + close).encode()
     available = max(0, limit - len(fixed))
     head_bytes = available // 2
     tail_bytes = available - head_bytes
     head = raw[:head_bytes].decode("utf-8", "ignore")
     tail = raw[-tail_bytes:].decode("utf-8", "ignore") if tail_bytes else ""
-    result = frame + head + marker + citation_text + tail + close
+    result = frame + head + marker + citation_text + "\n" + tail + close
     if len(result.encode()) > limit:
         result = (
             result.encode()[: max(0, limit - len(close.encode()))].decode(
@@ -329,6 +343,14 @@ CREATE_AFTER: frozenset[str] = frozenset(
 # widens later-step catalogs measured by TPE-2 on 2026-12-04, so TPE-2 must be re-run.
 CALC_AFTER: frozenset[str] = frozenset(
     {"web.fetch", "knowledge.search", "file.read_range", "file.grep"}
+)
+
+
+# A model-chosen web.fetch URL must be the exact address of one the owner typed or web.search
+# returned (ADR-203 §9, fetch_provenance); anything else is refused without a request.
+FETCH_URL_UNTRUSTED = (
+    "This URL was not typed by the user or returned by web.search, so it was not opened. "
+    "Answer with the evidence you already have, or open a URL listed in the search results."
 )
 
 
@@ -516,6 +538,8 @@ class AgentLoop:
         action_history: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         repeats = 0
+        # Exact fetch addresses the owner typed; web.search hits are added as they arrive.
+        trusted_urls = owner_targets(owner_text(messages))
         deadline = asyncio.get_running_loop().time() + self.timeout
         for index in range(self.max_steps):
             if cancel is not None and cancel.is_set():
@@ -674,6 +698,49 @@ class AgentLoop:
                 raise error
             if forced is not None and index == 0 and action.tool != forced:
                 raise AgentError("agent_policy_denied")
+            if spec.name == "web.fetch" and not fetch_url_trusted(
+                action.args.get("url") if isinstance(action.args, Mapping) else None,
+                trusted_urls,
+            ):
+                # Never executed: refused like a repeat, and the model may answer instead.
+                logger.warning("agent_fetch_url_untrusted step=%d", index)
+                observation = ToolObservation(
+                    str(index),
+                    spec.name,
+                    "rejected",
+                    "fetch_url_untrusted",
+                    FETCH_URL_UNTRUSTED,
+                )
+                observations.append(observation)
+                action_history.append(
+                    {
+                        "tool": spec.name,
+                        "args": action.args,
+                        "state": "rejected",
+                        "code": "fetch_url_untrusted",
+                        "observation": observation.text,
+                    }
+                )
+                steps.append(
+                    {
+                        "index": index,
+                        "tool": spec.name,
+                        "state": "rejected",
+                        "code": "fetch_url_untrusted",
+                    }
+                )
+                if on_event:
+                    await on_event(
+                        "tool_call",
+                        {
+                            "index": index,
+                            "tool": spec.name,
+                            "effect": spec.effect,
+                            "approval": "denied",
+                        },
+                    )
+                    await on_event("tool_result", observation)
+                continue
             if on_event:
                 await on_event(
                     "tool_call",
@@ -691,8 +758,13 @@ class AgentLoop:
                 )
                 text = result.text if hasattr(result, "text") else str(result)
                 state, code = "completed", None
-                truncated = False
+                # A tool that cut its own result (file.read_range, file.outline) says so.
+                truncated = getattr(result, "truncated", False) is True
                 stored = created_artifacts(result)
+                # The validated hit URLs of a search, never URLs parsed back out of its text.
+                hits = getattr(result, "urls", ())
+                if spec.name == "web.search" and isinstance(hits, (list, tuple)):
+                    trusted_urls |= search_targets(hits)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -707,7 +779,8 @@ class AgentLoop:
                 )
                 # A failed step never reports an artifact.
                 stored = []
-            text, truncated = bound_observation(text)
+            text, cut = bound_observation(text)
+            truncated = truncated or cut
             text, compacted = compact_tool_result(text)
             observation = ToolObservation(
                 str(index), spec.name, state, code, text, truncated or compacted

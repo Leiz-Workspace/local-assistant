@@ -558,7 +558,10 @@ async def test_loop_offers_remaining_tools_and_grammar_shrinks_each_step():
         ]
     )
     registry = builtin_registry()
-    result = await AgentLoop(inference, registry).run([])
+    # The owner names the page, so the model-chosen fetch URL is trusted (ADR-203 §9).
+    result = await AgentLoop(inference, registry).run(
+        [{"role": "user", "content": "Tìm x rồi mở https://example.org"}]
+    )
     assert result.answer == "done"
     # The host follow-up graph: search -> fetch -> answer only (no computing request).
     assert inference.catalogs == [
@@ -608,7 +611,9 @@ async def test_one_repeat_is_reported_and_the_model_can_still_answer():
         ]
     )
     tools = FailingFetch()
-    result = await AgentLoop(inference, ToolRegistry(tools, uuid4())).run([])
+    result = await AgentLoop(inference, ToolRegistry(tools, uuid4())).run(
+        [{"role": "user", "content": f"Tìm x rồi đọc {url}"}]
+    )
     assert result.answer == "from snippets"
     assert tools.calls == [("search", "x"), ("fetch", url)]
     assert [item.code for item in result.observations][-1] == "repeated_action"

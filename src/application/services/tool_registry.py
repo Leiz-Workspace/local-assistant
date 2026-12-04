@@ -833,10 +833,26 @@ class ToolRegistry:
                     error = RuntimeError(outcome.code or "tool_failed")
                     error.code = outcome.code or "tool_failed"
                     raise error
+                # A search also reports its validated hit URLs, which the loop trusts as
+                # fetch targets (fetch_provenance); its text is never parsed for them.
+                result = getattr(outcome, "result", None)
+                sources = result.get("sources") if isinstance(result, dict) else None
+                urls = (
+                    tuple(
+                        item["url"]
+                        for item in sources
+                        if isinstance(item, dict) and isinstance(item.get("url"), str)
+                    )
+                    if _name == "web.search" and isinstance(sources, list)
+                    else ()
+                )
                 return type(
                     "ToolResult",
                     (),
-                    {"text": outcome.evidence.decode("utf-8", "replace")},
+                    {
+                        "text": outcome.evidence.decode("utf-8", "replace"),
+                        "urls": urls,
+                    },
                 )()
 
             descriptions = {

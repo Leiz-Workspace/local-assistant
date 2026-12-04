@@ -13,9 +13,16 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from apps.harness import chat_tools
+from src.application.services.agent_loop import COMPACT_EVIDENCE_BYTES
 from src.application.services.file_storage_policy import StoragePolicyError
 
-MAX_OUTPUT_BYTES = 16 * 1024
+# The agent loop frames every result and keeps at most COMPACT_EVIDENCE_BYTES of it, cutting
+# the middle of anything longer. A file result must fit inside that frame whole, so its own
+# cut and continuation hint stay exact (audit 2026-12-04: a 16 KiB read lost its middle rows).
+FRAME_RESERVE = 128
+MAX_OUTPUT_BYTES = COMPACT_EVIDENCE_BYTES - FRAME_RESERVE
+# An outline scans this much of a text or PDF file for its line or page numbers.
+OUTLINE_SCAN_BYTES = 16 * 1024
 MAX_OUTLINE_ITEMS = 200
 MAX_MATCHES = 50
 MAX_PATTERN_BYTES = 1024
@@ -190,6 +197,7 @@ class HarnessFileTools:
             body=body,
             included=included,
             total=len(sections),
+            last_content=office_text.last_content(selected),
             truncated=truncated,
             partial=partial,
         )
@@ -218,6 +226,10 @@ class HarnessFileTools:
             unit = expected
         elif unit != expected:
             raise FileToolError("file_range_unit_invalid")
+        if suffix == "pdf" and start > chat_tools.MAX_PDF_PAGES:
+            # The extractor reads at most this many pages; a later start is a range error,
+            # as for /read, not an unavailable extractor.
+            raise FileToolError("file_range_invalid")
         result = self._read(kind, row, start, end)
         body, cut = _bounded(result["body"], BODY_BYTES)
         included = list(result.get("included") or ())
@@ -231,6 +243,10 @@ class HarnessFileTools:
             # The reader can stop at its byte budget without flagging it; the shown units
             # against the requested ones are the authority for whether the range is complete.
             wanted = min(end if end is not None else total, total)
+            # Slides or sheets without text at the end of the range are never shown; not "more".
+            last_text = result.get("last_content")
+            if type(last_text) is int:
+                wanted = min(wanted, last_text)
             shown = included[-1]
             # The last shown unit is incomplete when the host cut the text or the reader cut
             # that sheet or slide partway.
@@ -251,10 +267,13 @@ class HarnessFileTools:
                 continuation = f"{unit}:{resume}-{min(wanted, resume + 200)}"
         elif truncated:
             continuation = f"{unit}:{(end or start) + 1}-"
+        elif not included and not body.strip():
+            # A range of picture-only slides or empty sheets: say so instead of an empty body.
+            body = f"[Không có chữ trong {unit} {start}-{end or total or start}.]"
         locator = (
             f"{unit}:{included[0]}-{included[-1]}"
             if included
-            else f"{unit}:{start}-{end or start}"
+            else f"{unit}:{start}-{end or total or start}"
         )
         if note is not None:
             body += f"\n[Đã cắt: {note}.]"
@@ -284,29 +303,61 @@ class HarnessFileTools:
 
                 verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
                 stream.seek(0)
+                # entries: (unit number, listing line); the listing stops early when the
+                # scan or the item cap stopped before the end of the file.
+                more = False
                 if suffix in OFFICE_READERS:
                     sections = OFFICE_READERS[suffix][1](
                         OFFICE_READERS[suffix][0](stream)
                     )
-                    items = [
-                        f"{number}: {name or 'section'} ({len(lines)} lines)"
+                    entries = [
+                        (number, f"{number}: {name or 'section'} ({len(lines)} lines)")
                         for number, name, lines in sections[:MAX_OUTLINE_ITEMS]
                     ]
-                elif suffix == "pdf":
-                    result = chat_tools.read_pdf(
-                        stream, 1, None, MAX_OUTPUT_BYTES, SOURCE_POLICY
-                    )
-                    items = [f"page:{number}" for number in result["included"]]
+                    unit, total = "mục", len(sections)
+                    more = len(sections) > MAX_OUTLINE_ITEMS
                 else:
-                    result = chat_tools.read_text(stream, 1, None, MAX_OUTPUT_BYTES)
-                    items = [f"line:{number}" for number in result["included"]]
+                    unit = "page" if suffix == "pdf" else "line"
+                    result = (
+                        chat_tools.read_pdf(
+                            stream, 1, None, OUTLINE_SCAN_BYTES, SOURCE_POLICY
+                        )
+                        if suffix == "pdf"
+                        else chat_tools.read_text(stream, 1, None, OUTLINE_SCAN_BYTES)
+                    )
+                    included = list(result.get("included") or ())
+                    entries = [(number, f"{unit}:{number}") for number in included]
+                    total = result.get("total")
+                    total = total if type(total) is int else None
+                    last = included[-1] if included else 0
+                    more = bool(result.get("truncated")) or (
+                        total is not None and total > last
+                    )
         except FileToolError:
             raise
         except StoragePolicyError as error:
             raise FileToolError(error.code, error.status_code) from None
         except Exception:
             raise FileToolError("file_outline_failed", 502) from None
-        text, truncated = _bounded("\n".join(items))
+        # Whole entries only, within the output bound; the note names the last one shown.
+        kept, used = [], 0
+        for number, line in entries:
+            cost = len(line.encode("utf-8")) + 1
+            if used + cost > MAX_OUTPUT_BYTES - NOTE_RESERVE:
+                more = True
+                break
+            kept.append((number, line))
+            used += cost
+        text = "\n".join(line for _, line in kept)
+        truncated = bool(more)
+        if truncated:
+            # Never a silent cut: say how far the listing goes and how to read further.
+            shown = kept[-1][0] if kept else 0
+            size = f" trên tổng {total}" if total is not None else ""
+            text += (
+                f"\n[Danh sách chỉ đến {unit} {shown}{size}; "
+                "đọc phần sau bằng file.read_range.]"
+            )
         citation = FileCitation(UUID(row["id"]), row["name"], "outline", row["sha256"])
         return FileToolResult(_evidence(text), (citation,), truncated=truncated)
 
