@@ -352,7 +352,8 @@ def receipt(source, row, changes, payload, shown, truncated, view, first):
             "(trên tệp vừa tạo)."
         )
     lines.append(
-        "Hãy báo ngắn gọn những gì đã sửa và nói rõ phần nào của yêu cầu chưa làm được."
+        "Hãy báo ngắn gọn những gì đã sửa. Chỉ nói phần nào của yêu cầu chưa làm được khi "
+        "thật sự có."
     )
     return "\n".join(lines)
 

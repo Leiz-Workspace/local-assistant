@@ -12,6 +12,7 @@ from apps.harness.document_tools import (
     PREVIEW_BYTES,
     PREVIEW_CHARS,
     PREVIEW_COLUMNS,
+    PREVIEW_ROW_CELLS,
     PREVIEW_ROWS,
     PREVIEW_SHEETS,
     describe_plan,
@@ -35,17 +36,15 @@ def phone_sheet(name="Danh_sach", header=True):
     }
 
 
-def test_the_xlsx_summary_names_the_real_columns_and_rows():
+def test_the_xlsx_summary_shows_the_first_rows_as_rows():
     lines, stats = describe_plan("xlsx", workbook([phone_sheet()]))
     text = "\n".join(lines)
     assert (
-        "Tiêu đề cột (4 cột): Tên mẫu | Giá tham khảo (VNĐ) | Điểm nổi bật | Nguồn thông tin"
-        in text
+        "Dòng 1, tiêu đề cột (bảng rộng 4 cột): Tên mẫu | Giá tham khảo (VNĐ) | "
+        "Điểm nổi bật | Nguồn thông tin" in text
     )
-    assert (
-        "Nhãn các dòng (ô đầu mỗi dòng, không phải tên cột): Samsung Galaxy S25 Ultra | POCO F7 Pro"
-        in text
-    )
+    assert "Dòng 2: Samsung Galaxy S25 Ultra | (trống) | Camera 200MP | https" in text
+    assert "Dòng 3: POCO F7 Pro | 9990000 | Màn hình 120Hz |" in text
     assert "Cột chưa có dữ liệu" not in text
     assert stats["sheets"] == 1
 
@@ -65,36 +64,61 @@ def test_a_titled_column_with_no_data_is_named_as_empty():
     )
 
 
-def test_a_sheet_without_a_header_shows_its_first_row_and_every_label():
+def test_a_sheet_without_a_header_shows_its_first_row_and_then_data_rows():
     lines, _ = describe_plan("xlsx", workbook([phone_sheet(header=False)]))
     text = "\n".join(lines)
-    assert "Dòng 1 (4 cột): Tên mẫu |" in text
-    assert (
-        "Nhãn các dòng (ô đầu mỗi dòng, không phải tên cột): Tên mẫu | Samsung Galaxy S25 Ultra | POCO F7 Pro"
-        in text
+    assert "Dòng 1 (bảng rộng 4 cột): Tên mẫu |" in text
+    assert "Dòng 2: Samsung Galaxy S25 Ultra |" in text
+
+
+def test_a_user_given_table_reads_as_two_columns_with_one_row_per_item():
+    """Live replies counted 'Ăn uống, Xăng, ...' as five columns of a two-column table."""
+    plan = workbook(
+        [
+            {
+                "name": "Chi_tieu",
+                "header": True,
+                "rows": [
+                    ["Hạng mục", "Số tiền (VNĐ)"],
+                    ["Ăn uống", 3200000],
+                    ["Xăng", 650000],
+                    ["Điện", 820000],
+                    ["Nước", 140000],
+                    ["Tổng cộng", {"formula": "=SUM(B2:B5)"}],
+                ],
+            }
+        ]
     )
+    lines = describe_plan("xlsx", plan)[0]
+    assert "  Dòng 1, tiêu đề cột (bảng rộng 2 cột): Hạng mục | Số tiền (VNĐ)" in lines
+    assert "  Dòng 2: Ăn uống | 3200000" in lines
+    assert "  Dòng 6: Tổng cộng | =SUM(B2:B5)" in lines
 
 
 def test_previews_are_bounded_single_line_and_marked_when_cut():
     long = "x" * 100
     header = [f"C{i}\nmore" for i in range(PREVIEW_COLUMNS + 3)]
-    rows = [header] + [[f"row {i} " + long] for i in range(PREVIEW_ROWS + 5)]
-    sheets = [{"name": f"S{i}", "header": True, "rows": rows} for i in range(6)]
-    rows = [header] + [[f"r{i} " + long] for i in range(PREVIEW_ROWS + 5)]
+    rows = [header] + [
+        [f"r{i} " + long, 1, 2, 3, 4, 5] for i in range(PREVIEW_ROWS + 5)
+    ]
     sheets = [{"name": f"S{i}", "header": True, "rows": rows} for i in range(6)]
     lines, _ = describe_plan("xlsx", workbook(sheets))
-    titles = [line for line in lines if "Tiêu đề cột" in line]
-    labels = [line for line in lines if "Nhãn các dòng" in line]
-    assert len(titles) == len(labels) == PREVIEW_SHEETS
+    titles = [line for line in lines if "tiêu đề cột" in line]
+    data = [line for line in lines if line.startswith("  Dòng 2:")]
+    more = [line for line in lines if line == "  … (+5 dòng nữa)"]
+    assert len(titles) == len(data) == len(more) == PREVIEW_SHEETS
     assert "C0 more | C1 more" in titles[0]
-    assert f"({PREVIEW_COLUMNS + 3} cột)" in titles[0] and titles[0].endswith(" | …")
-    assert "(+5 dòng)" in labels[0]
-    cells = labels[0].split(": ", 1)[1].split(" | ")[:PREVIEW_ROWS]
-    assert all(len(cell) == PREVIEW_CHARS and cell.endswith("…") for cell in cells)
+    assert f"(bảng rộng {PREVIEW_COLUMNS + 3} cột)" in titles[0]
+    assert titles[0].endswith(" | …")
+    first = data[0].split(": ", 1)[1].split(" | ")
+    assert len(first) == PREVIEW_ROW_CELLS + 1 and first[-1] == "…"
+    assert len(first[0]) == PREVIEW_CHARS and first[0].endswith("…")
+    rows_shown = [line for line in lines if line.startswith("  Dòng ")]
+    assert len(rows_shown) == PREVIEW_SHEETS * (1 + PREVIEW_ROWS)
     assert all("\n" not in line for line in lines)
 
 
-def test_formula_cells_show_their_formula_and_empty_labels_are_skipped():
+def test_formula_cells_show_their_formula_and_blank_cells_are_marked():
     plan = workbook(
         [
             {
@@ -109,11 +133,12 @@ def test_formula_cells_show_their_formula_and_empty_labels_are_skipped():
             }
         ]
     )
-    text = "\n".join(describe_plan("xlsx", plan)[0])
-    assert "Nhãn các dòng (ô đầu mỗi dòng, không phải tên cột): An | =B2+B3" in text
+    lines = describe_plan("xlsx", plan)[0]
+    assert "  Dòng 3: (trống) | 5" in lines
+    assert "  Dòng 4: =B2+B3 | =SUM(B2:B3)" in lines
 
 
-def test_the_csv_summary_names_its_header_and_labels():
+def test_the_csv_summary_shows_its_header_and_rows():
     plan = validate_plan(
         "csv",
         {
@@ -122,11 +147,11 @@ def test_the_csv_summary_names_its_header_and_labels():
             "rows": [["Lan", 9], ["Minh", 8.5]],
         },
     )
-    text = "\n".join(describe_plan("csv", plan)[0])
-    assert "Tiêu đề cột (2 cột): Họ tên | Điểm" in text
-    assert "Nhãn các dòng (ô đầu mỗi dòng, không phải tên cột): Lan | Minh" in text
+    lines = describe_plan("csv", plan)[0]
+    assert "  Dòng 1, tiêu đề cột (bảng rộng 2 cột): Họ tên | Điểm" in lines
+    assert "  Dòng 2: Lan | 9" in lines and "  Dòng 3: Minh | 8.5" in lines
     headless = validate_plan("csv", {"title": "Lớp", "rows": [["Lan", 9]]})
-    assert "Dòng 1 (2 cột): Lan | 9" in "\n".join(describe_plan("csv", headless)[0])
+    assert "  Dòng 1 (bảng rộng 2 cột): Lan | 9" in describe_plan("csv", headless)[0]
 
 
 def test_an_empty_sheet_adds_no_preview():
@@ -140,11 +165,13 @@ def test_data_rows_wider_than_the_header_are_reported():
     """A two-cell header over 50-cell rows must not read as a two-column table."""
     plan = workbook([{"name": "A", "header": True, "rows": [["h1", "h2"], ["a"] * 50]}])
     text = "\n".join(describe_plan("xlsx", plan)[0])
-    assert "Tiêu đề cột (50 cột): h1 | h2 | …" in text
+    assert "Dòng 1, tiêu đề cột (bảng rộng 50 cột): h1 | h2\n" in text
     csv = validate_plan(
         "csv", {"title": "t", "header": ["a", "b"], "rows": [[1, 2, 3, 4]]}
     )
-    assert "Tiêu đề cột (4 cột): a | b | …" in "\n".join(describe_plan("csv", csv)[0])
+    assert "tiêu đề cột (bảng rộng 4 cột): a | b\n" in "\n".join(
+        describe_plan("csv", csv)[0]
+    )
 
 
 def test_blank_title_cells_and_an_empty_first_row_are_marked():
@@ -155,8 +182,9 @@ def test_blank_title_cells_and_an_empty_first_row_are_marked():
         ]
     )
     text = "\n".join(describe_plan("xlsx", plan)[0])
-    assert "Tiêu đề cột (2 cột): (trống) | x" in text
-    assert "Dòng 1 (1 cột): (trống) | …" in text
+    assert "tiêu đề cột (bảng rộng 2 cột): (trống) | x" in text
+    assert "  Dòng 1 (bảng rộng 1 cột): (trống)" in text.split("\n")
+    assert "  Dòng 2: b" in text.split("\n")
 
 
 def test_a_cut_never_drops_a_vietnamese_mark_or_ends_in_a_joiner():
@@ -197,3 +225,20 @@ def test_every_creation_plan_forbids_invented_sourced_figures():
         task = document_tools.INSTRUCTIONS[kind] + document_tools.COMMON
         assert "Never invent figures that must come from a source" in task
         assert "leave those cells or values empty" in task
+
+
+def test_creation_and_edit_answers_report_gaps_only_when_real():
+    """'Say what was not done' made live replies invent gaps and a wrong formula total."""
+    import inspect
+
+    from apps.harness import docx_edit_tool
+
+    create = inspect.getsource(document_tools.create_document)
+    assert "Chỉ nói phần nào của yêu cầu chưa làm" in create
+    assert "đừng tự tính kết quả của công thức" in create
+    assert "nêu nội dung chính đúng như mô tả ở trên" in create
+    assert "nói rõ phần nào" not in create
+    edit = inspect.getsource(docx_edit_tool)
+    assert "nói rõ phần nào của yêu cầu chưa làm được" not in edit
+    assert "Chỉ nói phần nào của yêu cầu chưa làm được khi" in edit
+    assert "readable file name in the language of the request" in document_tools.COMMON
