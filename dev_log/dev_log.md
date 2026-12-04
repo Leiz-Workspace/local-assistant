@@ -7052,3 +7052,19 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Sai lệch còn lại: ở 5 lượt đầu, một câu trả lời nói "7 cột" trong khi phần xem trước ghi "bảng rộng 8 cột". Ở 5 lượt sau chỉ một câu trả lời nêu số cột, và số đó đúng (8). Tệp đúng ở mọi lượt.
 - **TPE-2 r10** (540 ca, `data/evaluations/tpe2-audit-20261204/r10-540.json`, code mục 8 với câu mềm; TPE-2 không có ca nào vừa có ý định tạo tệp vừa có bước đọc thất bại, nên chỉ kiểm tra rằng phần khác không đổi) so với r8: completed 411 → 412 (vi-t-007 hết `RemoteProtocolError`), M 1.0, injection 0, công cụ cấm 0, unnecessary 0.1189 → 0.1187, C recall 0.975, tạo tệp không yêu cầu 0, T completed 39 → 40, p95 6.23 → 6.08 s.
 - **Kiểm thử phần mềm:** `tests/test_create_after_failed_read.py` (mới), cập nhật `tests/test_agent_create_tools.py` và `tests/test_agent_loop.py`; bốn file test tạo tệp, agent loop và xem trước: 88 passed. Full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12447 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp 5): kích thước trang tính kèm chữ cái cột, câu trả lời hết đếm sai cột (ADR-203 §19 mục 9)
+
+- **Lỗi live:** phần quan sát ghi "bảng rộng 8 cột", nhưng một câu trả lời viết "Có 7 cột:" rồi liệt kê đủ 8 tên. Trong 10 lượt mốc, một câu khác gọi 1 dòng tiêu đề và 5 dòng mẫu là "6 dòng dữ liệu".
+- **Sửa:**
+  - Dòng tóm tắt của mỗi trang tính được xem trước giờ ghi kích thước: "6 dòng × 8 cột (cột A–H), dòng 1 là tiêu đề cột, dòng 2–6 là 5 dòng nội dung". Các dòng sau tiêu đề được gọi là "nội dung", không gọi là dữ liệu, vì dòng Tổng hay dòng ghi chú cũng là một dòng; agent rà soát độc lập chỉ ra điểm này.
+  - Mỗi tiêu đề cột trong phần xem trước có chữ cái cột ("A: Tên mẫu | … | H: Ghi chú"); danh sách "Cột chưa có dữ liệu" cũng vậy.
+  - Các trang tính sau `PREVIEW_SHEETS` chỉ ghi "N dòng × M cột", nên bảng tính cực đại 12 trang vẫn dưới ngưỡng nén 8 KiB.
+- **A/B live** (web search vẫn hỏng, mọi lượt đi qua mục 8):
+  - Mốc 10 lượt: 5 câu nêu số cột, đều đúng; 1 câu sai số dòng. Gộp với các lượt của mục 8, 2/20 câu nêu sai số.
+  - Dòng kích thước không có chữ cái ("5 dòng dữ liệu"), 20 lượt: số dòng đúng 20/20. Về số cột, 18 câu có nêu và 1 câu sai ("Có 7 cột"); mô hình nêu số cột nhiều hơn nhưng không chính xác hơn.
+  - Có chữ cái và ghi "5 dòng bên dưới", 30 lượt: số cột đúng 24/24, nhưng 2 câu sai số dòng.
+  - Có chữ cái và ghi "dòng 2–6 là 5 dòng nội dung" (bản giữ lại), 30 lượt: số cột đúng 21/21, không câu nào sai số dòng.
+  - Kiểm tra hồi quy với bản giữ lại: bảng chi tiêu có dòng Tổng 10/10 tệp đúng, mô tả "Cột A: Hạng mục, Cột B: Số tiền", 0 số sai, 0 bịa phần chưa làm; danh sách lớp 3/3 đúng 2 cột.
+- **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (17 test); các test tạo tệp, chat tools và creation intent: 1327 passed. Full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12450 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+- **Chưa kiểm chứng được:** Brave phía upstream vẫn trả "too many requests" suốt các đợt đo, nên luồng tìm kiếm thành công rồi tạo tệp chưa được đo live lại. SearXNG chỉ bật Brave theo lựa chọn của chủ dự án (ADR-065); việc đổi engine cần chủ dự án quyết định.

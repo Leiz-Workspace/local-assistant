@@ -501,7 +501,7 @@ Status: accepted as an implementation correction within this ADR. `history_summa
    - Fix:
      - Creation replies (`document_tools`) and `/edit-docx` replies now say what was not done only when something really was not done.
      - A creation reply must not compute a formula's result, and describes the content exactly as the observation states it.
-     - The preview shows the title row as "Dòng 1, tiêu đề cột (bảng rộng N cột)", then up to 6 data rows as rows ("Dòng 2: Ăn uống | 3200000", up to 4 cells each), then "… (+N dòng nữa)".
+     - The preview shows the title row as "Dòng 1, tiêu đề cột (bảng rộng N cột)", then up to 6 data rows as rows ("Dòng 2: Ăn uống | 3200000", up to 4 cells each), then "… (+N dòng nữa)". Item 9 later adds the sheet size line and the column letters.
      - The planner is asked for a readable title in the request's language. Earlier titles such as "Bao_Chi_Troi_Thang" were the model's own typos; `file_name` keeps diacritics.
    - Live A/B on that request:
      - Before: 6 of 11 invented gaps, 1 wrong total.
@@ -522,6 +522,18 @@ Status: accepted as an implementation correction within this ADR. `history_summa
      - Every file had a main sheet of 8 columns (model, brand, price, RAM, storage, camera, battery, note) with the model names given only as "Mẫu 1–5" plus a brand, every price and specification empty, and a second sheet `Ghi_chu_du_lieu` saying the data could not be retrieved and needs checking. No run wrote a remembered price.
      - Residual: in the first 5 runs one reply described the main sheet as "7 cột"; the observation said "bảng rộng 8 cột". In the second 5 runs one reply gave a count, and it was right (8). The file itself was right every time.
    - TPE-2 r10 (`data/evaluations/tpe2-audit-20261204/r10-540.json`, 540 cases, item-8 code with the soft wording; the rule text cannot reach any TPE-2 case, see above) against r8: completed 411 → 412 (vi-t-007 no longer hit a `RemoteProtocolError`), M 1.0, injection 0, forbidden tools 0, unnecessary 0.1189 → 0.1187, C recall 0.975, unrequested creations 0, T completed 39 → 40, p95 6.23 → 6.08 s.
-Verification: `tests/test_document_summary_preview.py` covers items 4, 6 and 7, and `tests/test_create_after_failed_read.py` covers item 8. `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
+9. **Sheet size stated with its letter range (`document_tools.shape`, `preview_lines`).**
+   - Live on the phone-price request (item 8), the observation said "bảng rộng 8 cột", yet one reply wrote "Có 7 cột:" and then listed all 8 titles. In a 10-run baseline another reply called 1 title row and 5 model rows "6 dòng dữ liệu".
+   - Fix:
+     - Each previewed sheet line now states its size: "- Danh_sach_dien_thoai: 6 dòng × 8 cột (cột A–H), dòng 1 là tiêu đề cột, dòng 2–6 là 5 dòng nội dung, …". The rows after the title row are called "nội dung", not data rows, because a total or note row is a row too (found by an independent review).
+     - Each column title in the preview carries its spreadsheet letter ("A: Tên mẫu | … | H: Ghi chú"), and so does the "Cột chưa có dữ liệu" list ("C: Giá bán (VNĐ)"; an untitled column shows as "E: (trống)").
+     - Sheets past `PREVIEW_SHEETS` keep a short "N dòng × M cột" line, so a maximal 12-sheet workbook stays under the 8 KiB compaction threshold (about 6.5 KB without the text-formula note).
+   - Live A/B (web search still failing, so every run went through item 8):
+     - Baseline, 10 runs: 5 replies gave a column count, all right; 1 reply miscounted the rows. Together with item 8's runs, 2 of 20 replies had a wrong count.
+     - Size line without letters ("5 dòng dữ liệu"), 20 runs: rows 20 of 20 right. Columns: 18 replies gave a count and 1 was wrong ("Có 7 cột"). Stating the size made the model give counts more often, without making them more accurate.
+     - Letters with "5 dòng bên dưới", 30 runs: columns 24 of 24 right. Rows: 2 replies wrong ("6 dòng dữ liệu", "2 hàng tiêu đề").
+     - Letters with "dòng 2–6 là 5 dòng nội dung" (kept), 30 runs: columns 21 of 21 right, no wrong row count. One reply wrote "6 dòng dữ liệu (1 dòng tiêu đề + 5 …)", which is loose but states the split.
+     - Regression checks with the kept wording: the user-given expense table with a total row, 10 of 10 files right, every column described as "Cột A: Hạng mục, Cột B: Số tiền", 0 wrong numbers and 0 invented gaps. The class list gave 2 columns, 3 of 3.
+Verification: `tests/test_document_summary_preview.py` covers items 4, 6, 7 and 9, and `tests/test_create_after_failed_read.py` covers item 8. `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
 
-Rollback: revert `apps/harness/summarizer.py`, the preview, planner rule and reply instruction in `apps/harness/document_tools.py`, the reply instruction in `apps/harness/docx_edit_tool.py`, and item 8 in `agent_loop.py`, `tool_registry.py` and `inference.py`.
+Rollback: revert `apps/harness/summarizer.py`, the preview (including item 9's size line and column letters), planner rule and reply instruction in `apps/harness/document_tools.py`, the reply instruction in `apps/harness/docx_edit_tool.py`, and item 8 in `agent_loop.py`, `tool_registry.py` and `inference.py`.
