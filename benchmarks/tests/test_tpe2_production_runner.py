@@ -303,15 +303,17 @@ def test_recorded_registry_reads_the_previous_offer_like_production(monkeypatch)
     )
 
 
-# Measured on 2026-12-03 (311/400) and recomputed from HEAD's apps/harness/inference.py and
-# agent_loop.build_action_schema(()). A digest change means a run is no longer comparable with
-# those numbers; update these literals only together with a new TPE-2 run.
+# Measured on 2026-12-05 (r11, 413/540, data/evaluations/tpe2-audit-20261204/r11-540.json;
+# CREATE_ACTION_POLICY now says to read a typed URL with web.fetch) and recomputed from
+# HEAD's apps/harness/inference.py and agent_loop.build_action_schema(()). A digest change
+# means a run is no longer comparable with those numbers; update these literals only
+# together with a new TPE-2 run.
 MEASURED_IDENTITY = {
     "action_policy_sha256": (
         "6ed521fd76e523fbe6527be97b29a4b0c3ae057eb1b22a216d96f9f7814424dc"
     ),
     "create_action_policy_sha256": (
-        "5c69302fdaa3eff04e9876830c2ccd154602c1946e4de3dbd620ceef2e10e8e0"
+        "60632f51b523f9b242d327801179ac73bc46a0951801794ed0d65e89d7eeac72"
     ),
     "answer_grammar_sha256": (
         "1edb86294bcea8bb36ceae4818464f64b8bca44df9e15a63a0efc12d52511be1"
