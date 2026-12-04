@@ -10,7 +10,10 @@ from apps.api.core.deployment import active_profile, vision_allowed
 from apps.api.core.model_config import ModelConfigError, get_model_profile
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.special_literals import require_current_binding
-from src.application.services.ocr_contract import VisionResult, validate_vision
+from src.application.services.ocr_contract import (
+    validate_vision,
+    vision_response_schema,
+)
 from src.infrastructure.inference.core_request_seal import seal_payload
 
 logger = logging.getLogger(__name__)
@@ -98,7 +101,7 @@ async def transcribe_image(
                         "json_schema": {
                             "name": "page_transcription",
                             "strict": True,
-                            "schema": VisionResult.model_json_schema(),
+                            "schema": vision_response_schema(),
                         },
                     },
                 }

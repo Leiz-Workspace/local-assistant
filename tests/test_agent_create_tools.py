@@ -350,10 +350,13 @@ def test_creation_schemas_and_grammar():
             "type": "object",
             "additionalProperties": False,
             "required": [key],
-            "properties": {key: {"type": "string", "minLength": 1, "maxLength": limit}},
+            # One past the host limit: the host refuses a request the grammar cut.
+            "properties": {
+                key: {"type": "string", "minLength": 1, "maxLength": limit + 1}
+            },
         }
-        assert conforms(schema, call(name, {key: "x" * limit}))
-        assert not conforms(schema, call(name, {key: "x" * (limit + 1)}))
+        assert conforms(schema, call(name, {key: "x" * (limit + 1)}))
+        assert not conforms(schema, call(name, {key: "x" * (limit + 2)}))
         assert not conforms(schema, call(name, {key: ""}))
         assert not conforms(schema, call(name, {}))
         other = "request" if key == "prompt" else "prompt"
