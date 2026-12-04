@@ -413,7 +413,7 @@ async def test_product_inference_sends_catalog_grammar_and_keeps_prompt_listing(
     inference = ProductInference()
     sent = {}
 
-    async def fake_plan(content, *, schema, evidence=(), now=None):
+    async def fake_plan(content, *, schema, evidence=(), now=None, **_):
         sent["schema"], sent["content"] = schema, content
         return json.dumps(call("web.search", {"query": "x"})), {}
 
@@ -527,7 +527,7 @@ async def test_product_inference_empty_catalog_is_answer_only():
     inference = ProductInference()
     sent = {}
 
-    async def fake_plan(content, *, schema, evidence=(), now=None):
+    async def fake_plan(content, *, schema, evidence=(), now=None, **_):
         sent["schema"] = schema
         return '{"action":{"answer":{"text":"ok"}}}', {}
 

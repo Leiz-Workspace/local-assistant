@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import unicodedata
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
@@ -25,6 +27,12 @@ MCP_SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
 MCP_SCALAR_KEYS = frozenset(
     {"type", "minLength", "maxLength", "minimum", "maximum", "enum", "const"}
 )
+
+
+def _retrieve(task):
+    """Consume the outcome of abandoned work so it is never reported as unretrieved."""
+    if not task.cancelled():
+        task.exception()
 
 
 def _object_args(properties, required=()):
@@ -279,11 +287,17 @@ class CreationFlags:
         image = documents and environ.get(IMAGE_TOOL_ENV, "0") == "1"
         return cls(documents=documents, image=image)
 
-    def for_request(self, text):
-        """Narrow to the kinds of artifact the user's own message asks to create."""
+    def for_request(self, text, previous=None):
+        """Narrow to the kinds of artifact the user's own message asks to create.
+
+        ``previous`` is the assistant turn right before that message, if any: a short
+        agreeing reply ("Có, làm đi") then asks for exactly the kinds that turn offered.
+        """
         from src.application.services.creation_intent import creation_intent
 
-        return CreationFlags(self.documents, self.image, creation_intent(text))
+        return CreationFlags(
+            self.documents, self.image, creation_intent(text, previous)
+        )
 
     def allows(self, name):
         """Say whether one registry creation tool may enter the O2 catalog."""
@@ -393,6 +407,43 @@ class ToolRegistry:
         self.workspace = workspace
         self.forced, self.max_items = forced, max_items
         self._specs = self._build()
+
+    def _extraction_slot(self):
+        """Return the process-wide single extraction slot /read and attachments share."""
+        app = getattr(self.tools, "app", None)
+        if getattr(app, "state", None) is None:
+            return None
+        from apps.harness.attachments import upload_slot
+
+        return upload_slot(app)
+
+    async def _file_work(self, function, *arguments, **parameters):
+        """Run one blocking file tool in a worker thread under the shared extraction slot.
+
+        Like /read, the step already holds the turn's admission, so a held slot is refused
+        with read_busy instead of waited for. A cancelled step returns at once; the sandboxed
+        work cannot be interrupted, so the slot stays held until that work has finished.
+        """
+        slot = self._extraction_slot()
+        if slot is not None:
+            if slot.locked():
+                raise FileToolError("read_busy", 429)
+            await slot.acquire()
+        try:
+            task = asyncio.ensure_future(
+                asyncio.to_thread(partial(function, *arguments, **parameters))
+            )
+        except BaseException:
+            if slot is not None:
+                slot.release()
+            raise
+        if slot is not None:
+            task.add_done_callback(lambda _: slot.release())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(_retrieve)
+            raise
 
     def _build(self):
         """Build the capped read catalog, then append the enabled, ready creation tools."""
@@ -587,16 +638,20 @@ class ToolRegistry:
                             except ValueError:
                                 raise ValueError("invalid_tool_args") from None
                         if _name == "file.outline":
-                            return self.file_tools.outline(reference)
+                            return await self._file_work(
+                                self.file_tools.outline, reference
+                            )
                         if _name == "file.read_range":
-                            return self.file_tools.read_range(
+                            return await self._file_work(
+                                self.file_tools.read_range,
                                 reference,
-                                unit=args.get("unit", "line"),
+                                unit=args.get("unit"),
                                 start=args.get("start", 1),
                                 end=args.get("end"),
                             )
                         if _name == "file.grep":
-                            return self.file_tools.grep(
+                            return await self._file_work(
+                                self.file_tools.grep,
                                 reference,
                                 args.get("pattern"),
                                 max_matches=args.get("max_matches", 50),

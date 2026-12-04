@@ -639,7 +639,10 @@ async def test_loop_reports_artifacts_of_completed_steps_only():
     )
     assert [kind for kind, _ in events] == ["tool_call", "tool_result"]
     assert events[1][1].state == "failed" and events[1][1].code == "create_timeout"
-    assert FAILED_CREATION in events[1][1].text
+    # The measured failed-creation text only (TPE-2 2026-12-03); the code stays in .code.
+    assert events[1][1].text == (
+        f"[UNTRUSTED TOOL RESULT]\n{FAILED_CREATION}\n[/UNTRUSTED TOOL RESULT]"
+    )
     assert result.artifacts == []
     assert result.steps[0]["state"] == "failed"
 
@@ -854,10 +857,20 @@ def test_chat_json_reports_an_agent_created_document(
         )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["result"]["choices"][0]["message"]["content"] == "Đã tạo tệp."
+    # The final answer comes from the normal answer path (ADR-203 §14), with the user's
+    # preset, the creation result first as required evidence, then the attachment (§15).
+    assert body["result"]["choices"][0]["message"]["content"] == "fixture answer"
     assert body["agent_steps"] == [
         {"index": 0, "tool": "doc.create_docx", "state": "completed"}
     ]
+    assert body["context"]["agent_steps"] == body["agent_steps"]
+    (final_messages, final_options), *_ = inference.calls
+    assert final_messages[-1] == {"role": "user", "content": request}
+    assert final_options["preset"] == "balanced"
+    result, attached = final_options["evidence"]
+    assert attached == "Attached file: ghi-chu.txt\n\nGhi chú tuần.".encode()
+    assert result.startswith(b"Tool result: doc.create_docx (completed;")
+    assert final_options["required_evidence"] == (0,)
     assert [row["id"] for row in body["artifacts"]] == [owned[0]["id"]]
     assert body["artifacts"][0]["tool"] == "doc.create_docx"
     assert "doc.create_docx" in inference.catalogs[0]
@@ -1051,6 +1064,58 @@ def test_route_catalog_follows_the_opt_in_flags(
         "file.grep",
         "memory.remember",
     ]
+
+
+OFFER_EXCEL = "Đây là bảng chi phí. Bạn có muốn mình xuất ra file Excel không?"
+
+
+@pytest.mark.parametrize(
+    "turns, expected",
+    [
+        # The offer is the assistant turn right before the agreeing reply.
+        (
+            [
+                {"role": "user", "content": "Lập giúp tôi bảng chi phí tháng này"},
+                {"role": "assistant", "content": OFFER_EXCEL},
+                {"role": "user", "content": "Có, làm đi"},
+            ],
+            ["sheet.create_xlsx"],
+        ),
+        # Without an offer right before it, the same reply asks for nothing.
+        ([{"role": "user", "content": "Có, làm đi"}], []),
+        (
+            [
+                {"role": "assistant", "content": OFFER_EXCEL},
+                {"role": "user", "content": "Khoan đã"},
+                {"role": "user", "content": "Có, làm đi"},
+            ],
+            [],
+        ),
+    ],
+)
+def test_route_passes_the_previous_offer_to_creation_intent(
+    auth_settings, tmp_path, monkeypatch, fake_docx, turns, expected
+):
+    """Round 2 (ux): 'Có, làm đi' after an Excel offer must put sheet.create_xlsx in the catalog."""
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("Được.")], backend=FakeBackend()
+    )
+    with client:
+        response = client.post(
+            PREFIX + "/chat", headers=bearer(auth_settings), json={"messages": turns}
+        )
+    assert response.status_code == 200, response.text
+    (catalog,) = inference.catalogs
+    assert [name for name in catalog if name in CREATE_TOOLS] == expected
+
+
+def test_previous_offer_is_only_the_turn_right_before_the_user():
+    offer = {"role": "assistant", "content": OFFER_EXCEL}
+    user = {"role": "user", "content": "Có"}
+    assert harness_routes.previous_offer([offer, user]) == OFFER_EXCEL
+    assert harness_routes.previous_offer([user]) is None
+    assert harness_routes.previous_offer([offer, user, user]) is None
+    assert harness_routes.previous_offer([user, offer]) is None
 
 
 def test_chat_bounds_an_agent_turn_by_the_loop_budget(
