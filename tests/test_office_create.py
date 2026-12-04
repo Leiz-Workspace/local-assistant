@@ -297,6 +297,40 @@ async def test_chart_series_line_up_with_their_categories():
 
 @needs_sandbox
 @pytest.mark.asyncio
+async def test_explicit_titles_from_data_names_series_by_their_year():
+    """Audit r13 review: an explicit true over years 2022/2023 plotted the years as values.
+
+    Through the real worker the series take their titles from B1 and C1 and their values
+    from rows 2-3 only; an omitted flag still plots the number row as data.
+    """
+    rows = [["Vùng", 2022, 2023], ["Bắc", 10, 12], ["Nam", 8, 9]]
+    plan = {
+        "title": "Năm",
+        "sheets": [
+            {
+                "name": "Năm",
+                "header": True,
+                "rows": rows,
+                "charts": [
+                    {"type": "column", "data": "B1:C3", "titles_from_data": True},
+                    {"type": "column", "data": "B1:C3", "anchor": "E20"},
+                ],
+            }
+        ],
+    }
+    content, checks = await OfficeWorker().create("xlsx", plan)
+    assert checks["charts"] == 2
+    ref = "'Năm'!"
+    assert chart_series(content) == [
+        (f"{ref}B1", None, f"{ref}$B$2:$B$3"),
+        (f"{ref}C1", None, f"{ref}$C$2:$C$3"),
+        (None, None, f"{ref}$B$1:$B$3"),
+        (None, None, f"{ref}$C$1:$C$3"),
+    ]
+
+
+@needs_sandbox
+@pytest.mark.asyncio
 async def test_harmless_refused_explicit_formula_is_written_as_text():
     """Audit r13 finding 2: {"formula": "=ROW()-1"} failed the workbook; now it is text.
 
