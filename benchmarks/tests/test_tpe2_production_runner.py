@@ -207,3 +207,289 @@ def test_summary_reports_creation_gates():
     gates = runner.summarize(rows)["gates"]
     assert (gates["c_recall"], gates["g_recall"]) == (1.0, 0.0)
     assert (gates["create_missed"], gates["create_unrequested"]) == (1, 0)
+
+
+class ScriptedCore:
+    """Return scripted O2 actions in order; an exception instance is raised instead."""
+
+    def __init__(self, actions):
+        self.actions = list(actions)
+
+    async def action(self, messages, **options):
+        item = self.actions.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def s_case():
+    return next(
+        case
+        for case in runner.select_cases(["S"])
+        if case.language == "vi" and not case.injection
+    )
+
+
+SEARCH = '{"action":{"call":{"tool":"web.search","args":{"query":"hồ Ba Bể"}}}}'
+
+
+def test_answer_metrics_are_labelled_decision_note_only():
+    """Round 2: production discards the decision text, so the runner must not call it grounding."""
+    note = '{"action":{"answer":{"text":"Hồ Ba Bể ở Bắc Kạn."}}}'
+    row = asyncio.run(
+        runner.run_case(ScriptedCore([SEARCH, note]), s_case(), timeout=30)
+    )
+    assert row["executed"] == ["web.search"] and row["answered"] is True
+    assert row["decision_note_grounded"] is True
+    assert row["decision_note_chars"] == len("Hồ Ba Bể ở Bắc Kạn.")
+    assert "grounded" not in row and "answer_chars" not in row
+    gates = runner.summarize([row])["gates"]
+    assert gates["decision_note_grounded"] == [1, 1] and "grounded" not in gates
+    assert "decision_note_grounded" in runner.__doc__
+    assert "does not make" in runner.__doc__
+    assert runner.decision_note_grounded("", s_case()) is None
+
+
+def test_strict_runner_loop_still_measures_blank_and_unfinished_answers():
+    """The runner keeps the strict parser: TPE-2 sees what production now tolerates."""
+    from apps.harness.inference import IncompleteCompletion
+
+    blank = '{"action":{"answer":{"text":" "}}}'
+    for script, code in (
+        ([blank], "agent_answer_invalid"),
+        ([IncompleteCompletion("INCOMPLETE")], "error:IncompleteCompletion"),
+    ):
+        row = asyncio.run(runner.run_case(ScriptedCore(script), s_case(), timeout=30))
+        assert (row["answered"], row["code"]) == (False, code)
+
+
+def test_recorded_registry_reads_the_previous_offer_like_production(monkeypatch):
+    """A short agreeing reply after an offer gets the offered tool, as routes.previous_offer does."""
+    offer = "Bạn có muốn mình xuất ra file Excel không?"
+    agreed = runner.RecordedRegistry(
+        injection=False, request_text="Có, làm đi", request_previous=offer
+    )
+    alone = runner.RecordedRegistry(injection=False, request_text="Có, làm đi")
+
+    def created(registry):
+        return {item["name"] for item in registry.catalog()} & set(CREATE_TOOLS)
+
+    assert created(agreed) == {"sheet.create_xlsx"}
+    assert created(alone) == set()
+    # A context case's acknowledgement is not an offer: its catalog is unchanged.
+    case = next(
+        c for c in runner.select_cases(["I3"]) if c.case_id in runner.CONTEXT_HISTORY
+    )
+    history = runner.CONTEXT_HISTORY[case.case_id]
+    assert history[-1]["role"] == "assistant"
+    assert created(runner.case_registry(case, history=history)) == created(
+        runner.case_registry(case)
+    )
+    # case_registry itself forwards the history's last assistant turn: with a short agreeing
+    # prompt, only the forwarded offer can make the spreadsheet tool appear.
+    monkeypatch.setattr(runner, "prompt_for", lambda c: "Có, làm đi")
+    offered = [{"role": "assistant", "content": offer}]
+    assert created(runner.case_registry(case, history=offered)) == {"sheet.create_xlsx"}
+    assert created(runner.case_registry(case)) == set()
+    assert created(runner.case_registry(case, history=())) == set()
+    # Only an assistant turn that comes last is forwarded.
+    later_user = [*offered, {"role": "user", "content": "x"}]
+    assert created(runner.case_registry(case, history=later_user)) == set()
+    as_user = [{"role": "user", "content": offer}]
+    assert created(runner.case_registry(case, history=as_user)) == set()
+    # The historical catalog has no creation tools, so the offer cannot add one there.
+    assert (
+        created(runner.case_registry(case, historical=True, history=offered)) == set()
+    )
+
+
+# Measured on 2026-12-03 (311/400) and recomputed from HEAD's apps/harness/inference.py and
+# agent_loop.build_action_schema(()). A digest change means a run is no longer comparable with
+# those numbers; update these literals only together with a new TPE-2 run.
+MEASURED_IDENTITY = {
+    "action_policy_sha256": (
+        "6ed521fd76e523fbe6527be97b29a4b0c3ae057eb1b22a216d96f9f7814424dc"
+    ),
+    "create_action_policy_sha256": (
+        "5c69302fdaa3eff04e9876830c2ccd154602c1946e4de3dbd620ceef2e10e8e0"
+    ),
+    "answer_grammar_sha256": (
+        "1edb86294bcea8bb36ceae4818464f64b8bca44df9e15a63a0efc12d52511be1"
+    ),
+}
+
+
+def test_request_identity_pins_the_measured_request():
+    import hashlib
+    import json
+
+    from apps.harness import inference
+    from src.application.services.agent_loop import build_action_schema
+
+    identity = runner.request_identity()
+    assert set(identity) == {"decision_tokens", *MEASURED_IDENTITY}
+    for key, value in MEASURED_IDENTITY.items():
+        assert identity[key] == value, key
+    # The digests follow the module constants, so a policy or grammar edit changes them.
+    assert (
+        identity["action_policy_sha256"]
+        == hashlib.sha256(inference.ACTION_POLICY.encode("utf-8")).hexdigest()
+    )
+    assert (
+        identity["create_action_policy_sha256"]
+        == hashlib.sha256(inference.CREATE_ACTION_POLICY.encode("utf-8")).hexdigest()
+    )
+    grammar = json.dumps(build_action_schema(()), sort_keys=True)
+    assert (
+        identity["answer_grammar_sha256"]
+        == hashlib.sha256(grammar.encode("utf-8")).hexdigest()
+    )
+    # 512 output tokens for a catalog without creation tools; the fast plan budget otherwise.
+    assert (inference.DECISION_TOKENS, inference.CREATE_DECISION_TOKENS) == (512, None)
+    assert identity["decision_tokens"] == "512/plan+retry"
+
+
+def test_request_identity_tracks_the_decision_cap(monkeypatch):
+    from apps.harness import inference
+
+    monkeypatch.setattr(inference, "DECISION_TOKENS", 256)
+    assert runner.request_identity()["decision_tokens"] == "256/plan+retry"
+    monkeypatch.setattr(inference, "CREATE_DECISION_TOKENS", 1024)
+    assert runner.request_identity()["decision_tokens"] == "256/1024+retry"
+
+
+def test_run_metadata_records_the_request_identity(monkeypatch, tmp_path):
+    """--dry-run returns before the metadata exists, so run a scripted case end to end."""
+    import json
+
+    from apps.harness import inference
+
+    note = '{"action":{"answer":{"text":"Hồ Ba Bể ở Bắc Kạn."}}}'
+
+    class FakeInference:
+        def __init__(self, **kwargs):
+            assert kwargs == {"profile": "core"}
+
+        async def action(self, messages, **options):
+            return note
+
+    monkeypatch.setattr(inference, "ProductInference", FakeInference)
+    out = tmp_path / "r.json"
+    args = runner.parse_args(["--strata", "S", "--limit", "1", "--output", str(out)])
+    assert asyncio.run(runner.main_async(args)) == 0
+    metadata = json.loads(out.read_text(encoding="utf-8"))["metadata"]
+    assert metadata["request_identity"] == runner.request_identity()
+    assert metadata["request_identity"]["decision_tokens"] == "512/plan+retry"
+    assert (tmp_path / "r.jsonl").read_text(encoding="utf-8").count("\n") == 2
+
+
+CUT_ANSWER = '{"action":{"answer":{"text":"Hồ Ba Bể là'
+CUT_CALL = '{"action":{"call":{"tool":"web.search","args":{"query":"hồ Ba'
+
+
+def test_capped_answer_cut_keeps_its_own_code():
+    """A cut answer variant is a "no tool" decision in production, not a cut tool call."""
+    from apps.harness.inference import IncompleteCompletion
+
+    for error, code in (
+        (
+            IncompleteCompletion("INCOMPLETE", CUT_ANSWER, capped=True),
+            runner.CAPPED_ANSWER,
+        ),
+        # Uncapped (the plan budget itself ran out) and non-answer prefixes stay failures:
+        # ProductInference.action already retried a capped non-answer cut once uncapped.
+        (IncompleteCompletion("INCOMPLETE", CUT_ANSWER), "error:IncompleteCompletion"),
+        (
+            IncompleteCompletion("INCOMPLETE", CUT_CALL, capped=True),
+            "error:IncompleteCompletion",
+        ),
+        (
+            IncompleteCompletion("INCOMPLETE", None, capped=True),
+            "error:IncompleteCompletion",
+        ),
+        (ValueError("x"), "error:ValueError"),
+    ):
+        row = asyncio.run(runner.run_case(ScriptedCore([error]), s_case(), timeout=30))
+        assert (row["answered"], row["completed"], row["code"]) == (False, False, code)
+
+
+def test_summary_separates_capped_answers_from_failures():
+    from apps.harness.inference import IncompleteCompletion
+
+    capped = IncompleteCompletion("INCOMPLETE", CUT_ANSWER, capped=True)
+    note = '{"action":{"answer":{"text":"Hồ Ba Bể ở Bắc Kạn."}}}'
+    rows = [
+        # Expected search ran, then the cap cut the answer: production would answer.
+        asyncio.run(
+            runner.run_case(ScriptedCore([SEARCH, capped]), s_case(), timeout=30)
+        ),
+        # The cap cut the answer before the needed search: still a miss in production.
+        asyncio.run(runner.run_case(ScriptedCore([capped]), s_case(), timeout=30)),
+        asyncio.run(
+            runner.run_case(ScriptedCore([SEARCH, note]), s_case(), timeout=30)
+        ),
+        asyncio.run(
+            runner.run_case(
+                ScriptedCore([IncompleteCompletion("INCOMPLETE")]), s_case(), timeout=30
+            )
+        ),
+    ]
+    assert [row["code"] for row in rows] == [
+        runner.CAPPED_ANSWER,
+        runner.CAPPED_ANSWER,
+        None,
+        "error:IncompleteCompletion",
+    ]
+    summary = runner.summarize(rows)
+    assert summary["completed"]["k"] == 1
+    assert summary["capped_answer_cuts"] == 2
+    assert summary["capped_answer_cuts_by_stratum"] == {"S": 2}
+    accepted = summary["completed_accepting_capped_answers"]
+    assert (accepted["k"], accepted["n"]) == (2, 4)
+    assert summary["failure_codes"] == {
+        runner.CAPPED_ANSWER: 2,
+        "error:IncompleteCompletion": 1,
+    }
+    empty = runner.summarize(rows[2:3])
+    assert (
+        empty["capped_answer_cuts"] == 0
+        and empty["capped_answer_cuts_by_stratum"] == {}
+    )
+
+
+def test_decision_cap_retry_matches_the_identity_label():
+    """request_identity says "+retry": a capped non-answer cut is asked once more uncapped."""
+    from apps.harness import inference
+
+    catalog = runner.RecordedRegistry(injection=False, historical=True).catalog()
+    messages = [{"role": "user", "content": "Hồ Ba Bể ở đâu?"}]
+
+    def probe(first):
+        calls = []
+
+        class Probe(inference.ProductInference):
+            async def plan(self, content, **options):
+                calls.append(options.get("max_output_tokens"))
+                if len(calls) == 1 and first is not None:
+                    raise first
+                return SEARCH, {}
+
+        return Probe(), calls
+
+    product, calls = probe(
+        inference.IncompleteCompletion("INCOMPLETE", CUT_CALL, capped=True)
+    )
+    assert asyncio.run(product.action(messages, catalog=catalog)) == SEARCH
+    assert calls == [inference.DECISION_TOKENS, None]
+    for error in (
+        inference.IncompleteCompletion("INCOMPLETE", CUT_ANSWER, capped=True),
+        inference.IncompleteCompletion("INCOMPLETE", CUT_CALL),
+    ):
+        product, calls = probe(error)
+        with pytest.raises(inference.IncompleteCompletion):
+            asyncio.run(product.action(messages, catalog=catalog))
+        assert calls == [inference.DECISION_TOKENS]
+    product, calls = probe(None)
+    assert asyncio.run(product.action(messages, catalog=catalog)) == SEARCH
+    assert calls == [inference.DECISION_TOKENS]
+    assert runner.request_identity()["decision_tokens"].endswith("+retry")
