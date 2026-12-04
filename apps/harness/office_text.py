@@ -72,9 +72,12 @@ def docx_sections(view):
 
 def cell_text(cell):
     """Show a cell's literal value, or its formula with the cached value it was saved with."""
+    display = cell.get("display")
     if cell["formula"] is not None:
-        cached = cell["cached_value"]
+        cached = display or cell["cached_value"]
         return f"={cell['formula']}" + (f" (giá trị lưu: {cached})" if cached else "")
+    if display:
+        return display
     value = cell["value"] or ""
     if cell["kind"] == "b":
         return "TRUE" if value == "1" else "FALSE"
@@ -130,12 +133,14 @@ def cut_utf8(text, limit):
     return text.encode("utf-8")[: max(0, limit)].decode("utf-8", "ignore")
 
 
-def fit_sections(suffix, sections, budget):
+def fit_sections_detail(suffix, sections, budget):
     """Join whole sections while they fit; cut the first one that does not at a line boundary.
 
-    Returns the body, the included unit numbers and whether anything was left out.
+    Returns the body, the included unit numbers, whether anything was left out and whether
+    the last included unit was itself cut partway (so a reader can resume inside it rather
+    than skip the rest of it).
     """
-    blocks, included, used, truncated = [], [], 0, False
+    blocks, included, used, truncated, partial = [], [], 0, False, False
     for number, name, lines in sections:
         title = section_title(suffix, number, name)
         kept = [title] if title else []
@@ -156,14 +161,26 @@ def fit_sections(suffix, sections, budget):
             blocks.append("\n".join(kept))
             included.append(number)
             used += size + 2
+            partial = not complete
         if not complete:
             truncated = True
             break
-    return "\n\n".join(blocks), included, truncated
+    return "\n\n".join(blocks), included, truncated, partial
 
 
-def office_header(suffix, unit_count, included, truncated, limit_kib, more):
-    """Describe the source, the cut and, for workbooks, that formulas were not recalculated."""
+def fit_sections(suffix, sections, budget):
+    """Return the body, included units and truncation flag of fit_sections_detail."""
+    return fit_sections_detail(suffix, sections, budget)[:3]
+
+
+def office_header(
+    suffix, unit_count, included, truncated, limit_kib, more, partial=False
+):
+    """Describe the source, the cut and, for workbooks, that formulas were not recalculated.
+
+    partial says the last included slide or sheet was itself cut, so the scope names it as
+    shown only in part instead of implying it is complete.
+    """
     source = SOURCES[suffix]
     if suffix == "xlsx":
         source += f", {unit_count} trang tính"
@@ -178,11 +195,12 @@ def office_header(suffix, unit_count, included, truncated, limit_kib, more):
         )
     if truncated or more:
         label = UNIT_LABELS[UNITS[suffix]]
-        scope = (
-            f"chỉ gồm đến {label} {included[-1]}"
-            if UNITS[suffix] != "document" and included
-            else "chỉ gồm phần đầu"
-        )
+        if UNITS[suffix] != "document" and included:
+            scope = f"chỉ gồm đến {label} {included[-1]}"
+            if partial:
+                scope += f" ({label} {included[-1]} chỉ có phần đầu)"
+        else:
+            scope = "chỉ gồm phần đầu"
         lines.append(
             f"Đã cắt bớt: {scope} vì vượt giới hạn {limit_kib} KB của một tệp đính kèm."
         )

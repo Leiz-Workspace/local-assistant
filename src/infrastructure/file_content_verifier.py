@@ -65,12 +65,32 @@ def reject() -> None:
     raise StoragePolicyError("invalid_file_content", 415)
 
 
+def unsupported_encoding() -> None:
+    """Refuse well-formed text in a legacy or UTF-16/32 encoding with its own finite code.
+
+    Every stored-text reader decodes UTF-8 only, so accepting other encodings here would turn
+    a refusal into mojibake; the dedicated code lets the client ask for a UTF-8 re-save.
+    """
+    raise StoragePolicyError("text_encoding_unsupported", 415)
+
+
 def verify_text(source: BinaryIO, policy: StoragePolicy) -> str:
     """Validate incremental UTF-8 text and reject binary/control/active-markup disguises."""
     decoder = codecs.getincrementaldecoder("utf-8-sig")("strict")
     prefix = ""
+    first = True
     while chunk := source.read(policy.chunk_bytes):
-        decoded = decoder.decode(chunk)
+        if first:
+            first = False
+            # The UTF-16 LE mark is also the start of the UTF-32 LE mark.
+            if chunk.startswith(
+                (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_BE)
+            ):
+                unsupported_encoding()
+        try:
+            decoded = decoder.decode(chunk)
+        except UnicodeDecodeError:
+            unsupported_encoding()
         if len(prefix) < 256:
             prefix = (prefix + decoded).lstrip().lower()[:256]
             if re.match(
@@ -79,7 +99,10 @@ def verify_text(source: BinaryIO, policy: StoragePolicy) -> str:
                 reject()
         if any(ord(char) < 32 and char not in "\n\r\t" for char in decoded):
             reject()
-    decoder.decode(b"", final=True)
+    try:
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        unsupported_encoding()
     return "text/plain"
 
 
@@ -198,6 +221,32 @@ def safe_member(name: str) -> bool:
         or any(part in {"", ".", ".."} for part in name.rstrip("/").split("/"))
         or any(ord(character) < 32 for character in name)
     )
+
+
+def resolve_target(base: str, target: str) -> str | None:
+    """Resolve an internal relationship target to a package member name, or None when unsafe.
+
+    A target starting with "/" is an absolute part name (openpyxl writes them) and resolves
+    against the package root; any other target resolves against the source part's folder.
+    Traversal out of the package, URI syntax, backslashes and empty targets stay refused.
+    """
+    if not target or "\\" in target or ":" in target or "%" in target:
+        return None
+    if target.startswith("/"):
+        if target.startswith("//"):
+            return None
+        joined = target[1:]
+    else:
+        joined = posixpath.join(base, target)
+    resolved = posixpath.normpath(joined)
+    if (
+        not resolved
+        or resolved in {".", ".."}
+        or resolved.startswith(("../", "/"))
+        or not safe_member(resolved)
+    ):
+        return None
+    return resolved
 
 
 def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
@@ -321,16 +370,8 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
             base = (
                 "" if name == "_rels/.rels" else str(PurePosixPath(name).parent.parent)
             )
-            if (
-                not target
-                or target.startswith("/")
-                or "\\" in target
-                or ":" in target
-                or "%" in target
-            ):
-                reject()
-            resolved = posixpath.normpath(posixpath.join(base, target))
-            if resolved.startswith("../") or resolved not in actual_members:
+            resolved = resolve_target(base, target)
+            if resolved is None or resolved not in actual_members:
                 reject()
             if name == "_rels/.rels" and relationship.attrib.get("Type", "").endswith(
                 "/officeDocument"
@@ -358,10 +399,8 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
             ]
             if len(matches) != 1:
                 reject()
-            target = posixpath.normpath(
-                posixpath.join("xl", matches[0].attrib["Target"])
-            )
-            worksheet = documents.get(target)
+            target = resolve_target("xl", matches[0].attrib["Target"])
+            worksheet = documents.get(target) if target is not None else None
             if (
                 worksheet is None
                 or worksheet.tag != f"{{{namespace}}}worksheet"

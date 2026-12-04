@@ -1,16 +1,22 @@
 """Inspect workbook XML and replace literal cells while retaining formula/cache/style package data."""
 
 import io
+import json
 import logging
-import posixpath
+import math
+import re
 import zipfile
+from datetime import datetime, timedelta
 
 from lxml import etree
 
 from src.application.services.file_storage_policy import StoragePolicyError
+from src.infrastructure.file_content_verifier import resolve_target
 from src.application.services.xlsx_contract import (
     CACHE_STATUS,
+    MAX_DISPLAY_BYTES,
     MAX_OUTPUT_BYTES,
+    MAX_READ_BYTES,
     MAX_TEXT_BYTES,
     XLSX_VERSION,
     coordinate,
@@ -69,8 +75,8 @@ def workbook_parts(package):
         ]
         if len(matches) != 1:
             reject()
-        path = posixpath.normpath(posixpath.join("xl", matches[0].get("Target", "")))
-        if path in targets:
+        path = resolve_target("xl", matches[0].get("Target", ""))
+        if path is None or path in targets:
             reject()
         targets.add(path)
         root = parse_xml(package.read(path))
@@ -98,6 +104,181 @@ def string_table(package):
             raise StoragePolicyError("xlsx_limits_exceeded", 413)
         values.append((text, any(child.tag != S + "t" for child in item)))
     return values
+
+
+# Date/time number-format helpers. They are deliberately NOT applied to the native view:
+# ADR-028 keeps that view lexical (the stored serial is the value an API client edits and the
+# value chunks are built from), so a date shown to the model needs an explicit, versioned
+# display field in the workbook contract rather than a rewritten value.
+# Built-in number formats that show a date or a time (ECMA-376 18.8.30, plus the East Asian
+# locale ids that Excel also maps to dates or times). Ids 34, 35, 52, 53, 55 and 56 are a time
+# in some East Asian locales and a date in others, so without a declared format code they get
+# no display text: the raw serial is kept rather than a guessed value.
+LOCALE_DEPENDENT_FORMATS = frozenset({34, 35, 52, 53, 55, 56})
+BUILTIN_DATE_FORMATS = (
+    frozenset([*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)])
+    - LOCALE_DEPENDENT_FORMATS
+)
+BUILTIN_FORMAT_CODES = {
+    14: "yyyy-mm-dd",
+    15: "d-mmm-yy",
+    16: "d-mmm",
+    17: "mmm-yy",
+    18: "h:mm AM/PM",
+    19: "h:mm:ss AM/PM",
+    20: "h:mm",
+    21: "h:mm:ss",
+    22: "yyyy-mm-dd h:mm",
+    # Time-only in every East Asian locale (h"时"mm"分", h"時"mm"分"ss"秒", ...).
+    32: "h:mm",
+    33: "h:mm:ss",
+    45: "mm:ss",
+    46: "[h]:mm:ss",
+    47: "mm:ss.0",
+}
+# Quoted literals, escaped characters, padding/fill characters and bracketed colour, locale or
+# condition sections carry no date tokens; elapsed-time brackets like [h] are kept apart.
+FORMAT_NOISE = re.compile(r'"[^"]*"|\\.|[_*].|\[(?![hms]+\])[^\]]*\]', re.IGNORECASE)
+# The largest serial Excel shows as a date: 9999-12-31.
+MAX_DATE_SERIAL = 2958466
+
+
+def date_shape(code):
+    """Return (has_date, has_time, elapsed) for a number format code, or None for a non-date one."""
+    section = FORMAT_NOISE.sub("", code.split(";", 1)[0]).lower()
+    elapsed = bool(re.search(r"\[[hms]+\]", section))
+    has_time = "h" in section or "s" in section or elapsed
+    # "m" alone is a month unless the format also shows hours or seconds.
+    has_date = "d" in section or "y" in section or ("m" in section and not has_time)
+    if not (has_date or has_time):
+        return None
+    return has_date, has_time, elapsed
+
+
+def date_styles(package):
+    """Map each cellXfs index that uses a date or time number format to its format shape."""
+    if "xl/styles.xml" not in package.namelist():
+        return 1, {}
+    styles = parse_xml(package.read("xl/styles.xml"))
+    xfs = styles.findall(S + "cellXfs/" + S + "xf")
+    if not 1 <= len(xfs) <= 10000:
+        raise StoragePolicyError("xlsx_limits_exceeded", 413)
+    custom = {}
+    for item in styles.findall(S + "numFmts/" + S + "numFmt"):
+        identifier = item.get("numFmtId", "")
+        if identifier.isascii() and identifier.isdecimal():
+            custom[int(identifier)] = item.get("formatCode", "")
+    shapes = {}
+    for index, xf in enumerate(xfs):
+        identifier = xf.get("numFmtId", "0")
+        if not identifier.isascii() or not identifier.isdecimal():
+            continue
+        number = int(identifier)
+        if number in custom:
+            code = custom[number]
+            shape = date_shape(code)
+        elif number in BUILTIN_DATE_FORMATS:
+            code = BUILTIN_FORMAT_CODES.get(number)
+            shape = date_shape(code or "yyyy-mm-dd")
+        else:
+            shape = None
+        if shape is not None:
+            # The declared code wins, so its seconds field decides what is shown.
+            shapes[index] = (*shape, code)
+    return len(xfs), shapes
+
+
+def uses_1904(package):
+    """Report whether the workbook counts serial dates from 1904 instead of 1900."""
+    book = parse_xml(package.read("xl/workbook.xml"))
+    properties = book.find(S + "workbookPr")
+    return properties is not None and properties.get("date1904", "").lower() in {
+        "1",
+        "true",
+    }
+
+
+def serial_text(raw, shape, epoch_1904):
+    """Render a stored serial number as an ISO date/time text, or None when it is not one."""
+    has_date, has_time, elapsed, code = shape
+    try:
+        serial = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(serial) or not 0 <= serial < MAX_DATE_SERIAL:
+        return None
+    seconds = round(serial * 86400)
+    show_seconds = "s" in FORMAT_NOISE.sub("", (code or "").split(";", 1)[0]).lower()
+    if elapsed:
+        hours, rest = divmod(seconds, 3600)
+        minutes, second = divmod(rest, 60)
+        return f"{hours}:{minutes:02d}" + (f":{second:02d}" if show_seconds else "")
+    days, clock = divmod(seconds, 86400)
+    hour, rest = divmod(clock, 3600)
+    minute, second = divmod(rest, 60)
+    time_text = f"{hour:02d}:{minute:02d}" + (f":{second:02d}" if show_seconds else "")
+    if not has_date:
+        return time_text
+    try:
+        if epoch_1904:
+            day = datetime(1904, 1, 1) + timedelta(days=days)
+        elif days < 1 or days == 60:
+            # Day 0 and Excel's fictitious 1900-02-29 have no real calendar date.
+            return None
+        else:
+            day = datetime(1899, 12, 31 if days < 60 else 30) + timedelta(days=days)
+    except (OverflowError, ValueError):
+        # Past 9999-12-31 for this epoch (Excel shows #####): keep the raw serial.
+        return None
+    date_text = day.strftime("%Y-%m-%d")
+    return f"{date_text} {time_text}" if has_time else date_text
+
+
+def add_display_dates(package, view):
+    """Add a ``display`` ISO date/time to number cells styled as dates (model-facing reads only).
+
+    The native view keeps its lexical values (ADR-028); this only adds a field the text
+    renderer prefers, for literal numbers and for a formula's cached number.
+    """
+    _, shapes = date_styles(package)
+    if not shapes:
+        return view
+    epoch_1904 = uses_1904(package)
+    for sheet in view["sheets"]:
+        for cell in sheet["cells"]:
+            shape = shapes.get(cell.get("style_index"))
+            if shape is None or cell.get("kind") not in (None, "n"):
+                continue
+            raw = cell["value"] if cell["formula"] is None else cell["cached_value"]
+            try:
+                text = serial_text(raw, shape, epoch_1904)
+            except (ArithmeticError, ValueError, TypeError):
+                # A date that cannot be shown leaves only that cell without display text.
+                text = None
+            if text is not None:
+                cell["display"] = text
+    return view
+
+
+def encode_read_view(package, view, display):
+    """Serialize a read view; a display read adds date texts within its own byte budget.
+
+    The lexical view is bounded exactly as a native read, so "read" and "display" accept the
+    same workbooks. If the display fields would not fit their budget, the plain lexical view
+    is returned instead of failing the read.
+    """
+    data = json.dumps(view, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(data) > MAX_READ_BYTES:
+        raise StoragePolicyError("xlsx_limits_exceeded", 413)
+    if not display:
+        return data
+    shown = json.dumps(
+        add_display_dates(package, view), ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    if len(shown) > MAX_DISPLAY_BYTES:
+        logger.info("xlsx_display_skipped reason=display_budget")
+        return data
+    return shown
 
 
 def inspect_workbook(package, parts):

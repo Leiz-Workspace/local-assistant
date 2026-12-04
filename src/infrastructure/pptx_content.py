@@ -1,7 +1,6 @@
 """Read slide text from a preverified PPTX package in presentation order."""
 
 import logging
-import posixpath
 
 from lxml import etree
 
@@ -12,6 +11,7 @@ from src.application.services.pptx_contract import (
     PPTX_VERSION,
     validate_view,
 )
+from src.infrastructure.file_content_verifier import resolve_target
 
 logger = logging.getLogger(__name__)
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -56,8 +56,10 @@ def slide_targets(package):
     targets = {}
     for item in relationships.findall(REL + "Relationship"):
         if item.get("Type", "").endswith("/slide"):
-            target = posixpath.normpath(posixpath.join("ppt", item.get("Target", "")))
-            if target.startswith("../") or not target.startswith("ppt/"):
+            # Same resolution as the upload verifier: relative to ppt/, or an absolute part
+            # name ("/ppt/slides/slide1.xml") from the package root.
+            target = resolve_target("ppt", item.get("Target", ""))
+            if target is None or not target.startswith("ppt/"):
                 reject()
             targets[item.get("Id")] = target
     return targets

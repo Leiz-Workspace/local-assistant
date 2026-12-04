@@ -33,7 +33,6 @@ def main():
     )
     from src.application.services.xlsx_contract import (
         MAX_PLAN_BYTES,
-        MAX_READ_BYTES,
         validate_plan,
     )
 
@@ -42,13 +41,14 @@ def main():
 
         from src.infrastructure.file_content_verifier import verify_ooxml
         from src.infrastructure.xlsx_content import (
+            encode_read_view,
             inspect_workbook,
             rewrite_workbook,
             workbook_parts,
         )
 
         operation = sys.argv[1]
-        if operation not in ("read", "rewrite"):
+        if operation not in ("read", "display", "rewrite"):
             raise StoragePolicyError("invalid_xlsx_content", 415)
         with open("/request.json", "rb") as request:
             raw = request.read(MAX_PLAN_BYTES + 1)
@@ -78,11 +78,7 @@ def main():
                 if operation == "rewrite":
                     data = rewrite_workbook(package, parts, view, payload)
                 else:
-                    data = json.dumps(
-                        view, ensure_ascii=False, separators=(",", ":")
-                    ).encode("utf-8")
-                    if len(data) > MAX_READ_BYTES:
-                        raise StoragePolicyError("xlsx_limits_exceeded", 413)
+                    data = encode_read_view(package, view, operation == "display")
         with os.fdopen(os.dup(1), "r+b") as output:
             output.seek(0)
             output.write(data)

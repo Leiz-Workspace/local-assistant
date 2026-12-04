@@ -162,6 +162,24 @@ def test_file_name_is_a_safe_display_name():
     assert len(long.encode("utf-8")) <= 210 and long.endswith(".docx")
 
 
+@pytest.mark.parametrize(
+    ("title", "suffix", "name"),
+    [
+        ("Thu Moi Hop Phu Huynh 5A.docx", "docx", "Thu Moi Hop Phu Huynh 5A.docx"),
+        ("Bảng lương nhân viên.xlsx", "xlsx", "Bảng lương nhân viên.xlsx"),
+        ("dân số 3 tỉnh.csv", "csv", "dân số 3 tỉnh.csv"),
+        ("ghi chú cuộc họp 4-12.MD", "md", "ghi chú cuộc họp 4-12.md"),
+        ("Báo cáo.docx.docx", "docx", "Báo cáo.docx"),
+        ("Số liệu.xlsx", "csv", "Số liệu.csv"),
+        ("Báo cáo v1.2", "docx", "Báo cáo v1-2.docx"),
+        (".docx", "docx", "aevra-docx.docx"),
+    ],
+)
+def test_file_name_drops_an_extension_written_in_the_title(title, suffix, name):
+    """Found live: titles with an extension became 'Bảng_Lương-xlsx.xlsx' and similar names."""
+    assert file_name(title, suffix) == name
+
+
 # --- workbook plans ---------------------------------------------------------------------------
 
 
@@ -265,6 +283,68 @@ def test_formula_allowlist_accepts_local_references(formula):
 def test_formula_allowlist_refuses_external_dynamic_and_unknown(formula):
     """External workbooks, DDE, links, dynamic references, names and unknown functions are refused."""
     assert code_of(check_formula, formula, ["Data"]) == "formula_refused"
+
+
+@pytest.mark.parametrize(
+    ("formula", "sheets", "stored"),
+    [
+        ("=SUM(Tháng1!B2:B5)", ["Tháng1"], "=SUM('Tháng1'!B2:B5)"),
+        ("=Lương!B2*12", ["Lương", "Data"], "='Lương'!B2*12"),
+        ("=SUM(tháng1!B2:B5)", ["Tháng1"], "=SUM('tháng1'!B2:B5)"),
+        ('=IF(B2>=5;"Đạt";"Trượt")', ["S"], '=IF(B2>=5,"Đạt","Trượt")'),
+        (
+            "=SUM('Doanh thu'!B2;Data!A1)",
+            ["Doanh thu", "Data"],
+            "=SUM('Doanh thu'!B2,Data!A1)",
+        ),
+        ("=ROUND(B2*1,1;0)", ["S"], "=ROUND(B2*1.1,0)"),
+        ('="a;b"&A1', ["S"], '="a;b"&A1'),
+        ("=SUM((A1,B1))", ["S"], "=SUM((A1,B1))"),
+    ],
+)
+def test_formula_stores_unicode_sheet_names_quoted_and_locale_separators_as_commas(
+    formula, sheets, stored
+):
+    """Found live: 'Tháng1!B2' and Vietnamese ';' separators failed the whole /xlsx."""
+    assert check_formula(formula, sheets) == stored
+
+
+@pytest.mark.parametrize(
+    ("formula", "sheets"),
+    [
+        ("=SUM(Lương!B2:B5)", ["Tháng1"]),
+        ("=Tháng1!", ["Tháng1"]),
+        ("=B2*1,1", ["S"]),
+        ("=A1,B1", ["S"]),
+        ("=IF(A1>0;1, 5;2)", ["S"]),
+        ("=IF(A1>0;A1,B1;2)", ["S"]),
+        ("=SUM(1.5,2;3)", ["S"]),
+        ("=Tháng1!A1;", ["Tháng1"]),
+    ],
+)
+def test_formula_refuses_unknown_unicode_sheets_and_ambiguous_commas(formula, sheets):
+    """A Unicode name must still be a sheet; a comma Excel cannot read is refused, not guessed."""
+    assert code_of(check_formula, formula, sheets) == "formula_refused"
+
+
+def test_workbook_plan_stores_the_normalized_formula():
+    """The validated plan carries the stored form, so the worker writes what Excel can read."""
+    plan = validate_plan(
+        "xlsx",
+        workbook(
+            {"name": "Tháng1", "rows": [[1], [2]]},
+            {
+                "name": "Tổng",
+                "rows": [
+                    [{"formula": "=SUM(Tháng1!A1:A2)"}],
+                    [{"formula": '=IF(A1>2;"cao";"thấp")'}],
+                ],
+            },
+        ),
+    )
+    rows = plan["sheets"][1]["rows"]
+    assert rows[0][0]["formula"] == "=SUM('Tháng1'!A1:A2)"
+    assert rows[1][0]["formula"] == '=IF(A1>2,"cao","thấp")'
 
 
 def test_workbook_plan_refuses_bad_formulas_names_and_ranges():
