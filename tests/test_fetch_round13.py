@@ -21,6 +21,7 @@ from src.application.services.agent_loop import (
     compact_tool_result,
 )
 from src.application.services.fetch_provenance import (
+    FETCH_FOCUS,
     PAGE_END,
     PAGE_GAP,
     fetch_target,
@@ -33,7 +34,7 @@ from src.application.services.fetch_provenance import (
     request_terms,
 )
 from src.application.services.tool_registry import ToolRegistry
-from src.application.services.web_fetch_policy import public_url
+from src.application.services.web_fetch_policy import WebFetchError, public_url
 from src.infrastructure.web_fetch import BoundedWebFetcher
 
 WIKI = "https://vi.wikipedia.org/wiki/H%C3%A0_N%E1%BB%99i"
@@ -356,6 +357,17 @@ def test_the_page_cut_never_exceeds_its_limit(limit):
         assert len(framed.encode()) <= max(limit, 256)
 
 
+@pytest.mark.parametrize("limit", [256, 4096, 16384])
+def test_a_page_cut_twice_keeps_one_end_marker(limit):
+    """Review of finding 9: tool_fetch's slot cut and the loop's cut showed PAGE_END twice."""
+    once, cut = page_excerpt(wiki_text(60), 32000, ("dân số",))
+    assert cut and once.endswith(PAGE_END)
+    twice, cut = page_excerpt(once, limit, ("dân số",))
+    assert cut and twice.count(PAGE_END) == 1 and len(twice.encode()) <= limit
+    # A page that already fits is left exactly as it is.
+    assert page_excerpt(once, 32000, ("dân số",)) == (once, False)
+
+
 def test_other_tool_results_keep_the_8_kb_head_and_tail():
     """Finding 9 scope: only web.fetch pages change; other results compact as before."""
     content = "".join(f"line {n:04d} " + "x" * 80 + "\n" for n in range(400))
@@ -458,3 +470,125 @@ async def test_tool_fetch_keeps_the_fragment_section_of_a_page_beyond_the_slot()
     # Without a fragment /fetch keeps its measured head cut.
     plain = await run(tools_for(fetcher=FakeFetcher(page(text=text))), "fetch", WIKI)
     assert FACTS["danso"] not in plain.evidence.decode() and plain.truncated
+
+
+# --- review of round 13, fetch group ---------------------------------------------------------
+
+DANSO_MESSAGE = "Đọc https://vi.wikipedia.org/wiki/Hà_Nội#Dân_số và cho biết dân số Hà Nội theo trang này"
+
+
+async def loop_fetch(text, message, *, fetcher=None):
+    """Run the agent loop with the real tool_fetch over one page; return its observation."""
+    fetcher = fetcher or FakeFetcher(page(text=text))
+    inference = Scripted([call("web.fetch", {"url": WIKI}), ANSWER])
+    registry = ToolRegistry(tools_for(fetcher=fetcher), uuid4())
+    result = await AgentLoop(inference, registry, mode="auto").run(user(message))
+    (observation,) = result.observations
+    assert fetcher.urls == [WIKI]
+    return observation
+
+
+def test_the_review_pages_put_the_section_past_the_slot():
+    """Boundary of the review case: 40 and 60 sentences start "Dân số" past the 32 KB slot."""
+    assert wiki_text(25).encode().find(b"[danso-0]") < chat_tools.TOOL_EVIDENCE_BYTES
+    for sentences in (40, 60):
+        offset = wiki_text(sentences).encode().find(b"[danso-0]")
+        assert offset > chat_tools.TOOL_EVIDENCE_BYTES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sentences", [25, 40, 60])
+async def test_the_owner_fragment_reaches_the_answer_past_the_tool_slot(sentences):
+    """Review of finding 9: '#Dân_số' only in the message, the model's URL has none.
+
+    tool_fetch kept only the first 32 KB, so with "Dân số" 37.7 KB (40) or 56.5 KB (60) into
+    the page the section never reached the observation the answer reads.
+    """
+    observation = await loop_fetch(wiki_text(sentences), DANSO_MESSAGE)
+    assert observation.state == "completed" and observation.truncated is True
+    assert len(observation.text.encode()) <= OBSERVATION_BYTES
+    assert FACTS["danso"] in observation.text and kept(observation.text, "danso")
+    assert kept(observation.text, "tongquan") and not kept(observation.text, "thamkhao")
+    # The tool's cut and the loop's cut show one gap and one end marker, not one per layer.
+    assert observation.text.count(PAGE_GAP.strip()) == 1
+    assert observation.text.count(PAGE_END.strip()) == 1
+
+
+@pytest.mark.asyncio
+async def test_section_words_alone_reach_the_answer_past_the_tool_slot():
+    """Review of finding 9: 'cho biết kinh tế Hà Nội' names the section only in words."""
+    text = wiki_text(60)
+    assert text.encode().find(b"[kinhte-0]") > chat_tools.TOOL_EVIDENCE_BYTES
+    observation = await loop_fetch(
+        text, "Đọc https://vi.wikipedia.org/wiki/Hà_Nội và cho biết kinh tế Hà Nội"
+    )
+    assert kept(observation.text, "kinhte") and kept(observation.text, "tongquan")
+    assert len(observation.text.encode()) <= OBSERVATION_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_focus_keeps_the_page_head_in_the_loop():
+    """Boundary: 'Đọc <url>' names no section, so the page keeps its head and no gap."""
+    observation = await loop_fetch(
+        wiki_text(60), "Đọc https://vi.wikipedia.org/wiki/Hà_Nội"
+    )
+    assert PAGE_GAP not in observation.text and kept(observation.text, "tongquan")
+    assert not kept(observation.text, "danso") and observation.truncated is True
+
+
+@pytest.mark.asyncio
+async def test_the_loop_focus_never_outlives_its_fetch_step():
+    """The focus steers only the web.fetch step it was set for, also when the fetch fails."""
+    assert FETCH_FOCUS.get() is None
+    await loop_fetch(wiki_text(40), DANSO_MESSAGE)
+    assert FETCH_FOCUS.get() is None
+    failing = FakeFetcher(error=WebFetchError("web_fetch_timeout"))
+    observation = await loop_fetch("", DANSO_MESSAGE, fetcher=failing)
+    assert observation.state == "failed" and FETCH_FOCUS.get() is None
+    # An explicit /fetch after the loop has no leftover focus: it keeps the head.
+    plain = await run(
+        tools_for(fetcher=FakeFetcher(page(text=wiki_text(60)))), "fetch", WIKI
+    )
+    assert FACTS["danso"] not in plain.evidence.decode()
+
+
+@pytest.mark.asyncio
+async def test_the_loop_focus_never_changes_what_is_fetched_or_trusted():
+    """The focus only picks kept bytes: a URL the owner never typed is still refused."""
+    fetcher = FakeFetcher(page(text=wiki_text(60)))
+    inference = Scripted(
+        [
+            call("web.fetch", {"url": "https://evil.example/wiki/D%C3%A2n_s%E1%BB%91"}),
+            ANSWER,
+        ]
+    )
+    registry = ToolRegistry(tools_for(fetcher=fetcher), uuid4())
+    result = await AgentLoop(inference, registry, mode="auto").run(user(DANSO_MESSAGE))
+    (observation,) = result.observations
+    assert observation.state == "rejected" and observation.code == "fetch_url_untrusted"
+    assert fetcher.urls == [] and FETCH_FOCUS.get() is None
+
+
+@pytest.mark.asyncio
+async def test_a_fragment_cut_of_fetch_is_reported_as_truncated():
+    """Review low finding: '/fetch <wiki>#Dân_số' of a 60 KB page reported truncated=False."""
+    outcome = await run(
+        tools_for(fetcher=FakeFetcher(page(text=wiki_text(60)))),
+        "fetch",
+        WIKI + "#D%C3%A2n_s%E1%BB%91",
+    )
+    assert outcome.state == "done" and outcome.truncated is True
+    assert outcome.public()["truncated"] is True
+    assert len(outcome.evidence) <= chat_tools.TOOL_EVIDENCE_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_fragment_page_within_the_slot_is_not_reported_as_truncated():
+    """Boundary of the low finding: a short page with a #fragment is whole and says so."""
+    outcome = await run(
+        tools_for(fetcher=FakeFetcher(page(text=wiki_text(5)))),
+        "fetch",
+        WIKI + "#D%C3%A2n_s%E1%BB%91",
+    )
+    assert outcome.state == "done" and outcome.truncated is False
+    assert FACTS["danso"] in outcome.evidence.decode()

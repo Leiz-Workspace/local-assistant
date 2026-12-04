@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import unquote
 
@@ -182,6 +183,14 @@ REQUEST_WORDS = frozenset(
 )
 
 
+# The page_focus of the web.fetch step the agent loop is running. The loop's tool call carries
+# only the URL, so this tells tool_fetch which part of a page longer than its 32 KB slot to
+# keep. It only steers which bytes are kept; it never decides what is fetched or trusted.
+FETCH_FOCUS: ContextVar[tuple[tuple[str, ...], tuple[str, ...]] | None] = ContextVar(
+    "fetch_focus", default=None
+)
+
+
 def latest_owner_text(messages: Any) -> str:
     """The text of the newest user message only."""
     if not isinstance(messages, (list, tuple)):
@@ -312,6 +321,9 @@ def page_excerpt(
     raw = text.encode("utf-8")
     if len(raw) <= limit:
         return text, False
+    # A page tool_fetch already cut to its slot ends with PAGE_END; it gets one marker.
+    text = text.removesuffix(PAGE_END)
+    raw = text.encode("utf-8")
     room = max(0, limit - len(PAGE_END.encode()))
     head = cut_bytes(text, room)
     phrases, terms = tuple(phrases), tuple(terms)

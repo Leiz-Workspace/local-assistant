@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.application.services.fetch_provenance import (
+    FETCH_FOCUS,
     URL_TOKEN,
     fetch_target,
     fetch_url_trusted,
@@ -994,6 +995,19 @@ class AgentLoop:
                     and source.get("state") == "failed"
                     and source.get("tool") in CREATE_AFTER
                 )
+            focus = (
+                page_focus(
+                    action.args.get("url")
+                    if isinstance(action.args, Mapping)
+                    else None,
+                    messages,
+                )
+                if spec.name == "web.fetch"
+                else None
+            )
+            # tool_fetch keeps the same part of a page longer than its slot, so the cut below
+            # still has the requested section to keep (audit round 13, finding 9).
+            focus_token = FETCH_FOCUS.set(focus)
             try:
                 result = await asyncio.wait_for(
                     self.registry.execute(spec.name, action.args),
@@ -1022,19 +1036,14 @@ class AgentLoop:
                 )
                 # A failed step never reports an artifact.
                 stored = []
+            finally:
+                FETCH_FOCUS.reset(focus_token)
             if spec.name == "web.fetch" and state == "completed":
                 # A page cannot be read again more narrowly, and the final answer reads
                 # only this text, so it gets the observation cap with the requested part
                 # kept (audit round 13, finding 9).
                 text, compacted = compact_tool_result(
-                    text,
-                    OBSERVATION_BYTES,
-                    page=page_focus(
-                        action.args.get("url")
-                        if isinstance(action.args, Mapping)
-                        else None,
-                        messages,
-                    ),
+                    text, OBSERVATION_BYTES, page=focus
                 )
             else:
                 text, cut = bound_observation(text)

@@ -1600,8 +1600,10 @@ class ChatTools:
         )
         try:
             async with asyncio.timeout(spec.seconds):
-                text, result, artifacts = await handler(owner, call, run_id)
+                # A handler that cut its own text first adds True as a fourth value.
+                text, result, artifacts, *cut = await handler(owner, call, run_id)
             evidence, truncated = frame_evidence(call.name, text)
+            truncated = truncated or cut == [True]
             outcome = ToolOutcome(
                 call,
                 "done",
@@ -1736,6 +1738,7 @@ class ChatTools:
         if not fetch_enabled():
             raise ToolFailure("fetch_disabled")
         from src.application.services.fetch_provenance import (
+            FETCH_FOCUS,
             fragment_phrase,
             https_request,
             page_excerpt,
@@ -1771,11 +1774,16 @@ class ChatTools:
         if page.title:
             lines.append(f"Tiêu đề: {page.title}")
         lines.append("")
-        text = page.text
+        # The agent loop's step names the owner's fragments and request words (page_focus);
+        # an explicit /fetch has only its own #fragment.
+        phrases, terms = FETCH_FOCUS.get() or ((), ())
         if phrase is not None:
-            # frame_evidence would keep only the head; keep the named section in the slot.
+            phrases = tuple(dict.fromkeys((phrase, *phrases)))
+        text, cut = page.text, False
+        if phrases or terms:
+            # frame_evidence would keep only the head; keep the requested part in the slot.
             budget = TOOL_EVIDENCE_BYTES - len("\n".join(lines).encode()) - 256
-            text, _ = page_excerpt(text, budget, (phrase,))
+            text, cut = page_excerpt(text, budget, phrases, terms)
         lines.append(text)
         result = dict(
             requested_url=page.requested_url,
@@ -1786,7 +1794,7 @@ class ChatTools:
             upgraded_to_https=upgraded,
             text_sha256=page.text_sha256,
         )
-        return "\n".join(lines), result, []
+        return "\n".join(lines), result, [], cut
 
     async def tool_read(self, owner, call, run_id):
         """Read a page, line, sheet or slide range of one kept upload or artifact."""
