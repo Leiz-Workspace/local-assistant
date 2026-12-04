@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from typing import Any
@@ -338,11 +339,19 @@ def page_excerpt(
     ratio = len(raw) / len(text)
     span = int(window / ratio)
     shown = max(len(split), len(head) - int(MIN_SHOWN / ratio))
-    # Words alone are a weak signal: a section of the plain head that holds them as well
-    # keeps the head (live 2026-12-05: the request's words picked a later pinnacle-height
-    # table over the main table near the top). A fragment names its section, so a mention
-    # inside the kept start (a table of contents) does not count against it.
-    inside = best_window(found, len(split) if phrases else 0, shown, span, len(head))
+    inside = best_window(found, len(split), shown, span, len(head))
+    if not phrases:
+        # Words alone are a weak signal. A part of the plain head that repeats them keeps the
+        # head (live 2026-12-05: the request's words picked a later pinnacle-height table
+        # over the main table near the top), but a term the head names only once, such as a
+        # table-of-contents or menu label, does not count against the section it names.
+        counts = Counter(term for position, term, _ in found if position < len(head))
+        repeated = [hit for hit in found if hit[0] >= len(head) or counts[hit[1]] > 1]
+        inside = max(
+            inside,
+            best_window(repeated, 0, shown, span, len(head)),
+            key=lambda best: best[0],
+        )
     outside = best_window(found, shown, len(text), span, len(text))
     if outside[1] is None or outside[0] < MIN_SCORE or outside[0] <= inside[0]:
         return head + PAGE_END, True

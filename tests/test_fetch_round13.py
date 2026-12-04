@@ -592,3 +592,24 @@ async def test_a_fragment_page_within_the_slot_is_not_reported_as_truncated():
     )
     assert outcome.state == "done" and outcome.truncated is False
     assert FACTS["danso"] in outcome.evidence.decode()
+
+
+CONTENTS = (
+    "Nội dung Đầu "
+    + " ".join(f"{number} {title}" for number, (_, title) in enumerate(SECTIONS, 1))
+    + " "
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contents", ["", CONTENTS])
+@pytest.mark.parametrize("sentences", [25, 60])
+async def test_a_contents_list_at_the_top_never_hides_the_asked_section(
+    contents, sentences
+):
+    """Review of 38a3de1: a contents label in the head tied with the section it names."""
+    observation = await loop_fetch(
+        contents + wiki_text(sentences),
+        "Đọc https://vi.wikipedia.org/wiki/Hà_Nội và cho biết kinh tế Hà Nội",
+    )
+    assert kept(observation.text, "kinhte")
