@@ -15,6 +15,7 @@ import {
   normalizeTool,
   previewKind,
   safeHttpUrl,
+  settleToolRecords,
   toolCommands,
   toolSummary,
   waitingText,
@@ -195,6 +196,20 @@ test("running and failed cards: state, tone and the detailed code", () => {
   assert.equal(failed.code, "web_fetch_address_denied");
   assert.equal(toolSummary(normalizeTool(frame({ state: "failed", code: null }))).code, "tool_failed");
   assert.equal(toolSummary(normalizeTool(frame({ state: "done", truncated: true }))).notes[0], "Kết quả bị cắt bớt cho vừa giới hạn một kết quả công cụ.");
+});
+
+test("a failed stream gives still-running cards its own code; a stopped one cancels them", () => {
+  const cards = [frame({ state: "done" }), frame({ id: ARTIFACT, state: "running", code: null }), frame({ name: "fetch", state: "running", code: "web_fetch_timeout" })];
+  const failed = settleToolRecords(cards, { code: "agent_timeout" });
+  assert.deepEqual(failed.map((card) => [card.state, card.code]), [["done", null], ["failed", "agent_timeout"], ["failed", "agent_timeout"]]);
+  const stopped = settleToolRecords(cards, { stopped: true, code: "agent_timeout" });
+  assert.deepEqual(stopped.slice(1).map((card) => [card.state, card.code]), [["failed", "tool_cancelled"], ["failed", "tool_cancelled"]]);
+  // Without a usable stream code the card keeps its own, else tool_failed.
+  const unknown = settleToolRecords(cards, { code: "<bad>" });
+  assert.deepEqual(unknown.slice(1).map((card) => card.code), ["tool_failed", "web_fetch_timeout"]);
+  assert.deepEqual(settleToolRecords(cards, {}).slice(1).map((card) => card.code), ["tool_failed", "web_fetch_timeout"]);
+  assert.equal(settleToolRecords(undefined), undefined);
+  assert.equal(cards[1].state, "running", "the input list is not mutated");
 });
 
 test("the waiting frame names what holds the model slot", () => {

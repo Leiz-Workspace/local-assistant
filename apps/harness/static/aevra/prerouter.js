@@ -48,8 +48,9 @@ const CREATE_DOCUMENT = object(DOCUMENT_TARGET, "(?:tạo|create|make|generate|s
 const DRAW = words("vẽ|draw|sketch|paint");
 const CHART = words("biểu đồ|đồ thị|sơ đồ|lưu đồ|bảng|chart|graph|diagram|plot|table|flowchart");
 
+// Smart punctuation (macOS, iOS, many mobile keyboards) types U+2019/U+2018 for an apostrophe.
 function normalized(text) {
-  return text.normalize("NFC").toLowerCase();
+  return text.normalize("NFC").toLowerCase().replace(/[\u2018\u2019]/g, "'");
 }
 
 /** The first URL in the text with trailing sentence punctuation removed, or null. */

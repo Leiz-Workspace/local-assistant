@@ -90,6 +90,10 @@ test("a stopped stream cancels running steps; a failed one marks them with its c
   assert.deepEqual(failed.slice(1).map((step) => [step.state, step.code]), [["failed", "agent_timeout"], ["failed", "agent_timeout"]]);
   assert.equal(settleAgentSteps(steps, { code: "<bad>" })[1].code, "tool_failed");
   assert.equal(settleAgentSteps(undefined), undefined);
+  // A turn that ended without an error code leaves a still-running step with step-specific text.
+  const ended = settleAgentSteps(steps, {});
+  assert.equal(ended[1].code, "tool_failed");
+  assert.doesNotMatch(agentStepView(ended[1], messageFor).text, /thẻ công cụ/);
 });
 
 test("running labels say what Aevra is doing in Vietnamese", () => {
@@ -114,14 +118,19 @@ test("running labels say what Aevra is doing in Vietnamese", () => {
   assert.equal(agentStepView({ tool: "Github.Search", state: "completed" }, messageFor).text, "Công cụ Github.Search: Đã xong");
 });
 
-test("finished steps say Đã xong or Lỗi with the Vietnamese text of their code", () => {
+test("finished steps say Đã xong or Lỗi with the Vietnamese text of their code", async () => {
   const done = agentStepView({ call_id: "0", tool: "web.search", state: "completed", code: null }, messageFor);
   assert.deepEqual([done.text, done.tone, done.running], ["Tìm trên web: Đã xong", "ok", false]);
   const failed = agentStepView({ call_id: "0", tool: "image.generate", state: "failed", code: "image_worker_failed" }, messageFor);
   assert.equal(failed.text, `Vẽ ảnh: Lỗi: ${ERRORS.image_worker_failed}`);
   assert.equal(failed.tone, "error");
   // A failed step without a code, and a code the UI does not know.
-  assert.equal(agentStepView({ tool: "calc", state: "failed", code: null }, messageFor).text, `Tính toán: Lỗi: ${ERRORS.tool_failed}`);
+  // An agent step has no tool card, so tool_failed does not use the card-pointing api.js text.
+  const { AGENT_STEP_OVERRIDES } = await import("../apps/harness/static/aevra/codes.js");
+  const noCode = agentStepView({ tool: "calc", state: "failed", code: null }, messageFor).text;
+  assert.equal(noCode, `Tính toán: Lỗi: ${AGENT_STEP_OVERRIDES.tool_failed}`);
+  assert.doesNotMatch(noCode, /thẻ công cụ/);
+  assert.match(ERRORS.tool_failed, /thẻ công cụ/, "the /tool card text still names its card");
   assert.equal(agentStepView({ tool: "calc", state: "failed", code: "brand_new_code" }, messageFor).text, "Tính toán: Lỗi: brand_new_code");
   const rejected = agentStepView({ tool: "web.search", state: "rejected", code: "repeated_action" }, messageFor);
   assert.equal(rejected.text, `Tìm trên web: Không chạy — ${ERRORS.repeated_action}`);
@@ -214,4 +223,34 @@ test("model-written Markdown image links never become images", () => {
     "![x](data:image/png;base64,iVBORw0KGgo=)",
     "<img src=\"data:image/png;base64,iVBORw0KGgo=\">",
   ]) assert.doesNotMatch(renderMarkdown(text), /<img/i, text);
+});
+
+test("file, memory and knowledge step codes get Vietnamese text, not the raw code (audit finding 34)", async () => {
+  const { AGENT_STEP_ERRORS, KB_ALIASES, agentStepMessage } = await import("../apps/harness/static/aevra/codes.js");
+  const read = agentStepView({ tool: "file.read_range", state: "failed", code: "file_range_unit_invalid" }, messageFor);
+  assert.equal(read.text, `Đọc tệp: Lỗi: ${AGENT_STEP_ERRORS.file_range_unit_invalid}`);
+  const memory = agentStepView({ tool: "memory.remember", state: "failed", code: "memory_too_large" }, messageFor);
+  assert.equal(memory.text, `Ghi nhớ: Lỗi: ${AGENT_STEP_ERRORS.memory_too_large}`);
+  // knowledge.search shows the explicit /kb text for retrieval and ingestion codes.
+  const kb = agentStepView({ tool: "knowledge.search", state: "failed", code: "retrieval_not_ready" }, messageFor);
+  assert.equal(kb.text, `Tra tài liệu đã index: Lỗi: ${ERRORS.kb_unavailable}`);
+  for (const [code, alias] of Object.entries(KB_ALIASES)) assert.ok(ERRORS[alias], `${code} -> ${alias}`);
+  // api.js text wins when it has one, except where an agent step needs its own; malformed codes give nothing.
+  assert.equal(agentStepMessage("tool_timeout", messageFor), ERRORS.tool_timeout);
+  assert.doesNotMatch(agentStepMessage("tool_failed", messageFor), /thẻ công cụ/);
+  assert.equal(agentStepMessage("<b>", messageFor), "");
+  // Every finite code the two Python tool modules raise has text, so none reaches the chip raw.
+  const fs = await import("node:fs");
+  const codes = new Set();
+  for (const file of ["src/application/services/harness_file_tools.py", "src/application/services/harness_memory.py"]) {
+    const source = fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    for (const match of source.matchAll(/(?:FileToolError|MemoryError)\("([a-z][a-z0-9_]*)"/g)) codes.add(match[1]);
+  }
+  assert.ok(codes.size >= 10);
+  for (const code of codes) assert.ok(agentStepMessage(code, messageFor), code);
+  // The aliases mirror chat_tools.KB_CODES exactly.
+  const tools = fs.readFileSync(new URL("../apps/harness/chat_tools.py", import.meta.url), "utf8");
+  const block = tools.slice(tools.indexOf("KB_CODES = {"), tools.indexOf("}", tools.indexOf("KB_CODES = {")));
+  const server = Object.fromEntries([...block.matchAll(/"([a-z_]+)": "([a-z_]+)"/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(server, { ...KB_ALIASES });
 });

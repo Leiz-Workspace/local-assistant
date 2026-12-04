@@ -1059,3 +1059,240 @@ def test_client_raw_body_keeps_the_credential_and_bounds_the_response():
     assert seen[0].headers["content-type"] == "audio/wav"
     assert seen[0].headers["authorization"] == "Bearer " + TOKEN
     assert client.request("POST", "/x", content=b"raw", limit=700000)["pad"]
+
+
+# --- audit finding 37: long Markdown/CSV like the web composer -------------------------------
+
+
+def text_capable(harness, text=True):
+    harness.status["attachments"] = dict(
+        pdf=True,
+        image=True,
+        office=True,
+        text=text,
+        max_upload_bytes=10485760,
+        max_vlm_pages=4,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "media"), [("doanh-thu.csv", "text/csv"), ("ghi-chu.md", "text/markdown")]
+)
+def test_long_markdown_or_csv_is_cut_by_the_server_like_the_web(
+    harness, tmp_path, capsys, name, media
+):
+    """A 150 KB CSV or Markdown file is uploaded for extraction instead of being refused."""
+    text_capable(harness)
+    path = tmp_path / name
+    body = ("ngày,doanh thu\n" + "2026-01-01,1000\n" * 10000).encode()
+    assert len(body) > 150000
+    path.write_bytes(body)
+    harness.queue(
+        "POST",
+        "/api/v1/harness/attachments/extract",
+        (200, extracted(name, "ngày,doanh thu\n2026-01-01,1000\n", truncated=True)),
+    )
+    harness.queue("POST", "/api/v1/harness/chat", (200, chat_reply))
+    argv = ["--json", "chat", "--message", "Tổng doanh thu?", "--attach", str(path)]
+    assert cli.main(argv) == 0
+    upload = next(
+        r for r in harness.requests if r.url.path.endswith("/attachments/extract")
+    )
+    assert upload.content == body
+    assert upload.headers["content-type"] == media
+    assert upload.headers["x-aevra-filename"] == name
+    chat = json.loads(harness.requests[-1].content)
+    assert chat["attachments"] == [
+        dict(name=name, content="ngày,doanh thu\n2026-01-01,1000\n")
+    ]
+    assert "đã cắt bớt" in capsys.readouterr().err
+
+
+def test_long_markdown_without_server_text_extraction_stays_refused(
+    harness, tmp_path, capsys
+):
+    text_capable(harness, text=False)
+    path = tmp_path / "ghi-chu.md"
+    path.write_bytes(b"# a\n" * 40000)
+    argv = ["--json", "chat", "--message", "hi", "--attach", str(path)]
+    assert cli.main(argv) == 2
+    assert error_of(capsys)["error"] == "attachment_too_large"
+    assert "/attachments/extract" not in harness.paths()
+
+
+def test_long_plain_text_is_still_refused_locally(harness, tmp_path, capsys):
+    """Only Markdown and CSV go to the server, as in limits.js SERVER_TEXT_EXTENSIONS."""
+    text_capable(harness)
+    path = tmp_path / "log.txt"
+    path.write_bytes(b"y" * 70000)
+    argv = ["--json", "chat", "--message", "hi", "--attach", str(path)]
+    assert cli.main(argv) == 2
+    assert error_of(capsys)["error"] == "attachment_too_large"
+    assert harness.requests == []
+
+
+def test_attach_command_extracts_markdown_and_csv(harness, tmp_path, capsys):
+    text_capable(harness)
+    path = tmp_path / "bang.csv"
+    path.write_text("a,b\n1,2\n")
+    harness.queue(
+        "POST",
+        "/api/v1/harness/attachments/extract",
+        (200, extracted("bang.csv", "a,b\n1,2\n")),
+    )
+    assert cli.main(["attach", str(path)]) == 0
+    assert harness.requests[-1].headers["content-type"] == "text/csv"
+    assert cli_attachments.safe_upload_name("bảng: số liệu.CSV") == "bảng_ số liệu.csv"
+    text_capable(harness, text=False)
+    assert cli.main(["attach", str(path)]) == 6
+    assert error_of(capsys)["error"] == "attachments_unavailable"
+
+
+# --- audit findings 31 and 32: interactive chat survives errors ------------------------------
+
+
+def test_interactive_chat_skips_blank_input_and_survives_a_failed_turn(
+    harness, monkeypatch, tmp_path, capsys
+):
+    """Blank Enter sends nothing; a failed turn keeps the conversation and the next turn goes."""
+    notes = tmp_path / "notes.txt"
+    notes.write_text("dữ liệu")
+    replies = iter(["chào bạn", "", "   ", "câu hỏi lỗi", "câu hỏi tiếp", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+
+    def answer(text):
+        return lambda request: dict(
+            result=dict(choices=[dict(message=dict(content=text))]), context={}
+        )
+
+    harness.queue(
+        "POST",
+        "/api/v1/harness/chat",
+        (200, answer("Xin chào")),
+        (503, {"detail": {"code": "inference_busy"}}),
+        (200, answer("Trả lời tiếp")),
+    )
+    assert cli.main(["chat", "--attach", str(notes)]) == 0
+    captured = capsys.readouterr()
+    bodies = [
+        json.loads(r.content) for r in harness.requests if r.url.path.endswith("/chat")
+    ]
+    assert [b["messages"][-1]["content"] for b in bodies] == [
+        "chào bạn",
+        "câu hỏi lỗi",
+        "câu hỏi tiếp",
+    ]
+    # The failed turn is not kept: the next request carries only the completed pair.
+    assert [m["content"] for m in bodies[2]["messages"]] == [
+        "chào bạn",
+        "Xin chào",
+        "câu hỏi tiếp",
+    ]
+    assert "Trả lời tiếp" in captured.out
+    assert "inference_busy" in captured.err
+    assert "Hội thoại vẫn được giữ" in captured.err
+
+
+def test_interactive_chat_returns_attachments_of_a_failed_turn_to_the_next(
+    harness, monkeypatch, tmp_path, capsys
+):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("dữ liệu")
+    replies = iter(["một", "hai", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+    harness.queue(
+        "POST",
+        "/api/v1/harness/chat",
+        (504, {"detail": {"code": "stream_timeout"}}),
+        (200, chat_reply),
+    )
+    assert cli.main(["chat", "--attach", str(notes)]) == 0
+    bodies = [
+        json.loads(r.content) for r in harness.requests if r.url.path.endswith("/chat")
+    ]
+    assert bodies[1]["attachments"] == [dict(name="notes.txt", content="dữ liệu")]
+    assert "gửi lại ở lượt sau" in capsys.readouterr().err
+
+
+def test_repeated_non_transient_failure_drops_attachments_after_one_turn(
+    harness, monkeypatch, tmp_path, capsys
+):
+    """Round-2 review: a 422 context_overflow caused by the files must not repeat forever."""
+    notes = tmp_path / "notes.txt"
+    notes.write_text("dữ liệu")
+    replies = iter(["một", "hai", "ba", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+
+    harness.queue(
+        "POST",
+        "/api/v1/harness/chat",
+        (422, {"detail": {"code": "context_overflow"}}),
+        (200, chat_reply),
+        (200, chat_reply),
+    )
+    assert cli.main(["chat", "--attach", str(notes)]) == 0
+    err = capsys.readouterr().err
+    bodies = [
+        json.loads(r.content) for r in harness.requests if r.url.path.endswith("/chat")
+    ]
+    assert [bool(b.get("attachments")) for b in bodies] == [True, False, False]
+    assert "context_overflow" in err
+    assert "Đã bỏ 1 tệp đính kèm" in err
+    assert "gửi lại ở lượt sau" not in err
+
+
+def test_detach_command_drops_carried_attachments_locally(
+    harness, monkeypatch, tmp_path, capsys
+):
+    """A transient failure carries the files; /detach drops them without a server call."""
+    notes = tmp_path / "notes.txt"
+    notes.write_text("dữ liệu")
+    replies = iter(["một", "/detach", "/detach", "hai", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+    harness.queue(
+        "POST",
+        "/api/v1/harness/chat",
+        (503, {"detail": {"code": "inference_busy"}}),
+        (200, chat_reply),
+    )
+    assert cli.main(["chat", "--attach", str(notes)]) == 0
+    err = capsys.readouterr().err
+    bodies = [
+        json.loads(r.content) for r in harness.requests if r.url.path.endswith("/chat")
+    ]
+    assert len(bodies) == 2
+    assert bodies[0]["attachments"] and "attachments" not in bodies[1]
+    assert [m["content"] for m in bodies[1]["messages"]] == ["hai"]
+    assert "nhập /detach để bỏ chúng" in err
+    assert "Đã bỏ 1 tệp đính kèm; lượt sau sẽ không gửi chúng." in err
+    assert "Không có tệp đính kèm nào đang chờ gửi." in err
+
+
+def test_one_shot_chat_still_fails_with_the_code(harness, capsys):
+    harness.queue(
+        "POST", "/api/v1/harness/chat", (503, {"detail": {"code": "inference_busy"}})
+    )
+    assert cli.main(["chat", "--message", "hi"]) == 6
+    assert error_of(capsys)["error"] == "inference_busy"
+
+
+def test_interactive_answer_cannot_drive_the_terminal(harness, monkeypatch, capsys):
+    """Model text is escaped like every other CLI output (OSC title, screen clear)."""
+    replies = iter(["hi", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+    hostile = "xin chao \x1b]0;pwned\x07\x1b[2J"
+    harness.queue(
+        "POST",
+        "/api/v1/harness/chat",
+        (
+            200,
+            lambda request: dict(
+                result=dict(choices=[dict(message=dict(content=hostile))]),
+                context={},
+            ),
+        ),
+    )
+    assert cli.main(["chat"]) == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out
+    assert "xin chao \\u001b]0;pwned\\u0007\\u001b[2J" in out

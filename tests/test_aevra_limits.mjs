@@ -8,6 +8,7 @@ import {
   MAX_INLINE_PASTE_BYTES,
   PASTE_FILE_NAME,
   classifyOmitted,
+  evidenceLayout,
   keptFileId,
   requestAttachment,
   documentAllowed,
@@ -278,6 +279,48 @@ test("on a tool turn evidence slot 0 is the tool result, so attachment indices s
   assert.deepEqual(classifyOmitted(context, attachments), { omitted: 2, duplicates: 0 });
   // Slot 0 is never counted as a left-out attachment (the server fails such a turn instead).
   assert.deepEqual(classifyOmitted({ omitted_evidence: [{ index: 0, reason: "token_budget" }] }, attachments, { toolSlot: true }), { omitted: 0, duplicates: 0 });
+});
+
+test("the evidence layout follows the turn: tool slot, agent results or attachments only", () => {
+  assert.deepEqual(evidenceLayout({ tools: [{ name: "web.search" }] }), { toolSlot: true });
+  for (const state of ["completed", "failed"]) {
+    assert.deepEqual(evidenceLayout({ agentSteps: [{ state: "rejected" }, { state }] }), { toolSlot: true, olderResults: true });
+  }
+  // Rejected, cancelled or running steps send no result, so the turn keeps the attachments-only layout.
+  for (const state of ["rejected", "cancelled", "running", "done"]) {
+    assert.deepEqual(evidenceLayout({ agentSteps: [{ state }] }), {}, state);
+  }
+  assert.deepEqual(evidenceLayout({ tools: [], agentSteps: [] }), {});
+  assert.deepEqual(evidenceLayout({ agentSteps: [null, "x"] }), {});
+  assert.deepEqual(evidenceLayout(null), {});
+});
+
+test("on an agent turn dropped older results are not counted as attachments", () => {
+  // Evidence: [latest result, a.txt, older result, older result]; the two older results did not fit.
+  const one = [{ name: "a.txt", content: "alpha" }];
+  const dropped = { included_evidence: [0, 1], omitted_evidence: [{ index: 2, reason: "token_budget" }, { index: 3, reason: "token_budget" }] };
+  const layout = evidenceLayout({ agentSteps: [{ state: "completed" }, { state: "failed" }, { state: "completed" }] });
+  assert.deepEqual(classifyOmitted(dropped, one, layout), { omitted: 0, duplicates: 0 });
+  // The old call (no slot, no end) blamed the attachment for both results.
+  assert.deepEqual(classifyOmitted(dropped, one), { omitted: 2, duplicates: 0 });
+  // A real attachment omission inside the attachment range is still counted.
+  const lost = { included_evidence: [0, 2], omitted_evidence: [{ index: 1, reason: "token_budget" }, { index: 3, reason: "token_budget" }] };
+  assert.deepEqual(classifyOmitted(lost, [{ name: "a.txt", content: "alpha" }, { name: "b.txt", content: "beta" }], layout), { omitted: 1, duplicates: 0 });
+  // Without attachments every omitted index past the latest result is an older result.
+  assert.deepEqual(classifyOmitted({ omitted_evidence: [{ index: 1, reason: "token_budget" }] }, [], layout), { omitted: 0, duplicates: 0 });
+});
+
+test("on an agent turn a duplicate attachment at index 2 is a duplicate", () => {
+  const same = [{ name: "a.txt", content: "same" }, { name: "a.txt", content: "same" }];
+  const context = { included_evidence: [0, 1, 3], omitted_evidence: [{ index: 2, reason: "duplicate_evidence" }] };
+  const layout = { toolSlot: true, olderResults: true };
+  assert.deepEqual(classifyOmitted(context, same, layout), { omitted: 0, duplicates: 1 });
+  assert.deepEqual(classifyOmitted(context, same), { omitted: 1, duplicates: 0 });
+  // A duplicate whose first copy did not reach the model is still a left-out attachment.
+  const firstLost = { included_evidence: [0], omitted_evidence: [{ index: 1, reason: "token_budget" }, { index: 2, reason: "duplicate_evidence" }] };
+  assert.deepEqual(classifyOmitted(firstLost, same, layout), { omitted: 2, duplicates: 0 });
+  // Slot 0 (the required latest result) is never an attachment.
+  assert.deepEqual(classifyOmitted({ omitted_evidence: [{ index: 0, reason: "token_budget" }] }, same, layout), { omitted: 0, duplicates: 0 });
 });
 
 test("a kept upload id rides with its attachment only when it is a UUID", () => {

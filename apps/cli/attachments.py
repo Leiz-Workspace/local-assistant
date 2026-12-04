@@ -1,4 +1,8 @@
-"""Give the CLI the web composer's file attachments: text files inline, PDFs, images and Office files via extraction."""
+"""Give the CLI the web composer's file attachments: text files inline, PDFs, images and Office files via extraction.
+
+Like the web composer, a Markdown or CSV file over the per-file text limit goes to the extraction
+route, which keeps the first lines that fit and marks the file truncated.
+"""
 
 import logging
 import re
@@ -27,6 +31,9 @@ DOCUMENT_MEDIA = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
+# Markdown and CSV are read locally; only files over the per-file text limit go to the server.
+SERVER_TEXT_MEDIA = {"md": "text/markdown", "csv": "text/csv"}
+UPLOAD_MEDIA = {**DOCUMENT_MEDIA, **SERVER_TEXT_MEDIA}
 IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "webp"})
 OFFICE_EXTENSIONS = frozenset({"docx", "xlsx", "pptx"})
 # Upload 60 s, admission up to 120 s, then up to four vision pages.
@@ -58,11 +65,21 @@ def document_kind(path):
     return "image" if extension in IMAGE_EXTENSIONS else None
 
 
+def server_text_file(path):
+    """Whether a text file too long to send inline may still be cut by the server (md, csv)."""
+    return file_extension(Path(path).name) in SERVER_TEXT_MEDIA
+
+
+def upload_kind(path):
+    """What the extraction route makes of this file: a document kind, "text" or None."""
+    return document_kind(path) or ("text" if server_text_file(path) else None)
+
+
 def safe_upload_name(name):
     """Return a display name the server accepts, like the web client's safeUploadName."""
     base = UNSAFE_NAME.sub("_", unicodedata.normalize("NFC", str(name))).strip()
     extension = file_extension(base)
-    if extension in DOCUMENT_MEDIA:
+    if extension in UPLOAD_MEDIA:
         base = base[: -(len(extension) + 1)]
     else:
         extension = ""
@@ -88,8 +105,8 @@ def attachment_capabilities(client):
 
 def require_kind(kind, capabilities):
     """Refuse locally what the server would refuse: no sandbox, or an image on a profile without vision."""
-    if kind == "office":
-        if capabilities.get("office") is not True:
+    if kind in {"office", "text"}:
+        if capabilities.get(kind) is not True:
             raise ClientError("attachments_unavailable", 6)
         return
     if capabilities.get("pdf") is not True:
@@ -99,8 +116,8 @@ def require_kind(kind, capabilities):
 
 
 def extract_document(client, path, capabilities=None):
-    """Upload one PDF, image or Office file as a raw body and return the server's extracted text attachment."""
-    kind = document_kind(path)
+    """Upload one PDF, image, Office, Markdown or CSV file as a raw body; return the extracted text attachment."""
+    kind = upload_kind(path)
     if kind is None:
         raise ClientError("attachment_type_unsupported", 2)
     capabilities = capabilities or attachment_capabilities(client)
@@ -120,7 +137,7 @@ def extract_document(client, path, capabilities=None):
         PREFIX + "/attachments/extract",
         content=body,
         headers={
-            "Content-Type": DOCUMENT_MEDIA[file_extension(name)],
+            "Content-Type": UPLOAD_MEDIA[file_extension(name)],
             "X-Aevra-Filename": quote(name, safe=URI_COMPONENT_SAFE),
         },
         timeout=EXTRACT_TIMEOUT_SECONDS,
@@ -184,14 +201,24 @@ def kept_file_id(value):
 def collect(client, paths, notify=None):
     """Turn up to four files into chat attachments, enforcing the web composer's count and byte limits.
 
-    Text files are read first, so a local refusal never follows a slow document extraction.
+    Text files are read first, so a local refusal never follows a slow document extraction. A
+    Markdown or CSV file over the per-file limit is cut by the server when /status allows text
+    extraction, as in the web composer; otherwise it is refused as too large.
     """
     if len(paths) > MAX_ATTACHMENTS:
         raise ClientError("too_many_attachments", 2)
-    items = [
-        None if document_kind(path) is not None else text_attachment(path)
-        for path in paths
-    ]
+    items, server_text = [], set()
+    for index, path in enumerate(paths):
+        if document_kind(path) is not None:
+            items.append(None)
+            continue
+        try:
+            items.append(text_attachment(path))
+        except ClientError as error:
+            if error.code != "attachment_too_large" or not server_text_file(path):
+                raise
+            items.append(None)
+            server_text.add(index)
     total = sum(evidence_bytes(i["name"], i["content"]) for i in items if i)
     if total > MAX_ATTACHMENTS_TOTAL:
         raise ClientError("attachment_too_large", 2)
@@ -200,6 +227,8 @@ def collect(client, paths, notify=None):
         if items[index] is not None:
             continue
         capabilities = capabilities or attachment_capabilities(client)
+        if index in server_text and capabilities.get("text") is not True:
+            raise ClientError("attachment_too_large", 2)
         result = extract_document(client, path, capabilities)
         item = dict(name=result["name"], content=result["content"])
         kept = kept_file_id(result.get("file_id"))

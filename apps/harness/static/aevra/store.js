@@ -213,6 +213,7 @@ function validMessage(message, convId) {
     && (message.edited === undefined || typeof message.edited === "boolean")
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
     && (message.duplicates === undefined || (Number.isInteger(message.duplicates) && message.duplicates >= 0 && message.duplicates <= 4))
+    && (message.undecided === undefined || typeof message.undecided === "boolean")
     && numbers(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"])
     && numbers(message.timing, ["totalMs", "firstTokenMs", "generationMs"])
     && numbers(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]);
@@ -290,6 +291,7 @@ export async function importConversations(data) {
       ...(message.edited ? { edited: true } : {}),
       ...(message.omitted ? { omitted: message.omitted } : {}),
       ...(message.duplicates ? { duplicates: message.duplicates } : {}),
+      ...(message.undecided ? { undecided: true } : {}),
       // Tool records and artifact rows are re-validated field by field; malformed entries are dropped.
       ...(message.role === "assistant" && message.tools?.length ? { tools: message.tools.map((record) => normalizeTool(record?.state === "running" ? { ...record, state: "failed", code: "tool_cancelled" } : record)).filter(Boolean) } : {}),
       ...(message.role === "assistant" && message.artifacts?.length ? { artifacts: message.artifacts.map(normalizeArtifact).filter(Boolean) } : {}),

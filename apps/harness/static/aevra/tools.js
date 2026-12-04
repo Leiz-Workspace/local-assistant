@@ -270,6 +270,21 @@ export function toolSummary(record) {
   };
 }
 
+/**
+ * A stopped or failed stream leaves no tool card running. A stopped turn cancels them; a failed
+ * one gives them the stream's own code (as agent steps get it), then the card's, then tool_failed.
+ */
+export function settleToolRecords(list, { stopped = false, code = null } = {}) {
+  if (!Array.isArray(list)) return list;
+  const streamCode = typeof code === "string" && CODE.test(code) ? code : null;
+  return list.map((record) => {
+    if (record?.state !== "running") return record;
+    if (stopped) return { ...record, state: "failed", code: "tool_cancelled" };
+    const own = typeof record.code === "string" && CODE.test(record.code) ? record.code : null;
+    return { ...record, state: "failed", code: streamCode || own || "tool_failed" };
+  });
+}
+
 /** The waiting notice for an `event: status` frame, or "" when the frame is not a waiting state. */
 export function waitingText(payload) {
   if (!payload || payload.state !== "waiting") return "";
