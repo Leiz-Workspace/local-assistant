@@ -342,3 +342,66 @@ def test_real_sandbox_reads_the_date_heavy_workbook_both_ways(heavy_workbook):
     assert not any("display" in cell for cell in found["read"])
     assert all("display" in cell for cell in found["display"])
     assert found["display"][0]["display"] == "2024-01-01 09:08"
+
+
+def test_rendered_text_names_the_host_computed_weekday():
+    """Live finding: the model called 2026-12-01 'Thứ Hai'; it is a Tuesday."""
+    from apps.harness.office_text import xlsx_sections
+
+    _, display = views()
+    lines = xlsx_sections(validate_view(display))[0][2]
+    assert lines[0] == "A1: 2026-12-01 (thứ Ba)"
+    # Date-time and time-only displays are not given a weekday.
+    assert lines[1] == "A2: 2025-02-01 08:30"
+    assert lines[2] == "A3: 08:30:45"
+    assert lines[3] == "A4: 50000"
+
+
+@pytest.mark.parametrize(
+    ("display", "shown"),
+    [
+        ("2026-12-01", "2026-12-01 (thứ Ba)"),
+        ("2026-11-30", "2026-11-30 (thứ Hai)"),
+        ("2026-12-06", "2026-12-06 (Chủ nhật)"),
+        ("2024-02-29", "2024-02-29 (thứ Năm)"),
+        ("1900-01-01", "1900-01-01 (thứ Hai)"),
+        ("9999-12-31", "9999-12-31 (thứ Sáu)"),
+        ("2025-02-29", "2025-02-29"),
+        ("0000-01-01", "0000-01-01"),
+        ("2026-12-01 08:30", "2026-12-01 08:30"),
+        ("08:30:45", "08:30:45"),
+        ("36:00", "36:00"),
+        ("2026-12-1", "2026-12-1"),
+    ],
+)
+def test_weekday_is_added_only_to_real_date_only_displays(display, shown):
+    from apps.harness.office_text import cell_text
+
+    cell = dict(
+        cell="A1", kind="n", value="1", formula=None, cached_value=None, display=display
+    )
+    assert cell_text(cell) == shown
+
+
+def test_a_formula_cache_shown_as_a_date_gets_the_weekday():
+    from apps.harness.office_text import cell_text
+
+    cell = dict(
+        cell="A1",
+        kind="n",
+        value=None,
+        formula="DATE(2026,12,1)",
+        cached_value="46357",
+        display="2026-12-01",
+    )
+    assert cell_text(cell) == "=DATE(2026,12,1) (giá trị lưu: 2026-12-01 (thứ Ba))"
+
+
+def test_cells_without_display_are_unchanged():
+    """The lexical read view (artifact preview, API) never gets a weekday."""
+    from apps.harness.office_text import cell_text
+
+    cell = dict(
+        cell="A1", kind="s", value="2026-12-01", formula=None, cached_value=None
+    )
+    assert cell_text(cell) == "2026-12-01"

@@ -5,6 +5,8 @@ confident wrong figure under "Kết quả tính bởi host". A notation calc can
 finite refusal, never a guess.
 """
 
+import math
+
 import pytest
 
 from apps.harness import chat_tools
@@ -460,7 +462,6 @@ def test_percent_followed_by_a_bare_operand_is_refused(expression):
         ("$200 * 15%", "30"),
         ("15% * $200", "30"),
         ("200 USD + 15%", "230"),
-        ("$200 % 15", "5"),
     ],
 )
 def test_modulo_and_percent_of_forms_are_kept(expression, value):
@@ -515,3 +516,402 @@ def test_thousands_comma_inside_a_call_is_refused(expression):
 def test_argument_commas_that_cannot_be_grouping_still_split(expression, value):
     """A decimal or zero head, a space after the comma or a short tail is an argument comma."""
     assert value_of(expression) == value
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # Remaining audit: these returned 1350000000, reading the multiplier 1.125 as 1125.
+        "1.200.000đ * 1.125",
+        "1.200.000 * 1.125",
+        "1.200.000 x 1.125",
+        "1.200.000X1.125",
+        "1.125 * 1.200.000",
+        "1.200.000 * 1.125 + 5",
+        "round(1.200.000 * 1.125)",
+        "1.200.000đ x 1.075",
+        "50.000đ * 1.125",
+        "1.200*2.000đ",
+        "15.000 * 3 + 1.200.000",
+        "1.200.000 + 1.125 * 2",
+        "2 * -1.125 + 1.200.000",
+        # Divisors, floor division, modulo and powers are read the same way.
+        "1.200.000 / 1.125",
+        "1.200.000 : 1.125",
+        "1.000.000đ : 1.000",
+        "1.200.000 // 1.500",
+        "1.200.000 % 1.500",
+        "1.200.000 ^ 1.050",
+        "1.200.000 * 1.050 ^ 3",
+        # A percentage of a lone group may be 1.5% as well as 1500%.
+        "1.200.000 * 1.500%",
+        "1.200.000 + 1.500%",
+        "15% của 1.500 + 1.200.000",
+        # A function argument or a sum with no grouped term shows nothing about the dot.
+        "max(1.200.000, 500.000)",
+        "abs(-500.000) + 1.200.000",
+        "1.200.000 * (1.125 - 0.05)",
+        "1.200.000 * (1.125 + 1.250)",
+    ],
+)
+def test_lone_dot_group_outside_a_grouped_sum_is_refused(expression):
+    """A single dot group as a factor, divisor, power or argument may be a decimal multiplier."""
+    assert code_of(expression) == "calc_ambiguous_number"
+
+
+@pytest.mark.parametrize(
+    ("expression", "value"),
+    [
+        # Added to or subtracted from a grouped amount, a single group stays thousands.
+        ("1.200.000 + 1.500", "1201500"),
+        ("2.500.000 - 500.000", "2000000"),
+        ("-500.000 + 1.200.000", "700000"),
+        ("1.200.000 + -500.000", "700000"),
+        ("1.200.000 - 1.500 + 300.000", "1498500"),
+        ("500.000 + 300.000 + 1.200.000", "2000000"),
+        ("1.200.000 - (500.000 + 300.000)", "400000"),
+        ("(2.500.000 - 500.000) * 12", "24000000"),
+        ("(2.500.000 - 500.000) : 4", "500000"),
+        ("round(2.500.000 - 500.000)", "2000000"),
+        ("15.000.000 * 12 + 500.000", "180500000"),
+        ("1.200.000 / 12 + 1.500", "101500"),
+        ("50.000đ + 20.000", "70000"),
+        ("1.200 + 2.000đ", "3200"),
+        ("1.200.000đ + 15.000đ * 2", "1230000"),
+        # A decimal comma shows the dot only groups digits, so any position is thousands.
+        ("50.000 * 0,5", "25000"),
+        ("1.200.000 * (1.125 - 0,05)", "1349940000"),
+        ("1.200.000,5 * 1.000", "1200000500"),
+        # Unambiguous multipliers keep working.
+        ("2.500.000 * 1,5", "3750000"),
+        ("1.200.000 * 1,5%", "18000"),
+        ("1.200.000 * 1.5", "1800000"),
+        ("1.200.000 * 0.125", "150000"),
+        ("1.200.000đ * 12", "14400000"),
+        # An amount in đồng with a group is thousands wherever it stands.
+        ("1.200.000 * 1.125đ", "1350000000"),
+    ],
+)
+def test_lone_dot_group_in_a_grouped_sum_or_with_a_decimal_comma_is_thousands(
+    expression, value
+):
+    """'Next to grouped amounts' means a term of the same + / - chain as a grouped term."""
+    assert value_of(expression) == value
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # Documented rule: a comma group next to Vietnamese evidence is refused, never read
+        # as a decimal, because '1,125' is also how English writes 1125.
+        "2.500.000 * 1,125",
+        "1.200.000đ * 1,125",
+    ],
+)
+def test_comma_group_multiplier_next_to_dot_grouping_stays_refused(expression):
+    """The decimal comma 1,125 is still refused next to dot grouping (ADR-202 calc notation)."""
+    assert code_of(expression) == "calc_ambiguous_number"
+
+
+def test_english_comma_group_stays_thousands_as_a_factor():
+    """An English writer never uses a decimal comma, so '1,125' next to '1,200,000' is 1125."""
+    assert value_of("1,200,000 * 1,125") == "1350000000"
+    assert value_of("8,500,000 * 1.08") == "9180000"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # Remaining audit: these computed modulo although '$200 % 15' reads as 15 percent.
+        "$200 % 15",
+        "$ 200 % 15",
+        "200đ % 15",
+        "200đ%15",
+        "200 VND % 15",
+        "200 vnđ % 15",
+        "200 đồng % 15",
+        "200 USD % 15",
+        "200usd%15",
+        "200.000đ % 15",
+        "1.200.000 VND % 7",
+        "(200đ + 5) % 15",
+        "2 * 200đ % 15",
+        "15 % (2 + 200đ)",
+        "15 % 200đ",
+        "15 % $200",
+        "max(200đ, 3) % 7",
+    ],
+)
+def test_modulo_with_a_money_operand_is_refused(expression):
+    """A % next to an amount may be a percentage, so calc refuses instead of taking modulo."""
+    assert code_of(expression) == "calc_ambiguous_number"
+
+
+@pytest.mark.parametrize(
+    ("expression", "shown", "value"),
+    [
+        ("200 % 15", "200 % 15", "5"),
+        ("10%3", "10%3", "1"),
+        ("(1.200.000) % 7", "(1200000) % 7", "4"),
+        ("1.200.000 % 7", "1200000 % 7", "4"),
+        # The modulo binds tighter than the product, so its operands carry no amount.
+        ("15 % 2 * 200đ", "15 % 2 * 200", "200"),
+        ("15% của 200.000đ", "(15/100) * 200000", "30000"),
+        ("200.000đ * 15%", "200000 * (15/100)", "30000"),
+        ("15% * 200.000đ", "(15/100) * 200000", "30000"),
+        ("200.000đ + 10%", "200000 * (100 + 10) / 100", "220000"),
+        ("200 USD - 10%", "200 * (100 - 10) / 100", "180"),
+        ("$200 * 3", "200 * 3", "600"),
+        ("3 x $200", "3 * 200", "600"),
+        ("$3 x $200", "3 * 200", "600"),
+        ("200 USD x 3", "200 * 3", "600"),
+        ("200 USD : 4", "200 / 4", "50"),
+        ("$1,200.50 * 2", "1200.50 * 2", "2401"),
+        ("200đ", "200", "200"),
+    ],
+)
+def test_modulo_without_money_and_percent_of_money_keep_working(
+    expression, shown, value
+):
+    """Plain modulo, percentages of amounts and currency signs keep their reading and display."""
+    text, result = calculate(expression)
+    assert (text, number_text(result)) == (shown, value)
+
+
+@pytest.mark.parametrize(
+    ("expression", "code"),
+    [
+        # A marker the modulo rule could not attach to a written number is refused.
+        ("5e3đ % 7", "calc_invalid"),
+        ("5e3đ * 2", "calc_invalid"),
+        ("1_000đ % 7", "calc_invalid"),
+        ("log10đ", "calc_invalid"),
+        # The internal tag names cannot be typed in.
+        ("_tag1_(5) % 3", "calc_invalid"),
+        ("_tag4_(1500) * 2", "calc_invalid"),
+        ("_tag", "calc_invalid"),
+    ],
+)
+def test_untaggable_amounts_and_internal_tags_are_refused(expression, code):
+    """Tags are internal: input cannot forge them and an amount must be one they can carry."""
+    assert code_of(expression) == code
+
+
+def test_tags_do_not_count_against_the_shown_limits():
+    """Thirty amounts in đồng fit the 256-character and 128-node limits as shown."""
+    expression = " + ".join(["1đ"] * 30)
+    text, value = calculate(expression)
+    assert text == " + ".join(["1"] * 30) and value == 30
+    assert chat_tools.TAG_PREFIX not in text
+
+
+def test_tags_still_meet_the_node_limit():
+    """Many tagged amounts cannot slip past the node bound."""
+    assert code_of(" + ".join(["1đ"] * 64)) == "calc_too_complex"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # Review: these became '(200/100) -15' = -13, hiding the modulo from the amount rule.
+        "200đ % -15",
+        "200đ %-15",
+        "200đ % +15",
+        "200 VND % -15",
+        "200 vnđ % - 15",
+        "200 đồng % -15",
+        "$200 % -15",
+        "$ 200 % -15",
+        "200 USD % -15",
+        "200usd % -15",
+        "200.000đ % -15",
+        "1.200.000 VND % -7",
+        "15 % -200đ",
+        "15 % - $200",
+        "15 % -(200đ)",
+        "15 % -200 USD",
+        "1.200.000đ % -200 USD",
+        "200 % -1.5đ",
+        # Without an amount the same form reads as modulo of a negative number as well when
+        # the sign touches its operand.
+        "200 % -15",
+        "200 %-15",
+        "200 % +15",
+        "200 % --15",
+        "200 % - -15",
+        "200 % -.5",
+        "200 % -(15)",
+        "200 % -pi",
+        "200 % -sqrt(4)",
+        "10 % -3",
+        "1.5 % -0.5",
+        "2 ^ 3 % -5",
+        # An amount next to the percent sign is refused with any spacing of the sign.
+        "200đ % - 15",
+        "200 %đ - 15",
+        "15 % - 200đ",
+        # An amount in a currency used as a percentage has no single reading either.
+        "200đ%",
+        "200đ% -15",
+        "200đ%-15",
+        "200đ% + 5",
+        "200.000đ% - 15",
+        "200.000đ% của 5",
+        "200 USD%",
+        "$200%",
+        "$200% * 3",
+    ],
+)
+def test_spaced_percent_before_a_signed_operand_is_refused(expression):
+    """'200 % -15' is modulo or '200 percent minus 15', so calc refuses instead of guessing."""
+    assert code_of(expression) == "calc_ambiguous_number"
+
+
+@pytest.mark.parametrize(
+    ("expression", "shown", "value"),
+    [
+        # A percent sign touching its number keeps the percentage reading before a sign.
+        ("15% -200", "(15/100) -200", "-199.85"),
+        ("15% - 200", "(15/100) - 200", "-199.85"),
+        ("15%-3", "(15/100)-3", "-2.85"),
+        ("15% - 3", "(15/100) - 3", "-2.85"),
+        ("15% + 3", "(15/100) + 3", "3.15"),
+        ("200% - 15", "(200/100) - 15", "-13"),
+        ("(15%) - 3", "((15/100)) - 3", "-2.85"),
+        ("50% * -4", "(50/100) * -4", "-2"),
+        ("-50% * 4", "-(50/100) * 4", "-2"),
+        ("10% + -5%", "(10/100) + -(5/100)", "0.05"),
+        ("15% * -200.000đ", "(15/100) * -200000", "-30000"),
+        # Relative percentages and spaced percentages without a signed operand keep working.
+        ("200.000đ - 10%", "200000 * (100 - 10) / 100", "180000"),
+        ("200.000đ - 10 %", "200000 * (100 - 10) / 100", "180000"),
+        ("200.000đ - 10% - 5.000", "200000 * (100 - 10) / 100 - 5000", "175000"),
+        ("200 USD - 10% - 5", "200 * (100 - 10) / 100 - 5", "175"),
+        ("100 - 10% - 5", "100 * (100 - 10) / 100 - 5", "85"),
+        ("200 + -10%", "200 * (100 - 10) / 100", "180"),
+        ("10 % * 200", "(10/100) * 200", "20"),
+        ("5 % của 200đ", "(5/100) * 200", "10"),
+        ("5 % of $200", "(5/100) * 200", "10"),
+        # No percentage can be read after a parenthesis or inside one: these stay modulo.
+        ("(200) % -15", "(200) % -15", "-10"),
+        ("(200)% -15", "(200)% -15", "-10"),
+        ("200 % (-15)", "200 % (-15)", "-10"),
+        ("sqrt(16) % -3", "sqrt(16) % -3", "-2"),
+        ("-200 % 15", "-200 % 15", "10"),
+    ],
+)
+def test_percent_before_a_sign_keeps_documented_readings(expression, shown, value):
+    """Touching percentages, relative percentages and parenthesised modulo are unchanged."""
+    text, result = calculate(expression)
+    assert (text, number_text(result)) == (shown, value)
+
+
+@pytest.mark.parametrize("expression", ["200đ % (-15)", "(200đ) % -15"])
+def test_parenthesised_signed_modulo_with_money_stays_refused(expression):
+    """The amount rule still sees a modulo whose signed operand sits in parentheses."""
+    assert code_of(expression) == "calc_ambiguous_number"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "200%usd 15",
+        "200%usd15",
+        "200%đ 15",
+        "200%vnd15",
+        "200%đ(15)",
+        "200% đ 15",
+        # Verification round: a signed operand, a name operand and a second percent sign.
+        "200 %đ -15",
+        "200 %USD - 15",
+        "200 %₫ +15",
+        "100 - 10 %đ - 5",
+        "200%đ round(15)",
+        "200%đ pi",
+        "200 %đ round(15)",
+        "200% round(15)",
+        "200% pi",
+        "200%đ% 15",
+    ],
+)
+def test_currency_marker_between_percent_and_operand_is_refused(expression):
+    """Final review 2026-12-04: '200%usd 15' lost its marker and ran as 200 % 15 = 5."""
+    assert code_of(expression) == "calc_ambiguous_number"
+
+
+@pytest.mark.parametrize(
+    "expression, value",
+    [
+        ("15% x 200", 30),
+        ("15% của 200.000đ", 30000),
+        ("15% of 200 USD", 30),
+        ("15% * pi", 0.15 * math.pi),
+        ("15% Của 200", 30),
+        ("15% OF 200", 30),
+        ("50% Của 1.200.000đ", 600000),
+    ],
+)
+def test_percent_marker_checks_keep_valid_percentages(expression, value):
+    """The percent-operand refusals leave the times sign, 'của'/'of' and signs alone."""
+    _, result = chat_tools.calculate(expression)
+    assert result == pytest.approx(value)
+
+
+@pytest.mark.parametrize(
+    ("expression", "value"),
+    [
+        # Verification round 3: a plain number with a sign spaced from its operand keeps the
+        # percentage reading, as it did before the signed-operand rule.
+        ("200 % - 15", -13),
+        ("10 % + 5", 5.1),
+        ("100 - 10 % - 5", 85),
+        ("200 - 10 % + 5", 185),
+        ("15 %- 3", -2.85),
+        ("1.200.000 x 10 % - 50.000", 70000),
+        ("200 x 10 % + 100", 120),
+        ("1,5 % - 0,5", -0.485),
+    ],
+)
+def test_spaced_percent_before_a_spaced_sign_keeps_the_percentage(expression, value):
+    _, result = calculate(expression)
+    assert result == pytest.approx(value)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "8%(1.200.000 + 300.000)",
+        "8%(1.200.000)",
+        "10%(200 + 300)",
+        "15%(200)",
+        "15%2.000.000",
+        "8%2.500.000 + 100.000",
+    ],
+)
+def test_touching_percent_before_a_bracket_or_grouped_number_is_refused(expression):
+    """Verification round 3: '8%(1.200.000)' ran as modulo and returned 8."""
+    assert code_of(expression) == "calc_ambiguous_number"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # Final verification: a currency word right after a percent sign makes the
+        # percentage an amount, and an amount anywhere next to a spaced "% -" is refused.
+        "200%đ - 15",
+        "100 - 10%đ - 5",
+        "200%USD - 15",
+        "200%đ -15",
+        "200%đ * 3",
+        "200%đ",
+        "15%đ x 200",
+        "max(15%đ, 20)",
+        "15 % - (200đ)",
+        "15 % - ($200)",
+        "15 % - round(200đ)",
+        "1.200.000 x 10 % - (50.000đ)",
+        "200 USD - 10 % - 5",
+    ],
+)
+def test_an_amount_next_to_a_percentage_is_refused(expression):
+    assert code_of(expression) == "calc_ambiguous_number"
