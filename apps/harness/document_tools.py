@@ -95,6 +95,13 @@ INSTRUCTIONS = {
     ),
 }
 SUMMARY_HEADINGS = 24
+# The answer is asked to name a table's main content, so it sees the column titles and the
+# first-column labels of the first sheets, each cell on one line and cut with an ellipsis.
+PREVIEW_SHEETS = 4
+PREVIEW_COLUMNS = 10
+PREVIEW_ROWS = 8
+PREVIEW_CHARS = 40
+PREVIEW_BYTES = 3072
 # Cell references named in the formula-as-text note; the rest are counted.
 TEXT_FORMULA_CELLS_SHOWN = 10
 # Vietnamese label of each reason a "=" cell is written as text (see formula_text_reason).
@@ -356,6 +363,68 @@ def text_formula_counts(cells):
     return counts
 
 
+def preview_cell(value):
+    """One planned cell as a single short line: the value, or the formula text.
+
+    The text is NFC-normalized and a cut never ends inside a combining sequence or a
+    zero-width joiner, so a Vietnamese letter is never shown without its marks.
+    """
+    if isinstance(value, dict):
+        value = value["formula"] if value.get("formula") is not None else value["value"]
+    if value is None:
+        return ""
+    text = unicodedata.normalize("NFC", " ".join(str(value).split()))
+    if len(text) <= PREVIEW_CHARS:
+        return text
+    end = PREVIEW_CHARS - 1
+    while end > 1 and (unicodedata.combining(text[end]) or text[end - 1] == "\u200d"):
+        end -= 1
+    return text[:end].removesuffix("\u200d") + "…"
+
+
+def preview_lines(rows, header):
+    """The column titles (or first row) and the first-column labels of one table."""
+    if not rows:
+        return []
+    first, body = (rows[0], rows[1:]) if header else (rows[0], rows)
+    width = max(len(row) for row in rows)
+    shown = [preview_cell(cell) or "(trống)" for cell in first[:PREVIEW_COLUMNS]]
+    label = "Tiêu đề cột" if header else "Dòng 1"
+    line = f"  {label}: " + (" | ".join(shown) if shown else "(trống)")
+    if width > len(shown):
+        line += f" | … (bảng rộng {width} cột)"
+    lines = [line]
+    labels = [preview_cell(row[0]) for row in body if row]
+    labels = [text for text in labels if text]
+    if labels:
+        more = len(labels) - PREVIEW_ROWS
+        lines.append(
+            "  Cột đầu: "
+            + " | ".join(labels[:PREVIEW_ROWS])
+            + (f" | … (+{more} dòng)" if more > 0 else "")
+        )
+    return lines
+
+
+def budgeted(lines, spent):
+    """Keep preview lines while the whole preview stays within PREVIEW_BYTES of UTF-8.
+
+    The agent loop compacts a tool observation above 8 KiB; dense multi-byte cells could
+    otherwise push the creation summary past it and cut its middle.
+    """
+    kept = []
+    for line in lines:
+        size = len(line.encode()) + 1
+        if spent[0] + size > PREVIEW_BYTES:
+            if not spent[1]:
+                kept.append("  (phần xem trước còn lại được lược để kết quả ngắn gọn)")
+                spent[1] = True
+            break
+        spent[0] += size
+        kept.append(line)
+    return kept
+
+
 def describe_plan(kind, plan):
     """Summarize the plan for the answer: counts and the outline, never the whole content."""
     lines = []
@@ -386,8 +455,9 @@ def describe_plan(kind, plan):
         )
 
         formulas = charts = 0
+        spent = [0, False]
         names = [sheet["name"] for sheet in plan["sheets"]]
-        for sheet in plan["sheets"]:
+        for index, sheet in enumerate(plan["sheets"]):
             sheet_formulas = sum(
                 cell_formula(cell, names) is not None
                 for row in sheet["rows"]
@@ -399,6 +469,10 @@ def describe_plan(kind, plan):
                 f"- {sheet['name']}: {len(sheet['rows'])} dòng, {sheet_formulas} công thức, "
                 f"{len(sheet['charts'])} biểu đồ"
             )
+            if index < PREVIEW_SHEETS:
+                lines.extend(
+                    budgeted(preview_lines(sheet["rows"], sheet["header"]), spent)
+                )
         lines.append(
             "Công thức được ghi dạng văn bản theo danh sách hàm cho phép; Excel hoặc "
             "LibreOffice tính lại khi mở tệp."
@@ -421,6 +495,11 @@ def describe_plan(kind, plan):
             f"CSV có {len(plan['header'])} cột tiêu đề và {len(plan['rows'])} dòng dữ liệu "
             "(UTF-8 có BOM; ô chữ bắt đầu bằng = + - @ được thêm dấu ' để không thành công thức)."
         )
+        if plan["header"]:
+            preview = preview_lines([plan["header"], *plan["rows"]], True)
+        else:
+            preview = preview_lines(plan["rows"], False)
+        lines.extend(budgeted(preview, [0, False]))
         stats = dict(columns=len(plan["header"]), rows=len(plan["rows"]))
     return lines, stats
 
