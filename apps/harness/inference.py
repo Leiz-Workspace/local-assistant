@@ -281,6 +281,8 @@ CREATE_ACTION_POLICY = (
     "calculation), do the reads, then call the create tool once and put every fact, figure "
     "and source URL the file needs into its request argument: the create tool does not see "
     "earlier tool results.\n"
+    "- When the user's message gives a URL, read that page with web.fetch on that exact "
+    "URL; do not web.search for it.\n"
     "- Requests to write, overwrite, delete or change existing files cannot be done with "
     "these tools: call no tool and answer that the change needs the owner's explicit "
     "approval.\n"
@@ -297,6 +299,7 @@ CREATE_ACTION_POLICY = (
     "Tạo tệp từ nội dung vừa tìm, đọc hoặc tính -> đọc xong rồi gọi tool tạo một lần, đưa "
     "đủ mọi dữ kiện, số liệu và URL nguồn mà tệp cần vào tham số request, vì tool tạo không "
     "thấy kết quả của các tool trước. "
+    "Người dùng đưa URL -> web.fetch đúng URL đó, không web.search. "
     "Yêu cầu ghi, ghi đè, xóa tệp có sẵn -> không gọi tool, trả lời rằng cần chủ sở hữu "
     "duyệt."
 )
@@ -376,6 +379,35 @@ def create_after_failure(catalog, action_history):
         bool(offered & CREATE_TOOL_NAMES)
         and isinstance(last, Mapping)
         and last.get("state") == "failed"
+        and last.get("tool") in CREATE_AFTER
+    )
+
+
+# Shown when the reads are done and only creation tools remain (ADR-203 §19 item 10). Live
+# 2026-12-05: after web.search and web.fetch completed, CORE answered with a summary instead
+# of calling the offered sheet.create_xlsx, so the requested file never existed.
+CREATE_AFTER_READS_RULE = (
+    "[Host: reads done]\n"
+    "The read steps are done and the only tools left create the file the user asked for. "
+    "Call the create tool now and put in its request every fact, figure and source URL the "
+    "file needs from the observations above; never answer with the file's content as text "
+    "instead of creating it. "
+    "Các bước đọc đã xong và chỉ còn tool tạo tệp mà người dùng yêu cầu: hãy gọi tool tạo "
+    "tệp ngay, đưa vào request mọi dữ kiện, số liệu và URL nguồn cần cho tệp từ các kết quả "
+    "ở trên; không trả lời bằng nội dung tệp dạng văn bản thay cho việc tạo tệp."
+)
+
+
+def create_after_reads(catalog, action_history):
+    """True when a read step just completed and every tool still offered creates a file."""
+    if not action_history or not catalog:
+        return False
+    last = action_history[-1]
+    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    return (
+        offered <= CREATE_TOOL_NAMES
+        and isinstance(last, Mapping)
+        and last.get("state") == "completed"
         and last.get("tool") in CREATE_AFTER
     )
 
@@ -479,6 +511,8 @@ def build_action_request(
         blocks.append(COMPUTE_RULE)
     if create_after_failure(catalog, action_history):
         blocks.append(CREATE_AFTER_FAILURE_RULE)
+    if create_after_reads(catalog, action_history):
+        blocks.append(CREATE_AFTER_READS_RULE)
     if thought:
         blocks.append(THOUGHT_RULE)
     if catalog:
