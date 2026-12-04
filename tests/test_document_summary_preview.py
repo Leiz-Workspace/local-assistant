@@ -7,6 +7,8 @@ sheet whose columns were "Tên mẫu, Giá tham khảo, Điểm nổi bật, Ngu
 
 import unicodedata
 
+import pytest
+
 from apps.harness import document_tools
 from apps.harness.document_tools import (
     PREVIEW_BYTES,
@@ -616,3 +618,47 @@ def test_a_small_plan_keeps_its_whole_preview_budget():
     }
     text, _, _ = document_tools.creation_text("xlsx", row, plan)
     assert "\n".join(describe_plan("xlsx", plan)[0]) in text
+
+
+def emoji_workbook(dense):
+    """Review of 7e788d5: 4-byte sheet names, a long text-formula note and eight charts."""
+    names = [chr(0x1F600 + index) * 31 for index in range(12)]
+    sheets = []
+    for index, name in enumerate(names):
+        if index < 4:
+            cell = "中文词汇" * 30 if dense else "1"
+            rows = [["a"] * 50] + [[cell] * (10 if dense else 1) for _ in range(40)]
+        else:
+            rows = [["x"]] + [[f"=NOTAFUNCTION({n})"] for n in range(1, 4)]
+        sheets.append({"name": name, "header": True, "rows": rows, "charts": []})
+    for index in range(8):
+        other = names[(index + 1) % 12]
+        sheets[index]["charts"].append(
+            {"type": "column", "title": "\U0001f680" * 120, "data": f"'{other}'!A1:A2"}
+        )
+    return names, validate_plan("xlsx", {"title": "Đ" * 120, "sheets": sheets})
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_short_previews_still_give_way_when_the_rest_is_long(dense):
+    """The retry budget once came from the overflow, not the bytes previews really used."""
+    from src.application.services.agent_loop import (
+        bound_observation,
+        compact_tool_result,
+    )
+    from src.application.services.office_plan_contract import file_name
+
+    names, plan = emoji_workbook(dense)
+    row = {
+        "id": "00000000-0000-0000-0000-000000000003",
+        "name": file_name(plan["title"], "xlsx"),
+        "media_type": "m",
+        "size": 10**8,
+        "sha256": "0" * 64,
+    }
+    text, _, _ = document_tools.creation_text("xlsx", row, plan)
+    assert len(text.encode()) <= document_tools.SUMMARY_BYTES
+    framed, compacted = compact_tool_result(bound_observation(text)[0])
+    assert not compacted
+    assert all(f"- {name}:" in framed for name in names)
+    assert "Lưu ý:" in framed and "Hãy báo ngắn gọn" in framed
