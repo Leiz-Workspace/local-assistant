@@ -471,13 +471,24 @@ def names(catalog):
 
 
 def test_every_creation_tool_answers_next_and_is_never_retried():
-    """A completed or failed creation step leaves only the answer; nothing is retried."""
+    """A creation step leaves only the answer, or the other requested kinds; no retry.
+
+    Round 13 audit: with "a Word report and an Excel file" requested, the Excel tool was
+    never offered after the Word step. The catalog holds a creation tool only when the
+    user's message asks for that kind, so the other kinds stay; the one that ran never does.
+    """
     for name in CREATE_TOOLS:
         assert FOLLOW_UPS[name] == frozenset()
     catalog = entries()
+    reads = [item for item in catalog if item["effect"] == "R"]
     for name in CREATE_TOOLS:
-        assert next_catalog(catalog, [{"tool": name, "state": "completed"}]) == ()
-        assert next_catalog(catalog, [{"tool": name, "state": "failed"}]) == ()
+        alone = reads + [{"name": name, "effect": "A"}]
+        assert next_catalog(alone, [{"tool": name, "state": "completed"}]) == ()
+        assert next_catalog(alone, [{"tool": name, "state": "failed"}]) == ()
+        others = [other for other in CREATE_TOOLS if other != name]
+        for state in ("completed", "failed"):
+            offered = names(next_catalog(catalog, [{"tool": name, "state": state}]))
+            assert offered == others
         # A failed creation step stays spent after later steps too.
         later = next_catalog(
             catalog,
@@ -589,7 +600,11 @@ async def test_loop_searches_then_creates_a_document_in_one_turn():
     )
     assert executed == ["web.search", "doc.create_docx"]
     assert inference.catalogs[1] == ["web.fetch"] + list(CREATE_TOOLS)
-    assert inference.catalogs[2] == []
+    # This registry is not narrowed by request, so the other kinds stay offered after the
+    # Word step (round 13 audit); production offers only the kinds the message asks for.
+    assert inference.catalogs[2] == [
+        name for name in CREATE_TOOLS if name != "doc.create_docx"
+    ]
     assert [row["name"] for row in result.artifacts] == ["docx.out"]
     assert tools.calls[0][1].argument.startswith("Báo cáo giá vàng")
 

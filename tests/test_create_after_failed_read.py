@@ -37,13 +37,23 @@ def test_a_rejected_read_step_never_unlocks_creation(tool):
     assert set(CREATE_TOOLS) <= set(failed)
 
 
-def test_an_untrusted_fetch_rejection_after_a_search_offers_no_creation():
-    """The provenance guard's refusal must not become a way to create without the source."""
+def test_an_untrusted_fetch_rejection_after_a_search_unlocks_nothing_new():
+    """The provenance guard's refusal adds no tool and takes none the search had kept.
+
+    Round 13 audit: a shortened copy of a search-hit URL was refused, and the next step then
+    offered only web.fetch, so the requested Excel file was never created. The refusal never
+    ran, so the next step offers what the step after the search offered.
+    """
+    searched = [{"tool": "web.search", "state": "completed"}]
     history = [
-        {"tool": "web.search", "state": "completed"},
+        *searched,
         {"tool": "web.fetch", "state": "rejected", "code": "fetch_url_untrusted"},
     ]
-    assert not set(names(next_catalog(entries(), history))) & set(CREATE_TOOLS)
+    assert names(next_catalog(entries(), history)) == names(
+        next_catalog(entries(), searched)
+    )
+    reads = [item for item in entries() if item["effect"] == "R"]
+    assert names(next_catalog(reads, history)) == ["web.fetch"]
 
 
 def test_the_decision_rule_appears_only_after_a_failed_read_with_creation_offered():
