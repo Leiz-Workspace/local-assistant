@@ -73,6 +73,9 @@ class AgentResult:
     observations: list[ToolObservation] = field(default_factory=list)
     # Stored artifact rows of completed creation steps, in step order.
     artifacts: list[dict[str, Any]] = field(default_factory=list)
+    # How the loop ended: "answer" (the model chose no further tool) or "incomplete" (a
+    # decision-only loop whose decision call did not finish; ADR-203 §15).
+    decision: str = "answer"
 
 
 def _loads(raw: Any) -> dict[str, Any]:
@@ -108,8 +111,14 @@ def _loads(raw: Any) -> dict[str, Any]:
     return value
 
 
-def parse_action(raw: Any) -> ActionCall | ActionAnswer:
-    """Parse the strict one-action envelope without repair or reinterpretation."""
+def parse_action(raw: Any, *, decision_only: bool = False) -> ActionCall | ActionAnswer:
+    """Parse the strict one-action envelope without repair or reinterpretation.
+
+    With ``decision_only`` (the product path, which writes the reply afterwards on the
+    normal answer path) the answer text is never shown, so a blank answer is still an
+    unambiguous "no tool" decision. Without it (TPE-2, which scores the answer) a blank
+    answer is refused with ``agent_answer_invalid``.
+    """
     value = _loads(raw)["action"]
     if "answer" in value:
         answer = value["answer"]
@@ -117,8 +126,9 @@ def parse_action(raw: Any) -> ActionCall | ActionAnswer:
             not isinstance(answer, dict)
             or set(answer) != {"text"}
             or not isinstance(answer["text"], str)
-            or not answer["text"].strip()
         ):
+            raise AgentError("agent_answer_invalid")
+        if not decision_only and not answer["text"].strip():
             raise AgentError("agent_answer_invalid")
         return ActionAnswer(answer["text"])
     call = value.get("call")
@@ -133,6 +143,9 @@ def parse_action(raw: Any) -> ActionCall | ActionAnswer:
     return ActionCall(call["tool"], call["args"])
 
 
+# The measured answer variant (TPE-2 2026-12-03). A 300-character bound plus a "short note"
+# policy rule was tried on 2026-12-04 and made CORE answer instead of calling tools; the
+# decision call is bounded by its output tokens instead (ProductInference.action).
 ANSWER_VARIANT: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -265,6 +278,10 @@ def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, b
 # one of its natural follow-ups, or answer. This narrows the grammar for a small model that
 # otherwise explores unrelated tools; it never adds a tool the catalog did not offer.
 # Tools without an entry (MCP, skills) keep the whole remaining catalog.
+# calc is deliberately not a follow-up of a read step: adding it would widen the measured
+# step grammar (TPE-2 2026-12-03), and ADR-203 §13.1 measured how extra tools offered after
+# reads turn into unrequested calls. Arithmetic on facts just read is left to the final
+# answer, which uses the user's preset (ADR-203 §14).
 FOLLOW_UPS: dict[str, frozenset[str]] = {
     "time.now": frozenset(),
     "calc": frozenset(),
@@ -307,6 +324,33 @@ def created_artifacts(result) -> list[dict[str, Any]]:
     if not isinstance(rows, (list, tuple)):
         return []
     return [row for row in rows if isinstance(row, Mapping) and row.get("id")]
+
+
+# The grammar fixes the envelope prefix, so an unfinished decision that already wrote the
+# "answer" key had chosen "no tool" (with or without the leading thought).
+ANSWER_PREFIX = re.compile(
+    r'\s*\{\s*(?:"thought"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"action"\s*:\s*\{\s*"answer"'
+)
+
+
+def is_answer_prefix(partial: Any) -> bool:
+    """True when the text of an unfinished decision is already the answer variant."""
+    return isinstance(partial, str) and ANSWER_PREFIX.match(partial) is not None
+
+
+def failure_code(error: BaseException) -> str:
+    """Return the finite code of a failed tool step.
+
+    Registry validators refuse malformed model arguments with a plain
+    ``ValueError("invalid_tool_args")``; that keeps its own code instead of the generic
+    ``tool_failed``. Any other exception without a code stays ``tool_failed``.
+    """
+    code = getattr(error, "code", None)
+    if code is not None:
+        return code
+    if type(error) is ValueError and str(error) == "invalid_tool_args":
+        return "invalid_tool_args"
+    return "tool_failed"
 
 
 def next_catalog(catalog, action_history):
@@ -358,14 +402,39 @@ class AgentLoop:
     """Execute at most one validated host action per step."""
 
     def __init__(
-        self, inference, registry, *, mode="auto", max_steps=DEFAULT_STEPS, timeout=300
+        self,
+        inference,
+        registry,
+        *,
+        mode="auto",
+        max_steps=DEFAULT_STEPS,
+        timeout=300,
+        decision_only=False,
+        incomplete=(),
     ):
+        """``decision_only`` marks a caller that writes the reply itself afterwards.
+
+        Such a loop accepts any answer variant as "no tool" (see ``parse_action``), and an
+        exception listed in ``incomplete`` (the decision call did not finish) ends it as a
+        "no tool" decision with ``AgentResult.decision == "incomplete"``, keeping the steps
+        already executed. Without ``decision_only`` both stay finite failures, as TPE-2
+        measures them.
+        """
         if max_steps < 1 or max_steps > MAX_STEPS:
             raise ValueError("invalid_step_limit")
         if mode not in {"propose", "auto"}:
             raise ValueError("invalid_agent_mode")
+        incomplete = tuple(incomplete)
+        if incomplete and not decision_only:
+            raise ValueError("incomplete_requires_decision_only")
+        if not all(
+            isinstance(item, type) and issubclass(item, Exception)
+            for item in incomplete
+        ):
+            raise ValueError("invalid_incomplete_errors")
         self.inference, self.registry, self.mode = inference, registry, mode
         self.max_steps, self.timeout = max_steps, timeout
+        self.decision_only, self.incomplete = decision_only is True, incomplete
 
     async def run(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
@@ -409,7 +478,29 @@ class AgentLoop:
             except TimeoutError:
                 # The loop deadline ended this model step: report a finite timeout code.
                 raise AgentError("agent_timeout", 504) from None
-            action = parse_action(raw)
+            except self.incomplete as error:
+                # The decision call did not finish (e.g. it hit the fast plan's output cap).
+                # No tool runs for this step; the caller answers on its normal path with the
+                # results gathered so far. A cut inside the answer variant had already
+                # decided "no tool", so it ends as a normal answer decision; a cut call or
+                # an unknown prefix is reported as "incomplete". Audit: the finite status
+                # and a yes/no flag only, never the text.
+                status = getattr(error, "status", None)
+                answered = is_answer_prefix(getattr(error, "partial", None))
+                logger.warning(
+                    "agent_action_incomplete step=%d status=%s answer_prefix=%s",
+                    index,
+                    status if isinstance(status, str) and len(status) <= 32 else "-",
+                    "yes" if answered else "no",
+                )
+                return AgentResult(
+                    "",
+                    steps,
+                    observations,
+                    artifacts,
+                    "answer" if answered else "incomplete",
+                )
+            action = parse_action(raw, decision_only=self.decision_only)
             if isinstance(action, ActionAnswer):
                 logger.info("agent_action_answer step=%d", index)
                 return AgentResult(action.text, steps, observations, artifacts)
@@ -506,10 +597,13 @@ class AgentLoop:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                # The observation text is the measured one (TPE-2 2026-12-03). Identical
+                # failure blocks are left out by the composer as duplicates; the decision
+                # call accepts that while the first copy is in the context (prepare()).
                 text, state, code, truncated = (
                     FAILED_CREATION if spec.effect == "A" else "Tool failed.",
                     "failed",
-                    getattr(error, "code", "tool_failed"),
+                    failure_code(error),
                     False,
                 )
                 # A failed step never reports an artifact.
