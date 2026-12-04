@@ -739,16 +739,31 @@ COMPUTE_WORDS = (
     r"tính(?!\s+(?:năng|cách|chất|từ|đến|tới|ra))"
     r"|tính\s+toán|tổng(?!\s+(?:hợp|quan|thống|kết|công\s+ty|giám\s+đốc|thể|cộng\s+đồng))"
     r"|cộng(?!\s+(?:đồng|hòa|hoà|sự|tác|với))|trung\s+bình|bình\s+quân|phần\s+trăm"
-    r"|chênh\s+lệch|calculate|calculation|compute|sums?|totals?|add\s+up|averages?|median"
+    r"|chênh\s+lệch|calculate|calculation|compute|re-?calculate|re-?compute|sums?|totals?"
+    r"|add\s+up|tally\s+up|averages?|median"
     r"|percent(?:ages?)?|\d+(?:[.,]\d+)?\s*%|bao\s+nhiêu\s*%"
     # Arithmetic that is the whole line or the whole question: "1500 chia 12", "8 trừ 3 bằng
     # mấy", "What is 15 times 4?", "What's 100 - 37?", "1200 + 350 bằng bao nhiêu". Inside a
     # longer phrase "gạch 60 nhân 60" is a size, "16 chia 9" a ratio, "tỉ số 2 - 1" a score and
     # "1920×1080" a resolution.
+    # A message that is only an expression: "15 + 27", "144 / 12 =".
+    # "-" and "/" need spaces around them, so a date ("2024-12-04", "04/12/2026"), a phone
+    # number ("0901-234-567") and "24/7" are not expressions.
+    rf"|^\s*{NUMBER}(?:\s*[+*×÷]\s*{NUMBER}|\s+[-/x]\s+{NUMBER}){{1,8}}\s*[=?]?\s*$"
     rf"|^\s*{NUMBER}(?:{WORD_OPERATOR}){NUMBER}(?=\s*(?:$|[?!=]|bằng|là\s+(?:bao\s+nhiêu|mấy)"
     r"|được\s+(?:bao\s+nhiêu|mấy)|rồi|thì\s+(?:được|bằng|còn|ra)))"
-    rf"|(?:what's|what\s+is|how\s+much\s+is|calculate|compute)\s+{NUMBER}"
-    rf"(?:(?:{WORD_OPERATOR}|\s*[-+x/]\s*){NUMBER}){{1,8}}(?=\s*(?:$|[?.!]))"
+    rf"|(?:what's|what\s+is|how\s+much\s+is|calculate|compute|work\s+out)\s+{NUMBER}"
+    r"(?:\s+(?:squared|cubed)(?=\s*(?:$|[?.!]))"
+    rf"|(?:(?:{WORD_OPERATOR}|\s*[+x]\s*|\s+[-/]\s+|(?<=\d{{3}})[-/]){NUMBER}){{1,8}}"
+    r"(?:\s+(?:dollars?|euros?|usd|đồng))?(?=\s*(?:$|[?.!]|,\s*rounded)))"
+    # "the difference between 1450 and 980", "how much more is 870 than 640", "the square root
+    # of 529", "3/4 of 120".
+    rf"|difference\s+between\s+[$€£]?{NUMBER}\s+and\s+[$€£]?{NUMBER}"
+    r"(?=\s*(?:$|[?.!,]|dollars?|euros?|đồng|usd))"
+    r"|how\s+much\s+(?:more|less|bigger|smaller|higher|lower|larger)\s+is\s+[$€£]?"
+    rf"{NUMBER}\s+than\s+[$€£]?\d+"
+    r"|(?:what's|what\s+is|calculate|compute|find|give\s+me)\s+(?:the\s+)?square\s+root\s+of"
+    rf"\s+{NUMBER}(?=\s*(?:$|[?.!]))|\d+/\d+\s+of\s+(?![12]\d{{3}}(?!\d))[$€£]?\d+"
     rf"|{NUMBER}\s*[-+x/*×÷]\s*{NUMBER}\s*(?:=(?!\s*\d)|(?:bằng|là)\s+(?:bao\s+nhiêu|mấy))"
     # "Lấy doanh thu trừ đi chi phí", "lấy giá trong trang nhân 3 lên".
     r"|lấy\s+(?:\S+\s+){0,5}?(?:trừ\s+(?:đi|\d+)|chia\s+(?:cho|\d+)|nhân\s+(?:với|\d+)"
@@ -764,16 +779,45 @@ COMPUTE_WORDS = (
     # "split 600 between 4 roommates", "$45 split 3 ways", "split the bill", "divide the bill
     # by 4", "subtract the discount from the price". "Split it between two paragraphs",
     # "divide the article by 2" and "split the amount column" edit text.
+    rf"|split\s+(?:the\s+)?{MONEY}\s+(?:[^\W\d_]+\s+){{0,2}}(?:evenly\s+|equally\s+)?"
+    r"(?:between|among)\s+(?:\d+|two|three|four|five|six|seven|eight|nine|ten)"
+    rf"|split\s+{NUMBER}\s+in\s+(?:a\s+)?\d+:\d+"
+    r"|divide\s+the\s+(?:bill|rent|cost|total|amount|check)(?:\s+of\s+[$€£]?[\d.,]+)?\s+(?:among"
+    r"|between)\s+(?:\d+|two|three|four|five|six|seven|eight|nine|ten)"
+    r"|difference\s+between\s+the\s+(?:highest|lowest|largest|smallest|maximum|minimum|biggest"
+    r"|first|last)|tally\s+(?:up|the|these|all)"
     rf"|split\s+(?:{MONEY}|\d+(?:\.\d+)?)\s+(?:evenly\s+)?(?:between|among)\s+"
     r"(?:\d+|two|three|four|five|six|seven|eight|nine|ten)"
+    rf"|split\s+{MONEY}\s+(?:[^\W\d_]+\s+){{1,2}}(?:between|among)\s+(?:\d+|two|three|four"
+    r"|five|six|seven|eight|nine|ten)"
+    r"|split\s+(?:it|this|that|the\s+(?:bill|check|cost|total|amount))\s+(?:evenly\s+"
+    r"|equally\s+)?(?:between|among)\s+(?:\d+|two|three|four|five|six|seven|eight)\s+"
+    r"(?:people|persons|of\s+us|friends|roommates|guests|colleagues)"
     rf"|(?:{MONEY}\s+split|split\s+{MONEY})\s+(?:\d+|two|three|four|five|six|seven|eight|nine"
     r"|ten)\s+ways"
     r"|split\s+the\s+(?:bill|check|rent)(?!\s+(?:column|clause|row|cell|field|line|paragraph"
     rf"|section|table|sheet|tab)s?(?!{LETTER}))"
-    rf"|divide\s+(?:{MONEY}|\d+(?:\.\d+)?|the\s+(?:bill|check|total|cost|amount|rent))\s+by\s+\d+"
+    rf"|divide\s+(?:{MONEY}|{NUMBER}|the\s+(?:bill|check|total|cost|amount|rent))\s+by\s+\d+"
     rf"|multiply\s+(?:{MONEY}|\d+(?:\.\d+)?|the\s+(?:price|cost|amount|total|rate|quantity))"
     r"\s+by\s+\d+"
-    rf"|subtract\s+(?:{MONEY}|\d+(?:\.\d+)?|the\s+(?:discount|tax|fee|cost|deposit|tip))\s+from"
+    # "multiply 12 and 8", "multiply it by 3", "multiply these two numbers: 23 and 17".
+    rf"|multiply\s+(?:[$€£]?{NUMBER}|it|them|this|that|these(?:\s+two)?\s+numbers\s*:\s*{NUMBER}"
+    r"|the\s+(?:price|cost|amount|total|result|value|sum|rate|quantity)(?:\s+\S+){0,3}?)\s+"
+    r"(?:by|and|with|times)\s+[$€£]?\d+"
+    # "mean and standard deviation of 4, 8, 15", "the mean salary in the CSV".
+    r"|mean\s+and\s+(?:standard\s+deviation|median|mode|variance)\s+(?:of|for)\s+(?:[$€£]?\d+"
+    r"|these|those|the\s+(?:values|numbers|scores|data|column))"
+    rf"|(?:standard\s+deviation|variance)\s+of\s+(?:[$€£]?{NUMBER}\s*(?:,|and)\s*[$€£]?\d+"
+    r"|these|those)"
+    # A column named "mean score" is a name ("What does the mean score column … show?").
+    rf"|mean\s+(?:(?!(?:columns?|rows?|fields?|headers?)(?!{LETTER}))[^\W\d_]+\s+){{0,4}}?"
+    r"(?:in|from|across)\s+(?:the|this|these|my|our|attached)\s+(?:csv|data|file|sheet"
+    r"|spreadsheet|table|logs?|results?|readings|measurements|values|numbers|figures)"
+    rf"|subtract\s+(?:{MONEY}|{NUMBER}|the\s+(?:discount|tax|fee|cost|deposit|tip))\s+from"
+    # "Nhân 45 với 12", "Trừ chi phí khỏi doanh thu".
+    rf"|^\s*(?:nhân|cộng|trừ|chia)\s+{NUMBER}\s+(?:với|cho|và|đi|khỏi)\s+{NUMBER}"
+    r"|trừ\s+(?:chi\s+phí|thuế|phí|tiền|giảm\s+giá|chiết\s+khấu|tạm\s+ứng|\d+\S*)\s+"
+    r"(?:[^\W\d_]+\s+){0,2}?khỏi"
     # "the mean of 10, 20 and 30"; "the mean of this word" (meaning), "the mean of the data"
     # (a definition), "in the mean time" (meanwhile) and "Greenwich Mean Time" are not averages.
     r"|(?<!in\sthe\s)(?<!greenwich\s)mean\s+of\s+(?:[$€£]?\d+|the\s+(?:values|numbers|scores"
@@ -785,12 +829,15 @@ COMPUTE_WORDS = (
     rf"|add\s+{ADDEND}(?:(?:\s*,\s*|\s+(?:and|plus|to)\s+|\s*\+\s*){ADDEND}){{1,6}}"
     r"(?=\s*(?:$|[?.!;)]|together|then|for\s+(?:me|us)|please))"
     r"|add\s+(?:these|those|them|it\s+all|all\s+of\s+(?:these|them|it))\s+up"
+    rf"|add\s+(?:these|those|the\s+following)(?:\s+numbers)?\s*:\s*{ADDEND}(?:\s*,\s*|\s+and\s+)"
+    rf"{ADDEND}"
 )
 _COMPUTE = re.compile(rf"(?<!{LETTER})(?:{COMPUTE_WORDS})(?!{LETTER})", re.IGNORECASE)
 # "Tính đến cuối năm thì lãi bao nhiêu?" asks to compute; "tính đến nay" (as of now) does not,
 # unless the line gives values ("Tính đến nay đã bao nhiêu ngày kể từ 1/1/2026?", _AS_OF_NOW).
 _CUED_COMPUTE = re.compile(
-    rf"(?<!{LETTER})(?:tính\s+(?:từ|ra|(?:đến|tới)(?!\s+(?:nay|hiện\s+nay)(?!{LETTER})))"
+    rf"(?<!{LETTER})(?:tính\s+(?:từ|ra|(?:đến|tới)(?!\s+(?:nay|hiện\s+nay)(?!{LETTER}))"
+    r"(?!\s+(?:năm\s+)?\d{4}\s*,[^\d\n]*$))"
     r"|cộng\s+với"
     # "Chia ra mỗi người bao nhiêu?", "chia đều thì mỗi người bao nhiêu?"; "chia đều thành mấy
     # chương" groups.
@@ -842,6 +889,43 @@ _MACHINE = re.compile(
     rf"(?<!{LETTER})(?:"
     r"(?:máy\s+(?:vi\s+)?|bảng\s+|thuộc\s+|giới\s+|cá\s+|dự\s+|định\s+|đặc\s+|bản\s+|vi\s+)tính"
     r"(?!\s+(?:bao\s+nhiêu|toán|giúp|hộ|tiền|ra|thử|lại|hết|được|tổng|chi\s+phí|ngân\s+sách|\d))"
+    # "Rename the total column", "sort the table by the average row" edit a table.
+    # The new name of a renamed column ("… to Grand Total") is a name, too.
+    r"|rename\s+the\s+(?:total|average|sum|mean|percent(?:age)?)\s+(?:columns?|rows?|cells?"
+    r"|fields?|headers?|lines?|variables?)(?:\s+to\s+(?:[^\W\d_]+\s+){0,2}[^\W\d_]+)?"
+    r"|(?:sort(?:\s+[^\W\d_]+){0,3}?\s+by|delete|remove|hide|move|bold|highlight|format|make"
+    r"|style|align|colou?r|filter(?:\s+[^\W\d_]+){0,3}?\s+by|freeze|resize|change\s+the"
+    r"\s+(?:header|name|title|label)\s+of)\s+the\s+(?:totals?|average|sum|mean|percent(?:age)?)"
+    r"\s+(?:columns?|rows?|cells?|fields?|headers?|lines?)"
+    r"|bold\s+the\s+totals?|the\s+totals?\s+(?:section|chapter|heading)"
+    # Progress and effort, not a percentage: "50% done", "give 110% effort".
+    r"|\d+\s*%\s+(?:done|complete|finished|through|effort)|giving\s+(?:it\s+)?100\s*(?:%|percent)"
+    r"|in\s+total\s+honesty"
+    # "What does N/A mean", "what does SUM do": a meaning, not an average.
+    r"|what\s+does\s+(?:\S+\s+){0,4}?(?:mean|do|stand\s+for)"
+    # "I'm going to calculate my taxes tomorrow" plans a calculation for later.
+    r"|(?:going\s+to|gonna|plan\s+to|planning\s+to)\s+(?:calculate|compute)(?=\s+my\s)"
+    # Certainty, not a percentage: "100% sure", "a hundred percent", "chắc chắn 100%".
+    r"|100\s*(?:%|percent)\s+(?:sure|certain|convinced|confident|positive|serious|honest)"
+    r"|(?:a\s+)?hundred\s+percent|(?:chắc(?:\s+chắn)?|đồng\s+ý|tin)\s+100\s*%"
+    r"|100\s*%\s+(?:chắc|đồng\s+ý|tin)|percent-[^\W\d_]+|in\s+sum(?=\s*,)"
+    r"|compute\s+(?:shaders?|capabilit(?:y|ies)|savings\s+plans?|kernels?)"
+    r"|sum\s+(?:it|this|that|things|everything)(?:\s+all)?\s+up(?=\s+in\s+(?:\d+|a\s+few|one"
+    r"|two|three|four|five)\s+(?:bullets?|sentences?|words|lines|paragraphs?|points)(?!\S))"
+    # "Mình đang tính mua xe" (intend), "có tính vào tổng không" (include), "tính khả thi"
+    # and "tính toán lượng tử" (names), kept when the line gives values or asks a quantity.
+    r"|(?P<named>(?:(?:mình|tôi|em|anh|chị|bạn|tớ|cậu|ông|bà|đang|có|định|cũng|vẫn)\s+)"
+    r"tính\s+(?:nghỉ|mua|đi(?=\s+[^\W\d_])|bán|chuyển(?!\s+đổi)|học(?!\s+phí)|cưới|thuê|xây"
+    r"|mở|làm\s+gì|du\s+lịch"
+    r"|sang|lấy\s+(?:vợ|chồng)|xin|thôi|bỏ|nhảy\s+việc)"
+    r"|(?:có\s+)?tính\s+(?:cả\s+)?vào\s+tổng(?:\s+(?:tiền|cộng|số))?|tính\s+sao(?:\s+(?:giờ|đây))?"
+    r"|(?:tính\s+(?:khả\s+thi|cấp\s+thiết|bảo\s+mật|ổn\s+định|thẩm\s+mỹ|minh\s+bạch"
+    r"|khách\s+quan|nhân\s+văn|thời\s+sự|hợp\s+pháp|hợp\s+lệ|an\s+toàn|bền\s+vững"
+    r"|linh\s+hoạt|thực\s+tiễn|độc\s+lập|sáng\s+tạo|khoa\s+học|toàn\s+vẹn|nhất\s+quán)"
+    r"|tính\s+toán\s+(?:lượng\s+tử|hiệu\s+năng\s+cao|đám\s+mây|phân\s+tán|song\s+song))"
+    # "I'm a total beginner, explain the spreadsheet I uploaded": a person, not a total.
+    r"|total\s+(?:beginners?|newbies?|noobs?|novices?|amateurs?|strangers?|nonsense|makeover"
+    r"|failure|idiot|joke))"
     rf"|(?P<charge>tính)(?=\s+(?:phí|thuế|vat|tiền|lãi)(?!{LETTER}))"
     rf"|(?P<quality>tính)(?=\s+{LETTER})(?!\s+(?:{_TINH_REQUEST})(?!{LETTER}))"
     r"|(?P<topic>trung\s+bình\s+cộng)|(?P<level>trung\s+bình)"
@@ -851,7 +935,7 @@ _MACHINE = re.compile(
     r"|cộng\s+sản(?!\s+(?:lượng|phẩm|xuất))|(?P<resonance>cộng\s+hưởng)"
     r"|công\s+cộng(?!\s+(?:tiền|phụ\s+cấp|thưởng|lương|thêm|với|\d))"
     rf"|sum\s+up(?=\s*(?:$|[.,;:!?])|(?:\s+(?!(?:{_SUM_QUANTITY})(?!{LETTER})){LETTER}+){{0,3}}?"
-    r"\s+(?:article|page|report|notes?|points?|changes|meeting|discussion|findings|documents?"
+    r"\s+(?:article|page|report|notes?|points?(?!\s+[^\W\d_]+\s+[^\W\d_]+\s+scored)|changes|meeting|discussion|findings|documents?"
     r"|doc|text|story|chapter|paper|book|video|thread|conversation|emails?|ideas|arguments|plot"
     r"|lesson|content|section|it|everything|in\s+[^\W\d_]+\s+(?:bullets?|sentences?|words|lines"
     rf"|paragraphs?))(?!{LETTER})(?!\s+(?:{_SUM_QUANTITY})(?!{LETTER})))"
@@ -859,20 +943,30 @@ _MACHINE = re.compile(
     r"|average\s+(?:person|people|reader)(?!\s+(?:rating|spend|spending|count|age|time|score"
     r"|income|salary|cost|revenue))"
     r"|compute\s+(?:engine|cloud)|compute-[^\W\d_]+"
-    r"|(?P<noun>compute\s+(?:modules?|pricing|instances?|nodes?|resources?))"
+    r"|(?P<noun>compute\s+(?:modules?|pricing|nodes?|resources?))"
     # Idioms, names, methods and topics, kept when the line gives values or asks a quantity:
     # "total beginner", "Total Recall", "sum it up", "above average", "an average day",
     # "percent sign", "cách tính lãi kép", "công thức tính diện tích", "phép cộng phân số",
     # "the total row".
     r"|(?P<guarded>total\s+(?:quality(?:\s+management)?|cost\s+of\s+ownership|functions?"
-    r"|beginners?|newbies?|strangers?|eclipses?|internal\s+reflection|recall(?!\s+(?:rates?"
-    r"|scores?|values?|at))|disaster|mess|control|freedom)|sum\s+(?:it|this|that|things"
-    r"|everything)\s+up|lump\s+sums?|(?:above|below)\s+average|average\s+(?:day|joe|guy"
+    r"|eclipses?|internal\s+reflection|recall(?!\s+(?:rates?|scores?|values?|at))|control"
+    r"|freedom|disaster|mess|waste)|sum\s+(?:it|this|that|things|everything)(?:\s+all)?\s+up"
+    r"|(?:large|small|huge|tidy|considerable|hefty|princely|vast|modest)\s+sums?\s+of\s+money"
+    r"|on\s+average(?=\s*,?\s*(?:i|we|you|they|people|he|she|my|our)\s)"
+    r"|compute\s+instances?"
+    r"|(?:hàm|function)\s+(?:sum|average|sumif|averageif|count|total)|(?:sum|average|sumif"
+    r"|averageif)\s+(?:function|formula)|(?:what|which)\s+formula"
+    r"|(?:of|with|has)\s+average\s+(?:height|build|weight|intelligence|looks|size)"
+    r"|formula\s+(?:to|for)\s+(?:calculate|compute|calculating|computing)"
+    r"|average\s+american(?:'s|s)?"
+    r"|average\s+(?:winter|summer|spring|autumn|fall|working|school|rainy|sunny|normal|typical)"
+    r"\s+(?:day|week|morning|evening)"
+    r"|lump\s+sums?|(?:above|below)\s+average|average\s+(?:day|joe|guy"
     r"|student|user|week|citizen|consumer|household|family)(?!\s+(?:rating|spend|spending"
     r"|count|age|time|score|income|salary|cost|revenue|size|number|hours?|minutes?|days?|grade"
     r"|bill|usage))|percent\s+(?:signs?|symbols?|encoding)|(?:cách|công\s+thức|phương\s+pháp"
     r"|quy\s+tắc)\s+tính(?!\s+(?:giúp|hộ|thử|ra|lại))|phép\s+(?:cộng|trừ|nhân|chia|tính)"
-    r"|the\s+total\s+(?:row|line|cell)s?(?!\s+(?:values?|amounts?|of)))"
+    r")|(?P<totalrow>the\s+total\s+(?:row|line|cell)s?(?!\s+(?:values?|amounts?|of)))"
     rf")(?!{LETTER})",
     re.IGNORECASE,
 )
@@ -899,17 +993,88 @@ _MEASURE_CONTEXT = frozenset("thọ giá lương điểm độ nhập cao nặng
 # A number that is a value, not the number of a part ("chương 3", "mục 2.1", "trang 5").
 NUMBERED_PART = (
     "chapter chapters section sections page pages part parts step steps chương mục trang phần"
-    " bước bài câu slide slides line lines dòng quận phường".split()
+    " bước bài câu slide slides line lines dòng quận phường lớp quý tầng kỳ đài hotline grade"
+    " level".split()
 )
 _VALUE = re.compile("".join(rf"(?<!{part}\s)" for part in NUMBERED_PART) + r"(?<!\d)\d")
-_NUMBER_TOKEN = re.compile(r"\d+(?:[.,]\d+)*")
-# A summary or a list of what a page says ("Tóm tắt báo cáo: doanh thu tăng 12%", "Liệt kê
-# các sản phẩm giảm giá 30%") reads a percentage instead of computing one.
-_SUMMARY_LEAD = re.compile(
-    rf"^\s*(?:tóm\s+tắt|liệt\s+kê|summari[sz]e|list)(?!{LETTER})", re.IGNORECASE
+# A number that is a value, read once per run of digits.
+_NUMBER_TOKEN = re.compile(
+    "".join(rf"(?<!{part}\s)" for part in NUMBERED_PART) + r"(?<![\d.,])\d+(?:[.,]\d+)*"
 )
-_PERCENT_TOKEN = re.compile(
-    rf"\d+(?:[.,]\d+)?\s*%|(?<!{LETTER})(?:phần\s+trăm|percent(?:ages?)?)(?!{LETTER})",
+# A summary, a list, a text to write or translate, or a why-question about what a page says
+# ("Tóm tắt báo cáo: doanh thu tăng 12%", "Viết bài giới thiệu sản phẩm giảm giá 30%", "Vì sao
+# lạm phát tăng 4%?") reads a percentage instead of computing one.
+_SUMMARY_LEAD = re.compile(
+    rf"^\s*(?:tóm\s+tắt|liệt\s+kê|vì\s+sao|tại\s+sao|summari[sz]e|list|why)(?!{LETTER})",
+    re.IGNORECASE,
+)
+# A text to write ("Viết bài giới thiệu sản phẩm giảm giá 30%"), unless it is computed from
+# data ("Soạn bảng giá mới sau khi tăng 8% từ bảng giá cũ đính kèm").
+_WRITE_LEAD = re.compile(rf"^\s*(?:viết|soạn|write|draft)(?!{LETTER})", re.IGNORECASE)
+# "Summarize the article about the percentage of remote workers"; "… and give the percentage
+# each category takes" asks for it.
+_PERCENT_WORD = re.compile(
+    rf"(?<!{LETTER})(?:phần\s+trăm|percent(?:ages?)?)(?!{LETTER})", re.IGNORECASE
+)
+_SECOND_ASK = re.compile(
+    rf"(?<!{LETTER})(?:and|then|rồi|và)\s+(?:give|tell|show|calculate|compute|work\s+out|cho"
+    rf"|tính|đưa|recalculate|add\s+up)(?!{LETTER})",
+    re.IGNORECASE,
+)
+# Values written as words ("trung bình cộng của năm, bảy và chín", "twenty percent of eighty").
+_NUMBER_WORD = re.compile(
+    rf"(?<!{LETTER})(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mươi|lăm|trăm|nghìn|ngàn|one"
+    r"|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty"
+    rf"|fifty|sixty|seventy|eighty|ninety|hundred|thousand)(?!{LETTER})",
+    re.IGNORECASE,
+)
+# Code to write or fix ("Write SQL to get the average salary", "Viết hàm tính tổng trong
+# JavaScript"), an opinion ("Is it rude to split the bill?", "… is that a lot?").
+_NOT_ASKED = re.compile(
+    r"^\s*(?:write|fix|debug|refactor|viết|sửa)\s+(?:\S+\s+){0,3}?(?:functions?|query|queries"
+    r"|code|script|program|class|method|regex|hàm|đoạn\s+mã|sql|python|javascript|vba|macro)"
+    rf"(?!{LETTER})"
+    rf"|^\s*(?:define|định\s+nghĩa)(?!{LETTER})"
+    r"|^\s*is\s+it\s+(?:fair|rude|ok|okay|normal|polite|weird|common|appropriate|customary)"
+    rf"(?!{LETTER})"
+    r"|is\s+(?:that|this)\s+(?:a\s+lot|too\s+much|normal|bad|good|ok|okay|enough|healthy)"
+    r"\s*\?\s*$",
+    re.IGNORECASE,
+)
+# A number with a percent sign; the lookbehind starts it once per run of digits.
+_PERCENT_TOKEN = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)?\s*%")
+# "Dịch sang tiếng Anh: Giảm giá 10% …": what follows the colon is the text to translate.
+_TRANSLATE_LEAD = re.compile(
+    rf"^\s*(?:dịch(?!\s+(?:vụ|bệnh|giả|thuật|chuyển|tễ))|translate|viết|soạn|write|draft)"
+    rf"(?!{LETTER})[^:\n]*:",
+    re.IGNORECASE,
+)
+# A how-to or a definition without values or data to read ("Làm sao để cộng hai cột trong
+# Excel?", "Phần trăm là gì?", "What does SUM do in Excel?", "How to calculate a percentage in
+# Excel?") explains a method instead of computing; so does a question whether a text mentions
+# a figure ("Bài viết này có đề cập đến doanh thu trung bình ngành không?").
+_EXPLAINS = re.compile(
+    rf"^\s*(?:làm\s+(?:sao|thế\s+nào)\s+để|hướng\s+dẫn(?:\s+(?:mình|tôi|em|con))?(?:\s+cách)?"
+    rf"|giải\s+thích|how\s+(?:do|can|should|does)\s+(?:i|you|we|the|a|an)|how\s+to|explain"
+    rf"|vì\s+sao|tại\s+sao|why)(?!{LETTER})"
+    # A short "X là gì" names a concept; a long one may ask a result ("Tổng của mười lăm và hai
+    # mươi bảy là gì?").
+    rf"|^\s*(?:[^\W\d_]+\s+){{1,4}}là\s+gì(?!{LETTER})"
+    r"|^\s*what\s+is\s+an?\s+(?:[^\W\d_]+\s+){0,3}[^\W\d_]+\s*\?\s*$"
+    rf"|(?<!{LETTER})(?:what\s+does\s+(?:\S+\s+){{1,4}}?(?:do|mean|stand\s+for)|khác\s+(?:nhau|gì)"
+    rf"|difference\s+between(?!\s+[$€£]?\d))(?!{LETTER})",
+    re.IGNORECASE,
+)
+_MENTIONS = re.compile(
+    rf"(?<!{LETTER})(?:có\s+(?:đề\s+cập|nhắc|nói)|nói\s+gì|nhắc\s+(?:đến|tới)|đề\s+cập)"
+    rf"(?!{LETTER})",
+    re.IGNORECASE,
+)
+# A percentage the message only mentions: a why-question, what a text says about it, or a
+# yes/no question ("Pin còn 20% thì có nên sạc không?", "Cổ phiếu giảm 7% hôm nay vì sao?").
+_PERCENT_MENTION = re.compile(
+    rf"(?<!{LETTER})(?:nói\s+gì|nhắc\s+(?:đến|tới)|đề\s+cập|vì\s+sao|tại\s+sao|why|mẹo|tips?"
+    rf"|nên\s+làm\s+gì|có\s+nên)(?!{LETTER})",
     re.IGNORECASE,
 )
 # Data the message points at; an average of it is computed ("chiều cao trung bình của các học
@@ -917,13 +1082,19 @@ _PERCENT_TOKEN = re.compile(
 # "the total quality score in the sheet").
 _DATA_REFERENCE = re.compile(
     rf"(?<!{LETTER})(?:(?:trong|từ|theo|ở|của|trên)\s+(?:các\s+)?(?:bảng|file|tệp|tài\s+liệu"
-    r"|dữ\s+liệu|danh\s+sách|sheet|cột|hàng|dòng|số\s+liệu|báo\s+cáo|csv|excel|trang"
+    r"|dữ\s+liệu|danh\s+sách|sheet|cột|hàng|dòng|số\s+liệu|báo\s+cáo|csv|trang"
     r"|bài\s+(?:viết|báo)|website)|(?:của|trong|trên)\s+các|vừa\s+(?:đọc|gửi|tải)|đọc"
-    r"|(?:dữ|số)\s+liệu\s+(?:trên|này|đó)|bảng\s+điểm|trang\s+(?:này|web)"
+    r"|(?:dữ|số)\s+liệu\s+(?:trên|này|đó)|bảng\s+điểm|trang\s+(?:này|web)|đính\s+kèm"
     # "in the CSV", "from the timesheet", "across these files".
     r"|(?:in|from|across|of|on)\s+(?:the|this|these|those|my|our|attached)\s+(?:csv|tables?"
     r"|files?|sheets?|spreadsheets?|logs?|reports?|results?|invoices?|timesheets?|docs?"
-    rf"|documents?|modules?|data|pages?|lists?|columns?|rows?))(?!{LETTER})",
+    r"|documents?|modules?|data|pages?|lists?|columns?|rows?|receipts?|statements?|exports?"
+    r"|bank\s+statements?|records?|figures|numbers)"
+    # "listed above", "the figures above", "the export I pasted", "according to my statement".
+    r"|(?:listed|described|shown|given|mentioned|pasted|attached|figures|numbers|data|values"
+    r"|expenses|items|table|details|info|information)\s+(?:above|below)|(?:above|below)(?=\s*[?.!]*$)"
+    r"|i\s+(?:pasted|uploaded|listed|attached|sent|shared|gave|compared)"
+    rf"|according\s+to\s+(?:my|the|this|these|our))(?!{LETTER})",
     re.IGNORECASE,
 )
 # "cộng hưởng" is computed only as a physical value ("tần số cộng hưởng của mạch LC").
@@ -939,6 +1110,29 @@ _ASKS_ASSISTANT = re.compile(
     rf"(?<!{LETTER})(?:được\s+không|cho\s+(?:mình|tôi|em|anh|chị|tớ))(?!{LETTER})",
     re.IGNORECASE,
 )
+
+
+# "split the bill between four of us" gives the count in words.
+_SPLIT_COUNT = re.compile(
+    rf"(?<!{LETTER})(?:(?:between|among)|the)\s+(?:two|three|four|five|six|seven|eight|nine|ten)"
+    rf"(?!{LETTER})",
+    re.IGNORECASE,
+)
+_REQUEST_WORD = re.compile(
+    rf"(?<!{LETTER})(?:giúp|hộ|giùm|dùm|please|for\s+me)(?!{LETTER})", re.IGNORECASE
+)
+_TOTAL_CHECK = re.compile(
+    rf"(?<!{LETTER})(?:re-?calculat[^\W\d_]*|re-?comput[^\W\d_]*|fill\s+in|correct(?:ly)?"
+    r"|right|wrong|adding\s+up|add\s+up|arithmetic|work\s+out|should\s+go|new\s+numbers"
+    rf")(?!{LETTER})",
+    re.IGNORECASE,
+)
+
+
+@functools.lru_cache(maxsize=32)
+def _total_checked(line):
+    """Whether the line asks to check or update a total, read once per line."""
+    return bool(_TOTAL_CHECK.search(line))
 
 
 @functools.lru_cache(maxsize=32)
@@ -973,6 +1167,18 @@ def _strip_noun(match):
         return match[0] if quantity and physical else " "
     if match["guarded"] or match["topic"]:
         return match[0] if quantity or digit or data else " "
+    if match["named"]:
+        # An intention, an inclusion or a named quality, whatever data the line points at
+        # ("Kiểm tra tính hợp lệ của dữ liệu"), unless it gives values or asks a quantity.
+        if quantity or digit or asks or _REQUEST_AFTER.match(line, match.end()):
+            return match[0]
+        return " "
+    if match["totalrow"]:
+        # "Split the total row into lines" edits; "Recalculate the total row", "Update the
+        # total line with the new numbers" and "Is the total row adding up?" compute.
+        if quantity or digit or data or _total_checked(line):
+            return match[0]
+        return " "
     before = [
         word.strip(",.;:!?()\"'") for word in _words_before(line, match.start(), 3)
     ]
@@ -989,7 +1195,7 @@ def _strip_noun(match):
         # "Hóa đơn này có tính VAT không?" asks whether something is charged; "Bạn có tính
         # tiền điện giúp mình không", "… được không" and a line with values ask to compute.
         if (
-            previous == "có"
+            previous in ("có", "phải")
             and question
             and not (digit or asks)
             and not _asking_subject(before)
@@ -1015,11 +1221,46 @@ def compute_intent(text):
     if not isinstance(text, str) or not text.strip():
         return False
     for line in _normalize(text).splitlines():
-        line = _MACHINE.sub(_strip_noun, _QUOTED.sub(" ", line))
-        if (
+        line = _QUOTED.sub(" ", line)
+        translate = _TRANSLATE_LEAD.match(line)
+        if translate:
+            line = line[: translate.end()]
+        if _NOT_ASKED.search(line):
+            continue
+        quantity, question, data, _, digit, asks = _line_cues(line)
+        requested = asks or _REQUEST_WORD.search(line)
+        if not (
+            digit
+            or quantity
+            or requested
+            or _SECOND_ASK.search(line)
+            or _SPLIT_COUNT.search(line)
+        ):
+            if (
+                not data
+                and _EXPLAINS.search(line)
+                and len(_NUMBER_WORD.findall(line)) < 2
+            ):
+                continue
+            asked = question or line.rstrip().endswith("?")
+            if asked and _MENTIONS.search(line):
+                continue
+        mentions = (
             _SUMMARY_LEAD.search(line)
+            or _PERCENT_MENTION.search(line)
+            or (_WRITE_LEAD.search(line) and not data)
+            or (question and not asks and len(_PERCENT_TOKEN.findall(line)) < 2)
+        )
+        if _SUMMARY_LEAD.search(line) and not _SECOND_ASK.search(line):
+            line = _PERCENT_WORD.sub(" ", line)
+        line = _MACHINE.sub(_strip_noun, line)
+        if (
+            mentions
             and not _QUANTITY_CUE.search(line)
-            and len(_NUMBER_TOKEN.findall(line)) <= 1
+            and (
+                len(_NUMBER_TOKEN.findall(line)) <= 1
+                or not _NUMBER_TOKEN.search(_PERCENT_TOKEN.sub(" ", line))
+            )
         ):
             line = _PERCENT_TOKEN.sub(" ", line)
         if _COMPUTE.search(line):
