@@ -93,7 +93,8 @@ def test_default_fast_and_named_reasoning_modes_remain_distinct():
     assert payload["messages"][1] == messages()[1]
     assert payload["messages"][0]["content"].startswith(SYSTEM)
     assert payload["max_tokens"] == 1024 and payload["reasoning_budget_tokens"] == 512
-    assert payload["response_format"]["schema"]["properties"]["plan"]["maxItems"] == 5
+    # The grammar admits one plan step past the host bound of 5, so a cut list is refused.
+    assert payload["response_format"]["schema"]["properties"]["plan"]["maxItems"] == 6
 
 
 @pytest.mark.parametrize("fault", ["system", "role", "extra", "oversize", "empty"])

@@ -26,6 +26,7 @@ from src.application.services.mcp_adapter import (
 from src.application.services.mcp_registry import McpBinding, McpRegistry
 from src.application.services.tool_registry import (
     ARGS_SCHEMAS,
+    CALC_EXPRESSION_CHARS,
     OPEN_ARGS,
     ToolRegistry,
     args_schema,
@@ -172,7 +173,8 @@ def test_each_catalog_tool_is_one_constant_variant_with_its_own_args():
     assert not conforms(schema, call("web.fetch", {"query": "https://example.org"}))
     assert conforms(schema, call("time.now", {}))
     assert conforms(schema, call("time.now", {"timezone": "Asia/Ho_Chi_Minh"}))
-    assert not conforms(schema, call("time.now", {"timezone": "x" * 65}))
+    assert conforms(schema, call("time.now", {"timezone": "x" * 65}))
+    assert not conforms(schema, call("time.now", {"timezone": "x" * 66}))
 
 
 def test_schema_is_json_serializable_and_sealable():
@@ -221,7 +223,7 @@ def test_catalog_schema_copies_cannot_mutate_host_schema():
     schema["properties"]["action"]["anyOf"][0]["properties"]["call"]["anyOf"][position][
         "properties"
     ]["args"]["required"].clear()
-    assert ARGS_SCHEMAS["web.search"]["properties"]["query"]["maxLength"] == 512
+    assert ARGS_SCHEMAS["web.search"]["properties"]["query"]["maxLength"] == 513
     assert ARGS_SCHEMAS["web.search"]["required"] == ["query"]
     assert registry.catalog()[position]["args"] == ARGS_SCHEMAS["web.search"]
 
@@ -270,7 +272,11 @@ async def test_explicit_tool_args_reach_validator_as_declared():
     ],
 )
 async def test_search_schema_agrees_with_validator(tool, args):
-    """Whatever the grammar admits, the host validator accepts, and the bounds coincide."""
+    """The grammar never excludes a host-valid value; past a bound only the host decides.
+
+    A value one past a bound (top_k 11, a 17th file id) is admitted on purpose, so a value the
+    grammar would otherwise have cut is refused by the host instead of running cut.
+    """
     registry = builtin_registry(retrieval=FakeRetrieval())
     try:
         await registry.execute(tool, args)
@@ -278,20 +284,26 @@ async def test_search_schema_agrees_with_validator(tool, args):
     except ValueError as error:
         assert str(error) == "invalid_tool_args"
         accepted = False
-    assert conforms(registry.get(tool).args_schema, args) is accepted
+    admitted = conforms(registry.get(tool).args_schema, args)
+    assert admitted or not accepted
+    if args.get("top_k") == 11:
+        assert admitted and not accepted
 
 
 def test_byte_bounded_text_never_excludes_a_host_valid_value():
     # One ASCII character per byte: the longest host-valid ASCII text fits the grammar.
+    # One past each host bound is admitted, so a grammar cut is always refused by the host.
     search = ARGS_SCHEMAS["web.search"]["properties"]["query"]
-    assert conforms(search, "a" * 512) and not conforms(search, "a" * 513)
+    assert conforms(search, "a" * 513) and not conforms(search, "a" * 514)
     knowledge = ARGS_SCHEMAS["knowledge.search"]["properties"]["query"]
-    assert conforms(knowledge, "a" * 4096) and not conforms(knowledge, "a" * 4097)
+    assert conforms(knowledge, "a" * 4097) and not conforms(knowledge, "a" * 4098)
     calc = ARGS_SCHEMAS["calc"]["properties"]["expression"]
-    assert conforms(calc, "1" * 256) and not conforms(calc, "1" * 257)
+    # One character over the host bound is admitted on purpose: the host refuses it.
+    assert conforms(calc, "1" * 1024) and conforms(calc, "1" * 1025)
+    assert not conforms(calc, "1" * 1026)
     url = ARGS_SCHEMAS["web.fetch"]["properties"]["url"]
     assert not conforms(url, "")
-    assert not conforms(url, "h" * 2049)
+    assert conforms(url, "h" * 2049) and not conforms(url, "h" * 2050)
 
 
 def test_file_schemas_match_file_tool_bounds():
@@ -306,7 +318,10 @@ def test_file_schemas_match_file_tool_bounds():
     grep = ARGS_SCHEMAS["file.grep"]
     assert conforms(grep, {"file_id": file_id, "pattern": "a", "max_matches": 50})
     assert not conforms(grep, {"file_id": file_id, "pattern": ""})
-    assert not conforms(grep, {"file_id": file_id, "pattern": "a", "max_matches": 51})
+    # No grammar maximum: 100 must not decode as 10; the host refuses more than 50.
+    assert conforms(grep, {"file_id": file_id, "pattern": "a", "max_matches": 100})
+    assert conforms(grep, {"file_id": file_id, "pattern": "a" * 1025})
+    assert not conforms(grep, {"file_id": file_id, "pattern": "a" * 1026})
     assert not conforms(grep, {"file_id": file_id, "pattern": "a", "max_matches": 0})
     assert ARGS_SCHEMAS["file.outline"]["required"] == ["file_id"]
 
@@ -352,14 +367,13 @@ def test_mcp_plain_bounded_schema_is_kept_and_metadata_is_dropped():
         "type": "object",
         "additionalProperties": False,
         "required": ["text"],
-        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 128}},
+        # 2n+1 grammar units: a cut string has at least n+1 code points, so the peer's
+        # validator refuses it even when the grammar counted escaped astral characters.
+        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 257}},
     }
     bounded = mcp_args_schema(BoundedArguments.model_json_schema())
-    assert bounded["properties"]["count"] == {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 5,
-    }
+    # No grammar maximum (digits would be cut); the peer's validator refuses over 5.
+    assert bounded["properties"]["count"] == {"type": "integer", "minimum": 1}
     assert "title" not in json.dumps(bounded)
 
 
@@ -662,8 +676,10 @@ async def test_grammar_valid_but_host_invalid_args_still_fail_in_validator():
 
 
 def test_chat_tool_bounds_still_match_declared_schemas():
-    assert chat_tools.CALC_CHARS == 256
-    assert ARGS_SCHEMAS["calc"]["properties"]["expression"]["maxLength"] == 256
+    # The grammar admits one character over the host bound, so a cut is always refused.
+    limit = chat_tools.CALC_INPUT_CHARS
+    assert chat_tools.CALC_CHARS == limit == CALC_EXPRESSION_CHARS
+    assert ARGS_SCHEMAS["calc"]["properties"]["expression"]["maxLength"] == limit + 1
 
 
 def test_loop_cancellation_before_action():

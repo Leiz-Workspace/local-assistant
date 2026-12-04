@@ -74,6 +74,35 @@ class Page(StrictModel):
     image_base64: str | None
 
 
+def grammar_schema(node):
+    """Widen every schema bound one past the host bound so a grammar-closed value cannot pass."""
+    # llama.cpp compiles maxItems/maxLength into the decoding grammar, so a 150-row
+    # table is closed at exactly the bound and still parses as a complete reply.
+    # Refusing the cut reply (vision_invalid_result) is chosen over flagging it:
+    # every model-read page already carries review_required, so a marker would
+    # add nothing, while the rows past the bound would still be lost silently.
+    # Integer maxima would cut digits (20 under maximum 10 decodes as 2), so the
+    # host checks them alone.
+    if isinstance(node, list):
+        return [grammar_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    widened = {}
+    for key, value in node.items():
+        if key in ("maxItems", "maxLength") and type(value) is int:
+            widened[key] = value + 1
+        elif key in ("maximum", "exclusiveMaximum") and node.get("type") == "integer":
+            continue
+        else:
+            widened[key] = grammar_schema(value)
+    return widened
+
+
+def vision_response_schema():
+    """Return the schema sent to the model: the VisionResult schema with one-past bounds."""
+    return grammar_schema(VisionResult.model_json_schema())
+
+
 def validate_vision(payload):
     """Bound model transcription/table text without accepting self-reported confidence or commands."""
     try:

@@ -16,15 +16,73 @@ MODE = "coding_reasoning_v1"
 V2_MODE = "coding_reasoning_v2"
 FOCUS = " Use private reasoning to trace the selected visible tests and derive a general algorithm, including applicable boundary cases. Spend reasoning on utility behavior rather than enumerating these administrative constraints. Never hardcode example outputs or input values. Return only the final JSON; you have executed nothing."
 CONTRACT = " Preserve the exact existing imports, logger binding, public function signatures and initial audit calls. Derive edge behavior from the supplied issue and selected tests. Check the proposed logic against that specification before returning; add no helpers, imports or default arguments."
+PLAN_STEPS, PLAN_STEP_CHARS, REPLACEMENT_CHARS = 5, 512, 4096
+# Host schema: the bounds the host accepts, checked on the decoded value.
 SCHEMA = dict(
     type="object",
     properties=dict(
-        plan=dict(type="array", items=dict(type="string", maxLength=512), maxItems=5),
-        replacement=dict(type="string", maxLength=4096),
+        plan=dict(
+            type="array",
+            items=dict(type="string", maxLength=PLAN_STEP_CHARS),
+            maxItems=PLAN_STEPS,
+        ),
+        replacement=dict(type="string", maxLength=REPLACEMENT_CHARS),
     ),
     required=["plan", "replacement"],
     additionalProperties=False,
 )
+
+
+def grammar_schema(schema_bytes):
+    """Return the sent decoding schema with every bound one past the host bound.
+
+    llama.cpp compiles maxLength/maxItems into the grammar, so a value that reaches
+    the grammar bound is closed there and still parses. With the grammar one past
+    the host bound, any value the grammar had to close exceeds the host bound and
+    is refused instead of being used as a complete (cut) file.
+    """
+    value = json.loads(schema_bytes)
+    fields = value["properties"]
+    fields["plan"]["maxItems"] = PLAN_STEPS + 1
+    fields["plan"]["items"]["maxLength"] = PLAN_STEP_CHARS + 1
+    fields["replacement"]["maxLength"] = REPLACEMENT_CHARS + 1
+    return value
+
+
+def grammar_chars(text):
+    """Count characters as the grammar may: an escaped astral character is two units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def within_host_bounds(value):
+    """Refuse plan or replacement values over the host bounds, on the raw decoded strings."""
+    return (
+        type(value) is dict
+        and type(value.get("plan")) is list
+        and len(value["plan"]) <= PLAN_STEPS
+        and all(
+            type(step) is str and grammar_chars(step) <= PLAN_STEP_CHARS
+            for step in value["plan"]
+        )
+        and type(value.get("replacement")) is str
+        and grammar_chars(value["replacement"]) <= REPLACEMENT_CHARS
+    )
+
+
+def target_too_long(content):
+    """Detect a workflow target source that no in-bound full-file replacement could hold."""
+    try:
+        value = json.loads(content)
+    except (ValueError, RecursionError):
+        return False
+    rows = value.get("sources") if type(value) is dict else None
+    return type(rows) is list and any(
+        type(row) is dict
+        and row.get("role") == "target"
+        and type(row.get("source")) is str
+        and grammar_chars(row["source"]) > REPLACEMENT_CHARS
+        for row in rows
+    )
 
 
 class CodingRequest(ReasoningProfileAdapter):
@@ -47,6 +105,9 @@ class CodingRequest(ReasoningProfileAdapter):
             or sum(len(row["content"].encode()) for row in messages) > 32768
         ):
             raise StructuredProfileError("input")
+        if target_too_long(messages[1]["content"]):
+            logger.warning("coding_reasoning_target_over_replacement_bound")
+            raise StructuredProfileError("input")
         self.messages = json.loads(json.dumps(messages))
         self.messages[0]["content"] += CONTRACT
         super().__init__(
@@ -64,6 +125,7 @@ class CodingRequest(ReasoningProfileAdapter):
             raise StructuredProfileError("input")
         value = super().payload(text, images, stream)
         value["messages"] = json.loads(json.dumps(self.messages))
+        value["response_format"]["schema"] = grammar_schema(self.schema_bytes)
         return value
 
 
@@ -112,6 +174,9 @@ class CodingReasoningAdapter:
             if count + attempt.max_tokens + 256 > 32768:
                 raise StructuredProfileError("input")
             result = await attempt.complete(attempt.messages[1]["content"])
+            if not within_host_bounds(result.value):
+                logger.warning("coding_reasoning_value_over_host_bound")
+                raise StructuredProfileError("content")
             resolve_candidate(result.content)
         except (
             StructuredProfileError,

@@ -21,6 +21,12 @@ from src.application.services.mcp_registry import McpRegistry
 # budgets are expressed as character limits that never exclude a host-valid value, so the host
 # validator stays the authority for everything a JSON schema cannot state (byte length, blank
 # text, end >= start, URL policy). No schema carries owner, root, namespace or approval data.
+#
+# Constrained decoding closes a string, list or number at its schema bound, and the cut value
+# is still well formed (live audit 2026-12-04: a 265-character calc sum was cut at 256 and
+# summed short). Every bound the model can run into therefore sits one past the host bound
+# (strings and lists), or is left to the host (integer maxima, whose digits would be cut:
+# top_k 20 decodes as 2). A cut value is then always one the host refuses, never one it runs.
 OPEN_ARGS: dict[str, Any] = {"type": "object"}
 MAX_MCP_PROPERTIES = 16
 MCP_SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
@@ -46,10 +52,16 @@ def _object_args(properties, required=()):
 
 
 def _text(maximum):
-    """Return a non-empty string schema bounded by a character count."""
-    return {"type": "string", "minLength": 1, "maxLength": maximum}
+    """Return a non-empty string schema one character past the host bound ``maximum``.
+
+    The host refuses more than ``maximum`` characters (or bytes, which are never fewer), so a
+    string the grammar had to close is refused instead of running cut.
+    """
+    return {"type": "string", "minLength": 1, "maxLength": maximum + 1}
 
 
+# The longest calc expression the host evaluates (apps.harness.chat_tools.CALC_INPUT_CHARS).
+CALC_EXPRESSION_CHARS = 1024
 UUID_TEXT: dict[str, Any] = {"type": "string", "format": "uuid"}
 # The measured O2 read catalog (MCP tools first, then the built-in tools in order) keeps its
 # historical cap of 8; enabled creation tools are appended after it, at most MAX_CREATE_ITEMS.
@@ -123,21 +135,23 @@ _SEARCH_ARGS = _object_args(
     {
         # The validator bounds the query to 4096 UTF-8 bytes, so never more characters.
         "query": _text(4096),
-        "top_k": {"type": "integer", "minimum": 1, "maximum": 10},
-        # Matches search_options: 1-16 ids (duplicates are still refused by the host).
+        # The host refuses top_k over 10; a grammar maximum would cut 20 to 2.
+        "top_k": {"type": "integer", "minimum": 1},
+        # The host takes 1-16 ids (duplicates are still refused); a 17th is admitted so a
+        # longer list is refused rather than cut to its first 16.
         "file_ids": {
             "type": "array",
             "items": UUID_TEXT,
             "minItems": 1,
-            "maxItems": 16,
+            "maxItems": 17,
         },
     },
     ("query",),
 )
 ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
     # An empty or absent timezone means the host clock zone; IANA names are at most 64 chars.
-    "time.now": _object_args({"timezone": {"type": "string", "maxLength": 64}}),
-    "calc": _object_args({"expression": _text(256)}, ("expression",)),
+    "time.now": _object_args({"timezone": {"type": "string", "maxLength": 65}}),
+    "calc": _object_args({"expression": _text(CALC_EXPRESSION_CHARS)}, ("expression",)),
     # search_pipeline.validate_query bounds the query to 512 UTF-8 bytes.
     "web.search": _object_args({"query": _text(512)}, ("query",)),
     # web_fetch_policy.public_url bounds the URL to 2048 characters.
@@ -159,7 +173,8 @@ ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
             "file_id": UUID_TEXT,
             # harness_file_tools bounds the pattern to 1024 UTF-8 bytes.
             "pattern": _text(1024),
-            "max_matches": {"type": "integer", "minimum": 1, "maximum": 50},
+            # The host refuses more than 50; a grammar maximum would cut 100 to 10.
+            "max_matches": {"type": "integer", "minimum": 1},
             "case_sensitive": {"type": "boolean"},
         },
         ("file_id", "pattern"),
@@ -212,7 +227,14 @@ def _mcp_scalar(value):
         if key in value:
             if type(value[key]) is not int or value[key] < 0 or kind != "string":
                 return None
-            result[key] = value[key]
+            if key == "maxLength":
+                # The grammar counts an escaped astral character as two units while the
+                # peer's validator counts one code point, so 2n+1 units: a string the grammar
+                # closed has at least n+1 code points and is refused, never sent cut.
+                result[key] = 2 * value[key] + 1
+            else:
+                # A longer minimum would force padding characters onto a short value.
+                result[key] = min(value[key], 1)
     for key in ("minimum", "maximum"):
         if key in value:
             if type(value[key]) not in (int, float) or kind not in {
@@ -220,7 +242,10 @@ def _mcp_scalar(value):
                 "number",
             }:
                 return None
-            result[key] = value[key]
+            # A grammar maximum cuts digits (60 under 50 decodes as 6) and a minimum above 1
+            # forces extra ones (5 under 10 decodes as 50); the peer's validator keeps both.
+            if key == "minimum" and value[key] in (0, 1):
+                result[key] = value[key]
     if "enum" in value:
         items = value["enum"]
         if (
@@ -343,7 +368,9 @@ def creation_text(args, key, limit):
     if (
         type(text) is not str
         or not text.strip()
-        or len(text) > limit
+        # UTF-16 units, never fewer than the grammar's: an escaped astral character is two
+        # grammar units but one Python character, so len() would accept a grammar-cut text.
+        or len(text.encode("utf-16-le", "surrogatepass")) // 2 > limit
         or any(
             unicodedata.category(character) == "Cc" and character not in "\n\r\t"
             for character in text

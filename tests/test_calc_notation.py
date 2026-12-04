@@ -259,7 +259,7 @@ def test_unambiguous_dot_decimals_are_unchanged(expression, value):
 def test_raw_input_is_bounded_before_notation_rewriting():
     """Rewriting runs only on bounded input, so a long pasted text is refused at once."""
     assert code_of("a" * 300 + "(" * 300) == "calc_invalid"
-    assert code_of("1" * (chat_tools.CALC_INPUT_CHARS + 1)) == "calc_invalid"
+    assert code_of("1" * (chat_tools.CALC_INPUT_CHARS + 1)) == "calc_too_complex"
 
 
 @pytest.mark.parametrize(
@@ -707,7 +707,7 @@ def test_tags_do_not_count_against_the_shown_limits():
 
 def test_tags_still_meet_the_node_limit():
     """Many tagged amounts cannot slip past the node bound."""
-    assert code_of(" + ".join(["1đ"] * 64)) == "calc_too_complex"
+    assert code_of(" + ".join(["1đ"] * 200)) == "calc_too_complex"
 
 
 @pytest.mark.parametrize(

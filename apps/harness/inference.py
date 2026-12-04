@@ -23,7 +23,11 @@ from apps.api.runtime.presets import (
 )
 from apps.api.services.llama_gateway import GatewayError, LlamaGateway
 from apps.harness.summarizer import GatewaySummarizer
-from src.application.services.agent_loop import build_action_schema, is_answer_prefix
+from src.application.services.agent_loop import (
+    CALC_AFTER,
+    build_action_schema,
+    is_answer_prefix,
+)
 from src.application.services.context_composer import compose_context
 from src.application.services.context_inspection import inspect_context
 from src.application.services.context_reduction import HistoryPolicy
@@ -313,6 +317,37 @@ RECENCY_RULE = (
 )
 
 
+# Shown only on a step that offers calc right after a completed read, which next_catalog
+# allows only when the user's own message asks to compute (ADR-203 §18). Live 2026-12-04:
+# with calc offered there, CORE often summed a read table itself and got a 15-row total wrong.
+# The calculation may use numbers from the message itself, and a search hit or grep line may
+# not hold the whole table, so the rule names both sources and lets the model read first.
+COMPUTE_RULE = (
+    "[Host: calculation]\n"
+    "The user's message asks for a calculation. Call calc now with an expression built from "
+    "the exact numbers it needs (from the user's message or the observations above), then "
+    "answer; never add, multiply or average the numbers yourself. Read first with a listed "
+    "tool only when the observations do not yet hold those numbers. "
+    "Người dùng nhờ tính: hãy gọi calc ngay với biểu thức lập từ đúng các số cần dùng (trong "
+    "tin nhắn hoặc trong kết quả ở trên), rồi mới trả lời; đừng tự tính nhẩm. Chỉ đọc thêm "
+    "bằng một công cụ được liệt kê khi kết quả chưa có đủ các số đó."
+)
+
+
+def compute_step(catalog, action_history):
+    """True when this step offers calc right after a completed read (a computing request)."""
+    if not action_history:
+        return False
+    last = action_history[-1]
+    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    return (
+        "calc" in offered
+        and isinstance(last, Mapping)
+        and last.get("state") == "completed"
+        and last.get("tool") in CALC_AFTER
+    )
+
+
 THOUGHT_RULE = (
     "[Host: think first]\n"
     'Write "thought" before "action": one short sentence saying what the user needs, what '
@@ -408,6 +443,8 @@ def build_action_request(
     blocks.append(CREATE_ACTION_POLICY if creating else ACTION_POLICY)
     if recency:
         blocks.append(RECENCY_RULE)
+    if compute_step(catalog, action_history):
+        blocks.append(COMPUTE_RULE)
     if thought:
         blocks.append(THOUGHT_RULE)
     if catalog:

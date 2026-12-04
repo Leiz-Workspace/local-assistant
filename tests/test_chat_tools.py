@@ -191,8 +191,9 @@ def test_calc_evaluates_the_closed_subset(expression, value):
         ("round(1.5, 1000)", "calc_invalid"),
         ("1 +", "calc_invalid"),
         ("", "calc_invalid"),
-        ("1 + " * 100 + "1", "calc_invalid"),
-        ("+".join(["1"] * 120), "calc_too_complex"),
+        # Over CALC_INPUT_CHARS (1024): refused before parsing, never cut.
+        ("1 + " * 300 + "1", "calc_too_complex"),
+        ("+".join(["1"] * 300), "calc_too_complex"),
         ("√4", "calc_invalid"),
     ],
 )

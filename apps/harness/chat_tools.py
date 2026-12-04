@@ -419,10 +419,14 @@ def status_frame(holder):
 # ---------------------------------------------------------------------------------------------
 # /calc: a bounded arithmetic evaluator over a closed AST subset.
 
-CALC_CHARS = 256
+# A sum over a read table is the common long expression: 1024 characters hold about 110
+# six-digit amounts written with spaces. The agent grammar admits one character more (tool_registry
+# CALC_EXPRESSION_CHARS + 1), so an expression cut by the grammar is always refused here and
+# never evaluated as a shorter, wrong sum.
+CALC_CHARS = 1024
 # Raw input bound before notation rewriting (currency words and grouping only shrink it).
-CALC_INPUT_CHARS = 512
-CALC_NODES = 128
+CALC_INPUT_CHARS = 1024
+CALC_NODES = 512
 CALC_INT_BITS = 4096
 CALC_CONSTANTS = {"pi": math.pi, "e": math.e, "tau": math.tau}
 
@@ -965,10 +969,13 @@ def resolve_percent(tree, text):
 
 def calculate(expression):
     """Parse and evaluate one bounded expression; every failure is a finite calc code."""
+    # The raw length decides before any strip: a grammar cut that ends in a space must not
+    # shrink back under the bound and run as a shorter expression.
+    if len(expression) > CALC_INPUT_CHARS:
+        raise ToolFailure("calc_too_complex")
     text = expression.replace("×", "*").replace("÷", "/").replace("−", "-").strip()
     if (
-        len(text) > CALC_INPUT_CHARS
-        or PERCENT_MARK in text
+        PERCENT_MARK in text
         or TAG_PREFIX in text
         or any(unicodedata.category(character) == "Cc" for character in text)
     ):
