@@ -12,6 +12,7 @@ from apps.api.core.deployment import verify_deployment
 from apps.harness.artifact_preview import router as preview_router
 from apps.harness.artifacts import router as artifact_router
 from apps.harness.attachments import router as attachment_router
+from apps.harness.attachments import upload_slot
 from apps.harness.chat_tools import ChatTools
 from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
@@ -182,6 +183,8 @@ def compose(
                         encoder=getattr(ingestion, "encoder", None),
                         vectors=getattr(ingestion, "vectors", None),
                         namespace_id=readiness.namespace_id,
+                        # Sandboxed PDF/Office extraction shares /read's single slot.
+                        slot=upload_slot(app),
                     )
                     if readiness.ready
                     else None

@@ -660,3 +660,195 @@ async def test_real_artifact_view_passes_the_ingestion_contract(tmp_path):
     with pytest.raises(HarnessIndexError) as error:
         service._make_view(OWNER, dict(source, id="not-a-uuid"))
     assert error.value.code == "index_input_invalid"
+
+
+def document_service(tmp_path):
+    from src.infrastructure.artifact_store import ArtifactStore
+
+    store = ArtifactStore(tmp_path / "state")
+    service = HarnessIndexService(
+        store,
+        tmp_path / "index",
+        selection=SELECTION,
+        encoder=IndexEncoder(),
+        vectors=IndexVectors(),
+        namespace_id=OWNER,
+    )
+    return store, service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["hopdong.pdf", "hopdong.docx", "bang.xlsx", "slide.pptx"]
+)
+async def test_index_refuses_a_broken_document_through_the_verifier(tmp_path, name):
+    """PDF and Office files are indexed now; bytes that are not that type are refused."""
+    store, service = document_service(tmp_path)
+    row = store.put(
+        OWNER, b"%PDF-1.7 not read", name=name, kind="files", source="upload"
+    )
+    with pytest.raises(HarnessIndexError) as error:
+        await service.index(OWNER, UUID(str(row["id"])))
+    assert error.value.status in (413, 415, 422)
+    assert error.value.code != "index_type_unsupported"
+    assert set(service.status(OWNER)["supported_types"]) >= {
+        "pdf",
+        "docx",
+        "xlsx",
+        "pptx",
+    }
+
+
+@pytest.mark.asyncio
+async def test_index_still_refuses_types_without_a_reader(tmp_path):
+    store, service = document_service(tmp_path)
+    row = store.put(
+        OWNER, b"\x89PNG fake", name="anh.png", kind="files", source="upload"
+    )
+    with pytest.raises(HarnessIndexError) as error:
+        await service.index(OWNER, UUID(str(row["id"])))
+    assert (error.value.code, error.value.status) == ("index_type_unsupported", 415)
+
+
+needs_sandbox = pytest.mark.skipif(
+    not __import__("shutil").which("bwrap"), reason="needs the bwrap sandbox"
+)
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_docx_upload_is_indexed_through_the_sandboxed_reader(tmp_path):
+    """Live audit: /index refused DOCX/PDF/XLSX/PPTX although RAG reported ready."""
+    import io
+
+    from docx import Document
+
+    document = Document()
+    document.add_heading("Quy trình sao lưu", 1)
+    document.add_paragraph("Sao lưu Postgres lúc 02:30 mỗi đêm, giữ bản sao 14 ngày.")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    store, service = document_service(tmp_path)
+    row = store.put(
+        OWNER, buffer.getvalue(), name="quy-trinh.docx", kind="files", source="upload"
+    )
+    result = await service.index(OWNER, UUID(str(row["id"])))
+    assert result["state"] == "active"
+    view = service._make_view(OWNER, service._source(OWNER, UUID(str(row["id"]))))
+    assert view["processor"] == "harness-docx-v1"
+    assert any("02:30" in chunk["text"] for chunk in view["chunks"])
+    # A second view of the same digest comes from the cache, not another sandbox run.
+    assert len(service._texts) == 1
+
+
+def stored_case(tmp_path, vectors):
+    """Store one markdown file and build a real-view index service around fake adapters."""
+    from src.infrastructure.artifact_store import ArtifactStore
+
+    store = ArtifactStore(tmp_path / "state")
+    row = store.put(
+        OWNER,
+        b"# Report\n\nBackup at 02:30.\n",
+        name="report.md",
+        kind="files",
+        source="upload",
+    )
+    service = HarnessIndexService(
+        store,
+        tmp_path / "index",
+        selection=SELECTION,
+        encoder=IndexEncoder(),
+        vectors=vectors,
+        namespace_id=OWNER,
+    )
+    return service, UUID(str(row["id"]))
+
+
+@pytest.mark.asyncio
+async def test_active_row_of_another_collection_is_stale_and_reembedded(tmp_path):
+    """A row embedded under an older collection or model is never reused (round-2 review).
+
+    Even when the provisioning script could not mark the journal (for example the app was
+    running and rewrote it), the recorded binding and generation force a fresh embedding.
+    """
+    vectors = IndexVectors()
+    service, file_id = stored_case(tmp_path, vectors)
+    source = service._source(OWNER, file_id)
+    await service.journal.put(
+        {
+            "key": f"{OWNER}:{file_id}",
+            "owner_id": str(OWNER),
+            "file_id": str(file_id),
+            "source_sha256": source["actual_sha256"],
+            "generation": "older-generation",
+            "collection_name": "older_collection",
+            "model_fingerprint": "0" * 64,
+            "state": "active",
+        }
+    )
+    assert (await service.get_status(OWNER, file_id))["state"] == "stale"
+    status = service.status(OWNER)
+    assert (status["active"], status["stale"]) == (0, 1)
+    result = await service.index(OWNER, file_id)
+    assert vectors.calls == ["upsert", "activate"]
+    assert result["state"] == "active"
+    assert result["collection_name"] == SELECTION["collection"]["collection_name"]
+    assert result["model_fingerprint"] == SELECTION["collection"]["model_fingerprint"]
+    assert service.status(OWNER)["active"] == 1
+
+
+@pytest.mark.asyncio
+async def test_legacy_row_without_binding_is_reembedded_when_generation_differs(
+    tmp_path,
+):
+    vectors = IndexVectors()
+    service, file_id = stored_case(tmp_path, vectors)
+    source = service._source(OWNER, file_id)
+    await service.journal.put(
+        {
+            "key": f"{OWNER}:{file_id}",
+            "owner_id": str(OWNER),
+            "file_id": str(file_id),
+            "source_sha256": source["actual_sha256"],
+            "generation": "older-generation",
+            "state": "active",
+        }
+    )
+    await service.index(OWNER, file_id)
+    assert vectors.calls == ["upsert", "activate"]
+
+
+@pytest.mark.asyncio
+async def test_current_row_is_reused_and_a_legacy_row_gets_its_binding(tmp_path):
+    """Same source and generation: no new embedding; a legacy row records its binding once."""
+    from src.application.services.ingestion_contract import plan_ingestion
+
+    vectors = IndexVectors()
+    service, file_id = stored_case(tmp_path, vectors)
+    source = service._source(OWNER, file_id)
+    plan = plan_ingestion(
+        source, OWNER, OWNER, service._make_view(OWNER, source), SELECTION
+    )
+    await service.journal.put(
+        {
+            "key": f"{OWNER}:{file_id}",
+            "owner_id": str(OWNER),
+            "file_id": str(file_id),
+            "source_sha256": source["actual_sha256"],
+            "generation": plan.generation,
+            "state": "active",
+        }
+    )
+    # Until index() proves the binding, status must not claim the legacy row is active.
+    unverified = await service.get_status(OWNER, file_id)
+    assert (unverified["state"], unverified["stale_reason"]) == (
+        "stale",
+        "binding_unverified",
+    )
+    assert (service.status(OWNER)["active"], service.status(OWNER)["stale"]) == (0, 1)
+    result = await service.index(OWNER, file_id)
+    assert vectors.calls == []
+    assert result["collection_name"] == SELECTION["collection"]["collection_name"]
+    stored = await service.journal.get(OWNER, file_id)
+    assert stored["model_fingerprint"] == SELECTION["collection"]["model_fingerprint"]
+    assert service.status(OWNER)["active"] == 1
