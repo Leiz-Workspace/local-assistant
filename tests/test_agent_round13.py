@@ -22,7 +22,6 @@ from apps.harness.inference import (
     CREATE_AFTER_READS_RULE,
     CREATE_NEXT_FILE_RULE,
     CREATE_TOOL_NAMES,
-    UNREAD_URL_RULE,
     build_action_request,
     compute_step,
     create_after_failure,
@@ -58,6 +57,8 @@ from tests.test_agent_create_tools import (
 XLSX = "sheet.create_xlsx"
 DOCX = "doc.create_docx"
 TWO_URLS = "So sánh giá trên https://a.vn/p và https://b.vn/p rồi tạo file Excel"
+
+UNREAD_URL = "[Host: unread URL]"
 
 
 def catalog_with(*creation):
@@ -391,17 +392,19 @@ def test_the_unread_url_rule_comes_before_compute_and_then_stops():
     first = [fetch("https://a.vn/p")]
     catalog = next_catalog(catalog_with(XLSX), first, True, owner_urls=owner)
     text = host_text(messages, catalog, first)
-    assert UNREAD_URL_RULE in text and COMPUTE_RULE not in text
+    assert UNREAD_URL in text and COMPUTE_RULE not in text
+    # The rule names the owner-typed page still to read, not the one already read.
+    assert "not been read yet: https://b.vn/p." in text
     both = [*first, fetch("https://b.vn/p")]
     catalog = next_catalog(catalog_with(XLSX), both, True, owner_urls=owner)
     text = host_text(messages, catalog, both)
-    assert UNREAD_URL_RULE not in text and COMPUTE_RULE in text
+    assert UNREAD_URL not in text and COMPUTE_RULE in text
     # A single typed URL never shows the rule.
     single = user("Đọc https://a.vn/p rồi tạo file Excel")
     catalog = next_catalog(
         catalog_with(XLSX), first, True, owner_urls=owner_targets("")
     )
-    assert UNREAD_URL_RULE not in host_text(single, catalog, first)
+    assert UNREAD_URL not in host_text(single, catalog, first)
 
 
 @pytest.mark.asyncio
@@ -614,7 +617,7 @@ def test_a_typed_url_plus_a_file_name_keeps_the_measured_reads_rule():
     catalog = next_catalog(catalog_with(XLSX), history, owner_urls=owner)
     assert names(catalog) == [XLSX]
     text = host_text(messages, catalog, history)
-    assert CREATE_AFTER_READS_RULE in text and UNREAD_URL_RULE not in text
+    assert CREATE_AFTER_READS_RULE in text and UNREAD_URL not in text
 
 
 @pytest.mark.asyncio
