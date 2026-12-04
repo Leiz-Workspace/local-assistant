@@ -1735,17 +1735,22 @@ class ChatTools:
         """Fetch one public HTTPS page the user named, through the D49 address policy."""
         if not fetch_enabled():
             raise ToolFailure("fetch_disabled")
+        from src.application.services.fetch_provenance import (
+            fragment_phrase,
+            https_request,
+            page_excerpt,
+        )
+
         # Surrounding whitespace and the <...> of a pasted link are not part of the address;
-        # fetch_address decides about whitespace inside it.
-        url = call.argument.strip().strip("<>").strip()
-        if not url:
+        # fetch_address decides about whitespace inside it. The pinned client speaks only
+        # TLS, so a plain-text URL is asked for over HTTPS instead. The same helper builds
+        # the address the agent loop's provenance check compares (fetch_target).
+        request = https_request(call.argument)
+        if request is None:
             raise ToolFailure("tool_arguments_invalid")
-        upgraded = False
-        if url.lower().startswith("http://"):
-            # The pinned client speaks only TLS; a plain-text URL is asked for over HTTPS instead.
-            url, upgraded = "https://" + url[7:], True
-        elif "://" not in url:
-            url = "https://" + url
+        url, upgraded = request
+        # fetch_address drops the #fragment; it still says which part of a long page to keep.
+        phrase = fragment_phrase(url)
         url = fetch_address(url)
         try:
             page = await self.fetcher.fetch(url)
@@ -1766,7 +1771,12 @@ class ChatTools:
         if page.title:
             lines.append(f"Tiêu đề: {page.title}")
         lines.append("")
-        lines.append(page.text)
+        text = page.text
+        if phrase is not None:
+            # frame_evidence would keep only the head; keep the named section in the slot.
+            budget = TOOL_EVIDENCE_BYTES - len("\n".join(lines).encode()) - 256
+            text, _ = page_excerpt(text, budget, (phrase,))
+        lines.append(text)
         result = dict(
             requested_url=page.requested_url,
             final_url=page.final_url,
