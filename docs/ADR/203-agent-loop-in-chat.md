@@ -470,8 +470,9 @@ Status: accepted as an implementation correction within this ADR. `history_summa
    - The creation observation tells the answer model to name the new file's main content. For a workbook it gave only sheet names and row counts, and for a CSV only counts.
    - Live on 2026-12-05, the reply to "Làm bảng tính Excel so sánh giá 5 mẫu điện thoại" described the columns "Tên, RAM, Bộ nhớ, Camera, Pin" and named a phone model the file did not contain. The file's real columns were "Tên mẫu, Giá tham khảo (VNĐ), Điểm nổi bật, Nguồn thông tin", and the price cells were rightly left empty.
    - The observation now adds, for the first 4 sheets and for a CSV:
-     - the column titles (or the first row when there is no header), up to 10 cells, with the table's width when it is wider;
-     - up to 8 non-empty first-column labels.
+     - the column titles (or the first row when there is no header) with the table's real width, such as "Tiêu đề cột (2 cột): …", up to 10 cells and "…" when the table is wider;
+     - the titled columns whose data cells are all blank ("Cột chưa có dữ liệu");
+     - up to 8 non-empty row labels, labelled as the first cell of each row and "không phải tên cột", because one live reply first read a plain "Cột đầu" list as column names.
    - Each cell is NFC-normalized and collapsed to one line. It is cut at 40 characters with "…", never inside a combining sequence or a zero-width joiner, and a blank cell is shown as "(trống)".
    - The whole preview stays within 3072 UTF-8 bytes, so the agent loop's 8 KiB compaction cannot cut the summary's middle.
    - The text stays inside the UNTRUSTED-labelled observation. It reaches neither the tool card nor any persisted record.
@@ -480,6 +481,15 @@ Status: accepted as an implementation correction within this ADR. `history_summa
    - `vi-c-docx-002`, `-003` and `-005` executed `doc.create_docx` with valid arguments. They then hit the decision call's output cap inside the answer variant (`decision_capped_answer`). Production ends such a cut as an answer decision and writes the reply in a separate call (§15). The strict runner cannot read the note, so it counts the case as failed; its summary reports these cases apart as `completed_accepting_capped_answers`.
    - `vi-c-xlsx-007` ("so sánh giá 5 mẫu điện thoại") searched the web before creating the sheet. The runner expects creation only, but current prices need a lookup, so the search is justified.
    - Live, each of the four prompts ran twice and all 8 runs created the file and answered in Vietnamese. That run found item 4.
-Verification: `tests/test_document_summary_preview.py` covers item 4. `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
+6. **The creation planner no longer invents sourced figures (`document_tools.COMMON`).**
+   - On a later live run of the phone-price request, the workbook filled the "Giá tham khảo (VNĐ)" column with made-up prices (45,000,000, 42,000,000, …) and gave no note. The reply called them projected figures. The planner prompt demanded complete content with no placeholders, but nothing told it not to invent figures it has no source for.
+   - Every creation plan (docx, xlsx, md, csv) now states: never invent figures that must come from a source and change over time (current prices, exchange rates, statistics, schedules) when neither the request nor the evidence gives them. Leave them empty, or write that they need checking, and say so in the file.
+   - Live after the change:
+     - The one phone-price run whose search succeeded left the prices empty and added a sheet saying they need checking.
+     - A table whose figures the user gave ("ăn uống 3.200.000, xăng 650.000, …") still holds those 4 numbers, 2 of 2 runs.
+     - The class list, the 12-month savings sheet and the three Word cases were all created.
+     - Three phone-price runs got `web_search_provider_unavailable`. A direct SearXNG query showed `brave: too many requests` after the session's many probes, which is an upstream rate limit. The host failed closed correctly, and CORE offered a template in text without creating a file.
+   - Residual: for the user-given table, the reply described the columns correctly in 1 of 2 runs. In the other it still spoke of "5 cột" although the observation says "(2 cột)". The class list and savings replies named the real columns.
+Verification: `tests/test_document_summary_preview.py` covers items 4 and 6. `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
 
-Rollback: revert `apps/harness/summarizer.py` and the preview in `apps/harness/document_tools.py`.
+Rollback: revert `apps/harness/summarizer.py`, and the preview and the planner rule in `apps/harness/document_tools.py`.
