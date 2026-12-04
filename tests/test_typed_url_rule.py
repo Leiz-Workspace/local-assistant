@@ -168,3 +168,93 @@ def test_the_grammar_is_free_again_once_every_typed_page_was_tried():
     assert any(
         "answer" in v["properties"] for v in schema["properties"]["action"]["anyOf"]
     )
+
+
+def test_a_list_of_links_keeps_the_free_grammar_and_a_soft_rule():
+    """Review of 63e80be: links that are the content were fetched before the file."""
+    links = (
+        "Tạo file Markdown liệt kê các link: https://a.example/p https://b.example/q"
+    )
+    catalog, body, schema = fetch_step(links, entries(), READ_A)
+    assert "file.create_md" in names(catalog)
+    assert "[Host: unread URL]" in body and "If the request needs" in body
+    variants = schema["properties"]["action"]["anyOf"]
+    assert any("answer" in variant["properties"] for variant in variants)
+    calls = [
+        call["properties"]["tool"]["const"]
+        for variant in variants
+        if "call" in variant["properties"]
+        for call in variant["properties"]["call"]["anyOf"]
+    ]
+    assert "file.create_md" in calls and "web.fetch" in calls
+
+
+def test_a_page_the_user_says_not_to_open_is_never_forced():
+    text = "Đọc https://a.example/p, đừng mở https://b.example/q"
+    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
+    _, body, schema = fetch_step(text, reads, READ_A)
+    assert any(
+        "answer" in v["properties"] for v in schema["properties"]["action"]["anyOf"]
+    )
+
+
+@pytest.mark.parametrize(
+    "typed, expected",
+    [
+        (
+            "https://en.example/wiki/Mercury_(planet)",
+            ["https://en.example/wiki/Mercury_(planet)"],
+        ),
+        ("https://b.example/Foo_(y).", ["https://b.example/Foo_(y)"]),
+        (
+            "https://b.example/Foo_(y)). và https://c.example/z",
+            ["https://b.example/Foo_(y)", "https://c.example/z"],
+        ),
+        ("(https://d.example/page), rồi so sánh", ["https://d.example/page"]),
+    ],
+)
+def test_each_unread_page_is_offered_once_in_its_typed_form(typed, expected):
+    """Review of 63e80be: every cut form was listed, the broken one first."""
+    from apps.harness.inference import unread_urls
+
+    messages = [{"role": "user", "content": "Đọc https://a.example/p và " + typed}]
+    assert unread_urls(messages, READ_A) == expected
+    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
+    _, body, schema = fetch_step("Đọc https://a.example/p và " + typed, reads, READ_A)
+    (variant,) = schema["properties"]["action"]["anyOf"]
+    (call,) = variant["properties"]["call"]["anyOf"]
+    assert call["properties"]["args"]["properties"]["url"] == {"enum": expected}
+
+
+def test_the_read_intent_check_stays_linear_on_a_maximal_message():
+    import time
+
+    from apps.harness.inference import pages_requested
+
+    for text in ("what do " * 32768, "đừng " * 52428, "theo các " * 29127):
+        started = time.monotonic()
+        pages_requested([{"role": "user", "content": text}])
+        assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize(
+    "text, asked",
+    [
+        (
+            "Make an Excel sheet of populations from https://a.example and https://b.example",
+            True,
+        ),
+        ("Tạo bảng Excel từ https://a.example và https://b.example", True),
+        ("So sánh diện tích theo https://a.example và https://b.example", True),
+        ("Make a CSV of these links: https://a.example https://b.example", False),
+        (
+            "Lưu giúp mình hai link https://a.example và https://b.example vào file md",
+            False,
+        ),
+        ("Đọc https://a.example, đừng mở https://b.example", False),
+    ],
+)
+def test_the_read_intent_of_a_message_with_several_urls(text, asked):
+    from apps.harness.inference import pages_requested
+
+    assert pages_requested([{"role": "user", "content": text}]) is asked
