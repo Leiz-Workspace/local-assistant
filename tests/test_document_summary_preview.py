@@ -462,3 +462,45 @@ def test_code_blocks_are_counted_and_a_markdown_rule_is_not_a_page_break():
     assert sum(int(part.split()[0]) for part in breakdown) == 8
     short = describe_plan("md", document("md", blocks[:2]))[0][0]
     assert short.endswith("0 bảng, 0 khối mã, 0 ảnh, 0 đường kẻ ngang).")
+
+
+def test_each_chart_states_its_kind_place_and_ranges():
+    """Live 2026-12-05: with only "1 biểu đồ" CORE said the column chart was not shown."""
+    sheet = {
+        "name": "Dữ liệu",
+        "header": True,
+        "rows": [["Tháng", "Doanh thu"], ["Tháng 1", 120], ["Tháng 2", 150]],
+        "charts": [
+            {
+                "type": "column",
+                "title": "Doanh thu Q1",
+                "data": "B1:B3",
+                "categories": "A2:A3",
+            }
+        ],
+    }
+    lines, stats = describe_plan("xlsx", workbook([sheet]))
+    text = "\n".join(lines)
+    assert stats["charts"] == 1
+    assert (
+        "  Biểu đồ cột “Doanh thu Q1” đặt tại ô D2: số liệu Dữ liệu!B1:B3, "
+        "nhãn Dữ liệu!A2:A3, tên chuỗi lấy từ dòng đầu của số liệu" in text
+    )
+    assert "Biểu đồ là biểu đồ gốc của Excel" in text
+
+
+def test_a_workbook_without_charts_makes_no_chart_claim():
+    lines, _ = describe_plan("xlsx", workbook([phone_sheet()]))
+    text = "\n".join(lines)
+    assert "Biểu đồ là biểu đồ gốc" not in text and "  Biểu đồ " not in text
+
+
+def test_chart_lines_are_bounded_per_sheet():
+    rows = [["Tháng", "A"], ["T1", 1], ["T2", 2]]
+    charts = [
+        {"type": "line", "data": "B1:B3", "categories": "A2:A3"} for _ in range(6)
+    ]
+    sheet = {"name": "S", "header": True, "rows": rows, "charts": charts}
+    lines, _ = describe_plan("xlsx", workbook([sheet]))
+    assert sum(line.startswith("  Biểu đồ đường") for line in lines) == 4
+    assert "  … và 2 biểu đồ khác" in lines

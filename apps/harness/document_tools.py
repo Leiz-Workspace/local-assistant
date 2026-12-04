@@ -508,6 +508,46 @@ def table_lines(kind, blocks):
     return lines
 
 
+CHART_NAMES = {
+    "column": "cột",
+    "bar": "thanh ngang",
+    "line": "đường",
+    "pie": "tròn",
+    "area": "vùng",
+    "scatter": "phân tán",
+}
+SUMMARY_CHARTS = 4
+
+
+def chart_lines(sheet):
+    """One line per native chart of a sheet: kind, title, anchor and the ranges it reads.
+
+    Live 2026-12-05: with only "1 biểu đồ" in the summary CORE told the user the column
+    chart was not shown, so each chart now states what it draws and where.
+    """
+    lines = []
+    charts = sheet["charts"]
+    for chart in charts[:SUMMARY_CHARTS]:
+        parts = [f"  Biểu đồ {CHART_NAMES.get(chart['type'], chart['type'])}"]
+        if chart.get("title"):
+            parts.append(f" “{chart['title']}”")
+        parts.append(
+            f" đặt tại ô {chart['anchor']}: số liệu {chart['data_sheet']}!{chart['data']}"
+        )
+        if chart.get("categories"):
+            parts.append(f", nhãn {chart['categories_sheet']}!{chart['categories']}")
+        if chart.get("titles_from_data"):
+            parts.append(
+                ", tên chuỗi lấy từ cột đầu của số liệu"
+                if chart.get("from_rows")
+                else ", tên chuỗi lấy từ dòng đầu của số liệu"
+            )
+        lines.append("".join(parts))
+    if len(charts) > SUMMARY_CHARTS:
+        lines.append(f"  … và {len(charts) - SUMMARY_CHARTS} biểu đồ khác")
+    return lines
+
+
 def describe_plan(kind, plan):
     """Summarize the plan for the answer: counts and the outline, never the whole content."""
     lines = []
@@ -568,6 +608,11 @@ def describe_plan(kind, plan):
                 lines.extend(
                     budgeted(preview_lines(sheet["rows"], sheet["header"]), spent)
                 )
+            lines.extend(chart_lines(sheet))
+        if charts:
+            lines.append(
+                "Biểu đồ là biểu đồ gốc của Excel, đã nằm trong tệp và hiện ra khi mở tệp."
+            )
         lines.append(
             "Công thức được ghi dạng văn bản theo danh sách hàm cho phép; Excel hoặc "
             "LibreOffice tính lại khi mở tệp."
