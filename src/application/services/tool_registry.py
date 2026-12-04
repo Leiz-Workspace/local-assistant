@@ -54,6 +54,10 @@ UUID_TEXT: dict[str, Any] = {"type": "string", "format": "uuid"}
 # The measured O2 read catalog (MCP tools first, then the built-in tools in order) keeps its
 # historical cap of 8; enabled creation tools are appended after it, at most MAX_CREATE_ITEMS.
 MAX_ITEMS = 8
+# Read entries that may take a place beyond the cap for one turn (ADR-203 §16): skill.load when
+# the user selected an installed skill, memory.remember when the user's own message asks to
+# remember something. They never displace a measured tool.
+EXTRA_ITEMS = ("memory.remember", "skill.load")
 MAX_CREATE_ITEMS = 5
 # Owner opt-in for model-selected creation tools (ADR-203 §13); both default off. The image
 # tool needs both flags, on top of the image backend's readiness.
@@ -388,9 +392,27 @@ class ToolRegistry:
         conversation=(),
         evidence=(),
         creation=CreationFlags(),
+        memory_requested=False,
+        calc_requested=False,
+        memory_fact=None,
     ):
         self.tools, self.owner, self.retrieval = tools, owner, retrieval
         self.creation = creation
+        # True only when the user's own latest message asks to remember (memory_intent).
+        self.memory_requested = memory_requested is True
+        # The fact that message gives (creation_intent.memory_fact). When the model answers
+        # without proposing memory.remember, the loop proposes it with this text instead, so
+        # the turn never ends with a claim that something was saved (ADR-203 §16).
+        self.memory_fact = (
+            memory_fact.strip()
+            if self.memory_requested
+            and isinstance(memory_fact, str)
+            and memory_fact.strip()
+            else None
+        )
+        # True only when the user's own latest message asks to compute (compute_intent);
+        # then calc may follow a completed read step (agent_loop.next_catalog).
+        self.calc_requested = calc_requested is True
         # Earlier turns and the turn's attachment evidence, which the creation tools plan from
         # exactly as the explicit command does. One run id per turn keeps the artifact store's
         # per-run limit across every step.
@@ -466,8 +488,22 @@ class ToolRegistry:
             added += 1
         return specs
 
+    def _extra_names(self):
+        """Return the EXTRA_ITEMS this turn may place beyond the read cap."""
+        extras = set()
+        if self.memory_requested and self.memory is not None:
+            extras.add("memory.remember")
+        if self.skill_registry is not None and self.installed_skill is not None:
+            extras.add("skill.load")
+        return extras
+
     def _build_reads(self):
-        """Build the MCP and built-in catalog under ``max_items`` exactly as measured."""
+        """Build the MCP and built-in catalog under ``max_items`` exactly as measured.
+
+        An entry of ``_extra_names()`` that the cap would cut takes one place beyond it and
+        does not count toward the cap, so no measured tool is dropped for it. Without such
+        entries the catalog is exactly the measured one.
+        """
         names = (
             tuple(item["name"] for item in self.mcp.catalog())
             if self.mcp is not None
@@ -486,10 +522,16 @@ class ToolRegistry:
             "skill.load",
         )
         specs = {}
+        extras = self._extra_names()
+        beyond = set()
+
+        def full():
+            return len(specs) - len(beyond) >= self.max_items
+
         for name in names:
             if self.mcp is not None and name in self.mcp.bindings:
-                if len(specs) >= self.max_items:
-                    break
+                if full():
+                    continue
                 binding = self.mcp.bindings[name]
 
                 async def execute_mcp(args, _name=name):
@@ -510,8 +552,10 @@ class ToolRegistry:
                     continue
             if name == "file.search" and self.retrieval is None:
                 continue
-            if len(specs) >= self.max_items:
-                break
+            if full():
+                if name not in extras:
+                    continue
+                beyond.add(name)
             if name == "skill.load":
                 if self.skill_registry is None or self.installed_skill is None:
                     continue
@@ -814,7 +858,7 @@ class ToolRegistry:
             if not self.mcp.catalog():
                 return specs
             for binding in self.mcp.bindings.values():
-                if len(specs) >= self.max_items:
+                if full():
                     break
 
                 async def execute_mcp(args, _name=binding.name):

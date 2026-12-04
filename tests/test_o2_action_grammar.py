@@ -560,7 +560,7 @@ async def test_loop_offers_remaining_tools_and_grammar_shrinks_each_step():
     registry = builtin_registry()
     result = await AgentLoop(inference, registry).run([])
     assert result.answer == "done"
-    # The host follow-up graph: search -> fetch -> answer only.
+    # The host follow-up graph: search -> fetch -> answer only (no computing request).
     assert inference.catalogs == [
         ("time.now", "calc", "web.search", "web.fetch"),
         ("web.fetch",),

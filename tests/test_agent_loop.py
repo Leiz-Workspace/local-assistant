@@ -139,7 +139,10 @@ def test_next_catalog_follows_the_host_graph():
     assert names(next_catalog(full, [])) == names(full)
     done = lambda tool: {"tool": tool, "state": "completed"}  # noqa: E731
     assert names(next_catalog(full, [done("web.search")])) == ["web.fetch"]
-    assert names(next_catalog(full, [done("web.search"), done("web.fetch")])) == []
+    fetched = [done("web.search"), done("web.fetch")]
+    assert names(next_catalog(full, fetched)) == []
+    # calc follows the fetch only for a computing request (ADR-203 §16).
+    assert names(next_catalog(full, fetched, calc_after_reads=True)) == ["calc"]
     assert names(next_catalog(full, [done("time.now")])) == []
     assert names(next_catalog(full, [done("file.outline")])) == [
         "file.read_range",

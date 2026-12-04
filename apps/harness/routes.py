@@ -6,13 +6,14 @@ import hashlib
 import json
 import logging
 import os
+import time
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import anyio
 import httpx
 from fastapi import APIRouter, Request, Response, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -51,8 +52,13 @@ from src.application.services.tool_registry import (
     ToolRegistry,
     creation_seconds,
 )
+from src.application.services.creation_intent import (
+    compute_intent,
+    memory_fact,
+    memory_intent,
+)
 from src.application.services.harness_index import HarnessIndexError
-from src.application.services.harness_memory import MemoryError
+from src.application.services.harness_memory import MAX_MEMORY_BYTES, MemoryError
 from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
 from src.application.services.approvals import ApprovalError
@@ -848,6 +854,11 @@ async def remember(body: MemoryInput, request: Request):
         )
         if approval is None:
             raise MemoryError("approval_unavailable", 503)
+        # A chat proposal was reviewed as "current memory + the new fact"; it may only
+        # replace the memory it was built on, never a newer one (ADR-203 §16).
+        base = memory_base(request.app, body.approval_id, owner)
+        if base is not None and memory_digest(store.load(owner)) != base:
+            raise MemoryError("memory_changed", 409)
         approval.consume(
             owner,
             body.approval_id,
@@ -856,6 +867,7 @@ async def remember(body: MemoryInput, request: Request):
             body.text.encode(),
         )
         result = store.remember(owner, body.text, approved=True)
+        forget_memory_base(request.app, body.approval_id)
     except ApprovalError as error:
         raise HarnessError(error.code, error.status_code) from None
     except MemoryError as error:
@@ -1071,6 +1083,161 @@ def previous_offer(messages):
     return None
 
 
+def latest_user_text(messages):
+    """Return the final turn's text when the user wrote it, else an empty string."""
+    if messages and messages[-1].get("role") == "user":
+        content = messages[-1].get("content")
+        return content if isinstance(content, str) else ""
+    return ""
+
+
+def memory_approval_workspace(store, owner):
+    """Return the workspace a chat memory approval is bound to, or None.
+
+    Memory is owner-wide (one file per owner) and a chat turn has no workspace of its own,
+    but the approval store binds every request to an exact configured (owner, workspace)
+    pair. A chat proposal therefore uses the owner's first workspace in catalog order, the
+    same pair POST /memory/reviews accepts for that owner; the review reports it and POST
+    /memory/remember must name it again to consume the grant (ADR-203 §16).
+    """
+    catalog = getattr(store, "catalog", None)
+    for spec in getattr(catalog, "specifications", ()) or ():
+        if getattr(spec, "owner_id", None) == owner:
+            return spec.workspace_id
+    return None
+
+
+# How long the host remembers which memory a chat proposal was built on: longer than the
+# approval's own interactive lifetime (300 s), after which the request cannot be consumed.
+MEMORY_BASE_SECONDS = 360
+MAX_MEMORY_BASES = 256
+
+
+def memory_clock():
+    """Monotonic seconds for the chat proposal bases (patched in tests)."""
+    return time.monotonic()
+
+
+def memory_digest(text):
+    """Digest of the owner's memory content a chat proposal was merged into."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def memory_bases(app):
+    """Request id -> (owner, base digest, created) of live chat proposals, oldest first."""
+    bases = getattr(app.state, "memory_approval_bases", None)
+    if not isinstance(bases, dict):
+        bases = {}
+        app.state.memory_approval_bases = bases
+    now = memory_clock()
+    for key in [
+        key
+        for key, (_, _, created) in bases.items()
+        if now - created > MEMORY_BASE_SECONDS
+    ]:
+        del bases[key]
+    return bases, now
+
+
+def memory_base(app, request_id, owner):
+    """The base digest a chat proposal of this owner was built on, or None for other requests."""
+    bases, _ = memory_bases(app)
+    entry = bases.get(str(request_id))
+    if entry is None or entry[0] != owner:
+        return None
+    return entry[1]
+
+
+def forget_memory_base(app, request_id):
+    bases, _ = memory_bases(app)
+    bases.pop(str(request_id), None)
+
+
+def merged_memory(base, text):
+    """The whole memory after saving: the current content, then the new fact on its own line."""
+    if not base:
+        return text
+    return base + ("" if base.endswith("\n") else "\n") + text
+
+
+def propose_memory_approval(request, owner, args):
+    """Create the pending memory_remember approval for the memory the proposal would write.
+
+    Host-side only: the model's call can at most propose (its grammar admits approved=false
+    only), and this creates the same review-bound one-time request as POST /memory/reviews.
+    POST /memory/remember replaces the owner's whole memory, so the reviewed artifact is the
+    current memory plus the proposed fact; the host records the current memory's digest and
+    refuses to consume the request once memory has changed. Returns the host fields reported
+    on the stopped step; every failure is a finite AgentError.
+    """
+    if (
+        not isinstance(args, dict)
+        or set(args) != {"text", "approved"}
+        or args["approved"] is not False
+        or not isinstance(args["text"], str)
+    ):
+        raise AgentError("invalid_tool_args", 422)
+    text = args["text"]
+    try:
+        raw = text.encode("utf-8")
+    except UnicodeError:
+        raise AgentError("memory_input_invalid", 422) from None
+    if not text.strip() or len(raw) > MAX_MEMORY_BYTES:
+        raise AgentError("memory_input_invalid", 422)
+    store = (
+        getattr(request.app.state, "approval_store", None)
+        if request is not None
+        else None
+    )
+    if store is None:
+        raise AgentError("approval_unavailable", 503)
+    workspace = memory_approval_workspace(store, owner)
+    if workspace is None:
+        raise AgentError("approval_workspace_not_found", 404)
+    memory = getattr(request.app.state, "memory_store", None)
+    if memory is None:
+        raise AgentError("memory_unavailable", 503)
+    try:
+        base = memory.load(owner)
+    except MemoryError as error:
+        raise AgentError(error.code, error.status) from None
+    content = merged_memory(base, text)
+    artifact = content.encode("utf-8")
+    if len(artifact) > MAX_MEMORY_BYTES:
+        raise AgentError("memory_too_large", 413)
+    bases, now = memory_bases(request.app)
+    if len(bases) >= MAX_MEMORY_BASES:
+        raise AgentError("approval_capacity", 429)
+    try:
+        identifier = store.create(owner, workspace, "memory_remember", artifact)
+    except ApprovalError as error:
+        raise AgentError(error.code, error.status_code) from None
+    bases[str(identifier)] = (owner, memory_digest(base), now)
+    # Audit: identifiers and sizes only, never the memory text.
+    LOGGER.info(
+        "product_agent_memory_approval_created owner_id=%s request_id=%s bytes=%d total_bytes=%d",
+        owner,
+        identifier,
+        len(raw),
+        len(artifact),
+    )
+    return {
+        "request_id": str(identifier),
+        "kind": "memory_remember",
+        "text": text,
+        "content": content,
+    }
+
+
+def agent_approval_reply(error, stored=None):
+    """Build the 409-style body of a turn stopped for approval, with its steps (ADR-203 §16)."""
+    detail = {"code": error.code, "agent_steps": list(error.agent_steps)}
+    if stored:
+        detail["artifacts"] = stored
+    LOGGER.warning("product_operation_denied code=%s", error.code)
+    return JSONResponse({"detail": detail}, status_code=error.status)
+
+
 async def run_agent(
     body, owner, service, options, *, request=None, installed=None, on_event=None
 ):
@@ -1119,6 +1286,12 @@ async def run_agent(
             messages[-1]["content"] if messages else "",
             previous_offer(messages),
         ),
+        # memory.remember gains a place beyond the measured cap only when the user's own
+        # latest message asks to remember something (ADR-203 §16); it stays effect W.
+        memory_requested=memory_intent(latest_user_text(messages)),
+        memory_fact=memory_fact(latest_user_text(messages)),
+        # calc may follow a completed read only when that message asks to compute.
+        calc_requested=compute_intent(latest_user_text(messages)),
     )
     # The selected skill (options["skill"]) stays: the action request composes it as a chat
     # turn does. The skill catalog hint is shown only on steps that offer skill.load.
@@ -1127,9 +1300,16 @@ async def run_agent(
         "attachments": [agent_attachment_evidence(item) for item in body.attachments],
         "skill_catalog": service.skills.catalog_for(owner),
     }
+
     # The loop only decides (ADR-203 §15): the reply is written afterwards on the normal
     # answer path, so any answer variant means "no tool", and a decision call that did not
     # finish falls back to that answer path with the results gathered so far.
+    async def request_approval(tool, args):
+        """Create the pending owner approval for a stopped memory.remember; other tools: none."""
+        if tool != "memory.remember":
+            return None
+        return propose_memory_approval(request, owner, args)
+
     loop = AgentLoop(
         service.inference,
         registry,
@@ -1137,6 +1317,7 @@ async def run_agent(
         timeout=AGENT_SECONDS + registry.creation_seconds(),
         decision_only=True,
         incomplete=(IncompleteCompletion,),
+        approval=request_approval,
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
     created = []
@@ -1187,7 +1368,12 @@ async def run_agent(
     try:
         return await loop.run(messages, on_event=publish_event, **options)
     except AgentError as error:
-        raise HarnessError(error.code, error.status) from None
+        failure = HarnessError(error.code, error.status)
+        steps = getattr(error, "steps", None)
+        if steps:
+            # A step stopped for approval: /chat reports it, with any pending request.
+            failure.agent_steps = steps
+        raise failure from None
 
 
 # Results of executed steps the final answer may read (a rejected repeat is not a result).
@@ -1320,6 +1506,10 @@ async def chat(body: ChatInput, request: Request):
                 getattr(error, "code", "skill_operation_denied"),
                 len(stored),
             )
+        if isinstance(error, HarnessError) and getattr(error, "agent_steps", None):
+            # Same status and code as before; the body also lists the stopped step and
+            # the pending approval request the host created for it (ADR-203 §16).
+            return agent_approval_reply(error, stored)
         raise
 
 
@@ -1457,6 +1647,16 @@ AGENT_STREAM_CODES = frozenset(
         "agent_unavailable",
         "tools_not_authorized_for_profile",
         "tool_evidence_full",
+        # A memory.remember proposal whose pending approval could not be created.
+        "approval_unavailable",
+        "approval_workspace_not_found",
+        "approval_capacity",
+        "approval_artifact_invalid",
+        "approval_scope_invalid",
+        "memory_input_invalid",
+        "memory_unavailable",
+        "memory_too_large",
+        "invalid_tool_args",
     }
 )
 

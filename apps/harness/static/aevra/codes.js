@@ -17,6 +17,7 @@ export const AGENT_STEP_ERRORS = Object.freeze({
   memory_unavailable: "Bộ nhớ ghi chú chưa sẵn sàng trên máy chủ.",
   memory_too_large: "Tệp ghi nhớ đã vượt giới hạn dung lượng.",
   memory_input_invalid: "Nội dung cần ghi nhớ trống hoặc quá dài.",
+  memory_changed: "Memory đã thay đổi sau khi Aevra đề xuất nên yêu cầu này không còn khớp; không có gì được lưu. Hãy yêu cầu Aevra ghi nhớ lại.",
 });
 
 /**
@@ -50,6 +51,7 @@ export const PANEL_ERRORS = Object.freeze({
   approval_scope_invalid: "Phạm vi của yêu cầu phê duyệt không hợp lệ.",
   approval_artifact_invalid: "Nội dung cần duyệt trống hoặc không đọc được.",
   approval_workspace_not_found: "Không tìm thấy workspace của yêu cầu phê duyệt.",
+  approval_review_mismatch: "Nội dung đang chờ duyệt không khớp với nội dung Aevra đề xuất nên không lưu.",
   generation_not_found: "Không còn generation này (có thể đã bị xoá ở tab khác).",
   generation_active: "Generation vẫn đang chạy; hãy hủy trước khi xoá.",
   generation_capacity: "Đã giữ tối đa số generation cho phép (4 mỗi người); hãy xoá bớt generation cũ rồi thử lại.",
@@ -87,4 +89,14 @@ export function panelErrorText(error, describe) {
   const code = typeof error?.code === "string" && CODE.test(error.code) ? error.code : "";
   if (code && PANEL_ERRORS[code]) return `${PANEL_ERRORS[code]} (${code})`;
   return describe(error);
+}
+
+/**
+ * The error line of a memory approval card (Xem và lưu / Bỏ qua): approval codes (PANEL_ERRORS), then the
+ * memory codes of POST /memory/remember (AGENT_STEP_ERRORS), else api.js describe(); the code stays visible.
+ */
+export function memoryApprovalErrorText(error, describe) {
+  const code = typeof error?.code === "string" && CODE.test(error.code) ? error.code : "";
+  if (code && AGENT_STEP_ERRORS[code] && !PANEL_ERRORS[code]) return `${AGENT_STEP_ERRORS[code]} (${code})`;
+  return panelErrorText(error, describe);
 }

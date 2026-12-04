@@ -1,7 +1,7 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
 import { DEFAULT_PRESET } from "./preferences.js";
 import { keptFileId } from "./limits.js";
-import { MAX_AGENT_STEPS, normalizeStoredStep } from "./agent.js";
+import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
 import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
 
 const DB_NAME = "aevra";
@@ -92,13 +92,14 @@ export async function loadConversation(id) {
   const db = await open();
   if (!db) {
     const conversation = memory.conversations.get(id);
-    return conversation ? { conversation, messages: [...memory.messages.values()].filter((message) => message.convId === id) } : null;
+    return conversation ? { conversation, messages: [...memory.messages.values()].filter((message) => message.convId === id).map(storableMessage) } : null;
   }
   const transaction = db.transaction(["conversations", "messages"]);
   const conversation = await result(transaction.objectStore("conversations").get(id));
   if (!conversation) return null;
   const messages = await result(transaction.objectStore("messages").index("conversation").getAll(id));
-  return { conversation, messages };
+  // A loaded conversation never brings back a live approval card (ADR-203 §16).
+  return { conversation, messages: messages.map(storableMessage) };
 }
 
 export async function saveConversation(conversation) {
@@ -112,14 +113,16 @@ export async function saveConversation(conversation) {
   await done(transaction);
 }
 
+/** Persist messages; a memory approval's request id and proposed text are never written (storableMessage). */
 export async function saveMessages(messages) {
   const db = await open();
+  const stored = messages.map(storableMessage);
   if (!db) {
-    messages.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
+    stored.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
     return;
   }
   const transaction = db.transaction("messages", "readwrite");
-  messages.forEach((message) => transaction.objectStore("messages").put(message));
+  stored.forEach((message) => transaction.objectStore("messages").put(message));
   await done(transaction);
 }
 

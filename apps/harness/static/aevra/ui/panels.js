@@ -1,4 +1,5 @@
 /** Workspace panels: context archives, memory, skills, runs/jobs and capabilities. */
+import { saveMemoryApproval } from "../agent.js";
 import { API, ApiError, api, describe, post, remove, request } from "../api.js";
 import { serviceReason, serviceRows } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
@@ -22,6 +23,9 @@ let refreshTimer = null;
 let review = null;
 const runStates = new Map();
 let active = null;
+// Request id -> the memory content the owner was shown in this panel; saving re-checks it against a fresh review.
+const memoryReviews = new Map();
+const MAX_MEMORY_REVIEWS = 64;
 
 function short(value) {
   return esc(String(value ?? "").slice(0, 8));
@@ -91,7 +95,20 @@ async function approvalDetail(root, id) {
   const review = await api(`/approvals/${encodeURIComponent(id)}`);
   const target = root.querySelector(`[data-detail="${CSS.escape(id)}"]`);
   if (!target) return;
-  target.innerHTML = `<pre class="raw">${esc(review.artifact)}</pre><p class="muted">${duration(review.remaining_seconds)} còn lại</p><div class="button-row"><button class="primary" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="approve">Duyệt</button><button class="danger" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="reject">Từ chối</button></div>`;
+  // A memory request is approved and saved in one step (ADR-203 §16), so no approved grant is left unused.
+  const memory = review.kind === "memory_remember";
+  if (memory) {
+    memoryReviews.delete(id);
+    memoryReviews.set(id, review.artifact);
+    while (memoryReviews.size > MAX_MEMORY_REVIEWS) memoryReviews.delete(memoryReviews.keys().next().value);
+  }
+  const approveButton = memory
+    ? `<button class="primary" type="button" data-action="approval-save-memory" data-id="${esc(id)}">${review.state === "approved" ? "Lưu vào memory" : "Duyệt và lưu vào memory"}</button>`
+    : `<button class="primary" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="approve">Duyệt</button>`;
+  const rejectButton = !memory || review.state === "pending" ? `<button class="danger" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="reject">Từ chối</button>` : "";
+  // POST /memory/remember replaces the owner's whole memory with exactly this content.
+  const memoryNote = memory ? `<p class="muted">Lưu sẽ thay toàn bộ memory hiện tại bằng đúng nội dung trên. Đề xuất từ chat đã gồm memory hiện tại và dòng mới; nếu memory thay đổi sau khi đề xuất, yêu cầu này sẽ bị từ chối.</p>` : "";
+  target.innerHTML = `<pre class="raw">${esc(review.artifact)}</pre>${memoryNote}<p class="muted">${duration(review.remaining_seconds)} còn lại</p><div class="button-row">${approveButton}${rejectButton}</div>`;
   target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.digest = review.scope_digest);
   target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.nonce = review.review_nonce || "");
   target.hidden = false;
@@ -363,6 +380,14 @@ export async function handlePanelAction(button, root, { openSettings }) {
         decision: button.dataset.decision,
         scope_digest: button.dataset.digest,
         review_nonce: button.dataset.nonce,
+      }), () => renderPanel("approvals", root), { refreshOnError: true });
+    }
+    case "approval-save-memory": {
+      const content = memoryReviews.get(id);
+      if (typeof content !== "string") return approvalDetail(root, id);
+      return act(saveMemoryApproval({ get: (path) => api(path), post }, { request_id: id, content }).then(() => {
+        memoryReviews.delete(id);
+        toast("Đã lưu vào memory.");
       }), () => renderPanel("approvals", root), { refreshOnError: true });
     }
     case "reload": return renderPanel(active, root);

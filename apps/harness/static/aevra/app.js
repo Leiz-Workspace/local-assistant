@@ -1,5 +1,6 @@
-import { agentStepView, mergeAgentStep, normalizeAgentEvent, settleAgentSteps } from "./agent.js";
-import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, normalizeAgentEvent, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
+import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, post, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { memoryApprovalErrorText } from "./codes.js";
 import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
 import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
@@ -92,6 +93,7 @@ const chatView = createChatView({
   canOpen: (artifact) => canOpenInApp(artifact),
   onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
+  onMemoryApproval: (id, callId, choice) => decideMemoryApproval(id, callId, choice),
   readAloud: {
     available: () => voice.canRead,
     state: (id) => voice.readingState(id),
@@ -630,6 +632,41 @@ function editMessage(userId, text) {
     }
   })();
   return true;
+}
+
+// Session API for the memory approval card: GET /approvals/{id}, then the decision and POST /memory/remember.
+const approvalClient = { get: (path) => api(path), post };
+
+/**
+ * Xem và lưu / Bỏ qua on a memory approval card (ADR-203 §16). The request id, fact and content live only in this page;
+ * the stored message keeps just the final outcome (store.js storableMessage), so a reload never replays it.
+ */
+async function decideMemoryApproval(id, callId, choice) {
+  const active = state.active;
+  const message = active?.nodes.get(id);
+  const step = Array.isArray(message?.agentSteps) ? message.agentSteps.find((item) => item?.call_id === callId && item.tool === "memory.remember") : null;
+  const approval = step?.approval;
+  const view = memoryApprovalView(step);
+  if (!approval || !view?.buttons || view.busy) return;
+  const card = { request_id: approval.request_id, text: approval.text, content: approval.content };
+  const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
+  step.approval = { ...card, status: "busy" };
+  redraw();
+  try {
+    const outcome = choice === "save" ? await saveMemoryApproval(approvalClient, card) : await skipMemoryApproval(approvalClient, card);
+    step.approval = { ...card, status: outcome };
+    if (state.active === active) announce(outcome === "saved" ? "Đã lưu vào memory." : "Đã bỏ qua, không lưu vào memory.");
+  } catch (error) {
+    if (error?.code === "session_required") {
+      step.approval = { ...card, status: "pending" };
+      redraw();
+      return;
+    }
+    step.approval = failedApproval(card, error, (failure) => memoryApprovalErrorText(failure, describe));
+    if (state.active === active) announce(step.approval.message);
+  }
+  await saveMessages([message]).catch(() => toast("Không lưu được kết quả ghi nhớ trên thiết bị này.", "error"));
+  redraw();
 }
 
 /** Replace an answer's text locally; returns false when the edit is refused. */
