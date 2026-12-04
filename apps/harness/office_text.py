@@ -2,9 +2,13 @@
 
 import codecs
 import re
+from datetime import date
+
+from src.application.services.host_clock import WEEKDAYS
 
 HEADING = re.compile(r"(?:heading|title)\s*([1-9]?)", re.IGNORECASE)
 CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
+DATE_ONLY = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
 # Plain-text attachments read at most this many bytes; the 64 KiB evidence cap cuts far earlier.
 TEXT_READ_BYTES = 256 * 1024
 SOURCES = {
@@ -70,9 +74,25 @@ def docx_sections(view):
     return [(1, None, lines)]
 
 
+def with_weekday(display):
+    """Append the host-computed Vietnamese weekday to a date-only display ("2026-12-01 (thứ Ba)").
+
+    The model must not work out weekdays itself; date-time, time-only and anything that is not
+    a real calendar date are returned unchanged.
+    """
+    match = DATE_ONLY.fullmatch(display or "")
+    if match is None:
+        return display
+    try:
+        day = date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return display
+    return f"{display} ({WEEKDAYS[day.weekday()]})"
+
+
 def cell_text(cell):
     """Show a cell's literal value, or its formula with the cached value it was saved with."""
-    display = cell.get("display")
+    display = with_weekday(cell.get("display"))
     if cell["formula"] is not None:
         cached = display or cell["cached_value"]
         return f"={cell['formula']}" + (f" (giá trị lưu: {cached})" if cached else "")

@@ -214,6 +214,9 @@ async def test_xlsx_md_and_csv_turns_store_their_files(store):
     )
     assert outcome.state == "done", outcome.code
     assert outcome.result["formulas"] == 1 and outcome.result["charts"] == 1
+    assert outcome.result["text_formulas"] == 0
+    assert outcome.result["text_formulas_refused"] == 0
+    assert "chưa hoàn chỉnh" not in outcome.evidence.decode()
     _, stream = store.open(owner, UUID(outcome.result["artifact_id"]))
     with stream:
         sheet = load_workbook(io.BytesIO(stream.read()))["Chi phí"]
@@ -663,7 +666,6 @@ INCOMPLETE_FORMULA_TEXT = [
     "=A1+",
     "=SUM()",
     "=1 2",
-    "=SUM(A1,)",
     "=(A1",
     "=A1*/B1",
     "=TODAY(1)",
@@ -684,6 +686,8 @@ def test_incomplete_formula_text_stays_text_and_the_workbook_is_created():
     rows.extend([text, 1] for text in INCOMPLETE_FORMULA_TEXT)
     rows.append(["=SUM(B2:B3)", "=TODAY()"])
     rows.append(["=-B2%", '="Tổng: "&B2'])
+    # Valid Excel with an empty optional argument is a formula in the value slot too.
+    rows.append(["=SUM(B2,)", 1])
     plan = validate_plan(
         "xlsx",
         {
@@ -692,7 +696,7 @@ def test_incomplete_formula_text_stays_text_and_the_workbook_is_created():
         },
     )
     content, checks = create("xlsx", plan, ())
-    assert checks["formulas"] == 4
+    assert checks["formulas"] == 5
     sheet = load_workbook(io.BytesIO(content))["Sheet1"]
     for number, text in enumerate(INCOMPLETE_FORMULA_TEXT, 2):
         assert sheet[f"A{number}"].data_type == "s", text
@@ -701,8 +705,24 @@ def test_incomplete_formula_text_stays_text_and_the_workbook_is_created():
     assert sheet[f"A{last}"].data_type == "f" and sheet[f"B{last}"].data_type == "f"
     assert sheet[f"A{last + 1}"].data_type == "f"
     assert sheet[f"B{last + 1}"].data_type == "f"
+    assert sheet[f"A{last + 2}"].data_type == "f"
+    assert sheet[f"A{last + 2}"].value == "=SUM(B2,)"
     lines, stats = document_tools.describe_plan("xlsx", plan)
-    assert stats["formulas"] == 4 and "4 công thức" in "\n".join(lines)
+    text = "\n".join(lines)
+    assert stats["formulas"] == 5 and "5 công thức" in text
+    # Every label that starts with "=" and is not a formula is reported with its reason,
+    # dividers included; before the fix only six of the ten were.
+    assert stats["text_formulas"] == 10
+    assert stats["text_formulas_incomplete"] == 3
+    assert stats["text_formulas_invalid"] == 7
+    assert stats["text_formulas_refused"] == 0
+    assert (
+        'Lưu ý: 10 ô bắt đầu bằng "=" không phải công thức hợp lệ nên được ghi dưới dạng '
+        "văn bản (không được tính): A2 (sai cú pháp), A3 (sai cú pháp), A4 (sai cú pháp), "
+        "A5 (chưa hoàn chỉnh), A6 (chưa hoàn chỉnh), A7 (sai cú pháp), "
+        "A8 (chưa hoàn chỉnh), A9 (sai cú pháp), A10 (sai cú pháp), "
+        "A11 (sai cú pháp). Theo loại: 3 chưa hoàn chỉnh, 7 sai cú pháp." in text
+    )
 
 
 @pytest.mark.parametrize(

@@ -756,8 +756,8 @@ def test_docx_planner_sees_stored_images_only_when_the_request_asks_for_one():
         # Unchanged: modulo and decimals.
         ("10 % 3", 1),
         ("1.5*2", 3.0),
-        # A single group is thousands when the expression shows Vietnamese grouping.
-        ("1.200*2.000đ", 2400000),
+        # A single group is thousands when it is added to a Vietnamese grouped amount.
+        ("1.200 + 2.000đ", 3200),
     ],
 )
 def test_calc_understands_everyday_percent_and_grouping(expression, value):
@@ -777,6 +777,10 @@ def test_calc_refuses_a_lone_ambiguous_dot_group():
     # Review round 3: a marker on an ungrouped amount is not grouping evidence either.
     with pytest.raises(ToolFailure) as error:
         calculate("1.200*2đ")
+    assert error.value.code == "calc_ambiguous_number"
+    # As a factor, a single group may be a decimal even next to a grouped amount in đồng.
+    with pytest.raises(ToolFailure) as error:
+        calculate("1.200*2.000đ")
     assert error.value.code == "calc_ambiguous_number"
 
 

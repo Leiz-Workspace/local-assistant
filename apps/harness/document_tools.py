@@ -95,6 +95,14 @@ INSTRUCTIONS = {
     ),
 }
 SUMMARY_HEADINGS = 24
+# Cell references named in the formula-as-text note; the rest are counted.
+TEXT_FORMULA_CELLS_SHOWN = 10
+# Vietnamese label of each reason a "=" cell is written as text (see formula_text_reason).
+TEXT_FORMULA_REASONS = {
+    "incomplete": "chưa hoàn chỉnh",
+    "refused": "hàm không được phép",
+    "invalid": "sai cú pháp",
+}
 
 
 class CreationFailure(Exception):
@@ -319,6 +327,35 @@ async def finish_output(tools, owner, call, run_id, content, name, suffix):
     return row
 
 
+def text_formula_note(cells):
+    """Say which "=" cells are written as text and why, naming at most a bounded few."""
+    shown = ", ".join(
+        f"{reference} ({TEXT_FORMULA_REASONS[reason]})"
+        for reference, reason in cells[:TEXT_FORMULA_CELLS_SHOWN]
+    )
+    if len(cells) > TEXT_FORMULA_CELLS_SHOWN:
+        shown += f" và {len(cells) - TEXT_FORMULA_CELLS_SHOWN} ô khác"
+    counts = text_formula_counts(cells)
+    kinds = ", ".join(
+        f"{counts[reason]} {label}"
+        for reason, label in TEXT_FORMULA_REASONS.items()
+        if counts[reason]
+    )
+    return (
+        f'Lưu ý: {len(cells)} ô bắt đầu bằng "=" không phải công thức hợp lệ nên được ghi '
+        f"dưới dạng văn bản (không được tính): {shown}. Theo loại: {kinds}. "
+        "Hãy nói rõ điều này với người dùng."
+    )
+
+
+def text_formula_counts(cells):
+    """Count the text-kept "=" cells by reason, every reason present (zero when absent)."""
+    counts = dict.fromkeys(TEXT_FORMULA_REASONS, 0)
+    for _, reason in cells:
+        counts[reason] += 1
+    return counts
+
+
 def describe_plan(kind, plan):
     """Summarize the plan for the answer: counts and the outline, never the whole content."""
     lines = []
@@ -343,7 +380,10 @@ def describe_plan(kind, plan):
         stats = dict(blocks=len(blocks), tables=count["table"], images=count["image"])
     elif kind == "xlsx":
         lines.append(f"Bảng tính có {len(plan['sheets'])} trang tính:")
-        from src.infrastructure.office_create_worker import cell_formula
+        from src.infrastructure.office_create_worker import (
+            cell_formula,
+            formula_text_cells,
+        )
 
         formulas = charts = 0
         names = [sheet["name"] for sheet in plan["sheets"]]
@@ -363,7 +403,19 @@ def describe_plan(kind, plan):
             "Công thức được ghi dạng văn bản theo danh sách hàm cho phép; Excel hoặc "
             "LibreOffice tính lại khi mở tệp."
         )
-        stats = dict(sheets=len(plan["sheets"]), formulas=formulas, charts=charts)
+        text_cells = formula_text_cells(plan)
+        if text_cells:
+            lines.append(text_formula_note(text_cells))
+        counts = text_formula_counts(text_cells)
+        stats = dict(
+            sheets=len(plan["sheets"]),
+            formulas=formulas,
+            charts=charts,
+            text_formulas=len(text_cells),
+            text_formulas_incomplete=counts["incomplete"],
+            text_formulas_refused=counts["refused"],
+            text_formulas_invalid=counts["invalid"],
+        )
     else:
         lines.append(
             f"CSV có {len(plan['header'])} cột tiêu đề và {len(plan['rows'])} dòng dữ liệu "

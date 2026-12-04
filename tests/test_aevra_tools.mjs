@@ -185,6 +185,29 @@ test("creation, convert and edit cards show the new file and its counts", () => 
   assert.deepEqual(edit.rows.map(([label]) => label), ["Đoạn đã sửa", "Lượt sửa run", "Ghi chú"]);
 });
 
+test("the /xlsx card shows cells starting with = that were written as text, by reason", () => {
+  const result = { artifact_id: ARTIFACT, name: "Chi phí.xlsx", sheets: 2, formulas: 3, charts: 1, text_formulas: 1234, text_formulas_incomplete: 1000, text_formulas_refused: 0, text_formulas_invalid: 234 };
+  const card = toolSummary(normalizeTool(frame({ name: "xlsx", effect: "A", result })));
+  assert.equal(card.summary, "Chi phí.xlsx");
+  assert.deepEqual(card.rows, [
+    ["Trang tính", "2"],
+    ["Công thức", "3"],
+    ["Biểu đồ", "1"],
+    ['Ô "=" ghi dạng văn bản', (1234).toLocaleString("vi-VN")],
+    ["Công thức chưa hoàn chỉnh", (1000).toLocaleString("vi-VN")],
+    ["Sai cú pháp công thức", "234"],
+  ]);
+  const refused = toolSummary(normalizeTool(frame({ name: "xlsx", effect: "A", result: { ...result, text_formulas: 1, text_formulas_incomplete: 0, text_formulas_refused: 1, text_formulas_invalid: 0 } })));
+  assert.deepEqual(refused.rows.slice(3), [['Ô "=" ghi dạng văn bản', "1"], ["Hàm không được phép", "1"]]);
+});
+
+test("the /xlsx card hides zero, negative and non-integer formula-as-text counts", () => {
+  const clean = toolSummary(normalizeTool(frame({ name: "xlsx", effect: "A", result: { name: "a.xlsx", sheets: 1, formulas: 0, charts: 0, text_formulas: 0, text_formulas_incomplete: 0, text_formulas_refused: 0, text_formulas_invalid: 0 } })));
+  assert.deepEqual(clean.rows, [["Trang tính", "1"], ["Công thức", "0"], ["Biểu đồ", "0"]]);
+  const hostile = toolSummary(normalizeTool(frame({ name: "xlsx", effect: "A", result: { name: "a.xlsx", sheets: 1, text_formulas: "5", text_formulas_incomplete: 1.5, text_formulas_refused: -2, text_formulas_invalid: INJECTION } })));
+  assert.deepEqual(hostile.rows, [["Trang tính", "1"]]);
+});
+
 test("running and failed cards: state, tone and the detailed code", () => {
   const running = toolSummary(normalizeTool(frame({ state: "running", bytes: 0, seconds: 0 })));
   assert.equal(running.state, "Đang chạy…");

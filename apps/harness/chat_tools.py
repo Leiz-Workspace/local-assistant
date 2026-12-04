@@ -534,13 +534,17 @@ def evaluate(node):
 VN_CURRENCY = re.compile(
     r"(?<=[\d%])\s*(?:vnđ|vnd|đồng|₫|đ)(?![^\W\d_])", re.IGNORECASE
 )
-OTHER_CURRENCY = re.compile(r"(?<=[\d%])\s*usd(?![^\W\d_])|\$(?=\s*\d)", re.IGNORECASE)
-# A control character, so it can never come from the input (calculate refuses those).
+OTHER_CURRENCY = re.compile(r"(?<=[\d%])\s*usd(?![^\W\d_])|\$\s*(?=\d)", re.IGNORECASE)
+# Control characters, so they can never come from the input (calculate refuses those). A USD
+# amount carries OTHER_MARK after it and a dollar amount DOLLAR_MARK before it: they show money
+# for the modulo rule but, unlike CURRENCY_MARK, say nothing about how digits are grouped.
 CURRENCY_MARK = "\x01"
+OTHER_MARK = "\x02"
+DOLLAR_MARK = "\x03"
 # A standalone x or X between two operands is multiplication ("3 x 4", "1.200.000 x 3"); a
 # colon between operands is division. "0x1F" stays a hexadecimal literal.
-TIMES_SIGN = re.compile(r"(?<=[\d)%\x01])(\s*)[xX](\s*)(?=[\d(.])")
-DIVIDE_SIGN = re.compile(r"(?<=[\d)%\x01])\s*:\s*(?=[\d(.])")
+TIMES_SIGN = re.compile(r"(?<=[\d)%\x01\x02])(\s*)[xX](\s*)(?=[\d(.\x03])")
+DIVIDE_SIGN = re.compile(r"(?<=[\d)%\x01\x02])\s*:\s*(?=[\d(.\x03])")
 # "8:30" or "10:30" reads as a clock time as much as a division, so it is refused.
 CLOCK_TIME = re.compile(r"(?<![\d.,])\d{1,2}:\d{2}(?![\d,]|\.\d)")
 HEX_LITERAL = re.compile(r"(?<![\w.])0[xX][0-9a-fA-F]")
@@ -559,18 +563,63 @@ THOUSANDS_ARGUMENT = re.compile(
 PERCENT_OF = re.compile(r"%\s*(?:của|of)\s+", re.IGNORECASE)
 # A percent sign right after a number and not followed by an operand is a percentage;
 # "10 % 3" (followed by a number) stays the modulo operator.
-PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\w(.])")
+PERCENT = re.compile(r"(_tag[1-7]_\(\d+(?:\.\d+)?\)|\d+(?:\.\d+)?)\s*%(?!\s*[\w(.])")
 # "50% 200" (a percentage touching its number, then a space and an operand) means 50 percent
 # of 200 to a person but modulo to the parser, so it is refused; "10 % 3" and "10%3" stay
 # modulo. A modulo whose right operand is a money amount (đồng, USD or $) is refused the same
 # way; it runs before the dollar markers are removed.
-PERCENT_SPACE_OPERAND = re.compile(r"[\d)]%[ \t]+[\d.(]")
+# An operand start: a number, a bracket, a dollar amount, or a name (a function or constant,
+# "round(15)", "pi"), but not the times sign ("15% x 200") nor "của"/"of" ("15% của X").
+OPERAND_START = (
+    r"(?:[\d.(\x03]|(?![xX][ \t]*[\d(.\x03])(?!(?i:của|of)(?![^\W\d_]))[A-Za-z_])"
+)
+PERCENT_SPACE_OPERAND = re.compile(r"[\d)]%[ \t]+" + OPERAND_START)
+# "200%đ 15", "200%usd15", "200%đ round(15)" or "200%đ% 15": a currency marker between the
+# percent sign and an operand (or a second percent sign) would be dropped later and leave
+# "200% 15", so it is refused the same way.
+PERCENT_MARK_OPERAND = re.compile(r"%[ \t]*[\x01\x02][ \t]*(?:%|" + OPERAND_START + ")")
 PERCENT_OF_AMOUNT = re.compile(
     r"%\s*\(?\s*(?:\$\s*\d|\d[\d.,]*\s*(?:\x01|usd(?![^\W\d_])))", re.IGNORECASE
 )
+# "200 % -15" (a spaced percent sign, then a sign touching its operand) reads as modulo of -15
+# as much as "200 percent minus 15", so it is refused. With an amount on either side of the
+# percent sign ("200đ % - 15", "200 %đ - 15", "15 % - 200đ") it is refused whatever the
+# spacing, because the percentage reading would hide the modulo from the amount rule. A plain
+# number with a spaced sign keeps the percentage reading ("10 % + 5" = 5.1, "200 % - 15" = -13,
+# "1.200.000 x 10 % - 50.000" = 70.000), as does a percent sign touching its number ("15% -200",
+# "15%-3"); "(200) % -15" has no percentage to read.
+SPACED_PERCENT_SIGNED = re.compile(
+    r"[\d\x01\x02][ \t]+%[ \t]*(?:[+-][ \t]*)*[+-][\w(.\x03]"
+    r"|[\x01\x02][ \t]+%[ \t]*[\x01\x02]?[ \t]*[+-][-+ \t]*[\w(.\x03]"
+    r"|[\d\x01\x02][ \t]+%[ \t]*[\x01\x02][ \t]*[+-][-+ \t]*[\w(.\x03]"
+    r"|[\d\x01\x02][ \t]+%[ \t]*[+-][-+ \t]*(?:\x03|[\d.,]+[ \t]*[\x01\x02])"
+)
+# A currency word right after a percent sign ("200%đ", "15%đ * 3", "200%đ - 15") makes the
+# percentage an amount, which has no single reading, so it is refused like "200đ%".
+MARK_AFTER_PERCENT = re.compile(r"%[ \t]*[\x01\x02]")
+# In an expression with any amount, a spaced percent sign followed by a sign is refused
+# whatever follows the sign ("15 % - (200đ)", "15 % - round(200đ)"), so the percentage reading
+# never hides a modulo from the amount rule.
+SPACED_PERCENT_SIGN = re.compile(r"[\d)\x01\x02][ \t]+%[ \t]*[+-]")
+MONEY_MARK = re.compile(r"[\x01\x02\x03]")
+# "8%(1.200.000 + 300.000)" or "15%2.000.000": a percent sign touching its number and then a
+# bracket or a grouped number reads as "8 percent of" to a person and as modulo to the parser.
+# "10%3" stays modulo.
+TOUCHING_PERCENT_OPERAND = re.compile(r"[\d)]%(?:\(|\d{1,3}(?:[.,]\d{3})+(?![\d]))")
 # Internal marker for a percentage until the syntax tree decides how it reads.
 PERCENT_MARK = "_percent_"
 MARKED_PERCENT = re.compile(PERCENT_MARK + r"\((\d+(?:\.\d+)?)\)")
+# Internal tags on numbers whose reading depends on where they stand in the syntax tree:
+# _tag<flags>_(N), with the flags below. ``read_tags`` checks and removes them before evaluation.
+TAG_PREFIX = "_tag"
+TAG_NAME = re.compile(r"_tag([1-7])_")
+TAGGED = re.compile(r"_tag[1-7]_\((\d+(?:\.\d+)?)\)")
+# TAG_MONEY: an amount with a currency marker (đồng, USD or $). TAG_GROUPED: a number that
+# shows Vietnamese dot grouping by itself (1.200.000, 50.000đ). TAG_LONE: a single dot group
+# read as thousands only from evidence elsewhere (500.000).
+TAG_MONEY = 1
+TAG_GROUPED = 2
+TAG_LONE = 4
 
 
 def call_paren(text, index):
@@ -649,6 +698,10 @@ def plain_numbers(text):
     being read the English way. A lone comma group is never read as a decimal, because
     "1,500" is also how English writes 1500. Without evidence, or with evidence for both
     conventions, the number is refused as calc_ambiguous_number.
+
+    Numbers whose reading still depends on their place in the expression come out tagged
+    (TAG_MONEY, TAG_GROUPED, TAG_LONE) for ``read_tags``. A single dot group read as thousands
+    is tagged lone unless a decimal comma shows that the dot cannot be a decimal point here.
     """
     masked = mask_argument_commas(text)
     if THOUSANDS_ARGUMENT.search(masked):
@@ -656,45 +709,74 @@ def plain_numbers(text):
         raise ToolFailure("calc_ambiguous_number")
     readings = []
     money_style = set()
+    attached = set()
     for match in WRITTEN_NUMBER.finditer(masked):
         kind, value = read_number(match[0])
         money = masked.startswith(CURRENCY_MARK, match.end())
+        flags = 0
+        if money or masked.startswith(OTHER_MARK, match.end()):
+            flags |= TAG_MONEY
+            attached.add(match.end())
+        if match.start() and masked[match.start() - 1] == DOLLAR_MARK:
+            flags |= TAG_MONEY
+            attached.add(match.start() - 1)
         if money and kind in ("dot3", "comma3"):
             # The amount is thousands either way, but the separator still shows the writer's
             # convention for every other number in the expression.
             money_style.add("en" if kind == "comma3" else "vn")
+            if kind == "dot3":
+                flags |= TAG_GROUPED
             kind, value = "money", value[0]
         elif money and kind in ("vn", "en") and "." in match[0] and "," in match[0]:
             if len(re.split(r"[.,]", match[0])[-1]) == 3:
                 raise ToolFailure("calc_ambiguous_number")
-        readings.append((match, kind, value, money))
-    vietnamese = "vn" in money_style or any(kind == "vn" for _, kind, _, _ in readings)
-    english = "en" in money_style or any(kind == "en" for _, kind, _, _ in readings)
+        if kind == "vn":
+            flags |= TAG_GROUPED
+        readings.append((match, kind, value, money, flags))
+    for index, character in enumerate(masked):
+        # A marker after anything but a written number or a percentage ("5e3đ", "1_000đ")
+        # would leave an amount untagged, so the modulo rule could not see it.
+        if (
+            character in (CURRENCY_MARK, OTHER_MARK, DOLLAR_MARK)
+            and index not in attached
+            and masked[index - 1 : index] != "%"
+        ):
+            raise ToolFailure("calc_invalid")
+    vietnamese = "vn" in money_style or any(kind == "vn" for _, kind, *_ in readings)
+    english = "en" in money_style or any(kind == "en" for _, kind, *_ in readings)
     # A marker is evidence of a Vietnamese writer, but not of dot grouping.
     vietnamese_writer = vietnamese or CURRENCY_MARK in masked
-    if any(kind == "vn" and not money for _, kind, _, money in readings) and any(
-        kind == "en" and not money for _, kind, _, money in readings
+    # A decimal comma ("0,5", "1.200.000,5") means a dot in this expression only groups digits.
+    decimal_comma = any(
+        kind == "vn" and "," in match[0] for match, kind, *_ in readings
+    )
+    if any(kind == "vn" and not money for _, kind, _, money, _ in readings) and any(
+        kind == "en" and not money for _, kind, _, money, _ in readings
     ):
         raise ToolFailure("calc_ambiguous_number")
     if vietnamese_writer and re.search(r"\d" + ARGUMENT_COMMA + r"\d", masked):
         # "round(1.200.000*1,1, 0)": a comma between digits may be a decimal comma here.
         raise ToolFailure("calc_ambiguous_number")
     output, position = [], 0
-    for match, kind, value, _ in readings:
+    for match, kind, value, _, flags in readings:
         if kind == "dot3":
             if english or not vietnamese:
                 raise ToolFailure("calc_ambiguous_number")
             value = value[0]
+            if not decimal_comma:
+                flags |= TAG_LONE
         elif kind == "comma3":
             if vietnamese_writer or not english:
                 raise ToolFailure("calc_ambiguous_number")
             value = value[0]
         output.append(masked[position : match.start()])
-        output.append(value)
+        output.append(f"{TAG_PREFIX}{flags}_({value})" if flags else value)
         position = match.end()
     output.append(masked[position:])
     # A space, not nothing: removing a marker must never glue two numbers into one.
-    text = "".join(output).replace(ARGUMENT_COMMA, ",").replace(CURRENCY_MARK, " ")
+    text = "".join(output).replace(ARGUMENT_COMMA, ",")
+    for mark in (CURRENCY_MARK, OTHER_MARK, DOLLAR_MARK):
+        text = text.replace(mark, " ")
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
@@ -706,8 +788,18 @@ def user_notation(text):
     text = VN_CURRENCY.sub(CURRENCY_MARK, text)
     if PERCENT_OF_AMOUNT.search(text):
         raise ToolFailure("calc_ambiguous_number")
-    text = OTHER_CURRENCY.sub(" ", text).strip()
-    if CLOCK_TIME.search(text) or PERCENT_SPACE_OPERAND.search(text):
+    text = OTHER_CURRENCY.sub(
+        lambda match: DOLLAR_MARK if match[0].startswith("$") else OTHER_MARK, text
+    ).strip()
+    if (
+        CLOCK_TIME.search(text)
+        or PERCENT_SPACE_OPERAND.search(text)
+        or PERCENT_MARK_OPERAND.search(text)
+        or SPACED_PERCENT_SIGNED.search(text)
+        or TOUCHING_PERCENT_OPERAND.search(text)
+        or MARK_AFTER_PERCENT.search(text)
+        or (SPACED_PERCENT_SIGN.search(text) and MONEY_MARK.search(text))
+    ):
         raise ToolFailure("calc_ambiguous_number")
 
     def times(match):
@@ -781,6 +873,87 @@ class PercentReader(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
+def tag_of(node):
+    """Return the flags of an internal number tag, or 0 for any other node."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        match = TAG_NAME.fullmatch(node.func.id)
+        if match:
+            return int(match[1])
+    return 0
+
+
+def tagged(node, flag):
+    """Say whether any number under node carries the flag."""
+    return any(tag_of(item) & flag for item in ast.walk(node))
+
+
+def signed(node):
+    """Say whether node is a unary + or -."""
+    return isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub))
+
+
+def additive(node):
+    """Say whether node is a binary + or -."""
+    return isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub))
+
+
+def additive_terms(node):
+    """Flatten a chain of + and - (through unary signs) into its terms."""
+    if additive(node):
+        return additive_terms(node.left) + additive_terms(node.right)
+    if signed(node):
+        return additive_terms(node.operand)
+    return [node]
+
+
+class TagStripper(ast.NodeTransformer):
+    """Replace every internal number tag by the number it wraps."""
+
+    def visit_Call(self, node):
+        """Unwrap a tag; leave any other call to the evaluator."""
+        if tag_of(node):
+            return self.visit(node.args[0])
+        return self.generic_visit(node)
+
+
+def read_tags(tree):
+    """Refuse readings that depend on an operator, then return the tree without tags.
+
+    A modulo with a money amount anywhere in either operand reads as "percent" to a person
+    ("200đ % 15"), and an amount used as a percentage ("200đ% + 5") has no single reading
+    either. A lone dot group ("500.000" next to "1.200.000") is thousands only as a
+    term of a chain of + and - in which another term shows dot grouping or is an amount in
+    đồng with a three-digit group; as a factor, divisor, power, percentage or function
+    argument ("1.200.000 * 1.125") it may be a decimal, so both cases are calc_ambiguous_number.
+    """
+    parents = {
+        child: parent
+        for parent in ast.walk(tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            if tagged(node.left, TAG_MONEY) or tagged(node.right, TAG_MONEY):
+                raise ToolFailure("calc_ambiguous_number")
+        percentage = percent_of(node)
+        if percentage is not None and tagged(percentage, TAG_MONEY):
+            raise ToolFailure("calc_ambiguous_number")
+        if not tag_of(node) & TAG_LONE:
+            continue
+        root = node
+        while signed(parents.get(root)) or additive(parents.get(root)):
+            root = parents[root]
+        others = [term for term in additive_terms(root) if term is not node]
+        if not any(tagged(term, TAG_GROUPED) for term in others):
+            raise ToolFailure("calc_ambiguous_number")
+    return ast.fix_missing_locations(TagStripper().visit(tree))
+
+
 def resolve_percent(tree, text):
     """Return the tree with percentages read and the expression text shown with the result."""
     reader = PercentReader()
@@ -796,17 +969,23 @@ def calculate(expression):
     if (
         len(text) > CALC_INPUT_CHARS
         or PERCENT_MARK in text
+        or TAG_PREFIX in text
         or any(unicodedata.category(character) == "Cc" for character in text)
     ):
         raise ToolFailure("calc_invalid")
-    text = user_notation(text)
-    if not text or len(text) > CALC_CHARS or not text.isascii():
+    marked = user_notation(text)
+    # Limits apply to the expression as shown, without the internal tags.
+    text = TAGGED.sub(r"\1", marked)
+    if not text or len(text) > CALC_CHARS or not marked.isascii():
         raise ToolFailure("calc_invalid")
     try:
         # Users write ^ for powers, with power precedence; bitwise XOR has no meaning here.
-        tree = ast.parse(text.replace("^", "**"), mode="eval")
+        tree = ast.parse(marked.replace("^", "**"), mode="eval")
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         raise ToolFailure("calc_invalid") from None
+    if sum(1 for _ in ast.walk(tree)) > CALC_NODES + 3 * marked.count(TAG_PREFIX):
+        raise ToolFailure("calc_too_complex")
+    tree = read_tags(tree)
     if sum(1 for _ in ast.walk(tree)) > CALC_NODES:
         raise ToolFailure("calc_too_complex")
     tree, text = resolve_percent(tree, text)

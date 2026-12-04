@@ -215,6 +215,16 @@ class FormulaShape:
         """Return True only when every token forms exactly one expression."""
         return bool(self.tokens) and self.expression(0) and self.peek() is None
 
+    def stopped_for_more(self):
+        """After complete() failed, say whether the parse stopped for want of a missing part.
+
+        The parser never backtracks, so it stops on the token it could not use: the end of the
+        text, or a ")" or "," reached before an operand ("=A1+", "=SUM()", "=SUM(A1"), means
+        something is missing; any other token ("=1 2", "=TODAY(1)") is a syntax error.
+        """
+        token = self.peek()
+        return token is None or (token[0] == "operator" and token[1] in (")", ","))
+
     def expression(self, level):
         """Parse one binary level: operand (operator operand)*."""
         if level == len(BINARY_LEVELS):
@@ -309,36 +319,176 @@ def complete_formula(formula, allow_empty_arguments=False):
     return FormulaShape(tokens, allow_empty_arguments).complete()
 
 
-def cell_formula(cell, sheet_names):
-    """Return the formula a planned cell holds, or None when it holds a value.
-
-    A plain text value that starts with "=", passes the formula allowlist and is one complete
-    expression is a formula the planner wrote in the value slot. Any other text, including a
-    refused or incomplete formula ("=A1+", "=SUM()", "=====", "= "), stays text, so one odd
-    label never turns into a corrupt cell or fails the whole workbook.
-    """
+def value_slot_formula(value, sheet_names):
+    """Return the allowlisted form of a value-slot text that starts with "=", or None."""
     from src.application.services.office_plan_contract import (
         OfficePlanError,
         check_formula,
     )
 
+    if not isinstance(value, str) or not value.startswith("="):
+        return None
+    try:
+        return check_formula(value, sheet_names)
+    except OfficePlanError:
+        return None
+
+
+def cell_formula(cell, sheet_names):
+    """Return the formula a planned cell holds, or None when it holds a value.
+
+    A plain text value that starts with "=", passes the formula allowlist and is one complete
+    expression is a formula the planner wrote in the value slot. Both slots accept the same
+    grammar, including empty optional arguments (``=VLOOKUP(A1,B1:C3,2,)``). Any other text,
+    including a refused or incomplete formula ("=A1+", "=SUM()", "=====", "= "), stays text,
+    so one odd label never turns into a corrupt cell or fails the whole workbook.
+    """
     if cell["formula"] is not None:
         # The explicit slot gets the grammar check too: an incomplete formula is not a
         # formula (the caller then keeps it as text instead of writing a corrupt cell).
-        # Empty optional arguments are valid Excel here; the value slot stays strict so a
-        # label such as "=SUM(A1,)" typed as text keeps being text.
         explicit = cell["formula"]
         return (
             explicit if complete_formula(explicit, allow_empty_arguments=True) else None
         )
-    value = cell["value"]
+    stored = value_slot_formula(cell["value"], sheet_names)
+    if stored is None:
+        return None
+    return stored if complete_formula(stored, allow_empty_arguments=True) else None
+
+
+OPERAND_TOKENS = ("function", "range", "sheet", "number", "string", "boolean")
+# Why a cell whose text starts with "=" is written as text instead of a formula.
+FORMULA_TEXT_INCOMPLETE = "incomplete"
+FORMULA_TEXT_REFUSED = "refused"
+FORMULA_TEXT_INVALID = "invalid"
+FORMULA_TEXT_REASONS = (
+    FORMULA_TEXT_INCOMPLETE,
+    FORMULA_TEXT_REFUSED,
+    FORMULA_TEXT_INVALID,
+)
+
+
+def unclosed_formula(value, sheet_names):
+    """Return the allowlisted form of a text cut off before its closing parentheses, or None.
+
+    Only the missing ")" marks are added, at most FORMULA_DEPTH of them; the allowlist check is
+    reused unchanged, so refused text ("=HYPERLINK(", "=FOO(A1") still returns None. The
+    returned form ends with exactly the added marks.
+    """
+    from src.application.services.office_plan_contract import (
+        FORMULA_DEPTH,
+        OfficePlanError,
+        formula_tokens,
+    )
+
     if not isinstance(value, str) or not value.startswith("="):
         return None
     try:
-        stored = check_formula(value, sheet_names)
+        tokens = formula_tokens(value[1:])
     except OfficePlanError:
         return None
-    return stored if complete_formula(stored) else None
+    missing = missing_parentheses(tokens)
+    if not 0 < missing <= FORMULA_DEPTH:
+        return None
+    return value_slot_formula(value + ")" * missing, sheet_names)
+
+
+def missing_parentheses(tokens):
+    """Return how many ")" marks a token list lacks (negative when it has extra ones)."""
+    opened = sum(1 for kind, token in tokens if kind == "operator" and token == "(")
+    closed = sum(1 for kind, token in tokens if kind == "operator" and token == ")")
+    return opened - closed
+
+
+def stops_for_more(formula):
+    """Say whether an allowlisted formula fails the grammar only because a part is missing."""
+    from src.application.services.office_plan_contract import formula_tokens
+
+    shape = FormulaShape(formula_tokens(formula[1:]), allow_empty_arguments=True)
+    return not shape.complete() and shape.stopped_for_more()
+
+
+def formula_text_reason(cell, sheet_names):
+    """Return why a planned cell whose text starts with "=" is written as text, or None.
+
+    None means the cell is written as a formula, or its text does not start with "=". Every
+    other cell gets exactly one reason, so the count of text-kept "=" cells is total:
+
+    - FORMULA_TEXT_REFUSED: it calls a function outside the allowlist ("=FOO(A1)").
+    - FORMULA_TEXT_INCOMPLETE: it is allowlisted, possibly after closing the parentheses it
+      leaves open, and the grammar stops for want of a missing part ("=SUM(A1", "=A1+",
+      "=SUM()", "=ROUND(A1;2").
+    - FORMULA_TEXT_INVALID: anything else, such as a top-level comma ("=A1,B1", "=1,5"), extra
+      closing parentheses ("=SUM(A1))"), an unknown sheet, text outside the formula grammar
+      ("=Tổng"), two operands in a row ("=1 2") or a divider without operands ("=====").
+    """
+    from src.application.services.office_plan_contract import (
+        FORMULA_FUNCTIONS,
+        OfficePlanError,
+        formula_tokens,
+    )
+
+    if cell_formula(cell, sheet_names) is not None:
+        return None
+    text = cell["formula"] if cell["formula"] is not None else cell["value"]
+    if not isinstance(text, str) or not text.startswith("="):
+        return None
+    try:
+        tokens = formula_tokens(text[1:])
+    except OfficePlanError:
+        return FORMULA_TEXT_INVALID
+    if any(
+        kind == "function" and token.upper() not in FORMULA_FUNCTIONS
+        for kind, token in tokens
+    ):
+        return FORMULA_TEXT_REFUSED
+    if not any(kind in OPERAND_TOKENS for kind, _ in tokens):
+        return FORMULA_TEXT_INVALID
+    stored = value_slot_formula(text, sheet_names)
+    if stored is None:
+        closed = unclosed_formula(text, sheet_names)
+        if closed is None:
+            return FORMULA_TEXT_INVALID
+        # Parse the allowlisted form without the added marks: "=SUM(A1" stops at the end,
+        # "=SUM(A1 B1" stops on B1 and is a syntax error rather than a cut-off formula.
+        stored = closed[: len(closed) - missing_parentheses(tokens)]
+    return FORMULA_TEXT_INCOMPLETE if stops_for_more(stored) else FORMULA_TEXT_INVALID
+
+
+# Plain sheet names Excel still quotes because they read as a cell (A1, XFD9, R1C1, RC, R, C)
+# or as a boolean.
+CELL_LIKE_SHEET_NAME = re.compile(
+    r"[A-Za-z]{1,3}[0-9]+|[Rr][0-9]*[Cc][0-9]*|[RrCc][0-9]*|true|false", re.IGNORECASE
+)
+
+
+def sheet_prefix(name):
+    """Return the A1 sheet prefix for a sheet name, quoted when Excel needs quotes."""
+    plain = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name)
+    if plain and not CELL_LIKE_SHEET_NAME.fullmatch(name):
+        return f"{name}!"
+    quoted = name.replace("'", "''")
+    return f"'{quoted}'!"
+
+
+def formula_text_cells(plan):
+    """Return (A1 reference, reason) for every workbook cell whose "=" text is kept as text.
+
+    References carry the sheet name ('Sheet 2'!B7) when the workbook has more than one sheet.
+    """
+    from src.application.services.office_plan_contract import column_letters
+
+    names = [sheet["name"] for sheet in plan["sheets"]]
+    found = []
+    for sheet in plan["sheets"]:
+        prefix = sheet_prefix(sheet["name"]) if len(names) > 1 else ""
+        for row_index, row in enumerate(sheet["rows"], 1):
+            for column_index, cell in enumerate(row, 1):
+                reason = formula_text_reason(cell, names)
+                if reason is not None:
+                    reference = f"{prefix}{column_letters(column_index)}{row_index}"
+                    found.append((reference, reason))
+    return found
 
 
 def build_xlsx(plan):
