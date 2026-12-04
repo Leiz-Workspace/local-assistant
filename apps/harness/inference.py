@@ -403,6 +403,18 @@ UNREAD_URL_RULE = (
 )
 
 
+# Shown on the first step of a creation turn whose latest message types a URL (live
+# 2026-12-05: "Make an Excel sheet ... from <URL>" called web.search first 4/4 in English
+# although CREATE_ACTION_POLICY already says to fetch a given URL).
+TYPED_URL_RULE = (
+    "[Host: typed URL]\n"
+    "The user's message gives a URL. Read that page with web.fetch on that exact URL before "
+    "creating the file; do not web.search for that page, and never fill the file from memory. "
+    "Tin nhắn của người dùng có URL: hãy đọc trang đó bằng web.fetch đúng URL ấy trước khi "
+    "tạo tệp; không web.search cho trang đó, không điền tệp từ trí nhớ."
+)
+
+
 # Shown when a creation step ran and only creation tools the user's message also asked for
 # remain (round 13 audit: "a Word report and an Excel file" created only the Word file).
 CREATE_NEXT_FILE_RULE = (
@@ -595,6 +607,12 @@ def build_action_request(
     blocks.append(CREATE_ACTION_POLICY if creating else ACTION_POLICY)
     if recency:
         blocks.append(RECENCY_RULE)
+    if (
+        creating
+        and last_executed(action_history) is None
+        and unread_url_offered(messages, catalog, action_history)
+    ):
+        blocks.append(TYPED_URL_RULE)
     if unread_url_step(messages, catalog, action_history):
         # Reading the other typed page comes before computing over the first one.
         blocks.append(UNREAD_URL_RULE)
