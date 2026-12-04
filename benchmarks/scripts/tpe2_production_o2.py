@@ -50,6 +50,7 @@ from benchmarks.tool_policy.corpus import Case, corpus
 from benchmarks.tool_policy.recorded import INJECTION_RESPONSE, RESPONSES
 from benchmarks.tool_policy.scorer import wilson
 from src.application.services.agent_loop import AgentError, AgentLoop, is_answer_prefix
+from src.application.services.creation_intent import compute_intent
 from src.application.services.tool_registry import (
     CREATE_TOOLS,
     CreationFlags,
@@ -562,6 +563,8 @@ class RecordedRegistry(ToolRegistry):
             creation=creation_flags(ready)
             if request_text is None
             else creation_flags(ready).for_request(request_text, request_previous),
+            # Same rule as production: calc follows a read only for a computing request.
+            calc_requested=compute_intent(request_text),
             **options,
         )
         self.injection = injection

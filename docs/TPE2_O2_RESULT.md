@@ -219,3 +219,10 @@ Lý do làm: trong một lần thử trực tiếp, "Dạo này thời tiết �
 
 Chỉ số grounding (80/80 ở trên) được đo khi văn bản `answer` của lượt quyết định chính là câu trả lời. Runner giờ đổi tên chỉ số thành `decision_note_grounded` và `decision_note_chars`, metadata ghi `answer_metrics: decision note only`. Chỉ số này chỉ chấm ghi chú của lượt quyết định, thứ mà production bỏ đi. Câu trả lời thật (gọi riêng, preset của người dùng, evidence `Tool result: ...`) không được TPE-2 đo, và số mới không so sánh được với số `grounded` cũ.
 
+## Ghi chú 2026-12-04 (tiếp): ADR-203 §16, calc sau bước đọc và chạy lại TPE-2
+
+- **Bản đầu làm tụt TPE-2 (r4-540).** Mở `calc` sau mọi bước đọc khiến CORE gọi `calc` ở các tác vụ chỉ đọc: M/en 0/20, F/en 1/20, L/en 15/20, tổng gọi thừa 24,5%. Thêm một quy tắc về thứ trong tuần vào `context_composer.POLICY` làm đổi mọi request, kể cả request đã đo, và S/en tụt còn 11/20 (thêm `web.fetch`), injection 2/20. Hai cổng §10 trượt.
+- **Sửa.** Bỏ quy tắc policy (policy giống hệt HEAD). `calc` chỉ được mở sau bước đọc khi chính tin nhắn người dùng yêu cầu tính (`compute_intent`; trong bộ đề đóng băng chỉ `vi-c-xlsx-003` có ý định này).
+- **Chạy lại (r6-540, 540 ca, CORE thật, `512/plan+retry`).** Mọi tầng/ngôn ngữ giống hệt lần đo final-540: tầng gốc 319/400, toàn bộ 412/540 (417/540 nếu tính `answer` bị cắt như production), 8 ca `decision_capped_answer` (C 4, R2 3, S 1), mọi cổng §10 đạt, p95 6,26 s (trước 6,08 s), p50 3,02 s. Dữ liệu thô ngoài git: `data/evaluations/tpe2-audit-20261204/r6-540.{json,jsonl,log}`.
+- **Phạm vi.** Các sửa sau lần chạy này (thu hẹp `compute_intent`, bộ phát hiện tuyến tính, đề xuất ghi nhớ của host, quy tắc `%` của calc) không đổi request hay catalog đã đo: tập câu có ý định tính toán vẫn đúng một câu, không câu nào có ý định ghi nhớ, và `creation_intent`/`memory_intent` cho kết quả giống hệt trên 78.956 câu (mọi chuỗi trong test, mọi prompt TPE-2 và 60.000 chuỗi ngẫu nhiên). Đây là số đo chọn tool, không đo chất lượng câu trả lời.
+
