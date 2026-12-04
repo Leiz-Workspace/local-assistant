@@ -466,6 +466,20 @@ Status: accepted as an implementation correction within this ADR. `history_summa
    - The T re-run gave 20 of 20.
    - The differences do not follow the code change. The four shared failures occur equally before and after §18, so §18 neither caused nor fixed them.
 
-Verification: `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
+4. **The answer after a sheet or CSV creation no longer guesses the columns (`document_tools.describe_plan`).**
+   - The creation observation tells the answer model to name the new file's main content. For a workbook it gave only sheet names and row counts, and for a CSV only counts.
+   - Live on 2026-12-05, the reply to "Làm bảng tính Excel so sánh giá 5 mẫu điện thoại" described the columns "Tên, RAM, Bộ nhớ, Camera, Pin" and named a phone model the file did not contain. The file's real columns were "Tên mẫu, Giá tham khảo (VNĐ), Điểm nổi bật, Nguồn thông tin", and the price cells were rightly left empty.
+   - The observation now adds, for the first 4 sheets and for a CSV:
+     - the column titles (or the first row when there is no header), up to 10 cells, with the table's width when it is wider;
+     - up to 8 non-empty first-column labels.
+   - Each cell is NFC-normalized and collapsed to one line. It is cut at 40 characters with "…", never inside a combining sequence or a zero-width joiner, and a blank cell is shown as "(trống)".
+   - The whole preview stays within 3072 UTF-8 bytes, so the agent loop's 8 KiB compaction cannot cut the summary's middle.
+   - The text stays inside the UNTRUSTED-labelled observation. It reaches neither the tool card nor any persisted record.
+   - An adversarial review (two lenses) found four low issues in the first version: the width came from the first row only, blank cells printed empty, a cut could drop a Vietnamese mark in NFD text, and the byte size was unbounded. All four are fixed and tested.
+5. **The four Vietnamese C cases that fail on both trees are not product failures.**
+   - `vi-c-docx-002`, `-003` and `-005` executed `doc.create_docx` with valid arguments. They then hit the decision call's output cap inside the answer variant (`decision_capped_answer`). Production ends such a cut as an answer decision and writes the reply in a separate call (§15). The strict runner cannot read the note, so it counts the case as failed; its summary reports these cases apart as `completed_accepting_capped_answers`.
+   - `vi-c-xlsx-007` ("so sánh giá 5 mẫu điện thoại") searched the web before creating the sheet. The runner expects creation only, but current prices need a lookup, so the search is justified.
+   - Live, each of the four prompts ran twice and all 8 runs created the file and answered in Vietnamese. That run found item 4.
+Verification: `tests/test_document_summary_preview.py` covers item 4. `tests/test_summary_port_grammar_cut.py` covers each bound and one unit below it, escaped astral pairs (two units, one character), malformed content left to the frozen parser, and the port end to end: a cut note gives `invalid_output` with no capsule, and a normal output is applied. `tests/test_history_summary.py` and `benchmarks/tests/test_context_summary_v2.py` pass unchanged.
 
-Rollback: revert `apps/harness/summarizer.py`.
+Rollback: revert `apps/harness/summarizer.py` and the preview in `apps/harness/document_tools.py`.
