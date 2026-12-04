@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from urllib.parse import urljoin
 
 from src.application.ports.web_fetch import FetchedPage, PublicResponse
@@ -18,10 +18,59 @@ from src.application.services.web_fetch_policy import (
 )
 from src.application.services.web_fetch_tasks import finish_owned
 from src.infrastructure.public_https import REDIRECT_STATUSES, PublicHTTPSClient
-from src.infrastructure.static_web_text import extract_static
+from src.infrastructure.static_web_text import TRUNCATED_MARKER, extract_static
 
 logger = logging.getLogger(__name__)
 TOTAL_SECONDS = 15
+RESULT_BYTES = 262144
+
+
+def encoded_page(page):
+    """The page's complete JSON evidence, as the result budget counts it."""
+    return json.dumps(asdict(page), ensure_ascii=False, allow_nan=False).encode()
+
+
+def fit_page(page):
+    """Return the page and its encoded evidence within RESULT_BYTES, clipping text if needed.
+
+    The text is already at most MAX_TEXT_BYTES, but JSON escaping (quotes, backslashes,
+    control characters) can double it. Such a page used to fail the whole fetch (live
+    2026-12-05: a shop page found by web.search failed with web_fetch_text_limit and the file
+    was created without prices); the text is now clipped to the longest prefix that fits,
+    marked like any clipped page, and its hash covers the kept text.
+    """
+    encoded = encoded_page(page)
+    if len(encoded) <= RESULT_BYTES:
+        return page, encoded
+    text = page.text.removesuffix(TRUNCATED_MARKER)
+    own = len(json.dumps(page.text, ensure_ascii=False).encode())
+    budget = RESULT_BYTES - (len(encoded) - own)
+
+    def size(count):
+        kept = text[:count].rstrip() + TRUNCATED_MARKER
+        return len(json.dumps(kept, ensure_ascii=False).encode())
+
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if size(middle) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    kept = text[:low].rstrip()
+    if not kept:
+        raise WebFetchError("web_fetch_text_limit")
+    kept += TRUNCATED_MARKER
+    page = replace(
+        page, text=kept, text_sha256=hashlib.sha256(kept.encode()).hexdigest()
+    )
+    encoded = encoded_page(page)
+    if len(encoded) > RESULT_BYTES:
+        raise WebFetchError("web_fetch_text_limit")
+    logger.info("web_fetch_text_escaped_clip kept_chars=%d", len(kept))
+    return page, encoded
+
+
 create_task = asyncio.create_task
 
 
@@ -92,11 +141,7 @@ class BoundedWebFetcher:
                     hashlib.sha256(text.encode()).hexdigest(),
                     canonical,
                 )
-                encoded = json.dumps(
-                    asdict(result), ensure_ascii=False, allow_nan=False
-                ).encode()
-                if len(encoded) > 262144:
-                    raise WebFetchError("web_fetch_text_limit")
+                result, encoded = fit_page(result)
                 logger.info("web_fetch_evidence_complete bytes=%d", len(encoded))
                 return result
 

@@ -301,13 +301,45 @@ async def test_bad_trusted_port_response_is_finite_and_releases_ownership(
 
 
 @pytest.mark.asyncio
-async def test_complete_encoded_result_budget_is_checked_after_text_budget():
-    """Reject JSON escaping overhead instead of clipping a complete otherwise eligible131072byte plain text."""
+async def test_escaping_overhead_clips_the_text_to_the_result_budget():
+    """JSON escaping of an eligible 131072-byte text clips it instead of failing the fetch.
+
+    Live 2026-12-05: a shop page found by web.search failed with web_fetch_text_limit and
+    the file was created without prices. The kept text is the longest marked prefix whose
+    complete evidence fits RESULT_BYTES, and its hash covers the kept text.
+    """
+    import json
+    from dataclasses import asdict
+
+    from src.infrastructure.static_web_text import TRUNCATED_MARKER
+
     http = FixtureHTTP(
         [page(body=b"\\" * 131072, headers=(("content-type", "text/plain"),))]
     )
-    with pytest.raises(WebFetchError, match="web_fetch_text_limit"):
-        await BoundedWebFetcher(client=http).fetch("https://example.org/")
+    result = await BoundedWebFetcher(client=http).fetch("https://example.org/")
+    assert result.text.endswith(TRUNCATED_MARKER)
+    assert set(result.text.removesuffix(TRUNCATED_MARKER)) == {"\\"}
+    encoded = json.dumps(asdict(result), ensure_ascii=False, allow_nan=False).encode()
+    assert web_fetch.RESULT_BYTES - 64 < len(encoded) <= web_fetch.RESULT_BYTES
+    assert result.text_sha256 == hashlib.sha256(result.text.encode()).hexdigest()
+
+
+def test_a_page_that_fits_is_returned_unchanged():
+    from src.application.ports.web_fetch import FetchedPage
+
+    fitted = FetchedPage(
+        "https://example.org/",
+        "https://example.org/",
+        (),
+        "text/plain",
+        None,
+        "short",
+        "0" * 64,
+        hashlib.sha256(b"short").hexdigest(),
+        None,
+    )
+    same, encoded = web_fetch.fit_page(fitted)
+    assert same is fitted and len(encoded) <= web_fetch.RESULT_BYTES
 
 
 @pytest.mark.asyncio
