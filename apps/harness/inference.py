@@ -484,6 +484,7 @@ class ProductInference:
         now=None,
         memory=None,
         required_evidence=(),
+        answer_language=False,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
 
@@ -535,6 +536,7 @@ class ProductInference:
                 summary_debug=summary_debug,
                 now=now,
                 memory=memory,
+                answer_language=answer_language,
             )
             if inspect_layers:
                 report["inspection"] = await inspect_context(
@@ -574,7 +576,9 @@ class ProductInference:
     async def complete(self, messages, **options):
         """Return one verified gateway completion together with a redacted context report."""
         require_current_binding()
-        gateway, fitted, report = await self.prepare(messages, **options)
+        gateway, fitted, report = await self.prepare(
+            messages, answer_language=True, **options
+        )
         contract_name = options.get("output_contract", "text")
         review_mode = contract_name in {
             review_contract.NAME,
@@ -834,7 +838,7 @@ class ProductInference:
         try:
             async with asyncio.timeout_at(deadline or loop.time() + 120):
                 gateway, fitted, report = await self.prepare(
-                    messages, max_tokens=max_tokens, **options
+                    messages, max_tokens=max_tokens, answer_language=True, **options
                 )
         except TimeoutError:
             raise GatewayError("stream_timeout") from None
