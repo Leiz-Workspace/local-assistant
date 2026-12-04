@@ -144,6 +144,49 @@ FORMULA_FUNCTIONS = frozenset(
         "YEAR",
     }
 )
+# Refused functions that still fail the whole plan when written in the explicit formula slot:
+# they reach the network or the file system, run code, read the environment or follow a
+# reference the text does not show. Any other refused formula is kept as inert text there,
+# as in the value slot.
+FORMULA_DENIED = frozenset(
+    {
+        "CALL",
+        "CELL",
+        "COPILOT",
+        "DDE",
+        "DDEAUTO",
+        "DETECTLANGUAGE",
+        "DIRECTORY",
+        "ENCODEURL",
+        "EVALUATE",
+        "EXEC",
+        "FCLOSE",
+        "FILES",
+        "FILTERXML",
+        "FOPEN",
+        "FPOS",
+        "FREAD",
+        "FREADLN",
+        "FSIZE",
+        "FWRITE",
+        "FWRITELN",
+        "HYPERLINK",
+        "IMAGE",
+        "INDIRECT",
+        "INFO",
+        "OFFSET",
+        "PY",
+        "REGISTER",
+        "REGISTER.ID",
+        "RTD",
+        "RUN",
+        "SQL.REQUEST",
+        "STOCKHISTORY",
+        "TRANSLATE",
+        "WEBSERVICE",
+    }
+)
+FORMULA_DENIED_PREFIXES = ("CUBE", "GET.", "SET.", "DDE")
 SHEET_FORBIDDEN = set("[]:*?/\\")
 # Extensions a model may write into a plan title; file_name drops them before adding its own.
 TITLE_EXTENSION = re.compile(
@@ -594,8 +637,48 @@ def check_formula(formula, sheets):
     return formula if rebuilt == formula else rebuilt
 
 
+def harmless_formula_refusal(formula):
+    """Say whether a formula that check_formula refused may be kept as inert text.
+
+    Only bounded single-line text inside the formula grammar qualifies, such as an unlisted
+    function (ROW, ISERROR), an unknown sheet, an unclosed parenthesis or a decimal comma.
+    External workbooks, DDE ('|'), array braces and any other syntax outside the grammar, a
+    qualifier that is not a valid sheet name and every FORMULA_DENIED function are not
+    harmless.
+    """
+    if (
+        type(formula) is not str
+        or not formula.startswith("=")
+        or not 2 <= len(formula) <= FORMULA_CHARS
+    ):
+        return False
+    try:
+        text(formula, FORMULA_CHARS, single_line=True)
+        tokens = formula_tokens(formula[1:])
+    except OfficePlanError:
+        return False
+    for kind, token in tokens:
+        if kind == "function":
+            name = token.upper()
+            if name in FORMULA_DENIED or name.startswith(FORMULA_DENIED_PREFIXES):
+                return False
+        elif kind == "sheet":
+            name = token[:-1]
+            if name.startswith("'"):
+                name = name[1:-1].replace("''", "'")
+            # '[Book.xlsx]Sheet' or a path is an external reference, never a sheet name.
+            if SHEET_FORBIDDEN & set(name):
+                return False
+    return True
+
+
 def workbook_cell(value, sheets):
-    """Normalize one cell: a plain value, or an object with a value or an allowlisted formula."""
+    """Normalize one cell: a plain value, or an object with a value or an allowlisted formula.
+
+    A refused explicit formula fails the plan unless the refusal is harmless; a harmless one
+    moves to the value slot, so the worker writes it as text and counts it, as it does for the
+    same text written as a value.
+    """
     if value is None or type(value) in (str, bool, int, float):
         value = {"value": value}
     keys(
@@ -625,7 +708,12 @@ def workbook_cell(value, sheets):
         refuse()
     formula = value.get("formula")
     if formula is not None:
-        formula = check_formula(formula, sheets)
+        try:
+            formula = check_formula(formula, sheets)
+        except OfficePlanError:
+            if not harmless_formula_refusal(formula):
+                raise
+            raw, formula = formula, None
     for key in ("fill", "color"):
         if key in value and (
             type(value[key]) is not str
@@ -664,8 +752,74 @@ def sheet_reference(value, sheet, names):
     refuse()
 
 
-def workbook_chart(chart, sheet, sizes):
-    """Validate one native chart: its ranges may read any sheet, its anchor is its own."""
+def text_label(cell):
+    """Say whether a normalized cell holds a non-empty text label (a usable series title)."""
+    return (
+        cell is not None
+        and cell["formula"] is None
+        and type(cell["value"]) is str
+        and cell["value"].strip() != ""
+        and not cell["value"].startswith("=")
+    )
+
+
+def chart_layout(data, categories, same_sheet, titles, label):
+    """Fit a chart's data and categories so each series lines up with its categories.
+
+    Coordinates are (position, series) pairs: (row, column) when the series run down columns,
+    (column, row) when they run along rows. data is (p1, s1, p2, s2); categories is
+    (q1, t, q2, t) or None; label(p, s) says whether that data-sheet cell is a text label.
+    A first series that repeats the categories line on the same sheet is dropped. With
+    titles left true (or omitted) the titles line is chosen from the layout: the line just
+    before the categories; else the first data line when it is all text (the categories then
+    skip that header line too); else the line before the data when the data starts with the
+    categories and that line is all text; otherwise the series have no titles. An explicit
+    false is kept. Returns (data, categories, titles).
+    """
+    p1, s1, p2, s2 = data
+    if categories is not None:
+        q1, t, q2, _ = categories
+        if same_sheet and t == s1 and s2 > s1:
+            s1 += 1
+    if titles is not False:
+        series = range(s1, s2 + 1)
+        if categories is not None and p1 == q1 - 1:
+            titles = True
+        elif all(label(p1, s) for s in series):
+            titles = True
+            if categories is not None and same_sheet and q1 == p1 and q2 > q1:
+                q1 += 1
+        elif (
+            categories is not None
+            and p1 == q1
+            and p1 > 1
+            and all(label(p1 - 1, s) for s in series)
+        ):
+            p1 -= 1
+            titles = True
+        else:
+            titles = False
+    if categories is not None:
+        categories = (q1, t, q2, t)
+    return (p1, s1, p2, s2), categories, titles
+
+
+def range_text(first_row, first_column, last_row, last_column):
+    """Format a plain A1:B5 range."""
+    return (
+        f"{column_letters(first_column)}{first_row}:"
+        f"{column_letters(last_column)}{last_row}"
+    )
+
+
+def workbook_chart(chart, sheet, sizes, cells):
+    """Validate one native chart: its ranges may read any sheet, its anchor is its own.
+
+    Categories along one row (months across columns) make the series run along rows
+    (from_rows). The data and categories are then fitted by chart_layout, so a data range
+    that starts on the first value row or repeats the categories column still draws each
+    value against its own category.
+    """
     keys(chart, ("type", "data"), ("title", "categories", "anchor", "titles_from_data"))
     kind = choice(chart["type"], CHART_TYPES)
     data_sheet, reference = sheet_reference(chart["data"], sheet, sizes)
@@ -684,7 +838,35 @@ def workbook_chart(chart, sheet, sizes):
         if categories[1] != categories[3] and categories[0] != categories[2]:
             refuse()
     else:
-        categories_sheet = None
+        categories = categories_sheet = None
+    from_rows = categories is not None and categories[1] != categories[3]
+    titles = chart.get("titles_from_data")
+    titles = None if titles is None else boolean(titles)
+    rows = cells[data_sheet]
+
+    def label(position, series):
+        row, column = (series, position) if from_rows else (position, series)
+        if row > len(rows) or column > len(rows[row - 1]):
+            return False
+        return text_label(rows[row - 1][column - 1])
+
+    def oriented(bounds):
+        # (row1, col1, row2, col2) <-> (position1, series1, position2, series2).
+        first_row, first_column, last_row, last_column = bounds
+        if from_rows:
+            return first_column, first_row, last_column, last_row
+        return bounds
+
+    fitted, fitted_categories, titles = chart_layout(
+        oriented(data),
+        None if categories is None else oriented(categories),
+        categories_sheet == data_sheet,
+        titles,
+        label,
+    )
+    reference = range_text(*oriented(fitted))
+    if fitted_categories is not None:
+        category_reference = range_text(*oriented(fitted_categories))
     own_columns = sizes[sheet][1]
     anchor_sheet, anchor = sheet_reference(
         chart.get("anchor", column_letters(min(own_columns + 2, MAX_COLUMN)) + "2"),
@@ -702,7 +884,8 @@ def workbook_chart(chart, sheet, sizes):
         categories=category_reference,
         categories_sheet=categories_sheet,
         anchor=anchor,
-        titles_from_data=boolean(chart.get("titles_from_data"), True),
+        titles_from_data=titles,
+        from_rows=from_rows,
     )
 
 
@@ -759,9 +942,11 @@ def validate_workbook_plan(value):
     if cells == 0:
         refuse()
     # Charts are checked once every sheet's size is known, since one may read a later sheet.
+    rows_by_sheet = {entry["name"]: entry["rows"] for entry in clean}
     for entry in clean:
         entry["charts"] = [
-            workbook_chart(chart, entry["name"], sizes) for chart in entry["charts"]
+            workbook_chart(chart, entry["name"], sizes, rows_by_sheet)
+            for chart in entry["charts"]
         ]
     return dict(title=title_of(value["title"]), sheets=clean)
 

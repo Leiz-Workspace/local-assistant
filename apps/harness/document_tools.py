@@ -88,9 +88,13 @@ INSTRUCTIONS = {
         + "; references are A1-style cells or ranges of sheets in this workbook (quote names "
         "with spaces: 'My sheet'!A1). No other functions, defined names, external workbooks, "
         "array braces or text that should stay text written as a formula. Charts (column, bar, "
-        "line, pie, area, scatter) use A1 ranges of their own sheet: data (include the header "
-        "row when titles_from_data is true), categories (one column or row) and an anchor "
-        "cell outside the data. "
+        "line, pie, area, scatter) use A1 ranges of their own sheet: data (the value columns "
+        "starting on their header row, so each series takes its title from that row), "
+        "categories (one column of labels, or one row when the labels run across columns; "
+        "the series then run along rows with titles in the column before the values) and an "
+        "anchor cell outside the data. titles_from_data defaults to true and the host checks "
+        "it against the cells: titles come from a text header row at the start of, or just "
+        "before, the data; otherwise the series have none. "
     ),
     "csv": (
         "Host task: write the plan of a CSV file for the user request below: a header (column "
