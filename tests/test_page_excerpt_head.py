@@ -15,16 +15,36 @@ from src.application.services.fetch_provenance import (
 FILLER = "Background prose about architecture and engineering history. " * 40
 
 
+CITIES = [
+    "Dubai",
+    "Kuala Lumpur",
+    "Shanghai",
+    "Mecca",
+    "Shenzhen",
+    "Seoul",
+    "New York",
+    "Guangzhou",
+    "Tianjin",
+    "Beijing",
+]
+
+
 def page():
-    main = (
-        "Name Height City Country. 1 Alpha Tower 828 m Dubai. 2 Beta Tower 678.9 m "
-        "Kuala Lumpur. 3 Gamma Tower 632 m Shanghai. Tallest buildings by height and city. "
+    """Shaped like the live list page: the main table near the top repeats the request's
+    words (height, city, tallest buildings), a later pinnacle table names them once."""
+    main = "Tallest buildings. Name Height City Country Year Comments. " + "".join(
+        f"{rank} Tower {rank}, height {900 - rank * 21.1:.1f} m, city {city}, one of "
+        f"the tallest buildings in the world since 20{10 + rank}. "
+        for rank, city in enumerate(CITIES, 1)
     )
     later = (
-        "Pinnacle table. Tallest buildings by pinnacle height and city. 1 Alpha Tower 829.8 m "
-        "Dubai. 2 Beta Tower 680.1 m Kuala Lumpur. 3 Gamma Tower 632 m Shanghai. "
+        "Tallest buildings by pinnacle height and city. Rank Building City. "
+        + "".join(
+            f"{rank} Tower {rank} {city} {905 - rank * 20.3:.1f} m. "
+            for rank, city in enumerate(CITIES, 1)
+        )
     )
-    return "Intro. " + FILLER[:1500] + main + FILLER * 3 + later + FILLER * 3
+    return "Intro. " + FILLER[:1500] + main + FILLER * 4 + later + FILLER * 3
 
 
 MESSAGE = [
@@ -40,9 +60,9 @@ def test_words_alone_keep_a_head_that_holds_them():
     text = page()
     phrases, terms = page_focus("https://example.org/list", MESSAGE)
     assert not phrases and terms
-    kept, cut = page_excerpt(text, 6000, phrases, terms)
+    kept, cut = page_excerpt(text, 8000, phrases, terms)
     assert cut
-    assert "678.9" in kept
+    assert "878.9 m, city Dubai" in kept and "689.0 m, city Beijing" in kept
     assert PAGE_GAP not in kept
 
 
@@ -55,6 +75,18 @@ def test_a_fragment_still_picks_its_section_past_a_mention_in_the_head():
     )
     kept, cut = page_excerpt(sections, 4000, ("population",), ())
     assert cut and "8,435,700" in kept and PAGE_GAP in kept
+
+
+def test_a_contents_label_in_the_head_does_not_hide_the_section_it_names():
+    """Round-13 review: a table of contents naming the section tied with the section."""
+    sections = (
+        "Contents: History Climate Economy Transport. "
+        + FILLER * 3
+        + "Economy. Gross output reached 50 billion in 2024 by the statistics office. "
+        + FILLER * 3
+    )
+    kept, cut = page_excerpt(sections, 4000, (), ("economy",))
+    assert cut and "50 billion" in kept and PAGE_GAP in kept
 
 
 def test_words_that_gather_past_the_head_still_move_the_cut():
