@@ -231,9 +231,10 @@ COMPACT_PLAN_NOTE = (
     "\n\nHost note: the previous plan for this request ran past the output limit and was "
     "cut. Write the shortest complete plan: every cell, formula, chart and block the "
     "request asks for, and nothing else. Keep each requested chart as an entry in its data "
-    "sheet's charts list. Leave out styling keys (bold, italic, fill, color, number_format, "
-    "align, wrap), extra notes and summary sheets, use short text, and never repeat a row or "
-    "block."
+    "sheet's charts list, every styling the request asks for, and every note that marks "
+    "data as needing checking. Leave out other styling keys (bold, italic, fill, color, "
+    "number_format, align, wrap), extra notes and summary sheets, use short text, and repeat "
+    "no row or block the request does not repeat."
 )
 
 

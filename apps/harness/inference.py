@@ -42,6 +42,7 @@ from src.application.services.agent_loop import (
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
+from src.application.services.creation_intent import DOCUMENT_KINDS
 from src.application.services.fetch_provenance import URL_TOKEN, fetch_target
 from src.application.services.context_inspection import inspect_context
 from src.application.services.context_reduction import HistoryPolicy
@@ -566,6 +567,34 @@ def fetch_only_schema(schema, urls):
     return schema
 
 
+_KIND_WORD = "|".join(f"(?:{pattern})" for pattern in DOCUMENT_KINDS.values())
+# Two file kinds the user's own latest message joins as separate outputs ("một báo cáo Word,
+# một file Excel và một file CSV", "a Word report and an Excel file"). A fallback or an
+# option between them ("Word, nếu không được thì Excel", "Excel or CSV is fine") does not
+# join them. Post-sweep review 2026-12-05: a short yes to an offer, and fallback wordings,
+# must not force a second file.
+_JOINED_KINDS = re.compile(
+    rf"(?<![^\W_])(?:{_KIND_WORD})(?![^\W_])((?:(?![.!?;\n]).){{0,160}}?)"
+    r"(?:(?<![^\W_])(?:và|and|kèm|cùng|plus)(?![^\W_])|,)\s+"
+    r"(?:(?:cả|thêm|một|1|a|an|another)\s+)?(?:(?:file|tệp|bản|báo cáo|bảng)\s+)?"
+    rf"(?:{_KIND_WORD})(?![^\W_])",
+    re.IGNORECASE,
+)
+_FALLBACK = re.compile(
+    r"(?<![^\W_])(?:hoặc|or|nếu|if|else|otherwise|failing|tùy|whichever|either|"
+    r"cũng được|cũng ok|is fine|works too|optional|optionally|instead)(?![^\W_])",
+    re.IGNORECASE,
+)
+
+
+def kinds_joined(messages):
+    """True when the user's latest message joins two file kinds as separate outputs."""
+    text = latest_user_text(messages) or ""
+    return any(
+        not _FALLBACK.search(match.group(0)) for match in _JOINED_KINDS.finditer(text)
+    )
+
+
 def calls_only_schema(schema):
     """Drop the answer variant, so the step must call one of the offered tools.
 
@@ -857,7 +886,11 @@ def build_action_request(
         schema = build_action_schema(catalog, thought=thought)
     if narrowed:
         schema = fetch_only_schema(schema, unread_urls(messages, action_history))
-    elif create_next_file(catalog, action_history) and not alternative_files(messages):
+    elif (
+        create_next_file(catalog, action_history)
+        and not alternative_files(messages)
+        and kinds_joined(messages)
+    ):
         schema = calls_only_schema(schema)
     attachments = list(attachments)
     if len(attachments) > EVIDENCE_SLOTS:
