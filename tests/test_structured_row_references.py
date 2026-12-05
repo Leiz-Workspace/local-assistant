@@ -83,6 +83,7 @@ def test_reference_forms(formula, expected):
         "=SUM(Bảng[@Dân số])",
         "=So_sanh![@Dân số]*2",
         "=A1[@Thành phố]",
+        "=SUM(So_sanh!A2:[@Dân số])",
     ],
 )
 def test_an_unresolved_reference_is_still_refused(formula):
@@ -201,3 +202,41 @@ async def test_the_sandbox_writes_the_rewritten_formula(store, header):  # noqa:
         sheet = load_workbook(io.BytesIO(stream.read()))["So_sanh"]
     assert sheet["D2"].value == "=ROUND(C2/B2, 2)"
     assert sheet["D3"].value == "=ROUND(C3/B3, 2)"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["", "km²", "người", ""],
+        ["Ghi chú", "số liệu 2025"],
+    ],
+)
+def test_a_units_row_under_the_header_keeps_the_table(extra):
+    """Review 2026-12-05: a units or note row right under the header is not a new table."""
+    raw = workbook("=[@Dân số]/[@Diện tích (km²)]", "=[@Dân số]/[@Diện tích (km²)]")
+    raw["sheets"][0]["rows"].insert(1, extra)
+    assert formulas_after(validate_plan("xlsx", raw), 2) == ["=C3/B3", "=C4/B4"]
+
+
+def test_a_text_row_after_the_data_ends_the_table():
+    raw = workbook("=[@Dân số]*2")
+    raw["sheets"][0]["rows"].append(["Miền Bắc", "(vùng)"])
+    raw["sheets"][0]["rows"].append(["Bắc", 0.3, 5, {"formula": "=[@Dân số]*2"}])
+    with pytest.raises(OfficePlanError):
+        validate_plan("xlsx", raw)
+
+
+def test_a_repeated_header_name_ends_the_table_even_with_a_year_header():
+    raw = workbook("=[@Dân số]*2")
+    raw["sheets"][0]["rows"].append(["Năm", 2024, "Dân số", 2025])
+    raw["sheets"][0]["rows"].append(["Bắc", 0.3, 5, {"formula": "=[@Dân số]*2"}])
+    with pytest.raises(OfficePlanError):
+        validate_plan("xlsx", raw)
+
+
+def formulas_after(plan, skip):
+    return [
+        row[3]["formula"]
+        for row in plan["sheets"][0]["rows"][skip:]
+        if len(row) > 3 and type(row[3]) is dict
+    ]
