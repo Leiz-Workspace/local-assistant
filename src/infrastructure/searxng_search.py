@@ -1,4 +1,4 @@
-"""Prepare an inactive fixed-loopback SearXNG search adapter without deploying or selecting a provider."""
+"""Query the owned fixed-loopback SearXNG instance: Brave first, Bing only when Brave fails."""
 
 import asyncio
 import json
@@ -17,10 +17,18 @@ from src.application.services.search_pipeline import (
 
 logger = logging.getLogger(__name__)
 ENDPOINT = "http://127.0.0.1:8889/search"
-ENGINES = ("brave",)
+# Brave answers first. The owner enabled Bing as the fallback on 2026-12-05 after Brave kept
+# answering "too many requests" (ADR-083 named Bing as the next candidate); Bing is asked
+# only when Brave is unavailable or returns no usable hit, never merged into Brave's rows.
+PRIMARY_ENGINE = "brave"
+FALLBACK_ENGINE = "bing"
+ENGINES = (PRIMARY_ENGINE, FALLBACK_ENGINE)
+# Outcomes of the Brave request that send the query on to Bing. A timeout does not: the
+# fallback would double the wait; HTTP and response errors come from the instance itself.
+FALLBACK_CODES = frozenset({"searxng_upstream_unavailable", "searxng_no_hits"})
 # SearXNG may return its own /go redirect wrapper; the wrapper is not an evidence URL.
-# The adapter accepts only direct HTTPS result URLs, so the instance must enable an engine
-# that emits direct links (the operator config currently selects Brave only).
+# The adapter accepts only direct HTTPS result URLs, so the instance must enable engines
+# that emit direct links.
 MAX_BODY_BYTES = 131072
 MAX_WIRE_RESULTS = 50
 REQUEST_SECONDS = 10
@@ -47,8 +55,12 @@ class SearxNGError(Exception):
         self.code = code
 
 
-def decode_response(raw, query):
-    """Validate every bounded raw row and explicitly project the first five without treating engine answers as authority."""
+def decode_response(raw, query, engine=PRIMARY_ENGINE):
+    """Validate every bounded raw row and explicitly project the first five without treating engine answers as authority.
+
+    Every row and failure must name the one engine this request asked for.
+    """
+    allowed = (engine,)
     try:
         body = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
         if type(body) is not dict or body.get("query") != query:
@@ -59,7 +71,7 @@ def decode_response(raw, query):
             type(rows) is not list
             or len(rows) > MAX_WIRE_RESULTS
             or type(failures) is not list
-            or len(failures) > len(ENGINES)
+            or len(failures) > len(allowed)
         ):
             raise ValueError()
         for failure in failures:
@@ -67,7 +79,7 @@ def decode_response(raw, query):
                 type(failure) is not list
                 or len(failure) != 2
                 or type(failure[0]) is not str
-                or failure[0] not in ENGINES
+                or failure[0] not in allowed
                 or not bounded_text(failure[1], 256)
             ):
                 raise ValueError()
@@ -76,12 +88,12 @@ def decode_response(raw, query):
             if (
                 type(row) is not dict
                 or type(row.get("engine")) is not str
-                or row["engine"] not in ENGINES
+                or row["engine"] not in allowed
                 or type(row.get("engines")) is not list
-                or not 1 <= len(row["engines"]) <= len(ENGINES)
+                or not 1 <= len(row["engines"]) <= len(allowed)
                 or len(set(row["engines"])) != len(row["engines"])
                 or any(
-                    type(name) is not str or name not in ENGINES
+                    type(name) is not str or name not in allowed
                     for name in row["engines"]
                 )
             ):
@@ -137,7 +149,7 @@ class SearxNGSearchAdapter:
         logger.info("search_searxng_constructed reviewed=%s", self._instance_reviewed)
 
     async def search(self, *, query, max_results):
-        """Make one bounded fixed-loopback form POST and await HTTP cleanup on every terminal path."""
+        """Ask Brave, then Bing once when Brave is unavailable or has no usable hit."""
         if not self._instance_reviewed:
             raise SearxNGError("searxng_instance_unreviewed")
         try:
@@ -147,6 +159,33 @@ class SearxNGSearchAdapter:
         if type(max_results) is not int or max_results != 5:
             raise SearxNGError("searxng_options_invalid")
         logger.info("search_searxng_started")
+        primary = None
+        try:
+            primary = await self._request(query, PRIMARY_ENGINE)
+            if primary.hits:
+                logger.info("search_searxng_completed count=%d", len(primary.hits))
+                return primary
+            reason = "searxng_no_hits"
+        except SearxNGError as error:
+            if error.code not in FALLBACK_CODES:
+                raise
+            reason = error.code
+        # Audit: the finite reason only, never the query or upstream text.
+        logger.info(
+            "search_searxng_fallback engine=%s reason=%s", FALLBACK_ENGINE, reason
+        )
+        try:
+            result = await self._request(query, FALLBACK_ENGINE)
+        except SearxNGError:
+            # Brave answered with no hit: that stays the truthful outcome when Bing fails.
+            if primary is None:
+                raise
+            result = primary
+        logger.info("search_searxng_completed count=%d", len(result.hits))
+        return result
+
+    async def _request(self, query, engine):
+        """Make one bounded fixed-loopback form POST to one engine and await HTTP cleanup."""
         try:
             async with asyncio.timeout(REQUEST_SECONDS):
                 async with httpx.AsyncClient(
@@ -168,7 +207,7 @@ class SearxNGSearchAdapter:
                             format="json",
                             pageno="1",
                             language="auto",
-                            engines=",".join(ENGINES),
+                            engines=engine,
                             safesearch="1",
                         ),
                     ) as response:
@@ -203,8 +242,7 @@ class SearxNGSearchAdapter:
                             if len(raw) + len(chunk) > MAX_BODY_BYTES:
                                 raise SearxNGError("searxng_response_invalid")
                             raw.extend(chunk)
-                        result = decode_response(bytes(raw), query)
-            logger.info("search_searxng_completed count=%d", len(result.hits))
+                        result = decode_response(bytes(raw), query, engine)
             return result
         except asyncio.CancelledError:
             logger.info("search_searxng_cancelled")
