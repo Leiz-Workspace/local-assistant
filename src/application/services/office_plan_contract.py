@@ -758,6 +758,27 @@ def workbook_cell(value, sheets):
     )
 
 
+# One cell of a chart reference with optional absolute markers ($B$2).
+ABSOLUTE_CELL = re.compile(r"\$?([A-Z]{1,3})\$?([0-9]{1,7})")
+
+
+def relative_reference(reference):
+    """Drop the absolute markers of a chart range or cell ("$B$2:$B$6" -> "B2:B6").
+
+    Live 2026-12-05: CORE wrote a scatter chart as "Dữ Liệu!$B$2:$B$6" with its anchor
+    "Dữ Liệu!$D$1", and the whole workbook was refused. A chart range is absolute anyway,
+    so the markers mean nothing there; any other form is returned unchanged for plain_cell
+    to refuse.
+    """
+    if type(reference) is not str:
+        return reference
+    parts = reference.split(":")
+    matches = [ABSOLUTE_CELL.fullmatch(part) for part in parts]
+    if len(parts) > 2 or None in matches:
+        return reference
+    return ":".join(match[1] + match[2] for match in matches)
+
+
 def sheet_reference(value, sheet, names):
     """Split an optional sheet qualifier off a chart reference: (sheet name, plain part).
 
@@ -767,13 +788,13 @@ def sheet_reference(value, sheet, names):
     returned. A plain reference belongs to the chart's own sheet.
     """
     if type(value) is not str or "!" not in value:
-        return sheet, value
+        return sheet, relative_reference(value)
     prefix, _, reference = value.rpartition("!")
     if len(prefix) >= 2 and prefix[0] == prefix[-1] == "'":
         prefix = prefix[1:-1].replace("''", "'")
     for name in names:
         if name.casefold() == prefix.casefold():
-            return name, reference
+            return name, relative_reference(reference)
     refuse()
 
 
