@@ -580,10 +580,10 @@ Status: accepted. Branch `fix/aevra-live-audit`, commits `2584a4d` to `2d11260`.
        - `REFUSED_LINK_VERB` first: unaccented "đừng" before a reading verb applied to the link itself ("dung mo <URL> nhé"), the check's commonest miss, counts as a refusal without asking.
        - Otherwise CORE answers `UNREAD_CHECK` under a grammar: copy the user's own words about the unread link, then `read` or `skip` (fast preset, at most 96 tokens).
        - Only a clean `read` narrows the step to `web.fetch` on the unread typed pages, with `UNREAD_URL_RULE`. `skip`, or a check that fails or returns anything else, offers no `web.fetch` on that step (`UNREAD_URL_WITHHELD_RULE`); creation tools and the answer stay. Live, the soft rule alone still let CORE fetch a page the check had marked skip.
-       - Measured with `benchmarks/unread_check_eval.py` on the running CORE. The review corpus (`unread-check-dev-v1`, 321 messages, used to choose the wording) gave 8/170 false skips and 2/151 missed refusals. An independent held-out corpus (`unread-check-heldout-v1`, 239 messages written in six styles by agents that never saw the prompt, labels confirmed by two more) gave 5/120 and 2/119. The median check took 0.35–0.38 s, p95 0.42–0.51 s. On the held-out corpus the last regex (accent-mode cue) had 64/120 false cues and 33/119 misses; the review corpus was written against that regex, so it is no fair comparison there. These are model-behaviour measurements on synthetic messages.
+       - Measured with `benchmarks/unread_check_eval.py` on the running CORE. The review corpus (`unread-check-dev-v1`, 321 messages, used to choose the wording) gave 8/170 false skips and 2/151 missed refusals. An independent held-out corpus (`unread-check-heldout-v1`, 239 messages written in six styles by agents that never saw the prompt, labels confirmed by two more) gave 5/120 and 2/119. The median check took 0.35–0.38 s, p95 0.42–0.51 s. On the held-out corpus the last regex (accent-mode cue) had 64/120 false cues and 33/119 misses; the review corpus was written against that regex, so it is no fair comparison there. These are model-behaviour measurements on synthetic messages. The v4 wording (`6f89fa7`, `UNREAD_CHECK` sha256 `fb98f184…`) adds the indirect refusals (a reason plus "only A", "instead of", "thay vì", "swap", "never mind") and the read cases beside them. It gave 7/170 and 0/151 on the review corpus, 5/120 and 1/119 on held-out v1, and 6/60 and 1/60 on a second held-out corpus (`unread-check-heldout-v2`, 120 messages written after v3 by agents that never saw the prompt; v3 had 5/60 and 4/60 there).
      - **`note_unread`.** When a typed page was read on the turn and another typed page was not (refused, budget spent, or the model answered), `UNREAD_NOTE` is appended to the latest executed result, the same way as `UNMADE_NOTE`, naming each page in its typed form. The reply then says the page was not read and never quotes it.
      - **Accepted residue.**
-       - The check still misses some refusals (held-out: "<URL> is paywalled anyway, so just go through <A>", "read <A> instead of <B>"); that page is then fetched. A false skip leaves a wanted page unread, and the note says so.
+       - With v4 the check still misses about one refusal in 60–120 held-out messages; that page is then fetched. The two misses named before v4 ("<URL> is paywalled anyway, so just go through <A>", "read <A> instead of <B>") are now answered `skip`. A false skip leaves a wanted page unread, and the note says so.
        - When the model itself chose to read the first link of a plain link list, the other links are read too, at most `MAX_FETCHES` owner-typed pages. Live, a link list is created without any fetch.
    - **The offered address (`7711b29`, `20a4dc9`, `82b7732`, `546c661`).**
      - Unread pages are grouped by `page_key` and offered once, in their typed form.
@@ -626,3 +626,79 @@ Status: accepted. Branch `fix/aevra-live-audit`, commits `2584a4d` to `2d11260`.
 Verification: `tests/test_office_plan_contract.py`, `tests/test_office_create.py` and `tests/test_office_create_formulas.py` cover items 1 and 3 (charts and formulas) and the refusal check. `tests/test_agent_round13.py`, `tests/test_agent_create_tools.py` and `tests/test_create_after_failed_read.py` cover the loop. `tests/test_document_summary_preview.py` covers the summaries and chart lines, and `tests/test_fetch_round13.py` and `tests/test_page_excerpt_head.py` the fetch focus. `tests/test_create_after_reads.py` and `tests/test_typed_url_rule.py` cover item 2 and the URL rules, including `fetch_only_schema`, the typed forms, the unread-link check (request, decision parsing, `REFUSED_LINK_VERB`, the withheld fetch and the action-path call against a scripted CORE) and the search-result case. `benchmarks/unread_check_eval.py` measures the check on the two committed corpora. `tests/test_web_fetch_service.py` and `tests/test_web_evidence_source.py` cover the escaped clip and its evidence headroom; `tests/test_document_summary_preview.py` also checks that a maximal workbook or document summary is never compacted. Full suite: `2d11260`, `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`: 12734 passed, 23 skipped, 1 xfailed in 13 min 39 s (the 23 skips need services or assets absent offline; integration tests not run).
 
 Rollback: revert the commits listed in this section. Items 2 and 4 are independent of item 3's contract changes. Reverting `63e80be` together with `7711b29`, `20a4dc9`, `82b7732`, `546c661`, `484dc79`, `623c3b1`, `011e4b9` and `2d11260` restores the free grammar after a fetch; reverting only `623c3b1`, `011e4b9` and `2d11260` returns to the refusal-cue design of `484dc79`. Reverting `57df25d` together with `3b105a3` and `a8b664e` restores the fail-closed result budget.
+
+## 21. Amendment 2026-12-05 (round 14): the whole-app sweep and its live follow-ups
+
+A multi-agent sweep of the Aevra app (agent loop, harness routes, office creation, web fetch, search, preview, web UI and voice) reported 43 candidate bugs. Independent verifiers confirmed 37 and rejected 6. All 37 were fixed in eight file groups. Each group was reviewed again by an agent that had not written it, and the issues that review raised were repaired before the commits. The live check after the restart found four more problems, which were fixed too (items 9–11).
+
+1. **Agent loop (`4795133`).**
+   - When the sixth step runs a tool after completed steps (three typed pages and three requested files), the turn now ends as `answer` (`agent_budget_answer`) instead of `agent_budget_exhausted`. The caller writes the reply from the observations, as on the other answer exits. A loop that ends on a rejection, never completed a step, or writes its own answer (TPE-2) still fails.
+   - A refused first step (`fetch_url_untrusted` on an invented URL) offers the first step's catalog again, minus the spent tool. Before, only `web.fetch` was left.
+   - Only an executed fetch counts as having tried a typed page. A refused variant ("…/p/", "www.") no longer hides the page from the forced read and from `UNREAD_NOTE`.
+   - `ALTERNATIVE_FILES` treats a connective as an alternative only between two file kinds. "sách hay", "if it helps" and "5 hoặc 6 cuốn" no longer drop the second requested file. A linear pass replaced the first regex rewrite, which the review showed could backtrack in quadratic time.
+   - A failed read after a completed one keeps that read's data. `registry.after_failed_read` and `UNSOURCED_NOTE` apply only when no data read completed (`data_read`), and the decision then gets `CREATE_AFTER_PARTIAL_FAILURE_RULE` instead of `CREATE_AFTER_FAILURE_RULE`.
+   - The withheld step (§20) filters `web.fetch` out of the catalog once, so the reads-done rule and the tools block agree with its grammar.
+   - When older observations would push out the latest required observation, the composition is retried with the oldest ones dropped first.
+2. **Context composition (`4795133`).**
+   - CORE's template accepts one system message, and only first. Client system messages, from the web UI setting or the + menu, are folded into the host system message after every host part, under `CLIENT_SYSTEM_HEADER`. The header says they cannot override host policy or grant rights. Before this, any client system message failed every turn.
+   - `context_inspection` checks the folded form. The golden digests of the "/one" client-system cells were re-pinned for this change only.
+   - `writes_english` counts listed English words against Vietnamese words, with or without accents, and ignores quoted mentions ("What does \"cảm ơn\" mean?").
+3. **Routes (`e440796`).**
+   - A profile without tool authority never runs the loop: `agent_mode` reports `off`. Before, with the shared `ASSISTANT_AGENT_LOOP=auto`, every plain turn on the unrestricted profile was refused with 403.
+   - On `/chat`, a non-JSON CORE reply is 502, not a history-policy 422. A turn still waiting for the CORE slot ends as `inference_busy` (503), inside the same overall bound the CLI waits for.
+   - The evicted-summary deadline starts when the answer is composed, not on arrival.
+   - Index refusals are audited with their real status.
+   - An oversized or unreadable memory file is a finite refusal, not a 500.
+4. **Office creation (`1bf8f1b`).**
+   - Created Markdown escapes "<" with a backslash and leaves code spans literal. A prose line that starts with a fence run is escaped, and the output check still rejects raw HTML and unclosed fences.
+   - Scatter charts draw circle markers with no joining line.
+   - Charts without an anchor are stacked below one another and below explicit anchors.
+   - EXIF orientation is applied before an image is placed in a Word file.
+   - Formatted numeric CSV cells ("-1,234,567", "-5%", "-1,500 đ") are no longer guarded as text.
+5. **Web fetch and search (`9bef4ed`).**
+   - Form controls are removed only inside a `<form>`. The form's text stays, because ASP.NET and SharePoint pages wrap the whole body in one form.
+   - A header inside article or main is kept.
+   - Empty body text has its own code, `web_fetch_text_empty`, with Vietnamese text.
+   - An empty `<title>` is absent metadata. A title over 1024 bytes is still refused, as the existing boundary test pins.
+   - An empty Content-Type parameter (trailing ";") is skipped.
+   - A Brave page whose every row was refused now goes to the Bing fallback. When Bing also has no hit, the refusal stays the outcome.
+6. **Preview and attachments (`f27d39c`).**
+   - The XLSX preview shows formatted dates.
+   - The CSV preview says when its row count covers only the first 256 KiB.
+   - A leading blank line before an over-long first line no longer empties a Markdown or CSV upload.
+7. **Web UI (`4b88fd9`).**
+   - The approvals panel is reachable from the sidebar ("Phê duyệt").
+   - Markdown honours backslash escapes and keeps "C#" in headings.
+   - A slow panel renderer no longer overwrites the panel opened after it.
+   - `fetch_url_untrusted` has Vietnamese text.
+   - The hooks panel no longer says that chat uses none of the services it lists as in use.
+8. **Voice (`d530752`).**
+   - Auto-release also runs after a stopped, cancelled or too-short voice action.
+   - A truncated reading resumes from its next unread chunk for 10 minutes, per message.
+   - Read-aloud does not split a number such as "25.990.000" at its dots.
+9. **Creation intent (`100850e`, live).** "Tạo một file Word giới thiệu 3 cuốn sách hay … và một file Excel …" offered only the Word tool, because "Excel" sat more than `WINDOW` characters after the verb. A kind joined to an accepted kind by "và/and/với" (a bare comma needs an article) now shares its verb within the sentence. A negation, a read verb or a sentence end between them blocks the join.
+10. **The next requested file (`7f996e1`, live).** After three pages, a Word file and an Excel file, the step that offered only `file.create_csv` answered instead. When `CREATE_NEXT_FILE_RULE` applies and the kinds are not alternatives, the grammar drops the answer variant (`calls_only_schema`). Only requested kinds not yet tried are offered there, so the forced calls end after one per kind.
+11. **Planner grammar and guidance (`28b1612`, live).**
+    - An image block may name only the offered stored images. An invented id had failed a Word file with `create_image_not_found`.
+    - Asked for a scatter chart, the planner wrote a sheet of range formulas 3 of 3 times. The xlsx task now says that a scatter chart takes the x values as its categories column and that a chart is always a charts entry. After the change, 3 of 3 runs made a real scatter chart.
+
+**Live, on the stack restarted at `28b1612`** (Vietnamese unless noted):
+- Three typed pages plus a Word report, an Excel file and a CSV file: 6 steps, all three files created.
+- "Sách hay" Word plus Excel: both files created.
+- Scatter chart: 3 of 3 runs made a chart with markers.
+- A web UI system message ("Luôn trả lời bằng đúng một câu ngắn"): the turn completed and followed it.
+- The approvals panel opened from the sidebar.
+
+**Earlier in this round, on `d530752`:**
+- Two typed pages fetched both pages.
+- "doc … dung mo <URL2> nhé" fetched one.
+- A negative-figure CSV kept its numbers.
+- "Explain recursion in simple terms" was answered in English.
+
+**Not host faults:**
+- In one Excel file the planner wrote Hà Nội's area as 3.35984 instead of 3359.84, while its CSV of the same turn had 3359.84.
+- One two-chart workbook hit `plan_truncated` (item 8 of §20).
+
+Verification: the `tests/test_sweep_*.py` and `tests/test_sweep_*.mjs` files cover items 1–8, and `tests/test_creation_intent_joined.py`, `tests/test_sweep_agentloop.py` and `tests/test_document_tools.py` cover items 9–11. The existing assertions changed only where they encoded the old behaviour: `tests/test_agent_round13.py` and `tests/test_create_after_failed_read.py` (item 1), the client-system digests in `tests/test_context_baseline_golden.py` and `tests/test_context_inspection.py`, `tests/test_host_clock.py` (item 2), `tests/test_office_create.py` (item 4), `tests/test_static_web_text.py` (item 5) and `tests/test_document_tools.py` (item 11). Full suite at `28b1612`: `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` gave 13041 passed, 23 skipped and 1 xfailed in 13 min 14 s (the skips need services or assets absent offline; integration tests were not run); `node --test tests/test_*.mjs` gave 328/328.
+
+Rollback: revert the commit of the item. Items are independent, except that item 2's composer fold and its `context_inspection` change must be reverted together, and item 10 relies on item 3 of §20 (`more_files`).
