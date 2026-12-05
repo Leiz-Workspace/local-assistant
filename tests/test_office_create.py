@@ -392,8 +392,8 @@ async def test_text_outputs_are_sanitized():
         },
     )
     text = markdown.decode()
-    assert text.startswith("# Tiêu đề\n") and "<script>" not in text
-    assert "&lt;script>" in text and "javascript:" not in text
+    assert text.startswith("# Tiêu đề\n") and not re.search(r"(?<!\\)<script>", text)
+    assert "\\<script>" in text and "&lt;" not in text and "javascript:" not in text
     assert "[ok](https://example.org)" in text and "````\na ``` b <tag>\n````" in text
     table, _ = await worker.create(
         "csv",

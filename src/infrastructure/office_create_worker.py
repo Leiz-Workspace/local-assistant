@@ -27,6 +27,8 @@ MAX_OUTPUT_BYTES = 25 * 1024 * 1024
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 LIBREOFFICE_SECONDS = 50
 HEADER_FILL = "D9E1F2"
+# Office theme accent colors, one per scatter series in turn.
+SERIES_COLORS = ("4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47")
 HTML_STYLE = (
     "body{font-family:system-ui,sans-serif;max-width:48rem;margin:2rem auto;"
     "padding:0 1rem;line-height:1.5}table{border-collapse:collapse}"
@@ -57,13 +59,15 @@ def subsequence(expected, actual):
 
 
 def png_bytes(data):
-    """Re-encode one verified raster as PNG (drops metadata); return (bytes, width, height)."""
-    from PIL import Image
+    """Re-encode a verified raster upright as PNG (no metadata); return (bytes, width, height)."""
+    from PIL import Image, ImageOps
 
     Image.MAX_IMAGE_PIXELS = 20_000_000
     with Image.open(io.BytesIO(data)) as image:
         image.load()
-        converted = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+        # Phone photos store landscape pixels plus an EXIF turn; apply it before it is dropped.
+        upright = ImageOps.exif_transpose(image)
+        converted = upright.convert("RGBA" if "A" in upright.getbands() else "RGB")
     output = io.BytesIO()
     converted.save(output, format="PNG")
     return output.getvalue(), converted.width, converted.height
@@ -503,6 +507,9 @@ def build_xlsx(plan):
         ScatterChart,
         Series,
     )
+    from openpyxl.chart.marker import Marker
+    from openpyxl.chart.shapes import GraphicalProperties
+    from openpyxl.drawing.line import LineProperties
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
@@ -587,7 +594,8 @@ def build_xlsx(plan):
                     max_row=last_row,
                 )
             if spec["type"] == "scatter":
-                chart = ScatterChart()
+                # Points only: openpyxl's defaults join them with a line in row order.
+                chart = ScatterChart(scatterStyle="lineMarker")
                 if spec["from_rows"]:
                     lines = [
                         Reference(source, min_col=column1, max_col=column2, min_row=row)
@@ -598,10 +606,21 @@ def build_xlsx(plan):
                         Reference(source, min_col=column, min_row=row1, max_row=row2)
                         for column in range(column1, column2 + 1)
                     ]
-                for values in lines:
+                for number, values in enumerate(lines):
                     series = Series(
                         values, categories, title_from_data=spec["titles_from_data"]
                     )
+                    # A marker without its own fill is drawn white by LibreOffice.
+                    color = SERIES_COLORS[number % len(SERIES_COLORS)]
+                    series.marker = Marker(
+                        symbol="circle",
+                        size=7,
+                        spPr=GraphicalProperties(
+                            solidFill=color, ln=LineProperties(solidFill=color)
+                        ),
+                    )
+                    series.graphicalProperties.line.noFill = True
+                    series.smooth = False
                     chart.series.append(series)
             else:
                 chart = {
@@ -665,11 +684,14 @@ def verify_xlsx(data, plan, formulas, charts):
 
 
 REFERENCE_LABEL = re.compile(r"\[(?=[^\]]*\]:)")
+# A line CommonMark would open a fence with (a backtick fence has no later backtick).
+LEADING_FENCE = re.compile(r"^((?:[ \t]*>)*[ \t]*)(`{3,}(?!.*`)|~{3,})", re.MULTILINE)
 
 
 def markdown_inline(value):
-    """Neutralize raw HTML and keep only http(s) link targets in Markdown text."""
-    value = value.replace("<", "&lt;")
+    """Keep only http(s) link targets in Markdown text; markdown_prose then escapes it."""
+    # CommonMark ends a line at CR too; one form keeps list indents and the line checks aligned.
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
     # A ``[label]:`` could be a link reference definition with any target; keep it literal.
     value = REFERENCE_LABEL.sub(r"\\[", value)
 
@@ -680,7 +702,50 @@ def markdown_inline(value):
             return match[0]
         return match[1]
 
-    return re.sub(r"\[([^\]\n]*)\]\(((?:[^()\s]|\([^()\s]*\))*)[^)\n]*\)", link, value)
+    value = re.sub(r"\[([^\]\n]*)\]\(((?:[^()\s]|\([^()\s]*\))*)[^)\n]*\)", link, value)
+    return LEADING_FENCE.sub(fence_text, value)
+
+
+def fence_text(match):
+    """Escape a prose run that would open a fence so it stays visible as text.
+
+    One backslash before a backtick run is enough for CommonMark and, unlike escaping every
+    mark, reads right in Aevra's preview too, which finds code spans before escapes. Every
+    tilde is escaped, so no "~~" is left to start a strikethrough.
+    """
+    prefix, run = match[1], match[2]
+    if run[0] == "`":
+        return prefix + "\\" + run
+    return prefix + "".join("\\" + mark for mark in run)
+
+
+def markdown_prose(text):
+    """Escape a rendered prose block so CommonMark reads no raw HTML or autolink.
+
+    Mirrors verify_markdown_output region by region: a "<" that could open a tag gets a
+    backslash unless it sits in a code span the verifier trusts. Inside an untrusted span
+    the backslash shows, which is the price of a table pipe, an unpaired backtick or a link
+    in the same paragraph.
+    """
+    from src.infrastructure.office_output_checks import (
+        markdown_region_trusted,
+        markdown_unsafe_less_than,
+    )
+
+    lines = text.split("\n")
+    start = 0
+    while start < len(lines):
+        end = start
+        while end < len(lines) and lines[end].strip(" \t"):
+            end += 1
+        trusted = markdown_region_trusted(lines[start:end])
+        for index in range(start, end):
+            line = lines[index]
+            for position in reversed(markdown_unsafe_less_than(line, trusted)):
+                line = line[:position] + "\\" + line[position:]
+            lines[index] = line
+        start = end + 1
+    return "\n".join(lines)
 
 
 def markdown_cell(value):
@@ -736,8 +801,10 @@ def render_markdown(plan):
         elif kind == "code":
             fence = fence_for(block["text"])
             parts.append(f"{fence}{block['language']}\n{block['text']}\n{fence}")
+            continue
         elif kind == "page_break":
             parts.append("---")
+        parts[-1] = markdown_prose(parts[-1])
     return ("\n\n".join(parts) + "\n").encode("utf-8")
 
 

@@ -878,6 +878,8 @@ async def convert_document(tools, owner, call, run_id):
         lines.append(
             "CSV chỉ chứa trang tính đầu tiên; ô chữ bắt đầu bằng = + - @ được thêm dấu '."
         )
+        if checks.get("guarded_cells"):
+            lines.append(f"Có {checks['guarded_cells']} ô được thêm dấu ' như vậy.")
     lines.append("Hãy báo ngắn gọn rằng tệp đã được chuyển và tải ở đâu.")
     result = dict(
         artifact_id=stored["id"],
