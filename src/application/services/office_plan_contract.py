@@ -950,11 +950,13 @@ def place_default_charts(charts, column):
         chart["anchor"] = column + str(row)
 
 
-# A current-row structured reference such as [@Dân số], [@[Diện tích (km²)]] or
-# Table1[@Dân số], outside every string literal.
+# A bare current-row structured reference such as [@Dân số] or [@[Diện tích (km²)]], outside
+# every string literal. A reference right after a name, cell, sheet qualifier or quote
+# (Table1[@x], Data![@x], A1[@x]) is not matched: it may mean another table or sheet, so it
+# stays for check_formula to refuse.
 STRUCTURED_ROW = re.compile(
     r'(?P<string>"(?:[^"]|"")*")'
-    r"|(?<![\w.])(?:[^\W\d][\w.]*)?\[@(?:\[(?P<quoted>[^\[\]']+)\]|(?P<bare>[^\[\]']+))\]"
+    r"|(?<![\w.!$'\]])\[@(?:\[(?P<quoted>[^\[\]']+)\]|(?P<bare>[^\[\]']+))\]"
 )
 
 
@@ -998,14 +1000,33 @@ def current_row_references(formula, headers, row_number):
     return STRUCTURED_ROW.sub(replace, formula)
 
 
+def table_break(row):
+    """Say whether a row ends the first table: an empty row or a second row of names."""
+    if type(row) is not list:
+        return True
+    values = [cell.get("value") if type(cell) is dict else cell for cell in row]
+    filled = [value for value in values if value not in (None, "")]
+    formulas = any(type(cell) is dict and cell.get("formula") for cell in row)
+    if not filled and not formulas:
+        return True
+    return not formulas and len(filled) >= 2 and all(type(v) is str for v in filled)
+
+
 def resolve_row_references(rows):
-    """Return the rows of a header sheet with current-row references in A1 form."""
+    """Return the rows with current-row references of the first table in A1 form.
+
+    The first row names the columns. Only rows of that first table are rewritten: an empty
+    row or a later row made only of names (a second table's header) ends it, and every
+    reference after that stays for check_formula to refuse.
+    """
     if not rows or type(rows[0]) is not list:
         return rows
     headers = header_names(rows[0])
-    resolved = [rows[0]]
+    resolved, active = [rows[0]], True
     for offset, row in enumerate(rows[1:], start=2):
-        if type(row) is not list:
+        if active and table_break(row):
+            active = False
+        if not active or type(row) is not list:
             resolved.append(row)
             continue
         cells = []

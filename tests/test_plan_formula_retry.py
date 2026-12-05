@@ -206,3 +206,18 @@ def test_the_formula_note_offers_header_references_and_stays_short():
     # diacritic and divide the wrong columns.
     assert "×" not in FORMULA_PLAN_NOTE and "diacritic" not in FORMULA_PLAN_NOTE
     assert json.dumps(FORMULA_PLAN_NOTE)
+
+
+@pytest.mark.asyncio
+async def test_the_accepted_log_counts_the_accepted_plan(caplog):
+    """Review 2026-12-05: plan_bytes named the refused first plan after a formula retry."""
+    planner = Sequence(OUTSIDE, GOOD)
+    with caplog.at_level(logging.INFO, logger=document_tools.LOGGER.name):
+        await plan_with(planner)
+    accepted = [
+        r.getMessage()
+        for r in caplog.records
+        if "chat_tool_plan_accepted" in r.getMessage()
+    ]
+    size = len(json.dumps(GOOD).encode("utf-8"))
+    assert len(accepted) == 1 and accepted[0].endswith(f"plan_bytes={size}")

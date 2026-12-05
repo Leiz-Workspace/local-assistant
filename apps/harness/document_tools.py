@@ -315,7 +315,8 @@ async def write_plan(tools, owner, call, kind, images):
                     kind,
                     getattr(error, "check", "") or "-",
                 )
-                decoded, plan = check(await ask(formula_messages(messages)))
+                raw = await ask(formula_messages(messages))
+                decoded, plan = check(raw)
     except TimeoutError:
         raise CreationFailure("plan_timeout") from None
     except IncompleteCompletion as error:
