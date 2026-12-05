@@ -261,3 +261,13 @@ A software PASS is not a model-quality measurement. The CI run belongs to the PR
 - D81 stays OPEN: the product integration code is implemented default-off, but full-flow acceptance for a chosen scope (and any native measurement) remains.
 - D87 follows the owner's answer "Sau D81 + promote (Recommended)": merge D81 into `develop`, promote `develop` → `staging` → `production` (no tag, no deploy), then run D87 on that commit. None of these steps is recorded as done here.
 - D89 and D90 stay OPEN, D60 stays deferred, voice stays default-off, and there is no tag, release or deployment. The release state is unchanged.
+
+## Decision on the v4 evaluation (2026-12-05)
+
+Asked whether D81 v4 was still needed after the earlier native campaigns, the owner agreed with the recommendation to defer it and wrote "Làm cả 2 đi" (do both: record the deferral, and fix web search first).
+
+- The native v4 evaluation of option B is not run. Its corpus `tests/fixtures/harness/d81-grounded-extract-v4.json` is not created.
+- It waits until the owner plans to activate D81. A measurement is only needed as evidence before activation, and authored fixtures do not predict behaviour on real owner chunks (see Risks).
+- D81 stays OPEN at "code present, default-off". Nothing is activated, and no route, default or model changes.
+- Checking facts in answers against fetched sources is not tied to v4. It is handled in the host (ADR-203 §21 follow-ups).
+
