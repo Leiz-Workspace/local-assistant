@@ -2,7 +2,7 @@
 
 **Purpose:** Present a concrete next option after retained selected-provider and Mwmbl/spacing failures without silently switching a provider or changing any model.
 
-**Date:** 2026-10-22. **Status:** DEFERRED by operator on2026-10-22: retain Brave and wait for upstream recovery; no Bing evaluation, runtime wiring or adoption.
+**Date:** 2026-10-22. **Status:** DEFERRED by operator on2026-10-22: retain Brave and wait for upstream recovery; no Bing evaluation, runtime wiring or adoption. **2026-12-05:** the owner enabled Bing as the single fallback behind Brave (see the last section).
 
 ## Current evidence
 
@@ -31,3 +31,15 @@ Future adoption requires a separate concrete compatibility/performance/resources
 The operator explicitly selected: retain Brave and wait for upstream recovery. The Bing-only qualification proposal is deferred and not scheduled or authorized for execution by this decision. Preserve the existing SearXNG/Brave instance, configuration and every agreed model. No further provider trials, automatic polling/retry schedule, engine rotation or background monitoring is started. No recovery time or upstream Retry-After is known.
 
 D60 remains IN PROGRESS / WAITING FOR UPSTREAM; the failed searched-source artifact gate and every original score/exception remain unchanged. Do not advance D61 or infer PASS from elapsed time, source-designated reports or the successful Vault/data audit. Resume a bounded verification only after the operator reports upstream recovery or explicitly requests a new verification; freeze that invocation and retain prior outcomes. Reconsidering another upstream requires a new operator selection.
+
+## Owner resolution — 2026-12-05
+
+The owner asked to enable the fallback engine. Brave had answered "too many requests" or "Suspended" for most of 2026-12-04 and 2026-12-05.
+
+- **Probe.** One throwaway container from the same cached digest, with the original nonroot, read-only, cap-drop and resource limits, on another loopback port and with a fresh secret, sent three ordinary queries (Vietnamese gold price, Python documentation, Hà Nội population) to each built-in engine, spaced two seconds apart. Brave was suspended, DuckDuckGo answered with a CAPTCHA, and Google and Qwant were denied. Bing and Yahoo each returned 7–10 direct HTTPS results on topic. The container was then removed. No CAPTCHA, proxy, cookie or IP workaround was used.
+- **Decision.** Bing, the candidate this ADR named, is enabled as the single fallback, not a rotating pool. `infras/searxng-server/config/settings.yml` keeps only `brave` and `bing`. `SearxNGSearchAdapter` asks Brave first and Bing once only when Brave is unavailable or returns no usable hit. Each request names one engine, and its rows and failures must name that engine. Instance errors (HTTP, access, quota) and a Brave timeout do not fall back. A Brave answer with no hit stays the outcome when Bing also fails.
+- **Audit.** `search_searxng_fallback engine=bing reason=<code>` records only the finite reason, never the query or upstream text.
+- **Live.** Through Aevra, a gold-price Excel request was answered from Bing results (24h.com.vn) while Brave was suspended.
+- **Limits.** This is no licensed API and no coverage or availability guarantee. Bing's terms and rate limits apply, and queries reach Bing from the server's IP when Brave fails. Relevance was checked on three queries only, not on the D53 corpus. D60's searched-source gate is not re-scored by this change.
+- **Rollback.** Revert `b96e126` in the application and `e5d21bd` in the server repository, then recreate the SearXNG container. The Brave-only configuration and adapter return.
+

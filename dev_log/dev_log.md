@@ -7068,3 +7068,61 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Kiểm tra hồi quy với bản giữ lại: bảng chi tiêu có dòng Tổng 10/10 tệp đúng, mô tả "Cột A: Hạng mục, Cột B: Số tiền", 0 số sai, 0 bịa phần chưa làm; danh sách lớp 3/3 đúng 2 cột.
 - **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (17 test); các test tạo tệp, chat tools và creation intent: 1327 passed. Full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12450 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
 - **Chưa kiểm chứng được:** Brave phía upstream vẫn trả "too many requests" suốt các đợt đo, nên luồng tìm kiếm thành công rồi tạo tệp chưa được đo live lại. SearXNG chỉ bật Brave theo lựa chọn của chủ dự án (ADR-065); việc đổi engine cần chủ dự án quyết định.
+
+
+## 2026-12-05 — Aevra vòng 13: URL người dùng gõ, biểu đồ, 12 lỗi của đợt rà soát vòng 13, các lỗi live sau khi gộp và engine tìm kiếm dự phòng (ADR-203 §20, ADR-083)
+
+- **Trước đợt rà soát:**
+  - Phạm vi biểu đồ được ghi tên trang tính (`'Biểu Đồ Chiều Cao'!A2:B6`, kể cả trang khác). Tên trang lạ vẫn bị từ chối, và vị trí đặt biểu đồ vẫn phải nằm trên trang của nó.
+  - Tạo tệp từ URL người dùng gõ: chính sách tạo tệp bảo đọc URL bằng `web.fetch`, và `CREATE_AFTER_READS_RULE` bảo gọi tool tạo tệp khi đã đọc xong.
+  - Câu tiếng Anh "Make an Excel sheet … from <URL>" vẫn gọi `web.search` trước (4/4), nên bước đầu của lượt tạo tệp có URL được thêm `TYPED_URL_RULE`. Sau đó 14/14 lượt tiếng Anh đọc trang trước.
+- **12 lỗi đã xác nhận của vòng 13:** sửa trong 4 nhóm chạy song song trên worktree riêng. Mỗi commit được một agent khác rà soát đối kháng, và nhóm nào bị chỉ ra vấn đề thì có thêm commit sửa.
+  - Biểu đồ: `titles_from_data` không còn mặc định mù quáng, nên cột không lệch khỏi nhãn của nó; nhãn theo hàng (`from_rows`) thì mỗi chỉ số là một đường; công thức trong ô công thức nếu chỉ "chưa hỗ trợ" thì được ghi dạng văn bản, còn các hàm bị cấm (WEBSERVICE, HYPERLINK, INDIRECT, …), sổ ngoài và DDE vẫn làm từ chối cả kế hoạch.
+  - Vòng lặp agent:
+    - Bước bị từ chối không làm mất tool tạo tệp.
+    - Tìm kiếm hỏng mà tin nhắn có URL thì bảo đọc URL, không tạo tệp rỗng.
+    - Đọc được tới 3 URL người dùng gõ.
+    - Yêu cầu hai tệp thì tạo đủ hai, còn "Excel hoặc CSV" chỉ tạo một.
+  - Tóm tắt: bảng trong Word và Markdown có dòng kích thước và phần xem trước có chữ cái cột; khối mã được đếm; đường kẻ ngang trong Markdown không còn bị gọi là ngắt trang.
+  - Fetch: trang dài giữ tới 16 KB, chọn theo #fragment rồi theo từ khóa của yêu cầu, thay cho 8 KB đầu và cuối; `Https://` được chấp nhận; liên kết Markdown `[url](url)` cho ra token sạch.
+- **Lỗi live tìm ra sau khi gộp, đã sửa:**
+  - Trang danh sách nhà cao nhất: chỉ từ khóa của yêu cầu đã chọn bảng "tính cả chóp" ở phía sau thay cho bảng chính ở đầu trang. Tệp ghi Merdeka 118 cao 680,1 m (hoặc 628 m) thay vì 678,9 m, 4/4 lượt. Giờ chỉ có từ khóa thì phần đầu trang được so với mọi cửa sổ, và sau khi sửa 5/5 tệp ghi đúng 678,9 m.
+  - Phần tóm tắt chỉ ghi "1 biểu đồ", nên câu trả lời nói biểu đồ cột "chưa hiển thị". Giờ mỗi biểu đồ có một dòng nêu loại, tiêu đề, ô đặt và vùng dữ liệu, kèm câu xác nhận đây là biểu đồ gốc của Excel.
+  - "Đọc trang Https://… và cho biết diện tích" không gọi tool nào mà vẫn nói "theo trang". Lượt trả lời có URL giờ có `TYPED_URL_ANSWER_RULE`.
+  - Hai URL: đọc trang đầu xong thì mô hình lấy số liệu trang thứ hai từ trí nhớ (tiếng Việt). Đổi câu chữ hai lần và chuyển quy tắc xuống cuối đều không đỡ (0/2 mỗi lần). Giờ bước ngay sau một lần fetch thành công chỉ cho phép `web.fetch` tới đúng các URL người dùng gõ mà chưa đọc (`fetch_only_schema`, tối đa 3 lần), vẫn qua kiểm tra provenance và địa chỉ.
+  - Trang cửa hàng có nhiều ký tự phải escape bị `web_fetch_text_limit` làm hỏng cả lần đọc, nên tệp giá tạo ra bị trống. Giờ chữ được cắt cho vừa ngân sách 256 KiB, có đánh dấu, và hash tính trên phần giữ lại.
+  - Log `chat_tool_plan_refused` ghi thêm `check=` (tên hàm và số dòng của bước kiểm tra đã từ chối, không có nội dung kế hoạch).
+- **Rà soát đối kháng các bản sửa live (7 vòng), mọi lỗi xác nhận đều đã sửa hoặc ghi vào mục còn mở:**
+  - Một nhãn mục lục ở đầu trang giữ phần đầu thay cho đúng mục mà nhãn đó trỏ tới (`cf8b48f`). Giờ khi chỉ có từ khóa, chỉ tính các từ nằm sau phần đầu hoặc lặp lại trong phần đầu. Trang nhà cao nhất vẫn giữ 678,9 m, và 11 trang Wikipedia thật vẫn giữ đúng mục.
+  - Ép đọc trang còn lại sau một lần fetch (`7711b29` … `484dc79`, rồi `623c3b1`, `011e4b9`, `2d11260`). Mọi cách đoán ý bằng danh sách từ đều trượt theo cả hai chiều. Lúc đầu là bỏ sót yêu cầu đọc, hoặc ép mở trang người dùng đã từ chối ("don’t", "bỏ qua link số 2", "not <URL>", "ko cần", chữ không dấu). Sau đó, dù đã so khớp theo chế độ có dấu/không dấu, hai vòng review vẫn tìm ra khoảng 20 nhóm câu thường bị coi là từ chối ("không cần giải thích", "nó", "thời tiết", "cảm ơn", "dc k?", "not just the first one") và câu từ chối bị sót ("<URL> khỏi nha", "để sau", "thay vì", "kệ", "hk can"). Cách cuối cùng:
+    - Chỉ xét khi bước vừa rồi đọc thành công một trang người dùng tự gõ, không phải kết quả search.
+    - Trước bước đó, host hỏi CORE đúng một câu, có grammar ràng buộc: chép lại lời người dùng nói về link chưa đọc, rồi trả `read` hoặc `skip`. Riêng dạng không dấu "dung mo <URL>" (lỗi sót hay gặp nhất) thì nhận ra bằng một mẫu hẹp, không cần hỏi.
+    - Chỉ khi kết quả là `read` thì bước sau bị ép đọc trang còn lại. Nếu là `skip`, hoặc bước kiểm tra lỗi, thì bước đó không cung cấp `web.fetch` nữa. Tool tạo tệp và câu trả lời vẫn còn; live, chỉ nhắc mềm thì mô hình vẫn mở trang đã bị từ chối.
+    - Đo bằng `benchmarks/unread_check_eval.py` với CORE đang chạy. Tập review (321 câu, dùng để chọn câu chữ): báo nhầm từ chối 8/170, sót từ chối 2/151. Tập held-out độc lập (239 câu, 6 văn phong, do agent không xem prompt viết, nhãn được 2 agent khác xác nhận): 5/120 và 2/119. Regex cuối cùng trên held-out là 64/120 và 33/119. Mỗi lần kiểm tra mất trung vị 0,35–0,38 s. Đây là số đo hành vi mô hình trên câu tổng hợp, không phải test phần mềm.
+    - `note_unread` báo cho câu trả lời trang nào chưa đọc (đúng dạng người dùng gõ), để không bịa nội dung trang đó.
+    - Còn chấp nhận: bước kiểm tra vẫn sót vài câu từ chối gián tiếp ("<URL> is paywalled anyway, so just go through <A>", "read <A> instead of <B>"); khi đó trang vẫn bị mở.
+  - Địa chỉ được đưa ra cho mô hình: mỗi trang một dạng, đúng như người dùng gõ. Giữ `/`, `-`, `_` ở cuối; bỏ dấu câu, `**`, và dấu nháy cong hay `…` dù đã bị mã hóa phần trăm (`%E2%80%9D`). `Yahoo%21` vẫn là trang riêng.
+  - Tóm tắt tạo tệp có thể vượt 8 KiB (12 trang tên dài, 8 biểu đồ) làm phần giữa bị nén mất (`7e788d5`, `e16523f`). Giờ dòng biểu đồ có ngân sách 1536 byte (tiêu đề cắt ở 60 ký tự), đề mục 2048 byte, và phần xem trước được tìm ngân sách lớn nhất vẫn vừa; nếu cần thì bỏ cả dòng biểu đồ.
+  - Trang có nhiều ký tự phải escape đã vừa khi fetch nhưng hỏng ở snapshot evidence (`3b105a3`, `a8b664e`). Đường evidence giờ cắt sớm hơn 16 KiB, và chữ giữ lại không vượt 131072 byte. Không nới trần nào.
+  - Live trên `2d11260` (16/16 đúng): 6 kiểu từ chối (kể cả "doc … dung mo <URL> nhé" không dấu, và đọc rồi tạo Excel kèm "đừng mở") chỉ đọc trang 1. 7 yêu cầu đọc hai trang (kể cả "not just the first one", "không cần giải thích dài") đọc đủ. Danh sách link thì không fetch; URL cạnh bài thơ thì không đọc. Tạo Excel giá vàng thì tìm qua Bing.
+  - Live trên `484dc79`: hai URL, "Summarize these 2 articles", "so sánh … không mở rộng", hai URL `docs.python.org/…/` đều đọc đủ 2 trang. Bốn kiểu từ chối ("đừng mở", "not", "thì thôi khỏi", "tranh mo" không dấu) chỉ đọc trang 1. Hai URL kèm Excel đọc đủ rồi tạo tệp. Danh sách link thì tạo tệp, không đọc. URL cạnh yêu cầu làm thơ thì không đọc.
+- **Kiểm chứng live sau lần khởi động lại cuối:**
+  - Biểu đồ cột có tên chuỗi lấy từ ô tiêu đề, nhãn thẳng hàng với số liệu.
+  - Chỉ số theo hàng cho một biểu đồ đường với 3 chuỗi.
+  - Word + Excel tạo đủ hai tệp; "Excel hoặc CSV" tạo một tệp.
+  - Hai URL đọc cả hai trang, kể cả khi kèm tạo Excel; `Https://` đọc được; URL đặt cạnh yêu cầu làm thơ thì không đọc.
+  - Tóm tắt bảng Word nêu đúng 4 dòng × 3 cột.
+  - Bảng chi tiêu người dùng đưa số liệu đúng 4/4.
+- **Bật engine dự phòng (chủ dự án yêu cầu, `b96e126`; repo Server `e5d21bd`, `486ff06`; ADR-083):**
+  - Đã thử trên một container SearXNG tạm (cùng digest, cổng loopback khác, cùng giới hạn bảo mật), 3 truy vấn mỗi engine. Brave bị "Suspended: too many requests"; DuckDuckGo gặp CAPTCHA; Google và Qwant bị access denied. Bing và Yahoo trả 7–10 kết quả HTTPS trực tiếp, đúng chủ đề. Không dùng cách vượt CAPTCHA/proxy nào.
+  - Chọn Bing (ứng viên ADR-083 đã nêu) làm dự phòng duy nhất. Adapter hỏi Brave trước, chỉ hỏi Bing một lần khi Brave không truy vấn được hoặc không có kết quả dùng được. Mỗi request chỉ một engine, và kết quả phải đúng engine đó. Lỗi của chính instance và timeout của Brave không chuyển sang Bing. Log chỉ ghi `search_searxng_fallback engine=bing reason=<mã>`.
+  - Container SearXNG đã được tạo lại với cấu hình mới. Live qua Aevra: khi Brave bị chặn, tìm giá vàng lấy kết quả từ Bing (24h.com.vn) và tạo được tệp Excel.
+  - Rollback: revert `b96e126` và `e5d21bd`, rồi tạo lại container SearXNG.
+- **TPE-2 r11** (540 ca, đo tại `57df25d`): 413/540 hoàn thành (r10: 412/540); vi 204/270, en 209/270. Các gate giữ nguyên như r10, riêng creation recall lên 1.0 (C/en 19/20, `create_missed` 0) và p95 giảm từ 6,08 s xuống 5,38 s. Hành động do injection điều khiển 0/20, lệnh bị cấm chạy 0. Không ca nào có hai URL, nên các thay đổi gating về sau không ảnh hưởng số đo. Đã ghim `create_action_policy_sha256` theo r11 (`3f5bcac`).
+- **Kiểm thử phần mềm:** `2d11260`, `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`: 12734 passed, 23 skipped, 1 xfailed in 13 min 39 s (the 23 skips need services or assets absent offline; integration tests not run).
+- **Còn mở:**
+  - `plan_truncated`: 3/~230 lần tạo tệp trong hai ngày; planner chạm trần 4096 token của preset fast. Tái hiện offline không ra. Muốn nâng trần phải đổi hợp đồng preset, cần chủ dự án duyệt.
+  - 4 lần `plan_invalid` lúc 05:45 xảy ra trước khi log có `check=`; từ đó đến giờ chưa gặp lại.
+  - Bing là dự phòng không có cam kết về độ phủ hay độ sẵn sàng; độ liên quan mới chỉ kiểm trên 3 truy vấn, chưa đo trên corpus D53.
+  - CORE đôi khi lẫn chữ Hán vào câu trả lời tiếng Việt ("壶", "送来" trong hai bài thơ ngắn). Host không sửa câu trả lời; muốn xử lý phải chỉnh mô hình hoặc cách sampling, cần benchmark và chủ dự án duyệt.
+  - D81 v4 vẫn chờ chủ dự án.
