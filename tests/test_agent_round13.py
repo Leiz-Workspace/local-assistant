@@ -733,3 +733,28 @@ async def test_alternative_kinds_with_no_file_are_named_as_alternatives():
     note = UNMADE_NOTE.format(kinds="Excel (.xlsx) or CSV (.csv)")
     assert result.observations[0].text.endswith(note)
     assert tools.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_declined_second_page_reaches_the_reply_as_unread():
+    """Review of 546c661: the model may decline a typed page with the fixed declaration;
+    the reply is then told the page was not read, never to quote it."""
+    from apps.harness.inference import DECLINED_ANSWER
+    from src.application.services.agent_loop import UNREAD_NOTE
+
+    _, registry, executed = registry_for(
+        outcomes={"web.fetch": [SimpleNamespace(text="A 10")]}
+    )
+    inference = Scripted(
+        [call("web.fetch", {"url": "https://a.vn/p"}), answer(DECLINED_ANSWER)]
+    )
+    result = await AgentLoop(inference, registry, decision_only=True).run(
+        user("Đọc https://a.vn/p, còn https://b.vn/p thì thôi")
+    )
+    assert [args.get("url") for name, args in executed if name == "web.fetch"] == [
+        "https://a.vn/p"
+    ]
+    note = UNREAD_NOTE.format(urls="https://b.vn/p")
+    assert result.observations[-1].text.endswith(note)
+    final = harness_routes.agent_answer_options({}, result)
+    assert final["evidence"][0].decode().endswith(note)
