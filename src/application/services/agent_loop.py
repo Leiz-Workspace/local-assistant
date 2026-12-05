@@ -434,10 +434,11 @@ def trailing_escape(value):
     """The character a fetch address's trailing percent-escapes spell, with their length.
 
     A typed "”" after a URL reaches the fetch target as "%E2%80%9D"; its key must drop it
-    like the raw mark (review of 20a4dc9). None when the address does not end in a whole
-    UTF-8 character written as escapes.
+    like the raw mark (review of 20a4dc9). Only a non-ASCII character counts: an escaped
+    ASCII mark ("Yahoo%21") was written that way on purpose and names its own page (review
+    of 82b7732). None when the address does not end in such a character.
     """
-    for count in range(1, 5):
+    for count in range(2, 5):
         tail = value[-3 * count :]
         if len(tail) < 3 * count or not re.fullmatch(r"(?:%[0-9A-Fa-f]{2})+", tail):
             return None

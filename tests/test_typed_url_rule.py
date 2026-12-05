@@ -209,88 +209,109 @@ def test_each_unread_page_is_offered_once_in_its_typed_form(typed, expected):
     assert call["properties"]["args"]["properties"]["url"] == {"enum": expected}
 
 
-def test_a_list_of_links_whose_first_link_was_read_reads_the_others_too():
-    """The model's own fetch of one typed link is the sign the request needs the pages.
-
-    Reviews of 63e80be, 7711b29 and 20a4dc9: every read-intent word list missed plain read
-    requests and caught words about the file. Narrowing now follows the model's first
-    fetch; a link list costs at most MAX_FETCHES owner-typed reads, while a miss let CORE
-    answer for an unread page from memory. Live, a link list is created without a fetch.
-    """
-    links = (
-        "Tạo file Markdown liệt kê các link: https://a.example/p https://b.example/q"
-    )
-    catalog, body, schema = fetch_step(links, entries(), READ_A)
-    assert UNREAD_URL in body and "https://b.example/q is still unread" in body
-    (variant,) = schema["properties"]["action"]["anyOf"]
-    (call,) = variant["properties"]["call"]["anyOf"]
-    assert call["properties"]["args"]["properties"]["url"] == {
-        "enum": ["https://b.example/q"]
-    }
-
-
 A_URL, B_URL = "https://a.example/p", "https://b.example/q"
+READS = ("web.search", "web.fetch")
+
+
+def forced(text, history=None):
+    """The url enum of the next step when it is narrowed to web.fetch, else None."""
+    reads = [item for item in entries() if item["name"] in READS]
+    _, body, schema = fetch_step(text, reads, READ_A if history is None else history)
+    variants = schema["properties"]["action"]["anyOf"]
+    if any("answer" in variant["properties"] for variant in variants):
+        return None, body
+    (variant,) = variants
+    (call,) = variant["properties"]["call"]["anyOf"]
+    return call["properties"]["args"]["properties"]["url"]["enum"], body
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        f"So sánh giá vàng ở {A_URL} và {B_URL}, nếu không đọc được trang nào thì báo mình",
-        f"So sánh {A_URL} và {B_URL}, không mở rộng ra trang khác",
-        f"Compare {A_URL} and {B_URL} without opening any other site",
-        f"Đọc {A_URL} và {B_URL}, không cần đọc thêm trang khác",
+        f"So sánh dân số theo {A_URL} và {B_URL}",
+        f"Compare {A_URL} and {B_URL} and tell me which is cheaper",
         f"Summarize these 2 articles: {A_URL} {B_URL}",
         f"Read these two articles and give me the key points: {A_URL} {B_URL}",
         f"Đọc giúp mình 2 bài này và tóm tắt ý chính: {A_URL} {B_URL}",
-        f"Mình không vào {A_URL} được, bạn đọc giúp rồi so sánh với {B_URL}",
-        f"Compare {A_URL} and {B_URL}. If either one is paywalled, don't read it.",
-        f"So sánh {A_URL} và {B_URL}; trang nào bắt đăng nhập thì đừng mở nó",
+        f"Phân tích {A_URL} và {B_URL}",
     ],
 )
-def test_no_wording_keeps_the_other_typed_page_unread(text):
-    """Reviews of 7711b29 and 20a4dc9: side clauses and unlisted verbs let CORE skip it."""
-    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
-    _, body, schema = fetch_step(text, reads, READ_A)
-    (variant,) = schema["properties"]["action"]["anyOf"]
-    (call,) = variant["properties"]["call"]["anyOf"]
-    assert call["properties"]["args"]["properties"]["url"] == {"enum": [B_URL]}
+def test_a_plain_request_with_two_typed_pages_reads_the_second(text):
+    """Reviews of 7711b29 and 20a4dc9: plain read requests were missed by word lists."""
+    enum, body = forced(text)
+    assert enum == [B_URL] and f"{B_URL} is still unread" in body
 
 
 @pytest.mark.parametrize(
     "text",
     [
         f"Đọc {A_URL}, đừng mở {B_URL}",
-        f"Đừng mở trang {B_URL}, chỉ đọc {A_URL}",
-        f"Read {A_URL} and {B_URL} but don't open the second link",
-        f"Đọc {A_URL} và {B_URL}, không cần mở link thứ hai",
-        f"Don't open the last link: {A_URL} {B_URL}",
+        f"Read {A_URL}, don\u2019t open {B_URL}",
+        f"Read {A_URL} but don't open **{B_URL}**",
+        f"Đọc {A_URL}, đừng mở “{B_URL}”",
+        f"Đọc {A_URL}, đừng có mở link: {B_URL}",
+        f"Đọc {A_URL} và {B_URL}, bỏ qua link thứ hai",
+        f"Read {A_URL} and {B_URL}, skip the second link",
+        f"Đọc {A_URL} và {B_URL}. Link thứ hai thì không cần đọc",
+        f"Đọc {A_URL} và {B_URL}, {B_URL} thì khỏi mở",
+        f"Read {A_URL} and {B_URL} but don't open link 2",
+        f"Read {A_URL} and {B_URL}, not the second one",
+        f"Mình không mở {B_URL} trên điện thoại được, đọc giúp rồi so sánh với {A_URL}",
+        f"Tại sao bạn không đọc {B_URL}? Đọc lại {A_URL} và {B_URL} rồi so sánh",
+        f"Chỉ đọc {A_URL} thôi, {B_URL} để sau",
     ],
 )
-def test_a_page_the_user_refuses_by_url_or_position_is_never_offered(text):
-    from apps.harness.inference import refused_pages
+def test_any_refusal_cue_leaves_the_grammar_free_with_a_soft_reminder(text):
+    """Review of 82b7732: refusals the exact patterns missed forced the refused page.
 
-    assert refused_pages([{"role": "user", "content": text}]) == {B_URL}
-    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
-    _, body, schema = fetch_step(text, reads, READ_A)
-    assert UNREAD_URL not in body
-    assert any(
-        "answer" in v["properties"] for v in schema["properties"]["action"]["anyOf"]
+    A cue only gives up the forcing; the soft rule still names the unread page.
+    """
+    enum, body = forced(text)
+    assert enum is None
+    assert UNREAD_URL in body and "Unless the user said not to open it" in body
+
+
+def test_a_search_result_fetch_never_forces_the_typed_links():
+    """Review of 82b7732: a blog link for a footer was forced after a search-result fetch."""
+    history = [
+        {"tool": "web.search", "state": "completed", "code": None, "args": {"q": "x"}},
+        {
+            "tool": "web.fetch",
+            "state": "completed",
+            "code": None,
+            "args": {"url": "https://news.example/gold"},
+        },
+    ]
+    text = (
+        "Search today's gold price; put my blog https://me.example/blog in the footer"
     )
+    enum, body = forced(text, history)
+    assert enum is None and "https://me.example/blog" in body
+
+
+def test_a_list_of_links_whose_first_link_was_read_reads_the_others_too():
+    """The model's own fetch of one typed link is the sign the request needs the pages.
+
+    A link list costs at most MAX_FETCHES owner-typed reads, while a miss let CORE answer
+    for an unread page from memory. Live, a link list is created without any fetch.
+    """
+    links = f"Tạo file Markdown liệt kê các link: {A_URL} {B_URL}"
+    assert forced(links)[0] == [B_URL]
 
 
 def test_the_refusal_check_stays_linear_on_a_maximal_message():
     import time
 
-    from apps.harness.inference import refused_pages
+    from apps.harness.inference import refusal_cue
 
     for text in (
-        "đừng mở " * 40000,
-        "đừng mở https://a" + "/a" * 60000,
-        "không cần mở link " * 20000,
-        "don't open the " * 20000,
+        "không " * 50000,
+        "không mở " * 30000,
+        "chỉ cần " * 30000,
+        "don't " * 40000,
     ):
         started = time.monotonic()
-        refused_pages([{"role": "user", "content": text}])
+        refusal_cue([{"role": "user", "content": text}])
         assert time.monotonic() - started < 2
 
 
@@ -301,7 +322,9 @@ def test_the_refusal_check_stays_linear_on_a_maximal_message():
         ("https://docs.example/3/.", "https://docs.example/3/"),
         ("https://a.example/x-", "https://a.example/x-"),
         ("**https://a.example/y**", "https://a.example/y"),
-        ("_https://a.example/z_.", "https://a.example/z"),
+        ("https://x.example/some_user_", "https://x.example/some_user_"),
+        ("https://a.example/z_.", "https://a.example/z_"),
+        ("https://en.example/wiki/Yahoo%21", "https://en.example/wiki/Yahoo%21"),
         ("“https://a.example/q”", "https://a.example/q"),
         ("https://a.example/q…", "https://a.example/q"),
         ("«https://a.example/r»", "https://a.example/r"),
