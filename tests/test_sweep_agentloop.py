@@ -530,13 +530,14 @@ def test_the_next_requested_file_step_must_call_its_create_tool():
         action_history=[{"tool": "sheet.create_xlsx", "state": "completed"}],
     )
     assert _answers(schema)
-    # Before any creation step (reads only) the answer also stays possible.
+    # Right after a completed read the file the user asked for is forced too (see
+    # test_the_first_requested_file_after_the_reads_must_be_created).
     _, schema, _ = build_action_request(
         [{"role": "user", "content": words}],
         catalog=catalog,
         action_history=[{"tool": "web.search", "state": "completed"}],
     )
-    assert _answers(schema)
+    assert not _answers(schema)
 
 
 def test_the_next_file_is_forced_only_when_the_user_joined_the_kinds():
@@ -562,3 +563,35 @@ def test_the_next_file_is_forced_only_when_the_user_joined_the_kinds():
         action_history=history,
     )
     assert not _answers(schema)
+
+
+def test_the_first_requested_file_after_the_reads_must_be_created():
+    """Live 2026-12-05: after search and fetch, CORE answered without the Word and Excel files."""
+    from apps.harness.inference import build_action_request
+
+    catalog = [
+        {"name": "doc.create_docx", "effect": "A", "args": {"type": "object"}},
+        {"name": "sheet.create_xlsx", "effect": "A", "args": {"type": "object"}},
+    ]
+    history = [
+        {"tool": "web.search", "state": "completed"},
+        {"tool": "web.fetch", "state": "completed"},
+    ]
+    words = "Tạo một file Word giới thiệu 3 cuốn sách và một file Excel liệt kê tác giả"
+    _, schema, _ = build_action_request(
+        [{"role": "user", "content": words}], catalog=catalog, action_history=history
+    )
+    assert not _answers(schema)
+    # A short yes to an earlier offer is not the user's own request in this message.
+    _, schema, _ = build_action_request(
+        [{"role": "user", "content": "ừ, làm đi"}],
+        catalog=catalog,
+        action_history=history,
+    )
+    assert _answers(schema)
+    # A failed read is handled by the failure rule, not forced here.
+    failed = [{"tool": "web.search", "state": "failed", "code": "x"}]
+    _, schema, _ = build_action_request(
+        [{"role": "user", "content": words}], catalog=catalog, action_history=failed
+    )
+    assert _answers(schema)
