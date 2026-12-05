@@ -7191,3 +7191,33 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Cùng lệnh pytest: 13045 passed, 1 failed, 23 skipped, 1 xfailed (13 phút 39 giây).
   - Ca hỏng là `test_stack_image.py::test_signal_stops_ldd_and_removes_scratch[2-130]`: subprocess `audit_stack_image.sh` quá 10 giây khi máy đang tải nặng. Test và script không đổi kể từ `28b1612`; chạy riêng cả file ngay sau đó thì 51/51 pass.
   - `node --test tests/test_*.mjs`: 328/328.
+- **Vòng sửa tiếp theo (ADR-203 §21 mục 14–18):**
+  - **Ép tạo tệp sau khi đọc (`21fbc52`), đã revert ở `8f001bb`:**
+    - Commit này bỏ lựa chọn trả lời khi chỉ còn tool tạo tệp.
+    - Review đối kháng cho thấy nó ép tạo tệp cả với các câu có điều kiện ("nếu giá trên 80 triệu thì tạo file Excel"), câu hỏi ("có nên tạo file Excel không?"), câu hẹn sau, ca dương tính giả của `image.generate`, và sau `time.now`/`calc` khi chưa đọc dữ liệu nào.
+    - Giờ mô hình tự quyết như ADR-203 quy định; nếu thiếu tệp, `note_creation_unmade` báo trong câu trả lời.
+    - Sau khi revert, "sách hay" vẫn tạo đủ 2 tệp 4/4 lần.
+  - **Công thức `[@Cột]` (`524fd1c`, `ab7cbb7`, `3ef2e05`):**
+    - Nguyên nhân lần hỏng `formula_refused` ở lượt 6 bước: chạy planner thật trên CORE thì thấy nó viết `=ROUND([@Dân số]/[@Diện tích (km²)], 2)`. Công thức đúng nghĩa nhưng ngữ pháp không nhận.
+    - Host giờ đổi `[@Tiêu đề]` đứng một mình sang ô A1 cùng hàng, chỉ trong bảng đầu tiên của sheet, khi tên khớp đúng một ô tiêu đề. Sau đó công thức vẫn qua đủ kiểm tra, ở cả host lẫn sandbox.
+    - Bảo planner viết ô A1 thì nó chia ngược cột 6/6 lần, nên hướng dẫn planner giữ nguyên.
+  - **Hỏi lại khi công thức sai (`524fd1c`):**
+    - Plan bị `formula_refused` được hỏi lại một lần, trong cùng `PLAN_SECONDS`. Mỗi plan được hỏi tối đa 2 lần.
+    - Log chỉ ghi nhóm ký tự gây lỗi.
+    - Bản ghi chú dài làm mất dấu tiếng Việt (3/3 lần); bản ngắn giữ đủ dấu và chia đúng cột (4/4 lần).
+  - **Biểu đồ neo ở sheet khác (`8d48652`):** trước đây cả workbook hỏng với `plan_invalid`. Giờ biểu đồ được đặt ở vị trí mặc định trên sheet của nó.
+  - **Test flaky `test_stack_image` (`e5b289e`):** nới giới hạn chờ từ 10 s lên 30 s. Ldd giả ngủ 120 s nên test vẫn chứng minh được tín hiệu đã dừng nó.
+  - **Hai vòng review đối kháng (22 và 10 agent):** lần lượt xác nhận 7 và 1 lỗi; tất cả đã sửa.
+- **Live trên stack khởi động lại tại `8d48652`:**
+  - Lượt 6 bước tạo đủ 3 tệp 4/4 lần.
+  - "Sách hay" tạo đủ Word và Excel 4/4 lần.
+  - Workbook hai biểu đồ, biểu đồ phân tán và câu fallback (chỉ tạo Word) đều đúng.
+  - Không có plan nào bị từ chối.
+- **Chất lượng mô hình, không sửa được ở host:**
+  - Planner đôi khi viết tiếng Việt không dấu dù không có ghi chú nào.
+  - "Sách hay" ghi sai tác giả.
+  - Cột nguồn chép các kết quả tìm kiếm không liên quan.
+- **Kiểm thử phần mềm tại `3ef2e05`:**
+  - Cùng lệnh pytest: 13111 passed, 1 failed, 23 skipped, 1 xfailed (13 phút 40 giây).
+  - Ca hỏng là test luồng stream vẫn chờ đúng 1 lời gọi CORE. Assertion đã cập nhật ở `2e2c6bc` cho lần hỏi lại; sau đó file pass 5/5. Chưa chạy lại toàn bộ suite.
+  - `node --test tests/test_*.mjs`: 328/328.
