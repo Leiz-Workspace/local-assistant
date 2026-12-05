@@ -32,6 +32,7 @@ ERROR_CODES = frozenset(
         "web_fetch_redirect_limit",
         "web_fetch_html_invalid",
         "web_fetch_text_limit",
+        "web_fetch_text_empty",
         "web_fetch_canonical_invalid",
         "web_fetch_response_invalid",
         "web_fetch_internal",
@@ -254,6 +255,9 @@ def representation(headers, max_bytes=DEFAULT_BODY_BYTES):
         raise WebFetchError("web_fetch_media_unsupported")
     charsets = []
     for field in fields[1:]:
+        # RFC 9110 allows empty parameters, as in a trailing "charset=utf-8;".
+        if not field.strip():
+            continue
         key, separator, value = field.strip().partition("=")
         if not separator:
             raise WebFetchError("web_fetch_encoding_unsupported")

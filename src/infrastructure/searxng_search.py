@@ -24,7 +24,8 @@ PRIMARY_ENGINE = "brave"
 FALLBACK_ENGINE = "bing"
 ENGINES = (PRIMARY_ENGINE, FALLBACK_ENGINE)
 # Outcomes of the Brave request that send the query on to Bing. A timeout does not: the
-# fallback would double the wait; HTTP and response errors come from the instance itself.
+# fallback would double the wait; HTTP and response errors come from the instance itself,
+# except a page whose every row was refused, which has no usable hit (rows_refused).
 FALLBACK_CODES = frozenset({"searxng_upstream_unavailable", "searxng_no_hits"})
 # SearXNG may return its own /go redirect wrapper; the wrapper is not an evidence URL.
 # The adapter accepts only direct HTTPS result URLs, so the instance must enable engines
@@ -53,6 +54,7 @@ class SearxNGError(Exception):
             code = "searxng_transport"
         super().__init__(code)
         self.code = code
+        self.rows_refused = False
 
 
 def decode_response(raw, query, engine=PRIMARY_ENGINE):
@@ -118,7 +120,9 @@ def decode_response(raw, query, engine=PRIMARY_ENGINE):
         if not hits and failures:
             raise SearxNGError("searxng_upstream_unavailable")
         if not hits and skipped:
-            raise SearxNGError("searxng_response_invalid")
+            error = SearxNGError("searxng_response_invalid")
+            error.rows_refused = True
+            raise error
         selected = tuple(hits[:5])
         logger.info(
             "search_searxng_window received=%d selected=%d omitted=%d upstream_failures=%d",
@@ -160,6 +164,7 @@ class SearxNGSearchAdapter:
             raise SearxNGError("searxng_options_invalid")
         logger.info("search_searxng_started")
         primary = None
+        refused = False
         try:
             primary = await self._request(query, PRIMARY_ENGINE)
             if primary.hits:
@@ -167,9 +172,10 @@ class SearxNGSearchAdapter:
                 return primary
             reason = "searxng_no_hits"
         except SearxNGError as error:
-            if error.code not in FALLBACK_CODES:
+            refused = error.rows_refused
+            if error.code not in FALLBACK_CODES and not refused:
                 raise
-            reason = error.code
+            reason = "searxng_rows_refused" if refused else error.code
         # Audit: the finite reason only, never the query or upstream text.
         logger.info(
             "search_searxng_fallback engine=%s reason=%s", FALLBACK_ENGINE, reason
@@ -177,10 +183,16 @@ class SearxNGSearchAdapter:
         try:
             result = await self._request(query, FALLBACK_ENGINE)
         except SearxNGError:
+            # Brave's every row was refused: that stays the outcome when Bing fails too.
+            if refused:
+                raise SearxNGError("searxng_response_invalid") from None
             # Brave answered with no hit: that stays the truthful outcome when Bing fails.
             if primary is None:
                 raise
             result = primary
+        # Brave's refused rows are not "no sources": an empty Bing page keeps the refusal.
+        if refused and not result.hits:
+            raise SearxNGError("searxng_response_invalid")
         logger.info("search_searxng_completed count=%d", len(result.hits))
         return result
 

@@ -124,6 +124,7 @@ export const ERRORS = {
   web_fetch_header_limit: "Phản hồi của trang có phần đầu quá lớn.",
   web_fetch_body_limit: "Trang quá lớn để đọc.",
   web_fetch_text_limit: "Trang có quá nhiều chữ để đọc.",
+  web_fetch_text_empty: "Trang không có nội dung chữ để đọc.",
   web_fetch_encoding_unsupported: "Trang dùng bảng mã không hỗ trợ.",
   web_fetch_media_unsupported: "Chỉ đọc được trang HTML hoặc văn bản.",
   web_fetch_html_invalid: "Không phân tích được HTML của trang.",

@@ -31,12 +31,16 @@ OMITTED = frozenset(
         "embed",
         "svg",
         "canvas",
-        "form",
         "nav",
         "header",
         "footer",
     }
 )
+# An article or main header holds the page headline, not site chrome.
+CONTENT_SECTIONS = frozenset({"article", "main"})
+# Controls are removed only inside a <form>; ASP.NET WebForms and SharePoint wrap the
+# whole page in one <form>, so the form's own text is kept. Outside a form they stay text.
+FORM_CONTROLS = frozenset({"input", "select", "textarea", "button", "option"})
 
 
 class DenyExternalResources(etree.Resolver):
@@ -52,7 +56,7 @@ def bounded_text(value, maximum, *, clip=False):
     """Return normalized text within its encoded budget; refuse overflow unless clip asks for a marked word-boundary prefix."""
     text = " ".join(value.split())
     if not text:
-        raise WebFetchError("web_fetch_text_limit")
+        raise WebFetchError("web_fetch_text_empty")
     if len(text.encode("utf-8")) <= maximum:
         return text
     if not clip:
@@ -162,12 +166,32 @@ def extract_static(raw, media, encoding, final_url):
                 raise WebFetchError("web_fetch_encoding_unsupported")
         canonical = canonical_claim(root, final_url)
         titles = root.xpath("//head/title")
-        title = bounded_text(" ".join(titles[0].itertext()), 1024) if titles else None
+        title_text = " ".join(" ".join(titles[0].itertext()).split()) if titles else ""
+        # An empty title is absent metadata; a title over its budget is still refused.
+        title = bounded_text(title_text, 1024) if title_text else None
         for node in reversed(list(root.iter())):
             if not isinstance(node.tag, str):
                 continue
+            tag = node.tag.lower()
             if (
-                node.tag.lower() in OMITTED
+                (
+                    tag in OMITTED
+                    and not (
+                        tag == "header"
+                        and any(
+                            isinstance(ancestor.tag, str)
+                            and ancestor.tag.lower() in CONTENT_SECTIONS
+                            for ancestor in node.iterancestors()
+                        )
+                    )
+                )
+                or (
+                    tag in FORM_CONTROLS
+                    and any(
+                        isinstance(ancestor.tag, str) and ancestor.tag.lower() == "form"
+                        for ancestor in node.iterancestors()
+                    )
+                )
                 or "hidden" in node.attrib
                 or node.get("aria-hidden", "").lower() == "true"
             ):
