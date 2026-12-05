@@ -7247,7 +7247,8 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Live trên core stack:**
   - "Món phở" giờ tìm rồi đọc trang trước khi viết.
   - Biểu đồ phân tán 3/3 (trước 0/5). Hai biểu đồ, CSV số âm, lượt 6 bước và câu tiếng Anh đều đúng, không tìm kiếm thừa.
-  - "Sách hay" luôn tìm. Trong 6 lần có quy tắc, 2 lần ghi "không rõ"/"cần kiểm tra" cho mọi tác giả thiếu nguồn. 4 lần vẫn còn ít nhất một tác giả sai hoặc rác (ví dụ một cuốn ghép với Nguyễn Huy Tưởng). Kết quả Yandex cho truy vấn này dao động và hay là trang bán hàng/báo.
+  - "Sách hay" luôn tìm. Trong 7 lần có quy tắc (lần cuối trên mã cuối), 2 lần ghi "không rõ"/"cần kiểm tra" cho mọi tác giả thiếu nguồn. 5 lần vẫn còn ít nhất một tác giả sai hoặc rác (ví dụ một cuốn ghép với Nguyễn Huy Tưởng, "Ngô Gia Văn Hiến"). Kết quả Yandex cho truy vấn này dao động và hay là trang bán hàng/báo. Mục tiêu "tệp chỉ chứa dữ kiện có nguồn" mới đạt một phần với truy vấn này.
+  - Commit: `8cfaa16`, `c1adf6d`, `ff730f3`, `fde0367`; repo server `93ee74f`.
 - **Chất lượng mô hình, không sửa được ở host:**
   - Planner đôi khi ghép tên sách tìm được với tác giả từ trí nhớ.
   - Một workbook 6 bước chia diện tích cho dân số ở sheet phụ.

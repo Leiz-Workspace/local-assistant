@@ -761,9 +761,10 @@ The owner reported wrong book authors in a "sách hay" file and asked that facts
 **Live, core stack.**
 - **Adapter.** "Việt Nam sử lược tác giả" returned pages naming Trần Trọng Kim. News front pages that shared only "Việt Nam" were dropped.
 - **"Món phở".** The file is now written after `web.search` and `web.fetch`, where before it came from memory.
-- **"Sách hay".** It searched in all 6 runs with the rule, and *Việt Sử Yếu* – Hoàng Cao Khải and *Đại Việt sử ký toàn thư* – Ngô Sĩ Liên came out right whenever they appeared.
+- **"Sách hay".** It searched in all 7 runs with the rule, the last one on the final code. *Việt Sử Yếu* – Hoàng Cao Khải and *Đại Việt sử ký toàn thư* – Ngô Sĩ Liên came out right whenever they appeared.
   - 2 runs marked every author the sources lacked as "không rõ" or "cần kiểm tra".
-  - 4 runs still had at least one wrong or junk author: a book paired with Nguyễn Huy Tưởng, "Ngô Gia Văn An", or a blog name taken as the author.
+  - 5 runs still had at least one wrong or junk author: a book paired with Nguyễn Huy Tưởng, "Ngô Gia Văn An/Hiến", or a blog name taken as the author.
+  - The goal that a file holds only sourced facts is therefore only partly met for this query.
   - Yandex rows for that query vary between identical calls and are often shop or news pages.
 - **Other cases.** Scatter, two charts, negative CSV, the six-step turn and the English answer behaved correctly. None of them searched without need.
 
@@ -774,4 +775,7 @@ The owner reported wrong book authors in a "sách hay" file and asked that facts
 
 Verification: `tests/test_search_relevance.py`, `tests/test_searxng_search.py`, `tests/test_searxng_deployment.py`, `tests/test_create_after_failed_read.py`, `tests/test_empty_search_registry.py`, `tests/test_sourced_facts_rule.py`, `tests/test_chart_absolute_reference.py` and `benchmarks/tests/test_tpe2_production_runner.py`.
 
-Rollback: revert the commits of this round in the application, then revert the SearXNG settings commit in the server repository and recreate the SearXNG container. Item 2's catalog retry and item 3's rule are independent.
+Rollback:
+- Revert `8cfaa16` (engines and gate), `c1adf6d` (empty search and rule) and `ff730f3` (chart references) in the application.
+- Revert `93ee74f` in the server repository and recreate the SearXNG container.
+- Item 2's catalog retry and item 3's rule are independent.
