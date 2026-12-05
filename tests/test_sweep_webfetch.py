@@ -1,10 +1,10 @@
-"""Regression tests for static web text extraction, Content-Type parameters and the Bing fallback."""
+"""Regression tests for static web text extraction, Content-Type parameters and the Mojeek fallback."""
 
 import logging
 from urllib.parse import parse_qs
 
 import pytest
-from test_searxng_search import bing_body, body, fixture_adapter
+from test_searxng_search import fallback_body, body, fixture_adapter
 from test_web_fetch_service import FixtureHTTP, page
 
 from src.application.services.web_fetch_policy import (
@@ -223,70 +223,70 @@ def engines_asked(requests):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["plain_http", "empty_snippet"])
-async def test_brave_page_of_only_refused_rows_falls_back_to_bing(kind, caplog):
+async def test_yandex_page_of_only_refused_rows_falls_back_to_mojeek(kind, caplog):
     caplog.set_level(logging.INFO)
     adapter, requests, _ = fixture_adapter(
-        payload=refused_rows(kind), fallback=bing_body()
+        payload=refused_rows(kind), fallback=fallback_body()
     )
     result = await adapter.search(query="atlas", max_results=5)
     assert [hit.url for hit in result.hits] == [
         f"https://example.net/{index}" for index in range(3)
     ]
-    assert engines_asked(requests) == ["brave", "bing"]
+    assert engines_asked(requests) == ["yandex", "mojeek"]
     assert all(stream.closed for stream in adapter.streams)
-    assert "search_searxng_fallback engine=bing reason=searxng_rows_refused" in (
+    assert "search_searxng_fallback engine=mojeek reason=searxng_rows_refused" in (
         caplog.text
     )
     assert "atlas" not in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_refused_brave_rows_stay_invalid_when_bing_is_unavailable():
+async def test_refused_yandex_rows_stay_invalid_when_mojeek_is_unavailable():
     adapter, requests, _ = fixture_adapter(payload=refused_rows("plain_http"))
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
-    assert engines_asked(requests) == ["brave", "bing"]
+    assert engines_asked(requests) == ["yandex", "mojeek"]
 
 
 @pytest.mark.asyncio
 async def test_refused_rows_from_both_engines_stay_invalid():
     adapter, requests, _ = fixture_adapter(
         payload=refused_rows("plain_http"),
-        fallback=refused_rows("empty_snippet", bing_body(2)),
+        fallback=refused_rows("empty_snippet", fallback_body(2)),
     )
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
-    assert engines_asked(requests) == ["brave", "bing"]
+    assert engines_asked(requests) == ["yandex", "mojeek"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["plain_http", "empty_snippet"])
-async def test_refused_brave_rows_stay_invalid_when_bing_has_no_hit(kind):
-    """Brave found rows the adapter refused: that is not "no sources"."""
+async def test_refused_yandex_rows_stay_invalid_when_mojeek_has_no_hit(kind):
+    """Yandex found rows the adapter refused: that is not "no sources"."""
     adapter, requests, _ = fixture_adapter(
-        payload=refused_rows(kind), fallback=bing_body(0)
+        payload=refused_rows(kind), fallback=fallback_body(0)
     )
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
-    assert engines_asked(requests) == ["brave", "bing"]
+    assert engines_asked(requests) == ["yandex", "mojeek"]
     assert all(stream.closed for stream in adapter.streams)
 
 
 @pytest.mark.asyncio
-async def test_empty_brave_page_with_empty_bing_page_still_reports_no_hits():
+async def test_empty_yandex_page_with_empty_mojeek_page_still_reports_no_hits():
     """Without refused rows an empty answer from both engines stays a truthful 0-hit result."""
-    adapter, requests, _ = fixture_adapter(payload=body(0), fallback=bing_body(0))
+    adapter, requests, _ = fixture_adapter(payload=body(0), fallback=fallback_body(0))
     result = await adapter.search(query="atlas", max_results=5)
     assert result.hits == ()
-    assert engines_asked(requests) == ["brave", "bing"]
+    assert engines_asked(requests) == ["yandex", "mojeek"]
 
 
 @pytest.mark.asyncio
-async def test_malformed_brave_response_does_not_fall_back():
-    """A response that is wrong as a whole comes from the instance, not from Brave's rows."""
+async def test_malformed_yandex_response_does_not_fall_back():
+    """A response that is wrong as a whole comes from the instance, not from Yandex's rows."""
     payload = body(2)
     payload["query"] = "other"
-    adapter, requests, _ = fixture_adapter(payload=payload, fallback=bing_body())
+    adapter, requests, _ = fixture_adapter(payload=payload, fallback=fallback_body())
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
-    assert engines_asked(requests) == ["brave"]
+    assert engines_asked(requests) == ["yandex"]

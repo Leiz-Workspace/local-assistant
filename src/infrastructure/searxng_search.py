@@ -1,4 +1,4 @@
-"""Query the owned fixed-loopback SearXNG instance: Brave first, Bing only when Brave fails."""
+"""Query the owned fixed-loopback SearXNG instance: Yandex first, Mojeek only when Yandex fails."""
 
 import asyncio
 import json
@@ -11,19 +11,22 @@ from src.application.services.search_pipeline import (
     SearchPipelineError,
     bounded_text,
     unique_pairs,
+    relevant_hit,
     validate_batch,
     validate_query,
 )
 
 logger = logging.getLogger(__name__)
 ENDPOINT = "http://127.0.0.1:8889/search"
-# Brave answers first. The owner enabled Bing as the fallback on 2026-12-05 after Brave kept
-# answering "too many requests" (ADR-083 named Bing as the next candidate); Bing is asked
-# only when Brave is unavailable or returns no usable hit, never merged into Brave's rows.
-PRIMARY_ENGINE = "brave"
-FALLBACK_ENGINE = "bing"
+# Owner choice 2026-12-05 ("Yandex trước, Mojeek dự phòng"): on six Vietnamese and English
+# queries from this host Yandex gave 48/60 hits sharing the query's topic words, Mojeek
+# 38/60 and Bing 11/60. Brave returned only host-less /go/v1 links (searxng#6987) or "too many
+# requests", and DuckDuckGo, Google, Qwant and Startpage refused this host. Mojeek is asked
+# only when Yandex is unavailable or returns no usable relevant hit, never merged into its rows.
+PRIMARY_ENGINE = "yandex"
+FALLBACK_ENGINE = "mojeek"
 ENGINES = (PRIMARY_ENGINE, FALLBACK_ENGINE)
-# Outcomes of the Brave request that send the query on to Bing. A timeout does not: the
+# Outcomes of the Yandex request that send the query on to Mojeek. A timeout does not: the
 # fallback would double the wait; HTTP and response errors come from the instance itself,
 # except a page whose every row was refused, which has no usable hit (rows_refused).
 FALLBACK_CODES = frozenset({"searxng_upstream_unavailable", "searxng_no_hits"})
@@ -85,7 +88,7 @@ def decode_response(raw, query, engine=PRIMARY_ENGINE):
                 or not bounded_text(failure[1], 256)
             ):
                 raise ValueError()
-        hits, skipped = [], 0
+        hits, skipped, unrelated = [], 0, 0
         for row in rows:
             if (
                 type(row) is not dict
@@ -114,12 +117,19 @@ def decode_response(raw, query, engine=PRIMARY_ENGINE):
             except (KeyError, TypeError, ValueError, SearchPipelineError):
                 skipped += 1
                 continue
+            if not relevant_hit(query, hit.title, hit.snippet, hit.url):
+                unrelated += 1
+                continue
             hits.append(hit)
         if skipped:
             logger.info("search_searxng_invalid_rows_skipped count=%d", skipped)
+        if unrelated:
+            # Audit: counts only, never the query or the hit text.
+            logger.info("search_searxng_unrelated_rows_skipped count=%d", unrelated)
         if not hits and failures:
             raise SearxNGError("searxng_upstream_unavailable")
-        if not hits and skipped:
+        # Off-topic valid rows make an empty batch, not a refused one (review 2026-12-05).
+        if not hits and skipped and not unrelated:
             error = SearxNGError("searxng_response_invalid")
             error.rows_refused = True
             raise error
@@ -153,7 +163,7 @@ class SearxNGSearchAdapter:
         logger.info("search_searxng_constructed reviewed=%s", self._instance_reviewed)
 
     async def search(self, *, query, max_results):
-        """Ask Brave, then Bing once when Brave is unavailable or has no usable hit."""
+        """Ask Yandex, then Mojeek once when Yandex is unavailable or has no usable relevant hit."""
         if not self._instance_reviewed:
             raise SearxNGError("searxng_instance_unreviewed")
         try:
@@ -183,14 +193,16 @@ class SearxNGSearchAdapter:
         try:
             result = await self._request(query, FALLBACK_ENGINE)
         except SearxNGError:
-            # Brave's every row was refused: that stays the outcome when Bing fails too.
+            # The primary engine's every row was refused: that stays the outcome when the
+            # fallback fails too.
             if refused:
                 raise SearxNGError("searxng_response_invalid") from None
-            # Brave answered with no hit: that stays the truthful outcome when Bing fails.
+            # The primary engine answered with no hit: that stays the truthful outcome when
+            # the fallback fails.
             if primary is None:
                 raise
             result = primary
-        # Brave's refused rows are not "no sources": an empty Bing page keeps the refusal.
+        # Refused primary rows are not "no sources": an empty fallback page keeps the refusal.
         if refused and not result.hits:
             raise SearxNGError("searxng_response_invalid")
         logger.info("search_searxng_completed count=%d", len(result.hits))

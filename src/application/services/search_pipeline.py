@@ -68,6 +68,106 @@ def validate_query(query):
         raise SearchPipelineError("search_query_invalid")
 
 
+# Function words that say nothing about a page's topic (Vietnamese and English).
+QUERY_STOPWORDS = frozenset(
+    "và của về là có cho những các một được với trong này đó hay nào gì thì "
+    "the of and a an to in for is are on with how what which who by from".split()
+)
+
+
+# Scripts written without spaces between words (kana, CJK ideographs, Thai, Lao, Myanmar,
+# Khmer): a run of them is split into overlapping character pairs. Hangul is written with
+# spaces, so a Korean word is a word (review 2026-12-05).
+UNSPACED_RUN = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff"
+    "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+"
+)
+# Grammatical characters that end a pair run, so question filler such as 请问 or 什么 and
+# Japanese particles do not count as topic pairs.
+UNSPACED_FILLER = re.compile(
+    "[的了吗呢么吧啊和与及或在是请问哪什怎个のはがをにでとへもやか]"
+)
+HANGUL = re.compile("[\uac00-\ud7af]")
+
+
+def normalized(text):
+    """Return NFKC casefolded text: full-width letters and half-width kana match their forms."""
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def unspaced_terms(text):
+    """Return the character pairs of the unspaced-script runs of a normalized text.
+
+    A one-character piece counts only when its run gives no pair, so a character cut out
+    of a word by a filler (現 from 現在) is not a topic term next to real pairs.
+    """
+    terms = set()
+    for run in UNSPACED_RUN.findall(text):
+        parts = [part for part in UNSPACED_FILLER.split(run) if part]
+        pairs = {part[i : i + 2] for part in parts for i in range(len(part) - 1)}
+        terms |= pairs or set(parts)
+    return terms
+
+
+def spaced_terms(text):
+    """Return the words of a normalized text outside unspaced runs, minus stopwords.
+
+    A word keeps its combining marks (Devanagari vowel signs, for example).
+    """
+    text = UNSPACED_RUN.sub(" ", text)
+    words = "".join(
+        character
+        if character.isalnum() or unicodedata.category(character).startswith("M")
+        else " "
+        for character in text
+    ).split()
+    return {word for word in words if len(word) > 1 and word not in QUERY_STOPWORDS}
+
+
+def query_terms(text):
+    """Return the distinct topic terms of a text: words, and pairs of unspaced script."""
+    text = normalized(text)
+    return spaced_terms(text) | unspaced_terms(text)
+
+
+def word_found(word, text, words):
+    """Say whether a query word occurs in a hit: as a word, or for Korean inside a word.
+
+    A Korean word carries attached particles (역사를), so one of its character pairs
+    occurring in the hit text is enough.
+    """
+    if word in words:
+        return True
+    if HANGUL.search(word):
+        pairs = {word[i : i + 2] for i in range(len(word) - 1)} or {word}
+        return any(pair in text for pair in pairs)
+    return False
+
+
+def relevant_hit(query, title, snippet, url):
+    """Say whether a search hit shares enough topic words with the query.
+
+    Live 2026-12-05: the Bing engine answered "3 cuốn sách hay về lịch sử Việt Nam" with the
+    Wikipedia page of the number 3 and a calculator site, and those became cited sources. A
+    hit must share at least half of the query's spaced words (rounded up); on live Yandex
+    rows this drops news front pages that only share "Việt Nam". Character pairs of an
+    unspaced script overlap, so a third of them (at least one) must occur in the hit text.
+    A query with no topic term keeps every hit. It is a lexical floor, not a relevance
+    judgment.
+    """
+    query = normalized(query)
+    words, pairs = spaced_terms(query), unspaced_terms(query)
+    if not words and not pairs:
+        return True
+    text = normalized(" ".join((title, snippet, url)))
+    hit_words = spaced_terms(text)
+    shared = sum(word_found(word, text, hit_words) for word in words)
+    found = sum(pair in text for pair in pairs)
+    return shared >= (len(words) + 1) // 2 and found >= (
+        max(1, len(pairs) // 3) if pairs else 0
+    )
+
+
 def validate_batch(batch, provider_id):
     """Validate complete immutable evidence without truncating, fetching or normalizing URLs."""
     if (
