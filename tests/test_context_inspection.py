@@ -43,9 +43,11 @@ HEAD_CELLS = (
     "variant/review_contract",
 )
 # Request-log digests recorded with the unchanged prepare() on base f30a49f.
+# The two "/one" cells were re-pinned when client system messages were folded into the
+# single host system message.
 HEAD_REQUESTS = {
-    "evidence-first/history_priority/source-reader/one": "b053642407ec0a03c94638cbf33a12e864b8be9f9d3587162a99f964d6704048",
-    "recent-turns/history_priority/none/one": "dc183abeb5c0584a7f84c72740d969a7949253cb71ed72b08759850d12111171",
+    "evidence-first/history_priority/source-reader/one": "e8963c16e403f2fa7bfa2752a0ecdb66ef8d219297adaed3c75018fc907fe18e",
+    "recent-turns/history_priority/none/one": "35c8cc79741a9f8cf2238b21c5f19d9ab2e7e36848d358e1d53eed241b35473b",
     "strict/duplicate/source-reader/none": "31afbbd3cb9024b8c308225291880b48541922b918ff85212930625c11ece850",
     "variant/twelve_pairs": "208414612b7489742a94fe82891e3318d63e778b3c6becc0b22eaefbac761049",
     "variant/review_contract": "ffe464e785b9c2fd146ff65a7a1623777b891d37c5f74b011e4fdac30a72b9b9",

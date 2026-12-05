@@ -14,6 +14,7 @@ from apps.api.runtime.presets import (
 from src.application.ports.inference import InferenceFailure
 from src.application.services.context_composer import (
     ANSWER_LANGUAGE_RULE,
+    CLIENT_SYSTEM_HEADER,
     POLICY,
     evidence_block,
 )
@@ -262,24 +263,27 @@ async def _inspect(
     if report.get("skill_sha256") != (skill.raw_sha256 if skill is not None else None):
         raise _Mismatch("skill_sha256")
     system = fitted[0]["content"]
-    skill_block = SKILL_HEADER + skill.instructions if skill is not None else ""
-    if (
-        fitted[0]["role"] != "system"
-        or not system.startswith(POLICY)
-        or not system.endswith(skill_block)
-        or len(system) < len(POLICY) + len(skill_block)
-    ):
-        raise _Mismatch("system_segments")
-    contract = system[len(POLICY) : len(system) - len(skill_block)]
-    if not _contract_matches(contract, output_contract):
-        raise _Mismatch("output_contract")
-    system_row = {"role": "system", "content": system}
+    # The composer folds client system messages into the one host system message, after
+    # every host-owned part, so they are a suffix of fitted[0] and never separate rows.
     client_indices = [
         index for index, row in enumerate(messages) if row["role"] == "system"
     ]
-    clients = [messages[index] for index in client_indices]
-    if fitted[1 : 1 + len(clients)] != clients:
+    clients = [messages[index]["content"] for index in client_indices]
+    client_block = CLIENT_SYSTEM_HEADER + "\n\n".join(clients) if clients else ""
+    if fitted[0]["role"] != "system" or not system.endswith(client_block):
         raise _Mismatch("client_system")
+    host = system[: len(system) - len(client_block)]
+    skill_block = SKILL_HEADER + skill.instructions if skill is not None else ""
+    if (
+        not host.startswith(POLICY)
+        or not host.endswith(skill_block)
+        or len(host) < len(POLICY) + len(skill_block)
+    ):
+        raise _Mismatch("system_segments")
+    contract = host[len(POLICY) : len(host) - len(skill_block)]
+    if not _contract_matches(contract, output_contract):
+        raise _Mismatch("output_contract")
+    system_row = {"role": "system", "content": system}
 
     task = messages[-1]
     history = [
@@ -298,12 +302,12 @@ async def _inspect(
         """Return the original messages of the given pairs in conversation order."""
         return [messages[index] for turn in selected_turns for index in turn]
 
-    original = [system_row] + messages
+    original = [system_row] + [messages[index] for index in history] + [task]
     selected = select_whole_turns(original, SELECTION_MESSAGES)
     window = turns[-WINDOW_PAIRS:]
-    if selected != [system_row] + clients + flatten(window) + [task]:
+    if selected != [system_row] + flatten(window) + [task]:
         raise _Mismatch("selection")
-    middle = fitted[1 + len(clients) : -1]
+    middle = fitted[1:-1]
     retained = len(middle) // 2
     if len(middle) % 2 or retained > len(window):
         raise _Mismatch("retained_pairs")
@@ -355,10 +359,8 @@ async def _inspect(
         if counter.failed:
             raise
         raise _Mismatch("history_fit_" + error.code) from None
-    fitted_pairs = (len(history_fit) - 2 - len(clients)) // 2
-    if history_fit[1 + len(clients) : -1] != flatten(
-        turns[len(turns) - fitted_pairs :]
-    ):
+    fitted_pairs = (len(history_fit) - 2) // 2
+    if history_fit[1:-1] != flatten(turns[len(turns) - fitted_pairs :]):
         raise _Mismatch("history_fit")
     if retained > fitted_pairs:
         raise _Mismatch("retained_pairs")
@@ -392,7 +394,7 @@ async def _inspect(
     )
     for name, text, end in (
         ("output_contract", contract, len(POLICY) + len(contract)),
-        ("skill", skill_block, len(system)),
+        ("skill", skill_block, len(host)),
     ):
         if text:
             prefix = {"role": "system", "content": system[:end]}
@@ -400,11 +402,12 @@ async def _inspect(
         else:
             layers.append({"layer": name, "tokens": 0})
     for position, message in enumerate(client_indices):
+        text = host + CLIENT_SYSTEM_HEADER + "\n\n".join(clients[: position + 1])
         await add_layer(
-            [system_row] + clients[: position + 1] + [task_row],
+            [{"role": "system", "content": text}, task_row],
             {"layer": "client_system", "message": message},
         )
-    base = [system_row] + clients
+    base = [system_row]
     base_tokens = previous
     kept = []
     for number in range(len(turns) - retained, len(turns)):

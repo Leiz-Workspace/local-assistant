@@ -32,7 +32,13 @@ from tests.test_agent_create_tools import (
 def test_a_rejected_read_step_never_unlocks_creation(tool):
     catalog = entries()
     rejected = names(next_catalog(catalog, [{"tool": tool, "state": "rejected"}]))
-    assert not set(rejected) & set(CREATE_TOOLS)
+    # Nothing ran, so the step offers the first step's catalog again and nothing beyond it
+    # (sweep 2026-12-05: it used to narrow to the tool's follow-ups, dropping the creation
+    # tools step 0 had already offered).
+    assert rejected == names(next_catalog(catalog, []))
+    reads = [item for item in catalog if item["effect"] == "R"]
+    after = names(next_catalog(reads, [{"tool": tool, "state": "rejected"}]))
+    assert not set(after) & set(CREATE_TOOLS)
     failed = names(next_catalog(catalog, [{"tool": tool, "state": "failed"}]))
     assert set(CREATE_TOOLS) <= set(failed)
 

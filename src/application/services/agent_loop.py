@@ -424,6 +424,21 @@ def source_step(action_history):
     return None
 
 
+# Read steps whose completed result holds source data a file can be made from. calc and
+# time.now bring none: after them a failed search still leaves the figures unknown.
+DATA_READS: frozenset[str] = CREATE_AFTER - {"calc", "time.now"}
+
+
+def data_read(action_history):
+    """True when a read step of this turn completed with source data (DATA_READS)."""
+    return any(
+        isinstance(item, Mapping)
+        and item.get("state") == "completed"
+        and item.get("tool") in DATA_READS
+        for item in action_history
+    )
+
+
 def page_key(target):
     """Key one exact fetch address so the owner-text forms of one page share it.
 
@@ -535,28 +550,119 @@ def latest_owner_urls(messages):
 # Wording that offers file kinds as alternatives or a fallback ("Excel hoặc CSV", "a CSV, or
 # an Excel file if you prefer", "nếu không được thì tạo CSV"). creation_intent then returns
 # both kinds, but the user wants one file (round 13 review), so no second file is offered.
-# A false match only falls back to the one-file turn measured before round 13.
+# A connective counts only between two file kinds: a bare "hay" (= good: "sách hay"),
+# "rather" or "if it" elsewhere in a two-file request is not an alternative, and a false
+# match would drop the second file and its UNMADE_NOTE (sweep 2026-12-05).
+ALTERNATIVE_KIND = (
+    r"(?<!\w)(?:word|docx|excel|xlsx|bảng tính|spreadsheet|workbook|markdown|md|csv|"
+    r"hình ảnh|ảnh|image|picture)(?!\w)"
+)
+# Unambiguous connectives (see strong_alternative).
+STRONG_OR = (
+    r"hoặc|nếu không được thì|nếu không|không được thì|không thì|thay vì|thay cho|or|"
+    r"either|otherwise|instead of|instead|alternatively|fallback|fall back|whichever|"
+    r"if not|if you can't|if you cannot"
+)
+# Connectives that are also ordinary words ("hay" = good, "rather detailed"): only filler
+# words may stand between them and the kinds ("Excel hay là CSV", "Excel rather than CSV").
+WEAK_OR = r"hay|tùy|tuỳ|rather|prefer|preferably|if it|if this|if that"
+# Said after both kinds: "Excel, CSV cũng được", "Excel or CSV, whichever".
+AFTER_OR = (
+    r"cũng được|tùy bạn|tuỳ bạn|whichever|either way|if you prefer|is fine|also fine"
+)
+# Each repeat is one character or one whole word, so a run of spaces matches one way only.
+ALTERNATIVE_FILLER = (
+    r"(?:[\s,;()]|(?<!\w)(?:file|tệp|một|1|cái|bản|dạng|định dạng|format|a|an|the|one|"
+    r"ra|sang|thành|là|than|tạo|làm|xuất|create|make|export)(?!\w))*"
+)
 ALTERNATIVE_FILES = re.compile(
-    r"(?<!\w)(?:hoặc|hay|nếu không|không được thì|thay vì|thay cho|tùy|tuỳ|cũng được|"
-    r"or|either|otherwise|instead|alternatively|prefer|preferably|fallback|fall back|"
-    r"whichever|rather|if not|if that|if it|if this|if you can't|if you cannot)(?!\w)|"
+    rf"{ALTERNATIVE_KIND}{ALTERNATIVE_FILLER}(?<!\w)(?:{WEAK_OR})(?!\w)"
+    rf"{ALTERNATIVE_FILLER}{ALTERNATIVE_KIND}|"
+    rf"{ALTERNATIVE_KIND}{ALTERNATIVE_FILLER}{ALTERNATIVE_KIND}{ALTERNATIVE_FILLER}"
+    rf"(?<!\w)(?:{AFTER_OR})(?!\w)|"
     r"(?<!\w)(?:word|docx|excel|xlsx|csv|markdown|md|ảnh|image)\s*/\s*"
     r"(?:word|docx|excel|xlsx|csv|markdown|md|ảnh|image)(?!\w)",
     re.IGNORECASE,
 )
+ALTERNATIVE_KIND_WORD = re.compile(ALTERNATIVE_KIND, re.IGNORECASE)
+STRONG_CONNECTIVE = re.compile(rf"(?<!\w)(?:{STRONG_OR})(?!\w)", re.IGNORECASE)
+# Words that join two separate requests ("file Word 5 hoặc 6 trang và file Excel").
+ALTERNATIVE_JOINER = re.compile(
+    r"(?<!\w)(?:và|and|với|cùng|kèm|plus)(?!\w)|&", re.IGNORECASE
+)
+# The words a strong connective may have before the kind it offers ("or, if that's hard,
+# a CSV file"), never across the end of a sentence.
+ALTERNATIVE_AFTER_WORDS = 6
+ALTERNATIVE_SENTENCE_END = re.compile(r"[.;:!?]")
+WHITESPACE_RUN = re.compile(r"\s+")
+
+
+def strong_alternative(text):
+    """True when a strong connective stands between two file kinds.
+
+    The kind before it may be any distance back, across punctuation ("dạng Excel. Nếu không
+    được thì CSV"), and the kind after it at most six words on, in the same sentence. No
+    joining word ("và", "and") may stand on either side, and a connective between two
+    numbers ("5 hoặc 6 cuốn") is a range, not an alternative. One linear pass, no regex
+    backtracking over long gaps.
+    """
+    events = sorted(
+        [
+            (match.start(), match.end(), "kind")
+            for match in ALTERNATIVE_KIND_WORD.finditer(text)
+        ]
+        + [
+            (match.start(), match.end(), "or")
+            for match in STRONG_CONNECTIVE.finditer(text)
+        ]
+        + [
+            (match.start(), match.end(), "and")
+            for match in ALTERNATIVE_JOINER.finditer(text)
+        ]
+    )
+    kind_open = False
+    pending = None
+    for start, end, sort in events:
+        if sort == "kind":
+            if pending is not None:
+                gap = text[pending:start]
+                if (
+                    ALTERNATIVE_SENTENCE_END.search(gap) is None
+                    and len(gap.split()) <= ALTERNATIVE_AFTER_WORDS
+                ):
+                    return True
+            kind_open, pending = True, None
+        elif sort == "and":
+            kind_open, pending = False, None
+        elif kind_open and not (
+            text[max(0, start - 16) : start].rstrip()[-1:].isdigit()
+            and text[end : end + 16].lstrip()[:1].isdigit()
+        ):
+            pending = end
+    return False
 
 
 def alternative_files(messages):
     """True when the owner's latest message offers file kinds as alternatives or a fallback."""
     text = unicodedata.normalize("NFC", latest_user_text(messages)).casefold()
-    return bool(ALTERNATIVE_FILES.search(URL_TOKEN.sub(" ", text)))
+    # One space per run keeps both checks short on long blank stretches.
+    text = WHITESPACE_RUN.sub(" ", URL_TOKEN.sub(" ", text))
+    return strong_alternative(text) or bool(ALTERNATIVE_FILES.search(text))
 
 
 def unread_owner_urls(owner_urls, action_history):
-    """Return the page keys of owner URLs that no web.fetch step has tried yet."""
+    """Return the page keys of owner URLs that no executed web.fetch step has tried yet.
+
+    A rejected fetch never ran: provenance is exact, so a refused variant of a typed URL
+    ("https://b.vn/p/") must not count the typed page as tried.
+    """
     tried = set()
     for item in action_history:
-        if not isinstance(item, Mapping) or item.get("tool") != "web.fetch":
+        if (
+            not isinstance(item, Mapping)
+            or item.get("tool") != "web.fetch"
+            or item.get("state") not in EXECUTED
+        ):
             continue
         args = item.get("args")
         target = fetch_target(args.get("url")) if isinstance(args, Mapping) else None
@@ -566,7 +672,7 @@ def unread_owner_urls(owner_urls, action_history):
 
 
 def unread_typed(owner_urls, action_history, limit=3):
-    """The typed form of each owner page no web.fetch step has tried, sorted, at most limit."""
+    """The typed form of each owner page no executed fetch has tried, sorted, at most limit."""
     keys = unread_owner_urls(owner_urls, action_history)
     pages: dict[str, list[str]] = {}
     for url in owner_urls:
@@ -673,21 +779,24 @@ def next_catalog(
             for position, item in enumerate(action_history)
             if item.get("state") in EXECUTED
         ]
-        if executed:
-            # The catalog the rejected step was chosen from, minus what it spent (a second
-            # failure of a read tool), so a refused URL or repeat cannot take away the
-            # creation tools a completed or failed read had kept (round 13 audit).
-            before = {
-                item["name"]
-                for item in next_catalog(
-                    catalog,
-                    action_history[: executed[-1] + 1],
-                    calc_after_reads,
-                    owner_urls,
-                    more_files,
-                )
-            }
-            return tuple(item for item in remaining if item["name"] in before)
+        if not executed:
+            # Nothing ran yet, so the rejected step was chosen from the first step's catalog:
+            # a refused first fetch keeps web.search and the requested creation tools.
+            return remaining
+        # The catalog the rejected step was chosen from, minus what it spent (a second
+        # failure of a read tool), so a refused URL or repeat cannot take away the
+        # creation tools a completed or failed read had kept (round 13 audit).
+        before = {
+            item["name"]
+            for item in next_catalog(
+                catalog,
+                action_history[: executed[-1] + 1],
+                calc_after_reads,
+                owner_urls,
+                more_files,
+            )
+        }
+        return tuple(item for item in remaining if item["name"] in before)
     tool = last.get("tool")
     if tool not in FOLLOW_UPS:
         return remaining
@@ -841,6 +950,45 @@ class AgentLoop:
             logger.warning("agent_approval_request_invalid tool=%s", tool)
             return "approval_unavailable", 503, None
         return "approval_required", 409, dict(host)
+
+    async def stop_for_approval(self, index, spec, args, observations, steps, on_event):
+        """Report a proposed call and end the run until the owner approves it."""
+        code, status, host = await self.request_approval(spec.name, args)
+        observation = ToolObservation(
+            str(index),
+            spec.name,
+            "rejected",
+            code,
+            "Approval is required before this action.",
+            approval=host,
+        )
+        observations.append(observation)
+        if on_event:
+            await on_event(
+                "tool_call",
+                {
+                    "index": index,
+                    "tool": spec.name,
+                    "effect": spec.effect,
+                    "approval": "needed",
+                },
+            )
+            await on_event("tool_result", observation)
+        # A proposal is a terminal user-visible decision, not a silent loop
+        # that burns all six steps repeating the same unapproved call. The error
+        # carries the executed steps plus this stopped one, so a caller can report
+        # what is pending (ADR-203 §16).
+        stopped = {
+            "index": index,
+            "tool": spec.name,
+            "state": "rejected",
+            "code": code,
+        }
+        if host is not None:
+            stopped["approval"] = dict(host)
+        error = AgentError(code, status)
+        error.steps = [*steps, stopped]
+        raise error
 
     def memory_fallback(self, offered, previous, index):
         """The host's memory.remember proposal when the model answered without one.
@@ -1013,42 +1161,9 @@ class AgentLoop:
                 raise AgentError("agent_unknown_tool")
             seen.add(canonical)
             if self.mode == "propose" or spec.effect in {"W", "X"}:
-                code, status, host = await self.request_approval(spec.name, action.args)
-                observation = ToolObservation(
-                    str(index),
-                    spec.name,
-                    "rejected",
-                    code,
-                    "Approval is required before this action.",
-                    approval=host,
+                await self.stop_for_approval(
+                    index, spec, action.args, observations, steps, on_event
                 )
-                observations.append(observation)
-                if on_event:
-                    await on_event(
-                        "tool_call",
-                        {
-                            "index": index,
-                            "tool": spec.name,
-                            "effect": spec.effect,
-                            "approval": "needed",
-                        },
-                    )
-                    await on_event("tool_result", observation)
-                # A proposal is a terminal user-visible decision, not a silent loop
-                # that burns all six steps repeating the same unapproved call. The error
-                # carries the executed steps plus this stopped one, so a caller can report
-                # what is pending (ADR-203 §16).
-                stopped = {
-                    "index": index,
-                    "tool": spec.name,
-                    "state": "rejected",
-                    "code": code,
-                }
-                if host is not None:
-                    stopped["approval"] = dict(host)
-                error = AgentError(code, status)
-                error.steps = [*steps, stopped]
-                raise error
             if forced is not None and index == 0 and action.tool != forced:
                 raise AgentError("agent_policy_denied")
             if spec.name == "web.fetch" and not fetch_url_trusted(
@@ -1106,12 +1221,15 @@ class AgentLoop:
                 )
             if spec.effect == "A" and hasattr(self.registry, "after_failed_read"):
                 # Tell a creation tool when the read it follows failed (ADR-203 §19 item 8),
-                # past a rejected retry and past an earlier creation step of the same turn.
+                # past a rejected retry and past an earlier creation step of the same turn,
+                # unless an earlier read of the turn completed: a failed fetch after a
+                # completed web.search still leaves the search figures as source data.
                 source = source_step(action_history)
                 self.registry.after_failed_read = bool(
                     source is not None
                     and source.get("state") == "failed"
                     and source.get("tool") in CREATE_AFTER
+                    and not data_read(action_history)
                 )
             focus = (
                 page_focus(
@@ -1186,4 +1304,31 @@ class AgentLoop:
                 await on_event("tool_result", observation)
                 for row in stored:
                     await on_event("artifact", {"call_id": str(index), "row": row})
+        if cancel is not None and cancel.is_set():
+            raise AgentError("agent_cancelled", 499)
+        if (
+            self.decision_only
+            and action_history
+            and action_history[-1].get("state") in EXECUTED
+            and any(item.get("state") == "completed" for item in action_history)
+        ):
+            # The last allowed step ran and the turn holds a completed result (three typed
+            # pages and three requested files fill six steps): no decision call is left, so
+            # the loop ends as "answer" and the caller writes the reply from these results.
+            # A loop that ends on a rejection or never completed a step stays exhausted.
+            # A request to remember still gets the host's proposal, as on every answer exit.
+            fallback = self.memory_fallback(
+                set(), {item["tool"] for item in action_history}, self.max_steps
+            )
+            if fallback is not None:
+                spec = self.registry.get(fallback.tool)
+                if spec is None:
+                    raise AgentError("agent_unknown_tool")
+                await self.stop_for_approval(
+                    self.max_steps, spec, fallback.args, observations, steps, on_event
+                )
+            logger.info("agent_budget_answer steps=%d", len(action_history))
+            note_unmade(observations, action_history, requested, alternatives)
+            note_unread(observations, action_history, owner_urls)
+            return AgentResult("", steps, observations, artifacts)
         raise AgentError("agent_budget_exhausted", 422)

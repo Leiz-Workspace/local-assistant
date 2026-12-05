@@ -176,10 +176,12 @@ def test_a_rejected_step_spends_a_read_tool_on_its_second_failure():
     assert "web.fetch" not in names(next_catalog(catalog_with(XLSX), history))
 
 
-def test_a_rejection_with_no_executed_step_keeps_the_narrow_catalog():
-    """Boundary: with nothing executed before it, a rejection still unlocks no creation."""
+def test_a_rejection_with_no_executed_step_keeps_the_first_catalog():
+    """Boundary: with nothing executed before it, a rejection offers the first step's
+    catalog again (sweep 2026-12-05: it used to narrow to ["web.fetch"], dropping the
+    web.search and creation tool step 0 had offered); no creation rule is shown."""
     history = [fetch("https://evil.example/x", "rejected", "fetch_url_untrusted")]
-    assert names(next_catalog(catalog_with(XLSX), history)) == ["web.fetch"]
+    assert names(next_catalog(catalog_with(XLSX), history)) == READ_TOOLS + [XLSX]
     assert not create_after_failure(catalog_with(XLSX), history)
     assert not create_after_reads([{"name": XLSX, "effect": "A"}], history)
 
