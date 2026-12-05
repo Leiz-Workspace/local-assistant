@@ -15,7 +15,7 @@ export const PANELS = {
   skills: ["Skills", "Skill được owner review theo đúng hash trước khi cài"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
   hooks: ["Hooks / Plugins", "Model, MCP, reasoning và các capability của máy chủ"],
-  approvals: ["Approvals", "Phê duyệt hành động ghi, memory và MCP"],
+  approvals: ["Phê duyệt", "Phê duyệt hành động ghi, memory và MCP"],
 };
 
 let ticket = 0;
@@ -114,8 +114,10 @@ async function approvalDetail(root, id) {
   target.hidden = false;
 }
 
-async function renderApprovalPanel(root) {
-  root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${await renderApprovals()}</div><p class="muted">Ghi đè, memory, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner.</p>`);
+async function renderApprovalPanel(root, current) {
+  const list = await renderApprovals();
+  if (!current()) return;
+  root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${list}</div><p class="muted">Ghi đè, memory, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner.</p>`);
 }
 
 async function renderContext(root, current) {
@@ -195,8 +197,9 @@ function runDetail(run) {
 }
 
 let runStatus = null;
-async function renderRuns(root) {
+async function renderRuns(root, current) {
   runStatus = await api("/status").catch(() => runStatus);
+  if (!current()) return;
   root.innerHTML = card("Tạo run", `<form data-form="run" class="stack">${workspaceField("run-workspace")}<label class="field"><span>Yêu cầu</span><textarea id="run-task" rows="3" placeholder="Ví dụ: Giải thích cấu trúc module apps/harness"></textarea></label><label class="field"><span>Preset</span><select id="run-preset">${PRESETS.map(([value, label]) => `<option value="${esc(value)}"${value === settings.preset ? " selected" : ""}>${esc(label)}</option>`).join("")}</select></label><div><button class="primary" type="submit">Chạy</button></div><p class="result" data-result="run" role="status"></p></form>`) + `<div data-host="runs"></div>`;
   root.querySelector("[data-form='run']").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -297,7 +300,7 @@ async function renderHooks(root, current) {
   root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model. Mỗi stack chạy một profile; đổi stack là thao tác thủ công.</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
     + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation, imageDetail)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail)}${capability("Lập kế hoạch bounded", planning.enabled === true, planningDetail)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
-    + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Chat hiện gọi model một lần, chưa gọi các dịch vụ này; cờ bật trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
+    + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Cờ bật các dịch vụ nằm trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
     + card("Hooks", `<ul class="statuses">${capability("Hooks", false, "cần approval flow")}</ul>`)
     + card("Plugins / MCP", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", status.mcp) })}${status.mcp?.enabled ? `<li class="muted">${esc(status.mcp.servers ?? 0)} server · ${esc(status.mcp.tools ?? 0)} tool</li>` : ""}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">MCP chỉ dùng server Python đã ghim SHA-256, offline và được host đăng ký; mô tả từ peer không được đưa vào policy.</p>`);
 }
