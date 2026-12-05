@@ -5,8 +5,6 @@ import contextlib
 import copy
 import json
 import logging
-import re
-import unicodedata
 from collections.abc import Mapping
 
 import httpx
@@ -27,7 +25,6 @@ from apps.api.runtime.presets import (
 from apps.api.services.llama_gateway import GatewayError, LlamaGateway
 from apps.harness.summarizer import GatewaySummarizer
 from src.application.services.agent_loop import (
-    ANSWER_VARIANT,
     CALC_AFTER,
     CREATE_AFTER,
     alternative_files,
@@ -37,11 +34,12 @@ from src.application.services.agent_loop import (
     latest_owner_urls,
     latest_user_text,
     page_key,
-    trailing_escape,
+    typed_form,
+    unread_typed,
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
-from src.application.services.fetch_provenance import URL_TOKEN, fetch_target
+from src.application.services.fetch_provenance import fetch_target
 from src.application.services.context_inspection import inspect_context
 from src.application.services.context_reduction import HistoryPolicy
 from src.application.services.context_reduction import (
@@ -400,13 +398,6 @@ CREATE_AFTER_FAILURE_URL_RULE = (
 )
 
 
-# The only answer the narrowed step after a typed-page fetch allows when the message may
-# refuse a page (refusal_cue). The model judges the wording; the declaration is fixed text,
-# and note_unread then tells the reply that the page was not read. Offered on every
-# narrowed step, CORE declined wanted pages too (live 2026-12-05: 4 of 5 plain two-URL
-# requests read one page), so it is offered only behind a cue.
-DECLINED_ANSWER = "The user said not to open the unread page."
-
 # Shown after a completed web.fetch while another URL the user's latest message names is
 # unread (round 13 audit: two typed URLs, one page read); the step's grammar then allows only
 # web.fetch on those URLs (fetch_only_schema).
@@ -418,15 +409,6 @@ UNREAD_URL_RULE = (
     "Tin nhắn của người dùng nêu nhiều trang và {urls} chưa được đọc: hành động tiếp theo "
     "là web.fetch đúng URL đó; trả lời hay tạo tệp bây giờ sẽ bỏ sót trang người dùng yêu "
     "cầu."
-)
-# Appended when the message may refuse a page (refusal_cue): the fixed declaration is then
-# offered too.
-UNREAD_URL_DECLINE = (
-    " Only if the user's message says not to open that page (in any wording), answer with "
-    'exactly "'
-    + DECLINED_ANSWER
-    + '" instead. Chỉ khi người dùng bảo không mở trang đó '
-    '(nói theo bất kỳ cách nào) thì trả lời đúng "' + DECLINED_ANSWER + '".'
 )
 
 
@@ -468,43 +450,6 @@ UNREAD_URL_SOFT_RULE = (
 )
 
 
-# Any sign that the user may not want every typed page read, matched on the message with
-# its Vietnamese marks removed (unaccented chat is common) and typed URLs replaced by
-# "linktoken". Reviews of 82b7732 and 546c661 showed that no list catches every refusal
-# exactly, so this one is deliberately broad: a false cue only offers DECLINED_ANSWER (and
-# then note_unread keeps the reply honest), while a missed one forces a fetch the user may
-# have refused. Accepted residue: a refusal with none of these words ("B is a scam site").
-REFUSAL_CUE = re.compile(
-    r"(?<!\w)(?:"
-    # Vietnamese, unaccented after folding: "không" except as a closing question particle.
-    r"khong(?!\s*(?:[?.!]|$))|ko|hong|hok|chang|cha|dung (?:co |mo|doc|vao|xem|truy)|"
-    r"khoi|thoi|chi (?:can|doc|mo|xem|dung|lay|su dung)|la du|la duoc roi|tranh|"
-    r"bo qua|bo linktoken|bo di|tru|ngoai tru|loai|cam|"
-    # English.
-    r"not|no|never|without|instead|rather|avoid|skip|ignore|except|excluding|exclude|"
-    r"only|just (?:read|use|open|check|look)|leave|forget|refrain|stop|"
-    r"\w+n't|dont|cannot"
-    r")(?!\w)|[\u274c\u2716\u2717\u2718\U0001f6ab\u26d4]",
-    re.IGNORECASE,
-)
-
-
-def folded(text):
-    """Lowercase text without Vietnamese marks or extra spaces, URLs as one word."""
-    text = URL_TOKEN.sub(" linktoken ", unicodedata.normalize("NFC", text))
-    text = text.replace("đ", "d").replace("Đ", "D")
-    for mark in "\u2019\u2018\u02bc`\u00b4":
-        text = text.replace(mark, "'")
-    text = unicodedata.normalize("NFD", text)
-    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
-    return " ".join(text.split())
-
-
-def refusal_cue(messages):
-    """True when the latest message holds any wording that may refuse a typed page."""
-    return bool(REFUSAL_CUE.search(folded(latest_user_text(messages))))
-
-
 def typed_page_read(messages, action_history):
     """True when the last executed step completed a web.fetch of a page the user typed.
 
@@ -540,44 +485,6 @@ CREATE_NEXT_FILE_RULE = (
 )
 
 
-CLOSERS = {")": "(", "]": "[", "}": "{"}
-# Sentence punctuation and Markdown emphasis that may follow a typed URL ("**<URL>**").
-SENTENCE_END = frozenset(".,;:!?…'\"”’»›*)]}>")
-
-
-def trailing_char(form):
-    """The last character of a fetch address and how many characters spell it.
-
-    Fetch targets are percent-encoded, so a typed "”" or "…" ends the address as
-    "%E2%80%9D" or "%E2%80%A6" (review of 20a4dc9); it is decoded here.
-    """
-    last = trailing_escape(form)
-    return last if last is not None else (form[-1], 1)
-
-
-def typed_form(forms):
-    """The one address a typed URL most likely names among its trailing-punctuation forms.
-
-    Start from the longest form and drop trailing sentence punctuation the way link
-    detection does: a closing bracket stays when it closes a bracket opened inside the URL
-    ("…/Mercury_(planet)"), "." "," ")" without its pair and the like are cut. A slash,
-    hyphen, underscore, "#", "%" or "*" is part of the address and always stays (review of
-    7711b29: "…/3/" was offered as "…/3").
-    """
-    forms = set(forms)
-    form = max(forms, key=len)
-    while form:
-        last, size = trailing_char(form)
-        if last not in SENTENCE_END:
-            break
-        if last in CLOSERS and form.count(CLOSERS[last]) >= form.count(last):
-            break
-        if form[:-size] not in forms:
-            break
-        form = form[:-size]
-    return form
-
-
 def unread_urls(messages, action_history, limit=3):
     """One exact address per typed http(s) page of the latest message not fetched yet.
 
@@ -586,24 +493,17 @@ def unread_urls(messages, action_history, limit=3):
     grammar offered a broken address and one page could fill the limit.
     """
     history = [item for item in action_history if isinstance(item, Mapping)]
-    owner = latest_owner_urls(messages)
-    keys = unread_owner_urls(owner, history)
-    pages: dict[str, list[str]] = {}
-    for url in owner:
-        if page_key(url) in keys:
-            pages.setdefault(page_key(url), []).append(url)
-    return sorted(typed_form(forms) for forms in pages.values())[:limit]
+    return unread_typed(latest_owner_urls(messages), history, limit)
 
 
-def fetch_only_schema(schema, urls, declined=False):
+def fetch_only_schema(schema, urls):
     """Narrow an action grammar to web.fetch on one of the owner-typed unread ``urls``.
 
     Live 2026-12-05: with two typed URLs and the first page read, CORE answered from memory
     for the second page although UNREAD_URL_RULE asked for it. The step right after a
     completed web.fetch therefore reads the remaining typed pages first (at most MAX_FETCHES
     fetches per turn); the URLs are the owner's own typed addresses, and the fetch still
-    passes the provenance and address checks. With ``declined`` the only other choice is
-    DECLINED_ANSWER, for a page the user said not to open.
+    passes the provenance and address checks.
     """
     if not urls:
         return schema
@@ -628,13 +528,6 @@ def fetch_only_schema(schema, urls, declined=False):
             variant["properties"]["call"]["anyOf"] = [call]
             kept.append(variant)
     if kept:
-        if declined:
-            # The message may refuse a page: the fixed declaration stays possible.
-            answer = copy.deepcopy(ANSWER_VARIANT)
-            answer["properties"]["answer"]["properties"]["text"] = {
-                "const": DECLINED_ANSWER
-            }
-            kept.append(answer)
         action["anyOf"] = kept
     return schema
 
@@ -752,6 +645,85 @@ def decision_tokens(catalog):
     return CREATE_DECISION_TOKENS if names & CREATE_TOOL_NAMES else DECISION_TOKENS
 
 
+# Asked before the step after a typed-page fetch is narrowed to the other typed pages. Seven
+# review rounds showed that no word list separates a refusal ("B thì thôi", "dung mo B",
+# "only A") from an ordinary request with a negation ("không cần giải thích", "not just the
+# first one"); CORE answers this one question under a grammar instead, quoting the user's
+# words about the link before deciding. Measured with benchmarks/unread_check_eval.py on
+# the review corpus and an independent held-out corpus (ADR-203 §20).
+UNREAD_CHECK = (
+    "[Host check: unread link]\n"
+    "The user's message is between the markers. Link {read} has been read; {unread} has "
+    "not.\n"
+    'Decide whether the user wants {unread} left unopened. Answer "skip" when the user, '
+    "in any wording, language, spelling or abbreviation (with or without Vietnamese marks, "
+    "teen-code like ko/k/hk/hem/dc), says not to open, read, use, click or check it, to "
+    'skip, drop, ignore or leave it, that it can wait ("để sau", "để đó", "chưa '
+    'cần", "khỏi", "thôi", "bỏ", "kệ", "miễn"), or to read only {read} or '
+    '{read} instead of it. Unaccented examples of skip: "dung mo <link>", "<link> bo", '
+    '"<link> khoi", "cam <link>", "<link> hk can".\n'
+    'Answer "read" when the user wants it read, or the negation is about something '
+    'else: how to answer ("không cần giải thích", "don\'t forget to compare"), page '
+    'content ("gói nào không cần thẻ", "bỏ qua phí ship"), reading carefully or '
+    'fully ("đừng bỏ trang nào", "not just the first one"), or the user being unable '
+    'to open the links themselves ("mình không mở được").\n'
+    'First copy into "words" the user\'s own words about {unread}: the few words just '
+    'before and after it, verbatim, or "" if there are none. Then give the decision.\n'
+    "<<<\n{message}\n>>>"
+)
+UNREAD_CHECK_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["words", "decision"],
+    "properties": {
+        "words": {"type": "string", "maxLength": 160},
+        "decision": {"enum": ["read", "skip"]},
+    },
+}
+# The quoted words (at most 160 characters) and the decision fit well inside this cap.
+UNREAD_CHECK_TOKENS = 96
+
+
+def unread_check_needed(messages, catalog, action_history):
+    """True when this step would be narrowed to the unread typed pages."""
+    return bool(
+        unread_url_step(messages, catalog, action_history)
+        and typed_page_read(messages, action_history)
+    )
+
+
+def unread_check_request(messages, action_history):
+    """The one-message request asking CORE whether the user refused the unread pages."""
+    last = last_executed(action_history)
+    args = last.get("args") if last is not None else None
+    target = fetch_target(args.get("url")) if isinstance(args, Mapping) else None
+    forms = [
+        url
+        for url in latest_owner_urls(messages)
+        if target is not None and page_key(url) == page_key(target)
+    ]
+    read = typed_form(forms) if forms else target or ""
+    return [
+        {
+            "role": "user",
+            "content": UNREAD_CHECK.format(
+                read=read,
+                unread=", ".join(unread_urls(messages, action_history)),
+                message=latest_user_text(messages),
+            ),
+        }
+    ]
+
+
+def unread_decision(raw):
+    """True for "skip"; anything but a well-formed "read" also counts as a refusal."""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return True
+    return not (isinstance(value, dict) and value.get("decision") == "read")
+
+
 def build_action_request(
     messages,
     *,
@@ -762,6 +734,7 @@ def build_action_request(
     attachments=(),
     thought=False,
     recency=False,
+    refused=False,
 ):
     """Build the exact O2 action messages, grammar and evidence the product sends to CORE.
 
@@ -772,17 +745,16 @@ def build_action_request(
     because the composer fits blocks in list order, so large attachments can never push out
     the result of the call the model just made (``action_required_evidence`` names it).
     Without attachments the evidence keeps the measured order (oldest kept observation first).
+    ``refused`` is the unread-link check's answer (``unread_refused``): the user may not
+    want the unread typed page, so the step after a typed-page fetch is not narrowed.
     """
     # The grammar is built from the host-owned catalog offered for this step: one call
     # variant per tool with its host-declared argument schema, plus the answer variant.
     schema = build_action_schema(catalog, thought=thought)
     unread_step = unread_url_step(messages, catalog, action_history)
-    narrowed = unread_step and typed_page_read(messages, action_history)
-    may_decline = narrowed and refusal_cue(messages)
+    narrowed = unread_step and typed_page_read(messages, action_history) and not refused
     if narrowed:
-        schema = fetch_only_schema(
-            schema, unread_urls(messages, action_history), declined=may_decline
-        )
+        schema = fetch_only_schema(schema, unread_urls(messages, action_history))
     attachments = list(attachments)
     if len(attachments) > EVIDENCE_SLOTS:
         # The chat contract allows four attachments; anything more is refused, not cut.
@@ -836,8 +808,6 @@ def build_action_request(
         # Reading the other typed page comes before computing over the first one. The URLs
         # are the owner's own typed addresses, never text from a tool result.
         rule = UNREAD_URL_RULE if narrowed else UNREAD_URL_SOFT_RULE
-        if may_decline:
-            rule += UNREAD_URL_DECLINE
         blocks.append(
             rule.format(urls=", ".join(unread_urls(messages, action_history)))
         )
@@ -1130,6 +1100,11 @@ class ProductInference:
         """
         if attachments is None:
             attachments = options.get("evidence") or ()
+        refused = False
+        if unread_check_needed(messages, catalog, action_history):
+            refused = await self.unread_refused(
+                messages, action_history, now=options.get("now")
+            )
         content, schema, evidence = build_action_request(
             messages,
             catalog=catalog,
@@ -1139,6 +1114,7 @@ class ProductInference:
             attachments=attachments,
             thought=options.get("thought") is True,
             recency=options.get("recency") is True,
+            refused=refused,
         )
         # The action call always uses the bounded fast plan; do not forward the chat
         # completion preset or other generation options as duplicate keyword arguments.
@@ -1173,6 +1149,30 @@ class ProductInference:
                 **context,
             )
         return raw
+
+    async def unread_refused(self, messages, action_history, *, now=None):
+        """Ask CORE whether the user refused the unread typed pages (UNREAD_CHECK).
+
+        A failed or malformed check counts as a refusal: the step then keeps its free
+        grammar and the soft rule, and note_unread keeps the reply honest, so a page the
+        user refused is never forced because the check broke.
+        """
+        try:
+            raw, _ = await self.plan(
+                unread_check_request(messages, action_history),
+                schema=UNREAD_CHECK_SCHEMA,
+                now=now,
+                max_output_tokens=UNREAD_CHECK_TOKENS,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # Audit: the failure class only, never the message or URLs.
+            LOGGER.warning("agent_unread_check_failed error=%s", type(error).__name__)
+            return True
+        refused = unread_decision(raw)
+        LOGGER.info("agent_unread_check decision=%s", "skip" if refused else "read")
+        return refused
 
     async def plan(
         self,

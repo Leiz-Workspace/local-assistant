@@ -737,16 +737,15 @@ async def test_alternative_kinds_with_no_file_are_named_as_alternatives():
 
 @pytest.mark.asyncio
 async def test_a_declined_second_page_reaches_the_reply_as_unread():
-    """Review of 546c661: the model may decline a typed page with the fixed declaration;
-    the reply is then told the page was not read, never to quote it."""
-    from apps.harness.inference import DECLINED_ANSWER
+    """Review of 546c661: the model may leave a typed page unread; the reply is then told
+    the page was not read, never to quote it."""
     from src.application.services.agent_loop import UNREAD_NOTE
 
     _, registry, executed = registry_for(
         outcomes={"web.fetch": [SimpleNamespace(text="A 10")]}
     )
     inference = Scripted(
-        [call("web.fetch", {"url": "https://a.vn/p"}), answer(DECLINED_ANSWER)]
+        [call("web.fetch", {"url": "https://a.vn/p"}), answer("A là 10.")]
     )
     result = await AgentLoop(inference, registry, decision_only=True).run(
         user("Đọc https://a.vn/p, còn https://b.vn/p thì thôi")
