@@ -7223,4 +7223,35 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Kiểm thử phần mềm tại `41d3754` (HEAD cuối, code giống `2e2c6bc`):**
   - Cùng lệnh pytest: 13112 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây). 23 ca skip cần dịch vụ hoặc tài nguyên không có khi chạy offline; integration test không chạy.
   - `node --test tests/test_*.mjs`: 328/328.
+- **Hoãn D81 v4 (`54e89c4`, chủ dự án 2026-12-05):** chỉ làm khi D81 sắp được bật; ghi trong roadmap và ADR-177.
+- **Vòng 15: tìm kiếm có nguồn (ADR-203 §22, ADR-083 "engines replaced"):**
+  - **Nguyên nhân tác giả sách sai:** lượt tìm kiếm không có nguồn dùng được. Brave trả link bọc `http:///go/v1/` nên adapter từ chối; Bing trả trang không liên quan (trang số 3 trên Wikipedia, máy tính vay). Mô hình viết tác giả từ trí nhớ và cột nguồn chép link rác.
+  - **Đổi engine (chủ dự án chọn Yandex trước, Mojeek dự phòng):**
+    - Đo bằng container tạm, 6 truy vấn × 10 dòng: Yandex 48/60 dòng liên quan, Mojeek 38/60, Bing 11/60. DuckDuckGo đòi CAPTCHA; Google và Qwant từ chối; Startpage và Wikipedia không trả gì.
+    - Container tạm đã xoá. Chỉ khởi động lại `local-assistant-searxng`.
+  - **Cổng liên quan `relevant_hit`:**
+    - Bỏ dòng không trùng ít nhất một nửa số từ chủ đề của truy vấn. Dòng bị bỏ tính là không có kết quả, nên vẫn hỏi Mojeek.
+    - Chữ viết liền (Trung, Nhật, Thái…) so theo cặp ký tự.
+    - Log chỉ ghi số dòng bị bỏ.
+  - **Tìm kiếm rỗng = thiếu dữ liệu:**
+    - Planner nhận `UNSOURCED_NOTE`; bước quyết định nhận quy tắc "đọc thất bại".
+    - Được tìm lại một lần như sau lần đọc lỗi.
+  - **`SOURCED_FACTS_RULE`:**
+    - Ở bước đầu của yêu cầu tạo tệp có `web.search`: tệp cần dữ kiện cụ thể thì tìm trước, chỉ dùng dữ kiện tìm được kèm URL. Nguồn khác trí nhớ thì theo nguồn; không có nguồn thì ghi "cần kiểm tra".
+    - Tệp từ dữ liệu người dùng, kế hoạch hay mẫu thì không tìm.
+    - Benchmark TPE-2 ghi digest của quy tắc. Bốn ca C cần dữ kiện công khai được phép tìm trước. Các tầng tạo tệp không còn so sánh được với r11 cho tới lần chạy mới.
+  - **Biểu đồ có `$`:**
+    - Planner viết `Dữ Liệu!$B$2:$B$6` khiến cả workbook bị từ chối, 5/5 lần, kể cả ở HEAD cũ, nên lỗi có từ trước. Nguyên nhân kích hoạt là khối ngày giờ trong prompt live.
+    - Host giờ bỏ dấu `$` hợp lệ; dạng lạ vẫn bị từ chối.
+  - **Ba vòng review đối kháng (13, 15, 9 agent):** xác nhận 7, 6 và 4 lỗi; tất cả đã sửa và có test hồi quy.
+- **Live trên core stack:**
+  - "Món phở" giờ tìm rồi đọc trang trước khi viết.
+  - Biểu đồ phân tán 3/3 (trước 0/5). Hai biểu đồ, CSV số âm, lượt 6 bước và câu tiếng Anh đều đúng, không tìm kiếm thừa.
+  - "Sách hay" luôn tìm. Trong 6 lần có quy tắc, 2 lần ghi "không rõ"/"cần kiểm tra" cho mọi tác giả thiếu nguồn. 4 lần vẫn còn ít nhất một tác giả sai hoặc rác (ví dụ một cuốn ghép với Nguyễn Huy Tưởng). Kết quả Yandex cho truy vấn này dao động và hay là trang bán hàng/báo.
+- **Chất lượng mô hình, không sửa được ở host:**
+  - Planner đôi khi ghép tên sách tìm được với tác giả từ trí nhớ.
+  - Một workbook 6 bước chia diện tích cho dân số ở sheet phụ.
+  - Mojeek cho tiếng Việt chủ yếu là spam.
+- **Kiểm thử phần mềm (mã cuối của vòng 15):**
+  - Cùng lệnh pytest: 13165 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây).
   - `node --test tests/test_*.mjs`: 328/328.

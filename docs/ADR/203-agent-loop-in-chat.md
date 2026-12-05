@@ -734,3 +734,44 @@ A multi-agent sweep of the Aevra app (agent loop, harness routes, office creatio
 Verification: the `tests/test_sweep_*.py` and `tests/test_sweep_*.mjs` files cover items 1–8, and `tests/test_creation_intent_joined.py`, `tests/test_sweep_agentloop.py` and `tests/test_document_tools.py` cover items 9–12; `tests/test_plan_truncated_retry.py` covers item 13; `tests/test_sweep_routes.py`, `tests/test_cli_assets_tools.py` and `tests/test_chat_tool_image.py` cover the admission bound of item 3. The existing assertions changed only where they encoded the old behaviour: `tests/test_agent_round13.py` and `tests/test_create_after_failed_read.py` (item 1), the client-system digests in `tests/test_context_baseline_golden.py` and `tests/test_context_inspection.py`, `tests/test_host_clock.py` (item 2), `tests/test_office_create.py` (item 4), `tests/test_static_web_text.py` (item 5) and `tests/test_document_tools.py` (item 11). Full suite at `172360f`: `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` gave 13045 passed, 1 failed, 23 skipped and 1 xfailed in 13 min 39 s. The skips need services or assets absent offline, and integration tests were not run. The one failure was `tests/test_stack_image.py::test_signal_stops_ldd_and_removes_scratch[2-130]`, where its `audit_stack_image.sh` subprocess passed its 10 s timeout under load. That test and the script are unchanged since `28b1612`, and the file passed 51 of 51 on its own right after. At `28b1612` the suite gave 13041 passed. `node --test tests/test_*.mjs` gave 328/328. Items 14–18 are covered by `tests/test_sweep_agentloop.py` (item 14), `tests/test_structured_row_references.py` (item 15, including two real sandbox builds), `tests/test_plan_formula_retry.py` (item 16), `tests/test_office_plan_contract.py` and `tests/test_sweep_office_create.py` (item 17), and `tests/test_stack_image.py` (item 18). Two adversarial reviews (22 and 10 agents) checked items 14–17. The first review confirmed 7 defects: the three forced-create cases of item 14, three wrong rewrites of item 15 and the `plan_bytes` log. The second confirmed one, the units-row case of item 15. All are fixed, and two cases the second review set aside as older are fixed as well (the range colon and the repeated header name). Full suite at `3ef2e05` with the same command: 13111 passed, 1 failed, 23 skipped, 1 xfailed, in 13 min 40 s. The failure was `tests/test_harness_document_tools.py::test_refused_plan_ends_the_turn_without_an_answer_or_artifact`: it still expected one CORE call, and the refused plan is now asked for once more. Its assertion was updated in `2e2c6bc`. Full suite at `41d3754` (the code of `2e2c6bc`): 13112 passed, 23 skipped, 1 xfailed, no failures, in 13 min 15 s. `node --test tests/test_*.mjs` gave 328/328.
 
 Rollback: revert the commit of the item. Items are independent, except that item 2's composer fold and its `context_inspection` change must be reverted together, and item 10 relies on item 3 of §20 (`more_files`). Items 15 and 16 share `524fd1c`, so revert `3ef2e05`, `ab7cbb7`, `2e2c6bc` and `524fd1c` together.
+
+## 22. Amendment 2026-12-05 (round 15): sourced facts and the search engines
+
+The owner reported wrong book authors in a "sách hay" file and asked that facts come from retrieved sources, compared with what the model knows. The search behind that file had returned no usable source: Brave rows carried wrapper links the adapter refuses, and Bing returned unrelated pages. The model then wrote the authors from memory and cited the unrelated pages.
+
+1. **Engines and relevance gate.** SearXNG now asks Yandex first and Mojeek as the fallback (owner choice; panel and limits in ADR-083, "engines replaced"). `search_pipeline.relevant_hit` drops a row that shares fewer than half of the query's topic words, and dropped rows count as no hit, so the fallback is asked. Unspaced scripts are compared by character pairs.
+2. **An empty search is missing data.** A `web.search` that reports an empty sources list is marked `empty` in the turn's history. `empty_search` and `no_source_data` make it count like a failed read:
+   - the create tool gets `UNSOURCED_NOTE`;
+   - the decision gets `CREATE_AFTER_FAILURE_RULE` and never `CREATE_AFTER_READS_RULE`;
+   - `data_read` stays false;
+   - `next_catalog` offers one more search, as after a failed read.
+
+   A result with no sources list at all (`urls=None`) reports no count and is never marked empty.
+3. **`SOURCED_FACTS_RULE`.** It is added to the first decision step of a creation request that offers `web.search` and a document tool, unless the user typed a page or attached a file. If the file needs specific facts the user did not give (books and authors, people, dates, figures, prices, quotes), the model must search first and build the file only from what it found, with source URLs. Where a source disagrees with memory, the source wins and the file says so; an unsourced fact is marked "cần kiểm tra". A named site is read with `web.fetch`. Facts an earlier search or fetch of the conversation returned may be reused. A file built only from the user's own data, or of general advice, a plan or a template, needs no search. The TPE-2 request identity now records the rule's digest. Four C prompts that need public facts (Ba Bể lake, phone prices) also complete with a search first. The creation strata are not comparable with r11 until a new run.
+4. **Absolute markers in chart references.** Live, the planner wrote a scatter chart as `Dữ Liệu!$B$2:$B$6` with the anchor `Dữ Liệu!$D$1`. `plain_cell` refused the whole workbook, 5 of 5 runs, also at the previous HEAD, so the bug predates this round. The trigger was the date block in the live planner prompt. `relative_reference` drops well-formed `$` markers, and any other form is still refused.
+
+**Reviews.** Three adversarial rounds ran (13, 15 and 9 agents). They confirmed 7, 6 and 4 defects, all fixed with regression tests:
+- an empty search had lost the failed-read retry;
+- the rule fired with attachments and for typed bare hosts;
+- the rule was skipped after a model-written URL, so that exemption was removed;
+- the TPE-2 fixtures and scoring did not match the new behaviour;
+- the gate mishandled CJK, NFKC forms, Thai and Korean text, filler characters and underscore URLs;
+- a page of off-topic rows was reported as refused.
+
+**Live, core stack.**
+- **Adapter.** "Việt Nam sử lược tác giả" returned pages naming Trần Trọng Kim. News front pages that shared only "Việt Nam" were dropped.
+- **"Món phở".** The file is now written after `web.search` and `web.fetch`, where before it came from memory.
+- **"Sách hay".** It searched in all 6 runs with the rule, and *Việt Sử Yếu* – Hoàng Cao Khải and *Đại Việt sử ký toàn thư* – Ngô Sĩ Liên came out right whenever they appeared.
+  - 2 runs marked every author the sources lacked as "không rõ" or "cần kiểm tra".
+  - 4 runs still had at least one wrong or junk author: a book paired with Nguyễn Huy Tưởng, "Ngô Gia Văn An", or a blog name taken as the author.
+  - Yandex rows for that query vary between identical calls and are often shop or news pages.
+- **Other cases.** Scatter, two charts, negative CSV, the six-step turn and the English answer behaved correctly. None of them searched without need.
+
+**Model quality, not host-fixable:**
+- The planner still sometimes pairs a found title with a remembered author.
+- One six-step workbook divided area by population in a helper sheet (`=ROUND(B2/C2, 2)`).
+- Mojeek rows for Vietnamese queries are mostly spam.
+
+Verification: `tests/test_search_relevance.py`, `tests/test_searxng_search.py`, `tests/test_searxng_deployment.py`, `tests/test_create_after_failed_read.py`, `tests/test_empty_search_registry.py`, `tests/test_sourced_facts_rule.py`, `tests/test_chart_absolute_reference.py` and `benchmarks/tests/test_tpe2_production_runner.py`.
+
+Rollback: revert the commits of this round in the application, then revert the SearXNG settings commit in the server repository and recreate the SearXNG container. Item 2's catalog retry and item 3's rule are independent.
