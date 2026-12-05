@@ -14,8 +14,16 @@ from apps.harness.inference import (
     CREATE_AFTER_FAILURE_RULE,
     build_action_request,
     create_after_failure,
+    create_after_reads,
 )
-from src.application.services.agent_loop import CREATE_AFTER, AgentLoop, next_catalog
+from src.application.services.agent_loop import (
+    CREATE_AFTER,
+    AgentLoop,
+    data_read,
+    empty_search,
+    next_catalog,
+    no_source_data,
+)
 from src.application.services.tool_registry import CREATE_TOOLS, UNSOURCED_NOTE
 from tests.test_agent_create_tools import (
     ReadyTools,
@@ -99,6 +107,12 @@ async def run(first_state):
                 error = RuntimeError("down")
                 error.code = "web_search_provider_unavailable"
                 raise error
+            if first_state == "empty":
+                return SimpleNamespace(text="Không có kết quả.", urls=())
+            if first_state == "found":
+                return SimpleNamespace(
+                    text="[S1] https://example.org giá", urls=("https://example.org",)
+                )
             return SimpleNamespace(text="[S1] https://example.org giá")
         return await original(name, args)
 
@@ -137,3 +151,55 @@ async def test_an_image_after_a_failed_read_gets_no_figure_note():
     registry.after_failed_read = True
     await registry.execute("image.generate", {"prompt": "Phố cổ Hội An về đêm"})
     assert UNSOURCED_NOTE not in tools.calls[0][1].argument
+
+
+@pytest.mark.asyncio
+async def test_an_empty_search_counts_as_missing_data():
+    """Live 2026-12-05: with unrelated hits dropped, an empty search brought no source data;
+    the file must say the data could not be retrieved instead of filling it from memory."""
+    tools, inference, result = await run("empty")
+    assert tools.calls[0][1].argument.endswith(UNSOURCED_NOTE)
+    assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
+    assert set(CREATE_TOOLS) <= set(inference.catalogs[1])
+
+
+@pytest.mark.asyncio
+async def test_a_search_with_hits_gets_no_note():
+    tools, _, _ = await run("found")
+    assert UNSOURCED_NOTE not in tools.calls[0][1].argument
+
+
+def test_the_rules_treat_an_empty_search_as_no_data():
+    catalog = entries()
+    empty = [{"tool": "web.search", "state": "completed", "empty": True}]
+    assert create_after_failure(next_catalog(catalog, empty), empty)
+    content, _, _ = build_action_request(
+        [{"role": "user", "content": "Làm bảng tính Excel so sánh giá"}],
+        catalog=next_catalog(catalog, empty),
+        action_history=empty,
+    )
+    assert CREATE_AFTER_FAILURE_RULE in content[-1]["content"]
+    only_create = [item for item in catalog if item["name"] in CREATE_TOOLS]
+    assert only_create and not create_after_reads(only_create, empty)
+    assert create_after_reads(
+        only_create, [{"tool": "web.search", "state": "completed"}]
+    )
+    assert not data_read(empty)
+    assert no_source_data(empty[0]) and empty_search(empty[0])
+    found = [{"tool": "web.search", "state": "completed"}]
+    assert data_read(found) and not no_source_data(found[0])
+    # Only web.search is ever marked empty; the flag on another tool means nothing.
+    assert not empty_search({"tool": "web.fetch", "state": "completed", "empty": True})
+
+
+def test_an_empty_search_keeps_one_retry_like_a_failed_read():
+    """Review 2026-12-05: after an empty search the model may search once more."""
+    catalog = entries()
+    empty = {"tool": "web.search", "state": "completed", "empty": True}
+    assert "web.search" in names(next_catalog(catalog, [empty]))
+    assert "web.search" not in names(next_catalog(catalog, [empty, dict(empty)]))
+    failed = {"tool": "web.search", "state": "failed", "code": "x"}
+    assert "web.search" not in names(next_catalog(catalog, [failed, empty]))
+    found = {"tool": "web.search", "state": "completed"}
+    assert "web.search" not in names(next_catalog(catalog, [found]))
+    assert "web.search" not in names(next_catalog(catalog, [empty, found]))

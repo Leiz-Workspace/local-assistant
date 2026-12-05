@@ -32,10 +32,12 @@ from src.application.services.agent_loop import (
     alternative_files,
     build_action_schema,
     data_read,
+    empty_search,
     is_answer_prefix,
     last_executed,
     latest_owner_urls,
     latest_user_text,
+    no_source_data,
     page_key,
     typed_form,
     unread_typed,
@@ -273,6 +275,8 @@ CREATE_TOOL_NAMES = frozenset(
         "image.generate",
     }
 )
+# The creation tools that write a document; an image carries no sourced facts.
+DOCUMENT_CREATE_TOOLS = CREATE_TOOL_NAMES - {"image.generate"}
 
 # Sent only when the step catalog offers a creation tool (agent creation flags on).
 CREATE_ACTION_POLICY = (
@@ -656,12 +660,8 @@ def create_after_failure(catalog, action_history):
     if last is None:
         return False
     offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
-    return (
-        bool(offered & CREATE_TOOL_NAMES)
-        and isinstance(last, Mapping)
-        and last.get("state") == "failed"
-        and last.get("tool") in CREATE_AFTER
-    )
+    # A search that found no relevant hit brought no data either (agent_loop.empty_search).
+    return bool(offered & CREATE_TOOL_NAMES) and no_source_data(last)
 
 
 # Shown when the reads are done and only creation tools remain (ADR-203 §19 item 10). Live
@@ -679,6 +679,51 @@ CREATE_AFTER_READS_RULE = (
 )
 
 
+# Shown on the first step of a creation request that offers web.search and no typed page.
+# Live 2026-12-05: "Tạo một file Word giới thiệu 3 cuốn sách hay về lịch sử Việt Nam và một
+# file Excel liệt kê tên sách và tác giả" and "tóm tắt lịch sử món phở" went straight to the
+# create tool, and the files carried book authors and dates from the model's memory, some of
+# them wrong. The owner asked that facts come from retrieved sources, compared with what the
+# model knows; a file built only from the user's own data or general advice needs no search.
+SOURCED_FACTS_RULE = (
+    "[Host: facts need a source]\n"
+    "If the file needs specific facts the user did not give (names of books, people or "
+    "places and who wrote or did what, dates, figures, prices, statistics, quotes), call "
+    "web.search first, then build the file only from facts found there, with their source "
+    "URLs; where a found fact disagrees with what you remember, follow the source and say "
+    "so, and mark a fact no source gave as 'cần kiểm tra'. If the user's message names a "
+    "site or page, even without http:// (for example giavang.org), read it with web.fetch "
+    "instead of searching. Facts that an earlier web.search or web.fetch of this "
+    "conversation returned may be reused with their URL. A file built only from the user's "
+    "own data, or of general advice, a plan or a template, needs no search. "
+    "Nếu tệp cần dữ kiện cụ thể mà người dùng chưa đưa (tên sách, người, địa danh và ai "
+    "viết/làm gì, ngày tháng, số liệu, giá, thống kê, trích dẫn) thì gọi web.search trước, "
+    "rồi chỉ dùng dữ kiện tìm được kèm URL nguồn; dữ kiện nguồn khác trí nhớ thì theo nguồn "
+    "và nói rõ, dữ kiện không có nguồn thì ghi 'cần kiểm tra'. Tin nhắn nêu một trang (kể cả "
+    "không có http://, ví dụ giavang.org) thì đọc trang đó bằng web.fetch, không tìm kiếm. "
+    "Dữ kiện mà web.search hay web.fetch trước đó trong cuộc trò chuyện đã trả về thì được "
+    "dùng lại kèm URL. "
+    "Tệp chỉ từ dữ liệu người dùng đưa, lời khuyên chung, kế hoạch hay mẫu thì không cần tìm."
+)
+
+
+def sourced_facts_step(messages, catalog, action_history, attachments=()):
+    """True on the first step of a creation request that offers web.search.
+
+    Not when the user typed a page or attached a file (its content is the source). A URL in
+    an earlier assistant turn is model-written text, never proof of a source (review
+    2026-12-05), so the rule itself says when earlier retrieved facts may be reused.
+    """
+    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    return (
+        "web.search" in offered
+        and bool(offered & DOCUMENT_CREATE_TOOLS)
+        and last_executed(action_history) is None
+        and not list(attachments)
+        and not unread_url_offered(messages, catalog, action_history)
+    )
+
+
 def create_after_reads(catalog, action_history):
     """True when a read step just completed and every tool still offered creates a file.
 
@@ -693,6 +738,7 @@ def create_after_reads(catalog, action_history):
         and isinstance(last, Mapping)
         and last.get("state") == "completed"
         and last.get("tool") in CREATE_AFTER
+        and not empty_search(last)
     )
 
 
@@ -931,6 +977,8 @@ def build_action_request(
     blocks.append(CREATE_ACTION_POLICY if creating else ACTION_POLICY)
     if recency:
         blocks.append(RECENCY_RULE)
+    if sourced_facts_step(messages, catalog, action_history, attachments):
+        blocks.append(SOURCED_FACTS_RULE)
     if (
         creating
         and last_executed(action_history) is None

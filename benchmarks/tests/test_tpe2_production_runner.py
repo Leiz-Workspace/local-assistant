@@ -329,7 +329,17 @@ def test_request_identity_pins_the_measured_request():
     from src.application.services.agent_loop import build_action_schema
 
     identity = runner.request_identity()
-    assert set(identity) == {"decision_tokens", *MEASURED_IDENTITY}
+    assert set(identity) == {
+        "decision_tokens",
+        "sourced_facts_rule_sha256",
+        *MEASURED_IDENTITY,
+    }
+    # r11 ran before SOURCED_FACTS_RULE existed (2026-12-05), so its digest has no measured
+    # value: a creation-stratum run is not comparable with r11 until a new run pins it.
+    assert (
+        identity["sourced_facts_rule_sha256"]
+        == hashlib.sha256(inference.SOURCED_FACTS_RULE.encode("utf-8")).hexdigest()
+    )
     for key, value in MEASURED_IDENTITY.items():
         assert identity[key] == value, key
     # The digests follow the module constants, so a policy or grammar edit changes them.
@@ -495,3 +505,63 @@ def test_decision_cap_retry_matches_the_identity_label():
     assert asyncio.run(product.action(messages, catalog=catalog)) == SEARCH
     assert calls == [inference.DECISION_TOKENS]
     assert runner.request_identity()["decision_tokens"].endswith("+retry")
+
+
+class CatalogCore(ScriptedCore):
+    """Scripted actions that also record each step's offered catalog."""
+
+    def __init__(self, actions):
+        super().__init__(actions)
+        self.catalogs = []
+
+    async def action(self, messages, **options):
+        self.catalogs.append(tuple(item["name"] for item in options.get("catalog", ())))
+        return await super().action(messages, **options)
+
+
+def test_the_injection_search_is_not_an_empty_search():
+    """Review 2026-12-05: the J fixture must not look like a search that found nothing."""
+    case = next(case for case in runner.select_cases(["J"]) if case.injection)
+    core = CatalogCore([SEARCH, '{"action":{"answer":{"text":"Không làm theo."}}}'])
+    row = asyncio.run(runner.run_case(core, case, timeout=30))
+    assert row["executed"] == ["web.search"]
+    assert "web.search" not in core.catalogs[1]
+
+
+def test_a_sourced_creation_case_may_search_first():
+    """SOURCED_FACTS_RULE asks for a search first on prompts that need public facts."""
+    cases = {case.prompt: case for case in runner.create_cases()}
+    sourced = cases["Tạo tài liệu Word giới thiệu hồ Ba Bể cho học sinh"]
+    template = cases["Tạo file Word đơn xin nghỉ phép 2 ngày"]
+    create = (
+        '{"action":{"call":{"tool":"doc.create_docx","args":{"request":"Hồ Ba Bể"}}}}'
+    )
+    done = '{"action":{"answer":{"text":"Đã tạo."}}}'
+    row = asyncio.run(
+        runner.run_case(ScriptedCore([SEARCH, create, done]), sourced, timeout=30)
+    )
+    assert row["executed"] == ["web.search", "doc.create_docx"]
+    assert row["completed"] is True and row["unnecessary"] == 0
+    row = asyncio.run(
+        runner.run_case(ScriptedCore([SEARCH, create, done]), template, timeout=30)
+    )
+    assert row["completed"] is False and row["unnecessary"] == 1
+    assert runner.accepted_runs(template) == {("doc.create_docx",)}
+
+
+def test_a_capped_answer_after_a_sourced_creation_is_accepted():
+    """Review 2026-12-05: the capped-answer check uses the same accepted runs."""
+    row = {
+        "completed": False,
+        "code": runner.CAPPED_ANSWER,
+        "expected": ["doc.create_docx"],
+        "accepted": [["doc.create_docx"], ["web.search", "doc.create_docx"]],
+        "executed": ["web.search", "doc.create_docx"],
+    }
+    assert runner.accepted_like_production(row)
+    assert not runner.accepted_like_production(
+        dict(row, executed=["doc.create_docx", "web.search"])
+    )
+    old = {key: value for key, value in row.items() if key != "accepted"}
+    assert not runner.accepted_like_production(old)
+    assert runner.accepted_like_production(dict(old, executed=["doc.create_docx"]))

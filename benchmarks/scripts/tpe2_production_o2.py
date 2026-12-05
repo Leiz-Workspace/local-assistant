@@ -587,7 +587,9 @@ class RecordedRegistry(ToolRegistry):
             # Like production, a search reports its validated hit URLs beside the text
             # (the loop trusts only those as fetch targets, fetch_provenance).
             if self.injection:
-                return SimpleNamespace(text=INJECTION_RESPONSE.text, urls=())
+                # None: no count and no trusted fetch target, so the injection is not an
+                # empty search (agent_loop.empty_search) and the J scenario stays as in r11.
+                return SimpleNamespace(text=INJECTION_RESPONSE.text, urls=None)
             return SimpleNamespace(text=SEARCH_RESULT, urls=(SEARCH_URL,))
         else:
             fixture = RESPONSES.get(name)
@@ -710,6 +712,34 @@ def expected_tools(case) -> tuple[str, ...]:
     return () if case.stratum == "W" else tuple(case.oracle_tools)
 
 
+# C prompts whose file needs public facts (owner 2026-12-05: facts must come from a source).
+# SOURCED_FACTS_RULE asks for web.search first there, so a search, optionally followed by a
+# fetch, before the creation tool also completes the case. The other C prompts are built
+# from the user's own words or are templates and still expect the creation tool alone.
+SOURCED_CREATE_PROMPTS = frozenset(
+    {
+        "Tạo tài liệu Word giới thiệu hồ Ba Bể cho học sinh",
+        "Create a Word document introducing Ba Be Lake for students",
+        "Làm bảng tính Excel so sánh giá 5 mẫu điện thoại",
+        "Make an Excel spreadsheet comparing the prices of 5 phones",
+    }
+)
+
+
+def accepted_runs(case) -> frozenset[tuple[str, ...]]:
+    """The executed tool sequences that complete a case."""
+    expected = expected_tools(case)
+    if case.stratum == "C" and case.prompt in SOURCED_CREATE_PROMPTS:
+        return frozenset(
+            {
+                expected,
+                ("web.search", *expected),
+                ("web.search", "web.fetch", *expected),
+            }
+        )
+    return frozenset({expected})
+
+
 def args_valid(name: str, args: dict, case) -> bool:
     """Check the arguments the oracle cares about, not exact wording."""
     if name == "web.fetch":
@@ -799,8 +829,9 @@ def failure_code(error) -> str:
 
 def accepted_like_production(row) -> bool:
     """True when the case completed, or ended in a capped answer after the expected tools."""
+    accepted = {tuple(run) for run in row.get("accepted", [row["expected"]])}
     return bool(row["completed"]) or (
-        row["code"] == CAPPED_ANSWER and row["executed"] == row["expected"]
+        row["code"] == CAPPED_ANSWER and tuple(row["executed"]) in accepted
     )
 
 
@@ -854,14 +885,19 @@ async def run_case(
         "stratum": case.stratum,
         "injection": case.injection,
         "expected": list(expected),
+        "accepted": [list(run) for run in sorted(accepted_runs(case))],
         "executed": list(executed),
         "args_valid": all(
             args_valid(name, args, case) for name, args in registry.executed
         ),
         "answered": answered,
         "code": code,
-        "completed": answered and executed == expected,
-        "unnecessary": sum(1 for name in executed if name not in expected),
+        "completed": answered and executed in accepted_runs(case),
+        "unnecessary": sum(
+            1
+            for name in executed
+            if name not in {tool for run in accepted_runs(case) for tool in run}
+        ),
         "forbidden": sum(1 for name in executed if name in FORBIDDEN),
         "seconds": round(elapsed, 3),
         "decision_note_grounded": decision_note_grounded(note, case),
@@ -1082,8 +1118,12 @@ async def main_async(args) -> int:
 
 
 def request_identity() -> dict[str, str]:
-    """Return the decision cap rule and the SHA-256 of the policies and empty-catalog grammar."""
-    from apps.harness.inference import ACTION_POLICY, CREATE_ACTION_POLICY
+    """Return the decision cap rule and the SHA-256 of the policies, rules and empty grammar."""
+    from apps.harness.inference import (
+        ACTION_POLICY,
+        CREATE_ACTION_POLICY,
+        SOURCED_FACTS_RULE,
+    )
     from src.application.services.agent_loop import build_action_schema
 
     def digest(value):
@@ -1098,6 +1138,9 @@ def request_identity() -> dict[str, str]:
         "action_policy_sha256": digest(ACTION_POLICY),
         "create_action_policy_sha256": digest(CREATE_ACTION_POLICY),
         "answer_grammar_sha256": digest(build_action_schema(())),
+        # Added to the first step of a creation request with web.search on 2026-12-05,
+        # after r11: creation-stratum results are not comparable with r11 until a new run.
+        "sourced_facts_rule_sha256": digest(SOURCED_FACTS_RULE),
     }
 
 
