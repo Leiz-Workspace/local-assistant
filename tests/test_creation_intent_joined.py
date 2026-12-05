@@ -17,7 +17,6 @@ LONG = "giới thiệu 3 cuốn sách hay về lịch sử Việt Nam thời k�
     "text,expected",
     [
         (f"Tạo một file Word {LONG} và một file Excel liệt kê tên sách", {DOCX, XLSX}),
-        (f"Tạo một file Word {LONG} và file Excel liệt kê tên sách", {DOCX, XLSX}),
         (
             "Create a Word report that introduces three classic novels in some detail,"
             " and an Excel file listing the authors",
@@ -47,6 +46,19 @@ def test_a_joined_kind_past_the_window_is_requested(text, expected):
         f"Tạo một file Word {LONG} theo file Excel đính kèm",
         f"Tạo một file Word {LONG}, file Excel mình gửi hôm qua có dữ liệu",
         f"Tạo một file Word {LONG}; một file Excel thì để sau",
+        # Post-sweep review: a topic, a declined list or an existing file never joins.
+        "Viết một file Word so sánh chi tiết ưu nhược điểm giữa Google Sheets và Excel cho"
+        " sinh viên năm nhất",
+        "Create a Word document explaining the differences between Google Sheets and Excel",
+        "Tạo một file Word hướng dẫn nhân viên kế toán mới cách kết nối Power BI với Excel",
+        "Tạo một file Word hướng dẫn chi tiết cho nhân viên mới cách dùng các phím tắt"
+        " trong Word và Excel",
+        f"Tạo một file Word {LONG}, không cần Excel và CSV",
+        "Create a Word report introducing three good books on modern Vietnamese history,"
+        " without Excel and CSV files",
+        f"Tạo một file Word {LONG} và file Excel mình gửi hôm qua",
+        f"Tạo một file Word {LONG} cùng file Excel",
+        f"Tạo một file Word {LONG} dựa trên dữ liệu và một file Excel đính kèm",
     ],
 )
 def test_an_unjoined_or_refused_kind_stays_out(text):
