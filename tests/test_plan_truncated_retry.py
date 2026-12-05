@@ -88,3 +88,11 @@ async def test_the_retry_shares_the_plan_bound(store, monkeypatch):
     planner = Slow(IncompleteCompletion("INCOMPLETE"), PLAN)
     outcome = await run_turn(tools_for(store, planner, FakeOffice(b"x")), "/csv x")
     assert (outcome.state, outcome.code) == ("failed", "plan_timeout")
+
+
+def test_the_compact_note_keeps_the_requested_charts():
+    """Live 2026-12-05: the first compact note made CORE drop both charts of a two-chart plan."""
+    assert "Keep each requested chart as an entry" in COMPACT_PLAN_NOTE
+    assert (
+        "every cell, formula, chart and block the request asks for" in COMPACT_PLAN_NOTE
+    )
