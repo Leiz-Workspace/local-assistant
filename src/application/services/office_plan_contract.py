@@ -956,11 +956,11 @@ def place_default_charts(charts, column):
 
 # A bare current-row structured reference such as [@Dân số] or [@[Diện tích (km²)]], outside
 # every string literal. A reference right after a name, cell, sheet qualifier or quote
-# (Table1[@x], Data![@x], A1[@x]) is not matched: it may mean another table or sheet, so it
-# stays for check_formula to refuse.
+# or range colon (Table1[@x], Data![@x], A1[@x], Data!A2:[@x]) is not matched: it may mean
+# another table or sheet, so it stays for check_formula to refuse.
 STRUCTURED_ROW = re.compile(
     r'(?P<string>"(?:[^"]|"")*")'
-    r"|(?<![\w.!$'\]])\[@(?:\[(?P<quoted>[^\[\]']+)\]|(?P<bare>[^\[\]']+))\]"
+    r"|(?<![\w.!$'\]:])\[@(?:\[(?P<quoted>[^\[\]']+)\]|(?P<bare>[^\[\]']+))\]"
 )
 
 
@@ -1004,35 +1004,56 @@ def current_row_references(formula, headers, row_number):
     return STRUCTURED_ROW.sub(replace, formula)
 
 
-def table_break(row):
-    """Say whether a row ends the first table: an empty row or a second row of names."""
+def cell_values(row):
+    """Return the plain values of a row's cells and whether any cell holds a formula."""
+    values = [cell.get("value") if type(cell) is dict else cell for cell in row]
+    formulas = any(type(cell) is dict and cell.get("formula") for cell in row)
+    return [value for value in values if value not in (None, "")], formulas
+
+
+def table_break(row, folded_headers, data_seen):
+    """Say whether a row ends the first table.
+
+    An empty row ends it, and so does a row that repeats a header name (a second table's
+    header). After the first data row, a row made only of two or more names, with no
+    formula, ends it too; right under the header such a row is a units or note row.
+    """
     if type(row) is not list:
         return True
-    values = [cell.get("value") if type(cell) is dict else cell for cell in row]
-    filled = [value for value in values if value not in (None, "")]
-    formulas = any(type(cell) is dict and cell.get("formula") for cell in row)
+    filled, formulas = cell_values(row)
     if not filled and not formulas:
         return True
-    return not formulas and len(filled) >= 2 and all(type(v) is str for v in filled)
+    if any(type(v) is str and v.strip().casefold() in folded_headers for v in filled):
+        return True
+    return (
+        data_seen
+        and not formulas
+        and len(filled) >= 2
+        and all(type(v) is str for v in filled)
+    )
 
 
 def resolve_row_references(rows):
     """Return the rows with current-row references of the first table in A1 form.
 
-    The first row names the columns. Only rows of that first table are rewritten: an empty
-    row or a later row made only of names (a second table's header) ends it, and every
-    reference after that stays for check_formula to refuse.
+    The first row names the columns. Only rows of that first table are rewritten (see
+    table_break); every reference after it stays for check_formula to refuse. Review
+    2026-12-05: a second table without an empty row before it, whose header repeats no
+    first-table name and holds a number (a year), is not detected; such a plan is rare.
     """
     if not rows or type(rows[0]) is not list:
         return rows
     headers = header_names(rows[0])
-    resolved, active = [rows[0]], True
+    folded = {header.casefold() for header in headers if header is not None}
+    resolved, active, data_seen = [rows[0]], True, False
     for offset, row in enumerate(rows[1:], start=2):
-        if active and table_break(row):
+        if active and table_break(row, folded, data_seen):
             active = False
         if not active or type(row) is not list:
             resolved.append(row)
             continue
+        filled, formulas = cell_values(row)
+        data_seen = data_seen or formulas or any(type(v) is not str for v in filled)
         cells = []
         for cell in row:
             if type(cell) is dict and type(cell.get("formula")) is str:
