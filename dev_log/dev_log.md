@@ -7219,5 +7219,8 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Cột nguồn chép các kết quả tìm kiếm không liên quan.
 - **Kiểm thử phần mềm tại `3ef2e05`:**
   - Cùng lệnh pytest: 13111 passed, 1 failed, 23 skipped, 1 xfailed (13 phút 40 giây).
-  - Ca hỏng là test luồng stream vẫn chờ đúng 1 lời gọi CORE. Assertion đã cập nhật ở `2e2c6bc` cho lần hỏi lại; sau đó file pass 5/5. Chưa chạy lại toàn bộ suite.
+  - Ca hỏng là test luồng stream vẫn chờ đúng 1 lời gọi CORE. Assertion đã cập nhật ở `2e2c6bc` cho lần hỏi lại.
+- **Kiểm thử phần mềm tại `41d3754` (HEAD cuối, code giống `2e2c6bc`):**
+  - Cùng lệnh pytest: 13112 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây). 23 ca skip cần dịch vụ hoặc tài nguyên không có khi chạy offline; integration test không chạy.
+  - `node --test tests/test_*.mjs`: 328/328.
   - `node --test tests/test_*.mjs`: 328/328.
