@@ -27,6 +27,7 @@ from apps.api.runtime.presets import (
 from apps.api.services.llama_gateway import GatewayError, LlamaGateway
 from apps.harness.summarizer import GatewaySummarizer
 from src.application.services.agent_loop import (
+    ANSWER_VARIANT,
     CALC_AFTER,
     CREATE_AFTER,
     alternative_files,
@@ -40,7 +41,7 @@ from src.application.services.agent_loop import (
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
-from src.application.services.fetch_provenance import fetch_target
+from src.application.services.fetch_provenance import URL_TOKEN, fetch_target
 from src.application.services.context_inspection import inspect_context
 from src.application.services.context_reduction import HistoryPolicy
 from src.application.services.context_reduction import (
@@ -399,6 +400,13 @@ CREATE_AFTER_FAILURE_URL_RULE = (
 )
 
 
+# The only answer the narrowed step after a typed-page fetch allows when the message may
+# refuse a page (refusal_cue). The model judges the wording; the declaration is fixed text,
+# and note_unread then tells the reply that the page was not read. Offered on every
+# narrowed step, CORE declined wanted pages too (live 2026-12-05: 4 of 5 plain two-URL
+# requests read one page), so it is offered only behind a cue.
+DECLINED_ANSWER = "The user said not to open the unread page."
+
 # Shown after a completed web.fetch while another URL the user's latest message names is
 # unread (round 13 audit: two typed URLs, one page read); the step's grammar then allows only
 # web.fetch on those URLs (fetch_only_schema).
@@ -410,6 +418,15 @@ UNREAD_URL_RULE = (
     "Tin nhắn của người dùng nêu nhiều trang và {urls} chưa được đọc: hành động tiếp theo "
     "là web.fetch đúng URL đó; trả lời hay tạo tệp bây giờ sẽ bỏ sót trang người dùng yêu "
     "cầu."
+)
+# Appended when the message may refuse a page (refusal_cue): the fixed declaration is then
+# offered too.
+UNREAD_URL_DECLINE = (
+    " Only if the user's message says not to open that page (in any wording), answer with "
+    'exactly "'
+    + DECLINED_ANSWER
+    + '" instead. Chỉ khi người dùng bảo không mở trang đó '
+    '(nói theo bất kỳ cách nào) thì trả lời đúng "' + DECLINED_ANSWER + '".'
 )
 
 
@@ -451,25 +468,41 @@ UNREAD_URL_SOFT_RULE = (
 )
 
 
-# Any sign that the user may not want every typed page read. Reviews of 63e80be, 7711b29,
-# 20a4dc9 and 82b7732 showed that no word list recognises read requests or refusals
-# exactly ("don’t", "bỏ qua link số 2", a quoted URL …), and a forced fetch of a page the
-# user refused reaches a third-party host against their word. So the step after a fetch is
-# forced only when the message holds none of these cues; a cue, even a false one ("nếu
-# không đọc được"), only falls back to the soft rule.
+# Any sign that the user may not want every typed page read, matched on the message with
+# its Vietnamese marks removed (unaccented chat is common) and typed URLs replaced by
+# "linktoken". Reviews of 82b7732 and 546c661 showed that no list catches every refusal
+# exactly, so this one is deliberately broad: a false cue only offers DECLINED_ANSWER (and
+# then note_unread keeps the reply honest), while a missed one forces a fetch the user may
+# have refused. Accepted residue: a refusal with none of these words ("B is a scam site").
 REFUSAL_CUE = re.compile(
-    r"(?<!\w)(?:đừng|chớ|khỏi|bỏ qua|ngoại trừ|trừ|không cần|"
-    r"không(?:\s+\w+){0,2}?\s+(?:đọc|mở|xem|vào|truy cập)|chỉ (?:cần )?(?:đọc|mở|xem)|"
-    r"don't|do not|dont|doesn't|never|skip|ignore|except|exclude|not the|not that|no need|"
-    r"without|only (?:read|open|use|check))(?!\w)",
+    r"(?<!\w)(?:"
+    # Vietnamese, unaccented after folding: "không" except as a closing question particle.
+    r"khong(?!\s*(?:[?.!]|$))|ko|hong|hok|chang|cha|dung (?:co |mo|doc|vao|xem|truy)|"
+    r"khoi|thoi|chi (?:can|doc|mo|xem|dung|lay|su dung)|la du|la duoc roi|tranh|"
+    r"bo qua|bo linktoken|bo di|tru|ngoai tru|loai|cam|"
+    # English.
+    r"not|no|never|without|instead|rather|avoid|skip|ignore|except|excluding|exclude|"
+    r"only|just (?:read|use|open|check|look)|leave|forget|refrain|stop|"
+    r"\w+n't|dont|cannot"
+    r")(?!\w)|[\u274c\u2716\u2717\u2718\U0001f6ab\u26d4]",
     re.IGNORECASE,
 )
 
 
+def folded(text):
+    """Lowercase text without Vietnamese marks or extra spaces, URLs as one word."""
+    text = URL_TOKEN.sub(" linktoken ", unicodedata.normalize("NFC", text))
+    text = text.replace("đ", "d").replace("Đ", "D")
+    for mark in "\u2019\u2018\u02bc`\u00b4":
+        text = text.replace(mark, "'")
+    text = unicodedata.normalize("NFD", text)
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    return " ".join(text.split())
+
+
 def refusal_cue(messages):
     """True when the latest message holds any wording that may refuse a typed page."""
-    text = unicodedata.normalize("NFC", latest_user_text(messages))
-    return bool(REFUSAL_CUE.search(text.replace("\u2019", "'").replace("\u02bc", "'")))
+    return bool(REFUSAL_CUE.search(folded(latest_user_text(messages))))
 
 
 def typed_page_read(messages, action_history):
@@ -562,14 +595,15 @@ def unread_urls(messages, action_history, limit=3):
     return sorted(typed_form(forms) for forms in pages.values())[:limit]
 
 
-def fetch_only_schema(schema, urls):
+def fetch_only_schema(schema, urls, declined=False):
     """Narrow an action grammar to web.fetch on one of the owner-typed unread ``urls``.
 
     Live 2026-12-05: with two typed URLs and the first page read, CORE answered from memory
     for the second page although UNREAD_URL_RULE asked for it. The step right after a
     completed web.fetch therefore reads the remaining typed pages first (at most MAX_FETCHES
     fetches per turn); the URLs are the owner's own typed addresses, and the fetch still
-    passes the provenance and address checks.
+    passes the provenance and address checks. With ``declined`` the only other choice is
+    DECLINED_ANSWER, for a page the user said not to open.
     """
     if not urls:
         return schema
@@ -594,6 +628,13 @@ def fetch_only_schema(schema, urls):
             variant["properties"]["call"]["anyOf"] = [call]
             kept.append(variant)
     if kept:
+        if declined:
+            # The message may refuse a page: the fixed declaration stays possible.
+            answer = copy.deepcopy(ANSWER_VARIANT)
+            answer["properties"]["answer"]["properties"]["text"] = {
+                "const": DECLINED_ANSWER
+            }
+            kept.append(answer)
         action["anyOf"] = kept
     return schema
 
@@ -736,13 +777,12 @@ def build_action_request(
     # variant per tool with its host-declared argument schema, plus the answer variant.
     schema = build_action_schema(catalog, thought=thought)
     unread_step = unread_url_step(messages, catalog, action_history)
-    narrowed = (
-        unread_step
-        and typed_page_read(messages, action_history)
-        and not refusal_cue(messages)
-    )
+    narrowed = unread_step and typed_page_read(messages, action_history)
+    may_decline = narrowed and refusal_cue(messages)
     if narrowed:
-        schema = fetch_only_schema(schema, unread_urls(messages, action_history))
+        schema = fetch_only_schema(
+            schema, unread_urls(messages, action_history), declined=may_decline
+        )
     attachments = list(attachments)
     if len(attachments) > EVIDENCE_SLOTS:
         # The chat contract allows four attachments; anything more is refused, not cut.
@@ -796,6 +836,8 @@ def build_action_request(
         # Reading the other typed page comes before computing over the first one. The URLs
         # are the owner's own typed addresses, never text from a tool result.
         rule = UNREAD_URL_RULE if narrowed else UNREAD_URL_SOFT_RULE
+        if may_decline:
+            rule += UNREAD_URL_DECLINE
         blocks.append(
             rule.format(urls=", ".join(unread_urls(messages, action_history)))
         )

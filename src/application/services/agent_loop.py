@@ -393,6 +393,17 @@ UNMADE_NOTE = (
 )
 
 
+# Added the same way when a page the user typed was read on this turn but another typed page
+# was not (the user said not to open it, the fetch budget ran out, or the model answered):
+# the reply must never quote a page nobody read (live 2026-12-05, review of 546c661).
+UNREAD_NOTE = (
+    "[Host note: the user's message also gives {urls}, which was not read on this turn. "
+    "Never say what that page says; if it matters, say plainly that it was not read. "
+    "Trang {urls} trong tin nhắn của người dùng chưa được đọc ở lượt này: không nói trang "
+    "đó viết gì; nếu liên quan, hãy nói rõ là chưa đọc.]"
+)
+
+
 def last_executed(action_history):
     """Return the latest step that ran (completed or failed), past any rejected steps."""
     for item in reversed(list(action_history)):
@@ -683,6 +694,36 @@ def note_unmade(observations, action_history, requested, alternatives=False):
             return
 
 
+def note_unread(observations, action_history, owner_urls):
+    """Name typed pages left unread after another typed page was read, in place."""
+    history = [item for item in action_history if isinstance(item, Mapping)]
+    owner = {page_key(url) for url in owner_urls if isinstance(url, str)}
+    read = False
+    for item in history:
+        args = item.get("args")
+        target = fetch_target(args.get("url")) if isinstance(args, Mapping) else None
+        if (
+            item.get("tool") == "web.fetch"
+            and item.get("state") == "completed"
+            and target is not None
+            and page_key(target) in owner
+        ):
+            read = True
+    unread = sorted(unread_owner_urls(owner_urls, history))[:3]
+    if not read or not unread:
+        return
+    for position in range(len(observations) - 1, -1, -1):
+        observation = observations[position]
+        if observation.state in EXECUTED:
+            note = UNREAD_NOTE.format(urls=", ".join(unread))
+            observations[position] = dataclasses.replace(
+                observation, text=observation.text + "\n\n" + note
+            )
+            # Audit: counts only, never URLs.
+            logger.info("agent_pages_unread count=%d", len(unread))
+            return
+
+
 class AgentLoop:
     """Execute at most one validated host action per step."""
 
@@ -857,6 +898,7 @@ class AgentLoop:
                 )
                 if fallback is None:
                     note_unmade(observations, action_history, requested, alternatives)
+                    note_unread(observations, action_history, owner_urls)
                     return AgentResult(
                         "",
                         steps,
@@ -872,6 +914,7 @@ class AgentLoop:
                 if fallback is None:
                     logger.info("agent_action_answer step=%d", index)
                     note_unmade(observations, action_history, requested, alternatives)
+                    note_unread(observations, action_history, owner_urls)
                     return AgentResult(action.text, steps, observations, artifacts)
                 action = fallback
             logger.info("agent_action_call step=%d tool=%s", index, action.tool)
