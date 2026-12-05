@@ -461,6 +461,9 @@ class ToolRegistry:
         # Set by the agent loop when a creation step directly follows a failed read: the
         # planner is then told that no source data reached the request (ADR-203 §19 item 8).
         self.after_failed_read = False
+        # Set by the agent loop before a creation step: the source text this turn read, or
+        # None when the turn read nothing (source_check compares the file's names with it).
+        self.sources = None
         self.run_id = uuid4()
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
@@ -957,6 +960,7 @@ class ToolRegistry:
                 argument.strip(),
                 messages=self.conversation + (dict(role="user", content=""),),
                 evidence=self.evidence,
+                sources=None if name == "image.generate" else self.sources,
             )
             outcome = await self.tools.run(self.owner, call, run_id=self.run_id)
             if outcome.failed:

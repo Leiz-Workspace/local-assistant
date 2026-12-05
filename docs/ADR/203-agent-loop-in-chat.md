@@ -779,3 +779,52 @@ Rollback:
 - Revert `8cfaa16` (engines and gate), `c1adf6d` (empty search and rule) and `ff730f3` (chart references) in the application.
 - Revert `93ee74f` in the server repository and recreate the SearXNG container.
 - Item 2's catalog retry and item 3's rule are independent.
+
+## 23. Amendment 2026-12-05 (round 16): the host compares the file's person names with the turn's sources
+
+After §22 the planner still paired found book titles with remembered authors. The owner asked that what the model writes be compared with the facts it retrieved. The host now checks the person names of an agent-created file against what the turn read.
+
+1. **Scope.** The check covers `doc.create_docx`, `doc.create_md`, `sheet.create_xlsx` and `file.create_csv`, when the creation step comes from an agent turn that ran a read. A read is any executed step that is not a creation or `calc`, `time.now` or `memory.remember`. Slash commands, `image.generate`, HTML, and turns that read nothing are left as they are. `ToolCall.sources` carries the text. `AgentLoop` sets `ToolRegistry.sources` from `turn_sources` before each creation step.
+2. **What counts as a source.** These count:
+   - each completed read's observation, without the query line of `web.search` and `knowledge.search` (that line is the model's own query);
+   - the owner's words: user and system turns, saved memory and the selected skill's instructions;
+   - the turn's attachments.
+
+   A failed read, or a search with no relevant hit, adds no text.
+3. **What counts as a person name** (`source_check.py`). A name is a Vietnamese surname followed by capitalized syllables, 3–4 words in all, ending a run of capitalized words.
+   - The surnames that rarely start ordinary phrases (Nguyễn, Trần, Lê, Ngô, …) start a name unless the first two words are a listed common word (`NOT_NAMES`).
+   - Every other surname is also a common word or a place prefix ("Mã Sản Phẩm", "Lý Do Chọn Đề Tài", "Hồ Hoàn Kiếm", "Phan Xi Păng", "Hoàng Liên Sơn"). It starts a name only before a common middle name.
+   - A last word of one letter ("Nguyễn Văn A") is a placeholder.
+
+   Matching ignores diacritics and case, and treats đ/Ð as d. URL slugs and percent-encoded URLs match too. A candidate that adds capitalized words to a whole name of the source ("Nguyễn Nhật Ánh Biography") counts as sourced. A different person who shares the first syllables never does: "Nguyễn Nhật Minh" does not vouch for "Nguyễn Nhật Ánh". The check is lexical and narrow on purpose. Names without diacritics, foreign names and names like "Võ Nguyên Giáp" or "Hồ Chí Minh" (no listed middle name) are not checked.
+4. **What happens.**
+   - Every flagged name is listed in the creation observation, which tells the model to say in its reply that these names are not confirmed by a source.
+   - `" (cần kiểm tra)"` is written after the first copy of a name in each text: headings, paragraphs, list items, table header and body cells, every workbook cell that is not a formula, and CSV cells. Marks go at the detector's own spans, so a mark never lands inside a longer name.
+   - A name an earlier reply of the conversation gave is reported only, because earlier turns' read results are not kept. A reply that carries an unsourced-name warning anywhere vouches for none of its names.
+   - The file stays unmarked, and the names are still reported, when a workbook formula holds a text literal or names a flagged name (a COUNTIF or lookup could stop matching), or when the marked plan fails `validate_plan`.
+   - The audit log has counts only.
+
+**Reviews.** Six adversarial rounds ran (15, 8, 8, 6, 5 and 5 agents). They confirmed 12, 3, 6, 3, 3 and 2 defects. One of round 5's three is the deliberate limit on names without diacritics; the rest are fixed and have regression tests in `tests/test_source_check.py`:
+- common-word surnames, headers and place names were taken for names;
+- the current request, attachments, file search and MCP results, memory, the system message and the selected skill were not counted as sources;
+- the model's own query counted as a source;
+- marks landed inside longer names;
+- formulas could stop matching marked cells;
+- header rows and headings went unchecked;
+- marking was O(names × texts);
+- legacy Ð and percent-encoded URLs did not match;
+- a sourced name followed by a capitalized word, and a different person who shares a prefix, were handled wrongly;
+- an earlier reply that repeated the host's warning vouched for the names it warned about.
+
+**Live, core stack** (9 "sách hay" runs, on the code after review rounds 2, 3 and 5):
+- **Marked names.** Ngô Sĩ Liên and Lê Thánh Tông, whom the search results did not name, were marked in the Word and Excel files of 3 runs. In one run Lê Thánh Tông was wrongly given as the author of "Khối tài liệu mộc bản". A made-up "Nguyễn Văn Huyên" was marked in two workbook rows. The replies whose text was checked in full told the user these names need checking; the script cuts replies at 900 characters.
+- **Unmarked names.** Hoàng Cao Khải, named in a result URL, stayed unmarked in every run.
+- **No name to check.** Four runs wrote "Không rõ" or "Chưa xác nhận" for authors the sources lacked, and one filled the author column with the publisher. Neither is a person name, so neither is checked.
+- **Refused workbook.** One run's workbook was refused at `plain_range` during plan validation, before the check runs. This is a planner chart-range error.
+- **Other cases.** Scatter, negative CSV, the six-step turn, the fallback and the English answer behaved as before. City names such as "Thành phố Hồ Chí Minh" were never marked.
+
+**Limits.** The check catches a remembered name only when the name has the shape above. A wrong pairing of two sourced facts, a non-name in a name column, and a no-read turn written from memory all pass. It is an aid to the reply, not a proof of correctness.
+
+Verification: `tests/test_source_check.py` and the agent, document, sweep and registry suites.
+
+Rollback: revert the round-16 commit. Nothing else depends on `ToolCall.sources`.

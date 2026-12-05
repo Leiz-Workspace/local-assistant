@@ -7256,3 +7256,32 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Kiểm thử phần mềm (mã cuối của vòng 15):**
   - Cùng lệnh pytest: 13165 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây).
   - `node --test tests/test_*.mjs`: 328/328.
+- **Vòng 16: host đối chiếu tên người trong tệp với nguồn của lượt (ADR-203 §23, chủ dự án 2026-12-05 "Làm ở đây"):**
+  - **Vấn đề:** sau vòng 15, planner vẫn ghép tên sách tìm được với tác giả nhớ từ trí nhớ. Chủ dự án yêu cầu so sánh điều mô hình viết với dữ kiện đã lấy được.
+  - **Cách làm:** khi bước tạo tệp (docx, md, xlsx, csv) thuộc một lượt agent đã đọc dữ liệu, host so tên người trong tệp với văn bản sau:
+    - kết quả đọc của lượt, bỏ dòng truy vấn do chính mô hình viết;
+    - lời của chủ dự án: tin nhắn, system message, bộ nhớ, skill đã chọn;
+    - tệp đính kèm.
+  - **Tên không có trong nguồn nào:**
+    - được liệt kê trong quan sát gửi mô hình, kèm yêu cầu nói rõ trong câu trả lời;
+    - được ghi " (cần kiểm tra)" ngay sau tên trong tệp.
+  - **Ngoại lệ:**
+    - Tên mà câu trả lời lượt trước đã đưa ra thì chỉ báo, không ghi dấu.
+    - Không ghi dấu khi công thức Excel có chuỗi so khớp, hoặc khi kế hoạch đã ghi dấu không còn hợp lệ.
+  - **Phát hiện tên:** họ phổ biến cộng chữ viết hoa, tổng 3–4 chữ. Họ trùng từ thường (Mã, Lý, Hồ, Phan, Hoàng…) phải đi kèm tên đệm thường gặp. So khớp bỏ dấu, đ/Ð thành d, khớp cả slug URL và URL mã hoá. Không kiểm tra tên không dấu, tên nước ngoài, hay tên không có tên đệm trong danh sách (Võ Nguyên Giáp, Hồ Chí Minh).
+  - **Sáu vòng review đối kháng (15, 8, 8, 6, 5, 5 agent):** xác nhận 12, 3, 6, 3, 3 và 2 lỗi. Một lỗi ở vòng 5 là giới hạn có chủ ý (tên không dấu); còn lại đã sửa hết, test hồi quy nằm trong `tests/test_source_check.py`. Các lỗi gồm:
+    - nhận nhầm tiêu đề cột và địa danh là tên người;
+    - thiếu nguồn: tin nhắn hiện tại, đính kèm, `file.search`/MCP, bộ nhớ, system message, skill;
+    - dấu chèn vào giữa tên dài hơn;
+    - công thức Excel lệch sau khi ghi dấu;
+    - bỏ sót dòng header và tiêu đề;
+    - một người khác trong nguồn có cùng phần đầu tên lại được tính là nguồn của tên đang xét;
+    - câu trả lời trước nhắc lại cảnh báo lại được coi là đã đưa ra tên đó.
+  - **Live trên core stack (9 lần "sách hay", trên mã sau vòng review 2, 3 và 5):**
+    - Ngô Sĩ Liên và Lê Thánh Tông, vốn không có trong kết quả tìm kiếm, được đánh dấu trong Word và Excel ở 3 lần. Một lần Lê Thánh Tông bị gán sai làm tác giả "Khối tài liệu mộc bản".
+    - Tác giả bịa "Nguyễn Văn Huyên" được đánh dấu ở 2 dòng Excel.
+    - Hoàng Cao Khải (có trong URL nguồn) không bị đánh dấu ở lần nào.
+    - 4 lần ghi "Không rõ"/"Chưa xác nhận" cho tác giả không có nguồn; 1 lần ghi tên nhà xuất bản vào cột tác giả.
+    - Một lần bị từ chối workbook ở `plain_range` khi kiểm tra kế hoạch: lỗi vùng biểu đồ của planner, xảy ra trước bước đối chiếu.
+    - Scatter, CSV số âm, lượt 6 bước, fallback và câu tiếng Anh vẫn đúng; "Thành phố Hồ Chí Minh" không bị đánh dấu.
+  - **Giới hạn:** không bắt được cặp sai giữa hai dữ kiện đều có nguồn, cột tác giả ghi tên nhà xuất bản, hay lượt không đọc gì mà viết từ trí nhớ.

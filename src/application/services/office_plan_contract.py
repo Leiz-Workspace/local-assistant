@@ -6,6 +6,7 @@ sandboxed worker renders it. Workbook formulas pass a closed function allowlist 
 structured or dynamic references. The same validators run again inside the worker.
 """
 
+import copy
 import json
 import logging
 import math
@@ -1593,3 +1594,100 @@ def convert_pair(source, target):
     if pair not in CONVERT_PAIRS:
         refuse("convert_pair_unsupported")
     return CONVERT_PAIRS[pair]
+
+
+# ---------------------------------------------------------------------------------------------
+# Content text of a decoded plan (the source check of the agent loop's creation step).
+
+
+def map_content(kind, value, change):
+    """Return a deep copy of a decoded plan with ``change`` applied to its content text.
+
+    Content text is every text a reader sees in the body: heading, paragraph and list text,
+    table header and body cells, every workbook cell that is not a formula and CSV cells.
+    The source check marks every copy of a name, so a workbook lookup that compares cells
+    still finds its match (review 2026-12-05). Document titles, sheet names, code blocks,
+    styles, formulas and chart references are left alone. A shape the validator would
+    refuse is copied unchanged, so the validator still decides on it.
+    """
+    value = copy.deepcopy(value)
+    if type(value) is not dict:
+        return value
+
+    def cell(item):
+        if type(item) is str:
+            # A text starting with "=" is a formula to the workbook writer.
+            return item if item.startswith("=") else change(item)
+        if (
+            type(item) is dict
+            and type(item.get("value")) is str
+            and not item["value"].startswith("=")
+            and not item.get("formula")
+        ):
+            item["value"] = change(item["value"])
+        return item
+
+    def rows(table):
+        if type(table) is list:
+            for row in table:
+                if type(row) is list:
+                    row[:] = [cell(item) for item in row]
+
+    if kind in ("docx", "md", "html") and type(value.get("blocks")) is list:
+        for block in value["blocks"]:
+            if type(block) is not dict:
+                continue
+            if (
+                block.get("type") in ("heading", "paragraph")
+                and type(block.get("text")) is str
+            ):
+                block["text"] = change(block["text"])
+            elif block.get("type") == "list" and type(block.get("items")) is list:
+                block["items"] = [
+                    change(item) if type(item) is str else item
+                    for item in block["items"]
+                ]
+            elif block.get("type") == "table":
+                if type(block.get("header")) is list:
+                    rows([block["header"]])
+                rows(block.get("rows"))
+    elif kind == "xlsx" and type(value.get("sheets")) is list:
+        for sheet in value["sheets"]:
+            if type(sheet) is dict:
+                rows(sheet.get("rows"))
+    elif kind == "csv":
+        if type(value.get("header")) is list:
+            rows([value["header"]])
+        rows(value.get("rows"))
+    return value
+
+
+def content_texts(kind, value):
+    """Return the content text of a decoded plan, in document order."""
+    texts = []
+
+    def keep(text):
+        texts.append(text)
+        return text
+
+    map_content(kind, value, keep)
+    return texts
+
+
+def formula_texts(value):
+    """Return every formula text of a decoded workbook plan, in any of its three forms."""
+    texts = []
+    sheets = value.get("sheets") if type(value) is dict else None
+    for sheet in sheets if type(sheets) is list else []:
+        table = sheet.get("rows") if type(sheet) is dict else None
+        for row in table if type(table) is list else []:
+            for item in row if type(row) is list else []:
+                if type(item) is dict:
+                    if type(item.get("formula")) is str:
+                        # The formula slot needs no leading "=".
+                        texts.append(item["formula"])
+                        continue
+                    item = item.get("value")
+                if type(item) is str and item.startswith("="):
+                    texts.append(item)
+    return texts
