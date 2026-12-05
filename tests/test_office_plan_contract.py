@@ -228,9 +228,10 @@ def test_chart_ranges_may_name_their_own_sheet_or_another():
     """CORE wrote "'Biểu Đồ Chiều Cao'!A2:B6" and charts over another sheet; both were refused.
 
     A qualifier naming a sheet of the plan is accepted (case-insensitively, quoted or not,
-    with '' for an apostrophe) and bounded by that sheet's size; the anchor stays on the
-    chart's own sheet. An unknown sheet, an empty qualifier or a range past the named
-    sheet's data is still refused.
+    with '' for an apostrophe) and bounded by that sheet's size; the chart stays on its own
+    sheet, and an anchor naming another sheet takes the default place there (live
+    2026-12-05). An unknown sheet, an empty qualifier or a range past the named sheet's
+    data is still refused.
     """
     rows = [["Tên", "Cao"], ["A", 828], ["B", 679], ["C", 632]]
 
@@ -272,6 +273,14 @@ def test_chart_ranges_may_name_their_own_sheet_or_another():
             "Số liệu", type="column", data="'khác'!B1:C3", categories="Khác!A1:A3"
         ),
     )
+    moved = validate_plan(
+        "xlsx", chart_plan("Số liệu", type="line", data="A1:B4", anchor="Khác!D1")
+    )
+    unanchored = validate_plan("xlsx", chart_plan("Số liệu", type="line", data="A1:B4"))
+    assert (
+        moved["sheets"][0]["charts"][0]["anchor"]
+        == unanchored["sheets"][0]["charts"][0]["anchor"]
+    )
     chart = across["sheets"][0]["charts"][0]
     assert (chart["data_sheet"], chart["data"]) == ("Khác", "B1:C3")
     assert (chart["categories_sheet"], chart["categories"]) == ("Khác", "A1:A3")
@@ -282,7 +291,6 @@ def test_chart_ranges_may_name_their_own_sheet_or_another():
         dict(type="line", data="Khác!A1:C4"),
         dict(type="line", data="Khác!A1:D3"),
         dict(type="line", data="A1:B4", categories="Khác!A1:A4"),
-        dict(type="line", data="A1:B4", anchor="Khác!D1"),
         dict(type="line", data="'Số liệu'!A1:B9"),
     ):
         assert code_of(validate_plan, "xlsx", chart_plan("Số liệu", **chart)) == (
