@@ -166,7 +166,7 @@ class HarnessRoute(APIRoute):
             except HTTPException as error:
                 status_code = error.status_code
                 raise
-            except (HarnessError, ContextError) as error:
+            except (HarnessError, ContextError, HarnessIndexError) as error:
                 status_code = error.status
                 raise
             except SpecialLiteralsStale:
@@ -831,7 +831,7 @@ async def memory_status(request: Request):
     store = getattr(request.app.state, "memory_store", None)
     if store is None:
         return {"enabled": False, "present": False}
-    value = store.load(owner)
+    value = load_memory(store, owner)
     return {
         "enabled": True,
         "present": bool(value),
@@ -988,8 +988,8 @@ def chat_options(body, owner, service, request=None):
             history_policy=body.history_policy, archive=archive, recall=recall
         )
         if body.history_policy.evicted_summary:
+            # The deadline is set when the answer is composed (``with_summary_deadline``).
             options.update(
-                summary_deadline=asyncio.get_running_loop().time() + 120,
                 summary_cache=BoundSummaryCache(service.summary_cache, owner),
             )
     if body.attachments:
@@ -1000,7 +1000,7 @@ def chat_options(body, owner, service, request=None):
         else None
     )
     if memory_store is not None:
-        options["memory"] = memory_store.load(owner)
+        options["memory"] = load_memory(memory_store, owner)
     installed = None
     if body.skill is not None:
         installed = service.installed(
@@ -1010,6 +1010,34 @@ def chat_options(body, owner, service, request=None):
     return options, installed
 
 
+def load_memory(store, owner):
+    """Read the owner's memory file; an oversized or unreadable file is a finite refusal."""
+    try:
+        return store.load(owner)
+    except MemoryError as error:
+        LOGGER.warning("product_memory_load_failed code=%s", error.code)
+        raise HarnessError(error.code, error.status) from None
+
+
+# The evicted-turn summary shares the answer's own 120 s (ADR-192 §2).
+SUMMARY_SECONDS = 120
+
+
+def with_summary_deadline(options, bound=None):
+    """Start the evicted-summary deadline when the answer is composed, not at arrival.
+
+    A turn's answer budget starts once it holds the CORE slot, and an O2 turn composes its
+    answer only after the loop. ``bound`` is the route's own absolute deadline, if any; the
+    summary never runs past it.
+    """
+    if "summary_cache" not in options:
+        return options
+    deadline = asyncio.get_running_loop().time() + SUMMARY_SECONDS
+    if bound is not None:
+        deadline = min(deadline, bound)
+    return {**options, "summary_deadline": deadline}
+
+
 def with_host_clock(options):
     """Add the server clock (QW2) once admission is held, so a turn that waited up to
     ADMISSION_SECONDS behind another answer is not stamped with the minute it arrived."""
@@ -1017,9 +1045,15 @@ def with_host_clock(options):
 
 
 def agent_mode(service):
-    """Return the validated process-local loop mode."""
+    """Return the validated process-local loop mode.
+
+    A profile without tool authority never runs the loop: its turns take the normal answer
+    path, even when the shared stack config turns the loop on.
+    """
     value = getattr(service, "agent_loop", "off")
-    return value if value in {"off", "propose", "auto"} else "off"
+    if value not in {"off", "propose", "auto"}:
+        return "off"
+    return value if getattr(service, "tools_authorized", False) is True else "off"
 
 
 def agent_turn(service, body, call):
@@ -1242,11 +1276,11 @@ async def run_agent(
     body, owner, service, options, *, request=None, installed=None, on_event=None
 ):
     """Run O2 with a per-turn immutable registry; observations remain evidence."""
+    if not service.tools_authorized:
+        raise HarnessError("tools_not_authorized_for_profile", 403)
     mode = agent_mode(service)
     if mode == "off":
         return None
-    if not service.tools_authorized:
-        raise HarnessError("tools_not_authorized_for_profile", 403)
     if (
         not hasattr(service.inference, "action")
         or getattr(service, "chat_tools", None) is None
@@ -1516,11 +1550,20 @@ async def chat(body: ChatInput, request: Request):
 async def answer_chat(
     body, request, owner, service, options, installed, call, tools, seconds
 ):
-    """Run the tool, then the answer, for /chat; failures carry finite codes."""
+    """Run the tool, then the answer, for /chat; failures carry finite codes.
+
+    The whole turn, the wait for the CORE slot included, stays inside ``seconds``: the CLI's
+    request timeout is that bound plus a small slack. A turn still waiting for the slot when
+    ADMISSION_SECONDS or ``seconds`` runs out ends as inference_busy, as on /chat/stream.
+    """
     outcome = None
+    admitted = False
     try:
-        async with asyncio.timeout(seconds):
-            async with service.admission:
+        async with asyncio.timeout(seconds) as bound:
+            async with asyncio.timeout(ADMISSION_SECONDS):
+                await service.admission.acquire()
+            admitted = True
+            try:
                 turn = with_host_clock(options)
                 if agent_turn(service, body, call):
                     authorize_skill(service, owner, body, installed)
@@ -1529,7 +1572,9 @@ async def answer_chat(
                     )
                     # The user-visible answer comes from the normal answer path with the
                     # user's preset; the loop's results are its evidence (ADR-203 §14).
-                    final = agent_answer_options(turn, agent)
+                    final = with_summary_deadline(
+                        agent_answer_options(turn, agent), bound.when()
+                    )
                     authorize_skill(service, owner, body, installed)
                     result, context = await service.inference.complete(
                         [message.model_dump() for message in body.messages], **final
@@ -1561,15 +1606,21 @@ async def answer_chat(
                         raise HarnessError(outcome.code, outcome.status)
                     request.state.tool_artifacts = list(outcome.artifacts)
                     turn = with_tool_evidence(turn, outcome)
+                turn = with_summary_deadline(turn, bound.when())
                 authorize_skill(service, owner, body, installed)
                 result, context = await service.inference.complete(
                     [message.model_dump() for message in body.messages],
                     **turn,
                 )
                 authorize_skill(service, owner, body, installed)
+            finally:
+                service.admission.release()
     except (ContextError, SpecialLiteralsStale, SkillError, HarnessError):
         raise
     except TimeoutError:
+        if not admitted:
+            LOGGER.warning("product_operation_denied code=inference_busy")
+            raise HarnessError("inference_busy", 503) from None
         if agent_turn(service, body, call):
             # The O2 turn's outer bound expired: a finite timeout, not an inference fault.
             raise HarnessError("agent_timeout", 504) from None
@@ -1579,6 +1630,9 @@ async def answer_chat(
             raise HarnessError(error.code, error.status_code) from None
         if body.history_policy is not None:
             raise ContextError(error.code, error.status_code) from None
+        raise HarnessError("inference_unavailable", 502) from None
+    except json.JSONDecodeError:
+        # A non-JSON answer from CORE is a CORE fault, never the client's history policy.
         raise HarnessError("inference_unavailable", 502) from None
     except ValueError:
         if body.history_policy is not None:
@@ -1760,7 +1814,7 @@ async def agent_frames(body, owner, service, turn, request, installed):
         while (frame := await queue.get()) is not AGENT_EVENTS_END:
             yield frame
         agent = task.result()
-        final = agent_answer_options(turn, agent)
+        final = with_summary_deadline(agent_answer_options(turn, agent))
         authorize_skill(service, owner, body, installed)
         async with contextlib.aclosing(
             service.inference.stream(
@@ -1854,7 +1908,9 @@ async def chat_stream(body: ChatInput, request: Request):
                         yield frame
                 return
             async with contextlib.aclosing(
-                service.inference.stream(messages, product=True, **turn)
+                service.inference.stream(
+                    messages, product=True, **with_summary_deadline(turn)
+                )
             ) as chunks:
                 async for chunk in chunks:
                     started = True
