@@ -95,7 +95,10 @@ INSTRUCTIONS = {
         "the series then run along rows with titles in the column before the values) and an "
         "anchor cell outside the data. titles_from_data defaults to true and the host checks "
         "it against the cells: titles come from a text header row at the start of, or just "
-        "before, the data; otherwise the series have none. "
+        "before, the data; otherwise the series have none. A scatter chart takes the x values "
+        "as its categories column and the y values as its data column, both on the data "
+        "sheet. A chart is always an entry in the sheet's charts list, never a sheet of range "
+        "formulas or labels describing one. "
     ),
     "csv": (
         "Host task: write the plan of a CSV file for the user request below: a header (column "
@@ -218,7 +221,11 @@ async def write_plan(tools, owner, call, kind, images):
     inference = getattr(service, "inference", None)
     if inference is None or not hasattr(inference, "plan"):
         raise CreationFailure("plan_unavailable")
-    schema = response_schema(kind, allow_images=bool(images))
+    schema = response_schema(
+        kind,
+        allow_images=bool(images),
+        image_ids=tuple(row["id"] for row in images or ()),
+    )
     try:
         async with asyncio.timeout(PLAN_SECONDS):
             raw, _ = await inference.plan(

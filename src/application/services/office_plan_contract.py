@@ -1170,8 +1170,12 @@ def strict(properties, required):
     }
 
 
-def document_schema(allow_images):
-    """Return the document plan schema for docx (with images) or md/html (without)."""
+def document_schema(allow_images, image_ids=()):
+    """Return the document plan schema for docx (with images) or md/html (without).
+
+    ``image_ids`` limits an image block to the stored images the planner was offered (live
+    2026-12-05: a free string let CORE invent an id, and the whole file failed).
+    """
     blocks = [
         strict(
             {
@@ -1222,7 +1226,7 @@ def document_schema(allow_images):
             strict(
                 {
                     "type": {"const": "image"},
-                    "artifact_id": STRING,
+                    "artifact_id": {"enum": list(image_ids)} if image_ids else STRING,
                     "caption": STRING,
                     "width_cm": {"type": "number"},
                 },
@@ -1308,10 +1312,10 @@ def table_schema():
     )
 
 
-def response_schema(kind, *, allow_images=False):
+def response_schema(kind, *, allow_images=False, image_ids=()):
     """Return the response_format schema CORE must follow for one output kind."""
     if kind == "docx":
-        return document_schema(allow_images)
+        return document_schema(allow_images, tuple(image_ids))
     if kind in ("md", "html"):
         return document_schema(False)
     if kind == "xlsx":
