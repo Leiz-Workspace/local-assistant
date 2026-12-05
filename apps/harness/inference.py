@@ -42,7 +42,7 @@ from src.application.services.agent_loop import (
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
-from src.application.services.creation_intent import DOCUMENT_KINDS
+from src.application.services.creation_intent import DOCUMENT_KINDS, creation_intent
 from src.application.services.fetch_provenance import URL_TOKEN, fetch_target
 from src.application.services.context_inspection import inspect_context
 from src.application.services.context_reduction import HistoryPolicy
@@ -890,6 +890,12 @@ def build_action_request(
         create_next_file(catalog, action_history)
         and not alternative_files(messages)
         and kinds_joined(messages)
+    ) or (
+        # Live 2026-12-05: after web.search and web.fetch completed, CORE answered without
+        # either requested file although CREATE_AFTER_READS_RULE asked for the create call.
+        # Only creation tools remain here, and the user's own latest message asks for a file.
+        create_after_reads(catalog, action_history)
+        and creation_intent(latest_user_text(messages) or "")
     ):
         schema = calls_only_schema(schema)
     attachments = list(attachments)
