@@ -30,14 +30,24 @@ function styles(escaped) {
     .replace(/(^|[^\w])_(\S(?:[^_\n]*\S)?)_(?!\w)/g, "$1<em>$2</em>");
 }
 
+// A backslash before ASCII punctuation (CommonMark escape); the punctuation may already be an esc() entity.
+const BACKSLASH_ESCAPE = /\\(&(?:amp|lt|gt|quot|#39);|[!#$%()*+,\-./:;=?@[\\\]^_`{|}~])/g;
+
 function inline(text) {
   // Code spans become placeholders first, so emphasis may wrap them but never applies inside them.
+  // Backslash escapes outside code spans become placeholders too and come back as the bare, escaped character.
   const spans = [];
-  const masked = esc(text).replace(/\uE001/g, "").replace(/`([^`\n]+)`/g, (_, code) => {
+  const literals = [];
+  const masked = esc(text).replace(/[\uE001\uE002]/g, "").replace(/`([^`\n]+)`/g, (_, code) => {
     spans.push(code);
     return `\uE001${spans.length - 1}\uE001`;
+  }).replace(BACKSLASH_ESCAPE, (_, char) => {
+    literals.push(char);
+    return `\uE002${literals.length - 1}\uE002`;
   });
-  return emphasis(masked).replace(/\uE001(\d+)\uE001/g, (_, index) => `<code>${spans[index]}</code>`);
+  return emphasis(masked)
+    .replace(/\uE001(\d+)\uE001/g, (_, index) => `<code>${spans[index]}</code>`)
+    .replace(/\uE002(\d+)\uE002/g, (_, index) => literals[index]);
 }
 
 function itemText(lines) {
@@ -153,11 +163,12 @@ function blocks(lines, depth) {
       index += 1;
       continue;
     }
-    const heading = line.match(/^ {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$/);
+    // A closing run of '#' is dropped only after whitespace, so "C#" keeps its '#'; a heading of only '#' is empty.
+    const heading = line.match(/^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/);
     if (heading) {
       flush();
       const level = Math.min(heading[1].length + 2, 6);
-      html += `<h${level}>${inline(heading[2])}</h${level}>`;
+      html += `<h${level}>${inline(/^#+$/.test(heading[2]) ? "" : heading[2])}</h${level}>`;
       index += 1;
       continue;
     }

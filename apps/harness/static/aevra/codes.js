@@ -4,7 +4,10 @@
  * No DOM, unit-tested in Node.
  */
 
-/** Codes the agent's file, grep and memory tools return unchanged (harness_file_tools.py, harness_memory.py). */
+/**
+ * Codes the agent's file, grep and memory tools return unchanged (harness_file_tools.py, harness_memory.py),
+ * and the agent loop's own step refusals (agent_loop.py) that api.js ERRORS does not cover.
+ */
 export const AGENT_STEP_ERRORS = Object.freeze({
   file_reference_invalid: "Không xác định được tệp cần mở (tên hoặc mã tệp không hợp lệ).",
   file_range_invalid: "Đoạn cần đọc trong tệp không hợp lệ.",
@@ -18,6 +21,7 @@ export const AGENT_STEP_ERRORS = Object.freeze({
   memory_too_large: "Tệp ghi nhớ đã vượt giới hạn dung lượng.",
   memory_input_invalid: "Nội dung cần ghi nhớ trống hoặc quá dài.",
   memory_changed: "Memory đã thay đổi sau khi Aevra đề xuất nên yêu cầu này không còn khớp; không có gì được lưu. Hãy yêu cầu Aevra ghi nhớ lại.",
+  fetch_url_untrusted: "Aevra chỉ mở trang bạn đã gõ hoặc trang có trong kết quả tìm kiếm; trang này không được mở.",
 });
 
 /**

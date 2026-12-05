@@ -4,7 +4,7 @@ import { settings } from "../settings.js";
 import { MOD_KEY, h, icon, menu } from "./dom.js";
 
 const KEY = "aevra-sidebar";
-const TOOLS = [["context", "Context", "context"], ["memory", "Memory", "memory"], ["skills", "Skills", "skills"], ["runs", "Runs / Jobs", "runs"], ["hooks", "Hooks / Plugins", "hooks"]];
+const TOOLS = [["context", "Context", "context"], ["memory", "Memory", "memory"], ["skills", "Skills", "skills"], ["runs", "Runs / Jobs", "runs"], ["hooks", "Hooks / Plugins", "hooks"], ["approvals", "Phê duyệt", "check"]];
 
 export function isMobile() {
   return window.matchMedia("(max-width: 767px)").matches;
