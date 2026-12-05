@@ -201,7 +201,7 @@ async def test_the_action_step_asks_the_check_before_narrowing(
     from src.application.services.agent_loop import latest_owner_urls, next_catalog
 
     backend = request.getfixturevalue("core")
-    messages = [{"role": "user", "content": f"Đọc {A_URL}, đừng mở {B_URL}"}]
+    messages = [{"role": "user", "content": f"So sánh {A_URL} và {B_URL}"}]
     reads = [item for item in entries() if item["name"] in READS]
     catalog = next_catalog(reads, READ_A, owner_urls=latest_owner_urls(messages))
     backend["replies"] = [
@@ -527,3 +527,37 @@ def test_the_unread_note_names_the_typed_form(typed, named):
     observations = [observation("page A")]
     note_unread(observations, READ_A, latest_owner_urls(messages))
     assert observations[0].text.endswith(UNREAD_NOTE.format(urls=named))
+
+
+@pytest.mark.parametrize(
+    "text, refused",
+    [
+        (f"doc {A_URL} roi cho biet dien tich, dung mo {B_URL} nhé", True),
+        (f"doc {A_URL}, dung co mo {B_URL}", True),
+        (f"Doc {A_URL}, dung dong vao {B_URL}", True),
+        (f"doc {A_URL} nha, {B_URL} dung dong vao nhé", True),
+        (f"doc {A_URL}, {B_URL} thi dung doc", True),
+        (f"doc ky {A_URL} va {B_URL}, dung doc luot", False),
+        (f"dung {A_URL} va {B_URL} de so sanh gia", False),
+        (f"Đọc {A_URL} và {B_URL} rồi so sánh", False),
+    ],
+)
+def test_the_unaccented_refused_link_verb_needs_no_check(text, refused):
+    """The check's commonest miss: unaccented "đừng mở <URL>" ("dung" is also "dùng")."""
+    from apps.harness.inference import refused_link_verb
+
+    assert refused_link_verb([{"role": "user", "content": text}]) is refused
+
+
+@pytest.mark.asyncio
+async def test_a_refused_link_verb_skips_without_asking(request):
+    from src.application.services.agent_loop import latest_owner_urls, next_catalog
+
+    backend = request.getfixturevalue("core")
+    messages = [{"role": "user", "content": f"doc {A_URL}, dung mo {B_URL} nhé"}]
+    reads = [item for item in entries() if item["name"] in READS]
+    catalog = next_catalog(reads, READ_A, owner_urls=latest_owner_urls(messages))
+    backend["replies"] = [({"action": {"answer": {"text": "A"}}}, "stop")]
+    await backend["inference"].action(messages, catalog=catalog, action_history=READ_A)
+    (body,) = backend["bodies"]
+    assert "web.fetch" not in offered(body["response_format"]["json_schema"]["schema"])

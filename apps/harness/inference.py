@@ -5,6 +5,8 @@ import contextlib
 import copy
 import json
 import logging
+import re
+import unicodedata
 from collections.abc import Mapping
 
 import httpx
@@ -39,7 +41,7 @@ from src.application.services.agent_loop import (
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
-from src.application.services.fetch_provenance import fetch_target
+from src.application.services.fetch_provenance import URL_TOKEN, fetch_target
 from src.application.services.context_inspection import inspect_context
 from src.application.services.context_reduction import HistoryPolicy
 from src.application.services.context_reduction import (
@@ -695,6 +697,35 @@ UNREAD_CHECK_SCHEMA = {
 UNREAD_CHECK_TOKENS = 96
 
 
+# The check's commonest miss was unaccented "đừng" before a reading verb applied to the link
+# itself ("dung mo <URL> nhé", "<URL> thi dung doc"), where "dung" may also be "dùng". This
+# narrow form is matched on the folded message first and counts as a refusal without asking;
+# "dung doc luot" (do not skim) does not match because the verb must apply to the link.
+LINK_VERBS = (
+    "mo|doc|vao|dong vao|dong toi|dung toi|click|bam|nhan|nhap|truy cap|load|fetch|"
+    "check|coi|xem|vo"
+)
+REFUSED_LINK_VERB = re.compile(
+    rf"(?<!\w)dung (?:co |nen )?(?:{LINK_VERBS})(?: vao| toi)? linktoken|"
+    rf"linktoken,? (?:thi )?dung (?:co |nen )?(?:{LINK_VERBS})"
+    r"(?= *(?:[.,;!?]|$|nha\b|nhe\b))"
+)
+
+
+def folded(text):
+    """Lowercase text without Vietnamese marks or extra spaces, typed URLs as "linktoken"."""
+    text = URL_TOKEN.sub(" linktoken ", unicodedata.normalize("NFC", text))
+    text = text.replace("đ", "d").replace("Đ", "D")
+    text = unicodedata.normalize("NFD", text)
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    return " ".join(text.split())
+
+
+def refused_link_verb(messages):
+    """True when the latest message says "đừng <open/read> <URL>" in its unaccented form."""
+    return bool(REFUSED_LINK_VERB.search(folded(latest_user_text(messages))))
+
+
 def unread_check_needed(messages, catalog, action_history):
     """True when this step would be narrowed to the unread typed pages."""
     return bool(
@@ -1184,6 +1215,9 @@ class ProductInference:
         and note_unread keeps the reply honest, so a page the user refused is never opened
         because the check broke.
         """
+        if refused_link_verb(messages):
+            LOGGER.info("agent_unread_check decision=skip source=pattern")
+            return True
         try:
             raw, _ = await self.plan(
                 unread_check_request(messages, action_history),
@@ -1198,7 +1232,9 @@ class ProductInference:
             LOGGER.warning("agent_unread_check_failed error=%s", type(error).__name__)
             return True
         refused = unread_decision(raw)
-        LOGGER.info("agent_unread_check decision=%s", "skip" if refused else "read")
+        LOGGER.info(
+            "agent_unread_check decision=%s source=core", "skip" if refused else "read"
+        )
         return refused
 
     async def plan(
