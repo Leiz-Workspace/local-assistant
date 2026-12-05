@@ -1073,7 +1073,8 @@ def agent_turn(service, body, call):
 # The O2 loop's own budget for model steps and read tools; a catalog with creation tools adds
 # the longest creation bound so a document plan or an image is not cut by the loop deadline.
 AGENT_SECONDS = 300
-# /chat bounds an O2 turn by the loop budget plus this slack for admission and the reply.
+# /chat bounds an O2 turn, once it holds the CORE slot, by the loop budget plus this slack for
+# the reply; the wait for the slot has its own ADMISSION_SECONDS bound before it.
 AGENT_SLACK_SECONDS = 15
 
 
@@ -1552,17 +1553,20 @@ async def answer_chat(
 ):
     """Run the tool, then the answer, for /chat; failures carry finite codes.
 
-    The whole turn, the wait for the CORE slot included, stays inside ``seconds``: the CLI's
-    request timeout is that bound plus a small slack. A turn still waiting for the slot when
-    ADMISSION_SECONDS or ``seconds`` runs out ends as inference_busy, as on /chat/stream.
+    The wait for the CORE slot has its own ADMISSION_SECONDS bound and ends as
+    inference_busy, as on /chat/stream; the turn's ``seconds`` start once the slot is held,
+    so a long wait never eats the answer's time. The CLI waits for ADMISSION_SECONDS plus
+    that bound plus its slack (apps/cli/tools.py).
     """
     outcome = None
-    admitted = False
+    try:
+        async with asyncio.timeout(ADMISSION_SECONDS):
+            await service.admission.acquire()
+    except TimeoutError:
+        LOGGER.warning("product_operation_denied code=inference_busy")
+        raise HarnessError("inference_busy", 503) from None
     try:
         async with asyncio.timeout(seconds) as bound:
-            async with asyncio.timeout(ADMISSION_SECONDS):
-                await service.admission.acquire()
-            admitted = True
             try:
                 turn = with_host_clock(options)
                 if agent_turn(service, body, call):
@@ -1618,9 +1622,6 @@ async def answer_chat(
     except (ContextError, SpecialLiteralsStale, SkillError, HarnessError):
         raise
     except TimeoutError:
-        if not admitted:
-            LOGGER.warning("product_operation_denied code=inference_busy")
-            raise HarnessError("inference_busy", 503) from None
         if agent_turn(service, body, call):
             # The O2 turn's outer bound expired: a finite timeout, not an inference fault.
             raise HarnessError("agent_timeout", 504) from None

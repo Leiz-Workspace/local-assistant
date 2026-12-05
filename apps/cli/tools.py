@@ -37,6 +37,9 @@ TOOL_HELP = {
 }
 ANSWER_SECONDS = 120
 SLACK_SECONDS = 15
+# The server waits up to this long for the CORE slot before a turn's own bound starts
+# (apps/harness/routes.ADMISSION_SECONDS), so the client adds it to every chat timeout.
+ADMISSION_SECONDS = 120
 # A plain turn may run the O2 loop (ADR-203 §13): the server bounds it by the loop budget, the
 # longest creation tool it may call and a slack (apps/harness/routes.AGENT_SECONDS and
 # AGENT_SLACK_SECONDS); the client waits for that bound plus its own slack.
@@ -74,14 +77,15 @@ def command_text(name, words, question=None):
 
 
 def request_seconds(name):
-    """Client timeout for one tool turn: the server's bound plus a little slack."""
-    return ANSWER_SECONDS + CHAT_TOOL_SECONDS[name] + SLACK_SECONDS
+    """Client timeout for one tool turn: the slot wait, the server's bound and a little slack."""
+    return ADMISSION_SECONDS + ANSWER_SECONDS + CHAT_TOOL_SECONDS[name] + SLACK_SECONDS
 
 
 def agent_turn_seconds():
     """Client timeout for a plain turn: the server's O2 bound with any creation tool, plus slack."""
     return (
-        AGENT_SECONDS
+        ADMISSION_SECONDS
+        + AGENT_SECONDS
         + max(CHAT_TOOL_SECONDS[name] for name in CREATION_TOOLS)
         + AGENT_SLACK_SECONDS
         + SLACK_SECONDS
