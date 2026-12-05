@@ -18,6 +18,16 @@ function suffixOf(name) {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
+/**
+ * Validate a preview body into the view the panel renders. normalizePreview keeps a fixed set of sheet
+ * fields, so the CSV `rows_partial` flag (a row count taken from the read prefix) is carried over here.
+ */
+export function previewView(body) {
+  const view = normalizePreview(body);
+  if (view?.kind === "table") view.sheets.forEach((sheet, index) => { sheet.rowsPartial = body.sheets[index]?.rows_partial === true; });
+  return view;
+}
+
 export function createPreviewPanel({ onDownload }) {
   const title = h("h2", { class: "preview-title", id: "preview-title" });
   const meta = h("p", { class: "preview-meta" });
@@ -65,7 +75,9 @@ export function createPreviewPanel({ onDownload }) {
       h("tbody", {}, sheet.rows.map((row) => h("tr", {}, h("th", { scope: "row", class: "row-number", text: String(row.number) }), row.cells.map((cell) => h("td", { text: cell }))))));
     const notes = [];
     if (!sheet.rows.length) notes.push("Trang tính trống.");
-    if (sheet.truncated) notes.push(`Chỉ hiện ${sheet.rows.length} dòng đầu và tối đa ${sheet.columns.length} cột có dữ liệu (tổng ${sheet.totalRows} dòng).`);
+    // A CSV cut at its read prefix only knows a lower bound for its row count.
+    const total = sheet.rowsPartial === true ? `ít nhất ${sheet.totalRows} dòng` : `tổng ${sheet.totalRows} dòng`;
+    if (sheet.truncated) notes.push(`Chỉ hiện ${sheet.rows.length} dòng đầu và tối đa ${sheet.columns.length} cột có dữ liệu (${total}).`);
     if (view.totalSheets > view.sheets.length) notes.push(`Chỉ hiện ${view.sheets.length}/${view.totalSheets} trang tính đầu.`);
     if (suffixOf(view.name) === "xlsx") notes.push("Công thức hiển thị dạng chữ kèm giá trị đã lưu; không tính lại.");
     return [tabs, h("div", { class: "table-wrap preview-table" }, table), notes.map((text) => h("p", { class: "note muted", text }))];
@@ -105,7 +117,7 @@ export function createPreviewPanel({ onDownload }) {
     body.setAttribute("aria-busy", "true");
     show(h("p", { class: "pending", text: "Đang tạo bản xem trước…" }));
     try {
-      const view = normalizePreview(await previewItem(item.id, { kind: current.kind, page, signal: controller.signal }));
+      const view = previewView(await previewItem(item.id, { kind: current.kind, page, signal: controller.signal }));
       if (current?.controller !== controller) return;
       if (!view) throw Object.assign(new Error("preview_failed"), { code: "preview_failed" });
       render(view);

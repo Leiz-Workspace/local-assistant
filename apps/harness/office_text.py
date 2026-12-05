@@ -175,9 +175,11 @@ def fit_sections_detail(suffix, sections, budget):
             cost = len(line.encode("utf-8")) + 1
             if used + size + cost > budget:
                 complete = False
-                if not blocks and len(kept) == (1 if title else 0):
-                    # Nothing fits yet: keep the start of an over-long first line. Its
-                    # leading whitespace is dropped, so the kept start shows text.
+                body = kept[1:] if title else kept
+                if not blocks and not any(item.strip() for item in body):
+                    # No text fits yet (blank lines may precede): keep the start of an
+                    # over-long first text line. Its leading whitespace is dropped, so the
+                    # kept start shows text.
                     kept.append(cut_utf8(line.lstrip(), budget - used - size - 1))
                 break
             kept.append(line)
