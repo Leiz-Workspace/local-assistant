@@ -638,7 +638,8 @@ def test_cli_image_command_builds_the_web_line_and_waits_long_enough():
     assert args.command == "image"
     assert cli_tools.command_text("image", args.words) == "/image con mèo"
     assert (
-        cli_tools.request_seconds("image") == 120 + chat_tools.IMAGE_TOOL_SECONDS + 15
+        cli_tools.request_seconds("image")
+        == 120 + 120 + chat_tools.IMAGE_TOOL_SECONDS + 15
     )
     assert cli_tools.chat_seconds("/image x\ny") == cli_tools.request_seconds("image")
     with pytest.raises(SystemExit):

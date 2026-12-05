@@ -481,7 +481,7 @@ def test_search_sends_one_chat_turn_and_prints_answer_and_sources(run):
     assert "\x1b" not in err
     # The client waits for the answer, the tool's own bound and some slack.
     timeout = server.requests[0].extensions["timeout"]
-    assert timeout["read"] == 120 + 20 + 15
+    assert timeout["read"] == 120 + 120 + 20 + 15
 
 
 @pytest.mark.parametrize(
@@ -508,7 +508,7 @@ def test_each_tool_command_builds_the_web_command_line(run, argv, line):
     assert code == 0
     assert json.loads(server.requests[0].content)["messages"][0]["content"] == line
     assert server.requests[0].extensions["timeout"]["read"] == (
-        120 + cli_tools.TOOL_SECONDS[name] + 15
+        120 + 120 + cli_tools.TOOL_SECONDS[name] + 15
     )
 
 
@@ -726,11 +726,11 @@ def test_a_failed_answer_after_a_tool_names_the_stored_files(run):
 
 def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     """`aevra chat --message '/md ...'` waits for the tool's bound plus the answer's, not 125 s."""
-    assert cli_tools.chat_seconds("/md ghi chú\nchi tiết") == 120 + 240 + 15
-    assert cli_tools.chat_seconds("/convert a.docx pdf") == 120 + 100 + 15
-    assert cli_tools.chat_seconds("/time") == 120 + 2 + 15
+    assert cli_tools.chat_seconds("/md ghi chú\nchi tiết") == 120 + 120 + 240 + 15
+    assert cli_tools.chat_seconds("/convert a.docx pdf") == 120 + 120 + 100 + 15
+    assert cli_tools.chat_seconds("/time") == 120 + 120 + 2 + 15
     # A plain turn may run the O2 loop with creation tools: the server's bound plus slack.
-    agent = 300 + 960 + 15 + 15
+    agent = 120 + 300 + 960 + 15 + 15
     assert cli_tools.agent_turn_seconds() == agent
     for text in ("Chào", "/unknown x", " /md x", "/mdx", "x\n/md y"):
         assert cli_tools.chat_seconds(text) == agent, text
@@ -746,9 +746,9 @@ def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     server = chat_server(reply)
     run(server, "chat", "--message", "/csv danh sách")
     run(server, "chat", "--message", "Chào")
-    # 300 s loop + the slowest creation tool (image, 960 s) + 15 s + 15 s client slack.
-    assert seen == [375, cli_tools.agent_turn_seconds()]
-    assert cli_tools.agent_turn_seconds() == 300 + 960 + 15 + 15
+    # 120 s slot wait + 300 s loop + the slowest creation tool (image, 960 s) + 15 s + 15 s client slack.
+    assert seen == [495, cli_tools.agent_turn_seconds()]
+    assert cli_tools.agent_turn_seconds() == 120 + 300 + 960 + 15 + 15
 
 
 def test_agent_turn_bound_matches_the_server_constants():
@@ -758,6 +758,7 @@ def test_agent_turn_bound_matches_the_server_constants():
 
     assert cli_tools.AGENT_SECONDS == server_routes.AGENT_SECONDS
     assert cli_tools.AGENT_SLACK_SECONDS == server_routes.AGENT_SLACK_SECONDS
+    assert cli_tools.ADMISSION_SECONDS == server_routes.ADMISSION_SECONDS
     for name in cli_tools.CREATION_TOOLS:
         assert cli_tools.CHAT_TOOL_SECONDS[name] == server_tools.TOOLS[name].seconds
     assert max(

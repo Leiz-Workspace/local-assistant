@@ -258,39 +258,34 @@ async def answer_after_wait(service, wait, seconds, options=None):
 
 
 @pytest.mark.asyncio
-async def test_a_turn_still_waiting_when_its_bound_ends_is_busy():
-    """The turn's own bound also covers the wait: still queued when it ends means inference_busy."""
+async def test_a_turn_waiting_past_the_admission_bound_is_busy(monkeypatch):
+    """A turn still queued when ADMISSION_SECONDS ends is inference_busy and calls no model."""
+    monkeypatch.setattr(routes, "ADMISSION_SECONDS", 0.2)
     inference = SleepyInference(0.0)
     service = plain_service(inference)
-    started = asyncio.get_running_loop().time()
     with pytest.raises(routes.HarnessError) as raised:
-        await answer_after_wait(service, 0.6, 0.2)
+        await answer_after_wait(service, 0.6, 5.0)
     assert (raised.value.code, raised.value.status) == ("inference_busy", 503)
     assert inference.started == []
-    # The refusal came at the turn's bound, not after the full admission wait.
-    assert asyncio.get_running_loop().time() - started < 0.6 + 0.2
     assert not service.admission.locked()
 
 
 @pytest.mark.asyncio
-async def test_the_whole_turn_stays_inside_its_bound_after_a_wait():
-    """Review: a 0.25 s wait plus a 0.25 s answer no longer fits a 0.4 s bound.
-
-    The CLI's request timeout is the server bound plus a small slack, so the server must answer
-    inside ``seconds`` counted from the request, wait included, never ``wait + seconds``.
-    """
+async def test_a_wait_never_eats_the_answer_bound(monkeypatch):
+    """Sweep [8]: a 0.25 s wait plus a 0.25 s answer fits a 0.4 s bound; it starts on admission."""
+    monkeypatch.setattr(routes, "ADMISSION_SECONDS", 1.0)
     service = plain_service(SleepyInference(0.25))
     loop = asyncio.get_running_loop()
     started = loop.time()
-    with pytest.raises(routes.HarnessError) as raised:
-        await answer_after_wait(service, 0.25, 0.4)
-    assert (raised.value.code, raised.value.status) == ("inference_unavailable", 502)
-    assert loop.time() - started < 0.4 + 0.1
+    reply = await answer_after_wait(service, 0.25, 0.4)
+    assert reply["result"]["choices"][0]["message"]["content"] == "fixture answer"
+    # The whole turn stays inside ADMISSION_SECONDS + seconds, the CLI's timeout less its slack.
+    assert loop.time() - started < 1.0 + 0.4
     assert not service.admission.locked()
 
 
 @pytest.mark.asyncio
-async def test_a_short_wait_leaves_the_rest_of_the_bound_for_the_answer():
+async def test_a_short_wait_leaves_the_full_bound_for_the_answer():
     """Boundary: a 0.1 s wait plus a 0.1 s answer fits a 0.5 s bound and frees the slot."""
     service = plain_service(SleepyInference(0.1))
     reply = await answer_after_wait(service, 0.1, 0.5)
@@ -311,7 +306,7 @@ async def test_an_answer_longer_than_its_bound_is_still_inference_unavailable():
 def test_cli_request_timeout_covers_the_whole_server_bound(
     auth_settings, tmp_path, monkeypatch
 ):
-    """The bound /chat gives a /tool turn, wait included, is the CLI's timeout less its slack."""
+    """The bound /chat gives a /tool turn after admission is the CLI's timeout less the wait and slack."""
     from apps.cli import tools as cli_tools
 
     seen = []
@@ -328,9 +323,12 @@ def test_cli_request_timeout_covers_the_whole_server_bound(
             )
             assert reply.status_code == 200, reply.text
     assert seen == [
-        cli_tools.request_seconds(name) - cli_tools.SLACK_SECONDS
+        cli_tools.request_seconds(name)
+        - cli_tools.SLACK_SECONDS
+        - cli_tools.ADMISSION_SECONDS
         for name in ("time", "calc", "search")
     ]
+    assert cli_tools.ADMISSION_SECONDS == routes.ADMISSION_SECONDS
 
 
 # --- [9] the evicted-summary deadline ---------------------------------------------------------
