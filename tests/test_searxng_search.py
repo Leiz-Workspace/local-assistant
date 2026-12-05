@@ -36,10 +36,30 @@ def body(count=6):
     )
 
 
+def unavailable(engine):
+    """A response in which the named engine could not be queried."""
+    return dict(
+        query="atlas",
+        results=[],
+        unresponsive_engines=[[engine, "too many requests"]],
+    )
+
+
 def fixture_adapter(
-    *, payload=None, raw=None, status=200, headers=None, hold=None, error=None
+    *,
+    payload=None,
+    raw=None,
+    status=200,
+    headers=None,
+    hold=None,
+    error=None,
+    fallback=None,
 ):
-    """Record one fixed request and expose streamed response cleanup without contacting any instance."""
+    """Record fixed requests and expose streamed response cleanup without contacting any instance.
+
+    The Brave request gets payload/raw/status; a Bing request gets ``fallback`` (by default
+    Bing is unavailable too). The returned stream is the first request's.
+    """
     requests = []
     stream = FixtureStream(
         raw
@@ -47,25 +67,34 @@ def fixture_adapter(
         else json.dumps(payload if payload is not None else body()).encode(),
         hold,
     )
+    streams = [stream]
 
     async def handle(request):
         """Return a controlled wire response with observable exact options and one-attempt failures."""
         requests.append(request)
         if error is not None:
             raise error
+        if parse_qs(request.content.decode()).get("engines") == ["bing"]:
+            later = FixtureStream(
+                json.dumps(
+                    fallback if fallback is not None else unavailable("bing")
+                ).encode()
+            )
+            streams.append(later)
+            return httpx.Response(
+                200, headers={"Content-Type": "application/json"}, stream=later
+            )
         return httpx.Response(
             status,
             headers={"Content-Type": "application/json", **(headers or {})},
             stream=stream,
         )
 
-    return (
-        SearxNGSearchAdapter(
-            instance_reviewed=True, transport=httpx.MockTransport(handle)
-        ),
-        requests,
-        stream,
+    adapter = SearxNGSearchAdapter(
+        instance_reviewed=True, transport=httpx.MockTransport(handle)
     )
+    adapter.streams = streams
+    return adapter, requests, stream
 
 
 @pytest.mark.asyncio
@@ -145,7 +174,8 @@ async def test_legal_windows_preserve_order_and_complete_rows(count):
     assert [hit.url for hit in result.hits] == [
         f"https://example.org/{index}" for index in range(min(count, 5))
     ]
-    assert len(requests) == 1 and stream.closed
+    # An empty Brave window asks Bing once (unavailable here), then stays empty.
+    assert len(requests) == (2 if count == 0 else 1) and stream.closed
 
 
 @pytest.mark.asyncio
@@ -416,3 +446,95 @@ async def test_cancellation_closes_stream_before_owning_operation_returns():
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def bing_body(count=3):
+    """Bing rows for the fallback request."""
+    payload = body(count)
+    for row in payload["results"]:
+        row["engine"] = "bing"
+        row["engines"] = ["bing"]
+        row["url"] = row["url"].replace("example.org", "example.net")
+    return payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("brave", ["unavailable", "empty", "wrappers_only"])
+async def test_bing_answers_when_brave_fails_or_has_no_usable_hit(brave, caplog):
+    """Owner 2026-12-05: Brave kept answering "too many requests"; Bing is the fallback."""
+    caplog.set_level(logging.INFO)
+    payload = {"unavailable": unavailable("brave"), "empty": body(0)}.get(brave)
+    if brave == "wrappers_only":
+        payload = body(2)
+        for row in payload["results"]:
+            row["url"] = "http:///go/v1/abc"
+    adapter, requests, _ = fixture_adapter(payload=payload, fallback=bing_body())
+    result = await adapter.search(query="atlas", max_results=5)
+    assert [hit.url for hit in result.hits] == [
+        f"https://example.net/{index}" for index in range(3)
+    ]
+    assert [parse_qs(item.content.decode())["engines"] for item in requests] == [
+        ["brave"],
+        ["bing"],
+    ]
+    assert all(stream.closed for stream in adapter.streams)
+    reason = (
+        "searxng_upstream_unavailable" if brave == "unavailable" else "searxng_no_hits"
+    )
+    assert f"search_searxng_fallback engine=bing reason={reason}" in caplog.text
+    assert "atlas" not in caplog.text and "too many requests" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_brave_hits_never_ask_bing():
+    adapter, requests, _ = fixture_adapter(fallback=bing_body())
+    result = await adapter.search(query="atlas", max_results=5)
+    assert len(requests) == 1 and result.hits[0].url == "https://example.org/0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 429, 500])
+async def test_instance_errors_do_not_fall_back(status):
+    adapter, requests, _ = fixture_adapter(status=status, fallback=bing_body())
+    with pytest.raises(SearxNGError):
+        await adapter.search(query="atlas", max_results=5)
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_brave_timeout_does_not_double_the_wait(monkeypatch):
+    monkeypatch.setattr(module, "REQUEST_SECONDS", 0.01)
+    adapter, requests, stream = fixture_adapter(
+        hold=asyncio.Event(), fallback=bing_body()
+    )
+    with pytest.raises(SearxNGError, match="searxng_timeout"):
+        await adapter.search(query="atlas", max_results=5)
+    assert len(requests) == 1 and stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["brave", "other"])
+async def test_bing_rows_must_name_bing(engine):
+    """Each request binds its own engine: Brave rows in a Bing answer are refused."""
+    rows = bing_body(2)
+    for row in rows["results"]:
+        row["engine"] = engine
+        row["engines"] = [engine]
+    adapter, _, _ = fixture_adapter(payload=unavailable("brave"), fallback=rows)
+    with pytest.raises(SearxNGError, match="searxng_response_invalid"):
+        await adapter.search(query="atlas", max_results=5)
+
+
+@pytest.mark.asyncio
+async def test_both_engines_unavailable_is_reported_unavailable():
+    adapter, requests, _ = fixture_adapter(payload=unavailable("brave"))
+    with pytest.raises(SearxNGError, match="searxng_upstream_unavailable"):
+        await adapter.search(query="atlas", max_results=5)
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_brave_no_hit_stays_the_answer_when_bing_fails():
+    adapter, requests, _ = fixture_adapter(payload=body(0))
+    result = await adapter.search(query="atlas", max_results=5)
+    assert result.hits == () and len(requests) == 2

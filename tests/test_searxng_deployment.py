@@ -86,7 +86,8 @@ def test_compose_isolated_loopback_resource_and_capability_contract():
 def test_settings_enable_only_declared_engines_and_json_without_user_data():
     """Keep a private singleton-engine JSON tool without autocomplete, proxy images or persisted signing secrets."""
     config = yaml.safe_load((ROOT / "config/settings.yml").read_text())
-    assert config["use_default_settings"]["engines"]["keep_only"] == ["brave"]
+    assert config["use_default_settings"]["engines"]["keep_only"] == ["brave", "bing"]
+    assert [row["name"] for row in config["engines"]] == ["brave", "bing"]
     assert all(row["disabled"] is False for row in config["engines"])
     assert config["search"]["formats"] == ["json"] and config["search"]["max_page"] == 1
     assert (
