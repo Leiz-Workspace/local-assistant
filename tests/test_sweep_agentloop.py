@@ -530,14 +530,13 @@ def test_the_next_requested_file_step_must_call_its_create_tool():
         action_history=[{"tool": "sheet.create_xlsx", "state": "completed"}],
     )
     assert _answers(schema)
-    # Right after a completed read the file the user asked for is forced too (see
-    # test_the_first_requested_file_after_the_reads_must_be_created).
+    # Before any creation step (reads only) the answer also stays possible.
     _, schema, _ = build_action_request(
         [{"role": "user", "content": words}],
         catalog=catalog,
         action_history=[{"tool": "web.search", "state": "completed"}],
     )
-    assert not _answers(schema)
+    assert _answers(schema)
 
 
 def test_the_next_file_is_forced_only_when_the_user_joined_the_kinds():
@@ -565,33 +564,40 @@ def test_the_next_file_is_forced_only_when_the_user_joined_the_kinds():
     assert not _answers(schema)
 
 
-def test_the_first_requested_file_after_the_reads_must_be_created():
-    """Live 2026-12-05: after search and fetch, CORE answered without the Word and Excel files."""
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Tìm giá vàng hôm nay, nếu giá trên 80 triệu thì tạo file Excel",
+        "Search the gold price; if it rose, create an Excel file, otherwise just tell me",
+        "Tìm giá vàng, có thể tạo file Excel nếu bạn thấy cần",
+        "Tìm giá vàng rồi cho mình biết có nên tạo file Excel không?",
+        "Tìm xem tạo file Excel bằng Python thế nào",
+        "Tìm giá vàng. Hôm qua bạn đã tạo file Excel rồi, giờ chỉ cần trả lời",
+        "Search the gold price and tell me; I'll create an Excel file later",
+        "Tìm giá vàng rồi tạo file Excel khi mình xác nhận",
+        "Tạo một file Word giới thiệu 3 cuốn sách hay về lịch sử Việt Nam",
+    ],
+)
+def test_after_the_reads_the_model_still_decides_whether_to_create(words):
+    """Review 2026-12-05 of 21fbc52 (reverted): forcing the create call after the reads made
+    conditional, optional, deferred and question-style mentions write a file. Creation
+    intent only narrows the catalog (ADR-203); an answer without the file is reported by
+    note_creation_unmade instead."""
     from apps.harness.inference import build_action_request
+    from src.application.services.agent_loop import next_catalog
+    from src.application.services.creation_intent import creation_intent
 
-    catalog = [
-        {"name": "doc.create_docx", "effect": "A", "args": {"type": "object"}},
-        {"name": "sheet.create_xlsx", "effect": "A", "args": {"type": "object"}},
-    ]
+    kinds = sorted(creation_intent(words))
+    entries = [
+        {"name": "web.search", "effect": "R", "args": {"type": "object"}},
+        {"name": "web.fetch", "effect": "R", "args": {"type": "object"}},
+    ] + [{"name": kind, "effect": "A", "args": {"type": "object"}} for kind in kinds]
     history = [
         {"tool": "web.search", "state": "completed"},
-        {"tool": "web.fetch", "state": "completed"},
+        {"tool": "web.fetch", "state": "completed", "args": {"url": "https://a.vn/x"}},
     ]
-    words = "Tạo một file Word giới thiệu 3 cuốn sách và một file Excel liệt kê tác giả"
+    catalog = list(next_catalog(entries, history))
     _, schema, _ = build_action_request(
         [{"role": "user", "content": words}], catalog=catalog, action_history=history
-    )
-    assert not _answers(schema)
-    # A short yes to an earlier offer is not the user's own request in this message.
-    _, schema, _ = build_action_request(
-        [{"role": "user", "content": "ừ, làm đi"}],
-        catalog=catalog,
-        action_history=history,
-    )
-    assert _answers(schema)
-    # A failed read is handled by the failure rule, not forced here.
-    failed = [{"tool": "web.search", "state": "failed", "code": "x"}]
-    _, schema, _ = build_action_request(
-        [{"role": "user", "content": words}], catalog=catalog, action_history=failed
     )
     assert _answers(schema)
