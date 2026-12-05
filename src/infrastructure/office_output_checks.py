@@ -6,6 +6,7 @@ passes the plan contract's allowlist. PDFs: no actions, scripts, forms, attachme
 Text: UTF-8 without control characters, and HTML/SVG only from fixed tag and attribute lists.
 """
 
+import bisect
 import csv
 import io
 import json
@@ -438,32 +439,178 @@ def decode_text(data):
     return value
 
 
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+# A backtick fence's info string never holds a backtick (CommonMark), so "```a```" is prose.
+FENCE = re.compile(r"^ {0,3}(`{3,}(?!.*`)|~{3,})")
+FENCE_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 UNESCAPED_REFERENCE = re.compile(r"(?<!\\)\[[^\]]*\]:")
+MARKDOWN_LINE_END = re.compile(r"\r\n?|\n")
+ASCII_PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+BACKTICK_RUN = re.compile(r"`+")
+ESCAPE_OR_BACKTICK = re.compile(r"[\\`]")
+LESS_THAN = re.compile("<")
+LINK_OPEN = re.compile(r"\]\(")
+# A destination with no backtick, quote, space, bracket or backslash ends at its first ")".
+PLAIN_LINK_REST = re.compile(r"[^\s()<>`\"'\\]*\)")
+
+
+def markdown_code_spans(line):
+    """Scan one prose line the way CommonMark reads backslash escapes and code spans.
+
+    Returns (spans, loose): spans are (start, end) content ranges and loose lists the
+    (start, end) backtick runs left unpaired on this line. A run right after an escaped
+    backtick counts as loose too, since parsers disagree on whether it may open a span.
+    """
+    runs = {}
+    for match in BACKTICK_RUN.finditer(line):
+        runs.setdefault(match.end() - match.start(), []).append(match.start())
+    taken = dict.fromkeys(runs, 0)
+    spans, loose = [], []
+    index = 0
+    while True:
+        match = ESCAPE_OR_BACKTICK.search(line, index)
+        if match is None:
+            break
+        index = match.start()
+        if line[index] == "\\":
+            if index + 1 < len(line) and line[index + 1] in ASCII_PUNCTUATION:
+                if line.startswith("``", index + 1):
+                    end = BACKTICK_RUN.match(line, index + 2).end()
+                    loose.append((index + 2, end))
+                    index = end
+                else:
+                    index += 2
+            else:
+                index += 1
+            continue
+        end = BACKTICK_RUN.match(line, index).end()
+        starts = runs[end - index]
+        position = taken[end - index]
+        while position < len(starts) and starts[position] < end:
+            position += 1
+        taken[end - index] = position
+        if position == len(starts):
+            loose.append((index, end))
+            index = end
+            continue
+        closer = starts[position]
+        taken[end - index] = position + 1
+        spans.append((end, closer))
+        index = closer + end - index
+    return spans, loose
+
+
+def markdown_line_spans(line):
+    """Return markdown_code_spans for one prose line, read per table cell if it has a pipe.
+
+    A GFM table row is split at its pipes before code spans are read (parsers differ on
+    escaped pipes and pipes inside spans), so the line is split at every pipe. When no
+    piece is left with a loose run, the whole line pairs its runs the same way.
+    """
+    if "|" not in line:
+        return markdown_code_spans(line)
+    spans, loose, offset = [], [], 0
+    for piece in line.split("|"):
+        piece_spans, piece_loose = markdown_code_spans(piece)
+        spans += [(start + offset, end + offset) for start, end in piece_spans]
+        loose += [(start + offset, end + offset) for start, end in piece_loose]
+        offset += len(piece) + 1
+    return spans, loose
+
+
+def markdown_plain_links(line):
+    """Report whether every "](" in a line ends at its first ")" with nothing that hides it.
+
+    The link render_markdown keeps, ``[text](https://host/path)``, passes; a destination
+    or title that could swallow a backtick (spaces, quotes, "<", brackets, escapes or a
+    line break) does not.
+    """
+    return all(
+        PLAIN_LINK_REST.match(line, match.end()) for match in LINK_OPEN.finditer(line)
+    )
+
+
+def markdown_region_trusted(region):
+    """Report whether code spans in one run of non-blank prose lines may hold a raw "<".
+
+    A blank line ends every inline construct, so a region is checked whole: an unpaired
+    backtick run anywhere (or in any table cell) may pair across lines or cells, or upset a
+    parser's scan cache, and a link destination or title may swallow a backtick, so either
+    stops the trust.
+    """
+    return all(
+        markdown_plain_links(line) and not markdown_line_spans(line)[1]
+        for line in region
+    )
+
+
+def markdown_unsafe_less_than(line, trusted):
+    """List the positions of each "<" in a prose line that could start raw HTML or an autolink.
+
+    A "<" is safe before a space, tab or line end, after an odd run of backslashes (escaped
+    outside a span, literal inside one), or inside a code span of a trusted region (read per
+    table cell, see markdown_line_spans).
+    """
+    if "<" not in line:
+        return []
+    spans = markdown_line_spans(line)[0] if trusted else []
+    starts = [start for start, _ in spans]
+    unsafe = []
+    for match in LESS_THAN.finditer(line):
+        position = match.start()
+        if position + 1 == len(line) or line[position + 1] in " \t":
+            continue
+        run = position
+        while run > 0 and line[run - 1] == "\\":
+            run -= 1
+        if (position - run) % 2:
+            continue
+        index = bisect.bisect_right(starts, position) - 1
+        if index < 0 or position >= spans[index][1]:
+            unsafe.append(position)
+    return unsafe
 
 
 def verify_markdown_output(data):
-    """Require Markdown with no raw HTML outside code fences and only http(s) link targets."""
+    """Require Markdown with no raw HTML outside code fences and only http(s) link targets.
+
+    A prose "<" must be backslash-escaped, followed by whitespace, or sit inside a code span
+    that CommonMark is sure to read as one (see markdown_region_trusted).
+    """
     value = decode_text(data)
     fence = None
     prose = []
-    for line in value.split("\n"):
+    region = []
+
+    def check_region():
+        trusted = markdown_region_trusted(region)
+        if any(markdown_unsafe_less_than(line, trusted) for line in region):
+            reject()
+        region.clear()
+
+    for line in MARKDOWN_LINE_END.split(value):
         match = FENCE.match(line)
         if fence is None and match:
+            # An indented fence may belong to a list item that ends before its closing
+            # fence; render_markdown writes fences at column 0 only.
+            if line[0] == " ":
+                reject()
             fence = match[1]
             continue
         if fence is not None:
-            if line.strip().startswith(
-                fence[0] * len(fence)
-            ) and not line.strip().strip(fence[0]):
+            # The CommonMark closer: up to three spaces, a long enough run of the same mark.
+            close = FENCE_CLOSE.fullmatch(line)
+            if close and close[1][0] == fence[0] and len(close[1]) >= len(fence):
                 fence = None
             continue
         prose.append(line)
-        if "<" in line:
-            reject()
+        if line.strip(" \t"):
+            region.append(line)
+        else:
+            check_region()
         for target in re.findall(r"\]\(([^)\s]*)", line):
             if not target.lower().startswith(("https://", "http://")):
                 reject()
+    check_region()
     if fence is not None:
         reject()
     # Link reference definitions (``[x]: target``, the label may span lines) are never written.
@@ -475,11 +622,27 @@ def verify_markdown_output(data):
 INJECTION_START = ("=", "+", "-", "@", "\t", "\r")
 
 
+CURRENCY = "$€£¥₩₹₫"
+# A number as a spreadsheet shows it: thousands separators, a currency sign or a percent.
+# The Vietnamese "đ" suffix (as in '#,##0 "đ"') is one letter that names no cell or function.
+FORMATTED_NUMBER = re.compile(
+    rf"[-+]?(?:[{CURRENCY}][ \u00a0\u202f]?)?"
+    r"(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?|[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
+    rf"(?:[ \u00a0\u202f]?(?:%|[{CURRENCY}đ]))?"
+)
+
+
 def numeric(cell):
-    """Report whether a CSV cell is a plain number (so a leading minus is harmless)."""
+    """Report whether a CSV cell is a number (so a leading minus is harmless).
+
+    Besides plain numbers this accepts the shown form of formatted numeric cells, such as
+    "-1,234,567", "-5%", "-1,500 ₫" or "-1,500 đ": digits, separators and one sign carry
+    no formula.
+    """
     return (
         re.fullmatch(r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?", cell)
         is not None
+        or FORMATTED_NUMBER.fullmatch(cell) is not None
     )
 
 

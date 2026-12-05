@@ -36,6 +36,8 @@ FORMULA_CHARS = 1000
 FORMULA_TOKENS = 400
 FORMULA_DEPTH = 32
 MAX_CHARTS = 8
+# Rows one chart is taken to span: openpyxl's 7.5 cm chart covers about 15 default rows.
+CHART_ROWS = 16
 MAX_CSV_ROWS = 10000
 MAX_CSV_COLUMNS = 100
 MAX_SVG_SHAPES = 500
@@ -835,7 +837,8 @@ def workbook_chart(chart, sheet, sizes, cells):
     Categories along one row (months across columns) make the series run along rows
     (from_rows). The data and categories are then fitted by chart_layout, so a data range
     that starts on the first value row or repeats the categories column still draws each
-    value against its own category.
+    value against its own category. A chart without an anchor gets anchor None here and is
+    placed by place_default_charts once every anchor on its sheet is known.
     """
     keys(chart, ("type", "data"), ("title", "categories", "anchor", "titles_from_data"))
     kind = choice(chart["type"], CHART_TYPES)
@@ -884,15 +887,12 @@ def workbook_chart(chart, sheet, sizes, cells):
     reference = range_text(*oriented(fitted))
     if fitted_categories is not None:
         category_reference = range_text(*oriented(fitted_categories))
-    own_columns = sizes[sheet][1]
-    anchor_sheet, anchor = sheet_reference(
-        chart.get("anchor", column_letters(min(own_columns + 2, MAX_COLUMN)) + "2"),
-        sheet,
-        sizes,
-    )
-    if anchor_sheet != sheet:
-        refuse()
-    plain_cell(anchor)
+    anchor = chart.get("anchor")
+    if anchor is not None:
+        anchor_sheet, anchor = sheet_reference(anchor, sheet, sizes)
+        if anchor_sheet != sheet:
+            refuse()
+        plain_cell(anchor)
     return dict(
         type=kind,
         title=text(chart.get("title", ""), TITLE_CHARS, single_line=True),
@@ -904,6 +904,30 @@ def workbook_chart(chart, sheet, sizes, cells):
         titles_from_data=titles,
         from_rows=from_rows,
     )
+
+
+def place_default_charts(charts, column):
+    """Anchor each chart without one in the default column, on the first free rows.
+
+    Every chart is taken to span CHART_ROWS rows from its anchor row, whatever its column,
+    so a default chart covers neither an explicit chart nor an earlier default one.
+    """
+    taken = [
+        plain_cell(chart["anchor"])[0]
+        for chart in charts
+        if chart["anchor"] is not None
+    ]
+    for chart in charts:
+        if chart["anchor"] is not None:
+            continue
+        row, moved = 2, True
+        while moved:
+            moved = False
+            for start in taken:
+                if start < row + CHART_ROWS and row < start + CHART_ROWS:
+                    row, moved = start + CHART_ROWS, True
+        taken.append(row)
+        chart["anchor"] = column + str(row)
 
 
 def validate_workbook_plan(value):
@@ -965,6 +989,9 @@ def validate_workbook_plan(value):
             workbook_chart(chart, entry["name"], sizes, rows_by_sheet)
             for chart in entry["charts"]
         ]
+        # A default chart goes right of the sheet's own data.
+        column = column_letters(min(sizes[entry["name"]][1] + 2, MAX_COLUMN))
+        place_default_charts(entry["charts"], column)
     return dict(title=title_of(value["title"]), sheets=clean)
 
 
