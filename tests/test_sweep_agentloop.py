@@ -537,3 +537,28 @@ def test_the_next_requested_file_step_must_call_its_create_tool():
         action_history=[{"tool": "web.search", "state": "completed"}],
     )
     assert _answers(schema)
+
+
+def test_the_next_file_is_forced_only_when_the_user_joined_the_kinds():
+    """Post-sweep review: a short yes to an offer and fallback wordings keep the answer."""
+    from apps.harness.inference import build_action_request
+
+    catalog = [{"name": "file.create_csv", "effect": "A", "args": {"type": "object"}}]
+    history = [{"tool": "doc.create_docx", "state": "completed"}]
+    for words in (
+        "ừ, làm đi",
+        "Tạo file Word, nếu không được thì CSV cũng được",
+        "Make a Word file, and if that fails a CSV",
+    ):
+        _, schema, _ = build_action_request(
+            [{"role": "user", "content": words}],
+            catalog=catalog,
+            action_history=history,
+        )
+        assert _answers(schema), words
+    _, schema, _ = build_action_request(
+        [{"role": "user", "content": "Tạo một file Word và một file CSV về chi tiêu"}],
+        catalog=catalog,
+        action_history=history,
+    )
+    assert not _answers(schema)
