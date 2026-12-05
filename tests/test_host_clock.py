@@ -320,6 +320,7 @@ async def test_history_policy_path_carries_both_lines_and_recalls_on_user_words(
 ):
     """The explicit-history path keeps the date and time and ranks recall on the user's text."""
     from src.application.services import context_composer
+    from src.application.services.context_composer import CLIENT_SYSTEM_HEADER
 
     queries = []
     reduce = context_composer.reduce_history
@@ -338,7 +339,11 @@ async def test_history_policy_path_carries_both_lines_and_recalls_on_user_words(
         history_policy={"mode": "sliding-window", "window_turns": 1},
         now=FROZEN,
     )
-    assert fitted[0]["content"] == POLICY + "\n" + date_line(FROZEN)
+    # The client system message is folded into the one host system message, after it.
+    assert fitted[0]["content"] == (
+        POLICY + "\n" + date_line(FROZEN) + CLIENT_SYSTEM_HEADER + "System policy"
+    )
+    assert [row["role"] for row in fitted].count("system") == 1
     assert fitted[-1]["content"] == "Hôm nay ngày mấy?\n\n" + time_line(FROZEN)
     assert queries == ["Hôm nay ngày mấy?"]
     assert report["schema_version"] == 2

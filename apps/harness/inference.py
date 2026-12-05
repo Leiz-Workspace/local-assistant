@@ -31,6 +31,7 @@ from src.application.services.agent_loop import (
     CREATE_AFTER,
     alternative_files,
     build_action_schema,
+    data_read,
     is_answer_prefix,
     last_executed,
     latest_owner_urls,
@@ -381,6 +382,26 @@ CREATE_AFTER_FAILURE_RULE = (
     "gọi tool tạo tệp ngay, chỉ ghi vào request những gì người dùng đã đưa và yêu cầu để "
     "trống, ghi 'cần kiểm tra' cho số liệu còn thiếu; không tự điền giá, số liệu hay dữ "
     "kiện từ trí nhớ, không trả lời bằng nội dung tệp dạng văn bản thay cho việc tạo tệp."
+)
+
+
+# Replaces CREATE_AFTER_FAILURE_RULE when an earlier read step of this turn completed (sweep
+# 2026-12-05): a failed web.fetch after a completed web.search must not make the model drop
+# the figures the search observation already gave.
+CREATE_AFTER_PARTIAL_FAILURE_RULE = (
+    "[Host: read failed]\n"
+    "The last read step failed, but earlier read steps of this turn completed and their "
+    "observations are above. The user asked for a file and the create tool is offered. "
+    "Call it now: write in its request the facts, figures and source URLs from those "
+    "completed observations and what the user's message gives, and ask for only the data "
+    "the failed step was meant to give to be left empty and marked as needing checking. "
+    "Never write prices, figures or facts from memory, and never answer with the file's "
+    "content as text instead of creating it. "
+    "Bước đọc vừa rồi thất bại, nhưng các bước đọc trước trong lượt này đã thành công: hãy "
+    "gọi tool tạo tệp ngay, ghi vào request dữ kiện, số liệu và URL nguồn từ các kết quả đã "
+    "có cùng những gì người dùng đưa, chỉ để trống và ghi 'cần kiểm tra' phần dữ liệu mà "
+    "bước thất bại lẽ ra cung cấp; không tự điền từ trí nhớ, không trả lời bằng nội dung tệp "
+    "dạng văn bản thay cho việc tạo tệp."
 )
 
 
@@ -810,10 +831,10 @@ def build_action_request(
     # creation tools and the answer stay, and note_unread names the page to the reply.
     withheld = typed_read and refused
     if withheld:
-        schema = build_action_schema(
-            [item for item in catalog if item.get("name") != "web.fetch"],
-            thought=thought,
-        )
+        # The schema, the host rules and the tools list all read the same narrowed catalog,
+        # so the prompt never lists web.fetch and the reads-done rule still applies.
+        catalog = [item for item in catalog if item.get("name") != "web.fetch"]
+        schema = build_action_schema(catalog, thought=thought)
     if narrowed:
         schema = fetch_only_schema(schema, unread_urls(messages, action_history))
     attachments = list(attachments)
@@ -884,6 +905,8 @@ def build_action_request(
         blocks.append(
             CREATE_AFTER_FAILURE_URL_RULE
             if unread_url_offered(messages, catalog, action_history)
+            else CREATE_AFTER_PARTIAL_FAILURE_RULE
+            if data_read(action_history)
             else CREATE_AFTER_FAILURE_RULE
         )
     if create_after_reads(catalog, action_history):
@@ -1163,7 +1186,8 @@ class ProductInference:
         The turn's attachment evidence (``attachments``, else the chat ``evidence``), the
         owner memory and a skill the user selected reach the composer exactly as they do
         on a non-agent turn; a turn without them sends the measured request shape. After a
-        tool step the latest observation is required evidence (``action_required_evidence``).
+        tool step the latest observation is required evidence (``action_required_evidence``);
+        when it would not fit, the oldest kept observations are dropped one at a time.
         """
         if attachments is None:
             attachments = options.get("evidence") or ()
@@ -1172,22 +1196,41 @@ class ProductInference:
             refused = await self.unread_refused(
                 messages, action_history, now=options.get("now")
             )
-        content, schema, evidence = build_action_request(
-            messages,
-            catalog=catalog,
-            observations=observations,
-            action_history=action_history,
-            skill_catalog=skill_catalog,
-            attachments=attachments,
-            thought=options.get("thought") is True,
-            recency=options.get("recency") is True,
-            refused=refused,
-        )
+        attachments = list(attachments)
+        observations = list(observations)
+        while True:
+            content, schema, evidence = build_action_request(
+                messages,
+                catalog=catalog,
+                observations=observations,
+                action_history=action_history,
+                skill_catalog=skill_catalog,
+                attachments=attachments,
+                thought=options.get("thought") is True,
+                recency=options.get("recency") is True,
+                refused=refused,
+            )
+            required = action_required_evidence(observations, attachments)
+            try:
+                return await self.decide(
+                    content, schema, evidence, catalog, required, options
+                )
+            except InferenceFailure as error:
+                kept = required[0] + 1 if required else 0
+                if error.code != "tool_evidence_omitted" or kept < 2:
+                    raise
+            # The composer fits evidence in list order (oldest observation first, as
+            # measured), so older results can use up the budget the latest one needs. Drop
+            # the oldest kept observation and compose again; the latest is never dropped.
+            LOGGER.warning("product_action_observation_dropped kept=%d", kept - 1)
+            observations = observations[-(kept - 1) :]
+
+    async def decide(self, content, schema, evidence, catalog, required, options):
+        """Send one composed decision request, retrying once without the output cap."""
         # The action call always uses the bounded fast plan; do not forward the chat
         # completion preset or other generation options as duplicate keyword arguments.
         # Memory, skill and the required latest observation are passed only when present.
         context = {key: options[key] for key in ("memory", "skill") if options.get(key)}
-        required = action_required_evidence(observations, attachments)
         if required:
             context["required_evidence"] = required
         cap = decision_tokens(catalog)
