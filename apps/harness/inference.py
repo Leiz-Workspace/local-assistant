@@ -439,6 +439,17 @@ TYPED_URL_ANSWER_RULE = (
 
 # The same step when the narrowing does not apply: the grammar stays free and the rule only
 # reminds (review of 63e80be).
+UNREAD_URL_WITHHELD_RULE = (
+    "[Host: unread URL]\n"
+    "The user does not want {urls} opened, so it is not offered on this step. Never say "
+    "what that page says; answer or create the file from what has been read, and if that "
+    "page matters, say plainly that it was not read. "
+    "Người dùng không muốn mở {urls} nên trang đó không được cung cấp ở bước này: không nói "
+    "trang đó viết gì; hãy trả lời hoặc tạo tệp từ những gì đã đọc, và nếu trang đó quan "
+    "trọng thì nói rõ là chưa đọc."
+)
+
+
 UNREAD_URL_SOFT_RULE = (
     "[Host: unread URL]\n"
     "The user's message also gives {urls}, which has not been read. Unless the user said "
@@ -745,14 +756,24 @@ def build_action_request(
     because the composer fits blocks in list order, so large attachments can never push out
     the result of the call the model just made (``action_required_evidence`` names it).
     Without attachments the evidence keeps the measured order (oldest kept observation first).
-    ``refused`` is the unread-link check's answer (``unread_refused``): the user may not
-    want the unread typed page, so the step after a typed-page fetch is not narrowed.
+    ``refused`` is the unread-link check's answer (``unread_refused``): the user does not
+    want the unread typed page, so the step after a typed-page fetch offers no web.fetch.
     """
     # The grammar is built from the host-owned catalog offered for this step: one call
     # variant per tool with its host-declared argument schema, plus the answer variant.
     schema = build_action_schema(catalog, thought=thought)
     unread_step = unread_url_step(messages, catalog, action_history)
-    narrowed = unread_step and typed_page_read(messages, action_history) and not refused
+    typed_read = unread_step and typed_page_read(messages, action_history)
+    narrowed = typed_read and not refused
+    # Live 2026-12-05: with the check's "skip" and the soft rule, CORE still fetched the
+    # refused page ("dung mo <URL> nhé"). The step then offers no web.fetch at all; the
+    # creation tools and the answer stay, and note_unread names the page to the reply.
+    withheld = typed_read and refused
+    if withheld:
+        schema = build_action_schema(
+            [item for item in catalog if item.get("name") != "web.fetch"],
+            thought=thought,
+        )
     if narrowed:
         schema = fetch_only_schema(schema, unread_urls(messages, action_history))
     attachments = list(attachments)
@@ -807,7 +828,13 @@ def build_action_request(
     if unread_step:
         # Reading the other typed page comes before computing over the first one. The URLs
         # are the owner's own typed addresses, never text from a tool result.
-        rule = UNREAD_URL_RULE if narrowed else UNREAD_URL_SOFT_RULE
+        rule = (
+            UNREAD_URL_RULE
+            if narrowed
+            else UNREAD_URL_WITHHELD_RULE
+            if withheld
+            else UNREAD_URL_SOFT_RULE
+        )
         blocks.append(
             rule.format(urls=", ".join(unread_urls(messages, action_history)))
         )
@@ -1153,9 +1180,9 @@ class ProductInference:
     async def unread_refused(self, messages, action_history, *, now=None):
         """Ask CORE whether the user refused the unread typed pages (UNREAD_CHECK).
 
-        A failed or malformed check counts as a refusal: the step then keeps its free
-        grammar and the soft rule, and note_unread keeps the reply honest, so a page the
-        user refused is never forced because the check broke.
+        A failed or malformed check counts as a refusal: the step then offers no web.fetch,
+        and note_unread keeps the reply honest, so a page the user refused is never opened
+        because the check broke.
         """
         try:
             raw, _ = await self.plan(
