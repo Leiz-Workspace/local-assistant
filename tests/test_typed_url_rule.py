@@ -196,7 +196,7 @@ async def test_the_action_step_asks_the_check_before_narrowing(
     request, check, forced_url
 ):
     """The product asks CORE whether the unread page was refused, then builds the step:
-    "read" narrows it to the page; "skip" or a broken check keeps the grammar free."""
+    "read" narrows it to the page; "skip" or a broken check offers no web.fetch."""
     from apps.harness.inference import UNREAD_CHECK_SCHEMA
     from src.application.services.agent_loop import latest_owner_urls, next_catalog
 
@@ -214,9 +214,11 @@ async def test_the_action_step_asks_the_check_before_narrowing(
     assert first["messages"][-1]["content"].endswith(
         f"<<<\n{messages[0]['content']}\n>>>"
     )
-    assert narrowed(second["response_format"]["json_schema"]["schema"]) == (
-        ([B_URL], False) if forced_url else (None, True)
-    )
+    schema = second["response_format"]["json_schema"]["schema"]
+    if forced_url:
+        assert narrowed(schema) == ([B_URL], False)
+    else:
+        assert "web.fetch" not in offered(schema) and narrowed(schema) == (None, True)
 
 
 @pytest.mark.asyncio
@@ -286,18 +288,29 @@ def test_a_plain_request_with_two_typed_pages_reads_the_second(text):
     assert enum == [B_URL] and f"{B_URL} is still unread" in body
 
 
-def test_a_refused_page_keeps_the_grammar_free_under_the_soft_rule():
+def offered(schema):
+    """Tool names an action grammar allows."""
+    names = set()
+    for variant in schema["properties"]["action"]["anyOf"]:
+        call = variant["properties"].get("call")
+        for option in call.get("anyOf", [call]) if call else ():
+            names.add(option["properties"]["tool"]["const"])
+    return names
+
+
+def test_a_refused_page_is_never_offered():
     """Reviews of 82b7732, 546c661 and 484dc79: forcing a refused page reaches a host the
-    user refused, and a narrowed step with a fixed declaration dropped the creation tools.
-    When the unread-link check says "skip", the step keeps every tool and the soft rule."""
-    from apps.harness.inference import UNREAD_URL_SOFT_RULE
+    user refused. Live 2026-12-05 the soft rule alone still let CORE fetch it ("dung mo
+    <URL> nhé"). When the unread-link check says "skip", the step offers no web.fetch."""
+    from apps.harness.inference import UNREAD_URL_WITHHELD_RULE
 
     reads = [item for item in entries() if item["name"] in READS]
     _, body, schema = fetch_step(
         f"Đọc {A_URL}, đừng mở {B_URL}", reads, READ_A, refused=True
     )
-    assert narrowed(schema)[1] is True
-    assert UNREAD_URL_SOFT_RULE.split("{urls}")[0] in body
+    # After a fetch the read catalog offers only web.fetch, so the answer alone is left.
+    assert offered(schema) == set() and narrowed(schema) == (None, True)
+    assert UNREAD_URL_WITHHELD_RULE.format(urls=B_URL) in body
 
 
 def test_a_refused_page_keeps_the_creation_tools():
@@ -308,7 +321,8 @@ def test_a_refused_page_keeps_the_creation_tools():
         READ_A,
         refused=True,
     )
-    assert "sheet.create_xlsx" in str(schema) and "Unless the user said" in body
+    assert "sheet.create_xlsx" in offered(schema) and "web.fetch" not in offered(schema)
+    assert "does not want" in body
 
 
 def test_an_unrefused_page_is_the_only_choice():
