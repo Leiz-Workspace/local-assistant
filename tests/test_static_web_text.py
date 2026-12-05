@@ -53,12 +53,12 @@ def test_plain_utf8_remains_literal_untrusted_text_without_html_execution():
         (b"\xff", "text/plain", "utf-8", "web_fetch_html_invalid"),
         ("é".encode(), "text/plain", "ascii", "web_fetch_html_invalid"),
         (b"x\x00private", "text/plain", "utf-8", "web_fetch_html_invalid"),
-        (b" ", "text/plain", "utf-8", "web_fetch_text_limit"),
+        (b" ", "text/plain", "utf-8", "web_fetch_text_empty"),
         (
             b"<html><body><script>only scripts</script></body></html>",
             "text/html",
             "utf-8",
-            "web_fetch_text_limit",
+            "web_fetch_text_empty",
         ),
         (
             b"<html><head><meta charset='latin1'></head><body>Text</body></html>",
