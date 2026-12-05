@@ -421,9 +421,34 @@ def page_key(target):
     never the provenance check, which stays exact.
     """
     value = target
-    while value and unicodedata.category(value[-1]).startswith("P"):
-        value = value[:-1]
+    while value:
+        escaped = trailing_escape(value)
+        last, size = escaped if escaped is not None else (value[-1], 1)
+        if not unicodedata.category(last).startswith("P"):
+            break
+        value = value[:-size]
     return re.sub(r"^(https://)www\.", r"\1", value, flags=re.IGNORECASE)
+
+
+def trailing_escape(value):
+    """The character a fetch address's trailing percent-escapes spell, with their length.
+
+    A typed "”" after a URL reaches the fetch target as "%E2%80%9D"; its key must drop it
+    like the raw mark (review of 20a4dc9). None when the address does not end in a whole
+    UTF-8 character written as escapes.
+    """
+    for count in range(1, 5):
+        tail = value[-3 * count :]
+        if len(tail) < 3 * count or not re.fullmatch(r"(?:%[0-9A-Fa-f]{2})+", tail):
+            return None
+        try:
+            text = bytes.fromhex(tail.replace("%", "")).decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if len(text) == 1:
+            return text, 3 * count
+        return None
+    return None
 
 
 def latest_user_text(messages):

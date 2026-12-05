@@ -36,10 +36,11 @@ from src.application.services.agent_loop import (
     latest_owner_urls,
     latest_user_text,
     page_key,
+    trailing_escape,
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
-from src.application.services.fetch_provenance import URL_TOKEN
+from src.application.services.fetch_provenance import URL_TOKEN, fetch_target, trims
 from src.application.services.context_inspection import inspect_context
 from src.application.services.context_reduction import HistoryPolicy
 from src.application.services.context_reduction import (
@@ -437,78 +438,83 @@ TYPED_URL_ANSWER_RULE = (
 )
 
 
-# The same step when the message does not ask to read the pages (a list of links to put in a
-# file, say): the grammar stays free and the rule only reminds (review of 63e80be).
-UNREAD_URL_SOFT_RULE = (
-    "[Host: unread URL]\n"
-    "The user's message also gives {urls}, which has not been read. If the request needs "
-    "that page's content, call web.fetch on that exact URL before creating a file or "
-    "answering; never say what a page says without having read it. "
-    "Tin nhắn của người dùng còn {urls} chưa được đọc: nếu yêu cầu cần nội dung trang đó, "
-    "hãy gọi web.fetch đúng URL ấy trước khi tạo tệp hay trả lời; không nói trang viết gì "
-    "khi chưa đọc."
+# A typed page the user says not to open: a refusal verb right before the URL ("đừng mở
+# <URL>", "don't read the page <URL>") or before an ordinal page ("link thứ hai", "the
+# second link"). The step after a completed fetch is narrowed to the other typed pages; the
+# model's own first fetch is the sign that the request needs their content, so no wording
+# has to be guessed (reviews of 63e80be, 7711b29 and 20a4dc9: every read-intent word list
+# both missed plain requests and caught words about the file). "Không vào <URL> được" is an
+# inability, not a refusal, and a pronoun ("đừng mở nó", "don't read it") names no page.
+REFUSE_VERB = (
+    r"(?<!\w)(?:đừng|không cần|không được|không|chớ|khỏi|don't|do not|dont|no need to|"
+    r"never)\s+(?:phải\s+)?(?:mở|đọc|truy cập|vào|xem|open|read|visit|fetch|check|load)\s+"
+    r"(?:(?:the\s+|cái\s+)?(?:trang|link|liên kết|page|site|url)\s+)?"
 )
-
-
-# Words that ask for the content of the typed pages, and words that say not to open one.
-# Only such a message narrows the step after a fetch to the remaining typed pages; a false
-# match reads at most MAX_FETCHES owner-typed pages, a miss leaves the soft rule. A typed
-# URL is replaced by the word "linktoken" first. Reading verbs count only next to a page
-# ("mở sau", "a file I can open later" and "file tổng hợp các link" are not reads), and a
-# refusal counts only aimed at one page, never "không mở rộng" or "nếu không đọc được"
-# (review of 7711b29).
-PAGE_WORD = (
-    r"(?:trang(?: web)?|link|liên kết|đường dẫn|nguồn|bài(?: viết)?|"
-    r"pages?|links?|sites?|websites?|urls?|articles?|sources?)"
-)
-PAGE_TARGET = (
-    r"(?:linktoken|them|both|cả hai|"
-    r"(?:(?:các|hai|ba|những|cả hai|cả|both|these|those|the|each|all(?: the)?|the two)\s+)?"
-    + PAGE_WORD
-    + ")"
-)
-READ_FILLER = (
-    r"(?:\s+(?:giúp|giùm|hộ|cho|mình|tôi|em|qua|kỹ|lại|hết|nội dung|thông tin|"
-    r"dữ liệu|số liệu|me|us|for|through|carefully|over|the content of|content of))*"
-)
-READ_PAGES = re.compile(
-    r"(?<!\w)(?:"
-    r"(?:đọc|xem|mở|truy cập|kiểm tra|phân tích|tóm tắt|trích|read|open|visit|check|"
-    r"review|analy[sz]e|look at|go to|summari[sz]e|extract)"
-    + READ_FILLER
-    + r"\s+"
-    + PAGE_TARGET
-    + r"|so sánh|đối chiếu|cho biết|nói gì|viết gì|dựa (?:trên|vào)|"
-    r"lấy (?:dữ liệu|thông tin|số liệu|nội dung)|"
-    r"(?:theo|từ|trong|trên) (?:các |hai |ba |những |cả hai )?(?:trang|link|liên kết|nguồn|bài)|"
-    r"compare|contrast|according to|based on|tell me which|"
-    r"what (?:do|does) .{0,80}say|"
-    r"(?:from|on|in|using) (?:these|the|both|those|each|all|the two) "
-    r"(?:pages|links|sites|urls|articles|sources)|"
-    r"(?:from|using|theo|từ|trên)\s+linktoken"
-    r")(?!\w)",
-    re.IGNORECASE,
-)
-NO_READ = re.compile(
-    r"(?<!\w)(?:đừng|không cần|không được|không|chớ|khỏi|don't|do not|dont|no need to|never)"
-    r"\s+(?:phải\s+)?"
-    r"(?:mở|đọc|truy cập|vào|xem|open|read|visit|fetch|check|load)\s+"
-    r"(?:linktoken|it|nó|cái đó|"
-    r"(?:(?:cái|the|that|this)\s+)?"
-    r"(?:trang|link|liên kết|page|site|url)\s+(?:thứ hai|thứ 2|thứ ba|thứ 3|cuối|kia|đó|này)|"
-    r"(?:the\s+)?(?:second|2nd|third|3rd|last|other) (?:one|page|link|site|url)|"
-    r"(?:that|this) (?:one|page|link|site|url))"
-    r"(?!\w)",
+REFUSED_URL = re.compile(REFUSE_VERB + "(" + URL_TOKEN.pattern + ")", re.IGNORECASE)
+# Checked after the greedy URL, so a lookahead never shortens the URL to make room for it.
+INABILITY = re.compile(r"\s*(?:được|duoc)(?!\w)", re.IGNORECASE)
+ORDINALS = {
+    "đầu": 0,
+    "đầu tiên": 0,
+    "thứ nhất": 0,
+    "first": 0,
+    "1st": 0,
+    "thứ hai": 1,
+    "thứ 2": 1,
+    "second": 1,
+    "2nd": 1,
+    "thứ ba": 2,
+    "thứ 3": 2,
+    "third": 2,
+    "3rd": 2,
+    "cuối": -1,
+    "cuối cùng": -1,
+    "last": -1,
+}
+ORDINAL = r"(đầu tiên|đầu|thứ nhất|thứ hai|thứ 2|thứ ba|thứ 3|cuối cùng|cuối|first|1st|second|2nd|third|3rd|last)"
+REFUSED_ORDINAL = re.compile(
+    REFUSE_VERB.removesuffix(
+        r"(?:(?:the\s+|cái\s+)?(?:trang|link|liên kết|page|site|url)\s+)?"
+    )
+    + r"(?:(?:the|cái)\s+)?(?:(?:trang|link|liên kết|page|site|url)\s+"
+    + ORDINAL
+    + r"|"
+    + ORDINAL
+    + r"\s+(?:one|page|link|site|url))(?!\w)",
     re.IGNORECASE,
 )
 
 
-def pages_requested(messages):
-    """True when the latest message asks about the content of the pages it types."""
+def token_key(token):
+    """The page key of one typed URL token, or None when it is not a fetchable address."""
+    for form in reversed(trims(token)):
+        target = fetch_target(form)
+        if target is not None:
+            return page_key(target)
+    return None
+
+
+def refused_pages(messages):
+    """Page keys of the typed pages the latest message says not to open."""
     text = unicodedata.normalize("NFC", latest_user_text(messages))
-    # A typed URL becomes one placeholder word, so "from <URL>" still reads as a source.
-    text = URL_TOKEN.sub(" linktoken ", text)
-    return bool(READ_PAGES.search(text)) and not NO_READ.search(text)
+    typed = list(
+        dict.fromkeys(
+            key
+            for key in (token_key(match[0]) for match in URL_TOKEN.finditer(text))
+            if key is not None
+        )
+    )
+    refused = {
+        token_key(match[1])
+        for match in REFUSED_URL.finditer(text)
+        if not INABILITY.match(text, match.end())
+    }
+    for match in REFUSED_ORDINAL.finditer(text):
+        word = (match[1] or match[2]).lower()
+        index = ORDINALS[word]
+        if typed and -len(typed) <= index < len(typed):
+            refused.add(typed[index])
+    return refused - {None}
 
 
 # Shown when a creation step ran and only creation tools the user's message also asked for
@@ -528,7 +534,18 @@ CREATE_NEXT_FILE_RULE = (
 
 
 CLOSERS = {")": "(", "]": "[", "}": "{"}
-SENTENCE_END = frozenset(".,;:!?…'\"”’»›)]}>")
+# Sentence punctuation and Markdown emphasis that may follow a typed URL ("**<URL>**").
+SENTENCE_END = frozenset(".,;:!?…'\"“”‘’«»‹›–—*_)]}>")
+
+
+def trailing_char(form):
+    """The last character of a fetch address and how many characters spell it.
+
+    Fetch targets are percent-encoded, so a typed "”" or "…" ends the address as
+    "%E2%80%9D" or "%E2%80%A6" (review of 20a4dc9); it is decoded here.
+    """
+    last = trailing_escape(form)
+    return last if last is not None else (form[-1], 1)
 
 
 def typed_form(forms):
@@ -542,17 +559,19 @@ def typed_form(forms):
     """
     forms = set(forms)
     form = max(forms, key=len)
-    while form and form[-1] in SENTENCE_END:
-        last = form[-1]
+    while form:
+        last, size = trailing_char(form)
+        if last not in SENTENCE_END:
+            break
         if last in CLOSERS and form.count(CLOSERS[last]) >= form.count(last):
             break
-        if form[:-1] not in forms:
+        if form[:-size] not in forms:
             break
-        form = form[:-1]
+        form = form[:-size]
     return form
 
 
-def unread_urls(messages, action_history, limit=3):
+def unread_urls(messages, action_history, limit=3, refused=frozenset()):
     """One exact address per typed http(s) page of the latest message not fetched yet.
 
     Review of 63e80be: every trailing-punctuation form of one page used to be listed, the
@@ -564,7 +583,7 @@ def unread_urls(messages, action_history, limit=3):
     keys = unread_owner_urls(owner, history)
     pages: dict[str, list[str]] = {}
     for url in owner:
-        if page_key(url) in keys:
+        if page_key(url) in keys and page_key(url) not in refused:
             pages.setdefault(page_key(url), []).append(url)
     return sorted(typed_form(forms) for forms in pages.values())[:limit]
 
@@ -742,11 +761,13 @@ def build_action_request(
     # The grammar is built from the host-owned catalog offered for this step: one call
     # variant per tool with its host-declared argument schema, plus the answer variant.
     schema = build_action_schema(catalog, thought=thought)
-    narrowed = unread_url_step(messages, catalog, action_history) and pages_requested(
-        messages
+    to_read = (
+        unread_urls(messages, action_history, refused=refused_pages(messages))
+        if unread_url_step(messages, catalog, action_history)
+        else []
     )
-    if narrowed:
-        schema = fetch_only_schema(schema, unread_urls(messages, action_history))
+    if to_read:
+        schema = fetch_only_schema(schema, to_read)
     attachments = list(attachments)
     if len(attachments) > EVIDENCE_SLOTS:
         # The chat contract allows four attachments; anything more is refused, not cut.
@@ -796,13 +817,10 @@ def build_action_request(
         messages, catalog, action_history
     ):
         blocks.append(TYPED_URL_ANSWER_RULE)
-    if unread_url_step(messages, catalog, action_history):
+    if to_read:
         # Reading the other typed page comes before computing over the first one. The URLs
         # are the owner's own typed addresses, never text from a tool result.
-        rule = UNREAD_URL_RULE if narrowed else UNREAD_URL_SOFT_RULE
-        blocks.append(
-            rule.format(urls=", ".join(unread_urls(messages, action_history)))
-        )
+        blocks.append(UNREAD_URL_RULE.format(urls=", ".join(to_read)))
     elif compute_step(catalog, action_history):
         blocks.append(COMPUTE_RULE)
     if create_after_failure(catalog, action_history):
