@@ -497,3 +497,43 @@ def test_a_failed_fetch_after_a_completed_search_keeps_the_figures_in_the_decisi
     text = content[-1]["content"]
     assert CREATE_AFTER_FAILURE_RULE in text
     assert CREATE_AFTER_PARTIAL_FAILURE_RULE not in text
+
+
+def _answers(schema):
+    return any(
+        "call" not in variant.get("properties", {})
+        for variant in schema["properties"]["action"]["anyOf"]
+    )
+
+
+def test_the_next_requested_file_step_must_call_its_create_tool():
+    """Live 2026-12-05: with only file.create_csv left, CORE answered without the CSV file."""
+    from apps.harness.inference import build_action_request
+
+    catalog = [
+        {"name": "file.create_csv", "effect": "A", "args": {"type": "object"}},
+    ]
+    history = [
+        {"tool": "web.fetch", "state": "completed"},
+        {"tool": "doc.create_docx", "state": "completed"},
+        {"tool": "sheet.create_xlsx", "state": "completed"},
+    ]
+    words = "Đọc trang rồi tạo một báo cáo Word, một file Excel và một file CSV"
+    _, schema, _ = build_action_request(
+        [{"role": "user", "content": words}], catalog=catalog, action_history=history
+    )
+    assert not _answers(schema)
+    # Kinds offered as alternatives ask for one file: the answer stays possible.
+    _, schema, _ = build_action_request(
+        [{"role": "user", "content": "Tạo file Excel hoặc CSV về chi tiêu"}],
+        catalog=catalog,
+        action_history=[{"tool": "sheet.create_xlsx", "state": "completed"}],
+    )
+    assert _answers(schema)
+    # Before any creation step (reads only) the answer also stays possible.
+    _, schema, _ = build_action_request(
+        [{"role": "user", "content": words}],
+        catalog=catalog,
+        action_history=[{"tool": "web.search", "state": "completed"}],
+    )
+    assert _answers(schema)
