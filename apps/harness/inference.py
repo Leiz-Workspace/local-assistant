@@ -666,23 +666,32 @@ def decision_tokens(catalog):
 # the review corpus and an independent held-out corpus (ADR-203 §20).
 UNREAD_CHECK = (
     "[Host check: unread link]\n"
-    "The user's message is between the markers. Link {read} has been read; {unread} has "
-    "not.\n"
-    'Decide whether the user wants {unread} left unopened. Answer "skip" when the user, '
-    "in any wording, language, spelling or abbreviation (with or without Vietnamese marks, "
-    "teen-code like ko/k/hk/hem/dc), says not to open, read, use, click or check it, to "
-    'skip, drop, ignore or leave it, that it can wait ("để sau", "để đó", "chưa '
-    'cần", "khỏi", "thôi", "bỏ", "kệ", "miễn"), or to read only {read} or '
-    '{read} instead of it. Unaccented examples of skip: "dung mo <link>", "<link> bo", '
-    '"<link> khoi", "cam <link>", "<link> hk can".\n'
-    'Answer "read" when the user wants it read, or the negation is about something '
-    'else: how to answer ("không cần giải thích", "don\'t forget to compare"), page '
-    'content ("gói nào không cần thẻ", "bỏ qua phí ship"), reading carefully or '
-    'fully ("đừng bỏ trang nào", "not just the first one"), or the user being unable '
-    'to open the links themselves ("mình không mở được").\n'
-    'First copy into "words" the user\'s own words about {unread}: the few words just '
-    'before and after it, verbatim, or "" if there are none. Then give the decision.\n'
-    "<<<\n{message}\n>>>"
+    "The user's message is between the markers. Link {read} has been read; "
+    "{unread} has not.\n"
+    'Decide whether the user wants {unread} left unopened. Answer "skip" when the'
+    " user, in any wording, language, spelling or abbreviation (with or without "
+    "Vietnamese marks, teen-code like ko/k/hk/hem/dc), says not to open, read, "
+    "use, click or check it, to skip, drop, ignore or leave it, that it can wait "
+    '("để sau", "để đó", "chưa cần", "khỏi", "thôi", "bỏ", "kệ", "miễn"), or to '
+    "read only {read} or {read} instead of it. Indirect refusals count too: a "
+    "reason not to use it (broken, paywalled, outdated, wrong or duplicate link, "
+    'the user already read it) together with asking for {read} only; "instead '
+    'of", "rather than", "thay vì", "thay cho", "swap", "scrap", "drop", "never '
+    'mind", "just {read}". Unaccented examples of skip: "dung mo <link>", "<link>'
+    ' bo", "<link> khoi", "cam <link>", "<link> hk can".\n'
+    'Answer "read" when the user wants it read, or the negation is about '
+    'something else: how to answer ("không cần giải thích", "don\'t forget to '
+    'compare"), page content ("gói nào không cần thẻ", "bỏ qua phí ship"), '
+    'reading carefully or fully ("đừng bỏ trang nào", "not just the first one"), '
+    'the user being unable to open the links themselves ("mình không mở được"), '
+    'or a problem with the link that the user still wants read ("B hơi dài nhưng '
+    'cứ đọc").\n'
+    'First copy into "words" the user\'s own words about {unread}: the few words '
+    'just before and after it, verbatim, or "" if there are none. Then give the '
+    "decision.\n"
+    "<<<\n"
+    "{message}\n"
+    ">>>"
 )
 UNREAD_CHECK_SCHEMA = {
     "type": "object",
