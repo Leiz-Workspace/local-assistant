@@ -538,13 +538,33 @@ def check_reference(token):
             refuse("formula_refused")
 
 
+def character_class(character):
+    """Name the class of one character for operator logs, never a letter or digit of text."""
+    if character.isascii() and not character.isalnum():
+        return repr(character)
+    if character.isalpha():
+        return (
+            "letter"
+            if character.isascii()
+            else f"letter:{unicodedata.category(character)}"
+        )
+    if character.isdigit():
+        return "digit"
+    return f"U+{ord(character):04X}"
+
+
 def formula_tokens(body):
     """Split a formula body into (kind, token) pairs, refusing any text outside the grammar."""
     position, tokens = 0, []
     while position < len(body):
         match = FORMULA_TOKEN.match(body, position)
         if match is None:
-            refuse("formula_refused")
+            caller = sys._getframe(0)
+            raise OfficePlanError(
+                "formula_refused",
+                f"{caller.f_code.co_name}:{caller.f_lineno} "
+                f"char={character_class(body[position])}",
+            )
         tokens.append((match.lastgroup, match[0]))
         position = match.end()
         if len(tokens) > FORMULA_TOKENS:
@@ -930,6 +950,76 @@ def place_default_charts(charts, column):
         chart["anchor"] = column + str(row)
 
 
+# A current-row structured reference such as [@Dân số], [@[Diện tích (km²)]] or
+# Table1[@Dân số], outside every string literal.
+STRUCTURED_ROW = re.compile(
+    r'(?P<string>"(?:[^"]|"")*")'
+    r"|(?<![\w.])(?:[^\W\d][\w.]*)?\[@(?:\[(?P<quoted>[^\[\]']+)\]|(?P<bare>[^\[\]']+))\]"
+)
+
+
+def header_names(row):
+    """Return the text of each header cell, or None for a cell without text."""
+    names = []
+    for cell in row:
+        value = cell.get("value") if type(cell) is dict else cell
+        names.append(value.strip() if type(value) is str and value.strip() else None)
+    return names
+
+
+def current_row_references(formula, headers, row_number):
+    """Rewrite current-row structured references to the A1 cell of the named column.
+
+    Live 2026-12-05: the planner wrote =ROUND([@Dân số]/[@Diện tích (km²)], 2) for a density
+    column, which the formula grammar refuses, so the whole workbook failed. A reference
+    whose name matches exactly one header (exactly, else ignoring case) becomes that
+    column's cell on the formula's own row; any other reference is left for check_formula
+    to refuse. The result is checked in full like every formula.
+    """
+    if type(formula) is not str or "[@" not in formula:
+        return formula
+
+    def replace(match):
+        if match["string"] is not None:
+            return match[0]
+        name = (match["quoted"] or match["bare"]).strip()
+        found = [index for index, header in enumerate(headers) if header == name]
+        if not found:
+            folded = name.casefold()
+            found = [
+                index
+                for index, header in enumerate(headers)
+                if header is not None and header.casefold() == folded
+            ]
+        if len(found) != 1:
+            return match[0]
+        return column_letters(found[0] + 1) + str(row_number)
+
+    return STRUCTURED_ROW.sub(replace, formula)
+
+
+def resolve_row_references(rows):
+    """Return the rows of a header sheet with current-row references in A1 form."""
+    if not rows or type(rows[0]) is not list:
+        return rows
+    headers = header_names(rows[0])
+    resolved = [rows[0]]
+    for offset, row in enumerate(rows[1:], start=2):
+        if type(row) is not list:
+            resolved.append(row)
+            continue
+        cells = []
+        for cell in row:
+            if type(cell) is dict and type(cell.get("formula")) is str:
+                cell = dict(
+                    cell,
+                    formula=current_row_references(cell["formula"], headers, offset),
+                )
+            cells.append(cell)
+        resolved.append(cells)
+    return resolved
+
+
 def validate_workbook_plan(value):
     """Validate a whole workbook plan: sheets, cells, formulas and charts."""
     keys(value, ("title", "sheets"))
@@ -947,6 +1037,9 @@ def validate_workbook_plan(value):
         rows = sheet["rows"]
         if type(rows) is not list or len(rows) > MAX_SHEET_ROWS:
             refuse("plan_too_large")
+        # Live 2026-12-05: the plan with [@Dân số] left header unset over a row of names.
+        if sheet.get("header") is not False:
+            rows = resolve_row_references(rows)
         normalized = []
         for row in rows:
             if type(row) is not list or len(row) > MAX_SHEET_COLUMNS:

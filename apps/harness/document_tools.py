@@ -238,6 +238,22 @@ COMPACT_PLAN_NOTE = (
 )
 
 
+# Live 2026-12-05: a longer note that listed the refused symbols made CORE write every text
+# without diacritics and divide the wrong columns; this wording kept both, 2 of 2 runs.
+FORMULA_PLAN_NOTE = (
+    "\n\nHost note: the previous plan was refused because one formula broke the formula "
+    "syntax. Write the plan again. A formula may name a cell of its own row as [@Header], "
+    "with the header text exactly as in the first row; other references are A1 cells or "
+    "ranges."
+)
+
+
+def formula_messages(messages):
+    """Return the planner messages with FORMULA_PLAN_NOTE added to the final task."""
+    *history, task = messages
+    return history + [dict(task, content=task["content"] + FORMULA_PLAN_NOTE)]
+
+
 def compact_messages(messages):
     """Return the planner messages with COMPACT_PLAN_NOTE added to the final task."""
     *history, task = messages
@@ -256,16 +272,24 @@ async def write_plan(tools, owner, call, kind, images):
         image_ids=tuple(row["id"] for row in images or ()),
     )
     messages = planner_messages(call, kind, images)
+
+    async def ask(task):
+        raw, _ = await inference.plan(
+            task, schema=schema, evidence=tuple(call.evidence), now=tools.clock()
+        )
+        return raw
+
+    def check(raw):
+        decoded = decode_plan(raw)
+        return decoded, validate_plan(kind, decoded, allow_images=bool(images))
+
+    retried = False
     try:
-        # One bound covers both attempts, so a retry never extends the tool's time.
+        # One bound covers both attempts, so a retry never extends the tool's time. A plan
+        # is asked for at most twice, whichever reason the second request has.
         async with asyncio.timeout(PLAN_SECONDS):
             try:
-                raw, _ = await inference.plan(
-                    messages,
-                    schema=schema,
-                    evidence=tuple(call.evidence),
-                    now=tools.clock(),
-                )
+                raw = await ask(messages)
             except IncompleteCompletion as error:
                 if error.status != "INCOMPLETE":
                     raise
@@ -276,12 +300,22 @@ async def write_plan(tools, owner, call, kind, images):
                     call.identifier,
                     kind,
                 )
-                raw, _ = await inference.plan(
-                    compact_messages(messages),
-                    schema=schema,
-                    evidence=tuple(call.evidence),
-                    now=tools.clock(),
+                retried = True
+                raw = await ask(compact_messages(messages))
+            try:
+                decoded, plan = check(raw)
+            except OfficePlanError as error:
+                if retried or error.code != "formula_refused":
+                    raise
+                # Live 2026-12-05: one workbook of a six-step turn failed on a formula with
+                # text outside the formula grammar. The second plan is checked in full.
+                LOGGER.warning(
+                    "chat_tool_plan_retry tool_call_id=%s kind=%s reason=formula check=%s",
+                    call.identifier,
+                    kind,
+                    getattr(error, "check", "") or "-",
                 )
+                decoded, plan = check(await ask(formula_messages(messages)))
     except TimeoutError:
         raise CreationFailure("plan_timeout") from None
     except IncompleteCompletion as error:
@@ -292,11 +326,6 @@ async def write_plan(tools, owner, call, kind, images):
         if error.code == "context_overflow":
             raise CreationFailure("plan_context_overflow") from None
         raise CreationFailure("plan_unavailable") from None
-    except (GatewayError, httpx.HTTPError, SpecialLiteralsStale, ValueError):
-        raise CreationFailure("plan_unavailable") from None
-    try:
-        decoded = decode_plan(raw)
-        plan = validate_plan(kind, decoded, allow_images=bool(images))
     except OfficePlanError as error:
         LOGGER.warning(
             "chat_tool_plan_refused tool_call_id=%s kind=%s code=%s check=%s",
@@ -306,6 +335,8 @@ async def write_plan(tools, owner, call, kind, images):
             getattr(error, "check", "") or "-",
         )
         raise CreationFailure(error.code) from None
+    except (GatewayError, httpx.HTTPError, SpecialLiteralsStale, ValueError):
+        raise CreationFailure("plan_unavailable") from None
     LOGGER.info(
         "chat_tool_plan_accepted tool_call_id=%s owner_id=%s kind=%s plan_bytes=%d",
         call.identifier,
