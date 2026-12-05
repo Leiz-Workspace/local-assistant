@@ -911,8 +911,12 @@ def workbook_chart(chart, sheet, sizes, cells):
     if anchor is not None:
         anchor_sheet, anchor = sheet_reference(anchor, sheet, sizes)
         if anchor_sheet != sheet:
-            refuse()
-        plain_cell(anchor)
+            # Live 2026-12-05: a six-step turn lost its whole workbook to a chart anchored on
+            # another sheet. The anchor only places the chart, so it takes the default place
+            # on its own sheet instead.
+            anchor = None
+        else:
+            plain_cell(anchor)
     return dict(
         type=kind,
         title=text(chart.get("title", ""), TITLE_CHARS, single_line=True),

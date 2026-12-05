@@ -325,12 +325,25 @@ def test_default_anchor_skips_the_rows_of_every_explicit_chart(anchors, expected
     assert [chart["anchor"] for chart in plan["sheets"][0]["charts"]] == expected
 
 
-def test_explicit_anchor_on_another_sheet_is_still_refused():
-    """A chart anchor naming another sheet stays refused."""
+def test_explicit_anchor_on_another_sheet_takes_the_default_place():
+    """Live 2026-12-05: a chart anchored on another sheet failed the whole workbook. The
+    anchor only places the chart, so the chart keeps its own sheet and the default place."""
+    plan = sheet(
+        [
+            {"type": "column", "data": "B1:B4", "anchor": "X!E2"},
+            {"type": "pie", "data": "B1:B4"},
+        ]
+    )
+    plan["sheets"].append({"name": "X", "rows": [[1]]})
+    clean = validate_workbook_plan(plan)
+    assert [chart["anchor"] for chart in clean["sheets"][0]["charts"]] == ["E2", "E18"]
+    assert "charts" not in clean["sheets"][1] or clean["sheets"][1]["charts"] == []
+
+
+def test_an_anchor_on_an_unknown_sheet_is_still_refused():
     from src.application.services.office_plan_contract import OfficePlanError
 
-    plan = sheet([{"type": "column", "data": "B1:B4", "anchor": "X!E2"}])
-    plan["sheets"].append({"name": "X", "rows": [[1]]})
+    plan = sheet([{"type": "column", "data": "B1:B4", "anchor": "Missing!E2"}])
     with pytest.raises(OfficePlanError):
         validate_workbook_plan(plan)
 
