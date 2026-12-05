@@ -357,19 +357,28 @@ def _object_gap(gap):
 
 # A later kind joined to an accepted one ("Tạo file Word giới thiệu ... và một file Excel",
 # "a Word report, an Excel file and a CSV file") shares its request verb even past WINDOW.
-# The joiner must sit right before the kind, with only an article and a file word between,
-# so "và đọc file Excel" or "không cần file Excel" never join; a bare comma needs an article
-# (", một file CSV"), since ", file Excel mình gửi" names an existing file.
+# The joiner must be followed by a creating article ("một", "thêm", "a", "an", "another"),
+# so a topic ("giữa Google Sheets và Excel", "kết nối Power BI với Excel") or an existing
+# file ("và file Excel mình gửi") never joins. Post-sweep review 2026-12-05.
 _JOINED = re.compile(
-    r"(?:(?:\b(?:và|cùng|kèm|với|and|plus)|,)\s+(?:cả|thêm|một|1|a|an|also)"
-    r"|\b(?:và|cùng|kèm|với|and|plus))\s+(?:(?:file|tệp|bản|báo cáo|bảng)\s+)?\Z",
+    r"(?:\b(?:và|cùng|kèm|and|plus)|,)\s+(?:cả\s+)?(?:thêm|một|1|a|an|another|also\s+an?)"
+    r"\s+(?:(?:file|tệp|bản|báo cáo|bảng)\s+)?\Z",
+    re.IGNORECASE,
+)
+# Anywhere between the two kinds, these words decline, compare or name a source instead of
+# asking for another file: "không cần Excel và một file CSV", "dựa trên ... và một file Excel".
+_JOIN_BLOCK = re.compile(
+    rf"(?<!{LETTER})(?:{NEGATION_KEYWORD}|ngoại trừ|trừ|thay vì|thay cho|without|except|"
+    r"excluding|rather than|instead of|other than|no|giữa|between|"
+    r"kết nối|connect|dựa trên|dựa vào|theo|từ|gửi|based on|from|sent|attached|đính kèm|"
+    rf"hoặc|or)(?!{LETTER})",
     re.IGNORECASE,
 )
 
 
 def _joined(line, start, accepted):
     """Whether the kind starting at ``start`` is joined to an accepted kind in its sentence."""
-    if not _JOINED.search(line[max(0, start - 32) : start]):
+    if not _JOINED.search(line[max(0, start - 40) : start]):
         return False
     for end in accepted:
         between = line[end:start]
@@ -377,7 +386,7 @@ def _joined(line, start, accepted):
             end <= start
             and start - end <= DIRECT_SPAN
             and not re.search(r"[.!?;]", between)
-            and not _GAP_NEGATION.search(between)
+            and not _JOIN_BLOCK.search(between)
             and not _READ.search(between)
         ):
             return True
