@@ -168,7 +168,14 @@ def test_refused_plan_ends_the_turn_without_an_answer_or_artifact(
     failed = json.loads(events[1][1])
     assert failed["state"] == "failed" and failed["code"] == "formula_refused"
     assert json.loads(events[2][1])["code"] == "tool_failed"
-    assert len(core.payloads) == 1 and core.payloads[0]["stream"] is False
+    # The refused plan is asked for once more (ADR-203 §21 item 16), and the second plan
+    # is refused too; both are plan calls, and CORE is never asked for an answer.
+    assert len(core.payloads) == 2
+    assert all(payload["stream"] is False for payload in core.payloads)
+    assert (
+        "Host note: the previous plan was refused"
+        in (core.payloads[1]["messages"][-1]["content"])
+    )
     assert listed["items"] == []
 
 
