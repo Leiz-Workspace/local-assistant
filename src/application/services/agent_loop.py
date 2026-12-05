@@ -463,6 +463,45 @@ def trailing_escape(value):
     return None
 
 
+CLOSERS = {")": "(", "]": "[", "}": "{"}
+# Sentence punctuation and Markdown emphasis that may follow a typed URL ("**<URL>**").
+SENTENCE_END = frozenset(".,;:!?…'\"”’»›*)]}>")
+
+
+def trailing_char(form):
+    """The last character of a fetch address and how many characters spell it.
+
+    Fetch targets are percent-encoded, so a typed "”" or "…" ends the address as
+    "%E2%80%9D" or "%E2%80%A6" (review of 20a4dc9); it is decoded here.
+    """
+    last = trailing_escape(form)
+    return last if last is not None else (form[-1], 1)
+
+
+def typed_form(forms):
+    """The one address a typed URL most likely names among its trailing-punctuation forms.
+
+    Start from the longest form and drop trailing sentence punctuation the way link
+    detection does: a closing bracket stays when it closes a bracket opened inside the URL
+    ("…/Mercury_(planet)"), "." "," ")" without its pair and the like are cut. A slash,
+    hyphen, underscore, "#", "%" or "*" is part of the address and always stays (review of
+    7711b29: "…/3/" was offered as "…/3").
+    """
+    forms = set(forms)
+    # Sorted first, so equal lengths ("www." against "!!!!") pick the same form every run.
+    form = max(sorted(forms), key=len)
+    while form:
+        last, size = trailing_char(form)
+        if last not in SENTENCE_END:
+            break
+        if last in CLOSERS and form.count(CLOSERS[last]) >= form.count(last):
+            break
+        if form[:-size] not in forms:
+            break
+        form = form[:-size]
+    return form
+
+
 def latest_user_text(messages):
     """Return the text of the owner's latest message, or "" when there is none."""
     if not isinstance(messages, (list, tuple)):
@@ -524,6 +563,16 @@ def unread_owner_urls(owner_urls, action_history):
         if target is not None:
             tried.add(page_key(target))
     return {page_key(url) for url in owner_urls if isinstance(url, str)} - tried
+
+
+def unread_typed(owner_urls, action_history, limit=3):
+    """The typed form of each owner page no web.fetch step has tried, sorted, at most limit."""
+    keys = unread_owner_urls(owner_urls, action_history)
+    pages: dict[str, list[str]] = {}
+    for url in owner_urls:
+        if isinstance(url, str) and page_key(url) in keys:
+            pages.setdefault(page_key(url), []).append(url)
+    return sorted(typed_form(forms) for forms in pages.values())[:limit]
 
 
 # A model-chosen web.fetch URL must be the exact address of one the owner typed or web.search
@@ -709,7 +758,7 @@ def note_unread(observations, action_history, owner_urls):
             and page_key(target) in owner
         ):
             read = True
-    unread = sorted(unread_owner_urls(owner_urls, history))[:3]
+    unread = unread_typed(owner_urls, history)
     if not read or not unread:
         return
     for position in range(len(observations) - 1, -1, -1):
