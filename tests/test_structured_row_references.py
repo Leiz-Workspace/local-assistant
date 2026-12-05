@@ -7,10 +7,12 @@ cell on the formula's own row; the result is checked in full like every formula.
 """
 
 import copy
+import io
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from openpyxl import load_workbook
 
 from apps.harness.chat_tools import parse_command
 from apps.harness.document_tools import write_plan
@@ -18,6 +20,13 @@ from src.application.services.office_plan_contract import (
     OfficePlanError,
     current_row_references,
     validate_plan,
+)
+from tests.test_document_tools import (  # noqa: F401
+    Planner,
+    needs_sandbox,
+    run_turn,
+    store,
+    tools_for,
 )
 from tests.test_plan_truncated_retry import Sequence
 
@@ -54,7 +63,6 @@ def test_the_live_density_formula_becomes_a1_cells_of_its_row():
     ("formula", "expected"),
     [
         ("=[@[Diện tích (km²)]]*2", "=B2*2"),
-        ("=Table1[@Dân số]+1", "=C2+1"),
         ("=[@dân SỐ]-[@ Thành phố ]", "=C2-A2"),
         ('=IF([@Dân số]>0,"[@Dân số]","")', '=IF(C2>0,"[@Dân số]","")'),
     ],
@@ -70,6 +78,11 @@ def test_reference_forms(formula, expected):
         "=Table1[Dân số]",
         "=[#This Row]",
         "=[@Dân số]'",
+        # Review 2026-12-05: a prefix may name another table or sheet, so it is never dropped.
+        "=Table1[@Dân số]+1",
+        "=SUM(Bảng[@Dân số])",
+        "=So_sanh![@Dân số]*2",
+        "=A1[@Thành phố]",
     ],
 )
 def test_an_unresolved_reference_is_still_refused(formula):
@@ -131,3 +144,60 @@ async def test_write_plan_accepts_the_live_plan_without_a_retry():
     )
     assert len(planner.calls) == 1
     assert formulas(plan) == ["=ROUND(C2/B2, 2)"]
+
+
+def test_a_second_table_on_the_sheet_is_not_read_against_the_first_header():
+    """Review 2026-12-05: [@Dân số] in a stacked summary table must not read column B."""
+    raw = {
+        "title": "Hai bảng",
+        "sheets": [
+            {
+                "name": "Bang",
+                "rows": [
+                    ["Tỉnh", "Dân số", "Diện tích"],
+                    ["HN", 8000000, 3359, {"formula": "=[@Dân số]/[@Diện tích]"}],
+                    [None],
+                    ["Vùng", "Tỷ lệ", "Dân số", "Gấp đôi"],
+                    ["Bắc", 0.3, 1000, {"formula": "=[@Dân số]*2"}],
+                ],
+            }
+        ],
+    }
+    with pytest.raises(OfficePlanError) as error:
+        validate_plan("xlsx", raw)
+    assert error.value.code == "formula_refused"
+    raw["sheets"][0]["rows"] = raw["sheets"][0]["rows"][:2]
+    plan = validate_plan("xlsx", raw)
+    assert plan["sheets"][0]["rows"][1][3]["formula"] == "=B2/C2"
+
+
+def test_a_second_header_row_without_a_blank_row_also_ends_the_table():
+    raw = workbook("=[@Dân số]*2")
+    raw["sheets"][0]["rows"].insert(2, ["Vùng", "Tỷ lệ", "Ghi chú", "Kết quả"])
+    raw["sheets"][0]["rows"].append(["Bắc", 0.3, 5, {"formula": "=[@Dân số]*2"}])
+    with pytest.raises(OfficePlanError):
+        validate_plan("xlsx", raw)
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", [True, None])
+async def test_the_sandbox_writes_the_rewritten_formula(store, header):  # noqa: F811
+    """The worker validates the decoded plan again and writes the same A1 formula."""
+    raw = workbook(
+        "=ROUND([@Dân số]/[@Diện tích (km²)], 2)",
+        "=ROUND([@Dân số]/[@Diện tích (km²)], 2)",
+    )
+    if header is None:
+        del raw["sheets"][0]["header"]
+    owner = uuid4()
+    outcome = await run_turn(
+        tools_for(store, Planner(raw)), "/xlsx dân số", owner=owner
+    )
+    assert outcome.state == "done", outcome.code
+    assert outcome.result["formulas"] == 2 and outcome.result["text_formulas"] == 0
+    _, stream = store.open(owner, UUID(outcome.result["artifact_id"]))
+    with stream:
+        sheet = load_workbook(io.BytesIO(stream.read()))["So_sanh"]
+    assert sheet["D2"].value == "=ROUND(C2/B2, 2)"
+    assert sheet["D3"].value == "=ROUND(C3/B3, 2)"
