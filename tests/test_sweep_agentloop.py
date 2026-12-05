@@ -216,7 +216,13 @@ async def test_a_refused_first_fetch_still_searches_and_creates_the_file():
     """Finding 1: step 1 offered only ["web.fetch"], so the file could never be created."""
     tools, registry, executed = registry_for(
         XLSX,
-        outcomes={"web.search": [SimpleNamespace(text="[S1] SJC 84.500.000", urls=())]},
+        outcomes={
+            "web.search": [
+                SimpleNamespace(
+                    text="[S1] SJC 84.500.000", urls=("https://sjc.com.vn/gia",)
+                )
+            ]
+        },
     )
     inference = Scripted(
         [

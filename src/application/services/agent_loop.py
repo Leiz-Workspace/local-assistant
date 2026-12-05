@@ -429,12 +429,36 @@ def source_step(action_history):
 DATA_READS: frozenset[str] = CREATE_AFTER - {"calc", "time.now"}
 
 
+def empty_search(item):
+    """True for a web.search step that completed with no relevant hit (no source data).
+
+    Live 2026-12-05: the search engine answered a book question with unrelated pages; once
+    the search port drops such hits, an empty search must count as missing data, or the file
+    is filled from the model's memory as if a source had been read.
+    """
+    return (
+        isinstance(item, Mapping)
+        and item.get("tool") == "web.search"
+        and item.get("state") == "completed"
+        and item.get("empty") is True
+    )
+
+
+def no_source_data(item):
+    """True for a read step that brought no source data: it failed, or found nothing."""
+    return isinstance(item, Mapping) and (
+        (item.get("state") == "failed" and item.get("tool") in CREATE_AFTER)
+        or empty_search(item)
+    )
+
+
 def data_read(action_history):
     """True when a read step of this turn completed with source data (DATA_READS)."""
     return any(
         isinstance(item, Mapping)
         and item.get("state") == "completed"
         and item.get("tool") in DATA_READS
+        and not empty_search(item)
         for item in action_history
     )
 
@@ -746,12 +770,16 @@ def next_catalog(
     catalog whether they completed or failed.
     """
     effects = {item["name"]: item.get("effect") for item in catalog}
+    # A search that found nothing brought no data either, so like a failed read it keeps
+    # one retry with a different query (review 2026-12-05).
     completed = {
-        item["tool"] for item in action_history if item.get("state") == "completed"
+        item["tool"]
+        for item in action_history
+        if item.get("state") == "completed" and not empty_search(item)
     }
     failures: dict[str, int] = {}
     for item in action_history:
-        if item.get("state") != "completed":
+        if item.get("state") != "completed" or empty_search(item):
             failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
     fetches = sum(
         1
@@ -801,7 +829,7 @@ def next_catalog(
     if tool not in FOLLOW_UPS:
         return remaining
     allowed = set(FOLLOW_UPS[tool])
-    if last.get("state") != "completed":
+    if last.get("state") != "completed" or empty_search(last):
         allowed.add(tool)
     elif calc_after_reads and tool in CALC_AFTER:
         allowed.add("calc")
@@ -1227,8 +1255,7 @@ class AgentLoop:
                 source = source_step(action_history)
                 self.registry.after_failed_read = bool(
                     source is not None
-                    and source.get("state") == "failed"
-                    and source.get("tool") in CREATE_AFTER
+                    and no_source_data(source)
                     and not data_read(action_history)
                 )
             focus = (
@@ -1251,16 +1278,20 @@ class AgentLoop:
                 )
                 text = result.text if hasattr(result, "text") else str(result)
                 state, code = "completed", None
+                found = None
                 # A tool that cut its own result (file.read_range, file.outline) says so.
                 truncated = getattr(result, "truncated", False) is True
                 stored = created_artifacts(result)
                 # The validated hit URLs of a search, never URLs parsed back out of its text.
-                hits = getattr(result, "urls", ())
+                # A result without the attribute reports no count, so it is never "empty".
+                hits = getattr(result, "urls", None)
                 if spec.name == "web.search" and isinstance(hits, (list, tuple)):
                     trusted_urls |= search_targets(hits)
+                    found = len(hits)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                found = None
                 # The observation text is the measured one (TPE-2 2026-12-03). Identical
                 # failure blocks are left out by the composer as duplicates; the decision
                 # call accepts that while the first copy is in the context (prepare()).
@@ -1289,15 +1320,17 @@ class AgentLoop:
                 str(index), spec.name, state, code, text, truncated or compacted
             )
             observations.append(observation)
-            action_history.append(
-                {
-                    "tool": spec.name,
-                    "args": action.args,
-                    "state": state,
-                    "code": code,
-                    "observation": text,
-                }
-            )
+            step = {
+                "tool": spec.name,
+                "args": action.args,
+                "state": state,
+                "code": code,
+                "observation": text,
+            }
+            if spec.name == "web.search" and state == "completed" and found == 0:
+                # A search with no relevant hit brought no source data (empty_search).
+                step["empty"] = True
+            action_history.append(step)
             steps.append({"index": index, "tool": spec.name, "state": state})
             artifacts.extend(stored)
             if on_event:

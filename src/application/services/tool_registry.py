@@ -875,7 +875,9 @@ class ToolRegistry:
                     error.code = outcome.code or "tool_failed"
                     raise error
                 # A search also reports its validated hit URLs, which the loop trusts as
-                # fetch targets (fetch_provenance); its text is never parsed for them.
+                # fetch targets (fetch_provenance); its text is never parsed for them. None
+                # (no sources list) is no count, so only a reported empty list is an empty
+                # search (agent_loop.empty_search).
                 result = getattr(outcome, "result", None)
                 sources = result.get("sources") if isinstance(result, dict) else None
                 urls = (
@@ -885,7 +887,7 @@ class ToolRegistry:
                         if isinstance(item, dict) and isinstance(item.get("url"), str)
                     )
                     if _name == "web.search" and isinstance(sources, list)
-                    else ()
+                    else None
                 )
                 return type(
                     "ToolResult",
