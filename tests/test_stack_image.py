@@ -718,7 +718,9 @@ def test_signal_stops_ldd_and_removes_scratch(tmp_path, sent, code, python_3123)
         assert wait_for(lambda: marker.exists() and marker.read_text().strip())
         child = int(marker.read_text())
         process.send_signal(sent)
-        stdout, _ = process.communicate(timeout=10)
+        # The fake ldd sleeps 120 s, so 30 s still proves the signal stopped it; 10 s
+        # was exceeded once under full-suite load (2026-12-05).
+        stdout, _ = process.communicate(timeout=30)
     finally:
         if process.poll() is None:
             process.kill()
