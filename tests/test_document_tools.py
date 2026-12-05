@@ -826,3 +826,13 @@ def test_the_workbook_planner_is_told_how_a_scatter_chart_is_built():
     task = INSTRUCTIONS["xlsx"]
     assert "scatter chart takes the x values as its categories column" in task
     assert "never a sheet of range formulas" in task
+
+
+def test_table_planners_are_told_how_to_read_vietnamese_figures():
+    """Live 2026-12-05: "3.359,84 km²" in a request became 3.35984 in a workbook, 3 of 3."""
+    from apps.harness.document_tools import INSTRUCTIONS, NUMBER_NOTE
+
+    assert "'3.359,84' is 3359.84" in NUMBER_NOTE
+    assert "'8.855.946' is 8855946" in NUMBER_NOTE
+    for kind in ("xlsx", "csv"):
+        assert NUMBER_NOTE in INSTRUCTIONS[kind]

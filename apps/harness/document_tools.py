@@ -64,6 +64,14 @@ COMMON = (
     "evidence gives them: leave those cells or values empty, or write that they need "
     "checking, and say so in the file."
 )
+# Live 2026-12-05: a request written after a Vietnamese Word step carried "3.359,84 km²", and
+# the workbook got 3.35984 (and the CSV the text "3.359,84"), 3 of 3 runs.
+NUMBER_NOTE = (
+    "A JSON number uses '.' only as its decimal point and has no thousands separator. "
+    "Vietnamese text groups thousands with '.' and writes the decimal with ',': "
+    "'3.359,84' is 3359.84 and '8.855.946' is 8855946; English text writes the same "
+    "figures as '3,359.84' and '8,855,946'. Convert every figure to its value this way. "
+)
 INSTRUCTIONS = {
     "docx": (
         "Host task: write the plan of a Word document (.docx) for the user request below. "
@@ -82,7 +90,9 @@ INSTRUCTIONS = {
         "Each sheet has a name (at most 31 characters, none of []:*?/\\) and rows of cells. "
         "A cell is a plain value (text, number, true, false or null) or an object with "
         '"value" or "formula" plus optional bold, italic, fill and color (RRGGBB), '
-        "number_format, align and wrap. Write numbers as JSON numbers, not text. Set header "
+        "number_format, align and wrap. Write numbers as JSON numbers, not text. "
+        + NUMBER_NOTE
+        + "Set header "
         "true when the first row holds column names. A formula starts with = and may use only "
         "these functions: "
         + ", ".join(sorted(FORMULA_FUNCTIONS))
@@ -103,7 +113,7 @@ INSTRUCTIONS = {
     "csv": (
         "Host task: write the plan of a CSV file for the user request below: a header (column "
         "names) and rows of plain values (text, number, true, false or null), one value per "
-        "column. Write numbers as JSON numbers. "
+        "column. Write numbers as JSON numbers. " + NUMBER_NOTE
     ),
 }
 SUMMARY_HEADINGS = 24
@@ -215,6 +225,22 @@ def planner_messages(call, kind, images):
     return history + [dict(role="user", content=task)]
 
 
+# Added to the planner task after a plan ran past the output cap. Live 2026-12-05: a workbook
+# with two charts was cut at the fast preset's 4096 tokens in one of three runs.
+COMPACT_PLAN_NOTE = (
+    "\n\nHost note: the previous plan for this request ran past the output limit and was "
+    "cut. Write the shortest complete plan: only the cells, formulas, charts and blocks the "
+    "request needs, no styling keys (bold, italic, fill, color, number_format, align, wrap), "
+    "no extra notes or summary sheets, short text, and never repeat a row or block."
+)
+
+
+def compact_messages(messages):
+    """Return the planner messages with COMPACT_PLAN_NOTE added to the final task."""
+    *history, task = messages
+    return history + [dict(task, content=task["content"] + COMPACT_PLAN_NOTE)]
+
+
 async def write_plan(tools, owner, call, kind, images):
     """Ask CORE once for the typed plan and validate it; every failure is a finite code."""
     service = getattr(tools.app.state, "product_harness", None)
@@ -226,14 +252,33 @@ async def write_plan(tools, owner, call, kind, images):
         allow_images=bool(images),
         image_ids=tuple(row["id"] for row in images or ()),
     )
+    messages = planner_messages(call, kind, images)
     try:
+        # One bound covers both attempts, so a retry never extends the tool's time.
         async with asyncio.timeout(PLAN_SECONDS):
-            raw, _ = await inference.plan(
-                planner_messages(call, kind, images),
-                schema=schema,
-                evidence=tuple(call.evidence),
-                now=tools.clock(),
-            )
+            try:
+                raw, _ = await inference.plan(
+                    messages,
+                    schema=schema,
+                    evidence=tuple(call.evidence),
+                    now=tools.clock(),
+                )
+            except IncompleteCompletion as error:
+                if error.status != "INCOMPLETE":
+                    raise
+                # The plan ran past the preset's output cap (ADR-203 §20 item 8). Ask once
+                # more for the shortest plan instead of raising the cap.
+                LOGGER.warning(
+                    "chat_tool_plan_retry tool_call_id=%s kind=%s reason=truncated",
+                    call.identifier,
+                    kind,
+                )
+                raw, _ = await inference.plan(
+                    compact_messages(messages),
+                    schema=schema,
+                    evidence=tuple(call.evidence),
+                    now=tools.clock(),
+                )
     except TimeoutError:
         raise CreationFailure("plan_timeout") from None
     except IncompleteCompletion as error:
