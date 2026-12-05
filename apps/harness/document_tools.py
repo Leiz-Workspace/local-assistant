@@ -229,9 +229,11 @@ def planner_messages(call, kind, images):
 # with two charts was cut at the fast preset's 4096 tokens in one of three runs.
 COMPACT_PLAN_NOTE = (
     "\n\nHost note: the previous plan for this request ran past the output limit and was "
-    "cut. Write the shortest complete plan: only the cells, formulas, charts and blocks the "
-    "request needs, no styling keys (bold, italic, fill, color, number_format, align, wrap), "
-    "no extra notes or summary sheets, short text, and never repeat a row or block."
+    "cut. Write the shortest complete plan: every cell, formula, chart and block the "
+    "request asks for, and nothing else. Keep each requested chart as an entry in its data "
+    "sheet's charts list. Leave out styling keys (bold, italic, fill, color, number_format, "
+    "align, wrap), extra notes and summary sheets, use short text, and never repeat a row or "
+    "block."
 )
 
 
