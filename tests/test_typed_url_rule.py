@@ -16,6 +16,8 @@ from apps.harness.inference import (
 )
 from tests.test_agent_create_tools import entries, names
 
+UNREAD_URL = "[Host: unread URL]"
+
 
 def request(text, catalog, history=()):
     content, _, _ = build_action_request(
@@ -170,25 +172,6 @@ def test_the_grammar_is_free_again_once_every_typed_page_was_tried():
     )
 
 
-def test_a_list_of_links_keeps_the_free_grammar_and_a_soft_rule():
-    """Review of 63e80be: links that are the content were fetched before the file."""
-    links = (
-        "Tạo file Markdown liệt kê các link: https://a.example/p https://b.example/q"
-    )
-    catalog, body, schema = fetch_step(links, entries(), READ_A)
-    assert "file.create_md" in names(catalog)
-    assert "[Host: unread URL]" in body and "If the request needs" in body
-    variants = schema["properties"]["action"]["anyOf"]
-    assert any("answer" in variant["properties"] for variant in variants)
-    calls = [
-        call["properties"]["tool"]["const"]
-        for variant in variants
-        if "call" in variant["properties"]
-        for call in variant["properties"]["call"]["anyOf"]
-    ]
-    assert "file.create_md" in calls and "web.fetch" in calls
-
-
 def test_a_page_the_user_says_not_to_open_is_never_forced():
     text = "Đọc https://a.example/p, đừng mở https://b.example/q"
     reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
@@ -226,44 +209,24 @@ def test_each_unread_page_is_offered_once_in_its_typed_form(typed, expected):
     assert call["properties"]["args"]["properties"]["url"] == {"enum": expected}
 
 
-def test_the_read_intent_check_stays_linear_on_a_maximal_message():
-    import time
+def test_a_list_of_links_whose_first_link_was_read_reads_the_others_too():
+    """The model's own fetch of one typed link is the sign the request needs the pages.
 
-    from apps.harness.inference import pages_requested
-
-    for text in (
-        "what do " * 32768,
-        "đừng " * 52428,
-        "theo các " * 29127,
-        "đọc " + "giúp " * 40000,
-        "không mở cái " * 20000,
-    ):
-        started = time.monotonic()
-        pages_requested([{"role": "user", "content": text}])
-        assert time.monotonic() - started < 2
-
-
-@pytest.mark.parametrize(
-    "text, asked",
-    [
-        (
-            "Make an Excel sheet of populations from https://a.example and https://b.example",
-            True,
-        ),
-        ("Tạo bảng Excel từ https://a.example và https://b.example", True),
-        ("So sánh diện tích theo https://a.example và https://b.example", True),
-        ("Make a CSV of these links: https://a.example https://b.example", False),
-        (
-            "Lưu giúp mình hai link https://a.example và https://b.example vào file md",
-            False,
-        ),
-        ("Đọc https://a.example, đừng mở https://b.example", False),
-    ],
-)
-def test_the_read_intent_of_a_message_with_several_urls(text, asked):
-    from apps.harness.inference import pages_requested
-
-    assert pages_requested([{"role": "user", "content": text}]) is asked
+    Reviews of 63e80be, 7711b29 and 20a4dc9: every read-intent word list missed plain read
+    requests and caught words about the file. Narrowing now follows the model's first
+    fetch; a link list costs at most MAX_FETCHES owner-typed reads, while a miss let CORE
+    answer for an unread page from memory. Live, a link list is created without a fetch.
+    """
+    links = (
+        "Tạo file Markdown liệt kê các link: https://a.example/p https://b.example/q"
+    )
+    catalog, body, schema = fetch_step(links, entries(), READ_A)
+    assert UNREAD_URL in body and "https://b.example/q is still unread" in body
+    (variant,) = schema["properties"]["action"]["anyOf"]
+    (call,) = variant["properties"]["call"]["anyOf"]
+    assert call["properties"]["args"]["properties"]["url"] == {
+        "enum": ["https://b.example/q"]
+    }
 
 
 A_URL, B_URL = "https://a.example/p", "https://b.example/q"
@@ -276,35 +239,59 @@ A_URL, B_URL = "https://a.example/p", "https://b.example/q"
         f"So sánh {A_URL} và {B_URL}, không mở rộng ra trang khác",
         f"Compare {A_URL} and {B_URL} without opening any other site",
         f"Đọc {A_URL} và {B_URL}, không cần đọc thêm trang khác",
-        f"Check {A_URL} and {B_URL} and tell me which is cheaper",
-        f"Phân tích {A_URL} và {B_URL}",
-        f"Đọc giúp mình {A_URL} và {B_URL}",
-        f"Open both pages {A_URL} {B_URL} and list the prices",
+        f"Summarize these 2 articles: {A_URL} {B_URL}",
+        f"Read these two articles and give me the key points: {A_URL} {B_URL}",
+        f"Đọc giúp mình 2 bài này và tóm tắt ý chính: {A_URL} {B_URL}",
+        f"Mình không vào {A_URL} được, bạn đọc giúp rồi so sánh với {B_URL}",
+        f"Compare {A_URL} and {B_URL}. If either one is paywalled, don't read it.",
+        f"So sánh {A_URL} và {B_URL}; trang nào bắt đăng nhập thì đừng mở nó",
     ],
 )
-def test_a_side_clause_never_hides_a_request_to_read_the_pages(text):
-    """Review of 7711b29: "không mở rộng", "nếu không đọc được" vetoed the read intent."""
-    from apps.harness.inference import pages_requested
-
-    assert pages_requested([{"role": "user", "content": text}]) is True
+def test_no_wording_keeps_the_other_typed_page_unread(text):
+    """Reviews of 7711b29 and 20a4dc9: side clauses and unlisted verbs let CORE skip it."""
+    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
+    _, body, schema = fetch_step(text, reads, READ_A)
+    (variant,) = schema["properties"]["action"]["anyOf"]
+    (call,) = variant["properties"]["call"]["anyOf"]
+    assert call["properties"]["args"]["properties"]["url"] == {"enum": [B_URL]}
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        f"Tạo file Markdown tổng hợp các link: {A_URL} {B_URL}",
-        f"Make a CSV summary of these links: {A_URL} {B_URL}",
-        f"Lưu các link {A_URL} {B_URL} vào file Excel để mình mở sau",
-        f"Save {A_URL} and {B_URL} to a file I can open later",
-        f"Read {A_URL} but don't open the second link",
-        f"Đọc {A_URL}, không cần mở link thứ hai",
+        f"Đọc {A_URL}, đừng mở {B_URL}",
+        f"Đừng mở trang {B_URL}, chỉ đọc {A_URL}",
+        f"Read {A_URL} and {B_URL} but don't open the second link",
+        f"Đọc {A_URL} và {B_URL}, không cần mở link thứ hai",
+        f"Don't open the last link: {A_URL} {B_URL}",
     ],
 )
-def test_words_about_the_file_or_a_refused_page_never_force_a_fetch(text):
-    """Review of 7711b29: bare "mở", "summary" and "tổng hợp" read as a request to read."""
-    from apps.harness.inference import pages_requested
+def test_a_page_the_user_refuses_by_url_or_position_is_never_offered(text):
+    from apps.harness.inference import refused_pages
 
-    assert pages_requested([{"role": "user", "content": text}]) is False
+    assert refused_pages([{"role": "user", "content": text}]) == {B_URL}
+    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
+    _, body, schema = fetch_step(text, reads, READ_A)
+    assert UNREAD_URL not in body
+    assert any(
+        "answer" in v["properties"] for v in schema["properties"]["action"]["anyOf"]
+    )
+
+
+def test_the_refusal_check_stays_linear_on_a_maximal_message():
+    import time
+
+    from apps.harness.inference import refused_pages
+
+    for text in (
+        "đừng mở " * 40000,
+        "đừng mở https://a" + "/a" * 60000,
+        "không cần mở link " * 20000,
+        "don't open the " * 20000,
+    ):
+        started = time.monotonic()
+        refused_pages([{"role": "user", "content": text}])
+        assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize(
@@ -313,15 +300,33 @@ def test_words_about_the_file_or_a_refused_page_never_force_a_fetch(text):
         ("https://docs.example/3/", "https://docs.example/3/"),
         ("https://docs.example/3/.", "https://docs.example/3/"),
         ("https://a.example/x-", "https://a.example/x-"),
-        ("https://a.example/y_.", "https://a.example/y_"),
-        ("https://a.example/z*", "https://a.example/z*"),
+        ("**https://a.example/y**", "https://a.example/y"),
+        ("_https://a.example/z_.", "https://a.example/z"),
+        ("“https://a.example/q”", "https://a.example/q"),
+        ("https://a.example/q…", "https://a.example/q"),
+        ("«https://a.example/r»", "https://a.example/r"),
     ],
 )
-def test_a_slash_or_word_character_ending_a_url_stays_in_its_typed_form(
+def test_a_url_keeps_its_own_characters_and_loses_the_sentence_around_it(
     typed, expected
 ):
-    """Review of 7711b29: "…/3/" was offered as "…/3", an address never typed."""
+    """Reviews of 7711b29 and 20a4dc9: "…/3/" lost its slash, "**…**" and a typed "”"
+    (percent-encoded in the fetch target) stayed on the address."""
     from apps.harness.inference import unread_urls
 
     messages = [{"role": "user", "content": f"Đọc {A_URL} và {typed}"}]
     assert unread_urls(messages, READ_A) == [expected]
+
+
+def test_a_closing_mark_after_both_pages_leaves_no_page_unread():
+    """Review of 20a4dc9: "q%E2%80%9D" counted as a third unread page after both reads."""
+    from apps.harness.inference import unread_url_offered
+
+    reads = [item for item in entries() if item["name"] in {"web.search", "web.fetch"}]
+    both = READ_A + [{**READ_A[0], "args": {"url": B_URL}}]
+    for text in (
+        f"So sánh dân số ở “{A_URL}” và “{B_URL}”",
+        f"So sánh {A_URL} và {B_URL}… rồi tóm tắt",
+    ):
+        messages = [{"role": "user", "content": text}]
+        assert not unread_url_offered(messages, reads, both)
