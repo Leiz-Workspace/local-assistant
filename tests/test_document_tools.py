@@ -257,7 +257,16 @@ async def test_docx_places_only_offered_images(store):
     outcome = await run_turn(tools_for(store, planner), "/docx chèn logo", owner=owner)
     assert outcome.state == "done" and outcome.result["images"] == 1
     assert image["id"] in planner.calls[0]["messages"][-1]["content"]
-    assert planner.calls[0]["schema"] == response_schema("docx", allow_images=True)
+    # The image block names only the offered stored images (live 2026-12-05: an invented
+    # id failed the whole file with create_image_not_found).
+    schema = response_schema("docx", allow_images=True, image_ids=(image["id"],))
+    assert planner.calls[0]["schema"] == schema
+    image_block = [
+        block
+        for block in schema["properties"]["blocks"]["items"]["anyOf"]
+        if block["properties"]["type"].get("const") == "image"
+    ][0]
+    assert image_block["properties"]["artifact_id"] == {"enum": [image["id"]]}
     _, stream = store.open(owner, UUID(outcome.result["artifact_id"]))
     with stream:
         assert len(Document(io.BytesIO(stream.read())).inline_shapes) == 1
@@ -808,3 +817,12 @@ def test_incomplete_formula_in_the_explicit_slot_is_kept_as_text():
     sheet = load_workbook(io.BytesIO(content))["Sheet1"]
     assert sheet["A1"].data_type == "s" and sheet["A1"].value == "=A1+"
     assert sheet["B1"].data_type == "f"
+
+
+def test_the_workbook_planner_is_told_how_a_scatter_chart_is_built():
+    """Live 2026-12-05: asked for a scatter chart, CORE wrote a sheet of range formulas 3/3."""
+    from apps.harness.document_tools import INSTRUCTIONS
+
+    task = INSTRUCTIONS["xlsx"]
+    assert "scatter chart takes the x values as its categories column" in task
+    assert "never a sheet of range formulas" in task
