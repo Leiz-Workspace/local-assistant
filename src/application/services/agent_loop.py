@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from src.application.services.source_check import owner_words
 from src.application.services.fetch_provenance import (
     FETCH_FOCUS,
     URL_TOKEN,
@@ -450,6 +451,52 @@ def no_source_data(item):
         (item.get("state") == "failed" and item.get("tool") in CREATE_AFTER)
         or empty_search(item)
     )
+
+
+# The first line of a web.search or knowledge.search observation repeats the model's own
+# query; a name the model only searched for is not a source of that name (review 2026-12-05).
+QUERY_LINE = re.compile(
+    r"^(?:Kết quả tìm kiếm web host chạy qua /search|Đoạn trích host tìm qua /kb)[^\n]*$",
+    re.MULTILINE,
+)
+
+
+# Steps whose result is no source text: the creation tools and the host's own utilities.
+NOT_SOURCES: frozenset[str] = frozenset(CREATION_KINDS) | {
+    "calc",
+    "time.now",
+    "memory.remember",
+}
+
+
+def turn_sources(action_history, owner=""):
+    """Return the source text of the turn's executed read steps, or None if none ran.
+
+    A read is any executed step that is not a creation or a host utility: web, knowledge
+    and file reads, and MCP or skill tools (review 2026-12-05). The text is each completed
+    read's observation without its query line, then the owner's own words and memory
+    (``owner``). A failed read or a search with no relevant hit still counts as a read that
+    ran but adds no text: the host source check then marks every person name that the
+    owner did not give.
+    """
+    reads = [
+        item
+        for item in action_history
+        if isinstance(item, Mapping)
+        and isinstance(item.get("tool"), str)
+        and item["tool"] not in NOT_SOURCES
+        and item.get("state") in EXECUTED
+    ]
+    if not reads:
+        return None
+    texts = tuple(
+        QUERY_LINE.sub("", item["observation"])
+        for item in reads
+        if item.get("state") == "completed"
+        and not item.get("empty")
+        and isinstance(item.get("observation"), str)
+    )
+    return texts + ((owner,) if owner else ())
 
 
 def data_read(action_history):
@@ -1258,6 +1305,14 @@ class AgentLoop:
                     and no_source_data(source)
                     and not data_read(action_history)
                 )
+                if hasattr(self.registry, "sources"):
+                    # The owner's words: user and system turns, memory and the skill
+                    # the owner selected (review 2026-12-05).
+                    skill = getattr(options.get("skill"), "instructions", None)
+                    self.registry.sources = turn_sources(
+                        action_history,
+                        owner_words(messages, options.get("memory"), skill),
+                    )
             focus = (
                 page_focus(
                     action.args.get("url")

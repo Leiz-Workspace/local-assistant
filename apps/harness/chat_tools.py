@@ -198,6 +198,10 @@ class ToolCall:
     evidence: tuple = ()
     attachments: tuple = ()
     attachment_ids: tuple = ()
+    # The source text of the agent turn before this creation step: its read results and the
+    # owner's own words (agent_loop.turn_sources); None outside an agent turn that read
+    # anything. The host checks the created file's person names against it (source_check).
+    sources: tuple | None = None
 
 
 @dataclass
