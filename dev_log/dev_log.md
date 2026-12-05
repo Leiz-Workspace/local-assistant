@@ -7126,3 +7126,58 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Bing là dự phòng không có cam kết về độ phủ hay độ sẵn sàng; độ liên quan mới chỉ kiểm trên 3 truy vấn, chưa đo trên corpus D53.
   - CORE đôi khi lẫn chữ Hán vào câu trả lời tiếng Việt ("壶", "送来" trong hai bài thơ ngắn). Host không sửa câu trả lời; muốn xử lý phải chỉnh mô hình hoặc cách sampling, cần benchmark và chủ dự án duyệt.
   - D81 v4 vẫn chờ chủ dự án.
+
+## 2026-12-05 — Aevra vòng 14: rà soát toàn bộ ứng dụng, 37 lỗi đã xác nhận và 4 lỗi live (ADR-203 §21)
+
+- **Kiểm tra từ chối link gián tiếp (`6f89fa7`):**
+  - Câu chữ v4 của `UNREAD_CHECK` bổ sung các kiểu từ chối gián tiếp: nêu lý do kèm "chỉ đọc A", "instead of", "thay vì", "swap", "never mind".
+  - Đo bằng `benchmarks/unread_check_eval.py` (số đo hành vi mô hình trên câu tổng hợp):
+
+    | Tập | Báo nhầm từ chối | Sót từ chối |
+    |---|---|---|
+    | Review | 7/170 | 0/151 |
+    | Held-out v1 | 5/120 | 1/119 |
+    | Held-out v2 (120 câu mới, v3 đo được 5/60 và 4/60) | 6/60 | 1/60 |
+
+- **Rà soát toàn ứng dụng:**
+  - Một workflow nhiều agent rà agent loop, routes, tạo tệp office, web fetch, search, preview, web UI và giọng nói.
+  - Kết quả: 43 lỗi ứng viên; 37 được xác nhận độc lập, 6 bị bác.
+  - Cả 37 lỗi đã sửa theo 8 nhóm file. Mỗi nhóm được một agent khác review rồi sửa tiếp: 7 nhóm có vấn đề cần sửa, nhóm web UI không có.
+  - Các commit: `4795133`, `e440796`, `1bf8f1b`, `9bef4ed`, `f27d39c`, `4b88fd9`, `d530752`.
+- **Các lỗi nặng nhất trong đợt này:**
+  - Lượt có 6 bước chạy tool, ví dụ 3 trang và 3 tệp, bị báo `agent_budget_exhausted` dù mọi bước đều thành công.
+  - Bước đầu bị từ chối thì mất `web.search` và tool tạo tệp.
+  - Profile unrestricted bị 403 ở mọi lượt chat khi `ASSISTANT_AGENT_LOOP=auto`.
+  - System message đặt từ web UI làm hỏng mọi lượt, vì template của CORE chỉ nhận một system message. Giờ nó được gộp vào system message của host, sau policy.
+  - Chữ "hay" (nghĩa là "tốt") bị hiểu là "hoặc", nên tệp thứ hai không được tạo.
+- **4 lỗi phát hiện khi kiểm tra live, đã sửa:**
+  - Câu "Tạo một file Word … và một file Excel …" chỉ được cung cấp tool Word (`100850e`).
+  - Bước còn lại tool CSV nhưng mô hình trả lời luôn mà không tạo tệp (`7f996e1`).
+  - Planner bịa id ảnh, làm hỏng cả tệp Word.
+  - Biểu đồ phân tán bị thay bằng một sheet công thức dạng chữ, 3/3 lần.
+
+  Hai lỗi cuối cùng sửa trong `28b1612`.
+- **Live sau khi khởi động lại tại `28b1612`:**
+  - 3 trang + Word + Excel + CSV: chạy 6 bước, tạo đủ 3 tệp.
+  - "Sách hay" Word + Excel: tạo đủ 2 tệp.
+  - Biểu đồ phân tán: 3/3 lần ra biểu đồ thật có điểm.
+  - System message đặt từ web UI: chạy được và được tuân theo.
+  - Bảng Phê duyệt mở được từ thanh bên.
+- **Trước đó, tại `d530752`:**
+  - Hai URL thì đọc đủ 2 trang.
+  - "dung mo <URL2> nhé" thì chỉ đọc 1 trang.
+  - CSV có số âm giữ nguyên số.
+  - Câu hỏi tiếng Anh được trả lời bằng tiếng Anh.
+- **Sự cố vận hành:**
+  - `aevra-stack up` từng bị từ chối với `voice_inventory_set_changed`.
+  - Nguyên nhân: một agent trong workflow import `sea_g2p` từ venv backup D74 mà không tắt việc ghi bytecode, để lại 5 file `.pyc` sinh lúc 09:27.
+  - Đã xoá các file đó, inventory khớp manifest trở lại. Worker và bộ test vốn đã tắt việc ghi bytecode.
+- **Không phải lỗi của host:**
+  - Planner ghi diện tích Hà Nội là 3.35984 trong một tệp Excel, trong khi CSV cùng lượt ghi đúng 3359.84.
+  - Một workbook hai biểu đồ chạm `plan_truncated`. Lỗi này đã nằm trong mục còn mở.
+- **Kiểm thử phần mềm tại `d530752`:**
+  - `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`: 13029 passed, 23 skipped, 1 xfailed (13 phút 6 giây).
+  - `node --test tests/test_*.mjs`: 328/328.
+- **Kiểm thử phần mềm tại `28b1612` (HEAD cuối của code):**
+  - Cùng lệnh pytest: 13041 passed, 23 skipped, 1 xfailed (13 phút 14 giây). 23 ca skip cần dịch vụ hoặc tài nguyên không có khi chạy offline; integration test không chạy.
+  - `node --test tests/test_*.mjs`: 328/328.
