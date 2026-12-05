@@ -355,6 +355,35 @@ def _object_gap(gap):
     return len(words) <= 5 and all(word in OBJECT_WORDS for word in words)
 
 
+# A later kind joined to an accepted one ("Tạo file Word giới thiệu ... và một file Excel",
+# "a Word report, an Excel file and a CSV file") shares its request verb even past WINDOW.
+# The joiner must sit right before the kind, with only an article and a file word between,
+# so "và đọc file Excel" or "không cần file Excel" never join; a bare comma needs an article
+# (", một file CSV"), since ", file Excel mình gửi" names an existing file.
+_JOINED = re.compile(
+    r"(?:(?:\b(?:và|cùng|kèm|với|and|plus)|,)\s+(?:cả|thêm|một|1|a|an|also)"
+    r"|\b(?:và|cùng|kèm|với|and|plus))\s+(?:(?:file|tệp|bản|báo cáo|bảng)\s+)?\Z",
+    re.IGNORECASE,
+)
+
+
+def _joined(line, start, accepted):
+    """Whether the kind starting at ``start`` is joined to an accepted kind in its sentence."""
+    if not _JOINED.search(line[max(0, start - 32) : start]):
+        return False
+    for end in accepted:
+        between = line[end:start]
+        if (
+            end <= start
+            and start - end <= DIRECT_SPAN
+            and not re.search(r"[.!?;]", between)
+            and not _GAP_NEGATION.search(between)
+            and not _READ.search(between)
+        ):
+            return True
+    return False
+
+
 def _document_kinds(line):
     verbs = (
         [(match, "create") for match in _CREATE.finditer(line)]
@@ -368,6 +397,8 @@ def _document_kinds(line):
     ends = [verb.end() for verb, _ in verbs]
     code = _first_end(_CODE, line)
     found = set()
+    accepted_ends = []
+    pending = []
     for name, pattern in _KINDS.items():
         for match in pattern.finditer(line):
             if _existing(line, match.start(), match.end()) or (
@@ -393,9 +424,15 @@ def _document_kinds(line):
                     accepted = not (_READ.search(gap) or _SUBJECT_END.search(gap))
                 if accepted:
                     found.add(name)
+                    accepted_ends.append(match.end())
                     break
             if name in found:
                 break
+            pending.append((name, match))
+    for name, match in sorted(pending, key=lambda item: item[1].start()):
+        if name not in found and _joined(line, match.start(), accepted_ends):
+            found.add(name)
+            accepted_ends.append(match.end())
     return found
 
 
