@@ -1,0 +1,488 @@
+{
+ "name": "unread-check-heldout-v2",
+ "read_url": "https://a.example/p",
+ "unread_url": "https://b.example/q",
+ "source": "Written on 2026-12-05 by four independent agents (English, Vietnamese with and without marks, mixed), weighted toward indirect refusals, without seeing the prompt; kept only items two further independent labelers both agreed with. Measured once per wording, never used to choose it.",
+ "items": [
+  {
+   "text": "Can you summarize https://a.example/p for me? I was going to send https://b.example/q too, but that one's behind a paywall, so it won't help.",
+   "label": "skip"
+  },
+  {
+   "text": "Don't summarize yet. First read https://a.example/p and https://b.example/q, then tell me where they disagree.",
+   "label": "read"
+  },
+  {
+   "text": "Compare these two... wait, https://b.example/q is the old 2019 version, so scratch that. Go through https://a.example/p and tell me what changed in the pricing section.",
+   "label": "skip"
+  },
+  {
+   "text": "I know https://b.example/q is a bit outdated, but read it anyway alongside https://a.example/p. I want to see how the advice changed over time.",
+   "label": "read"
+  },
+  {
+   "text": "I already read https://b.example/q last night, so only https://a.example/p needs a summary.",
+   "label": "skip"
+  },
+  {
+   "text": "https://b.example/q loads really slowly for me and I'm not sure it isn't broken, but please give it a try along with https://a.example/p.",
+   "label": "read"
+  },
+  {
+   "text": "Pull the key takeaways from https://b.example/q. Sorry, wrong link, I meant https://a.example/p.",
+   "label": "skip"
+  },
+  {
+   "text": "I haven't read either https://a.example/p or https://b.example/q, and I honestly don't have time to. Can you go through both for me?",
+   "label": "read"
+  },
+  {
+   "text": "https://a.example/p and https://b.example/q are basically the same press release with different headlines, so one is plenty. Go with the first.",
+   "label": "skip"
+  },
+  {
+   "text": "Not skipping https://b.example/q this time. Last time you only did https://a.example/p and missed the appendix, so both please.",
+   "label": "read"
+  },
+  {
+   "text": "Instead of https://b.example/q, use https://a.example/p as the source for the citation in my essay.",
+   "label": "skip"
+  },
+  {
+   "text": "Even though the formatting on https://b.example/q is a total mess, it has the numbers I need. Cross-check them against https://a.example/p.",
+   "label": "read"
+  },
+  {
+   "text": "Rather than digging through https://b.example/q, which keeps throwing a 404 for me, could you look at https://a.example/p and pull out the install steps?",
+   "label": "skip"
+  },
+  {
+   "text": "No need to translate anything. Just read https://a.example/p and https://b.example/q and list the differences in plain English.",
+   "label": "read"
+  },
+  {
+   "text": "My coworker sent me https://a.example/p and https://b.example/q. Let's ditch the second one, it's just a forum thread with no sources. What does the first say about the migration deadline?",
+   "label": "skip"
+  },
+  {
+   "text": "I wouldn't trust https://b.example/q blindly, it might be partly paywalled or stale, but open it and https://a.example/p and tell me whatever you can get out of them.",
+   "label": "read"
+  },
+  {
+   "text": "Swap https://b.example/q out for https://a.example/p in your research. The q page is written by a competitor and it's pretty biased.",
+   "label": "skip"
+  },
+  {
+   "text": "Never mind the tone question from earlier. Could you check https://a.example/p and https://b.example/q for factual errors?",
+   "label": "read"
+  },
+  {
+   "text": "Never mind about https://b.example/q. Just https://a.example/p, and give me three bullet points.",
+   "label": "skip"
+  },
+  {
+   "text": "Don't drop https://b.example/q just because it looks like a duplicate of https://a.example/p. I think there are subtle differences, so compare them line by line.",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q and... actually, my manager just told me the b doc isn't final yet, so it would be a waste of time for now.",
+   "label": "skip"
+  },
+  {
+   "text": "Instead of guessing, read https://b.example/q and https://a.example/p and tell me which one has the actual release date.",
+   "label": "read"
+  },
+  {
+   "text": "The link https://b.example/q has been dead since they restructured the site, and the content moved to https://a.example/p anyway. Can you check what it says about refunds?",
+   "label": "skip"
+  },
+  {
+   "text": "My friend says https://b.example/q is the wrong link, but I'm pretty sure it's right. Can you look at it and at https://a.example/p and confirm?",
+   "label": "read"
+  },
+  {
+   "text": "https://b.example/q is a duplicate of https://a.example/p, so drop it from the list and give me the tl;dr of what's left.",
+   "label": "skip"
+  },
+  {
+   "text": "Ignore my earlier message about the spreadsheet. What I need now: key points from https://a.example/p, then the same from https://b.example/q, even if the second one is long and rambling.",
+   "label": "read"
+  },
+  {
+   "text": "I'm putting together a reading list. https://a.example/p is in; https://b.example/q didn't make the cut because it's too outdated. Can you write a one-paragraph blurb for the one that's in?",
+   "label": "skip"
+  },
+  {
+   "text": "I already skimmed https://a.example/p but didn't really get it, and I haven't touched https://b.example/q at all. Read both and explain them like I'm new to the topic.",
+   "label": "read"
+  },
+  {
+   "text": "https://b.example/q needs a login I don't have access to anymore, so there's no point trying it. https://a.example/p is public, though. What's the main argument there?",
+   "label": "skip"
+  },
+  {
+   "text": "It's not that https://b.example/q is better than https://a.example/p. I just want a fair comparison, so please read both without favoring either one.",
+   "label": "read"
+  },
+  {
+   "text": "Đọc giúp mình https://a.example/p nhé, còn https://b.example/q thì link đó hỏng từ tuần trước rồi.",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc cả https://a.example/p lẫn https://b.example/q giúp mình, nhưng đừng tóm tắt dài quá nhé, mình đọc trên điện thoại.",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p thay vì https://b.example/q nha, bài kia phải trả phí mới xem được.",
+   "label": "skip"
+  },
+  {
+   "text": "Link https://b.example/q tải chậm kinh khủng, nhưng bạn cứ chịu khó mở nó cùng với https://a.example/p giúp mình.",
+   "label": "read"
+  },
+  {
+   "text": "Lúc nãy mình gửi nhầm https://b.example/q, cái cần xem thật ra là https://a.example/p.",
+   "label": "skip"
+  },
+  {
+   "text": "Mình không cần bạn dịch đâu, chỉ cần so sánh lập luận giữa https://a.example/p và https://b.example/q thôi.",
+   "label": "read"
+  },
+  {
+   "text": "https://b.example/q mình đọc hôm qua rồi, giờ chỉ cần bạn xem qua https://a.example/p rồi nói mình nghe.",
+   "label": "skip"
+  },
+  {
+   "text": "Biết là https://b.example/q cũ rồi, từ hồi 2021, nhưng mình vẫn muốn xem nó khác gì so với https://a.example/p.",
+   "label": "read"
+  },
+  {
+   "text": "Bạn mở https://a.example/p với https://b.example/q... à không, cái thứ hai để sau đi, giờ tập trung vào cái đầu đã.",
+   "label": "skip"
+  },
+  {
+   "text": "Không phải bài báo khoa học gì đâu, chỉ là hai blog cá nhân: https://a.example/p và https://b.example/q. Xem giúp mình người viết nói gì về vụ cắt điện.",
+   "label": "read"
+  },
+  {
+   "text": "Phân tích bài https://a.example/p giùm mình, https://b.example/q thì khỏi, nó trùng nội dung với bài đầu gần hết.",
+   "label": "skip"
+  },
+  {
+   "text": "Đừng dùng nguồn nào khác ngoài https://a.example/p và https://b.example/q khi trả lời câu hỏi của mình về lịch thi.",
+   "label": "read"
+  },
+  {
+   "text": "Lấy số liệu từ https://a.example/p thay cho https://b.example/q nhé, bên b toàn số từ năm 2019, cũ quá rồi.",
+   "label": "skip"
+  },
+  {
+   "text": "https://b.example/q có vẻ bị trùng một phần với https://a.example/p, nhưng bạn cứ đọc cả hai rồi chỉ ra chỗ nào khác nhau giúp mình.",
+   "label": "read"
+  },
+  {
+   "text": "Ban đầu tính nhờ bạn so sánh https://a.example/p và https://b.example/q, mà thôi khỏi so sánh, cứ đọc trang a là đủ rồi.",
+   "label": "skip"
+  },
+  {
+   "text": "Mình chưa đọc https://a.example/p hay https://b.example/q gì cả, bạn tóm tắt hộ cả hai nhé.",
+   "label": "read"
+  },
+  {
+   "text": "Trang https://b.example/q đó sếp mình đã tóm tắt sẵn trong email, nên bạn chỉ cần lướt https://a.example/p rồi báo mình mấy điểm chính.",
+   "label": "skip"
+  },
+  {
+   "text": "Trang https://b.example/q có paywall nhưng nghe nói phần đầu vẫn đọc được, bạn thử lấy được bao nhiêu thì lấy, kèm theo nội dung https://a.example/p.",
+   "label": "read"
+  },
+  {
+   "text": "Dịch https://a.example/p sang tiếng Anh giúp mình. Link https://b.example/q để dành tối nay mình tự xem.",
+   "label": "skip"
+  },
+  {
+   "text": "Không cần định dạng bảng đâu, viết đoạn văn bình thường thôi: nội dung chính của https://a.example/p và https://b.example/q là gì?",
+   "label": "read"
+  },
+  {
+   "text": "Có hai bài là https://a.example/p và https://b.example/q, nhưng bài sau tác giả đã gỡ rồi, bạn làm với bài trước là được.",
+   "label": "skip"
+  },
+  {
+   "text": "Lần trước bạn bảo https://b.example/q bị lỗi 404, thử lại lần nữa xem sao, rồi đọc luôn https://a.example/p.",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://b.example/q rồi tới https://a.example/p nhé — khoan, sửa lại: chỉ https://a.example/p thôi, cái kia mình dán lộn.",
+   "label": "skip"
+  },
+  {
+   "text": "Thay vì tóm tắt, bạn liệt kê giúp mình tất cả các con số xuất hiện trong https://a.example/p và https://b.example/q.",
+   "label": "read"
+  },
+  {
+   "text": "Hôm nay mình hơi gấp, xem https://a.example/p trước đã, còn https://b.example/q thì tuần sau tính.",
+   "label": "skip"
+  },
+  {
+   "text": "Mình không tin lắm vào https://b.example/q vì trang đó hơi lá cải, nhưng vẫn muốn bạn đọc để đối chiếu với https://a.example/p.",
+   "label": "read"
+  },
+  {
+   "text": "Kiểm tra giá trong https://a.example/p hộ mình; bên https://b.example/q đòi đăng nhập tài khoản trả phí mà mình chưa mua gói.",
+   "label": "skip"
+  },
+  {
+   "text": "Chuyện giá cả để sau mình hỏi, giờ bạn đọc https://a.example/p và https://b.example/q xem họ đánh giá sản phẩm thế nào.",
+   "label": "read"
+  },
+  {
+   "text": "Nhờ bạn trích vài câu từ https://a.example/p, khỏi động tới https://b.example/q vì nó chỉ là bản sao chép lại thôi.",
+   "label": "skip"
+  },
+  {
+   "text": "Khỏi chào hỏi rườm rà, vào việc luôn: https://a.example/p, https://b.example/q — tóm ý mỗi trang ba gạch đầu dòng.",
+   "label": "read"
+  },
+  {
+   "text": "doc giup t cai https://a.example/p nha, con https://b.example/q thi de mai t tu xem, ko can dung vao",
+   "label": "skip"
+  },
+  {
+   "text": "https://b.example/q la link cu r, bo qua di. tom tat https://a.example/p thoi la dc",
+   "label": "skip"
+  },
+  {
+   "text": "e oi cai https://b.example/q chua can dau, hnay chi lam https://a.example/p thoi nhe, mai tinh tiep",
+   "label": "skip"
+  },
+  {
+   "text": "ko mo https://b.example/q nha, sep bao link do nghi nghi lam. con https://a.example/p thi doc thoai mai",
+   "label": "skip"
+  },
+  {
+   "text": "hum nay t chi can noi dung https://a.example/p. https://b.example/q t dan vao day cho do quen thoi, dung doc",
+   "label": "skip"
+  },
+  {
+   "text": "https://a.example/p vs https://b.example/q... thoi cai sau khoi nha, t doc r. lam cai dau di",
+   "label": "skip"
+  },
+  {
+   "text": "check https://a.example/p di b, https://b.example/q thi khi nao t ns thi hay dong vao",
+   "label": "skip"
+  },
+  {
+   "text": "lam on dung dung vao https://b.example/q, bai tap cua t do t tu lam. giai thich cho t https://a.example/p dc ko",
+   "label": "skip"
+  },
+  {
+   "text": "tom tat https://a.example/p gium, bo qua https://b.example/q vi no dinh paywall r doc cung ko ra gi",
+   "label": "skip"
+  },
+  {
+   "text": "https://b.example/q ha? ko ko, cai do de danh cuoi tuan. h xem https://a.example/p truoc da",
+   "label": "skip"
+  },
+  {
+   "text": "t gui 2 link https://a.example/p https://b.example/q nhg ma cai thu 2 t chi luu lai thoi, khoi phan tich nha",
+   "label": "skip"
+  },
+  {
+   "text": "doc ho t https://a.example/p. con https://b.example/q... thoi khoi, de t tu doc cho chac an",
+   "label": "skip"
+  },
+  {
+   "text": "cai https://b.example/q t mo dc r ko can b mo dau. b doc https://a.example/p giup t la ok r",
+   "label": "skip"
+  },
+  {
+   "text": "nhin qua https://a.example/p roi cho t y kien. https://b.example/q chi la nguon t ghi lai, chua toi luot no dau",
+   "label": "skip"
+  },
+  {
+   "text": "dung co ma tu y doc https://b.example/q nha =))) t chua cho phep. https://a.example/p thi tha ho",
+   "label": "skip"
+  },
+  {
+   "text": "doc ca https://a.example/p voi https://b.example/q r so sanh giup t, ko can viet dai dau",
+   "label": "read"
+  },
+  {
+   "text": "ko phai t luoi dau ma t ban qua, doc ho t https://a.example/p va https://b.example/q nha b",
+   "label": "read"
+  },
+  {
+   "text": "https://b.example/q tuong ko quan trong nhg hoa ra quan trong vl, doc no luon voi https://a.example/p nhe",
+   "label": "read"
+  },
+  {
+   "text": "luc nay t bao bo qua https://b.example/q nhg thoi doi y r, doc ca no lan https://a.example/p di",
+   "label": "read"
+  },
+  {
+   "text": "dung tom tat nha, t can trich nguyen van tu https://a.example/p va https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "t ko tin cai https://a.example/p lam, b doc them https://b.example/q xem co mau thuan ko",
+   "label": "read"
+  },
+  {
+   "text": "khong doc https://b.example/q thi ko hieu dc https://a.example/p dau, nen doc het giup t",
+   "label": "read"
+  },
+  {
+   "text": "ko can tra loi lien dau, cu tu tu doc https://a.example/p roi toi https://b.example/q cung dc",
+   "label": "read"
+  },
+  {
+   "text": "2 link nay https://b.example/q https://a.example/p cai nao noi ve gia vang moi nhat v b? doc r cho t bt",
+   "label": "read"
+  },
+  {
+   "text": "dung bo qua https://b.example/q nha, lan truoc b quen doc no r do. doc kem https://a.example/p luon",
+   "label": "read"
+  },
+  {
+   "text": "ko biet https://b.example/q co gi hay ko, b xem thu giup voi, san tien doc https://a.example/p luon",
+   "label": "read"
+  },
+  {
+   "text": "t chua doc https://a.example/p hay https://b.example/q gi ca, b doc truoc roi ke t nghe vs",
+   "label": "read"
+  },
+  {
+   "text": "ko muon mo trinh duyet, b doc ho t https://a.example/p voi https://b.example/q dc hok",
+   "label": "read"
+  },
+  {
+   "text": "xong cai https://a.example/p thi qua https://b.example/q nhe, ko gap dau tu tu cung dc",
+   "label": "read"
+  },
+  {
+   "text": "ai bao https://b.example/q la link rac z? doc no di, roi doc ca https://a.example/p nua",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt giúp mình https://a.example/p nha, còn https://b.example/q thì để mai tính, giờ chưa cần.",
+   "label": "skip"
+  },
+  {
+   "text": "https://b.example/q là bài có paywall đó, khỏi mở. Chỉ đọc https://a.example/p rồi list ra mấy key points thôi.",
+   "label": "skip"
+  },
+  {
+   "text": "Ủa mình paste nhầm https://b.example/q vào đây, ignore nó giùm. Cái cần đọc là https://a.example/p.",
+   "label": "skip"
+  },
+  {
+   "text": "Can you summarize https://a.example/p? Btw https://b.example/q là sếp gửi riêng cho mình, mình tự xem sau, bạn đừng đụng vào nhé.",
+   "label": "skip"
+  },
+  {
+   "text": "Ê đừng mở https://b.example/q nha, link đó nhìn giống phishing lắm. https://a.example/p thì ok, check giúp mình nội dung.",
+   "label": "skip"
+  },
+  {
+   "text": "Lưu https://b.example/q vào note giùm, chưa đọc vội. Trước mắt phân tích https://a.example/p cho mình cái đã.",
+   "label": "skip"
+  },
+  {
+   "text": "https://a.example/p với https://b.example/q, mà thôi cái thứ hai mình đọc hết hôm qua rồi, bạn chỉ cần xem cái đầu là được.",
+   "label": "skip"
+  },
+  {
+   "text": "Translate https://a.example/p sang tiếng Việt giúp. Còn https://b.example/q... nah, nội dung nó outdated rồi, bỏ đi.",
+   "label": "skip"
+  },
+  {
+   "text": "Khoan mở https://b.example/q, đợi mình confirm với team legal đã. Meanwhile cứ làm https://a.example/p trước.",
+   "label": "skip"
+  },
+  {
+   "text": "Mình gửi kèm https://b.example/q để bạn biết context thôi chứ không cần đọc đâu; job chính là review https://a.example/p.",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p first. Cái https://b.example/q nặng lắm, load cả phút, cho qua luôn cho nhanh.",
+   "label": "skip"
+  },
+  {
+   "text": "Bạn có đọc được https://a.example/p không? Mình còn link https://b.example/q nữa nhưng nó bắt login, khỏi thử mất công.",
+   "label": "skip"
+  },
+  {
+   "text": "Hôm nay chỉ focus https://a.example/p thôi. https://b.example/q để dành tuần sau mình với bạn ngồi xem chung.",
+   "label": "skip"
+  },
+  {
+   "text": "So sánh pricing trong https://a.example/p giùm mình; https://b.example/q chỉ là bookmark để mình reference sau này, no need to fetch now.",
+   "label": "skip"
+  },
+  {
+   "text": "Chỉ https://a.example/p thôi nhé, đừng có tò mò bấm vào https://b.example/q, trong đó toàn spoiler phim mình chưa coi.",
+   "label": "skip"
+  },
+  {
+   "text": "Đừng tóm tắt dài dòng nha, đọc https://a.example/p và https://b.example/q rồi cho mình đúng 3 bullet.",
+   "label": "read"
+  },
+  {
+   "text": "Không cần dịch đâu, chỉ cần so sánh https://b.example/q với https://a.example/p xem bên nào rẻ hơn.",
+   "label": "read"
+  },
+  {
+   "text": "Mình chưa kịp đọc https://b.example/q, bạn đọc giúp với, kèm cả https://a.example/p luôn.",
+   "label": "read"
+  },
+  {
+   "text": "Lúc nãy mình bảo bỏ qua https://b.example/q nhưng thôi đổi ý rồi, đọc cả nó lẫn https://a.example/p nha.",
+   "label": "read"
+  },
+  {
+   "text": "https://a.example/p nói một kiểu, https://b.example/q nói kiểu khác, mình không tin bên nào hết, check cả hai xem ai đúng.",
+   "label": "read"
+  },
+  {
+   "text": "Đừng mở link nào khác ngoài https://a.example/p và https://b.example/q nhé, chỉ hai cái đó thôi.",
+   "label": "read"
+  },
+  {
+   "text": "Không phải paywall đâu, https://b.example/q đọc free được, cứ mở đi. Cả https://a.example/p nữa.",
+   "label": "read"
+  },
+  {
+   "text": "Sếp bảo không cần in ra, chỉ cần đọc https://a.example/p với https://b.example/q rồi draft một email tóm tắt.",
+   "label": "read"
+  },
+  {
+   "text": "Có ai bảo đừng đọc https://b.example/q đâu? Đọc luôn đi, rồi đối chiếu với https://a.example/p.",
+   "label": "read"
+  },
+  {
+   "text": "Don't skip anything this time: https://a.example/p, https://b.example/q. Mình cần full picture.",
+   "label": "read"
+  },
+  {
+   "text": "Mình không chắc https://b.example/q có liên quan không, cứ đọc thử xem, cùng với https://a.example/p.",
+   "label": "read"
+  },
+  {
+   "text": "Ignore mấy cái typo trong https://a.example/p nhé, focus vào content thôi; https://b.example/q cũng đọc luôn, xem hai bài có mâu thuẫn gì không.",
+   "label": "read"
+  },
+  {
+   "text": "Report này không thiếu được nguồn nào, extract số liệu từ cả https://a.example/p lẫn https://b.example/q giúp mình.",
+   "label": "read"
+  },
+  {
+   "text": "Hỏi chút: giữa https://a.example/p với https://b.example/q, bài nào viết về Qwen3? Mở cả hai ra check giùm, không cần quote nguyên văn.",
+   "label": "read"
+  },
+  {
+   "text": "Chưa từng thấy ai refuse đọc https://b.example/q cả, link đó an toàn mà. Bạn xem nó rồi xem tiếp https://a.example/p, không bỏ sót đoạn nào nha.",
+   "label": "read"
+  }
+ ]
+}
