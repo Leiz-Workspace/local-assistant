@@ -645,7 +645,7 @@ A multi-agent sweep of the Aevra app (agent loop, harness routes, office creatio
    - `writes_english` counts listed English words against Vietnamese words, with or without accents, and ignores quoted mentions ("What does \"cảm ơn\" mean?").
 3. **Routes (`e440796`).**
    - A profile without tool authority never runs the loop: `agent_mode` reports `off`. Before, with the shared `ASSISTANT_AGENT_LOOP=auto`, every plain turn on the unrestricted profile was refused with 403.
-   - On `/chat`, a non-JSON CORE reply is 502, not a history-policy 422. A turn still waiting for the CORE slot ends as `inference_busy` (503), inside the same overall bound the CLI waits for.
+   - On `/chat`, a non-JSON CORE reply is 502, not a history-policy 422. A turn still waiting for the CORE slot ends as `inference_busy` (503). The wait has its own `ADMISSION_SECONDS` bound, and the turn's own bound starts once the slot is held (`b307ba3`), so a long wait no longer uses up the answer's time. The CLI adds `ADMISSION_SECONDS` to every chat timeout.
    - The evicted-summary deadline starts when the answer is composed, not on arrival.
    - Index refusals are audited with their real status.
    - An oversized or unreadable memory file is a finite refusal, not a 500.
@@ -686,6 +686,7 @@ A multi-agent sweep of the Aevra app (agent loop, harness routes, office creatio
 - Three typed pages plus a Word report, an Excel file and a CSV file: 6 steps, all three files created.
 - "Sách hay" Word plus Excel: both files created.
 - Scatter chart: 3 of 3 runs made a chart with markers.
+- After `172360f`: the six-step turn wrote 3359.84 in 3 of 3 runs, and the two-chart workbook completed 4 of 4.
 - A web UI system message ("Luôn trả lời bằng đúng một câu ngắn"): the turn completed and followed it.
 - The approvals panel opened from the sidebar.
 
@@ -695,10 +696,9 @@ A multi-agent sweep of the Aevra app (agent loop, harness routes, office creatio
 - A negative-figure CSV kept its numbers.
 - "Explain recursion in simple terms" was answered in English.
 
-**Not host faults:**
-- In one Excel file the planner wrote Hà Nội's area as 3.35984 instead of 3359.84, while its CSV of the same turn had 3359.84.
-- One two-chart workbook hit `plan_truncated` (item 8 of §20).
+12. **Vietnamese figures in table plans (`172360f`, live).** The six-step turn wrote Hà Nội's area as 3.35984 in the workbook, 3 of 3 runs. Its request, written after the Vietnamese Word step, carried "3.359,84 km²", and in one run the CSV got the text "3.359,84". The xlsx and csv planner tasks now carry `NUMBER_NOTE`, which explains both number styles. After the change, 3 of 3 runs wrote 3359.84 as a number in both files.
+13. **A truncated plan (`172360f`).** A plan cut at the fast preset's 4096-token cap (§20 item 8) is asked for once more. The retry adds `COMPACT_PLAN_NOTE`: shortest complete plan, no styling keys, no extra sheets. Both attempts share `PLAN_SECONDS`, so the tool's time is unchanged; a second cut still ends as `plan_truncated`. The cap is not raised. A two-chart workbook that had been cut in 1 of 3 runs completed in 4 of 4 runs after the change, none of which was cut, so the retry is covered by tests only (`tests/test_plan_truncated_retry.py`).
 
-Verification: the `tests/test_sweep_*.py` and `tests/test_sweep_*.mjs` files cover items 1–8, and `tests/test_creation_intent_joined.py`, `tests/test_sweep_agentloop.py` and `tests/test_document_tools.py` cover items 9–11. The existing assertions changed only where they encoded the old behaviour: `tests/test_agent_round13.py` and `tests/test_create_after_failed_read.py` (item 1), the client-system digests in `tests/test_context_baseline_golden.py` and `tests/test_context_inspection.py`, `tests/test_host_clock.py` (item 2), `tests/test_office_create.py` (item 4), `tests/test_static_web_text.py` (item 5) and `tests/test_document_tools.py` (item 11). Full suite at `28b1612`: `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` gave 13041 passed, 23 skipped and 1 xfailed in 13 min 14 s (the skips need services or assets absent offline; integration tests were not run); `node --test tests/test_*.mjs` gave 328/328.
+Verification: the `tests/test_sweep_*.py` and `tests/test_sweep_*.mjs` files cover items 1–8, and `tests/test_creation_intent_joined.py`, `tests/test_sweep_agentloop.py` and `tests/test_document_tools.py` cover items 9–12; `tests/test_plan_truncated_retry.py` covers item 13; `tests/test_sweep_routes.py`, `tests/test_cli_assets_tools.py` and `tests/test_chat_tool_image.py` cover the admission bound of item 3. The existing assertions changed only where they encoded the old behaviour: `tests/test_agent_round13.py` and `tests/test_create_after_failed_read.py` (item 1), the client-system digests in `tests/test_context_baseline_golden.py` and `tests/test_context_inspection.py`, `tests/test_host_clock.py` (item 2), `tests/test_office_create.py` (item 4), `tests/test_static_web_text.py` (item 5) and `tests/test_document_tools.py` (item 11). Full suite at `172360f`: `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` gave 13045 passed, 1 failed, 23 skipped and 1 xfailed in 13 min 39 s. The skips need services or assets absent offline, and integration tests were not run. The one failure was `tests/test_stack_image.py::test_signal_stops_ldd_and_removes_scratch[2-130]`, where its `audit_stack_image.sh` subprocess passed its 10 s timeout under load. That test and the script are unchanged since `28b1612`, and the file passed 51 of 51 on its own right after. At `28b1612` the suite gave 13041 passed. `node --test tests/test_*.mjs` gave 328/328.
 
 Rollback: revert the commit of the item. Items are independent, except that item 2's composer fold and its `context_inspection` change must be reverted together, and item 10 relies on item 3 of §20 (`more_files`).

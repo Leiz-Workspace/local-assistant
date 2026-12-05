@@ -7181,3 +7181,13 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Kiểm thử phần mềm tại `28b1612` (HEAD cuối của code):**
   - Cùng lệnh pytest: 13041 passed, 23 skipped, 1 xfailed (13 phút 14 giây). 23 ca skip cần dịch vụ hoặc tài nguyên không có khi chạy offline; integration test không chạy.
   - `node --test tests/test_*.mjs`: 328/328.
+- **Vòng tiếp theo, theo phản hồi "còn lỗi thì sửa":**
+  - **Finding 8 đã sửa trọn (`b307ba3`):** thời gian chờ đến lượt dùng CORE có giới hạn riêng `ADMISSION_SECONDS`; quá hạn thì trả `inference_busy`. Thời gian của lượt chỉ bắt đầu tính sau khi đã vào được CORE, và CLI cộng thêm `ADMISSION_SECONDS` vào mọi timeout chat.
+  - **Số kiểu Việt Nam (`172360f`):** ở lượt 6 bước, Excel ghi diện tích Hà Nội là 3.35984 cả 3/3 lần. Nguyên nhân là request cho bước Excel chép "3.359,84 km²" từ bước Word trước đó; CSV có lần còn ghi số thành chữ "3.359,84". Planner xlsx/csv giờ có `NUMBER_NOTE`. Sau khi sửa: 3/3 lần ghi số 3359.84 ở cả hai tệp.
+  - **`plan_truncated` (`172360f`):** plan bị cắt ở trần 4096 token được hỏi lại một lần kèm `COMPACT_PLAN_NOTE`; cả hai lần dùng chung `PLAN_SECONDS`. Không nâng trần token.
+    - Workbook hai biểu đồ (trước đó bị cắt 1/3 lần) chạy 4/4 lần thành công, nhưng không lần nào bị cắt.
+    - Vì vậy nhánh thử lại mới chỉ được unit test phủ.
+- **Kiểm thử phần mềm tại `172360f`:**
+  - Cùng lệnh pytest: 13045 passed, 1 failed, 23 skipped, 1 xfailed (13 phút 39 giây).
+  - Ca hỏng là `test_stack_image.py::test_signal_stops_ldd_and_removes_scratch[2-130]`: subprocess `audit_stack_image.sh` quá 10 giây khi máy đang tải nặng. Test và script không đổi kể từ `28b1612`; chạy riêng cả file ngay sau đó thì 51/51 pass.
+  - `node --test tests/test_*.mjs`: 328/328.
