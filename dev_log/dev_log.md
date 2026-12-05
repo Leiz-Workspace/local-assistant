@@ -7285,3 +7285,7 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
     - Một lần bị từ chối workbook ở `plain_range` khi kiểm tra kế hoạch: lỗi vùng biểu đồ của planner, xảy ra trước bước đối chiếu.
     - Scatter, CSV số âm, lượt 6 bước, fallback và câu tiếng Anh vẫn đúng; "Thành phố Hồ Chí Minh" không bị đánh dấu.
   - **Giới hạn:** không bắt được cặp sai giữa hai dữ kiện đều có nguồn, cột tác giả ghi tên nhà xuất bản, hay lượt không đọc gì mà viết từ trí nhớ.
+  - **Live trên HEAD `6b03aab`:** 2 lần "sách hay" đều ghi "Không rõ" cho tác giả không có nguồn. Không tên nào bị đánh dấu; Hoàng Cao Khải có nguồn nên giữ nguyên. Lần khởi động cuối, core stack tự tắt voice (`vram_low`) vì phiên desktop chiếm thêm VRAM, chỉ còn 14353 MiB trống; lần đầu trong phiên còn 15028 MiB nên voice bật.
+  - **Kiểm thử phần mềm tại `6b03aab`:**
+    - Cùng lệnh pytest: 13232 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây).
+    - `node --test tests/test_*.mjs`: 328/328.
