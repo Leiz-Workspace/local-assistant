@@ -566,6 +566,26 @@ def fetch_only_schema(schema, urls):
     return schema
 
 
+def calls_only_schema(schema):
+    """Drop the answer variant, so the step must call one of the offered tools.
+
+    Live 2026-12-05: after three typed pages, a Word report and an Excel file, the step that
+    offered only file.create_csv answered instead, although CREATE_NEXT_FILE_RULE asked for
+    the CSV file the user had requested. Only the creation tools of requested kinds not yet
+    tried are offered there (next_catalog), so the forced calls end after one per kind.
+    """
+    schema = copy.deepcopy(schema)
+    action = schema["properties"]["action"]
+    kept = [
+        variant
+        for variant in action["anyOf"]
+        if "call" in variant.get("properties", {})
+    ]
+    if kept:
+        action["anyOf"] = kept
+    return schema
+
+
 def unread_url_offered(messages, catalog, action_history):
     """True when web.fetch is offered and a typed http(s) URL of the latest message is untried.
 
@@ -837,6 +857,8 @@ def build_action_request(
         schema = build_action_schema(catalog, thought=thought)
     if narrowed:
         schema = fetch_only_schema(schema, unread_urls(messages, action_history))
+    elif create_next_file(catalog, action_history) and not alternative_files(messages):
+        schema = calls_only_schema(schema)
     attachments = list(attachments)
     if len(attachments) > EVIDENCE_SLOTS:
         # The chat contract allows four attachments; anything more is refused, not cut.
