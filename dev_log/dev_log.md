@@ -7390,5 +7390,5 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Về cấu trúc: trên các đường đã đo tại `97f6dc0`, CORE không còn parse literal thành token điều khiển (T-RB NO_EXCESS).
   - Head đã ship `eaff4cb` chưa được đo trực tiếp.
   - Về ngữ nghĩa: FIX_NOT_SUPPORTED ở margin 0,25. Việc model làm theo văn bản giả mạo vẫn là rủi ro còn lại.
-- **Nhánh:** các nhánh local ADR-195/v4 được giữ dưới dạng tag `archive/*` (`archive/har006-v4-a` là đầu nhánh `67cd2fd`; bản chẩn đoán OC chưa commit trong worktree v4a được giữ riêng ở `archive/har006-v4-a-oc-diagnostic`, không phải lần chạy chính thức), rồi xóa nhánh và worktree local. Tag mới có ở local; đẩy lên origin cần chủ dự án đồng ý vì repo public.
+- **Nhánh:** các nhánh local ADR-195/v4 được giữ dưới dạng tag `archive/*` (`archive/har006-v4-a` là đầu nhánh `67cd2fd`; bản chẩn đoán OC chưa commit trong worktree v4a được giữ riêng ở `archive/har006-v4-a-oc-diagnostic`, không phải lần chạy chính thức), rồi xóa nhánh và worktree local. Repo là public; chủ dự án đồng ý đẩy, và cả năm tag đã được đẩy lên origin cùng ngày.
 - Chỉ sửa tài liệu; không đổi code, model, cấu hình hay dịch vụ nào.
