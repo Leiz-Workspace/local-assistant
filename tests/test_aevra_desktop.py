@@ -377,3 +377,21 @@ def test_owned_stop_is_graceful_before_group_kill_fallback(monkeypatch):
     )
     launcher.stop_owned(Process())
     assert calls == ["terminate", "wait", (456789, launcher.signal.SIGKILL), "wait"]
+
+
+def test_native_icon_path_is_the_verified_512_colored_png(tmp_path, monkeypatch):
+    """Use the hash-checked 512 PNG for window chrome and refuse it once its bytes change."""
+    from PIL import Image
+
+    path = runtime.icon_path()
+    assert path.name == "icon.png"
+    with Image.open(path) as icon:
+        assert icon.format == "PNG" and icon.size == (512, 512)
+        assert icon.mode == "RGBA" and icon.getpixel((0, 0))[3] == 0
+    root = tmp_path / "apps/branding/assets"
+    root.mkdir(parents=True)
+    (root / "manifest.json").write_text(json.dumps(dict(files={"icon.png": "0" * 64})))
+    (root / "icon.png").write_bytes(path.read_bytes())
+    monkeypatch.setattr(runtime, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="brand_resource_changed"):
+        runtime.icon_path()

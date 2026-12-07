@@ -352,7 +352,7 @@ export function createChatView(handlers) {
 
   function emptyState(conversation) {
     return h("div", { class: "empty-chat" },
-      h("img", { src: "/aevra/brand/logo.svg", alt: "" }),
+      h("img", { src: "/aevra/brand/icon-192.png", alt: "" }),
       h("h2", { text: conversation ? conversation.title : "Aevra" }),
       h("p", { text: "Local assistant · dữ liệu giữ trên máy của bạn." }),
       h("p", { class: "muted", text: `${settings.sendOnEnter ? "Enter để gửi · Shift+Enter xuống dòng" : `${MOD_KEY}+Enter để gửi · Enter xuống dòng`} · nút + để thêm tệp, skill hoặc system message.` }));

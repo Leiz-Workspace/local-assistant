@@ -23,7 +23,7 @@ def probe(bootstrap, output, timeout=25):
         ready=False, pending=False, observations=[], error=None, chat_sent=False
     )
     deadline = time.monotonic() + timeout
-    script = """JSON.stringify({title:document.title,brand:!!document.getElementById('aevra-brand'),logo:document.querySelector('#aevra-brand img')?.getAttribute('src'),textarea:!!document.querySelector('textarea'),editable:!!document.querySelector('[contenteditable=true]'),buttons:Array.from(document.querySelectorAll('button')).map(b=>({label:b.getAttribute('aria-label'),title:b.title,text:b.innerText.slice(0,50)})).slice(-20),sidebar_logo:Array.from(document.querySelectorAll('button[aria-label=\"Expand navigation\"],button[aria-label=\"Collapse navigation\"]')).some(b=>getComputedStyle(b).backgroundImage.includes('/aevra/brand/icon.svg')),fixture:document.body.innerText.includes('fixture')})"""
+    script = """JSON.stringify({title:document.title,brand:!!document.getElementById('aevra-brand'),logo:document.querySelector('#aevra-brand img')?.getAttribute('src'),textarea:!!document.querySelector('textarea'),editable:!!document.querySelector('[contenteditable=true]'),buttons:Array.from(document.querySelectorAll('button')).map(b=>({label:b.getAttribute('aria-label'),title:b.title,text:b.innerText.slice(0,50)})).slice(-20),sidebar_logo:document.querySelector('#aevra-sidebar-brand img')?.getAttribute('src')==='/aevra/brand/icon-192.png',fixture:document.body.innerText.includes('fixture')})"""
 
     def close_window():
         """Close only windows created inside this native smoke process."""
@@ -49,7 +49,7 @@ def probe(bootstrap, output, timeout=25):
             if (
                 observed["brand"]
                 and "Aevra" in observed["title"]
-                and observed["logo"] == "/aevra/brand/logo.svg"
+                and observed["logo"] == "/aevra/brand/icon-192.png"
                 and observed["sidebar_logo"]
                 and (observed["textarea"] or observed["editable"])
             ):

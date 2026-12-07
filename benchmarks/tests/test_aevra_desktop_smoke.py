@@ -11,7 +11,7 @@ from benchmarks import aevra_desktop_smoke as smoke
 
 def install_native_doubles(monkeypatch, fail=False):
     """Supply a deterministic native event loop that checks the smoke submits once and always closes its own window."""
-    state = dict(sent=False, closed=False, focused=True, timer=None)
+    state = dict(sent=False, closed=False, focused=True, timer=None, scripts=[])
 
     class View:
         """Return controlled DOM observations through the same asynchronous callback interface as WebKit."""
@@ -20,6 +20,7 @@ def install_native_doubles(monkeypatch, fail=False):
             self, script, length, world, uri, cancel, callback, data
         ):
             """Distinguish the one synthetic submit from recurring read-only UI inspections."""
+            state["scripts"].append(script)
             submit = script.startswith("(() =>")
             if submit:
                 assert not state["sent"]
@@ -33,7 +34,7 @@ def install_native_doubles(monkeypatch, fail=False):
             row = dict(
                 title="Aevra",
                 brand=True,
-                logo="/aevra/brand/logo.svg",
+                logo="/aevra/brand/icon-192.png",
                 sidebar_logo=True,
                 textarea=True,
                 editable=False,
@@ -134,6 +135,9 @@ def test_native_smoke_is_bounded_and_restores_window_methods(
     assert result["model_calls"] == 0 and result["synthetic_backend"]
     assert result["ready"] is (not fail)
     assert result["error"] == ("native_dom_inspection_failed" if fail else None)
+    inspection = state["scripts"][0]
+    assert "#aevra-sidebar-brand img" in inspection
+    assert "/aevra/brand/icon-192.png" in inspection and ".svg" not in inspection
     assert json.loads((output / "summary.json").read_text()) == result
     assert smoke.runtime.dependencies()[2].ApplicationWindow.show_all is original
     with pytest.raises(FileExistsError):
