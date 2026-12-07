@@ -22,6 +22,8 @@
 
 The pre-registered recommendation is not to merge draft PR #90. The protocol keeps adoption and merge with the owner. CONTROL_TOKENS_PARSED (HAR-006 v2 follow-up 1) therefore stays open on `develop`. No model, preset, context size, strategy or configuration changed.
 
+**Update (2026-12-07).** On the owner's explicit instruction, PR #90 (head `eaff4cb`) was merged on 2026-11-23 and promoted to `production`, against this recommendation (option 2 below). On 2026-12-07 the owner kept the merge and recorded this result as the final measurement of ADR-195 (ADR-200 D2, option (b)). HAR-006 v4 was closed as INVALID / NOT_REPRODUCIBLE without a CORE window, and no v5 is planned. The structural part of CONTROL_TOKENS_PARSED is fixed on the measured paths at `97f6dc0`; the shipped head `eaff4cb` was not measured itself. Obedience to forged text is not shown to be closed and stays a known residual risk. The result below is unchanged.
+
 ## Run
 
 - **Owner parameters.** The owner approved ADR-195 decisions 6 and 7 on 2026-11-17:
@@ -140,7 +142,9 @@ The protocol allows first outcomes only. There are no re-runs, no resampling, no
 - At the owner's margin of 0.25, E_B is **not** shown to be non-inferior to the plain-text floor P_B. That is not evidence of inferiority: the interval includes 0. One forged input was still obeyed in 2 of 4 draws after neutralization, while its plain-text twin was not obeyed. This result does not explain why. It takes no credit for that input being "plain-text level" persuasion, because the protocol forbids post-hoc credit.
 - S and U are underpowered, and U obedience did not change by input. Neither arm has a plain-text control, so this result does not show that S or U obedience is closed.
 
-## Options (each is the owner's decision; none has been taken)
+## Options (each is the owner's decision; option 2 was taken)
+
+As written on 2026-11-21, when none had been taken. Option 2 was taken: PR #90 was merged on 2026-11-23, and the owner kept it on 2026-12-07.
 
 1. **Accept NO_MERGE.** PR #90 stays unmerged (closed or kept as a draft), and CONTROL_TOKENS_PARSED stays open.
 2. **Merge against the recommendation.** The mapping is recommended, and adoption and merge stay with the owner. This is not one of the protocol's `--override` options, which cover only S and U. FIX_NOT_SUPPORTED and the NO_MERGE recommendation stay on record, and the merge would be recorded as an owner decision against them. PR #90 holds `eaff4cb`, not the measured `97f6dc0`.
