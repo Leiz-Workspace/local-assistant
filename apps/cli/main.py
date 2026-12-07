@@ -189,6 +189,16 @@ def parser():
     remove = skills.add_parser("remove")
     remove.add_argument("id", type=UUID)
     remove.add_argument("--workspace", type=UUID, required=True)
+    stack = sub.add_parser(
+        "stack", help="status, switch or stop the Aevra stack on this machine"
+    ).add_subparsers(dest="action", required=True)
+    stack.add_parser("status").add_argument(
+        "--json", dest="stack_json", action="store_true"
+    )
+    stack_switch = stack.add_parser("switch")
+    stack_switch.add_argument("profile", choices=["core", "unrestricted"])
+    stack_switch.add_argument("--no-voice", action="store_true")
+    stack.add_parser("stop")
     ui = sub.add_parser("ui").add_subparsers(dest="action", required=True)
     ui.add_parser("prepare")
     ui.add_parser("open")
@@ -1087,6 +1097,10 @@ def main(argv=None):
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
     args = parser().parse_args(argv)
+    if args.command == "stack":
+        from apps.cli.stack import stack_command
+
+        return stack_command(args)
     try:
         result = execute(args)
         if isinstance(result, str) and not args.json:

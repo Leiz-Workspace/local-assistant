@@ -6,8 +6,9 @@ import { routeHint, suggestTools } from "../prerouter.js";
 import { moveActive, pickActive, skillSelection, slashItems, slashKey, timeText } from "../slash.js";
 import { availableTools } from "../tools.js";
 import { formatBytes, h, icon, menu, popover, promptDialog, toast } from "./dom.js";
-import { loadModels } from "./panels.js";
+import { loadModels, loadSwitch } from "./panels.js";
 import { activeModel, modelNote, profileName } from "../profile.js";
+import { UNKNOWN_SWITCH, canSwitch } from "../stack.js";
 import { joinDictation, voiceOffNote } from "../voice/voice.js";
 
 const TEXT_EXTENSIONS = ["txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "ini", "cfg", "conf", "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs", "php", "sh", "bash", "zsh", "sql", "swift", "dart", "lua", "r", "scala", "vue", "svelte", "tex", "rst", "adoc", "bib", "proto", "graphql", "gradle", "dockerfile", "makefile"];
@@ -813,16 +814,21 @@ export function createComposer(handlers) {
       return;
     }
     const click = ++modelClicks;
-    await refreshModels();
+    // The host switcher (ADR-205) makes the other profile selectable; without it the row stays disabled.
+    const [, switcher] = await Promise.all([refreshModels(), loadSwitch().catch(() => UNKNOWN_SWITCH)]);
     if (click !== modelClicks) return;
     const models = state.models?.models || [];
-    menu(modelButton, models.length ? models.map((model) => ({
-      label: model.id,
-      description: [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? `${profileName(model.profile)} không phản hồi` : "", modelNote(model, state.models.active)].filter(Boolean).join(" · "),
-      icon: "cpu",
-      checked: model.profile === state.models.active,
-      disabled: !model.selectable,
-    })) : [{ label: "Không đọc được danh sách model", disabled: true }], { toggle: false });
+    menu(modelButton, models.length ? models.map((model) => {
+      const switchable = !model.selectable && canSwitch(switcher, state.models.active, model.profile);
+      return {
+        label: model.id,
+        description: [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? `${profileName(model.profile)} không phản hồi` : "", modelNote(model, state.models.active, switcher)].filter(Boolean).join(" · "),
+        icon: "cpu",
+        checked: model.profile === state.models.active,
+        disabled: !model.selectable && !switchable,
+        onSelect: switchable ? () => handlers.onSwitchStack?.(model.profile) : undefined,
+      };
+    }) : [{ label: "Không đọc được danh sách model", disabled: true }], { toggle: false });
   });
   ringButton.addEventListener("click", () => popover(ringButton, contextDetails(), { label: "Chi tiết context" }));
   micButton.addEventListener("click", () => {

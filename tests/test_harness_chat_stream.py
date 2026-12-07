@@ -509,7 +509,7 @@ def test_models_lists_profiles_and_reports_loaded_alias(auth_settings, tmp_path)
     }
     assert other["profile"] == "unrestricted" and other["selectable"] is False
     assert other["loaded"] is False and other["status"] == "testing"
-    assert "owner approval" in other["reason"]
+    assert "aevra-shell switcher" in other["reason"]
     assert backend.payloads == []
 
 
@@ -901,7 +901,7 @@ def test_models_follows_the_deployment_profile(
     other = "core" if active == "unrestricted" else "unrestricted"
     assert rows[active]["selectable"] is True and rows[active]["loaded"] is True
     assert rows[other]["selectable"] is False and rows[other]["loaded"] is False
-    assert "owner approval" in rows[other]["reason"]
+    assert "aevra-shell switcher" in rows[other]["reason"]
     if active == "unrestricted":
         assert rows[active]["status"] == "testing"
         assert "no tool authority" in rows[active]["reason"]

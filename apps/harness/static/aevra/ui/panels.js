@@ -5,6 +5,7 @@ import { serviceReason, serviceRows } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
+import { UNKNOWN_SWITCH, canSwitch, switchBusy, switchFailureText, switchFooter } from "../stack.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
 import { confirmDialog, toast } from "./dom.js";
 
@@ -278,13 +279,31 @@ export async function loadModels() {
   }
 }
 
+/** GET /stack/switch: whether the host switcher is installed and the last switch's state (ADR-205). */
+export async function loadSwitch() {
+  try {
+    return await api("/stack/switch");
+  } catch (error) {
+    if (error.code === "session_required") throw error;
+    return UNKNOWN_SWITCH;
+  }
+}
+
+/** The switch line of the Model card: progress, the last failure, or nothing. */
+function switchLine(info) {
+  if (switchBusy(info)) return `<p role="status">Đang chuyển sang <strong>${esc(profileName(info.profile || ""))}</strong>…</p>`;
+  if (info?.state === "failed") return `<p class="error">${esc(switchFailureText(info.code))}</p>`;
+  return "";
+}
+
 async function renderHooks(root, current) {
-  const [status, models] = await Promise.all([api("/status"), loadModels()]);
+  const [status, models, switcher] = await Promise.all([api("/status"), loadModels(), loadSwitch()]);
   if (!current()) return;
   const rows = (models.models || []).map((model) => {
-    const note = modelNote(model, models.active);
+    const note = modelNote(model, models.active, switcher);
     const parts = [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? `${profileName(model.profile)} không phản hồi` : "", note].filter(Boolean);
-    return `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(parts.join(" · "))}</span></li>`;
+    const action = canSwitch(switcher, models.active, model.profile) ? `<button class="secondary" type="button" data-action="stack-switch" data-id="${esc(model.profile)}">Chuyển sang ${esc(profileName(model.profile))}</button>` : "";
+    return `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(parts.join(" · "))}</span>${action}</li>`;
   }).join("");
   const badge = profileBadge(status);
   const profileLine = `<p>Profile đang chạy: <strong>${esc(profileName(status.profile))}</strong>${badge ? ` <span class="badge">${esc(badge.label)}</span>` : ""}${status.tools_authorized === false ? ` · ${esc(NO_TOOLS_TEXT)}` : ""}</p>`;
@@ -297,7 +316,7 @@ async function renderHooks(root, current) {
     ? `index ${rag.indexing ? "bật" : "tắt"} · tìm ${rag.search ? "bật" : "tắt"}`
     : (Array.isArray(rag.reasons) && rag.reasons.length ? rag.reasons.slice(0, 3).join(", ") : "not_wired");
   const imageDetail = status.image_capability?.chat === true ? "SD 1.5 cục bộ · /image trong chat" : (status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured"));
-  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model. Mỗi stack chạy một profile; đổi stack là thao tác thủ công.</p>`)
+  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul>${switchLine(switcher)}<p class="muted">${esc(switchFooter(switcher))}</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
     + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation, imageDetail)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail)}${capability("Lập kế hoạch bounded", planning.enabled === true, planningDetail)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
     + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Cờ bật các dịch vụ nằm trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
@@ -372,7 +391,7 @@ async function confirmThen(title, message, label, run) {
 }
 
 /** Handle a click on a [data-action] button inside a panel. */
-export async function handlePanelAction(button, root, { openSettings }) {
+export async function handlePanelAction(button, root, { openSettings, switchStack }) {
   const id = button.dataset.id;
   const [installation, workspace] = (id || "").split("|");
   switch (button.dataset.action) {
@@ -394,6 +413,7 @@ export async function handlePanelAction(button, root, { openSettings }) {
       }), () => renderPanel("approvals", root), { refreshOnError: true });
     }
     case "reload": return renderPanel(active, root);
+    case "stack-switch": return switchStack?.(id);
     case "open-settings": return openSettings();
     case "archive-view":
       return toggleDetail(root, id, async () => payloadHtml((await api(`/context/archives/${encodeURIComponent(id)}`)).payload));

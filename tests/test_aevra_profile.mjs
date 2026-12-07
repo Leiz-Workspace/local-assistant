@@ -63,7 +63,7 @@ test("model notes give the stack switch text or the no-tools text", () => {
   assert.equal(modelNote(core.models[1], "core"), SWITCH_TEXT);
   assert.equal(modelNote(null, "core"), "");
   assert.match(SWITCH_TEXT, /stack/);
-  assert.match(SWITCH_TEXT, /owner duyệt/);
+  assert.match(SWITCH_TEXT, /aevra-shell/);
 });
 
 test("status chip text names the active profile", () => {
