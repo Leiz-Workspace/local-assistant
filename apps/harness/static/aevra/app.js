@@ -5,6 +5,7 @@ import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
 import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
+import { switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
 import { deleteConversation, deleteMessages, exportConversations, listConversations, loadConversation, newId, profileLock, saveConversation, saveMessages, validProfile } from "./store.js";
@@ -38,6 +39,8 @@ const connection = { web: false, core: null, profile: null };
 // The active stack profile from /status. Both stacks share this browser's conversations (same origin), so new
 // conversations are stamped with it and conversations of another profile open read-only (ADR-201).
 let stackProfile = null;
+// The stack switch this page requested or found running ({id, target}), until it finishes (ADR-205).
+let switching = null;
 
 loadSettings();
 
@@ -126,6 +129,7 @@ const composer = createComposer({
     else state.draftSystemPrompt = value;
   },
   openPanel: (name) => navigate(`#/panel/${name}`),
+  onSwitchStack: (profile) => switchStack(profile),
   onModels: (models) => {
     // The fallback list comes from the web process without probing CORE, so it says nothing about readiness.
     if (!models || models.fallback) return;
@@ -184,7 +188,8 @@ function setStatus(text, tone = "ok") {
 
 
 function showConnected() {
-  if (state.sessionLost || session.signedOut || !connection.web) return;
+  // While switching, the chip shows the switch progress instead.
+  if (switching || state.sessionLost || session.signedOut || !connection.web) return;
   setStatus(connectionText(connection.profile, connection.core), connection.core === false ? "warn" : "ok");
 }
 
@@ -204,6 +209,10 @@ function lockNote(lock) {
 
 /** Whether this conversation may be written now; otherwise explain why and return false. */
 function writable(conversation) {
+  if (switching) {
+    toast(`Đang chuyển sang ${profileName(switching.target)}; chờ chuyển xong rồi thử lại.`, "error");
+    return false;
+  }
   if (!stackProfile) {
     loadAttachmentCapabilities();
     toast("Đang kiểm tra profile của stack đang chạy. Thử lại sau giây lát.", "error");
@@ -880,6 +889,60 @@ async function logout() {
   showSessionRequired(sessionMessage(""));
 }
 
+/** Ask the host switcher (aevra-shell) to stop this stack and start `target`, after the owner confirms. */
+async function switchStack(target) {
+  if (switching) {
+    toast(`Đang chuyển sang ${profileName(switching.target)}; chờ chuyển xong.`, "error");
+    return;
+  }
+  const text = switchConfirm(stackProfile || connection.profile, target);
+  if (!(await confirmDialog({ ...text, danger: true }))) return;
+  let reply;
+  try {
+    reply = await post("/stack/switch", { profile: target });
+  } catch (error) {
+    if (error.code !== "session_required") toast(describe(error), "error");
+    return;
+  }
+  await followSwitch(reply.id, target);
+}
+
+/** Show progress until the switch finishes, then reconnect to the new stack or report the failure. */
+async function followSwitch(id, target) {
+  switching = { id, target };
+  announce(switchProgressText(target));
+  const result = await waitForSwitch({
+    id,
+    target,
+    health: async () => (await fetch("/healthz", { cache: "no-store", credentials: "same-origin" })).ok,
+    getState: () => api("/stack/switch"),
+    getProfile: async () => (await api("/status"))?.profile ?? null,
+    sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+    now: () => Date.now(),
+    onPhase: (phase) => setStatus(switchProgressText(target, phase), "warn"),
+  });
+  switching = null;
+  if (result.ok) {
+    toast(`Đã chuyển sang ${profileName(target)}.`);
+    await reconnect();
+    return;
+  }
+  toast(switchFailureText(result.code), "error", 10000);
+  announce(switchFailureText(result.code));
+  // The previous stack may be back, or nothing runs now; read whatever answers.
+  showConnected();
+  loadAttachmentCapabilities();
+  composer.refreshModels();
+  if (state.panel && !state.sessionLost) renderPanel(state.panel, panelHost);
+  checkStatus();
+}
+
+/** Resume the progress view when this page loads while a switch is still running. */
+async function resumeSwitch() {
+  const info = await api("/stack/switch").catch(() => null);
+  if (!switching && info?.state === "running" && info.id && info.profile) await followSwitch(info.id, info.profile);
+}
+
 async function showPanel(name) {
   if (!PANELS[name]) {
     navigate("#/");
@@ -921,7 +984,7 @@ async function route(force = false, { resume = false } = {}) {
 
 panelHost.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-action]");
-  if (button && state.panel) handlePanelAction(button, panelHost, { openSettings: () => showSettings("model") });
+  if (button && state.panel) handlePanelAction(button, panelHost, { openSettings: () => showSettings("model"), switchStack: (profile) => switchStack(profile) });
 });
 
 conversationMenu.addEventListener("click", () => {
@@ -1035,3 +1098,4 @@ setStatus("Đang kết nối…", "warn");
 await refreshConversations();
 await route(true);
 checkStatus();
+resumeSwitch();

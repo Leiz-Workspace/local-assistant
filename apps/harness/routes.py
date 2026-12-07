@@ -27,7 +27,7 @@ from fastapi.routing import APIRoute
 from apps.api.core.conversation_auth import authenticate_principal
 from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
-from apps.harness import chat_tools
+from apps.harness import chat_tools, stack_switch
 from apps.harness.inference import EVIDENCE_SLOTS, IncompleteCompletion
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
@@ -86,11 +86,12 @@ REQUEST_LIMIT = 262144
 # 64 KiB per-source cap, so nothing the API accepts is later dropped as source_byte_limit.
 ATTACHMENT_BYTES = 65536
 ATTACHMENTS_TOTAL_BYTES = 196608
-# Routes whose bodies carry conversation text answer validation failures with a
-# finite code instead of FastAPI's default detail, which echoes the input.
+# Routes whose bodies carry conversation text, and the stack switch request, answer validation
+# failures with a finite code instead of FastAPI's default detail, which echoes the input.
 PRIVATE_VALIDATION = {
     "/api/v1/harness/chat": "invalid_context_request",
     "/api/v1/harness/chat/stream": "invalid_context_request",
+    "/api/v1/harness/stack/switch": "invalid_switch_request",
 }
 
 
@@ -1956,7 +1957,7 @@ MODELS_RESPONSE_BYTES = 65536
 MODEL_REASONS = {
     "core": "Approved CORE profile used by Aevra.",
     "unrestricted": "Testing profile active in this stack; it has no tool authority.",
-    "other": "Switching profiles means stopping this stack or CORE and starting the other one; it needs owner approval.",
+    "other": "Switching profiles stops this stack and starts the other one; the owner requests it through the aevra-shell switcher or aevra stack switch.",
 }
 
 
@@ -2030,6 +2031,82 @@ async def models(request: Request):
         None if loaded_ids is None else active["model_id"] in loaded_ids,
     )
     return dict(active=service.profile, models=rows)
+
+
+class StackSwitchInput(Contract):
+    """Name only the target profile; the host switcher decides everything else."""
+
+    profile: Literal["core", "unrestricted"]
+
+
+def switch_state(directory):
+    """Read the switcher's state.json for the UI; an unreadable or invalid file reads as idle."""
+    try:
+        return stack_switch.read_state(directory)
+    except (ValueError, RecursionError):
+        LOGGER.warning("harness_stack_switch_state_invalid")
+        return None
+
+
+def stack_switch_refused(code, target):
+    """Log and raise one finite 409 refusal of a switch request."""
+    LOGGER.warning("harness_stack_switch_refused code=%s to=%s", code, target)
+    return HarnessError(code, 409)
+
+
+@router.get("/stack/switch")
+async def stack_switch_status(request: Request):
+    """Report whether the host switcher is installed and the last switch's validated state."""
+    owner, _ = await owner_service(request)
+    directory = stack_switch.switch_directory()
+    ready = stack_switch.available(directory)
+    # Pending first: once it reads false, state.json already holds that request's outcome.
+    waiting = ready and stack_switch.pending(directory)
+    state = switch_state(directory) if ready else None
+    LOGGER.info(
+        "harness_stack_switch_read owner_id=%s available=%s state=%s",
+        owner,
+        ready,
+        state["state"] if state else "idle",
+    )
+    return dict(
+        available=ready,
+        pending=waiting,
+        **(state or dict(state="idle")),
+    )
+
+
+@router.post("/stack/switch")
+async def request_stack_switch(body: StackSwitchInput, request: Request):
+    """Drop one switch request for the host switcher (ADR-205); the app never stops a stack itself."""
+    owner, service = await owner_service(request)
+    directory = stack_switch.switch_directory()
+    if not stack_switch.available(directory):
+        raise stack_switch_refused("switch_unavailable", body.profile)
+    if body.profile == service.profile:
+        raise stack_switch_refused("profile_already_active", body.profile)
+    if service.admission.locked():
+        raise stack_switch_refused("stack_busy", body.profile)
+    state = switch_state(directory)
+    if stack_switch.pending(directory) or (state and state["state"] == "running"):
+        raise stack_switch_refused("switch_pending", body.profile)
+    try:
+        identifier = stack_switch.write_request(directory, body.profile)
+    except FileExistsError:
+        raise stack_switch_refused("switch_pending", body.profile) from None
+    except OSError:
+        LOGGER.warning("harness_stack_switch_write_failed to=%s", body.profile)
+        raise HarnessError("switch_request_failed", 503) from None
+    LOGGER.info(
+        "harness_stack_switch_requested id=%s from=%s to=%s owner_id=%s",
+        identifier,
+        service.profile,
+        body.profile,
+        owner,
+    )
+    return JSONResponse(
+        dict(state="requested", id=identifier, profile=body.profile), status_code=202
+    )
 
 
 @router.get("/context/archives")
