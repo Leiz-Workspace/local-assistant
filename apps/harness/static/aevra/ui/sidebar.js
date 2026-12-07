@@ -27,7 +27,7 @@ export function createSidebar(handlers) {
     }
     handlers.onNewChat();
     if (isMobile()) toggle(false);
-  } } }, h("img", { src: "/aevra/brand/logo.svg", alt: "" }), h("strong", { class: "label", text: "Aevra" }));
+  } } }, h("img", { src: "/aevra/brand/icon-192.png", alt: "" }), h("strong", { class: "label", text: "Aevra" }));
   const search = h("input", { type: "search", class: "sidebar-search", placeholder: "Tìm hội thoại…", "aria-label": "Tìm hội thoại", hidden: true, on: { input: () => { query = search.value.trim(); renderList(); }, keydown: (event) => {
     if (event.key !== "Escape") return;
     // Escape closes only the search; on mobile the overlay stays open.

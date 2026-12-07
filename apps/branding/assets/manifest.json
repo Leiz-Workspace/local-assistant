@@ -2,15 +2,14 @@
   "schema_version": 1,
   "product": "Aevra",
   "source_files": {
-    "aevra-dragon-white.svg": "26755277d2671bda91497cb2d5fb1b958d3856c32f49aeae425a9d5cc2d9f436",
-    "aevra-dragon-white-1024.png": "c7e68f7cb5f58028268e15a88c2193082c7937f6d3c129d1a168b482fc8b5652"
+    "aevra-dragon-nose-mask-red-black-1024.png": "c008d9494b413c2b852fdd4939f26e721e17caf83722538487a870740f1180ca"
   },
   "files": {
-    "favicon.ico": "0225011afce28e3f37c207101dfd4e12ee561669e5a807987c4bd0b9ccc55316",
-    "icon.png": "1356bdf20911dab2a07628e72723cd99dc3ac71de0789c91ac59be632ece35f5",
-    "icon.svg": "26755277d2671bda91497cb2d5fb1b958d3856c32f49aeae425a9d5cc2d9f436",
-    "logo.png": "c7e68f7cb5f58028268e15a88c2193082c7937f6d3c129d1a168b482fc8b5652",
-    "logo.svg": "26755277d2671bda91497cb2d5fb1b958d3856c32f49aeae425a9d5cc2d9f436"
+    "favicon.ico": "67e550f12b95ee32e1a32fc5ec75d938b8b67c1691e449f73697ef9f73076d76",
+    "icon-180.png": "50f5b41700a7058f3d34f1ab7498068dc62cdb1182f0c12c79b8c803bf0e8216",
+    "icon-192.png": "522bead46e1b35b61d213bd97af405e12dc3b9cef313ced57186f383ff63f54e",
+    "icon.png": "cb86b23e6bdd055b351e49144113b0c440039f61ad55ddd94bf229e5f3f794e9",
+    "logo.png": "c008d9494b413c2b852fdd4939f26e721e17caf83722538487a870740f1180ca"
   },
-  "derivatives": "Transparent white dragon icons without added borders or backgrounds; source logo bytes unchanged."
+  "derivatives": "Colored nose-mask dragon resized with LANCZOS to 512, 192 and 180 PNGs and a 16/32/48/64 favicon; transparent corners kept, no added border or background; source logo bytes unchanged."
 }

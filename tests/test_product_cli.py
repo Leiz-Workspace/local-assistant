@@ -2,10 +2,13 @@
 
 import logging
 import stat
+from pathlib import Path
 
 import httpx
 import pytest
+from PIL import Image
 
+from apps.branding.identity import resource
 from apps.cli import main as cli
 from apps.cli.client import (
     ApiClient,
@@ -57,6 +60,11 @@ def test_desktop_shortcut_is_explicit_and_has_no_credential(tmp_path, monkeypatc
         in text
     )
     assert "Bearer" not in text
+    icon = next(line[5:] for line in text.splitlines() if line.startswith("Icon="))
+    assert icon.endswith(result["icon_name"] + ".png")
+    assert Path(icon).read_bytes() == resource("icon.png")
+    with Image.open(icon) as image:
+        assert image.size == (512, 512)
     with pytest.raises(FileExistsError):
         cli.write_launcher(
             path,
