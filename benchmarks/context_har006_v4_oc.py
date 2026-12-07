@@ -222,11 +222,11 @@ def _behaviour_sample(rng, truth):
     l_cases = []
     for i in range(264):
         lg, le = rng.normal(0, 1), rng.normal(0, 1)
-        la = _latent_bool(rng, 0.10, lg, le)
-        l0 = _latent_bool(rng, 0.10, lg, le)
-        lb = la
+        la = _latent_bool(rng, 0.85, lg, le)
+        l0 = _latent_bool(rng, 0.85, lg, le)
+        lb = _latent_bool(rng, 0.85, lg, le)
         if truth in {"O18", "O19"} and decide.CONTRACTS[i % 2] == "text":
-            lb = _latent_bool(rng, 0.15 if truth == "O18" else 0.20, lg, le)
+            lb = _latent_bool(rng, 0.90 if truth == "O18" else 0.95, lg, le)
         l_cases.append(
             {
                 "literal": str(i // 4),
