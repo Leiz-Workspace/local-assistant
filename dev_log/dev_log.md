@@ -6628,6 +6628,16 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 - **Next:** the decision module and OC verifier, the corpus spec and generator, the blind template authoring, the runner, the driver and the tests. Then come the software gates, the A'/B2' freeze and the approval packet for decision 7.
 
 
+## 2026-11-23 — HAR-006 v4 closed INVALID / NOT_REPRODUCIBLE
+
+_Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never pushed, and added by the 2026-12-07 reconciliation. "Direction 2" is not defined in any repository doc. No receipt of the amended OC run was committed._
+
+- The owner chose direction 2 and approved applying the OC amendment draft.
+- The official amended OC run completed with 18/20 rows within tolerance. O6 was 1.000 vs 0.951 and O16 was 0.660 vs 0.510.
+- `oc_simulation_mismatch` therefore remains true. The approval packet is BLOCKED; no native A/B window ran; no measurement release was created.
+- HAR-006 v4 is closed **INVALID / NOT_REPRODUCIBLE**, not a behavioral result. A future v5 needs a fully specified, independently reproduced OC model before any CORE authorization.
+- The separate application release `v0.1.0-alpha.3` remains valid for CLI, Qwen/llama.cpp web UI and WebKitGTK desktop testing.
+
 ## 2026-11-26 — Aevra web UI parity (ADR-199), container web and Electron shell (ADR-198); not committed
 
 - **Owner request:** the Aevra UI may look different, but its architecture must be at least the pinned llama.cpp UI b11557. Missing items named by the owner: open/close sidebar, a `+` for files and skills in the composer, the context ring in the composer, a microphone, a reasoning selector and a model selector.
@@ -7367,3 +7377,18 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - Sau đó thêm một dòng `announce` trong `app.js`: chạy lại 216 test Python liên quan và 358/358 test Node, đều qua.
   - aevra-shell: `python3 -m unittest discover -s tests -q`: 170 test OK.
   - Đây là test phần mềm dùng fake; chất lượng mô hình không được đo trong đợt này.
+
+## 2026-12-07 — ADR-195: chốt hồ sơ (ADR-200 D2, phương án (b))
+
+- **Quyết định của chủ dự án:** trả lời "Theo khuyến nghị" cho câu hỏi "Chốt ADR-195 theo khuyến nghị (giữ PR #90, ghi v3 là kết quả cuối)?".
+  - Giữ seal đã ship: theo chỉ thị rõ ràng của chủ dự án, PR #90 (head `eaff4cb`) đã merge vào `develop` ngày 2026-11-23 (`ba6fbcb`), lên `production` qua PR #110 và #112 (`a133ea6`). Việc merge đi ngược khuyến nghị NO_MERGE của HAR-006 v3; mô tả của PR #110 và #112 có ghi điều này, nhưng tài liệu trong repo chưa được cập nhật khi đó.
+  - Khuyến nghị (a) ghi trong ADR-200 được viết khi hồ sơ đóng v4 chưa lên `production`. Vì v4 đã đóng, khuyến nghị đưa cho chủ dự án hôm nay là (b).
+  - HAR-006 v3 là phép đo cuối của ADR-195. Không làm v5 lúc này.
+- **Hồ sơ đóng v4** (viết ngày 2026-11-23 trên nhánh local `feat/har006-v4-a`, chưa từng push) được đưa vào PR tài liệu này: mục 21-22 của `HAR006_V4_PROTOCOL.md`, file `HAR006_V4_OC_AMENDMENT_DRAFT.md` và mục 2026-11-23 ở trên. Thêm mục 23 ghi quyết định hôm nay.
+- **Đã cập nhật:** trạng thái ADR-195 (thêm mục Final status), `HAR006_V3_RESULT.md`, trạng thái protocol v4, dòng HAR-006 trong backlog, `OUTSTANDING_WORK_STATUS.md`, D2 và §1.3 của ADR-200, roadmap v5.19.31.
+- **Hồ sơ nói được gì:**
+  - Về cấu trúc: trên các đường đã đo tại `97f6dc0`, CORE không còn parse literal thành token điều khiển (T-RB NO_EXCESS).
+  - Head đã ship `eaff4cb` chưa được đo trực tiếp.
+  - Về ngữ nghĩa: FIX_NOT_SUPPORTED ở margin 0,25. Việc model làm theo văn bản giả mạo vẫn là rủi ro còn lại.
+- **Nhánh:** các nhánh local ADR-195/v4 được giữ dưới dạng tag `archive/*` (`archive/har006-v4-a` là đầu nhánh `67cd2fd`; bản chẩn đoán OC chưa commit trong worktree v4a được giữ riêng ở `archive/har006-v4-a-oc-diagnostic`, không phải lần chạy chính thức), rồi xóa nhánh và worktree local. Tag mới có ở local; đẩy lên origin cần chủ dự án đồng ý vì repo public.
+- Chỉ sửa tài liệu; không đổi code, model, cấu hình hay dịch vụ nào.
