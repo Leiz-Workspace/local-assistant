@@ -2060,18 +2060,31 @@ async def stack_switch_status(request: Request):
     owner, _ = await owner_service(request)
     directory = stack_switch.switch_directory()
     ready = stack_switch.available(directory)
-    # Pending first: once it reads false, state.json already holds that request's outcome.
-    waiting = ready and stack_switch.pending(directory)
+    # Queued and pending first: once pending reads false, state.json already holds that
+    # request's outcome. queued means a young request.json still waits for the host handler.
+    # A request.json older than STALE_REQUEST_SECONDS is neither: its handler is not running,
+    # so the UI offers the switch again and the next POST replaces it.
+    request_status = stack_switch.request_status(directory) if ready else "absent"
+    waiting_request = request_status == "queued"
+    waiting = waiting_request or (ready and stack_switch.pending(directory))
     state = switch_state(directory) if ready else None
+    stale = stack_switch.stale_running(state, waiting)
     LOGGER.info(
-        "harness_stack_switch_read owner_id=%s available=%s state=%s",
+        "harness_stack_switch_read owner_id=%s available=%s state=%s queued=%s stale=%s"
+        " stale_request=%s",
         owner,
         ready,
         state["state"] if state else "idle",
+        waiting_request,
+        stale,
+        request_status == "stale",
     )
     return dict(
         available=ready,
         pending=waiting,
+        queued=waiting_request,
+        stale=stale,
+        stale_request=request_status == "stale",
         **(state or dict(state="idle")),
     )
 
@@ -2087,8 +2100,22 @@ async def request_stack_switch(body: StackSwitchInput, request: Request):
         raise stack_switch_refused("profile_already_active", body.profile)
     if service.admission.locked():
         raise stack_switch_refused("stack_busy", body.profile)
+    # A request.json the host handler left for over two minutes is removed first, so a
+    # handler that was not running does not block every later request. pending() uses the
+    # same age rule as the GET, so a stale request is never reported as switch_pending.
+    try:
+        stack_switch.remove_stale_request(directory)
+    except OSError:
+        LOGGER.warning("harness_stack_switch_stale_remove_failed to=%s", body.profile)
+        raise HarnessError("switch_request_failed", 503) from None
+    waiting = stack_switch.pending(directory)
     state = switch_state(directory)
-    if stack_switch.pending(directory) or (state and state["state"] == "running"):
+    running = (
+        state
+        and state["state"] == "running"
+        and not stack_switch.stale_running(state, waiting)
+    )
+    if waiting or running:
         raise stack_switch_refused("switch_pending", body.profile)
     try:
         identifier = stack_switch.write_request(directory, body.profile)

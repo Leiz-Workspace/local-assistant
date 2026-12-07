@@ -5,7 +5,7 @@ import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
 import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
-import { switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
+import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
 import { deleteConversation, deleteMessages, exportConversations, listConversations, loadConversation, newId, profileLock, saveConversation, saveMessages, validProfile } from "./store.js";
@@ -924,6 +924,7 @@ async function followSwitch(id, target) {
   switching = null;
   if (result.ok) {
     toast(`Đã chuyển sang ${profileName(target)}.`);
+    announce(`Đã chuyển sang ${profileName(target)}.`);
     await reconnect();
     return;
   }
@@ -937,10 +938,14 @@ async function followSwitch(id, target) {
   checkStatus();
 }
 
-/** Resume the progress view when this page loads while a switch is still running. */
+/**
+ * Resume the progress view when this page loads while a switch is still running. A running state
+ * the server marks stale (no request or processing file, started over 30 minutes ago) is a
+ * leftover of a handler that never finished, so it does not block chat.
+ */
 async function resumeSwitch() {
   const info = await api("/stack/switch").catch(() => null);
-  if (!switching && info?.state === "running" && info.id && info.profile) await followSwitch(info.id, info.profile);
+  if (!switching && resumableSwitch(info)) await followSwitch(info.id, info.profile);
 }
 
 async function showPanel(name) {
