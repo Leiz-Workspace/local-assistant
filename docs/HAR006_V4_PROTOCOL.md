@@ -1,10 +1,12 @@
-# HAR-006 v4 — pre-registered protocol for ADR-195 (special-token literal neutralization), draft
+# HAR-006 v4 — pre-registered protocol for ADR-195 (special-token literal neutralization), closed
 
 **Purpose:** Fix, before any CORE call and before any v4 code or corpus exists, how [ADR-195](ADR/195-proposed-special-token-literal-neutralization.md) is measured again on the approved CORE after [HAR-006 v3](HAR006_V3_RESULT.md) returned FIX_NOT_SUPPORTED (recommended NO_MERGE). v3's own rules forbid re-running it, changing its margin or dropping inputs, so v4 has a fresh corpus, new owner decisions 6 and 7, and the design changes listed in section 0. Date: 2026-11-21.
 
-**Status: DRAFT; decision 6 approved on 2026-11-21 ("Duyệt theo khuyến nghị": V4-1 to V4-21 as recommended); implementation in progress.**
-- Decision 6 is settled; decision 7 (the windows) is not. No CORE window has run. The v3 tags `har006-v3/A` and `har006-v3/B2` were pushed on 2026-11-21 (step 0 of section 2.1). The runner, decision module, corpus generator, driver and tests are being written.
-- After the owner's decision-6 reply, the work proceeds in this order:
+**Status: CLOSED as INVALID / NOT_REPRODUCIBLE on 2026-11-23, without any CORE window ([section 22](#22-closure-status-2026-11-23)).**
+- Decision 6 was approved on 2026-11-21 ("Duyệt theo khuyến nghị": V4-1 to V4-21 as recommended). Decision 7 (the windows) never came. The v3 tags `har006-v3/A` and `har006-v3/B2` were pushed on 2026-11-21 (step 0 of section 2.1).
+- On 2026-12-07 the owner recorded HAR-006 v3 as the final measurement and kept PR #90 shipped (ADR-200 D2, option (b)); see [section 23](#23-owner-decision-2026-12-07). No v5 is planned.
+- The rest of this document is the protocol as approved, kept for the record. V4-18's plan to close PR #90 as superseded is void, because #90 was merged on 2026-11-23.
+- The planned order was:
   1. tagging the measured v3 commits (section 2.1, step 0);
   2. implementation and the blind corpus authoring (section 4.8);
   3. the software gates (section 14) during development, and the recorded offline band comparison (section 4.5);
@@ -13,7 +15,7 @@
   6. the approval packet;
   7. the owner's SHA-bound decision-7 reply, which authorizes the windows and seeds the corpus (section 2.2);
   8. the production `--plan`, then the windows.
-- The draft can still change before A' is frozen. Every change is recorded in the protocol's history.
+- (Before closure) The draft could still change before A' was frozen. Every change was recorded in the protocol's history. A' was never frozen.
 - **Planning numbers.** The pass regions in section 8.3 are exact and must be reproduced exactly by `--plan`. The operating characteristics in sections 8.4, 11, 15 and 19 come from numpy-only simulations whose models are stated in sections 8.4 and 15, and they carry Monte Carlo error. `--oc-check` re-runs them; it must agree with every printed value within a tolerance that allows for the error of both runs, and it must pass three fixed thresholds (section 8.6). Window A refuses otherwise.
 - **How the design was made.** Three analyses (v3 weaknesses, power, corpus design) informed three independent designs (rigor-first, minimal-change, product-realism-first). The rigor-first design was adopted with parts of the other two. Three independent reviews (statistics, feasibility, integrity) then checked the draft, and every finding was resolved (section 20).
 
@@ -1002,3 +1004,21 @@ Effort is about 14.5 agent-days, plus the owner's review.
   - the seed's draw token and the cell order are mechanical.
 
 The protocol is reviewed again against the code when A' is frozen.
+
+## 21. OC amendment 2026-11-23 (approved by owner; applied before A' freeze)
+
+The amended run still failed O6 and O16, so by item 7 of the amendment it is rejected (section 22).
+
+The owner approved applying [`HAR006_V4_OC_AMENDMENT_DRAFT.md`](HAR006_V4_OC_AMENDMENT_DRAFT.md) and rerunning `--oc-check`. This amendment pins the O6 and O16 planning simulation: each row has a keyed PCG64 stream; genre effects, case effects and cross-arm coupling are generated in the stated order; every marginal is calibrated with 60-node Gauss–Hermite quadrature to absolute error `1e-12`; O6 uses `q0=0.20`, `qA=0.40`, `qB=q0`; O16 uses `q0=0.05`, `qA=0.07`, `qB=0.12`; and the full F/U/L merge mapping is applied. The amendment does not change any CORE window result, target, tolerance or merge rule. If clean-room and `--oc-check` do not reproduce all rows, the OC gate remains failed and native windows remain unauthorized.
+
+## 22. Closure status (2026-11-23)
+
+HAR-006 v4 is **INVALID / NOT_REPRODUCIBLE** and is closed without a CORE measurement. The official amended OC run produced 18/20 within tolerance; O6 was 1.000 against 0.951 (tolerance 0.040) and O16 was 0.660 against 0.510 (tolerance 0.090). Therefore `oc_simulation_mismatch` remains true, the approval packet remains BLOCKED, no native A/B window ran, and no v4 measurement release exists. This result is not evidence for or against ADR-195 behavior.
+
+Any future measurement requires a new protocol (v5) with a fully specified and independently reproduced OC model before any CORE authorization. The alpha.3 application release is separate.
+
+## 23. Owner decision (2026-12-07)
+
+- Sections 21 and 22 were written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never pushed. They were added here by the 2026-12-07 reconciliation, with this section. No receipt of the amended OC run was committed; the numbers in section 22 come from that closure record.
+- The owner chose ADR-200 D2 option (b): keep PR #90 shipped, and record HAR-006 v3 as the final measurement of ADR-195. No v5 is planned now.
+- The v4 implementation (runner, decision module, OC verifier, corpus generator, driver and tests) is not on `production`. It is kept as the annotated tag `archive/har006-v4-a` (`67cd2fd`). An exploratory OC diagnostic left uncommitted in that worktree is kept separately as `archive/har006-v4-a-oc-diagnostic`; it is not the official run. These tags exist only in the owner's local clone; as of 2026-12-07 they are not pushed to origin.

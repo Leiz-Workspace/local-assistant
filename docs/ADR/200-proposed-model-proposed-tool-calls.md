@@ -93,14 +93,15 @@ Each of these was violated by at least one draft.
 
 ### 1.3 Security state
 
-**The seal is shipped, but the docs disagree.**
+**The seal is shipped, but the docs disagree.** This subsection records the state found on 2026-11-27; the mismatch was resolved on 2026-12-07 (last bullet).
 - `git merge-base --is-ancestor eaff4cb origin/production` is true. eaff4cb is "seal every outbound CORE request body (ADR-195 commit B2)". It is part of production through ba6fbcb (PR #90) and a133ea6 (PR #112).
-- Yet three records still read as not merged:
-  - ADR-195:5 says "IMPLEMENTED on a branch, not merged ... NO_MERGE";
+- Yet three records then read as not merged:
+  - ADR-195:5 said "IMPLEMENTED on a branch, not merged ... NO_MERGE" (updated on 2026-12-07);
   - `docs/HAR006_V3_RESULT.md:23` says CONTROL_TOKENS_PARSED "stays open";
-  - the HAR-006 backlog row (`HARNESS_PRODUCT_BACKLOG.md:16`) has not been updated either.
-- HAR-006 v4 (decision 6 approved, `docs/HAR006_V4_PROTOCOL.md:7`, V4-18) still plans to close PR #90 as superseded and treats its head as never measured.
+  - the HAR-006 backlog row (`HARNESS_PRODUCT_BACKLOG.md:16`) had not been updated either.
+- HAR-006 v4 (decision 6 approved, `docs/HAR006_V4_PROTOCOL.md` status block, V4-18) then still planned to close PR #90 as superseded and treats its head as never measured.
 - Owner decision D2 settles which record is right and what happens to v4.
+- **Resolved on 2026-12-07.** The owner chose D2 option (b): the seal stays shipped, and HAR-006 v3 is the final measurement. HAR-006 v4 had already been closed as INVALID / NOT_REPRODUCIBLE on 2026-11-23. The ADR-195, HAR-006 v3 and v4, backlog and outstanding-work records now match git.
 
 **Semantic obedience remains even with neutralization** (`HAR006_V3_RESULT.md:7-21`):
 
@@ -1035,9 +1036,10 @@ Each decision states when it is needed: **now** (D1-D9 and D15; D1, D2 and D4-D9
   - The ADR-181:13 amendment, limited to this opt-in route.
   - *Recommended:* approve.
 - **D2. Reconcile the ADR-195 and HAR-006 records** (now, before S0 merges).
-  - PR #90 (head eaff4cb) was merged on 2026-11-23, although HAR-006 v3 recommended NO_MERGE and HAR-006 v4 (decision 6 approved, `HAR006_V4_PROTOCOL.md:7`, V4-18) plans to close it as superseded.
+  - PR #90 (head eaff4cb) was merged on 2026-11-23, although HAR-006 v3 recommended NO_MERGE and HAR-006 v4 (decision 6 approved, `HAR006_V4_PROTOCOL.md` status block, V4-18) planned, as of 2026-11-27, to close it as superseded.
   - Options: (a) keep v4 and re-target it to measure production as merged; (b) close v4 and record v3 as the final measurement with the seal shipped; (c) revert #90.
   - *Recommended:* (a). ADR-200's I2 and its select-before-observe defence do not depend on the answer.
+  - **Decided on 2026-12-07: (b).** The recommendation above was written before the v4 closure record reached `production`. HAR-006 v4 had been closed as INVALID / NOT_REPRODUCIBLE on 2026-11-23 ([protocol section 22](../HAR006_V4_PROTOCOL.md#22-closure-status-2026-11-23)), so option (a) had no live protocol to re-target, and the recommendation put to the owner was revised to (b). The owner answered "Theo khuyến nghị" to the question "Chốt ADR-195 theo khuyến nghị (giữ PR #90, ghi v3 là kết quả cuối)?". No v5 is planned. The records were reconciled in a separate docs change (branch `docs/adr195-reconcile`), ahead of S0.
 - **D3. Ship Phase 1a (propose-only) default-off before TPE-1** (now), labelled experimental and unverified, with no quality claim.
   - *Recommended:* yes.
 - **D4. Proposal decoding** (now).
@@ -1085,7 +1087,7 @@ Each decision states when it is needed: **now** (D1-D9 and D15; D1, D2 and D4-D9
 
 - **Usefulness.** Without observations, CORE cannot chain a search into a read of the file it found, and it must guess the start line for long files (F2). G3 or G5b may fail. The mitigation is that Phase 1a stays propose-only and makes no quality claim.
 - **Residual semantic injection** through files the model selects in auto-read (§8). Selection itself cannot be steered by tool output.
-- **Docs disagree with git on ADR-195** (D2).
+- **Docs disagree with git on ADR-195** (D2). Resolved on 2026-12-07.
 - **History fragility.** A persisted new code would disable every run (F3). The tests guard against it.
 - **Time and admission.** Auto-read can hold the shared lock for about 100 s. Concurrent `/chat/stream` requests wait up to 120 s and may fail with `inference_busy`. In the other direction, like explicit runs, a proposed run counts the admission wait inside its 120 s: while a product `/chat/stream` holds admission (up to min(1200, max(120, 60 + max_tokens/16)) s, `inference.py:85-88`), a queued proposed run fails with `run_timeout` before proposing.
 - **Pin-dependent grammar.** Unsupported schema features degrade silently. The host validator is the boundary, and the pin-change checklist applies.
