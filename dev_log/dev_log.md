@@ -7289,3 +7289,62 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
   - **Kiểm thử phần mềm tại `6b03aab`:**
     - Cùng lệnh pytest: 13232 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây).
     - `node --test tests/test_*.mjs`: 328/328.
+
+## 2026-12-07 — aevra-shell: khởi động một chạm, chuyển stack từ web/app/CLI và icon nose-mask (ADR-205)
+
+- **Yêu cầu của chủ dự án (2026-12-07):**
+  - Một lối tắt trong Show Apps khởi động toàn bộ Aevra, mặc định core và đổi được mặc định; chạy xong thì thoát, không để tiến trình nào ở lại.
+  - Chuyển core ↔ unrestricted từ web, app hoặc CLI qua một script trên host.
+  - Icon mới: Aevra dùng ảnh màu, aevra-shell dùng ảnh đen trắng, cả hai là bản nose-mask.
+  - Repo riêng `Leiz-Workspace/aevra-shell` với 3 branch production, staging, develop.
+- **Guard (`scripts/aevra_stack.py`):**
+  - Lệnh mới `switch <profile>`: down stack kia rồi up stack đích dưới cùng một lock; nếu up thất bại thì bật lại stack trước một lần.
+  - Lệnh mới `status --json`.
+  - Preflight phần không phụ thuộc stack đang chạy trước khi down bất cứ thứ gì: thiếu model/image/uv, lỗi `--features`, cổng bị tiến trình lạ giữ, GPU bị chương trình khác dùng. GPU của chính Aevra được nhận ra qua cgroup (unit app, container `docker-<id>.scope`).
+  - Mã thoát: 3 chỉ khi chưa dừng gì, 4 khi đã thay đổi rồi mới thất bại.
+  - Sức khỏe stack đích tính cả llama. Stack đích dở dang (unit failed, llama exited, app không trả `/healthz` sau 4 lần thử) được dọn rồi bật lại.
+  - SIGHUP xử lý như SIGTERM; rollback chặn tín hiệu cho tới khi xong.
+  - `status --json` vẫn in một object khi docker không phản hồi.
+- **App:**
+  - `POST /api/v1/harness/stack/switch` chỉ ghi `request.json`; app không bao giờ tự dừng stack.
+  - GET trả về `queued`, `stale`, `stale_request`; request quá 120 s bị coi là cũ và bị thay.
+  - Panel Model và menu model có nút chuyển kèm hộp xác nhận.
+  - UI chờ và báo kết quả: `not_picked_up` sau 60 s, `unreachable` sau 15 phút, `timeout` sau 25 phút.
+  - CLI: `aevra stack status|switch|stop`.
+- **aevra-shell** (repo riêng, bash cùng helper `python3 -I`):
+  - Lệnh: start/stop/switch/status/default/install/uninstall.
+  - Các unit `aevra-switch.path`/`.service`/`-dir.service` thực hiện yêu cầu từ web ngoài cgroup của app. Kết quả ghi vào `state.json` và hiện bằng thông báo desktop.
+  - Các mã ghi vào `state.json`: `request_invalid`, `request_expired`, `config_invalid`, `docker_unavailable`, `port_7090_busy`, `interrupted`.
+  - `finish-request` chạy ở ExecStopPost; chạy tay khi đang chuyển thì bị từ chối.
+  - Chờ health của container dùng chung (không chỉ chờ cổng TCP).
+  - Mở UI có phương án dự phòng xdg-open khi lỗi; tiến trình UI nhận lại umask của người gọi.
+  - `uninstall` xóa đúng theo manifest.
+- **Icon:**
+  - Brand Aevra build từ `aevra-logo-assets/aevra-dragon-nose-mask-red-black-1024.png`; bỏ `logo.svg`, `icon.svg` và quy tắc invert ở theme sáng.
+  - aevra-shell dùng ảnh đen trắng cỡ 16–512 px.
+  - Gói deb `aevra-desktop` 0.1.15 còn icon cũ, nên `~/.local/share/applications/aevra.desktop` ghi đè tạm (Icon=aevra). Xóa tệp này khi đã cài deb mới hơn.
+- **Desktop smoke:**
+  - Điều kiện sẵn sàng trước đây chờ `#aevra-brand`, phần tử chỉ có ở trang llama.cpp gốc, nên không bao giờ đạt. Lỗi có từ trước.
+  - Nay kiểm tra title, logo sidebar, composer đang hiện và chip trạng thái `ok` trong hai lần quét liền nhau.
+  - Có test chạy chính đoạn JS của probe dưới node.
+- **Review đối kháng:**
+  - Vòng 1: 17 agent, 4 nhóm, 25 phát hiện. Lỗi xác nhận: switch dừng stack trước khi preflight, SIGHUP, already_active bỏ qua llama, stack dở dang, ngắt hai lần trong rollback, docker chết, UI chờ 25 phút, chờ cổng TCP vô nghĩa vì docker-proxy, lỗi mở UI bị nuốt, umask, cache dùng chung, smoke.
+  - Hai vòng sửa kèm kiểm chứng (8 và 6 agent) cùng một vòng review chéo cuối (8 agent) tìm thêm: request bị bỏ rơi chạy muộn, cổng 7090 bị aevra-desktop giữ, GPU của chương trình khác bị che, mã 130 báo sai là "đã hoàn tác".
+  - Vòng sửa 3 (6 agent) cùng các sửa nhỏ cuối. Mọi lỗi xác nhận đã sửa và có test hồi quy.
+- **Chạy thật trên máy (2026-12-07):**
+  - `aevra-shell start --no-open` (mặc định core): 73 s. Container `aevra-llama` core exited còn sót được dọn, voice tắt vì `vram_low` (6034 < 6144 MiB, phiên desktop chiếm VRAM). Không còn tiến trình aevra-shell nào sau khi chạy.
+  - Chuyển sang unrestricted từ web UI (menu model → xác nhận): `state=done code=0` sau 99 s. Log không có cảnh báo gắn GPU (llama nằm trong `docker-<64hex>.scope`, GPU của chương trình khác 582 MiB). UI hiện "UNRESTRICTED sẵn sàng", thông báo desktop đã gửi.
+  - `aevra stack switch core`: 84 s, exit 0.
+  - `aevra-shell stop`: VRAM trống về 14804 MiB, không còn unit, container hay tiến trình aevra nào. postgres, qdrant, vault, vault-unsealer, searxng không bị động tới.
+  - Sửa nhỏ sau khi chạy thật: vùng `aria-live` ẩn giữ chữ "Đang chuyển…" sau khi chuyển xong; nay announce cả khi thành công.
+- **Repo aevra-shell:** repo GitHub được tạo với object format SHA-256, nên lịch sử local (SHA-1, chưa push) được chuyển sang SHA-256 bằng fast-export/fast-import. Bản SHA-1 cũ giữ ở `~/.cache/aevra-shell-sha1-backup.git`. Đã push production, staging, develop (cùng commit `52cc9e2`), default branch là production.
+- **Giới hạn:**
+  - Lần chuyển bị ngắt (130/`interrupted`) không bật lại stack trước.
+  - Thời gian tối đa của guard cho một lần chuyển chậm có thể vượt 15 phút, nên UI chỉ nói "có thể vẫn đang chạy" và chờ thông báo desktop.
+  - Không thử mở cửa sổ aevra-desktop thật; luồng mở UI được kiểm bằng fake.
+- **Kiểm thử phần mềm (mã cuối của đợt này):**
+  - `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`: 13475 passed, 23 skipped, 1 xfailed, không ca nào hỏng (15 phút 7 giây).
+  - `node --test tests/test_*.mjs`: 358/358.
+  - Sau đó thêm một dòng `announce` trong `app.js`: chạy lại 216 test Python liên quan và 358/358 test Node, đều qua.
+  - aevra-shell: `python3 -m unittest discover -s tests -q`: 170 test OK.
+  - Đây là test phần mềm dùng fake; chất lượng mô hình không được đo trong đợt này.
