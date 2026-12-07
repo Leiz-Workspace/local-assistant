@@ -45,6 +45,14 @@ test("a date question suggests /time with the question below", () => {
   assert.deepEqual(tools("ngày mai đi đâu"), []);
 });
 
+test("a smart-punctuation apostrophe still suggests /time and keeps the typed text (audit finding 39)", () => {
+  for (const text of ["what\u2019s the date today", "today\u2019s date please", "What\u2018s the date?"]) {
+    const result = route(text);
+    assert.deepEqual(result.suggestions.map((item) => item.tool), ["time"], text);
+    assert.equal(result.suggestions[0].command, `/time\n${text}`);
+  }
+});
+
 test("an attached .docx plus an edit word suggests /edit-docx; without a docx nothing", () => {
   const one = route("sửa lỗi chính tả", { attachments: [{ name: "Báo cáo.docx" }, { name: "x.pdf" }] });
   assert.deepEqual(one.suggestions, [{ tool: "edit-docx", rule: "attachment_edit", command: "/edit-docx sửa lỗi chính tả", label: "/edit-docx Báo cáo.docx" }]);

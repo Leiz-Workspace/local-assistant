@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import re
 import tempfile
 import time
 import zipfile
@@ -168,6 +169,211 @@ async def test_xlsx_keeps_text_as_text_and_writes_allowlisted_formulas_and_chart
 
 @needs_sandbox
 @pytest.mark.asyncio
+async def test_chart_ranges_naming_a_sheet_build_native_charts():
+    """Plans with "'Biểu đồ'!B1:B4", on that sheet or another, were refused live."""
+    plan = {
+        "title": "Tòa nhà",
+        "sheets": [
+            {
+                "name": "Biểu đồ",
+                "header": True,
+                "rows": [["Tên", "Cao"], ["A", 828], ["B", 679], ["C", 632]],
+                "charts": [
+                    {
+                        "type": "column",
+                        "data": "'Biểu đồ'!B1:B4",
+                        "categories": "'Biểu đồ'!A2:A4",
+                        "anchor": "'Biểu đồ'!D2",
+                    }
+                ],
+            }
+        ],
+    }
+    plan["sheets"].insert(
+        0, {"name": "Tổng hợp", "rows": [["Xem biểu đồ"]], "charts": []}
+    )
+    # A chart on the first sheet over the data of a later one, as CORE wrote it live.
+    plan["sheets"][0]["charts"].append(
+        {"type": "bar", "data": "'Biểu đồ'!B1:B4", "categories": "'Biểu đồ'!A2:A4"}
+    )
+    content, checks = await OfficeWorker().create("xlsx", plan)
+    assert checks["charts"] == 2
+    with zipfile.ZipFile(io.BytesIO(content)) as package:
+        charts = [
+            package.read(name).decode()
+            for name in package.namelist()
+            if name.startswith("xl/charts/chart")
+        ]
+    assert len(charts) == 2
+    for chart in charts:
+        assert "'Biểu đồ'!$B$2:$B$4" in chart and "'Biểu đồ'!$A$2:$A$4" in chart
+
+
+def chart_series(content):
+    """Return (title, categories, values) references of every series in every chart."""
+    with zipfile.ZipFile(io.BytesIO(content)) as package:
+        charts = sorted(
+            name for name in package.namelist() if name.startswith("xl/charts/chart")
+        )
+        found = []
+        for name in charts:
+            xml = package.read(name).decode()
+            for series in re.findall(r"<(?:c:)?ser>.*?</(?:c:)?ser>", xml, re.S):
+
+                def part(tags, series=series):
+                    match = re.search(
+                        rf"<(?:c:)?(?:{tags})>.*?<(?:c:)?f>(.*?)</(?:c:)?f>",
+                        series,
+                        re.S,
+                    )
+                    return match[1] if match else None
+
+                found.append((part("tx"), part("cat|xVal"), part("val|yVal")))
+    return found
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_chart_series_line_up_with_their_categories():
+    """Audit r13 findings 0 and 1, through the real worker.
+
+    Live: "'Biểu Đồ Chiều Cao'!A2:B6" with categories A2:A6 drew a text series and moved
+    every bar one place; "B2:B4" over "A2:A4" drew T1 as 120; months across columns
+    ("B1:D1") made one series per column. Each series now holds its own values.
+    """
+    name = "Biểu Đồ Chiều Cao"
+    towers = [["Tên", "Cao (m)"], ["Burj Khalifa", 828], ["Merdeka 118", 679]]
+    months = [["Tháng", "Doanh thu"], ["T1", 100], ["T2", 120], ["T3", 130]]
+    indicators = [
+        ["Chỉ tiêu", "T1", "T2", "T3"],
+        ["Doanh thu", 100, 120, 130],
+        ["Chi phí", 80, 90, 95],
+    ]
+    plan = {
+        "title": "Biểu đồ",
+        "sheets": [
+            {
+                "name": name,
+                "header": True,
+                "rows": towers,
+                "charts": [
+                    {
+                        "type": "column",
+                        "data": f"'{name}'!A2:B3",
+                        "categories": f"'{name}'!A2:A3",
+                    }
+                ],
+            },
+            {
+                "name": "Tháng",
+                "header": True,
+                "rows": months,
+                "charts": [{"type": "column", "data": "B2:B4", "categories": "A2:A4"}],
+            },
+            {
+                "name": "Chỉ tiêu",
+                "header": True,
+                "rows": indicators,
+                "charts": [
+                    {"type": "line", "data": "B2:D3", "categories": "B1:D1"},
+                    {"type": "scatter", "data": "A2:D3", "categories": "B1:D1"},
+                ],
+            },
+        ],
+    }
+    content, checks = await OfficeWorker().create("xlsx", plan)
+    assert checks["charts"] == 4
+    towers_ref, months_ref = f"'{name}'!", "'Tháng'!"
+    rows_ref = "'Chỉ tiêu'!"
+    assert chart_series(content) == [
+        (f"{towers_ref}B1", f"{towers_ref}$A$2:$A$3", f"{towers_ref}$B$2:$B$3"),
+        (f"{months_ref}B1", f"{months_ref}$A$2:$A$4", f"{months_ref}$B$2:$B$4"),
+        (f"{rows_ref}A2", f"{rows_ref}$B$1:$D$1", f"{rows_ref}$B$2:$D$2"),
+        (f"{rows_ref}A3", f"{rows_ref}$B$1:$D$1", f"{rows_ref}$B$3:$D$3"),
+        (f"{rows_ref}A2", f"{rows_ref}$B$1:$D$1", f"{rows_ref}$B$2:$D$2"),
+        (f"{rows_ref}A3", f"{rows_ref}$B$1:$D$1", f"{rows_ref}$B$3:$D$3"),
+    ]
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_explicit_titles_from_data_names_series_by_their_year():
+    """Audit r13 review: an explicit true over years 2022/2023 plotted the years as values.
+
+    Through the real worker the series take their titles from B1 and C1 and their values
+    from rows 2-3 only; an omitted flag still plots the number row as data.
+    """
+    rows = [["Vùng", 2022, 2023], ["Bắc", 10, 12], ["Nam", 8, 9]]
+    plan = {
+        "title": "Năm",
+        "sheets": [
+            {
+                "name": "Năm",
+                "header": True,
+                "rows": rows,
+                "charts": [
+                    {"type": "column", "data": "B1:C3", "titles_from_data": True},
+                    {"type": "column", "data": "B1:C3", "anchor": "E20"},
+                ],
+            }
+        ],
+    }
+    content, checks = await OfficeWorker().create("xlsx", plan)
+    assert checks["charts"] == 2
+    ref = "'Năm'!"
+    assert chart_series(content) == [
+        (f"{ref}B1", None, f"{ref}$B$2:$B$3"),
+        (f"{ref}C1", None, f"{ref}$C$2:$C$3"),
+        (None, None, f"{ref}$B$1:$B$3"),
+        (None, None, f"{ref}$C$1:$C$3"),
+    ]
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_harmless_refused_explicit_formula_is_written_as_text():
+    """Audit r13 finding 2: {"formula": "=ROW()-1"} failed the workbook; now it is text.
+
+    The cell is written as inert text, counted with its reason like the same text in the
+    value slot, and a WEBSERVICE call in the explicit slot still refuses the whole plan.
+    """
+    from src.application.services.office_plan_contract import validate_plan
+    from src.infrastructure.office_create_worker import formula_text_cells
+
+    plan = {
+        "title": "Tổng",
+        "sheets": [
+            {
+                "name": "S",
+                "header": True,
+                "rows": [
+                    ["Tháng", "Doanh thu", "Ghi chú"],
+                    ["T1", 100, {"formula": "=ROW()-1"}],
+                    ["T2", 120, {"formula": "=SUM(B2:B3"}],
+                    ["Tổng", {"formula": "=SUM(B2:B3)"}, "=ISERROR(B2)"],
+                ],
+            }
+        ],
+    }
+    content, checks = await OfficeWorker().create("xlsx", plan)
+    assert checks["formulas"] == 1
+    sheet = load_workbook(io.BytesIO(content))["S"]
+    assert sheet["B4"].data_type == "f"
+    for reference, text in (("C2", "=ROW()-1"), ("C3", "=SUM(B2:B3")):
+        assert sheet[reference].value == text and sheet[reference].data_type == "s"
+    assert formula_text_cells(validate_plan("xlsx", plan)) == [
+        ("C2", "refused"),
+        ("C3", "incomplete"),
+        ("C4", "refused"),
+    ]
+    plan["sheets"][0]["rows"][1][2] = {"formula": '=WEBSERVICE("https://e")'}
+    with pytest.raises(OfficeWorkerError) as error:
+        await OfficeWorker().create("xlsx", plan)
+    assert error.value.code == "formula_refused"
+
+
+@needs_sandbox
+@pytest.mark.asyncio
 async def test_text_outputs_are_sanitized():
     """Markdown drops raw HTML and unsafe links, CSV guards formula-like text, HTML and SVG escape text."""
     worker = OfficeWorker()
@@ -186,8 +392,8 @@ async def test_text_outputs_are_sanitized():
         },
     )
     text = markdown.decode()
-    assert text.startswith("# Tiêu đề\n") and "<script>" not in text
-    assert "&lt;script>" in text and "javascript:" not in text
+    assert text.startswith("# Tiêu đề\n") and not re.search(r"(?<!\\)<script>", text)
+    assert "\\<script>" in text and "&lt;" not in text and "javascript:" not in text
     assert "[ok](https://example.org)" in text and "````\na ``` b <tag>\n````" in text
     table, _ = await worker.create(
         "csv",

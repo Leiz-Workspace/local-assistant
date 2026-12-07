@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="apps/branding/assets/icon-192.png" alt="Aevra" width="128" height="128" />
+</p>
+
 # Aevra
 
 Aevra (formerly Local Assistant) is a local-first personal AI assistant that runs on one Ubuntu home server with an NVIDIA RTX 4070 Ti SUPER (16 GiB). A locally built llama.cpp server hosts the CORE model `qwen3.5-9b-core` (Qwen3.5-9B, GGUF Q6_K). Around it, a FastAPI application, the `aevra` CLI and a native Linux desktop app provide authenticated chat, documents, memory, retrieval, web research and reviewed coding tools. Everything user-facing binds to loopback; nothing is exposed to the network.

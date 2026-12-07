@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+
+// api.js expects a browser; give it the globals it touches at load.
+globalThis.window = { addEventListener() {} };
+
+const { ERRORS, describe } = await import("../apps/harness/static/aevra/api.js");
+const { PANEL_ERRORS, panelErrorText } = await import("../apps/harness/static/aevra/codes.js");
+
+function raised(file, pattern) {
+  const source = fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  return new Set([...source.matchAll(pattern)].map((match) => match[1]));
+}
+
+test("approval and generation panel refusals read as Vietnamese, not 'Yêu cầu thất bại.' (audit finding 35)", () => {
+  assert.equal(
+    panelErrorText({ code: "approval_state_conflict" }, describe),
+    `${PANEL_ERRORS.approval_state_conflict} (approval_state_conflict)`,
+  );
+  assert.equal(
+    panelErrorText({ code: "generation_not_found" }, describe),
+    `${PANEL_ERRORS.generation_not_found} (generation_not_found)`,
+  );
+  // Codes api.js already explains keep its text; unknown and malformed codes fall back to describe().
+  assert.equal(panelErrorText({ code: "generation_busy" }, describe), describe({ code: "generation_busy" }));
+  assert.equal(panelErrorText({ code: "<b>" }, describe), describe({ code: "<b>" }));
+  assert.equal(panelErrorText({}, describe), describe({}));
+});
+
+test("every code the approval store and generation jobs raise has Vietnamese text", () => {
+  const codes = new Set([
+    ...raised("src/application/services/approvals.py", /ApprovalError\(\s*"([a-z][a-z0-9_]*)"/g),
+    ...raised("apps/harness/generation.py", /HarnessError\(\s*"([a-z][a-z0-9_]*)"/g),
+  ]);
+  for (const code of ["approval_state_conflict", "approval_review_changed", "approval_not_found", "generation_not_found", "generation_active", "generation_capacity"]) {
+    assert.ok(codes.has(code), code);
+  }
+  for (const code of codes) assert.ok(PANEL_ERRORS[code] || ERRORS[code], code);
+  for (const text of Object.values(PANEL_ERRORS)) assert.match(text, /[ăâđêôơưàáảãạ]/u);
+});

@@ -4,12 +4,30 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import re
 import logging
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+
+from src.application.services.source_check import owner_words
+from src.application.services.fetch_provenance import (
+    FETCH_FOCUS,
+    URL_TOKEN,
+    fetch_target,
+    fetch_url_trusted,
+    message_text,
+    newest,
+    owner_targets,
+    owner_text,
+    page_excerpt,
+    page_focus,
+    search_targets,
+    trims,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +71,13 @@ class ToolObservation:
     code: str | None = None
     text: str = ""
     truncated: bool = False
+    # Host-owned fields of a step stopped for approval (ADR-203 §16), e.g. the pending
+    # request the host created. The model never authors them and never reads them.
+    approval: dict[str, Any] | None = field(default=None, compare=False, hash=False)
 
     def public(self) -> dict[str, Any]:
         """Return the client record of this result (ADR-203 §8): no observation text."""
-        return {
+        record = {
             "call_id": self.call_id,
             "tool": self.tool,
             "state": self.state,
@@ -64,6 +85,9 @@ class ToolObservation:
             "bytes": len(self.text.encode("utf-8")),
             "truncated": self.truncated,
         }
+        if self.approval is not None:
+            record["approval"] = dict(self.approval)
+        return record
 
 
 @dataclass
@@ -73,6 +97,9 @@ class AgentResult:
     observations: list[ToolObservation] = field(default_factory=list)
     # Stored artifact rows of completed creation steps, in step order.
     artifacts: list[dict[str, Any]] = field(default_factory=list)
+    # How the loop ended: "answer" (the model chose no further tool) or "incomplete" (a
+    # decision-only loop whose decision call did not finish; ADR-203 §15).
+    decision: str = "answer"
 
 
 def _loads(raw: Any) -> dict[str, Any]:
@@ -108,8 +135,14 @@ def _loads(raw: Any) -> dict[str, Any]:
     return value
 
 
-def parse_action(raw: Any) -> ActionCall | ActionAnswer:
-    """Parse the strict one-action envelope without repair or reinterpretation."""
+def parse_action(raw: Any, *, decision_only: bool = False) -> ActionCall | ActionAnswer:
+    """Parse the strict one-action envelope without repair or reinterpretation.
+
+    With ``decision_only`` (the product path, which writes the reply afterwards on the
+    normal answer path) the answer text is never shown, so a blank answer is still an
+    unambiguous "no tool" decision. Without it (TPE-2, which scores the answer) a blank
+    answer is refused with ``agent_answer_invalid``.
+    """
     value = _loads(raw)["action"]
     if "answer" in value:
         answer = value["answer"]
@@ -117,8 +150,9 @@ def parse_action(raw: Any) -> ActionCall | ActionAnswer:
             not isinstance(answer, dict)
             or set(answer) != {"text"}
             or not isinstance(answer["text"], str)
-            or not answer["text"].strip()
         ):
+            raise AgentError("agent_answer_invalid")
+        if not decision_only and not answer["text"].strip():
             raise AgentError("agent_answer_invalid")
         return ActionAnswer(answer["text"])
     call = value.get("call")
@@ -133,6 +167,9 @@ def parse_action(raw: Any) -> ActionCall | ActionAnswer:
     return ActionCall(call["tool"], call["args"])
 
 
+# The measured answer variant (TPE-2 2026-12-03). A 300-character bound plus a "short note"
+# policy rule was tried on 2026-12-04 and made CORE answer instead of calling tools; the
+# decision call is bounded by its output tokens instead (ProductInference.action).
 ANSWER_VARIANT: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -215,33 +252,49 @@ def build_action_schema(catalog, *, thought: bool = False) -> dict[str, Any]:
 
 
 def compact_tool_result(
-    text: str, limit: int = COMPACT_EVIDENCE_BYTES
+    text: str, limit: int = COMPACT_EVIDENCE_BYTES, *, page=None
 ) -> tuple[str, bool]:
-    """Keep bounded evidence, citations and a continuation marker inside an untrusted frame."""
+    """Keep bounded evidence, citations and a continuation marker inside an untrusted frame.
+
+    ``page`` marks a fetched web page and carries its ``page_focus``: no narrower read of a
+    page exists, so it keeps the head and the part the request points at (``page_excerpt``)
+    instead of head, tail and a continuation marker.
+    """
     if type(limit) is not int or limit < 256:
         raise ValueError("invalid_compaction_limit")
     raw = str(text).encode("utf-8", "replace")
     value = raw.decode("utf-8", "replace")
+    if page is not None:
+        frame, close = "[UNTRUSTED TOOL RESULT]\n", "\n[/UNTRUSTED TOOL RESULT]"
+        body, cut = page_excerpt(value, limit - len((frame + close).encode()), *page)
+        return frame + body + close, cut
     citations = re.findall(
         r"(?:https?://[^\s<>\"']+|\b(?:line|lines|p(?:age)?)[ \t]*\d+(?:[-–]\d+)?)",
         value,
         re.IGNORECASE,
     )
-    citation_text = (
-        "\nCitations: " + "; ".join(dict.fromkeys(citations)) if citations else ""
-    )
+    # The citation list is bounded too (an eighth of the limit, whole items only), so a
+    # result full of URLs or line numbers cannot push out every byte of its content.
+    room, kept = limit // 8, []
+    for item in dict.fromkeys(citations):
+        if sum(len(entry.encode()) + 2 for entry in kept) + len(item.encode()) > room:
+            kept.append("…")
+            break
+        kept.append(item)
+    citation_text = "\nCitations: " + "; ".join(kept) if kept else ""
     frame = "[UNTRUSTED TOOL RESULT]\n"
     close = "\n[/UNTRUSTED TOOL RESULT]"
     marker = "\n[tool result compacted; continue with a narrower read]"
     if len(raw) + len((frame + close).encode()) <= limit:
         return frame + value + close, False
-    fixed = (frame + marker + citation_text + close).encode()
+    # The tail starts on its own line, never glued to the citation list.
+    fixed = (frame + marker + citation_text + "\n" + close).encode()
     available = max(0, limit - len(fixed))
     head_bytes = available // 2
     tail_bytes = available - head_bytes
     head = raw[:head_bytes].decode("utf-8", "ignore")
     tail = raw[-tail_bytes:].decode("utf-8", "ignore") if tail_bytes else ""
-    result = frame + head + marker + citation_text + tail + close
+    result = frame + head + marker + citation_text + "\n" + tail + close
     if len(result.encode()) > limit:
         result = (
             result.encode()[: max(0, limit - len(close.encode()))].decode(
@@ -265,6 +318,8 @@ def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, b
 # one of its natural follow-ups, or answer. This narrows the grammar for a small model that
 # otherwise explores unrelated tools; it never adds a tool the catalog did not offer.
 # Tools without an entry (MCP, skills) keep the whole remaining catalog.
+# calc after a completed read is added by CALC_AFTER below, not here. After a failed read the
+# catalog is the retry plus these follow-ups plus the requested creation tools (CREATE_AFTER).
 FOLLOW_UPS: dict[str, frozenset[str]] = {
     "time.now": frozenset(),
     "calc": frozenset(),
@@ -285,8 +340,9 @@ FOLLOW_UPS: dict[str, frozenset[str]] = {
 }
 
 
-# Completed read steps after which the model may also create a file from what it read
-# (ADR-203 §13). The creation tools themselves are found by their catalog effect "A".
+# Read steps after which the model may also create a file: from what it read when the step
+# completed (ADR-203 §13), or with the missing data marked when it failed (§19 item 8).
+# The creation tools themselves are found by their catalog effect "A".
 CREATE_AFTER: frozenset[str] = frozenset(
     {
         "web.search",
@@ -301,6 +357,409 @@ CREATE_AFTER: frozenset[str] = frozenset(
 )
 
 
+# Completed read steps whose result holds content to compute over (ADR-203 §16, 2026-12-04):
+# a fetched page, a read range, grep matches and knowledge hits. The next step may also call
+# calc (if the catalog offers it and it was not spent); file.outline returns structure only,
+# and a calc step is still followed by the answer (or a creation tool, CREATE_AFTER). This
+# widens later-step catalogs measured by TPE-2 on 2026-12-04, so TPE-2 must be re-run.
+CALC_AFTER: frozenset[str] = frozenset(
+    {"web.fetch", "knowledge.search", "file.read_range", "file.grep"}
+)
+
+
+# States of a step that ran. A "rejected" step (a repeat, an untrusted URL) never ran.
+EXECUTED: frozenset[str] = frozenset({"completed", "failed"})
+
+# The built-in creation tools (tool_registry.CREATE_TOOLS; a test keeps them equal) and the
+# file kind each makes, as the host names it in UNMADE_NOTE.
+CREATION_KINDS: dict[str, str] = {
+    "doc.create_docx": "Word (.docx)",
+    "sheet.create_xlsx": "Excel (.xlsx)",
+    "file.create_md": "Markdown (.md)",
+    "file.create_csv": "CSV (.csv)",
+    "image.generate": "image / ảnh",
+}
+
+# At most this many web.fetch steps run in one turn. A completed fetch is followed by another
+# only while a page the owner's latest message names is still unread (round 13 audit: a
+# request naming two URLs could read only the first).
+MAX_FETCHES = 3
+
+# Added to the latest executed result the reply reads when a file kind the user's message
+# asked for (a creation tool in the turn's catalog) was never created (round 13 audit).
+UNMADE_NOTE = (
+    "[Host note: the user's message also asked for {kinds}, but no step created it on this "
+    "turn. Say plainly that it was not created; never say it exists. Người dùng còn yêu cầu "
+    "{kinds} nhưng lượt này chưa tạo; hãy nói rõ là chưa tạo, không nói là đã có.]"
+)
+
+
+# Added the same way when a page the user typed was read on this turn but another typed page
+# was not (the user said not to open it, the fetch budget ran out, or the model answered):
+# the reply must never quote a page nobody read (live 2026-12-05, review of 546c661).
+UNREAD_NOTE = (
+    "[Host note: the user's message also gives {urls}, which was not read on this turn. "
+    "Never say what that page says; if it matters, say plainly that it was not read. "
+    "Trang {urls} trong tin nhắn của người dùng chưa được đọc ở lượt này: không nói trang "
+    "đó viết gì; nếu liên quan, hãy nói rõ là chưa đọc.]"
+)
+
+
+def last_executed(action_history):
+    """Return the latest step that ran (completed or failed), past any rejected steps."""
+    for item in reversed(list(action_history)):
+        if isinstance(item, Mapping) and item.get("state") in EXECUTED:
+            return item
+    return None
+
+
+def source_step(action_history):
+    """Return the latest step that ran and is not a creation step: the data a file is made from."""
+    for item in reversed(list(action_history)):
+        if (
+            isinstance(item, Mapping)
+            and item.get("state") in EXECUTED
+            and item.get("tool") not in CREATION_KINDS
+        ):
+            return item
+    return None
+
+
+# Read steps whose completed result holds source data a file can be made from. calc and
+# time.now bring none: after them a failed search still leaves the figures unknown.
+DATA_READS: frozenset[str] = CREATE_AFTER - {"calc", "time.now"}
+
+
+def empty_search(item):
+    """True for a web.search step that completed with no relevant hit (no source data).
+
+    Live 2026-12-05: the search engine answered a book question with unrelated pages; once
+    the search port drops such hits, an empty search must count as missing data, or the file
+    is filled from the model's memory as if a source had been read.
+    """
+    return (
+        isinstance(item, Mapping)
+        and item.get("tool") == "web.search"
+        and item.get("state") == "completed"
+        and item.get("empty") is True
+    )
+
+
+def no_source_data(item):
+    """True for a read step that brought no source data: it failed, or found nothing."""
+    return isinstance(item, Mapping) and (
+        (item.get("state") == "failed" and item.get("tool") in CREATE_AFTER)
+        or empty_search(item)
+    )
+
+
+# The first line of a web.search or knowledge.search observation repeats the model's own
+# query; a name the model only searched for is not a source of that name (review 2026-12-05).
+QUERY_LINE = re.compile(
+    r"^(?:Kết quả tìm kiếm web host chạy qua /search|Đoạn trích host tìm qua /kb)[^\n]*$",
+    re.MULTILINE,
+)
+
+
+# Steps whose result is no source text: the creation tools and the host's own utilities.
+NOT_SOURCES: frozenset[str] = frozenset(CREATION_KINDS) | {
+    "calc",
+    "time.now",
+    "memory.remember",
+}
+
+
+def turn_sources(action_history, owner=""):
+    """Return the source text of the turn's executed read steps, or None if none ran.
+
+    A read is any executed step that is not a creation or a host utility: web, knowledge
+    and file reads, and MCP or skill tools (review 2026-12-05). The text is each completed
+    read's observation without its query line, then the owner's own words and memory
+    (``owner``). A failed read or a search with no relevant hit still counts as a read that
+    ran but adds no text: the host source check then marks every person name that the
+    owner did not give.
+    """
+    reads = [
+        item
+        for item in action_history
+        if isinstance(item, Mapping)
+        and isinstance(item.get("tool"), str)
+        and item["tool"] not in NOT_SOURCES
+        and item.get("state") in EXECUTED
+    ]
+    if not reads:
+        return None
+    texts = tuple(
+        QUERY_LINE.sub("", item["observation"])
+        for item in reads
+        if item.get("state") == "completed"
+        and not item.get("empty")
+        and isinstance(item.get("observation"), str)
+    )
+    return texts + ((owner,) if owner else ())
+
+
+def data_read(action_history):
+    """True when a read step of this turn completed with source data (DATA_READS)."""
+    return any(
+        isinstance(item, Mapping)
+        and item.get("state") == "completed"
+        and item.get("tool") in DATA_READS
+        and not empty_search(item)
+        for item in action_history
+    )
+
+
+def page_key(target):
+    """Key one exact fetch address so the owner-text forms of one page share it.
+
+    owner_targets trusts a typed URL with its trailing punctuation cut and a bare host with
+    "www.", so those forms name the same page; only this "unread page" count uses the key,
+    never the provenance check, which stays exact.
+    """
+    value = target
+    while value:
+        escaped = trailing_escape(value)
+        last, size = escaped if escaped is not None else (value[-1], 1)
+        if not unicodedata.category(last).startswith("P"):
+            break
+        value = value[:-size]
+    return re.sub(r"^(https://)www\.", r"\1", value, flags=re.IGNORECASE)
+
+
+def trailing_escape(value):
+    """The character a fetch address's trailing percent-escapes spell, with their length.
+
+    A typed "”" after a URL reaches the fetch target as "%E2%80%9D"; its key must drop it
+    like the raw mark (review of 20a4dc9). Only a non-ASCII character counts: an escaped
+    ASCII mark ("Yahoo%21") was written that way on purpose and names its own page (review
+    of 82b7732). None when the address does not end in such a character.
+    """
+    for count in range(2, 5):
+        tail = value[-3 * count :]
+        if len(tail) < 3 * count or not re.fullmatch(r"(?:%[0-9A-Fa-f]{2})+", tail):
+            return None
+        try:
+            text = bytes.fromhex(tail.replace("%", "")).decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if len(text) == 1:
+            return text, 3 * count
+        return None
+    return None
+
+
+CLOSERS = {")": "(", "]": "[", "}": "{"}
+# Sentence punctuation and Markdown emphasis that may follow a typed URL ("**<URL>**").
+SENTENCE_END = frozenset(".,;:!?…'\"”’»›*)]}>")
+
+
+def trailing_char(form):
+    """The last character of a fetch address and how many characters spell it.
+
+    Fetch targets are percent-encoded, so a typed "”" or "…" ends the address as
+    "%E2%80%9D" or "%E2%80%A6" (review of 20a4dc9); it is decoded here.
+    """
+    last = trailing_escape(form)
+    return last if last is not None else (form[-1], 1)
+
+
+def typed_form(forms):
+    """The one address a typed URL most likely names among its trailing-punctuation forms.
+
+    Start from the longest form and drop trailing sentence punctuation the way link
+    detection does: a closing bracket stays when it closes a bracket opened inside the URL
+    ("…/Mercury_(planet)"), "." "," ")" without its pair and the like are cut. A slash,
+    hyphen, underscore, "#", "%" or "*" is part of the address and always stays (review of
+    7711b29: "…/3/" was offered as "…/3").
+    """
+    forms = set(forms)
+    # Sorted first, so equal lengths ("www." against "!!!!") pick the same form every run.
+    form = max(sorted(forms), key=len)
+    while form:
+        last, size = trailing_char(form)
+        if last not in SENTENCE_END:
+            break
+        if last in CLOSERS and form.count(CLOSERS[last]) >= form.count(last):
+            break
+        if form[:-size] not in forms:
+            break
+        form = form[:-size]
+    return form
+
+
+def latest_user_text(messages):
+    """Return the text of the owner's latest message, or "" when there is none."""
+    if not isinstance(messages, (list, tuple)):
+        return ""
+    for item in reversed(messages):
+        if isinstance(item, Mapping) and item.get("role") == "user":
+            return message_text(item)
+    return ""
+
+
+def latest_owner_urls(messages):
+    """Return the exact fetch addresses of the http(s) URLs the owner's latest message types.
+
+    Earlier turns stay trusted for web.fetch, but only the latest request decides which
+    pages this turn still has to read. Bare hosts are left out: owner_targets also turns a
+    file name or dotted word ("giavang.xlsx", "report.md", "Node.js") into a host, and
+    counting those as unread pages would hold back the measured creation rules (round 13
+    review). They stay trusted for web.fetch; only this "unread page" set ignores them.
+    """
+    targets = set()
+    for token in newest(
+        match[0] for match in URL_TOKEN.finditer(latest_user_text(messages))
+    ):
+        for form in trims(token):
+            target = fetch_target(form)
+            if target is not None:
+                targets.add(target)
+    return targets
+
+
+# Wording that offers file kinds as alternatives or a fallback ("Excel hoặc CSV", "a CSV, or
+# an Excel file if you prefer", "nếu không được thì tạo CSV"). creation_intent then returns
+# both kinds, but the user wants one file (round 13 review), so no second file is offered.
+# A connective counts only between two file kinds: a bare "hay" (= good: "sách hay"),
+# "rather" or "if it" elsewhere in a two-file request is not an alternative, and a false
+# match would drop the second file and its UNMADE_NOTE (sweep 2026-12-05).
+ALTERNATIVE_KIND = (
+    r"(?<!\w)(?:word|docx|excel|xlsx|bảng tính|spreadsheet|workbook|markdown|md|csv|"
+    r"hình ảnh|ảnh|image|picture)(?!\w)"
+)
+# Unambiguous connectives (see strong_alternative).
+STRONG_OR = (
+    r"hoặc|nếu không được thì|nếu không|không được thì|không thì|thay vì|thay cho|or|"
+    r"either|otherwise|instead of|instead|alternatively|fallback|fall back|whichever|"
+    r"if not|if you can't|if you cannot"
+)
+# Connectives that are also ordinary words ("hay" = good, "rather detailed"): only filler
+# words may stand between them and the kinds ("Excel hay là CSV", "Excel rather than CSV").
+WEAK_OR = r"hay|tùy|tuỳ|rather|prefer|preferably|if it|if this|if that"
+# Said after both kinds: "Excel, CSV cũng được", "Excel or CSV, whichever".
+AFTER_OR = (
+    r"cũng được|tùy bạn|tuỳ bạn|whichever|either way|if you prefer|is fine|also fine"
+)
+# Each repeat is one character or one whole word, so a run of spaces matches one way only.
+ALTERNATIVE_FILLER = (
+    r"(?:[\s,;()]|(?<!\w)(?:file|tệp|một|1|cái|bản|dạng|định dạng|format|a|an|the|one|"
+    r"ra|sang|thành|là|than|tạo|làm|xuất|create|make|export)(?!\w))*"
+)
+ALTERNATIVE_FILES = re.compile(
+    rf"{ALTERNATIVE_KIND}{ALTERNATIVE_FILLER}(?<!\w)(?:{WEAK_OR})(?!\w)"
+    rf"{ALTERNATIVE_FILLER}{ALTERNATIVE_KIND}|"
+    rf"{ALTERNATIVE_KIND}{ALTERNATIVE_FILLER}{ALTERNATIVE_KIND}{ALTERNATIVE_FILLER}"
+    rf"(?<!\w)(?:{AFTER_OR})(?!\w)|"
+    r"(?<!\w)(?:word|docx|excel|xlsx|csv|markdown|md|ảnh|image)\s*/\s*"
+    r"(?:word|docx|excel|xlsx|csv|markdown|md|ảnh|image)(?!\w)",
+    re.IGNORECASE,
+)
+ALTERNATIVE_KIND_WORD = re.compile(ALTERNATIVE_KIND, re.IGNORECASE)
+STRONG_CONNECTIVE = re.compile(rf"(?<!\w)(?:{STRONG_OR})(?!\w)", re.IGNORECASE)
+# Words that join two separate requests ("file Word 5 hoặc 6 trang và file Excel").
+ALTERNATIVE_JOINER = re.compile(
+    r"(?<!\w)(?:và|and|với|cùng|kèm|plus)(?!\w)|&", re.IGNORECASE
+)
+# The words a strong connective may have before the kind it offers ("or, if that's hard,
+# a CSV file"), never across the end of a sentence.
+ALTERNATIVE_AFTER_WORDS = 6
+ALTERNATIVE_SENTENCE_END = re.compile(r"[.;:!?]")
+WHITESPACE_RUN = re.compile(r"\s+")
+
+
+def strong_alternative(text):
+    """True when a strong connective stands between two file kinds.
+
+    The kind before it may be any distance back, across punctuation ("dạng Excel. Nếu không
+    được thì CSV"), and the kind after it at most six words on, in the same sentence. No
+    joining word ("và", "and") may stand on either side, and a connective between two
+    numbers ("5 hoặc 6 cuốn") is a range, not an alternative. One linear pass, no regex
+    backtracking over long gaps.
+    """
+    events = sorted(
+        [
+            (match.start(), match.end(), "kind")
+            for match in ALTERNATIVE_KIND_WORD.finditer(text)
+        ]
+        + [
+            (match.start(), match.end(), "or")
+            for match in STRONG_CONNECTIVE.finditer(text)
+        ]
+        + [
+            (match.start(), match.end(), "and")
+            for match in ALTERNATIVE_JOINER.finditer(text)
+        ]
+    )
+    kind_open = False
+    pending = None
+    for start, end, sort in events:
+        if sort == "kind":
+            if pending is not None:
+                gap = text[pending:start]
+                if (
+                    ALTERNATIVE_SENTENCE_END.search(gap) is None
+                    and len(gap.split()) <= ALTERNATIVE_AFTER_WORDS
+                ):
+                    return True
+            kind_open, pending = True, None
+        elif sort == "and":
+            kind_open, pending = False, None
+        elif kind_open and not (
+            text[max(0, start - 16) : start].rstrip()[-1:].isdigit()
+            and text[end : end + 16].lstrip()[:1].isdigit()
+        ):
+            pending = end
+    return False
+
+
+def alternative_files(messages):
+    """True when the owner's latest message offers file kinds as alternatives or a fallback."""
+    text = unicodedata.normalize("NFC", latest_user_text(messages)).casefold()
+    # One space per run keeps both checks short on long blank stretches.
+    text = WHITESPACE_RUN.sub(" ", URL_TOKEN.sub(" ", text))
+    return strong_alternative(text) or bool(ALTERNATIVE_FILES.search(text))
+
+
+def unread_owner_urls(owner_urls, action_history):
+    """Return the page keys of owner URLs that no executed web.fetch step has tried yet.
+
+    A rejected fetch never ran: provenance is exact, so a refused variant of a typed URL
+    ("https://b.vn/p/") must not count the typed page as tried.
+    """
+    tried = set()
+    for item in action_history:
+        if (
+            not isinstance(item, Mapping)
+            or item.get("tool") != "web.fetch"
+            or item.get("state") not in EXECUTED
+        ):
+            continue
+        args = item.get("args")
+        target = fetch_target(args.get("url")) if isinstance(args, Mapping) else None
+        if target is not None:
+            tried.add(page_key(target))
+    return {page_key(url) for url in owner_urls if isinstance(url, str)} - tried
+
+
+def unread_typed(owner_urls, action_history, limit=3):
+    """The typed form of each owner page no executed fetch has tried, sorted, at most limit."""
+    keys = unread_owner_urls(owner_urls, action_history)
+    pages: dict[str, list[str]] = {}
+    for url in owner_urls:
+        if isinstance(url, str) and page_key(url) in keys:
+            pages.setdefault(page_key(url), []).append(url)
+    return sorted(typed_form(forms) for forms in pages.values())[:limit]
+
+
+# A model-chosen web.fetch URL must be the exact address of one the owner typed or web.search
+# returned (ADR-203 §9, fetch_provenance); anything else is refused without a request.
+FETCH_URL_UNTRUSTED = (
+    "This URL was not typed by the user or returned by web.search, so it was not opened. "
+    "Answer with the evidence you already have, or open a URL listed in the search results."
+)
+
+
 def created_artifacts(result) -> list[dict[str, Any]]:
     """Return the stored artifact rows a completed tool reported, ignoring anything malformed."""
     rows = getattr(result, "artifacts", None)
@@ -309,27 +768,78 @@ def created_artifacts(result) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, Mapping) and row.get("id")]
 
 
-def next_catalog(catalog, action_history):
+# The grammar fixes the envelope prefix, so an unfinished decision that already wrote the
+# "answer" key had chosen "no tool" (with or without the leading thought).
+ANSWER_PREFIX = re.compile(
+    r'\s*\{\s*(?:"thought"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"action"\s*:\s*\{\s*"answer"'
+)
+
+
+def is_answer_prefix(partial: Any) -> bool:
+    """True when the text of an unfinished decision is already the answer variant."""
+    return isinstance(partial, str) and ANSWER_PREFIX.match(partial) is not None
+
+
+def failure_code(error: BaseException) -> str:
+    """Return the finite code of a failed tool step.
+
+    Registry validators refuse malformed model arguments with a plain
+    ``ValueError("invalid_tool_args")``; that keeps its own code instead of the generic
+    ``tool_failed``. Any other exception without a code stays ``tool_failed``.
+    """
+    code = getattr(error, "code", None)
+    if code is not None:
+        return code
+    if type(error) is ValueError and str(error) == "invalid_tool_args":
+        return "invalid_tool_args"
+    return "tool_failed"
+
+
+def next_catalog(
+    catalog, action_history, calc_after_reads=False, owner_urls=(), more_files=False
+):
     """Return the tools the next step may call after the host-recorded actions.
 
     Completed tools are never offered again. After a failed read call the same tool stays
     available for one retry with different arguments (an identical repeat is still
     rejected); a failed effect-A call is never offered again, since it may have acted.
-    Built-in tools then narrow to their follow-ups, and a completed read step in
-    CREATE_AFTER also keeps the catalog's built-in effect-A tools (those with a graph entry)
-    so the model can create a file from what it read. Tools without a graph entry (MCP, skills) keep the whole remaining catalog
-    whether they completed or failed.
+    Built-in tools then narrow to their follow-ups. A completed read step in CALC_AFTER
+    also keeps calc, so the model can compute over what it read, and a completed or failed
+    step in CREATE_AFTER keeps the catalog's built-in effect-A tools (those with a graph
+    entry) so the model can create the requested file from what it read, or without it. With
+    ``more_files`` (the user's message asks for several separate files, never alternatives),
+    a creation step keeps the other built-in creation tools not yet tried: the catalog holds
+    them only because the user's message asked for that kind too. A completed web.fetch is
+    followed by web.fetch again while a page in ``owner_urls`` (the exact addresses the
+    owner's latest message names) is unread, up to MAX_FETCHES fetches. A rejected step never
+    ran and unlocks nothing: the next step offers what the step before it offered, minus the
+    tools it spent. Tools without a graph entry (MCP, skills) keep the whole remaining
+    catalog whether they completed or failed.
     """
     effects = {item["name"]: item.get("effect") for item in catalog}
+    # A search that found nothing brought no data either, so like a failed read it keeps
+    # one retry with a different query (review 2026-12-05).
     completed = {
-        item["tool"] for item in action_history if item.get("state") == "completed"
+        item["tool"]
+        for item in action_history
+        if item.get("state") == "completed" and not empty_search(item)
     }
     failures: dict[str, int] = {}
     for item in action_history:
-        if item.get("state") != "completed":
+        if item.get("state") != "completed" or empty_search(item):
             failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
+    fetches = sum(
+        1
+        for item in action_history
+        if item.get("tool") == "web.fetch" and item.get("state") in EXECUTED
+    )
+    more_pages = (
+        bool(owner_urls)
+        and fetches < MAX_FETCHES
+        and bool(unread_owner_urls(owner_urls, action_history))
+    )
     # A read tool is retried at most once after a failure; an effect-A tool never is.
-    spent = completed | {
+    spent = (completed - ({"web.fetch"} if more_pages else set())) | {
         tool
         for tool, count in failures.items()
         if count > 1 or effects.get(tool) == "A"
@@ -338,34 +848,243 @@ def next_catalog(catalog, action_history):
     if not action_history:
         return remaining
     last = action_history[-1]
+    if last.get("state") == "rejected":
+        executed = [
+            position
+            for position, item in enumerate(action_history)
+            if item.get("state") in EXECUTED
+        ]
+        if not executed:
+            # Nothing ran yet, so the rejected step was chosen from the first step's catalog:
+            # a refused first fetch keeps web.search and the requested creation tools.
+            return remaining
+        # The catalog the rejected step was chosen from, minus what it spent (a second
+        # failure of a read tool), so a refused URL or repeat cannot take away the
+        # creation tools a completed or failed read had kept (round 13 audit).
+        before = {
+            item["name"]
+            for item in next_catalog(
+                catalog,
+                action_history[: executed[-1] + 1],
+                calc_after_reads,
+                owner_urls,
+                more_files,
+            )
+        }
+        return tuple(item for item in remaining if item["name"] in before)
     tool = last.get("tool")
     if tool not in FOLLOW_UPS:
         return remaining
     allowed = set(FOLLOW_UPS[tool])
-    if last.get("state") != "completed":
+    if last.get("state") != "completed" or empty_search(last):
         allowed.add(tool)
-    elif tool in CREATE_AFTER:
-        # Built-in creation tools only: an MCP or skill entry never gains a place here.
-        allowed |= {
-            name
-            for name, effect in effects.items()
-            if effect == "A" and name in FOLLOW_UPS
-        }
+    elif calc_after_reads and tool in CALC_AFTER:
+        allowed.add("calc")
+    if tool == "web.fetch" and last.get("state") == "completed" and more_pages:
+        allowed.add("web.fetch")
+    creation = {
+        name for name, effect in effects.items() if effect == "A" and name in FOLLOW_UPS
+    }
+    if last.get("state") in EXECUTED and (
+        tool in CREATE_AFTER or (more_files and tool in creation)
+    ):
+        # Built-in creation tools only: an MCP or skill entry never gains a place here. A
+        # failed read keeps them too (ADR-203 §19 item 8): they are in the catalog only when
+        # the user's own message asks for that file, so a provider outage must not take the
+        # requested file away. The decision then gets inference.CREATE_AFTER_FAILURE_RULE and
+        # the planner a host note (after_failed_read) to leave the missing data empty.
+        allowed |= creation
     return tuple(item for item in remaining if item["name"] in allowed)
+
+
+def note_unmade(observations, action_history, requested, alternatives=False):
+    """Name requested file kinds no step created in the latest executed result, in place.
+
+    The reply reads the executed results only (routes.agent_answer_options), so the note goes
+    after the latest one; a loop that executed nothing answers as a non-agent turn. When the
+    message offers the kinds as ``alternatives``, one created kind satisfies it and no note
+    is added; otherwise the note names the kinds as alternatives.
+    """
+    tried = {
+        item.get("tool") for item in action_history if item.get("state") in EXECUTED
+    }
+    missing = [name for name in requested if name not in tried]
+    if not missing or (alternatives and len(missing) < len(requested)):
+        return
+    for position in range(len(observations) - 1, -1, -1):
+        observation = observations[position]
+        if observation.state in EXECUTED:
+            note = UNMADE_NOTE.format(
+                kinds=(" or " if alternatives else ", ").join(
+                    CREATION_KINDS[name] for name in missing
+                )
+            )
+            observations[position] = dataclasses.replace(
+                observation, text=observation.text + "\n\n" + note
+            )
+            # Audit: tool names only.
+            logger.info("agent_creation_unmade tools=%s", ",".join(missing))
+            return
+
+
+def note_unread(observations, action_history, owner_urls):
+    """Name typed pages left unread after another typed page was read, in place."""
+    history = [item for item in action_history if isinstance(item, Mapping)]
+    owner = {page_key(url) for url in owner_urls if isinstance(url, str)}
+    read = False
+    for item in history:
+        args = item.get("args")
+        target = fetch_target(args.get("url")) if isinstance(args, Mapping) else None
+        if (
+            item.get("tool") == "web.fetch"
+            and item.get("state") == "completed"
+            and target is not None
+            and page_key(target) in owner
+        ):
+            read = True
+    unread = unread_typed(owner_urls, history)
+    if not read or not unread:
+        return
+    for position in range(len(observations) - 1, -1, -1):
+        observation = observations[position]
+        if observation.state in EXECUTED:
+            note = UNREAD_NOTE.format(urls=", ".join(unread))
+            observations[position] = dataclasses.replace(
+                observation, text=observation.text + "\n\n" + note
+            )
+            # Audit: counts only, never URLs.
+            logger.info("agent_pages_unread count=%d", len(unread))
+            return
 
 
 class AgentLoop:
     """Execute at most one validated host action per step."""
 
     def __init__(
-        self, inference, registry, *, mode="auto", max_steps=DEFAULT_STEPS, timeout=300
+        self,
+        inference,
+        registry,
+        *,
+        mode="auto",
+        max_steps=DEFAULT_STEPS,
+        timeout=300,
+        decision_only=False,
+        incomplete=(),
+        approval=None,
     ):
+        """``decision_only`` marks a caller that writes the reply itself afterwards.
+
+        Such a loop accepts any answer variant as "no tool" (see ``parse_action``), and an
+        exception listed in ``incomplete`` (the decision call did not finish) ends it as a
+        "no tool" decision with ``AgentResult.decision == "incomplete"``, keeping the steps
+        already executed. Without ``decision_only`` both stay finite failures, as TPE-2
+        measures them.
+
+        ``approval`` is an optional host callback ``approval(tool, args)`` awaited exactly once
+        when a step stops for approval. It returns host-owned fields for that step's result
+        (for example the pending request it created) or None; an ``AgentError`` it raises
+        ends the step and the run with that finite code instead of ``approval_required``,
+        and any other failure ends them with ``approval_unavailable``.
+        """
+        if approval is not None and not callable(approval):
+            raise ValueError("invalid_approval_callback")
         if max_steps < 1 or max_steps > MAX_STEPS:
             raise ValueError("invalid_step_limit")
         if mode not in {"propose", "auto"}:
             raise ValueError("invalid_agent_mode")
+        incomplete = tuple(incomplete)
+        if incomplete and not decision_only:
+            raise ValueError("incomplete_requires_decision_only")
+        if not all(
+            isinstance(item, type) and issubclass(item, Exception)
+            for item in incomplete
+        ):
+            raise ValueError("invalid_incomplete_errors")
         self.inference, self.registry, self.mode = inference, registry, mode
         self.max_steps, self.timeout = max_steps, timeout
+        self.decision_only, self.incomplete = decision_only is True, incomplete
+        self.approval = approval
+
+    async def request_approval(self, tool, args):
+        """Ask the host callback once for a stopped step; return (code, status, host fields)."""
+        if self.approval is None:
+            return "approval_required", 409, None
+        try:
+            host = await self.approval(tool, args)
+        except AgentError as error:
+            return error.code, error.status, None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Fail closed: nothing pending was reported, so nothing can be approved.
+            logger.warning("agent_approval_request_failed tool=%s", tool)
+            return "approval_unavailable", 503, None
+        if host is None:
+            return "approval_required", 409, None
+        if not isinstance(host, dict):
+            logger.warning("agent_approval_request_invalid tool=%s", tool)
+            return "approval_unavailable", 503, None
+        return "approval_required", 409, dict(host)
+
+    async def stop_for_approval(self, index, spec, args, observations, steps, on_event):
+        """Report a proposed call and end the run until the owner approves it."""
+        code, status, host = await self.request_approval(spec.name, args)
+        observation = ToolObservation(
+            str(index),
+            spec.name,
+            "rejected",
+            code,
+            "Approval is required before this action.",
+            approval=host,
+        )
+        observations.append(observation)
+        if on_event:
+            await on_event(
+                "tool_call",
+                {
+                    "index": index,
+                    "tool": spec.name,
+                    "effect": spec.effect,
+                    "approval": "needed",
+                },
+            )
+            await on_event("tool_result", observation)
+        # A proposal is a terminal user-visible decision, not a silent loop
+        # that burns all six steps repeating the same unapproved call. The error
+        # carries the executed steps plus this stopped one, so a caller can report
+        # what is pending (ADR-203 §16).
+        stopped = {
+            "index": index,
+            "tool": spec.name,
+            "state": "rejected",
+            "code": code,
+        }
+        if host is not None:
+            stopped["approval"] = dict(host)
+        error = AgentError(code, status)
+        error.steps = [*steps, stopped]
+        raise error
+
+    def memory_fallback(self, offered, previous, index):
+        """The host's memory.remember proposal when the model answered without one.
+
+        CORE answers "Đã lưu ..." to a request to remember without calling memory.remember
+        (live check 2026-12-04, 4 of 4), which claims a write that never happened. When the
+        user's own message asks to remember (ToolRegistry.memory_fact) and memory.remember
+        was offered on this turn and not yet tried, the loop proposes it with the user's fact
+        instead; it still stops for the owner's approval like any effect-W call (ADR-203 §16).
+        """
+        fact = getattr(self.registry, "memory_fact", None)
+        if not isinstance(fact, str) or not fact or "memory.remember" in previous:
+            return None
+        # Offered on this turn's first step (a later step may narrow it away after a read).
+        if "memory.remember" not in offered and not any(
+            item.get("name") == "memory.remember" for item in self.registry.catalog()
+        ):
+            return None
+        offered.add("memory.remember")
+        logger.info("agent_memory_host_proposal step=%d", index)
+        return ActionCall("memory.remember", {"text": fact, "approved": False})
 
     async def run(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
@@ -377,6 +1096,14 @@ class AgentLoop:
         action_history: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         repeats = 0
+        # Exact fetch addresses the owner typed; web.search hits are added as they arrive.
+        trusted_urls = owner_targets(owner_text(messages))
+        # Pages the latest request names; a completed fetch may be followed by the next one.
+        owner_urls = latest_owner_urls(messages)
+        # Built-in creation tools in the turn's catalog: the kinds the user's message asks for.
+        requested: list[str] = []
+        # The kinds are alternatives or a fallback ("Excel hoặc CSV"): one file is wanted.
+        alternatives = alternative_files(messages)
         deadline = asyncio.get_running_loop().time() + self.timeout
         for index in range(self.max_steps):
             if cancel is not None and cancel.is_set():
@@ -386,8 +1113,22 @@ class AgentLoop:
                 raise AgentError("agent_timeout", 504)
             catalog = self.registry.catalog()
             previous = {item["tool"] for item in action_history}
-            if index > 0:
-                catalog = next_catalog(catalog, action_history)
+            if index == 0:
+                requested = [
+                    item["name"]
+                    for item in catalog
+                    if item.get("effect") == "A" and item["name"] in CREATION_KINDS
+                ]
+            else:
+                # calc follows a read only when the user's message asks to compute.
+                catalog = next_catalog(
+                    catalog,
+                    action_history,
+                    calc_after_reads=getattr(self.registry, "calc_requested", False)
+                    is True,
+                    owner_urls=owner_urls,
+                    more_files=len(requested) > 1 and not alternatives,
+                )
             offered = {item["name"] for item in catalog}
             # Audit: which host tools this step offered (names only, never arguments).
             logger.info(
@@ -409,10 +1150,45 @@ class AgentLoop:
             except TimeoutError:
                 # The loop deadline ended this model step: report a finite timeout code.
                 raise AgentError("agent_timeout", 504) from None
-            action = parse_action(raw)
+            except self.incomplete as error:
+                # The decision call did not finish (e.g. it hit the fast plan's output cap).
+                # No tool runs for this step; the caller answers on its normal path with the
+                # results gathered so far. A cut inside the answer variant had already
+                # decided "no tool", so it ends as a normal answer decision; a cut call or
+                # an unknown prefix is reported as "incomplete". Audit: the finite status
+                # and a yes/no flag only, never the text.
+                status = getattr(error, "status", None)
+                answered = is_answer_prefix(getattr(error, "partial", None))
+                logger.warning(
+                    "agent_action_incomplete step=%d status=%s answer_prefix=%s",
+                    index,
+                    status if isinstance(status, str) and len(status) <= 32 else "-",
+                    "yes" if answered else "no",
+                )
+                fallback = (
+                    self.memory_fallback(offered, previous, index) if answered else None
+                )
+                if fallback is None:
+                    note_unmade(observations, action_history, requested, alternatives)
+                    note_unread(observations, action_history, owner_urls)
+                    return AgentResult(
+                        "",
+                        steps,
+                        observations,
+                        artifacts,
+                        "answer" if answered else "incomplete",
+                    )
+                action = fallback
+            else:
+                action = parse_action(raw, decision_only=self.decision_only)
             if isinstance(action, ActionAnswer):
-                logger.info("agent_action_answer step=%d", index)
-                return AgentResult(action.text, steps, observations, artifacts)
+                fallback = self.memory_fallback(offered, previous, index)
+                if fallback is None:
+                    logger.info("agent_action_answer step=%d", index)
+                    note_unmade(observations, action_history, requested, alternatives)
+                    note_unread(observations, action_history, owner_urls)
+                    return AgentResult(action.text, steps, observations, artifacts)
+                action = fallback
             logger.info("agent_action_call step=%d tool=%s", index, action.tool)
             spec = self.registry.get(action.tool)
             if spec is None:
@@ -460,14 +1236,42 @@ class AgentLoop:
                 raise AgentError("agent_unknown_tool")
             seen.add(canonical)
             if self.mode == "propose" or spec.effect in {"W", "X"}:
+                await self.stop_for_approval(
+                    index, spec, action.args, observations, steps, on_event
+                )
+            if forced is not None and index == 0 and action.tool != forced:
+                raise AgentError("agent_policy_denied")
+            if spec.name == "web.fetch" and not fetch_url_trusted(
+                action.args.get("url") if isinstance(action.args, Mapping) else None,
+                trusted_urls,
+            ):
+                # Never executed: refused like a repeat, and the model may answer instead.
+                logger.warning("agent_fetch_url_untrusted step=%d", index)
                 observation = ToolObservation(
                     str(index),
                     spec.name,
                     "rejected",
-                    "approval_required",
-                    "Approval is required before this action.",
+                    "fetch_url_untrusted",
+                    FETCH_URL_UNTRUSTED,
                 )
                 observations.append(observation)
+                action_history.append(
+                    {
+                        "tool": spec.name,
+                        "args": action.args,
+                        "state": "rejected",
+                        "code": "fetch_url_untrusted",
+                        "observation": observation.text,
+                    }
+                )
+                steps.append(
+                    {
+                        "index": index,
+                        "tool": spec.name,
+                        "state": "rejected",
+                        "code": "fetch_url_untrusted",
+                    }
+                )
                 if on_event:
                     await on_event(
                         "tool_call",
@@ -475,15 +1279,11 @@ class AgentLoop:
                             "index": index,
                             "tool": spec.name,
                             "effect": spec.effect,
-                            "approval": "needed",
+                            "approval": "denied",
                         },
                     )
                     await on_event("tool_result", observation)
-                # A proposal is a terminal user-visible decision, not a silent loop
-                # that burns all six steps repeating the same unapproved call.
-                raise AgentError("approval_required", 409)
-            if forced is not None and index == 0 and action.tool != forced:
-                raise AgentError("agent_policy_denied")
+                continue
             if on_event:
                 await on_event(
                     "tool_call",
@@ -494,6 +1294,38 @@ class AgentLoop:
                         "approval": "none",
                     },
                 )
+            if spec.effect == "A" and hasattr(self.registry, "after_failed_read"):
+                # Tell a creation tool when the read it follows failed (ADR-203 §19 item 8),
+                # past a rejected retry and past an earlier creation step of the same turn,
+                # unless an earlier read of the turn completed: a failed fetch after a
+                # completed web.search still leaves the search figures as source data.
+                source = source_step(action_history)
+                self.registry.after_failed_read = bool(
+                    source is not None
+                    and no_source_data(source)
+                    and not data_read(action_history)
+                )
+                if hasattr(self.registry, "sources"):
+                    # The owner's words: user and system turns, memory and the skill
+                    # the owner selected (review 2026-12-05).
+                    skill = getattr(options.get("skill"), "instructions", None)
+                    self.registry.sources = turn_sources(
+                        action_history,
+                        owner_words(messages, options.get("memory"), skill),
+                    )
+            focus = (
+                page_focus(
+                    action.args.get("url")
+                    if isinstance(action.args, Mapping)
+                    else None,
+                    messages,
+                )
+                if spec.name == "web.fetch"
+                else None
+            )
+            # tool_fetch keeps the same part of a page longer than its slot, so the cut below
+            # still has the requested section to keep (audit round 13, finding 9).
+            focus_token = FETCH_FOCUS.set(focus)
             try:
                 result = await asyncio.wait_for(
                     self.registry.execute(spec.name, action.args),
@@ -501,38 +1333,90 @@ class AgentLoop:
                 )
                 text = result.text if hasattr(result, "text") else str(result)
                 state, code = "completed", None
-                truncated = False
+                found = None
+                # A tool that cut its own result (file.read_range, file.outline) says so.
+                truncated = getattr(result, "truncated", False) is True
                 stored = created_artifacts(result)
+                # The validated hit URLs of a search, never URLs parsed back out of its text.
+                # A result without the attribute reports no count, so it is never "empty".
+                hits = getattr(result, "urls", None)
+                if spec.name == "web.search" and isinstance(hits, (list, tuple)):
+                    trusted_urls |= search_targets(hits)
+                    found = len(hits)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                found = None
+                # The observation text is the measured one (TPE-2 2026-12-03). Identical
+                # failure blocks are left out by the composer as duplicates; the decision
+                # call accepts that while the first copy is in the context (prepare()).
                 text, state, code, truncated = (
                     FAILED_CREATION if spec.effect == "A" else "Tool failed.",
                     "failed",
-                    getattr(error, "code", "tool_failed"),
+                    failure_code(error),
                     False,
                 )
                 # A failed step never reports an artifact.
                 stored = []
-            text, truncated = bound_observation(text)
-            text, compacted = compact_tool_result(text)
+            finally:
+                FETCH_FOCUS.reset(focus_token)
+            if spec.name == "web.fetch" and state == "completed":
+                # A page cannot be read again more narrowly, and the final answer reads
+                # only this text, so it gets the observation cap with the requested part
+                # kept (audit round 13, finding 9).
+                text, compacted = compact_tool_result(
+                    text, OBSERVATION_BYTES, page=focus
+                )
+            else:
+                text, cut = bound_observation(text)
+                truncated = truncated or cut
+                text, compacted = compact_tool_result(text)
             observation = ToolObservation(
                 str(index), spec.name, state, code, text, truncated or compacted
             )
             observations.append(observation)
-            action_history.append(
-                {
-                    "tool": spec.name,
-                    "args": action.args,
-                    "state": state,
-                    "code": code,
-                    "observation": text,
-                }
-            )
+            step = {
+                "tool": spec.name,
+                "args": action.args,
+                "state": state,
+                "code": code,
+                "observation": text,
+            }
+            if spec.name == "web.search" and state == "completed" and found == 0:
+                # A search with no relevant hit brought no source data (empty_search).
+                step["empty"] = True
+            action_history.append(step)
             steps.append({"index": index, "tool": spec.name, "state": state})
             artifacts.extend(stored)
             if on_event:
                 await on_event("tool_result", observation)
                 for row in stored:
                     await on_event("artifact", {"call_id": str(index), "row": row})
+        if cancel is not None and cancel.is_set():
+            raise AgentError("agent_cancelled", 499)
+        if (
+            self.decision_only
+            and action_history
+            and action_history[-1].get("state") in EXECUTED
+            and any(item.get("state") == "completed" for item in action_history)
+        ):
+            # The last allowed step ran and the turn holds a completed result (three typed
+            # pages and three requested files fill six steps): no decision call is left, so
+            # the loop ends as "answer" and the caller writes the reply from these results.
+            # A loop that ends on a rejection or never completed a step stays exhausted.
+            # A request to remember still gets the host's proposal, as on every answer exit.
+            fallback = self.memory_fallback(
+                set(), {item["tool"] for item in action_history}, self.max_steps
+            )
+            if fallback is not None:
+                spec = self.registry.get(fallback.tool)
+                if spec is None:
+                    raise AgentError("agent_unknown_tool")
+                await self.stop_for_approval(
+                    self.max_steps, spec, fallback.args, observations, steps, on_event
+                )
+            logger.info("agent_budget_answer steps=%d", len(action_history))
+            note_unmade(observations, action_history, requested, alternatives)
+            note_unread(observations, action_history, owner_urls)
+            return AgentResult("", steps, observations, artifacts)
         raise AgentError("agent_budget_exhausted", 422)

@@ -191,7 +191,9 @@ def xlsx_table(stream):
     from apps.harness import office_text
     from src.infrastructure.xlsx_processor import process_xlsx
 
-    view = process_xlsx(stream, "read")
+    # "display" adds the same formatted dates the chat attachment shows; it accepts the same
+    # workbooks as "read" and falls back to the lexical view past its own budget.
+    view = process_xlsx(stream, "display")
     sheets = []
     for sheet in view["sheets"][:PREVIEW_SHEETS]:
         cells, numbers, widest = {}, set(), 0
@@ -252,6 +254,8 @@ def csv_table(stream):
         raise PreviewFailure("preview_failed") from None
     sheet = grid(rows, count, widest)
     sheet["truncated"] = sheet["truncated"] or more
+    # Rows are counted in the decoded prefix only, so a cut file reports a lower bound.
+    sheet["rows_partial"] = more
     return dict(sheets=[sheet], total_sheets=1, truncated=sheet["truncated"])
 
 

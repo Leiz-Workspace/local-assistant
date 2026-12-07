@@ -161,7 +161,8 @@ def test_tools_without_readiness_or_raising_fail_closed():
 
 
 def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools():
-    """file.search, memory.remember and skill.load never enter through the creation tools."""
+    """file.search and memory.remember never enter through the creation tools; a selected
+    skill adds only skill.load beyond the eight measured reads (ADR-203 §16)."""
     installed = SimpleNamespace(manifest=SimpleNamespace(identifier="sheet-helper"))
     for creation in (CreationFlags(), ALL_ON):
         registry = full_registry(
@@ -172,9 +173,14 @@ def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools(
         )
         names = [item["name"] for item in registry.catalog()]
         assert names[:MAX_ITEMS] == READ_TOOLS
-        assert not {"file.search", "memory.remember", "skill.load"} & set(names)
+        assert names[MAX_ITEMS] == "skill.load"
+        assert not {"file.search", "memory.remember"} & set(names)
         created = [name for name in names if name in CREATE_TOOLS]
         assert created == (list(CREATE_TOOLS) if creation == ALL_ON else [])
+        # Without a selected skill the read catalog is exactly the measured eight.
+        plain = full_registry(ReadyTools(CREATE_TOOLS.values()), creation=creation)
+        plain_names = [item["name"] for item in plain.catalog()]
+        assert [name for name in plain_names if name not in CREATE_TOOLS] == READ_TOOLS
     assert (MAX_ITEMS, MAX_CREATE_ITEMS) == (8, 5)
     # An explicit larger read limit still cuts reads in catalog order; creation stays last.
     wide = full_registry(
@@ -344,10 +350,13 @@ def test_creation_schemas_and_grammar():
             "type": "object",
             "additionalProperties": False,
             "required": [key],
-            "properties": {key: {"type": "string", "minLength": 1, "maxLength": limit}},
+            # One past the host limit: the host refuses a request the grammar cut.
+            "properties": {
+                key: {"type": "string", "minLength": 1, "maxLength": limit + 1}
+            },
         }
-        assert conforms(schema, call(name, {key: "x" * limit}))
-        assert not conforms(schema, call(name, {key: "x" * (limit + 1)}))
+        assert conforms(schema, call(name, {key: "x" * (limit + 1)}))
+        assert not conforms(schema, call(name, {key: "x" * (limit + 2)}))
         assert not conforms(schema, call(name, {key: ""}))
         assert not conforms(schema, call(name, {}))
         other = "request" if key == "prompt" else "prompt"
@@ -462,13 +471,28 @@ def names(catalog):
 
 
 def test_every_creation_tool_answers_next_and_is_never_retried():
-    """A completed or failed creation step leaves only the answer; nothing is retried."""
+    """A creation step leaves only the answer, or the other requested kinds; no retry.
+
+    Round 13 audit: with "a Word report and an Excel file" requested, the Excel tool was
+    never offered after the Word step. The catalog holds a creation tool only when the
+    user's message asks for that kind, so the other kinds stay when the message asks for
+    separate files (more_files); the one that ran never does. Round 13 review: without
+    more_files (one kind, or kinds offered as alternatives) only the answer follows.
+    """
     for name in CREATE_TOOLS:
         assert FOLLOW_UPS[name] == frozenset()
     catalog = entries()
+    reads = [item for item in catalog if item["effect"] == "R"]
     for name in CREATE_TOOLS:
-        assert next_catalog(catalog, [{"tool": name, "state": "completed"}]) == ()
-        assert next_catalog(catalog, [{"tool": name, "state": "failed"}]) == ()
+        alone = reads + [{"name": name, "effect": "A"}]
+        assert next_catalog(alone, [{"tool": name, "state": "completed"}]) == ()
+        assert next_catalog(alone, [{"tool": name, "state": "failed"}]) == ()
+        others = [other for other in CREATE_TOOLS if other != name]
+        for state in ("completed", "failed"):
+            history = [{"tool": name, "state": state}]
+            assert next_catalog(catalog, history) == ()
+            offered = names(next_catalog(catalog, history, more_files=True))
+            assert offered == others
         # A failed creation step stays spent after later steps too.
         later = next_catalog(
             catalog,
@@ -478,13 +502,10 @@ def test_every_creation_tool_answers_next_and_is_never_retried():
             ],
         )
         assert name not in names(later)
-    # A failed read tool keeps its one retry.
+    # A failed read tool keeps its one retry, and the requested creation tools stay.
     assert names(
         next_catalog(catalog, [{"tool": "web.search", "state": "failed"}])
-    ) == [
-        "web.search",
-        "web.fetch",
-    ]
+    ) == ["web.search", "web.fetch", *CREATE_TOOLS]
 
 
 @pytest.mark.parametrize("tool", sorted(CREATE_AFTER))
@@ -499,9 +520,20 @@ def test_a_completed_read_step_may_be_followed_by_creation(tool):
     assert names(next_catalog(reads_only, [{"tool": tool, "state": "completed"}])) == (
         follow
     )
-    # A failed read step offers its retry and follow-ups, never creation.
+    # A failed read step offers its retry, its follow-ups and the requested creation tools:
+    # a search outage once left only a text template for "Làm bảng tính Excel ..." (§19).
     failed = names(next_catalog(catalog, [{"tool": tool, "state": "failed"}]))
-    assert not set(failed) & set(CREATE_TOOLS)
+    retry = [name for name in READ_TOOLS if name in FOLLOW_UPS[tool] | {tool}]
+    assert failed == retry + list(CREATE_TOOLS)
+    # calc after a read stays gated on a completed read.
+    if tool != "calc":
+        assert "calc" not in names(
+            next_catalog(
+                catalog + [{"name": "calc", "effect": "R"}],
+                [{"tool": tool, "state": "failed"}],
+                calc_after_reads=True,
+            )
+        )
 
 
 def test_creation_after_read_is_not_widened_for_other_tools():
@@ -572,7 +604,11 @@ async def test_loop_searches_then_creates_a_document_in_one_turn():
     )
     assert executed == ["web.search", "doc.create_docx"]
     assert inference.catalogs[1] == ["web.fetch"] + list(CREATE_TOOLS)
-    assert inference.catalogs[2] == []
+    # This registry is not narrowed by request, so the other kinds stay offered after the
+    # Word step (round 13 audit); production offers only the kinds the message asks for.
+    assert inference.catalogs[2] == [
+        name for name in CREATE_TOOLS if name != "doc.create_docx"
+    ]
     assert [row["name"] for row in result.artifacts] == ["docx.out"]
     assert tools.calls[0][1].argument.startswith("Báo cáo giá vàng")
 
@@ -639,7 +675,10 @@ async def test_loop_reports_artifacts_of_completed_steps_only():
     )
     assert [kind for kind, _ in events] == ["tool_call", "tool_result"]
     assert events[1][1].state == "failed" and events[1][1].code == "create_timeout"
-    assert FAILED_CREATION in events[1][1].text
+    # The measured failed-creation text only (TPE-2 2026-12-03); the code stays in .code.
+    assert events[1][1].text == (
+        f"[UNTRUSTED TOOL RESULT]\n{FAILED_CREATION}\n[/UNTRUSTED TOOL RESULT]"
+    )
     assert result.artifacts == []
     assert result.steps[0]["state"] == "failed"
 
@@ -854,10 +893,20 @@ def test_chat_json_reports_an_agent_created_document(
         )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["result"]["choices"][0]["message"]["content"] == "Đã tạo tệp."
+    # The final answer comes from the normal answer path (ADR-203 §14), with the user's
+    # preset, the creation result first as required evidence, then the attachment (§15).
+    assert body["result"]["choices"][0]["message"]["content"] == "fixture answer"
     assert body["agent_steps"] == [
         {"index": 0, "tool": "doc.create_docx", "state": "completed"}
     ]
+    assert body["context"]["agent_steps"] == body["agent_steps"]
+    (final_messages, final_options), *_ = inference.calls
+    assert final_messages[-1] == {"role": "user", "content": request}
+    assert final_options["preset"] == "balanced"
+    result, attached = final_options["evidence"]
+    assert attached == "Attached file: ghi-chu.txt\n\nGhi chú tuần.".encode()
+    assert result.startswith(b"Tool result: doc.create_docx (completed;")
+    assert final_options["required_evidence"] == (0,)
     assert [row["id"] for row in body["artifacts"]] == [owned[0]["id"]]
     assert body["artifacts"][0]["tool"] == "doc.create_docx"
     assert "doc.create_docx" in inference.catalogs[0]
@@ -1051,6 +1100,58 @@ def test_route_catalog_follows_the_opt_in_flags(
         "file.grep",
         "memory.remember",
     ]
+
+
+OFFER_EXCEL = "Đây là bảng chi phí. Bạn có muốn mình xuất ra file Excel không?"
+
+
+@pytest.mark.parametrize(
+    "turns, expected",
+    [
+        # The offer is the assistant turn right before the agreeing reply.
+        (
+            [
+                {"role": "user", "content": "Lập giúp tôi bảng chi phí tháng này"},
+                {"role": "assistant", "content": OFFER_EXCEL},
+                {"role": "user", "content": "Có, làm đi"},
+            ],
+            ["sheet.create_xlsx"],
+        ),
+        # Without an offer right before it, the same reply asks for nothing.
+        ([{"role": "user", "content": "Có, làm đi"}], []),
+        (
+            [
+                {"role": "assistant", "content": OFFER_EXCEL},
+                {"role": "user", "content": "Khoan đã"},
+                {"role": "user", "content": "Có, làm đi"},
+            ],
+            [],
+        ),
+    ],
+)
+def test_route_passes_the_previous_offer_to_creation_intent(
+    auth_settings, tmp_path, monkeypatch, fake_docx, turns, expected
+):
+    """Round 2 (ux): 'Có, làm đi' after an Excel offer must put sheet.create_xlsx in the catalog."""
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("Được.")], backend=FakeBackend()
+    )
+    with client:
+        response = client.post(
+            PREFIX + "/chat", headers=bearer(auth_settings), json={"messages": turns}
+        )
+    assert response.status_code == 200, response.text
+    (catalog,) = inference.catalogs
+    assert [name for name in catalog if name in CREATE_TOOLS] == expected
+
+
+def test_previous_offer_is_only_the_turn_right_before_the_user():
+    offer = {"role": "assistant", "content": OFFER_EXCEL}
+    user = {"role": "user", "content": "Có"}
+    assert harness_routes.previous_offer([offer, user]) == OFFER_EXCEL
+    assert harness_routes.previous_offer([user]) is None
+    assert harness_routes.previous_offer([offer, user, user]) is None
+    assert harness_routes.previous_offer([user, offer]) is None
 
 
 def test_chat_bounds_an_agent_turn_by_the_loop_budget(

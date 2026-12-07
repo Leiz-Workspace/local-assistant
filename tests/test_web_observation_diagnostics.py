@@ -26,10 +26,10 @@ def body():
         query="Public goal",
         results=[
             dict(
-                engine="brave",
-                engines=["brave"],
+                engine="yandex",
+                engines=["yandex"],
                 title="PRIVATE-TITLE-CANARY",
-                content="PRIVATE-SNIPPET-CANARY",
+                content="PRIVATE-SNIPPET-CANARY about the public goal",
                 url="https://example.org/source",
             )
         ],
@@ -76,7 +76,7 @@ async def test_diagnostic_reason_does_not_change_original_whole_response_accepta
         v = []
     elif mutation == "upstream":
         v.update(
-            results=[], unresponsive_engines=[["brave", "PRIVATE-UPSTREAM-CANARY"]]
+            results=[], unresponsive_engines=[["yandex", "PRIVATE-UPSTREAM-CANARY"]]
         )
     raw = (
         b'{"duplicate":1,"duplicate":2}'
@@ -99,7 +99,7 @@ async def test_diagnostic_reason_does_not_change_original_whole_response_accepta
     adapter = SearxNGSearchAdapter(instance_reviewed=True, transport=observer)
     if mutation == "valid":
         result = await adapter.search(query="Public goal", max_results=5)
-        assert result.hits[0].snippet == "PRIVATE-SNIPPET-CANARY"
+        assert result.hits[0].snippet == "PRIVATE-SNIPPET-CANARY about the public goal"
     else:
         with pytest.raises(SearxNGError):
             await adapter.search(query="Public goal", max_results=5)

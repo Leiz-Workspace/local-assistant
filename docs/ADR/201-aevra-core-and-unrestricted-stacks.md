@@ -537,7 +537,7 @@ Touching `src/infrastructure/voice/*` changes `source_sha256` entries. This is e
   1. stop native CORE and the 7095 test web;
   2. bring up `aevra-core-stack` as the standard way to run Aevra;
   3. keep `start-model.py` as the documented fallback.
-- Switching stacks is always a manual `aevra-stack down`/`up` and is never triggered from the UI.
+- Switching stacks is always a manual `aevra-stack down`/`up` and is never triggered from the UI. *(Superseded on 2026-12-07 by ADR-205: switching may be requested from the web UI, the app and the CLI. The request is carried out by the guard's `switch` command through the aevra-shell host units.)*
 
 **D6. CORE batch settings in the stacks.**
 - **Recommended:** the B4 flags (`--batch-size 512 --ubatch-size 128 --threads 2`). They are needed to pass the 6 GiB ASR gate, but they may slow prefill on long contexts compared with today's native CORE.

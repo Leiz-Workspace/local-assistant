@@ -6,12 +6,18 @@ from urllib.parse import urljoin
 from lxml import etree
 
 from src.application.services.web_fetch_policy import (
+    FETCH_BODY_BYTES,
     WebFetchError,
     public_url,
     representation,
 )
 
 logger = logging.getLogger(__name__)
+MAX_TEXT_BYTES = 131072
+MAX_NODES = 32768
+# libxml2 silently drops elements nested deeper than 256 when recovering, so a deeper page is refused.
+MAX_DEPTH = 256
+TRUNCATED_MARKER = " [… đã cắt bớt: trang dài hơn giới hạn văn bản]"
 OMITTED = frozenset(
     {
         "script",
@@ -25,12 +31,16 @@ OMITTED = frozenset(
         "embed",
         "svg",
         "canvas",
-        "form",
         "nav",
         "header",
         "footer",
     }
 )
+# An article or main header holds the page headline, not site chrome.
+CONTENT_SECTIONS = frozenset({"article", "main"})
+# Controls are removed only inside a <form>; ASP.NET WebForms and SharePoint wrap the
+# whole page in one <form>, so the form's own text is kept. Outside a form they stay text.
+FORM_CONTROLS = frozenset({"input", "select", "textarea", "button", "option"})
 
 
 class DenyExternalResources(etree.Resolver):
@@ -42,12 +52,30 @@ class DenyExternalResources(etree.Resolver):
         raise WebFetchError("web_fetch_html_invalid")
 
 
-def bounded_text(value, maximum):
-    """Retain complete normalized static text within its encoded budget, never returning a clipped prefix."""
+def bounded_text(value, maximum, *, clip=False):
+    """Return normalized text within its encoded budget; refuse overflow unless clip asks for a marked word-boundary prefix."""
     text = " ".join(value.split())
-    if not text or len(text.encode("utf-8")) > maximum:
+    if not text:
+        raise WebFetchError("web_fetch_text_empty")
+    if len(text.encode("utf-8")) <= maximum:
+        return text
+    if not clip:
         raise WebFetchError("web_fetch_text_limit")
-    return text
+    room = maximum - len(TRUNCATED_MARKER.encode("utf-8"))
+    head = text.encode("utf-8")[:room].decode("utf-8", "ignore")
+    # Prefer the last word boundary; a page without one in the second half is cut at a character.
+    cut = head.rfind(" ")
+    if cut > len(head) // 2:
+        head = head[:cut]
+    head = head.rstrip()
+    if not head:
+        raise WebFetchError("web_fetch_text_limit")
+    logger.info(
+        "web_fetch_text_truncated original_bytes=%d kept_bytes=%d",
+        len(text.encode("utf-8")),
+        len(head.encode("utf-8")),
+    )
+    return head + TRUNCATED_MARKER
 
 
 def canonical_claim(root, final_url):
@@ -80,36 +108,49 @@ def canonical_claim(root, final_url):
 
 def extract_static(raw, media, encoding, final_url):
     """Return title/text/unverified canonical metadata from complete bounded static bytes without browser semantics."""
-    if type(raw) is not bytes or not 1 <= len(raw) <= 1048576:
+    if type(raw) is not bytes or not 1 <= len(raw) <= FETCH_BODY_BYTES:
         raise WebFetchError("web_fetch_body_limit")
     try:
         decoded = raw.decode(encoding, errors="strict")
         if "\x00" in decoded:
             raise WebFetchError("web_fetch_html_invalid")
         if media == "text/plain":
-            text = bounded_text(decoded, 131072)
+            text = bounded_text(decoded, MAX_TEXT_BYTES, clip=True)
             logger.info("web_fetch_plain_text_extracted bytes=%d", len(text.encode()))
             return None, text, None
         if media != "text/html":
             raise WebFetchError("web_fetch_media_unsupported")
+        # Recovery tolerates common production markup faults (duplicate ids, stray end tags);
+        # network access, external resources, node count, depth and body count stay bounded.
         parser = etree.HTMLPullParser(
-            events=("start",),
+            events=("start", "end"),
             encoding="utf-8",
             no_network=True,
-            recover=False,
+            recover=True,
             huge_tree=False,
             remove_comments=True,
             remove_pis=True,
         )
         parser.resolvers.add(DenyExternalResources())
-        nodes = 0
+        nodes = depth = 0
+
+        def count_events():
+            """Bound element count and nesting depth before the tree is used."""
+            nonlocal nodes, depth
+            for event, _element in parser.read_events():
+                if event == "end":
+                    depth -= 1
+                    continue
+                nodes += 1
+                depth += 1
+                if nodes > MAX_NODES or depth > MAX_DEPTH:
+                    raise WebFetchError("web_fetch_html_invalid")
+
         for offset in range(0, len(raw), 8192):
             parser.feed(raw[offset : offset + 8192])
-            for _, _element in parser.read_events():
-                nodes += 1
-                if nodes > 32768:
-                    raise WebFetchError("web_fetch_html_invalid")
+            count_events()
         root = parser.close()
+        count_events()
         if root is None:
             raise WebFetchError("web_fetch_html_invalid")
         for meta in root.xpath("//meta"):
@@ -125,12 +166,32 @@ def extract_static(raw, media, encoding, final_url):
                 raise WebFetchError("web_fetch_encoding_unsupported")
         canonical = canonical_claim(root, final_url)
         titles = root.xpath("//head/title")
-        title = bounded_text(" ".join(titles[0].itertext()), 1024) if titles else None
+        title_text = " ".join(" ".join(titles[0].itertext()).split()) if titles else ""
+        # An empty title is absent metadata; a title over its budget is still refused.
+        title = bounded_text(title_text, 1024) if title_text else None
         for node in reversed(list(root.iter())):
             if not isinstance(node.tag, str):
                 continue
+            tag = node.tag.lower()
             if (
-                node.tag.lower() in OMITTED
+                (
+                    tag in OMITTED
+                    and not (
+                        tag == "header"
+                        and any(
+                            isinstance(ancestor.tag, str)
+                            and ancestor.tag.lower() in CONTENT_SECTIONS
+                            for ancestor in node.iterancestors()
+                        )
+                    )
+                )
+                or (
+                    tag in FORM_CONTROLS
+                    and any(
+                        isinstance(ancestor.tag, str) and ancestor.tag.lower() == "form"
+                        for ancestor in node.iterancestors()
+                    )
+                )
                 or "hidden" in node.attrib
                 or node.get("aria-hidden", "").lower() == "true"
             ):
@@ -146,7 +207,7 @@ def extract_static(raw, media, encoding, final_url):
         bodies = root.xpath("//body")
         if len(bodies) != 1:
             raise WebFetchError("web_fetch_html_invalid")
-        text = bounded_text(" ".join(bodies[0].itertext()), 131072)
+        text = bounded_text(" ".join(bodies[0].itertext()), MAX_TEXT_BYTES, clip=True)
         logger.info(
             "web_fetch_html_text_extracted nodes=%d bytes=%d", nodes, len(text.encode())
         )

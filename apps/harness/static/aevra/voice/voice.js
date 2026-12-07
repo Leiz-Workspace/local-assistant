@@ -18,6 +18,9 @@ export const NOTICE_MS = 8000;
 // A request whose result is no longer wanted runs to completion (the server bounds one operation at 65 s);
 // aborting it or sending /cancel would retire the group and spend one of the three Prepares per 10 minutes.
 export const DRAIN_MS = 70000;
+// A reading cut short by the speak budget may continue on a later click for this long; after it, it starts over.
+export const RESUME_MS = 600000;
+const MAX_RESUMES = 8;
 const STALE = Symbol("stale");
 const RESIDENT = new Set(["preparing", "ready", "busy", "retiring"]);
 const RELEASE_REASONS = new Set(["owner", "idle", "revoked", "unhealthy", "expired", "shutdown"]);
@@ -51,7 +54,8 @@ export const VOICE_TEXT = {
   network_unavailable: "Không kết nối được tới Aevra web.",
   nothing_to_read: "Câu trả lời không có phần chữ để đọc.",
   read_skipped: "Có đoạn không đọc được (ví dụ chứa đường dẫn hoặc mã) nên đã bỏ qua.",
-  read_truncated: "Đã đọc phần đầu; phiên giọng nói hết lượt đọc. Bấm lại để chuẩn bị phiên mới.",
+  read_truncated: "Đã đọc phần đầu; phiên giọng nói hết lượt đọc. Bấm lại để chuẩn bị phiên mới và đọc tiếp phần còn lại.",
+  read_resumed: "Đang đọc tiếp phần còn lại của lần trước. Dừng rồi bấm lại để nghe từ đầu.",
   dictation_active: "Đang ghi âm hoặc nhận dạng; dừng trước khi đọc to.",
   released_owner: "Đã tắt giọng nói và giải phóng GPU.",
   released_idle: "Đã tự tắt giọng nói sau 120 giây không dùng để giải phóng GPU.",
@@ -197,7 +201,8 @@ function splitLong(sentence, max) {
 export function speechChunks(text, { maxChars = MAX_CHUNK_CHARS, maxSentences = MAX_CHUNK_SENTENCES } = {}) {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
   if (!clean) return [];
-  const sentences = (clean.match(/[^.!?…]+(?:[.!?…]+["'”’)\]]*|$)|[.!?…]+/g) || [clean]).map((part) => part.trim()).filter(Boolean);
+  // A '.' between two digits (25.990.000, 0.75, 3.12.1) is part of a number, not a sentence end.
+  const sentences = (clean.match(/(?:[^.!?…]|(?<=\d)\.(?=\d))+(?:[.!?…]+["'”’)\]]*|$)|[.!?…]+/g) || [clean]).map((part) => part.trim()).filter(Boolean);
   const chunks = [];
   let current = [];
   let size = 0;
@@ -300,6 +305,10 @@ export class VoiceController {
     this.epoch = 0;
     // The one voice request on the wire, if any: { abort, settled }. A new request waits for it first.
     this.inflight = null;
+    // Where readings cut short by the speak budget continue, per message: messageId -> { key, next, at }.
+    this.resumes = new Map();
+    // Only the latest stopped or cancelled use waits to auto-release the group.
+    this.settleToken = 0;
     this.recorder = new DictationRecorder(env.recorder, (state, detail) => this.onCapture(state, detail));
   }
 
@@ -405,7 +414,8 @@ export class VoiceController {
         this.mode = "idle";
         this.target = null;
         this.audit("voice_consent_declined");
-        return this.emit();
+        this.emit();
+        return void this.releaseWhenSettled();
       }
       this.consented = true;
       this.env.onConsent?.();
@@ -427,11 +437,13 @@ export class VoiceController {
       if (detail) return void this.transcribe(detail);
       this.mode = "idle";
       this.target = null;
-      return this.say("too_short", "error");
+      this.say("too_short", "error");
+      return void this.releaseWhenSettled();
     } else if (state === "error" || state === "cancelled") {
       this.mode = "idle";
       this.phase = null;
       this.target = null;
+      void this.releaseWhenSettled();
       if (state === "error" || detail === "permission_timeout") return this.say(state === "error" ? detail || "mic_failed" : detail, "error");
     }
     this.emit();
@@ -525,6 +537,7 @@ export class VoiceController {
     this.operation = null;
     this.audit(`voice_dictation_${reason}`);
     this.emit();
+    void this.releaseWhenSettled();
     return true;
   }
 
@@ -544,14 +557,21 @@ export class VoiceController {
       unlocked = Promise.reject(error);
     }
     unlocked.catch(() => {});
-    const run = { messageId, total: chunks.length, index: 0, phase: "loading", operation: null, skipped: 0 };
+    // A reading cut short by the speak budget continues from its first unread chunk with the same text.
+    // The point is used up by this click, so a stopped or finished reading starts over next time.
+    const key = chunks.join("\n");
+    const saved = this.resumes.get(messageId);
+    this.resumes.delete(messageId);
+    const resume = saved?.key === key && this.env.now() - saved.at <= RESUME_MS ? saved.next : 0;
+    const run = { messageId, key, total: chunks.length, index: resume, phase: "loading", operation: null, skipped: 0 };
     this.reading = run;
     this.dismiss();
-    void this.play(run, chunks, unlocked);
+    if (resume) this.say("read_resumed");
+    void this.play(run, chunks, unlocked, resume);
     return run;
   }
 
-  async play(run, chunks, unlocked) {
+  async play(run, chunks, unlocked, start = 0) {
     const current = () => this.reading === run;
     let pending = null;
     try {
@@ -563,15 +583,16 @@ export class VoiceController {
       const status = await this.ensureReady("speak");
       if (!current()) return;
       const budget = status?.operations_remaining?.speak;
-      const limit = Number.isInteger(budget) ? Math.min(chunks.length, budget) : chunks.length;
+      const end = Number.isInteger(budget) ? Math.min(chunks.length, start + budget) : chunks.length;
+      const limit = end - start;
       if (limit < 1) throw new VoiceFailure("closed");
-      pending = this.synthesize(run, chunks[0]);
-      for (let index = 0; index < limit; index += 1) {
+      pending = this.synthesize(run, chunks[start]);
+      for (let index = start; index < end; index += 1) {
         const audio = await pending;
         pending = null;
         if (!current()) return;
         // Synthesize the next chunk while this one plays; the server runs one operation at a time.
-        if (index + 1 < limit) {
+        if (index + 1 < end) {
           pending = this.synthesize(run, chunks[index + 1]);
           pending.catch(() => {});
         }
@@ -591,10 +612,18 @@ export class VoiceController {
         run.phase = "loading";
         this.emit();
       }
-      if (limit < chunks.length) this.say("read_truncated");
-      else if (run.skipped) this.say("read_skipped", run.skipped === limit ? "error" : "info");
+      if (end < chunks.length) {
+        this.remember(run.messageId, run.key, end);
+        this.say("read_truncated");
+      } else if (run.skipped) {
+        this.say("read_skipped", run.skipped === limit ? "error" : "info");
+      }
     } catch (error) {
-      if (current()) this.say(voiceCode(error), "error");
+      if (current()) {
+        // A resumed reading that failed (for example a refused Prepare) keeps its point for the retry.
+        if (start > 0) this.remember(run.messageId, run.key, start);
+        this.say(voiceCode(error), "error");
+      }
     } finally {
       pending?.catch(() => {});
       if (this.reading === run) {
@@ -604,6 +633,13 @@ export class VoiceController {
         this.afterUse();
       }
     }
+  }
+
+  /** Keep where a message's reading continues; only the most recent few messages are kept. */
+  remember(messageId, key, next) {
+    this.resumes.delete(messageId);
+    this.resumes.set(messageId, { key, next, at: this.env.now() });
+    while (this.resumes.size > MAX_RESUMES) this.resumes.delete(this.resumes.keys().next().value);
   }
 
   async synthesize(run, text) {
@@ -636,6 +672,7 @@ export class VoiceController {
     this.env.stopAudio();
     this.audit(`voice_reading_${reason}`);
     this.emit();
+    void this.releaseWhenSettled();
     return true;
   }
 
@@ -664,18 +701,20 @@ export class VoiceController {
 
   /** Stop everything for a lost session or logout and forget server state. */
   shutdown(reason = "session_lost") {
-    this.epoch += 1;
+    // The epoch moves after cancelAll so a pending auto-release sees it and stands down.
     this.cancelAll(reason);
+    this.epoch += 1;
     this.env.clearTimer(this.pollTimer);
     this.pollTimer = null;
     this.server = null;
+    this.resumes.clear();
     this.emit();
   }
 
   /** "Tắt giọng nói": stop all voice work and release the group on the server. */
   async release(reason = "owner") {
-    this.epoch += 1;
     this.cancelAll("voice_released");
+    this.epoch += 1;
     try {
       await this.env.api.release();
       this.audit("voice_released");
@@ -684,6 +723,22 @@ export class VoiceController {
       if (reason === "owner") this.say(voiceCode(error), "error");
     }
     await this.refresh();
+  }
+
+  /**
+   * Auto-release after a stopped, cancelled, failed or too-short use. A request still on the wire and a
+   * Prepare still loading are waited out first, so the group is never released from under them.
+   */
+  async releaseWhenSettled() {
+    if (this.env.autoRelease?.() !== true) return;
+    const token = ++this.settleToken;
+    const epoch = this.epoch;
+    const current = () => token === this.settleToken && epoch === this.epoch;
+    await null;
+    while (current() && (this.inflight || this.readyTask)) {
+      await (this.inflight ? this.inflight.settled : this.readyTask.catch(() => {}));
+    }
+    if (current() && this.available) this.afterUse();
   }
 
   afterUse() {

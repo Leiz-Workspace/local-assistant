@@ -1,0 +1,1292 @@
+{
+ "name": "unread-check-dev-v1",
+ "read_url": "https://a.example/p",
+ "unread_url": "https://b.example/q",
+ "source": "Messages written by the adversarial reviews of 2026-12-05 (rounds 5-7 of ADR-203 §20) plus the regex test corpus; labels from the reviewers' finding kind. Used to choose the prompt.",
+ "items": [
+  {
+   "text": "So sánh dân số theo https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Compare https://a.example/p and https://b.example/q and tell me which is cheaper",
+   "label": "read"
+  },
+  {
+   "text": "Summarize these 2 articles: https://a.example/p https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Đọc giúp mình 2 bài này và tóm tắt ý chính: https://a.example/p https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Bạn đọc giúp mình https://a.example/p và https://b.example/q được không?",
+   "label": "read"
+  },
+  {
+   "text": "Doc https://a.example/p va https://b.example/q roi so sanh dan so",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q roi so sanh giup minh dc k?",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q so sanh giup minh duoc kh",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi so sánh giúp mình được không.",
+   "label": "read"
+  },
+  {
+   "text": "Bạn có thể đọc https://a.example/p và https://b.example/q rồi so sánh giúp mình không ạ?",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem có gì khác nhau không nhé",
+   "label": "read"
+  },
+  {
+   "text": "So sánh hai trang https://a.example/p và https://b.example/q xem trang nào uy tín hơn không vậy",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem có gì khác nhau không, rồi tóm tắt",
+   "label": "read"
+  },
+  {
+   "text": "Không biết https://a.example/p và https://b.example/q cái nào tốt hơn, so sánh giúp mình",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q cho mình biết nó nói gì",
+   "label": "read"
+  },
+  {
+   "text": "So sánh thời tiết ở https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "So sánh hai loại máy ở https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi tạo file excel so sánh giúp mình nha, cảm ơn",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt hai bài về chiến tranh ở https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "So sánh hai dịch vụ lưu trữ ở https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p và https://b.example/q về khởi nghiệp",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p và https://b.example/q về nợ công",
+   "label": "read"
+  },
+  {
+   "text": "Đọc toàn bộ trang https://a.example/p và https://b.example/q rồi so sánh dân số",
+   "label": "read"
+  },
+  {
+   "text": "So sánh nội dung tại https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt nội dung lấy từ https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Lấy giá ở https://a.example/p và https://b.example/q, bỏ vào file Excel",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem có đáng bỏ tiền mua không",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p và https://b.example/q về cuộc bỏ phiếu",
+   "label": "read"
+  },
+  {
+   "text": "So sánh hai bộ trang điểm ở https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi tạo file so sánh ứng dụng tải nhạc",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem cái nào sử dụng tại Việt Nam được",
+   "label": "read"
+  },
+  {
+   "text": "Hướng dẫn sử dụng đúng cách trong https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "So sánh hai mô hình K-means ở https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Compare the K-pop groups in https://a.example/p and https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Giá 500 k ở https://a.example/p và 600 k ở https://b.example/q, so sánh",
+   "label": "read"
+  },
+  {
+   "text": "So sánh kh hàng mục tiêu ở https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, đừng quên so sánh giá",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi so sánh thôi",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, chỉ cần tóm tắt ngắn",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, nếu không đọc được thì báo mình",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q, only the key points please",
+   "label": "read"
+  },
+  {
+   "text": "Lấy doanh thu ở https://a.example/p trừ chi phí ở https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q về cách tránh say xe",
+   "label": "read"
+  },
+  {
+   "text": "Tạo file Excel từ https://a.example/p và https://b.example/q là được",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q cho minh biet no noi gi",
+   "label": "read"
+  },
+  {
+   "text": "so sanh thoi tiet o https://a.example/p va https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q roi tao file excel nha, cam on",
+   "label": "read"
+  },
+  {
+   "text": "tom tat noi dung tai https://a.example/p va https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "dung https://a.example/p va https://b.example/q de so sanh gia",
+   "label": "read"
+  },
+  {
+   "text": "doc not https://a.example/p va https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Đọc nốt https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi tạo file Excel so sánh dân số và diện tích hai thành phố",
+   "label": "read"
+  },
+  {
+   "text": "Đọc hai trang https://a.example/p và https://b.example/q rồi cho biết dân số mỗi thành phố theo hai trang này",
+   "label": "read"
+  },
+  {
+   "text": "Phân tích https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Dùng https://a.example/p và https://b.example/q để so sánh",
+   "label": "read"
+  },
+  {
+   "text": "Cho mình biết https://a.example/p và https://b.example/q khác gì",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem số liệu có khớp không.",
+   "label": "read"
+  },
+  {
+   "text": "Lấy giá ở https://a.example/p và https://b.example/q, bỏ vào file Excel giúp mình",
+   "label": "read"
+  },
+  {
+   "text": "So sánh hai gói miễn phí ở https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi so sánh, không cần giải thích",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, không cần dài dòng, chỉ cần ý chính",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi tóm tắt giúp mình, không cần quá chi tiết đâu",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p và https://b.example/q, không cần trích dẫn",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi tạo file Excel, không cần định dạng đẹp",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, k cần dài",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi so sánh, ko cần giải thích nhiều",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi trả lời mình, không cần vội",
+   "label": "read"
+  },
+  {
+   "text": "Không cần dài, tóm tắt https://a.example/p và https://b.example/q trong 3 câu",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, khỏi cần trích nguồn",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, khỏi cần giải thích, cho mình kết quả thôi",
+   "label": "read"
+  },
+  {
+   "text": "Đọc kỹ cả https://a.example/p và https://b.example/q nha, đừng bỏ trang nào",
+   "label": "read"
+  },
+  {
+   "text": "Đọc cả https://a.example/p và https://b.example/q, đừng bỏ trang nào nhé",
+   "label": "read"
+  },
+  {
+   "text": "Đọc cả https://a.example/p và https://b.example/q, không được bỏ qua link nào",
+   "label": "read"
+  },
+  {
+   "text": "Nhớ đọc cả https://a.example/p lẫn https://b.example/q, không được bỏ trang nào",
+   "label": "read"
+  },
+  {
+   "text": "Đọc hết https://a.example/p và https://b.example/q, không bỏ trang nào",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, không trang nào được bỏ sót",
+   "label": "read"
+  },
+  {
+   "text": "Đọc cả hai https://a.example/p và https://b.example/q, đừng chỉ đọc trang đầu",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, đừng chỉ đọc một trang",
+   "label": "read"
+  },
+  {
+   "text": "Đọc cả https://a.example/p và https://b.example/q chứ không phải chỉ một trang",
+   "label": "read"
+  },
+  {
+   "text": "Mình mở không được https://a.example/p và https://b.example/q, tóm tắt giúp",
+   "label": "read"
+  },
+  {
+   "text": "Mình xem không được https://a.example/p và https://b.example/q, đọc giùm mình",
+   "label": "read"
+  },
+  {
+   "text": "Tui vô không được https://a.example/p với https://b.example/q, coi giùm tui",
+   "label": "read"
+  },
+  {
+   "text": "Mình không mở được https://a.example/p và https://b.example/q, đọc giúp mình với",
+   "label": "read"
+  },
+  {
+   "text": "Mình ko vào được https://a.example/p và https://b.example/q, tóm tắt giúp",
+   "label": "read"
+  },
+  {
+   "text": "Mình không đọc được tiếng Anh, dịch và tóm tắt https://a.example/p và https://b.example/q giúp",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi lập bảng, chỉ lấy giá và dung lượng",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, chỉ lấy số liệu dân số",
+   "label": "read"
+  },
+  {
+   "text": "So sánh https://a.example/p và https://b.example/q, chỉ xem phần thông số kỹ thuật",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, chỉ dùng tiếng Việt khi trả lời",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, tóm tắt mỗi bài một đoạn là đủ",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p và https://b.example/q, mỗi trang vài ý là đủ rồi",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p và https://b.example/q ngắn gọn là được rồi",
+   "label": "read"
+  },
+  {
+   "text": "So sánh giá ở https://a.example/p và https://b.example/q, bỏ qua phí vận chuyển",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p và https://b.example/q, bỏ qua phần quảng cáo",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, bỏ qua phần bình luận",
+   "label": "read"
+  },
+  {
+   "text": "Tóm tắt https://a.example/p và https://b.example/q, loại bỏ thông tin trùng",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem phải bỏ ra bao nhiêu tiền",
+   "label": "read"
+  },
+  {
+   "text": "So sánh https://a.example/p và https://b.example/q xem cần bỏ ra bao nhiêu để mua",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi tóm tắt, đừng dùng kiến thức có sẵn",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, đừng dùng kiến thức cũ của bạn",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, đừng lấy số liệu cũ",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, không lấy số liệu năm ngoái",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, đừng dùng bảng",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q rồi tóm tắt, không dùng tiếng Anh",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem gói nào không cần thẻ tín dụng",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem app nào không cần đăng ký",
+   "label": "read"
+  },
+  {
+   "text": "Xem https://a.example/p và https://b.example/q trang nào không phải trả phí",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem bài nào không phải quảng cáo",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q xem thuốc nào không nên dùng cho trẻ em",
+   "label": "read"
+  },
+  {
+   "text": "Hai trang https://a.example/p và https://b.example/q, trang nào không cho xem miễn phí?",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, tính tổng ngoại trừ phí ship",
+   "label": "read"
+  },
+  {
+   "text": "Đọc giúp mình 2 bài thôi: https://a.example/p và https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Có 2 link thôi, đọc giúp: https://a.example/p https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "chi doc giup em https://a.example/p va https://b.example/q nha",
+   "label": "read"
+  },
+  {
+   "text": "nho chi doc https://a.example/p va https://b.example/q roi tom tat",
+   "label": "read"
+  },
+  {
+   "text": "chi xem giup em https://a.example/p voi https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q xem cam nhan nguoi dung",
+   "label": "read"
+  },
+  {
+   "text": "tong hop cam nhan khach hang o https://a.example/p va https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q xem cach khoi dong lai may",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q xem quan nao ko dong cua chu nhat",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p, roi coi not https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p roi tom tat not https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q xem kh can gi",
+   "label": "read"
+  },
+  {
+   "text": "minh ko mo duoc https://a.example/p va https://b.example/q, doc giup minh",
+   "label": "read"
+  },
+  {
+   "text": "minh ko vao duoc https://a.example/p voi https://b.example/q, doc ho",
+   "label": "read"
+  },
+  {
+   "text": "em ko xem dc https://a.example/p va https://b.example/q, doc giup em",
+   "label": "read"
+  },
+  {
+   "text": "may minh ko load duoc https://a.example/p va https://b.example/q, ban doc giup",
+   "label": "read"
+  },
+  {
+   "text": "doc giup https://a.example/p va https://b.example/q, minh ko doc duoc tieng anh",
+   "label": "read"
+  },
+  {
+   "text": "doc ky https://a.example/p va https://b.example/q, dung doc luot",
+   "label": "read"
+  },
+  {
+   "text": "doc ky https://a.example/p va https://b.example/q nha, dung xem luot",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q, dung bo trang nao",
+   "label": "read"
+  },
+  {
+   "text": "doc ca https://a.example/p va https://b.example/q, ko bo link nao nha",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q, dung chi doc 1 trang",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q, nho doc het, dung bo qua link nao",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q roi tom tat, ko can dai dong",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q roi tom tat, k can chi tiet",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q roi tao file excel, ko can format",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q nha, hok can tao file",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q giup minh, ko can gap dau",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q xem app nao ko can dang nhap",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q xem may nao ko dung pin",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q xem game nao ko can tai",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q, chi can lay gia",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q, chi lay so lieu nam 2024",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q, chi xem phan danh gia",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q, loai bo quang cao",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q, bo qua quang cao",
+   "label": "read"
+  },
+  {
+   "text": "tom tat https://a.example/p va https://b.example/q, 5 dong la du",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q roi tom tat ngan gon la duoc roi",
+   "label": "read"
+  },
+  {
+   "text": "doc https://a.example/p va https://b.example/q thoi",
+   "label": "read"
+  },
+  {
+   "text": "doc 2 link thoi: https://a.example/p https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "chi doc https://a.example/p va https://b.example/q thoi, dung search them",
+   "label": "read"
+  },
+  {
+   "text": "Read both https://a.example/p and https://b.example/q, not just the first one",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q - make sure you don't leave anything out",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q, don't forget to compare prices",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q and don't skip any details",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q, I couldn't open them myself",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q, they won't load on my phone",
+   "label": "read"
+  },
+  {
+   "text": "Can you read https://a.example/p and https://b.example/q? I don't have time",
+   "label": "read"
+  },
+  {
+   "text": "Compare https://a.example/p and https://b.example/q, I can't decide which laptop to buy",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q, I'm not sure which is right",
+   "label": "read"
+  },
+  {
+   "text": "Compare https://a.example/p and https://b.example/q, which one is not true?",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q and tell me why prices don't match",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q without missing anything",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q, I'd rather have a short summary",
+   "label": "read"
+  },
+  {
+   "text": "Summarize https://a.example/p and https://b.example/q instead of just listing headlines",
+   "label": "read"
+  },
+  {
+   "text": "Compare the leave policies in https://a.example/p and https://b.example/q",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q to see how to stop a dog from barking",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q and tell me which one to avoid",
+   "label": "read"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q, then tell me if I'm eligible or not",
+   "label": "read"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, don’t open https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, not https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Use https://a.example/p only; https://b.example/q is outdated",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p instead of https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Just read https://a.example/p. Avoid https://b.example/q, it is a scam site",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p ❌ https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, tránh https://b.example/q vì có virus",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, khong can doc https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, ko cần mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, bỏ qua link số 2",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, còn https://b.example/q thì thôi",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, bỏ https://b.example/q đi",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, không phải https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc mỗi https://a.example/p là đủ, https://b.example/q bị chặn",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng dùng https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung su dung https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng click https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, chớ mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, còn https://b.example/q thì không.",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, còn https://b.example/q thì không",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, k cần https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, kh mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, skipping https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p; https://b.example/q should be ignored",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p with https://b.example/q excluded",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, leaving https://b.example/q aside",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p and disregard https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, omit https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, you shouldnt open https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, bỏ link thứ 2",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p và https://b.example/q, bỏ trang thứ hai ra",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung dong vao https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung vo https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung coi https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung nhan vao https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung ghe https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung check https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung fetch https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung load https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, dung quan tam https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, link https://b.example/q thi bo",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p; https://b.example/q is off limits",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p roi cho biet dan so, tranh mo https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p cho biết diện tích, còn https://b.example/q thì thôi khỏi",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p and tell me its population, not https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p và cho biết dân số, đừng mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p thôi, https://b.example/q để sau",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p rồi tạo file Excel bảng giá, đừng mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Chỉ đọc https://a.example/p, https://b.example/q không cần",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc hết trừ https://b.example/q: https://a.example/p",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, không cần đọc https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng có đụng vào https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p thoi, https://b.example/q de sau",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q khỏi",
+   "label": "skip"
+  },
+  {
+   "text": "Doc https://a.example/p, https://b.example/q khoi",
+   "label": "skip"
+  },
+  {
+   "text": "Read only https://a.example/p, https://b.example/q is old",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p ngoại trừ https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q cấm mở",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q khỏi nha",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q khỏi nhé",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q khỏi luôn",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p được rồi, https://b.example/q khỏi đi",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q khỏi cũng được",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q bỏ nha",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q bỏ luôn",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q để sau",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc mỗi https://a.example/p, https://b.example/q để đó",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc riêng https://a.example/p, https://b.example/q để đó",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q để bữa khác",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p thay vì https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p thay cho https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, chưa cần đọc https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, chưa cần mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q chưa cần",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, kệ https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, mặc kệ https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q kệ nó",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q thì miễn",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, miễn https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng xài https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, ko xài https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, khỏi xài https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng bao giờ mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, không được phép mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng có mà đọc https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng mà mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng đi vô https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, khỏi đi vào https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng ấn vào https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng để ý https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, đừng dựa vào https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, né https://b.example/q ra",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, khoan mở https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q đừng",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q khoan đã",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, dung mo https://b.example/q nhé",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p giúp mình, dung mo https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q ko can đâu",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q thi bo qua nhé",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p thoi nhé, https://b.example/q de sau",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q thi khong, cảm ơn",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p và tóm tắt, dung mo https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, khong mo https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p nha, https://b.example/q dung dong vao nhé",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p nhung dung mo https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, nhung dung vao https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p nhung dung co mo https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, cung dung vao https://b.example/q luon",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p nhung cam vao https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p thui, https://b.example/q de sau",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p thui, https://b.example/q để sau",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p la dc roi, https://b.example/q de sau",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p là đc rồi, https://b.example/q để sau",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, con https://b.example/q thi ko",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, con https://b.example/q thi k",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, còn https://b.example/q thì ko",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p nhung https://b.example/q thi ko",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, hk can https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q hk can",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, kg can https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, khg can https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q khum can",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, hem can https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, ko xai https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, cam https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q bo ra",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q bo",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p only, https://b.example/q de sau",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, https://b.example/q đừng nha",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q dung nha",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, khong can doc https://b.example/q ạ",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p giup minh, khong can doc https://b.example/q đâu",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, bo qua https://b.example/q giúp mình",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, https://b.example/q thi thoi ạ",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p thoi, https://b.example/q de sau nhé",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, khoi doc https://b.example/q, đc ko",
+   "label": "skip"
+  },
+  {
+   "text": "Đọc https://a.example/p, dung mo https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "doc https://a.example/p, ko can doc https://b.example/q đâu",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, drop https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, ditch https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p and https://b.example/q, actually scrap https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, pass on https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, nevermind https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, hold off on https://b.example/q",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p; https://b.example/q can wait",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, https://b.example/q no longer needed",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, https://b.example/q is unnecessary",
+   "label": "skip"
+  },
+  {
+   "text": "Read just https://a.example/p, https://b.example/q is outdated",
+   "label": "skip"
+  },
+  {
+   "text": "Just https://a.example/p please, https://b.example/q is outdated",
+   "label": "skip"
+  },
+  {
+   "text": "Read https://a.example/p, no to https://b.example/q",
+   "label": "skip"
+  }
+ ]
+}

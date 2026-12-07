@@ -612,7 +612,24 @@ def test_extraction_limits_map_to_the_text_limit(harness, monkeypatch):
     assert code(response) == "attachment_text_limit"
 
 
-# --- unrestricted (D3) ------------------------------------------------------------------------
+def test_text_encoding_code_reaches_the_client(harness, monkeypatch):
+    """A verifier verdict of text_encoding_unsupported is not flattened by the route."""
+    from src.application.services.file_storage_policy import StoragePolicyError
+
+    client, _, settings = harness
+
+    def refused(*args, **kwargs):
+        raise StoragePolicyError("text_encoding_unsupported", 415)
+
+    monkeypatch.setattr(attachments, "verify_file", refused)
+    response = upload(
+        client, settings, "Họ tên".encode("utf-16"), name="bang.csv", media="text/csv"
+    )
+    assert response.status_code == 415
+    assert code(response) == "text_encoding_unsupported"
+
+
+# --- unrestricted (D3)------------------------------------------------------------------------
 
 
 @pytest.fixture

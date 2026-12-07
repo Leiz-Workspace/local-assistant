@@ -175,6 +175,12 @@ function plural(count, word) {
 }
 
 const STATE_TEXT = { running: "Đang chạy…", done: "Xong", failed: "Lỗi" };
+const TEXT_FORMULA_ROWS = [
+  ["text_formulas", "Ô \"=\" ghi dạng văn bản"],
+  ["text_formulas_incomplete", "Công thức chưa hoàn chỉnh"],
+  ["text_formulas_refused", "Hàm không được phép"],
+  ["text_formulas_invalid", "Sai cú pháp công thức"],
+];
 
 /**
  * What a tool card shows: its title, state, one-line summary, detail rows, cited sources and notes.
@@ -245,6 +251,10 @@ export function toolSummary(record) {
       for (const [key, label] of [["blocks", "Khối"], ["tables", "Bảng"], ["images", "Ảnh"], ["sheets", "Trang tính"], ["formulas", "Công thức"], ["charts", "Biểu đồ"], ["rows", "Dòng"], ["columns", "Cột"], ["pages", "Trang"], ["paragraphs", "Đoạn đã sửa"], ["run_edits", "Lượt sửa run"]]) {
         if (Number.isInteger(result[key])) rows.push([label, result[key].toLocaleString("vi-VN")]);
       }
+      // Cells starting with "=" that were written as text; shown only when there are some.
+      for (const [key, label] of TEXT_FORMULA_ROWS) {
+        if (Number.isInteger(result[key]) && result[key] > 0) rows.push([label, result[key].toLocaleString("vi-VN")]);
+      }
       if (record?.name === "edit-docx" && result.listing_truncated === true) rows.push(["Ghi chú", "Danh sách đoạn bị cắt; sửa tiếp phần sau bằng khoảng N-M"]);
       if (record?.name === "convert" && text(result.source) && text(result.target)) rows.push(["Chuyển", `${text(result.source)} → ${text(result.target)}`]);
   }
@@ -268,6 +278,21 @@ export function toolSummary(record) {
     notes,
     code: record?.state === "failed" ? record.code || "tool_failed" : null,
   };
+}
+
+/**
+ * A stopped or failed stream leaves no tool card running. A stopped turn cancels them; a failed
+ * one gives them the stream's own code (as agent steps get it), then the card's, then tool_failed.
+ */
+export function settleToolRecords(list, { stopped = false, code = null } = {}) {
+  if (!Array.isArray(list)) return list;
+  const streamCode = typeof code === "string" && CODE.test(code) ? code : null;
+  return list.map((record) => {
+    if (record?.state !== "running") return record;
+    if (stopped) return { ...record, state: "failed", code: "tool_cancelled" };
+    const own = typeof record.code === "string" && CODE.test(record.code) ? record.code : null;
+    return { ...record, state: "failed", code: streamCode || own || "tool_failed" };
+  });
 }
 
 /** The waiting notice for an `event: status` frame, or "" when the frame is not a waiting state. */

@@ -28,7 +28,7 @@ def formatter():
     "name,scope",
     [
         ("searx", "search"),
-        ("searx.engines.bing", "search"),
+        ("searx.engines.yandex", "search"),
         ("granian", "http_server"),
         ("granian.access", "http_server"),
         ("private-name-fixture", "external"),
@@ -86,7 +86,12 @@ def test_compose_isolated_loopback_resource_and_capability_contract():
 def test_settings_enable_only_declared_engines_and_json_without_user_data():
     """Keep a private singleton-engine JSON tool without autocomplete, proxy images or persisted signing secrets."""
     config = yaml.safe_load((ROOT / "config/settings.yml").read_text())
-    assert config["use_default_settings"]["engines"]["keep_only"] == ["brave"]
+    assert config["use_default_settings"]["engines"]["keep_only"] == [
+        "yandex",
+        "mojeek",
+    ]
+    assert [row["name"] for row in config["engines"]] == ["yandex", "mojeek"]
+    assert config["engines"][1]["inactive"] is False
     assert all(row["disabled"] is False for row in config["engines"])
     assert config["search"]["formats"] == ["json"] and config["search"]["max_page"] == 1
     assert (

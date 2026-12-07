@@ -15,6 +15,7 @@ import {
   normalizeTool,
   previewKind,
   safeHttpUrl,
+  settleToolRecords,
   toolCommands,
   toolSummary,
   waitingText,
@@ -184,6 +185,29 @@ test("creation, convert and edit cards show the new file and its counts", () => 
   assert.deepEqual(edit.rows.map(([label]) => label), ["Đoạn đã sửa", "Lượt sửa run", "Ghi chú"]);
 });
 
+test("the /xlsx card shows cells starting with = that were written as text, by reason", () => {
+  const result = { artifact_id: ARTIFACT, name: "Chi phí.xlsx", sheets: 2, formulas: 3, charts: 1, text_formulas: 1234, text_formulas_incomplete: 1000, text_formulas_refused: 0, text_formulas_invalid: 234 };
+  const card = toolSummary(normalizeTool(frame({ name: "xlsx", effect: "A", result })));
+  assert.equal(card.summary, "Chi phí.xlsx");
+  assert.deepEqual(card.rows, [
+    ["Trang tính", "2"],
+    ["Công thức", "3"],
+    ["Biểu đồ", "1"],
+    ['Ô "=" ghi dạng văn bản', (1234).toLocaleString("vi-VN")],
+    ["Công thức chưa hoàn chỉnh", (1000).toLocaleString("vi-VN")],
+    ["Sai cú pháp công thức", "234"],
+  ]);
+  const refused = toolSummary(normalizeTool(frame({ name: "xlsx", effect: "A", result: { ...result, text_formulas: 1, text_formulas_incomplete: 0, text_formulas_refused: 1, text_formulas_invalid: 0 } })));
+  assert.deepEqual(refused.rows.slice(3), [['Ô "=" ghi dạng văn bản', "1"], ["Hàm không được phép", "1"]]);
+});
+
+test("the /xlsx card hides zero, negative and non-integer formula-as-text counts", () => {
+  const clean = toolSummary(normalizeTool(frame({ name: "xlsx", effect: "A", result: { name: "a.xlsx", sheets: 1, formulas: 0, charts: 0, text_formulas: 0, text_formulas_incomplete: 0, text_formulas_refused: 0, text_formulas_invalid: 0 } })));
+  assert.deepEqual(clean.rows, [["Trang tính", "1"], ["Công thức", "0"], ["Biểu đồ", "0"]]);
+  const hostile = toolSummary(normalizeTool(frame({ name: "xlsx", effect: "A", result: { name: "a.xlsx", sheets: 1, text_formulas: "5", text_formulas_incomplete: 1.5, text_formulas_refused: -2, text_formulas_invalid: INJECTION } })));
+  assert.deepEqual(hostile.rows, [["Trang tính", "1"]]);
+});
+
 test("running and failed cards: state, tone and the detailed code", () => {
   const running = toolSummary(normalizeTool(frame({ state: "running", bytes: 0, seconds: 0 })));
   assert.equal(running.state, "Đang chạy…");
@@ -195,6 +219,20 @@ test("running and failed cards: state, tone and the detailed code", () => {
   assert.equal(failed.code, "web_fetch_address_denied");
   assert.equal(toolSummary(normalizeTool(frame({ state: "failed", code: null }))).code, "tool_failed");
   assert.equal(toolSummary(normalizeTool(frame({ state: "done", truncated: true }))).notes[0], "Kết quả bị cắt bớt cho vừa giới hạn một kết quả công cụ.");
+});
+
+test("a failed stream gives still-running cards its own code; a stopped one cancels them", () => {
+  const cards = [frame({ state: "done" }), frame({ id: ARTIFACT, state: "running", code: null }), frame({ name: "fetch", state: "running", code: "web_fetch_timeout" })];
+  const failed = settleToolRecords(cards, { code: "agent_timeout" });
+  assert.deepEqual(failed.map((card) => [card.state, card.code]), [["done", null], ["failed", "agent_timeout"], ["failed", "agent_timeout"]]);
+  const stopped = settleToolRecords(cards, { stopped: true, code: "agent_timeout" });
+  assert.deepEqual(stopped.slice(1).map((card) => [card.state, card.code]), [["failed", "tool_cancelled"], ["failed", "tool_cancelled"]]);
+  // Without a usable stream code the card keeps its own, else tool_failed.
+  const unknown = settleToolRecords(cards, { code: "<bad>" });
+  assert.deepEqual(unknown.slice(1).map((card) => card.code), ["tool_failed", "web_fetch_timeout"]);
+  assert.deepEqual(settleToolRecords(cards, {}).slice(1).map((card) => card.code), ["tool_failed", "web_fetch_timeout"]);
+  assert.equal(settleToolRecords(undefined), undefined);
+  assert.equal(cards[1].state, "running", "the input list is not mutated");
 });
 
 test("the waiting frame names what holds the model slot", () => {

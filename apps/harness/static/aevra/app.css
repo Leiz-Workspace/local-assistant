@@ -306,7 +306,6 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
   #subtitle { display: none; }
   .composer textarea { max-height: 25vh; }
 }
-[data-theme="light"] .brand img, [data-theme="light"] .empty-chat img { filter: invert(1); }
 
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .md blockquote { margin: 0 0 10px; padding: 2px 0 2px 12px; border-left: 3px solid var(--field-line); color: var(--muted); }
@@ -397,3 +396,8 @@ pre.preview-text { max-height: none; }
 @media (max-width: 1023px) {
   .preview-panel { position: fixed; inset: 8px; width: auto; min-width: 0; z-index: 25; border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
 }
+/* Memory approval card from an agent step (ADR-203 §16). */
+.memory-approval { border-color: var(--accent); }
+.memory-approval-body { display: grid; gap: 8px; padding: 6px 0; }
+.memory-approval-text { margin: 0; max-height: 12em; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+.memory-approval-content summary { cursor: pointer; color: var(--muted); }

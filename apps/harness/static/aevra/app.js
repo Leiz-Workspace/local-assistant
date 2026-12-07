@@ -1,13 +1,15 @@
-import { agentStepView, mergeAgentStep, normalizeAgentEvent, settleAgentSteps } from "./agent.js";
-import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, normalizeAgentEvent, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
+import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, post, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { memoryApprovalErrorText } from "./codes.js";
 import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
-import { classifyOmitted, requestAttachment } from "./limits.js";
+import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
+import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
 import { deleteConversation, deleteMessages, exportConversations, listConversations, loadConversation, newId, profileLock, saveConversation, saveMessages, validProfile } from "./store.js";
-import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, waitingText } from "./tools.js";
+import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
@@ -25,6 +27,9 @@ const state = {
   streams: new Map(),
   pending: new Set(),
   deleted: new Set(),
+  // Memory-card outcomes decided on this page, keyed [conversation, message, call], so a view
+  // opened while an outcome was being written still shows and keeps it.
+  outcomes: new Map(),
   sessionLost: false,
   draftPreset: null,
   draftSystemPrompt: null,
@@ -34,6 +39,8 @@ const connection = { web: false, core: null, profile: null };
 // The active stack profile from /status. Both stacks share this browser's conversations (same origin), so new
 // conversations are stamped with it and conversations of another profile open read-only (ADR-201).
 let stackProfile = null;
+// The stack switch this page requested or found running ({id, target}), until it finishes (ADR-205).
+let switching = null;
 
 loadSettings();
 
@@ -92,6 +99,7 @@ const chatView = createChatView({
   canOpen: (artifact) => canOpenInApp(artifact),
   onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
+  onMemoryApproval: (id, callId, choice) => decideMemoryApproval(id, callId, choice),
   readAloud: {
     available: () => voice.canRead,
     state: (id) => voice.readingState(id),
@@ -121,6 +129,7 @@ const composer = createComposer({
     else state.draftSystemPrompt = value;
   },
   openPanel: (name) => navigate(`#/panel/${name}`),
+  onSwitchStack: (profile) => switchStack(profile),
   onModels: (models) => {
     // The fallback list comes from the web process without probing CORE, so it says nothing about readiness.
     if (!models || models.fallback) return;
@@ -179,7 +188,8 @@ function setStatus(text, tone = "ok") {
 
 
 function showConnected() {
-  if (state.sessionLost || session.signedOut || !connection.web) return;
+  // While switching, the chip shows the switch progress instead.
+  if (switching || state.sessionLost || session.signedOut || !connection.web) return;
   setStatus(connectionText(connection.profile, connection.core), connection.core === false ? "warn" : "ok");
 }
 
@@ -199,6 +209,10 @@ function lockNote(lock) {
 
 /** Whether this conversation may be written now; otherwise explain why and return false. */
 function writable(conversation) {
+  if (switching) {
+    toast(`Đang chuyển sang ${profileName(switching.target)}; chờ chuyển xong rồi thử lại.`, "error");
+    return false;
+  }
   if (!stackProfile) {
     loadAttachmentCapabilities();
     toast("Đang kiểm tra profile của stack đang chạy. Thử lại sau giây lát.", "error");
@@ -425,7 +439,7 @@ function settleTools(assistant) {
   delete assistant.waiting;
   if (Array.isArray(assistant.agentSteps)) assistant.agentSteps = settleAgentSteps(assistant.agentSteps, { stopped: assistant.status === "stopped", code: assistant.error });
   if (!Array.isArray(assistant.tools)) return;
-  assistant.tools = assistant.tools.map((record) => (record.state === "running" ? { ...record, state: "failed", code: assistant.status === "stopped" ? "tool_cancelled" : record.code || "tool_failed" } : record));
+  assistant.tools = settleToolRecords(assistant.tools, { stopped: assistant.status === "stopped", code: assistant.error });
 }
 
 async function persistAfterStream(active, assistant) {
@@ -498,6 +512,11 @@ async function generate(active, assistantId) {
       onContext: (context) => {
         assistant.context = context;
         if (state.active === active) composer.setContext(context);
+        // The context frame comes once the request is admitted: it is no longer waiting.
+        if (assistant.waiting) {
+          delete assistant.waiting;
+          redraw();
+        }
       },
       onDelta: ({ content, reasoning }) => {
         if ((content || reasoning) && !first) first = performance.now();
@@ -512,10 +531,14 @@ async function generate(active, assistantId) {
       setCoreReady(true);
       if (state.active === active) announce(`Aevra trả lời: ${plain(assistant.content)}`);
       // Duplicates whose first copy was included reached the model once; the rest were left out.
-      // A tool turn's result is evidence slot 0; the server fails the turn rather than drop it.
-      const { omitted, duplicates } = classifyOmitted(assistant.context, attachments, { toolSlot: Boolean(assistant.tools?.length) });
+      // A tool or agent turn's latest result is evidence slot 0; the server fails the turn rather
+      // than drop it, and an agent turn's older results follow the attachments.
+      const { omitted, duplicates } = classifyOmitted(assistant.context, attachments, evidenceLayout(assistant));
       if (omitted) assistant.omitted = omitted;
       if (duplicates) assistant.duplicates = duplicates;
+      // ADR-203 §15: the agent's next decision was cut inside a tool call (or before it could be
+      // read), so that step did not run; the answer uses the steps shown, if any.
+      if (assistant.context?.agent_decision === "incomplete") assistant.undecided = true;
     } else {
       assistant.status = "error";
       assistant.error = "empty_answer";
@@ -628,6 +651,89 @@ function editMessage(userId, text) {
   return true;
 }
 
+// Session API for the memory approval card: GET /approvals/{id}, then the decision and POST /memory/remember.
+const approvalClient = { get: (path) => api(path), post };
+
+/**
+ * Xem và lưu / Bỏ qua on a memory approval card (ADR-203 §16). The request id, fact and content live only in this page;
+ * the stored message keeps just the final outcome (store.js storableMessage), so a reload never replays it.
+ */
+async function decideMemoryApproval(id, callId, choice) {
+  const active = state.active;
+  const message = active?.nodes.get(id);
+  const step = Array.isArray(message?.agentSteps) ? message.agentSteps.find((item) => item?.call_id === callId && item.tool === "memory.remember") : null;
+  const approval = step?.approval;
+  const view = memoryApprovalView(step);
+  if (!approval || !view?.buttons || view.busy) return;
+  const card = { request_id: approval.request_id, text: approval.text, content: approval.content };
+  // Reopening the conversation loads a new node map from the device, so "still shown" means
+  // the same conversation is open, not the same map.
+  const conversationId = active.conversation.id;
+  const shown = () => state.active?.conversation.id === conversationId;
+  const redraw = () => { if (shown() && !state.panel) renderChat(); };
+  const key = JSON.stringify([conversationId, id, callId]);
+  const twinIn = (message) => Array.isArray(message?.agentSteps) ? message.agentSteps.find((item) => item?.call_id === callId && item.tool === "memory.remember") : null;
+  // A state the card passes through (busy, back to pending) also reaches a view reopened
+  // meanwhile, so it never offers the buttons twice or stays busy.
+  const publish = (approval) => {
+    state.outcomes.set(key, approval);
+    for (const view of [state.active, state.streams.get(conversationId)?.active]) {
+      const twin = twinIn(view?.nodes.get(id));
+      if (twin && twin !== step) twin.approval = { ...approval };
+    }
+  };
+  step.approval = { ...card, status: "busy" };
+  publish(step.approval);
+  redraw();
+  try {
+    const outcome = choice === "save" ? await saveMemoryApproval(approvalClient, card) : await skipMemoryApproval(approvalClient, card);
+    step.approval = { ...card, status: outcome };
+    if (shown()) announce(outcome === "saved" ? "Đã lưu vào memory." : "Đã bỏ qua, không lưu vào memory.");
+  } catch (error) {
+    if (error?.code === "session_required") {
+      step.approval = { ...card, status: "pending" };
+      publish(step.approval);
+      redraw();
+      return;
+    }
+    step.approval = failedApproval(card, error, (failure) => memoryApprovalErrorText(failure, describe));
+    if (shown()) announce(step.approval.message);
+  }
+  // While the request was in flight the owner may have deleted the message or the
+  // conversation, or reopened it and changed it there. Only the card's outcome is written,
+  // onto the message as it is now: the open view's copy, or else the device's copy, never
+  // the copy this card was drawn from. A message that no longer exists is not written back.
+  if (state.deleted.has(conversationId)) return;
+  // Live copies held in memory: the open view, and a view still streaming a later turn.
+  const views = () => [shown() ? state.active : null, state.streams.get(conversationId)?.active].filter(Boolean);
+  let live = views().map((view) => view.nodes.get(id)).find(Boolean) || null;
+  if (!live) {
+    const stored = await loadConversation(conversationId).catch(() => null);
+    // The conversation may have been opened while the device copy was read.
+    live = views().map((view) => view.nodes.get(id)).find(Boolean) || stored?.messages.find((item) => item.id === id) || null;
+  }
+  if (!live || !twinIn(live) || state.deleted.has(conversationId)) return;
+  const outcome = { ...step.approval };
+  state.outcomes.set(key, outcome);
+  // Every live copy of the message gets the outcome, so a later save from any of them keeps it.
+  for (const copy of new Set([live, ...views().map((view) => view.nodes.get(id)).filter(Boolean)])) {
+    const twin = twinIn(copy);
+    if (twin && twin !== step) twin.approval = { ...outcome };
+  }
+  await saveMessages([live]).catch(() => toast("Không lưu được kết quả ghi nhớ trên thiết bị này.", "error"));
+  redraw();
+}
+
+/** Put the memory-card outcomes decided on this page onto a conversation's freshly loaded nodes. */
+function applyOutcomes(conversationId, nodes) {
+  for (const [key, outcome] of state.outcomes) {
+    const [owner, id, callId] = JSON.parse(key);
+    if (owner !== conversationId) continue;
+    const step = nodes.get(id)?.agentSteps?.find?.((item) => item?.call_id === callId && item.tool === "memory.remember");
+    if (step) step.approval = { ...outcome };
+  }
+}
+
 /** Replace an answer's text locally; returns false when the edit is refused. */
 function editAssistant(id, text) {
   const active = state.active;
@@ -723,6 +829,7 @@ async function openConversation(id) {
     return;
   }
   const nodes = buildNodes(loaded.messages);
+  applyOutcomes(id, nodes);
   const conversation = { ...loaded.conversation };
   if (!nodes.has(conversation.currNode)) {
     const roots = [...nodes.values()].filter((message) => !message.parent);
@@ -782,6 +889,65 @@ async function logout() {
   showSessionRequired(sessionMessage(""));
 }
 
+/** Ask the host switcher (aevra-shell) to stop this stack and start `target`, after the owner confirms. */
+async function switchStack(target) {
+  if (switching) {
+    toast(`Đang chuyển sang ${profileName(switching.target)}; chờ chuyển xong.`, "error");
+    return;
+  }
+  const text = switchConfirm(stackProfile || connection.profile, target);
+  if (!(await confirmDialog({ ...text, danger: true }))) return;
+  let reply;
+  try {
+    reply = await post("/stack/switch", { profile: target });
+  } catch (error) {
+    if (error.code !== "session_required") toast(describe(error), "error");
+    return;
+  }
+  await followSwitch(reply.id, target);
+}
+
+/** Show progress until the switch finishes, then reconnect to the new stack or report the failure. */
+async function followSwitch(id, target) {
+  switching = { id, target };
+  announce(switchProgressText(target));
+  const result = await waitForSwitch({
+    id,
+    target,
+    health: async () => (await fetch("/healthz", { cache: "no-store", credentials: "same-origin" })).ok,
+    getState: () => api("/stack/switch"),
+    getProfile: async () => (await api("/status"))?.profile ?? null,
+    sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+    now: () => Date.now(),
+    onPhase: (phase) => setStatus(switchProgressText(target, phase), "warn"),
+  });
+  switching = null;
+  if (result.ok) {
+    toast(`Đã chuyển sang ${profileName(target)}.`);
+    announce(`Đã chuyển sang ${profileName(target)}.`);
+    await reconnect();
+    return;
+  }
+  toast(switchFailureText(result.code), "error", 10000);
+  announce(switchFailureText(result.code));
+  // The previous stack may be back, or nothing runs now; read whatever answers.
+  showConnected();
+  loadAttachmentCapabilities();
+  composer.refreshModels();
+  if (state.panel && !state.sessionLost) renderPanel(state.panel, panelHost);
+  checkStatus();
+}
+
+/**
+ * Resume the progress view when this page loads while a switch is still running. A running state
+ * the server marks stale (no request or processing file, started over 30 minutes ago) is a
+ * leftover of a handler that never finished, so it does not block chat.
+ */
+async function resumeSwitch() {
+  const info = await api("/stack/switch").catch(() => null);
+  if (!switching && resumableSwitch(info)) await followSwitch(info.id, info.profile);
+}
+
 async function showPanel(name) {
   if (!PANELS[name]) {
     navigate("#/");
@@ -823,7 +989,7 @@ async function route(force = false, { resume = false } = {}) {
 
 panelHost.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-action]");
-  if (button && state.panel) handlePanelAction(button, panelHost, { openSettings: () => showSettings("model") });
+  if (button && state.panel) handlePanelAction(button, panelHost, { openSettings: () => showSettings("model"), switchStack: (profile) => switchStack(profile) });
 });
 
 conversationMenu.addEventListener("click", () => {
@@ -937,3 +1103,4 @@ setStatus("Đang kết nối…", "warn");
 await refreshConversations();
 await route(true);
 checkStatus();
+resumeSwitch();

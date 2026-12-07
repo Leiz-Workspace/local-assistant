@@ -4,13 +4,14 @@ import hashlib
 import io
 import json
 import logging
+import re
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from apps.branding import identity
-from apps.branding.build import prepare
+from apps.branding.build import SOURCE, prepare
 from apps.cli import main as cli
 from tests import test_product_harness as harness_tests
 
@@ -18,42 +19,97 @@ product_client = harness_tests.product_client
 bearer = harness_tests.bearer
 pair = harness_tests.pair
 LOGGER = logging.getLogger(__name__)
+REPO = Path(__file__).resolve().parents[1]
+OWNER_SHA256 = "c008d9494b413c2b852fdd4939f26e721e17caf83722538487a870740f1180ca"
 
 
 def test_owner_logo_and_icon_manifest_are_exact_and_reproducible(tmp_path):
-    """Rebuild from shipped source copies without requiring the owner's untracked asset folder in CI."""
+    """Rebuild from the shipped source copy without requiring the owner's untracked asset folder in CI."""
     source = tmp_path / "source"
     source.mkdir()
-    svg, png = identity.resource("logo.svg"), identity.resource("logo.png")
-    (source / "aevra-dragon-white.svg").write_bytes(svg)
-    (source / "aevra-dragon-white-1024.png").write_bytes(png)
+    png = identity.resource("logo.png")
+    (source / SOURCE).write_bytes(png)
     manifest = prepare(source, tmp_path / "assets")
     packaged = json.loads((identity.ROOT / "manifest.json").read_text())
     assert manifest == packaged
-    assert (
-        manifest["source_files"]["aevra-dragon-white.svg"]
-        == hashlib.sha256(svg).hexdigest()
+    assert manifest["source_files"] == {SOURCE: hashlib.sha256(png).hexdigest()}
+    assert hashlib.sha256(png).hexdigest() == OWNER_SHA256
+    assert set(manifest["files"]) == set(identity.FILES)
+    assert sorted(p.name for p in identity.ROOT.iterdir()) == sorted(
+        {*identity.FILES, "manifest.json"}
     )
-    icon = Image.open(io.BytesIO(identity.resource("icon.png")))
-    assert icon.size == (512, 512) and icon.getpixel((0, 0))[3] == 0
-    assert icon.getextrema()[3] == (0, 255)
-    assert identity.resource("icon.svg") == svg
-    favicon = Image.open(io.BytesIO(identity.resource("favicon.ico"))).convert("RGBA")
-    assert favicon.getpixel((0, 0))[3] == 0
+    logo = Image.open(io.BytesIO(png))
+    assert logo.format == "PNG" and logo.mode == "RGBA" and logo.size == (1024, 1024)
+    for name, size in (("icon.png", 512), ("icon-192.png", 192), ("icon-180.png", 180)):
+        icon = Image.open(io.BytesIO(identity.resource(name)))
+        assert icon.format == "PNG" and icon.size == (size, size)
+        assert icon.mode == "RGBA" and icon.getpixel((0, 0))[3] == 0
+        assert icon.getextrema()[3] == (0, 255)
+        assert len({icon.getpixel((size // 2, y))[:3] for y in range(size)}) > 8
+    favicon = Image.open(io.BytesIO(identity.resource("favicon.ico")))
+    assert favicon.format == "ICO"
+    assert set(favicon.info["sizes"]) == {(16, 16), (32, 32), (48, 48), (64, 64)}
+    assert favicon.convert("RGBA").getpixel((0, 0))[3] == 0
     with pytest.raises(FileExistsError):
         prepare(source, tmp_path / "assets")
     LOGGER.info("test_aevra_exact_logo_and_icon_provenance_verified")
+
+
+def test_owner_source_copy_matches_packaged_logo():
+    """Keep the owner's colored dragon source in the asset folder byte-identical to the served logo."""
+    stored = REPO / "aevra-logo-assets" / SOURCE
+    assert stored.read_bytes() == identity.resource("logo.png")
+
+
+def test_static_ui_uses_png_brand_files_without_light_theme_inversion():
+    """Every UI reference points at a registered PNG/ICO file and the colored logo is never color-inverted."""
+    static = REPO / "apps/harness/static"
+    texts = {
+        path: path.read_text()
+        for path in static.rglob("*")
+        if path.suffix in {".html", ".js", ".css"} and path.is_file()
+    }
+    referenced = set()
+    for path, text in texts.items():
+        assert "logo.svg" not in text and "icon.svg" not in text, path
+        referenced.update(re.findall(r"/aevra/brand/([A-Za-z0-9._-]+)", text))
+    assert referenced and referenced <= identity.FILES
+    assert {"icon-192.png", "icon-180.png", "favicon.ico"} <= referenced
+    css = texts[static / "aevra/app.css"]
+    assert not re.search(r"(\.brand|\.empty-chat) img[^{]*\{[^}]*invert", css)
+
+
+def test_build_rejects_wrong_source_format_and_dimensions(tmp_path):
+    """Refuse a non-RGBA or wrongly sized source without leaving a partial asset folder."""
+    source = tmp_path / "source"
+    source.mkdir()
+    for index, image in enumerate(
+        (Image.new("RGB", (1024, 1024)), Image.new("RGBA", (512, 512)))
+    ):
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        (source / SOURCE).write_bytes(buffer.getvalue())
+        with pytest.raises(ValueError, match="unsupported_brand_png|dimensions"):
+            prepare(source, tmp_path / f"assets-{index}")
+        assert not (tmp_path / f"assets-{index}").exists()
+
+
+def test_removed_svg_brand_resources_are_not_served():
+    """Retired white-dragon SVG names are no longer registered resources."""
+    for name in ("logo.svg", "icon.svg"):
+        with pytest.raises(ValueError, match="unknown"):
+            identity.resource(name)
 
 
 def test_brand_resource_denies_tampering_and_path_escape(tmp_path, monkeypatch):
     """Refuse changed or unregistered packaged bytes without serving arbitrary local paths."""
     monkeypatch.setattr(identity, "ROOT", tmp_path)
     (tmp_path / "manifest.json").write_text(
-        json.dumps(dict(files={"logo.svg": "0" * 64}))
+        json.dumps(dict(files={"logo.png": "0" * 64}))
     )
-    (tmp_path / "logo.svg").write_bytes(b"changed")
+    (tmp_path / "logo.png").write_bytes(b"changed")
     with pytest.raises(ValueError, match="changed"):
-        identity.resource("logo.svg")
+        identity.resource("logo.png")
     with pytest.raises(ValueError, match="unknown"):
         identity.resource("../secret")
 
@@ -63,10 +119,15 @@ def test_terminal_logo_and_cli_name_need_no_credentials(capsys, tmp_path):
     logo = identity.terminal_logo()
     assert logo.endswith("Aevra") and all(ord(char) < 128 for char in logo)
     assert len(logo.splitlines()) > 8
+    # The colored logo is an opaque disc: an alpha-only rendering would be mostly "@".
+    art = "".join(logo.splitlines()[:-1])
+    assert len(set(art) - {" "}) >= 5 and art.count("@") < len(art) // 4
     assert cli.main(["--token-file", str(tmp_path / "missing"), "logo"]) == 0
     assert "Aevra" in capsys.readouterr().out
     assert cli.main(["--json", "logo"]) == 0
-    assert json.loads(capsys.readouterr().out)["name"] == "Aevra"
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["name"] == "Aevra" and payload["logo"].endswith("logo.png")
+    assert payload["sha256"] == OWNER_SHA256
     assert cli.parser().prog == "aevra"
 
 
@@ -90,26 +151,51 @@ def test_web_brand_assets_pairing_and_original_assets_unchanged(product_client):
     assert client.app.title == "Aevra"
     login = client.get("/pair/")
     assert (
-        "<title>Aevra</title>" in login.text and "/aevra/brand/logo.svg" in login.text
+        "<title>Aevra</title>" in login.text and "/aevra/brand/icon.png" in login.text
     )
-    logo = client.get("/aevra/brand/logo.svg")
-    assert logo.content == identity.resource("logo.svg")
-    assert client.get("/aevra/brand/not-registered.svg").status_code == 404
+    assert ".svg" not in login.text
+    for name in identity.FILES:
+        served = client.get(f"/aevra/brand/{name}")
+        assert served.status_code == 200 and served.content == identity.resource(name)
+    assert (
+        client.get("/aevra/brand/icon-192.png").headers["content-type"] == "image/png"
+    )
+    for retired in ("logo.svg", "icon.svg", "not-registered.svg"):
+        assert client.get(f"/aevra/brand/{retired}").status_code == 404
     assert client.get("/aevra/brand.js").status_code == 401
     # Browsers fetch the manifest without cookies, so it must not need a session.
     manifest = client.get("/aevra/manifest.webmanifest")
     assert manifest.status_code == 200 and manifest.json()["name"] == "Aevra"
-    assert manifest.json()["icons"][0]["src"] == "/aevra/brand/icon.png"
-    assert client.get(manifest.json()["icons"][0]["src"]).status_code == 200
+    assert manifest.json()["icons"] == [
+        dict(src="/aevra/brand/icon-192.png", sizes="192x192", type="image/png"),
+        dict(src="/aevra/brand/icon.png", sizes="512x512", type="image/png"),
+    ]
+    for icon in manifest.json()["icons"]:
+        served = client.get(icon["src"])
+        assert served.status_code == 200
+        width = int(icon["sizes"].split("x")[0])
+        assert Image.open(io.BytesIO(served.content)).size == (width, width)
     pair(client, settings)
     response = client.get("/")
     assert response.status_code == 200 and "<title>Aevra</title>" in response.text
-    assert "/aevra/brand/icon.svg" in response.text
+    assert '<link rel="icon" href="/aevra/brand/favicon.ico"' in response.text
+    assert 'href="/aevra/brand/icon-180.png" sizes="180x180"' in response.text
+    assert "/aevra/brand/icon.svg" not in response.text
     assert '<link rel="manifest" href="/aevra/manifest.webmanifest">' in response.text
     assert "manifest-src 'self'" in response.headers["content-security-policy"]
     upstream = client.get("/index.html")
     assert upstream.status_code == 200 and "/aevra/brand.js" in upstream.text
-    assert client.get("/favicon-dark.svg").content == identity.resource("icon.svg")
+    assert "/aevra/brand/icon-192.png" in upstream.text
+    for alias, name in (
+        ("favicon.svg", "icon-192.png"),
+        ("favicon-dark.svg", "icon-192.png"),
+        ("apple-touch-icon-180x180.png", "icon-180.png"),
+        ("pwa-192x192.png", "icon-192.png"),
+        ("pwa-512x512.png", "icon.png"),
+    ):
+        served = client.get("/" + alias)
+        assert served.content == identity.resource(name)
+        assert served.headers["content-type"] == "image/png"
     assert client.get("/favicon.ico").content == identity.resource("favicon.ico")
     assert client.get("/aevra/manifest.webmanifest").json()["name"] == "Aevra"
     assert client.get("/aevra/brand.js").status_code == 200

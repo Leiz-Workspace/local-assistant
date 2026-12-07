@@ -44,3 +44,7 @@ Remove only the installed Aevra launcher if reversing desktop integration; prese
 The owner confirmed the physical Desktop shortcut was borderless, but the old Show Apps entry still rendered the dark square after SVG/cache refresh and switching to byte-identical transparent PNG. A fresh temporary PNG registration rendered correctly. Replace the old `io.aevra.Desktop` registration with canonical `io.aevra.Aevra`, and use that ID in native Gtk.Application so Wayland app/menu grouping stays aligned. Reference the immutable transparent PNG by absolute path in generated menu entries. The owner then confirmed the primary Aevra Show Apps icon is borderless; remove the temporary TEST entry and retain the retired menu entry only as private evidence.
 
 Impact: OS application identity/association changes; endpoint/credential-scoped native history directories, tokens, API routes, model/configuration and Desktop shortcut remain intact. No registered Aevra favorite was present; unrelated favorites/layout/theme were not rewritten. Do not infer a specific internal GNOME cache bug from this controlled outcome. Source regression75PASS/0FAIL/0SKIP and native dependency/registration checks complement the actual owner visual acceptance.
+
+## Brand image replaced — 2026-12-07
+
+ADR-205 section 5 replaces the logo and icons recorded here with the owner's colour nose-mask dragon, built from `aevra-logo-assets/aevra-dragon-nose-mask-red-black-1024.png`. The desktop decisions of this ADR are unchanged.

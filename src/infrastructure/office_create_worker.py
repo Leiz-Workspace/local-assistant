@@ -27,6 +27,8 @@ MAX_OUTPUT_BYTES = 25 * 1024 * 1024
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 LIBREOFFICE_SECONDS = 50
 HEADER_FILL = "D9E1F2"
+# Office theme accent colors, one per scatter series in turn.
+SERIES_COLORS = ("4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47")
 HTML_STYLE = (
     "body{font-family:system-ui,sans-serif;max-width:48rem;margin:2rem auto;"
     "padding:0 1rem;line-height:1.5}table{border-collapse:collapse}"
@@ -57,13 +59,15 @@ def subsequence(expected, actual):
 
 
 def png_bytes(data):
-    """Re-encode one verified raster as PNG (drops metadata); return (bytes, width, height)."""
-    from PIL import Image
+    """Re-encode a verified raster upright as PNG (no metadata); return (bytes, width, height)."""
+    from PIL import Image, ImageOps
 
     Image.MAX_IMAGE_PIXELS = 20_000_000
     with Image.open(io.BytesIO(data)) as image:
         image.load()
-        converted = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+        # Phone photos store landscape pixels plus an EXIF turn; apply it before it is dropped.
+        upright = ImageOps.exif_transpose(image)
+        converted = upright.convert("RGBA" if "A" in upright.getbands() else "RGB")
     output = io.BytesIO()
     converted.save(output, format="PNG")
     return output.getvalue(), converted.width, converted.height
@@ -172,6 +176,325 @@ def verify_docx(data, expected, tables):
 # XLSX
 
 
+# Allowlisted functions that take no argument; every other one needs at least one.
+NO_ARGUMENT_FUNCTIONS = frozenset({"NOW", "PI", "TODAY"})
+COMPARISON_OPERATORS = frozenset({"=", "<>", "<", ">", "<=", ">="})
+# Binary operators by precedence, loosest first.
+BINARY_LEVELS = (COMPARISON_OPERATORS, {"&"}, {"+", "-"}, {"*", "/"}, {"^"})
+
+
+class FormulaShape:
+    """Recursive-descent check that a token list is one complete Excel expression."""
+
+    def __init__(self, tokens, allow_empty_arguments=False):
+        """Keep the tokens without spaces; a space is never an operand or an operator here.
+
+        With allow_empty_arguments a call may leave an argument empty, as Excel allows for
+        optional arguments (``=VLOOKUP(A1,B1:C3,2,)``, ``=IF(A1,,1)``); a call with no
+        argument at all (``=SUM()``) is still refused.
+        """
+        self.tokens = [token for token in tokens if token[0] != "space"]
+        self.position = 0
+        self.allow_empty_arguments = allow_empty_arguments
+
+    def peek(self):
+        """Return the next token, or None at the end."""
+        if self.position < len(self.tokens):
+            return self.tokens[self.position]
+        return None
+
+    def take(self, kind=None, value=None):
+        """Consume the next token when it matches, returning it, or None."""
+        token = self.peek()
+        if (
+            token is None
+            or (kind is not None and token[0] != kind)
+            or (value is not None and token[1] != value)
+        ):
+            return None
+        self.position += 1
+        return token
+
+    def complete(self):
+        """Return True only when every token forms exactly one expression."""
+        return bool(self.tokens) and self.expression(0) and self.peek() is None
+
+    def stopped_for_more(self):
+        """After complete() failed, say whether the parse stopped for want of a missing part.
+
+        The parser never backtracks, so it stops on the token it could not use: the end of the
+        text, or a ")" or "," reached before an operand ("=A1+", "=SUM()", "=SUM(A1"), means
+        something is missing; any other token ("=1 2", "=TODAY(1)") is a syntax error.
+        """
+        token = self.peek()
+        return token is None or (token[0] == "operator" and token[1] in (")", ","))
+
+    def expression(self, level):
+        """Parse one binary level: operand (operator operand)*."""
+        if level == len(BINARY_LEVELS):
+            return self.unary()
+        if not self.expression(level + 1):
+            return False
+        while True:
+            token = self.peek()
+            if (
+                token is None
+                or token[0] != "operator"
+                or token[1] not in BINARY_LEVELS[level]
+            ):
+                return True
+            self.position += 1
+            if not self.expression(level + 1):
+                return False
+
+    def unary(self):
+        """Parse leading signs, one primary and trailing percent marks."""
+        while self.take("operator", "+") or self.take("operator", "-"):
+            pass
+        if not self.primary():
+            return False
+        while self.take("operator", "%"):
+            pass
+        return True
+
+    def primary(self):
+        """Parse a literal, a reference, a parenthesized expression or a function call."""
+        token = self.peek()
+        if token is None:
+            return False
+        kind, value = token
+        if kind in ("number", "string", "boolean", "range"):
+            self.position += 1
+            return True
+        if kind == "sheet":
+            self.position += 1
+            return self.take("range") is not None
+        if kind == "function":
+            self.position += 1
+            if self.take("operator", "(") is None:
+                return False
+            if value.upper() in NO_ARGUMENT_FUNCTIONS:
+                return self.take("operator", ")") is not None
+            # An empty first argument is only allowed when a comma follows it, so the
+            # call always has at least one argument slot besides the empty ones.
+            if not self.argument((",",)):
+                return False
+            while self.take("operator", ","):
+                if not self.argument((",", ")")):
+                    return False
+            return self.take("operator", ")") is not None
+        if kind == "operator" and value == "(":
+            self.position += 1
+            return self.expression(0) and self.take("operator", ")") is not None
+        return False
+
+    def argument(self, empty_before):
+        """Parse one call argument, or accept it empty when the next token closes the slot."""
+        token = self.peek()
+        if (
+            self.allow_empty_arguments
+            and token is not None
+            and token[0] == "operator"
+            and token[1] in empty_before
+        ):
+            return True
+        return self.expression(0)
+
+
+def complete_formula(formula, allow_empty_arguments=False):
+    """Return True when an allowlisted formula is also one complete, well-formed expression.
+
+    The allowlist checks tokens, functions, references and parenthesis balance; this adds the
+    grammar: no trailing or doubled operator, no two operands in a row, no empty argument
+    (unless allow_empty_arguments) and no call without its arguments (``=SUM()``), so a
+    divider such as "=====" is never a formula.
+    """
+    from src.application.services.office_plan_contract import (
+        OfficePlanError,
+        formula_tokens,
+    )
+
+    if not isinstance(formula, str) or not formula.startswith("="):
+        return False
+    try:
+        tokens = formula_tokens(formula[1:])
+    except OfficePlanError:
+        return False
+    return FormulaShape(tokens, allow_empty_arguments).complete()
+
+
+def value_slot_formula(value, sheet_names):
+    """Return the allowlisted form of a value-slot text that starts with "=", or None."""
+    from src.application.services.office_plan_contract import (
+        OfficePlanError,
+        check_formula,
+    )
+
+    if not isinstance(value, str) or not value.startswith("="):
+        return None
+    try:
+        return check_formula(value, sheet_names)
+    except OfficePlanError:
+        return None
+
+
+def cell_formula(cell, sheet_names):
+    """Return the formula a planned cell holds, or None when it holds a value.
+
+    A plain text value that starts with "=", passes the formula allowlist and is one complete
+    expression is a formula the planner wrote in the value slot. Both slots accept the same
+    grammar, including empty optional arguments (``=VLOOKUP(A1,B1:C3,2,)``). Any other text,
+    including a refused or incomplete formula ("=A1+", "=SUM()", "=====", "= "), stays text,
+    so one odd label never turns into a corrupt cell or fails the whole workbook.
+    """
+    if cell["formula"] is not None:
+        # The explicit slot gets the grammar check too: an incomplete formula is not a
+        # formula (the caller then keeps it as text instead of writing a corrupt cell).
+        explicit = cell["formula"]
+        return (
+            explicit if complete_formula(explicit, allow_empty_arguments=True) else None
+        )
+    stored = value_slot_formula(cell["value"], sheet_names)
+    if stored is None:
+        return None
+    return stored if complete_formula(stored, allow_empty_arguments=True) else None
+
+
+OPERAND_TOKENS = ("function", "range", "sheet", "number", "string", "boolean")
+# Why a cell whose text starts with "=" is written as text instead of a formula.
+FORMULA_TEXT_INCOMPLETE = "incomplete"
+FORMULA_TEXT_REFUSED = "refused"
+FORMULA_TEXT_INVALID = "invalid"
+FORMULA_TEXT_REASONS = (
+    FORMULA_TEXT_INCOMPLETE,
+    FORMULA_TEXT_REFUSED,
+    FORMULA_TEXT_INVALID,
+)
+
+
+def unclosed_formula(value, sheet_names):
+    """Return the allowlisted form of a text cut off before its closing parentheses, or None.
+
+    Only the missing ")" marks are added, at most FORMULA_DEPTH of them; the allowlist check is
+    reused unchanged, so refused text ("=HYPERLINK(", "=FOO(A1") still returns None. The
+    returned form ends with exactly the added marks.
+    """
+    from src.application.services.office_plan_contract import (
+        FORMULA_DEPTH,
+        OfficePlanError,
+        formula_tokens,
+    )
+
+    if not isinstance(value, str) or not value.startswith("="):
+        return None
+    try:
+        tokens = formula_tokens(value[1:])
+    except OfficePlanError:
+        return None
+    missing = missing_parentheses(tokens)
+    if not 0 < missing <= FORMULA_DEPTH:
+        return None
+    return value_slot_formula(value + ")" * missing, sheet_names)
+
+
+def missing_parentheses(tokens):
+    """Return how many ")" marks a token list lacks (negative when it has extra ones)."""
+    opened = sum(1 for kind, token in tokens if kind == "operator" and token == "(")
+    closed = sum(1 for kind, token in tokens if kind == "operator" and token == ")")
+    return opened - closed
+
+
+def stops_for_more(formula):
+    """Say whether an allowlisted formula fails the grammar only because a part is missing."""
+    from src.application.services.office_plan_contract import formula_tokens
+
+    shape = FormulaShape(formula_tokens(formula[1:]), allow_empty_arguments=True)
+    return not shape.complete() and shape.stopped_for_more()
+
+
+def formula_text_reason(cell, sheet_names):
+    """Return why a planned cell whose text starts with "=" is written as text, or None.
+
+    None means the cell is written as a formula, or its text does not start with "=". Every
+    other cell gets exactly one reason, so the count of text-kept "=" cells is total:
+
+    - FORMULA_TEXT_REFUSED: it calls a function outside the allowlist ("=FOO(A1)").
+    - FORMULA_TEXT_INCOMPLETE: it is allowlisted, possibly after closing the parentheses it
+      leaves open, and the grammar stops for want of a missing part ("=SUM(A1", "=A1+",
+      "=SUM()", "=ROUND(A1;2").
+    - FORMULA_TEXT_INVALID: anything else, such as a top-level comma ("=A1,B1", "=1,5"), extra
+      closing parentheses ("=SUM(A1))"), an unknown sheet, text outside the formula grammar
+      ("=Tổng"), two operands in a row ("=1 2") or a divider without operands ("=====").
+    """
+    from src.application.services.office_plan_contract import (
+        FORMULA_FUNCTIONS,
+        OfficePlanError,
+        formula_tokens,
+    )
+
+    if cell_formula(cell, sheet_names) is not None:
+        return None
+    text = cell["formula"] if cell["formula"] is not None else cell["value"]
+    if not isinstance(text, str) or not text.startswith("="):
+        return None
+    try:
+        tokens = formula_tokens(text[1:])
+    except OfficePlanError:
+        return FORMULA_TEXT_INVALID
+    if any(
+        kind == "function" and token.upper() not in FORMULA_FUNCTIONS
+        for kind, token in tokens
+    ):
+        return FORMULA_TEXT_REFUSED
+    if not any(kind in OPERAND_TOKENS for kind, _ in tokens):
+        return FORMULA_TEXT_INVALID
+    stored = value_slot_formula(text, sheet_names)
+    if stored is None:
+        closed = unclosed_formula(text, sheet_names)
+        if closed is None:
+            return FORMULA_TEXT_INVALID
+        # Parse the allowlisted form without the added marks: "=SUM(A1" stops at the end,
+        # "=SUM(A1 B1" stops on B1 and is a syntax error rather than a cut-off formula.
+        stored = closed[: len(closed) - missing_parentheses(tokens)]
+    return FORMULA_TEXT_INCOMPLETE if stops_for_more(stored) else FORMULA_TEXT_INVALID
+
+
+# Plain sheet names Excel still quotes because they read as a cell (A1, XFD9, R1C1, RC, R, C)
+# or as a boolean.
+CELL_LIKE_SHEET_NAME = re.compile(
+    r"[A-Za-z]{1,3}[0-9]+|[Rr][0-9]*[Cc][0-9]*|[RrCc][0-9]*|true|false", re.IGNORECASE
+)
+
+
+def sheet_prefix(name):
+    """Return the A1 sheet prefix for a sheet name, quoted when Excel needs quotes."""
+    plain = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name)
+    if plain and not CELL_LIKE_SHEET_NAME.fullmatch(name):
+        return f"{name}!"
+    quoted = name.replace("'", "''")
+    return f"'{quoted}'!"
+
+
+def formula_text_cells(plan):
+    """Return (A1 reference, reason) for every workbook cell whose "=" text is kept as text.
+
+    References carry the sheet name ('Sheet 2'!B7) when the workbook has more than one sheet.
+    """
+    from src.application.services.office_plan_contract import column_letters
+
+    names = [sheet["name"] for sheet in plan["sheets"]]
+    found = []
+    for sheet in plan["sheets"]:
+        prefix = sheet_prefix(sheet["name"]) if len(names) > 1 else ""
+        for row_index, row in enumerate(sheet["rows"], 1):
+            for column_index, cell in enumerate(row, 1):
+                reason = formula_text_reason(cell, names)
+                if reason is not None:
+                    reference = f"{prefix}{column_letters(column_index)}{row_index}"
+                    found.append((reference, reason))
+    return found
+
+
 def build_xlsx(plan):
     """Build a workbook with openpyxl: typed values, styles, allowlisted formulas and native charts."""
     from openpyxl import Workbook
@@ -184,6 +507,9 @@ def build_xlsx(plan):
         ScatterChart,
         Series,
     )
+    from openpyxl.chart.marker import Marker
+    from openpyxl.chart.shapes import GraphicalProperties
+    from openpyxl.drawing.line import LineProperties
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
@@ -192,20 +518,31 @@ def build_xlsx(plan):
     workbook = Workbook()
     workbook.remove(workbook.active)
     formulas = charts = 0
+    names = [sheet["name"] for sheet in plan["sheets"]]
+    # Every sheet exists before any chart, since a chart may read a later sheet.
+    worksheets = {
+        sheet["name"]: workbook.create_sheet(sheet["name"]) for sheet in plan["sheets"]
+    }
     for sheet in plan["sheets"]:
-        worksheet = workbook.create_sheet(sheet["name"])
+        worksheet = worksheets[sheet["name"]]
         widths = {}
         for row_index, row in enumerate(sheet["rows"], 1):
             header = sheet["header"] and row_index == 1
             for column_index, cell in enumerate(row, 1):
                 target = worksheet.cell(row=row_index, column=column_index)
-                if cell["formula"] is not None:
-                    target.value = cell["formula"]
+                formula = cell_formula(cell, names)
+                if formula is not None:
+                    target.value = formula
                     formulas += 1
+                elif cell["formula"] is not None:
+                    # An incomplete formula from the explicit slot is shown as text (the
+                    # contract already moved harmless refused ones to the value slot).
+                    target.value = cell["formula"]
+                    target.data_type = "s"
                 elif cell["value"] is not None:
                     target.value = cell["value"]
                     if isinstance(cell["value"], str):
-                        # A text cell is always text, even when it starts with "=".
+                        # Text that is not an allowed formula stays text, even with "=".
                         target.data_type = "s"
                 shown = "" if cell["value"] is None else str(cell["value"])
                 widths[column_index] = max(widths.get(column_index, 0), len(shown))
@@ -236,8 +573,9 @@ def build_xlsx(plan):
             worksheet.freeze_panes = freeze
         for spec in sheet["charts"]:
             row1, column1, row2, column2 = plain_range(spec["data"])
+            source = worksheets[spec["data_sheet"]]
             data = Reference(
-                worksheet,
+                source,
                 min_col=column1,
                 min_row=row1,
                 max_col=column2,
@@ -249,21 +587,40 @@ def build_xlsx(plan):
                     spec["categories"]
                 )
                 categories = Reference(
-                    worksheet,
+                    worksheets[spec["categories_sheet"]],
                     min_col=first_column,
                     min_row=first_row,
                     max_col=last_column,
                     max_row=last_row,
                 )
             if spec["type"] == "scatter":
-                chart = ScatterChart()
-                for column in range(column1, column2 + 1):
-                    values = Reference(
-                        worksheet, min_col=column, min_row=row1, max_row=row2
-                    )
+                # Points only: openpyxl's defaults join them with a line in row order.
+                chart = ScatterChart(scatterStyle="lineMarker")
+                if spec["from_rows"]:
+                    lines = [
+                        Reference(source, min_col=column1, max_col=column2, min_row=row)
+                        for row in range(row1, row2 + 1)
+                    ]
+                else:
+                    lines = [
+                        Reference(source, min_col=column, min_row=row1, max_row=row2)
+                        for column in range(column1, column2 + 1)
+                    ]
+                for number, values in enumerate(lines):
                     series = Series(
                         values, categories, title_from_data=spec["titles_from_data"]
                     )
+                    # A marker without its own fill is drawn white by LibreOffice.
+                    color = SERIES_COLORS[number % len(SERIES_COLORS)]
+                    series.marker = Marker(
+                        symbol="circle",
+                        size=7,
+                        spPr=GraphicalProperties(
+                            solidFill=color, ln=LineProperties(solidFill=color)
+                        ),
+                    )
+                    series.graphicalProperties.line.noFill = True
+                    series.smooth = False
                     chart.series.append(series)
             else:
                 chart = {
@@ -275,7 +632,11 @@ def build_xlsx(plan):
                 }[spec["type"]]()
                 if spec["type"] in ("column", "bar"):
                     chart.type = "col" if spec["type"] == "column" else "bar"
-                chart.add_data(data, titles_from_data=spec["titles_from_data"])
+                chart.add_data(
+                    data,
+                    from_rows=spec["from_rows"],
+                    titles_from_data=spec["titles_from_data"],
+                )
                 if categories is not None:
                     chart.set_categories(categories)
             if spec["title"]:
@@ -323,11 +684,14 @@ def verify_xlsx(data, plan, formulas, charts):
 
 
 REFERENCE_LABEL = re.compile(r"\[(?=[^\]]*\]:)")
+# A line CommonMark would open a fence with (a backtick fence has no later backtick).
+LEADING_FENCE = re.compile(r"^((?:[ \t]*>)*[ \t]*)(`{3,}(?!.*`)|~{3,})", re.MULTILINE)
 
 
 def markdown_inline(value):
-    """Neutralize raw HTML and keep only http(s) link targets in Markdown text."""
-    value = value.replace("<", "&lt;")
+    """Keep only http(s) link targets in Markdown text; markdown_prose then escapes it."""
+    # CommonMark ends a line at CR too; one form keeps list indents and the line checks aligned.
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
     # A ``[label]:`` could be a link reference definition with any target; keep it literal.
     value = REFERENCE_LABEL.sub(r"\\[", value)
 
@@ -338,7 +702,50 @@ def markdown_inline(value):
             return match[0]
         return match[1]
 
-    return re.sub(r"\[([^\]\n]*)\]\(((?:[^()\s]|\([^()\s]*\))*)[^)\n]*\)", link, value)
+    value = re.sub(r"\[([^\]\n]*)\]\(((?:[^()\s]|\([^()\s]*\))*)[^)\n]*\)", link, value)
+    return LEADING_FENCE.sub(fence_text, value)
+
+
+def fence_text(match):
+    """Escape a prose run that would open a fence so it stays visible as text.
+
+    One backslash before a backtick run is enough for CommonMark and, unlike escaping every
+    mark, reads right in Aevra's preview too, which finds code spans before escapes. Every
+    tilde is escaped, so no "~~" is left to start a strikethrough.
+    """
+    prefix, run = match[1], match[2]
+    if run[0] == "`":
+        return prefix + "\\" + run
+    return prefix + "".join("\\" + mark for mark in run)
+
+
+def markdown_prose(text):
+    """Escape a rendered prose block so CommonMark reads no raw HTML or autolink.
+
+    Mirrors verify_markdown_output region by region: a "<" that could open a tag gets a
+    backslash unless it sits in a code span the verifier trusts. Inside an untrusted span
+    the backslash shows, which is the price of a table pipe, an unpaired backtick or a link
+    in the same paragraph.
+    """
+    from src.infrastructure.office_output_checks import (
+        markdown_region_trusted,
+        markdown_unsafe_less_than,
+    )
+
+    lines = text.split("\n")
+    start = 0
+    while start < len(lines):
+        end = start
+        while end < len(lines) and lines[end].strip(" \t"):
+            end += 1
+        trusted = markdown_region_trusted(lines[start:end])
+        for index in range(start, end):
+            line = lines[index]
+            for position in reversed(markdown_unsafe_less_than(line, trusted)):
+                line = line[:position] + "\\" + line[position:]
+            lines[index] = line
+        start = end + 1
+    return "\n".join(lines)
 
 
 def markdown_cell(value):
@@ -394,8 +801,10 @@ def render_markdown(plan):
         elif kind == "code":
             fence = fence_for(block["text"])
             parts.append(f"{fence}{block['language']}\n{block['text']}\n{fence}")
+            continue
         elif kind == "page_break":
             parts.append("---")
+        parts[-1] = markdown_prose(parts[-1])
     return ("\n\n".join(parts) + "\n").encode("utf-8")
 
 

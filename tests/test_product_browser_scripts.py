@@ -109,7 +109,7 @@ def test_aevra_brand_script_changes_chrome_only():
     vm.runInNewContext(fs.readFileSync('apps/harness/static/brand.js', 'utf8'), context);
     assert.equal(document.title, 'Search · Aevra');
     const brand = nodes.get('aevra-brand');
-    assert.equal(brand.children[0].src, '/aevra/brand/logo.svg');
+    assert.equal(brand.children[0].src, '/aevra/brand/icon-192.png');
     assert.equal(brand.children[1].textContent, 'Aevra');
     document.title = 'My task';
     observer();

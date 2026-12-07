@@ -1,8 +1,11 @@
 /** Workspace panels: context archives, memory, skills, runs/jobs and capabilities. */
+import { saveMemoryApproval } from "../agent.js";
 import { API, ApiError, api, describe, post, remove, request } from "../api.js";
 import { serviceReason, serviceRows } from "../capabilities.js";
+import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
+import { UNKNOWN_SWITCH, canSwitch, recentFailure, switchBusy, switchBusyText, switchFailureText, switchFooter } from "../stack.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
 import { confirmDialog, toast } from "./dom.js";
 
@@ -13,7 +16,7 @@ export const PANELS = {
   skills: ["Skills", "Skill được owner review theo đúng hash trước khi cài"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
   hooks: ["Hooks / Plugins", "Model, MCP, reasoning và các capability của máy chủ"],
-  approvals: ["Approvals", "Phê duyệt hành động ghi, memory và MCP"],
+  approvals: ["Phê duyệt", "Phê duyệt hành động ghi, memory và MCP"],
 };
 
 let ticket = 0;
@@ -21,6 +24,9 @@ let refreshTimer = null;
 let review = null;
 const runStates = new Map();
 let active = null;
+// Request id -> the memory content the owner was shown in this panel; saving re-checks it against a fresh review.
+const memoryReviews = new Map();
+const MAX_MEMORY_REVIEWS = 64;
 
 function short(value) {
   return esc(String(value ?? "").slice(0, 8));
@@ -90,14 +96,29 @@ async function approvalDetail(root, id) {
   const review = await api(`/approvals/${encodeURIComponent(id)}`);
   const target = root.querySelector(`[data-detail="${CSS.escape(id)}"]`);
   if (!target) return;
-  target.innerHTML = `<pre class="raw">${esc(review.artifact)}</pre><p class="muted">${duration(review.remaining_seconds)} còn lại</p><div class="button-row"><button class="primary" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="approve">Duyệt</button><button class="danger" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="reject">Từ chối</button></div>`;
+  // A memory request is approved and saved in one step (ADR-203 §16), so no approved grant is left unused.
+  const memory = review.kind === "memory_remember";
+  if (memory) {
+    memoryReviews.delete(id);
+    memoryReviews.set(id, review.artifact);
+    while (memoryReviews.size > MAX_MEMORY_REVIEWS) memoryReviews.delete(memoryReviews.keys().next().value);
+  }
+  const approveButton = memory
+    ? `<button class="primary" type="button" data-action="approval-save-memory" data-id="${esc(id)}">${review.state === "approved" ? "Lưu vào memory" : "Duyệt và lưu vào memory"}</button>`
+    : `<button class="primary" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="approve">Duyệt</button>`;
+  const rejectButton = !memory || review.state === "pending" ? `<button class="danger" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="reject">Từ chối</button>` : "";
+  // POST /memory/remember replaces the owner's whole memory with exactly this content.
+  const memoryNote = memory ? `<p class="muted">Lưu sẽ thay toàn bộ memory hiện tại bằng đúng nội dung trên. Đề xuất từ chat đã gồm memory hiện tại và dòng mới; nếu memory thay đổi sau khi đề xuất, yêu cầu này sẽ bị từ chối.</p>` : "";
+  target.innerHTML = `<pre class="raw">${esc(review.artifact)}</pre>${memoryNote}<p class="muted">${duration(review.remaining_seconds)} còn lại</p><div class="button-row">${approveButton}${rejectButton}</div>`;
   target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.digest = review.scope_digest);
   target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.nonce = review.review_nonce || "");
   target.hidden = false;
 }
 
-async function renderApprovalPanel(root) {
-  root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${await renderApprovals()}</div><p class="muted">Ghi đè, memory, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner.</p>`);
+async function renderApprovalPanel(root, current) {
+  const list = await renderApprovals();
+  if (!current()) return;
+  root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${list}</div><p class="muted">Ghi đè, memory, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner.</p>`);
 }
 
 async function renderContext(root, current) {
@@ -177,8 +198,9 @@ function runDetail(run) {
 }
 
 let runStatus = null;
-async function renderRuns(root) {
+async function renderRuns(root, current) {
   runStatus = await api("/status").catch(() => runStatus);
+  if (!current()) return;
   root.innerHTML = card("Tạo run", `<form data-form="run" class="stack">${workspaceField("run-workspace")}<label class="field"><span>Yêu cầu</span><textarea id="run-task" rows="3" placeholder="Ví dụ: Giải thích cấu trúc module apps/harness"></textarea></label><label class="field"><span>Preset</span><select id="run-preset">${PRESETS.map(([value, label]) => `<option value="${esc(value)}"${value === settings.preset ? " selected" : ""}>${esc(label)}</option>`).join("")}</select></label><div><button class="primary" type="submit">Chạy</button></div><p class="result" data-result="run" role="status"></p></form>`) + `<div data-host="runs"></div>`;
   root.querySelector("[data-form='run']").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -257,13 +279,31 @@ export async function loadModels() {
   }
 }
 
+/** GET /stack/switch: whether the host switcher is installed and the last switch's state (ADR-205). */
+export async function loadSwitch() {
+  try {
+    return await api("/stack/switch");
+  } catch (error) {
+    if (error.code === "session_required") throw error;
+    return UNKNOWN_SWITCH;
+  }
+}
+
+/** The switch line of the Model card: progress, a recent failure that still matters, or nothing. */
+function switchLine(info, active) {
+  if (switchBusy(info)) return `<p role="status">${esc(switchBusyText(info))}</p>`;
+  if (recentFailure(info, active)) return `<p class="error">${esc(switchFailureText(info.code))}</p>`;
+  return "";
+}
+
 async function renderHooks(root, current) {
-  const [status, models] = await Promise.all([api("/status"), loadModels()]);
+  const [status, models, switcher] = await Promise.all([api("/status"), loadModels(), loadSwitch()]);
   if (!current()) return;
   const rows = (models.models || []).map((model) => {
-    const note = modelNote(model, models.active);
+    const note = modelNote(model, models.active, switcher);
     const parts = [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? `${profileName(model.profile)} không phản hồi` : "", note].filter(Boolean);
-    return `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(parts.join(" · "))}</span></li>`;
+    const action = canSwitch(switcher, models.active, model.profile) ? `<button class="secondary" type="button" data-action="stack-switch" data-id="${esc(model.profile)}">Chuyển sang ${esc(profileName(model.profile))}</button>` : "";
+    return `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(parts.join(" · "))}</span>${action}</li>`;
   }).join("");
   const badge = profileBadge(status);
   const profileLine = `<p>Profile đang chạy: <strong>${esc(profileName(status.profile))}</strong>${badge ? ` <span class="badge">${esc(badge.label)}</span>` : ""}${status.tools_authorized === false ? ` · ${esc(NO_TOOLS_TEXT)}` : ""}</p>`;
@@ -276,10 +316,10 @@ async function renderHooks(root, current) {
     ? `index ${rag.indexing ? "bật" : "tắt"} · tìm ${rag.search ? "bật" : "tắt"}`
     : (Array.isArray(rag.reasons) && rag.reasons.length ? rag.reasons.slice(0, 3).join(", ") : "not_wired");
   const imageDetail = status.image_capability?.chat === true ? "SD 1.5 cục bộ · /image trong chat" : (status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured"));
-  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul><p class="muted">Đổi model cần benchmark và owner duyệt; web không tải hay đổi model. Mỗi stack chạy một profile; đổi stack là thao tác thủ công.</p>`)
+  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul>${switchLine(switcher, models.active ?? status.profile)}<p class="muted">${esc(switchFooter(switcher))}</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
     + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation, imageDetail)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail)}${capability("Lập kế hoạch bounded", planning.enabled === true, planningDetail)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
-    + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Chat hiện gọi model một lần, chưa gọi các dịch vụ này; cờ bật trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
+    + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Cờ bật các dịch vụ nằm trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
     + card("Hooks", `<ul class="statuses">${capability("Hooks", false, "cần approval flow")}</ul>`)
     + card("Plugins / MCP", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", status.mcp) })}${status.mcp?.enabled ? `<li class="muted">${esc(status.mcp.servers ?? 0)} server · ${esc(status.mcp.tools ?? 0)} tool</li>` : ""}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">MCP chỉ dùng server Python đã ghim SHA-256, offline và được host đăng ký; mô tả từ peer không được đưa vào policy.</p>`);
 }
@@ -329,9 +369,16 @@ async function toggleDetail(root, id, loader) {
   }
 }
 
-async function act(promise, refresh) {
+/** Run one panel action, then refresh; `refreshOnError` also refreshes after a refusal (a stale list). */
+async function act(promise, refresh, { refreshOnError = false } = {}) {
   try {
     await promise;
+  } catch (error) {
+    if (error.code === "session_required") return;
+    toast(panelErrorText(error, describe), "error");
+    if (!refreshOnError) return;
+  }
+  try {
     await refresh();
   } catch (error) {
     if (error.code !== "session_required") toast(describe(error), "error");
@@ -344,7 +391,7 @@ async function confirmThen(title, message, label, run) {
 }
 
 /** Handle a click on a [data-action] button inside a panel. */
-export async function handlePanelAction(button, root, { openSettings }) {
+export async function handlePanelAction(button, root, { openSettings, switchStack }) {
   const id = button.dataset.id;
   const [installation, workspace] = (id || "").split("|");
   switch (button.dataset.action) {
@@ -355,9 +402,18 @@ export async function handlePanelAction(button, root, { openSettings }) {
         decision: button.dataset.decision,
         scope_digest: button.dataset.digest,
         review_nonce: button.dataset.nonce,
-      }), () => renderPanel("approvals", root));
+      }), () => renderPanel("approvals", root), { refreshOnError: true });
+    }
+    case "approval-save-memory": {
+      const content = memoryReviews.get(id);
+      if (typeof content !== "string") return approvalDetail(root, id);
+      return act(saveMemoryApproval({ get: (path) => api(path), post }, { request_id: id, content }).then(() => {
+        memoryReviews.delete(id);
+        toast("Đã lưu vào memory.");
+      }), () => renderPanel("approvals", root), { refreshOnError: true });
     }
     case "reload": return renderPanel(active, root);
+    case "stack-switch": return switchStack?.(id);
     case "open-settings": return openSettings();
     case "archive-view":
       return toggleDetail(root, id, async () => payloadHtml((await api(`/context/archives/${encodeURIComponent(id)}`)).payload));
@@ -400,9 +456,9 @@ export async function handlePanelAction(button, root, { openSettings }) {
     case "run-remove":
       return confirmThen("Xóa run", "Xóa run và kết quả của nó? Không thể hoàn tác.", "Xóa", () => act(remove(`/runs/${encodeURIComponent(id)}`), () => refreshRuns(root)));
     case "generation-cancel":
-      return act(post(`/generations/${encodeURIComponent(id)}/cancel`), () => refreshRuns(root));
+      return act(post(`/generations/${encodeURIComponent(id)}/cancel`), () => refreshRuns(root), { refreshOnError: true });
     case "generation-remove":
-      return confirmThen("Xóa generation", "Xóa generation và artifact? Không thể hoàn tác.", "Xóa", () => act(remove(`/generations/${encodeURIComponent(id)}`), () => refreshRuns(root)));
+      return confirmThen("Xóa generation", "Xóa generation và artifact? Không thể hoàn tác.", "Xóa", () => act(remove(`/generations/${encodeURIComponent(id)}`), () => refreshRuns(root), { refreshOnError: true }));
     default:
       return undefined;
   }

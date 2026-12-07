@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import unicodedata
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
@@ -19,12 +21,24 @@ from src.application.services.mcp_registry import McpRegistry
 # budgets are expressed as character limits that never exclude a host-valid value, so the host
 # validator stays the authority for everything a JSON schema cannot state (byte length, blank
 # text, end >= start, URL policy). No schema carries owner, root, namespace or approval data.
+#
+# Constrained decoding closes a string, list or number at its schema bound, and the cut value
+# is still well formed (live audit 2026-12-04: a 265-character calc sum was cut at 256 and
+# summed short). Every bound the model can run into therefore sits one past the host bound
+# (strings and lists), or is left to the host (integer maxima, whose digits would be cut:
+# top_k 20 decodes as 2). A cut value is then always one the host refuses, never one it runs.
 OPEN_ARGS: dict[str, Any] = {"type": "object"}
 MAX_MCP_PROPERTIES = 16
 MCP_SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
 MCP_SCALAR_KEYS = frozenset(
     {"type", "minLength", "maxLength", "minimum", "maximum", "enum", "const"}
 )
+
+
+def _retrieve(task):
+    """Consume the outcome of abandoned work so it is never reported as unretrieved."""
+    if not task.cancelled():
+        task.exception()
 
 
 def _object_args(properties, required=()):
@@ -38,14 +52,24 @@ def _object_args(properties, required=()):
 
 
 def _text(maximum):
-    """Return a non-empty string schema bounded by a character count."""
-    return {"type": "string", "minLength": 1, "maxLength": maximum}
+    """Return a non-empty string schema one character past the host bound ``maximum``.
+
+    The host refuses more than ``maximum`` characters (or bytes, which are never fewer), so a
+    string the grammar had to close is refused instead of running cut.
+    """
+    return {"type": "string", "minLength": 1, "maxLength": maximum + 1}
 
 
+# The longest calc expression the host evaluates (apps.harness.chat_tools.CALC_INPUT_CHARS).
+CALC_EXPRESSION_CHARS = 1024
 UUID_TEXT: dict[str, Any] = {"type": "string", "format": "uuid"}
 # The measured O2 read catalog (MCP tools first, then the built-in tools in order) keeps its
 # historical cap of 8; enabled creation tools are appended after it, at most MAX_CREATE_ITEMS.
 MAX_ITEMS = 8
+# Read entries that may take a place beyond the cap for one turn (ADR-203 §16): skill.load when
+# the user selected an installed skill, memory.remember when the user's own message asks to
+# remember something. They never displace a measured tool.
+EXTRA_ITEMS = ("memory.remember", "skill.load")
 MAX_CREATE_ITEMS = 5
 # Owner opt-in for model-selected creation tools (ADR-203 §13); both default off. The image
 # tool needs both flags, on top of the image backend's readiness.
@@ -111,21 +135,23 @@ _SEARCH_ARGS = _object_args(
     {
         # The validator bounds the query to 4096 UTF-8 bytes, so never more characters.
         "query": _text(4096),
-        "top_k": {"type": "integer", "minimum": 1, "maximum": 10},
-        # Matches search_options: 1-16 ids (duplicates are still refused by the host).
+        # The host refuses top_k over 10; a grammar maximum would cut 20 to 2.
+        "top_k": {"type": "integer", "minimum": 1},
+        # The host takes 1-16 ids (duplicates are still refused); a 17th is admitted so a
+        # longer list is refused rather than cut to its first 16.
         "file_ids": {
             "type": "array",
             "items": UUID_TEXT,
             "minItems": 1,
-            "maxItems": 16,
+            "maxItems": 17,
         },
     },
     ("query",),
 )
 ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
     # An empty or absent timezone means the host clock zone; IANA names are at most 64 chars.
-    "time.now": _object_args({"timezone": {"type": "string", "maxLength": 64}}),
-    "calc": _object_args({"expression": _text(256)}, ("expression",)),
+    "time.now": _object_args({"timezone": {"type": "string", "maxLength": 65}}),
+    "calc": _object_args({"expression": _text(CALC_EXPRESSION_CHARS)}, ("expression",)),
     # search_pipeline.validate_query bounds the query to 512 UTF-8 bytes.
     "web.search": _object_args({"query": _text(512)}, ("query",)),
     # web_fetch_policy.public_url bounds the URL to 2048 characters.
@@ -147,7 +173,8 @@ ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
             "file_id": UUID_TEXT,
             # harness_file_tools bounds the pattern to 1024 UTF-8 bytes.
             "pattern": _text(1024),
-            "max_matches": {"type": "integer", "minimum": 1, "maximum": 50},
+            # The host refuses more than 50; a grammar maximum would cut 100 to 10.
+            "max_matches": {"type": "integer", "minimum": 1},
             "case_sensitive": {"type": "boolean"},
         },
         ("file_id", "pattern"),
@@ -200,7 +227,14 @@ def _mcp_scalar(value):
         if key in value:
             if type(value[key]) is not int or value[key] < 0 or kind != "string":
                 return None
-            result[key] = value[key]
+            if key == "maxLength":
+                # The grammar counts an escaped astral character as two units while the
+                # peer's validator counts one code point, so 2n+1 units: a string the grammar
+                # closed has at least n+1 code points and is refused, never sent cut.
+                result[key] = 2 * value[key] + 1
+            else:
+                # A longer minimum would force padding characters onto a short value.
+                result[key] = min(value[key], 1)
     for key in ("minimum", "maximum"):
         if key in value:
             if type(value[key]) not in (int, float) or kind not in {
@@ -208,7 +242,10 @@ def _mcp_scalar(value):
                 "number",
             }:
                 return None
-            result[key] = value[key]
+            # A grammar maximum cuts digits (60 under 50 decodes as 6) and a minimum above 1
+            # forces extra ones (5 under 10 decodes as 50); the peer's validator keeps both.
+            if key == "minimum" and value[key] in (0, 1):
+                result[key] = value[key]
     if "enum" in value:
         items = value["enum"]
         if (
@@ -279,11 +316,17 @@ class CreationFlags:
         image = documents and environ.get(IMAGE_TOOL_ENV, "0") == "1"
         return cls(documents=documents, image=image)
 
-    def for_request(self, text):
-        """Narrow to the kinds of artifact the user's own message asks to create."""
+    def for_request(self, text, previous=None):
+        """Narrow to the kinds of artifact the user's own message asks to create.
+
+        ``previous`` is the assistant turn right before that message, if any: a short
+        agreeing reply ("Có, làm đi") then asks for exactly the kinds that turn offered.
+        """
         from src.application.services.creation_intent import creation_intent
 
-        return CreationFlags(self.documents, self.image, creation_intent(text))
+        return CreationFlags(
+            self.documents, self.image, creation_intent(text, previous)
+        )
 
     def allows(self, name):
         """Say whether one registry creation tool may enter the O2 catalog."""
@@ -317,6 +360,17 @@ def creation_seconds(tools, creation=CreationFlags()):
     )
 
 
+# Appended to a document creation request that directly follows a failed read (ADR-203 §19
+# item 8). The planner never sees the read or the user's own message, so without this it
+# would take figures the model wrote from memory as given by the request.
+UNSOURCED_NOTE = (
+    "[Host note: the read step this file depended on failed, so no source data reached "
+    "this request. Figures, prices, dates or facts that step should have provided are "
+    "unknown: leave them empty or write 'cần kiểm tra', never fill them from memory, and "
+    "say in the file that the data could not be retrieved. Use only what the user gave.]"
+)
+
+
 def creation_text(args, key, limit):
     """Return the one validated text argument of a creation tool."""
     if not isinstance(args, dict) or set(args) != {key}:
@@ -325,7 +379,9 @@ def creation_text(args, key, limit):
     if (
         type(text) is not str
         or not text.strip()
-        or len(text) > limit
+        # UTF-16 units, never fewer than the grammar's: an escaped astral character is two
+        # grammar units but one Python character, so len() would accept a grammar-cut text.
+        or len(text.encode("utf-16-le", "surrogatepass")) // 2 > limit
         or any(
             unicodedata.category(character) == "Cc" and character not in "\n\r\t"
             for character in text
@@ -374,9 +430,27 @@ class ToolRegistry:
         conversation=(),
         evidence=(),
         creation=CreationFlags(),
+        memory_requested=False,
+        calc_requested=False,
+        memory_fact=None,
     ):
         self.tools, self.owner, self.retrieval = tools, owner, retrieval
         self.creation = creation
+        # True only when the user's own latest message asks to remember (memory_intent).
+        self.memory_requested = memory_requested is True
+        # The fact that message gives (creation_intent.memory_fact). When the model answers
+        # without proposing memory.remember, the loop proposes it with this text instead, so
+        # the turn never ends with a claim that something was saved (ADR-203 §16).
+        self.memory_fact = (
+            memory_fact.strip()
+            if self.memory_requested
+            and isinstance(memory_fact, str)
+            and memory_fact.strip()
+            else None
+        )
+        # True only when the user's own latest message asks to compute (compute_intent);
+        # then calc may follow a completed read step (agent_loop.next_catalog).
+        self.calc_requested = calc_requested is True
         # Earlier turns and the turn's attachment evidence, which the creation tools plan from
         # exactly as the explicit command does. One run id per turn keeps the artifact store's
         # per-run limit across every step.
@@ -384,6 +458,12 @@ class ToolRegistry:
             dict(role=item["role"], content=item["content"]) for item in conversation
         )
         self.evidence = tuple(evidence)
+        # Set by the agent loop when a creation step directly follows a failed read: the
+        # planner is then told that no source data reached the request (ADR-203 §19 item 8).
+        self.after_failed_read = False
+        # Set by the agent loop before a creation step: the source text this turn read, or
+        # None when the turn read nothing (source_check compares the file's names with it).
+        self.sources = None
         self.run_id = uuid4()
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
@@ -393,6 +473,43 @@ class ToolRegistry:
         self.workspace = workspace
         self.forced, self.max_items = forced, max_items
         self._specs = self._build()
+
+    def _extraction_slot(self):
+        """Return the process-wide single extraction slot /read and attachments share."""
+        app = getattr(self.tools, "app", None)
+        if getattr(app, "state", None) is None:
+            return None
+        from apps.harness.attachments import upload_slot
+
+        return upload_slot(app)
+
+    async def _file_work(self, function, *arguments, **parameters):
+        """Run one blocking file tool in a worker thread under the shared extraction slot.
+
+        Like /read, the step already holds the turn's admission, so a held slot is refused
+        with read_busy instead of waited for. A cancelled step returns at once; the sandboxed
+        work cannot be interrupted, so the slot stays held until that work has finished.
+        """
+        slot = self._extraction_slot()
+        if slot is not None:
+            if slot.locked():
+                raise FileToolError("read_busy", 429)
+            await slot.acquire()
+        try:
+            task = asyncio.ensure_future(
+                asyncio.to_thread(partial(function, *arguments, **parameters))
+            )
+        except BaseException:
+            if slot is not None:
+                slot.release()
+            raise
+        if slot is not None:
+            task.add_done_callback(lambda _: slot.release())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(_retrieve)
+            raise
 
     def _build(self):
         """Build the capped read catalog, then append the enabled, ready creation tools."""
@@ -415,8 +532,22 @@ class ToolRegistry:
             added += 1
         return specs
 
+    def _extra_names(self):
+        """Return the EXTRA_ITEMS this turn may place beyond the read cap."""
+        extras = set()
+        if self.memory_requested and self.memory is not None:
+            extras.add("memory.remember")
+        if self.skill_registry is not None and self.installed_skill is not None:
+            extras.add("skill.load")
+        return extras
+
     def _build_reads(self):
-        """Build the MCP and built-in catalog under ``max_items`` exactly as measured."""
+        """Build the MCP and built-in catalog under ``max_items`` exactly as measured.
+
+        An entry of ``_extra_names()`` that the cap would cut takes one place beyond it and
+        does not count toward the cap, so no measured tool is dropped for it. Without such
+        entries the catalog is exactly the measured one.
+        """
         names = (
             tuple(item["name"] for item in self.mcp.catalog())
             if self.mcp is not None
@@ -435,10 +566,16 @@ class ToolRegistry:
             "skill.load",
         )
         specs = {}
+        extras = self._extra_names()
+        beyond = set()
+
+        def full():
+            return len(specs) - len(beyond) >= self.max_items
+
         for name in names:
             if self.mcp is not None and name in self.mcp.bindings:
-                if len(specs) >= self.max_items:
-                    break
+                if full():
+                    continue
                 binding = self.mcp.bindings[name]
 
                 async def execute_mcp(args, _name=name):
@@ -459,8 +596,10 @@ class ToolRegistry:
                     continue
             if name == "file.search" and self.retrieval is None:
                 continue
-            if len(specs) >= self.max_items:
-                break
+            if full():
+                if name not in extras:
+                    continue
+                beyond.add(name)
             if name == "skill.load":
                 if self.skill_registry is None or self.installed_skill is None:
                     continue
@@ -587,16 +726,20 @@ class ToolRegistry:
                             except ValueError:
                                 raise ValueError("invalid_tool_args") from None
                         if _name == "file.outline":
-                            return self.file_tools.outline(reference)
+                            return await self._file_work(
+                                self.file_tools.outline, reference
+                            )
                         if _name == "file.read_range":
-                            return self.file_tools.read_range(
+                            return await self._file_work(
+                                self.file_tools.read_range,
                                 reference,
-                                unit=args.get("unit", "line"),
+                                unit=args.get("unit"),
                                 start=args.get("start", 1),
                                 end=args.get("end"),
                             )
                         if _name == "file.grep":
-                            return self.file_tools.grep(
+                            return await self._file_work(
+                                self.file_tools.grep,
                                 reference,
                                 args.get("pattern"),
                                 max_matches=args.get("max_matches", 50),
@@ -734,10 +877,28 @@ class ToolRegistry:
                     error = RuntimeError(outcome.code or "tool_failed")
                     error.code = outcome.code or "tool_failed"
                     raise error
+                # A search also reports its validated hit URLs, which the loop trusts as
+                # fetch targets (fetch_provenance); its text is never parsed for them. None
+                # (no sources list) is no count, so only a reported empty list is an empty
+                # search (agent_loop.empty_search).
+                result = getattr(outcome, "result", None)
+                sources = result.get("sources") if isinstance(result, dict) else None
+                urls = (
+                    tuple(
+                        item["url"]
+                        for item in sources
+                        if isinstance(item, dict) and isinstance(item.get("url"), str)
+                    )
+                    if _name == "web.search" and isinstance(sources, list)
+                    else None
+                )
                 return type(
                     "ToolResult",
                     (),
-                    {"text": outcome.evidence.decode("utf-8", "replace")},
+                    {
+                        "text": outcome.evidence.decode("utf-8", "replace"),
+                        "urls": urls,
+                    },
                 )()
 
             descriptions = {
@@ -759,7 +920,7 @@ class ToolRegistry:
             if not self.mcp.catalog():
                 return specs
             for binding in self.mcp.bindings.values():
-                if len(specs) >= self.max_items:
+                if full():
                     break
 
                 async def execute_mcp(args, _name=binding.name):
@@ -790,6 +951,8 @@ class ToolRegistry:
             argument = self._argument(name, args)
             if name == "image.generate":
                 argument = " ".join(argument.split())
+            elif self.after_failed_read:
+                argument = argument.strip() + "\n\n" + UNSOURCED_NOTE
             # The empty last turn stands for the command line: the request is the argument and
             # the earlier turns stay planning history, as for /docx typed by the owner.
             call = chat_tools.ToolCall(
@@ -797,6 +960,7 @@ class ToolRegistry:
                 argument.strip(),
                 messages=self.conversation + (dict(role="user", content=""),),
                 evidence=self.evidence,
+                sources=None if name == "image.generate" else self.sources,
             )
             outcome = await self.tools.run(self.owner, call, run_id=self.run_id)
             if outcome.failed:

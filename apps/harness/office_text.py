@@ -2,9 +2,13 @@
 
 import codecs
 import re
+from datetime import date
+
+from src.application.services.host_clock import WEEKDAYS
 
 HEADING = re.compile(r"(?:heading|title)\s*([1-9]?)", re.IGNORECASE)
 CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
+DATE_ONLY = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
 # Plain-text attachments read at most this many bytes; the 64 KiB evidence cap cuts far earlier.
 TEXT_READ_BYTES = 256 * 1024
 SOURCES = {
@@ -44,13 +48,18 @@ def docx_sections(view):
         for cell in table["cells"]:
             for identifier in cell["paragraph_ids"]:
                 owner.setdefault(identifier, table["table_id"])
-            rows.setdefault(cell["row"], []).append(
+            row = rows.setdefault(cell["row"], [])
+            # A row starting further in the grid (w:gridBefore) keeps its cells aligned.
+            row.extend([""] * min(cell.get("grid_before") or 0, 64))
+            row.append(
                 " ".join(
                     texts[identifier]["text"]
                     for identifier in cell["paragraph_ids"]
                     if identifier in texts
                 )
             )
+            # A cell spanning grid columns keeps later cells under their own headers.
+            row.extend([""] * (min(cell.get("grid_span") or 1, 64) - 1))
         tables[table["table_id"]] = [pipe_row(rows[key]) for key in sorted(rows)]
     lines, emitted = [], set()
     for paragraph in view["paragraphs"]:
@@ -70,11 +79,30 @@ def docx_sections(view):
     return [(1, None, lines)]
 
 
+def with_weekday(display):
+    """Append the host-computed Vietnamese weekday to a date-only display ("2026-12-01 (thứ Ba)").
+
+    The model must not work out weekdays itself; date-time, time-only and anything that is not
+    a real calendar date are returned unchanged.
+    """
+    match = DATE_ONLY.fullmatch(display or "")
+    if match is None:
+        return display
+    try:
+        day = date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return display
+    return f"{display} ({WEEKDAYS[day.weekday()]})"
+
+
 def cell_text(cell):
     """Show a cell's literal value, or its formula with the cached value it was saved with."""
+    display = with_weekday(cell.get("display"))
     if cell["formula"] is not None:
-        cached = cell["cached_value"]
+        cached = display or cell["cached_value"]
         return f"={cell['formula']}" + (f" (giá trị lưu: {cached})" if cached else "")
+    if display:
+        return display
     value = cell["value"] or ""
     if cell["kind"] == "b":
         return "TRUE" if value == "1" else "FALSE"
@@ -130,12 +158,14 @@ def cut_utf8(text, limit):
     return text.encode("utf-8")[: max(0, limit)].decode("utf-8", "ignore")
 
 
-def fit_sections(suffix, sections, budget):
+def fit_sections_detail(suffix, sections, budget):
     """Join whole sections while they fit; cut the first one that does not at a line boundary.
 
-    Returns the body, the included unit numbers and whether anything was left out.
+    Returns the body, the included unit numbers, whether anything was left out and whether
+    the last included unit was itself cut partway (so a reader can resume inside it rather
+    than skip the rest of it).
     """
-    blocks, included, used, truncated = [], [], 0, False
+    blocks, included, used, truncated, partial = [], [], 0, False, False
     for number, name, lines in sections:
         title = section_title(suffix, number, name)
         kept = [title] if title else []
@@ -145,9 +175,12 @@ def fit_sections(suffix, sections, budget):
             cost = len(line.encode("utf-8")) + 1
             if used + size + cost > budget:
                 complete = False
-                if not blocks and len(kept) == (1 if title else 0):
-                    # Nothing fits yet: keep the start of an over-long first line.
-                    kept.append(cut_utf8(line, budget - used - size - 1))
+                body = kept[1:] if title else kept
+                if not blocks and not any(item.strip() for item in body):
+                    # No text fits yet (blank lines may precede): keep the start of an
+                    # over-long first text line. Its leading whitespace is dropped, so the
+                    # kept start shows text.
+                    kept.append(cut_utf8(line.lstrip(), budget - used - size - 1))
                 break
             kept.append(line)
             size += cost
@@ -156,14 +189,42 @@ def fit_sections(suffix, sections, budget):
             blocks.append("\n".join(kept))
             included.append(number)
             used += size + 2
+            partial = not complete
         if not complete:
             truncated = True
             break
-    return "\n\n".join(blocks), included, truncated
+    return "\n\n".join(blocks), included, truncated, partial
 
 
-def office_header(suffix, unit_count, included, truncated, limit_kib, more):
-    """Describe the source, the cut and, for workbooks, that formulas were not recalculated."""
+def last_content(sections):
+    """The number of the last of these slides or sheets holding any text (0 when none does).
+
+    Called with the requested range: picture-only slides or empty sheets at its end are never
+    shown, so the range is complete once its last unit with text is shown.
+    """
+    return max(
+        (
+            number
+            for number, _, lines in sections
+            if any(line.strip() for line in lines)
+        ),
+        default=0,
+    )
+
+
+def fit_sections(suffix, sections, budget):
+    """Return the body, included units and truncation flag of fit_sections_detail."""
+    return fit_sections_detail(suffix, sections, budget)[:3]
+
+
+def office_header(
+    suffix, unit_count, included, truncated, limit_kib, more, partial=False
+):
+    """Describe the source, the cut and, for workbooks, that formulas were not recalculated.
+
+    partial says the last included slide or sheet was itself cut, so the scope names it as
+    shown only in part instead of implying it is complete.
+    """
     source = SOURCES[suffix]
     if suffix == "xlsx":
         source += f", {unit_count} trang tính"
@@ -178,11 +239,12 @@ def office_header(suffix, unit_count, included, truncated, limit_kib, more):
         )
     if truncated or more:
         label = UNIT_LABELS[UNITS[suffix]]
-        scope = (
-            f"chỉ gồm đến {label} {included[-1]}"
-            if UNITS[suffix] != "document" and included
-            else "chỉ gồm phần đầu"
-        )
+        if UNITS[suffix] != "document" and included:
+            scope = f"chỉ gồm đến {label} {included[-1]}"
+            if partial:
+                scope += f" ({label} {included[-1]} chỉ có phần đầu)"
+        else:
+            scope = "chỉ gồm phần đầu"
         lines.append(
             f"Đã cắt bớt: {scope} vì vượt giới hạn {limit_kib} KB của một tệp đính kèm."
         )
