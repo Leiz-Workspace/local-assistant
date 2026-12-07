@@ -250,6 +250,21 @@ class StackFailed(Exception):
     """Report an operation that failed after containers started changing."""
 
 
+# Everything main() turns into exit 3 or 4; a switch restores the previous stack only after these.
+SWITCH_ERRORS = (StackRefused, StackFailed, subprocess.TimeoutExpired, OSError)
+
+
+def failure_code(error):
+    """Name a refusal or failure with the same finite code main() logs for it."""
+    if isinstance(error, StackRefused):
+        return error.refusals[0].code
+    if isinstance(error, StackFailed):
+        return error.args[0]
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "command_timeout"
+    return "command_unavailable"
+
+
 @dataclass(frozen=True)
 class Container:
     """One container that matters to the guard."""
@@ -933,7 +948,7 @@ class Host:
 
 @contextlib.contextmanager
 def stack_lock(runtime_dir):
-    """Hold the per-user non-blocking flock that serialises up and down."""
+    """Hold the per-user non-blocking flock that serialises up, down and switch."""
     if not runtime_dir or not Path(runtime_dir).is_absolute():
         refuse("runtime_dir_missing")
     owner_directory(runtime_dir, "runtime_dir")
@@ -1629,6 +1644,98 @@ class Guard:
         )
         return dict(stack=STACKS[stack], state="stopped", voice=voice)
 
+    def switch(self, target, *, voice=True, features=False):
+        """Make ``target`` the running stack: down every other stack, then up the target.
+
+        The caller holds the stack lock for the whole switch. When the up is refused or fails and
+        another stack was active before, that stack is started once again with the same flags; the
+        original refusal or failure is re-raised either way, so a failed switch never exits 0.
+        """
+        previous, restored = "none", "n/a"
+        try:
+            containers = self.host.containers()
+            env = self.base_env()
+            units = {name: self.host.unit(unit_name(name), env) for name in STACKS}
+            if not all(unit.known for unit in units.values()):
+                refuse("systemd_user_unavailable")
+
+            def present(name):
+                rows = any(c.project == STACKS[name] for c in containers)
+                return rows or units[name].present
+
+            def alive(name):
+                rows = any(
+                    c.project == STACKS[name] and c.state == "running"
+                    for c in containers
+                )
+                return rows or units[name].active in UNIT_ALIVE
+
+            others = [name for name in sorted(STACKS) if name != target]
+            if (
+                units[target].active == "active"
+                and not any(present(name) for name in others)
+                and self.host.app_healthy()
+            ):
+                self.log_switch(target, target, "already_active", "none", "n/a")
+                return dict(stack=STACKS[target], state="already_active")
+            running = [name for name in others if alive(name)]
+            if running:
+                previous = running[0]
+            elif alive(target):
+                previous = target
+            for name in others:
+                if present(name):
+                    self.down(name)
+            try:
+                result = self.up(target, voice=voice, features=features)
+            except SWITCH_ERRORS:
+                if previous not in {"none", target}:
+                    # An interrupt during the restore leaves it reported as not restored.
+                    restored = "no"
+                    restored = self.restore(previous, voice=voice, features=features)
+                raise
+        except KeyboardInterrupt:
+            self.log_switch(previous, target, "failed", "interrupted", restored)
+            raise
+        except SWITCH_ERRORS as error:
+            self.log_switch(previous, target, "failed", failure_code(error), restored)
+            raise
+        self.log_switch(previous, target, "done", "none", "n/a")
+        return dict(result, state="done")
+
+    def restore(self, stack, *, voice, features):
+        """Start the stack that ran before a failed switch once; return "yes" or "no"."""
+        try:
+            self.up(stack, voice=voice, features=features)
+        except SWITCH_ERRORS as error:
+            refusals = error.refusals if isinstance(error, StackRefused) else []
+            for refusal in refusals:
+                LOGGER.error(
+                    "aevra_stack_restore_refused stack=%s %s",
+                    STACKS[stack],
+                    refusal.line(),
+                )
+            if not refusals:
+                LOGGER.error(
+                    "aevra_stack_restore_failed stack=%s code=%s",
+                    STACKS[stack],
+                    failure_code(error),
+                )
+            return "no"
+        return "yes"
+
+    def log_switch(self, source, target, state, code, restored):
+        """Write the one switch audit line; it never carries values from stack.env or common.env."""
+        log = LOGGER.error if state == "failed" else LOGGER.info
+        log(
+            "aevra_stack_switch from=%s to=%s state=%s code=%s restored=%s",
+            source,
+            target,
+            state,
+            code,
+            restored,
+        )
+
     def config(self, stack):
         """Validate the merged compose file quietly; the resolved output would include secrets."""
         if self.compose(stack, "config", "--quiet") != 0:
@@ -1636,54 +1743,98 @@ class Guard:
         LOGGER.info("aevra_stack_config stack=%s valid=1", STACKS[stack])
 
 
-def status(host):
-    """Report which stack runs, port holders and GPU/RAM headroom without changing anything."""
+def snapshot(host):
+    """Collect which stack runs, its containers and app unit, and the host headroom.
+
+    A stack is active when one of its containers runs or its app unit is alive; more than one
+    active stack is a conflict. Probes that fail read as None instead of failing the snapshot.
+    """
     containers = host.containers()
-    active = sorted(
-        {
-            c.project
-            for c in containers
-            if c.project in STACKS.values() and c.state == "running"
-        }
+    stacks, alive = {}, []
+    for name, project in STACKS.items():
+        rows = [c for c in containers if c.project == project]
+        state = host.unit(unit_name(name)).active
+        stacks[name] = dict(
+            containers=[
+                dict(name=c.name, state=c.state, health=c.health) for c in rows
+            ],
+            app_unit=state,
+        )
+        if state in UNIT_ALIVE or any(c.state == "running" for c in rows):
+            alive.append(name)
+    gpu_total = gpu_free = memory = None
+    try:
+        gpu_total, gpu_free = host.gpu()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    try:
+        memory = host.mem_available_kib() // 1024
+    except (ValueError, OSError):
+        pass
+    probe = {
+        f"port_{port}": "free" if host.port_free(port) else "busy" for port in PORTS
+    }
+    return dict(
+        active="conflict" if len(alive) > 1 else (alive[0] if alive else "none"),
+        stacks=stacks,
+        host=dict(
+            native_core=host.native_llama(),
+            **probe,
+            gpu_total_mib=gpu_total,
+            gpu_free_mib=gpu_free,
+            mem_available_mib=memory,
+        ),
     )
-    units = {}
+
+
+def status(host, *, as_json=False):
+    """Report which stack runs, port holders and GPU/RAM headroom without changing anything.
+
+    The plain form writes audit log lines; ``as_json`` prints exactly one JSON object on stdout.
+    """
+    data = snapshot(host)
+    if as_json:
+        sys.stdout.write(json.dumps(data, sort_keys=True) + "\n")
+        sys.stdout.flush()
+        return data
     for name, stack in STACKS.items():
-        rows = [c for c in containers if c.project == stack]
-        listing = ",".join(f"{c.name}:{c.state}:{c.health}" for c in rows) or "none"
-        units[stack] = host.unit(unit_name(name)).active
-        if units[stack] in UNIT_ALIVE:
-            active.append(stack)
+        entry = data["stacks"][name]
+        listing = (
+            ",".join(
+                f"{c['name']}:{c['state']}:{c['health']}" for c in entry["containers"]
+            )
+            or "none"
+        )
         LOGGER.info(
             "aevra_stack_status stack=%s containers=%s app_unit=%s:%s app_port=%d",
             stack,
             listing,
             unit_name(name),
-            units[stack],
+            entry["app_unit"],
             APP_PORT,
         )
-    active = sorted(set(active))
-    try:
-        total, free = host.gpu()
-        gpu = f"gpu_total_mib={total} gpu_free_mib={free}"
-    except (ValueError, OSError, subprocess.SubprocessError):
+    host_data = data["host"]
+    if host_data["gpu_total_mib"] is None:
         gpu = "gpu=unknown"
-    try:
-        memory = f"mem_available_mib={host.mem_available_kib() // 1024}"
-    except (ValueError, OSError):
+    else:
+        gpu = (
+            f"gpu_total_mib={host_data['gpu_total_mib']}"
+            f" gpu_free_mib={host_data['gpu_free_mib']}"
+        )
+    if host_data["mem_available_mib"] is None:
         memory = "mem=unknown"
-    ports = " ".join(
-        f"port_{port}={'free' if host.port_free(port) else 'busy'}" for port in PORTS
-    )
-    summary = "conflict" if len(active) > 1 else (active[0] if active else "none")
+    else:
+        memory = f"mem_available_mib={host_data['mem_available_mib']}"
+    ports = " ".join(f"port_{port}={host_data[f'port_{port}']}" for port in PORTS)
     LOGGER.info(
         "aevra_stack_host active=%s native_core=%d %s %s %s",
-        summary,
-        host.native_llama(),
+        STACKS.get(data["active"], data["active"]),
+        host_data["native_core"],
         ports,
         gpu,
         memory,
     )
-    return dict(active=summary, containers=containers, units=units)
+    return data
 
 
 def parser():
@@ -1694,21 +1845,32 @@ def parser():
     up = sub.add_parser(
         "up", help="preflight, write the voice manifest and start a stack"
     )
-    up.add_argument("stack", choices=sorted(STACKS))
-    up.add_argument("--no-voice", action="store_true", help="start without voice")
+    switch = sub.add_parser(
+        "switch",
+        help="stop every other stack, then start this one; restore the previous on failure",
+    )
+    for command in (up, switch):
+        command.add_argument("stack", choices=sorted(STACKS))
+        command.add_argument(
+            "--no-voice", action="store_true", help="start without voice"
+        )
     for name, text in (
         ("down", "stop a stack, app before llama"),
         ("preflight", "run every start refusal without starting"),
         ("config", "validate the merged compose file quietly"),
     ):
         sub.add_parser(name, help=text).add_argument("stack", choices=sorted(STACKS))
-    for command in (up, sub.choices["preflight"]):
+    for command in (up, switch, sub.choices["preflight"]):
         command.add_argument(
             "--features",
             action="store_true",
             help="also check the prerequisites of the features common.env enables",
         )
-    sub.add_parser("status", help="show which stack runs and the host headroom")
+    sub.add_parser(
+        "status", help="show which stack runs and the host headroom"
+    ).add_argument(
+        "--json", action="store_true", help="print one JSON object on stdout"
+    )
     return root
 
 
@@ -1727,7 +1889,7 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
     host = Host() if host is None else host
     try:
         if args.command == "status":
-            status(host)
+            status(host, as_json=args.json)
             return EXIT_OK
         settings = load_settings(args.env_file or default_env_file(environ), project)
         guard = Guard(settings, host, project, environ)
@@ -1743,6 +1905,10 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
         with stack_lock(environ.get("XDG_RUNTIME_DIR")):
             if args.command == "up":
                 guard.up(args.stack, voice=not args.no_voice, features=args.features)
+            elif args.command == "switch":
+                guard.switch(
+                    args.stack, voice=not args.no_voice, features=args.features
+                )
             else:
                 guard.down(args.stack)
         return EXIT_OK
