@@ -1,4 +1,6 @@
 /** Deployment profile texts for the shell (ADR-201); no DOM access, so Node tests can import it. */
+// stack.js imports profileName from here; both sides use the other only inside functions.
+import { switchBusy } from "./stack.js";
 
 export const SWITCH_TEXT = "Đổi profile phải dừng stack đang chạy rồi khởi động stack kia; cài aevra-shell để chuyển từ đây, hoặc chạy aevra stack switch";
 export const SWITCH_READY_TEXT = "Chọn để dừng stack đang chạy và khởi động profile này (khoảng 1 phút)";
@@ -38,7 +40,7 @@ export function modelNote(model, active, switcher = null) {
   if (!model) return "";
   if (!model.selectable) {
     if (!switcher?.available) return SWITCH_TEXT;
-    return switcher.pending || switcher.state === "running" ? SWITCH_BUSY_TEXT : SWITCH_READY_TEXT;
+    return switchBusy(switcher) ? SWITCH_BUSY_TEXT : SWITCH_READY_TEXT;
   }
   if (model.profile === active && active !== "core") return NO_TOOLS_TEXT;
   return "";

@@ -79,12 +79,51 @@ def report(core=None, unrestricted=None):
     }
 
 
-def test_status_runs_the_guard_and_passes_its_exit_code(tmp_path, fake_stack):
-    """`aevra stack status` is `aevra-stack status`; its exit code is the CLI's."""
+def test_status_reads_the_guard_report_and_passes_its_exit_code(
+    tmp_path, fake_stack, capfd
+):
+    """`aevra stack status` reads `aevra-stack status --json`; a failing guard's code is the CLI's."""
+    fake_stack.status(
+        report(
+            core={
+                "containers": [
+                    {"name": "aevra-llama", "state": "running", "health": "healthy"}
+                ],
+                "app_unit": "active",
+            }
+        )
+    )
     assert run(tmp_path, "stack", "status") == 0
+    out = capfd.readouterr().out
+    assert "- core: container: aevra-llama (running, healthy); app unit: active" in out
+    assert "- unrestricted: container: không có; app unit: inactive" in out
+    assert "không rõ (docker không phản hồi)" not in out
     fake_stack.codes(status=3)
     assert run(tmp_path, "stack", "status") == 3
-    assert fake_stack.calls() == [["status"], ["status"]]
+    assert fake_stack.calls() == [["status", "--json"], ["status", "--json"]]
+
+
+def test_status_without_docker_says_containers_are_unknown(tmp_path, fake_stack, capfd):
+    """containers null is unknown, never none: the plain status says so and exits 4."""
+    fake_stack.status(
+        {
+            "active": "core",
+            "docker": "unavailable",
+            "stacks": {
+                "core": {"containers": None, "app_unit": "active"},
+                "unrestricted": {"containers": None, "app_unit": "inactive"},
+            },
+            "host": {"port_8080": "busy", "port_7090": "busy", "gpu_total_mib": None},
+        }
+    )
+    assert run(tmp_path, "stack", "status") == 4
+    out = capfd.readouterr().out
+    assert "Stack đang chạy: CORE" in out
+    assert out.count("container: không rõ (docker không phản hồi)") == 2
+    assert "container: không có" not in out
+    assert "Docker không phản hồi" in out
+    assert "GPU: không rõ" in out
+    assert fake_stack.calls() == [["status", "--json"]]
 
 
 def test_status_json_from_either_flag(tmp_path, fake_stack, capfd):
@@ -119,6 +158,30 @@ def test_switch_exit_codes_pass_through(tmp_path, fake_stack, exit_code):
     """Refused (3), failed (4), usage (2) and interrupted (130) reach the caller unchanged."""
     fake_stack.codes(switch=exit_code)
     assert run(tmp_path, "stack", "switch", "unrestricted") == exit_code
+
+
+def test_an_interrupted_switch_never_claims_the_previous_stack_runs(
+    tmp_path, fake_stack, capsys
+):
+    """Exit 130 says the new stack was cleaned up and the previous one may not run."""
+    fake_stack.codes(switch=130)
+    assert run(tmp_path, "stack", "switch", "core") == 130
+    err = capsys.readouterr().err
+    assert "stack mới đã được dọn" in err
+    assert "stack trước có thể không còn chạy" in err
+    assert "aevra stack status" in err and "aevra-shell status" in err
+    assert "hoàn tác" not in err
+    assert "130 interrupted and rolled back" not in stack.__doc__
+
+
+@pytest.mark.parametrize("exit_code", [0, 3, 4])
+def test_other_switch_codes_print_no_interrupt_text(
+    tmp_path, fake_stack, capsys, exit_code
+):
+    """Only exit 130 adds the interrupt text."""
+    fake_stack.codes(switch=exit_code)
+    assert run(tmp_path, "stack", "switch", "core") == exit_code
+    assert "bị ngắt" not in capsys.readouterr().err
 
 
 def test_a_guard_killed_by_a_signal_exits_128_plus_signal(tmp_path, fake_stack):
@@ -203,3 +266,59 @@ def test_the_default_guard_is_this_checkouts_wrapper(monkeypatch):
     tool = stack.stack_tool()
     assert tool.parts[-3:] == ("stacks", "bin", "aevra-stack")
     assert tool.is_file()
+
+
+def unavailable(core_unit="inactive", unrestricted_unit="inactive"):
+    """A `status --json` report written while docker did not answer."""
+    return {
+        "active": "none",
+        "docker": "unavailable",
+        "stacks": {
+            "core": {"containers": None, "app_unit": core_unit},
+            "unrestricted": {"containers": None, "app_unit": unrestricted_unit},
+        },
+        "host": {},
+    }
+
+
+def test_stop_without_docker_still_downs_both_stacks(tmp_path, fake_stack, capfd):
+    """Unknown containers are not "nothing runs": `down` runs for both stacks."""
+    fake_stack.status(unavailable())
+    assert run(tmp_path, "stack", "stop") == 0
+    assert fake_stack.calls() == [
+        ["status", "--json"],
+        ["down", "core"],
+        ["down", "unrestricted"],
+    ]
+    captured = capfd.readouterr()
+    assert "Không có stack Aevra nào đang chạy." not in captured.out
+    assert "Docker không phản hồi" in captured.err
+
+
+def test_stop_without_docker_returns_the_failing_down(tmp_path, fake_stack):
+    """When the downs fail (docker still down) the first failing code is returned."""
+    fake_stack.status(unavailable(core_unit="active"))
+    fake_stack.codes(down=4)
+    assert run(tmp_path, "stack", "stop") == 4
+    assert fake_stack.calls() == [
+        ["status", "--json"],
+        ["down", "core"],
+        ["down", "unrestricted"],
+    ]
+
+
+def test_null_containers_without_the_docker_field_are_unknown(tmp_path, fake_stack):
+    """An older report with containers null but no docker field is still unknown."""
+    fake_stack.status(
+        {
+            "active": "none",
+            "stacks": {
+                "core": {"containers": [], "app_unit": "inactive"},
+                "unrestricted": {"containers": None, "app_unit": "inactive"},
+            },
+        }
+    )
+    assert run(tmp_path, "stack", "stop") == 0
+    assert fake_stack.calls()[1:] == [["down", "core"], ["down", "unrestricted"]]
+    assert stack.present({"containers": None, "app_unit": "inactive"}) is True
+    assert stack.present({"containers": [], "app_unit": "inactive"}) is False

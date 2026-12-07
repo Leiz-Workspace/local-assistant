@@ -5,7 +5,7 @@ import { serviceReason, serviceRows } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
-import { UNKNOWN_SWITCH, canSwitch, switchBusy, switchFailureText, switchFooter } from "../stack.js";
+import { UNKNOWN_SWITCH, canSwitch, recentFailure, switchBusy, switchBusyText, switchFailureText, switchFooter } from "../stack.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
 import { confirmDialog, toast } from "./dom.js";
 
@@ -289,10 +289,10 @@ export async function loadSwitch() {
   }
 }
 
-/** The switch line of the Model card: progress, the last failure, or nothing. */
-function switchLine(info) {
-  if (switchBusy(info)) return `<p role="status">Đang chuyển sang <strong>${esc(profileName(info.profile || ""))}</strong>…</p>`;
-  if (info?.state === "failed") return `<p class="error">${esc(switchFailureText(info.code))}</p>`;
+/** The switch line of the Model card: progress, a recent failure that still matters, or nothing. */
+function switchLine(info, active) {
+  if (switchBusy(info)) return `<p role="status">${esc(switchBusyText(info))}</p>`;
+  if (recentFailure(info, active)) return `<p class="error">${esc(switchFailureText(info.code))}</p>`;
   return "";
 }
 
@@ -316,7 +316,7 @@ async function renderHooks(root, current) {
     ? `index ${rag.indexing ? "bật" : "tắt"} · tìm ${rag.search ? "bật" : "tắt"}`
     : (Array.isArray(rag.reasons) && rag.reasons.length ? rag.reasons.slice(0, 3).join(", ") : "not_wired");
   const imageDetail = status.image_capability?.chat === true ? "SD 1.5 cục bộ · /image trong chat" : (status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured"));
-  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul>${switchLine(switcher)}<p class="muted">${esc(switchFooter(switcher))}</p>`)
+  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul>${switchLine(switcher, models.active ?? status.profile)}<p class="muted">${esc(switchFooter(switcher))}</p>`)
     + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
     + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation, imageDetail)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail)}${capability("Lập kế hoạch bounded", planning.enabled === true, planningDetail)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
     + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Cờ bật các dịch vụ nằm trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
