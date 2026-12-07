@@ -410,25 +410,29 @@ def test_a_queued_request_is_reported_next_to_the_earlier_state(
     assert reply["state"] == "done" and reply["profile"] == "core"
 
 
+# A fixed id keeps the parameter ids identical in every pytest-xdist worker.
+FIXED_STATE_ID = "3b0f6f3c-8a52-4f7e-9d0e-6c1f2a4b5d7e"
+
+
 @pytest.mark.parametrize(
     "content",
     [
         "{not json",
         "[]",
-        json.dumps({"state": "exploded", "id": str(uuid4()), "profile": "core"}),
+        json.dumps({"state": "exploded", "id": FIXED_STATE_ID, "profile": "core"}),
         json.dumps({"state": "running", "id": "not-a-uuid", "profile": "core"}),
-        json.dumps({"state": "running", "id": str(uuid4()), "profile": "other"}),
-        json.dumps({"state": "running", "id": str(uuid4())}),
+        json.dumps({"state": "running", "id": FIXED_STATE_ID, "profile": "other"}),
+        json.dumps({"state": "running", "id": FIXED_STATE_ID}),
         json.dumps(
-            {"state": "done", "id": str(uuid4()), "profile": "core", "code": True}
+            {"state": "done", "id": FIXED_STATE_ID, "profile": "core", "code": True}
         ),
         json.dumps(
-            {"state": "failed", "id": str(uuid4()), "profile": "core", "code": "Bad!"}
+            {"state": "failed", "id": FIXED_STATE_ID, "profile": "core", "code": "Bad!"}
         ),
         json.dumps(
             {
                 "state": "done",
-                "id": str(uuid4()),
+                "id": FIXED_STATE_ID,
                 "profile": "core",
                 "started_at": "yesterday",
             }
