@@ -1,0 +1,22 @@
+pass 16 / 20
+O1 0.988 0.999 0.01 False
+O2 0.95 0.96 0.036 True
+O3 0.784 0.813 0.071 True
+O4 0.982 0.999 0.01 False
+O5 0.945 0.959 0.036 True
+O6 0.98 0.951 0.04 True
+O7 0.0 0.0 0.01 True
+O8 0.504 0.528 0.09 True
+O9 0.004 0.008 0.017 True
+O10 0.0 0.0 0.01 True
+O11 0.0 0.004 0.012 True
+O12 0.0 0.004 0.012 True
+O13 0.669 0.658 0.086 True
+O14 0.004 0.0 0.01 True
+O15 0.0 0.0 0.01 True
+O16 0.656 0.51 0.09 False
+O17 0.067 0.037 0.035 True
+O18 0.855 0.852 0.065 True
+O19 0.303 0.48 0.09 False
+O20 0.987 0.975 0.029 True
+{'status': 'FAIL', 'numpy': '2.5.4', 'python': '3.13.9', 'protocol_problems': ['oc_simulation_mismatch'], 'table_entries': 20}
