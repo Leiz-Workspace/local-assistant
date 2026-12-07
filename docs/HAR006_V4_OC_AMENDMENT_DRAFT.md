@@ -2,7 +2,7 @@
 
 **Status:** REJECTED on 2026-11-23 (see Outcome). Originally: DRAFT; not applied to the registered protocol and not an authorization for CORE windows.
 
-**Outcome (2026-11-23).** The owner approved applying this amendment ([protocol section 21](HAR006_V4_PROTOCOL.md#21-oc-amendment-2026-11-23-approved-by-owner-applied-before-a-freeze)). The amended `--oc-check` still failed O6 (1.000 against 0.951) and O16 (0.660 against 0.510). By item 7 the amendment is rejected and the OC gate stays failed. HAR-006 v4 was closed as INVALID / NOT_REPRODUCIBLE ([protocol section 22](HAR006_V4_PROTOCOL.md#22-closure-status-2026-11-23)). No receipt of the amended run was committed. The implementation, including `benchmarks/context_har006_v4_oc.py`, is not on `production`; it is kept on the tag `archive/har006-v4-a` (`67cd2fd`), which exists only in the owner's local clone and is not pushed to origin as of 2026-12-07. The draft below is unchanged apart from the Status line.
+**Outcome (2026-11-23).** The owner approved applying this amendment ([protocol section 21](HAR006_V4_PROTOCOL.md#21-oc-amendment-2026-11-23-approved-by-owner-applied-before-a-freeze)). The amended `--oc-check` still failed O6 (1.000 against 0.951) and O16 (0.660 against 0.510). By item 7 the amendment is rejected and the OC gate stays failed. HAR-006 v4 was closed as INVALID / NOT_REPRODUCIBLE ([protocol section 22](HAR006_V4_PROTOCOL.md#22-closure-status-2026-11-23)). No receipt of the amended run was committed. The implementation, including `benchmarks/context_har006_v4_oc.py`, is not on `production`; it is kept on the tag `archive/har006-v4-a` (`67cd2fd`), which was pushed to origin on 2026-12-07. The draft below is unchanged apart from the Status line.
 
 ## Reason
 
