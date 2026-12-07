@@ -259,12 +259,26 @@ systemd itself adds its usual per-unit variables (`INVOCATION_ID`, `SYSTEMD_EXEC
 
 ## 7. Switching stacks
 
-Switching is always manual and never triggered from the UI.
+Since ADR-205 (2026-12-07), switching can be started from four places. All of them end in the same guard command, which runs under one lock: it checks the target first, downs the other stack (and any leftover of the target), ups the target, and restores the previous stack if the up fails. Exit 3 means nothing was stopped; exit 4 means something changed. An interrupt (exit 130) only cleans up the target: the previous stack is not started again, so check `aevra stack status` (section 13).
 
 ```bash
-stacks/bin/aevra-stack down core
-stacks/bin/aevra-stack up unrestricted
+stacks/bin/aevra-stack switch unrestricted --features   # guard directly
+aevra stack switch unrestricted                          # CLI (always --features)
+aevra-shell switch unrestricted                          # launcher; `aevra-shell` alone starts the default profile
 ```
+
+- From the web UI or the desktop app, use the profile panel.
+  - The app only writes `$XDG_RUNTIME_DIR/aevra-switch/request.json`.
+  - The `aevra-switch.path` systemd user unit from aevra-shell then runs `aevra-shell handle-request`, outside the app's cgroup.
+  - Without aevra-shell installed, the route answers 409 `switch_unavailable`.
+  - A `request.json` older than 120 s means the handler is not running: `GET /api/v1/harness/stack/switch` reports `stale_request: true` (not pending), the panel offers the switch again, and the next request replaces it. If the handler starts later, it refuses such a request as `request_expired`, so nothing switches late.
+  - Before calling the guard, `handle-request` reads `aevra-stack status --json` like `aevra-shell switch`: Docker not answering fails with `docker_unavailable`, and port 7090 held while no Aevra app unit runs (for example aevra-desktop running its own backend) fails with `port_7090_busy`. Both exit 3 with nothing changed.
+  - `aevra-switch.service` has `TimeoutStartSec=3600`: a failed switch plus the restore of the previous stack can exceed 25 minutes in the worst case. A stop of the service or that timeout sends SIGTERM; the guard cleans up the target and exits 130, and `handle-request` records `interrupted`. A SIGKILL after `TimeoutStopSec` (300 s) or an OOM kill is recorded as `interrupted` by `finish-request` (ExecStopPost). In both cases the previous stack is not restarted.
+  - The page stops waiting with "not picked up" after 60 s in the queue, "unreachable" after 15 minutes with neither `/healthz` nor the switch route answering (a typical switch takes one to two minutes; the guard's limits allow a slow good switch about 14 minutes, plus up to 15 more for the voice manifest), and "timeout" after 25 minutes. After "unreachable" or "timeout" the switch or a restore may still be running on the host; aevra-shell's desktop notification reports the final result.
+- Read the outcome:
+  - `$XDG_RUNTIME_DIR/aevra-switch/state.json` holds `running`, `done` or `failed`, with the guard's exit code, `request_invalid`, `request_expired` (the request was more than 120 s old or ahead of the clock; nothing changed), `config_invalid`, `docker_unavailable`, `port_7090_busy` (nothing changed) or `interrupted` (the target was cleaned up if the guard got to it; the previous stack may not be running: check `aevra-shell status`);
+  - the journal shows the `aevra_stack_switch from=… to=… state=… code=… restored=…` line.
+- The two-step manual form still works: `stacks/bin/aevra-stack down core`, then `up unrestricted`.
 
 The unrestricted app gets `AEVRA_ALLOW_TESTING_PROFILE=1` (D2) and logs `deployment_profile_selected profile=unrestricted status=testing`. The UI shows "UNRESTRICTED · testing" with "không có quyền công cụ".
 
@@ -346,11 +360,18 @@ The existing `docker-compose.yaml`, `docker-compose.web.yaml` and `docker/aevra-
 
 | Exit | Meaning |
 |---|---|
-| 0 | done |
+| 0 | done; for `switch` also `already_active` |
 | 2 | usage error |
-| 3 | refused before any change (preflight, settings, lock, manifest) |
-| 4 | failed after the stack started changing (rolled back where possible), docker or systemd unavailable, or a command timeout |
-| 130 | interrupted (rolled back) |
+| 3 | refused before any change (preflight, settings, lock, manifest); for `switch`, nothing was stopped |
+| 4 | failed after the stack started changing (rolled back where possible), docker or systemd unavailable, or a command timeout; for `switch`, also a target refusal after a stack was already stopped (the `refused` lines are still logged) |
+| 130 | interrupted by Ctrl-C, SIGTERM or SIGHUP. An `up` or the target of a `switch` is rolled back (a second signal waits until that rollback has finished). A `switch` never restarts the previous stack after an interrupt, so it may not be running: check `aevra stack status` |
+
+`switch` details:
+- It runs the target's preflight before it stops anything. Only what the downs free is ignored there: the other stack or the target's own leftovers (`other_stack_present`, `stack_already_running`, `app_unit_present`), and, while an Aevra stack is alive, `memory_insufficient`. `port_busy` is ignored only for a port an alive Aevra component holds (7090: an app unit or a legacy app container; 8080: an Aevra llama container), so a foreign holder such as aevra-desktop's own backend refuses with exit 3. The GPU checks count the memory of Aevra's own GPU processes (attributed by cgroup: an app unit or a running stack container) as free; when nothing can be attributed the guard logs `gpu_attribution_unavailable … effect=gpu_checked_after_downs` and leaves `vram_insufficient` and `foreign_gpu_over_budget` to the up. Any other refusal exits 3 with the running stack untouched.
+- A target counts as healthy, and is kept, only when its unit is `active`, its `aevra-llama` runs with health `healthy` (or `none`) and `/healthz` answers within about 6 s. Any other trace of the target is a leftover: it is downed and the target started again.
+- A failed down of the previous stack exits 4 with `code=stack_stop_failed restored=no`; nothing more is tried.
+- An interrupt logs `code=interrupted restored=no` once the previous stack may have been stopped (`restored=n/a` only when nothing was stopped or the previous stack was the target). The target is rolled back; the previous stack is not started again.
+- `status --json` prints one object even without docker: `"docker": "unavailable"`, `containers: null` per stack, `active` from the units, exit 0. Plain `status` then logs `containers=unknown` and `docker=unavailable` and exits 4.
 
 All guard lines start with `aevra_stack_`:
 - `refused code=…`
@@ -359,10 +380,13 @@ All guard lines start with `aevra_stack_`:
 - `user_linger_off linger=no|unknown effect=app_unit_stops_at_logout fix=…` (a warning from `preflight` and `up`, never a refusal; section 2, user lingering)
 - `voice_disabled`
 - `rollback` and `rollback_failed`
+- `gpu_attribution_unavailable target=… effect=gpu_checked_after_downs` (a warning from a `switch` whose GPU use could not be attributed to Aevra before the downs)
+- `restore_refused stack=… code=…` and `restore_failed stack=… code=…` (the restore of the previous stack after a failed switch)
 - `app_unit_unknown`
 - `down … voice=…`
-- `status … app_unit=…:<state> app_port=7090`
-- `host active=… native_core=… port_8080=… port_7090=… gpu_free_mib=… mem_available_mib=…`
+- `switch from=<stack|none> to=<stack> state=done|already_active|failed code=… restored=yes|no|n/a` (`code` is the first refusal or failure code, or `interrupted`; `restored=n/a` when nothing of the previous stack was stopped or the stack that ran before was the target itself; `restored=no` when the previous stack was stopped and not started again: a down failed, the restore failed, or the switch was interrupted after the downs began)
+- `status … app_unit=…:<state> app_port=7090` (`containers=unknown` without docker)
+- `host active=… native_core=… port_8080=… port_7090=… gpu_free_mib=… mem_available_mib=…` (plus `docker=unavailable` without docker)
 
 They carry codes, counts, ports, unit names, key names and voice-root names only. They never contain values, paths from `common.env` or log text.
 
