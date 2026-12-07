@@ -4,6 +4,7 @@ Covers refusals, the lock, start and stop order, the voice fallback and the nati
 runs systemd-run, systemctl or journalctl: the fake host records the argv and the EnvironmentFile.
 """
 
+import contextlib
 import fcntl
 import http.server
 import json
@@ -71,6 +72,7 @@ class FakeHost:
         }
         self.database_down = set()
         self.linger_state = "yes"
+        self.on_up = None
 
     def linger(self):
         return self.linger_state
@@ -104,10 +106,16 @@ class FakeHost:
         key = (args[0], args[-1])
         if self.interrupt_on == key:
             raise KeyboardInterrupt
+        project = argv[argv.index("--project-name") + 1]
+        if self.on_up and args[0] == "up":
+            self.on_up(project)
         if args[0] == "up":
-            project = argv[argv.index("--project-name") + 1]
             self.rows.append(Container(args[-1], project, "running", "healthy"))
-        return self.compose_rc.get(key, 0)
+        rc = self.compose_rc.get(key, 0)
+        if args[0] == "down" and rc == 0:
+            # A successful compose down removes every container of the project, in any state.
+            self.rows = [row for row in self.rows if row.project != project]
+        return rc
 
     def gpu(self):
         if self.gpu_error:
@@ -1245,6 +1253,427 @@ def test_status_reports_unknown_unit_state(layout, caplog):
     host.unit_error = True
     assert guard.main(["status"], host=host, environ={}) == guard.EXIT_OK
     assert "app_unit=aevra-app-core.service:unknown" in caplog.text
+
+
+def test_plain_status_output_is_unchanged_and_prints_nothing_on_stdout(
+    layout, caplog, capsys
+):
+    """Without --json, status writes exactly the two status lines and the host line as before."""
+    caplog.set_level(logging.INFO)
+    host = running(FakeHost())
+    host.rows.append(
+        Container("aevra-app", "aevra-unrestricted-stack", "exited", "none")
+    )
+    host.busy = {7090}
+    assert guard.main(["status"], host=host, environ={}) == guard.EXIT_OK
+    assert caplog.messages == [
+        "aevra_stack_status stack=aevra-core-stack containers=aevra-llama:running:healthy"
+        " app_unit=aevra-app-core.service:active app_port=7090",
+        "aevra_stack_status stack=aevra-unrestricted-stack containers=aevra-app:exited:none"
+        " app_unit=aevra-app-unrestricted.service:inactive app_port=7090",
+        "aevra_stack_host active=aevra-core-stack native_core=0 port_8080=free"
+        " port_7090=busy gpu_total_mib=16376 gpu_free_mib=15800 mem_available_mib=20480",
+    ]
+    assert capsys.readouterr().out == ""
+
+
+def status_json(capsys, host):
+    """Run status --json and return the single JSON object it printed on stdout."""
+    assert guard.main(["status", "--json"], host=host, environ={}) == guard.EXIT_OK
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and out.endswith("\n")
+    return json.loads(out)
+
+
+def test_status_json_with_no_stack(layout, caplog, capsys):
+    """An idle host reads active=none with empty stacks and the full host block."""
+    caplog.set_level(logging.INFO)
+    data = status_json(capsys, FakeHost())
+    assert data == {
+        "active": "none",
+        "stacks": {
+            "core": {"containers": [], "app_unit": "inactive"},
+            "unrestricted": {"containers": [], "app_unit": "inactive"},
+        },
+        "host": {
+            "native_core": 0,
+            "port_8080": "free",
+            "port_7090": "free",
+            "gpu_total_mib": 16376,
+            "gpu_free_mib": 15800,
+            "mem_available_mib": 20480,
+        },
+    }
+    # The JSON form replaces the log lines; nothing else is printed.
+    assert "aevra_stack_status" not in caplog.text
+    assert "aevra_stack_host" not in caplog.text
+
+
+def test_status_json_with_core_running(layout, capsys):
+    """A running core stack names its containers, unit state and the busy ports."""
+    host = running(FakeHost())
+    host.busy = {8080, 7090}
+    host.native = 1
+    data = status_json(capsys, host)
+    assert data["active"] == "core"
+    assert data["stacks"]["core"] == {
+        "containers": [
+            {"name": "aevra-llama", "state": "running", "health": "healthy"}
+        ],
+        "app_unit": "active",
+    }
+    assert data["stacks"]["unrestricted"] == {"containers": [], "app_unit": "inactive"}
+    assert data["host"]["port_8080"] == data["host"]["port_7090"] == "busy"
+    assert data["host"]["native_core"] == 1
+
+
+def test_status_json_with_two_stacks_is_a_conflict_with_unknown_probes(layout, capsys):
+    """Two active stacks read conflict; failed GPU and RAM probes are null, not an error."""
+    host = FakeHost()
+    host.rows = [Container("aevra-llama", "aevra-core-stack", "running", "none")]
+    host.units["aevra-app-unrestricted.service"] = Unit("loaded", "activating")
+    host.gpu_error = True
+    host.mem_error = True
+    data = status_json(capsys, host)
+    assert data["active"] == "conflict"
+    assert data["stacks"]["unrestricted"]["app_unit"] == "activating"
+    assert data["host"]["gpu_total_mib"] is None
+    assert data["host"]["gpu_free_mib"] is None
+    assert data["host"]["mem_available_mib"] is None
+
+
+def test_status_json_flag_belongs_to_status_only(layout):
+    """--json is a status option; other commands treat it as a usage error."""
+    for argv in (["up", "core", "--json"], ["switch", "core", "--json"]):
+        assert guard.main(argv, host=FakeHost(), environ={}) == guard.EXIT_USAGE
+    assert guard.main(["switch", "both"], host=FakeHost(), environ={}) == (
+        guard.EXIT_USAGE
+    )
+    args = guard.parser().parse_args(["switch", "core", "--no-voice", "--features"])
+    assert args.no_voice and args.features
+    assert not guard.parser().parse_args(["status"]).json
+
+
+def changes(host):
+    """Commands that change a stack, each with the project or unit it acts on."""
+    result = []
+    for call in host.calls:
+        if call[0] == "compose" and call[2][0] in {"up", "stop", "down"}:
+            result.append((call[2][0], call[1]))
+        elif call[0] == "stop_unit":
+            result.append(("stop_unit", call[1]))
+        elif call[0] == "systemd_run":
+            unit = next(a for a in call[1] if a.startswith("--unit="))
+            result.append(("systemd_run", unit.split("=", 1)[1]))
+    return result
+
+
+CORE, UNRESTRICTED = guard.STACKS["core"], guard.STACKS["unrestricted"]
+DOWN_CORE = [
+    ("stop_unit", "aevra-app-core.service"),
+    ("stop", CORE),
+    ("down", CORE),
+]
+UP_CORE = [("up", CORE), ("systemd_run", "aevra-app-core.service")]
+UP_UNRESTRICTED = [
+    ("up", UNRESTRICTED),
+    ("systemd_run", "aevra-app-unrestricted.service"),
+]
+ROLLBACK_UNRESTRICTED = [("stop", UNRESTRICTED), ("down", UNRESTRICTED)]
+
+
+def lock_busy(layout):
+    """True when another holder has the stack flock right now."""
+    descriptor = os.open(layout["runtime"] / "aevra-stack.lock", os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(descriptor)
+    return False
+
+
+def remove_models(layout, profile):
+    for path in guard.Guard(None, None, layout["project"]).model_files(profile):
+        path.unlink()
+
+
+def core_freed_by_down():
+    """A running core whose down frees the card, so every later preflight sees the same headroom."""
+    host = running(FakeHost())
+    host.gpu_free = [15800]
+    return host
+
+
+def fail_llama_for(host, *projects):
+    """Make compose up of llama fail only for the given projects."""
+
+    def on_up(project):
+        host.compose_rc[("up", "aevra-llama")] = 1 if project in projects else 0
+
+    host.on_up = on_up
+
+
+def test_switch_to_the_active_healthy_stack_changes_nothing(layout, caplog):
+    """The target already serves /healthz with no trace of the other stack: exit 0, no command."""
+    caplog.set_level(logging.INFO)
+    code, host = run(layout, "switch", "core", host=running(FakeHost()))
+    assert code == guard.EXIT_OK
+    assert changes(host) == []
+    assert ("health",) in host.calls
+    assert (
+        "aevra_stack_switch from=core to=core state=already_active code=none"
+        " restored=n/a"
+    ) in caplog.text
+    assert not lock_busy(layout)
+
+
+def test_switch_to_an_active_but_unhealthy_stack_is_not_already_active(layout, caplog):
+    """A unit that does not answer /healthz is not treated as done; up refuses and nothing stops."""
+    host = running(FakeHost())
+    host.health = [False]
+    code, _ = run(layout, "switch", "core", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert changes(host) == []
+    assert "code=app_unit_present" in caplog.text
+    assert (
+        "aevra_stack_switch from=core to=core state=failed code=" in caplog.text
+        and "restored=n/a" in caplog.text
+    )
+
+
+def test_switch_from_core_to_unrestricted_downs_then_ups_under_one_lock(
+    layout, caplog, monkeypatch
+):
+    """core is stopped app first, then unrestricted starts; the flock is taken once and held."""
+    caplog.set_level(logging.INFO)
+    entered = []
+    real_lock = guard.stack_lock
+
+    @contextlib.contextmanager
+    def counted(runtime_dir):
+        with real_lock(runtime_dir):
+            entered.append(runtime_dir)
+            yield
+
+    monkeypatch.setattr(guard, "stack_lock", counted)
+    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=1")
+    host = running(services_up())
+    held = []
+    real_stop_unit = host.stop_unit
+
+    def stop_unit(name, env, seconds):
+        held.append(("down", lock_busy(layout)))
+        return real_stop_unit(name, env, seconds)
+
+    host.stop_unit = stop_unit
+    host.on_up = lambda project: held.append(("up", lock_busy(layout)))
+    code, _ = run(
+        layout, "switch", "unrestricted", "--no-voice", "--features", host=host
+    )
+    assert code == guard.EXIT_OK
+    assert entered == [str(layout["runtime"])]
+    assert held == [("down", True), ("up", True)]
+    assert changes(host) == DOWN_CORE + UP_UNRESTRICTED
+    # The flags reach the up: no manifest without voice, and the feature checks ran.
+    assert not any(c[0] == "manifest" for c in host.calls)
+    assert app_env(host)["ASSISTANT_VOICE_OFF_REASON"] == "operator_disabled"
+    assert "aevra_stack_features stack=aevra-unrestricted-stack" in caplog.text
+    assert "aevra_stack_down stack=aevra-core-stack state=stopped" in caplog.text
+    assert "aevra_stack_up stack=aevra-unrestricted-stack" in caplog.text
+    assert (
+        "aevra_stack_switch from=core to=unrestricted state=done code=none restored=n/a"
+    ) in caplog.text
+    assert SECRET not in caplog.text
+    assert not lock_busy(layout)
+
+
+def test_switch_downs_a_leftover_exited_container_of_the_other_stack(layout, caplog):
+    """An exited aevra-llama of core would refuse the unrestricted up, so switch downs it first."""
+    caplog.set_level(logging.INFO)
+    host = FakeHost()
+    host.rows = [Container("aevra-llama", CORE, "exited", "none")]
+    code, _ = run(layout, "switch", "unrestricted", "--no-voice", host=host)
+    assert code == guard.EXIT_OK
+    assert changes(host) == [("stop", CORE), ("down", CORE)] + UP_UNRESTRICTED
+    assert "other_stack_present" not in caplog.text
+    assert "aevra_stack_switch from=none to=unrestricted state=done" in caplog.text
+
+
+def test_switch_downs_a_leftover_unit_of_the_other_stack(layout, caplog):
+    """A failed app unit of the other stack is stopped too; it would block the new unit."""
+    caplog.set_level(logging.INFO)
+    host = FakeHost()
+    host.units["aevra-app-unrestricted.service"] = Unit("loaded", "failed")
+    code, _ = run(layout, "switch", "core", "--no-voice", host=host)
+    assert code == guard.EXIT_OK
+    assert changes(host) == [("stop_unit", "aevra-app-unrestricted.service")] + UP_CORE
+    assert "aevra_stack_switch from=none to=core state=done" in caplog.text
+
+
+def test_switch_with_nothing_running_only_starts_the_target(layout, caplog):
+    """No other stack present: no down at all, just the up."""
+    caplog.set_level(logging.INFO)
+    code, host = run(layout, "switch", "core", "--no-voice")
+    assert code == guard.EXIT_OK
+    assert changes(host) == UP_CORE
+    assert "aevra_stack_down" not in caplog.text
+
+
+def test_refused_up_restores_the_previous_stack_and_exits_3(layout, caplog):
+    """unrestricted is refused after core went down: core is started again, exit stays 3."""
+    caplog.set_level(logging.INFO)
+    remove_models(layout, "unrestricted")
+    code, host = run(
+        layout, "switch", "unrestricted", "--no-voice", host=core_freed_by_down()
+    )
+    assert code == guard.EXIT_REFUSED
+    assert changes(host) == DOWN_CORE + UP_CORE
+    assert "aevra_stack_refused command=switch code=model_missing" in caplog.text
+    assert (
+        "aevra_stack_switch from=core to=unrestricted state=failed code=model_missing"
+        " restored=yes"
+    ) in caplog.text
+    assert "aevra_stack_up stack=aevra-core-stack" in caplog.text
+    # The restore used the same flags: no voice manifest for either up.
+    assert not any(c[0] == "manifest" for c in host.calls)
+
+
+def test_failed_up_restores_the_previous_stack_and_exits_4(layout, caplog):
+    """unrestricted llama fails after core went down: rollback, then core again, exit 4."""
+    caplog.set_level(logging.INFO)
+    host = core_freed_by_down()
+    fail_llama_for(host, UNRESTRICTED)
+    code, _ = run(layout, "switch", "unrestricted", host=host)
+    assert code == guard.EXIT_FAILED
+    assert changes(host) == (
+        DOWN_CORE + [("up", UNRESTRICTED)] + ROLLBACK_UNRESTRICTED + UP_CORE
+    )
+    assert "aevra_stack_failed command=switch code=llama_start_failed" in caplog.text
+    assert (
+        "aevra_stack_switch from=core to=unrestricted state=failed"
+        " code=llama_start_failed restored=yes"
+    ) in caplog.text
+    # Voice was asked for, so both ups wrote their manifest.
+    assert sum(c[0] == "manifest" for c in host.calls) == 2
+
+
+def test_a_failing_restore_reports_restored_no_and_keeps_the_up_failure(layout, caplog):
+    """When the previous stack cannot start either, the switch says so and still exits 4."""
+    caplog.set_level(logging.INFO)
+    host = core_freed_by_down()
+    fail_llama_for(host, UNRESTRICTED, CORE)
+    code, _ = run(layout, "switch", "unrestricted", host=host)
+    assert code == guard.EXIT_FAILED
+    assert changes(host) == (
+        DOWN_CORE
+        + [("up", UNRESTRICTED)]
+        + ROLLBACK_UNRESTRICTED
+        + [("up", CORE), ("stop", CORE), ("down", CORE)]
+    )
+    assert (
+        "aevra_stack_restore_failed stack=aevra-core-stack code=llama_start_failed"
+        in caplog.text
+    )
+    assert (
+        "aevra_stack_switch from=core to=unrestricted state=failed"
+        " code=llama_start_failed restored=no"
+    ) in caplog.text
+    assert caplog.text.count("aevra_stack_switch ") == 1
+
+
+def test_a_refused_restore_reports_restored_no_and_exits_3(layout, caplog):
+    """Both profiles refused: the restore's refusals are logged and the exit is the up's 3."""
+    host = core_freed_by_down()
+    remove_models(layout, "unrestricted")
+    remove_models(layout, "core")
+    code, _ = run(layout, "switch", "unrestricted", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert changes(host) == DOWN_CORE
+    assert "aevra_stack_restore_refused stack=aevra-core-stack code=model_missing" in (
+        caplog.text
+    )
+    assert "code=model_missing restored=no" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [[], [Container("aevra-llama", CORE, "exited", "none")]],
+    ids=["nothing", "exited_leftover"],
+)
+def test_without_a_previous_stack_a_failed_switch_restores_nothing(
+    layout, caplog, rows
+):
+    """No stack was active, so a refused up starts nothing else."""
+    host = FakeHost()
+    host.rows = list(rows)
+    remove_models(layout, "unrestricted")
+    code, _ = run(layout, "switch", "unrestricted", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert ("up", CORE) not in changes(host)
+    assert not any(c[0] == "systemd_run" for c in host.calls)
+    assert (
+        "aevra_stack_switch from=none to=unrestricted state=failed code=model_missing"
+        " restored=n/a"
+    ) in caplog.text
+
+
+def test_a_failed_down_stops_the_switch_before_any_up(layout, caplog):
+    """If the other stack does not stop cleanly, nothing is started and the exit is 4."""
+    host = running(FakeHost())
+    host.stop_unit_rc = 1
+    code, _ = run(layout, "switch", "unrestricted", host=host)
+    assert code == guard.EXIT_FAILED
+    assert changes(host) == DOWN_CORE
+    assert (
+        "aevra_stack_switch from=core to=unrestricted state=failed"
+        " code=stack_stop_failed restored=n/a"
+    ) in caplog.text
+
+
+def test_switch_without_systemd_user_refuses_before_any_change(layout, caplog):
+    """An unknown unit state could hide a running app; the switch refuses with exit 3."""
+    host = running(FakeHost())
+    host.unit_error = True
+    code, _ = run(layout, "switch", "unrestricted", host=host)
+    assert code == guard.EXIT_REFUSED
+    assert changes(host) == []
+    assert "aevra_stack_refused command=switch code=systemd_user_unavailable" in (
+        caplog.text
+    )
+    assert "state=failed code=systemd_user_unavailable restored=n/a" in caplog.text
+
+
+def test_an_interrupted_switch_does_not_restore_and_exits_130(layout, caplog):
+    """Ctrl-C or SIGTERM during the up rolls the target back and leaves the restore to the owner."""
+    host = running(FakeHost())
+    host.interrupt_on = ("up", "aevra-llama")
+    code, _ = run(layout, "switch", "unrestricted", host=host)
+    assert code == guard.EXIT_INTERRUPTED
+    # The interrupted compose up left no container, so the rollback has nothing to stop.
+    assert changes(host) == DOWN_CORE + [("up", UNRESTRICTED)]
+    assert "aevra_stack_rollback stack=aevra-unrestricted-stack" in caplog.text
+    assert ("up", CORE) not in changes(host)
+    assert (
+        "aevra_stack_switch from=core to=unrestricted state=failed code=interrupted"
+        " restored=n/a"
+    ) in caplog.text
+    assert "aevra_stack_interrupted command=switch" in caplog.text
+
+
+def test_switch_is_refused_while_another_run_holds_the_lock(layout, caplog):
+    """A busy flock refuses the switch before any probe or command."""
+    path = layout["runtime"] / "aevra-stack.lock"
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, host = run(layout, "switch", "unrestricted", host=running(FakeHost()))
+        assert code == guard.EXIT_REFUSED
+        assert host.calls == []
+        assert "aevra_stack_refused command=switch code=stack_lock_busy" in caplog.text
+    finally:
+        os.close(descriptor)
 
 
 def test_config_validates_quietly(layout):
