@@ -638,7 +638,8 @@ def test_cli_image_command_builds_the_web_line_and_waits_long_enough():
     assert args.command == "image"
     assert cli_tools.command_text("image", args.words) == "/image con mèo"
     assert (
-        cli_tools.request_seconds("image") == 120 + chat_tools.IMAGE_TOOL_SECONDS + 15
+        cli_tools.request_seconds("image")
+        == 120 + 120 + chat_tools.IMAGE_TOOL_SECONDS + 15
     )
     assert cli_tools.chat_seconds("/image x\ny") == cli_tools.request_seconds("image")
     with pytest.raises(SystemExit):
@@ -646,8 +647,8 @@ def test_cli_image_command_builds_the_web_line_and_waits_long_enough():
 
 
 @pytest.mark.asyncio
-async def test_english_request_is_sent_as_written_without_a_rewrite(tmp_path):
-    """ASCII text skips the CORE rewrite entirely."""
+async def test_english_request_also_goes_through_the_rewrite(tmp_path):
+    """Every description is rewritten: word lists cannot tell unaccented Vietnamese apart."""
     planner = EnglishPlanner()
     backend = FakeBackend()
     store = ArtifactStore(tmp_path / "state")
@@ -655,8 +656,65 @@ async def test_english_request_is_sent_as_written_without_a_rewrite(tmp_path):
         tools_for(backend=backend, store=store, planner=planner), "a red bicycle"
     )
     assert outcome.state == "done"
-    assert planner.calls == []
+    assert len(planner.calls) == 1
+    assert backend.calls[-1].prompt == "a calm lake at sunrise, watercolor"
+
+
+@pytest.mark.asyncio
+async def test_ascii_request_falls_back_to_its_own_text_when_the_rewrite_fails(
+    tmp_path,
+):
+    """A failed rewrite of ASCII text uses the text; non-ASCII stays refused (tested below)."""
+    planner = EnglishPlanner(error=RuntimeError("down"))
+    backend = FakeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(
+        tools_for(backend=backend, store=store, planner=planner), "a red bicycle"
+    )
+    assert outcome.state == "done"
     assert backend.calls[-1].prompt == "a red bicycle"
+
+
+@pytest.mark.asyncio
+async def test_unaccented_vietnamese_request_is_rewritten(tmp_path):
+    """Audit finding 29: Vietnamese typed without diacritics is ASCII but still not English."""
+    planner = EnglishPlanner('{"prompt": "a cat sitting on a roof at sunset"}')
+    backend = FakeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(
+        tools_for(backend=backend, store=store, planner=planner),
+        "con meo ngoi tren mai nha luc hoang hon",
+    )
+    assert outcome.state == "done"
+    (call,) = planner.calls
+    assert "con meo ngoi tren mai nha" in call["messages"][-1]["content"]
+    assert backend.calls[-1].prompt == "a cat sitting on a roof at sunset"
+
+
+@pytest.mark.asyncio
+async def test_short_english_prompt_does_not_need_the_planner(tmp_path):
+    """'/image a man on a boat' reaches the backend as written even with no planner."""
+    backend = FakeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    tools = tools_for(backend=backend, store=store)
+    tools.app.state.product_harness = SimpleNamespace(inference=None)
+    outcome = await run(tools, "a man on a boat")
+    assert outcome.state == "done"
+    assert backend.calls[-1].prompt == "a man on a boat"
+
+
+@pytest.mark.asyncio
+async def test_unaccented_vietnamese_with_the_syllable_is_rewritten(tmp_path):
+    planner = EnglishPlanner('{"prompt": "vintage world map"}')
+    backend = FakeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(
+        tools_for(backend=backend, store=store, planner=planner),
+        "ban do the gioi co dien",
+    )
+    assert outcome.state == "done"
+    assert len(planner.calls) == 1
+    assert backend.calls[-1].prompt == "vintage world map"
 
 
 @pytest.mark.asyncio

@@ -103,8 +103,9 @@ def test_lock_cpu_pins_and_hashes(tmp_path):
 
 def test_owned_subprocess_timeout_preserves_failure_log(tmp_path):
     """Terminate and join a harmless timed-out child while preserving exclusive first-run output."""
+    # A loaded CI host can need well over 0.3 s to start Python, so the timeout leaves room for the child's first line.
     with pytest.raises(TimeoutError):
-        prep.run_step([sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)"], tmp_path, "timeout", timeout=0.1)
+        prep.run_step([sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)"], tmp_path, "timeout", timeout=3)
     assert b"started" in (tmp_path / "timeout.log").read_bytes()
     with pytest.raises(FileExistsError):
         prep.run_step([sys.executable, "-c", "pass"], tmp_path, "timeout")

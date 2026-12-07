@@ -1,7 +1,7 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
 import { DEFAULT_PRESET } from "./preferences.js";
 import { keptFileId } from "./limits.js";
-import { MAX_AGENT_STEPS, normalizeStoredStep } from "./agent.js";
+import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
 import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
 
 const DB_NAME = "aevra";
@@ -92,13 +92,14 @@ export async function loadConversation(id) {
   const db = await open();
   if (!db) {
     const conversation = memory.conversations.get(id);
-    return conversation ? { conversation, messages: [...memory.messages.values()].filter((message) => message.convId === id) } : null;
+    return conversation ? { conversation, messages: [...memory.messages.values()].filter((message) => message.convId === id).map(storableMessage) } : null;
   }
   const transaction = db.transaction(["conversations", "messages"]);
   const conversation = await result(transaction.objectStore("conversations").get(id));
   if (!conversation) return null;
   const messages = await result(transaction.objectStore("messages").index("conversation").getAll(id));
-  return { conversation, messages };
+  // A loaded conversation never brings back a live approval card (ADR-203 §16).
+  return { conversation, messages: messages.map(storableMessage) };
 }
 
 export async function saveConversation(conversation) {
@@ -112,14 +113,16 @@ export async function saveConversation(conversation) {
   await done(transaction);
 }
 
+/** Persist messages; a memory approval's request id and proposed text are never written (storableMessage). */
 export async function saveMessages(messages) {
   const db = await open();
+  const stored = messages.map(storableMessage);
   if (!db) {
-    messages.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
+    stored.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
     return;
   }
   const transaction = db.transaction("messages", "readwrite");
-  messages.forEach((message) => transaction.objectStore("messages").put(message));
+  stored.forEach((message) => transaction.objectStore("messages").put(message));
   await done(transaction);
 }
 
@@ -213,6 +216,7 @@ function validMessage(message, convId) {
     && (message.edited === undefined || typeof message.edited === "boolean")
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
     && (message.duplicates === undefined || (Number.isInteger(message.duplicates) && message.duplicates >= 0 && message.duplicates <= 4))
+    && (message.undecided === undefined || typeof message.undecided === "boolean")
     && numbers(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"])
     && numbers(message.timing, ["totalMs", "firstTokenMs", "generationMs"])
     && numbers(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]);
@@ -290,6 +294,7 @@ export async function importConversations(data) {
       ...(message.edited ? { edited: true } : {}),
       ...(message.omitted ? { omitted: message.omitted } : {}),
       ...(message.duplicates ? { duplicates: message.duplicates } : {}),
+      ...(message.undecided ? { undecided: true } : {}),
       // Tool records and artifact rows are re-validated field by field; malformed entries are dropped.
       ...(message.role === "assistant" && message.tools?.length ? { tools: message.tools.map((record) => normalizeTool(record?.state === "running" ? { ...record, state: "failed", code: "tool_cancelled" } : record)).filter(Boolean) } : {}),
       ...(message.role === "assistant" && message.artifacts?.length ? { artifacts: message.artifacts.map(normalizeArtifact).filter(Boolean) } : {}),

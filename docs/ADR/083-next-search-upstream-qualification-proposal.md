@@ -2,7 +2,7 @@
 
 **Purpose:** Present a concrete next option after retained selected-provider and Mwmbl/spacing failures without silently switching a provider or changing any model.
 
-**Date:** 2026-10-22. **Status:** DEFERRED by operator on2026-10-22: retain Brave and wait for upstream recovery; no Bing evaluation, runtime wiring or adoption.
+**Date:** 2026-10-22. **Status:** DEFERRED by operator on2026-10-22: retain Brave and wait for upstream recovery; no Bing evaluation, runtime wiring or adoption. **2026-12-05:** the owner enabled Bing as the single fallback behind Brave (see the last section).
 
 ## Current evidence
 
@@ -31,3 +31,26 @@ Future adoption requires a separate concrete compatibility/performance/resources
 The operator explicitly selected: retain Brave and wait for upstream recovery. The Bing-only qualification proposal is deferred and not scheduled or authorized for execution by this decision. Preserve the existing SearXNG/Brave instance, configuration and every agreed model. No further provider trials, automatic polling/retry schedule, engine rotation or background monitoring is started. No recovery time or upstream Retry-After is known.
 
 D60 remains IN PROGRESS / WAITING FOR UPSTREAM; the failed searched-source artifact gate and every original score/exception remain unchanged. Do not advance D61 or infer PASS from elapsed time, source-designated reports or the successful Vault/data audit. Resume a bounded verification only after the operator reports upstream recovery or explicitly requests a new verification; freeze that invocation and retain prior outcomes. Reconsidering another upstream requires a new operator selection.
+
+## Owner resolution — 2026-12-05
+
+The owner asked to enable the fallback engine. Brave had answered "too many requests" or "Suspended" for most of 2026-12-04 and 2026-12-05.
+
+- **Probe.** One throwaway container from the same cached digest, with the original nonroot, read-only, cap-drop and resource limits, on another loopback port and with a fresh secret, sent three ordinary queries (Vietnamese gold price, Python documentation, Hà Nội population) to each built-in engine, spaced two seconds apart. Brave was suspended, DuckDuckGo answered with a CAPTCHA, and Google and Qwant were denied. Bing and Yahoo each returned 7–10 direct HTTPS results on topic. The container was then removed. No CAPTCHA, proxy, cookie or IP workaround was used.
+- **Decision.** Bing, the candidate this ADR named, is enabled as the single fallback, not a rotating pool. `infras/searxng-server/config/settings.yml` keeps only `brave` and `bing`. `SearxNGSearchAdapter` asks Brave first and Bing once only when Brave is unavailable or returns no usable hit. Each request names one engine, and its rows and failures must name that engine. Instance errors (HTTP, access, quota) and a Brave timeout do not fall back. A Brave answer with no hit stays the outcome when Bing also fails.
+- **Audit.** `search_searxng_fallback engine=bing reason=<code>` records only the finite reason, never the query or upstream text.
+- **Live.** Through Aevra, a gold-price Excel request was answered from Bing results (24h.com.vn) while Brave was suspended.
+- **Limits.** This is no licensed API and no coverage or availability guarantee. Bing's terms and rate limits apply, and queries reach Bing from the server's IP when Brave fails. Relevance was checked on three queries only, not on the D53 corpus. D60's searched-source gate is not re-scored by this change.
+- **Rollback.** Revert `b96e126` in the application and `e5d21bd` in the server repository, then recreate the SearXNG container. The Brave-only configuration and adapter return.
+
+
+## Owner resolution — 2026-12-05 (engines replaced)
+
+A live "sách hay" request produced wrong book authors. Its search had returned no usable source: Brave rows carried `http:///go/v1/` wrapper links (SearXNG issue 6987; upstream disabled Brave on 2026-11-20), which the adapter refuses, and Bing returned unrelated pages (issues 6937, 6392), for example the Wikipedia page of the number 3 and a loan calculator.
+
+- **Panel.** A throwaway container from the same cached digest, with the original nonroot, read-only, cap-drop and resource limits and a fresh secret, on another loopback port, sent six fixed queries (Vietnamese and English) to each built-in engine. A row counted as relevant when it had a direct HTTPS URL and shared at least half of the query's topic words. Of the top 10 rows per query: Yandex 48/60, Mojeek 38/60, Bing 11/60. DuckDuckGo answered with a CAPTCHA, Google and Qwant refused access, and Startpage and Wikipedia returned nothing. The container and its configuration were removed afterwards.
+- **Decision.** The owner chose Yandex first and Mojeek as the fallback; Brave and Bing are removed. `settings.yml` keeps only `yandex` and `mojeek`; Mojeek ships inactive upstream, so it is activated explicitly. The adapter's flow is unchanged: one engine per request, Mojeek only when Yandex is unavailable or has no usable hit.
+- **Relevance gate.** `search_pipeline.relevant_hit` drops a row that shares fewer than half of the query's topic words (rounded up; NFKC and casefolded, stopwords and one-character words removed). Scripts written without spaces (Chinese, Japanese kana, Thai, Lao, Myanmar, Khmer) are compared by overlapping character pairs, split at grammatical characters such as 的 or の, and a third of the query's pairs must occur in the row. A Korean word also matches when one of its character pairs occurs, because particles attach to it. Dropped rows count as no hit, so Mojeek is asked when every Yandex row is dropped. The audit log `search_searxng_unrelated_rows_skipped count=<n>` records only the count.
+- **Live.** Through the adapter, "Việt Nam sử lược tác giả" returned pages naming Trần Trọng Kim, the gold-price and Python queries returned on-topic pages, and news front pages that shared only "Việt Nam" with a book question were dropped.
+- **Limits.** Yandex rows vary between identical calls, and a query-biased snippet can let a front page through: the gate is a lexical floor, not a relevance judgment. Mojeek rows for Vietnamese queries were mostly keyword-stuffed spam on the same day, so the fallback keeps search answering but is weak for Vietnamese. No licensed API, coverage or availability guarantee; queries reach Yandex (and Mojeek on fallback) from the server's IP under their terms and rate limits. D60's searched-source gate is not re-scored by this change.
+- **Rollback.** Revert `8cfaa16` in the application and `93ee74f` in the server repository, then recreate the SearXNG container; the Brave and Bing configuration returns.

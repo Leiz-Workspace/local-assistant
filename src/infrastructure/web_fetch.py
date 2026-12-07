@@ -4,11 +4,12 @@ import asyncio
 import hashlib
 import json
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from urllib.parse import urljoin
 
 from src.application.ports.web_fetch import FetchedPage, PublicResponse
 from src.application.services.web_fetch_policy import (
+    FETCH_BODY_BYTES,
     WebFetchError,
     header_map,
     public_address,
@@ -17,26 +18,90 @@ from src.application.services.web_fetch_policy import (
 )
 from src.application.services.web_fetch_tasks import finish_owned
 from src.infrastructure.public_https import REDIRECT_STATUSES, PublicHTTPSClient
-from src.infrastructure.static_web_text import extract_static
+from src.infrastructure.static_web_text import (
+    MAX_TEXT_BYTES,
+    TRUNCATED_MARKER,
+    extract_static,
+)
 
 logger = logging.getLogger(__name__)
 TOTAL_SECONDS = 15
+RESULT_BYTES = 262144
+
+
+def encoded_page(page):
+    """The page's complete JSON evidence, as the result budget counts it."""
+    return json.dumps(asdict(page), ensure_ascii=False, allow_nan=False).encode()
+
+
+def fit_page(page, limit=RESULT_BYTES):
+    """Return the page and its encoded evidence within ``limit`` bytes, clipping text if needed.
+
+    The text is already at most MAX_TEXT_BYTES, but JSON escaping (quotes, backslashes,
+    control characters) can double it. Such a page used to fail the whole fetch (live
+    2026-12-05: a shop page found by web.search failed with web_fetch_text_limit and the file
+    was created without prices); the text is now clipped to the longest prefix that fits,
+    marked like any clipped page, and its hash covers the kept text. A caller that wraps the
+    page in a larger record (web evidence) passes a smaller ``limit``.
+    """
+    if type(limit) is not int or not 4096 <= limit <= RESULT_BYTES:
+        raise ValueError("invalid_result_limit")
+    encoded = encoded_page(page)
+    if len(encoded) <= limit:
+        return page, encoded
+    text = page.text.removesuffix(TRUNCATED_MARKER)
+    own = len(json.dumps(page.text, ensure_ascii=False).encode())
+    budget = limit - (len(encoded) - own)
+
+    def fits(count):
+        # The kept text also stays within MAX_TEXT_BYTES once the marker is added: an
+        # unclipped 131072-byte page could otherwise grow by the marker (review of 3b105a3).
+        kept = text[:count].rstrip() + TRUNCATED_MARKER
+        return (
+            len(kept.encode()) <= MAX_TEXT_BYTES
+            and len(json.dumps(kept, ensure_ascii=False).encode()) <= budget
+        )
+
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    kept = text[:low].rstrip()
+    if not kept:
+        raise WebFetchError("web_fetch_text_limit")
+    kept += TRUNCATED_MARKER
+    page = replace(
+        page, text=kept, text_sha256=hashlib.sha256(kept.encode()).hexdigest()
+    )
+    encoded = encoded_page(page)
+    if len(encoded) > limit:
+        raise WebFetchError("web_fetch_text_limit")
+    logger.info("web_fetch_text_escaped_clip kept_chars=%d", len(kept))
+    return page, encoded
+
+
 create_task = asyncio.create_task
 
 
 class BoundedWebFetcher:
     """Retain one nonqueued fetch until owned DNS/TLS/request cleanup finishes, without API or model startup."""
 
-    def __init__(self, *, client=None):
+    def __init__(self, *, client=None, result_bytes=RESULT_BYTES):
         """Bind an inert trusted network port and finite in-memory ownership state without opening a socket."""
+        if type(result_bytes) is not int or not 4096 <= result_bytes <= RESULT_BYTES:
+            raise ValueError("invalid_result_limit")
         self.client = client if client is not None else PublicHTTPSClient()
+        self.result_bytes = result_bytes
         self.admission = asyncio.Lock()
         self.operations = set()
         self.closing = False
         logger.info("web_fetch_service_initialized")
 
     async def run(self, requested):
-        """Fetch at mostfour fully validated hops and bind complete static text to the actual final body/URL."""
+        """Fetch at most four fully validated hops and bind complete static text to the actual final body/URL."""
         target = public_url(requested)
         redirects, seen = [], set()
         async with asyncio.timeout(TOTAL_SECONDS):
@@ -63,8 +128,11 @@ class BoundedWebFetcher:
                         or location != location.strip()
                     ):
                         raise WebFetchError("web_fetch_redirect_invalid")
+                    # A fragment is client-only and never sent; drop it before the strict URL policy.
                     try:
-                        following = public_url(urljoin(target.url, location))
+                        following = public_url(
+                            urljoin(target.url, location.split("#", 1)[0])
+                        )
                     except (WebFetchError, ValueError):
                         raise WebFetchError("web_fetch_redirect_invalid") from None
                     redirects.append((target.url, following.url))
@@ -73,7 +141,7 @@ class BoundedWebFetcher:
                     continue
                 if response.status != 200:
                     raise WebFetchError("web_fetch_http_status")
-                media, encoding = representation(response.headers)
+                media, encoding = representation(response.headers, FETCH_BODY_BYTES)
                 title, text, canonical = extract_static(
                     response.body, media, encoding, target.url
                 )
@@ -88,11 +156,7 @@ class BoundedWebFetcher:
                     hashlib.sha256(text.encode()).hexdigest(),
                     canonical,
                 )
-                encoded = json.dumps(
-                    asdict(result), ensure_ascii=False, allow_nan=False
-                ).encode()
-                if len(encoded) > 262144:
-                    raise WebFetchError("web_fetch_text_limit")
+                result, encoded = fit_page(result, self.result_bytes)
                 logger.info("web_fetch_evidence_complete bytes=%d", len(encoded))
                 return result
 

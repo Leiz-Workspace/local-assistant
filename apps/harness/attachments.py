@@ -109,7 +109,8 @@ REMAPPED = {
 }
 OFFICE_READERS = {
     "docx": (lambda source: process_docx(source, "read"), office_text.docx_sections),
-    "xlsx": (lambda source: process_xlsx(source, "read"), office_text.xlsx_sections),
+    # "display" adds formatted dates for date-styled numbers; the API view stays lexical.
+    "xlsx": (lambda source: process_xlsx(source, "display"), office_text.xlsx_sections),
     "pptx": (process_pptx, office_text.pptx_sections),
 }
 # The final header is at most a few hundred bytes; pages are admitted against this reserve.
@@ -543,7 +544,9 @@ async def extract_office(source, name, suffix, media):
         truncated=False,
     )
     budget = ATTACHMENT_BYTES - evidence_bytes(name, "") - HEADER_RESERVE
-    body, included, truncated = office_text.fit_sections(suffix, sections, budget)
+    body, included, truncated, partial = office_text.fit_sections_detail(
+        suffix, sections, budget
+    )
     if not body.strip():
         raise HarnessError("attachment_empty", 422)
     document.update(included_pages=included, truncated=truncated or more)
@@ -555,6 +558,7 @@ async def extract_office(source, name, suffix, media):
             document["truncated"],
             ATTACHMENT_BYTES // 1024,
             more,
+            partial,
         )
         + "\n\n"
         + body

@@ -29,7 +29,7 @@ ARGUMENT_CHARS = 2048
 SLUG_CHARS = 40
 MODEL_LABEL = "Stable Diffusion 1.5"
 # SD 1.5's CLIP text encoder only understands English: a Vietnamese description produces an
-# unrelated picture (measured live on 2026-12-03), so non-ASCII requests are rewritten first.
+# unrelated picture (measured live on 2026-12-03), so every request is rewritten first.
 PROMPT_SECONDS = 60
 PROMPT_WORDS = 80
 PROMPT_SCHEMA = {
@@ -102,9 +102,24 @@ def ascii_text(text):
 
 
 async def english_prompt(tools, text):
-    """Return an English prompt for the image model; ASCII text is used as written."""
-    if text.isascii():
-        return text
+    """Return an English prompt for the image model.
+
+    Every description goes through the rewrite: word lists cannot tell Vietnamese typed
+    without diacritics from English, and rewriting English into English is harmless. When the
+    rewrite fails, ASCII text is used as written (it may already be English); non-ASCII text
+    is refused, because SD 1.5's CLIP would draw an unrelated picture from it.
+    """
+    try:
+        return await rewrite_prompt(tools, text)
+    except CreationFailure:
+        if text.isascii():
+            LOGGER.warning("image_prompt_rewrite_fallback")
+            return text
+        raise
+
+
+async def rewrite_prompt(tools, text):
+    """Ask CORE once for a short English prompt and check its shape."""
     service = getattr(tools.app.state, "product_harness", None)
     inference = getattr(service, "inference", None)
     if inference is None or not hasattr(inference, "plan"):
@@ -121,7 +136,7 @@ async def english_prompt(tools, text):
     except asyncio.CancelledError:
         raise
     except Exception:
-        # Timeout, gateway, transport or malformed JSON: never fall back to the raw text.
+        # Timeout, gateway, transport or malformed JSON.
         raise CreationFailure("image_prompt_failed") from None
     if not isinstance(value, str):
         raise CreationFailure("image_prompt_failed")

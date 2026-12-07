@@ -1,4 +1,4 @@
-"""Prepare exact owner-supplied Aevra logos and deterministic desktop/favicon derivatives without changing the originals."""
+"""Prepare the exact owner-supplied Aevra logo and deterministic PNG/favicon derivatives without changing the original."""
 
 import hashlib
 import io
@@ -7,40 +7,34 @@ import logging
 import shutil
 from pathlib import Path
 
-from defusedxml import ElementTree
 from PIL import Image
 
 LOGGER = logging.getLogger(__name__)
+SOURCE = "aevra-dragon-nose-mask-red-black-1024.png"
+# Served PNG sizes: 512 for the desktop and the web manifest, 192 for the web
+# manifest and in-page logos, 180 for apple-touch.
+PNG_SIZES = {"icon.png": 512, "icon-192.png": 192, "icon-180.png": 180}
+FAVICON_SIZES = [(16, 16), (32, 32), (48, 48), (64, 64)]
 
 
 def prepare(source, destination):
-    """Publish transparent logo/icon resources with source hashes and no added border or background."""
+    """Publish the colored dragon logo and its resized icons with source hashes and no added border or background."""
     source, destination = Path(source), Path(destination)
-    svg = (source / "aevra-dragon-white.svg").read_bytes()
-    png = (source / "aevra-dragon-white-1024.png").read_bytes()
-    tree = ElementTree.fromstring(svg)
-    if tree.tag != "{http://www.w3.org/2000/svg}svg" or any(
-        node.tag
-        not in {"{http://www.w3.org/2000/svg}svg", "{http://www.w3.org/2000/svg}path"}
-        or any(
-            key.lower().startswith("on") or "href" in key.lower() for key in node.attrib
-        )
-        for node in tree.iter()
-    ):
-        raise ValueError("unsupported_brand_svg")
-    original = Image.open(io.BytesIO(png)).convert("RGBA")
+    png = (source / SOURCE).read_bytes()
+    original = Image.open(io.BytesIO(png))
+    if original.format != "PNG" or original.mode != "RGBA":
+        raise ValueError("unsupported_brand_png")
     if original.size != (1024, 1024):
         raise ValueError("unexpected_brand_dimensions")
+    original = original.convert("RGBA")
     destination.mkdir(mode=0o755, parents=True, exist_ok=False)
     try:
-        (destination / "logo.svg").write_bytes(svg)
         (destination / "logo.png").write_bytes(png)
-        icon = original.copy()
-        icon.resize((512, 512), Image.Resampling.LANCZOS).save(destination / "icon.png")
-        icon.save(
-            destination / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)]
-        )
-        (destination / "icon.svg").write_bytes(svg)
+        for name, size in PNG_SIZES.items():
+            original.resize((size, size), Image.Resampling.LANCZOS).save(
+                destination / name, optimize=True
+            )
+        original.save(destination / "favicon.ico", sizes=FAVICON_SIZES)
         files = {
             p.name: hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(destination.iterdir())
@@ -48,12 +42,9 @@ def prepare(source, destination):
         manifest = dict(
             schema_version=1,
             product="Aevra",
-            source_files={
-                "aevra-dragon-white.svg": hashlib.sha256(svg).hexdigest(),
-                "aevra-dragon-white-1024.png": hashlib.sha256(png).hexdigest(),
-            },
+            source_files={SOURCE: hashlib.sha256(png).hexdigest()},
             files=files,
-            derivatives="Transparent white dragon icons without added borders or backgrounds; source logo bytes unchanged.",
+            derivatives="Colored nose-mask dragon resized with LANCZOS to 512, 192 and 180 PNGs and a 16/32/48/64 favicon; transparent corners kept, no added border or background; source logo bytes unchanged.",
         )
         (destination / "manifest.json").write_text(json.dumps(manifest, indent=2))
     except Exception:

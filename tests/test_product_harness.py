@@ -1561,7 +1561,7 @@ def test_chat_composes_the_frozen_server_date_and_time(product_client, monkeypat
     from datetime import datetime, timedelta, timezone
 
     from src.application.services.context_composer import POLICY, compose_context
-    from src.application.services.host_clock import host_timezone
+    from src.application.services.host_clock import host_timezone, time_line
 
     client, inference, settings, _ = product_client
     evening = datetime(2026, 11, 30, 23, 59, 30, tzinfo=host_timezone())
@@ -1606,14 +1606,15 @@ def test_chat_composes_the_frozen_server_date_and_time(product_client, monkeypat
         POLICY + "\nHôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
     )
     assert first[1:3] == history
-    assert first[-1]["content"] == (
-        question["content"] + "\n\n[Host] Bây giờ là 23:59."
-    )
+    # The exact wording of the host minute line is pinned in test_host_clock.
+    assert first[-1]["content"] == (question["content"] + "\n\n" + time_line(evening))
+    assert time_line(evening).startswith("[Host] Bây giờ là 23:59")
     assert second[0]["content"] == (
         POLICY + "\nHôm nay là 2026-12-01 (thứ Ba), múi giờ Asia/Ho_Chi_Minh."
     )
     assert second[1:3] == history
-    assert second[-1]["content"].endswith("[Host] Bây giờ là 00:00.")
+    assert second[-1]["content"].endswith(time_line(midnight))
+    assert time_line(midnight).startswith("[Host] Bây giờ là 00:00")
     assert response.json()["context"]["input_tokens"] == sum(
         len(row["content"]) for row in second
     )

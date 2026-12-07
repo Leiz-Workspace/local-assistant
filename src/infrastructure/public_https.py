@@ -9,6 +9,7 @@ import h11
 
 from src.application.ports.web_fetch import PublicResponse
 from src.application.services.web_fetch_policy import (
+    FETCH_BODY_BYTES,
     WebFetchError,
     header_map,
     public_address,
@@ -21,8 +22,8 @@ from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
 logger = logging.getLogger(__name__)
 STAGE_SECONDS = 3
 CLOSE_SECONDS = 1
-MAX_WIRE_BYTES = 5242880
-MAX_BODY_BYTES = 5242880
+MAX_WIRE_BYTES = FETCH_BODY_BYTES
+MAX_BODY_BYTES = FETCH_BODY_BYTES
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
@@ -160,7 +161,7 @@ class WireReader:
             raw.extend(chunk)
 
     async def body(self, connection, initial):
-        """Collect a complete at-most1MiB framed body, denying trailers, early EOF and protocol upgrades."""
+        """Collect a complete bounded (MAX_BODY_BYTES) framed body, denying trailers, early EOF and protocol upgrades."""
         if initial:
             connection.receive_data(initial)
         body = bytearray()
@@ -258,7 +259,7 @@ class PublicHTTPSClient:
                 return PublicResponse(event.status_code, headers, b"", pin)
             if event.status_code != 200:
                 raise WebFetchError("web_fetch_http_status")
-            representation(headers)
+            representation(headers, MAX_BODY_BYTES)
             body = await wire.body(connection, initial)
             logger.info("web_fetch_https_complete")
             return PublicResponse(200, headers, body, pin)

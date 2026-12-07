@@ -445,10 +445,15 @@ def register_browser(app, *, asset_root=ASSETS):
                     theme_color="#171923",
                     icons=[
                         dict(
+                            src="/aevra/brand/icon-192.png",
+                            sizes="192x192",
+                            type="image/png",
+                        ),
+                        dict(
                             src="/aevra/brand/icon.png",
                             sizes="512x512",
                             type="image/png",
-                        )
+                        ),
                     ],
                 )
             ),
@@ -727,16 +732,18 @@ def register_browser(app, *, asset_root=ASSETS):
         aliases = {
             "favicon.ico": "favicon.ico",
             "favicon-dark.ico": "favicon.ico",
-            "favicon.svg": "icon.svg",
-            "favicon-dark.svg": "icon.svg",
-            "apple-touch-icon-180x180.png": "icon.png",
-            "pwa-192x192.png": "icon.png",
+            "favicon.svg": "icon-192.png",
+            "favicon-dark.svg": "icon-192.png",
+            "apple-touch-icon-180x180.png": "icon-180.png",
+            "pwa-192x192.png": "icon-192.png",
             "pwa-512x512.png": "icon.png",
         }
         if request.method in {"GET", "HEAD"} and name in aliases:
             LOGGER.info("aevra_upstream_icon_replaced")
+            # The type follows the served brand file, so upstream .svg names get PNG bytes labelled image/png.
             return Response(
-                resource(aliases[name]), media_type=mimetypes.guess_type(name)[0]
+                resource(aliases[name]),
+                media_type=mimetypes.guess_type(aliases[name])[0],
             )
         blocked = {"models", "slots", "tools", "cors-proxy", "v1", "ui", "api"}
         if (

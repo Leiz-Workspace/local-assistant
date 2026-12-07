@@ -9,6 +9,7 @@ from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.xlsx_contract import (
     MAX_OUTPUT_BYTES,
     MAX_PLAN_BYTES,
+    MAX_DISPLAY_BYTES,
     MAX_READ_BYTES,
     validate_plan,
     validate_view,
@@ -31,7 +32,7 @@ ERRORS = {
 
 def process_xlsx(source, operation="read", plan=None):
     """Use only retained source and anonymous metadata FDs, never raw text in argv or environment."""
-    if operation not in ("read", "rewrite"):
+    if operation not in ("read", "display", "rewrite"):
         raise StoragePolicyError("invalid_xlsx_operation", 422)
     payload = validate_plan(plan).model_dump() if operation == "rewrite" else {}
     metadata = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
@@ -77,7 +78,7 @@ def process_xlsx(source, operation="read", plan=None):
     if operation == "rewrite" and data.startswith(b"PK\x03\x04"):
         logger.info("xlsx_rewrite_completed output_bytes=%d", len(data))
         return data
-    if len(data) > MAX_READ_BYTES:
+    if len(data) > (MAX_DISPLAY_BYTES if operation == "display" else MAX_READ_BYTES):
         raise StoragePolicyError("xlsx_processing_unavailable", 503)
     try:
         payload = json.loads(data)
@@ -90,7 +91,7 @@ def process_xlsx(source, operation="read", plan=None):
         and payload["error"] in ERRORS
     ):
         raise StoragePolicyError(payload["error"], ERRORS[payload["error"]])
-    if operation != "read":
+    if operation not in ("read", "display"):
         raise StoragePolicyError("xlsx_processing_unavailable", 503)
     view = validate_view(payload)
     logger.info(

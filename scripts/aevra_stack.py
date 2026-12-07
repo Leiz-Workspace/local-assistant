@@ -34,7 +34,9 @@ LLAMA, APP = "aevra-llama", "aevra-app"
 # APP stays a reserved container name: a stack started before option A still has an app container.
 CONTAINERS = (LLAMA, APP)
 APP_PORT = 7090
-PORTS = (8080, APP_PORT)
+# The Aevra llama container publishes LLAMA_PORT; APP_PORT belongs to the app unit or container.
+LLAMA_PORT = 8080
+PORTS = (LLAMA_PORT, APP_PORT)
 IMAGES = ("local-assistant/llama-cuda:5c8854fd8",)
 # Optional: only a container app needs it, and a container app cannot sandbox on this host.
 APP_IMAGE = "local-assistant/aevra-stack:local"
@@ -45,6 +47,9 @@ APP_COMMAND = ("run", "--no-sync", "python", "-m", "apps.cli.main", "serve")
 APP_PASS_ENV = ("HOME", "PATH", "XDG_RUNTIME_DIR", "LANG")
 APP_HEALTH_SECONDS = 180
 APP_HEALTH_INTERVAL = 2
+# A running target is judged by up to this many /healthz probes APP_HEALTH_INTERVAL apart (~6 s),
+# so a momentarily busy app is not restarted by a switch.
+TARGET_HEALTH_PROBES = 4
 UNIT_STATES = frozenset(
     {
         "active",
@@ -169,6 +174,20 @@ FEATURES = (
         writes=True,
     ),
 )
+# ASSISTANT_AGENT_LOOP is a three-mode setting, not an on/off flag: any other value, "0" and "1"
+# included, stops the app at start (apps/harness/main.py agent_mode), so preflight refuses it.
+AGENT_LOOP_KEY = "ASSISTANT_AGENT_LOOP"
+AGENT_LOOP_MODES = frozenset({"off", "propose", "auto"})
+# App-only switches the guard does not otherwise check. The first four are on only for exactly
+# "1"; the last two default on and treat any value but "0" or "1" as off with only a log warning.
+APP_FLAGS = {
+    "ASSISTANT_IMAGE_GENERATION_ENABLED": frozenset({"", "0", "1"}),
+    "ASSISTANT_AGENT_CREATE_TOOLS": frozenset({"", "0", "1"}),
+    "ASSISTANT_AGENT_IMAGE_TOOL": frozenset({"", "0", "1"}),
+    "ASSISTANT_RAG_DEPLOYMENT_ENABLED": frozenset({"", "0", "1"}),
+    "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
+    "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
+}
 SEARXNG_PORT = 8889
 QDRANT_PORT = 6333
 DATABASE_SCHEME = "postgresql+psycopg://"
@@ -208,6 +227,8 @@ PLAIN_VALUE = re.compile(r"[A-Za-z0-9_./:@+-]*")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 CONTAINERISED = re.compile(r"docker|containerd|libpod|kubepods")
 MANIFEST_CODE = re.compile(r"voice_manifest_refused code=(voice_[a-z_]{1,48})")
+# A full docker container id; rootless docker puts each container in .../docker-<id>.scope.
+CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_FAILED, EXIT_INTERRUPTED = 0, 2, 3, 4, 130
 
 
@@ -225,15 +246,44 @@ class Refusal:
 
 
 class StackRefused(Exception):
-    """Refuse an operation before any container changes."""
+    """Refuse an operation before any container changes.
+
+    ``changed`` is set by a switch whose target was refused after it had already stopped a stack;
+    main() still logs every refusal but exits 4, because the host is no longer as it was.
+    """
 
     def __init__(self, refusals):
         super().__init__(refusals[0].code)
         self.refusals = list(refusals)
+        self.changed = False
 
 
 class StackFailed(Exception):
     """Report an operation that failed after containers started changing."""
+
+
+# Everything main() turns into exit 3 or 4; a switch restores the previous stack only after these.
+SWITCH_ERRORS = (StackRefused, StackFailed, subprocess.TimeoutExpired, OSError)
+# Refusals a switch's downs always clear, so the pre-down preflight ignores them.
+# container_name_in_use names a container outside both stack projects, which no down removes.
+# port_busy, the GPU refusals and memory_insufficient are judged in Guard.check_before_downs.
+CLEARED_BY_DOWN = frozenset(
+    {"other_stack_present", "stack_already_running", "app_unit_present"}
+)
+# The signals that cancel a run; an up's rollback defers them until it has finished.
+INTERRUPT_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+DEFERRED_SIGNALS = frozenset({signal.SIGINT, *INTERRUPT_SIGNALS})
+
+
+def failure_code(error):
+    """Name a refusal or failure with the same finite code main() logs for it."""
+    if isinstance(error, StackRefused):
+        return error.refusals[0].code
+    if isinstance(error, StackFailed):
+        return error.args[0]
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "command_timeout"
+    return "command_unavailable"
 
 
 @dataclass(frozen=True)
@@ -467,6 +517,23 @@ def feature_flags(common):
     return enabled, refusals
 
 
+def app_value_refusals(common):
+    """Refuse an ASSISTANT_AGENT_LOOP value the app would stop at start on (always checked)."""
+    value = common.get(AGENT_LOOP_KEY)
+    if value is not None and value not in AGENT_LOOP_MODES:
+        return [Refusal("agent_loop_flag_invalid", {"key": AGENT_LOOP_KEY})]
+    return []
+
+
+def app_flag_refusals(common):
+    """Refuse app-only switches whose value the app would silently read as off (--features)."""
+    return [
+        Refusal("feature_flag_invalid", {"key": key})
+        for key, allowed in APP_FLAGS.items()
+        if common.get(key) is not None and common[key] not in allowed
+    ]
+
+
 def private_config(path, code, *, max_bytes, exact_mode):
     """Read an owner-only, single-link regular file without following a final symlink.
 
@@ -576,16 +643,37 @@ def parse_gpu(text):
     return int(parts[0].strip()), int(parts[1].strip())
 
 
-def parse_gpu_apps(text):
-    """Sum compute-process memory in MiB; a non-numeric value is a probe failure."""
-    used = 0
+def parse_gpu_processes(text):
+    """Parse 'pid, used_memory' nvidia-smi lines into (pid, MiB); anything odd is a probe failure."""
+    rows = []
     for line in text.splitlines():
         if line.strip():
             parts = line.split(",")
             if len(parts) != 2:
                 raise ValueError("gpu_probe_failed")
-            used += int(parts[1].strip())
-    return used
+            rows.append((int(parts[0].strip()), int(parts[1].strip())))
+    return rows
+
+
+def parse_gpu_apps(text):
+    """Sum compute-process memory in MiB; a non-numeric value is a probe failure."""
+    return sum(used for _, used in parse_gpu_processes(text))
+
+
+def aevra_cgroup(cgroup, units, ids):
+    """True when a /proc/<pid>/cgroup text places the process in an Aevra app unit or container.
+
+    A component must equal an app unit name, or carry the full id of a running Aevra container
+    (docker-<id>.scope under rootless docker, <id> under the cgroupfs driver).
+    """
+    for line in cgroup.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        for component in parts[2].split("/"):
+            if component in units or any(cid in component for cid in ids):
+                return True
+    return False
 
 
 def parse_meminfo(text):
@@ -739,6 +827,24 @@ class Host:
             active_state = "unknown"
         return Unit(load_state, active_state)
 
+    def linger(self):
+        """Return "yes", "no" or "unknown": whether logind keeps this user's manager after logout."""
+        try:
+            result = self.run(
+                [
+                    "loginctl",
+                    "show-user",
+                    str(os.getuid()),
+                    "--property=Linger",
+                    "--value",
+                ],
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+        value = (result.stdout or "").strip()
+        return value if result.returncode == 0 and value in {"yes", "no"} else "unknown"
+
     def manager_env_names(self, env):
         """Return only the variable names of the user manager's environment; values are dropped."""
         result = self.run(
@@ -817,6 +923,50 @@ class Host:
             raise ValueError("gpu_probe_failed")
         return parse_gpu(result.stdout)
 
+    def gpu_processes(self):
+        """Return (pid, used MiB, cgroup text or None) for every GPU compute process.
+
+        The cgroup is read from /proc/<pid>/cgroup; a process that exited meanwhile reads as None.
+        """
+        result = self.run(
+            [
+                "nvidia-smi",
+                "--query-compute-apps=pid,used_memory",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=15,
+        )
+        if result.returncode != 0:
+            raise ValueError("gpu_probe_failed")
+        rows = []
+        for pid, used in parse_gpu_processes(result.stdout):
+            try:
+                cgroup = (self.proc / str(pid) / "cgroup").read_text()
+            except OSError:
+                cgroup = None
+            rows.append((pid, used, cgroup))
+        return rows
+
+    def running_container_ids(self):
+        """Return (full id, compose project) for every running container."""
+        result = self.run(
+            [
+                "docker",
+                "ps",
+                "--no-trunc",
+                "--format",
+                '{{.ID}}\t{{.Label "com.docker.compose.project"}}',
+            ]
+        )
+        if result.returncode != 0:
+            raise StackFailed("docker_unavailable")
+        rows = []
+        for line in result.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 2:
+                rows.append((parts[0], parts[1]))
+        return rows
+
     def gpu_apps(self):
         """Return the MiB held by all GPU compute processes."""
         result = self.run(
@@ -883,8 +1033,22 @@ class Host:
 
 
 @contextlib.contextmanager
+def signals_deferred():
+    """Block SIGINT, SIGTERM and SIGHUP for this thread; a pending one is delivered on exit.
+
+    Children started meanwhile inherit the mask, so a second Ctrl-C does not abort the docker or
+    systemctl commands of a rollback either; their own timeouts still bound them.
+    """
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, DEFERRED_SIGNALS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+@contextlib.contextmanager
 def stack_lock(runtime_dir):
-    """Hold the per-user non-blocking flock that serialises up and down."""
+    """Hold the per-user non-blocking flock that serialises up, down and switch."""
     if not runtime_dir or not Path(runtime_dir).is_absolute():
         refuse("runtime_dir_missing")
     owner_directory(runtime_dir, "runtime_dir")
@@ -1013,12 +1177,18 @@ class Guard:
         before = len(refusals)
         collect(owner_only_file, common, "common_env", mode_mask=0o077)
         if len(refusals) == before:
-            collect(read_common_env, common)
+            try:
+                refusals.extend(app_value_refusals(read_common_env(common)))
+            except StackRefused as error:
+                refusals.extend(error.refusals)
         collect(
             owner_only_file, self.settings.principals, "principals", mode_mask=0o077
         )
         if self.settings.state_dir.exists():
             collect(owner_directory, self.settings.state_dir, "state_dir")
+        # The chat history store opens the harness dir at every start and refuses any mode but
+        # 0700, so this is checked whether or not planning is on.
+        refusals.extend(self.check_harness_state(stack, plans=False))
         for root in VOICE_ROOTS:
             if not (self.project / "data/backups" / root).is_dir():
                 refusals.append(Refusal("voice_root_missing", {"root": root}))
@@ -1029,8 +1199,12 @@ class Guard:
             refusals.append(Refusal("compose_file_missing"))
         return refusals
 
-    def check_host(self, stack):
-        """Refusals for native CORE, busy ports, other stacks, images, VRAM, RAM and foreign GPU."""
+    def check_host(self, stack, *, gpu_own=0):
+        """Refusals for native CORE, busy ports, other stacks, images, VRAM, RAM and foreign GPU.
+
+        ``gpu_own`` is the MiB a running Aevra stack holds, which a switch's downs free: it is
+        counted as free and not as foreign use. up() always passes 0.
+        """
         refusals = []
         if self.host.native_llama():
             refusals.append(Refusal("native_core_running"))
@@ -1067,6 +1241,8 @@ class Guard:
         except (ValueError, OSError, subprocess.SubprocessError):
             refusals.append(Refusal("gpu_probe_failed"))
         else:
+            free += gpu_own
+            foreign = max(foreign - gpu_own, 0)
             if free < VRAM_BEFORE_LLAMA_MIB:
                 refusals.append(
                     Refusal(
@@ -1136,6 +1312,7 @@ class Guard:
             # check_files already reports an unusable common.env.
             return []
         enabled, refusals = feature_flags(common)
+        refusals.extend(app_flag_refusals(common))
         for feature in FEATURES:
             if feature.name not in enabled:
                 continue
@@ -1233,20 +1410,23 @@ class Guard:
                 )
         return refusals
 
-    def check_harness_state(self, stack):
-        """Refusals for the harness state the app opens for signed plan checkpoints.
+    def check_harness_state(self, stack, *, plans=True):
+        """Refusals for the harness state the app opens for history and signed plan checkpoints.
 
         up creates the directory with mode 0700; an existing one must already be a real directory
-        of this uid with exactly that mode (the history store refuses anything else), and an
-        existing plans/ inside it must be private (the checkpoint store refuses group or other
-        bits), so the app does not fail at startup or silently start with planning off.
+        of this uid with exactly that mode (the history store refuses anything else), and, with
+        ``plans``, an existing plans/ inside it must be private (the checkpoint store refuses
+        group or other bits), so the app does not fail at startup or silently start with
+        planning off.
         """
         harness = self.state(stack)[0]
         refusals = []
-        for path, code, private in (
-            (harness, "harness_state", lambda mode: mode == 0o700),
-            (harness / "plans", "plan_state", lambda mode: not mode & 0o077),
-        ):
+        checks = [(harness, "harness_state", lambda mode: mode == 0o700)]
+        if plans:
+            checks.append(
+                (harness / "plans", "plan_state", lambda mode: not mode & 0o077)
+            )
+        for path, code, private in checks:
             try:
                 info = os.lstat(path)
             except FileNotFoundError:
@@ -1262,6 +1442,8 @@ class Guard:
                 refusals.append(Refusal(code + "_permissions"))
                 break
         else:
+            if not plans:
+                return refusals
             # The checkpoint store also reads plans/signing.key and refuses a key that is
             # not a private regular file of this uid; check that leaf too when it exists.
             try:
@@ -1278,13 +1460,34 @@ class Guard:
                 refusals.append(Refusal("plan_state_permissions"))
         return refusals
 
-    def preflight(self, stack, *, features=False):
+    def preflight(self, stack, *, features=False, gpu_own=0):
         """Return every refusal for starting this stack now; an empty list means it may start."""
         refusals = self.check_files(stack) + self.check_context(stack)
-        refusals += self.check_host(stack)
+        refusals += self.check_host(stack, gpu_own=gpu_own)
         if features:
             refusals += self.check_features(stack)
-        return refusals
+        self.warn_linger()
+        # check_files and the planning check both look at the harness dir; report it once.
+        unique = []
+        for refusal in refusals:
+            if refusal not in unique:
+                unique.append(refusal)
+        return unique
+
+    def warn_linger(self):
+        """Warn, without refusing, when the user manager stops at logout and takes the app unit.
+
+        The app is a transient unit of `systemd --user`; without lingering, logind stops that
+        manager when the owner's last session ends, while the llama container keeps the GPU.
+        """
+        state = self.host.linger()
+        if state == "yes":
+            return
+        LOGGER.warning(
+            "aevra_stack_user_linger_off linger=%s effect=app_unit_stops_at_logout "
+            "fix=loginctl_enable-linger_<user>_run_by_the_owner",
+            state if state == "no" else "unknown",
+        )
 
     def prepare_state(self, stack):
         """Create the per-stack state directories owner-only (the manifest writer requires it)."""
@@ -1409,6 +1612,9 @@ class Guard:
         except StackRefused as error:
             # common.env changed after the preflight; llama already runs, so this is a failure.
             raise StackFailed(error.refusals[0].code) from None
+        late = app_value_refusals(common)
+        if late:
+            raise StackFailed(late[0].code)
         uv = self.uv()
         if not uv:
             raise StackFailed("uv_missing")
@@ -1464,18 +1670,21 @@ class Guard:
                 enabled, reason = "0", "operator_disabled"
             self.start_app(stack, enabled, reason)
         except BaseException as error:
-            LOGGER.error(
-                "aevra_stack_rollback stack=%s cause=%s",
-                STACKS[stack],
-                error.args[0]
-                if isinstance(error, StackFailed)
-                else type(error).__name__,
-            )
-            try:
-                self.stop(stack)
-            except (StackFailed, OSError, subprocess.SubprocessError):
-                # Keep the original failure; the operator runs down again.
-                LOGGER.error("aevra_stack_rollback_failed stack=%s", STACKS[stack])
+            # A second Ctrl-C, SIGTERM or SIGHUP must not abort the rollback and leave llama
+            # running; it is delivered as KeyboardInterrupt once the rollback has finished.
+            with signals_deferred():
+                LOGGER.error(
+                    "aevra_stack_rollback stack=%s cause=%s",
+                    STACKS[stack],
+                    error.args[0]
+                    if isinstance(error, StackFailed)
+                    else type(error).__name__,
+                )
+                try:
+                    self.stop(stack)
+                except (StackFailed, OSError, subprocess.SubprocessError):
+                    # Keep the original failure; the operator runs down again.
+                    LOGGER.error("aevra_stack_rollback_failed stack=%s", STACKS[stack])
             raise
         LOGGER.info(
             "aevra_stack_up stack=%s profile=%s voice=%s reason=%s app_unit=%s port=%d"
@@ -1544,6 +1753,214 @@ class Guard:
         )
         return dict(stack=STACKS[stack], state="stopped", voice=voice)
 
+    def target_healthy(self, target, unit, containers):
+        """True when the target's unit is active, its llama runs healthy and /healthz answers.
+
+        llama has restart: "no", so an exited or unhealthy llama under an active unit is not a
+        working stack. /healthz is probed up to TARGET_HEALTH_PROBES times before it counts as down.
+        """
+        if unit.active != "active":
+            return False
+        if not any(
+            c.project == STACKS[target]
+            and c.name == LLAMA
+            and c.state == "running"
+            and c.health in {"healthy", "none"}
+            for c in containers
+        ):
+            return False
+        for attempt in range(TARGET_HEALTH_PROBES):
+            if attempt:
+                self.host.sleep(APP_HEALTH_INTERVAL)
+            if self.host.app_healthy():
+                return True
+        return False
+
+    def aevra_gpu_mib(self):
+        """Return the GPU MiB held by Aevra's own processes, or None when none can be attributed.
+
+        A compute process is Aevra's when its cgroup is an app unit (the app's ASR) or a running
+        container of a stack project (llama, or a pre-option-A app container). Any probe failure
+        also reads as None; the preflight reports a GPU it cannot read by itself.
+        """
+        projects = set(STACKS.values())
+        try:
+            processes = self.host.gpu_processes()
+            ids = {
+                cid
+                for cid, project in self.host.running_container_ids()
+                if project in projects and CONTAINER_ID.fullmatch(cid)
+            }
+        except (ValueError, OSError, subprocess.SubprocessError, StackFailed):
+            return None
+        units = {unit_name(name) for name in STACKS}
+        owned = [
+            used
+            for _, used, cgroup in processes
+            if cgroup and aevra_cgroup(cgroup, units, ids)
+        ]
+        # A running llama always holds the GPU: if no compute process matches any running Aevra
+        # container, the layout is not understood and a partial sum would count llama as foreign.
+        if ids and not any(
+            cgroup and aevra_cgroup(cgroup, set(), ids) for _, _, cgroup in processes
+        ):
+            return None
+        return sum(owned) if owned else None
+
+    def check_before_downs(self, target, *, features, containers, units):
+        """Refuse a switch before anything stops when the downs would not let the target start.
+
+        Only what the downs free is ignored; up() runs the full preflight again. A busy port is
+        ignored only while an alive Aevra component holds it (APP_PORT: an app unit or a legacy app
+        container; LLAMA_PORT: an Aevra llama container). While a stack is alive the GPU checks
+        count its attributed memory as free; if nothing can be attributed they are left to up().
+        """
+        projects = set(STACKS.values())
+        running = [
+            c for c in containers if c.project in projects and c.state == "running"
+        ]
+        app_unit = any(unit.active in UNIT_ALIVE for unit in units.values())
+        alive = bool(running) or app_unit
+        owned_ports = set()
+        if any(c.name == LLAMA for c in running):
+            owned_ports.add(LLAMA_PORT)
+        if app_unit or any(c.name == APP for c in running):
+            owned_ports.add(APP_PORT)
+        ignored = set(CLEARED_BY_DOWN)
+        own = None
+        if alive:
+            # The running llama and the app hold RAM the downs release.
+            ignored.add("memory_insufficient")
+            own = self.aevra_gpu_mib()
+            if own is None:
+                LOGGER.warning(
+                    "aevra_stack_gpu_attribution_unavailable target=%s"
+                    " effect=gpu_checked_after_downs",
+                    STACKS[target],
+                )
+                ignored |= {"vram_insufficient", "foreign_gpu_over_budget"}
+        refusals = [
+            refusal
+            for refusal in self.preflight(target, features=features, gpu_own=own or 0)
+            if refusal.code not in ignored
+            and not (
+                refusal.code == "port_busy"
+                and refusal.details.get("port") in owned_ports
+            )
+        ]
+        if refusals:
+            raise StackRefused(refusals)
+
+    def switch(self, target, *, voice=True, features=False):
+        """Make ``target`` the running stack: down every other stack, then up the target.
+
+        The caller holds the stack lock for the whole switch, so a target that is present but not
+        healthy is a leftover and is downed too. Host-wide refusals are checked before anything
+        stops. When the up is refused or fails and another stack was active before, that stack is
+        started once again with the same flags; the original refusal or failure is re-raised either
+        way, so a failed switch never exits 0. An interrupt only rolls the target back: the
+        previous stack is not started again, and the log says restored=no once it was stopped.
+        """
+        previous, restored = "none", "n/a"
+        try:
+            containers = self.host.containers()
+            env = self.base_env()
+            units = {name: self.host.unit(unit_name(name), env) for name in STACKS}
+            if not all(unit.known for unit in units.values()):
+                refuse("systemd_user_unavailable")
+
+            def present(name):
+                rows = any(c.project == STACKS[name] for c in containers)
+                return rows or units[name].present
+
+            def alive(name):
+                rows = any(
+                    c.project == STACKS[name] and c.state == "running"
+                    for c in containers
+                )
+                return rows or units[name].active in UNIT_ALIVE
+
+            others = [name for name in sorted(STACKS) if name != target]
+            running = [name for name in others if alive(name)]
+            if running:
+                previous = running[0]
+            elif alive(target):
+                previous = target
+            stale = [name for name in others if present(name)]
+            healthy = self.target_healthy(target, units[target], containers)
+            if healthy and not stale:
+                self.log_switch(target, target, "already_active", "none", "n/a")
+                return dict(stack=STACKS[target], state="already_active")
+            if not healthy:
+                if present(target):
+                    # A failed unit, an exited llama or a unit that does not answer: never a
+                    # start in progress under the lock, and it would refuse the up.
+                    stale.append(target)
+                if stale:
+                    self.check_before_downs(
+                        target, features=features, containers=containers, units=units
+                    )
+            if stale and previous not in {"none", target}:
+                # From here the previous stack may be stopped: a failed down, an interrupt or a
+                # failed restore all leave it not restored.
+                restored = "no"
+            for name in stale:
+                self.down(name)
+            if healthy:
+                # Only leftovers of the other stack were in the way; the healthy target stays.
+                self.log_switch(previous, target, "done", "none", "n/a")
+                return dict(stack=STACKS[target], state="done")
+            try:
+                result = self.up(target, voice=voice, features=features)
+            except SWITCH_ERRORS as error:
+                if isinstance(error, StackRefused) and stale:
+                    error.changed = True
+                if previous not in {"none", target}:
+                    # restored is already "no", so an interrupt during the restore keeps it.
+                    restored = self.restore(previous, voice=voice, features=features)
+                raise
+        except KeyboardInterrupt:
+            self.log_switch(previous, target, "failed", "interrupted", restored)
+            raise
+        except SWITCH_ERRORS as error:
+            self.log_switch(previous, target, "failed", failure_code(error), restored)
+            raise
+        self.log_switch(previous, target, "done", "none", "n/a")
+        return dict(result, state="done")
+
+    def restore(self, stack, *, voice, features):
+        """Start the stack that ran before a failed switch once; return "yes" or "no"."""
+        try:
+            self.up(stack, voice=voice, features=features)
+        except SWITCH_ERRORS as error:
+            refusals = error.refusals if isinstance(error, StackRefused) else []
+            for refusal in refusals:
+                LOGGER.error(
+                    "aevra_stack_restore_refused stack=%s %s",
+                    STACKS[stack],
+                    refusal.line(),
+                )
+            if not refusals:
+                LOGGER.error(
+                    "aevra_stack_restore_failed stack=%s code=%s",
+                    STACKS[stack],
+                    failure_code(error),
+                )
+            return "no"
+        return "yes"
+
+    def log_switch(self, source, target, state, code, restored):
+        """Write the one switch audit line; it never carries values from stack.env or common.env."""
+        log = LOGGER.error if state == "failed" else LOGGER.info
+        log(
+            "aevra_stack_switch from=%s to=%s state=%s code=%s restored=%s",
+            source,
+            target,
+            state,
+            code,
+            restored,
+        )
+
     def config(self, stack):
         """Validate the merged compose file quietly; the resolved output would include secrets."""
         if self.compose(stack, "config", "--quiet") != 0:
@@ -1551,54 +1968,117 @@ class Guard:
         LOGGER.info("aevra_stack_config stack=%s valid=1", STACKS[stack])
 
 
-def status(host):
-    """Report which stack runs, port holders and GPU/RAM headroom without changing anything."""
-    containers = host.containers()
-    active = sorted(
-        {
-            c.project
-            for c in containers
-            if c.project in STACKS.values() and c.state == "running"
-        }
+def snapshot(host):
+    """Collect which stack runs, its containers and app unit, and the host headroom.
+
+    A stack is active when one of its containers runs or its app unit is alive; more than one
+    active stack is a conflict. Probes that fail read as None instead of failing the snapshot;
+    without docker, "docker" is "unavailable", each stack's containers are None and the active
+    stack is read from the app units alone.
+    """
+    try:
+        containers = host.containers()
+    except (StackFailed, OSError, subprocess.SubprocessError):
+        containers = None
+    stacks, alive = {}, []
+    for name, project in STACKS.items():
+        rows = (
+            None
+            if containers is None
+            else [c for c in containers if c.project == project]
+        )
+        state = host.unit(unit_name(name)).active
+        stacks[name] = dict(
+            containers=None
+            if rows is None
+            else [dict(name=c.name, state=c.state, health=c.health) for c in rows],
+            app_unit=state,
+        )
+        if state in UNIT_ALIVE or any(c.state == "running" for c in rows or ()):
+            alive.append(name)
+    gpu_total = gpu_free = memory = None
+    try:
+        gpu_total, gpu_free = host.gpu()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    try:
+        memory = host.mem_available_kib() // 1024
+    except (ValueError, OSError):
+        pass
+    probe = {
+        f"port_{port}": "free" if host.port_free(port) else "busy" for port in PORTS
+    }
+    return dict(
+        active="conflict" if len(alive) > 1 else (alive[0] if alive else "none"),
+        docker="unavailable" if containers is None else "ok",
+        stacks=stacks,
+        host=dict(
+            native_core=host.native_llama(),
+            **probe,
+            gpu_total_mib=gpu_total,
+            gpu_free_mib=gpu_free,
+            mem_available_mib=memory,
+        ),
     )
-    units = {}
+
+
+def status(host, *, as_json=False):
+    """Report which stack runs, port holders and GPU/RAM headroom without changing anything.
+
+    The plain form writes audit log lines; ``as_json`` prints exactly one JSON object on stdout,
+    also when docker is unavailable. The plain form then logs what it could read and main() still
+    exits 4, so a script reading only the exit code does not take the report as complete.
+    """
+    data = snapshot(host)
+    if as_json:
+        sys.stdout.write(json.dumps(data, sort_keys=True) + "\n")
+        sys.stdout.flush()
+        return data
     for name, stack in STACKS.items():
-        rows = [c for c in containers if c.project == stack]
-        listing = ",".join(f"{c.name}:{c.state}:{c.health}" for c in rows) or "none"
-        units[stack] = host.unit(unit_name(name)).active
-        if units[stack] in UNIT_ALIVE:
-            active.append(stack)
+        entry = data["stacks"][name]
+        if entry["containers"] is None:
+            listing = "unknown"
+        else:
+            listing = (
+                ",".join(
+                    f"{c['name']}:{c['state']}:{c['health']}"
+                    for c in entry["containers"]
+                )
+                or "none"
+            )
         LOGGER.info(
             "aevra_stack_status stack=%s containers=%s app_unit=%s:%s app_port=%d",
             stack,
             listing,
             unit_name(name),
-            units[stack],
+            entry["app_unit"],
             APP_PORT,
         )
-    active = sorted(set(active))
-    try:
-        total, free = host.gpu()
-        gpu = f"gpu_total_mib={total} gpu_free_mib={free}"
-    except (ValueError, OSError, subprocess.SubprocessError):
+    host_data = data["host"]
+    if host_data["gpu_total_mib"] is None:
         gpu = "gpu=unknown"
-    try:
-        memory = f"mem_available_mib={host.mem_available_kib() // 1024}"
-    except (ValueError, OSError):
+    else:
+        gpu = (
+            f"gpu_total_mib={host_data['gpu_total_mib']}"
+            f" gpu_free_mib={host_data['gpu_free_mib']}"
+        )
+    if host_data["mem_available_mib"] is None:
         memory = "mem=unknown"
-    ports = " ".join(
-        f"port_{port}={'free' if host.port_free(port) else 'busy'}" for port in PORTS
-    )
-    summary = "conflict" if len(active) > 1 else (active[0] if active else "none")
+    else:
+        memory = f"mem_available_mib={host_data['mem_available_mib']}"
+    ports = " ".join(f"port_{port}={host_data[f'port_{port}']}" for port in PORTS)
     LOGGER.info(
-        "aevra_stack_host active=%s native_core=%d %s %s %s",
-        summary,
-        host.native_llama(),
+        "aevra_stack_host active=%s native_core=%d %s %s %s%s",
+        STACKS.get(data["active"], data["active"]),
+        host_data["native_core"],
         ports,
         gpu,
         memory,
+        " docker=unavailable" if data["docker"] == "unavailable" else "",
     )
-    return dict(active=summary, containers=containers, units=units)
+    if data["docker"] == "unavailable":
+        raise StackFailed("docker_unavailable")
+    return data
 
 
 def parser():
@@ -1609,27 +2089,44 @@ def parser():
     up = sub.add_parser(
         "up", help="preflight, write the voice manifest and start a stack"
     )
-    up.add_argument("stack", choices=sorted(STACKS))
-    up.add_argument("--no-voice", action="store_true", help="start without voice")
+    switch = sub.add_parser(
+        "switch",
+        help="stop every other stack, then start this one; restore the previous on failure",
+    )
+    for command in (up, switch):
+        command.add_argument("stack", choices=sorted(STACKS))
+        command.add_argument(
+            "--no-voice", action="store_true", help="start without voice"
+        )
     for name, text in (
         ("down", "stop a stack, app before llama"),
         ("preflight", "run every start refusal without starting"),
         ("config", "validate the merged compose file quietly"),
     ):
         sub.add_parser(name, help=text).add_argument("stack", choices=sorted(STACKS))
-    for command in (up, sub.choices["preflight"]):
+    for command in (up, switch, sub.choices["preflight"]):
         command.add_argument(
             "--features",
             action="store_true",
             help="also check the prerequisites of the features common.env enables",
         )
-    sub.add_parser("status", help="show which stack runs and the host headroom")
+    sub.add_parser(
+        "status", help="show which stack runs and the host headroom"
+    ).add_argument(
+        "--json", action="store_true", help="print one JSON object on stdout"
+    )
     return root
 
 
 def interrupt(signum, frame):
-    """Turn SIGTERM into the same cancellation path as Ctrl-C."""
+    """Turn SIGTERM or SIGHUP into the same cancellation path as Ctrl-C."""
     raise KeyboardInterrupt
+
+
+def install_signal_handlers():
+    """Route SIGTERM and SIGHUP (closed terminal or session) through the interrupt path."""
+    for signum in INTERRUPT_SIGNALS:
+        signal.signal(signum, interrupt)
 
 
 def main(argv=None, *, host=None, environ=None, project=PROJECT):
@@ -1642,7 +2139,7 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
     host = Host() if host is None else host
     try:
         if args.command == "status":
-            status(host)
+            status(host, as_json=args.json)
             return EXIT_OK
         settings = load_settings(args.env_file or default_env_file(environ), project)
         guard = Guard(settings, host, project, environ)
@@ -1658,6 +2155,10 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
         with stack_lock(environ.get("XDG_RUNTIME_DIR")):
             if args.command == "up":
                 guard.up(args.stack, voice=not args.no_voice, features=args.features)
+            elif args.command == "switch":
+                guard.switch(
+                    args.stack, voice=not args.no_voice, features=args.features
+                )
             else:
                 guard.down(args.stack)
         return EXIT_OK
@@ -1666,7 +2167,8 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
             LOGGER.error(
                 "aevra_stack_refused command=%s %s", args.command, refusal.line()
             )
-        return EXIT_REFUSED
+        # A switch refused after it had stopped a stack has changed the host: exit 4, not 3.
+        return EXIT_FAILED if error.changed else EXIT_REFUSED
     except StackFailed as error:
         LOGGER.error(
             "aevra_stack_failed command=%s code=%s", args.command, error.args[0]
@@ -1687,5 +2189,5 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    signal.signal(signal.SIGTERM, interrupt)
+    install_signal_handlers()
     sys.exit(main())

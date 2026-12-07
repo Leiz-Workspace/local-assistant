@@ -1,16 +1,76 @@
 """Adapt the approved CORE gateway to the evicted-history summary port (ADR-192)."""
 
 import asyncio
+import json
+from json.scanner import py_make_scanner
 
 import httpx
 
 from apps.api.services.llama_gateway import GatewayError
 from src.application.services.special_literals import require_current_binding
-from src.application.services.history_summary import MAX_TOKENS, SummaryUnavailable
+from src.application.services.history_summary import (
+    MAX_TOKENS,
+    PROMPT_VERSION,
+    QUOTE_MAX,
+    TEXT_MAX,
+    UNCERTAIN_MAX,
+    SummaryUnavailable,
+)
+from src.application.services.source_output_contract import grammar_string
 from src.infrastructure.inference.core_request_seal import seal_payload
 
 RESPONSE_LIMIT = 262144
 FAILURES = (GatewayError, httpx.HTTPError, ValueError, KeyError, TypeError, IndexError)
+
+
+def units(value):
+    """Grammar units of a decoded string (one per character or JSON escape), else 0."""
+    return getattr(value, "units", 0)
+
+
+def value_at_bound(content):
+    """True when a note, claim, uncertain text or quote reaches its schema bound.
+
+    The frozen summary v2 schema bounds each string to exactly the host bound, so the
+    decoding grammar closes a longer string there and the cut value still validates (a
+    note cut after "gpu-04" loses "was retired"). The schema and history_summary are
+    pinned by the summary v2 campaign, so the port refuses the whole output instead:
+    an item could be dropped alone only by renumbering the superseded_by indices.
+    Recorded v2 runs had 0 of 429 texts and 1 of 350 quotes at a bound. Only a v2
+    output is checked: the v1 control arm of the summary campaign shares this port and
+    keeps its recorded behavior.
+    """
+    decoder = json.JSONDecoder()
+    decoder.parse_string = grammar_string
+    decoder.scan_once = py_make_scanner(decoder)
+    try:
+        data = decoder.decode(content)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(data, dict) or data.get("version") != PROMPT_VERSION:
+        return False
+
+    def cut(item, limit):
+        if not isinstance(item, dict):
+            return False
+        quotes = item.get("quotes")
+        return units(item.get("text")) >= limit or (
+            isinstance(quotes, list) and any(units(q) >= QUOTE_MAX for q in quotes)
+        )
+
+    notes = data.get("notes")
+    slots = notes.values() if isinstance(notes, dict) else ()
+    items = [note for slot in slots if isinstance(slot, list) for note in slot]
+    claims = data.get("assistant_claims")
+    uncertain = data.get("uncertain")
+    return (
+        any(cut(item, TEXT_MAX) for item in items)
+        or (isinstance(claims, list) and any(cut(item, TEXT_MAX) for item in claims))
+        or (
+            isinstance(uncertain, list)
+            and any(cut(item, UNCERTAIN_MAX) for item in uncertain)
+        )
+    )
 
 
 class GatewaySummarizer:
@@ -56,6 +116,10 @@ class GatewaySummarizer:
                 raise SummaryUnavailable("invalid_output")
             data = response.json()
             choice = data["choices"][0]
+            if isinstance(choice["message"]["content"], str) and value_at_bound(
+                choice["message"]["content"]
+            ):
+                raise SummaryUnavailable("invalid_output")
             return (
                 choice["message"]["content"],
                 choice.get("finish_reason"),

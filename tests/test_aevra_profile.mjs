@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   NO_TOOLS_TEXT,
+  SWITCH_BUSY_TEXT,
+  SWITCH_READY_TEXT,
   SWITCH_TEXT,
   activeModel,
   connectionText,
@@ -63,7 +65,7 @@ test("model notes give the stack switch text or the no-tools text", () => {
   assert.equal(modelNote(core.models[1], "core"), SWITCH_TEXT);
   assert.equal(modelNote(null, "core"), "");
   assert.match(SWITCH_TEXT, /stack/);
-  assert.match(SWITCH_TEXT, /owner duyệt/);
+  assert.match(SWITCH_TEXT, /aevra-shell/);
 });
 
 test("status chip text names the active profile", () => {
@@ -74,4 +76,15 @@ test("status chip text names the active profile", () => {
   assert.equal(connectionText("unrestricted", false), "Web đã kết nối · UNRESTRICTED không phản hồi");
   assert.equal(connectionText(null, true), "Đã kết nối · CORE sẵn sàng");
   assert.equal(connectionText("unrestricted", null), "Đã kết nối · local");
+});
+
+test("the model note says busy only for a switch that is really busy", () => {
+  const other = { profile: "unrestricted", selectable: false };
+  const idle = { available: true, pending: false, state: "idle" };
+  assert.equal(modelNote(other, "core", { ...idle, pending: true }), SWITCH_BUSY_TEXT);
+  assert.equal(modelNote(other, "core", { ...idle, state: "running" }), SWITCH_BUSY_TEXT);
+  // A running state the server marks stale is a leftover: the switch is offered again.
+  assert.equal(modelNote(other, "core", { ...idle, state: "running", stale: true }), SWITCH_READY_TEXT);
+  assert.equal(modelNote(other, "core", { ...idle, stale_request: true }), SWITCH_READY_TEXT);
+  assert.equal(modelNote(other, "core", { ...idle, state: "failed", code: 3 }), SWITCH_READY_TEXT);
 });

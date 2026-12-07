@@ -214,6 +214,9 @@ async def test_xlsx_md_and_csv_turns_store_their_files(store):
     )
     assert outcome.state == "done", outcome.code
     assert outcome.result["formulas"] == 1 and outcome.result["charts"] == 1
+    assert outcome.result["text_formulas"] == 0
+    assert outcome.result["text_formulas_refused"] == 0
+    assert "chưa hoàn chỉnh" not in outcome.evidence.decode()
     _, stream = store.open(owner, UUID(outcome.result["artifact_id"]))
     with stream:
         sheet = load_workbook(io.BytesIO(stream.read()))["Chi phí"]
@@ -254,7 +257,16 @@ async def test_docx_places_only_offered_images(store):
     outcome = await run_turn(tools_for(store, planner), "/docx chèn logo", owner=owner)
     assert outcome.state == "done" and outcome.result["images"] == 1
     assert image["id"] in planner.calls[0]["messages"][-1]["content"]
-    assert planner.calls[0]["schema"] == response_schema("docx", allow_images=True)
+    # The image block names only the offered stored images (live 2026-12-05: an invented
+    # id failed the whole file with create_image_not_found).
+    schema = response_schema("docx", allow_images=True, image_ids=(image["id"],))
+    assert planner.calls[0]["schema"] == schema
+    image_block = [
+        block
+        for block in schema["properties"]["blocks"]["items"]["anyOf"]
+        if block["properties"]["type"].get("const") == "image"
+    ][0]
+    assert image_block["properties"]["artifact_id"] == {"enum": [image["id"]]}
     _, stream = store.open(owner, UUID(outcome.result["artifact_id"]))
     with stream:
         assert len(Document(io.BytesIO(stream.read())).inline_shapes) == 1
@@ -612,3 +624,215 @@ async def test_docx_without_image_wording_offers_no_images(store):
     assert (
         "No stored images are available" in planner.calls[0]["messages"][-1]["content"]
     )
+
+
+def test_plain_text_formula_cell_is_stored_as_a_formula_when_allowlisted():
+    """'=SUM(B2:B4)' in a plain value slot must not show as literal text (live audit).
+
+    A refused look-alike stays text, and the summary counts the promoted formula.
+    """
+    from src.application.services.office_plan_contract import validate_plan
+    from src.infrastructure.office_create_worker import build_xlsx, verify_xlsx
+    from src.infrastructure.office_output_checks import normalize_targets
+
+    plan = validate_plan(
+        "xlsx",
+        {
+            "title": "Bảng lương",
+            "sheets": [
+                {
+                    "name": "Lương",
+                    "header": True,
+                    "rows": [
+                        ["Tên", "Lương", "BHXH"],
+                        ["An", 12000000, {"formula": "=B2*10.5%"}],
+                        ["Bình", 15500000, {"formula": "=B3*10.5%"}],
+                        ["Tổng", "=SUM(B2:B3)", {"formula": "=SUM(C2:C3)"}],
+                        ['=HYPERLINK("https://evil.example")', "= ghi chú", None],
+                    ],
+                }
+            ],
+        },
+    )
+    content, formulas, charts = build_xlsx(plan)
+    assert formulas == 4
+    content = normalize_targets(content)
+    checks = verify_xlsx(content, plan, formulas, charts)
+    assert checks["formulas"] == 4
+    sheet = load_workbook(io.BytesIO(content))["Lương"]
+    assert sheet["B4"].value == "=SUM(B2:B3)" and sheet["B4"].data_type == "f"
+    assert sheet["A5"].data_type == "s"
+    assert sheet["A5"].value == '=HYPERLINK("https://evil.example")'
+    assert sheet["B5"].data_type == "s" and sheet["B5"].value == "= ghi chú"
+    lines, stats = document_tools.describe_plan("xlsx", plan)
+    assert stats["formulas"] == 4 and "4 công thức" in "\n".join(lines)
+
+
+INCOMPLETE_FORMULA_TEXT = [
+    "==========",
+    "=-----",
+    "= ",
+    "=A1+",
+    "=SUM()",
+    "=1 2",
+    "=(A1",
+    "=A1*/B1",
+    "=TODAY(1)",
+    "=Sheet1!",
+]
+
+
+def test_incomplete_formula_text_stays_text_and_the_workbook_is_created():
+    """A label that only looks like a formula stays inline text and never fails creation.
+
+    Before the round-2 fix '==========' became an empty <f>, '=A1+' and '=SUM()' became
+    corrupt formulas Excel repairs, and '= ' made verify_xlsx reject the whole workbook.
+    """
+    from src.application.services.office_plan_contract import validate_plan
+    from src.infrastructure.office_create_worker import create
+
+    rows = [["Nhãn", "Giá trị"]]
+    rows.extend([text, 1] for text in INCOMPLETE_FORMULA_TEXT)
+    rows.append(["=SUM(B2:B3)", "=TODAY()"])
+    rows.append(["=-B2%", '="Tổng: "&B2'])
+    # Valid Excel with an empty optional argument is a formula in the value slot too.
+    rows.append(["=SUM(B2,)", 1])
+    plan = validate_plan(
+        "xlsx",
+        {
+            "title": "Nhãn",
+            "sheets": [{"name": "Sheet1", "header": True, "rows": rows}],
+        },
+    )
+    content, checks = create("xlsx", plan, ())
+    assert checks["formulas"] == 5
+    sheet = load_workbook(io.BytesIO(content))["Sheet1"]
+    for number, text in enumerate(INCOMPLETE_FORMULA_TEXT, 2):
+        assert sheet[f"A{number}"].data_type == "s", text
+        assert sheet[f"A{number}"].value == text
+    last = len(INCOMPLETE_FORMULA_TEXT) + 2
+    assert sheet[f"A{last}"].data_type == "f" and sheet[f"B{last}"].data_type == "f"
+    assert sheet[f"A{last + 1}"].data_type == "f"
+    assert sheet[f"B{last + 1}"].data_type == "f"
+    assert sheet[f"A{last + 2}"].data_type == "f"
+    assert sheet[f"A{last + 2}"].value == "=SUM(B2,)"
+    lines, stats = document_tools.describe_plan("xlsx", plan)
+    text = "\n".join(lines)
+    assert stats["formulas"] == 5 and "5 công thức" in text
+    # Every label that starts with "=" and is not a formula is reported with its reason,
+    # dividers included; before the fix only six of the ten were.
+    assert stats["text_formulas"] == 10
+    assert stats["text_formulas_incomplete"] == 3
+    assert stats["text_formulas_invalid"] == 7
+    assert stats["text_formulas_refused"] == 0
+    assert (
+        'Lưu ý: 10 ô bắt đầu bằng "=" không phải công thức hợp lệ nên được ghi dưới dạng '
+        "văn bản (không được tính): A2 (sai cú pháp), A3 (sai cú pháp), A4 (sai cú pháp), "
+        "A5 (chưa hoàn chỉnh), A6 (chưa hoàn chỉnh), A7 (sai cú pháp), "
+        "A8 (chưa hoàn chỉnh), A9 (sai cú pháp), A10 (sai cú pháp), "
+        "A11 (sai cú pháp). Theo loại: 3 chưa hoàn chỉnh, 7 sai cú pháp." in text
+    )
+
+
+@pytest.mark.parametrize(
+    ("formula", "complete"),
+    [
+        ("=SUM(B2:B4)", True),
+        ('=IF(A1>0,"có","không")', True),
+        ("=-(A1+B1)*2^3%", True),
+        ("=Sheet1!A1+'Thu chi'!B2", True),
+        ("=PI()", True),
+        ("=1+", False),
+        ("=+", False),
+        ("=()", False),
+        ("=IF(A1,,1)", False),
+        ("=SUM(A1)(B1)", False),
+        ("=A1 B1", False),
+    ],
+)
+def test_complete_formula_grammar(formula, complete):
+    from src.infrastructure.office_create_worker import complete_formula
+
+    assert complete_formula(formula) is complete
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Viết báo cáo tình hình kinh doanh quý 3",
+        "Phân tích đối thủ cạnh tranh trên thị trường",
+        "Mô tả mô hình kinh doanh của công ty",
+        "Soạn quy định về hình thức kỷ luật",
+        "Hướng dẫn cài đặt màn hình phụ",
+        "Báo cáo điển hình về chiến tranh thương mại",
+        "Help me figure out a budget plan",
+        "TÌNH HÌNH TÀI CHÍNH NĂM 2025",
+    ],
+)
+def test_image_detector_ignores_everyday_compounds(text):
+    """Common words that contain 'hình' or 'tranh' must not offer the owner's images."""
+    assert not document_tools.mentions_image(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Báo cáo tình hình kinh doanh, kèm hình minh họa sản phẩm",
+        "Tài liệu giới thiệu có tranh vẽ phong cảnh",
+        "chèn ảnh vừa tạo vào tài liệu",
+        "Add a figure showing the revenue",
+        "Tạo tài liệu hướng dẫn kèm chụp màn hình",
+        "Hướng dẫn cài đặt, CHỤP LẠI MÀN HÌNH từng bước",
+        "User guide with screenshots of each step",
+        "Hướng dẫn cài đặt màn hình phụ kèm ảnh chụp màn hình",
+    ],
+)
+def test_image_detector_still_sees_a_real_picture_request(text):
+    assert document_tools.mentions_image(text)
+
+
+def test_incomplete_formula_in_the_explicit_slot_is_kept_as_text():
+    """The explicit formula slot gets the same grammar check as the value slot."""
+    from src.application.services.office_plan_contract import validate_plan
+    from src.infrastructure.office_create_worker import create
+
+    plan = validate_plan(
+        "xlsx",
+        {
+            "title": "Công thức",
+            "sheets": [
+                {
+                    "name": "Sheet1",
+                    "header": False,
+                    "rows": [
+                        [{"formula": "=A1+"}, {"formula": "=SUM(B1:B2)"}],
+                        [1, 2],
+                    ],
+                }
+            ],
+        },
+    )
+    content, checks = create("xlsx", plan, ())
+    assert checks["formulas"] == 1
+    sheet = load_workbook(io.BytesIO(content))["Sheet1"]
+    assert sheet["A1"].data_type == "s" and sheet["A1"].value == "=A1+"
+    assert sheet["B1"].data_type == "f"
+
+
+def test_the_workbook_planner_is_told_how_a_scatter_chart_is_built():
+    """Live 2026-12-05: asked for a scatter chart, CORE wrote a sheet of range formulas 3/3."""
+    from apps.harness.document_tools import INSTRUCTIONS
+
+    task = INSTRUCTIONS["xlsx"]
+    assert "scatter chart takes the x values as its categories column" in task
+    assert "never a sheet of range formulas" in task
+
+
+def test_table_planners_are_told_how_to_read_vietnamese_figures():
+    """Live 2026-12-05: "3.359,84 km²" in a request became 3.35984 in a workbook, 3 of 3."""
+    from apps.harness.document_tools import INSTRUCTIONS, NUMBER_NOTE
+
+    assert "'3.359,84' is 3359.84" in NUMBER_NOTE
+    assert "'8.855.946' is 8855946" in NUMBER_NOTE
+    for kind in ("xlsx", "csv"):
+        assert NUMBER_NOTE in INSTRUCTIONS[kind]

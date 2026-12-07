@@ -100,6 +100,8 @@ class CellView(StrictModel):
     column: int = Field(ge=1)
     paragraph_ids: list[int] = Field(max_length=10000)
     grid_span: int = Field(ge=1, le=10000)
+    # Grid columns skipped before a row's first cell (w:gridBefore); 0 for later cells.
+    grid_before: int = Field(default=0, ge=0, le=10000)
     vertical_merge: str | None
 
 

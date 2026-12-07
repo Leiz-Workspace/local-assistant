@@ -1,6 +1,10 @@
 /** Deployment profile texts for the shell (ADR-201); no DOM access, so Node tests can import it. */
+// stack.js imports profileName from here; both sides use the other only inside functions.
+import { switchBusy } from "./stack.js";
 
-export const SWITCH_TEXT = "Đổi profile phải dừng stack (hoặc CORE) đang chạy rồi khởi động stack kia, cần owner duyệt";
+export const SWITCH_TEXT = "Đổi profile phải dừng stack đang chạy rồi khởi động stack kia; cài aevra-shell để chuyển từ đây, hoặc chạy aevra stack switch";
+export const SWITCH_READY_TEXT = "Chọn để dừng stack đang chạy và khởi động profile này (khoảng 1 phút)";
+export const SWITCH_BUSY_TEXT = "Đang chuyển stack…";
 export const NO_TOOLS_TEXT = "không có quyền công cụ";
 
 /** The row of the active profile in a /models listing, or null. */
@@ -28,10 +32,16 @@ export function profileBadge(source) {
   return { label, note, title: note ? `${label} — ${note}` : label };
 }
 
-/** The note shown after a model row: why it cannot be selected, or that the active profile has no tool authority. */
-export function modelNote(model, active) {
+/**
+ * The note shown after a model row: how another profile is switched to (by the host switcher when
+ * `switcher` from GET /stack/switch says it is installed), or that the active profile has no tool authority.
+ */
+export function modelNote(model, active, switcher = null) {
   if (!model) return "";
-  if (!model.selectable) return SWITCH_TEXT;
+  if (!model.selectable) {
+    if (!switcher?.available) return SWITCH_TEXT;
+    return switchBusy(switcher) ? SWITCH_BUSY_TEXT : SWITCH_READY_TEXT;
+  }
   if (model.profile === active && active !== "core") return NO_TOOLS_TEXT;
   return "";
 }

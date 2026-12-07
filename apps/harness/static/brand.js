@@ -70,7 +70,7 @@ function installProductShell() {
     const panel = el("aside", {id: "aevra-product-shell", "aria-label": "Aevra product controls", hidden: ""});
     if (typeof toggle.addEventListener !== "function" || typeof document.body.append !== "function") {
         const brand = el("header", {id: "aevra-brand", "aria-label": "Aevra"});
-        const logo = el("img"); logo.src = "/aevra/brand/logo.svg"; logo.alt = "";
+        const logo = el("img"); logo.src = "/aevra/brand/icon-192.png"; logo.alt = "";
         const name = el("span", {}, "Aevra"); brand.append(logo, name); document.body.prepend(brand); return;
     }
     const header = el("div", {class: "aevra-panel-header"});
@@ -96,7 +96,7 @@ function installSidebarBrand() {
     try { nav = document.querySelector("nav") || document.querySelector("aside"); } catch { return; }
     if (!nav || typeof nav.prepend !== "function") return;
     const brand = el("div", {id: "aevra-sidebar-brand", "aria-label": "Aevra"});
-    const logo = el("img", {src: "/aevra/brand/logo.svg", alt: ""});
+    const logo = el("img", {src: "/aevra/brand/icon-192.png", alt: ""});
     const name = el("span", {}, "Aevra");
     brand.append(logo, name);
     nav.prepend(brand);

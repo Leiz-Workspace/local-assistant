@@ -162,6 +162,24 @@ def test_file_name_is_a_safe_display_name():
     assert len(long.encode("utf-8")) <= 210 and long.endswith(".docx")
 
 
+@pytest.mark.parametrize(
+    ("title", "suffix", "name"),
+    [
+        ("Thu Moi Hop Phu Huynh 5A.docx", "docx", "Thu Moi Hop Phu Huynh 5A.docx"),
+        ("Bảng lương nhân viên.xlsx", "xlsx", "Bảng lương nhân viên.xlsx"),
+        ("dân số 3 tỉnh.csv", "csv", "dân số 3 tỉnh.csv"),
+        ("ghi chú cuộc họp 4-12.MD", "md", "ghi chú cuộc họp 4-12.md"),
+        ("Báo cáo.docx.docx", "docx", "Báo cáo.docx"),
+        ("Số liệu.xlsx", "csv", "Số liệu.csv"),
+        ("Báo cáo v1.2", "docx", "Báo cáo v1-2.docx"),
+        (".docx", "docx", "aevra-docx.docx"),
+    ],
+)
+def test_file_name_drops_an_extension_written_in_the_title(title, suffix, name):
+    """Found live: titles with an extension became 'Bảng_Lương-xlsx.xlsx' and similar names."""
+    assert file_name(title, suffix) == name
+
+
 # --- workbook plans ---------------------------------------------------------------------------
 
 
@@ -204,6 +222,289 @@ def test_workbook_plan_normalizes_cells_styles_and_charts():
         first["charts"][0]["anchor"] == "D2" and first["charts"][0]["titles_from_data"]
     )
     assert second["rows"][0][0]["formula"] == "='Doanh thu'!B4*2"
+
+
+def test_chart_ranges_may_name_their_own_sheet_or_another():
+    """CORE wrote "'Biểu Đồ Chiều Cao'!A2:B6" and charts over another sheet; both were refused.
+
+    A qualifier naming a sheet of the plan is accepted (case-insensitively, quoted or not,
+    with '' for an apostrophe) and bounded by that sheet's size; the chart stays on its own
+    sheet, and an anchor naming another sheet takes the default place there (live
+    2026-12-05). An unknown sheet, an empty qualifier or a range past the named sheet's
+    data is still refused.
+    """
+    rows = [["Tên", "Cao"], ["A", 828], ["B", 679], ["C", 632]]
+
+    def chart_plan(name, **chart):
+        return workbook(
+            {"name": name, "header": True, "rows": rows, "charts": [chart]},
+            {"name": "Khác", "rows": [["x", 1, 5], ["y", 2, 6], ["z", 3, 7]]},
+        )
+
+    plan = validate_plan(
+        "xlsx",
+        chart_plan(
+            "Biểu Đồ Chiều Cao",
+            type="column",
+            data="'Biểu Đồ Chiều Cao'!A2:B4",
+            categories="'biểu đồ chiều cao'!A2:A4",
+            anchor="Biểu Đồ Chiều Cao!D1",
+        ),
+    )
+    chart = plan["sheets"][0]["charts"][0]
+    # The repeated categories column is dropped and the data starts on its header row.
+    assert (chart["data"], chart["categories"], chart["anchor"]) == (
+        "B1:B4",
+        "A2:A4",
+        "D1",
+    )
+    assert chart["data_sheet"] == chart["categories_sheet"] == "Biểu Đồ Chiều Cao"
+    plain = validate_plan("xlsx", chart_plan("Số liệu", type="line", data="B1:B4"))
+    plain_chart = plain["sheets"][0]["charts"][0]
+    assert plain_chart["data_sheet"] == "Số liệu"
+    assert plain_chart["categories"] is None and plain_chart["categories_sheet"] is None
+    quoted = validate_plan(
+        "xlsx", chart_plan("Bob's", type="pie", data="'Bob''s'!B1:B4")
+    )
+    assert quoted["sheets"][0]["charts"][0]["data"] == "B1:B4"
+    across = validate_plan(
+        "xlsx",
+        chart_plan(
+            "Số liệu", type="column", data="'khác'!B1:C3", categories="Khác!A1:A3"
+        ),
+    )
+    moved = validate_plan(
+        "xlsx", chart_plan("Số liệu", type="line", data="A1:B4", anchor="Khác!D1")
+    )
+    unanchored = validate_plan("xlsx", chart_plan("Số liệu", type="line", data="A1:B4"))
+    assert (
+        moved["sheets"][0]["charts"][0]["anchor"]
+        == unanchored["sheets"][0]["charts"][0]["anchor"]
+    )
+    chart = across["sheets"][0]["charts"][0]
+    assert (chart["data_sheet"], chart["data"]) == ("Khác", "B1:C3")
+    assert (chart["categories_sheet"], chart["categories"]) == ("Khác", "A1:A3")
+    for chart in (
+        dict(type="line", data="Không có!A1:B4"),
+        dict(type="line", data="!A1:B4"),
+        dict(type="line", data="Số liệu!Khác!A1:B4"),
+        dict(type="line", data="Khác!A1:C4"),
+        dict(type="line", data="Khác!A1:D3"),
+        dict(type="line", data="A1:B4", categories="Khác!A1:A4"),
+        dict(type="line", data="'Số liệu'!A1:B9"),
+    ):
+        assert code_of(validate_plan, "xlsx", chart_plan("Số liệu", **chart)) == (
+            "plan_invalid"
+        )
+
+
+def chart_of(rows, chart, name="S", *others):
+    """Return the validated chart of a one-chart sheet (header true) and extra sheets."""
+    plan = validate_plan(
+        "xlsx",
+        workbook(
+            {"name": name, "header": True, "rows": rows, "charts": [chart]}, *others
+        ),
+    )
+    chart = plan["sheets"][0]["charts"][0]
+    return (
+        chart["data"],
+        chart["categories"],
+        chart["titles_from_data"],
+        chart["from_rows"],
+    )
+
+
+MONTHS = [["Tháng", "Doanh thu"], ["T1", 100], ["T2", 120], ["T3", 130]]
+TOWERS = [
+    ["Tên", "Chiều cao (m)"],
+    ["Burj Khalifa", 828],
+    ["Merdeka 118", 679],
+    ["Thượng Hải", 632],
+    ["Abraj Al-Bait", 601],
+    ["Ping An", 599],
+]
+INDICATORS = [
+    ["Chỉ tiêu", "T1", "T2", "T3"],
+    ["Doanh thu", 100, 120, 130],
+    ["Chi phí", 80, 90, 95],
+]
+
+
+def test_chart_data_starting_on_the_first_value_row_takes_the_header_above():
+    """Audit r13 finding 0: data "B2:B4" over categories "A2:A4" drew T1 as 120.
+
+    titles_from_data defaulted to true, so the first value became the series title and
+    every bar moved one category. The host now starts the data on the text header row
+    just above it, so each value meets its own category.
+    """
+    column = {"type": "column", "data": "B2:B4", "categories": "A2:A4"}
+    assert chart_of(MONTHS, column) == ("B1:B4", "A2:A4", True, False)
+    assert chart_of(MONTHS, dict(column, titles_from_data=True)) == (
+        "B1:B4",
+        "A2:A4",
+        True,
+        False,
+    )
+    # A range that already starts on the header row is kept as written.
+    assert chart_of(MONTHS, dict(column, data="B1:B4")) == (
+        "B1:B4",
+        "A2:A4",
+        True,
+        False,
+    )
+
+
+def test_chart_data_repeating_the_categories_column_drops_it():
+    """Live: CORE wrote "'Biểu Đồ Chiều Cao'!A2:B6" with categories A2:A6.
+
+    Audit r13 finding 0: column A became a series of text values and Burj Khalifa showed
+    679. The repeated categories column is dropped and the data starts on its header.
+    """
+    name = "Biểu Đồ Chiều Cao"
+    chart = {
+        "type": "column",
+        "data": f"'{name}'!A2:B6",
+        "categories": f"'{name}'!A2:A6",
+    }
+    assert chart_of(TOWERS, chart, name) == ("B1:B6", "A2:A6", True, False)
+    # Data and categories that both include the header row: the categories skip it.
+    whole = {"type": "column", "data": "A1:B6", "categories": "A1:A6"}
+    assert chart_of(TOWERS, whole) == ("B1:B6", "A2:A6", True, False)
+    # A data range that is only the categories column is left alone.
+    alone = {"type": "column", "data": "A2:A6", "categories": "A2:A6"}
+    assert chart_of(TOWERS, alone)[0] == "A2:A6"
+
+
+def test_chart_without_a_text_header_has_no_series_titles():
+    """Audit r13 finding 0, boundary: with no text header nothing may be taken as a title.
+
+    Numbers on row 1, an incomplete header above two series, a different-sheet category
+    range and no categories at all all turn titles_from_data off, so no value is lost.
+    An explicit false is kept even where a header exists.
+    """
+    bare = [["T1", 100], ["T2", 120], ["T3", 130]]
+    chart = {"type": "line", "data": "B1:B3", "categories": "A1:A3"}
+    assert chart_of(bare, chart) == ("B1:B3", "A1:A3", False, False)
+    gap = [["Tháng", "Doanh thu", None], ["T1", 100, 5], ["T2", 120, 6]]
+    two = {"type": "line", "data": "B2:C3", "categories": "A2:A3"}
+    assert chart_of(gap, two) == ("B2:C3", "A2:A3", False, False)
+    assert chart_of(MONTHS, {"type": "pie", "data": "B2:B4"}) == (
+        "B2:B4",
+        None,
+        False,
+        False,
+    )
+    assert chart_of(MONTHS, {"type": "pie", "data": "B1:B4"}) == (
+        "B1:B4",
+        None,
+        True,
+        False,
+    )
+    explicit = {
+        "type": "column",
+        "data": "B2:B4",
+        "categories": "A2:A4",
+        "titles_from_data": False,
+    }
+    assert chart_of(MONTHS, explicit) == ("B2:B4", "A2:A4", False, False)
+    # Another sheet's categories: the data's own text header row still gives the title.
+    other = {"name": "Nhãn", "rows": [["T1"], ["T2"], ["T3"]]}
+    across = {"type": "column", "data": "B1:B4", "categories": "Nhãn!A1:A3"}
+    assert chart_of(MONTHS, across, "S", other) == ("B1:B4", "A1:A3", True, False)
+
+
+YEARS = [["Vùng", 2022, 2023], ["Bắc", 10, 12], ["Nam", 8, 9]]
+
+
+def test_explicit_titles_from_data_true_is_kept_for_number_titles():
+    """Audit r13 review: an explicit true over years 2022/2023 was turned off.
+
+    With no categories the year row was then plotted as data points. An explicit true now
+    keeps the first data line as the titles, number titles included, while an omitted flag
+    still gives no titles over a number row.
+    """
+    chart = {"type": "column", "data": "B1:C3", "titles_from_data": True}
+    assert chart_of(YEARS, chart) == ("B1:C3", None, True, False)
+    assert chart_of(YEARS, {"type": "column", "data": "B1:C3"}) == (
+        "B1:C3",
+        None,
+        False,
+        False,
+    )
+    # Categories on another sheet do not stop an explicit true either.
+    other = {"name": "Nhãn", "rows": [["Bắc"], ["Nam"]]}
+    across = dict(chart, categories="Nhãn!A1:A2")
+    assert chart_of(YEARS, across, "S", other) == ("B1:C3", "A1:A2", True, False)
+    # Same-sheet categories starting on the year row skip it, so values stay aligned.
+    with_header = dict(chart, categories="A1:A3")
+    assert chart_of(YEARS, with_header) == ("B1:C3", "A2:A3", True, False)
+    # Values starting on the categories' first row take the year row just above.
+    values = dict(chart, data="B2:C3", categories="A2:A3")
+    assert chart_of(YEARS, values) == ("B1:C3", "A2:A3", True, False)
+    # An omitted flag keeps the text-only rule: years above the values are not titles.
+    assert chart_of(
+        YEARS, {"type": "column", "data": "B2:C3", "categories": "A2:A3"}
+    ) == (
+        "B2:C3",
+        "A2:A3",
+        False,
+        False,
+    )
+
+
+def test_explicit_titles_from_data_true_never_shifts_values_off_their_categories():
+    """Audit r13 review, boundary: an explicit true that cannot be honoured aligned.
+
+    Same-sheet categories starting on a first data line that is not all titles, or a single
+    category cell, would lose or shift a value, so the titles are dropped there.
+    """
+    gap = [[None, None], ["T1", 100], ["T2", None], ["T3", 130]]
+    chart = {
+        "type": "line",
+        "data": "B2:B4",
+        "categories": "A2:A4",
+        "titles_from_data": True,
+    }
+    # A filled first line is honoured as the titles and the categories skip it with them.
+    assert chart_of(gap, chart) == ("B2:B4", "A3:A4", True, False)
+    blank = [[None, None], ["T1", None], ["T2", 120]]
+    chart = dict(chart, data="B2:B3", categories="A2:A3")
+    assert chart_of(blank, chart) == ("B2:B3", "A2:A3", False, False)
+    single = [["T1", 100], ["T2", 120]]
+    one = dict(chart, data="B1:B1", categories="A1:A1")
+    assert chart_of(single, one) == ("B1:B1", "A1:A1", False, False)
+    formula = [["T1", {"formula": "=1+1"}], ["T2", 120]]
+    assert chart_of(formula, dict(chart, data="B1:B2", categories="A1:A2")) == (
+        "B1:B2",
+        "A1:A2",
+        False,
+        False,
+    )
+
+
+def test_chart_categories_along_a_row_make_series_along_rows():
+    """Audit r13 finding 1: months across columns (categories "B1:D1") gave garbage.
+
+    Every column became a series, so "Doanh thu" got the value "Chi phí". Categories along
+    one row now set from_rows and the titles come from the column before the values.
+    """
+    line = {"type": "line", "categories": "B1:D1"}
+    expected = ("A2:D3", "B1:D1", True, True)
+    assert chart_of(INDICATORS, dict(line, data="A2:D3")) == expected
+    # The categories row repeated as the first data row is dropped.
+    assert chart_of(INDICATORS, dict(line, data="A1:D3")) == expected
+    # Values only: the text titles in the column before them are taken.
+    assert chart_of(INDICATORS, dict(line, data="B2:D3")) == expected
+    assert chart_of(INDICATORS, dict(line, data="B2:D3", titles_from_data=False)) == (
+        "B2:D3",
+        "B1:D1",
+        False,
+        True,
+    )
+    # A single category cell keeps the series down columns.
+    single = {"type": "column", "data": "B1:B2", "categories": "A2:A2"}
+    assert chart_of(MONTHS, single)[3] is False
 
 
 @pytest.mark.parametrize(
@@ -265,6 +566,140 @@ def test_formula_allowlist_accepts_local_references(formula):
 def test_formula_allowlist_refuses_external_dynamic_and_unknown(formula):
     """External workbooks, DDE, links, dynamic references, names and unknown functions are refused."""
     assert code_of(check_formula, formula, ["Data"]) == "formula_refused"
+
+
+@pytest.mark.parametrize(
+    ("formula", "sheets", "stored"),
+    [
+        ("=SUM(Tháng1!B2:B5)", ["Tháng1"], "=SUM('Tháng1'!B2:B5)"),
+        ("=Lương!B2*12", ["Lương", "Data"], "='Lương'!B2*12"),
+        ("=SUM(tháng1!B2:B5)", ["Tháng1"], "=SUM('tháng1'!B2:B5)"),
+        ('=IF(B2>=5;"Đạt";"Trượt")', ["S"], '=IF(B2>=5,"Đạt","Trượt")'),
+        (
+            "=SUM('Doanh thu'!B2;Data!A1)",
+            ["Doanh thu", "Data"],
+            "=SUM('Doanh thu'!B2,Data!A1)",
+        ),
+        ("=ROUND(B2*1,1;0)", ["S"], "=ROUND(B2*1.1,0)"),
+        ('="a;b"&A1', ["S"], '="a;b"&A1'),
+        ("=SUM((A1,B1))", ["S"], "=SUM((A1,B1))"),
+    ],
+)
+def test_formula_stores_unicode_sheet_names_quoted_and_locale_separators_as_commas(
+    formula, sheets, stored
+):
+    """Found live: 'Tháng1!B2' and Vietnamese ';' separators failed the whole /xlsx."""
+    assert check_formula(formula, sheets) == stored
+
+
+@pytest.mark.parametrize(
+    ("formula", "sheets"),
+    [
+        ("=SUM(Lương!B2:B5)", ["Tháng1"]),
+        ("=Tháng1!", ["Tháng1"]),
+        ("=B2*1,1", ["S"]),
+        ("=A1,B1", ["S"]),
+        ("=IF(A1>0;1, 5;2)", ["S"]),
+        ("=IF(A1>0;A1,B1;2)", ["S"]),
+        ("=SUM(1.5,2;3)", ["S"]),
+        ("=Tháng1!A1;", ["Tháng1"]),
+    ],
+)
+def test_formula_refuses_unknown_unicode_sheets_and_ambiguous_commas(formula, sheets):
+    """A Unicode name must still be a sheet; a comma Excel cannot read is refused, not guessed."""
+    assert code_of(check_formula, formula, sheets) == "formula_refused"
+
+
+def test_workbook_plan_stores_the_normalized_formula():
+    """The validated plan carries the stored form, so the worker writes what Excel can read."""
+    plan = validate_plan(
+        "xlsx",
+        workbook(
+            {"name": "Tháng1", "rows": [[1], [2]]},
+            {
+                "name": "Tổng",
+                "rows": [
+                    [{"formula": "=SUM(Tháng1!A1:A2)"}],
+                    [{"formula": '=IF(A1>2;"cao";"thấp")'}],
+                ],
+            },
+        ),
+    )
+    rows = plan["sheets"][1]["rows"]
+    assert rows[0][0]["formula"] == "=SUM('Tháng1'!A1:A2)"
+    assert rows[1][0]["formula"] == '=IF(A1>2,"cao","thấp")'
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "=ROW()-1",
+        "=ISERROR(B2)",
+        "=IFNA(B2,0)",
+        "=SUBTOTAL(9,B2:B4)",
+        "=RANK.EQ(B2,B2:B4)",
+        "=SUM(Sheet1!B2:B4)",
+        "=B2*0,1",
+        "=SUM(B2:B4",
+        "=SUM(B2:B4))",
+        "=A9999999",
+    ],
+)
+def test_harmless_refused_explicit_formula_becomes_text(formula):
+    """Audit r13 finding 2: {"formula": "=ROW()-1"} failed the whole workbook.
+
+    The same text in the value slot was kept as text and counted. A harmless refusal in the
+    explicit slot now moves the text to the value slot, so the worker writes it as text.
+    """
+    rows = [row[:] for row in MONTHS] + [["Tổng", {"formula": formula, "bold": True}]]
+    plan = validate_plan("xlsx", workbook({"name": "S", "header": True, "rows": rows}))
+    cell = plan["sheets"][0]["rows"][4][1]
+    assert (cell["value"], cell["formula"], cell["bold"]) == (formula, None, True)
+    value_slot = [row[:] for row in MONTHS] + [["Tổng", formula]]
+    same = validate_plan(
+        "xlsx", workbook({"name": "S", "header": True, "rows": value_slot})
+    )
+    assert same["sheets"][0]["rows"][4][1]["value"] == formula
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        '=WEBSERVICE("https://e")',
+        '=webservice("https://e")',
+        '=SUM(ROW(),HYPERLINK("https://e"))',
+        '=INDIRECT("A"&B1)',
+        "=OFFSET(A1,1,1)",
+        '=FILTERXML("<a/>","//a")',
+        '=ENCODEURL("x")',
+        '=CUBEVALUE("c","m")',
+        "=GET.CELL(1,A1)",
+        '=CALL("kernel32","WinExec","JCJ","calc",0)',
+        '=IMAGE("https://e/x.png")',
+        "=[1]Sheet1!A1",
+        "='[evil.xlsx]Sheet1'!A1",
+        "='C:\\x\\[b.xlsx]S'!A1",
+        "='http://e/a'!A1",
+        "=cmd|' /C calc'!A0",
+        "={1,2,3}",
+        "=@A1",
+        "=_xlfn.CONCAT(A1,B1)",
+        "=Tổng",
+        "=SUM(A1)\n",
+        "=" + "1+" * 600 + "1",
+        "SUM(A1)",
+        5,
+    ],
+)
+def test_security_relevant_explicit_formula_still_fails_the_plan(formula):
+    """Audit r13 finding 2, boundary: the text fallback never covers dangerous formulas.
+
+    Denied functions, external workbooks, DDE, syntax outside the grammar, oversized or
+    multi-line text and non-text formulas still refuse the whole workbook.
+    """
+    sheet = {"name": "S", "rows": [["x"], [{"formula": formula}]]}
+    assert code_of(validate_plan, "xlsx", workbook(sheet)) == "formula_refused"
+    assert contract.harmless_formula_refusal(formula) is False
 
 
 def test_workbook_plan_refuses_bad_formulas_names_and_ranges():
@@ -409,3 +844,22 @@ def test_convert_pairs_are_a_closed_list():
         assert (
             code_of(contract.convert_pair, source, target) == "convert_pair_unsupported"
         )
+
+
+def test_a_refusal_names_the_check_that_refused_without_plan_text():
+    """Operators see which contract check refused a plan, never the plan's own text."""
+    from src.application.services.office_plan_contract import (
+        OfficePlanError,
+        validate_plan,
+    )
+
+    secret = "Secret cell text 12345"
+    try:
+        validate_plan("xlsx", {"title": secret, "sheets": "not a list"})
+    except OfficePlanError as error:
+        assert error.code == "plan_invalid"
+        name, _, line = error.check.partition(":")
+        assert name and line.isdigit()
+        assert secret not in error.check and secret not in str(error)
+    else:
+        raise AssertionError("plan accepted")

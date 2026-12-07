@@ -6,10 +6,12 @@ sandboxed worker renders it. Workbook formulas pass a closed function allowlist 
 structured or dynamic references. The same validators run again inside the worker.
 """
 
+import copy
 import json
 import logging
 import math
 import re
+import sys
 import unicodedata
 from uuid import UUID
 
@@ -35,6 +37,8 @@ FORMULA_CHARS = 1000
 FORMULA_TOKENS = 400
 FORMULA_DEPTH = 32
 MAX_CHARTS = 8
+# Rows one chart is taken to span: openpyxl's 7.5 cm chart covers about 15 default rows.
+CHART_ROWS = 16
 MAX_CSV_ROWS = 10000
 MAX_CSV_COLUMNS = 100
 MAX_SVG_SHAPES = 500
@@ -144,7 +148,55 @@ FORMULA_FUNCTIONS = frozenset(
         "YEAR",
     }
 )
+# Refused functions that still fail the whole plan when written in the explicit formula slot:
+# they reach the network or the file system, run code, read the environment or follow a
+# reference the text does not show. Any other refused formula is kept as inert text there,
+# as in the value slot.
+FORMULA_DENIED = frozenset(
+    {
+        "CALL",
+        "CELL",
+        "COPILOT",
+        "DDE",
+        "DDEAUTO",
+        "DETECTLANGUAGE",
+        "DIRECTORY",
+        "ENCODEURL",
+        "EVALUATE",
+        "EXEC",
+        "FCLOSE",
+        "FILES",
+        "FILTERXML",
+        "FOPEN",
+        "FPOS",
+        "FREAD",
+        "FREADLN",
+        "FSIZE",
+        "FWRITE",
+        "FWRITELN",
+        "HYPERLINK",
+        "IMAGE",
+        "INDIRECT",
+        "INFO",
+        "OFFSET",
+        "PY",
+        "REGISTER",
+        "REGISTER.ID",
+        "RTD",
+        "RUN",
+        "SQL.REQUEST",
+        "STOCKHISTORY",
+        "TRANSLATE",
+        "WEBSERVICE",
+    }
+)
+FORMULA_DENIED_PREFIXES = ("CUBE", "GET.", "SET.", "DDE")
 SHEET_FORBIDDEN = set("[]:*?/\\")
+# Extensions a model may write into a plan title; file_name drops them before adding its own.
+TITLE_EXTENSION = re.compile(
+    r"\.(?:docx?|xlsx?|xlsm|csv|tsv|md|markdown|txt|pdf|pptx?|html?|json|odt|ods)$",
+    re.IGNORECASE,
+)
 COLOR = re.compile(r"[0-9A-Fa-f]{6}")
 CELL = re.compile(r"\$?([A-Za-z]{1,3})\$?([0-9]{1,7})")
 PLAIN_CELL = re.compile(r"([A-Z]{1,3})([0-9]{1,7})")
@@ -152,14 +204,14 @@ FORMULA_TOKEN = re.compile(
     r"""
     (?P<space>[ ]+)
     |(?P<string>"(?:[^"]|"")*")
-    |(?P<sheet>(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)
+    |(?P<sheet>(?:'(?:[^']|'')+'|[^\W\d][\w.]*)!)
     |(?P<function>[A-Za-z][A-Za-z0-9.]*(?=\())
     |(?P<range>\$?[A-Za-z]{1,3}\$?[0-9]{1,7}(?::\$?[A-Za-z]{1,3}\$?[0-9]{1,7})?
         |\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}
         |\$?[0-9]{1,7}:\$?[0-9]{1,7})(?![A-Za-z0-9_.(!])
     |(?P<number>(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)
     |(?P<boolean>(?:TRUE|FALSE)(?![A-Za-z0-9_.(]))
-    |(?P<operator><>|<=|>=|[-+*/^&=<>%,()])
+    |(?P<operator><>|<=|>=|[-+*/^&=<>%,;()])
     """,
     re.VERBOSE,
 )
@@ -168,15 +220,17 @@ FORMULA_TOKEN = re.compile(
 class OfficePlanError(Exception):
     """Carry one finite plan code without plan text."""
 
-    def __init__(self, code="plan_invalid"):
-        """Keep the public code."""
+    def __init__(self, code="plan_invalid", check=""):
+        """Keep the public code and, for operator logs, the contract check that refused."""
         self.code = code
+        self.check = check
         super().__init__(code)
 
 
 def refuse(code="plan_invalid"):
-    """Raise the finite plan refusal."""
-    raise OfficePlanError(code)
+    """Raise the finite plan refusal, naming the refusing check (function and line only)."""
+    caller = sys._getframe(1)
+    raise OfficePlanError(code, f"{caller.f_code.co_name}:{caller.f_lineno}")
 
 
 def unique_pairs(pairs):
@@ -278,8 +332,17 @@ def title_of(value):
 
 
 def file_name(title, suffix):
-    """Derive a store display name from the plan title: letters, digits and a few separators."""
-    name = unicodedata.normalize("NFC", title)
+    """Derive a store display name from the plan title: letters, digits and a few separators.
+
+    A file extension the model wrote into the title ("Bảng lương.xlsx") is dropped first, so
+    the name never ends in a doubled or mismatched suffix ("Bảng lương-xlsx.xlsx").
+    """
+    name = unicodedata.normalize("NFC", title).strip()
+    while True:
+        stem = TITLE_EXTENSION.sub("", name).rstrip()
+        if stem == name:
+            break
+        name = stem
     kept = []
     for character in name:
         category = unicodedata.category(character)
@@ -476,12 +539,82 @@ def check_reference(token):
             refuse("formula_refused")
 
 
+def character_class(character):
+    """Name the class of one character for operator logs, never a letter or digit of text."""
+    if character.isascii() and not character.isalnum():
+        return repr(character)
+    if character.isalpha():
+        return (
+            "letter"
+            if character.isascii()
+            else f"letter:{unicodedata.category(character)}"
+        )
+    if character.isdigit():
+        return "digit"
+    return f"U+{ord(character):04X}"
+
+
+def formula_tokens(body):
+    """Split a formula body into (kind, token) pairs, refusing any text outside the grammar."""
+    position, tokens = 0, []
+    while position < len(body):
+        match = FORMULA_TOKEN.match(body, position)
+        if match is None:
+            caller = sys._getframe(0)
+            raise OfficePlanError(
+                "formula_refused",
+                f"{caller.f_code.co_name}:{caller.f_lineno} "
+                f"char={character_class(body[position])}",
+            )
+        tokens.append((match.lastgroup, match[0]))
+        position = match.end()
+        if len(tokens) > FORMULA_TOKENS:
+            refuse("formula_refused")
+    return tokens
+
+
+def locale_separators(tokens):
+    """Rewrite Vietnamese-locale ';' argument separators to the ',' that OOXML stores.
+
+    In that locale a comma is the decimal mark, so with ';' present a comma is accepted only
+    between two digit runs ("1,5" becomes 1.5); any other comma is refused as ambiguous.
+    """
+    if not any(kind == "operator" and token == ";" for kind, token in tokens):
+        return tokens
+    result, index = [], 0
+    while index < len(tokens):
+        kind, token = tokens[index]
+        if kind == "operator" and token == ",":
+            before = result[-1] if result else None
+            after = tokens[index + 1] if index + 1 < len(tokens) else None
+            if (
+                before is None
+                or after is None
+                or before[0] != "number"
+                or after[0] != "number"
+                or not before[1].isdigit()
+                or not after[1][:1].isdigit()
+            ):
+                refuse("formula_refused")
+            result[-1] = ("number", before[1] + "." + after[1])
+            index += 2
+            continue
+        result.append(
+            ("operator", ",") if token == ";" and kind == "operator" else (kind, token)
+        )
+        index += 1
+    return result
+
+
 def check_formula(formula, sheets):
     """Accept one formula built only from allowlisted functions, local references and literals.
 
     Refused: external workbooks (``[1]Sheet!A1``), unknown sheets, structured and dynamic
-    references, defined names, array braces, ``@``, ``#`` error literals, DDE ``|`` syntax and
-    every function outside FORMULA_FUNCTIONS. Returns the formula unchanged.
+    references, defined names, array braces, ``@``, ``#`` error literals, DDE ``|`` syntax,
+    a comma outside every function call (a decimal comma Excel cannot read) and every function
+    outside FORMULA_FUNCTIONS. Returns the formula in the form the workbook stores: Vietnamese
+    ';' separators become ',' and an unquoted non-ASCII sheet name is quoted; any other
+    accepted formula is returned unchanged.
     """
     if (
         type(formula) is not str
@@ -494,24 +627,19 @@ def check_formula(formula, sheets):
     except OfficePlanError:
         refuse("formula_refused")
     known = {name.casefold() for name in sheets}
-    body, position, depth, tokens = formula[1:], 0, 0, 0
-    while position < len(body):
-        match = FORMULA_TOKEN.match(body, position)
-        if match is None:
-            refuse("formula_refused")
-        kind, token = match.lastgroup, match[0]
-        position = match.end()
-        tokens += 1
-        if tokens > FORMULA_TOKENS:
-            refuse("formula_refused")
+    tokens = locale_separators(formula_tokens(formula[1:]))
+    depth, pieces = 0, []
+    for index, (kind, token) in enumerate(tokens):
         if kind == "sheet":
             name = token[:-1]
             if name.startswith("'"):
                 name = name[1:-1].replace("''", "'")
+            elif not name.isascii():
+                token = f"'{name}'!"
             if name.casefold() not in known:
                 refuse("formula_refused")
-            following = FORMULA_TOKEN.match(body, position)
-            if following is None or following.lastgroup != "range":
+            following = tokens[index + 1] if index + 1 < len(tokens) else None
+            if following is None or following[0] != "range":
                 refuse("formula_refused")
         elif kind == "function":
             if token.upper() not in FORMULA_FUNCTIONS:
@@ -526,13 +654,57 @@ def check_formula(formula, sheets):
             depth -= 1
             if depth < 0:
                 refuse("formula_refused")
+        elif kind == "operator" and token == "," and depth == 0:
+            refuse("formula_refused")
+        pieces.append(token)
     if depth != 0:
         refuse("formula_refused")
-    return formula
+    rebuilt = "=" + "".join(pieces)
+    return formula if rebuilt == formula else rebuilt
+
+
+def harmless_formula_refusal(formula):
+    """Say whether a formula that check_formula refused may be kept as inert text.
+
+    Only bounded single-line text inside the formula grammar qualifies, such as an unlisted
+    function (ROW, ISERROR), an unknown sheet, an unclosed parenthesis or a decimal comma.
+    External workbooks, DDE ('|'), array braces and any other syntax outside the grammar, a
+    qualifier that is not a valid sheet name and every FORMULA_DENIED function are not
+    harmless.
+    """
+    if (
+        type(formula) is not str
+        or not formula.startswith("=")
+        or not 2 <= len(formula) <= FORMULA_CHARS
+    ):
+        return False
+    try:
+        text(formula, FORMULA_CHARS, single_line=True)
+        tokens = formula_tokens(formula[1:])
+    except OfficePlanError:
+        return False
+    for kind, token in tokens:
+        if kind == "function":
+            name = token.upper()
+            if name in FORMULA_DENIED or name.startswith(FORMULA_DENIED_PREFIXES):
+                return False
+        elif kind == "sheet":
+            name = token[:-1]
+            if name.startswith("'"):
+                name = name[1:-1].replace("''", "'")
+            # '[Book.xlsx]Sheet' or a path is an external reference, never a sheet name.
+            if SHEET_FORBIDDEN & set(name):
+                return False
+    return True
 
 
 def workbook_cell(value, sheets):
-    """Normalize one cell: a plain value, or an object with a value or an allowlisted formula."""
+    """Normalize one cell: a plain value, or an object with a value or an allowlisted formula.
+
+    A refused explicit formula fails the plan unless the refusal is harmless; a harmless one
+    moves to the value slot, so the worker writes it as text and counts it, as it does for the
+    same text written as a value.
+    """
     if value is None or type(value) in (str, bool, int, float):
         value = {"value": value}
     keys(
@@ -562,7 +734,12 @@ def workbook_cell(value, sheets):
         refuse()
     formula = value.get("formula")
     if formula is not None:
-        check_formula(formula, sheets)
+        try:
+            formula = check_formula(formula, sheets)
+        except OfficePlanError:
+            if not harmless_formula_refusal(formula):
+                raise
+            raw, formula = formula, None
     for key in ("fill", "color"):
         if key in value and (
             type(value[key]) is not str
@@ -582,30 +759,333 @@ def workbook_cell(value, sheets):
     )
 
 
-def workbook_chart(chart, rows, columns):
-    """Validate one native chart over ranges of its own sheet."""
+# One cell of a chart reference with optional absolute markers ($B$2).
+ABSOLUTE_CELL = re.compile(r"\$?([A-Z]{1,3})\$?([0-9]{1,7})")
+
+
+def relative_reference(reference):
+    """Drop the absolute markers of a chart range or cell ("$B$2:$B$6" -> "B2:B6").
+
+    Live 2026-12-05: CORE wrote a scatter chart as "Dữ Liệu!$B$2:$B$6" with its anchor
+    "Dữ Liệu!$D$1", and the whole workbook was refused. A chart range is absolute anyway,
+    so the markers mean nothing there; any other form is returned unchanged for plain_cell
+    to refuse.
+    """
+    if type(reference) is not str:
+        return reference
+    parts = reference.split(":")
+    matches = [ABSOLUTE_CELL.fullmatch(part) for part in parts]
+    if len(parts) > 2 or None in matches:
+        return reference
+    return ":".join(match[1] + match[2] for match in matches)
+
+
+def sheet_reference(value, sheet, names):
+    """Split an optional sheet qualifier off a chart reference: (sheet name, plain part).
+
+    CORE often qualifies chart ranges the way formulas are written ("'Sales'!A1:B3"), and a
+    chart may read another sheet of the workbook, as in Excel. The qualifier must name a
+    sheet of this plan (compared case-insensitively, as Excel does); the canonical name is
+    returned. A plain reference belongs to the chart's own sheet.
+    """
+    if type(value) is not str or "!" not in value:
+        return sheet, relative_reference(value)
+    prefix, _, reference = value.rpartition("!")
+    if len(prefix) >= 2 and prefix[0] == prefix[-1] == "'":
+        prefix = prefix[1:-1].replace("''", "'")
+    for name in names:
+        if name.casefold() == prefix.casefold():
+            return name, relative_reference(reference)
+    refuse()
+
+
+def text_label(cell, numbers=False):
+    """Say whether a normalized cell holds a usable series title.
+
+    A non-empty text label always qualifies; with numbers, a plain number (a year such as
+    2022) does too.
+    """
+    if cell is None or cell["formula"] is not None:
+        return False
+    value = cell["value"]
+    if numbers and type(value) in (int, float):
+        return True
+    return type(value) is str and value.strip() != "" and not value.startswith("=")
+
+
+def chart_layout(data, categories, same_sheet, titles, label):
+    """Fit a chart's data and categories so each series lines up with its categories.
+
+    Coordinates are (position, series) pairs: (row, column) when the series run down columns,
+    (column, row) when they run along rows. data is (p1, s1, p2, s2); categories is
+    (q1, t, q2, t) or None; label(p, s, numbers) says whether that data-sheet cell is a text
+    label (or, with numbers, a plain number). A first series that repeats the categories
+    line on the same sheet is dropped. With titles left true (or omitted) the titles line is
+    chosen from the layout: the line just before the categories; else the first data line
+    when it is all text (the categories then skip that header line too); else the line
+    before the data when the data starts with the categories and that line is all text.
+    Otherwise an omitted titles_from_data gives no titles, while an explicit true is kept
+    (number titles such as years included): the first data line holds the titles, and when
+    same-sheet categories start on that line the categories skip it too, or the titles are
+    dropped if that line is not all titles. An explicit false is kept. Returns
+    (data, categories, titles).
+    """
+    p1, s1, p2, s2 = data
+    if categories is not None:
+        q1, t, q2, _ = categories
+        if same_sheet and t == s1 and s2 > s1:
+            s1 += 1
+    if titles is not False:
+        explicit = titles is True
+        series = range(s1, s2 + 1)
+        aligned = categories is not None and same_sheet and q1 == p1
+        if categories is not None and p1 == q1 - 1:
+            titles = True
+        elif all(label(p1, s) for s in series):
+            titles = True
+            if aligned and q2 > q1:
+                q1 += 1
+        elif (
+            categories is not None
+            and p1 == q1
+            and p1 > 1
+            and all(label(p1 - 1, s, explicit) for s in series)
+        ):
+            p1 -= 1
+            titles = True
+        elif not explicit:
+            titles = False
+        elif aligned:
+            # Keeping the first line as titles would shift every value one category.
+            titles = q2 > q1 and all(label(p1, s, True) for s in series)
+            if titles:
+                q1 += 1
+    if categories is not None:
+        categories = (q1, t, q2, t)
+    return (p1, s1, p2, s2), categories, titles
+
+
+def range_text(first_row, first_column, last_row, last_column):
+    """Format a plain A1:B5 range."""
+    return (
+        f"{column_letters(first_column)}{first_row}:"
+        f"{column_letters(last_column)}{last_row}"
+    )
+
+
+def workbook_chart(chart, sheet, sizes, cells):
+    """Validate one native chart: its ranges may read any sheet, its anchor is its own.
+
+    Categories along one row (months across columns) make the series run along rows
+    (from_rows). The data and categories are then fitted by chart_layout, so a data range
+    that starts on the first value row or repeats the categories column still draws each
+    value against its own category. A chart without an anchor gets anchor None here and is
+    placed by place_default_charts once every anchor on its sheet is known.
+    """
     keys(chart, ("type", "data"), ("title", "categories", "anchor", "titles_from_data"))
     kind = choice(chart["type"], CHART_TYPES)
-    data = plain_range(chart["data"])
+    data_sheet, reference = sheet_reference(chart["data"], sheet, sizes)
+    data = plain_range(reference)
+    rows, columns = sizes[data_sheet]
     if data[2] > rows or data[3] > columns:
         refuse()
-    categories = None
-    if chart.get("categories") is not None:
-        categories = plain_range(chart["categories"])
+    categories_sheet, category_reference = sheet_reference(
+        chart.get("categories"), sheet, sizes
+    )
+    if category_reference is not None:
+        categories = plain_range(category_reference)
+        rows, columns = sizes[categories_sheet]
         if categories[2] > rows or categories[3] > columns:
             refuse()
         if categories[1] != categories[3] and categories[0] != categories[2]:
             refuse()
-    anchor = chart.get("anchor", column_letters(min(columns + 2, MAX_COLUMN)) + "2")
-    plain_cell(anchor)
+    else:
+        categories = categories_sheet = None
+    from_rows = categories is not None and categories[1] != categories[3]
+    titles = chart.get("titles_from_data")
+    titles = None if titles is None else boolean(titles)
+    rows = cells[data_sheet]
+
+    def label(position, series, numbers=False):
+        row, column = (series, position) if from_rows else (position, series)
+        if row > len(rows) or column > len(rows[row - 1]):
+            return False
+        return text_label(rows[row - 1][column - 1], numbers)
+
+    def oriented(bounds):
+        # (row1, col1, row2, col2) <-> (position1, series1, position2, series2).
+        first_row, first_column, last_row, last_column = bounds
+        if from_rows:
+            return first_column, first_row, last_column, last_row
+        return bounds
+
+    fitted, fitted_categories, titles = chart_layout(
+        oriented(data),
+        None if categories is None else oriented(categories),
+        categories_sheet == data_sheet,
+        titles,
+        label,
+    )
+    reference = range_text(*oriented(fitted))
+    if fitted_categories is not None:
+        category_reference = range_text(*oriented(fitted_categories))
+    anchor = chart.get("anchor")
+    if anchor is not None:
+        anchor_sheet, anchor = sheet_reference(anchor, sheet, sizes)
+        if anchor_sheet != sheet:
+            # Live 2026-12-05: a six-step turn lost its whole workbook to a chart anchored on
+            # another sheet. The anchor only places the chart, so it takes the default place
+            # on its own sheet instead.
+            anchor = None
+        else:
+            plain_cell(anchor)
     return dict(
         type=kind,
         title=text(chart.get("title", ""), TITLE_CHARS, single_line=True),
-        data=chart["data"],
-        categories=chart.get("categories"),
+        data=reference,
+        data_sheet=data_sheet,
+        categories=category_reference,
+        categories_sheet=categories_sheet,
         anchor=anchor,
-        titles_from_data=boolean(chart.get("titles_from_data"), True),
+        titles_from_data=titles,
+        from_rows=from_rows,
     )
+
+
+def place_default_charts(charts, column):
+    """Anchor each chart without one in the default column, on the first free rows.
+
+    Every chart is taken to span CHART_ROWS rows from its anchor row, whatever its column,
+    so a default chart covers neither an explicit chart nor an earlier default one.
+    """
+    taken = [
+        plain_cell(chart["anchor"])[0]
+        for chart in charts
+        if chart["anchor"] is not None
+    ]
+    for chart in charts:
+        if chart["anchor"] is not None:
+            continue
+        row, moved = 2, True
+        while moved:
+            moved = False
+            for start in taken:
+                if start < row + CHART_ROWS and row < start + CHART_ROWS:
+                    row, moved = start + CHART_ROWS, True
+        taken.append(row)
+        chart["anchor"] = column + str(row)
+
+
+# A bare current-row structured reference such as [@Dân số] or [@[Diện tích (km²)]], outside
+# every string literal. A reference right after a name, cell, sheet qualifier or quote
+# or range colon (Table1[@x], Data![@x], A1[@x], Data!A2:[@x]) is not matched: it may mean
+# another table or sheet, so it stays for check_formula to refuse.
+STRUCTURED_ROW = re.compile(
+    r'(?P<string>"(?:[^"]|"")*")'
+    r"|(?<![\w.!$'\]:])\[@(?:\[(?P<quoted>[^\[\]']+)\]|(?P<bare>[^\[\]']+))\]"
+)
+
+
+def header_names(row):
+    """Return the text of each header cell, or None for a cell without text."""
+    names = []
+    for cell in row:
+        value = cell.get("value") if type(cell) is dict else cell
+        names.append(value.strip() if type(value) is str and value.strip() else None)
+    return names
+
+
+def current_row_references(formula, headers, row_number):
+    """Rewrite current-row structured references to the A1 cell of the named column.
+
+    Live 2026-12-05: the planner wrote =ROUND([@Dân số]/[@Diện tích (km²)], 2) for a density
+    column, which the formula grammar refuses, so the whole workbook failed. A reference
+    whose name matches exactly one header (exactly, else ignoring case) becomes that
+    column's cell on the formula's own row; any other reference is left for check_formula
+    to refuse. The result is checked in full like every formula.
+    """
+    if type(formula) is not str or "[@" not in formula:
+        return formula
+
+    def replace(match):
+        if match["string"] is not None:
+            return match[0]
+        name = (match["quoted"] or match["bare"]).strip()
+        found = [index for index, header in enumerate(headers) if header == name]
+        if not found:
+            folded = name.casefold()
+            found = [
+                index
+                for index, header in enumerate(headers)
+                if header is not None and header.casefold() == folded
+            ]
+        if len(found) != 1:
+            return match[0]
+        return column_letters(found[0] + 1) + str(row_number)
+
+    return STRUCTURED_ROW.sub(replace, formula)
+
+
+def cell_values(row):
+    """Return the plain values of a row's cells and whether any cell holds a formula."""
+    values = [cell.get("value") if type(cell) is dict else cell for cell in row]
+    formulas = any(type(cell) is dict and cell.get("formula") for cell in row)
+    return [value for value in values if value not in (None, "")], formulas
+
+
+def table_break(row, folded_headers, data_seen):
+    """Say whether a row ends the first table.
+
+    An empty row ends it, and so does a row that repeats a header name (a second table's
+    header). After the first data row, a row made only of two or more names, with no
+    formula, ends it too; right under the header such a row is a units or note row.
+    """
+    if type(row) is not list:
+        return True
+    filled, formulas = cell_values(row)
+    if not filled and not formulas:
+        return True
+    if any(type(v) is str and v.strip().casefold() in folded_headers for v in filled):
+        return True
+    return (
+        data_seen
+        and not formulas
+        and len(filled) >= 2
+        and all(type(v) is str for v in filled)
+    )
+
+
+def resolve_row_references(rows):
+    """Return the rows with current-row references of the first table in A1 form.
+
+    The first row names the columns. Only rows of that first table are rewritten (see
+    table_break); every reference after it stays for check_formula to refuse. Review
+    2026-12-05: a second table without an empty row before it, whose header repeats no
+    first-table name and holds a number (a year), is not detected; such a plan is rare.
+    """
+    if not rows or type(rows[0]) is not list:
+        return rows
+    headers = header_names(rows[0])
+    folded = {header.casefold() for header in headers if header is not None}
+    resolved, active, data_seen = [rows[0]], True, False
+    for offset, row in enumerate(rows[1:], start=2):
+        if active and table_break(row, folded, data_seen):
+            active = False
+        if not active or type(row) is not list:
+            resolved.append(row)
+            continue
+        filled, formulas = cell_values(row)
+        data_seen = data_seen or formulas or any(type(v) is not str for v in filled)
+        cells = []
+        for cell in row:
+            if type(cell) is dict and type(cell.get("formula")) is str:
+                cell = dict(
+                    cell,
+                    formula=current_row_references(cell["formula"], headers, offset),
+                )
+            cells.append(cell)
+        resolved.append(cells)
+    return resolved
 
 
 def validate_workbook_plan(value):
@@ -620,11 +1100,14 @@ def validate_workbook_plan(value):
         names.append(sheet_name(sheet["name"]))
     if len({name.casefold() for name in names}) != len(names):
         refuse()
-    clean, cells, charts = [], 0, 0
+    clean, cells, charts, sizes = [], 0, 0, {}
     for name, sheet in zip(names, sheets, strict=True):
         rows = sheet["rows"]
         if type(rows) is not list or len(rows) > MAX_SHEET_ROWS:
             refuse("plan_too_large")
+        # Live 2026-12-05: the plan with [@Dân số] left header unset over a row of names.
+        if sheet.get("header") is not False:
+            rows = resolve_row_references(rows)
         normalized = []
         for row in rows:
             if type(row) is not list or len(row) > MAX_SHEET_COLUMNS:
@@ -647,6 +1130,7 @@ def validate_workbook_plan(value):
         charts += len(chart_rows)
         if charts > MAX_CHARTS:
             refuse("plan_too_large")
+        sizes[name] = (max(len(normalized), 1), columns)
         clean.append(
             dict(
                 name=name,
@@ -654,14 +1138,21 @@ def validate_workbook_plan(value):
                 header=boolean(sheet.get("header")),
                 column_widths=widths,
                 freeze=freeze,
-                charts=[
-                    workbook_chart(chart, max(len(normalized), 1), columns)
-                    for chart in chart_rows
-                ],
+                charts=chart_rows,
             )
         )
     if cells == 0:
         refuse()
+    # Charts are checked once every sheet's size is known, since one may read a later sheet.
+    rows_by_sheet = {entry["name"]: entry["rows"] for entry in clean}
+    for entry in clean:
+        entry["charts"] = [
+            workbook_chart(chart, entry["name"], sizes, rows_by_sheet)
+            for chart in entry["charts"]
+        ]
+        # A default chart goes right of the sheet's own data.
+        column = column_letters(min(sizes[entry["name"]][1] + 2, MAX_COLUMN))
+        place_default_charts(entry["charts"], column)
     return dict(title=title_of(value["title"]), sheets=clean)
 
 
@@ -840,8 +1331,12 @@ def strict(properties, required):
     }
 
 
-def document_schema(allow_images):
-    """Return the document plan schema for docx (with images) or md/html (without)."""
+def document_schema(allow_images, image_ids=()):
+    """Return the document plan schema for docx (with images) or md/html (without).
+
+    ``image_ids`` limits an image block to the stored images the planner was offered (live
+    2026-12-05: a free string let CORE invent an id, and the whole file failed).
+    """
     blocks = [
         strict(
             {
@@ -892,7 +1387,7 @@ def document_schema(allow_images):
             strict(
                 {
                     "type": {"const": "image"},
-                    "artifact_id": STRING,
+                    "artifact_id": {"enum": list(image_ids)} if image_ids else STRING,
                     "caption": STRING,
                     "width_cm": {"type": "number"},
                 },
@@ -978,10 +1473,10 @@ def table_schema():
     )
 
 
-def response_schema(kind, *, allow_images=False):
+def response_schema(kind, *, allow_images=False, image_ids=()):
     """Return the response_format schema CORE must follow for one output kind."""
     if kind == "docx":
-        return document_schema(allow_images)
+        return document_schema(allow_images, tuple(image_ids))
     if kind in ("md", "html"):
         return document_schema(False)
     if kind == "xlsx":
@@ -1099,3 +1594,100 @@ def convert_pair(source, target):
     if pair not in CONVERT_PAIRS:
         refuse("convert_pair_unsupported")
     return CONVERT_PAIRS[pair]
+
+
+# ---------------------------------------------------------------------------------------------
+# Content text of a decoded plan (the source check of the agent loop's creation step).
+
+
+def map_content(kind, value, change):
+    """Return a deep copy of a decoded plan with ``change`` applied to its content text.
+
+    Content text is every text a reader sees in the body: heading, paragraph and list text,
+    table header and body cells, every workbook cell that is not a formula and CSV cells.
+    The source check marks every copy of a name, so a workbook lookup that compares cells
+    still finds its match (review 2026-12-05). Document titles, sheet names, code blocks,
+    styles, formulas and chart references are left alone. A shape the validator would
+    refuse is copied unchanged, so the validator still decides on it.
+    """
+    value = copy.deepcopy(value)
+    if type(value) is not dict:
+        return value
+
+    def cell(item):
+        if type(item) is str:
+            # A text starting with "=" is a formula to the workbook writer.
+            return item if item.startswith("=") else change(item)
+        if (
+            type(item) is dict
+            and type(item.get("value")) is str
+            and not item["value"].startswith("=")
+            and not item.get("formula")
+        ):
+            item["value"] = change(item["value"])
+        return item
+
+    def rows(table):
+        if type(table) is list:
+            for row in table:
+                if type(row) is list:
+                    row[:] = [cell(item) for item in row]
+
+    if kind in ("docx", "md", "html") and type(value.get("blocks")) is list:
+        for block in value["blocks"]:
+            if type(block) is not dict:
+                continue
+            if (
+                block.get("type") in ("heading", "paragraph")
+                and type(block.get("text")) is str
+            ):
+                block["text"] = change(block["text"])
+            elif block.get("type") == "list" and type(block.get("items")) is list:
+                block["items"] = [
+                    change(item) if type(item) is str else item
+                    for item in block["items"]
+                ]
+            elif block.get("type") == "table":
+                if type(block.get("header")) is list:
+                    rows([block["header"]])
+                rows(block.get("rows"))
+    elif kind == "xlsx" and type(value.get("sheets")) is list:
+        for sheet in value["sheets"]:
+            if type(sheet) is dict:
+                rows(sheet.get("rows"))
+    elif kind == "csv":
+        if type(value.get("header")) is list:
+            rows([value["header"]])
+        rows(value.get("rows"))
+    return value
+
+
+def content_texts(kind, value):
+    """Return the content text of a decoded plan, in document order."""
+    texts = []
+
+    def keep(text):
+        texts.append(text)
+        return text
+
+    map_content(kind, value, keep)
+    return texts
+
+
+def formula_texts(value):
+    """Return every formula text of a decoded workbook plan, in any of its three forms."""
+    texts = []
+    sheets = value.get("sheets") if type(value) is dict else None
+    for sheet in sheets if type(sheets) is list else []:
+        table = sheet.get("rows") if type(sheet) is dict else None
+        for row in table if type(table) is list else []:
+            for item in row if type(row) is list else []:
+                if type(item) is dict:
+                    if type(item.get("formula")) is str:
+                        # The formula slot needs no leading "=".
+                        texts.append(item["formula"])
+                        continue
+                    item = item.get("value")
+                if type(item) is str and item.startswith("="):
+                    texts.append(item)
+    return texts

@@ -1,0 +1,106 @@
+/**
+ * Vietnamese text for finite codes that api.js ERRORS does not cover: failures of O2 agent steps
+ * (file, grep, memory and knowledge tools) and of the Approvals and Runs / Jobs panel actions.
+ * No DOM, unit-tested in Node.
+ */
+
+/**
+ * Codes the agent's file, grep and memory tools return unchanged (harness_file_tools.py, harness_memory.py),
+ * and the agent loop's own step refusals (agent_loop.py) that api.js ERRORS does not cover.
+ */
+export const AGENT_STEP_ERRORS = Object.freeze({
+  file_reference_invalid: "Không xác định được tệp cần mở (tên hoặc mã tệp không hợp lệ).",
+  file_range_invalid: "Đoạn cần đọc trong tệp không hợp lệ.",
+  file_range_unit_invalid: "Tệp này không đọc được theo đơn vị đó (dòng, trang, slide hoặc trang tính).",
+  file_read_failed: "Không đọc được tệp.",
+  file_outline_failed: "Không xem được cấu trúc tệp.",
+  file_search_not_wired: "Máy chủ chưa bật tìm kiếm trong tệp.",
+  grep_pattern_invalid: "Mẫu chữ cần tìm trong tệp trống hoặc quá dài.",
+  grep_limit_invalid: "Số kết quả tìm chữ yêu cầu không hợp lệ.",
+  memory_unavailable: "Bộ nhớ ghi chú chưa sẵn sàng trên máy chủ.",
+  memory_too_large: "Tệp ghi nhớ đã vượt giới hạn dung lượng.",
+  memory_input_invalid: "Nội dung cần ghi nhớ trống hoặc quá dài.",
+  memory_changed: "Memory đã thay đổi sau khi Aevra đề xuất nên yêu cầu này không còn khớp; không có gì được lưu. Hãy yêu cầu Aevra ghi nhớ lại.",
+  fetch_url_untrusted: "Aevra chỉ mở trang bạn đã gõ hoặc trang có trong kết quả tìm kiếm; trang này không được mở.",
+});
+
+/**
+ * knowledge.search passes retrieval and ingestion codes through; the explicit /kb tool maps the
+ * same codes to its own (chat_tools.KB_CODES), so the agent step shows the /kb text for them.
+ */
+export const KB_ALIASES = Object.freeze({
+  retrieval_busy: "kb_busy",
+  retrieval_input_invalid: "kb_query_invalid",
+  retrieval_not_ready: "kb_unavailable",
+  retrieval_unavailable: "kb_unavailable",
+  index_not_ready: "kb_unavailable",
+  ingestion_encoder_busy: "kb_busy",
+  ingestion_token_busy: "kb_busy",
+  ingestion_token_limit: "kb_query_invalid",
+  ingestion_limits_exceeded: "kb_query_invalid",
+  ingestion_memory_unavailable: "kb_unavailable",
+  ingestion_memory_preflight_failed: "kb_unavailable",
+  ingestion_token_runtime_unavailable: "kb_unavailable",
+});
+
+/** Codes the Approvals and Runs / Jobs panel actions receive (approvals.py, generation.py). */
+export const PANEL_ERRORS = Object.freeze({
+  approval_state_conflict: "Yêu cầu phê duyệt đã hết hạn hoặc đã được quyết định; danh sách đã được làm mới.",
+  approval_review_changed: "Nội dung cần duyệt đã thay đổi; hãy bấm Xem để xem lại trước khi quyết định.",
+  approval_scope_changed: "Phạm vi thao tác đã thay đổi sau khi duyệt; cần tạo lại yêu cầu.",
+  approval_not_found: "Không còn yêu cầu phê duyệt này (đã hết hạn hoặc đã bị xoá).",
+  approval_decision_invalid: "Quyết định phê duyệt không hợp lệ.",
+  approval_unavailable: "Máy chủ chưa bật luồng phê duyệt.",
+  approval_capacity: "Đang có quá nhiều yêu cầu phê duyệt chờ; hãy quyết định bớt rồi thử lại.",
+  approval_scope_invalid: "Phạm vi của yêu cầu phê duyệt không hợp lệ.",
+  approval_artifact_invalid: "Nội dung cần duyệt trống hoặc không đọc được.",
+  approval_workspace_not_found: "Không tìm thấy workspace của yêu cầu phê duyệt.",
+  approval_review_mismatch: "Nội dung đang chờ duyệt không khớp với nội dung Aevra đề xuất nên không lưu.",
+  generation_not_found: "Không còn generation này (có thể đã bị xoá ở tab khác).",
+  generation_active: "Generation vẫn đang chạy; hãy hủy trước khi xoá.",
+  generation_capacity: "Đã giữ tối đa số generation cho phép (4 mỗi người); hãy xoá bớt generation cũ rồi thử lại.",
+  generation_jobs_closed: "Máy chủ đang tắt nên không nhận thêm generation.",
+});
+
+/**
+ * Codes whose api.js text fits a /tool card but not an agent step: ERRORS.tool_failed points to
+ * "the tool card", which an agent step does not have. These win over `messageFor`.
+ */
+export const AGENT_STEP_OVERRIDES = Object.freeze({
+  tool_failed: "Bước này không chạy xong và máy chủ không gửi lý do; hãy thử lại lượt này.",
+});
+
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * The Vietnamese text of an agent step's failure code: AGENT_STEP_OVERRIDES, then api.js ERRORS
+ * through `messageFor` (also for the /kb alias of a retrieval code), then AGENT_STEP_ERRORS;
+ * "" when unknown.
+ */
+export function agentStepMessage(code, messageFor = () => "") {
+  if (typeof code !== "string" || !CODE.test(code)) return "";
+  if (Object.hasOwn(AGENT_STEP_OVERRIDES, code)) return AGENT_STEP_OVERRIDES[code];
+  for (const candidate of [code, KB_ALIASES[code]]) {
+    if (!candidate) continue;
+    const text = messageFor(candidate);
+    if (typeof text === "string" && text) return text;
+  }
+  return AGENT_STEP_ERRORS[code] || "";
+}
+
+/** A panel action's error line: PANEL_ERRORS first, else api.js describe(); the code stays visible. */
+export function panelErrorText(error, describe) {
+  const code = typeof error?.code === "string" && CODE.test(error.code) ? error.code : "";
+  if (code && PANEL_ERRORS[code]) return `${PANEL_ERRORS[code]} (${code})`;
+  return describe(error);
+}
+
+/**
+ * The error line of a memory approval card (Xem và lưu / Bỏ qua): approval codes (PANEL_ERRORS), then the
+ * memory codes of POST /memory/remember (AGENT_STEP_ERRORS), else api.js describe(); the code stays visible.
+ */
+export function memoryApprovalErrorText(error, describe) {
+  const code = typeof error?.code === "string" && CODE.test(error.code) ? error.code : "";
+  if (code && AGENT_STEP_ERRORS[code] && !PANEL_ERRORS[code]) return `${AGENT_STEP_ERRORS[code]} (${code})`;
+  return panelErrorText(error, describe);
+}

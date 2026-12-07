@@ -37,6 +37,10 @@ def text_tools(monkeypatch):
             "truncated": False,
         },
     )
+    # grep scans the whole stored text itself; the bubblewrap verifier is not needed here.
+    monkeypatch.setattr(
+        "src.infrastructure.file_verifier.verify_file", lambda *args, **kwargs: None
+    )
     return HarnessFileTools(store, owner), identifier
 
 

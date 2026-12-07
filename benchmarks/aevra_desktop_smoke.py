@@ -11,6 +11,70 @@ from apps.desktop import runtime
 
 LOGGER = logging.getLogger(__name__)
 
+# The native runtime loads /pair/, which redirects to /aevra-app/ (static/aevra/index.html).
+# These selectors must match what that Aevra UI renders; a test checks them against its static files.
+APP_TITLE = "Aevra"
+BRAND_ICON = "/aevra/brand/icon-192.png"
+SIDEBAR_LOGO_SELECTOR = "#sidebar .brand img"
+COMPOSER_SELECTOR = "form.composer textarea"
+SEND_SELECTOR = "form.composer button.send-button"
+# app.js setStatus() writes data-tone="ok" on this chip only from showConnected(): web connected, a live
+# session, no switch in progress and CORE not reported down. The session-required screen sets "warn".
+STATUS_SELECTOR = "span.status-chip"
+# app.js shows the shell before /status names the stack profile, and /models can mark the web connected
+# first (send is then refused by writable() with "Đang kiểm tra profile..."). No DOM marker exposes that
+# profile, so the shell must stay
+# ready across consecutive polls; /status is already in flight when the chip first turns "ok".
+READY_STREAK = 2
+SYNTHETIC_PROMPT = "Aevra synthetic smoke"
+
+
+def inspection_script():
+    """Build the read-only DOM probe for the Aevra app shell without reading conversation content."""
+    return (
+        "JSON.stringify({"
+        "title:document.title,"
+        f"sidebar_logo:document.querySelector({json.dumps(SIDEBAR_LOGO_SELECTOR)})"
+        "?.getAttribute('src')||null,"
+        f"composer:!!document.querySelector({json.dumps(COMPOSER_SELECTOR)}),"
+        # The session-required screen hides the chat host but keeps the composer in the DOM.
+        f"composer_visible:document.querySelector({json.dumps(COMPOSER_SELECTOR)})"
+        "?.closest('[hidden]')===null,"
+        f"send:!!document.querySelector({json.dumps(SEND_SELECTOR)}),"
+        f"connected:document.querySelector({json.dumps(STATUS_SELECTOR)})"
+        "?.dataset.tone==='ok',"
+        "fixture:document.body.innerText.includes('fixture')"
+        "})"
+    )
+
+
+def submit_script():
+    """Build the one synthetic submit through the Aevra composer and its send button."""
+    return (
+        "(() => {"
+        f"const input=document.querySelector({json.dumps(COMPOSER_SELECTOR)});"
+        f"const send=document.querySelector({json.dumps(SEND_SELECTOR)});"
+        "if(!input||!send||input.disabled||send.disabled)return false;"
+        f"input.value={json.dumps(SYNTHETIC_PROMPT)};"
+        "input.dispatchEvent(new Event('input',{bubbles:true}));"
+        "setTimeout(()=>send.click(),150);"
+        "return true;"
+        "})()"
+    )
+
+
+def ui_ready(observed):
+    """Accept only a connected Aevra app shell with its brand logo and a visible composer and send button."""
+    return (
+        isinstance(observed, dict)
+        and APP_TITLE in str(observed.get("title") or "")
+        and observed.get("sidebar_logo") == BRAND_ICON
+        and observed.get("composer") is True
+        and observed.get("composer_visible") is True
+        and observed.get("send") is True
+        and observed.get("connected") is True
+    )
+
 
 def probe(bootstrap, output, timeout=25):
     """Inspect native WebKit DOM, capture only this owned app window and close it after a bounded smoke test."""
@@ -20,10 +84,15 @@ def probe(bootstrap, output, timeout=25):
     from gi.repository import Gdk
 
     state = dict(
-        ready=False, pending=False, observations=[], error=None, chat_sent=False
+        ready=False,
+        pending=False,
+        observations=[],
+        error=None,
+        chat_sent=False,
+        streak=0,
     )
     deadline = time.monotonic() + timeout
-    script = """JSON.stringify({title:document.title,brand:!!document.getElementById('aevra-brand'),logo:document.querySelector('#aevra-brand img')?.getAttribute('src'),textarea:!!document.querySelector('textarea'),editable:!!document.querySelector('[contenteditable=true]'),buttons:Array.from(document.querySelectorAll('button')).map(b=>({label:b.getAttribute('aria-label'),title:b.title,text:b.innerText.slice(0,50)})).slice(-20),sidebar_logo:Array.from(document.querySelectorAll('button[aria-label=\"Expand navigation\"],button[aria-label=\"Collapse navigation\"]')).some(b=>getComputedStyle(b).backgroundImage.includes('/aevra/brand/icon.svg')),fixture:document.body.innerText.includes('fixture')})"""
+    script = inspection_script()
 
     def close_window():
         """Close only windows created inside this native smoke process."""
@@ -46,16 +115,11 @@ def probe(bootstrap, output, timeout=25):
         try:
             observed = json.loads(view.evaluate_javascript_finish(result).to_string())
             state["observations"].append(observed)
-            if (
-                observed["brand"]
-                and "Aevra" in observed["title"]
-                and observed["logo"] == "/aevra/brand/logo.svg"
-                and observed["sidebar_logo"]
-                and (observed["textarea"] or observed["editable"])
-            ):
+            state["streak"] = state["streak"] + 1 if ui_ready(observed) else 0
+            if state["streak"] >= READY_STREAK:
                 if not state["chat_sent"]:
                     state["chat_sent"] = True
-                    submit = """(() => {const input=document.querySelector('textarea');if(!input)return false;input.value='Aevra synthetic smoke';input.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(()=>{const send=Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Send');if(send)send.click();},150);return true;})()"""
+                    submit = submit_script()
                     view.evaluate_javascript(
                         submit, -1, None, None, None, submitted, None
                     )

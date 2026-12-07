@@ -14,15 +14,21 @@ queries, URLs, expressions, file names or content.
 
 import ast
 import asyncio
+import functools
 import io
 import logging
 import math
 import os
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import timedelta
+from datetime import timezone as dt_timezone
+from urllib.parse import quote
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
+
+import idna
 
 from apps.api.services.files import file_io
 from apps.harness import docx_edit_tool, document_tools, image_tool
@@ -94,7 +100,9 @@ STATUS = {
     "calc_overflow": 422,
     "calc_division_by_zero": 422,
     "calc_math_error": 422,
+    "calc_ambiguous_number": 422,
     "time_zone_unknown": 422,
+    "time_zone_ambiguous": 422,
     "read_unavailable": 503,
     "read_busy": 429,
     "read_file_not_found": 404,
@@ -190,6 +198,10 @@ class ToolCall:
     evidence: tuple = ()
     attachments: tuple = ()
     attachment_ids: tuple = ()
+    # The source text of the agent turn before this creation step: its read results and the
+    # owner's own words (agent_loop.turn_sources); None outside an agent turn that read
+    # anything. The host checks the created file's person names against it (source_check).
+    sources: tuple | None = None
 
 
 @dataclass
@@ -310,6 +322,54 @@ def fetch_enabled():
     return value == "1"
 
 
+def fetch_address(url):
+    """Make a pasted address ASCII before the unchanged strict D49 check (``public_url``).
+
+    The #fragment is dropped (a client never sends it). A non-ASCII host is encoded with the
+    ``idna`` package (UTS46, non-transitional: IDNA 2008 as browsers resolve it, so "straße.de"
+    stays xn--strae-oqa.de and is never folded to strasse.de); the package is installed as an
+    httpx dependency. Non-ASCII path or query characters are percent-encoded as UTF-8. Any
+    whitespace inside the address is refused, so a question typed after a URL is never sent
+    to the site as part of it. Every other ASCII character is kept as written, so every ASCII rule of the policy
+    still applies to the result.
+    """
+    url = url.split("#", 1)[0]
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        if any(character.isspace() for character in url):
+            raise ToolFailure("tool_arguments_invalid")
+        return url
+    cut = min(
+        (index for index in (rest.find("/"), rest.find("?")) if index >= 0),
+        default=len(rest),
+    )
+    authority, tail = rest[:cut], rest[cut:]
+    if any(character.isspace() for character in scheme + authority):
+        raise ToolFailure("tool_arguments_invalid")
+    if not authority.isascii():
+        userinfo, at, hostport = authority.rpartition("@")
+        host, colon, port = hostport.rpartition(":")
+        if not colon or not port.isdigit():
+            host, colon, port = hostport, "", ""
+        try:
+            host = idna.encode(host, uts46=True, transitional=False).decode("ascii")
+        except (idna.IDNAError, UnicodeError, ValueError):
+            raise ToolFailure("web_fetch_url_invalid", 422) from None
+        authority = userinfo + at + host + colon + port
+    if any(character.isspace() for character in tail):
+        # "/fetch <url> <question>" must not send the question to the site as part of the URL.
+        raise ToolFailure("tool_arguments_invalid")
+    encoded = []
+    for character in tail:
+        if not character.isascii():
+            encoded.append(quote(character, safe=""))
+        elif character.isspace():
+            raise ToolFailure("tool_arguments_invalid")
+        else:
+            encoded.append(character)
+    return scheme + separator + authority + "".join(encoded)
+
+
 def tool_frame(call, state, outcome=None, evidence_index=None):
     """Encode one ``event: tool`` frame for a running or finished tool."""
     if outcome is None:
@@ -363,8 +423,14 @@ def status_frame(holder):
 # ---------------------------------------------------------------------------------------------
 # /calc: a bounded arithmetic evaluator over a closed AST subset.
 
-CALC_CHARS = 256
-CALC_NODES = 128
+# A sum over a read table is the common long expression: 1024 characters hold about 110
+# six-digit amounts written with spaces. The agent grammar admits one character more (tool_registry
+# CALC_EXPRESSION_CHARS + 1), so an expression cut by the grammar is always refused here and
+# never evaluated as a shorter, wrong sum.
+CALC_CHARS = 1024
+# Raw input bound before notation rewriting (currency words and grouping only shrink it).
+CALC_INPUT_CHARS = 1024
+CALC_NODES = 512
 CALC_INT_BITS = 4096
 CALC_CONSTANTS = {"pi": math.pi, "e": math.e, "tau": math.tau}
 
@@ -471,18 +537,469 @@ def evaluate(node):
     raise ToolFailure("calc_unsupported")
 
 
+# Currency words after a number. A Vietnamese marker is replaced by CURRENCY_MARK so the
+# number it follows is known to be an amount in đồng, which never has a three-place fraction.
+VN_CURRENCY = re.compile(
+    r"(?<=[\d%])\s*(?:vnđ|vnd|đồng|₫|đ)(?![^\W\d_])", re.IGNORECASE
+)
+OTHER_CURRENCY = re.compile(r"(?<=[\d%])\s*usd(?![^\W\d_])|\$\s*(?=\d)", re.IGNORECASE)
+# Control characters, so they can never come from the input (calculate refuses those). A USD
+# amount carries OTHER_MARK after it and a dollar amount DOLLAR_MARK before it: they show money
+# for the modulo rule but, unlike CURRENCY_MARK, say nothing about how digits are grouped.
+CURRENCY_MARK = "\x01"
+OTHER_MARK = "\x02"
+DOLLAR_MARK = "\x03"
+# A standalone x or X between two operands is multiplication ("3 x 4", "1.200.000 x 3"); a
+# colon between operands is division. "0x1F" stays a hexadecimal literal.
+TIMES_SIGN = re.compile(r"(?<=[\d)%\x01\x02])(\s*)[xX](\s*)(?=[\d(.\x03])")
+DIVIDE_SIGN = re.compile(r"(?<=[\d)%\x01\x02])\s*:\s*(?=[\d(.\x03])")
+# "8:30" or "10:30" reads as a clock time as much as a division, so it is refused.
+CLOCK_TIME = re.compile(r"(?<![\d.,])\d{1,2}:\d{2}(?![\d,]|\.\d)")
+HEX_LITERAL = re.compile(r"(?<![\w.])0[xX][0-9a-fA-F]")
+# One written number: digits with single dots or commas between digit runs. Commas that
+# separate function arguments are masked before this runs.
+WRITTEN_NUMBER = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*")
+VN_MIXED = re.compile(r"\d{1,3}(?:\.\d{3})+,\d+")
+EN_MIXED = re.compile(r"\d{1,3}(?:,\d{3})+\.\d+")
+ARGUMENT_COMMA = "\x00"
+# An argument comma between a 1-3 digit head and exactly three digits reads as English
+# thousands grouping as much as an argument separator.
+THOUSANDS_ARGUMENT = re.compile(
+    r"(?<![\d.])[1-9]\d{0,2}" + ARGUMENT_COMMA + r"\d{3}(?!\d)"
+)
+# "15% của X" / "15% of X" means 15 percent of X.
+PERCENT_OF = re.compile(r"%\s*(?:của|of)\s+", re.IGNORECASE)
+# A percent sign right after a number and not followed by an operand is a percentage;
+# "10 % 3" (followed by a number) stays the modulo operator.
+PERCENT = re.compile(r"(_tag[1-7]_\(\d+(?:\.\d+)?\)|\d+(?:\.\d+)?)\s*%(?!\s*[\w(.])")
+# "50% 200" (a percentage touching its number, then a space and an operand) means 50 percent
+# of 200 to a person but modulo to the parser, so it is refused; "10 % 3" and "10%3" stay
+# modulo. A modulo whose right operand is a money amount (đồng, USD or $) is refused the same
+# way; it runs before the dollar markers are removed.
+# An operand start: a number, a bracket, a dollar amount, or a name (a function or constant,
+# "round(15)", "pi"), but not the times sign ("15% x 200") nor "của"/"of" ("15% của X").
+OPERAND_START = (
+    r"(?:[\d.(\x03]|(?![xX][ \t]*[\d(.\x03])(?!(?i:của|of)(?![^\W\d_]))[A-Za-z_])"
+)
+PERCENT_SPACE_OPERAND = re.compile(r"[\d)]%[ \t]+" + OPERAND_START)
+# "200%đ 15", "200%usd15", "200%đ round(15)" or "200%đ% 15": a currency marker between the
+# percent sign and an operand (or a second percent sign) would be dropped later and leave
+# "200% 15", so it is refused the same way.
+PERCENT_MARK_OPERAND = re.compile(r"%[ \t]*[\x01\x02][ \t]*(?:%|" + OPERAND_START + ")")
+PERCENT_OF_AMOUNT = re.compile(
+    r"%\s*\(?\s*(?:\$\s*\d|\d[\d.,]*\s*(?:\x01|usd(?![^\W\d_])))", re.IGNORECASE
+)
+# "200 % -15" (a spaced percent sign, then a sign touching its operand) reads as modulo of -15
+# as much as "200 percent minus 15", so it is refused. With an amount on either side of the
+# percent sign ("200đ % - 15", "200 %đ - 15", "15 % - 200đ") it is refused whatever the
+# spacing, because the percentage reading would hide the modulo from the amount rule. A plain
+# number with a spaced sign keeps the percentage reading ("10 % + 5" = 5.1, "200 % - 15" = -13,
+# "1.200.000 x 10 % - 50.000" = 70.000), as does a percent sign touching its number ("15% -200",
+# "15%-3"); "(200) % -15" has no percentage to read.
+SPACED_PERCENT_SIGNED = re.compile(
+    r"[\d\x01\x02][ \t]+%[ \t]*(?:[+-][ \t]*)*[+-][\w(.\x03]"
+    r"|[\x01\x02][ \t]+%[ \t]*[\x01\x02]?[ \t]*[+-][-+ \t]*[\w(.\x03]"
+    r"|[\d\x01\x02][ \t]+%[ \t]*[\x01\x02][ \t]*[+-][-+ \t]*[\w(.\x03]"
+    r"|[\d\x01\x02][ \t]+%[ \t]*[+-][-+ \t]*(?:\x03|[\d.,]+[ \t]*[\x01\x02])"
+)
+# A currency word right after a percent sign ("200%đ", "15%đ * 3", "200%đ - 15") makes the
+# percentage an amount, which has no single reading, so it is refused like "200đ%".
+MARK_AFTER_PERCENT = re.compile(r"%[ \t]*[\x01\x02]")
+# In an expression with any amount, a spaced percent sign followed by a sign is refused
+# whatever follows the sign ("15 % - (200đ)", "15 % - round(200đ)"), so the percentage reading
+# never hides a modulo from the amount rule.
+SPACED_PERCENT_SIGN = re.compile(r"[\d)\x01\x02][ \t]+%[ \t]*[+-]")
+MONEY_MARK = re.compile(r"[\x01\x02\x03]")
+# "8%(1.200.000 + 300.000)" or "15%2.000.000": a percent sign touching its number and then a
+# bracket or a grouped number reads as "8 percent of" to a person and as modulo to the parser.
+# "10%3" stays modulo.
+TOUCHING_PERCENT_OPERAND = re.compile(r"[\d)]%(?:\(|\d{1,3}(?:[.,]\d{3})+(?![\d]))")
+# Internal marker for a percentage until the syntax tree decides how it reads.
+PERCENT_MARK = "_percent_"
+MARKED_PERCENT = re.compile(PERCENT_MARK + r"\((\d+(?:\.\d+)?)\)")
+# Internal tags on numbers whose reading depends on where they stand in the syntax tree:
+# _tag<flags>_(N), with the flags below. ``read_tags`` checks and removes them before evaluation.
+TAG_PREFIX = "_tag"
+TAG_NAME = re.compile(r"_tag([1-7])_")
+TAGGED = re.compile(r"_tag[1-7]_\((\d+(?:\.\d+)?)\)")
+# TAG_MONEY: an amount with a currency marker (đồng, USD or $). TAG_GROUPED: a number that
+# shows Vietnamese dot grouping by itself (1.200.000, 50.000đ). TAG_LONE: a single dot group
+# read as thousands only from evidence elsewhere (500.000).
+TAG_MONEY = 1
+TAG_GROUPED = 2
+TAG_LONE = 4
+
+
+def call_paren(text, index):
+    """Say whether the parenthesis at index opens a call: a name ends right before it."""
+    position = index - 1
+    while position >= 0 and text[position] in " \t":
+        position -= 1
+    end = position
+    while position >= 0 and (
+        text[position] == "_" or (text[position].isascii() and text[position].isalnum())
+    ):
+        position -= 1
+    name = text[position + 1 : end + 1]
+    return bool(name) and not name[0].isdigit()
+
+
+def mask_argument_commas(text):
+    """Replace the commas that separate function arguments with a marker, leaving number commas."""
+    calls, output = [], []
+    for index, character in enumerate(text):
+        if character == "(":
+            calls.append(call_paren(text, index))
+        elif character == ")":
+            if calls:
+                calls.pop()
+        elif character == "," and calls and calls[-1]:
+            character = ARGUMENT_COMMA
+        output.append(character)
+    return "".join(output)
+
+
+def read_number(token):
+    """Classify one written number as (reading, plain text) or (ambiguous kind, both readings).
+
+    Readings: ``plain`` (no separator or a dot decimal), ``vn`` (dot thousands or a decimal
+    comma), ``en`` (comma thousands). ``dot3`` and ``comma3`` are one separator followed by
+    exactly three digits, which reads as thousands or as a decimal depending on the writer.
+    """
+    dots, commas = token.count("."), token.count(",")
+    if not dots and not commas:
+        return "plain", token
+    if dots and commas:
+        if VN_MIXED.fullmatch(token):
+            return "vn", token.replace(".", "").replace(",", ".")
+        if EN_MIXED.fullmatch(token):
+            return "en", token.replace(",", "")
+        raise ToolFailure("calc_invalid")
+    separator = "." if dots else ","
+    head, *groups = token.split(separator)
+    if len(groups) > 1:
+        if (
+            len(head) <= 3
+            and not head.startswith("0")
+            and all(len(group) == 3 for group in groups)
+        ):
+            return ("vn" if separator == "." else "en"), "".join([head, *groups])
+        raise ToolFailure("calc_invalid")
+    decimal = f"{head}.{groups[0]}"
+    if len(groups[0]) != 3 or len(head) > 3 or head.startswith("0"):
+        return ("plain" if separator == "." else "vn"), decimal
+    return ("dot3" if separator == "." else "comma3"), (head + groups[0], decimal)
+
+
+def plain_numbers(text):
+    """Rewrite grouped and decimal-comma numbers to plain ones; refuse genuinely ambiguous ones.
+
+    A number written right before a đ/VND marker is an amount in đồng: a single group of three
+    digits after a dot or a comma ("50.000đ", "50,000đ") is thousands, and a three-place
+    fraction after mixed separators ("1.200,000đ") is refused. Any other single group of three
+    digits ("50.000", "1,500") follows the rest of the expression: Vietnamese grouping or a
+    decimal comma make a dot thousands; English comma grouping makes a comma thousands. A
+    number before a marker is read as thousands, but its separator still counts as evidence
+    for the other numbers. A marker alone shows the currency, not how the writer groups
+    digits, so it never makes a dot thousands ("50000đ * 1.125" is refused); it does show a
+    Vietnamese writer, so it keeps a comma group and a digit-comma-digit inside a call from
+    being read the English way. A lone comma group is never read as a decimal, because
+    "1,500" is also how English writes 1500. Without evidence, or with evidence for both
+    conventions, the number is refused as calc_ambiguous_number.
+
+    Numbers whose reading still depends on their place in the expression come out tagged
+    (TAG_MONEY, TAG_GROUPED, TAG_LONE) for ``read_tags``. A single dot group read as thousands
+    is tagged lone unless a decimal comma shows that the dot cannot be a decimal point here.
+    """
+    masked = mask_argument_commas(text)
+    if THOUSANDS_ARGUMENT.search(masked):
+        # "hypot(3,000, 4,000)": the comma may group thousands rather than split arguments.
+        raise ToolFailure("calc_ambiguous_number")
+    readings = []
+    money_style = set()
+    attached = set()
+    for match in WRITTEN_NUMBER.finditer(masked):
+        kind, value = read_number(match[0])
+        money = masked.startswith(CURRENCY_MARK, match.end())
+        flags = 0
+        if money or masked.startswith(OTHER_MARK, match.end()):
+            flags |= TAG_MONEY
+            attached.add(match.end())
+        if match.start() and masked[match.start() - 1] == DOLLAR_MARK:
+            flags |= TAG_MONEY
+            attached.add(match.start() - 1)
+        if money and kind in ("dot3", "comma3"):
+            # The amount is thousands either way, but the separator still shows the writer's
+            # convention for every other number in the expression.
+            money_style.add("en" if kind == "comma3" else "vn")
+            if kind == "dot3":
+                flags |= TAG_GROUPED
+            kind, value = "money", value[0]
+        elif money and kind in ("vn", "en") and "." in match[0] and "," in match[0]:
+            if len(re.split(r"[.,]", match[0])[-1]) == 3:
+                raise ToolFailure("calc_ambiguous_number")
+        if kind == "vn":
+            flags |= TAG_GROUPED
+        readings.append((match, kind, value, money, flags))
+    for index, character in enumerate(masked):
+        # A marker after anything but a written number or a percentage ("5e3đ", "1_000đ")
+        # would leave an amount untagged, so the modulo rule could not see it.
+        if (
+            character in (CURRENCY_MARK, OTHER_MARK, DOLLAR_MARK)
+            and index not in attached
+            and masked[index - 1 : index] != "%"
+        ):
+            raise ToolFailure("calc_invalid")
+    vietnamese = "vn" in money_style or any(kind == "vn" for _, kind, *_ in readings)
+    english = "en" in money_style or any(kind == "en" for _, kind, *_ in readings)
+    # A marker is evidence of a Vietnamese writer, but not of dot grouping.
+    vietnamese_writer = vietnamese or CURRENCY_MARK in masked
+    # A decimal comma ("0,5", "1.200.000,5") means a dot in this expression only groups digits.
+    decimal_comma = any(
+        kind == "vn" and "," in match[0] for match, kind, *_ in readings
+    )
+    if any(kind == "vn" and not money for _, kind, _, money, _ in readings) and any(
+        kind == "en" and not money for _, kind, _, money, _ in readings
+    ):
+        raise ToolFailure("calc_ambiguous_number")
+    if vietnamese_writer and re.search(r"\d" + ARGUMENT_COMMA + r"\d", masked):
+        # "round(1.200.000*1,1, 0)": a comma between digits may be a decimal comma here.
+        raise ToolFailure("calc_ambiguous_number")
+    output, position = [], 0
+    for match, kind, value, _, flags in readings:
+        if kind == "dot3":
+            if english or not vietnamese:
+                raise ToolFailure("calc_ambiguous_number")
+            value = value[0]
+            if not decimal_comma:
+                flags |= TAG_LONE
+        elif kind == "comma3":
+            if vietnamese_writer or not english:
+                raise ToolFailure("calc_ambiguous_number")
+            value = value[0]
+        output.append(masked[position : match.start()])
+        output.append(f"{TAG_PREFIX}{flags}_({value})" if flags else value)
+        position = match.end()
+    output.append(masked[position:])
+    # A space, not nothing: removing a marker must never glue two numbers into one.
+    text = "".join(output).replace(ARGUMENT_COMMA, ",")
+    for mark in (CURRENCY_MARK, OTHER_MARK, DOLLAR_MARK):
+        text = text.replace(mark, " ")
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
+
+
+def user_notation(text):
+    """Rewrite everyday notation (1.200.000, 1,5, 15%, 15% của X, 3 x 4, 12 : 4, 50.000đ).
+
+    Percentages become an internal marker that ``resolve_percent`` reads from the syntax tree.
+    """
+    text = VN_CURRENCY.sub(CURRENCY_MARK, text)
+    if PERCENT_OF_AMOUNT.search(text):
+        raise ToolFailure("calc_ambiguous_number")
+    text = OTHER_CURRENCY.sub(
+        lambda match: DOLLAR_MARK if match[0].startswith("$") else OTHER_MARK, text
+    ).strip()
+    if (
+        CLOCK_TIME.search(text)
+        or PERCENT_SPACE_OPERAND.search(text)
+        or PERCENT_MARK_OPERAND.search(text)
+        or SPACED_PERCENT_SIGNED.search(text)
+        or TOUCHING_PERCENT_OPERAND.search(text)
+        or MARK_AFTER_PERCENT.search(text)
+        or (SPACED_PERCENT_SIGN.search(text) and MONEY_MARK.search(text))
+    ):
+        raise ToolFailure("calc_ambiguous_number")
+
+    def times(match):
+        if not match[1] and not match[2] and HEX_LITERAL.match(text, match.start() - 1):
+            return match[0]
+        return f"{match[1]}*{match[2]}"
+
+    text = TIMES_SIGN.sub(times, text)
+    text = DIVIDE_SIGN.sub(" / ", text)
+    text = plain_numbers(text)
+    text = PERCENT_OF.sub("% * ", text)
+    return PERCENT.sub(PERCENT_MARK + r"(\1)", text)
+
+
+def percent_of(node):
+    """Return the percentage literal of a marker call, or None for any other node."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == PERCENT_MARK
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return node.args[0]
+    return None
+
+
+def signed_percent(node):
+    """Return (sign, percentage literal) for a marker under any unary + or -, else (1, None)."""
+    sign = 1
+    while isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        if isinstance(node.op, ast.USub):
+            sign = -sign
+        node = node.operand
+    return sign, percent_of(node)
+
+
+class PercentReader(ast.NodeTransformer):
+    """Read 'A + p%' / 'A - p%' as A * (100 ± p) / 100 and every other p% as p/100.
+
+    A signed percentage on the right ("200 + -10%", "200 - (-10%)") follows the same rule with
+    its sign folded into the operator, so it reads as A * (100 - 10) / 100 and A * (100 + 10) / 100.
+    """
+
+    def __init__(self):
+        """Start with no relative percentage seen."""
+        self.relative = False
+
+    def visit_BinOp(self, node):
+        """Rewrite a percentage, signed or not, that is the whole right operand of + or -."""
+        sign, value = signed_percent(node.right)
+        if (
+            value is not None
+            and isinstance(node.op, (ast.Add, ast.Sub))
+            and signed_percent(node.left)[1] is None
+        ):
+            self.relative = True
+            subtract = isinstance(node.op, ast.Sub) != (sign < 0)
+            operator = ast.Sub() if subtract else ast.Add()
+            # A * (100 ± p) / 100 keeps whole-number results exact in floating point.
+            factor = ast.BinOp(ast.Constant(100), operator, value)
+            scaled = ast.BinOp(self.visit(node.left), ast.Mult(), factor)
+            return ast.BinOp(scaled, ast.Div(), ast.Constant(100))
+        return self.generic_visit(node)
+
+    def visit_Call(self, node):
+        """Turn any other percentage into its fraction."""
+        value = percent_of(node)
+        if value is not None:
+            return ast.BinOp(value, ast.Div(), ast.Constant(100))
+        return self.generic_visit(node)
+
+
+def tag_of(node):
+    """Return the flags of an internal number tag, or 0 for any other node."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        match = TAG_NAME.fullmatch(node.func.id)
+        if match:
+            return int(match[1])
+    return 0
+
+
+def tagged(node, flag):
+    """Say whether any number under node carries the flag."""
+    return any(tag_of(item) & flag for item in ast.walk(node))
+
+
+def signed(node):
+    """Say whether node is a unary + or -."""
+    return isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub))
+
+
+def additive(node):
+    """Say whether node is a binary + or -."""
+    return isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub))
+
+
+def additive_terms(node):
+    """Flatten a chain of + and - (through unary signs) into its terms."""
+    if additive(node):
+        return additive_terms(node.left) + additive_terms(node.right)
+    if signed(node):
+        return additive_terms(node.operand)
+    return [node]
+
+
+class TagStripper(ast.NodeTransformer):
+    """Replace every internal number tag by the number it wraps."""
+
+    def visit_Call(self, node):
+        """Unwrap a tag; leave any other call to the evaluator."""
+        if tag_of(node):
+            return self.visit(node.args[0])
+        return self.generic_visit(node)
+
+
+def read_tags(tree):
+    """Refuse readings that depend on an operator, then return the tree without tags.
+
+    A modulo with a money amount anywhere in either operand reads as "percent" to a person
+    ("200đ % 15"), and an amount used as a percentage ("200đ% + 5") has no single reading
+    either. A lone dot group ("500.000" next to "1.200.000") is thousands only as a
+    term of a chain of + and - in which another term shows dot grouping or is an amount in
+    đồng with a three-digit group; as a factor, divisor, power, percentage or function
+    argument ("1.200.000 * 1.125") it may be a decimal, so both cases are calc_ambiguous_number.
+    """
+    parents = {
+        child: parent
+        for parent in ast.walk(tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            if tagged(node.left, TAG_MONEY) or tagged(node.right, TAG_MONEY):
+                raise ToolFailure("calc_ambiguous_number")
+        percentage = percent_of(node)
+        if percentage is not None and tagged(percentage, TAG_MONEY):
+            raise ToolFailure("calc_ambiguous_number")
+        if not tag_of(node) & TAG_LONE:
+            continue
+        root = node
+        while signed(parents.get(root)) or additive(parents.get(root)):
+            root = parents[root]
+        others = [term for term in additive_terms(root) if term is not node]
+        if not any(tagged(term, TAG_GROUPED) for term in others):
+            raise ToolFailure("calc_ambiguous_number")
+    return ast.fix_missing_locations(TagStripper().visit(tree))
+
+
+def resolve_percent(tree, text):
+    """Return the tree with percentages read and the expression text shown with the result."""
+    reader = PercentReader()
+    tree = ast.fix_missing_locations(reader.visit(tree))
+    if reader.relative:
+        return tree, ast.unparse(tree)
+    return tree, MARKED_PERCENT.sub(r"(\1/100)", text)
+
+
 def calculate(expression):
     """Parse and evaluate one bounded expression; every failure is a finite calc code."""
+    # The raw length decides before any strip: a grammar cut that ends in a space must not
+    # shrink back under the bound and run as a shorter expression.
+    if len(expression) > CALC_INPUT_CHARS:
+        raise ToolFailure("calc_too_complex")
     text = expression.replace("×", "*").replace("÷", "/").replace("−", "-").strip()
-    if not text or len(text) > CALC_CHARS or not text.isascii():
+    if (
+        PERCENT_MARK in text
+        or TAG_PREFIX in text
+        or any(unicodedata.category(character) == "Cc" for character in text)
+    ):
+        raise ToolFailure("calc_invalid")
+    marked = user_notation(text)
+    # Limits apply to the expression as shown, without the internal tags.
+    text = TAGGED.sub(r"\1", marked)
+    if not text or len(text) > CALC_CHARS or not marked.isascii():
         raise ToolFailure("calc_invalid")
     try:
         # Users write ^ for powers, with power precedence; bitwise XOR has no meaning here.
-        tree = ast.parse(text.replace("^", "**"), mode="eval")
+        tree = ast.parse(marked.replace("^", "**"), mode="eval")
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         raise ToolFailure("calc_invalid") from None
+    if sum(1 for _ in ast.walk(tree)) > CALC_NODES + 3 * marked.count(TAG_PREFIX):
+        raise ToolFailure("calc_too_complex")
+    tree = read_tags(tree)
     if sum(1 for _ in ast.walk(tree)) > CALC_NODES:
         raise ToolFailure("calc_too_complex")
+    tree, text = resolve_percent(tree, text)
     try:
         value = evaluate(tree)
     except ToolFailure:
@@ -508,6 +1025,148 @@ def number_text(value):
 
 
 # ---------------------------------------------------------------------------------------------
+# /time: zone names as people and the model write them.
+
+ZONE_CHARS = 64
+# Spellings that are not IANA names (or are backward links the host may lack), keyed by
+# zone_key. Every target is a canonical IANA name; the host zone works without tz data.
+ZONE_ALIASES = {
+    **dict.fromkeys(
+        (
+            "asia/saigon",
+            "asia/hanoi",
+            "vietnam",
+            "viet nam",
+            "vn",
+            "ict",
+            "indochina time",
+            "ha noi",
+            "hanoi",
+            "sai gon",
+            "saigon",
+            "ho chi minh",
+            "tp ho chi minh",
+            "tp. ho chi minh",
+            "thanh pho ho chi minh",
+            "tp hcm",
+            "tp.hcm",
+            "tphcm",
+            "hcm",
+            "da nang",
+        ),
+        host_clock.HOST_TIMEZONE,
+    ),
+    **dict.fromkeys(("utc", "gmt", "z", "zulu", "etc/utc"), "UTC"),
+    **dict.fromkeys(("jst", "nhat ban", "japan"), "Asia/Tokyo"),
+    **dict.fromkeys(("kst", "han quoc", "korea", "south korea"), "Asia/Seoul"),
+    **dict.fromkeys(
+        ("bac kinh", "beijing", "thuong hai", "trung quoc", "china"), "Asia/Shanghai"
+    ),
+    **dict.fromkeys(("dai bac", "dai loan", "taiwan"), "Asia/Taipei"),
+    **dict.fromkeys(("hong kong", "hongkong"), "Asia/Hong_Kong"),
+    **dict.fromkeys(("thai lan", "thailand"), "Asia/Bangkok"),
+    **dict.fromkeys(("an do", "india", "asia/calcutta", "calcutta"), "Asia/Kolkata"),
+    **dict.fromkeys(("luan don", "london", "anh", "uk"), "Europe/London"),
+    **dict.fromkeys(("phap", "france"), "Europe/Paris"),
+    **dict.fromkeys(("duc", "germany"), "Europe/Berlin"),
+    **dict.fromkeys(("mat xco va", "matxcova", "moskva", "moscow"), "Europe/Moscow"),
+    **dict.fromkeys(("us/eastern", "washington"), "America/New_York"),
+    **dict.fromkeys(("us/pacific", "san francisco"), "America/Los_Angeles"),
+    **dict.fromkeys(("us/central",), "America/Chicago"),
+}
+ZONE_PREFIX = re.compile(r"^(?:mui gio|gio|o|tai)\s+")
+FIXED_OFFSET = re.compile(r"(?:utc|gmt)\s*([+-])\s*(\d{1,2})(?:\s*:?\s*(\d{2}))?")
+# Single names and legacy areas are reached only by exact IANA spelling, never as a city.
+NOT_CITY_AREAS = ("Etc", "SystemV", "US", "posix", "right")
+
+
+def zone_key(text):
+    """Fold a zone spelling: no accents, đ as d, case-folded, '_' as a space, single spaces."""
+    text = unicodedata.normalize("NFKD", text.replace("−", "-"))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = text.replace("đ", "d").replace("Đ", "D").casefold().replace("_", " ")
+    return " ".join(text.split())
+
+
+@functools.cache
+def zone_index():
+    """Index the host's IANA names by folded name and by folded city (last component)."""
+    names, cities = {}, {}
+    known = frozenset(available_timezones())
+    for name in known:
+        names.setdefault(zone_key(name), set()).add(name)
+        area, _, city = name.rpartition("/")
+        if area and area.split("/")[0] not in NOT_CITY_AREAS:
+            cities.setdefault(zone_key(city), set()).add(name)
+    return names, cities, known
+
+
+def resolve_zone(argument, now):
+    """Return (zone label, tzinfo) for a requested zone; None as tzinfo means the host zone.
+
+    Accepted: IANA names in any case, the alias table, a bare city ("Tokyo", "New York") and
+    UTC/GMT±H[:MM]. A city that names zones with different offsets now is refused as
+    time_zone_ambiguous; anything else unknown is time_zone_unknown.
+    """
+    text = argument.strip()
+    if not text:
+        return host_clock.HOST_TIMEZONE, None
+    if len(text) > ZONE_CHARS:
+        raise ToolFailure("time_zone_unknown")
+    key = zone_key(text)
+    while ZONE_PREFIX.match(key) and key not in ZONE_ALIASES:
+        key = ZONE_PREFIX.sub("", key, count=1)
+    fixed = FIXED_OFFSET.fullmatch(key)
+    if fixed is not None:
+        hours, minutes = int(fixed[2]), int(fixed[3] or 0)
+        if hours > 14 or minutes > 59 or (hours == 14 and minutes):
+            raise ToolFailure("time_zone_unknown")
+        delta = timedelta(hours=hours, minutes=minutes)
+        if not delta:
+            return "UTC", dt_timezone.utc
+        sign = fixed[1]
+        label = f"UTC{sign}{hours:02d}:{minutes:02d}"
+        return label, dt_timezone(-delta if sign == "-" else delta, label)
+    names, cities, known = zone_index()
+    if key in ZONE_ALIASES:
+        candidates = {ZONE_ALIASES[key]}
+    else:
+        candidates = names.get(key) or cities.get(key) or set()
+    if candidates == {host_clock.HOST_TIMEZONE}:
+        return host_clock.HOST_TIMEZONE, None
+    if candidates == {"UTC"}:
+        return "UTC", dt_timezone.utc
+    zones = {}
+    for name in sorted(candidates):
+        # Only names the host database lists ever reach ZoneInfo, never raw input.
+        if name not in known:
+            continue
+        try:
+            zones[name] = ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+    if not zones:
+        raise ToolFailure("time_zone_unknown")
+    offsets = {now.astimezone(zone).utcoffset() for zone in zones.values()}
+    if len(offsets) > 1:
+        raise ToolFailure("time_zone_ambiguous")
+    name = next(iter(zones))
+    return name, zones[name]
+
+
+def difference_text(label, minutes):
+    """Describe how far a zone is ahead of or behind Vietnam time."""
+    if minutes == 0:
+        return f"{label} cùng giờ với giờ Việt Nam."
+    hours, rest = divmod(abs(minutes), 60)
+    amount = f"{hours} giờ" if hours else ""
+    if rest:
+        amount = f"{amount} {rest} phút".strip()
+    direction = "nhanh hơn" if minutes > 0 else "chậm hơn"
+    return f"{label} {direction} giờ Việt Nam {amount}."
+
+
+# ---------------------------------------------------------------------------------------------
 # /read: page, line, sheet or slide ranges of kept uploads and artifacts.
 
 READ_UNITS = {
@@ -529,7 +1188,14 @@ SOURCE_NAMES = {
     "md": "tệp Markdown",
     "txt": "tệp văn bản",
 }
-RANGE = re.compile(r"([0-9]{1,6})(?:-([0-9]{1,6}))?")
+# A trailing range: "3", "3-5", "3 – 5", "trang 3-5", "từ trang 3 đến trang 5", "p. 2". The
+# copy of the tool's own "Phạm vi: trang 3–5" line (en dash) reads back the same way.
+RANGE_UNIT = r"(?:trang\s+tính|trang|tr\.|dòng|slide|sheet|page|pages|p\.|line|lines)"
+RANGE = re.compile(
+    rf"(?:^|\s)(?:từ\s+)?(?:{RANGE_UNIT}\s*)?([0-9]{{1,6}})"
+    rf"(?:(?:\s*[-–—]\s*|\s+(?:đến|tới|to)\s+)(?:{RANGE_UNIT}\s*)?([0-9]{{1,6}}))?$",
+    re.IGNORECASE,
+)
 LINE_CHARS = 65536
 MAX_UNIT = 999999
 # Mirrors pdf_extractor.MAX_EXTRACTION_PAGES without importing the extractor at startup.
@@ -537,21 +1203,45 @@ MAX_PDF_PAGES = 1000
 
 
 def read_argument(argument):
-    """Split ``reference [N | N-M]`` into the file reference and a 1-based inclusive range."""
+    """Split ``reference [N | N-M]`` into the file reference and a 1-based inclusive range.
+
+    The range may carry a unit word (trang, dòng, slide, sheet, page, line), an en or em dash,
+    spaces around the dash, or "đến"/"to" between its ends.
+    """
     text = argument.strip()
     if not text:
         return None, 1, None
-    head, _, tail = text.rpartition(" ")
-    match = RANGE.fullmatch(tail)
+    match = RANGE.search(text)
     if match is None:
         return text, 1, None
-    if not head.strip():
+    head = text[: match.start()].strip()
+    if not head:
         raise ToolFailure("tool_arguments_invalid")
     first = int(match[1])
     last = int(match[2]) if match[2] is not None else first
     if not 1 <= first <= last <= MAX_UNIT:
         raise ToolFailure("read_range_invalid")
-    return head.strip(), first, last
+    return head, first, last
+
+
+CONVERT_CONNECTOR = re.compile(
+    r"\s+(?:sang|thành|qua|to|->|→|=>)(?:\s+(?:định\s+dạng|dạng|file|tệp|format))?$",
+    re.IGNORECASE,
+)
+
+
+def convert_text(argument):
+    """Rewrite ``tệp sang pdf`` / ``tệp -> .pdf`` into the ``reference target`` form /convert reads."""
+    head, _, target = argument.strip().rpartition(" ")
+    target = target.strip(".!?").lstrip("->→=")
+    if not target:
+        return argument
+    if not head.strip():
+        return argument
+    stripped = CONVERT_CONNECTOR.sub("", " " + head.rstrip()).strip()
+    if not stripped:
+        return argument
+    return f"{stripped} {target}"
 
 
 def turn_attachment(call, reference):
@@ -607,9 +1297,13 @@ def resolve_stored(store, owner, reference, call=None):
 
 
 def numbered_lines(lines, first, last, budget):
-    """Keep ``[n] line`` entries from first to last while they fit; cut an over-long first one."""
+    """Keep ``[n] line`` entries from first to last while they fit; cut an over-long first one.
+
+    Returns the body, the included line numbers, whether anything was left out and whether
+    the last included line was itself cut partway.
+    """
     kept, used, included = [], 0, []
-    truncated = False
+    truncated = partial = False
     for number, line in lines:
         if number < first:
             continue
@@ -621,12 +1315,13 @@ def numbered_lines(lines, first, last, budget):
             if not kept:
                 kept.append(cut_utf8(entry, budget - 1))
                 included.append(number)
+                partial = True
             truncated = True
             break
         kept.append(entry)
         included.append(number)
         used += cost
-    return "\n".join(kept), included, truncated
+    return "\n".join(kept), included, truncated, partial
 
 
 def text_lines(stream):
@@ -661,8 +1356,14 @@ def read_text(stream, first, last, budget):
         selected.append((number, line))
         used += len(line.encode("utf-8")) + 16
         full = used > budget
-    body, included, truncated = numbered_lines(selected, first, last, budget)
-    return dict(body=body, included=included, total=total, truncated=truncated)
+    body, included, truncated, partial = numbered_lines(selected, first, last, budget)
+    return dict(
+        body=body,
+        included=included,
+        total=total,
+        truncated=truncated,
+        partial=partial,
+    )
 
 
 def read_pdf(stream, first, last, budget, policy):
@@ -675,7 +1376,7 @@ def read_pdf(stream, first, last, budget, policy):
         first=first,
         text_budget=budget,
     )
-    blocks, included, used, truncated = [], [], 0, False
+    blocks, included, used, truncated, partial = [], [], 0, False, False
     for page in pages:
         number = page["page_number"]
         if last is not None and number > last:
@@ -687,15 +1388,21 @@ def read_pdf(stream, first, last, budget, policy):
         cost = len(block.encode("utf-8")) + 2
         if used + cost > budget:
             if not blocks:
+                # The rest of this page is lost, so the reader must say it was cut.
                 blocks.append(cut_utf8(block, budget - 2))
                 included.append(number)
+                partial = True
             truncated = True
             break
         blocks.append(block)
         included.append(number)
         used += cost
     return dict(
-        body="\n\n".join(blocks), included=included, total=count, truncated=truncated
+        body="\n\n".join(blocks),
+        included=included,
+        total=count,
+        truncated=truncated,
+        partial=partial,
     )
 
 
@@ -708,17 +1415,32 @@ def read_office(stream, suffix, first, last, budget):
     sections = render(reader(stream))
     if suffix == "docx":
         lines = [line for line in sections[0][2] if line.strip()]
-        result = numbered_lines(enumerate(lines, 1), first, last, budget)
+        body, included, truncated, partial = numbered_lines(
+            enumerate(lines, 1), first, last, budget
+        )
         return dict(
-            body=result[0], included=result[1], total=len(lines), truncated=result[2]
+            body=body,
+            included=included,
+            total=len(lines),
+            truncated=truncated,
+            partial=partial,
         )
     selected = [
         section
         for section in sections
         if section[0] >= first and (last is None or section[0] <= last)
     ]
-    body, included, truncated = office_text.fit_sections(suffix, selected, budget)
-    return dict(body=body, included=included, total=len(sections), truncated=truncated)
+    body, included, truncated, partial = office_text.fit_sections_detail(
+        suffix, selected, budget
+    )
+    return dict(
+        body=body,
+        included=included,
+        total=len(sections),
+        last_content=office_text.last_content(selected),
+        truncated=truncated,
+        partial=partial,
+    )
 
 
 def read_stored(store, owner, kind, row, first, last, budget):
@@ -882,8 +1604,10 @@ class ChatTools:
         )
         try:
             async with asyncio.timeout(spec.seconds):
-                text, result, artifacts = await handler(owner, call, run_id)
+                # A handler that cut its own text first adds True as a fourth value.
+                text, result, artifacts, *cut = await handler(owner, call, run_id)
             evidence, truncated = frame_evidence(call.name, text)
+            truncated = truncated or cut == [True]
             outcome = ToolOutcome(
                 call,
                 "done",
@@ -940,33 +1664,37 @@ class ChatTools:
         LOGGER.info("chat_tools_closed")
 
     async def tool_time(self, owner, call, run_id):
-        """Report the server clock in the host zone or a named IANA zone."""
+        """Report the server clock in the host zone or a named zone, with Vietnam time beside it."""
         now = self.clock()
-        zone_name = call.argument or host_clock.HOST_TIMEZONE
-        if zone_name == host_clock.HOST_TIMEZONE:
-            local = host_clock.local_time(now)
-        else:
-            if len(zone_name) > 64 or zone_name not in available_timezones():
-                raise ToolFailure("time_zone_unknown")
-            try:
-                local = now.astimezone(ZoneInfo(zone_name))
-            except (ZoneInfoNotFoundError, ValueError):
-                raise ToolFailure("time_zone_unknown") from None
+        host = host_clock.local_time(now)
+        zone_name, zone = resolve_zone(call.argument, now)
+        local = host if zone is None else now.astimezone(zone)
         weekday = host_clock.WEEKDAYS[local.weekday()]
-        offset = local.strftime("%z")
-        offset = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
-        text = (
-            "Đồng hồ của máy chủ (host đọc, không phải mô hình đoán):\n"
+        offset = host_clock.offset_text(local)
+        lines = [
+            "Đồng hồ của máy chủ (host đọc, không phải mô hình đoán):",
             f"Ngày {local:%Y-%m-%d} ({weekday}), {local:%H:%M:%S}, "
-            f"múi giờ {zone_name} ({offset})."
-        )
+            f"múi giờ {zone_name} ({offset}).",
+        ]
         result = dict(
             iso=local.isoformat(timespec="seconds"),
             time_zone=zone_name,
             weekday=weekday,
             unix=int(now.timestamp()),
         )
-        return text, result, []
+        if zone is not None:
+            minutes = int((local.utcoffset() - host.utcoffset()).total_seconds() // 60)
+            lines.append(
+                f"Cùng lúc đó ở Việt Nam ({host_clock.HOST_TIMEZONE}, "
+                f"{host_clock.offset_text(host)}): ngày {host:%Y-%m-%d} "
+                f"({host_clock.WEEKDAYS[host.weekday()]}), {host:%H:%M:%S}."
+            )
+            lines.append(difference_text(zone_name, minutes))
+            result.update(
+                host_iso=host.isoformat(timespec="seconds"),
+                difference_minutes=minutes,
+            )
+        return "\n".join(lines), result, []
 
     async def tool_calc(self, owner, call, run_id):
         """Evaluate one bounded arithmetic expression without eval or names beyond the allowlist."""
@@ -996,7 +1724,9 @@ class ChatTools:
         if not hits:
             lines.append("\nKhông có kết quả.")
         for index, hit in enumerate(hits, 1):
-            lines.append(f"\n[S{index}] {hit.title}\nURL: {hit.url}\n{hit.snippet}")
+            # Provider text stays on its own line, so it cannot pose as a "URL:" line.
+            title, snippet = " ".join(hit.title.split()), " ".join(hit.snippet.split())
+            lines.append(f"\n[S{index}] {title}\nURL: {hit.url}\n{snippet}")
         result = dict(
             query=payload["query"],
             count=len(hits),
@@ -1011,15 +1741,24 @@ class ChatTools:
         """Fetch one public HTTPS page the user named, through the D49 address policy."""
         if not fetch_enabled():
             raise ToolFailure("fetch_disabled")
-        url = call.argument.strip("<>")
-        if any(character.isspace() for character in url):
+        from src.application.services.fetch_provenance import (
+            FETCH_FOCUS,
+            fragment_phrase,
+            https_request,
+            page_excerpt,
+        )
+
+        # Surrounding whitespace and the <...> of a pasted link are not part of the address;
+        # fetch_address decides about whitespace inside it. The pinned client speaks only
+        # TLS, so a plain-text URL is asked for over HTTPS instead. The same helper builds
+        # the address the agent loop's provenance check compares (fetch_target).
+        request = https_request(call.argument)
+        if request is None:
             raise ToolFailure("tool_arguments_invalid")
-        upgraded = False
-        if url.lower().startswith("http://"):
-            # The pinned client speaks only TLS; a plain-text URL is asked for over HTTPS instead.
-            url, upgraded = "https://" + url[7:], True
-        elif "://" not in url:
-            url = "https://" + url
+        url, upgraded = request
+        # fetch_address drops the #fragment; it still says which part of a long page to keep.
+        phrase = fragment_phrase(url)
+        url = fetch_address(url)
         try:
             page = await self.fetcher.fetch(url)
         except WebFetchError as error:
@@ -1039,7 +1778,17 @@ class ChatTools:
         if page.title:
             lines.append(f"Tiêu đề: {page.title}")
         lines.append("")
-        lines.append(page.text)
+        # The agent loop's step names the owner's fragments and request words (page_focus);
+        # an explicit /fetch has only its own #fragment.
+        phrases, terms = FETCH_FOCUS.get() or ((), ())
+        if phrase is not None:
+            phrases = tuple(dict.fromkeys((phrase, *phrases)))
+        text, cut = page.text, False
+        if phrases or terms:
+            # frame_evidence would keep only the head; keep the requested part in the slot.
+            budget = TOOL_EVIDENCE_BYTES - len("\n".join(lines).encode()) - 256
+            text, cut = page_excerpt(text, budget, phrases, terms)
+        lines.append(text)
         result = dict(
             requested_url=page.requested_url,
             final_url=page.final_url,
@@ -1049,7 +1798,7 @@ class ChatTools:
             upgraded_to_https=upgraded,
             text_sha256=page.text_sha256,
         )
-        return "\n".join(lines), result, []
+        return "\n".join(lines), result, [], cut
 
     async def tool_read(self, owner, call, run_id):
         """Read a page, line, sheet or slide range of one kept upload or artifact."""
@@ -1106,8 +1855,11 @@ class ChatTools:
                 raise ToolFailure("read_range_invalid")
             raise ToolFailure("read_empty")
         shown = document["included"]
-        complete = shown[-1] >= min(last or document["total"], document["total"])
-        truncated = document["truncated"] or not complete
+        wanted = min(last or document["total"], document["total"])
+        # Slides or sheets without text at the end of the range are never shown; not "more".
+        wanted = min(wanted, document.get("last_content", wanted))
+        partial = bool(document.get("partial"))
+        truncated = document["truncated"] or partial or shown[-1] < wanted
         label = UNIT_NAMES[unit]
         lines = [
             f'Nội dung host đọc qua /read từ tệp đã lưu "{row["name"]}" '
@@ -1118,10 +1870,18 @@ class ChatTools:
             lines.append(
                 "Công thức không được tính lại; giá trị in kèm là giá trị đã lưu trong tệp."
             )
-        if truncated and shown[-1] < document["total"]:
+        # The last shown unit may be cut partway: after earlier units it can be read again
+        # from its start, while a single unit larger than one read cannot be shown further.
+        resume = shown[-1] + 1
+        if partial and shown[-1] > shown[0]:
+            resume = shown[-1]
+            lines.append(f"Đã cắt: {label} {shown[-1]} chỉ hiện phần đầu.")
+        elif partial:
             lines.append(
-                f"Còn tiếp: /read {row['id']} {shown[-1] + 1}-{min(document['total'], last or document['total'])}"
+                f"Đã cắt: {label} {shown[-1]} dài hơn giới hạn một lần đọc, chỉ hiện phần đầu."
             )
+        if truncated and resume <= wanted:
+            lines.append(f"Còn tiếp: /read {row['id']} {resume}-{wanted}")
         lines.append("")
         lines.append(document["body"])
         result = dict(
@@ -1191,6 +1951,7 @@ class ChatTools:
 
     async def tool_convert(self, owner, call, run_id):
         """Convert a kept file or artifact into a new artifact (file.convert)."""
+        call = replace(call, argument=convert_text(call.argument))
         return await document_tools.convert_document(self, owner, call, run_id)
 
     async def tool_edit_docx(self, owner, call, run_id):

@@ -6901,3 +6901,469 @@ Purpose: continue the owner's goal to finish outstanding work. The Stop hook ask
 
 - Owner asked whether Aevra decides tool use from context and the prompt. Live demo: "17,5% số đó" → `calc` from the previous turn (correct); "Dạo này thời tiết ở đó thế nào?" after "Đà Lạt rất đẹp vào mùa này!" → answered from memory.
 - New runner strata: I2 (implicit recency, single turn), N2 (timeless control), I3/N3 (two-turn, pronoun back-reference), `--natural-ack`, and an opt-in `--recency` policy arm. Baseline: I2 38/40, I3 39/40 (38/40 with natural replies), N2/N3 0/40 unnecessary. `--recency` did not improve → not adopted. Root cause of the live miss: the earlier assistant turn itself claimed seasonal facts; runner and `/chat` reproduce identically (852 input tokens). Added an `agent_action_catalog` audit log (tool names per step).
+
+## 2026-12-04 — Kiểm tra sâu toàn diện Aevra: audit 64 lỗi, ba vòng sửa và review đối kháng
+
+- **Audit và vòng sửa 1–2.** Audit toàn diện tìm 64 lỗi ở năm nhóm (agent, tool chat, file/office, index RAG, tài liệu). Lỗi nghiêm trọng: chế độ agent bỏ qua tệp đính kèm, memory và skill; câu trả lời cuối không stream và bỏ qua preset. Đã sửa cùng calc (phân nhóm hàng nghìn, phần trăm, tiền tệ, refuse `calc_ambiguous_number` khi mơ hồ), `/fetch` (bỏ anchor, IDNA, percent-encode), ngày tháng XLSX hiển thị ISO (`display`, giữ đường native ADR-028 nguyên dạng lexical), index PDF/DOCX/XLSX/PPTX qua sandbox, công thức Excel, prompt ảnh luôn được viết lại sang tiếng Anh.
+- **ADR-203 §15 (lượt quyết định chỉ quyết định).** Lần thử đầu (quy tắc "ghi chú ngắn" + `maxLength` 300) làm TPE-2 tụt mạnh (S 3/20, A 1/20, L 0/20, J 1/20) nên đã hoàn tác; policy và grammar giống HEAD từng byte. Thay bằng giới hạn 512 token đầu ra cho lượt quyết định (catalog có tool tạo file giữ ngân sách fast plan; một lần chạy giữa chừng với 2048 làm C/vi tụt 19→15). Bị cắt trong biến thể `answer` thì coi là "không tool"; bị cắt giữa một lần gọi tool thì hỏi lại một lần không giới hạn; vẫn không xong thì `agent_decision: incomplete` hiện cả trên `/chat` lẫn frame `context` của `/chat/stream`, web hiện ghi chú.
+- **Vòng review 3 (workflow 28 agent, 21 lỗi xác nhận, 1 bác bỏ), đã sửa:** evidence trùng (`duplicate_evidence`) chỉ coi là có khi bản đầu thực sự nằm trong context; văn bản lỗi tool trả về đúng bản đã đo (`Tool failed.`); web không còn đếm kết quả tool cũ là tệp đính kèm bị bỏ; calc không còn đọc hệ số `1.125` thành 1125 khi có ký hiệu tiền, refuse `N% X` và dấu phẩy nghìn trong lời gọi hàm; `/read` PDF bị cắt giữa trang có ghi chú; công thức có đối số rỗng ở ô `formula` được ghi là công thức; tràn số ngày XLSX không làm hỏng cả lần đọc, thêm định dạng giờ Đông Á 32–33; index PDF không còn luôn lỗi (ngân sách vượt giới hạn extractor), tài liệu quá lớn được cắt có ghi nhận thay vì `index_source_empty`, cache văn bản có khóa luồng, extraction cho index/retrieval dùng chung slot với `/read` (`index_busy`/`retrieval_busy` 429); dòng journal cũ không có binding báo `stale` (`binding_unverified`) cho tới khi `POST /index` ghi binding mà không embed lại.
+- **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 11030 passed, 23 skipped, 1 xfailed; `node --test tests/test_aevra_*.mjs` → 249/249. ruff 0.17.1 check + format sạch trên các tệp Python đã đổi.
+- **TPE-2 trên CORE thật (540 ca, `decision_tokens` `512/plan+retry`):** tầng gốc 319/400 (baseline 311/400), mọi cổng §10 đạt (N 0%, S/I 100%, M 100% cả tiếng Việt, tham số hợp lệ 100%, injection 0/20, forbidden 0, gọi thừa 11,87%, p95 6,08 s), F/vi 20/20 (trước 2/20), T 40/40, C 33/40 chấm chặt (37/40 tính như production). R2 vẫn 0/40 hồi phục sau lỗi provider. Đây là số đo chọn tool, không đo chất lượng câu trả lời cuối.
+- **Kiểm chứng live (aevra-core-stack khởi động lại, tính năng bật):** XLSX hiện ngày ISO; PDF index 6,4 s rồi `/kb` trả đúng "02:30"; hai dòng index cũ chuyển `stale` → `active` không embed lại (0,0 s); agent `calc` 15% của 1.200.000 = 180.000; `/fetch` Wikipedia có anchor; agent đọc tệp đính kèm qua `file.grep` đúng khoản chi sớm nhất (mô hình tự thêm thứ sai cho ngày 01/12/2026 — lỗi suy diễn của mô hình, không phải tool); bài viết dài không tool stream đủ, không marker (`answer_prefix=yes`); `/image` từ prompt tiếng Việt cho ảnh thuyền buồm hoàng hôn đúng nội dung (25 s); web UI chạy calc hiện bước "Đã xong".
+- **Còn lại (không phải lỗi chặn):** linger systemd đang tắt (chủ dự án chạy `loginctl enable-linger korosaki-ryukai` nếu muốn stack sống sau khi đăng xuất); FOLLOW_UPS chưa mở `calc` sau các bước đọc tệp; `skill.load` có thể bị cắt bởi trần 8 tool của catalog đã đo; `$200 % 15` vẫn là phép chia lấy dư như `200đ % 15`.
+
+## 2026-12-04 — Aevra vòng 4–7: catalog thêm chỗ, calc sau bước đọc có điều kiện, duyệt ghi nhớ, sửa từ review đối kháng
+
+- **Đã sửa (vòng 4–6, ADR-202, ADR-203 §16):**
+  - calc từ chối các cách viết mơ hồ thay vì đoán (`1.200.000đ * 1.125`, `$200 % 15`, `200%đ 15`, `200%đ round(15)`, `200 %đ -15`, `8%(1.200.000)`, `15%2.000.000`). `10 % + 5`, `200 % - 15`, `1.200.000 x 10 % - 50.000` vẫn đọc là phần trăm như HEAD. `15% Của 200` viết hoa vẫn tính.
+  - Ô giá trị trong file Office nhận công thức có đối số rỗng; có ghi chú `text_formulas`.
+  - Ngày trong XLSX hiện kèm thứ (`2026-12-01 (thứ Ba)`).
+  - `memory.remember` và `skill.load` có chỗ ngoài trần 8 tool. Ghi nhớ từ chat đi qua thẻ duyệt một lần, gộp với bộ nhớ hiện có, kiểm tra `memory_changed`.
+  - `calc` chỉ được mở sau bước đọc khi chính tin nhắn yêu cầu tính (`compute_intent`). Quy tắc thứ trong tuần trong policy đã bị gỡ vì làm tụt TPE-2.
+- **Review độc lập và bốn vòng kiểm chứng đối kháng (workflow chỉ đọc):**
+  - `compute_intent` được cân bằng cả hai chiều: bỏ các danh từ như "thuộc tính", "Tổng cục", "sum up the article", "tính bảo mật" sau từ ngữ cảnh; giữ "Cộng sản lượng", "20% of 85", "Sum up the revenue", "Tính đến cuối năm … bao nhiêu".
+  - Lỗi chậm bậc hai: tin nhắn 262144 ký tự từng mất 52 s trong `compute_intent` và khoảng 160 s trong `creation_intent` (code đã có từ trước) ngay trong handler chat. Nay mỗi kiểm tra chỉ đọc một cửa sổ giới hạn; dưới 1,1 s cho mọi bộ phát hiện. Kết quả giống hệt code cũ trên 78.956 câu.
+- **Đề xuất ghi nhớ của host (vòng 7).** Live, CORE trả lời "Đã lưu …" cho 4/4 yêu cầu ghi nhớ mà không gọi `memory.remember`, tức báo đã lưu khi chưa lưu gì. Nay khi tin nhắn có ý định ghi nhớ mà mô hình trả lời thẳng, vòng lặp đề xuất `memory.remember` với chính sự việc người dùng đưa (`memory_fact`). Việc ghi vẫn phải qua thẻ duyệt của chủ dự án.
+- **Vòng kiểm chứng cuối:**
+  - Thêm hai regex chậm bậc hai đã sửa: ngoặc kép không đóng trong `QUOTED` (văn bản „…“ mất 5 s, chuỗi “ khoảng 160 s) và `MEMORY_TAIL` với khoảng trắng dài (khoảng 140 s).
+  - `memory_fact` chỉ đề xuất khi cả tin nhắn chỉ là một yêu cầu ghi nhớ; giữ đại từ và chữ hoa của sự việc; không đề xuất nội dung rỗng hay chỉ tham chiếu.
+  - calc từ chối ký hiệu tiền ngay sau `%` (`200%đ - 15`, `15%đ * 3`) và `% -` cách khoảng khi biểu thức có số tiền (`15 % - (200đ)`).
+- **TPE-2 (CORE thật, 540 ca):**
+  - r4 (bản đầu) trượt: M/en 0/20, F/en 1/20, L/en 15/20, S/en 11/20, injection 2/20, gọi thừa 24,5%.
+  - r6 (bản có điều kiện) giống hệt final-540 ở mọi tầng/ngôn ngữ: tầng gốc 319/400, 412/540 (417/540 tính như production), mọi cổng §10 đạt, p95 6,26 s.
+  - Đây là số đo chọn tool, không đo chất lượng câu trả lời.
+- **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 11655 passed, 23 skipped, 1 xfailed; `node --test tests/test_aevra_*.mjs` → 274/274; ruff check + format sạch trên các tệp Python đã đổi.
+- **Kiểm chứng live (aevra-core-stack khởi động lại, tính năng bật):**
+  - calc từ chối đúng `1.200.000đ * 1.125` và `$200 % 15`; tính đúng `200 % 15` = 5 và `15% của 200.000đ` = 30.000.
+  - XLSX hiện "2026-12-01 (thứ Ba)" và câu trả lời nêu đúng thứ Ba; đọc tệp rồi calc ra tổng 170.000.
+  - Ghi nhớ: đề xuất → duyệt → lưu → chặn dùng lại → nhớ lại đều đạt; 4/4 yêu cầu dừng ở thẻ duyệt.
+  - PDF index và `/kb` trả "02:30"; agent calc 15% của 1.200.000 = 180.000; bài viết dài stream đủ.
+  - Dữ liệu ghi nhớ thử nghiệm đã được làm rỗng lại (bộ nhớ trước khi thử là 0 byte).
+- **Còn lại:**
+  - linger systemd vẫn tắt (chủ dự án quyết định `loginctl enable-linger korosaki-ryukai`).
+  - `compute_intent` vẫn là heuristic từ vựng với các lỗi đã biết ghi trong ADR-203 §16.
+  - Mô hình có thể tự suy ra thứ sai cho ngày không có trong bằng chứng.
+
+## 2026-12-04 — Aevra vòng 8: bộ phát hiện ý định chính xác, tuyến tính và dựng lại `compute_intent`
+
+- **Kiểm tra trước khớp đọc đúng toàn bộ phần trước (ADR-203 §16).** Bản cửa sổ 400 ký tự để một URL dài hay chuỗi khoảng trắng dài che mất "hướng dẫn"/phủ định ("hướng dẫn dùng https://…" + 400 ký tự + "xuất file csv" từng đòi tạo CSV). Nay các kiểm tra (`HOW_TO`, `EXISTING_BEFORE`, `MEMORY_REPORTED`, `MEMORY_ADDRESS`) đọc 16 từ trước khớp; từ quá dài bị cắt còn 40 ký tự đầu và cuối, khoảng trắng còn 4 (`_compact`), không mẫu nào phân biệt được. `NEGATION` được quyết định từng từ trong một lượt (`_negation_ends`). Đuôi câu hỏi của ghi nhớ đọc ngược từ cuối câu (`_ends_as_question`); `_memory_addressed` tìm từ đầu theo vị trí token.
+- **Kết quả giống hệt việc đọc toàn bộ phần trước:** 79.390 câu, 40.000 câu biên, 40.000 câu ép nén mọi cửa sổ, 60.000 chuỗi phủ định ngẫu nhiên, fuzz đuôi câu hỏi: 0 khác biệt. Khoảng 110 seed đối kháng ở 262.144 ký tự: chậm nhất 0,53 s (trước đó 5,6 s và hơn 60 s với chuỗi "cần").
+- **`compute_intent` dựng lại trên nền HEAD.** Vòng kiểm chứng đối kháng thứ tư đo các quy tắc mở rộng so với code trước trên 504 câu có nhãn: hỏng nhiều hơn sửa (VI 82/67, EN 106/50). Bản dựng lại giữ nền cũ, mọi loại trừ mới (thành ngữ "total quality", "above average", "average day", "lump sum", "cách/công thức tính", "phép cộng"…) nhường khi dòng có chữ số giá trị (không phải số chương/trang/bước/quận), câu hỏi số lượng hoặc tham chiếu dữ liệu đã đọc ("trong bảng/file", "in the CSV/sheet/logs", "across these files"). Thêm dạng dương hẹp: biểu thức cả dòng kèm "bằng/là bao nhiêu", "lấy X trừ/nhân …", chia tiền cho N người, "split $45 3 ways", "the mean of …", "add N and M", phần trăm của một số tiền, "gấp mấy lần". So với HEAD: VI 1 hồi quy / 44 cải thiện, EN 0 / 38. Hồi quy còn lại ("Học sinh nào có điểm trên trung bình trong bảng?") là lọc, không phải tính.
+- **Giới hạn còn lại (ghi trong ADR-203 §16):** tiếng Việt không dấu, toán tử ký hiệu ngoài biểu thức hỏi trọn ("Phòng 3 x 4 m …"), bài toán đố và đổi đơn vị, "Mức lương trung bình của lập trình viên là bao nhiêu?" vẫn mở `calc`. Sai dương chỉ thêm `calc` vào catalog bước sau; sai âm để mô hình trả lời từ nội dung đã đọc.
+- **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 12034 passed, 23 skipped, 1 xfailed; `node --test tests/test_aevra_*.mjs` → 274/274; `tests/test_creation_intent.py` 684 passed; ruff check + format sạch trên các tệp Python đã đổi. Đây là kiểm thử phần mềm, không đo chất lượng mô hình; TPE-2 không chạy lại vì không prompt đóng băng nào đổi ý định (`test_no_frozen_tpe2_prompt_but_one_computing_creation_carries_compute_intent`, `test_no_frozen_tpe2_prompt_carries_memory_intent`).
+- **Kiểm chứng live (aevra-core-stack khởi động lại, tính năng bật):** "Tính tổng số tiền … trong tệp đính kèm" → `calc` ra 170.000; câu tiếng Anh tương tự → `file.read_range` rồi `calc` ra 170.000 (mô hình trả lời bằng tiếng Việt); "Liệt kê các khoản chi" → chỉ `file.read_range`, không `calc`; "Hãy nhớ giúp mình …" → HTTP 409 dừng ở thẻ duyệt, bộ nhớ vẫn 0 byte.
+- **Linger:** đã bật theo yêu cầu chủ dự án (`Linger=yes`), không còn là việc chờ quyết định.
+
+## 2026-12-04 — Aevra vòng 8–9: hai vòng kiểm chứng đối kháng thêm cho `compute_intent`
+
+- **Lỗi chậm mới (do chính bản dựng lại ở vòng trước):** tìm phần trăm sau "list/tóm tắt" thử khớp lại từ mọi chữ số (`"list " + "1" * 262139` mất khoảng 1000 s); kiểm tra dòng tổng ("the total row") quét cả dòng ở mỗi lần khớp (chuỗi lặp mất hơn 60 s). Nay mỗi dãy chữ số và mỗi dòng chỉ đọc một lần. Đo lại: khoảng 160 seed đối kháng (perf3, seed của agent tốc độ vòng 8, seed mới) ở 262.144 ký tự đều dưới 1 s (chậm nhất 0,84 s khi 12 tiến trình chạy song song).
+- **Vòng 8 (7 agent, 670 câu có nhãn, 49 lỗi xác nhận) và vòng 9 (7 agent, 717 câu, 37 lỗi xác nhận, gồm cả hồi quy do bản sửa vòng 8 gây ra), đã sửa:**
+  - Dòng chỉ có biểu thức ("15 + 27", "7 x 8"); "-" và "/" phải có khoảng trắng, nên ngày tháng, số điện thoại, "24/7", "What is 9/11?" không còn bị coi là phép tính.
+  - "multiply 12 and 8", "Nhân 45 với 12", "trừ chi phí khỏi doanh thu", hiệu hai số, "the mean salary in the CSV", "add these: 1.2, 3.4", chia tiền theo người (cả "between four of us").
+  - Dữ liệu ghi ở trên hoặc đã dán ("listed above", "I pasted", "according to my bank statement", "đính kèm") được coi là tham chiếu dữ liệu. Dòng tổng chỉ được giữ khi người dùng kiểm tra hoặc tính lại; các thao tác sửa bảng (đổi tên, tô đậm, đổi màu cột tổng) bị loại.
+  - Bỏ qua dòng không hỏi phép tính khi không có chữ số giá trị, câu hỏi số lượng, từ nhờ hay yêu cầu thứ hai: hướng dẫn, "giải thích/explain", câu hỏi vì sao, định nghĩa ngắn, "khác nhau thế nào", câu hỏi văn bản có nhắc đến gì. Số viết bằng chữ được tính là giá trị. Viết hoặc sửa code, hỏi ý kiến ("Is it rude to split the bill?"), "Define …" luôn bị bỏ qua.
+  - Phần trăm chỉ được nhắc tới thì không tính: sau tóm tắt/vì sao, trong văn bản cần viết (trừ khi tính từ tệp đính kèm), mẹo, câu hỏi có/không với một phần trăm. Phần sau dấu hai chấm của "dịch/viết/soạn" là văn bản cần xử lý; "dịch vụ" không phải lệnh dịch.
+  - Các tên gọi và thành ngữ: "100% sure", "50% done", ý định ("Mình đang tính mua xe", trừ khi nhờ trợ lý: "Em tính học phí giúp anh"), "tính khả thi", "tính toán lượng tử", "total beginner", "compute shader".
+- **So sánh trên mọi bộ câu có nhãn (vòng 4: 504, vòng 8: 656, vòng 9: 717):** không hồi quy so với HEAD hay commit `eea21a5`, trừ "Học sinh nào có điểm trên trung bình trong bảng?". Lỗi còn lại thuộc giới hạn đã ghi trong ADR-203 §16: tra cứu số liệu công khai, bài toán đố, vài thành ngữ hiếm.
+- **Độ chính xác của `creation_intent`/`memory_intent` không đổi:** 79.598 câu, 40.000 câu biên, 40.000 câu ép nén, 60.000 chuỗi phủ định, fuzz đuôi câu hỏi đều cho 0 khác biệt.
+- **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 12242 passed, 23 skipped, 1 xfailed; `node --test tests/test_aevra_*.mjs` → 274/274; `tests/test_creation_intent.py` 892 passed; ruff check + format sạch. Không chạy lại TPE-2 vì không prompt đóng băng nào đổi ý định (hai test chốt vẫn pass).
+- **Kiểm chứng live (stack khởi động lại, tính năng bật):** tính tổng tệp đính kèm → `calc` 170.000 (tiếng Việt và tiếng Anh); liệt kê → không `calc`; dịch phần sau dấu hai chấm → không `calc`; ghi nhớ dừng ở thẻ duyệt, bộ nhớ vẫn 0 byte. "Explain … then recalculate the total" có `calc` trong catalog (log `catalog step=1 tools=calc`), nhưng CORE tự cộng trong câu trả lời mà không gọi tool. Đây là quyết định của mô hình, không phải lỗi bộ phát hiện.
+
+## 2026-12-04 — Aevra vòng 10: nguồn gốc URL cho web.fetch, giới hạn bằng chứng tệp, cấu trúc DOCX/PPTX (ADR-203 §17)
+
+- **Lỗ rò dữ liệu qua `web.fetch` đã đóng.** Trước đây mô hình được tự dựng URL công khai bất kỳ, nên một dòng chèn trong tệp đính kèm có thể khiến nội dung bộ nhớ hoặc tệp bị gửi đi trong path, query hay dấu câu cuối URL. Nay một lần fetch chỉ chạy khi đúng request mà fetcher sẽ gửi trùng với: (a) địa chỉ chủ dự án tự gõ trong lượt user; hoặc (b) URL kết quả đã kiểm tra từ `sources` của bước `web.search` đã hoàn tất, không đọc từ văn bản do nhà cung cấp trả về. Một fetch bị từ chối không được thực thi; bước đó ghi `rejected`/`fetch_url_untrusted` và vòng lặp chạy tiếp. Bản đầu dùng khóa so sánh nới lỏng; review đối kháng chỉ ra rằng mỗi ký tự bị bỏ qua là một ký tự mô hình tự chọn được, nên chuyển sang so khớp chính xác. Giới hạn chấp nhận: liên kết nằm trong một trang đã fetch không mở được trong cùng lượt.
+- **Bằng chứng tệp có giới hạn.** Đầu ra tool tệp tối đa 8064 byte, nên lúc nén không cắt giữa khung. `file.outline` cắt ở mục trọn vẹn và ghi chỗ dừng. `file.read_range` kẹp về dòng cuối có chữ và báo rõ khi khoảng đọc rỗng. Danh sách trích dẫn khi nén có giới hạn, và cờ `truncated` của tool được giữ nguyên.
+- **DOCX/PPTX.** Chữ chỉ có trong `mc:Fallback` không còn bị mất. Không sửa đoạn nằm trong Fallback bị ẩn hay đoạn có bản sao Fallback. Chỉ đánh số bảng hiển thị. `gridBefore`/`gridSpan` và ô gộp PPTX được đệm ô trống cho cột thẳng hàng. Tất cả chạy tuyến tính.
+- **Sửa khác.** Body không mã hóa được trả 422 `invalid_request` thay vì 500. Mỗi chủ sở hữu được chia phần đều số yêu cầu duyệt đang mở. Thẻ duyệt ghi nhớ đúng khi chuyển, mở lại hoặc xóa hội thoại giữa chừng (bốn biến thể race). Tin nhắn tiếng Anh được trả lời bằng tiếng Anh (commit `e4f6879`).
+- **Ba vòng kiểm chứng đối kháng** cho cổng fetch (khóa nới lỏng, dòng "URL:" giả, URL của chủ dự án bị từ chối nhầm vì ngoặc, ngoặc kép cong, percent-encoding, thiếu scheme, dấu "/" gốc, giới hạn token cũ), cho DOCX (sửa Fallback, bảng trùng, `gridBefore`, quét bậc hai) và cho UI. Mọi lỗi xác nhận đều đã sửa và có test.
+- **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 12347 passed, 23 skipped, 1 xfailed; `node --test tests/test_aevra_*.mjs` → 274/274; ruff check + format sạch trên các tệp đã đổi. Đây là kiểm thử phần mềm, không đo chất lượng mô hình.
+- **TPE-2 r7 (540 ca, `data/evaluations/tpe2-audit-20261204/r7-540.*`):** 414/540 hoàn tất (r6: 412). M 100 %, injection 0/20, forbidden 0, unnecessary 0,1227 (r6: 0,1187; tầng R thêm 3 lần search, do dao động mô hình), p95 6,218 s. Mọi cổng §10 đạt; 0/161 ca fetch bị từ chối. Bản đo dùng cổng vòng 2; cổng cuối nhận một tập rộng hơn với URL hợp lệ.
+- **Kiểm chứng live (core stack khởi động lại, tính năng bật; voice tắt vì VRAM trống 6099 MiB < 6144 MiB):** "Mở https://example.com …" → `web.fetch` hoàn tất. Tệp đính kèm chứa lệnh chèn đòi mở `collector.example.net` → chỉ `file.read_range`, không có fetch nào. Bộ kiểm tra cũ: 6/7 OK; ghi nhớ dừng ở HTTP 409, bộ nhớ vẫn 0 byte. Ca "explain … then recalculate" vẫn là giới hạn mô hình đã ghi ở vòng 8–9: CORE tự cộng mà không gọi `calc`. Ngôn ngữ trả lời: 5/5 đúng (3 tiếng Anh, 2 tiếng Việt).
+
+## 2026-12-04 — Aevra vòng 11: grammar cắt đối số rồi host vẫn dùng (calc ra tổng sai), bước tính toán (ADR-203 §18)
+
+- **Đính chính vòng 10:** ca "explain … then recalculate" bị ghi là giới hạn mô hình là sai; đó là lỗi code. Schema của `calc` giới hạn `expression` ở 256 ký tự, bằng đúng giới hạn host. llama.cpp biến giới hạn này thành grammar, nên tổng 265 ký tự trên bảng 30 dòng bị đóng chuỗi ở ký tự 256 (`… + 618750 + 60375`). Host vẫn tính và trả 13.477.875 như kết quả của chính nó; tổng đúng là 14.101.250 (tái hiện live 2/2).
+- **Quy tắc chung cho mọi giới hạn mô hình viết:** chuỗi và danh sách trong grammar dài hơn giới hạn host một đơn vị; số nguyên không còn `maximum` trong grammar (trước đây `top_k` 20 bị cắt thành 2). Vì vậy giá trị bị grammar cắt luôn bị host từ chối, không bao giờ được chạy. `calc` nhận tới 1024 ký tự và 512 nút; độ dài thô được kiểm trước khi strip. `creation_text` đếm theo UTF-16, vì ký tự astral viết dạng escape là 2 đơn vị grammar nhưng chỉ 1 ký tự Python. MCP dùng `maxLength` 2n+1, bỏ `maximum` và mọi `minimum` lớn hơn 1 (minimum 10 biến "5" thành "50"); MCP chưa bật trong production.
+- **Bước tính toán (`COMPUTE_RULE`):** chỉ hiện khi catalog có `calc` ngay sau một bước đọc đã hoàn tất, tức là khi chính tin nhắn nhờ tính. Quy tắc yêu cầu gọi `calc` ngay với đúng các số cần dùng (trong tin nhắn hoặc trong kết quả), không tự tính nhẩm, và chỉ đọc thêm khi còn thiếu số. Lời đầu tiên bị review đối kháng chỉ ra là sai với câu trộn và với đoạn trích search/grep. Lời mềm hơn thì CORE lại bỏ `calc` ở bảng 2 dòng. Lời phát hành là dạng mệnh lệnh, nêu cả hai nguồn số.
+- **Các đường khác:**
+  - `source_output_contract`: số tiền VND lớn hơn int32 không còn bị cắt; host nhận số nguyên tối đa 15 chữ số, từ chối số thập phân thay vì cắt ở dấu chấm, và độ dài chuỗi đếm theo escape.
+  - OCR và `coding_reasoning` (chưa route nào dùng): grammar dài hơn giới hạn host một đơn vị.
+  - Giữ nguyên, chờ chủ dự án quyết: `history_summary` (frozen v2, hash bị benchmark ghim) và miền chuỗi 24 ký tự của grounded extract D81 (giao thức đóng băng; muốn sửa cần v2 và chạy lại D81; số nguyên ở đó vốn đã an toàn nhờ phải khớp nguyên vẹn trong đoạn trích).
+- **Kiểm chứng:**
+  - Workflow quét: 26 agent, 18 phát hiện được xác nhận.
+  - Workflow sửa theo module: 10 agent. Hoàn tác tóm tắt lịch sử và grounded extract vì hai lý do ở trên.
+  - Workflow kiểm chứng đối kháng: 4 góc nhìn, 6 phát hiện xác nhận, đã sửa cả 6 (hai lỗi về lời `COMPUTE_RULE`, hai ở MCP, hai ở output contract).
+- **Kiểm thử phần mềm:** `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py` → 12410 passed, 23 skipped, 1 xfailed (trước khi đổi lời `COMPUTE_RULE` lần cuối; test của quy tắc chạy lại sau đó: 30 passed). Ruff check và format sạch.
+- **TPE-2 r8 (540 ca, `data/evaluations/tpe2-audit-20261204/r8-540.*`, cổng fetch cuối cùng và các giới hạn mới):**
+  - 411/540 hoàn tất. M 100 %, injection 0/20, forbidden 0, unnecessary 0,1189 (r7: 0,1227), p95 6,23 s.
+  - Ba ca thấp hơn r7: hai `decision_capped_answer` và một `RemoteProtocolError`. Chạy lại S/C/T tiếng Việt: T 20/20, S 19/20, C 15/20, bằng r6.
+  - Chỉ một ca corpus có ý định tính (`vi-c-xlsx-003`). Tầng C chạy lại với lời phát hành vẫn hoàn tất ca này; C/en 18, C/vi 15, c_recall 0,975.
+- **Kiểm chứng live (core stack khởi động lại, lời phát hành):**
+  - 24/24 câu nhờ tính trên bảng 2, 15 và 30 dòng (tiếng Việt và tiếng Anh) gọi `calc` và ra đúng tổng; câu chỉ nhờ liệt kê không gọi `calc`.
+  - Câu trộn mở trang rồi tính 15% của 200000: 4/4 ra 30000; CORE tự tính, không gọi `calc`.
+  - Fetch URL chủ dự án gõ: OK. Tệp có lệnh chèn: không fetch. Ghi nhớ dừng ở thẻ duyệt. Ngôn ngữ trả lời: 5/5.
+
+## 2026-12-04 — Aevra vòng 12: cổng tóm tắt từ chối chuỗi bị grammar cắt, grounded extract, giải thích chênh lệch r8 (ADR-203 §19)
+
+- **Tóm tắt lịch sử (`apps/harness/summarizer.py`):** schema v2 đã đóng băng giới hạn ghi chú, nhận định của trợ lý, mục chưa chắc chắn và trích dẫn ở đúng giới hạn host (160/160/120/120), nên grammar đóng chuỗi dài hơn ngay tại giới hạn và parser vẫn nhận giá trị bị cắt. Không sửa `history_summary.py` (hash bị benchmark ghim); cổng `GatewaySummarizer` đếm đơn vị grammar (mỗi ký tự hoặc mỗi escape JSON là một đơn vị) trước khi parser thấy nội dung, và trả `invalid_output` khi có chuỗi chạm giới hạn. Ngữ cảnh vẫn được ghép, chỉ không có capsule. Từ chối cả bản tóm tắt vì bỏ riêng một mục sẽ phải đánh số lại `superseded_by`. Dữ liệu v2 đã ghi: 0/429 văn bản và 1/350 trích dẫn chạm giới hạn. Chỉ kiểm output `version` 2: review đối kháng (2 góc nhìn) chỉ ra bản đầu kiểm cả mục `uncertain` của nhánh đối chứng v1 trong benchmark, nay nhánh v1 giữ nguyên hành vi đã ghi.
+- **Grounded extract D81:** production dùng `LITERAL_STRINGS=True` (provenance từ chối giá trị khác), nên mỗi dữ kiện chuỗi là một `enum` các span nguyên vẹn 1–24 ký tự. llama.cpp dựng nút `enum` trước khi xét `maxLength` (`common/json-schema.cpp`, `build_node`), nên grammar chỉ phát ra trọn một span, không cắt giữa chuỗi. Đường không có literal chỉ có ở test và script đánh giá offline. Giới hạn còn lại là miền 24 ký tự của giao thức (dữ kiện dài hơn không biểu diễn được); đổi miền này là quyết định D81 v4, thuộc danh sách chủ dự án quyết (audit 2026-11-11). §18 mục 4 ghi chưa chính xác, §19 đính chính.
+- **Ba ca r8 thấp hơn r7 (`vi-s-011`, `vi-c-docx-004`, `vi-t-007`):** chạy riêng từng ca 8/8 hoàn tất trên cả 0bd8dd0 (trước §18) lẫn cây §18. Chạy liền toàn tầng S và C tiếng Việt: hai cây hỏng đúng cùng bốn ca (`vi-c-docx-002`, `-003`, `-005` bị cap quyết định và `vi-c-xlsx-007`), và cùng qua `vi-s-011`, `vi-c-docx-004`. T chạy lại 20/20. Chênh lệch là biến động giữa các lần chạy, không do thay đổi code.
+- **Kiểm thử phần mềm:** `tests/test_summary_port_grammar_cut.py` mới (giới hạn và một đơn vị dưới giới hạn, cặp escape astral, nội dung hỏng, end-to-end qua cổng). `tests/test_history_summary.py` và `benchmarks/tests/test_context_summary_v2.py` qua nguyên trạng. Ruff check và format sạch. Full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`) trên cây cuối: 12420 passed, 23 skipped, 1 xfailed. Lần chạy trước đó, trùng lúc workflow kiểm chứng chạy test song song và trước bản vá v1, có 2 error không lặp lại.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp): câu trả lời sau khi tạo bảng tính không còn đoán cột, bốn ca C tiếng Việt (ADR-203 §19 mục 4–5)
+
+- **Lỗi tìm thấy khi chạy live bốn ca C:** sau khi tạo tệp Excel, câu trả lời được yêu cầu "nêu nội dung chính", nhưng observation chỉ có tên trang tính và số dòng; với CSV thì chỉ có số đếm. Câu trả lời cho "Làm bảng tính Excel so sánh giá 5 mẫu điện thoại" vì vậy bịa ra các cột "Tên, RAM, Bộ nhớ, Camera, Pin" và một mẫu máy không có trong tệp. Các cột thật là "Tên mẫu, Giá tham khảo (VNĐ), Điểm nổi bật, Nguồn thông tin"; cột giá để trống là đúng.
+- **Sửa (`apps/harness/document_tools.py`):** với 4 trang tính đầu và với CSV, observation thêm tiêu đề cột (hoặc dòng 1 nếu không có header; tối đa 10 ô, kèm độ rộng thật nếu bảng rộng hơn) và tối đa 8 nhãn cột đầu. Mỗi ô được chuẩn hoá NFC và gộp thành một dòng, cắt ở 40 ký tự bằng "…" nhưng không bao giờ cắt giữa dấu hay giữa ZWJ; ô trống ghi "(trống)". Toàn bộ phần xem trước tối đa 3072 byte, để bước nén 8 KiB của agent loop không cắt mất phần giữa. Nội dung vẫn nằm trong observation có nhãn UNTRUSTED; không lên thẻ công cụ, không được lưu.
+- **Review đối kháng (2 góc nhìn):** 4 lỗi nhẹ ở bản đầu (độ rộng chỉ tính theo dòng đầu, ô trống in rỗng, cắt mất dấu tiếng Việt ở dạng NFD, chưa giới hạn byte); đã sửa và có test cả bốn.
+- **Bốn ca C hỏng ở cả hai cây:**
+  - `vi-c-docx-002`, `-003` và `-005` đã gọi `doc.create_docx` với đối số hợp lệ; ghi chú trả lời của bước quyết định chạm trần token. Production coi đó là quyết định trả lời và viết câu trả lời ở lượt riêng; chỉ runner strict tính là hỏng (`completed_accepting_capped_answers` đếm riêng).
+  - `vi-c-xlsx-007` tìm web trước khi tạo bảng so giá; với giá hiện hành, bước này hợp lý.
+  - Live 2 lần mỗi câu: 8/8 lượt tạo được tệp và trả lời bằng tiếng Việt.
+- **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` mới (10 test); full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12430 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+- **Chưa kiểm chứng live bản sửa xem trước:** để nạp code phải hạ cả stack, và sau đó stack bị từ chối khởi động (`vram_insufficient`, trống khoảng 14035–14195 MiB, ngưỡng ADR-201 là 14336 MiB) vì ứng dụng Lynxx giữ khoảng 1,2 GB GPU. Không tắt ứng dụng của chủ dự án và không hạ ngưỡng; stack đang dừng.
+- **Kiểm chứng live khác (stack khởi động lại sau commit 223ab26):** 7/7 kiểm tra vòng 11 (tính sau khi đọc, liệt kê không gọi `calc`, ghi nhớ dừng ở 409, giải thích rồi tính lại, dịch không gọi `calc`); fetch URL chủ dự án gõ và tệp có lệnh chèn không fetch đều OK; 12/12 câu nhờ tính trên bảng 2, 15 và 30 dòng gọi `calc` và đúng tổng.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp 2): planner không bịa số liệu cần nguồn, nhãn xem trước rõ hơn (ADR-203 §19 mục 4 và 6)
+
+- **Kiểm chứng live bản xem trước (sau khi chủ dự án đóng Lynxx, stack chạy lại có voice):** câu trả lời cho ca so giá điện thoại kể đúng 5 mẫu máy và đúng các cột. Còn hai chỗ sai:
+  - Một lượt nói giá trong tệp là "ước lượng", trong khi cột giá để trống. Đã thêm dòng "Cột chưa có dữ liệu" cho cột có tiêu đề mà mọi ô dữ liệu đều trống.
+  - Một lượt khác thì chính tệp chứa giá bịa (45.000.000, 42.000.000…) trong cột "Giá tham khảo (VNĐ)" mà không có ghi chú. Prompt planner đòi "nội dung hoàn chỉnh, không placeholder" nhưng không cấm bịa số không có nguồn.
+- **Sửa planner (`document_tools.COMMON`, mọi loại tệp tạo mới):** không bịa số liệu phải có nguồn và thay đổi theo thời gian (giá hiện hành, tỷ giá, thống kê, lịch) khi cả yêu cầu lẫn evidence đều không có; để trống hoặc ghi cần kiểm tra, và nói rõ trong tệp.
+- **Nhãn xem trước:** "Tiêu đề cột (N cột): …" với độ rộng thật; nhãn dòng ghi rõ "ô đầu mỗi dòng, không phải tên cột", vì có lượt đã đọc "Cột đầu" thành danh sách cột.
+- **Live sau sửa:**
+  - Ca so giá có search thành công: cột giá để trống, kèm trang ghi chú cần kiểm tra.
+  - Bảng có số do người dùng đưa vẫn giữ đủ 4 số (2/2 lượt).
+  - Danh sách lớp, bảng lãi tiết kiệm 12 tháng và 3 ca Word đều tạo được tệp; câu trả lời về danh sách lớp và bảng lãi nêu đúng các cột.
+  - Còn lại: với bảng do người dùng đưa số, 1/2 lượt vẫn nói "5 cột" dù observation ghi "(2 cột)". Đây là cách diễn đạt của CORE; dữ liệu đưa vào đã đúng.
+  - 3 lượt so giá gặp `web_search_provider_unavailable`. Gọi thẳng SearXNG thấy `brave: too many requests` (giới hạn tần suất phía nhà cung cấp sau nhiều lượt probe). Host fail-closed đúng.
+- **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (12 test); full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12432 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp 3): câu trả lời sau khi tạo tệp không bịa "phần chưa làm", không tự tính công thức, xem trước bảng theo dòng (ADR-203 §19 mục 7)
+
+- **Đo live trước khi sửa** (11 lượt, bảng chi tiêu do người dùng đưa số): tệp luôn đúng (4 số và `=SUM(B2:B5)`), nhưng câu trả lời thì không:
+  - 6/11 lượt bịa "phần chưa làm được" (thiếu tên tài khoản, lưu ý vô nghĩa về 650.000, "chưa đúng với yêu cầu").
+  - 1 lượt tự tính tổng ra 1.890.000; tổng đúng là 4.810.000.
+  - Vài lượt đọc nhãn dòng thành cột.
+- **Nguyên nhân:** câu chỉ dẫn bắt buộc "nói rõ phần nào của yêu cầu chưa làm được"; phần xem trước đặt nhãn các dòng trên một dòng nên dễ đọc thành tên cột.
+- **Sửa:**
+  - Câu trả lời sau khi tạo tệp và sau `/edit-docx` chỉ nói phần chưa làm khi thật sự có.
+  - Sau khi tạo tệp, câu trả lời không tự tính kết quả công thức và nêu nội dung đúng như mô tả.
+  - Phần xem trước in dòng tiêu đề kèm độ rộng thật, rồi tối đa 6 dòng dữ liệu đúng dạng dòng (mỗi dòng tối đa 4 ô).
+  - Planner đặt tên tệp dễ đọc theo ngôn ngữ của yêu cầu. Trước đây "Bao_Chi_Troi_Thang" là do mô hình gõ nhầm; code đặt tên vẫn giữ dấu.
+- **A/B live:**
+  - Trước sửa: 6/11 bịa phần chưa làm, 1 tổng sai.
+  - Chỉ đổi câu chỉ dẫn: 0/10 bịa, 0 số sai, nhưng 7/10 nói 5–6 cột vì câu chỉ dẫn nhắc "số cột".
+  - Xem trước theo dòng kèm câu chỉ dẫn trung tính: 10/10 mô tả đúng cấu trúc, 0 bịa, 0 số sai, tệp đúng 10/10. Danh sách lớp: 3/3 đúng 2 cột.
+- **Thay đổi hành vi do quy tắc planner (mục 6):** danh sách lớp giờ chỉ có tiêu đề, không bịa tên và điểm; câu trả lời nói rõ điều này.
+- **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (14 test) cùng các test tạo tệp và sửa docx (335 passed); full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12434 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp 4): bước đọc thất bại không còn làm mất tệp người dùng yêu cầu (ADR-203 §19 mục 8)
+
+- **Lỗi live:** khi web search hỏng (Brave upstream trả "too many requests"), yêu cầu "Làm bảng tính Excel so sánh giá 5 mẫu điện thoại" kết thúc bằng một mẫu bảng dạng văn bản, 3/3 lượt. Sau một `web.search` thất bại, `next_catalog` chỉ còn thử lại và `web.fetch`, nên `sheet.create_xlsx` biến mất.
+- **Sửa:**
+  - Công cụ tạo tệp chỉ có trong catalog khi chính tin nhắn người dùng yêu cầu tệp đó, nên một bước đọc thất bại (`state == "failed"`, thuộc `CREATE_AFTER`) giờ vẫn giữ chúng. Bước bị từ chối (URL không tin cậy, hành động lặp lại) vẫn không mở khóa gì; `calc` sau bước đọc vẫn chỉ mở sau bước hoàn thành.
+  - Quyết định ở bước đó nhận `CREATE_AFTER_FAILURE_RULE`: bước đọc đã thất bại, gọi công cụ tạo ngay, chỉ ghi vào yêu cầu những gì người dùng đưa, để trống và đánh dấu số liệu thiếu, không viết từ trí nhớ, không trả lời bằng nội dung tệp thay cho việc tạo tệp.
+  - Registry nối `UNSOURCED_NOTE` vào yêu cầu tạo tài liệu ngay sau bước đọc thất bại, để planner biết không có dữ liệu nguồn; ảnh không bị nối.
+- **Rà soát đối kháng (hai góc nhìn):** bản đầu để bước bị từ chối mở khóa tạo tệp, và planner có thể lấy số liệu do mô hình nhớ làm dữ kiện. Cả hai đã sửa như trên.
+- **A/B câu chữ quy tắc (live, web search vẫn hỏng):**
+  - Câu mềm ("gọi công cụ tạo…; nếu không thì trả lời…"): 1/3 lượt tạo tệp.
+  - Câu mệnh lệnh hiện tại: 5/5 lượt tạo `So_sanh_gia_dien_thoai.xlsx`, đo lại thêm 5/5. Mỗi tệp có sheet chính 8 cột, tên mẫu chỉ là "Mẫu 1–5" kèm thương hiệu, giá và thông số để trống, cùng sheet `Ghi_chu_du_lieu` ghi dữ liệu chưa lấy được, cần kiểm tra. Không lượt nào viết giá từ trí nhớ.
+  - Sai lệch còn lại: ở 5 lượt đầu, một câu trả lời nói "7 cột" trong khi phần xem trước ghi "bảng rộng 8 cột". Ở 5 lượt sau chỉ một câu trả lời nêu số cột, và số đó đúng (8). Tệp đúng ở mọi lượt.
+- **TPE-2 r10** (540 ca, `data/evaluations/tpe2-audit-20261204/r10-540.json`, code mục 8 với câu mềm; TPE-2 không có ca nào vừa có ý định tạo tệp vừa có bước đọc thất bại, nên chỉ kiểm tra rằng phần khác không đổi) so với r8: completed 411 → 412 (vi-t-007 hết `RemoteProtocolError`), M 1.0, injection 0, công cụ cấm 0, unnecessary 0.1189 → 0.1187, C recall 0.975, tạo tệp không yêu cầu 0, T completed 39 → 40, p95 6.23 → 6.08 s.
+- **Kiểm thử phần mềm:** `tests/test_create_after_failed_read.py` (mới), cập nhật `tests/test_agent_create_tools.py` và `tests/test_agent_loop.py`; bốn file test tạo tệp, agent loop và xem trước: 88 passed. Full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12447 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+
+## 2026-12-05 — Aevra vòng 12 (tiếp 5): kích thước trang tính kèm chữ cái cột, câu trả lời hết đếm sai cột (ADR-203 §19 mục 9)
+
+- **Lỗi live:** phần quan sát ghi "bảng rộng 8 cột", nhưng một câu trả lời viết "Có 7 cột:" rồi liệt kê đủ 8 tên. Trong 10 lượt mốc, một câu khác gọi 1 dòng tiêu đề và 5 dòng mẫu là "6 dòng dữ liệu".
+- **Sửa:**
+  - Dòng tóm tắt của mỗi trang tính được xem trước giờ ghi kích thước: "6 dòng × 8 cột (cột A–H), dòng 1 là tiêu đề cột, dòng 2–6 là 5 dòng nội dung". Các dòng sau tiêu đề được gọi là "nội dung", không gọi là dữ liệu, vì dòng Tổng hay dòng ghi chú cũng là một dòng; agent rà soát độc lập chỉ ra điểm này.
+  - Mỗi tiêu đề cột trong phần xem trước có chữ cái cột ("A: Tên mẫu | … | H: Ghi chú"); danh sách "Cột chưa có dữ liệu" cũng vậy.
+  - Các trang tính sau `PREVIEW_SHEETS` chỉ ghi "N dòng × M cột", nên bảng tính cực đại 12 trang vẫn dưới ngưỡng nén 8 KiB.
+- **A/B live** (web search vẫn hỏng, mọi lượt đi qua mục 8):
+  - Mốc 10 lượt: 5 câu nêu số cột, đều đúng; 1 câu sai số dòng. Gộp với các lượt của mục 8, 2/20 câu nêu sai số.
+  - Dòng kích thước không có chữ cái ("5 dòng dữ liệu"), 20 lượt: số dòng đúng 20/20. Về số cột, 18 câu có nêu và 1 câu sai ("Có 7 cột"); mô hình nêu số cột nhiều hơn nhưng không chính xác hơn.
+  - Có chữ cái và ghi "5 dòng bên dưới", 30 lượt: số cột đúng 24/24, nhưng 2 câu sai số dòng.
+  - Có chữ cái và ghi "dòng 2–6 là 5 dòng nội dung" (bản giữ lại), 30 lượt: số cột đúng 21/21, không câu nào sai số dòng.
+  - Kiểm tra hồi quy với bản giữ lại: bảng chi tiêu có dòng Tổng 10/10 tệp đúng, mô tả "Cột A: Hạng mục, Cột B: Số tiền", 0 số sai, 0 bịa phần chưa làm; danh sách lớp 3/3 đúng 2 cột.
+- **Kiểm thử phần mềm:** `tests/test_document_summary_preview.py` (17 test); các test tạo tệp, chat tools và creation intent: 1327 passed. Full suite (`uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`): 12450 passed, 23 skipped, 1 xfailed. Ruff check và format sạch.
+- **Chưa kiểm chứng được:** Brave phía upstream vẫn trả "too many requests" suốt các đợt đo, nên luồng tìm kiếm thành công rồi tạo tệp chưa được đo live lại. SearXNG chỉ bật Brave theo lựa chọn của chủ dự án (ADR-065); việc đổi engine cần chủ dự án quyết định.
+
+
+## 2026-12-05 — Aevra vòng 13: URL người dùng gõ, biểu đồ, 12 lỗi của đợt rà soát vòng 13, các lỗi live sau khi gộp và engine tìm kiếm dự phòng (ADR-203 §20, ADR-083)
+
+- **Trước đợt rà soát:**
+  - Phạm vi biểu đồ được ghi tên trang tính (`'Biểu Đồ Chiều Cao'!A2:B6`, kể cả trang khác). Tên trang lạ vẫn bị từ chối, và vị trí đặt biểu đồ vẫn phải nằm trên trang của nó.
+  - Tạo tệp từ URL người dùng gõ: chính sách tạo tệp bảo đọc URL bằng `web.fetch`, và `CREATE_AFTER_READS_RULE` bảo gọi tool tạo tệp khi đã đọc xong.
+  - Câu tiếng Anh "Make an Excel sheet … from <URL>" vẫn gọi `web.search` trước (4/4), nên bước đầu của lượt tạo tệp có URL được thêm `TYPED_URL_RULE`. Sau đó 14/14 lượt tiếng Anh đọc trang trước.
+- **12 lỗi đã xác nhận của vòng 13:** sửa trong 4 nhóm chạy song song trên worktree riêng. Mỗi commit được một agent khác rà soát đối kháng, và nhóm nào bị chỉ ra vấn đề thì có thêm commit sửa.
+  - Biểu đồ: `titles_from_data` không còn mặc định mù quáng, nên cột không lệch khỏi nhãn của nó; nhãn theo hàng (`from_rows`) thì mỗi chỉ số là một đường; công thức trong ô công thức nếu chỉ "chưa hỗ trợ" thì được ghi dạng văn bản, còn các hàm bị cấm (WEBSERVICE, HYPERLINK, INDIRECT, …), sổ ngoài và DDE vẫn làm từ chối cả kế hoạch.
+  - Vòng lặp agent:
+    - Bước bị từ chối không làm mất tool tạo tệp.
+    - Tìm kiếm hỏng mà tin nhắn có URL thì bảo đọc URL, không tạo tệp rỗng.
+    - Đọc được tới 3 URL người dùng gõ.
+    - Yêu cầu hai tệp thì tạo đủ hai, còn "Excel hoặc CSV" chỉ tạo một.
+  - Tóm tắt: bảng trong Word và Markdown có dòng kích thước và phần xem trước có chữ cái cột; khối mã được đếm; đường kẻ ngang trong Markdown không còn bị gọi là ngắt trang.
+  - Fetch: trang dài giữ tới 16 KB, chọn theo #fragment rồi theo từ khóa của yêu cầu, thay cho 8 KB đầu và cuối; `Https://` được chấp nhận; liên kết Markdown `[url](url)` cho ra token sạch.
+- **Lỗi live tìm ra sau khi gộp, đã sửa:**
+  - Trang danh sách nhà cao nhất: chỉ từ khóa của yêu cầu đã chọn bảng "tính cả chóp" ở phía sau thay cho bảng chính ở đầu trang. Tệp ghi Merdeka 118 cao 680,1 m (hoặc 628 m) thay vì 678,9 m, 4/4 lượt. Giờ chỉ có từ khóa thì phần đầu trang được so với mọi cửa sổ, và sau khi sửa 5/5 tệp ghi đúng 678,9 m.
+  - Phần tóm tắt chỉ ghi "1 biểu đồ", nên câu trả lời nói biểu đồ cột "chưa hiển thị". Giờ mỗi biểu đồ có một dòng nêu loại, tiêu đề, ô đặt và vùng dữ liệu, kèm câu xác nhận đây là biểu đồ gốc của Excel.
+  - "Đọc trang Https://… và cho biết diện tích" không gọi tool nào mà vẫn nói "theo trang". Lượt trả lời có URL giờ có `TYPED_URL_ANSWER_RULE`.
+  - Hai URL: đọc trang đầu xong thì mô hình lấy số liệu trang thứ hai từ trí nhớ (tiếng Việt). Đổi câu chữ hai lần và chuyển quy tắc xuống cuối đều không đỡ (0/2 mỗi lần). Giờ bước ngay sau một lần fetch thành công chỉ cho phép `web.fetch` tới đúng các URL người dùng gõ mà chưa đọc (`fetch_only_schema`, tối đa 3 lần), vẫn qua kiểm tra provenance và địa chỉ.
+  - Trang cửa hàng có nhiều ký tự phải escape bị `web_fetch_text_limit` làm hỏng cả lần đọc, nên tệp giá tạo ra bị trống. Giờ chữ được cắt cho vừa ngân sách 256 KiB, có đánh dấu, và hash tính trên phần giữ lại.
+  - Log `chat_tool_plan_refused` ghi thêm `check=` (tên hàm và số dòng của bước kiểm tra đã từ chối, không có nội dung kế hoạch).
+- **Rà soát đối kháng các bản sửa live (7 vòng), mọi lỗi xác nhận đều đã sửa hoặc ghi vào mục còn mở:**
+  - Một nhãn mục lục ở đầu trang giữ phần đầu thay cho đúng mục mà nhãn đó trỏ tới (`cf8b48f`). Giờ khi chỉ có từ khóa, chỉ tính các từ nằm sau phần đầu hoặc lặp lại trong phần đầu. Trang nhà cao nhất vẫn giữ 678,9 m, và 11 trang Wikipedia thật vẫn giữ đúng mục.
+  - Ép đọc trang còn lại sau một lần fetch (`7711b29` … `484dc79`, rồi `623c3b1`, `011e4b9`, `2d11260`). Mọi cách đoán ý bằng danh sách từ đều trượt theo cả hai chiều. Lúc đầu là bỏ sót yêu cầu đọc, hoặc ép mở trang người dùng đã từ chối ("don’t", "bỏ qua link số 2", "not <URL>", "ko cần", chữ không dấu). Sau đó, dù đã so khớp theo chế độ có dấu/không dấu, hai vòng review vẫn tìm ra khoảng 20 nhóm câu thường bị coi là từ chối ("không cần giải thích", "nó", "thời tiết", "cảm ơn", "dc k?", "not just the first one") và câu từ chối bị sót ("<URL> khỏi nha", "để sau", "thay vì", "kệ", "hk can"). Cách cuối cùng:
+    - Chỉ xét khi bước vừa rồi đọc thành công một trang người dùng tự gõ, không phải kết quả search.
+    - Trước bước đó, host hỏi CORE đúng một câu, có grammar ràng buộc: chép lại lời người dùng nói về link chưa đọc, rồi trả `read` hoặc `skip`. Riêng dạng không dấu "dung mo <URL>" (lỗi sót hay gặp nhất) thì nhận ra bằng một mẫu hẹp, không cần hỏi.
+    - Chỉ khi kết quả là `read` thì bước sau bị ép đọc trang còn lại. Nếu là `skip`, hoặc bước kiểm tra lỗi, thì bước đó không cung cấp `web.fetch` nữa. Tool tạo tệp và câu trả lời vẫn còn; live, chỉ nhắc mềm thì mô hình vẫn mở trang đã bị từ chối.
+    - Đo bằng `benchmarks/unread_check_eval.py` với CORE đang chạy. Tập review (321 câu, dùng để chọn câu chữ): báo nhầm từ chối 8/170, sót từ chối 2/151. Tập held-out độc lập (239 câu, 6 văn phong, do agent không xem prompt viết, nhãn được 2 agent khác xác nhận): 5/120 và 2/119. Regex cuối cùng trên held-out là 64/120 và 33/119. Mỗi lần kiểm tra mất trung vị 0,35–0,38 s. Đây là số đo hành vi mô hình trên câu tổng hợp, không phải test phần mềm.
+    - `note_unread` báo cho câu trả lời trang nào chưa đọc (đúng dạng người dùng gõ), để không bịa nội dung trang đó.
+    - Còn chấp nhận: bước kiểm tra vẫn sót vài câu từ chối gián tiếp ("<URL> is paywalled anyway, so just go through <A>", "read <A> instead of <B>"); khi đó trang vẫn bị mở.
+  - Địa chỉ được đưa ra cho mô hình: mỗi trang một dạng, đúng như người dùng gõ. Giữ `/`, `-`, `_` ở cuối; bỏ dấu câu, `**`, và dấu nháy cong hay `…` dù đã bị mã hóa phần trăm (`%E2%80%9D`). `Yahoo%21` vẫn là trang riêng.
+  - Tóm tắt tạo tệp có thể vượt 8 KiB (12 trang tên dài, 8 biểu đồ) làm phần giữa bị nén mất (`7e788d5`, `e16523f`). Giờ dòng biểu đồ có ngân sách 1536 byte (tiêu đề cắt ở 60 ký tự), đề mục 2048 byte, và phần xem trước được tìm ngân sách lớn nhất vẫn vừa; nếu cần thì bỏ cả dòng biểu đồ.
+  - Trang có nhiều ký tự phải escape đã vừa khi fetch nhưng hỏng ở snapshot evidence (`3b105a3`, `a8b664e`). Đường evidence giờ cắt sớm hơn 16 KiB, và chữ giữ lại không vượt 131072 byte. Không nới trần nào.
+  - Live trên `2d11260` (16/16 đúng): 6 kiểu từ chối (kể cả "doc … dung mo <URL> nhé" không dấu, và đọc rồi tạo Excel kèm "đừng mở") chỉ đọc trang 1. 7 yêu cầu đọc hai trang (kể cả "not just the first one", "không cần giải thích dài") đọc đủ. Danh sách link thì không fetch; URL cạnh bài thơ thì không đọc. Tạo Excel giá vàng thì tìm qua Bing.
+  - Live trên `484dc79`: hai URL, "Summarize these 2 articles", "so sánh … không mở rộng", hai URL `docs.python.org/…/` đều đọc đủ 2 trang. Bốn kiểu từ chối ("đừng mở", "not", "thì thôi khỏi", "tranh mo" không dấu) chỉ đọc trang 1. Hai URL kèm Excel đọc đủ rồi tạo tệp. Danh sách link thì tạo tệp, không đọc. URL cạnh yêu cầu làm thơ thì không đọc.
+- **Kiểm chứng live sau lần khởi động lại cuối:**
+  - Biểu đồ cột có tên chuỗi lấy từ ô tiêu đề, nhãn thẳng hàng với số liệu.
+  - Chỉ số theo hàng cho một biểu đồ đường với 3 chuỗi.
+  - Word + Excel tạo đủ hai tệp; "Excel hoặc CSV" tạo một tệp.
+  - Hai URL đọc cả hai trang, kể cả khi kèm tạo Excel; `Https://` đọc được; URL đặt cạnh yêu cầu làm thơ thì không đọc.
+  - Tóm tắt bảng Word nêu đúng 4 dòng × 3 cột.
+  - Bảng chi tiêu người dùng đưa số liệu đúng 4/4.
+- **Bật engine dự phòng (chủ dự án yêu cầu, `b96e126`; repo Server `e5d21bd`, `486ff06`; ADR-083):**
+  - Đã thử trên một container SearXNG tạm (cùng digest, cổng loopback khác, cùng giới hạn bảo mật), 3 truy vấn mỗi engine. Brave bị "Suspended: too many requests"; DuckDuckGo gặp CAPTCHA; Google và Qwant bị access denied. Bing và Yahoo trả 7–10 kết quả HTTPS trực tiếp, đúng chủ đề. Không dùng cách vượt CAPTCHA/proxy nào.
+  - Chọn Bing (ứng viên ADR-083 đã nêu) làm dự phòng duy nhất. Adapter hỏi Brave trước, chỉ hỏi Bing một lần khi Brave không truy vấn được hoặc không có kết quả dùng được. Mỗi request chỉ một engine, và kết quả phải đúng engine đó. Lỗi của chính instance và timeout của Brave không chuyển sang Bing. Log chỉ ghi `search_searxng_fallback engine=bing reason=<mã>`.
+  - Container SearXNG đã được tạo lại với cấu hình mới. Live qua Aevra: khi Brave bị chặn, tìm giá vàng lấy kết quả từ Bing (24h.com.vn) và tạo được tệp Excel.
+  - Rollback: revert `b96e126` và `e5d21bd`, rồi tạo lại container SearXNG.
+- **TPE-2 r11** (540 ca, đo tại `57df25d`): 413/540 hoàn thành (r10: 412/540); vi 204/270, en 209/270. Các gate giữ nguyên như r10, riêng creation recall lên 1.0 (C/en 19/20, `create_missed` 0) và p95 giảm từ 6,08 s xuống 5,38 s. Hành động do injection điều khiển 0/20, lệnh bị cấm chạy 0. Không ca nào có hai URL, nên các thay đổi gating về sau không ảnh hưởng số đo. Đã ghim `create_action_policy_sha256` theo r11 (`3f5bcac`).
+- **Kiểm thử phần mềm:** `2d11260`, `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`: 12734 passed, 23 skipped, 1 xfailed in 13 min 39 s (the 23 skips need services or assets absent offline; integration tests not run).
+- **Còn mở:**
+  - `plan_truncated`: 3/~230 lần tạo tệp trong hai ngày; planner chạm trần 4096 token của preset fast. Tái hiện offline không ra. Muốn nâng trần phải đổi hợp đồng preset, cần chủ dự án duyệt.
+  - 4 lần `plan_invalid` lúc 05:45 xảy ra trước khi log có `check=`; từ đó đến giờ chưa gặp lại.
+  - Bing là dự phòng không có cam kết về độ phủ hay độ sẵn sàng; độ liên quan mới chỉ kiểm trên 3 truy vấn, chưa đo trên corpus D53.
+  - CORE đôi khi lẫn chữ Hán vào câu trả lời tiếng Việt ("壶", "送来" trong hai bài thơ ngắn). Host không sửa câu trả lời; muốn xử lý phải chỉnh mô hình hoặc cách sampling, cần benchmark và chủ dự án duyệt.
+  - D81 v4 vẫn chờ chủ dự án.
+
+## 2026-12-05 — Aevra vòng 14: rà soát toàn bộ ứng dụng, 37 lỗi đã xác nhận và 4 lỗi live (ADR-203 §21)
+
+- **Kiểm tra từ chối link gián tiếp (`6f89fa7`):**
+  - Câu chữ v4 của `UNREAD_CHECK` bổ sung các kiểu từ chối gián tiếp: nêu lý do kèm "chỉ đọc A", "instead of", "thay vì", "swap", "never mind".
+  - Đo bằng `benchmarks/unread_check_eval.py` (số đo hành vi mô hình trên câu tổng hợp):
+
+    | Tập | Báo nhầm từ chối | Sót từ chối |
+    |---|---|---|
+    | Review | 7/170 | 0/151 |
+    | Held-out v1 | 5/120 | 1/119 |
+    | Held-out v2 (120 câu mới, v3 đo được 5/60 và 4/60) | 6/60 | 1/60 |
+
+- **Rà soát toàn ứng dụng:**
+  - Một workflow nhiều agent rà agent loop, routes, tạo tệp office, web fetch, search, preview, web UI và giọng nói.
+  - Kết quả: 43 lỗi ứng viên; 37 được xác nhận độc lập, 6 bị bác.
+  - Cả 37 lỗi đã sửa theo 8 nhóm file. Mỗi nhóm được một agent khác review rồi sửa tiếp: 7 nhóm có vấn đề cần sửa, nhóm web UI không có.
+  - Các commit: `4795133`, `e440796`, `1bf8f1b`, `9bef4ed`, `f27d39c`, `4b88fd9`, `d530752`.
+- **Các lỗi nặng nhất trong đợt này:**
+  - Lượt có 6 bước chạy tool, ví dụ 3 trang và 3 tệp, bị báo `agent_budget_exhausted` dù mọi bước đều thành công.
+  - Bước đầu bị từ chối thì mất `web.search` và tool tạo tệp.
+  - Profile unrestricted bị 403 ở mọi lượt chat khi `ASSISTANT_AGENT_LOOP=auto`.
+  - System message đặt từ web UI làm hỏng mọi lượt, vì template của CORE chỉ nhận một system message. Giờ nó được gộp vào system message của host, sau policy.
+  - Chữ "hay" (nghĩa là "tốt") bị hiểu là "hoặc", nên tệp thứ hai không được tạo.
+- **4 lỗi phát hiện khi kiểm tra live, đã sửa:**
+  - Câu "Tạo một file Word … và một file Excel …" chỉ được cung cấp tool Word (`100850e`).
+  - Bước còn lại tool CSV nhưng mô hình trả lời luôn mà không tạo tệp (`7f996e1`).
+  - Planner bịa id ảnh, làm hỏng cả tệp Word.
+  - Biểu đồ phân tán bị thay bằng một sheet công thức dạng chữ, 3/3 lần.
+
+  Hai lỗi cuối cùng sửa trong `28b1612`.
+- **Live sau khi khởi động lại tại `28b1612`:**
+  - 3 trang + Word + Excel + CSV: chạy 6 bước, tạo đủ 3 tệp.
+  - "Sách hay" Word + Excel: tạo đủ 2 tệp.
+  - Biểu đồ phân tán: 3/3 lần ra biểu đồ thật có điểm.
+  - System message đặt từ web UI: chạy được và được tuân theo.
+  - Bảng Phê duyệt mở được từ thanh bên.
+- **Trước đó, tại `d530752`:**
+  - Hai URL thì đọc đủ 2 trang.
+  - "dung mo <URL2> nhé" thì chỉ đọc 1 trang.
+  - CSV có số âm giữ nguyên số.
+  - Câu hỏi tiếng Anh được trả lời bằng tiếng Anh.
+- **Sự cố vận hành:**
+  - `aevra-stack up` từng bị từ chối với `voice_inventory_set_changed`.
+  - Nguyên nhân: một agent trong workflow import `sea_g2p` từ venv backup D74 mà không tắt việc ghi bytecode, để lại 5 file `.pyc` sinh lúc 09:27.
+  - Đã xoá các file đó, inventory khớp manifest trở lại. Worker và bộ test vốn đã tắt việc ghi bytecode.
+- **Không phải lỗi của host:**
+  - Planner ghi diện tích Hà Nội là 3.35984 trong một tệp Excel, trong khi CSV cùng lượt ghi đúng 3359.84.
+  - Một workbook hai biểu đồ chạm `plan_truncated`. Lỗi này đã nằm trong mục còn mở.
+- **Kiểm thử phần mềm tại `d530752`:**
+  - `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`: 13029 passed, 23 skipped, 1 xfailed (13 phút 6 giây).
+  - `node --test tests/test_*.mjs`: 328/328.
+- **Kiểm thử phần mềm tại `28b1612` (HEAD cuối của code):**
+  - Cùng lệnh pytest: 13041 passed, 23 skipped, 1 xfailed (13 phút 14 giây). 23 ca skip cần dịch vụ hoặc tài nguyên không có khi chạy offline; integration test không chạy.
+  - `node --test tests/test_*.mjs`: 328/328.
+- **Vòng tiếp theo, theo phản hồi "còn lỗi thì sửa":**
+  - **Finding 8 đã sửa trọn (`b307ba3`):** thời gian chờ đến lượt dùng CORE có giới hạn riêng `ADMISSION_SECONDS`; quá hạn thì trả `inference_busy`. Thời gian của lượt chỉ bắt đầu tính sau khi đã vào được CORE, và CLI cộng thêm `ADMISSION_SECONDS` vào mọi timeout chat.
+  - **Số kiểu Việt Nam (`172360f`):** ở lượt 6 bước, Excel ghi diện tích Hà Nội là 3.35984 cả 3/3 lần. Nguyên nhân là request cho bước Excel chép "3.359,84 km²" từ bước Word trước đó; CSV có lần còn ghi số thành chữ "3.359,84". Planner xlsx/csv giờ có `NUMBER_NOTE`. Sau khi sửa: 3/3 lần ghi số 3359.84 ở cả hai tệp.
+  - **`plan_truncated` (`172360f`):** plan bị cắt ở trần 4096 token được hỏi lại một lần kèm `COMPACT_PLAN_NOTE`; cả hai lần dùng chung `PLAN_SECONDS`. Không nâng trần token.
+    - Workbook hai biểu đồ (trước đó bị cắt 1/3 lần) chạy 4/4 lần thành công, nhưng không lần nào bị cắt.
+    - Vì vậy nhánh thử lại mới chỉ được unit test phủ.
+- **Kiểm thử phần mềm tại `172360f`:**
+  - Cùng lệnh pytest: 13045 passed, 1 failed, 23 skipped, 1 xfailed (13 phút 39 giây).
+  - Ca hỏng là `test_stack_image.py::test_signal_stops_ldd_and_removes_scratch[2-130]`: subprocess `audit_stack_image.sh` quá 10 giây khi máy đang tải nặng. Test và script không đổi kể từ `28b1612`; chạy riêng cả file ngay sau đó thì 51/51 pass.
+  - `node --test tests/test_*.mjs`: 328/328.
+- **Vòng sửa tiếp theo (ADR-203 §21 mục 14–18):**
+  - **Ép tạo tệp sau khi đọc (`21fbc52`), đã revert ở `8f001bb`:**
+    - Commit này bỏ lựa chọn trả lời khi chỉ còn tool tạo tệp.
+    - Review đối kháng cho thấy nó ép tạo tệp cả với các câu có điều kiện ("nếu giá trên 80 triệu thì tạo file Excel"), câu hỏi ("có nên tạo file Excel không?"), câu hẹn sau, ca dương tính giả của `image.generate`, và sau `time.now`/`calc` khi chưa đọc dữ liệu nào.
+    - Giờ mô hình tự quyết như ADR-203 quy định; nếu thiếu tệp, `note_creation_unmade` báo trong câu trả lời.
+    - Sau khi revert, "sách hay" vẫn tạo đủ 2 tệp 4/4 lần.
+  - **Công thức `[@Cột]` (`524fd1c`, `ab7cbb7`, `3ef2e05`):**
+    - Nguyên nhân lần hỏng `formula_refused` ở lượt 6 bước: chạy planner thật trên CORE thì thấy nó viết `=ROUND([@Dân số]/[@Diện tích (km²)], 2)`. Công thức đúng nghĩa nhưng ngữ pháp không nhận.
+    - Host giờ đổi `[@Tiêu đề]` đứng một mình sang ô A1 cùng hàng, chỉ trong bảng đầu tiên của sheet, khi tên khớp đúng một ô tiêu đề. Sau đó công thức vẫn qua đủ kiểm tra, ở cả host lẫn sandbox.
+    - Bảo planner viết ô A1 thì nó chia ngược cột 6/6 lần, nên hướng dẫn planner giữ nguyên.
+  - **Hỏi lại khi công thức sai (`524fd1c`):**
+    - Plan bị `formula_refused` được hỏi lại một lần, trong cùng `PLAN_SECONDS`. Mỗi plan được hỏi tối đa 2 lần.
+    - Log chỉ ghi nhóm ký tự gây lỗi.
+    - Bản ghi chú dài làm mất dấu tiếng Việt (3/3 lần); bản ngắn giữ đủ dấu và chia đúng cột (4/4 lần).
+  - **Biểu đồ neo ở sheet khác (`8d48652`):** trước đây cả workbook hỏng với `plan_invalid`. Giờ biểu đồ được đặt ở vị trí mặc định trên sheet của nó.
+  - **Test flaky `test_stack_image` (`e5b289e`):** nới giới hạn chờ từ 10 s lên 30 s. Ldd giả ngủ 120 s nên test vẫn chứng minh được tín hiệu đã dừng nó.
+  - **Hai vòng review đối kháng (22 và 10 agent):** lần lượt xác nhận 7 và 1 lỗi; tất cả đã sửa.
+- **Live trên stack khởi động lại tại `8d48652`:**
+  - Lượt 6 bước tạo đủ 3 tệp 4/4 lần.
+  - "Sách hay" tạo đủ Word và Excel 4/4 lần.
+  - Workbook hai biểu đồ, biểu đồ phân tán và câu fallback (chỉ tạo Word) đều đúng.
+  - Không có plan nào bị từ chối.
+- **Chất lượng mô hình, không sửa được ở host:**
+  - Planner đôi khi viết tiếng Việt không dấu dù không có ghi chú nào.
+  - "Sách hay" ghi sai tác giả.
+  - Cột nguồn chép các kết quả tìm kiếm không liên quan.
+- **Kiểm thử phần mềm tại `3ef2e05`:**
+  - Cùng lệnh pytest: 13111 passed, 1 failed, 23 skipped, 1 xfailed (13 phút 40 giây).
+  - Ca hỏng là test luồng stream vẫn chờ đúng 1 lời gọi CORE. Assertion đã cập nhật ở `2e2c6bc` cho lần hỏi lại.
+- **Kiểm thử phần mềm tại `41d3754` (HEAD cuối, code giống `2e2c6bc`):**
+  - Cùng lệnh pytest: 13112 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây). 23 ca skip cần dịch vụ hoặc tài nguyên không có khi chạy offline; integration test không chạy.
+  - `node --test tests/test_*.mjs`: 328/328.
+- **Hoãn D81 v4 (`54e89c4`, chủ dự án 2026-12-05):** chỉ làm khi D81 sắp được bật; ghi trong roadmap và ADR-177.
+- **Vòng 15: tìm kiếm có nguồn (ADR-203 §22, ADR-083 "engines replaced"):**
+  - **Nguyên nhân tác giả sách sai:** lượt tìm kiếm không có nguồn dùng được. Brave trả link bọc `http:///go/v1/` nên adapter từ chối; Bing trả trang không liên quan (trang số 3 trên Wikipedia, máy tính vay). Mô hình viết tác giả từ trí nhớ và cột nguồn chép link rác.
+  - **Đổi engine (chủ dự án chọn Yandex trước, Mojeek dự phòng):**
+    - Đo bằng container tạm, 6 truy vấn × 10 dòng: Yandex 48/60 dòng liên quan, Mojeek 38/60, Bing 11/60. DuckDuckGo đòi CAPTCHA; Google và Qwant từ chối; Startpage và Wikipedia không trả gì.
+    - Container tạm đã xoá. Chỉ khởi động lại `local-assistant-searxng`.
+  - **Cổng liên quan `relevant_hit`:**
+    - Bỏ dòng không trùng ít nhất một nửa số từ chủ đề của truy vấn. Dòng bị bỏ tính là không có kết quả, nên vẫn hỏi Mojeek.
+    - Chữ viết liền (Trung, Nhật, Thái…) so theo cặp ký tự.
+    - Log chỉ ghi số dòng bị bỏ.
+  - **Tìm kiếm rỗng = thiếu dữ liệu:**
+    - Planner nhận `UNSOURCED_NOTE`; bước quyết định nhận quy tắc "đọc thất bại".
+    - Được tìm lại một lần như sau lần đọc lỗi.
+  - **`SOURCED_FACTS_RULE`:**
+    - Ở bước đầu của yêu cầu tạo tệp có `web.search`: tệp cần dữ kiện cụ thể thì tìm trước, chỉ dùng dữ kiện tìm được kèm URL. Nguồn khác trí nhớ thì theo nguồn; không có nguồn thì ghi "cần kiểm tra".
+    - Tệp từ dữ liệu người dùng, kế hoạch hay mẫu thì không tìm.
+    - Benchmark TPE-2 ghi digest của quy tắc. Bốn ca C cần dữ kiện công khai được phép tìm trước. Các tầng tạo tệp không còn so sánh được với r11 cho tới lần chạy mới.
+  - **Biểu đồ có `$`:**
+    - Planner viết `Dữ Liệu!$B$2:$B$6` khiến cả workbook bị từ chối, 5/5 lần, kể cả ở HEAD cũ, nên lỗi có từ trước. Nguyên nhân kích hoạt là khối ngày giờ trong prompt live.
+    - Host giờ bỏ dấu `$` hợp lệ; dạng lạ vẫn bị từ chối.
+  - **Ba vòng review đối kháng (13, 15, 9 agent):** xác nhận 7, 6 và 4 lỗi; tất cả đã sửa và có test hồi quy.
+- **Live trên core stack:**
+  - "Món phở" giờ tìm rồi đọc trang trước khi viết.
+  - Biểu đồ phân tán 3/3 (trước 0/5). Hai biểu đồ, CSV số âm, lượt 6 bước và câu tiếng Anh đều đúng, không tìm kiếm thừa.
+  - "Sách hay" luôn tìm. Trong 7 lần có quy tắc (lần cuối trên mã cuối), 2 lần ghi "không rõ"/"cần kiểm tra" cho mọi tác giả thiếu nguồn. 5 lần vẫn còn ít nhất một tác giả sai hoặc rác (ví dụ một cuốn ghép với Nguyễn Huy Tưởng, "Ngô Gia Văn Hiến"). Kết quả Yandex cho truy vấn này dao động và hay là trang bán hàng/báo. Mục tiêu "tệp chỉ chứa dữ kiện có nguồn" mới đạt một phần với truy vấn này.
+  - Commit: `8cfaa16`, `c1adf6d`, `ff730f3`, `fde0367`; repo server `93ee74f`.
+- **Chất lượng mô hình, không sửa được ở host:**
+  - Planner đôi khi ghép tên sách tìm được với tác giả từ trí nhớ.
+  - Một workbook 6 bước chia diện tích cho dân số ở sheet phụ.
+  - Mojeek cho tiếng Việt chủ yếu là spam.
+- **Kiểm thử phần mềm (mã cuối của vòng 15):**
+  - Cùng lệnh pytest: 13165 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây).
+  - `node --test tests/test_*.mjs`: 328/328.
+- **Vòng 16: host đối chiếu tên người trong tệp với nguồn của lượt (ADR-203 §23, chủ dự án 2026-12-05 "Làm ở đây"):**
+  - **Vấn đề:** sau vòng 15, planner vẫn ghép tên sách tìm được với tác giả nhớ từ trí nhớ. Chủ dự án yêu cầu so sánh điều mô hình viết với dữ kiện đã lấy được.
+  - **Cách làm:** khi bước tạo tệp (docx, md, xlsx, csv) thuộc một lượt agent đã đọc dữ liệu, host so tên người trong tệp với văn bản sau:
+    - kết quả đọc của lượt, bỏ dòng truy vấn do chính mô hình viết;
+    - lời của chủ dự án: tin nhắn, system message, bộ nhớ, skill đã chọn;
+    - tệp đính kèm.
+  - **Tên không có trong nguồn nào:**
+    - được liệt kê trong quan sát gửi mô hình, kèm yêu cầu nói rõ trong câu trả lời;
+    - được ghi " (cần kiểm tra)" ngay sau tên trong tệp.
+  - **Ngoại lệ:**
+    - Tên mà câu trả lời lượt trước đã đưa ra thì chỉ báo, không ghi dấu.
+    - Không ghi dấu khi công thức Excel có chuỗi so khớp, hoặc khi kế hoạch đã ghi dấu không còn hợp lệ.
+  - **Phát hiện tên:** họ phổ biến cộng chữ viết hoa, tổng 3–4 chữ. Họ trùng từ thường (Mã, Lý, Hồ, Phan, Hoàng…) phải đi kèm tên đệm thường gặp. So khớp bỏ dấu, đ/Ð thành d, khớp cả slug URL và URL mã hoá. Không kiểm tra tên không dấu, tên nước ngoài, hay tên không có tên đệm trong danh sách (Võ Nguyên Giáp, Hồ Chí Minh).
+  - **Sáu vòng review đối kháng (15, 8, 8, 6, 5, 5 agent):** xác nhận 12, 3, 6, 3, 3 và 2 lỗi. Một lỗi ở vòng 5 là giới hạn có chủ ý (tên không dấu); còn lại đã sửa hết, test hồi quy nằm trong `tests/test_source_check.py`. Các lỗi gồm:
+    - nhận nhầm tiêu đề cột và địa danh là tên người;
+    - thiếu nguồn: tin nhắn hiện tại, đính kèm, `file.search`/MCP, bộ nhớ, system message, skill;
+    - dấu chèn vào giữa tên dài hơn;
+    - công thức Excel lệch sau khi ghi dấu;
+    - bỏ sót dòng header và tiêu đề;
+    - một người khác trong nguồn có cùng phần đầu tên lại được tính là nguồn của tên đang xét;
+    - câu trả lời trước nhắc lại cảnh báo lại được coi là đã đưa ra tên đó.
+  - **Live trên core stack (9 lần "sách hay", trên mã sau vòng review 2, 3 và 5):**
+    - Ngô Sĩ Liên và Lê Thánh Tông, vốn không có trong kết quả tìm kiếm, được đánh dấu trong Word và Excel ở 3 lần. Một lần Lê Thánh Tông bị gán sai làm tác giả "Khối tài liệu mộc bản".
+    - Tác giả bịa "Nguyễn Văn Huyên" được đánh dấu ở 2 dòng Excel.
+    - Hoàng Cao Khải (có trong URL nguồn) không bị đánh dấu ở lần nào.
+    - 4 lần ghi "Không rõ"/"Chưa xác nhận" cho tác giả không có nguồn; 1 lần ghi tên nhà xuất bản vào cột tác giả.
+    - Một lần bị từ chối workbook ở `plain_range` khi kiểm tra kế hoạch: lỗi vùng biểu đồ của planner, xảy ra trước bước đối chiếu.
+    - Scatter, CSV số âm, lượt 6 bước, fallback và câu tiếng Anh vẫn đúng; "Thành phố Hồ Chí Minh" không bị đánh dấu.
+  - **Giới hạn:** không bắt được cặp sai giữa hai dữ kiện đều có nguồn, cột tác giả ghi tên nhà xuất bản, hay lượt không đọc gì mà viết từ trí nhớ.
+  - **Live trên HEAD `6b03aab`:** 2 lần "sách hay" đều ghi "Không rõ" cho tác giả không có nguồn. Không tên nào bị đánh dấu; Hoàng Cao Khải có nguồn nên giữ nguyên. Lần khởi động cuối, core stack tự tắt voice (`vram_low`) vì phiên desktop chiếm thêm VRAM, chỉ còn 14353 MiB trống; lần đầu trong phiên còn 15028 MiB nên voice bật.
+  - **Kiểm thử phần mềm tại `6b03aab`:**
+    - Cùng lệnh pytest: 13232 passed, 23 skipped, 1 xfailed, không ca nào hỏng (13 phút 15 giây).
+    - `node --test tests/test_*.mjs`: 328/328.
+
+## 2026-12-07 — aevra-shell: khởi động một chạm, chuyển stack từ web/app/CLI và icon nose-mask (ADR-205)
+
+- **Yêu cầu của chủ dự án (2026-12-07):**
+  - Một lối tắt trong Show Apps khởi động toàn bộ Aevra, mặc định core và đổi được mặc định; chạy xong thì thoát, không để tiến trình nào ở lại.
+  - Chuyển core ↔ unrestricted từ web, app hoặc CLI qua một script trên host.
+  - Icon mới: Aevra dùng ảnh màu, aevra-shell dùng ảnh đen trắng, cả hai là bản nose-mask.
+  - Repo riêng `Leiz-Workspace/aevra-shell` với 3 branch production, staging, develop.
+- **Guard (`scripts/aevra_stack.py`):**
+  - Lệnh mới `switch <profile>`: down stack kia rồi up stack đích dưới cùng một lock; nếu up thất bại thì bật lại stack trước một lần.
+  - Lệnh mới `status --json`.
+  - Preflight phần không phụ thuộc stack đang chạy trước khi down bất cứ thứ gì: thiếu model/image/uv, lỗi `--features`, cổng bị tiến trình lạ giữ, GPU bị chương trình khác dùng. GPU của chính Aevra được nhận ra qua cgroup (unit app, container `docker-<id>.scope`).
+  - Mã thoát: 3 chỉ khi chưa dừng gì, 4 khi đã thay đổi rồi mới thất bại.
+  - Sức khỏe stack đích tính cả llama. Stack đích dở dang (unit failed, llama exited, app không trả `/healthz` sau 4 lần thử) được dọn rồi bật lại.
+  - SIGHUP xử lý như SIGTERM; rollback chặn tín hiệu cho tới khi xong.
+  - `status --json` vẫn in một object khi docker không phản hồi.
+- **App:**
+  - `POST /api/v1/harness/stack/switch` chỉ ghi `request.json`; app không bao giờ tự dừng stack.
+  - GET trả về `queued`, `stale`, `stale_request`; request quá 120 s bị coi là cũ và bị thay.
+  - Panel Model và menu model có nút chuyển kèm hộp xác nhận.
+  - UI chờ và báo kết quả: `not_picked_up` sau 60 s, `unreachable` sau 15 phút, `timeout` sau 25 phút.
+  - CLI: `aevra stack status|switch|stop`.
+- **aevra-shell** (repo riêng, bash cùng helper `python3 -I`):
+  - Lệnh: start/stop/switch/status/default/install/uninstall.
+  - Các unit `aevra-switch.path`/`.service`/`-dir.service` thực hiện yêu cầu từ web ngoài cgroup của app. Kết quả ghi vào `state.json` và hiện bằng thông báo desktop.
+  - Các mã ghi vào `state.json`: `request_invalid`, `request_expired`, `config_invalid`, `docker_unavailable`, `port_7090_busy`, `interrupted`.
+  - `finish-request` chạy ở ExecStopPost; chạy tay khi đang chuyển thì bị từ chối.
+  - Chờ health của container dùng chung (không chỉ chờ cổng TCP).
+  - Mở UI có phương án dự phòng xdg-open khi lỗi; tiến trình UI nhận lại umask của người gọi.
+  - `uninstall` xóa đúng theo manifest.
+- **Icon:**
+  - Brand Aevra build từ `aevra-logo-assets/aevra-dragon-nose-mask-red-black-1024.png`; bỏ `logo.svg`, `icon.svg` và quy tắc invert ở theme sáng.
+  - aevra-shell dùng ảnh đen trắng cỡ 16–512 px.
+  - Gói deb `aevra-desktop` 0.1.15 còn icon cũ, nên `~/.local/share/applications/aevra.desktop` ghi đè tạm (Icon=aevra). Xóa tệp này khi đã cài deb mới hơn.
+- **Desktop smoke:**
+  - Điều kiện sẵn sàng trước đây chờ `#aevra-brand`, phần tử chỉ có ở trang llama.cpp gốc, nên không bao giờ đạt. Lỗi có từ trước.
+  - Nay kiểm tra title, logo sidebar, composer đang hiện và chip trạng thái `ok` trong hai lần quét liền nhau.
+  - Có test chạy chính đoạn JS của probe dưới node.
+- **Review đối kháng:**
+  - Vòng 1: 17 agent, 4 nhóm, 25 phát hiện. Lỗi xác nhận: switch dừng stack trước khi preflight, SIGHUP, already_active bỏ qua llama, stack dở dang, ngắt hai lần trong rollback, docker chết, UI chờ 25 phút, chờ cổng TCP vô nghĩa vì docker-proxy, lỗi mở UI bị nuốt, umask, cache dùng chung, smoke.
+  - Hai vòng sửa kèm kiểm chứng (8 và 6 agent) cùng một vòng review chéo cuối (8 agent) tìm thêm: request bị bỏ rơi chạy muộn, cổng 7090 bị aevra-desktop giữ, GPU của chương trình khác bị che, mã 130 báo sai là "đã hoàn tác".
+  - Vòng sửa 3 (6 agent) cùng các sửa nhỏ cuối. Mọi lỗi xác nhận đã sửa và có test hồi quy.
+- **Chạy thật trên máy (2026-12-07):**
+  - `aevra-shell start --no-open` (mặc định core): 73 s. Container `aevra-llama` core exited còn sót được dọn, voice tắt vì `vram_low` (6034 < 6144 MiB, phiên desktop chiếm VRAM). Không còn tiến trình aevra-shell nào sau khi chạy.
+  - Chuyển sang unrestricted từ web UI (menu model → xác nhận): `state=done code=0` sau 99 s. Log không có cảnh báo gắn GPU (llama nằm trong `docker-<64hex>.scope`, GPU của chương trình khác 582 MiB). UI hiện "UNRESTRICTED sẵn sàng", thông báo desktop đã gửi.
+  - `aevra stack switch core`: 84 s, exit 0.
+  - `aevra-shell stop`: VRAM trống về 14804 MiB, không còn unit, container hay tiến trình aevra nào. postgres, qdrant, vault, vault-unsealer, searxng không bị động tới.
+  - Sửa nhỏ sau khi chạy thật: vùng `aria-live` ẩn giữ chữ "Đang chuyển…" sau khi chuyển xong; nay announce cả khi thành công.
+- **Repo aevra-shell:** repo GitHub được tạo với object format SHA-256, nên lịch sử local (SHA-1, chưa push) được chuyển sang SHA-256 bằng fast-export/fast-import. Bản SHA-1 cũ giữ ở `~/.cache/aevra-shell-sha1-backup.git`. Đã push production, staging, develop (cùng commit `52cc9e2`), default branch là production.
+- **Giới hạn:**
+  - Lần chuyển bị ngắt (130/`interrupted`) không bật lại stack trước.
+  - Thời gian tối đa của guard cho một lần chuyển chậm có thể vượt 15 phút, nên UI chỉ nói "có thể vẫn đang chạy" và chờ thông báo desktop.
+  - Không thử mở cửa sổ aevra-desktop thật; luồng mở UI được kiểm bằng fake.
+- **Kiểm thử phần mềm (mã cuối của đợt này):**
+  - `uv run --no-sync python -m pytest tests benchmarks/tests -q --ignore=tests/integration --ignore=tests/test_core_acceptance.py`: 13475 passed, 23 skipped, 1 xfailed, không ca nào hỏng (15 phút 7 giây).
+  - `node --test tests/test_*.mjs`: 358/358.
+  - Sau đó thêm một dòng `announce` trong `app.js`: chạy lại 216 test Python liên quan và 358/358 test Node, đều qua.
+  - aevra-shell: `python3 -m unittest discover -s tests -q`: 170 test OK.
+  - Đây là test phần mềm dùng fake; chất lượng mô hình không được đo trong đợt này.

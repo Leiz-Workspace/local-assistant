@@ -177,6 +177,19 @@ class ApprovalStore:
                 raise ApprovalError("approval_workspace_not_found", 404)
             for record in self._records.values():
                 self._expire(record)
+            # Each configured owner holds at most an equal share of the active requests, so one
+            # owner cannot fill the store for the others; a single owner keeps all of it.
+            owners = {spec.owner_id for spec in self.catalog.specifications}
+            share = MAX_REQUESTS // max(1, len(owners))
+            if (
+                sum(
+                    1
+                    for record in self._records.values()
+                    if record.scope.owner_id == owner and record.state in ACTIVE
+                )
+                >= share
+            ):
+                raise ApprovalError("approval_capacity", 429)
             if len(self._records) >= MAX_REQUESTS:
                 retired = next(
                     (

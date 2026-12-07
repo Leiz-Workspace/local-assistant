@@ -25,9 +25,9 @@ def body(count=6):
             dict(
                 title=f"Release {index}",
                 url=f"https://example.org/{index}",
-                content=f"G-17 row {index}",
-                engine="brave",
-                engines=["brave"],
+                content=f"atlas G-17 row {index}",
+                engine="yandex",
+                engines=["yandex"],
             )
             for index in range(count)
         ],
@@ -36,10 +36,30 @@ def body(count=6):
     )
 
 
+def unavailable(engine):
+    """A response in which the named engine could not be queried."""
+    return dict(
+        query="atlas",
+        results=[],
+        unresponsive_engines=[[engine, "too many requests"]],
+    )
+
+
 def fixture_adapter(
-    *, payload=None, raw=None, status=200, headers=None, hold=None, error=None
+    *,
+    payload=None,
+    raw=None,
+    status=200,
+    headers=None,
+    hold=None,
+    error=None,
+    fallback=None,
 ):
-    """Record one fixed request and expose streamed response cleanup without contacting any instance."""
+    """Record fixed requests and expose streamed response cleanup without contacting any instance.
+
+    The Yandex request gets payload/raw/status; a Mojeek request gets ``fallback`` (by default
+    Mojeek is unavailable too). The returned stream is the first request's.
+    """
     requests = []
     stream = FixtureStream(
         raw
@@ -47,25 +67,34 @@ def fixture_adapter(
         else json.dumps(payload if payload is not None else body()).encode(),
         hold,
     )
+    streams = [stream]
 
     async def handle(request):
         """Return a controlled wire response with observable exact options and one-attempt failures."""
         requests.append(request)
         if error is not None:
             raise error
+        if parse_qs(request.content.decode()).get("engines") == ["mojeek"]:
+            later = FixtureStream(
+                json.dumps(
+                    fallback if fallback is not None else unavailable("mojeek")
+                ).encode()
+            )
+            streams.append(later)
+            return httpx.Response(
+                200, headers={"Content-Type": "application/json"}, stream=later
+            )
         return httpx.Response(
             status,
             headers={"Content-Type": "application/json", **(headers or {})},
             stream=stream,
         )
 
-    return (
-        SearxNGSearchAdapter(
-            instance_reviewed=True, transport=httpx.MockTransport(handle)
-        ),
-        requests,
-        stream,
+    adapter = SearxNGSearchAdapter(
+        instance_reviewed=True, transport=httpx.MockTransport(handle)
     )
+    adapter.streams = streams
+    return adapter, requests, stream
 
 
 @pytest.mark.asyncio
@@ -93,7 +122,7 @@ async def test_fixed_form_request_and_declared_first_five_projection(
         format=["json"],
         pageno=["1"],
         language=["auto"],
-        engines=["brave"],
+        engines=["yandex"],
         safesearch=["1"],
     )
     assert "authorization" not in request.headers and "cookie" not in request.headers
@@ -145,7 +174,8 @@ async def test_legal_windows_preserve_order_and_complete_rows(count):
     assert [hit.url for hit in result.hits] == [
         f"https://example.org/{index}" for index in range(min(count, 5))
     ]
-    assert len(requests) == 1 and stream.closed
+    # An empty Yandex window asks Mojeek once (unavailable here), then stays empty.
+    assert len(requests) == (2 if count == 0 else 1) and stream.closed
 
 
 @pytest.mark.asyncio
@@ -153,8 +183,6 @@ async def test_legal_windows_preserve_order_and_complete_rows(count):
     "change",
     [
         "too_many",
-        "bad_tail",
-        "long_tail",
         "query",
         "missing",
         "rows_type",
@@ -168,10 +196,6 @@ async def test_legal_windows_preserve_order_and_complete_rows(count):
 async def test_invalid_whole_response_including_omitted_rows_is_rejected(change):
     """Prevent invalid late rows or malformed failure metadata from being hidden by the five-result projection."""
     payload = body(51 if change == "too_many" else 6)
-    if change == "bad_tail":
-        payload["results"][-1]["url"] = "https://user:secret@example.org/"
-    if change == "long_tail":
-        payload["results"][-1]["content"] = "x" * 2049
     if change == "query":
         payload["query"] = "rewritten"
     if change == "missing":
@@ -183,15 +207,91 @@ async def test_invalid_whole_response_including_omitted_rows_is_rejected(change)
     if change == "failure_engine":
         payload["unresponsive_engines"] = [["unknown", "error"]]
     if change == "failure_reason":
-        payload["unresponsive_engines"] = [["brave", "x" * 257]]
+        payload["unresponsive_engines"] = [["yandex", "x" * 257]]
     if change == "failure_shape":
-        payload["unresponsive_engines"] = [["bing"]]
+        payload["unresponsive_engines"] = [["mojeek"]]
     if change == "failure_count":
-        payload["unresponsive_engines"] = [["brave", "error"]] * 4
+        payload["unresponsive_engines"] = [["yandex", "error"]] * 4
     adapter, requests, stream = fixture_adapter(payload=payload)
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
     assert len(requests) == 1 and stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("content", ""),
+        ("content", "x" * 2049),
+        ("url", "http://giavang.org/"),
+        ("url", "https://vi.wikipedia.org/wiki/Vàng"),
+        ("url", "https://user:secret@example.org/"),
+        ("title", None),
+        ("content", None),
+    ],
+)
+async def test_one_invalid_hit_is_skipped_and_counted_not_whole_search(
+    field, value, caplog
+):
+    """Drop an odd row without repairing it and keep the remaining valid hits in order."""
+    caplog.set_level(logging.INFO)
+    payload = body(3)
+    if value is None:
+        del payload["results"][1][field]
+    else:
+        payload["results"][1][field] = value
+    adapter, requests, stream = fixture_adapter(payload=payload)
+    result = await adapter.search(query="atlas", max_results=5)
+    assert [hit.url for hit in result.hits] == [
+        "https://example.org/0",
+        "https://example.org/2",
+    ]
+    assert "search_searxng_invalid_rows_skipped count=1" in caplog.text
+    assert "giavang" not in caplog.text and "secret" not in caplog.text
+    assert len(requests) == 1 and stream.closed
+
+
+def test_vietnamese_query_keeps_valid_hits_beside_empty_snippet():
+    """Reproduce the audit case: one empty snippet next to a valid hit must not fail the search."""
+    query = "giá vàng hôm nay"
+    good = dict(
+        title="Giá vàng",
+        url="https://example.org/gia-vang",
+        content="Giá vàng hôm nay",
+        engine="yandex",
+        engines=["yandex"],
+    )
+    raw = json.dumps(
+        dict(
+            query=query, results=[good, dict(good, content="")], unresponsive_engines=[]
+        )
+    ).encode()
+    result = module.decode_response(raw, query)
+    assert [hit.url for hit in result.hits] == ["https://example.org/gia-vang"]
+
+
+@pytest.mark.asyncio
+async def test_only_invalid_hits_fail_closed():
+    """Refuse a response whose every row is invalid instead of reporting no sources."""
+    payload = body(2)
+    for row in payload["results"]:
+        row["url"] = "http://example.org/plain"
+    adapter, _, stream = fixture_adapter(payload=payload)
+    with pytest.raises(SearxNGError, match="searxng_response_invalid"):
+        await adapter.search(query="atlas", max_results=5)
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_only_invalid_hits_with_upstream_failure_report_unavailable():
+    """Keep the upstream failure distinction when nothing usable remains."""
+    payload = body(1)
+    payload["results"][0]["content"] = ""
+    payload["unresponsive_engines"] = [["yandex", "timeout"]]
+    adapter, _, _ = fixture_adapter(payload=payload)
+    with pytest.raises(SearxNGError, match="searxng_upstream_unavailable"):
+        await adapter.search(query="atlas", max_results=5)
 
 
 @pytest.mark.asyncio
@@ -215,17 +315,17 @@ async def test_every_row_engine_provenance_is_bound_before_projection(rank, chan
     if change == "engine_missing":
         del row["engine"]
     if change == "engine_unknown":
-        row["engine"] = "bing"
+        row["engine"] = "mojeek"
     if change == "merged_missing":
         del row["engines"]
     if change == "merged_empty":
         row["engines"] = []
     if change == "merged_unknown":
-        row["engines"] = ["bing"]
+        row["engines"] = ["mojeek"]
     if change == "merged_type":
-        row["engines"] = "brave"
+        row["engines"] = "yandex"
     if change == "merged_duplicate":
-        row["engines"] = ["brave", "brave"]
+        row["engines"] = ["yandex", "yandex"]
     adapter, _, stream = fixture_adapter(payload=payload)
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
@@ -236,7 +336,7 @@ async def test_every_row_engine_provenance_is_bound_before_projection(rank, chan
 async def test_empty_with_upstream_failure_is_not_no_sources():
     """Preserve the distinction between absence of evidence and inability to query an upstream engine."""
     payload = body(0)
-    payload["unresponsive_engines"] = [["brave", "private-query-in-error"]]
+    payload["unresponsive_engines"] = [["yandex", "private-query-in-error"]]
     adapter, _, stream = fixture_adapter(payload=payload)
     with pytest.raises(SearxNGError, match="searxng_upstream_unavailable"):
         await adapter.search(query="atlas", max_results=5)
@@ -248,7 +348,7 @@ async def test_partial_upstream_failure_is_disclosed_without_logging_details(cap
     """Retain useful selected evidence while recording finite incomplete-upstream metadata."""
     caplog.set_level(logging.INFO)
     payload = body(2)
-    payload["unresponsive_engines"] = [["brave", "private-query-in-error"]]
+    payload["unresponsive_engines"] = [["yandex", "private-query-in-error"]]
     adapter, _, _ = fixture_adapter(payload=payload)
     result = await adapter.search(query="atlas", max_results=5)
     assert len(result.hits) == 2 and "upstream_failures=1" in caplog.text
@@ -346,3 +446,156 @@ async def test_cancellation_closes_stream_before_owning_operation_returns():
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def fallback_body(count=3):
+    """Mojeek rows for the fallback request."""
+    payload = body(count)
+    for row in payload["results"]:
+        row["engine"] = "mojeek"
+        row["engines"] = ["mojeek"]
+        row["url"] = row["url"].replace("example.org", "example.net")
+    return payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("yandex", ["unavailable", "empty", "wrappers_only"])
+async def test_mojeek_answers_when_yandex_fails_or_has_no_usable_hit(yandex, caplog):
+    """Owner 2026-12-05: Yandex first, Mojeek when Yandex has no usable relevant hit."""
+    caplog.set_level(logging.INFO)
+    payload = {"unavailable": unavailable("yandex"), "empty": body(0)}.get(yandex)
+    if yandex == "wrappers_only":
+        payload = body(2)
+        for row in payload["results"]:
+            row["url"] = "http:///go/v1/abc"
+    adapter, requests, _ = fixture_adapter(payload=payload, fallback=fallback_body())
+    result = await adapter.search(query="atlas", max_results=5)
+    assert [hit.url for hit in result.hits] == [
+        f"https://example.net/{index}" for index in range(3)
+    ]
+    assert [parse_qs(item.content.decode())["engines"] for item in requests] == [
+        ["yandex"],
+        ["mojeek"],
+    ]
+    assert all(stream.closed for stream in adapter.streams)
+    reason = (
+        "searxng_upstream_unavailable" if yandex == "unavailable" else "searxng_no_hits"
+    )
+    assert f"search_searxng_fallback engine=mojeek reason={reason}" in caplog.text
+    assert "atlas" not in caplog.text and "too many requests" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_yandex_hits_never_ask_mojeek():
+    adapter, requests, _ = fixture_adapter(fallback=fallback_body())
+    result = await adapter.search(query="atlas", max_results=5)
+    assert len(requests) == 1 and result.hits[0].url == "https://example.org/0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 429, 500])
+async def test_instance_errors_do_not_fall_back(status):
+    adapter, requests, _ = fixture_adapter(status=status, fallback=fallback_body())
+    with pytest.raises(SearxNGError):
+        await adapter.search(query="atlas", max_results=5)
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_yandex_timeout_does_not_double_the_wait(monkeypatch):
+    monkeypatch.setattr(module, "REQUEST_SECONDS", 0.01)
+    adapter, requests, stream = fixture_adapter(
+        hold=asyncio.Event(), fallback=fallback_body()
+    )
+    with pytest.raises(SearxNGError, match="searxng_timeout"):
+        await adapter.search(query="atlas", max_results=5)
+    assert len(requests) == 1 and stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["yandex", "other"])
+async def test_mojeek_rows_must_name_mojeek(engine):
+    """Each request binds its own engine: Yandex rows in a Mojeek answer are refused."""
+    rows = fallback_body(2)
+    for row in rows["results"]:
+        row["engine"] = engine
+        row["engines"] = [engine]
+    adapter, _, _ = fixture_adapter(payload=unavailable("yandex"), fallback=rows)
+    with pytest.raises(SearxNGError, match="searxng_response_invalid"):
+        await adapter.search(query="atlas", max_results=5)
+
+
+@pytest.mark.asyncio
+async def test_both_engines_unavailable_is_reported_unavailable():
+    adapter, requests, _ = fixture_adapter(payload=unavailable("yandex"))
+    with pytest.raises(SearxNGError, match="searxng_upstream_unavailable"):
+        await adapter.search(query="atlas", max_results=5)
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_yandex_no_hit_stays_the_answer_when_mojeek_fails():
+    adapter, requests, _ = fixture_adapter(payload=body(0))
+    result = await adapter.search(query="atlas", max_results=5)
+    assert result.hits == () and len(requests) == 2
+
+
+def unrelated(payload):
+    """Rewrite every row as a page that shares no topic word with the query "atlas"."""
+    for index, row in enumerate(payload["results"]):
+        row["title"] = f"Calculator {index}"
+        row["content"] = "Free online calculator for loans"
+        row["url"] = f"https://www.calculator.net/{index}"
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_unrelated_yandex_rows_are_dropped_and_mojeek_answers(caplog):
+    """Live 2026-12-05: the engine answered a book question with unrelated pages."""
+    caplog.set_level(logging.INFO)
+    adapter, requests, _ = fixture_adapter(
+        payload=unrelated(body(4)), fallback=fallback_body()
+    )
+    result = await adapter.search(query="atlas", max_results=5)
+    assert [hit.url for hit in result.hits] == [
+        f"https://example.net/{index}" for index in range(3)
+    ]
+    assert len(requests) == 2
+    assert "search_searxng_unrelated_rows_skipped count=4" in caplog.text
+    assert "search_searxng_fallback engine=mojeek reason=searxng_no_hits" in caplog.text
+    assert "calculator" not in caplog.text.casefold()
+
+
+@pytest.mark.asyncio
+async def test_only_unrelated_rows_from_both_engines_is_an_empty_search():
+    fallback = unrelated(fallback_body())
+    for row in fallback["results"]:
+        row["engine"], row["engines"] = "mojeek", ["mojeek"]
+    adapter, requests, _ = fixture_adapter(
+        payload=unrelated(body(3)), fallback=fallback
+    )
+    result = await adapter.search(query="atlas", max_results=5)
+    assert result.hits == () and len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_related_rows_keep_their_order_beside_dropped_ones():
+    payload = body(4)
+    unrelated_row = unrelated(body(1))["results"][0]
+    payload["results"].insert(1, unrelated_row)
+    adapter, requests, _ = fixture_adapter(payload=payload)
+    result = await adapter.search(query="atlas", max_results=5)
+    assert [hit.url for hit in result.hits] == [
+        f"https://example.org/{index}" for index in range(4)
+    ]
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_off_topic_rows_with_one_invalid_row_are_an_empty_batch():
+    """Review 2026-12-05: valid rows dropped as off-topic are not a refused page."""
+    payload = unrelated(body(3))
+    payload["results"].append(dict(payload["results"][0], url="http://example.org/x"))
+    adapter, requests, _ = fixture_adapter(payload=payload)
+    result = await adapter.search(query="atlas", max_results=5)
+    assert result.hits == () and len(requests) == 2

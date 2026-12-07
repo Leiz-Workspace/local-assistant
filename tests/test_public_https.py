@@ -510,3 +510,15 @@ async def test_system_lookup_enforces_tcp_and_complete_raw_answer_bounds(
             ),
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_declared_length_between_one_and_five_mib_is_read():
+    """Honor the shared 5 MiB body ceiling for a declared length instead of a stale 1 MiB check."""
+    body = b"x" * 2097152
+    client, _, writer, _, _ = https_fixture(
+        response_bytes(body, headers=None), size=65536
+    )
+    response = await client.get("https://example.org/")
+    assert response.body == body and writer.closed
+    assert module.MAX_BODY_BYTES == module.MAX_WIRE_BYTES == 5242880
