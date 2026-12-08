@@ -4191,6 +4191,33 @@ def test_preflight_accepts_the_three_agent_loop_modes(layout, caplog, value):
     assert "agent_loop_flag_invalid" not in caplog.text
 
 
+@pytest.mark.parametrize("value", ["true", "yes", "1 # bật", "on", "2"])
+def test_preflight_refuses_an_api_docs_value_the_app_stops_on(layout, caplog, value):
+    """ASSISTANT_API_DOCS takes 1, 0 or empty; anything else would kill the app after llama loads."""
+    set_common(layout, f"ASSISTANT_API_DOCS={value}")
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert "code=api_docs_flag_invalid key=ASSISTANT_API_DOCS" in caplog.text
+    assert "1 # bật" not in caplog.text
+
+
+@pytest.mark.parametrize("value", ["1", "0", "", None])
+def test_preflight_accepts_the_api_docs_values(layout, caplog, value):
+    set_common(layout, *([] if value is None else [f"ASSISTANT_API_DOCS={value}"]))
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_OK
+    assert "api_docs_flag_invalid" not in caplog.text
+
+
+def test_api_docs_edited_during_the_llama_wait_fails_before_the_app(layout, caplog):
+    host = FakeHost()
+    host.on_manifest = lambda: layout["common"].write_text("ASSISTANT_API_DOCS=yes\n")
+    code, _ = run(layout, "up", "core", host=host)
+    assert code == guard.EXIT_FAILED
+    assert not [c for c in host.calls if c[0] == "systemd_run"]
+    assert "cause=api_docs_flag_invalid" in caplog.text
+
+
 def test_agent_loop_edited_during_the_llama_wait_fails_before_the_app(layout, caplog):
     host = FakeHost()
     host.on_manifest = lambda: layout["common"].write_text("ASSISTANT_AGENT_LOOP=0\n")
@@ -4311,6 +4338,10 @@ def test_runbook_and_template_document_the_app_only_keys_and_image_numbers():
         assert f"`{key}" in runbook and key in template, key
     assert "| `ASSISTANT_WEB_FETCH_ENABLED=0` |" in runbook
     assert "| `ASSISTANT_KEEP_UPLOADS=0` |" in runbook
+    assert (
+        "| `ASSISTANT_API_DOCS=1` |" in runbook and "ASSISTANT_API_DOCS=1" in template
+    )
+    assert "`api_docs_flag_invalid key=ASSISTANT_API_DOCS`" in runbook
 
     def spaced(number):
         return f"{number:,}".replace(",", " ")

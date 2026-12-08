@@ -7392,3 +7392,23 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Về ngữ nghĩa: FIX_NOT_SUPPORTED ở margin 0,25. Việc model làm theo văn bản giả mạo vẫn là rủi ro còn lại.
 - **Nhánh:** các nhánh local ADR-195/v4 được giữ dưới dạng tag `archive/*` (`archive/har006-v4-a` là đầu nhánh `67cd2fd`; bản chẩn đoán OC chưa commit trong worktree v4a được giữ riêng ở `archive/har006-v4-a-oc-diagnostic`, không phải lần chạy chính thức), rồi xóa nhánh và worktree local. Repo là public; chủ dự án đồng ý đẩy, và cả năm tag đã được đẩy lên origin cùng ngày.
 - Chỉ sửa tài liệu; không đổi code, model, cấu hình hay dịch vụ nào.
+
+## 2026-12-08 — Swagger UI chỉ đọc cho Aevra (`ASSISTANT_API_DOCS`)
+
+- **Yêu cầu của chủ dự án:** mỗi lần mở Aevra phải xem được Swagger. Trước đây app trên 7090 cố ý bỏ `/docs` (`docs_url=None` cùng bộ lọc `DOCS`), nên `/docs` rơi vào route file giao diện và trả `verified_ui_assets_required`; riêng `/openapi.json` vẫn trả 200.
+- **Thay đổi:**
+  - Cờ mới `ASSISTANT_API_DOCS` trong `common.env`: `1` bật, `0` hoặc rỗng tắt, giá trị khác làm app dừng khi khởi động (`api_docs_flag_invalid`). Guard từ chối giá trị sai ở mọi preflight và kiểm lại ngay trước khi chạy app, như `ASSISTANT_AGENT_LOOP`.
+  - Khi bật, `GET`/`HEAD /docs` được đăng ký trước route file giao diện (`apps/harness/api_docs.py`). Trang nhúng thẳng schema của app, tải Swagger UI 5.17.14 ghim cố định từ `cdn.jsdelivr.net`, tắt *Try it out*, không dùng validator ngoài hay favicon ngoài.
+  - Trang chạy trong CSP `sandbox allow-scripts` (origin rỗng, `connect-src 'none'`) cùng các header bảo mật của sản phẩm, nên script từ CDN không đọc được cookie phiên và không gọi được API.
+- **Review đối kháng:**
+  - Vòng 1 (3 góc nhìn, 12 agent) xác nhận 5 lỗi của bản đầu, đều đã sửa: script CDN chạy cùng origin với cookie phiên, guard chỉ kiểm khi có `--features`, `HEAD /docs` rơi vào route giao diện, runbook mô tả sai *Try it out*, favicon từ host ngoài.
+  - Vòng 2 (4 agent) không còn lỗi nào đứng vững. Hai gợi ý còn lại để sau: thêm SRI hoặc tự phục vụ file Swagger để chạy offline, và câu mở đầu runbook (đã sửa).
+- **Kiểm tra trên trình duyệt thật** (app dựng từ nhánh trên cổng 7099): trang hiện 93 API, `window.origin` là `null`, `document.cookie` bị chặn (SecurityError), `fetch` bị chặn, không có nút *Try it out*.
+- **Sửa thêm:** `test_get_reports_the_validated_state` hỏng từ ngày 2026-12-08 vì ghi cứng thời điểm 2026-12-07 cho trạng thái `running` (quá hạn thì bị coi là stale). Test nay dùng thời điểm hiện tại.
+- **Kiểm thử phần mềm:**
+  - `tests/test_harness_api_docs.py`, guard, stack switch và voice composition: 555 passed.
+  - Full suite chạy trong worktree: 13379 passed, 106 failed. Toàn bộ 106 lỗi do worktree thiếu dữ liệu bị git-ignore (`data/backups/...`); chạy chính các file đó trên checkout chính: 68/68 passed.
+- **Giới hạn:**
+  - Trang cần internet để tải Swagger UI.
+  - File CDN chưa có SRI.
+  - Không gọi thử API từ trang được; dùng `curl` với bearer token.
