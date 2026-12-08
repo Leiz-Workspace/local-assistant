@@ -406,3 +406,33 @@ pre.preview-text { max-height: none; }
 .memory-approval-body { display: grid; gap: 8px; padding: 6px 0; }
 .memory-approval-text { margin: 0; max-height: 12em; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
 .memory-approval-content summary { cursor: pointer; color: var(--muted); }
+/* Memory v2 under an answer, the Memory panel and the AEVRA.md editor (ADR-207). */
+.memory-changes { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.memory-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: fit-content; max-width: 100%; border: 1px solid var(--line); background: var(--surface-2); border-radius: 10px; padding: 4px 6px 4px 10px; font-size: 13px; }
+.memory-chip summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.memory-chip summary .icon { width: 15px; height: 15px; color: var(--ok); }
+.memory-chip.tool-muted summary, .memory-chip.tool-muted summary .icon { color: var(--muted); }
+.memory-chip.tool-error { border-color: var(--danger-line); }
+.memory-chip .tool-error-text { flex-basis: 100%; margin: 0; }
+.memory-ops { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.memory-ops li + li { margin-top: 2px; }
+.memory-approval-body strong .icon { width: 15px; height: 15px; vertical-align: -2px; color: var(--accent); }
+.memory-summary-text { white-space: pre-line; overflow-wrap: anywhere; }
+.memory-card .toggle { margin: 10px 0; }
+.memory-group { margin-top: 12px; }
+.memory-entry-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.memory-entry .row-main { flex: 1 1 280px; }
+.chip[data-origin="auto"] { color: var(--accent); border-color: var(--accent); }
+.chip[data-origin="explicit"] { color: var(--ok); border-color: var(--ok); }
+.memory-editor, .memory-add { display: grid; gap: 6px; flex-basis: 100%; margin-top: 12px; }
+.memory-editor .field, .memory-add .field { margin: 0; }
+.memory-editor textarea, .memory-add textarea { width: 100%; resize: vertical; }
+.memory-kind select { max-width: 240px; }
+.memory-usage { margin-top: 12px; }
+.memory-diagnostic { font-size: 13px; margin: 4px 2px 14px; }
+.instructions-editor { width: 100%; min-height: 16em; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; }
+.instructions-form .field { margin-bottom: 6px; }
+.instructions-path code { overflow-wrap: anywhere; }
+.instructions-preview { max-height: 16em; }
+.note-box { border: 1px solid var(--warn); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; }
+.note-box .button-row { margin-bottom: 0; }

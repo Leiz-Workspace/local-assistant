@@ -1,6 +1,7 @@
 """Coordinate bounded read-only specialist runs with process-local reviews, cancellation and context receipts."""
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 from uuid import UUID, uuid4
@@ -33,6 +34,109 @@ class HarnessError(Exception):
         super().__init__(code)
 
 
+class AdmissionBusy(RuntimeError):
+    """The CORE slot is held or a foreground request waits for it; background work yields."""
+
+
+class AdmissionPreempted(RuntimeError):
+    """A foreground request cancelled the background holder of the CORE slot."""
+
+
+class PreemptibleAdmission:
+    """The single CORE slot (llama-server --parallel 1) with background work that yields.
+
+    Foreground holders (chat, streams, OCR, generation jobs, runs) use it exactly like an
+    asyncio.Lock: ``acquire``/``release``/``async with``, FIFO. Background work (ADR-207 memory
+    extraction and summary) enters through ``background()`` only when the slot is free and no
+    foreground request waits; a later foreground ``acquire`` cancels that holder first, so it
+    never waits behind memory work for longer than the cancellation takes.
+    """
+
+    def __init__(self):
+        self._lock = asyncio.Lock()
+        self._waiting = 0
+        self._holder = None
+        self._preempted = False
+        self._idle = asyncio.Event()
+
+    def locked(self):
+        """True only while a foreground holder has the slot (busy frames, status, switch)."""
+        return self._lock.locked() and self._holder is None
+
+    def _changed(self):
+        # Wake every wait_idle() caller; each one re-checks the state.
+        self._idle.set()
+        self._idle = asyncio.Event()
+
+    def _preempt(self):
+        holder = self._holder
+        if holder is not None and not self._preempted and not holder.done():
+            # Cancelled once: a second cancel would read as a shutdown in background().
+            self._preempted = True
+            holder.cancel()
+            LOGGER.info("product_admission_preempted")
+
+    async def acquire(self):
+        """Wait FIFO for the slot as a foreground holder, cancelling a background holder."""
+        self._waiting += 1
+        try:
+            self._preempt()
+            await self._lock.acquire()
+        finally:
+            self._waiting -= 1
+            self._changed()
+        return True
+
+    def release(self):
+        self._lock.release()
+        self._changed()
+
+    async def __aenter__(self):
+        await self.acquire()
+        return None
+
+    async def __aexit__(self, *exc):
+        self.release()
+        return False
+
+    async def wait_idle(self):
+        """Return once the slot is free and no foreground request waits for it."""
+        while self._lock.locked() or self._waiting:
+            await self._idle.wait()
+
+    @contextlib.asynccontextmanager
+    async def background(self):
+        """Hold the slot as cancellable background work, or raise AdmissionBusy at once.
+
+        The check and the acquire happen without a suspension (asyncio.Lock's fast path), so
+        no foreground request can slip in between. A preemption surfaces as
+        AdmissionPreempted; a cancellation from anywhere else stays CancelledError.
+        """
+        if self._lock.locked() or self._waiting:
+            raise AdmissionBusy("admission_busy")
+        task = asyncio.current_task()
+        await self._lock.acquire()
+        self._holder, self._preempted = task, False
+        preempted = False
+        try:
+            yield
+        except asyncio.CancelledError:
+            if self._preempted:
+                preempted, self._preempted = True, False
+                if task.uncancel() == 0:
+                    raise AdmissionPreempted("admission_preempted") from None
+            raise
+        finally:
+            if self._preempted:
+                # The body swallowed or replaced the preemption; balance its cancel request.
+                preempted = True
+                task.uncancel()
+            self._holder, self._preempted = None, False
+            self.release()
+            if preempted:
+                LOGGER.info("product_admission_background_released preempted=yes")
+
+
 class ProductHarness:
     """Own a single-admission read-only task coordinator and ephemeral exact skill grants."""
 
@@ -58,7 +162,7 @@ class ProductHarness:
         if skill_store is not None:
             self.restore_skills()
         self.review_bytes, self.runs, self.tasks = {}, {}, {}
-        self.admission = asyncio.Lock()
+        self.admission = PreemptibleAdmission()
         self.context_archive = ContextArchive()
         self.summary_cache = SummaryCache()
         self.closed = False

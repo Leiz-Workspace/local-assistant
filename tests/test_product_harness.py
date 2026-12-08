@@ -1700,7 +1700,7 @@ SERVICE_FLAGS = {
     "retrieval": "ASSISTANT_RETRIEVAL_ENABLED",
     "ingestion": "ASSISTANT_INGESTION_ENABLED",
     "files": "ASSISTANT_FILES_ENABLED",
-    "memory": "ASSISTANT_MEMORY_ENABLED",
+    "memory_service": "ASSISTANT_MEMORY_ENABLED",
 }
 SERVICE_NAMES = [*SERVICE_FLAGS, "mcp"]
 
@@ -1742,7 +1742,7 @@ def test_status_flag_without_database_reports_missing_service(
     for flag in SERVICE_FLAGS.values():
         monkeypatch.setenv(flag, "1")
     body = read_status(client, settings)
-    for name in ("retrieval", "ingestion", "files", "memory"):
+    for name in ("retrieval", "ingestion", "files", "memory_service"):
         assert body[name] == dict(
             enabled=False, chat=False, reason="missing_service", missing="database"
         )
@@ -1783,7 +1783,7 @@ def test_status_running_service_is_not_wired_to_chat(product_client, monkeypatch
     finally:
         for attribute in ("web_search_service", "file_service", "memory_service"):
             setattr(client.app.state, attribute, None)
-    for name in ("files", "memory"):
+    for name in ("files", "memory_service"):
         assert body[name] == dict(enabled=True, chat=False, reason="not_wired")
     # ADR-202 D8: the core profile reaches web search through the explicit /search tool.
     assert body["web_search"] == dict(enabled=True, chat=True, reason="explicit_tool")
@@ -1811,6 +1811,9 @@ def test_status_service_reasons_are_finite(product_client, monkeypatch):
                 client.app.state.retrieval_service = object() if running else None
                 client.app.state.web_search_service = object() if running else None
                 body = read_status(client, settings)
+                # The harness memory store (no state dir here) reports a finite reason too.
+                assert body["memory"]["reason"] in CAPABILITY_REASONS
+                seen.add(body["memory"]["reason"])
                 for name in SERVICE_NAMES:
                     entry = body[name]
                     assert entry["chat"] is (entry["reason"] == "explicit_tool")
@@ -1822,7 +1825,8 @@ def test_status_service_reasons_are_finite(product_client, monkeypatch):
                     seen.add(entry["reason"])
     client.app.state.retrieval_service = None
     client.app.state.web_search_service = None
-    assert seen == CAPABILITY_REASONS
+    # The other memory-store reasons need a state directory (tests/test_memory_routes.py).
+    assert seen == CAPABILITY_REASONS - {"harness_store", "memory_off", "store_error"}
 
 
 def test_planning_capability_is_authenticated_and_not_wired(product_client):
@@ -1906,7 +1910,7 @@ def test_status_service_table_matches_the_storage_initializers():
         "retrieval": "retrieval",
         "ingestion": "ingestion",
         "files": "files",
-        "memory": "memory",
+        "memory_service": "memory",
     }
     for name, (flag, attribute, needs_database) in SERVICE_CAPABILITIES.items():
         assert flag == SERVICE_FLAGS[name]

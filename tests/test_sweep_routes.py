@@ -2,7 +2,7 @@
 
 Covers the agent loop on a profile without tool authority, non-JSON CORE replies under a
 history policy, the CORE admission bound on /chat, the evicted-summary deadline, the audit
-status of index refusals and an oversized or unreadable owner memory file.
+status of index refusals and an oversized, corrupt or unreadable owner memory document.
 """
 
 import asyncio
@@ -14,10 +14,12 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from apps.api.services.llama_gateway import GatewayError
 from apps.harness import routes
 from apps.harness.inference import ProductInference
 from src.application.services.agent_loop import AgentResult
-from src.application.services.harness_memory import MAX_MEMORY_BYTES
+from src.application.services.harness_memory import MAX_FILE_BYTES
+from src.application.services.memory_policy import MAX_ENTRY_CHARS
 from tests.test_harness_attachments import deployed
 from tests.test_harness_chat_stream import MODEL, frames
 from tests.test_harness_chat_tools import client_for
@@ -473,12 +475,12 @@ def test_index_refusals_are_audited_with_their_real_status(
     }
 
 
-# --- [35] an oversized or unreadable owner memory file ----------------------------------------
+# --- [35] an oversized, corrupt or unreadable owner memory file (store v2, ADR-207) -------------
 
 
 def memory_path(tmp_path, owner):
-    """Return the owner's memory file under the composed state directory."""
-    return tmp_path / "state" / "memory" / f"{owner}.md"
+    """Return the owner's v2 memory document under the composed state directory."""
+    return tmp_path / "state" / "memory" / str(owner) / "memory.json"
 
 
 def memory_turns(client, settings, index=0):
@@ -491,47 +493,121 @@ def memory_turns(client, settings, index=0):
     )
 
 
-def test_oversized_memory_file_is_a_finite_refusal(auth_settings, tmp_path):
-    """Over the cap: 413 memory_too_large on every route, no model call, other owners unaffected."""
+@pytest.mark.parametrize(
+    "content, status, expected",
+    [
+        (b"{not json", 503, "memory_corrupt"),
+        (b'{"schema_version": 1}', 503, "memory_corrupt"),
+        (b" " * (MAX_FILE_BYTES + 1), 413, "memory_too_large"),
+    ],
+)
+def test_a_bad_memory_document_never_blocks_chat(
+    auth_settings, tmp_path, content, status, expected
+):
+    """GET /memory reports the finite code; chat answers without a memory block."""
     inference = FixtureInference()
     with client_for(tmp_path, inference, state=True) as client:
         path = memory_path(tmp_path, auth_settings["principals"][0])
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_bytes(b"a" * (MAX_MEMORY_BYTES + 1))
-        refused = memory_turns(client, auth_settings)
-        assert inference.calls == []
+        path.write_bytes(content)
+        refused, reply, stream = memory_turns(client, auth_settings)
         other = memory_turns(client, auth_settings, 1)
-    for response in refused:
-        assert (response.status_code, code(response)) == (413, "memory_too_large")
-    assert [response.status_code for response in other] == [200, 200, 200]
-    assert other[0].json()["present"] is False
-
-
-def test_memory_file_at_the_cap_is_still_used(auth_settings, tmp_path):
-    """Boundary: exactly MAX_MEMORY_BYTES loads and reaches the composer."""
-    inference = FixtureInference()
-    with client_for(tmp_path, inference, state=True) as client:
-        path = memory_path(tmp_path, auth_settings["principals"][0])
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_bytes(b"a" * MAX_MEMORY_BYTES)
-        status, reply, stream = memory_turns(client, auth_settings)
-    assert status.status_code == 200
-    assert status.json()["bytes"] == MAX_MEMORY_BYTES
+    assert (refused.status_code, code(refused)) == (status, expected)
     assert reply.status_code == 200 and stream.status_code == 200
-    assert [len(options["memory"]) for _, options in inference.calls] == [
-        MAX_MEMORY_BYTES,
-        MAX_MEMORY_BYTES,
-    ]
+    assert "data: [DONE]" in stream.text
+    assert all("memory" not in options for _, options in inference.calls)
+    # The bad document is never overwritten.
+    assert path.read_bytes() == content
+    assert [response.status_code for response in other] == [200, 200, 200]
+    assert other[0].json()["entries"] == []
 
 
-def test_unreadable_memory_file_is_memory_unavailable(auth_settings, tmp_path):
-    """An I/O fault on the memory file is 503 memory_unavailable, never a bare 500."""
+def test_memory_entries_at_the_entry_cap_reach_the_composer(auth_settings, tmp_path):
+    """Boundary: an entry of exactly MAX_ENTRY_CHARS is saved and reaches both chat routes."""
+    inference = FixtureInference()
+    text = "a" * MAX_ENTRY_CHARS
+    with client_for(tmp_path, inference, state=True) as client:
+        headers = bearer(auth_settings)
+        added = client.post(
+            PREFIX + "/memory/entries",
+            headers=headers,
+            json={"text": text, "kind": "fact"},
+        )
+        over = client.post(
+            PREFIX + "/memory/entries",
+            headers=headers,
+            json={"text": text + "b", "kind": "fact"},
+        )
+        _, reply, stream = memory_turns(client, auth_settings)
+        other = memory_turns(client, auth_settings, 1)
+    assert added.status_code == 201, added.text
+    assert (over.status_code, code(over)) == (422, "memory_entry_too_long")
+    assert reply.status_code == 200 and stream.status_code == 200
+    memories = [options.get("memory") for _, options in inference.calls]
+    assert memories[:2] == ["- (fact) " + text] * 2
+    # The other owner's turns carry no memory at all.
+    assert memories[2:] == [None, None]
+    assert other[0].json()["entries"] == []
+
+
+def test_unreadable_memory_file_is_reported_and_chat_continues(auth_settings, tmp_path):
+    """An I/O fault on the memory document is a finite code on GET, never a failed turn."""
     inference = FixtureInference()
     with client_for(tmp_path, inference, state=True) as client:
         path = memory_path(tmp_path, auth_settings["principals"][0])
-        # A directory at the file's path makes the read fail with an OSError.
+        # A directory at the file's path makes the read fail.
         path.mkdir(mode=0o700, parents=True)
-        refused = memory_turns(client, auth_settings)
-    for response in refused:
-        assert (response.status_code, code(response)) == (503, "memory_unavailable")
-    assert inference.calls == []
+        refused, reply, stream = memory_turns(client, auth_settings)
+    assert (refused.status_code, code(refused)) == (503, "memory_corrupt")
+    assert reply.status_code == 200 and stream.status_code == 200
+    assert all("memory" not in options for _, options in inference.calls)
+
+
+# --- ADR-207 item 6: a capped answer is named in the audit line ---------------------------------
+
+
+def test_an_answer_cut_at_the_preset_cap_is_logged_by_finish_reason(
+    auth_settings, tmp_path, caplog
+):
+    """The live 56 s 502 matched a fast answer running to 4096 tokens; the log now says so."""
+    caplog.set_level(logging.WARNING)
+    error = GatewayError(
+        "Model completion not verified: status=INCOMPLETE, finish_reason=length, "
+        "usage={'completion_tokens': 4096}",
+        status_code=502,
+    )
+    with client_for(tmp_path, RaisingInference(error)) as client:
+        reply = client.post(
+            CHAT, headers=bearer(auth_settings), json=turn(preset="fast")
+        )
+    assert (reply.status_code, code(reply)) == (502, "inference_unavailable")
+    assert (
+        "product_cli_chat_inference_failed error=GatewayError finish_reason=length"
+        in caplog.text
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            GatewayError(
+                "Model completion not verified: status=ERROR, finish_reason=None, "
+                "usage=None"
+            ),
+            "None",
+        ),
+        (
+            GatewayError("llama-server is unavailable", status_code=503),
+            None,
+        ),
+        (
+            RuntimeError(
+                "Model completion not verified: status=X, finish_reason=length"
+            ),
+            None,
+        ),
+    ],
+)
+def test_unverified_finish_reason_reads_only_the_gateway_refusal(error, expected):
+    assert routes.unverified_finish_reason(error) == expected

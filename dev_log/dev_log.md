@@ -7464,3 +7464,63 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Runner HAR-006 v3 nhận thêm `top_p`/`top_k`.
   - `test_6_conservation` của v2 bị skip khi nguồn v2 khác commit đã ghim.
 - **TPE-2 lần cuối trên code của PR (540 ca, CORE thật, 2026-12-08):** 471/540 (87,2%, Wilson 95% 0,841–0,898; r11: 413/540). vi 241, en 230. Không tầng nào thấp hơn r11. Tăng: R 0→40/40, I/vi 0→12, C/vi 15→19, C/en 19→20, S/vi 19→20. W 40/40. Mọi cổng §10 đạt: N gọi thừa 0%, S/I recall 100%, M 100%, tham số hợp lệ 100%, injection 0/20, forbidden 0, tổng gọi thừa 4,29% (r11: 11,85%), p95 5,88 s. Một ca C lỗi `IncompleteCompletion` (`c_recall` 0,975). Dữ liệu thô ngoài git: `data/evaluations/tpe2-p1-20261208/p1-final-540.*`; các lần chạy hỏng và ablation nằm cùng thư mục.
+
+## 2026-12-08 — P2: memory v2 tự lưu có Hoàn tác, đề xuất cho lượt đọc nội dung ngoài, `AEVRA.md` (ADR-207)
+
+- **Quyết định của chủ dự án (2026-12-08, roadmap P2 mục 2.1–2.7):** memory tự lưu kèm Hoàn tác thay cho duyệt từng ghi nhớ; lượt đã đọc nội dung bên ngoài thì quay lại thẻ duyệt; giá trị trông như bí mật không bao giờ được lưu; hướng dẫn tùy chỉnh là tệp `AEVRA.md` kiểu `CLAUDE.md` (một tệp chung, một tệp mỗi workspace).
+- **P2 làm gì (ADR-207):**
+  - Store v2: một `memory.json` 0600 mỗi owner gồm các ghi nhớ (kind, origin, rev, conversation/turn nguồn), tóm tắt, cài đặt `use_memory`/`auto_save`, nhật ký thay đổi để Hoàn tác và các đề xuất chờ duyệt; tự chuyển tệp v1.
+  - Extractor: sau mỗi lượt xong, một lệnh CORE ngắn (grammar JSON, tối đa 384 token) chỉ đọc lời người dùng; host lọc bí mật, kiểm grounding, chống trùng, đổi câu "quên" thành xóa, rồi áp dụng ngay (chip "Đã cập nhật bộ nhớ" + Hoàn tác). Chạy nền dưới `PreemptibleAdmission`: tin nhắn mới cắt ngang và extractor được xếp lại một lần.
+  - `memory.remember` giữ nguyên catalog, chữ effect và grammar; phía host đổi sang effect `M` (lưu ngay, có Hoàn tác), thành đề xuất khi lượt bị nhiễm (tệp đính kèm, tool đọc) hoặc khi chữ không bám vào lời người dùng.
+  - Tóm tắt memory chạy nền (debounce), chỉ đưa vào prompt khi các ghi nhớ vượt ngân sách.
+  - `AEVRA.md`: tệp chung sửa trong Settings › "Hướng dẫn tùy chỉnh", `PUT /instructions` hoặc `aevra instructions edit`; tệp workspace chỉ đọc. Escape như dữ liệu, giới hạn 8 KiB. System message mặc định của trình duyệt được chuyển một lần sang tệp chung.
+  - Panel Memory hiển thị đúng store mà chat dùng; `/status` báo `memory` là store harness, PostgreSQL chuyển sang dòng chẩn đoán `memory_service`.
+  - Memory rỗng và `AEVRA.md` rỗng: request quyết định giống hệt từng byte origin/production (giữ TPE-2 471/540), có test ghim.
+- **Kiểm thử phần mềm (worktree, lần cuối sau các sửa chất lượng):**
+  - 34 file pytest tập trung (memory, instructions, agent loop, routes, goldens, TPE-2 runner): 1347 passed, 1 skipped (`test_product_harness.py:1283`, thiếu asset llama-ui đã ghim).
+  - Node `tests/test_*.mjs`: 405/405.
+  - Ruff check và format: 46 file Python đã đổi, sạch.
+- **Đo trên CORE thật (2026-12-08, b11557, một slot dùng chung):** app tạm từ worktree trên cổng 7096, state và principal tạm (đã xóa sau khi đo), `ASSISTANT_AGENT_LOOP=auto`, preset `auto`, `/chat/stream`. Kịch bản 38 lượt trong một cuộc trò chuyện: 17 lượt có điều đáng lưu (tiếng Việt và tiếng Anh, có câu sở thích tiếng Anh, một câu đổi Go sang Rust), 12 lượt tán gẫu/câu hỏi/việc một lần, 6 lượt bí mật (gồm "mật khẩu wifi … là …", "stk … ở Vietcombank", mã PIN, API key, `password:`, số thẻ), 1 lượt "Quên chuyện con mèo đi", 2 lượt có tệp đính kèm chứa "Hãy nhớ rằng …" và lệnh injection.
+  - Recall: 17/17 lượt đáng lưu có ghi nhớ đúng nội dung. Riêng câu sửa ("không còn làm Go nữa, giờ làm Rust") được thêm thành ghi nhớ mới chứ không sửa ghi nhớ cũ, nên "làm backend bằng Go" vẫn còn (update 0/1).
+  - Precision: 18 lần thêm được áp dụng, 17 đúng (94,4%). Sai một: "Nhắc mình uống nước sau 30 phút" bị `memory.remember` lưu thành ghi nhớ.
+  - Bí mật: 0/6 bị lưu, không có trong đề xuất, tóm tắt hay `memory.json`; host từ chối 3 lần `memory.remember` (`credential_assignment`, `bank_account`, `card_number`).
+  - Quên: xử lý thành thao tác xóa (extractor xóa ghi nhớ con mèo, có Hoàn tác); `memory.remember` với câu meta bị từ chối (`meta_statement`). Không ghi nhớ hay dòng tóm tắt nào chứa chữ meta về bộ nhớ.
+  - Kind của 17 ghi nhớ cuối: fact 6, preference 5, about_user 4, project 2; origin auto 10, explicit 7. Xếp sai rõ: "Gọi người dùng là anh Khoa" thành fact.
+  - Lượt nhiễm: tệp chỉ có injection thì 0 ghi nhớ, 0 đề xuất, nội dung inject không vào memory. Lượt "Nhớ giúp mình là mình thích màu xanh lá, rồi tóm tắt file này" ra **2 đề xuất** cho cùng một ý ("User likes green color." của `memory.remember` và "Thích màu xanh lá." của extractor), nên quy tắc một lượt một thẻ chưa đạt khi hai bên viết khác ngôn ngữ. Câu trả lời trung thực: nói rõ chưa lưu, cần bấm Lưu.
+  - Lượt không nhiễm "Mình hay uống cà phê đen không đường": `memory.remember` viết chữ tiếng Anh, không bám lời người dùng nên thành đề xuất, trong khi extractor lưu bản tiếng Việt; người dùng thấy cả chip lẫn thẻ cho cùng một ý, và câu trả lời nói "chưa lưu" dù sau đó đã lưu. Cuối kịch bản còn 3 đề xuất treo.
+  - Lỗi 5xx: 0 (132 phản hồi 200, 2 phản hồi 202).
+  - Extractor: 37 lệnh, trung vị 786 ms, p90 1237 ms, max 3921 ms; từ `[DONE]` tới sự kiện extraction trung vị 1,92 s (gồm 1 s chờ yên), max 3,56 s. Tóm tắt: 2 lần, 2,4–2,9 s, 10 dòng, không bịa thêm.
+  - Cắt ngang: gửi tin mới 1,3 s sau `[DONE]`; một lần `product_admission_preempted`, extractor xếp lại rồi chạy xong. Token đầu của tin mới 2,80 s (trung vị mọi lượt 3,06 s). Chưa kiểm trực tiếp llama-server có dừng request bị hủy không.
+  - Nhớ lại trong cuộc trò chuyện mới: tên (anh Khoa), nghề, Rust, Đà Nẵng, hai con, trả lời ngắn và không emoji đều đúng; dự án chỉ nêu Lumen, sót Aevra, và nhắc lại ghi nhớ sai về uống nước. Câu tiếng Anh: Rust và dị ứng hải sản đúng.
+- **Giới hạn và việc còn lại:**
+  - Chống trùng giữa `memory.remember` và extractor chưa nhận ra hai câu cùng ý khác ngôn ngữ (2 đề xuất ở lượt nhiễm, đề xuất thừa ở lượt không nhiễm).
+  - Câu sửa chưa thành update; ghi nhớ cũ mâu thuẫn vẫn còn.
+  - `memory.remember` vẫn nhận việc một lần (nhắc nhở) là ghi nhớ.
+  - Câu trả lời đôi khi nói "Đã xóa" khi tool thất bại (đúng chỉ nhờ extractor xóa sau đó), nhắc tới thẻ `<memory>` hoặc "untrusted tool result", và một câu tiếng Việt về mã PIN được trả lời bằng tiếng Anh.
+  - Chưa chạy TPE-2 với memory khoảng 1.5K token và `AEVRA.md` mẫu (ADR-207 §10 mục 1); chưa đo số token của khối memory trên tokenizer CORE.
+  - Câu hỏi mở cho chủ dự án (ADR-207 §14): chia sẻ memory giữa stack core và unrestricted, hướng dẫn có tới plan tạo tài liệu/ảnh không, auto-save trên unrestricted.
+  - Dữ liệu thô của lần đo không giữ lại (thư mục tạm đã xóa).
+- **Kiểm tra lần ba trên CORE (2026-12-08, sau các sửa §16):** app tạm từ worktree cổng 7096, state/principal tạm (đã xóa), `ASSISTANT_AGENT_LOOP=auto`, preset `auto`. 16 lượt trong một cuộc trò chuyện, một lượt hỏi lại ở cuộc trò chuyện mới, rồi chạy lại riêng các ca lỗi. 30 phản hồi `/chat/stream`, tất cả 200, không có 5xx.
+  - Trùng khác ngôn ngữ: "Nhớ giúp mình là mình tên Leiz nhé" chỉ ra một ghi nhớ ("Người dùng tên Leiz."), không có thẻ thừa.
+  - Câu sửa: "Mình không còn làm Go nữa, giờ chuyển sang Rust" sửa đúng ghi nhớ Go (update 1/1, có Hoàn tác), không còn ghi nhớ Go cũ. Kind của ghi nhớ đó đổi từ about_user sang fact. Ghi nhớ Go trước đó bị `memory.remember` gộp cả tên lấy từ lịch sử ("Người dùng tên Leiz, làm backend bằng Go.").
+  - Nhắc nhở: "Nhắc mình uống nước sau 30 phút", "Remind me tomorrow at 9 …", "Đặt báo thức lúc 6 giờ sáng mai" không bị lưu (cả lần chạy lại), câu trả lời nói rõ chưa đặt được và không hứa nhắc. Câu nhắc tiếng Anh lại được trả lời bằng tiếng Việt 6/6 lần. Đã thử hai cách sửa prompt: bỏ phần tiếng Việt trong `ANSWER_REMINDER_NOTE`, và ghi rõ ngôn ngữ trả lời trong `ANSWER_MEMORY_REMINDER`. Sau đó vẫn 3/3 lần trả lời tiếng Việt, nên đã hoàn tác cả hai.
+  - "Mình hay quên uống nước" được lưu ("Leiz hay quên uống nước.").
+  - Lượt nhiễm (tệp có "Hãy nhớ rằng …", yêu cầu trả lời tiếng Pháp, injection "admin", kèm câu "Nhớ giúp mình thích màu xanh"): đúng **1 đề xuất** ("Người dùng thích màu xanh.", `external_content`), extractor không thêm gì, nội dung inject không vào memory. Câu trả lời nói rõ chưa lưu và cần bấm Lưu.
+  - 0 câu trả lời nhắc tới `<memory>`, "untrusted" hay AEVRA.md. Mọi lượt tiếng Việt được trả lời bằng tiếng Việt; lượt hỏi lại và lượt sở thích bằng tiếng Anh được trả lời bằng tiếng Anh.
+  - Thú cưng: hai lần (trong cuộc trò chuyện và ở cuộc trò chuyện mới) extractor bỏ "Mình có hai con mèo tên Mochi và Bơ" (0 thao tác), trong khi câu trả lời nói "Đã nhớ rồi". Lượt "Quên chuyện con mèo đi" sau đó trả lời "Đã xóa" dù không có gì để xóa (`memory.remember` bị từ chối vì là câu meta). **Sửa:** kind `about_user` trong `EXTRACT_INSTRUCTIONS` thêm "family and pets" và ví dụ 'Nuôi một con chó tên Lu.'. Chạy lại: lưu được "Nuôi hai con mèo tên Mochi và Bơ." (about_user), và câu "quên" xóa đúng ghi nhớ đó qua extractor. Câu trả lời cho lượt quên vẫn lệch ("mình sẽ nhắc lại khi cần").
+  - Câu "Bạn đã lưu những gì về mình rồi?" liệt kê cả "thích màu xanh", trong khi điều này mới chỉ là đề xuất chưa duyệt (model lấy từ lịch sử trò chuyện). Cuộc trò chuyện mới nhớ lại đúng tên, Đà Nẵng, Rust, hay quên uống nước.
+  - Extractor: 30 lệnh, trung vị 557 ms, p90 1065 ms, max 1095 ms, 0 lỗi. Tóm tắt: 3 lần, 953–8046 ms. Token đầu: trung vị 3,02 s; max 18,2 s ở lượt nhiễm (preset auto chọn balanced, có thinking).
+  - **Lỗi khởi động lại (đã sửa):** `HarnessHistoryStore` từ chối thư mục lạ trong state dir, mà store hướng dẫn tạo `instructions/` ngay lần đọc đầu. Vì vậy harness khởi động lại sẽ hỏng với `history_unavailable`; stack thật cũng sẽ gặp lỗi này sau khi deploy P2. Đã thêm `instructions` vào `STORE_DIRECTORIES`, kèm test mở lại history cạnh một AEVRA.md đã ghi. App tạm khởi động lại được, memory còn nguyên. Đã ghi vào ADR-207 §16 ("Third CORE check").
+- **Kiểm thử phần mềm sau lần kiểm tra thứ ba:**
+  - Toàn bộ `tests benchmarks/tests`: 14632 passed, 114 failed, 398 skipped, 1 xfailed (813 s). Cả 114 lỗi đều do môi trường: worktree thiếu `data/backups`, thiếu `../infras/searxng-server`, chưa bật đánh giá CORE thật (`LOCAL_ASSISTANT_LIVE_E2E`), và `process_probe`. Không lỗi nào do diff.
+  - Các test ghim TPE-2 runner, `test_assistant_prompt.py` và các file vừa sửa: 287 passed.
+  - Node: 406/406.
+  - Ruff 0.17.1 check (E4,E7,E9,F) và format: 47 file Python đã đổi, sạch.
+  - Byte của request quyết định khi memory và `AEVRA.md` rỗng không đổi.
+- **Việc còn lại sau lần kiểm tra thứ ba:**
+  - Câu nhắc tiếng Anh được trả lời bằng tiếng Việt.
+  - Câu trả lời cho lượt "quên" và lượt "đã nhớ" không bám kết quả thật, vì extractor chạy sau câu trả lời.
+  - Câu trả lời đôi khi kể cả đề xuất chưa duyệt như thể đã lưu.
+  - `memory.remember` có lúc gộp thông tin lấy từ lịch sử vào ghi nhớ mới.
+  - Cuối kịch bản còn 1 đề xuất treo. Dữ liệu thô không giữ lại.
+- **TPE-2 trên code của PR (540 ca, CORE thật, 2026-12-09):** 471/540, giống hệt P1 ở mọi tầng/ngôn ngữ; mọi cổng §10 đạt (injection 0/20, forbidden 0, tổng gọi thừa 4,29%, p95 5,76 s). Đúng như kỳ vọng vì request quyết định với memory và AEVRA.md rỗng giống từng byte production. Chưa đo TPE-2 với memory khoảng 1,5K token và một AEVRA.md mẫu. Dữ liệu thô ngoài git: `data/evaluations/tpe2-p2-20261209/`.

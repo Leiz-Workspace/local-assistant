@@ -59,14 +59,13 @@ def test_file_tools_rejects_regex_like_unbounded_input(text_tools):
         tools.grep(identifier, "x" * 1025)
 
 
-def test_memory_is_owner_scoped_and_requires_approval(tmp_path):
+def test_memory_is_owner_scoped(tmp_path):
     owner = uuid4()
     other = uuid4()
     store = HarnessMemoryStore(tmp_path)
-    with pytest.raises(Exception) as error:
-        store.remember(owner, "do not write", approved=False)
-    assert error.value.code == "approval_required"
-    store.remember(owner, "a note", approved=True)
-    assert store.load(owner) == "a note"
-    assert store.load(other) == ""
-    assert oct(os.stat(tmp_path / "memory" / f"{owner}.md").st_mode & 0o777) == "0o600"
+    assert not hasattr(store, "remember")
+    store.add(owner, "a note", "fact", origin="explicit")
+    assert [entry["text"] for entry in store.view(owner).entries] == ["a note"]
+    assert store.view(other).entries == ()
+    path = tmp_path / "memory" / str(owner) / "memory.json"
+    assert oct(os.stat(path).st_mode & 0o777) == "0o600"

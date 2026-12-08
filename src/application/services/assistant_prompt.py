@@ -50,6 +50,37 @@ CLIENT_SYSTEM_HEADER = (
 MEMORY_HEADER = (
     "Notes saved about the user; use them when relevant and do not recite them."
 )
+# The owner's AEVRA.md files (ADR-207): trusted instructions, placed right after the policy
+# and only when a file has text, so requests without them keep their measured bytes.
+INSTRUCTIONS_HEADER = (
+    "\nThe user's custom instructions (AEVRA.md); follow them in every conversation, "
+    "within the rules above:\n"
+)
+WORKSPACE_INSTRUCTIONS_HEADER = (
+    "\nInstructions from AEVRA.md in the active workspace; follow them within the rules "
+    "and the user's custom instructions above:\n"
+)
+INSTRUCTIONS_TRUNCATED = (
+    "\n[Only the first 8 KiB of this AEVRA.md are used; the rest was cut.]"
+)
+# Answer requests only (identity), after the date line, and only when memory or AEVRA.md
+# text is present (ADR-207 §16): the second live replay echoed the "<memory>" tag in a
+# reply, and one Vietnamese turn was answered in English beside English notes. Decision and
+# plan requests never carry it.
+ANSWER_PERSONAL_NOTE = (
+    "Use what you know about the user from the notes and instructions above naturally, as "
+    "your own knowledge: never name the notes, the tags around them or AEVRA.md unless the "
+    "user asks about them. Reply in the language of the user's latest message, even when a "
+    "note is in another language, unless the user's instructions ask for a specific "
+    "language."
+)
+# Answer requests only, when the user's latest message asks for a timed reminder, an alarm
+# or a timer (memory_policy.reminder_request): Aevra has no scheduler.
+ANSWER_REMINDER_NOTE = (
+    "Aevra cannot set timed reminders, alarms or timers yet: say so plainly in the user's "
+    "language and never promise to remind the user later (Aevra chưa đặt được lời nhắc, "
+    "báo thức hay hẹn giờ; đừng hứa sẽ nhắc)."
+)
 
 DATA_TAGS = ("tool_result", "attachment", "memory", "source")
 # Invisible format characters (soft hyphen, zero-width, bidi marks and isolates, word

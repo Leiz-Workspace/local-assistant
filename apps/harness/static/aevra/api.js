@@ -185,16 +185,39 @@ export const ERRORS = {
   agent_answer_invalid: "Model trả về câu trả lời rỗng hoặc sai định dạng nên lượt đã dừng; hãy thử lại.",
   agent_policy_denied: "Thao tác này không được phép trong lượt hiện tại.",
   approval_denied: "Thao tác không được duyệt nên không chạy.",
-  // A memory.remember proposal whose pending approval the server could not create (ADR-203 §16).
-  approval_unavailable: "Máy chủ chưa bật luồng phê duyệt nên thao tác cần duyệt (như lưu vào memory) chưa chạy được.",
-  approval_workspace_not_found: "Tài khoản này chưa có workspace nào được cấu hình nên chưa tạo được yêu cầu duyệt memory.",
+  // A memory.remember proposal the server could not create (ADR-207 §8).
+  approval_unavailable: "Máy chủ chưa tạo được yêu cầu duyệt nên thao tác cần duyệt (như lưu vào bộ nhớ) chưa chạy được.",
+  approval_workspace_not_found: "Không tìm thấy workspace của yêu cầu phê duyệt.",
   approval_capacity: "Đang có quá nhiều yêu cầu phê duyệt chờ; hãy quyết định bớt trong mục Phê duyệt rồi thử lại.",
   approval_artifact_invalid: "Nội dung cần duyệt trống hoặc không đọc được.",
   approval_scope_invalid: "Phạm vi của yêu cầu phê duyệt không hợp lệ.",
-  memory_input_invalid: "Nội dung cần ghi nhớ trống hoặc quá dài.",
-  memory_unavailable: "Bộ nhớ ghi chú chưa sẵn sàng trên máy chủ.",
-  memory_too_large: "Tệp ghi nhớ đã vượt giới hạn dung lượng.",
-  memory_changed: "Memory đã thay đổi sau khi Aevra đề xuất nên yêu cầu này không còn khớp; không có gì được lưu.",
+  memory_input_invalid: "Nội dung cần ghi nhớ trống hoặc không hợp lệ.",
+  memory_unavailable: "Bộ nhớ của Aevra chưa sẵn sàng trên máy chủ.",
+  memory_too_large: "Tệp bộ nhớ đã vượt giới hạn dung lượng.",
+  memory_changed: "Bộ nhớ đã thay đổi sau khi Aevra đề xuất nên yêu cầu này không còn khớp; không có gì được lưu.",
+  memory_entry_too_long: "Ghi nhớ dài quá 500 ký tự; hãy rút gọn.",
+  memory_secret_refused: "Nội dung trông giống mật khẩu, khóa, token hoặc số thẻ nên Aevra không lưu vào bộ nhớ.",
+  memory_corrupt: "Tệp bộ nhớ trên máy chủ bị hỏng nên Aevra không ghi đè; hãy kiểm tra tệp memory.json.",
+  memory_capacity: "Bộ nhớ đã đủ 200 ghi nhớ hoặc chạm giới hạn dung lượng; hãy xóa bớt ghi nhớ cũ.",
+  memory_entry_duplicate: "Ghi nhớ này đã có trong bộ nhớ.",
+  memory_entry_not_found: "Không còn ghi nhớ này (có thể đã bị xóa ở nơi khác).",
+  memory_entry_changed: "Ghi nhớ đã thay đổi ở nơi khác; danh sách đã được làm mới.",
+  memory_scope_unsupported: "Phạm vi ghi nhớ này chưa được hỗ trợ.",
+  memory_reset_confirm_required: "Cần xác nhận trước khi xóa toàn bộ bộ nhớ.",
+  memory_endpoint_retired: "Cách lưu bộ nhớ cũ đã ngừng dùng; hãy tải lại trang.",
+  memory_change_not_found: "Không còn thay đổi này để hoàn tác.",
+  memory_change_not_undoable: "Thay đổi này không hoàn tác được nữa.",
+  memory_proposal_not_found: "Không còn đề xuất ghi nhớ này (đã được quyết định hoặc đã hết hạn).",
+  memory_proposal_expired: "Đề xuất ghi nhớ đã hết hạn (7 ngày) nên không lưu.",
+  memory_proposal_empty: "Đề xuất ghi nhớ không còn gì để lưu (các ghi nhớ liên quan đã đổi hoặc bị xóa).",
+  memory_summary_unavailable: "Chỉ stack core mới tạo được tóm tắt bộ nhớ.",
+  memory_feed_busy: "Đang có quá nhiều tab theo dõi bộ nhớ cùng lúc.",
+  owner_edit_protected: "Ghi nhớ bạn tự thêm hoặc sửa không bị Aevra tự thay đổi.",
+  instructions_unavailable: "Máy chủ chưa có thư mục trạng thái nên chưa đọc hoặc lưu được AEVRA.md.",
+  instructions_too_large: "AEVRA.md dài quá 8192 byte; hãy rút gọn.",
+  instructions_changed: "Tệp AEVRA.md đã được sửa ở nơi khác; hãy tải lại trước khi lưu.",
+  instructions_input_invalid: "Nội dung AEVRA.md không hợp lệ.",
+  workspace_not_found: "Không tìm thấy workspace này trong cấu hình máy chủ.",
   agent_unavailable: "Chế độ Aevra tự dùng công cụ chưa sẵn sàng trên máy chủ này.",
   invalid_tool_args: "Model gửi tham số công cụ không hợp lệ.",
   image_worker_failed: "Worker tạo ảnh gặp lỗi và không tạo được ảnh.",
@@ -363,6 +386,8 @@ export async function request(url, options = {}) {
 export const api = (path, options) => request(API + path, options);
 export const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body ?? {}) });
 export const remove = (path) => api(path, { method: "DELETE" });
+export const put = (path, body) => api(path, { method: "PUT", body: JSON.stringify(body ?? {}) });
+export const patch = (path, body) => api(path, { method: "PATCH", body: JSON.stringify(body ?? {}) });
 
 function parseEvent(raw) {
   let event = "message";
@@ -379,9 +404,10 @@ function parseEvent(raw) {
  * Tool turns first send `event: status` (waiting for the model slot), `event: tool` (running, then done
  * or failed) and `event: artifact` frames (ADR-202 D8); they go to onStatus, onTool and onArtifact.
  * Agent turns (ADR-203 §8) send `event: tool_call` and `event: tool_result` while each step runs; they
- * go to onAgent(event, payload). `plan.update` frames are not used by the web UI.
+ * go to onAgent(event, payload); a step that saved or proposed memory is followed by one `event: memory`
+ * frame (ADR-207 §6.4), which goes to onMemory(payload). `plan.update` frames are not used by the web UI.
  */
-export async function streamChat(body, { signal, onContext, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent }) {
+export async function streamChat(body, { signal, onContext, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory }) {
   const response = await send(`${API}/chat/stream`, { method: "POST", body: JSON.stringify(body), signal }, true);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -416,6 +442,7 @@ export async function streamChat(body, { signal, onContext, onDelta, onUsage, on
       if (event === "tool") { onTool?.(payload); continue; }
       if (event === "artifact") { onArtifact?.(payload); continue; }
       if (event === "tool_call" || event === "tool_result") { onAgent?.(event, payload); continue; }
+      if (event === "memory") { onMemory?.(payload); continue; }
       if (event === "plan.update") continue;
       if (payload?.error) throw new ApiError(payload.error.code || "inference_unavailable", 200);
       if (payload?.usage) onUsage?.(payload.usage);

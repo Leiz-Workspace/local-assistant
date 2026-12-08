@@ -257,6 +257,9 @@ def parser():
     fetch_asset.add_argument(
         "-o", "--output", type=Path, required=True, help="new file or existing folder"
     )
+    from apps.cli.instructions import add_parsers
+
+    add_parsers(sub)
     for name in TOOL_SECONDS:
         tool = sub.add_parser(
             name,
@@ -789,6 +792,12 @@ def execute(args):
             except (ClientError, AttributeError) as error:
                 state = getattr(error, "code", "invalid_server_response")
         return status_text(status, state)
+    if args.command in {"instructions", "memory"}:
+        from apps.cli.instructions import instructions_command, memory_command
+
+        if args.command == "memory":
+            return memory_command(client, args)
+        return instructions_command(client, args)
     if args.command == "voice":
         return voice_command(client, args)
     if args.command == "attach":

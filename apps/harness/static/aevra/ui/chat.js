@@ -1,6 +1,7 @@
 /** Conversation view: messages, tool cards, live agent steps, artifact chips and thumbnails, reasoning, statistics, actions and version navigation. */
 import { agentStepView, artifactContentUrl, memoryApprovalNotice, memoryApprovalView, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
+import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
 import { settings } from "../settings.js";
@@ -228,8 +229,8 @@ export function createChatView(handlers) {
   }
 
   /**
-   * A memory.remember step stopped for approval (ADR-203 §16): the exact text the server bound to the pending
-   * request, with Xem và lưu / Bỏ qua while the request can still be decided, else the final outcome.
+   * A memory.remember step stopped in propose mode (ADR-207 §8): the exact text of the memory proposal the
+   * server created, with Lưu / Bỏ qua while it can still be decided, else the final outcome.
    */
   function memoryCard(message, step, view) {
     const choose = (choice) => () => handlers.onMemoryApproval?.(message.id, step.call_id, choice);
@@ -237,11 +238,46 @@ export function createChatView(handlers) {
       h("div", { class: "memory-approval-body" },
         h("strong", { text: view.title }),
         view.text ? h("pre", { class: "raw memory-approval-text", text: view.text }) : null,
-        view.content ? h("details", { class: "memory-approval-content" }, h("summary", { text: view.contentLabel }), h("pre", { class: "raw", text: view.content })) : null,
         h("p", { class: view.tone === "error" ? "tool-error-text" : "muted", role: "status", text: view.line }),
         view.buttons ? h("div", { class: "button-row" },
-          h("button", { type: "button", class: "primary", dataset: { act: "memory-save" }, disabled: view.busy, on: { click: choose("save") }, text: "Xem và lưu" }),
+          h("button", { type: "button", class: "primary", dataset: { act: "memory-save" }, disabled: view.busy, on: { click: choose("save") }, text: "Lưu" }),
           h("button", { type: "button", class: "secondary", dataset: { act: "memory-skip" }, disabled: view.busy, on: { click: choose("skip") }, text: "Bỏ qua" })) : null));
+  }
+
+  /**
+   * What Aevra changed in memory for this answer (ADR-207): the chip "Đã cập nhật bộ nhớ" with the
+   * operations and Hoàn tác, or the card "Aevra muốn ghi nhớ" with Lưu / Bỏ qua for a turn that read
+   * outside content. A proposal already shown as a propose-mode step card is not shown twice.
+   */
+  function memoryChanges(message) {
+    const record = normalizeMemoryRecord(message.memory);
+    if (!record?.items.length) return null;
+    const stepProposals = new Set((Array.isArray(message.agentSteps) ? message.agentSteps : []).map((step) => step?.approval?.request_id).filter(Boolean));
+    const items = record.items.filter((item) => !(item.type === "proposed" && stepProposals.has(item.proposal_id)));
+    if (!items.length) return null;
+    return h("div", { class: "memory-changes", role: "group", "aria-label": "Thay đổi bộ nhớ" }, items.map((item) => {
+      const view = memoryItemView(item, (code) => ERRORS[code]);
+      const key = item.change_id || item.proposal_id;
+      if (view.kind === "chip") {
+        return h("div", { class: `memory-chip tool-${view.tone}`, dataset: { memory: key } },
+          h("details", { class: "memory-chip-details" },
+            h("summary", {}, icon("memory"), h("span", { text: view.title })),
+            h("ul", { class: "memory-ops" }, view.lines.map((line) => h("li", { text: line })))),
+          view.undo ? h("button", { type: "button", class: "chip-action", dataset: { act: "memory-undo" }, disabled: view.busy, "aria-label": `Hoàn tác cập nhật bộ nhớ: ${view.lines.join("; ")}`.slice(0, 300), on: { click: () => handlers.onMemoryUndo?.(message.id, item.change_id) } }, icon("refresh"), h("span", { text: view.busy ? "Đang hoàn tác…" : "Hoàn tác" })) : null,
+          view.error ? h("p", { class: "tool-error-text", role: "status", text: view.error }) : null);
+      }
+      const choose = (choice) => () => handlers.onMemoryProposal?.(message.id, item.proposal_id, choice);
+      return h("div", { class: `tool-card memory-approval memory-proposal-card tool-${view.tone}`, dataset: { memory: key } },
+        h("div", { class: "memory-approval-body" },
+          h("strong", {}, icon("memory"), " ", view.title),
+          h("ul", { class: "memory-ops" }, view.lines.map((line) => h("li", { text: line }))),
+          view.reasonLine ? h("p", { class: "muted", text: view.reasonLine }) : null,
+          view.status ? h("p", { class: "muted", role: "status", text: view.status }) : null,
+          view.error ? h("p", { class: "tool-error-text", role: "status", text: view.error }) : null,
+          view.buttons ? h("div", { class: "button-row" },
+            h("button", { type: "button", class: "primary", dataset: { act: "memory-accept" }, disabled: view.busy, on: { click: choose("accept") }, text: "Lưu" }),
+            h("button", { type: "button", class: "secondary", dataset: { act: "memory-reject" }, disabled: view.busy, on: { click: choose("reject") }, text: "Bỏ qua" })) : null));
+    }));
   }
 
   /** One compact row per O2 step: what Aevra is doing now, then Đã xong or the Vietnamese failure text. */
@@ -315,6 +351,7 @@ export function createChatView(handlers) {
       speaker("Aevra"),
       tools.length ? h("div", { class: "tool-cards" }, tools.map(toolCard)) : null,
       agentSteps(message),
+      memoryChanges(message),
       artifacts.length ? h("div", { class: "artifact-chips", role: "group", "aria-label": "Tệp Aevra đã tạo" }, artifacts.map(artifactChip)) : null,
       images.length ? h("div", { class: "artifact-thumbs", role: "group", "aria-label": "Ảnh Aevra đã tạo" }, images.map((artifact) => thumbnail(message, artifact))) : null,
       reasoningBlock(message, streaming),

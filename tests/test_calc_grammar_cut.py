@@ -224,7 +224,7 @@ def test_every_cut_string_argument_is_refused_by_its_host_check(tmp_path):
     assert string_bound("memory.remember", "text") == MAX_MEMORY_BYTES + 1
     store = HarnessMemoryStore(tmp_path)
     with pytest.raises(StoreError):
-        store.remember(uuid4(), "a" * (MAX_MEMORY_BYTES + 1), approved=True)
+        store.add(uuid4(), "a" * (MAX_MEMORY_BYTES + 1), "fact", origin="explicit")
     for tool, key, limit in (
         ("doc.create_docx", "request", REQUEST_CHARS),
         ("image.generate", "prompt", PROMPT_CHARS),
