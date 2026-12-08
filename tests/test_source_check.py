@@ -629,6 +629,37 @@ async def test_a_name_from_the_selected_skill_is_not_marked():
     assert "Trần Văn Bình" in owner and "Tìm giá vàng" in owner
 
 
+@pytest.mark.asyncio
+async def test_a_name_from_aevra_md_is_the_owners_word():
+    # ADR-207: the old default system message moves into AEVRA.md, so its names must stay
+    # the owner's own words once they arrive as instructions instead of a system turn.
+    tools = ReadyTools(CREATE_TOOLS.values())
+    registry = full_registry(tools)
+    original = registry.execute
+
+    async def execute(name, args):
+        if name == "web.search":
+            return SimpleNamespace(
+                text="Giá vàng SJC 80 triệu", urls=("https://x.vn/a",)
+            )
+        return await original(name, args)
+
+    registry.execute = execute
+    inference = Scripted(
+        [
+            call("web.search", {"query": "giá vàng"}),
+            call("doc.create_docx", {"request": "Báo cáo giá vàng"}),
+            answer("Đã tạo."),
+        ]
+    )
+    await AgentLoop(inference, registry).run(
+        [{"role": "user", "content": "Tìm giá vàng rồi tạo báo cáo Word"}],
+        instructions="Tôi làm ở công ty Leiz Workspace; người ký: Trần Văn Bình",
+    )
+    (source, owner) = tools.calls[0][1].sources
+    assert "Trần Văn Bình" in owner and "Leiz Workspace" in owner
+
+
 def test_a_sourced_name_before_a_capitalized_word_stays_sourced():
     # Review round 5: "Nguyễn Nhật Ánh Biography" was one unsourced candidate.
     allowed = (

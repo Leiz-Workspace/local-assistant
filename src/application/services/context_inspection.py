@@ -14,7 +14,9 @@ from apps.api.runtime.presets import (
 from src.application.ports.inference import InferenceFailure
 from src.application.services.assistant_prompt import (
     CLIENT_SYSTEM_HEADER,
+    MEMORY_HEADER,
     SKILL_HEADER,
+    data_block,
     escape_data_tags,
     system_policy,
 )
@@ -246,11 +248,24 @@ async def _inspect(
     evidence,
     output_contract,
     identity,
+    instructions=None,
+    memory=None,
 ):
     """Reconstruct the packing with checks C1-C6, then count prefix-marginal layers and omissions."""
     evidence = list(evidence)
     # The same first system text the composer sent: Aevra for answers, measured otherwise.
     policy = system_policy(identity)
+    # The AEVRA.md and memory blocks follow the policy exactly as the composer adds them.
+    instructions_block = instructions or ""
+    memory_block = (
+        "\n"
+        + MEMORY_HEADER
+        + "\n"
+        + data_block("memory", memory.encode("utf-8", "replace").decode("utf-8"))
+        if memory
+        else ""
+    )
+    head = policy + instructions_block + memory_block
     if not _valid_rows(messages) or not _valid_rows(fitted) or len(fitted) < 2:
         raise _Mismatch("invalid_messages")
     if messages[-1]["role"] != "user" or fitted[-1]["role"] != "user":
@@ -281,12 +296,12 @@ async def _inspect(
     host = system[: len(system) - len(client_block)]
     skill_block = SKILL_HEADER + skill.instructions if skill is not None else ""
     if (
-        not host.startswith(policy)
+        not host.startswith(head)
         or not host.endswith(skill_block)
-        or len(host) < len(policy) + len(skill_block)
+        or len(host) < len(head) + len(skill_block)
     ):
         raise _Mismatch("system_segments")
-    contract = host[len(policy) : len(host) - len(skill_block)]
+    contract = host[len(head) : len(host) - len(skill_block)]
     if not _contract_matches(contract, output_contract):
         raise _Mismatch("output_contract")
     system_row = {"role": "system", "content": system}
@@ -396,8 +411,18 @@ async def _inspect(
     await add_layer(
         [{"role": "system", "content": policy}, task_row], {"layer": "policy"}
     )
+    # Present only when sent, so packings without them report the same layers as before.
+    personal = 0
+    for name, end in (
+        ("instructions", len(policy) + len(instructions_block)),
+        ("memory", len(head)),
+    ):
+        if instructions_block if name == "instructions" else memory_block:
+            personal += 1
+            prefix = {"role": "system", "content": system[:end]}
+            await add_layer([prefix, task_row], {"layer": name})
     for name, text, end in (
-        ("output_contract", contract, len(policy) + len(contract)),
+        ("output_contract", contract, len(head) + len(contract)),
         ("skill", skill_block, len(host)),
     ):
         if text:
@@ -480,6 +505,7 @@ async def _inspect(
     bound = (
         (len(window) + 1)
         + 4
+        + personal
         + len(clients)
         + retained
         + len(included)
@@ -515,10 +541,13 @@ async def inspect_context(
     evidence=(),
     output_contract="text",
     identity=False,
+    instructions=None,
+    memory=None,
 ):
     """Inspect a schema-1 packing; return COMPLETE, MISMATCH or UNSUPPORTED and let counter errors propagate.
 
-    ``identity`` must match the composer call: it selects the answer or decision policy.
+    ``identity``, ``instructions`` and ``memory`` must match the composer call: they select
+    the answer or decision policy and the AEVRA.md and memory segments that follow it.
     """
     counter = _Counter(count_tokens)
     if not isinstance(report, dict):
@@ -538,6 +567,8 @@ async def inspect_context(
                 evidence=evidence,
                 output_contract=output_contract,
                 identity=identity,
+                instructions=instructions,
+                memory=memory,
             )
         except _Mismatch as mismatch:
             result = {"status": "MISMATCH", "reason": mismatch.reason}

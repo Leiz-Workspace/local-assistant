@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 import os
-import time
+import re
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -48,6 +48,10 @@ from src.application.ports.plan_checkpoint import (
     serialize_checkpoint,
 )
 from src.application.services.tool_registry import (
+    MEMORY_DEFERRED_TEXT,
+    MEMORY_DUPLICATE_TEXT,
+    MEMORY_NOT_GROUNDED_TEXT,
+    MEMORY_REMINDER_TEXT,
     CreationFlags,
     ToolRegistry,
     creation_seconds,
@@ -59,7 +63,21 @@ from src.application.services.creation_intent import (
 )
 from src.application.services.arithmetic_intent import arithmetic_expression
 from src.application.services.harness_index import HarnessIndexError
-from src.application.services.harness_memory import MAX_MEMORY_BYTES, MemoryError
+from src.application.services.harness_instructions import (
+    InstructionsError,
+    read_workspace_instructions,
+    render_instructions,
+)
+from src.application.services.memory_policy import (
+    CompletedTurn,
+    MemoryError,
+    MemoryTurn,
+    normalize_entry_text,
+    secret_reason,
+    turn_tainted,
+)
+from src.application.services.memory_extractor import kind_hint
+from src.application.services.memory_prompt import render_memory
 from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
 from src.application.services.approvals import ApprovalError
@@ -93,6 +111,17 @@ PRIVATE_VALIDATION = {
     "/api/v1/harness/chat": "invalid_context_request",
     "/api/v1/harness/chat/stream": "invalid_context_request",
     "/api/v1/harness/stack/switch": "invalid_switch_request",
+    # Memory and AEVRA.md bodies carry the owner's own text (ADR-207 §6).
+    "/api/v1/harness/memory/entries": "memory_input_invalid",
+    "/api/v1/harness/memory/entries/{entry_id}": "memory_input_invalid",
+    "/api/v1/harness/memory/settings": "memory_input_invalid",
+    "/api/v1/harness/memory/reset": "memory_input_invalid",
+    "/api/v1/harness/memory/changes": "memory_input_invalid",
+    "/api/v1/harness/memory/changes/{change_id}/undo": "memory_input_invalid",
+    "/api/v1/harness/memory/proposals/{proposal_id}/accept": "memory_input_invalid",
+    "/api/v1/harness/memory/proposals/{proposal_id}/reject": "memory_input_invalid",
+    "/api/v1/harness/instructions": "instructions_input_invalid",
+    "/api/v1/harness/instructions/migrate": "instructions_input_invalid",
 }
 
 
@@ -268,21 +297,6 @@ class IndexInput(Contract):
     wait: bool = True
 
 
-class MemoryInput(Contract):
-    """Require a one-time host approval for persisting owner memory."""
-
-    workspace_id: UUID
-    text: str = Field(min_length=1, max_length=32768)
-    approval_id: UUID
-
-
-class MemoryApprovalInput(Contract):
-    """Request a review for one exact memory payload without accepting action authority."""
-
-    workspace_id: UUID
-    text: str = Field(min_length=1, max_length=32768)
-
-
 class ApprovalDecisionInput(Contract):
     """Carry only the exact displayed approval digest and one-time review nonce."""
 
@@ -425,6 +439,12 @@ class ChatInput(Contract):
     history_policy: HistoryPolicy | None = None
     attachments: list[ChatAttachment] = Field(default_factory=list, max_length=4)
     skill: ChatSkill | None = None
+    # Correlation only (ADR-207 §6.4): the web's conversation id and assistant message id.
+    # They never reach the prompt and grant no authority.
+    conversation_id: UUID | None = None
+    turn_id: UUID | None = None
+    # Loads that owned workspace's AEVRA.md; an unknown or foreign id is refused.
+    workspace_id: UUID | None = None
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -474,10 +494,20 @@ SERVICE_CAPABILITIES = {
     "retrieval": ("ASSISTANT_RETRIEVAL_ENABLED", "retrieval_service", True),
     "ingestion": ("ASSISTANT_INGESTION_ENABLED", "ingestion_service", True),
     "files": ("ASSISTANT_FILES_ENABLED", "file_service", True),
-    "memory": ("ASSISTANT_MEMORY_ENABLED", "memory_service", True),
+    # The PostgreSQL memory service (API/CLI); chat memory is the harness store (ADR-207).
+    "memory_service": ("ASSISTANT_MEMORY_ENABLED", "memory_service", True),
 }
 CAPABILITY_REASONS = frozenset(
-    {"not_configured", "missing_service", "not_wired", "adr_pending", "explicit_tool"}
+    {
+        "not_configured",
+        "missing_service",
+        "not_wired",
+        "adr_pending",
+        "explicit_tool",
+        "harness_store",
+        "memory_off",
+        "store_error",
+    }
 )
 # Services a chat turn reaches through an explicit host tool (ADR-202 D8).
 CHAT_TOOL_SERVICES = frozenset({"web_search"})
@@ -532,6 +562,46 @@ def service_capabilities(app, tools_authorized=False):
             tools=len(mcp.bindings),
         )
     return report
+
+
+def memory_capability(app, service, owner):
+    """Report the harness memory store chat reads (ADR-207 §6.5), with entry counts only."""
+    store = getattr(app.state, "memory_store", None)
+    available = (
+        service.profile == "core"
+        and getattr(app.state, "memory_jobs", None) is not None
+    )
+    if store is None:
+        return dict(
+            enabled=False,
+            chat=False,
+            reason="missing_service",
+            missing="startup",
+            store="harness",
+            auto_save_available=False,
+        )
+    try:
+        view = store.view(owner)
+    except MemoryError as error:
+        LOGGER.warning("product_memory_status_failed code=%s", error.code)
+        return dict(
+            enabled=True,
+            chat=False,
+            reason="store_error",
+            store="harness",
+            auto_save_available=available,
+        )
+    use_memory = view.settings["use_memory"]
+    return dict(
+        enabled=True,
+        chat=use_memory,
+        reason="harness_store" if use_memory else "memory_off",
+        store="harness",
+        entries=view.usage["entries"],
+        use_memory=use_memory,
+        auto_save=view.settings["auto_save"],
+        auto_save_available=available,
+    )
 
 
 def tool_capabilities(app, service):
@@ -811,72 +881,6 @@ async def harness_approval_decision(
         raise HarnessError(error.code, error.status_code) from None
 
 
-@router.post("/memory/reviews")
-async def memory_review(body: MemoryApprovalInput, request: Request):
-    """Create a review-bound memory approval without writing memory."""
-    owner, _ = await owner_service(request)
-    store = getattr(request.app.state, "approval_store", None)
-    if store is None:
-        raise HarnessError("approval_unavailable", 503)
-    try:
-        request_id = store.create(
-            owner, body.workspace_id, "memory_remember", body.text.encode()
-        )
-    except ApprovalError as error:
-        raise HarnessError(error.code, error.status_code) from None
-    return {"request_id": str(request_id), "state": "pending"}
-
-
-@router.get("/memory")
-async def memory_status(request: Request):
-    owner, _ = await owner_service(request)
-    store = getattr(request.app.state, "memory_store", None)
-    if store is None:
-        return {"enabled": False, "present": False}
-    value = load_memory(store, owner)
-    return {
-        "enabled": True,
-        "present": bool(value),
-        "bytes": len(value.encode()),
-        "evidence_only": True,
-    }
-
-
-@router.post("/memory/remember")
-async def remember(body: MemoryInput, request: Request):
-    owner, _ = await owner_service(request)
-    store = getattr(request.app.state, "memory_store", None)
-    if store is None:
-        raise HarnessError("memory_unavailable", 503)
-    try:
-        approval = (
-            store.approval_store
-            if False
-            else getattr(request.app.state, "approval_store", None)
-        )
-        if approval is None:
-            raise MemoryError("approval_unavailable", 503)
-        # A chat proposal was reviewed as "current memory + the new fact"; it may only
-        # replace the memory it was built on, never a newer one (ADR-203 §16).
-        base = memory_base(request.app, body.approval_id, owner)
-        if base is not None and memory_digest(store.load(owner)) != base:
-            raise MemoryError("memory_changed", 409)
-        approval.consume(
-            owner,
-            body.approval_id,
-            body.workspace_id,
-            "memory_remember",
-            body.text.encode(),
-        )
-        result = store.remember(owner, body.text, approved=True)
-        forget_memory_base(request.app, body.approval_id)
-    except ApprovalError as error:
-        raise HarnessError(error.code, error.status_code) from None
-    except MemoryError as error:
-        raise HarnessError(error.code, error.status) from None
-    return {"status": result, "evidence_only": True}
-
-
 @router.get("/status")
 async def status(request: Request):
     """Publish actual implemented capabilities without claiming model or quality readiness."""
@@ -923,6 +927,7 @@ async def status(request: Request):
             reason=getattr(request.app.state, "planning_reason", None),
         ),
         **service_capabilities(request.app, service.tools_authorized),
+        memory=memory_capability(request.app, service, owner),
     )
 
 
@@ -996,13 +1001,15 @@ def chat_options(body, owner, service, request=None):
             )
     if body.attachments:
         options["evidence"] = [attachment_evidence(item) for item in body.attachments]
-    memory_store = (
-        getattr(request.app.state, "memory_store", None)
-        if request is not None
-        else None
+    # Set only when non-empty, so a turn without them sends the measured bytes (ADR-207 §9).
+    instructions = personal_instructions(request, owner, body)
+    if instructions:
+        options["instructions"] = instructions
+    memory = personal_memory(
+        request, owner, latest_user_text([item.model_dump() for item in body.messages])
     )
-    if memory_store is not None:
-        options["memory"] = load_memory(memory_store, owner)
+    if memory:
+        options["memory"] = memory
     installed = None
     if body.skill is not None:
         installed = service.installed(
@@ -1012,13 +1019,77 @@ def chat_options(body, owner, service, request=None):
     return options, installed
 
 
-def load_memory(store, owner):
-    """Read the owner's memory file; an oversized or unreadable file is a finite refusal."""
+def workspace_catalog(request):
+    """Return the owner/workspace catalog of the composed workspace service, or None."""
+    workspace = getattr(request.app.state, "workspace_service", None)
+    return getattr(workspace, "catalog", None)
+
+
+def personal_instructions(request, owner, body):
+    """Render the owner's global AEVRA.md and the chat workspace's AEVRA.md (ADR-207 §8).
+
+    A requested workspace the owner does not have is refused before admission; any read
+    failure of either file only leaves that block out.
+    """
+    if request is None:
+        return ""
+    workspace = None
+    if body.workspace_id is not None:
+        catalog = workspace_catalog(request)
+        if catalog is None:
+            raise HarnessError("workspace_unavailable", 503)
+        try:
+            workspace = read_workspace_instructions(catalog, owner, body.workspace_id)
+        except InstructionsError as error:
+            LOGGER.warning("product_workspace_refused code=%s", error.code)
+            raise HarnessError(error.code, error.status) from None
+        if workspace.state not in {"ok", "absent"}:
+            LOGGER.warning(
+                "product_instructions_load_failed scope=workspace state=%s",
+                workspace.state,
+            )
+    store = getattr(request.app.state, "instructions_store", None)
+    current = None
+    if store is not None:
+        try:
+            current = store.read(owner)
+        except InstructionsError as error:
+            LOGGER.warning(
+                "product_instructions_load_failed scope=global code=%s", error.code
+            )
+        else:
+            if current.state not in {"ok", "absent"}:
+                LOGGER.warning(
+                    "product_instructions_load_failed scope=global state=%s",
+                    current.state,
+                )
+    return render_instructions(current, workspace)
+
+
+def personal_memory(request, owner, query):
+    """Render the owner's memory block for this turn, or "" when off, empty or unreadable."""
+    store = (
+        getattr(request.app.state, "memory_store", None)
+        if request is not None
+        else None
+    )
+    if store is None:
+        return ""
     try:
-        return store.load(owner)
+        view = store.view(owner)
     except MemoryError as error:
-        LOGGER.warning("product_memory_load_failed code=%s", error.code)
-        raise HarnessError(error.code, error.status) from None
+        LOGGER.warning("memory_load_failed owner_id=%s code=%s", owner, error.code)
+        return ""
+    selection = render_memory(view, query=query)
+    if selection.text:
+        LOGGER.info(
+            "product_memory_selected owner_id=%s entries=%d chars=%d summary=%s",
+            owner,
+            len(selection.entries),
+            selection.chars,
+            selection.summary_used,
+        )
+    return selection.text
 
 
 # The evicted-turn summary shares the answer's own 120 s (ADR-192 §2).
@@ -1131,84 +1202,26 @@ def latest_user_text(messages):
     return ""
 
 
-def memory_approval_workspace(store, owner):
-    """Return the workspace a chat memory approval is bound to, or None.
-
-    Memory is owner-wide (one file per owner) and a chat turn has no workspace of its own,
-    but the approval store binds every request to an exact configured (owner, workspace)
-    pair. A chat proposal therefore uses the owner's first workspace in catalog order, the
-    same pair POST /memory/reviews accepts for that owner; the review reports it and POST
-    /memory/remember must name it again to consume the grant (ADR-203 §16).
-    """
-    catalog = getattr(store, "catalog", None)
-    for spec in getattr(catalog, "specifications", ()) or ():
-        if getattr(spec, "owner_id", None) == owner:
-            return spec.workspace_id
-    return None
+def previous_user_text(messages):
+    """Return the user message before the final user turn, or an empty string."""
+    for message in reversed(messages[:-1]):
+        if message.get("role") == "user":
+            content = message.get("content")
+            return content if isinstance(content, str) else ""
+    return ""
 
 
-# How long the host remembers which memory a chat proposal was built on: longer than the
-# approval's own interactive lifetime (300 s), after which the request cannot be consumed.
-MEMORY_BASE_SECONDS = 360
-MAX_MEMORY_BASES = 256
+def memory_source(body):
+    """The correlation ids a memory change records; never authority."""
+    return {"conversation_id": body.conversation_id, "turn_id": body.turn_id}
 
 
-def memory_clock():
-    """Monotonic seconds for the chat proposal bases (patched in tests)."""
-    return time.monotonic()
-
-
-def memory_digest(text):
-    """Digest of the owner's memory content a chat proposal was merged into."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def memory_bases(app):
-    """Request id -> (owner, base digest, created) of live chat proposals, oldest first."""
-    bases = getattr(app.state, "memory_approval_bases", None)
-    if not isinstance(bases, dict):
-        bases = {}
-        app.state.memory_approval_bases = bases
-    now = memory_clock()
-    for key in [
-        key
-        for key, (_, _, created) in bases.items()
-        if now - created > MEMORY_BASE_SECONDS
-    ]:
-        del bases[key]
-    return bases, now
-
-
-def memory_base(app, request_id, owner):
-    """The base digest a chat proposal of this owner was built on, or None for other requests."""
-    bases, _ = memory_bases(app)
-    entry = bases.get(str(request_id))
-    if entry is None or entry[0] != owner:
-        return None
-    return entry[1]
-
-
-def forget_memory_base(app, request_id):
-    bases, _ = memory_bases(app)
-    bases.pop(str(request_id), None)
-
-
-def merged_memory(base, text):
-    """The whole memory after saving: the current content, then the new fact on its own line."""
-    if not base:
-        return text
-    return base + ("" if base.endswith("\n") else "\n") + text
-
-
-def propose_memory_approval(request, owner, args):
-    """Create the pending memory_remember approval for the memory the proposal would write.
+def propose_memory(request, owner, body, args):
+    """Turn a stopped memory.remember call into a pending owner proposal (ADR-207 §8).
 
     Host-side only: the model's call can at most propose (its grammar admits approved=false
-    only), and this creates the same review-bound one-time request as POST /memory/reviews.
-    POST /memory/remember replaces the owner's whole memory, so the reviewed artifact is the
-    current memory plus the proposed fact; the host records the current memory's digest and
-    refuses to consume the request once memory has changed. Returns the host fields reported
-    on the stopped step; every failure is a finite AgentError.
+    only). The proposal is applied only by the owner's accept route. Returns the host fields
+    reported on the stopped step; every failure is a finite AgentError.
     """
     if (
         not isinstance(args, dict)
@@ -1217,56 +1230,88 @@ def propose_memory_approval(request, owner, args):
         or not isinstance(args["text"], str)
     ):
         raise AgentError("invalid_tool_args", 422)
-    text = args["text"]
     try:
-        raw = text.encode("utf-8")
-    except UnicodeError:
-        raise AgentError("memory_input_invalid", 422) from None
-    if not text.strip() or len(raw) > MAX_MEMORY_BYTES:
-        raise AgentError("memory_input_invalid", 422)
+        text = normalize_entry_text(args["text"])
+    except MemoryError as error:
+        raise AgentError(error.code, error.status) from None
+    reason = secret_reason(text)
+    if reason is not None:
+        LOGGER.warning("product_agent_memory_refused code=%s", reason)
+        raise AgentError("memory_secret_refused", 422)
     store = (
-        getattr(request.app.state, "approval_store", None)
+        getattr(request.app.state, "memory_store", None)
         if request is not None
         else None
     )
     if store is None:
-        raise AgentError("approval_unavailable", 503)
-    workspace = memory_approval_workspace(store, owner)
-    if workspace is None:
-        raise AgentError("approval_workspace_not_found", 404)
-    memory = getattr(request.app.state, "memory_store", None)
-    if memory is None:
         raise AgentError("memory_unavailable", 503)
     try:
-        base = memory.load(owner)
+        proposal = store.propose(
+            owner,
+            [{"op": "add", "kind": kind_hint(text), "text": text}],
+            origin="explicit",
+            reason="propose_mode",
+            source=memory_source(body),
+        )
     except MemoryError as error:
         raise AgentError(error.code, error.status) from None
-    content = merged_memory(base, text)
-    artifact = content.encode("utf-8")
-    if len(artifact) > MAX_MEMORY_BYTES:
-        raise AgentError("memory_too_large", 413)
-    bases, now = memory_bases(request.app)
-    if len(bases) >= MAX_MEMORY_BASES:
-        raise AgentError("approval_capacity", 429)
-    try:
-        identifier = store.create(owner, workspace, "memory_remember", artifact)
-    except ApprovalError as error:
-        raise AgentError(error.code, error.status_code) from None
-    bases[str(identifier)] = (owner, memory_digest(base), now)
-    # Audit: identifiers and sizes only, never the memory text.
-    LOGGER.info(
-        "product_agent_memory_approval_created owner_id=%s request_id=%s bytes=%d total_bytes=%d",
-        owner,
-        identifier,
-        len(raw),
-        len(artifact),
+    # The stopped step carries the proposal (its approval field); no feed event, so the
+    # web shows one card for it.
+    return {"request_id": proposal["id"], "kind": "memory_proposal", "text": text}
+
+
+def memory_events_of(agent):
+    """The memory changes the loop's observations carry, in step order."""
+    events = []
+    for observation in getattr(agent, "observations", None) or ():
+        event = getattr(observation, "memory", None)
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+def schedule_memory(request, service, owner, body, call, agent=None):
+    """Hand a completed turn to the memory extractor (ADR-207 §7.2); never fails the turn.
+
+    Called after the admission release. Only a user turn that is not an explicit /tool turn,
+    on the core profile, is scheduled; the jobs check the owner's settings and the gate.
+    """
+    jobs = getattr(request.app.state, "memory_jobs", None)
+    if jobs is None or call is not None or service.profile != "core":
+        return
+    messages = [message.model_dump() for message in body.messages]
+    text = latest_user_text(messages)
+    if not text:
+        return
+    turn = CompletedTurn(
+        owner=owner,
+        conversation_id=body.conversation_id,
+        turn_id=body.turn_id,
+        user_text=text,
+        previous_user_text=previous_user_text(messages),
+        tainted=turn_tainted(
+            attachments=len(body.attachments),
+            explicit_tool=None,
+            agent_steps=getattr(agent, "steps", None) or (),
+        ),
+        explicit=memory_intent(text),
+        agent_saved=any(
+            event.get("type") == "saved" for event in memory_events_of(agent)
+        ),
+        agent_texts=tuple(
+            op["text"]
+            for event in memory_events_of(agent)
+            if event.get("type") in {"saved", "proposed"}
+            for op in event.get("ops") or ()
+            if isinstance(op, dict)
+            and op.get("op") in {"add", "update"}
+            and isinstance(op.get("text"), str)
+        ),
     )
-    return {
-        "request_id": str(identifier),
-        "kind": "memory_remember",
-        "text": text,
-        "content": content,
-    }
+    try:
+        jobs.turn_completed(turn)
+    except Exception:
+        LOGGER.exception("product_memory_schedule_failed owner_id=%s", owner)
 
 
 def agent_approval_reply(error, stored=None):
@@ -1305,10 +1350,14 @@ async def run_agent(
         if request is not None
         else None
     )
+    jobs = (
+        getattr(request.app.state, "memory_jobs", None) if request is not None else None
+    )
     mcp = getattr(service, "mcp_registry", None)
     if mcp is not None:
         await mcp.discover(owner)
     messages = [message.model_dump() for message in body.messages]
+    latest = latest_user_text(messages)
     registry = ToolRegistry(
         service.chat_tools,
         owner,
@@ -1327,9 +1376,21 @@ async def run_agent(
             previous_offer(messages),
         ),
         # memory.remember gains a place beyond the measured cap only when the user's own
-        # latest message asks to remember something (ADR-203 §16); it stays effect W.
-        memory_requested=memory_intent(latest_user_text(messages)),
-        memory_fact=memory_fact(latest_user_text(messages)),
+        # latest message asks to remember something (ADR-203 §16); its catalog entry keeps
+        # effect W, and the host effect decides how it saves (ADR-207 §7.3).
+        memory_requested=memory_intent(latest),
+        memory_fact=memory_fact(latest),
+        memory_turn=MemoryTurn(
+            owner,
+            body.conversation_id,
+            body.turn_id,
+            len(body.attachments),
+            memory_intent(latest),
+            (latest, previous_user_text(messages)),
+            # schedule_memory hands this turn to the extractor only on core with jobs.
+            extractor=jobs is not None and service.profile == "core",
+        ),
+        memory_events=None if jobs is None else jobs.publish,
         # calc may follow a completed read only when that message asks to compute.
         calc_requested=compute_intent(latest_user_text(messages)),
         # A message that is only an expression: calc is proposed if the model answers it.
@@ -1347,10 +1408,10 @@ async def run_agent(
     # answer path, so any answer variant means "no tool", and a decision call that did not
     # finish falls back to that answer path with the results gathered so far.
     async def request_approval(tool, args):
-        """Create the pending owner approval for a stopped memory.remember; other tools: none."""
+        """Create the pending memory proposal for a stopped memory.remember; other tools: none."""
         if tool != "memory.remember":
             return None
-        return propose_memory_approval(request, owner, args)
+        return propose_memory(request, owner, body, args)
 
     loop = AgentLoop(
         service.inference,
@@ -1377,13 +1438,18 @@ async def run_agent(
             return
         if on_event is None:
             return
+        memory_event = None
         if isinstance(payload, ToolObservation):
+            memory_event = getattr(payload, "memory", None)
             # Clients get the closed result record; the observation text stays host-side.
             payload = payload.public()
         elif kind == "tool_call":
             # The step's call_id matches its tool_result and artifact frames (ADR-203 §8).
             payload = agent_call(payload)
         await on_event(kind, payload)
+        if kind == "tool_result" and isinstance(memory_event, dict):
+            # The saved or proposed memory change of this step, before the answer tokens.
+            await on_event("memory", memory_event)
         if kind in {"tool_call", "tool_result"}:
             index = payload.get("index", payload.get("call_id", 0))
             if not isinstance(index, int):
@@ -1422,14 +1488,97 @@ async def run_agent(
 ANSWER_STATES = frozenset({"completed", "failed"})
 
 
+# Added to the answer's evidence of a memory.remember step that only created a proposal: the
+# live run answered "Tôi đã lưu CV của bạn" from the bare observation (ADR-207 §7.3).
+MEMORY_PENDING_NOTE = (
+    "Ghi nhớ này CHƯA được lưu: nó đang chờ người dùng xác nhận trên thẻ trong cuộc trò "
+    "chuyện. Hãy nói rõ là chưa lưu và người dùng có thể bấm Lưu trên thẻ; không nói là đã "
+    "lưu hay đã ghi nhớ.\n"
+    "This memory is NOT saved yet: it is waiting for the user to approve it on the card in "
+    "this chat; nothing is stored until they do. Say plainly that it is not saved yet and "
+    "that the user can approve it on the card; never say it was saved, stored or "
+    "remembered."
+)
+# The answer's wording of the other memory.remember outcomes (ADR-207 §16). The loop's
+# observation is host text inside the untrusted-result frame, and the second live replay
+# answered that its own save was "an untrusted tool result". These are plain, bilingual
+# (a Vietnamese turn was once answered in English), and name no tag, tool or frame.
+ANSWER_MEMORY_SAVED = (
+    "Đã lưu vào ghi nhớ về người dùng; người dùng có thể hoàn tác.\n"
+    "Saved to what Aevra remembers about the user; they can undo it.\n"
+)
+ANSWER_MEMORY_DUPLICATE = (
+    "Điều này đã có trong ghi nhớ, không cần lưu thêm.\n"
+    "This is already remembered; nothing new was saved."
+)
+ANSWER_MEMORY_DEFERRED = (
+    "Aevra sẽ lưu điều này từ chính lời người dùng ngay sau câu trả lời; hãy xác nhận là sẽ "
+    "ghi nhớ, không nói là chưa lưu được.\n"
+    "Aevra saves this from the user's own words right after this reply; confirm that it "
+    "will be remembered, and do not say it could not be saved."
+)
+ANSWER_MEMORY_NOT_GROUNDED = (
+    "Chưa lưu: Aevra chỉ lưu điều người dùng tự nói ra; hãy mời người dùng nói lại điều "
+    "cần ghi nhớ.\n"
+    "Not saved: Aevra only saves what the user says in their own words; ask them to say "
+    "what to remember."
+)
+ANSWER_MEMORY_REMINDER = (
+    "Không lưu: đây là lời nhắc một lần, không phải điều cần ghi nhớ. Aevra chưa thể đặt "
+    "lời nhắc, báo thức hay hẹn giờ; hãy nói rõ điều này và không hứa sẽ nhắc.\n"
+    "Not saved: this is a one-off reminder, not something to remember. Aevra cannot set "
+    "timed reminders, alarms or timers yet; say so plainly and do not promise to remind "
+    "the user."
+)
+_ANSWER_MEMORY_TEXTS = (
+    (MEMORY_DUPLICATE_TEXT, ANSWER_MEMORY_DUPLICATE),
+    (MEMORY_DEFERRED_TEXT, ANSWER_MEMORY_DEFERRED),
+    (MEMORY_NOT_GROUNDED_TEXT, ANSWER_MEMORY_NOT_GROUNDED),
+    (MEMORY_REMINDER_TEXT, ANSWER_MEMORY_REMINDER),
+)
+_SAVED_OP_LABELS = {
+    "add": "",
+    "update": "(đã sửa / updated) ",
+    "delete": "(đã quên / forgotten) ",
+}
+
+
+def memory_answer_text(observation):
+    """The answer's plain wording of one completed memory.remember step, or None."""
+    if observation.tool != "memory.remember" or observation.state != "completed":
+        return None
+    memory = getattr(observation, "memory", None)
+    if isinstance(memory, dict) and memory.get("type") == "proposed":
+        return MEMORY_PENDING_NOTE
+    if isinstance(memory, dict) and memory.get("type") == "saved":
+        lines = [
+            "- " + _SAVED_OP_LABELS.get(op.get("op"), "") + op["text"]
+            for op in memory.get("ops") or ()
+            if isinstance(op, dict) and isinstance(op.get("text"), str)
+        ]
+        return ANSWER_MEMORY_SAVED + "\n".join(lines)
+    for marker, text in _ANSWER_MEMORY_TEXTS:
+        if marker in (observation.text or ""):
+            return text
+    return None
+
+
 def observation_evidence(observation):
     """Encode one executed step for the final answer: host-derived tool and state, then its text.
 
-    The composer wraps it in a <tool_result> data block (ADR-206).
+    The composer wraps it in a <tool_result> data block (ADR-206). A memory.remember step
+    is told in plain bilingual words (``memory_answer_text``) instead of its framed
+    observation; one that only proposed says so in its state and carries
+    MEMORY_PENDING_NOTE, so the answer never claims a save.
     """
-    return (
-        f"Tool result: {observation.tool} ({observation.state}):\n" + observation.text
-    ).encode("utf-8")
+    state, text = observation.state, observation.text
+    memory = getattr(observation, "memory", None)
+    if isinstance(memory, dict) and memory.get("type") == "proposed":
+        state = f"{state}; not saved, waiting for the user's approval"
+    plain = memory_answer_text(observation)
+    if plain is not None:
+        text = plain
+    return (f"Tool result: {observation.tool} ({state}):\n" + text).encode("utf-8")
 
 
 def agent_answer_options(turn, agent):
@@ -1537,7 +1686,7 @@ async def chat(body: ChatInput, request: Request):
     else:
         seconds = 120
     try:
-        return await answer_chat(
+        reply = await answer_chat(
             body, request, owner, service, options, installed, call, tools, seconds
         )
     except (ContextError, HarnessError, SkillError) as error:
@@ -1555,6 +1704,16 @@ async def chat(body: ChatInput, request: Request):
             # the pending approval request the host created for it (ADR-203 §16).
             return agent_approval_reply(error, stored)
         raise
+    # The admission is released here; the extractor never delays this reply.
+    schedule_memory(
+        request,
+        service,
+        owner,
+        body,
+        call,
+        getattr(request.state, "agent_result", None),
+    )
+    return reply
 
 
 async def answer_chat(
@@ -1612,6 +1771,10 @@ async def answer_chat(
                     )
                     if agent.artifacts:
                         reply["artifacts"] = list(agent.artifacts)
+                    events = memory_events_of(agent)
+                    if events:
+                        reply["memory_events"] = events
+                    request.state.agent_result = agent
                     return reply
                 if call is not None:
                     outcome = await tools.run(owner, call, run_id=uuid4())
@@ -1648,7 +1811,12 @@ async def answer_chat(
         if body.history_policy is not None:
             raise ContextError("invalid_context_request") from None
         raise HarnessError("inference_unavailable", 502) from None
-    except Exception:
+    except Exception as error:
+        LOGGER.warning(
+            "product_cli_chat_inference_failed error=%s finish_reason=%s",
+            type(error).__name__,
+            unverified_finish_reason(error),
+        )
         raise HarnessError("inference_unavailable", 502) from None
     LOGGER.info(
         "product_cli_chat_completed owner_id=%s attachments=%d skill=%s tool=%s",
@@ -1663,6 +1831,24 @@ async def answer_chat(
         if outcome.artifacts:
             reply["artifacts"] = outcome.artifacts
     return reply
+
+
+UNVERIFIED_COMPLETION = re.compile(
+    r"^Model completion not verified: status=\w+, finish_reason=(\w+)"
+)
+
+
+def unverified_finish_reason(error):
+    """The finish reason of a completion the gateway refused as unverified, else None.
+
+    An answer that reaches the preset's output cap (finish_reason=length) ends /chat as
+    inference_unavailable; the audit line names it, so it is not read as a CORE outage or
+    a memory job holding the slot. Host-written gateway text only, never model output.
+    """
+    if not isinstance(error, GatewayError):
+        return None
+    match = UNVERIFIED_COMPLETION.match(str(error))
+    return match.group(1) if match else None
 
 
 ADMISSION_SECONDS = 120
@@ -1711,15 +1897,19 @@ AGENT_STREAM_CODES = frozenset(
         "agent_unavailable",
         "tools_not_authorized_for_profile",
         "tool_evidence_full",
-        # A memory.remember proposal whose pending approval could not be created.
+        # A memory.remember call or proposal the host could not save or create.
         "approval_unavailable",
-        "approval_workspace_not_found",
         "approval_capacity",
         "approval_artifact_invalid",
         "approval_scope_invalid",
         "memory_input_invalid",
         "memory_unavailable",
+        "memory_entry_too_long",
+        "memory_secret_refused",
+        "memory_corrupt",
         "memory_too_large",
+        "memory_capacity",
+        "memory_proposal_empty",
         "invalid_tool_args",
     }
 )
@@ -1789,7 +1979,7 @@ def with_agent_decision(chunk, decision):
     return chat_tools.sse({**payload, "agent_decision": decision}, event="context")
 
 
-async def agent_frames(body, owner, service, turn, request, installed):
+async def agent_frames(body, owner, service, turn, request, installed, holder=None):
     """Yield each closed O2 event as an SSE frame as soon as the loop emits it, then the answer.
 
     The loop runs in its own task and hands frames to this generator through a queue, so a
@@ -1799,7 +1989,8 @@ async def agent_frames(body, owner, service, turn, request, installed):
     emitted; closing or cancelling this generator cancels the loop and joins it before returning.
     The answer is then streamed token by token by the normal product stream with the user's
     preset, the attachments and the loop's results as evidence (ADR-203 §14); closing the
-    generator closes that stream too.
+    generator closes that stream too. ``holder`` (a dict) receives the loop result under
+    "agent" for the memory scheduling after the turn.
     """
     queue = asyncio.Queue()
 
@@ -1824,6 +2015,8 @@ async def agent_frames(body, owner, service, turn, request, installed):
         while (frame := await queue.get()) is not AGENT_EVENTS_END:
             yield frame
         agent = task.result()
+        if holder is not None:
+            holder["agent"] = agent
         final = with_summary_deadline(agent_answer_options(turn, agent))
         authorize_skill(service, owner, body, installed)
         async with contextlib.aclosing(
@@ -1879,7 +2072,8 @@ async def chat_stream(body: ChatInput, request: Request):
         An O2 turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
         frame while the loop runs (``agent_frames``), then the answer and [DONE].
         """
-        acquired = started = False
+        acquired = started = completed = False
+        holder = {}
         try:
             if service.admission.locked():
                 yield chat_tools.status_frame(admission_holder(request))
@@ -1912,9 +2106,11 @@ async def chat_stream(body: ChatInput, request: Request):
                 # Each step's frames reach the client as the loop closes them; a loop failure
                 # propagates after them to the single error frame below.
                 async with contextlib.aclosing(
-                    agent_frames(body, owner, service, turn, request, installed)
+                    agent_frames(body, owner, service, turn, request, installed, holder)
                 ) as frames:
                     async for frame in frames:
+                        if frame == b"data: [DONE]\n\n":
+                            completed = True
                         yield frame
                 return
             async with contextlib.aclosing(
@@ -1933,6 +2129,7 @@ async def chat_stream(body: ChatInput, request: Request):
                             installed is not None,
                             None if call is None else call.name,
                         )
+                        completed = True
                     yield chunk
         except (asyncio.CancelledError, GeneratorExit):
             LOGGER.info("product_chat_stream_cancelled owner_id=%s", owner)
@@ -1944,6 +2141,10 @@ async def chat_stream(body: ChatInput, request: Request):
         finally:
             if acquired:
                 service.admission.release()
+            if completed:
+                schedule_memory(
+                    request, service, owner, body, call, holder.get("agent")
+                )
 
     return ClosingStreamingResponse(
         events(),

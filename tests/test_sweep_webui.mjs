@@ -87,7 +87,10 @@ test("every workspace panel, Approvals included, has a sidebar button (sweep 24)
   assert.equal(buttons.get("approvals"), "Phê duyệt");
   assert.equal(PANELS.approvals[0], "Phê duyệt");
   const note = memoryApprovalNotice({ status: "error", error: "approval_required", agentSteps: [{ call_id: "0", tool: "memory.remember", state: "rejected", code: "approval_required" }] });
-  assert.match(note.text, /bảng Phê duyệt/);
+  // Memory proposals are decided in the Memory panel (ADR-207), which the note names.
+  assert.match(note.text, /mục Memory/);
+  assert.equal(PANELS.memory[0], "Memory");
+  assert.equal(buttons.get("memory"), "Memory");
   // No sidebar button points to a panel that does not exist.
   for (const name of buttons.keys()) assert.ok(PANELS[name], name);
 });

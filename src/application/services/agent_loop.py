@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.application.services.source_check import owner_words
+from src.application.services.memory_policy import UNTAINTED_AGENT_TOOLS
 from src.application.services.assistant_prompt import QUOTED_LINE, quote_host_markers
 from src.application.services.fetch_provenance import (
     FETCH_FOCUS,
@@ -75,6 +76,9 @@ class ToolObservation:
     # Host-owned fields of a step stopped for approval (ADR-203 §16), e.g. the pending
     # request the host created. The model never authors them and never reads them.
     approval: dict[str, Any] | None = field(default=None, compare=False, hash=False)
+    # The published memory event of a memory.remember step (ADR-207 §6.3); the stream sends
+    # it after the step's result. Host-side only: never in public() or the observation text.
+    memory: dict[str, Any] | None = field(default=None, compare=False, hash=False)
 
     def public(self) -> dict[str, Any]:
         """Return the client record of this result (ADR-203 §8): no observation text."""
@@ -792,6 +796,15 @@ def is_answer_prefix(partial: Any) -> bool:
     return isinstance(partial, str) and ANSWER_PREFIX.match(partial) is not None
 
 
+def effective_effect(spec) -> str:
+    """The host effect of a tool (ADR-207 §7.3): ``host_effect`` when set, else its catalog effect.
+
+    memory.remember is listed with the measured effect W but runs with the host effect M:
+    it saves at once (journaled, undoable) or, in a tainted turn, only proposes.
+    """
+    return getattr(spec, "host_effect", None) or spec.effect
+
+
 def failure_code(error: BaseException) -> str:
     """Return the finite code of a failed tool step.
 
@@ -1056,7 +1069,7 @@ class AgentLoop:
                 {
                     "index": index,
                     "tool": spec.name,
-                    "effect": spec.effect,
+                    "effect": effective_effect(spec),
                     "approval": "needed",
                 },
             )
@@ -1083,8 +1096,9 @@ class AgentLoop:
         CORE answers "Đã lưu ..." to a request to remember without calling memory.remember
         (live check 2026-12-04, 4 of 4), which claims a write that never happened. When the
         user's own message asks to remember (ToolRegistry.memory_fact) and memory.remember
-        was offered on this turn and not yet tried, the loop proposes it with the user's fact
-        instead; it still stops for the owner's approval like any effect-W call (ADR-203 §16).
+        was offered on this turn and not yet tried, the loop calls it with the user's fact
+        instead. It runs like the model's own call: saved at once with Undo, a proposal in a
+        tainted turn, and a stop for approval only in propose mode (ADR-207 §7.3).
         """
         fact = getattr(self.registry, "memory_fact", None)
         if not isinstance(fact, str) or not fact or "memory.remember" in previous:
@@ -1097,6 +1111,71 @@ class AgentLoop:
         offered.add("memory.remember")
         logger.info("agent_memory_host_proposal step=%d", index)
         return ActionCall("memory.remember", {"text": fact, "approved": False})
+
+    def note_read(self, tool, state):
+        """Tell the registry a completed step read outside content (taint gate, ADR-207 §3.3)."""
+        if state != "completed" or tool in UNTAINTED_AGENT_TOOLS:
+            return
+        note = getattr(self.registry, "note_external_read", None)
+        if callable(note):
+            note(tool)
+
+    async def run_host_step(
+        self, index, spec, args, deadline, observations, steps, action_history, on_event
+    ):
+        """Execute the host's own memory.remember call on the budget-spent exit.
+
+        No decision call is left there, so the step runs here with the same result record
+        as a loop step: a failure is the measured "Tool failed." with its finite code.
+        """
+        effect = effective_effect(spec)
+        if on_event:
+            await on_event(
+                "tool_call",
+                {
+                    "index": index,
+                    "tool": spec.name,
+                    "effect": effect,
+                    "approval": "none",
+                },
+            )
+        memory = None
+        try:
+            result = await asyncio.wait_for(
+                self.registry.execute(spec.name, args),
+                max(0.001, deadline - asyncio.get_running_loop().time()),
+            )
+            text = result.text if hasattr(result, "text") else str(result)
+            state, code = "completed", None
+            memory = getattr(result, "memory_change", None)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            text, state, code = "Tool failed.", "failed", failure_code(error)
+        text, cut = bound_observation(text)
+        text, compacted = compact_tool_result(text)
+        observation = ToolObservation(
+            str(index),
+            spec.name,
+            state,
+            code,
+            text,
+            cut or compacted,
+            memory=memory if isinstance(memory, dict) else None,
+        )
+        observations.append(observation)
+        action_history.append(
+            {
+                "tool": spec.name,
+                "args": args,
+                "state": state,
+                "code": code,
+                "observation": text,
+            }
+        )
+        steps.append({"index": index, "tool": spec.name, "state": state})
+        if on_event:
+            await on_event("tool_result", observation)
 
     def calc_fallback(self, offered, previous, index):
         """The host's calc proposal when the model answered a message that is only arithmetic.
@@ -1140,6 +1219,8 @@ class AgentLoop:
         alternatives = alternative_files(messages)
         deadline = asyncio.get_running_loop().time() + self.timeout
         for index in range(self.max_steps):
+            # True when this step is the host's memory.remember in place of an answer.
+            host_answer = False
             if cancel is not None and cancel.is_set():
                 raise AgentError("agent_cancelled", 499)
             remaining = deadline - asyncio.get_running_loop().time()
@@ -1202,6 +1283,9 @@ class AgentLoop:
                 fallback = (
                     self.host_fallback(offered, previous, index) if answered else None
                 )
+                host_answer = (
+                    fallback is not None and fallback.tool == "memory.remember"
+                )
                 if fallback is None:
                     note_unmade(observations, action_history, requested, alternatives)
                     note_unread(observations, action_history, owner_urls)
@@ -1217,6 +1301,9 @@ class AgentLoop:
                 action = parse_action(raw, decision_only=self.decision_only)
             if isinstance(action, ActionAnswer):
                 fallback = self.host_fallback(offered, previous, index)
+                host_answer = (
+                    fallback is not None and fallback.tool == "memory.remember"
+                )
                 if fallback is None:
                     logger.info("agent_action_answer step=%d", index)
                     note_unmade(observations, action_history, requested, alternatives)
@@ -1269,7 +1356,8 @@ class AgentLoop:
                 # The step grammar listed only the offered tools; anything else is refused.
                 raise AgentError("agent_unknown_tool")
             seen.add(canonical)
-            if self.mode == "propose" or spec.effect in {"W", "X"}:
+            effect = effective_effect(spec)
+            if self.mode == "propose" or effect in {"W", "X"}:
                 await self.stop_for_approval(
                     index, spec, action.args, observations, steps, on_event
                 )
@@ -1312,7 +1400,7 @@ class AgentLoop:
                         {
                             "index": index,
                             "tool": spec.name,
-                            "effect": spec.effect,
+                            "effect": effect,
                             "approval": "denied",
                         },
                     )
@@ -1324,7 +1412,7 @@ class AgentLoop:
                     {
                         "index": index,
                         "tool": spec.name,
-                        "effect": spec.effect,
+                        "effect": effect,
                         "approval": "none",
                     },
                 )
@@ -1340,12 +1428,17 @@ class AgentLoop:
                     and not data_read(action_history)
                 )
                 if hasattr(self.registry, "sources"):
-                    # The owner's words: user and system turns, memory and the skill
-                    # the owner selected (review 2026-12-05).
+                    # The owner's words: user and system turns, AEVRA.md, memory and the
+                    # skill the owner selected (review 2026-12-05, ADR-207).
                     skill = getattr(options.get("skill"), "instructions", None)
                     self.registry.sources = turn_sources(
                         action_history,
-                        owner_words(messages, options.get("memory"), skill),
+                        owner_words(
+                            messages,
+                            options.get("instructions"),
+                            options.get("memory"),
+                            skill,
+                        ),
                     )
             focus = (
                 page_focus(
@@ -1368,6 +1461,7 @@ class AgentLoop:
                 text = result.text if hasattr(result, "text") else str(result)
                 state, code = "completed", None
                 found = None
+                memory = getattr(result, "memory_change", None)
                 # A tool that cut its own result (file.read_range, file.outline) says so.
                 truncated = getattr(result, "truncated", False) is True
                 stored = created_artifacts(result)
@@ -1381,6 +1475,7 @@ class AgentLoop:
                 raise
             except Exception as error:
                 found = None
+                memory = None
                 # The observation text is the measured one (TPE-2 2026-12-03). Identical
                 # failure blocks are left out by the composer as duplicates; the decision
                 # call accepts that while the first copy is in the context (prepare()).
@@ -1406,9 +1501,16 @@ class AgentLoop:
                 truncated = truncated or cut
                 text, compacted = compact_tool_result(text)
             observation = ToolObservation(
-                str(index), spec.name, state, code, text, truncated or compacted
+                str(index),
+                spec.name,
+                state,
+                code,
+                text,
+                truncated or compacted,
+                memory=memory if isinstance(memory, dict) else None,
             )
             observations.append(observation)
+            self.note_read(spec.name, state)
             step = {
                 "tool": spec.name,
                 "args": action.args,
@@ -1426,6 +1528,13 @@ class AgentLoop:
                 await on_event("tool_result", observation)
                 for row in stored:
                     await on_event("artifact", {"call_id": str(index), "row": row})
+            if host_answer and self.decision_only:
+                # The model had already chosen to answer; the host's save needs no second
+                # decision call, so the reply is written next (one CORE call fewer).
+                logger.info("agent_memory_host_answer step=%d", index)
+                note_unmade(observations, action_history, requested, alternatives)
+                note_unread(observations, action_history, owner_urls)
+                return AgentResult("", steps, observations, artifacts)
         if cancel is not None and cancel.is_set():
             raise AgentError("agent_cancelled", 499)
         if (
@@ -1438,7 +1547,8 @@ class AgentLoop:
             # pages and three requested files fill six steps): no decision call is left, so
             # the loop ends as "answer" and the caller writes the reply from these results.
             # A loop that ends on a rejection or never completed a step stays exhausted.
-            # A request to remember still gets the host's proposal, as on every answer exit.
+            # A request to remember still gets the host's memory.remember call, as on every
+            # answer exit.
             fallback = self.memory_fallback(
                 set(), {item["tool"] for item in action_history}, self.max_steps
             )
@@ -1446,8 +1556,24 @@ class AgentLoop:
                 spec = self.registry.get(fallback.tool)
                 if spec is None:
                     raise AgentError("agent_unknown_tool")
-                await self.stop_for_approval(
-                    self.max_steps, spec, fallback.args, observations, steps, on_event
+                if self.mode == "propose" or effective_effect(spec) in {"W", "X"}:
+                    await self.stop_for_approval(
+                        self.max_steps,
+                        spec,
+                        fallback.args,
+                        observations,
+                        steps,
+                        on_event,
+                    )
+                await self.run_host_step(
+                    self.max_steps,
+                    spec,
+                    fallback.args,
+                    deadline,
+                    observations,
+                    steps,
+                    action_history,
+                    on_event,
                 )
             logger.info("agent_budget_answer steps=%d", len(action_history))
             note_unmade(observations, action_history, requested, alternatives)

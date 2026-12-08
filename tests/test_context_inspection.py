@@ -771,3 +771,31 @@ async def test_control_literals_bytes_and_utf8_validity():
     assert duplicate["reason"] == "duplicate_evidence"
     assert duplicate["control_literals"] == evidence[0]["control_literals"]
     assert duplicate["tokens"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("counter", sorted(COUNTERS))
+async def test_instructions_and_memory_layers_telescope(counter):
+    """ADR-207: AEVRA.md and memory are separate layers present only when composed."""
+    cell = cells()["evidence-first/included/source-reader/one"]
+    personal = {
+        "instructions": "\n\nOwner instructions:\nAnswer briefly.",
+        "memory": "- (about_user) The owner is called Leiz.",
+    }
+    _, _, report, result = await compose_and_inspect(
+        {**cell, **personal}, COUNTERS[counter], **personal
+    )
+    assert result["status"] == "COMPLETE", result
+    names = [entry["layer"] for entry in result["layers"]]
+    assert names[:4] == ["current_task", "policy", "instructions", "memory"]
+    assert layer(result, "instructions") > 0 and layer(result, "memory") > 0
+    assert sum(entry["tokens"] for entry in result["layers"]) == report["input_tokens"]
+    _, _, _, plain = await compose_and_inspect(cell, COUNTERS[counter])
+    assert not {"instructions", "memory"} & {
+        entry["layer"] for entry in plain["layers"]
+    }
+    # An inspection that does not know the composed AEVRA.md cannot match the packing.
+    _, _, _, unaware = await compose_and_inspect(
+        {**cell, **personal}, COUNTERS[counter], memory=personal["memory"]
+    )
+    assert unaware["status"] == "MISMATCH"

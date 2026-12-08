@@ -20,6 +20,9 @@ from apps.harness.attachments import upload_slot
 from apps.harness.chat_tools import ChatTools
 from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
+from apps.harness.memory_events import router as memory_events_router
+from apps.harness.memory_jobs import MemoryJobs
+from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.service import HarnessError, ProductHarness
@@ -29,6 +32,10 @@ from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from src.infrastructure.harness_history import HarnessHistoryStore
 from src.infrastructure.skill_store import SkillStore, SkillStoreError
 from src.application.services.harness_memory import HarnessMemoryStore, MemoryError
+from src.application.services.harness_instructions import (
+    HarnessInstructionsStore,
+    InstructionsError,
+)
 from src.application.services.harness_index import (
     HarnessIndexError,
     HarnessIndexService,
@@ -90,6 +97,17 @@ def open_state_stores(state_dir):
     return artifacts, skills, memory
 
 
+def open_instructions_store(state_dir):
+    """Open the owners' global AEVRA.md store beside the memory store; None without state."""
+    if state_dir is None:
+        return None
+    try:
+        return HarnessInstructionsStore(state_dir)
+    except (OSError, InstructionsError):
+        LOGGER.error("product_instructions_store_disabled")
+        return None
+
+
 def compose(
     base,
     *,
@@ -113,6 +131,7 @@ def compose(
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
             )
             product, jobs, voice_started = None, None, False
+            memory_jobs = None
             artifacts = skills = tools = None
             plan_store = None
             plan_managers = {}
@@ -125,6 +144,8 @@ def compose(
                 artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
                 app.state.memory_store = memory
+                app.state.instructions_store = open_instructions_store(history_dir)
+                app.state.memory_jobs = None
                 # Harness approvals are process-local and use the same owner/workspace catalog.
                 app.state.approval_store = (
                     ApprovalStore(getattr(app.state, "workspace_service", None).catalog)
@@ -222,6 +243,11 @@ def compose(
                 )
                 app.state.product_harness = product
                 product.chat_tools = tools
+                if memory is not None:
+                    # Post-turn extraction and the debounced summary (ADR-207 §7.2).
+                    memory_jobs = MemoryJobs(product, memory)
+                    memory.on_change = memory_jobs.entries_changed
+                    app.state.memory_jobs = memory_jobs
                 # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
                 # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
                 # With voice composed, image GPU jobs take a lease from the voice admission;
@@ -254,6 +280,9 @@ def compose(
                             await tools.close()
                         if jobs is not None:
                             await jobs.close()
+                        if memory_jobs is not None:
+                            # Cancel any extraction before the coordinator closes.
+                            await memory_jobs.close()
                         if product is not None:
                             await product.close()
                         retrieval_service = getattr(
@@ -278,6 +307,8 @@ def compose(
                         app.state.chat_tools = None
                         app.state.artifact_store = None
                         app.state.memory_store = None
+                        app.state.memory_jobs = None
+                        app.state.instructions_store = None
                         app.state.index_service = None
                         app.state.retrieval_service = None
                         app.state.rag_deployment = None
@@ -309,6 +340,8 @@ def compose(
     app.dependency_overrides.update(base.dependency_overrides)
     app.exception_handlers.update(base.exception_handlers)
     app.include_router(router)
+    app.include_router(memory_router)
+    app.include_router(memory_events_router)
     app.include_router(attachment_router)
     app.include_router(artifact_router)
     app.include_router(preview_router)

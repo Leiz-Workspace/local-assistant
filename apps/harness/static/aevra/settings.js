@@ -1,6 +1,7 @@
 /** Device-local preferences and the settings dialog. */
 import { MAX_PASTE_THRESHOLD, parsePasteThreshold } from "./limits.js";
 import { confirmDialog, dialog, h, toast } from "./ui/dom.js";
+import { instructionsSettingsView } from "./ui/instructions_view.js";
 import { modelStatusView, serverStatusView } from "./ui/status_views.js";
 import { deleteAll, exportConversations, importConversations, listConversations, storage } from "./store.js";
 import { LANE_LABEL } from "./voice/voice.js";
@@ -87,7 +88,7 @@ export function downloadConversation(data, title) {
 }
 
 /** Settings sections in navigation order; the dialog opens on "general" for an unknown name. */
-export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["data", "Dữ liệu"]];
+export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["instructions", "Hướng dẫn tùy chỉnh"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["data", "Dữ liệu"]];
 
 export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}, section = "general", voice = null, switchStack = null }) {
   const sections = {
@@ -108,12 +109,19 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
       toggle("Tự mở phần suy nghĩ", settings.expandReasoning, (value) => updateSettings({ expandReasoning: value }), "Giữ khối suy nghĩ mở sau khi trả lời xong. Khối bạn tự đóng hay mở vẫn giữ nguyên."),
       toggle("Tự cuộn theo câu trả lời", settings.autoScroll, (value) => updateSettings({ autoScroll: value })),
     ],
+    // ADR-207: the global AEVRA.md replaces the old per-browser default system message.
+    instructions: () => [instructionsSettingsView({
+      workspaceId: settings.workspace,
+      migration: settings.instructionsMigration,
+      systemPrompt: settings.systemPrompt,
+      onMigrationResolved: (state) => updateSettings({ instructionsMigration: state }),
+    })],
     model: () => [
       modelStatusView({ switchStack }),
       field("Mức reasoning mặc định", select(PRESETS, settings.preset, (value) => updateSettings({ preset: value })), "Mỗi hội thoại có thể đổi riêng ngay ở khung chat."),
       field("Chiến lược context", select(STRATEGIES, settings.strategy, (value) => updateSettings({ strategy: value }))),
       field("Chính sách lịch sử", select(HISTORY, settings.history, (value) => updateSettings({ history: value })), "Chỉ Extractive compact lưu phần bị rút gọn vào Context."),
-      field("System message mặc định", h("textarea", { rows: 4, maxlength: 8000, value: settings.systemPrompt, on: { change: (event) => updateSettings({ systemPrompt: event.target.value }) } }), "Áp dụng cho hội thoại mới."),
+      h("p", { class: "muted", text: "Quy tắc cho mọi cuộc trò chuyện nằm ở mục Hướng dẫn tùy chỉnh (AEVRA.md). Mỗi hội thoại vẫn có thể thêm system message riêng bằng nút + trong khung chat." }),
     ],
     server: () => [serverStatusView()],
     voice: () => [
@@ -135,7 +143,7 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
         updateSettings({ workspace: value });
         result.textContent = "Đã lưu.";
       });
-      return [field("Workspace mặc định", input, "Dùng cho skill và run."), result];
+      return [field("Workspace mặc định", input, "Dùng cho skill, run và AEVRA.md của workspace trong chat."), result];
     },
     data: () => {
       const file = h("input", { type: "file", accept: "application/json,.json", hidden: true, on: { change: async () => {

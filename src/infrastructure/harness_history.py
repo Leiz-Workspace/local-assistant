@@ -14,8 +14,9 @@ from uuid import UUID, uuid4
 
 LOGGER = logging.getLogger(__name__)
 STATES = {"created", "running", "succeeded", "failed", "cancelled", "interrupted"}
+# instructions/ holds the owner's AEVRA.md files (ADR-207 §5.4).
 STORE_DIRECTORIES = frozenset(
-    {"artifacts", "files", "skills", "index", "memory", "plans"}
+    {"artifacts", "files", "skills", "index", "memory", "plans", "instructions"}
 )
 ERRORS = {
     None,

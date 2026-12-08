@@ -1,27 +1,21 @@
-"""ADR-203 §16: a memory.remember proposal in chat creates one owner/text-bound pending approval."""
+"""ADR-203 §16 as amended by ADR-207: a stopped memory.remember call becomes a host memory proposal."""
 
 import json
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
 from apps.harness import routes
 from src.application.services.agent_loop import AgentError, AgentLoop
-from src.application.services.approvals import ApprovalStore
-from src.application.services.harness_memory import (
-    MAX_MEMORY_BYTES,
-    HarnessMemoryStore,
-)
-from src.application.services.workspace_policy import WorkspaceSpec
-from src.infrastructure.readonly_workspace import WorkspaceCatalog
+from src.application.services.harness_memory import HarnessMemoryStore
+from src.application.services.memory_policy import MAX_ENTRY_CHARS
 from tests.test_agent_create_tools import agent_client, answer, call
 from tests.test_agent_turn_context import chat_body, record_actions
 from tests.test_harness_chat_stream import frames
 from tests.test_product_harness import PREFIX, bearer
 
 TEXT = "Mình thích trà xanh không đường."
-SECOND = "Mình ở Huế."
 INTENT = "Hãy nhớ giúp mình là mình thích trà xanh không đường."
 
 
@@ -184,21 +178,16 @@ def test_a_non_callable_callback_is_refused():
 # --- the host creates the request ---------------------------------------------------------------
 
 
-def catalog_for(*pairs):
-    return WorkspaceCatalog(
-        [
-            WorkspaceSpec(owner, workspace, f"/srv/ws-{index}", f"ws-{index}")
-            for index, (owner, workspace) in enumerate(pairs)
-        ]
-    )
-
-
-def request_with(store, memory=None):
+def request_with(memory=None, jobs=None):
     return SimpleNamespace(
         app=SimpleNamespace(
-            state=SimpleNamespace(approval_store=store, memory_store=memory)
+            state=SimpleNamespace(memory_store=memory, memory_jobs=jobs)
         )
     )
+
+
+def body_with(conversation_id=None, turn_id=None):
+    return SimpleNamespace(conversation_id=conversation_id, turn_id=turn_id)
 
 
 @pytest.fixture
@@ -206,27 +195,25 @@ def memory(tmp_path):
     return HarnessMemoryStore(tmp_path)
 
 
-def test_the_owners_first_workspace_in_catalog_order_binds_the_request(memory):
+def test_a_stopped_call_becomes_one_pending_store_proposal(memory):
     owner, other = uuid4(), uuid4()
-    first, second, foreign = uuid4(), uuid4(), uuid4()
-    store = ApprovalStore(
-        catalog_for((other, foreign), (owner, first), (owner, second))
+    conversation, turn = uuid4(), uuid4()
+    host = routes.propose_memory(
+        request_with(memory), owner, body_with(conversation, turn), memory_args()
     )
-    assert routes.memory_approval_workspace(store, owner) == first
-    assert routes.memory_approval_workspace(store, uuid4()) is None
-    host = routes.propose_memory_approval(
-        request_with(store, memory), owner, memory_args()
-    )
-    assert set(host) == {"request_id", "kind", "text", "content"}
-    assert host["kind"] == "memory_remember" and host["text"] == TEXT
-    # Empty memory: the whole memory to write is the fact itself.
-    assert host["content"] == TEXT
-    review = store.review(owner, UUID(host["request_id"]))
-    assert review["workspace_id"] == str(first)
-    assert review["artifact"] == TEXT
-    assert review["state"] == "pending"
-    assert len(store.list(owner)) == 1
-    assert store.list(other) == []
+    assert set(host) == {"request_id", "kind", "text"}
+    assert host["kind"] == "memory_proposal" and host["text"] == TEXT
+    view = memory.view(owner)
+    (proposal,) = view.proposals
+    assert proposal["id"] == host["request_id"]
+    assert (proposal["origin"], proposal["reason"]) == ("explicit", "propose_mode")
+    # The kind comes from the same hint memory.remember uses (ADR-207 §7.3).
+    assert proposal["ops"] == [{"op": "add", "kind": "preference", "text": TEXT}]
+    assert proposal["conversation_id"] == str(conversation)
+    assert proposal["turn_id"] == str(turn)
+    # Proposing writes no entry, and another owner sees nothing.
+    assert view.entries == ()
+    assert memory.view(other).proposals == ()
 
 
 @pytest.mark.parametrize(
@@ -242,173 +229,74 @@ def test_the_owners_first_workspace_in_catalog_order_binds_the_request(memory):
 )
 def test_malformed_proposals_create_nothing(args, memory):
     owner = uuid4()
-    store = ApprovalStore(catalog_for((owner, uuid4())))
     with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(request_with(store, memory), owner, args)
+        routes.propose_memory(request_with(memory), owner, body_with(), args)
     assert (raised.value.code, raised.value.status) == ("invalid_tool_args", 422)
-    assert store.list(owner) == []
+    assert memory.view(owner).proposals == ()
 
 
 @pytest.mark.parametrize(
-    "text", ["", "   \n", "x" * (MAX_MEMORY_BYTES + 1), "\ud800 lone surrogate"]
-)
-def test_blank_oversized_or_unencodable_text_creates_nothing(text, memory):
-    owner = uuid4()
-    store = ApprovalStore(catalog_for((owner, uuid4())))
-    with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(
-            request_with(store, memory), owner, memory_args(text)
-        )
-    assert (raised.value.code, raised.value.status) == ("memory_input_invalid", 422)
-    assert store.list(owner) == []
-
-
-def test_text_at_the_memory_limit_is_accepted(memory):
-    owner = uuid4()
-    store = ApprovalStore(catalog_for((owner, uuid4())))
-    text = "ă" * (MAX_MEMORY_BYTES // 2)
-    host = routes.propose_memory_approval(
-        request_with(store, memory), owner, memory_args(text)
-    )
-    assert store.review(owner, UUID(host["request_id"]))["artifact"] == text
-
-
-@pytest.mark.parametrize(
-    "base, expected",
+    "text, code",
     [
-        (SECOND, f"{SECOND}\n{TEXT}"),
-        (f"{SECOND}\n", f"{SECOND}\n{TEXT}"),
-        (f"{SECOND}\n\n", f"{SECOND}\n\n{TEXT}"),
+        ("", "memory_input_invalid"),
+        ("   \n", "memory_input_invalid"),
+        ("\ud800 lone surrogate", "memory_input_invalid"),
+        ("x" * (MAX_ENTRY_CHARS + 1), "memory_entry_too_long"),
+        ("Mật khẩu wifi là hunter2-xyz", "memory_secret_refused"),
+        ("token: ghp_" + "a" * 30, "memory_secret_refused"),
     ],
 )
-def test_the_request_is_bound_to_current_memory_plus_the_fact(memory, base, expected):
+def test_blank_oversized_or_secret_text_creates_nothing(text, code, memory):
     owner = uuid4()
-    store = ApprovalStore(catalog_for((owner, uuid4())))
-    memory.remember(owner, base, approved=True)
-    host = routes.propose_memory_approval(
-        request_with(store, memory), owner, memory_args()
-    )
-    assert host["text"] == TEXT and host["content"] == expected
-    review = store.review(owner, UUID(host["request_id"]))
-    assert review["artifact"] == expected
-    # Proposing writes nothing.
-    assert memory.load(owner) == base
-
-
-def test_a_merge_over_the_memory_limit_creates_nothing(memory):
-    owner = uuid4()
-    store = ApprovalStore(catalog_for((owner, uuid4())))
-    memory.remember(owner, "x" * (MAX_MEMORY_BYTES - len(TEXT.encode())), approved=True)
     with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(
-            request_with(store, memory), owner, memory_args()
+        routes.propose_memory(
+            request_with(memory), owner, body_with(), memory_args(text)
         )
-    assert (raised.value.code, raised.value.status) == ("memory_too_large", 413)
-    assert store.list(owner) == []
-    # One byte less leaves room for the separator line break.
-    memory.remember(
-        owner, "x" * (MAX_MEMORY_BYTES - len(TEXT.encode()) - 1), approved=True
-    )
-    host = routes.propose_memory_approval(
-        request_with(store, memory), owner, memory_args()
-    )
-    assert len(host["content"].encode()) == MAX_MEMORY_BYTES
+    assert (raised.value.code, raised.value.status) == (code, 422)
+    assert memory.view(owner).proposals == ()
 
 
-def test_missing_or_unreadable_memory_creates_nothing(memory, tmp_path):
+def test_text_at_the_entry_limit_is_proposed_normalized(memory):
     owner = uuid4()
-    store = ApprovalStore(catalog_for((owner, uuid4())))
-    with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(request_with(store, None), owner, memory_args())
-    assert (raised.value.code, raised.value.status) == ("memory_unavailable", 503)
-    (tmp_path / "memory" / f"{owner}.md").parent.mkdir(exist_ok=True)
-    (tmp_path / "memory" / f"{owner}.md").write_bytes(b"x" * (MAX_MEMORY_BYTES + 1))
-    with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(
-            request_with(store, memory), owner, memory_args()
-        )
-    assert (raised.value.code, raised.value.status) == ("memory_too_large", 413)
-    assert store.list(owner) == []
-
-
-def test_the_host_base_records_are_bounded_and_expire(memory, monkeypatch):
-    owner = uuid4()
-    store = ApprovalStore(catalog_for((owner, uuid4())))
-    request = request_with(store, memory)
-    now = [5000.0]
-    monkeypatch.setattr(routes, "memory_clock", lambda: now[0])
-    monkeypatch.setattr(routes, "MAX_MEMORY_BASES", 2)
-    first = routes.propose_memory_approval(request, owner, memory_args())
-    routes.propose_memory_approval(request, owner, memory_args())
-    with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(request, owner, memory_args())
-    assert (raised.value.code, raised.value.status) == ("approval_capacity", 429)
-    assert len(store.list(owner)) == 2
-    assert routes.memory_base(request.app, first["request_id"], owner) is not None
-    # Another owner never sees this owner's base.
-    assert routes.memory_base(request.app, first["request_id"], uuid4()) is None
-    # Records outlive the approval's own 300 s lifetime, then are dropped.
-    now[0] += routes.MEMORY_BASE_SECONDS - 1
-    assert routes.memory_base(request.app, first["request_id"], owner) is not None
-    now[0] += 2
-    assert routes.memory_base(request.app, first["request_id"], owner) is None
-    assert routes.MEMORY_BASE_SECONDS > 300
-    routes.propose_memory_approval(request, owner, memory_args())
-
-
-def test_missing_store_or_workspace_and_capacity_are_finite(memory):
-    owner = uuid4()
-    with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(request_with(None), owner, memory_args())
-    assert (raised.value.code, raised.value.status) == ("approval_unavailable", 503)
-    with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(None, owner, memory_args())
-    assert raised.value.code == "approval_unavailable"
-    store = ApprovalStore(catalog_for((uuid4(), uuid4())))
-    with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(
-            request_with(store, memory), owner, memory_args()
-        )
-    assert (raised.value.code, raised.value.status) == (
-        "approval_workspace_not_found",
-        404,
+    text = "ă" * MAX_ENTRY_CHARS
+    host = routes.propose_memory(
+        request_with(memory), owner, body_with(), memory_args("  " + text + "\n")
     )
-    full = ApprovalStore(catalog_for((owner, uuid4())))
-    request = request_with(full, memory)
-    for _ in range(64):
-        routes.propose_memory_approval(request, owner, memory_args())
+    assert host["text"] == text
+    assert memory.view(owner).proposals[0]["ops"][0]["text"] == text
+
+
+def test_missing_or_corrupt_memory_is_finite(memory, tmp_path):
+    owner = uuid4()
+    for request in (request_with(None), None):
+        with pytest.raises(AgentError) as raised:
+            routes.propose_memory(request, owner, body_with(), memory_args())
+        assert (raised.value.code, raised.value.status) == ("memory_unavailable", 503)
+    path = tmp_path / "memory" / str(owner) / "memory.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"{broken")
     with pytest.raises(AgentError) as raised:
-        routes.propose_memory_approval(request, owner, memory_args())
-    assert (raised.value.code, raised.value.status) == ("approval_capacity", 429)
+        routes.propose_memory(request_with(memory), owner, body_with(), memory_args())
+    assert (raised.value.code, raised.value.status) == ("memory_corrupt", 503)
+    assert path.read_bytes() == b"{broken"
 
 
-# --- end to end through /chat, /approvals and /memory/remember -----------------------------------
+# --- end to end through /chat and /chat/stream in propose mode ----------------------------------
 
 
-class Clock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
-
-
-def memory_client(tmp_path, monkeypatch, auth_settings, actions):
+def memory_client(tmp_path, monkeypatch, actions):
+    """A propose-mode O2 client: every tool call stops, memory.remember as a proposal."""
     client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
     record_actions(inference, actions)
-    owner, other = auth_settings["principals"]
-    workspaces = {owner: uuid4(), other: uuid4()}
-    clock = Clock()
-    store = ApprovalStore(
-        catalog_for((owner, workspaces[owner]), (other, workspaces[other])), clock=clock
-    )
-    return client, store, workspaces, clock
+    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "propose")
+    return client
 
 
-def propose(client, auth_settings, store, text=TEXT, content=None):
-    client.app.state.approval_store = store
+def propose(client, auth_settings, text=TEXT, index=0):
     response = client.post(
-        PREFIX + "/chat", headers=bearer(auth_settings), json=chat_body(INTENT)
+        PREFIX + "/chat",
+        headers=bearer(auth_settings, index),
+        json=chat_body(INTENT, conversation_id=str(uuid4()), turn_id=str(uuid4())),
     )
     assert response.status_code == 409, response.text
     detail = response.json()["detail"]
@@ -416,325 +304,66 @@ def propose(client, auth_settings, store, text=TEXT, content=None):
     (step,) = detail["agent_steps"]
     assert step["tool"] == "memory.remember" and step["state"] == "rejected"
     approval = step["approval"]
-    assert approval["kind"] == "memory_remember" and approval["text"] == text
-    assert approval["content"] == (text if content is None else content)
+    assert approval["kind"] == "memory_proposal" and approval["text"] == text
     return approval["request_id"]
 
 
-def approve(client, auth_settings, request_id, index=0):
-    review = client.get(
-        PREFIX + f"/approvals/{request_id}", headers=bearer(auth_settings, index)
-    )
-    assert review.status_code == 200, review.text
-    body = review.json()
-    decided = client.post(
-        PREFIX + f"/approvals/{request_id}/decision",
-        headers=bearer(auth_settings, index),
-        json={
-            "decision": "approve",
-            "scope_digest": body["scope_digest"],
-            "review_nonce": body["review_nonce"],
-        },
-    )
-    assert decided.status_code == 200, decided.text
-    return body
-
-
-def remember(client, auth_settings, request_id, text, workspace, index=0):
-    return client.post(
-        PREFIX + "/memory/remember",
-        headers=bearer(auth_settings, index),
-        json={"approval_id": request_id, "text": text, "workspace_id": str(workspace)},
-    )
-
-
-def test_chat_proposal_creates_exactly_one_request_and_the_owner_saves_it(
+def test_chat_proposal_is_pending_for_its_owner_only(
     auth_settings, tmp_path, monkeypatch
 ):
-    owner, other = auth_settings["principals"]
-    client, store, workspaces, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, [call("memory.remember", memory_args())]
+    client = memory_client(
+        tmp_path, monkeypatch, [call("memory.remember", memory_args())]
     )
     with client:
-        request_id = propose(client, auth_settings, store)
-        rows = store.list(owner)
-        assert [row["request_id"] for row in rows] == [request_id]
-        assert rows[0]["kind"] == "memory_remember"
-        assert store.list(other) == []
-        # The chat turn wrote nothing.
-        assert client.app.state.memory_store.load(owner) == ""
-        review = approve(client, auth_settings, request_id)
-        assert review["artifact"] == TEXT
-        assert review["workspace_id"] == str(workspaces[owner])
-        saved = remember(client, auth_settings, request_id, TEXT, workspaces[owner])
-        assert saved.status_code == 200, saved.text
-        assert saved.json()["status"] == "memory_saved"
-        assert client.app.state.memory_store.load(owner) == TEXT
-        # Replay: the one-time grant is spent.
-        again = remember(client, auth_settings, request_id, TEXT, workspaces[owner])
-        assert again.status_code == 409
-        assert again.json()["detail"]["code"] == "approval_state_conflict"
+        request_id = propose(client, auth_settings)
+        mine = client.get(PREFIX + "/memory", headers=bearer(auth_settings))
+        theirs = client.get(PREFIX + "/memory", headers=bearer(auth_settings, 1))
+    assert mine.status_code == 200, mine.text
+    (proposal,) = mine.json()["proposals"]
+    assert proposal["id"] == request_id
+    assert proposal["reason"] == "propose_mode"
+    assert mine.json()["entries"] == []
+    assert theirs.json()["proposals"] == [] and theirs.json()["entries"] == []
 
 
-def test_another_owner_cannot_review_decide_or_consume(
+def test_chat_answer_to_a_request_to_remember_ends_with_the_proposal(
     auth_settings, tmp_path, monkeypatch
 ):
-    owner, other = auth_settings["principals"]
-    client, store, workspaces, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, [call("memory.remember", memory_args())]
-    )
+    """The model answers instead of calling memory.remember; the turn still stops with one
+    owner proposal for the user's own fact, and nothing is written."""
+    client = memory_client(tmp_path, monkeypatch, [answer("Đã lưu.")])
     with client:
-        request_id = propose(client, auth_settings, store)
-        foreign = client.get(
-            PREFIX + f"/approvals/{request_id}", headers=bearer(auth_settings, 1)
+        # The host's text is the user's fact rewritten about the user (owner_fact_text).
+        request_id = propose(
+            client, auth_settings, "Người dùng thích trà xanh không đường."
         )
-        assert foreign.status_code == 404
-        review = store.review(owner, UUID(request_id))
-        decided = client.post(
-            PREFIX + f"/approvals/{request_id}/decision",
-            headers=bearer(auth_settings, 1),
-            json={
-                "decision": "approve",
-                "scope_digest": review["scope_digest"],
-                "review_nonce": review["review_nonce"],
-            },
-        )
-        assert decided.status_code == 404
-        approve(client, auth_settings, request_id)
-        for workspace in (workspaces[other], workspaces[owner]):
-            stolen = remember(client, auth_settings, request_id, TEXT, workspace, 1)
-            assert stolen.status_code == 404
-            assert stolen.json()["detail"]["code"] == "approval_not_found"
-        assert client.app.state.memory_store.load(other) == ""
-        # The grant still belongs to its owner and still works for the exact text.
-        saved = remember(client, auth_settings, request_id, TEXT, workspaces[owner])
-        assert saved.status_code == 200, saved.text
+        view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
+    assert [item["id"] for item in view["proposals"]] == [request_id]
+    assert view["entries"] == []
 
 
-def test_different_text_or_workspace_cannot_consume_and_invalidates_the_grant(
+def test_stream_reports_the_proposal_on_the_step_then_approval_required(
     auth_settings, tmp_path, monkeypatch
 ):
-    owner, _ = auth_settings["principals"]
-    client, store, workspaces, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, [call("memory.remember", memory_args())]
+    client = memory_client(
+        tmp_path, monkeypatch, [call("memory.remember", memory_args())]
     )
     with client:
-        request_id = propose(client, auth_settings, store)
-        approve(client, auth_settings, request_id)
-        changed = remember(
-            client, auth_settings, request_id, TEXT + " Và cà phê.", workspaces[owner]
-        )
-        assert changed.status_code == 409
-        assert changed.json()["detail"]["code"] == "approval_scope_changed"
-        # A mismatch invalidates rather than widens: the exact text is refused afterwards.
-        exact = remember(client, auth_settings, request_id, TEXT, workspaces[owner])
-        assert exact.status_code == 409
-        assert exact.json()["detail"]["code"] == "approval_state_conflict"
-        assert client.app.state.memory_store.load(owner) == ""
-
-
-def test_wrong_workspace_cannot_consume(auth_settings, tmp_path, monkeypatch):
-    owner, _ = auth_settings["principals"]
-    client, store, _, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, [call("memory.remember", memory_args())]
-    )
-    with client:
-        request_id = propose(client, auth_settings, store)
-        approve(client, auth_settings, request_id)
-        wrong = remember(client, auth_settings, request_id, TEXT, uuid4())
-        assert wrong.status_code == 409
-        assert wrong.json()["detail"]["code"] == "approval_scope_changed"
-        assert client.app.state.memory_store.load(owner) == ""
-
-
-def test_an_unapproved_or_rejected_request_cannot_be_consumed(
-    auth_settings, tmp_path, monkeypatch
-):
-    owner, _ = auth_settings["principals"]
-    client, store, workspaces, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, [call("memory.remember", memory_args())]
-    )
-    with client:
-        request_id = propose(client, auth_settings, store)
-        pending = remember(client, auth_settings, request_id, TEXT, workspaces[owner])
-        assert pending.status_code == 409
-        assert pending.json()["detail"]["code"] == "approval_state_conflict"
-        review = client.get(
-            PREFIX + f"/approvals/{request_id}", headers=bearer(auth_settings)
-        ).json()
-        rejected = client.post(
-            PREFIX + f"/approvals/{request_id}/decision",
-            headers=bearer(auth_settings),
-            json={
-                "decision": "reject",
-                "scope_digest": review["scope_digest"],
-                "review_nonce": review["review_nonce"],
-            },
-        )
-        assert rejected.status_code == 200
-        assert rejected.json()["state"] == "rejected"
-        after = remember(client, auth_settings, request_id, TEXT, workspaces[owner])
-        assert after.status_code == 409
-        assert client.app.state.memory_store.load(owner) == ""
-
-
-def test_expired_requests_cannot_be_decided_or_consumed(
-    auth_settings, tmp_path, monkeypatch
-):
-    owner, _ = auth_settings["principals"]
-    client, store, workspaces, clock = memory_client(
-        tmp_path,
-        monkeypatch,
-        auth_settings,
-        [
-            call("memory.remember", memory_args()),
-            call("memory.remember", memory_args()),
-        ],
-    )
-    with client:
-        # Expired before the decision.
-        first = propose(client, auth_settings, store)
-        review = client.get(
-            PREFIX + f"/approvals/{first}", headers=bearer(auth_settings)
-        ).json()
-        clock.now += 301
-        late = client.post(
-            PREFIX + f"/approvals/{first}/decision",
-            headers=bearer(auth_settings),
-            json={
-                "decision": "approve",
-                "scope_digest": review["scope_digest"],
-                "review_nonce": review["review_nonce"],
-            },
-        )
-        assert late.status_code == 409
-        assert late.json()["detail"]["code"] == "approval_state_conflict"
-        # Expired after the decision, before consumption.
-        second = propose(client, auth_settings, store)
-        approve(client, auth_settings, second)
-        clock.now += 301
-        expired = remember(client, auth_settings, second, TEXT, workspaces[owner])
-        assert expired.status_code == 409
-        assert expired.json()["detail"]["code"] == "approval_state_conflict"
-        assert client.app.state.memory_store.load(owner) == ""
-
-
-def test_two_facts_saved_from_chat_are_both_kept(auth_settings, tmp_path, monkeypatch):
-    owner, _ = auth_settings["principals"]
-    client, store, workspaces, _ = memory_client(
-        tmp_path,
-        monkeypatch,
-        auth_settings,
-        [
-            call("memory.remember", memory_args()),
-            call("memory.remember", memory_args(SECOND)),
-            call("memory.remember", memory_args(SECOND)),
-        ],
-    )
-    with client:
-        first = propose(client, auth_settings, store)
-        approve(client, auth_settings, first)
-        saved = remember(client, auth_settings, first, TEXT, workspaces[owner])
-        assert saved.status_code == 200, saved.text
-        merged = f"{TEXT}\n{SECOND}"
-        second = propose(client, auth_settings, store, SECOND, merged)
-        review = approve(client, auth_settings, second)
-        assert review["artifact"] == merged
-        # Only the reviewed whole content consumes the grant, never the new line alone.
-        alone = remember(client, auth_settings, second, SECOND, workspaces[owner])
-        assert alone.status_code == 409
-        assert alone.json()["detail"]["code"] == "approval_scope_changed"
-        assert client.app.state.memory_store.load(owner) == TEXT
-        third = propose(client, auth_settings, store, SECOND, merged)
-        approve(client, auth_settings, third)
-        saved = remember(client, auth_settings, third, merged, workspaces[owner])
-        assert saved.status_code == 200, saved.text
-        assert client.app.state.memory_store.load(owner) == merged
-        assert routes.memory_base(client.app, third, owner) is None
-
-
-def test_memory_changed_after_the_proposal_refuses_the_older_request(
-    auth_settings, tmp_path, monkeypatch
-):
-    owner, _ = auth_settings["principals"]
-    client, store, workspaces, _ = memory_client(
-        tmp_path,
-        monkeypatch,
-        auth_settings,
-        [
-            call("memory.remember", memory_args()),
-            call("memory.remember", memory_args(SECOND)),
-        ],
-    )
-    with client:
-        # Both proposed against empty memory, before either is saved.
-        first = propose(client, auth_settings, store)
-        second = propose(client, auth_settings, store, SECOND)
-        approve(client, auth_settings, first)
-        approve(client, auth_settings, second)
-        saved = remember(client, auth_settings, first, TEXT, workspaces[owner])
-        assert saved.status_code == 200, saved.text
-        stale = remember(client, auth_settings, second, SECOND, workspaces[owner])
-        assert stale.status_code == 409
-        assert stale.json()["detail"]["code"] == "memory_changed"
-        # The first fact survives; the stale grant was not consumed and cannot be widened.
-        assert client.app.state.memory_store.load(owner) == TEXT
-        assert store.review(owner, UUID(second))["state"] == "approved"
-        foreign = remember(client, auth_settings, second, SECOND, workspaces[owner], 1)
-        assert foreign.status_code == 404
-        assert client.app.state.memory_store.load(owner) == TEXT
-
-
-def test_cli_reviews_keep_the_replace_semantics(auth_settings, tmp_path, monkeypatch):
-    owner, _ = auth_settings["principals"]
-    client, store, workspaces, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, []
-    )
-    with client:
-        client.app.state.approval_store = store
-        client.app.state.memory_store.remember(owner, TEXT, approved=True)
-        created = client.post(
-            PREFIX + "/memory/reviews",
-            headers=bearer(auth_settings),
-            json={"text": SECOND, "workspace_id": str(workspaces[owner])},
-        )
-        assert created.status_code == 200, created.text
-        request_id = created.json()["request_id"]
-        assert routes.memory_base(client.app, request_id, owner) is None
-        approve(client, auth_settings, request_id)
-        saved = remember(client, auth_settings, request_id, SECOND, workspaces[owner])
-        assert saved.status_code == 200, saved.text
-        assert client.app.state.memory_store.load(owner) == SECOND
-
-
-def test_stream_reports_the_pending_request_on_the_step_then_approval_required(
-    auth_settings, tmp_path, monkeypatch
-):
-    owner, _ = auth_settings["principals"]
-    client, store, _, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, [call("memory.remember", memory_args())]
-    )
-    with client:
-        client.app.state.approval_store = store
         response = client.post(
             PREFIX + "/chat/stream",
             headers=bearer(auth_settings),
             json=chat_body(INTENT),
         )
-        # Read before shutdown: closing the app invalidates every process-local grant.
-        rows = store.list(owner)
+        view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
     assert response.status_code == 200
     events = frames(response.text)
-    results = [json.loads(data) for kind, data in events if kind == "tool_result"]
-    (result,) = results
+    (result,) = [json.loads(data) for kind, data in events if kind == "tool_result"]
     assert result["tool"] == "memory.remember"
     assert (result["state"], result["code"]) == ("rejected", "approval_required")
-    assert [row["request_id"] for row in rows] == [result["approval"]["request_id"]]
     assert result["approval"] == {
-        "request_id": rows[0]["request_id"],
-        "kind": "memory_remember",
+        "request_id": view["proposals"][0]["id"],
+        "kind": "memory_proposal",
         "text": TEXT,
-        "content": TEXT,
     }
     calls = [json.loads(data) for kind, data in events if kind == "tool_call"]
     assert calls and calls[0]["approval"] == "needed" and "request_id" not in calls[0]
@@ -743,42 +372,76 @@ def test_stream_reports_the_pending_request_on_the_step_then_approval_required(
     assert all(data != "[DONE]" for _, data in events)
 
 
-def test_stream_without_approvals_ends_with_a_finite_code(
+def test_stream_secret_proposal_ends_with_a_finite_code(
     auth_settings, tmp_path, monkeypatch
 ):
-    client, _, _, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, [call("memory.remember", memory_args())]
+    client = memory_client(
+        tmp_path,
+        monkeypatch,
+        [call("memory.remember", memory_args("Mật khẩu là hunter2-xyz"))],
     )
     with client:
-        client.app.state.approval_store = None
         response = client.post(
             PREFIX + "/chat/stream",
             headers=bearer(auth_settings),
             json=chat_body(INTENT),
         )
+        view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
     events = frames(response.text)
     (result,) = [json.loads(data) for kind, data in events if kind == "tool_result"]
-    assert result["code"] == "approval_unavailable" and "approval" not in result
+    assert result["code"] == "memory_secret_refused" and "approval" not in result
     kind, data = events[-1]
-    assert kind == "error" and json.loads(data)["code"] == "approval_unavailable"
+    assert kind == "error" and json.loads(data)["code"] == "memory_secret_refused"
+    assert view["proposals"] == [] and view["entries"] == []
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("memory_corrupt", 503),
+        ("memory_too_large", 413),
+        ("memory_capacity", 409),
+        ("memory_proposal_empty", 409),
+    ],
+)
+def test_stream_keeps_the_store_code_instead_of_core_unavailable(code, status):
+    """A store failure while saving or proposing must not read as a CORE outage on the stream."""
+    from apps.harness.service import HarnessError
+
+    error = HarnessError(code, status)
+    assert routes.stream_error_code(error, None, started=True) == code
 
 
 def test_other_agent_failures_keep_the_plain_error_body(
     auth_settings, tmp_path, monkeypatch
 ):
-    client, store, _, _ = memory_client(
-        tmp_path,
-        monkeypatch,
-        auth_settings,
-        [call("not.a.tool", {})],
-    )
+    client = memory_client(tmp_path, monkeypatch, [call("not.a.tool", {})])
     with client:
-        client.app.state.approval_store = store
         response = client.post(
             PREFIX + "/chat", headers=bearer(auth_settings), json=chat_body(INTENT)
         )
-        assert store.list(auth_settings["principals"][0]) == []
+        view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
     assert response.json()["detail"] == {"code": "agent_unknown_tool"}
+    assert view["proposals"] == []
+
+
+@pytest.mark.parametrize("path", ["/memory/reviews", "/memory/remember"])
+def test_the_whole_file_memory_endpoints_are_retired(
+    auth_settings, tmp_path, monkeypatch, path
+):
+    client = memory_client(tmp_path, monkeypatch, [])
+    body = {"text": TEXT, "workspace_id": str(uuid4()), "approval_id": str(uuid4())}
+    with client:
+        for index in (0, 1):
+            response = client.post(
+                PREFIX + path, headers=bearer(auth_settings, index), json=body
+            )
+            assert response.status_code == 410
+            assert response.json() == {"detail": {"code": "memory_endpoint_retired"}}
+        unauthenticated = client.post(PREFIX + path, json=body)
+        view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
+    assert unauthenticated.status_code == 401
+    assert view["entries"] == []
 
 
 # --- the host proposal when the model answers instead (live check 2026-12-04) -------------------
@@ -892,24 +555,6 @@ def test_memory_fact_drops_the_request_words(text, fact):
     from src.application.services.creation_intent import memory_fact
 
     assert memory_fact(text) == fact
-
-
-def test_chat_answer_to_a_request_to_remember_ends_with_the_proposal(
-    auth_settings, tmp_path, monkeypatch
-):
-    """The model answers instead of calling memory.remember; the turn still stops with one
-    owner-bound request for the user's own fact, and nothing is written."""
-    owner, _ = auth_settings["principals"]
-    client, store, workspaces, _ = memory_client(
-        tmp_path, monkeypatch, auth_settings, [answer("Đã lưu.")]
-    )
-    with client:
-        request_id = propose(client, auth_settings, store)
-        assert client.app.state.memory_store.load(owner) == ""
-        approve(client, auth_settings, request_id)
-        saved = remember(client, auth_settings, request_id, TEXT, workspaces[owner])
-        assert saved.status_code == 200, saved.text
-        assert client.app.state.memory_store.load(owner) == TEXT
 
 
 @pytest.mark.asyncio

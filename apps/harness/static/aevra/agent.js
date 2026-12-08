@@ -1,5 +1,6 @@
 /** Live O2 agent steps in the web UI: event validation, step merging, Vietnamese labels and image thumbnails (no DOM, unit-tested in Node). */
 import { agentStepMessage } from "./codes.js";
+import { storableMemory } from "./memory.js";
 
 // Same prefix as API in api.js; kept here so this module loads without the browser session client.
 export const API_ROOT = "/api/v1/harness";
@@ -15,8 +16,9 @@ const TOOL = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const RESULT_STATES = new Set(["completed", "failed", "rejected", "cancelled"]);
 const APPROVALS = new Set(["none", "needed", "granted", "denied"]);
-const EFFECTS = new Set(["R", "A", "W", "X"]);
-// Same bound as harness_memory.MAX_MEMORY_BYTES and the approval store's artifact limit.
+// M: memory.remember's host effect (ADR-207 §7.3): applied at once, journaled and undoable.
+const EFFECTS = new Set(["R", "A", "W", "X", "M"]);
+// An upper bound for a proposed memory text; the store itself keeps entries to 500 characters.
 export const MAX_MEMORY_BYTES = 32 * 1024;
 // What happened to a memory approval card; only these outcomes are ever stored (never the request).
 export const MEMORY_OUTCOMES = Object.freeze(["saved", "skipped"]);
@@ -51,17 +53,16 @@ function memoryText(value) {
 }
 
 /**
- * The host field of a memory.remember step stopped for approval (ADR-203 §16): the pending request the
- * server created, the proposed fact (`text`) and the whole memory saving writes (`content`: the current
- * memory, then the fact), or null. Only a live stream frame carries it; it is never stored.
+ * The host field of a memory.remember step stopped in propose mode (ADR-207 §8): the id of the memory
+ * proposal the server created (`request_id`) and the proposed fact (`text`), or null. Only a live
+ * stream frame carries it; it is never stored.
  */
 export function normalizeMemoryApproval(payload) {
   if (!plainObject(payload) || payload.tool !== "memory.remember" || payload.state !== "rejected" || payload.code !== "approval_required") return null;
   const approval = payload.approval;
-  if (!plainObject(approval) || approval.kind !== "memory_remember") return null;
+  if (!plainObject(approval) || approval.kind !== "memory_proposal") return null;
   if (typeof approval.request_id !== "string" || !UUID.test(approval.request_id) || !memoryText(approval.text)) return null;
-  if (!memoryText(approval.content) || !approval.content.endsWith(approval.text)) return null;
-  return { request_id: approval.request_id, text: approval.text, content: approval.content, status: "pending" };
+  return { request_id: approval.request_id, text: approval.text, status: "pending" };
 }
 
 /**
@@ -147,62 +148,48 @@ export function storableStep(step) {
   return outcome ? { ...rest, approval_outcome: outcome } : rest;
 }
 
-/** The copy of a message that may be persisted (see storableStep). */
+/**
+ * The copy of a message that may be persisted (see storableStep); its memory record (chip and
+ * proposal card state, ADR-207) is bounded by memory.js storableMemory or dropped.
+ */
 export function storableMessage(message) {
-  if (!plainObject(message) || !Array.isArray(message.agentSteps)) return message;
-  if (!message.agentSteps.some((step) => plainObject(step) && "approval" in step)) return message;
-  return { ...message, agentSteps: message.agentSteps.map(storableStep) };
-}
-
-// Codes after which the same request can never be saved: the card offers no buttons any more.
-const FINAL_APPROVAL_CODES = new Set(["approval_not_found", "approval_state_conflict", "approval_scope_changed", "approval_review_mismatch", "memory_changed"]);
-
-function reviewPath(id) {
-  return `/approvals/${encodeURIComponent(id)}`;
-}
-
-/** The exact memory content a card or panel row was shown: the whole memory to write (`content`), else `text`. */
-function shownContent(approval) {
-  return typeof approval.content === "string" ? approval.content : approval.text;
-}
-
-/** Fetch the owner's review of the card's request and check it is the same memory content the card shows. */
-async function freshReview(client, approval) {
-  if (!plainObject(approval) || typeof approval.request_id !== "string" || !UUID.test(approval.request_id) || !memoryText(shownContent(approval))) {
-    throw Object.assign(new Error("approval_review_mismatch"), { code: "approval_review_mismatch" });
+  if (!plainObject(message)) return message;
+  let copy = message;
+  if ("memory" in message) {
+    const memory = storableMemory(message.memory);
+    const { memory: _memory, ...rest } = message;
+    copy = memory ? { ...rest, memory } : rest;
   }
-  const review = await client.get(reviewPath(approval.request_id));
-  if (!plainObject(review) || review.request_id !== approval.request_id || review.kind !== "memory_remember"
-    || review.artifact !== shownContent(approval) || typeof review.workspace_id !== "string" || !UUID.test(review.workspace_id)) {
-    throw Object.assign(new Error("approval_review_mismatch"), { code: "approval_review_mismatch" });
+  if (!Array.isArray(copy.agentSteps) || !copy.agentSteps.some((step) => plainObject(step) && "approval" in step)) return copy;
+  return { ...copy, agentSteps: copy.agentSteps.map(storableStep) };
+}
+
+// Codes after which the same proposal can never be saved: the card offers no buttons any more.
+const FINAL_APPROVAL_CODES = new Set(["memory_proposal_not_found", "memory_proposal_expired", "memory_proposal_empty"]);
+
+function proposalPath(approval, action) {
+  if (!plainObject(approval) || typeof approval.request_id !== "string" || !UUID.test(approval.request_id)) {
+    throw Object.assign(new Error("memory_proposal_not_found"), { code: "memory_proposal_not_found" });
   }
-  return review;
+  return `/memory/proposals/${encodeURIComponent(approval.request_id)}/${action}`;
 }
 
 /**
- * Xem và lưu: review the request (GET /approvals/{id}), approve it with that review's scope digest and
- * one-time nonce, then consume it with POST /memory/remember for exactly the reviewed content and workspace.
- * That route replaces the owner's whole memory; a chat proposal's content is the current memory plus the
- * new fact, and the server refuses it with memory_changed once memory changed after the proposal.
- * A request the owner already approved in the Approvals panel goes straight to the save. Resolves "saved".
- * `client` is { get(path), post(path, body) } over the session API.
+ * Lưu: accept the memory proposal a propose-mode turn created (POST /memory/proposals/{id}/accept).
+ * The server applies exactly the proposed operations and refuses an expired or emptied proposal.
+ * Resolves "saved". `client` is { post(path, body) } over the session API.
  */
 export async function saveMemoryApproval(client, approval) {
-  const review = await freshReview(client, approval);
-  if (review.state === "pending") {
-    await client.post(`${reviewPath(approval.request_id)}/decision`, { decision: "approve", scope_digest: review.scope_digest, review_nonce: review.review_nonce });
-  } else if (review.state !== "approved") {
-    throw Object.assign(new Error("approval_state_conflict"), { code: "approval_state_conflict" });
-  }
-  await client.post("/memory/remember", { approval_id: approval.request_id, text: review.artifact, workspace_id: review.workspace_id });
+  await client.post(proposalPath(approval, "accept"), {});
   return "saved";
 }
 
-/** Bỏ qua: reject a still-pending request with its fresh review; one already decided elsewhere is left as is. Resolves "skipped". */
+/** Bỏ qua: reject the proposal (POST /memory/proposals/{id}/reject); one already gone is left as is. Resolves "skipped". */
 export async function skipMemoryApproval(client, approval) {
-  const review = await freshReview(client, approval);
-  if (review.state === "pending") {
-    await client.post(`${reviewPath(approval.request_id)}/decision`, { decision: "reject", scope_digest: review.scope_digest, review_nonce: review.review_nonce });
+  try {
+    await client.post(proposalPath(approval, "reject"), {});
+  } catch (error) {
+    if (error?.code !== "memory_proposal_not_found") throw error;
   }
   return "skipped";
 }
@@ -214,9 +201,8 @@ export function failedApproval(approval, error, describeError) {
 }
 
 /**
- * What a memory approval card shows: the exact proposed fact (`text`), the whole memory saving writes when
- * it already holds other content (`content`, else ""), a status line and whether its two buttons (Xem và
- * lưu, Bỏ qua) are offered. Null for a step that has neither a live card nor a stored outcome.
+ * What a memory approval card shows: the exact proposed fact (`text`), a status line and whether its two
+ * buttons (Lưu, Bỏ qua) are offered. Null for a step that has neither a live card nor a stored outcome.
  */
 export function memoryApprovalView(step) {
   if (!plainObject(step) || step.tool !== "memory.remember") return null;
@@ -224,35 +210,34 @@ export function memoryApprovalView(step) {
   const status = approval ? approval.status : memoryOutcome(step);
   if (!status) return null;
   const text = approval && typeof approval.text === "string" ? approval.text : "";
-  const content = approval && typeof approval.content === "string" && approval.content !== text ? approval.content : "";
-  const base = { text, content, contentLabel: "Toàn bộ memory sau khi lưu (thay cho bản hiện tại)" };
+  const base = { text };
   switch (status) {
     case "pending":
-      return { ...base, title: "Aevra đề xuất thêm vào memory", line: "Nội dung chỉ được lưu sau khi bạn xem và đồng ý.", tone: "running", buttons: true, busy: false };
+      return { ...base, title: "Aevra muốn ghi nhớ", line: "Chế độ đề xuất đang bật nên Aevra chỉ lưu sau khi bạn đồng ý.", tone: "running", buttons: true, busy: false };
     case "busy":
-      return { ...base, title: "Aevra đề xuất thêm vào memory", line: "Đang xử lý…", tone: "running", buttons: true, busy: true };
+      return { ...base, title: "Aevra muốn ghi nhớ", line: "Đang xử lý…", tone: "running", buttons: true, busy: true };
     case "saved":
-      return { ...base, title: "Ghi nhớ", line: "Đã lưu vào memory.", tone: "ok", buttons: false, busy: false };
+      return { ...base, title: "Ghi nhớ", line: "Đã lưu vào bộ nhớ.", tone: "ok", buttons: false, busy: false };
     case "skipped":
-      return { ...base, title: "Ghi nhớ", line: "Đã bỏ qua, không lưu vào memory.", tone: "muted", buttons: false, busy: false };
+      return { ...base, title: "Ghi nhớ", line: "Đã bỏ qua, không lưu vào bộ nhớ.", tone: "muted", buttons: false, busy: false };
     default:
-      return { ...base, title: "Aevra đề xuất thêm vào memory", line: approval?.message || "Không lưu được vào memory.", tone: "error", buttons: approval?.final !== true, busy: false };
+      return { ...base, title: "Aevra muốn ghi nhớ", line: approval?.message || "Không lưu được vào bộ nhớ.", tone: "error", buttons: approval?.final !== true, busy: false };
   }
 }
 
 const MEMORY_NOTES = Object.freeze({
-  pending: "Aevra chưa lưu gì vào memory: hãy xem nội dung bên trên rồi chọn Xem và lưu hoặc Bỏ qua.",
-  saved: "Lượt trả lời dừng ở đề xuất ghi nhớ; nội dung đã được lưu vào memory.",
-  skipped: "Lượt trả lời dừng ở đề xuất ghi nhớ; bạn đã bỏ qua nên không có gì được lưu vào memory.",
-  final: "Lượt trả lời dừng ở đề xuất ghi nhớ và yêu cầu duyệt này không còn dùng được, nên không có gì được lưu. Thử lại để Aevra đề xuất lần nữa.",
-  unknown: "Lượt trả lời dừng ở đề xuất ghi nhớ; chưa có gì được lưu vào memory. Nếu yêu cầu còn hạn, bạn có thể duyệt nó trong bảng Phê duyệt.",
+  pending: "Aevra chưa lưu gì vào bộ nhớ: hãy xem nội dung bên trên rồi chọn Lưu hoặc Bỏ qua.",
+  saved: "Lượt trả lời dừng ở đề xuất ghi nhớ; nội dung đã được lưu vào bộ nhớ.",
+  skipped: "Lượt trả lời dừng ở đề xuất ghi nhớ; bạn đã bỏ qua nên không có gì được lưu vào bộ nhớ.",
+  final: "Lượt trả lời dừng ở đề xuất ghi nhớ và đề xuất này không còn dùng được, nên không có gì được lưu. Thử lại để Aevra đề xuất lần nữa.",
+  unknown: "Lượt trả lời dừng ở đề xuất ghi nhớ; chưa có gì được lưu vào bộ nhớ. Nếu đề xuất còn hạn (7 ngày), bạn có thể lưu nó trong mục Memory.",
 });
 
 /**
  * The note under an answer whose turn stopped at a memory.remember proposal (approval_required), or null
  * for any other message (which keeps the generic error and its Retry button). `retry` says whether Retry is
  * offered: never while the card can still be decided or after it was saved or skipped, since a retry makes
- * the model propose again and the host would create a second request for the same fact.
+ * the model propose again and the host would create a second proposal for the same fact.
  */
 export function memoryApprovalNotice(message) {
   if (!plainObject(message) || message.status !== "error" || message.error !== "approval_required") return null;

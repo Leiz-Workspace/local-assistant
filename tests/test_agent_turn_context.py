@@ -62,14 +62,45 @@ def capture_prepare(inference):
 
 
 class Memory:
-    """Owner memory stub; remembering is never reached by these tests."""
+    """Owner memory stub (store v2 view); writing is never reached by these tests."""
 
     def __init__(self, text):
-        self.text, self.owners = text, []
+        self.text, self.owners, self.proposals = text, [], []
 
-    def load(self, owner):
+    def view(self, owner):
+        from src.application.services.harness_memory import MemoryView
+
         self.owners.append(owner)
-        return self.text
+        entries = ()
+        if self.text:
+            moment = "2026-12-08T00:00:00Z"
+            entries = (
+                {
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "scope_id": "global",
+                    "kind": "fact",
+                    "text": self.text,
+                    "origin": "owner_edit",
+                    "reviewed": False,
+                    "created_at": moment,
+                    "updated_at": moment,
+                    "source": {"conversation_id": None, "turn_id": None},
+                    "rev": 1,
+                },
+            )
+        return MemoryView(
+            revision=1,
+            settings={"use_memory": True, "auto_save": True},
+            entries=entries,
+            summary={"text": "", "generated_at": None, "revision": 0},
+            proposals=(),
+            usage={"entries": len(entries), "bytes": len(self.text.encode())},
+        )
+
+    def propose(self, owner, ops, **options):
+        """Record a proposal the way the store returns it."""
+        self.proposals.append((owner, ops, options))
+        return {"id": str(uuid4()), "conversation_id": None, "turn_id": None}
 
     def remember(self, *args, **kwargs):
         raise AssertionError("not called")
@@ -385,7 +416,8 @@ def test_chat_agent_turn_sees_attachment_file_id_and_memory(
         f"Attached file: hopdong.pdf (file_id={FILE_ID})\n\nĐiều 1. Bên B".encode(),
         "Attached file: van-ban-dan.txt\n\nDoanh thu quý 3 tăng 12%".encode(),
     ]
-    assert options["memory"] == "Chủ sở hữu tên Lan."
+    # The memory block is the rendered entry list (ADR-207 §5.3).
+    assert options["memory"] == "- (fact) Chủ sở hữu tên Lan."
     # A no-tool turn then answers on the normal path with the user's preset.
     reply = response.json()
     assert reply["result"]["choices"][0]["message"]["content"] == "fixture answer"
@@ -393,7 +425,7 @@ def test_chat_agent_turn_sees_attachment_file_id_and_memory(
     ((messages, final),) = inference.calls
     assert messages == body["messages"]
     assert final["preset"] == "deep"
-    assert final["memory"] == "Chủ sở hữu tên Lan."
+    assert final["memory"] == "- (fact) Chủ sở hữu tên Lan."
     assert final["evidence"] == [
         "Attached file: hopdong.pdf\n\nĐiều 1. Bên B".encode(),
         "Attached file: van-ban-dan.txt\n\nDoanh thu quý 3 tăng 12%".encode(),

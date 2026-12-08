@@ -795,6 +795,10 @@ THOUGHT_RULE = (
 
 # The context composer accepts at most four evidence blocks per request.
 EVIDENCE_SLOTS = 4
+# Personal context an agent decision request carries when present (ADR-207 §5.5). With
+# memory or AEVRA.md text the decision bytes differ from the TPE-2 measurement by design;
+# dropping a key here takes it out of every decision request without a revert.
+DECISION_PERSONAL_CONTEXT = ("memory", "skill", "instructions")
 
 
 # The decision call only picks the next action; the user's reply is written afterwards on the
@@ -1142,6 +1146,7 @@ class ProductInference:
         answer_language=False,
         clock_time=None,
         identity=False,
+        instructions=None,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
 
@@ -1150,6 +1155,7 @@ class ProductInference:
         ``identity`` is true only for a user-visible text answer (complete, product stream
         with the text contract): it sends the Aevra answer policy; every decision, plan or
         structured-contract request keeps the measured policy bytes (ADR-206).
+        ``instructions`` is the rendered AEVRA.md block; empty adds nothing (ADR-207).
         """
         config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
@@ -1199,6 +1205,7 @@ class ProductInference:
                 answer_language=answer_language,
                 clock_time=clock_time,
                 identity=identity,
+                instructions=instructions,
             )
             if inspect_layers:
                 report["inspection"] = await inspect_context(
@@ -1212,6 +1219,8 @@ class ProductInference:
                     evidence=evidence,
                     output_contract=output_contract,
                     identity=identity,
+                    instructions=instructions,
+                    memory=memory,
                 )
         # A duplicate is left out because the same bytes are already in the context, but
         # only if its first copy was actually included: the composer marks a later copy a
@@ -1399,8 +1408,11 @@ class ProductInference:
         """Send one composed decision request, retrying once without the output cap."""
         # The action call always uses the bounded fast plan; do not forward the chat
         # completion preset or other generation options as duplicate keyword arguments.
-        # Memory, skill and the required latest observation are passed only when present.
-        context = {key: options[key] for key in ("memory", "skill") if options.get(key)}
+        # Memory, skill, AEVRA.md instructions and the required latest observation are
+        # passed only when present, so a turn without them sends the measured bytes.
+        context = {
+            key: options[key] for key in DECISION_PERSONAL_CONTEXT if options.get(key)
+        }
         if required:
             context["required_evidence"] = required
         if options.get("clock_time"):
@@ -1473,6 +1485,7 @@ class ProductInference:
         required_evidence=(),
         max_output_tokens=None,
         clock_time=False,
+        instructions=None,
         **_,
     ):
         """Ask CORE for one typed JSON plan under a response_format schema (ADR-202 D9).
@@ -1495,6 +1508,7 @@ class ProductInference:
             skill=skill,
             required_evidence=required_evidence,
             clock_time=clock_time,
+            instructions=instructions,
         )
         try:
             budget = calculate_budget(
