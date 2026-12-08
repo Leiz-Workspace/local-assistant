@@ -6,6 +6,8 @@ import logging
 import re
 
 from src.application.services.assistant_prompt import (
+    ANSWER_PERSONAL_NOTE,
+    ANSWER_REMINDER_NOTE,
     CLIENT_SYSTEM_HEADER,
     MEASURED_POLICY,
     MEMORY_HEADER,
@@ -14,6 +16,7 @@ from src.application.services.assistant_prompt import (
     evidence_tag,
     system_policy,
 )
+from src.application.services.memory_policy import reminder_request
 from src.application.services.conversation_context import (
     fit_token_budget,
     select_whole_turns,
@@ -82,6 +85,20 @@ def _words(text):
     return re.findall(r"[^\W\d_]+", text.lower())
 
 
+def answer_notes(query, *, memory=None, instructions=None):
+    """The answer-only notes after the date line (ADR-207 §16); "" for most requests.
+
+    ANSWER_PERSONAL_NOTE when the request carries memory or AEVRA.md text, and
+    ANSWER_REMINDER_NOTE when the user's latest message asks for a timed reminder.
+    """
+    notes = ""
+    if memory or instructions:
+        notes += "\n" + ANSWER_PERSONAL_NOTE
+    if isinstance(query, str) and reminder_request(query):
+        notes += "\n" + ANSWER_REMINDER_NOTE
+    return notes
+
+
 def writes_english(text):
     """Whether a message is English: listed English words clearly outnumber Vietnamese ones."""
     # Vietnamese words are counted outside quotes; a single one ("What is phở ...?") does
@@ -140,6 +157,7 @@ async def compose_context(
     answer_language=False,
     clock_time=None,
     identity=False,
+    instructions=None,
 ):
     """Fit mandatory policy/task/skill and recent whole turns, omitting oversized evidence explicitly.
 
@@ -152,6 +170,9 @@ async def compose_context(
     user-visible answer; otherwise the measured decision policy is sent byte-identical. It
     also selects the date line: the quiet English fact for an answer, the measured
     Vietnamese line for a decision, plan or structured request (ADR-206 §2.5).
+    ``instructions`` is the pre-rendered, escaped AEVRA.md block
+    (``harness_instructions.render_instructions``); it follows the policy and precedes the
+    memory block, and an empty value adds nothing (ADR-207 §5.2).
     """
     require_current_binding()
     if not messages or len(messages) > 256:
@@ -179,6 +200,8 @@ async def compose_context(
         messages[-1]
     ]
     policy = system_policy(identity)
+    if instructions:
+        policy += instructions
     query = messages[-1]["content"]
     if memory:
         policy += (
@@ -193,6 +216,11 @@ async def compose_context(
         asked = asks_time(query) if clock_time is None else clock_time
         if asked:
             messages = with_time_line(messages, now)
+        if identity:
+            # Answer requests of a live turn only (they always carry the host clock):
+            # decision and plan requests, and answers composed without a clock (benchmarks,
+            # goldens), keep their measured bytes.
+            policy += answer_notes(query, memory=memory, instructions=instructions)
     if answer_language and output_contract == "text" and writes_english(query):
         policy += "\n" + ANSWER_LANGUAGE_RULE
     if output_contract == NAME:

@@ -3,7 +3,7 @@
 - The alternative-kind check backtracked quadratically on a long whitespace run after a
   file kind ("Excel" plus 30000 spaces took 44 s) and blocked the event loop.
 - It also missed common alternative wordings across punctuation or with "không thì".
-- The spent-budget answer exit skipped the host's memory.remember proposal.
+- The spent-budget answer exit skipped the host's memory.remember call.
 """
 
 import time
@@ -17,6 +17,7 @@ from src.application.services.agent_loop import (
     AgentLoop,
     alternative_files,
 )
+from src.application.services.harness_memory import HarnessMemoryStore
 from src.application.services.tool_registry import CreationFlags
 from tests.test_agent_create_tools import (
     CREATE_TOOLS,
@@ -91,10 +92,10 @@ def test_separate_files_with_a_connective_stay_separate(text):
     assert not alternative_files(user(text))
 
 
-# --- the spent-budget answer still proposes memory.remember ---------------------------------
+# --- the spent-budget answer still runs memory.remember ---------------------------------------
 
 
-def remember_registry(fact):
+def remember_registry(fact, memory=None):
     """A production registry offering web.search, the Word tool and memory.remember."""
     registry = full_registry(
         ReadyTools(CREATE_TOOLS.values()),
@@ -104,12 +105,14 @@ def remember_registry(fact):
         memory_requested=fact is not None,
         memory_fact=fact,
     )
+    if memory is not None:
+        registry.memory = memory
     original = registry.execute
     executed = []
 
     async def execute(name, args):
         executed.append(name)
-        if name in CREATE_TOOLS:
+        if name in CREATE_TOOLS or name == "memory.remember":
             return await original(name, args)
         return SimpleNamespace(text="[S1] doanh thu 10", urls=())
 
@@ -130,9 +133,16 @@ def two_steps():
 
 
 @pytest.mark.asyncio
-async def test_a_spent_budget_with_a_request_to_remember_stops_for_approval():
-    """Before the fix the turn ended as "answer" and the reply could claim "Đã lưu"."""
-    registry, executed = remember_registry("Mình thích báo cáo ngắn.")
+async def test_a_spent_budget_with_a_request_to_remember_runs_the_host_memory_step(
+    tmp_path,
+):
+    """Before the fix the turn ended as "answer" and the reply could claim "Đã lưu".
+
+    ADR-207: the host's memory.remember call now runs (host effect M) instead of stopping;
+    the turn read a web search, so it only proposes the fact for the owner's approval.
+    """
+    memory = HarnessMemoryStore(tmp_path)
+    registry, executed = remember_registry("Mình thích báo cáo ngắn.", memory)
     assert "memory.remember" in {item["name"] for item in registry.catalog()}
     calls = []
 
@@ -140,23 +150,50 @@ async def test_a_spent_budget_with_a_request_to_remember_stops_for_approval():
         calls.append((tool, dict(args)))
         return {"request_id": str(uuid4()), "kind": "memory_remember"}
 
+    events = []
+
+    async def on_event(kind, payload):
+        events.append((kind, payload))
+
     loop = AgentLoop(
         two_steps(), registry, max_steps=2, approval=approval, decision_only=True
     )
+    result = await loop.run(user(REMEMBER), on_event=on_event)
+    assert result.decision == "answer"
+    assert calls == []
+    assert executed == ["web.search", DOCX, "memory.remember"]
+    assert [(step["tool"], step["state"]) for step in result.steps] == [
+        ("web.search", "completed"),
+        (DOCX, "completed"),
+        ("memory.remember", "completed"),
+    ]
+    observation = result.observations[-1]
+    assert observation.memory["type"] == "proposed"
+    assert observation.memory["reason"] == "external_content"
+    view = memory.view(registry.owner)
+    assert view.entries == ()
+    # The host rewrites the user's first-person fact about the user (owner_fact_text).
+    assert view.proposals[0]["ops"][0]["text"] == "Người dùng thích báo cáo ngắn."
+    (memory_call,) = [
+        payload
+        for kind, payload in events
+        if kind == "tool_call" and payload["tool"] == "memory.remember"
+    ]
+    assert memory_call["effect"] == "M" and memory_call["approval"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_a_spent_budget_in_propose_mode_still_stops_for_approval(tmp_path):
+    registry, executed = remember_registry(
+        "Mình thích báo cáo ngắn.", HarnessMemoryStore(tmp_path)
+    )
+    loop = AgentLoop(two_steps(), registry, max_steps=2, decision_only=True)
+    loop.mode = "propose"
     with pytest.raises(AgentError) as raised:
         await loop.run(user(REMEMBER))
-    assert (raised.value.code, raised.value.status) == ("approval_required", 409)
-    assert calls == [
-        ("memory.remember", {"text": "Mình thích báo cáo ngắn.", "approved": False})
-    ]
-    assert executed == ["web.search", DOCX]
-    assert [step["tool"] for step in raised.value.steps] == [
-        "web.search",
-        DOCX,
-        "memory.remember",
-    ]
-    assert raised.value.steps[-1]["state"] == "rejected"
-    assert "approval" in raised.value.steps[-1]
+    # Propose mode stops at the first tool, before any read runs.
+    assert raised.value.code == "approval_required"
+    assert executed == []
 
 
 @pytest.mark.asyncio

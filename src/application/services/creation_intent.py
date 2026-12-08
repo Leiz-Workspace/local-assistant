@@ -700,8 +700,9 @@ MEMORY_FACT_MAX = 2000
 def memory_fact(text):
     """Return the fact a message asking only to remember gives, without its request words.
 
-    Used when ``memory_intent`` is true and the model answered without proposing
-    ``memory.remember``; the owner still reviews the proposal before anything is written.
+    Used when ``memory_intent`` is true and the model answered without calling
+    ``memory.remember``; the host then saves it (with Undo), or proposes it in a tainted
+    turn or in propose mode (ADR-207 §7.3).
     Returns None unless the whole message is one request to remember a fact (a single line,
     one sentence, the request words at its start or end), so a message that also asks for
     something else keeps the model's answer.

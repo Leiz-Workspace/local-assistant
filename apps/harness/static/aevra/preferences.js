@@ -9,6 +9,7 @@ export const PRESETS = [
 export const STRATEGIES = [["evidence-first", "Evidence first"], ["recent-turns", "Recent turns"], ["strict", "Strict"]];
 export const HISTORY = [["", "Giữ toàn bộ lịch sử"], ["sliding-window", "Sliding window"], ["token-budget", "Token budget"], ["extractive-compact", "Extractive compact (lưu archive, tối đa 16)"]];
 export const THEMES = [["system", "Theo hệ thống"], ["dark", "Tối"], ["light", "Sáng"]];
+export const MIGRATION_STATES = Object.freeze(["", "done", "conflict", "too_large"]);
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Auto is the default (roadmap 1.4, 2026-12-08): the server routes short simple messages to
 // fast and harder ones to balanced or deep. It replaces balanced (QĐ-1, 2026-11-30), whose
@@ -30,7 +31,12 @@ export const DEFAULTS = Object.freeze({
   strategy: "evidence-first",
   history: "",
   workspace: "",
+  // The old default system message. ADR-207 moved it into the global AEVRA.md; it is kept (never
+  // cleared, so a rollback still has it) but no longer copied into new conversations.
   systemPrompt: "",
+  // The one-time move of systemPrompt into AEVRA.md: "" (not yet), "done", "conflict" (AEVRA.md
+  // already held other text) or "too_large" (over 8192 bytes).
+  instructionsMigration: "",
   alwaysShowSidebar: false,
   voiceEnabled: true,
   voiceAutoRelease: false,
@@ -71,6 +77,7 @@ export function sanitize(raw) {
     history: valid(HISTORY, source.history, DEFAULTS.history),
     workspace: typeof source.workspace === "string" && UUID.test(source.workspace) ? source.workspace : "",
     systemPrompt: typeof source.systemPrompt === "string" ? source.systemPrompt.slice(0, 8000) : "",
+    instructionsMigration: MIGRATION_STATES.includes(source.instructionsMigration) ? source.instructionsMigration : "",
     alwaysShowSidebar: source.alwaysShowSidebar === true,
     voiceEnabled: source.voiceEnabled !== false,
     voiceAutoRelease: source.voiceAutoRelease === true,

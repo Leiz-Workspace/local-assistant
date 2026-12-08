@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SERVICES, serviceReason, serviceRows } from "../apps/harness/static/aevra/capabilities.js";
 
-const NAMES = ["web_search", "retrieval", "ingestion", "files", "memory", "mcp"];
+const NAMES = ["web_search", "retrieval", "ingestion", "files", "memory", "memory_service", "mcp"];
 
 test("every service /status reports has one row, in display order", () => {
   assert.deepEqual(SERVICES.map(([name]) => name), NAMES);
@@ -32,8 +32,11 @@ test("missing_service names a known dependency and falls back for anything else"
   assert.equal(serviceReason("retrieval", { reason: "missing_service", missing: "startup" }).text,
     "tắt · đã bật cờ nhưng máy chủ khởi động không kèm dịch vụ này");
   for (const missing of [undefined, null, "", "qdrant", "toString", "__proto__", 1, {}]) {
-    assert.equal(serviceReason("memory", { reason: "missing_service", missing }).text, "tắt · đã bật cờ nhưng thiếu dịch vụ phụ thuộc");
+    assert.equal(serviceReason("memory_service", { reason: "missing_service", missing }).text, "tắt · đã bật cờ nhưng thiếu dịch vụ phụ thuộc");
   }
+  // The harness memory store has no flag: a server without a state dir starts without it.
+  assert.equal(serviceReason("memory", { enabled: false, chat: false, reason: "missing_service", missing: "startup" }).text,
+    "tắt · máy chủ khởi động không kèm bộ nhớ (thiếu thư mục trạng thái)");
 });
 
 test("adr_pending explains the MCP policy and stays generic elsewhere", () => {
@@ -63,9 +66,27 @@ test("serviceRows reads each entry from a full /status body", () => {
     retrieval: { enabled: false, chat: false, reason: "not_configured" },
     ingestion: { enabled: false, chat: false, reason: "not_configured" },
     files: { enabled: false, chat: false, reason: "missing_service", missing: "database" },
-    memory: { enabled: false, chat: false, reason: "not_configured" },
+    memory: { enabled: true, chat: false, reason: "memory_off", store: "harness", entries: 2 },
+    memory_service: { enabled: false, chat: false, reason: "not_configured" },
     mcp: { enabled: false, chat: false, reason: "adr_pending" },
   };
-  assert.deepEqual(serviceRows(status).map((row) => row.tone), ["partial", "off", "off", "off", "off", "off"]);
+  assert.deepEqual(serviceRows(status).map((row) => row.tone), ["partial", "off", "off", "off", "partial", "off", "off"]);
   assert.deepEqual(serviceRows(null).map((row) => row.name), NAMES);
+});
+
+test("the harness memory row explains the store reasons of ADR-207 §6.5 and counts entries only when on", () => {
+  assert.deepEqual(serviceReason("memory", { enabled: true, chat: true, reason: "harness_store", entries: 3 }), { tone: "on", text: "bật, chat dùng được · 3 ghi nhớ" });
+  // Boundaries: zero entries is still a count; a malformed count is left out instead of echoed.
+  assert.equal(serviceReason("memory", { enabled: true, chat: true, reason: "harness_store", entries: 0 }).text, "bật, chat dùng được · 0 ghi nhớ");
+  for (const entries of [-1, 1.5, "3", null, undefined]) {
+    assert.equal(serviceReason("memory", { enabled: true, chat: true, reason: "harness_store", entries }).text, "bật, chat dùng được");
+  }
+  assert.deepEqual(serviceReason("memory", { enabled: true, chat: false, reason: "memory_off" }), { tone: "partial", text: "bạn đã tắt Dùng bộ nhớ · chat không đọc ghi nhớ" });
+  assert.deepEqual(serviceReason("memory", { enabled: true, chat: false, reason: "store_error" }), { tone: "off", text: "lỗi · tệp bộ nhớ hỏng hoặc không đọc được" });
+  // Only the memory row counts entries; another service's count is never shown.
+  assert.equal(serviceReason("web_search", { enabled: true, chat: true, entries: 3 }).text, "bật, chat dùng được");
+  // The PostgreSQL service is API/CLI only: a running one is partial and says chat uses the harness store.
+  assert.deepEqual(serviceReason("memory_service", { enabled: true, chat: false, reason: "not_wired" }),
+    { tone: "partial", text: "dịch vụ đang chạy · chỉ dùng qua API/CLI, chat dùng Bộ nhớ của Aevra" });
+  assert.equal(serviceReason("memory_service", { enabled: false, chat: false, reason: "not_configured" }).text, "tắt · chưa cấu hình (cần ASSISTANT_MEMORY_ENABLED=1)");
 });

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import unicodedata
 from dataclasses import dataclass, field
 from functools import partial
@@ -14,6 +15,55 @@ from apps.harness import chat_tools
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services.mcp_registry import McpRegistry
+from src.application.services.memory_extractor import (
+    event_ops,
+    is_duplicate,
+    kind_hint,
+    pending_texts,
+    worth_extracting,
+)
+from src.application.services.memory_policy import (
+    MemoryError,
+    correction_target,
+    grounded,
+    meta_statement,
+    normalize_entry_text,
+    one_off_reminder,
+    owner_fact_text,
+    refers_to_earlier,
+    reminder_request,
+    secret_reason,
+)
+
+logger = logging.getLogger(__name__)
+# memory.remember observations (ADR-207 §7.3): the next decision and the answer read them.
+MEMORY_SAVED_TEXT = "Saved to the user's memory; the user can undo it."
+MEMORY_PROPOSED_TEXT = (
+    "Not saved yet: the user must approve this memory in the chat because this turn read "
+    "outside content."
+)
+MEMORY_UNGROUNDED_TEXT = (
+    "Not saved yet: the user must approve this memory in the chat because it is not in the "
+    "user's own words of this turn."
+)
+MEMORY_DUPLICATE_TEXT = "Already in memory."
+# An untainted turn whose model text is not in the user's words (a translation or a
+# paraphrase, ADR-207 §16): nothing is recorded, and the post-turn extractor saves the fact
+# from the user's own words.
+MEMORY_DEFERRED_TEXT = (
+    "Noted: the fact will be saved from the user's own words right after this reply."
+)
+# The same without an extractor on this stack and without a fact the host can take from
+# the user's message: nothing is saved and nothing is proposed.
+MEMORY_NOT_GROUNDED_TEXT = (
+    "Not saved: this text is not in the user's own words; ask the user to say what to "
+    "remember."
+)
+# A one-off timed reminder, alarm or timer: not a memory, and Aevra has no scheduler.
+MEMORY_REMINDER_TEXT = (
+    "Not saved: a one-off reminder is not a memory, and Aevra cannot set timed reminders, "
+    "alarms or timers yet."
+)
 
 
 # Host-owned argument schemas used only as a decoding constraint for the O2 action grammar.
@@ -397,6 +447,16 @@ class ToolResult:
 
     text: str
     artifacts: tuple = ()
+    # The published memory event of a memory.remember step (ADR-207 §6.3), host-side only.
+    memory_change: dict | None = field(default=None, compare=False)
+
+
+class MemoryToolError(RuntimeError):
+    """A finite memory.remember failure; the step fails with the measured "Tool failed."."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
 
 
 @dataclass(frozen=True)
@@ -408,6 +468,9 @@ class ToolSpec:
     args_schema: dict[str, Any] = field(
         default_factory=lambda: copy.deepcopy(OPEN_ARGS), compare=False
     )
+    # Host-side effect class (ADR-207 §7.3), e.g. "M" for memory.remember; never part of
+    # catalog(), so the measured catalog bytes keep ``effect``.
+    host_effect: str | None = field(default=None, compare=False)
 
 
 class ToolRegistry:
@@ -434,19 +497,30 @@ class ToolRegistry:
         calc_requested=False,
         memory_fact=None,
         calc_expression=None,
+        memory_turn=None,
+        memory_events=None,
     ):
         self.tools, self.owner, self.retrieval = tools, owner, retrieval
+        # The turn's memory correlation (memory_policy.MemoryTurn) and the event publisher
+        # (MemoryJobs.publish) for memory.remember (ADR-207 §7.3).
+        self.memory_turn = memory_turn
+        self.memory_events = memory_events
         self.creation = creation
         # True only when the user's own latest message asks to remember (memory_intent).
         self.memory_requested = memory_requested is True
-        # The fact that message gives (creation_intent.memory_fact). When the model answers
-        # without proposing memory.remember, the loop proposes it with this text instead, so
-        # the turn never ends with a claim that something was saved (ADR-203 §16).
+        # The fact that message gives (creation_intent.memory_fact), rewritten about the user
+        # (owner_fact_text). When the model answers without calling memory.remember, the loop
+        # calls it with this text instead, so the turn never ends with a claim that something
+        # was saved (ADR-203 §16, ADR-207 §7.3).
+        # A sentence about the memory itself ("đã xóa ... khỏi bộ nhớ") is never a fact, and
+        # neither is a one-off reminder ("Nhắc mình uống thuốc lúc 9h tối").
         self.memory_fact = (
-            memory_fact.strip()
+            owner_fact_text(memory_fact)
             if self.memory_requested
             and isinstance(memory_fact, str)
             and memory_fact.strip()
+            and not meta_statement(memory_fact)
+            and not reminder_request(memory_fact)
             else None
         )
         # True only when the user's own latest message asks to compute (compute_intent);
@@ -476,6 +550,8 @@ class ToolRegistry:
         self.run_id = uuid4()
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
+        # Set by the agent loop after a step that read outside content (taint gate, §3.3).
+        self.external_read = False
         self.mcp = mcp if isinstance(mcp, McpRegistry) else None
         self.skill_registry = skill_registry
         self.installed_skill = installed_skill
@@ -666,32 +742,24 @@ class ToolRegistry:
                     continue
 
                 async def execute_memory(args):
-                    if not isinstance(args, dict) or set(args) != {"text", "approved"}:
+                    # ``approved`` is grammar-pinned to false and grants nothing.
+                    if (
+                        not isinstance(args, dict)
+                        or set(args) != {"text", "approved"}
+                        or type(args["approved"]) is not bool
+                    ):
                         raise ValueError("invalid_tool_args")
-                    if type(args["approved"]) is not bool or not args["approved"]:
-                        error = RuntimeError("approval_required")
-                        error.code = "approval_required"
-                        raise error
-                    try:
-                        self.memory.remember(self.owner, args["text"], approved=True)
-                    except Exception as error:
-                        if hasattr(error, "code"):
-                            failure = RuntimeError(error.code)
-                            failure.code = error.code
-                            raise failure from None
-                        raise
-                    return type(
-                        "ToolResult",
-                        (),
-                        {"text": "Memory saved by explicit owner approval."},
-                    )()
+                    return self.remember(args["text"])
 
+                # The catalog entry keeps the measured effect W, description and grammar;
+                # the host effect M saves at once, journaled and undoable (ADR-207 §7.3).
                 specs[name] = ToolSpec(
                     name,
                     "W",
                     "Save owner memory after explicit approval",
                     execute_memory,
                     args_schema(name),
+                    host_effect="M",
                 )
                 continue
             if name.startswith("file."):
@@ -1035,6 +1103,185 @@ class ToolRegistry:
                 str(args.get(k, "")) for k in ("path", "start_line", "end_line")
             ).strip()
         return str(args.get("request", ""))
+
+    def tainted(self):
+        """True when this turn could read text that is not the user's own words (§3.3)."""
+        turn = self.memory_turn
+        attachments = getattr(turn, "attachments", 0) if turn is not None else 0
+        return (
+            bool(self.evidence)
+            or (isinstance(attachments, int) and attachments > 0)
+            or self.external_read
+        )
+
+    def note_external_read(self, name):
+        """Record that a completed step read outside content; later saves become proposals."""
+        if not self.external_read:
+            logger.info("agent_memory_turn_tainted tool=%s", name)
+        self.external_read = True
+
+    def _memory_source(self):
+        turn = self.memory_turn
+        if turn is None:
+            return {"conversation_id": None, "turn_id": None}
+        return {"conversation_id": turn.conversation_id, "turn_id": turn.turn_id}
+
+    def _memory_event(self, event):
+        source = self._memory_source()
+        event = {
+            "conversation_id": str(source["conversation_id"])
+            if source["conversation_id"] is not None
+            else None,
+            "turn_id": str(source["turn_id"])
+            if source["turn_id"] is not None
+            else None,
+            "origin": "explicit",
+            **event,
+        }
+        if self.memory_events is None:
+            return event
+        return self.memory_events(self.owner, event)
+
+    def _extractor_runs(self, view, latest):
+        """True when the post-turn extractor will read this turn (MemoryJobs.turn_completed).
+
+        It runs on core with jobs, for an explicit request or with auto-save on, past the
+        cheap gate; only then may an observation say the fact is saved after the reply.
+        """
+        turn = self.memory_turn
+        if getattr(turn, "extractor", False) is not True:
+            return False
+        explicit = getattr(turn, "explicit", False) is True
+        settings = getattr(view, "settings", None) or {}
+        if not explicit and not settings.get("auto_save"):
+            return False
+        return worth_extracting(latest, explicit)
+
+    def remember(self, text):
+        """Save one fact the model chose, or propose it when the turn read outside content.
+
+        The text is normalized and secret-filtered; a near duplicate of an entry or of a
+        pending proposal changes nothing, and a one-off reminder is never saved. A text that
+        shares nothing with the user's own latest or previous message is proposed only when
+        the turn is tainted or the user's message points at earlier content ("nhớ giúp mình
+        những điều trên"). Otherwise it is the model's wording of the user's fact, often in
+        another language (ADR-207 §16): the host saves the fact from the user's own message
+        when it has one, leaves it to the post-turn extractor when that runs, and else saves
+        nothing. With a correction cue in the user's message a save that replaces an entry
+        updates it. Store failures keep their finite codes.
+        """
+        try:
+            value = normalize_entry_text(text)
+        except MemoryError as error:
+            raise MemoryToolError(error.code) from None
+        reason = secret_reason(value)
+        if reason is not None:
+            logger.warning("agent_memory_refused code=%s", reason)
+            raise MemoryToolError("memory_secret_refused")
+        if meta_statement(value):
+            # "Đã xóa ... khỏi bộ nhớ" reports a memory operation; it is not a fact to keep.
+            logger.warning("agent_memory_refused code=meta_statement")
+            raise MemoryToolError("memory_input_invalid")
+        user_texts = tuple(
+            item
+            for item in (getattr(self.memory_turn, "user_texts", ()) or ())
+            if isinstance(item, str)
+        )
+        latest = user_texts[0] if user_texts else ""
+        if one_off_reminder(value, latest):
+            logger.info("agent_memory_refused code=one_off_task")
+            return ToolResult(MEMORY_REMINDER_TEXT)
+        try:
+            view = self.memory.view(self.owner)
+            known = [entry["text"] for entry in view.entries] + pending_texts(
+                view.proposals
+            )
+            if is_duplicate(value, known):
+                logger.info("agent_memory_duplicate")
+                return ToolResult(MEMORY_DUPLICATE_TEXT)
+            tainted = self.tainted()
+            ungrounded = not grounded(value, user_texts)
+            if ungrounded and user_texts and not refers_to_earlier(latest):
+                fact = self.memory_fact
+                if fact and grounded(fact, user_texts):
+                    # The user's own sentence, not the model's wording of it (still only
+                    # proposed in a tainted turn).
+                    if is_duplicate(fact, known):
+                        logger.info("agent_memory_duplicate")
+                        return ToolResult(MEMORY_DUPLICATE_TEXT)
+                    logger.info("agent_memory_user_words")
+                    value, ungrounded = fact, False
+                elif not tainted:
+                    if self._extractor_runs(view, latest):
+                        logger.info("agent_memory_deferred")
+                        return ToolResult(MEMORY_DEFERRED_TEXT)
+                    logger.info("agent_memory_not_saved code=ungrounded")
+                    return ToolResult(MEMORY_NOT_GROUNDED_TEXT)
+            kind = kind_hint(value)
+            if tainted or ungrounded:
+                proposal = self.memory.propose(
+                    self.owner,
+                    [{"op": "add", "kind": kind, "text": value}],
+                    origin="explicit",
+                    reason="external_content",
+                    source=self._memory_source(),
+                )
+                event = self._memory_event(
+                    {
+                        "type": "proposed",
+                        "proposal_id": proposal["id"],
+                        "reason": "external_content",
+                        "ops": event_ops(proposal["ops"]),
+                    }
+                )
+                logger.info(
+                    "agent_memory_proposed proposal_id=%s ungrounded=%s",
+                    proposal["id"],
+                    ungrounded,
+                )
+                text = MEMORY_PROPOSED_TEXT if tainted else MEMORY_UNGROUNDED_TEXT
+                return ToolResult(text, memory_change=event)
+            change = None
+            corrected = correction_target(value, view.entries, latest)
+            if corrected is not None:
+                change = self.memory.apply(
+                    self.owner,
+                    [
+                        {
+                            "op": "update",
+                            "entry_id": corrected["id"],
+                            "text": value,
+                            "kind": kind,
+                        }
+                    ],
+                    origin="explicit",
+                    source=self._memory_source(),
+                )
+            if change is None:
+                _, change = self.memory.add(
+                    self.owner,
+                    value,
+                    kind,
+                    origin="explicit",
+                    source=self._memory_source(),
+                )
+        except MemoryError as error:
+            raise MemoryToolError(error.code) from None
+        event = self._memory_event(
+            {
+                "type": "saved",
+                "change_id": change["id"],
+                "ops": event_ops(change["ops"]),
+                "undoable": True,
+            }
+        )
+        logger.info(
+            "agent_memory_saved change_id=%s kind=%s op=%s",
+            change["id"],
+            kind,
+            change["ops"][0]["op"],
+        )
+        return ToolResult(MEMORY_SAVED_TEXT, memory_change=event)
 
     def catalog(self):
         """Return host-owned entries; ``args`` is the decoding schema for that tool's arguments."""
