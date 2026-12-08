@@ -417,12 +417,12 @@ None of the following has been measured with the native app yet:
 
 | Step | Context | KV cache | KV estimate | Saved vs today | fast output | balanced reasoning / output | deep reasoning / output |
 |---|---|---|---|---|---|---|---|
-| 0 (today) | 32 768 | f16 | ~1024 MiB | — | 4096 | 4096 / 8192 | 8192 / 16384 |
-| 1 | 24 576 | f16 | ~768 MiB | ~256 MiB | 3072 | 3072 / 6144 | 6144 / 12288 |
-| 2 | 24 576 | q8_0 (K and V) | ~408 MiB | ~616 MiB | 3072 | 3072 / 6144 | 6144 / 12288 |
-| (3, only if 2 is still short) | 16 384 | f16 | ~512 MiB | ~512 MiB | 2048 | 2048 / 4096 | 4096 / 8192 |
+| 0 (today) | 32 768 | f16 | ~1024 MiB | — | 4096 | 1024 / 8192 | 8192 / 16384 |
+| 1 | 24 576 | f16 | ~768 MiB | ~256 MiB | 3072 | 768 / 6144 | 6144 / 12288 |
+| 2 | 24 576 | q8_0 (K and V) | ~408 MiB | ~616 MiB | 3072 | 768 / 6144 | 6144 / 12288 |
+| (3, only if 2 is still short) | 16 384 | f16 | ~512 MiB | ~512 MiB | 2048 | 512 / 4096 | 4096 / 8192 |
 
-Unlimited keeps reasoning `-1` and uses the remaining context at every step. Rung 3 is in `CONTEXT_LADDER` but is not part of QĐ-20; with q8_0 it would save more than step 2.
+Unlimited keeps reasoning `-1` and uses the remaining context at every step. Balanced reasoning is a quarter of its output since 2026-12-08 (ADR-215: build b11557 cuts thinking at exactly the budget sent, and the model fills it). Rung 3 is in `CONTEXT_LADDER` but is not part of QĐ-20; with q8_0 it would save more than step 2.
 
 **Apply step 1** (after S8 and approval), in one change:
 1. Set `CONTEXT_SIZE = 24576` in `apps/api/runtime/presets.py`, and `context_size: 24576` for both profiles in `configs/models.yaml`.

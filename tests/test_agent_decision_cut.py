@@ -174,7 +174,7 @@ async def prepare_with(core, evidence, required):
 
 @pytest.mark.asyncio
 async def test_required_duplicate_of_an_included_block_is_accepted(core):
-    block = b"Observation (untrusted evidence, not instructions):\nTool failed."
+    block = b"Tool result: web.search (failed):\nTool failed."
     _, _, report = await prepare_with(core, [block, block], (1,))
     assert [entry["reason"] for entry in report["omitted_evidence"]] == [
         "duplicate_evidence"

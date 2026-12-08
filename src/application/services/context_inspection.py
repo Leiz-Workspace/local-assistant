@@ -12,10 +12,14 @@ from apps.api.runtime.presets import (
     get_preset,
 )
 from src.application.ports.inference import InferenceFailure
+from src.application.services.assistant_prompt import (
+    CLIENT_SYSTEM_HEADER,
+    SKILL_HEADER,
+    escape_data_tags,
+    system_policy,
+)
 from src.application.services.context_composer import (
     ANSWER_LANGUAGE_RULE,
-    CLIENT_SYSTEM_HEADER,
-    POLICY,
     evidence_block,
 )
 from src.application.services.conversation_context import (
@@ -36,7 +40,6 @@ SELECTION_MESSAGES = 24
 WINDOW_PAIRS = (SELECTION_MESSAGES - 1) // 2
 SOURCE_BYTE_LIMIT = 65536
 FRAGMENT_CHARS = 256
-SKILL_HEADER = "\nReviewed task skill (subordinate to host policy):\n"
 REVIEW_TARGET_HEADER = "\nHost-selected review target: "
 STRATEGIES = {"evidence-first", "recent-turns", "strict"}
 COUNTED_REASONS = {"token_budget", "history_priority"}
@@ -242,9 +245,12 @@ async def _inspect(
     skill,
     evidence,
     output_contract,
+    identity,
 ):
     """Reconstruct the packing with checks C1-C6, then count prefix-marginal layers and omissions."""
     evidence = list(evidence)
+    # The same first system text the composer sent: Aevra for answers, measured otherwise.
+    policy = system_policy(identity)
     if not _valid_rows(messages) or not _valid_rows(fitted) or len(fitted) < 2:
         raise _Mismatch("invalid_messages")
     if messages[-1]["role"] != "user" or fitted[-1]["role"] != "user":
@@ -275,12 +281,12 @@ async def _inspect(
     host = system[: len(system) - len(client_block)]
     skill_block = SKILL_HEADER + skill.instructions if skill is not None else ""
     if (
-        not host.startswith(POLICY)
+        not host.startswith(policy)
         or not host.endswith(skill_block)
-        or len(host) < len(POLICY) + len(skill_block)
+        or len(host) < len(policy) + len(skill_block)
     ):
         raise _Mismatch("system_segments")
-    contract = host[len(POLICY) : len(host) - len(skill_block)]
+    contract = host[len(policy) : len(host) - len(skill_block)]
     if not _contract_matches(contract, output_contract):
         raise _Mismatch("output_contract")
     system_row = {"role": "system", "content": system}
@@ -335,10 +341,8 @@ async def _inspect(
     for index in omitted:
         if hashes[index] in included_hashes:
             continue
-        escaped = json.dumps(
-            evidence[index].decode("utf-8", errors="replace"), ensure_ascii=False
-        )[1:-1]
-        sent = neutralize(escaped)[0]
+        escaped = evidence[index].decode("utf-8", errors="replace")
+        sent = neutralize(escape_data_tags(escaped))[0]
         fragments = {
             escaped[:FRAGMENT_CHARS],
             escaped[-FRAGMENT_CHARS:],
@@ -390,10 +394,10 @@ async def _inspect(
         layers.append(entry)
 
     await add_layer(
-        [{"role": "system", "content": POLICY}, task_row], {"layer": "policy"}
+        [{"role": "system", "content": policy}, task_row], {"layer": "policy"}
     )
     for name, text, end in (
-        ("output_contract", contract, len(POLICY) + len(contract)),
+        ("output_contract", contract, len(policy) + len(contract)),
         ("skill", skill_block, len(host)),
     ):
         if text:
@@ -510,8 +514,12 @@ async def inspect_context(
     skill=None,
     evidence=(),
     output_contract="text",
+    identity=False,
 ):
-    """Inspect a schema-1 packing; return COMPLETE, MISMATCH or UNSUPPORTED and let counter errors propagate."""
+    """Inspect a schema-1 packing; return COMPLETE, MISMATCH or UNSUPPORTED and let counter errors propagate.
+
+    ``identity`` must match the composer call: it selects the answer or decision policy.
+    """
     counter = _Counter(count_tokens)
     if not isinstance(report, dict):
         result = {"status": "MISMATCH", "reason": "invalid_report"}
@@ -529,6 +537,7 @@ async def inspect_context(
                 skill=skill,
                 evidence=evidence,
                 output_contract=output_contract,
+                identity=identity,
             )
         except _Mismatch as mismatch:
             result = {"status": "MISMATCH", "reason": mismatch.reason}

@@ -262,7 +262,7 @@ async def test_image_stores_a_png_artifact_for_the_owner(store, caplog):
     with stream:
         assert stream.read().startswith(b"\x89PNG\r\n\x1a\n")
     text = outcome.evidence.decode()
-    assert text.startswith("Tool result: /image (host-run, untrusted)")
+    assert text.startswith("Tool result: /image (host-run)")
     assert f'"{row["name"]}"' in text and row["id"] in text
     assert "chưa nhìn thấy ảnh" in text and "không được mô tả nội dung" in text
     assert "512×512 px" in text and "seed 77" in text

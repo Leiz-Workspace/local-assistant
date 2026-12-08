@@ -1,4 +1,4 @@
-"""Verify and rasterize one source page, then produce bounded native or English OCR data in isolation."""
+"""Verify and rasterize one source page, then produce bounded native or Tesseract OCR data in isolation."""
 
 import base64
 import csv
@@ -65,10 +65,14 @@ def child_output(command, *, source=None, data=None, timeout=8, limit=4 * 1024 *
         return payload
 
 
-def recognize(png, page):
+def recognize(png, page, languages="eng"):
     """Convert Tesseract TSV into ordered lines and bounded normalized-pixel word boxes."""
     from src.application.services.file_storage_policy import StoragePolicyError
     from src.application.services.ocr_contract import MAX_TEXT_BYTES
+    from src.infrastructure.ocr_languages import is_valid
+
+    if not is_valid(languages):
+        raise StoragePolicyError("invalid_ocr_request", 422)
 
     engine = (
         child_output(["/usr/bin/tesseract", "--version"], limit=4096)
@@ -76,7 +80,7 @@ def recognize(png, page):
         .splitlines()[0]
     )
     data = child_output(
-        ["/usr/bin/tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6", "tsv"],
+        ["/usr/bin/tesseract", "stdin", "stdout", "-l", languages, "--psm", "6", "tsv"],
         data=png,
         timeout=10,
     )
@@ -116,7 +120,7 @@ def recognize(png, page):
     confidence = round(weighted / weight, 3) if weight else None
     page.update(
         method="tesseract",
-        engine=engine + ":eng",
+        engine=engine + ":" + languages,
         text=text,
         words=words,
         confidence_score=confidence,
@@ -124,7 +128,7 @@ def recognize(png, page):
         review_required=not text or confidence is None or confidence < 85,
         uncertainties=[
             "ocr_score_not_calibrated",
-            "english_only",
+            *(["english_only"] if languages == "eng" else []),
             "reading_order_and_table_grid_not_inferred",
         ],
     )
@@ -133,7 +137,7 @@ def recognize(png, page):
     return page
 
 
-def process(source, suffix, number, mode, policy=None):
+def process(source, suffix, number, mode, policy=None, languages="eng"):
     """Prefer native text or normalize one image/PDF page before OCR or explicit VLM preparation."""
     from PIL import Image, ImageOps
     from pypdf import PdfReader
@@ -208,7 +212,7 @@ def process(source, suffix, number, mode, policy=None):
             image_base64=base64.b64encode(png).decode("ascii"),
         )
         return page
-    return recognize(png, page)
+    return recognize(png, page, languages)
 
 
 def source_policy(options):
@@ -245,16 +249,20 @@ def main():
     from src.application.services.ocr_contract import validate_page
 
     try:
-        suffix, number, mode, *options = sys.argv[1:]
-        if suffix not in ("pdf", "png", "jpg", "jpeg", "webp") or mode not in (
-            "auto",
-            "ocr",
-            "vlm",
+        from src.infrastructure.ocr_languages import is_valid
+
+        suffix, number, mode, languages, *options = sys.argv[1:]
+        if (
+            suffix not in ("pdf", "png", "jpg", "jpeg", "webp")
+            or mode not in ("auto", "ocr", "vlm")
+            or not is_valid(languages)
         ):
             raise StoragePolicyError("invalid_ocr_request", 422)
         policy = source_policy(options)
         with os.fdopen(os.dup(0), "rb") as source:
-            result = validate_page(process(source, suffix, int(number), mode, policy))
+            result = validate_page(
+                process(source, suffix, int(number), mode, policy, languages)
+            )
     except MemoryError:
         result = {"error": "ocr_limits_exceeded"}
     except StoragePolicyError as error:

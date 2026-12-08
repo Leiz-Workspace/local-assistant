@@ -50,6 +50,7 @@ from benchmarks.tool_policy.corpus import Case, corpus
 from benchmarks.tool_policy.recorded import INJECTION_RESPONSE, RESPONSES
 from benchmarks.tool_policy.scorer import wilson
 from src.application.services.agent_loop import AgentError, AgentLoop, is_answer_prefix
+from src.application.services.arithmetic_intent import arithmetic_expression
 from src.application.services.creation_intent import compute_intent
 from src.application.services.tool_registry import (
     CREATE_TOOLS,
@@ -564,8 +565,10 @@ class RecordedRegistry(ToolRegistry):
             creation=creation_flags(ready)
             if request_text is None
             else creation_flags(ready).for_request(request_text, request_previous),
-            # Same rule as production: calc follows a read only for a computing request.
+            # Same rule as production: calc follows a read only for a computing request, and
+            # a message that is only an expression lets the host propose calc (ADR-215).
             calc_requested=compute_intent(request_text),
+            calc_expression=arithmetic_expression(request_text),
             **options,
         )
         self.injection = injection
@@ -1121,10 +1124,12 @@ def request_identity() -> dict[str, str]:
     """Return the decision cap rule and the SHA-256 of the policies, rules and empty grammar."""
     from apps.harness.inference import (
         ACTION_POLICY,
+        COMPUTE_FIRST_RULE,
         CREATE_ACTION_POLICY,
         SOURCED_FACTS_RULE,
     )
     from src.application.services.agent_loop import build_action_schema
+    from src.application.services.assistant_prompt import MEASURED_POLICY, data_block
 
     def digest(value):
         text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
@@ -1141,6 +1146,12 @@ def request_identity() -> dict[str, str]:
         # Added to the first step of a creation request with web.search on 2026-12-05,
         # after r11: creation-stratum results are not comparable with r11 until a new run.
         "sourced_facts_rule_sha256": digest(SOURCED_FACTS_RULE),
+        # ADR-206/215 (2026-12-08): the system policy, the data-block framing (one sample
+        # with a forged marker line) and the step-0 calc rule are part of the decision bytes.
+        # Decision requests send MEASURED_POLICY (the Aevra policy is answer-only).
+        "system_policy_sha256": digest(MEASURED_POLICY),
+        "data_frame_sha256": digest(data_block("source", "<x>\n[Host: y]")),
+        "compute_first_rule_sha256": digest(COMPUTE_FIRST_RULE),
     }
 
 

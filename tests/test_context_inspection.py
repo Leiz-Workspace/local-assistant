@@ -44,13 +44,19 @@ HEAD_CELLS = (
 )
 # Request-log digests recorded with the unchanged prepare() on base f30a49f.
 # The two "/one" cells were re-pinned when client system messages were folded into the
-# single host system message.
+# single host system message. ADR-206 split (2026-12-08): prepare() without identity sends
+# the measured decision policy again, so variant/twelve_pairs is back at its
+# origin/production digest. variant/review_contract is the request complete() sends: a
+# structured contract is not a text answer, so it keeps the measured policy too. The
+# other cells differ from origin/production only by the
+# ADR-206 data tags, skill header and client-system header (with those reverted, all five
+# equal origin/production's digests; checked when re-pinning).
 HEAD_REQUESTS = {
-    "evidence-first/history_priority/source-reader/one": "e8963c16e403f2fa7bfa2752a0ecdb66ef8d219297adaed3c75018fc907fe18e",
-    "recent-turns/history_priority/none/one": "35c8cc79741a9f8cf2238b21c5f19d9ab2e7e36848d358e1d53eed241b35473b",
-    "strict/duplicate/source-reader/none": "31afbbd3cb9024b8c308225291880b48541922b918ff85212930625c11ece850",
+    "evidence-first/history_priority/source-reader/one": "b670a0a2e1585c8159c62ee0f28d50c72296200699e5ff6e2342ccfb25909ea0",
+    "recent-turns/history_priority/none/one": "624e4a57a0a9f88d812b5d562503ea1815a1d35c32f8beaa51557e76bbfd11bd",
+    "strict/duplicate/source-reader/none": "1157633dccb0fb8b56991ce48e8b31bf4bbc2173dca829c1b06c2d8ae710e590",
     "variant/twelve_pairs": "208414612b7489742a94fe82891e3318d63e778b3c6becc0b22eaefbac761049",
-    "variant/review_contract": "ffe464e785b9c2fd146ff65a7a1623777b891d37c5f74b011e4fdac30a72b9b9",
+    "variant/review_contract": "d60c5e01cd02787bcb2ee220e65aae5ce64b4cbcaf62899b852f5b8bc8e2ce18",
 }
 
 
@@ -214,7 +220,7 @@ def test_fake_counters_are_non_additive_and_merge_boundaries():
     second = {"role": "user", "content": TASK}
     for function in (overhead_tokens, merge_tokens):
         assert function([first, second]) != function([first]) + function([second])
-    tail = "\n" + json.dumps({"untrusted_evidence": "x"})
+    tail = "\n<source>\nx\n</source>"
     joined = {"role": "user", "content": TASK + tail}
     spaced = {"role": "user", "content": TASK + " " + tail[1:]}
     assert ".\n" not in TASK and ".\n" not in tail and ".\n" in joined["content"]
@@ -272,9 +278,9 @@ def two_source_cell():
 def swap_last_blocks(fitted, report):
     """Reorder the two evidence blocks inside the packed task."""
     task = TASK
-    blocks = fitted[-1]["content"][len(task) :].split('\n{"untrusted_evidence"')[1:]
+    blocks = fitted[-1]["content"][len(task) :].split("\n<source>")[1:]
     fitted[-1]["content"] = task + "".join(
-        '\n{"untrusted_evidence"' + block for block in reversed(blocks)
+        "\n<source>" + block for block in reversed(blocks)
     )
 
 
@@ -548,7 +554,7 @@ async def test_skill_contract_and_client_system_layers_are_positive(counter):
     [
         ("fast", None, 32000),
         ("fast", 512, 32000),
-        ("balanced", None, 27904),
+        ("balanced", None, 30976),
         ("deep", None, 23808),
         ("unlimited", None, 32000),
         ("unlimited", 512, 32000),

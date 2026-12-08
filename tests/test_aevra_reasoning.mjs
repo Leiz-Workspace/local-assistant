@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULTS, DEFAULT_PRESET, PRESETS, sanitize } from "../apps/harness/static/aevra/preferences.js";
+import { DEFAULTS, DEFAULT_PRESET, PRESETS, PRESET_REVISION, sanitize } from "../apps/harness/static/aevra/preferences.js";
 import { NO_REASONING_HINT, automaticOpen, createReasoningState, reasoningHint } from "../apps/harness/static/aevra/reasoning.js";
 
-test("defaults use the balanced preset and expand reasoning", () => {
-  assert.equal(DEFAULT_PRESET, "balanced");
-  assert.equal(DEFAULTS.preset, "balanced");
+test("defaults use the auto preset and expand reasoning", () => {
+  assert.equal(DEFAULT_PRESET, "auto");
+  assert.equal(DEFAULTS.preset, "auto");
+  assert.equal(DEFAULTS.presetRevision, PRESET_REVISION);
   assert.equal(DEFAULTS.expandReasoning, true);
   assert.ok(PRESETS.some(([key]) => key === DEFAULT_PRESET));
   assert.ok(Object.isFrozen(DEFAULTS));
@@ -24,15 +25,42 @@ test("expandReasoning is on unless explicitly false", () => {
   }
 });
 
-test("preferences saved before expandReasoning move from fast to balanced once", () => {
-  assert.equal(sanitize({ preset: "fast", theme: "dark" }).preset, "balanced");
+test("preferences saved before expandReasoning move from fast to the default once", () => {
+  assert.equal(sanitize({ preset: "fast", theme: "dark" }).preset, "auto");
   // A choice saved after the setting existed is kept, including an explicit fast.
   assert.equal(sanitize({ preset: "fast", expandReasoning: true }).preset, "fast");
   assert.equal(sanitize({ preset: "fast", expandReasoning: false }).preset, "fast");
-  // Other legacy choices were never the old default, so they stay.
-  for (const preset of ["deep", "auto", "unlimited", "balanced"]) {
+  // Other legacy choices were never an old default, so they stay.
+  for (const preset of ["deep", "auto", "unlimited"]) {
     assert.equal(sanitize({ preset }).preset, preset);
   }
+});
+
+test("preferences saved before presetRevision move from balanced to auto once", () => {
+  assert.equal(sanitize({ preset: "balanced" }).preset, "auto");
+  assert.equal(sanitize({ preset: "balanced", expandReasoning: true, theme: "dark" }).preset, "auto");
+  // A revision other than the current one is not a choice made since the move.
+  for (const presetRevision of [undefined, null, 1, "2", 3]) {
+    assert.equal(sanitize({ preset: "balanced", expandReasoning: true, presetRevision }).preset, "auto", String(presetRevision));
+  }
+  // A balanced chosen after the move carries the revision and is kept.
+  assert.equal(sanitize({ preset: "balanced", expandReasoning: true, presetRevision: PRESET_REVISION }).preset, "balanced");
+  for (const preset of ["fast", "deep", "unlimited", "auto"]) {
+    assert.equal(sanitize({ preset, expandReasoning: true }).preset, preset);
+  }
+});
+
+test("every sanitized preference carries the current revision", () => {
+  for (const raw of [{}, { presetRevision: 1 }, { presetRevision: "x" }, { preset: "deep", presetRevision: 9 }]) {
+    assert.equal(sanitize(raw).presetRevision, PRESET_REVISION);
+  }
+});
+
+test("a balanced chosen after the move survives saving", () => {
+  const moved = sanitize({ preset: "balanced", expandReasoning: true });
+  assert.equal(moved.preset, "auto");
+  const chosen = sanitize({ ...JSON.parse(JSON.stringify(moved)), preset: "balanced" });
+  assert.equal(sanitize(JSON.parse(JSON.stringify(chosen))).preset, "balanced");
 });
 
 test("a migrated preference round-trips without changing again", () => {

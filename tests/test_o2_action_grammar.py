@@ -155,7 +155,7 @@ def test_previous_open_object_args_defect_is_gone():
 def test_each_catalog_tool_is_one_constant_variant_with_its_own_args():
     catalog = builtin_registry().catalog()
     names = [item["name"] for item in catalog]
-    assert names == ["time.now", "calc", "web.search", "web.fetch"]
+    assert names == ["calc", "web.search", "web.fetch", "time.now"]
     schema = build_action_schema(catalog)
     variants = schema["properties"]["action"]["anyOf"]
     calls = variants[0]["properties"]["call"]["anyOf"]
@@ -579,7 +579,7 @@ async def test_loop_offers_remaining_tools_and_grammar_shrinks_each_step():
     assert result.answer == "done"
     # The host follow-up graph: search -> fetch -> answer only (no computing request).
     assert inference.catalogs == [
-        ("time.now", "calc", "web.search", "web.fetch"),
+        ("calc", "web.search", "web.fetch", "time.now"),
         ("web.fetch",),
         (),
     ]

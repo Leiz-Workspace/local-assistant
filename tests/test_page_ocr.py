@@ -16,6 +16,7 @@ from process_probe import reap_survivors, watch_teardown
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.ocr_contract import validate_page, validate_vision
 from src.infrastructure import page_ocr as module
+from src.infrastructure.ocr_languages import resolve_languages
 from src.infrastructure.page_ocr import prepare_page
 
 logger = logging.getLogger(__name__)
@@ -55,12 +56,13 @@ def test_golden_ocr_quality_and_pixel_mapping(name, page):
     assert edit_distance(CLEAN_TEXT.split(), result["text"].split()) == 0
     assert result["page_number"] == page
     assert result["page_count"] == (2 if name.endswith("pdf") else 1)
-    assert result["engine"].startswith("tesseract 5.5.0:eng")
+    languages = resolve_languages()
+    assert result["engine"].startswith("tesseract 5.5.0:" + languages)
     assert 85 <= result["confidence_score"] <= 100 and not result["review_required"]
     assert (
         result["confidence_basis"] == "character_weighted_engine_score_not_probability"
     )
-    assert "english_only" in result["uncertainties"]
+    assert ("english_only" in result["uncertainties"]) == (languages == "eng")
     assert result["table_structure_status"] == "not_inferred"
     assert result["coordinate_space"] == "rendered_pixels"
     assert result["words"]
@@ -218,7 +220,7 @@ raise SystemExit(ocr_worker.main())
 
     def command(arguments):
         """Retain production mounts while replacing the entrypoint with a kernel-inspection wrapper."""
-        return sandbox(["/venv/bin/python", "-c", probe, "png", "1", "ocr"])
+        return sandbox(["/venv/bin/python", "-c", probe, "png", "1", "ocr", "eng"])
 
     monkeypatch.setattr(module, "sandbox_command", command)
     assert recognize_file()["text"] == CLEAN_TEXT
