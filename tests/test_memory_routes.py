@@ -125,8 +125,16 @@ def test_add_refusals_are_finite(memory_client):
         ("post", "/memory/entries", {"text": "x", "kind": "secret"}),
         ("post", "/memory/entries", {"text": "", "kind": "fact"}),
         ("post", "/memory/entries", {"text": "x", "kind": "fact", "extra": 1}),
-        ("patch", "/memory/entries/" + str(uuid4()), {"rev": 1}),
-        ("patch", "/memory/entries/" + str(uuid4()), {"text": "x", "rev": 0}),
+        (
+            "patch",
+            "/memory/entries/" + "55d3231c-de6b-468c-8834-691d85051615",
+            {"rev": 1},
+        ),
+        (
+            "patch",
+            "/memory/entries/" + "2bfd78f4-b4a3-4296-bfb0-7c3fa3abbae0",
+            {"text": "x", "rev": 0},
+        ),
         ("patch", "/memory/entries/not-a-uuid", {"text": "x", "rev": 1}),
         ("put", "/memory/settings", {"use_memory": "yes", "auto_save": True}),
         ("put", "/memory/settings", {"use_memory": True}),
