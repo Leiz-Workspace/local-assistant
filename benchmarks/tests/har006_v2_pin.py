@@ -53,6 +53,15 @@ REASON = (
     f"these {len(PINNED)} tests rebuild the last message with v2's private block(), "
     "which no longer matches the composer; run them from a worktree at that commit"
 )
+# Tests outside chain() and native_run whose conservation check (C2) also rebuilds the last
+# message with v2's private block(). They held while the composer kept v2's JSON evidence
+# envelope and stopped matching when ADR-206 moved evidence into neutral data tags.
+BLOCK_DEPENDENT = ("test_6_conservation_detects_each_tampering",)
+BLOCK_REASON = (
+    f"HAR-006 v2 is frozen at its recorded commit {RECORDED_COMMIT[:7]} (ADR-195): "
+    "this test checks the composed message against v2's private block(), which no "
+    "longer matches the ADR-206 evidence data tags; run it from a worktree at that commit"
+)
 
 
 def changed_sources(root=ROOT):

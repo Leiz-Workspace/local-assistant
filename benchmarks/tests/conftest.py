@@ -33,10 +33,15 @@ def pytest_collection_modifyitems(config, items):
     marker = pytest.mark.skip(
         reason=f"{pin.REASON}; v2 sources changed: {len(changed)}"
     )
+    block_marker = pytest.mark.skip(
+        reason=f"{pin.BLOCK_REASON}; v2 sources changed: {len(changed)}"
+    )
     marked = 0
     for item in module:
         if item.name in pin.PINNED:
             item.add_marker(marker)
             marked += 1
+        elif item.name in pin.BLOCK_DEPENDENT:
+            item.add_marker(block_marker)
     if len(module) == pin.MODULE_TESTS and marked != len(pin.PINNED):
         raise pytest.UsageError("har006_v2_pin_mismatch")

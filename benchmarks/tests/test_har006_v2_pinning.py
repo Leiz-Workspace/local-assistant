@@ -82,3 +82,50 @@ def test_pinned_tests_are_exactly_the_chain_and_native_run_dependents():
     assert pin.RECORDED_COMMIT.startswith("6cd4da2") and len(pin.RECORDED_COMMIT) == 40
     assert "6cd4da2" in pin.REASON and "21 tests" in pin.REASON
     assert set(pin.WARM_CALIBRATION).isdisjoint(names)
+
+
+def test_block_dependent_tests_are_real_unpinned_and_use_conservation():
+    """BLOCK_DEPENDENT names existing module tests outside PINNED that call conservation()."""
+    tree = ast.parse(TESTS.read_text())
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    assert pin.BLOCK_DEPENDENT
+    assert set(pin.BLOCK_DEPENDENT).isdisjoint(pin.PINNED)
+    assert set(pin.BLOCK_DEPENDENT).isdisjoint(dependents(tree))
+    for name in pin.BLOCK_DEPENDENT:
+        calls = {
+            getattr(call.func, "attr", None)
+            for call in ast.walk(functions[name])
+            if isinstance(call, ast.Call)
+        }
+        assert "conservation" in calls, name
+    assert "6cd4da2" in pin.BLOCK_REASON and "ADR-206" in pin.BLOCK_REASON
+
+
+def test_block_dependent_tests_skip_only_while_v2_sources_changed(monkeypatch):
+    """The conftest hook skips BLOCK_DEPENDENT items when sources changed and leaves them at the recorded commit."""
+    from benchmarks.tests import conftest
+
+    class Item:
+        def __init__(self, name):
+            self.name, self.path, self.markers = name, TESTS, []
+
+        def add_marker(self, marker):
+            self.markers.append(marker)
+
+    def collect(changed):
+        monkeypatch.setattr(pin, "changed_sources", lambda: changed)
+        items = [Item(name) for name in (*pin.BLOCK_DEPENDENT, "test_other")]
+        conftest.pytest_collection_modifyitems(None, items)
+        return {item.name: item.markers for item in items}
+
+    skipped = collect(["src/application/services/context_composer.py"])
+    for name in pin.BLOCK_DEPENDENT:
+        (marker,) = skipped[name]
+        assert marker.mark.name == "skip"
+        assert marker.mark.kwargs["reason"].startswith(pin.BLOCK_REASON)
+    assert skipped["test_other"] == []
+    assert all(markers == [] for markers in collect([]).values())

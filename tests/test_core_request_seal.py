@@ -50,6 +50,8 @@ EXPECTED_ALLOWED = {
     "model",
     "messages",
     "temperature",
+    "top_p",
+    "top_k",
     "max_tokens",
     "stream",
     "stream_options",
@@ -331,6 +333,12 @@ def test_chat_template_kwargs_must_be_exactly_enable_thinking(value):
         ("model", 1),
         ("temperature", True),
         ("temperature", float("nan")),
+        ("top_p", "0.95"),
+        ("top_p", float("inf")),
+        ("top_p", False),
+        ("top_k", 20.0),
+        ("top_k", "20"),
+        ("top_k", True),
         ("max_tokens", 1.5),
         ("stream", "yes"),
         ("stream_options", dict(include_usage=True, extra=1)),
@@ -345,6 +353,14 @@ def test_scalar_fields_keep_their_shape_and_carry_no_literal(key, value):
     with pytest.raises(CoreRequestRejected) as error:
         seal_payload(body("x", **{key: value}), "gateway_complete")
     assert error.value.reason == "field_value"
+
+
+def test_thinking_sampling_numbers_pass_unchanged():
+    """The thinking presets' top_p and top_k (roadmap 1.4) are plain numbers the seal keeps."""
+    payload = body("x", temperature=0.6, top_p=0.95, top_k=20)
+    sealed, _ = seal_payload(payload, "harness_stream")
+    assert sealed is payload
+    assert (sealed["temperature"], sealed["top_p"], sealed["top_k"]) == (0.6, 0.95, 20)
 
 
 def test_exempt_fields_keep_literals_and_count_them_separately():

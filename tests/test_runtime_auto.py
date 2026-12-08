@@ -1,4 +1,3 @@
-
 """
 Unit tests for the Auto V1 runtime router.
 
@@ -23,9 +22,11 @@ from apps.api.runtime.presets import (
 )
 from apps.api.services.llama_gateway import LlamaGateway
 
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
 
 def test_auto_is_not_a_concrete_preset():
     with pytest.raises(PresetError):
@@ -50,12 +51,14 @@ def test_auto_cannot_be_budgeted_directly():
     ],
 )
 def test_simple_greeting_uses_fast(greeting):
-    decision = classify_simple_request([
-        {
-            "role": "user",
-            "content": greeting,
-        }
-    ])
+    decision = classify_simple_request(
+        [
+            {
+                "role": "user",
+                "content": greeting,
+            }
+        ]
+    )
 
     assert decision == AutoDecision(
         preset=RuntimePreset.FAST,
@@ -64,25 +67,28 @@ def test_simple_greeting_uses_fast(greeting):
 
 
 def test_complex_request_does_not_use_rule():
-    decision = classify_simple_request([
-        {
-            "role": "user",
-            "content": (
-                "Help me debug a Kubernetes cluster "
-                "with several failing services."
-            ),
-        }
-    ])
+    decision = classify_simple_request(
+        [
+            {
+                "role": "user",
+                "content": (
+                    "Help me debug a Kubernetes cluster with several failing services."
+                ),
+            }
+        ]
+    )
 
     assert decision is None
 
 
 def test_multiturn_does_not_use_greeting_rule():
-    decision = classify_simple_request([
-        {"role": "user", "content": "Hello"},
-        {"role": "assistant", "content": "Hi"},
-        {"role": "user", "content": "Hello"},
-    ])
+    decision = classify_simple_request(
+        [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Hi"},
+            {"role": "user", "content": "Hello"},
+        ]
+    )
 
     assert decision is None
 
@@ -121,11 +127,7 @@ async def test_auto_gateway_greeting_fast():
         if request.url.path == "/v1/models":
             return httpx.Response(
                 200,
-                json={
-                    "data": [
-                        {"id": "qwen3.5-9b-core"}
-                    ]
-                },
+                json={"data": [{"id": "qwen3.5-9b-core"}]},
             )
 
         if request.url.path == "/apply-template":
@@ -141,15 +143,10 @@ async def test_auto_gateway_greeting_fast():
             )
 
         if request.url.path == "/v1/chat/completions":
-            body = __import__("json").loads(
-                request.content
-            )
+            body = __import__("json").loads(request.content)
 
             assert body["max_tokens"] == 4096
-            assert (
-                body["chat_template_kwargs"]
-                ["enable_thinking"] is False
-            )
+            assert body["chat_template_kwargs"]["enable_thinking"] is False
 
             return httpx.Response(
                 200,
@@ -180,9 +177,7 @@ async def test_auto_gateway_greeting_fast():
     )
 
     result = await gateway.complete(
-        messages=[
-            {"role": "user", "content": "Hello"}
-        ],
+        messages=[{"role": "user", "content": "Hello"}],
         preset="auto",
         max_tokens=None,
     )
@@ -191,10 +186,7 @@ async def test_auto_gateway_greeting_fast():
 
     assert meta["preset_requested"] == "auto"
     assert meta["preset_selected"] == "fast"
-    assert (
-        meta["auto_source"]
-        == "simple_greeting_rule"
-    )
+    assert meta["auto_source"] == "simple_greeting_rule"
 
     # One final completion; no classifier call.
     assert calls.count("/v1/chat/completions") == 1
@@ -212,11 +204,7 @@ async def test_auto_gateway_classifier_deep():
         if path == "/v1/models":
             return httpx.Response(
                 200,
-                json={
-                    "data": [
-                        {"id": "qwen3.5-9b-core"}
-                    ]
-                },
+                json={"data": [{"id": "qwen3.5-9b-core"}]},
             )
 
         if path == "/apply-template":
@@ -233,16 +221,14 @@ async def test_auto_gateway_classifier_deep():
 
         if path == "/v1/chat/completions":
             import json
+
             body = json.loads(request.content)
             calls.append(body)
 
             # First completion is classifier, second is answer.
             if len(calls) == 1:
                 assert body["max_tokens"] == 96
-                assert (
-                    body["chat_template_kwargs"]
-                    ["enable_thinking"] is False
-                )
+                assert body["chat_template_kwargs"]["enable_thinking"] is False
 
                 return httpx.Response(
                     200,
@@ -250,9 +236,7 @@ async def test_auto_gateway_classifier_deep():
                         "choices": [
                             {
                                 "finish_reason": "stop",
-                                "message": {
-                                    "content": "deep"
-                                },
+                                "message": {"content": "deep"},
                             }
                         ]
                     },
@@ -267,9 +251,7 @@ async def test_auto_gateway_classifier_deep():
                     "choices": [
                         {
                             "finish_reason": "stop",
-                            "message": {
-                                "content": "Completed."
-                            },
+                            "message": {"content": "Completed."},
                         }
                     ]
                 },
@@ -287,9 +269,7 @@ async def test_auto_gateway_classifier_deep():
         messages=[
             {
                 "role": "user",
-                "content": (
-                    "Design a complex distributed architecture."
-                ),
+                "content": ("Design a complex distributed architecture."),
             }
         ],
         preset="auto",
@@ -297,14 +277,8 @@ async def test_auto_gateway_classifier_deep():
     )
 
     assert len(calls) == 2
-    assert (
-        result["local_assistant"]["preset_selected"]
-        == "deep"
-    )
-    assert (
-        result["local_assistant"]["auto_source"]
-        == "llm_classifier"
-    )
+    assert result["local_assistant"]["preset_selected"] == "deep"
+    assert result["local_assistant"]["auto_source"] == "llm_classifier"
 
 
 @pytest.mark.anyio
@@ -319,11 +293,7 @@ async def test_auto_invalid_classifier_fallback():
         if path == "/v1/models":
             return httpx.Response(
                 200,
-                json={
-                    "data": [
-                        {"id": "qwen3.5-9b-core"}
-                    ]
-                },
+                json={"data": [{"id": "qwen3.5-9b-core"}]},
             )
 
         if path == "/apply-template":
@@ -340,6 +310,7 @@ async def test_auto_invalid_classifier_fallback():
 
         if path == "/v1/chat/completions":
             import json
+
             body = json.loads(request.content)
             calls.append(body)
 
@@ -350,15 +321,19 @@ async def test_auto_invalid_classifier_fallback():
                         "choices": [
                             {
                                 "finish_reason": "stop",
-                                "message": {
-                                    "content": "unlimited"
-                                },
+                                "message": {"content": "unlimited"},
                             }
                         ]
                     },
                 )
 
-            assert body["thinking_budget_tokens"] == 4096
+            assert body["thinking_budget_tokens"] == 1024
+            # The classifier fallback is balanced, so it samples for thinking.
+            assert (body["temperature"], body["top_p"], body["top_k"]) == (
+                0.6,
+                0.95,
+                20,
+            )
 
             return httpx.Response(
                 200,
@@ -366,9 +341,7 @@ async def test_auto_invalid_classifier_fallback():
                     "choices": [
                         {
                             "finish_reason": "stop",
-                            "message": {
-                                "content": "Done"
-                            },
+                            "message": {"content": "Done"},
                         }
                     ]
                 },
@@ -393,11 +366,5 @@ async def test_auto_invalid_classifier_fallback():
         max_tokens=None,
     )
 
-    assert (
-        result["local_assistant"]["preset_selected"]
-        == "balanced"
-    )
-    assert (
-        result["local_assistant"]["auto_source"]
-        == "classifier_fallback"
-    )
+    assert result["local_assistant"]["preset_selected"] == "balanced"
+    assert result["local_assistant"]["auto_source"] == "classifier_fallback"

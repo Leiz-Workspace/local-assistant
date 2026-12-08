@@ -1,11 +1,9 @@
-/** Workspace panels: context archives, memory, skills, runs/jobs and capabilities. */
+/** Workspace panels: context archives, memory, skills, runs/jobs, plugins/connectors and approvals. */
 import { saveMemoryApproval } from "../agent.js";
-import { API, ApiError, api, describe, post, remove, request } from "../api.js";
-import { serviceReason, serviceRows } from "../capabilities.js";
+import { API, ApiError, api, describe, post, remove } from "../api.js";
+import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
-import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
-import { UNKNOWN_SWITCH, canSwitch, recentFailure, switchBusy, switchBusyText, switchFailureText, switchFooter } from "../stack.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
 import { confirmDialog, toast } from "./dom.js";
 
@@ -15,9 +13,11 @@ export const PANELS = {
   memory: ["Memory", "Bộ nhớ ngắn hạn của phiên và chế độ lưu trữ"],
   skills: ["Skills", "Skill được owner review theo đúng hash trước khi cài"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
-  hooks: ["Hooks / Plugins", "Model, MCP, reasoning và các capability của máy chủ"],
+  connectors: ["Plugins / Connectors", "Trạng thái thật của connector, MCP server, hooks và plugin"],
   approvals: ["Phê duyệt", "Phê duyệt hành động ghi, memory và MCP"],
 };
+/** Old panel names that still open their current panel (a saved #/panel/hooks link). */
+export const PANEL_ALIASES = { hooks: "connectors" };
 
 let ticket = 0;
 let refreshTimer = null;
@@ -258,73 +258,24 @@ async function refreshRuns(root) {
   if ([...runs, ...generations].some((item) => !TERMINAL.has(item.state))) scheduleRuns(root, 2000);
 }
 
-function capability(label, enabled, detail = "") {
-  return `<li class="status-row"><span class="dot ${enabled ? "on" : "off"}" aria-hidden="true"></span><span>${esc(label)}</span><span class="muted">${esc(enabled ? "bật" : "tắt")}${detail ? ` · ${esc(detail)}` : ""}</span></li>`;
-}
-
 /** One /status service row whose text says why chat can or cannot use it (QW4). */
 function serviceRow({ label, tone, text }) {
   return `<li class="status-row"><span class="dot ${tone}" aria-hidden="true"></span><span>${esc(label)}</span><span class="muted">${esc(text)}</span></li>`;
 }
 
-export async function loadModels() {
-  try {
-    return await api("/models");
-  } catch (error) {
-    if (error.code === "session_required") throw error;
-    const fallback = await request("/v1/models").catch(() => null);
-    const id = fallback?.data?.[0]?.id;
-    // The web process names the model but not its profile, so the fallback claims neither.
-    return id ? { active: null, fallback: true, models: [{ profile: null, id, status: "", selectable: true, loaded: null, online: null, reason: "" }] } : { active: null, fallback: true, models: [] };
-  }
-}
-
-/** GET /stack/switch: whether the host switcher is installed and the last switch's state (ADR-205). */
-export async function loadSwitch() {
-  try {
-    return await api("/stack/switch");
-  } catch (error) {
-    if (error.code === "session_required") throw error;
-    return UNKNOWN_SWITCH;
-  }
-}
-
-/** The switch line of the Model card: progress, a recent failure that still matters, or nothing. */
-function switchLine(info, active) {
-  if (switchBusy(info)) return `<p role="status">${esc(switchBusyText(info))}</p>`;
-  if (recentFailure(info, active)) return `<p class="error">${esc(switchFailureText(info.code))}</p>`;
-  return "";
-}
-
-async function renderHooks(root, current) {
-  const [status, models, switcher] = await Promise.all([api("/status"), loadModels(), loadSwitch()]);
+/** Only what exists today: no connector, the MCP registry state, and hooks/plugins not wired to chat. */
+async function renderConnectors(root, current) {
+  const status = await api("/status");
   if (!current()) return;
-  const rows = (models.models || []).map((model) => {
-    const note = modelNote(model, models.active, switcher);
-    const parts = [model.profile, model.status, model.loaded === true ? "đang chạy" : model.online === false ? `${profileName(model.profile)} không phản hồi` : "", note].filter(Boolean);
-    const action = canSwitch(switcher, models.active, model.profile) ? `<button class="secondary" type="button" data-action="stack-switch" data-id="${esc(model.profile)}">Chuyển sang ${esc(profileName(model.profile))}</button>` : "";
-    return `<li class="status-row"><span class="dot ${model.online && model.loaded ? "on" : "off"}" aria-hidden="true"></span><code>${esc(model.id)}</code><span class="muted">${esc(parts.join(" · "))}</span>${action}</li>`;
-  }).join("");
-  const badge = profileBadge(status);
-  const profileLine = `<p>Profile đang chạy: <strong>${esc(profileName(status.profile))}</strong>${badge ? ` <span class="badge">${esc(badge.label)}</span>` : ""}${status.tools_authorized === false ? ` · ${esc(NO_TOOLS_TEXT)}` : ""}</p>`;
-  const planning = status.planning || {};
-  const planningDetail = planning.enabled === true
-    ? `tối đa ${planning.max_steps ?? 6} bước · ${planning.max_subagents ?? 3} sub-agent`
-    : `tắt · ${planning.reason || "not_wired"}`;
-  const rag = status.rag || {};
-  const ragDetail = rag.ready === true
-    ? `index ${rag.indexing ? "bật" : "tắt"} · tìm ${rag.search ? "bật" : "tắt"}`
-    : (Array.isArray(rag.reasons) && rag.reasons.length ? rag.reasons.slice(0, 3).join(", ") : "not_wired");
-  const imageDetail = status.image_capability?.chat === true ? "SD 1.5 cục bộ · /image trong chat" : (status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured"));
-  root.innerHTML = card("Model", `${profileLine}<ul class="statuses">${rows || empty("Không đọc được danh sách model.")}</ul>${switchLine(switcher, models.active ?? status.profile)}<p class="muted">${esc(switchFooter(switcher))}</p>`)
-    + card("Reasoning", `<p>Mặc định: <strong>${esc(labelOf(PRESETS, settings.preset))}</strong>. Mỗi hội thoại đổi được ngay ở khung chat.</p>`)
-    + card("Capabilities", `<ul class="statuses">${capability("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : "")}${capability("Tạo ảnh", status.image_generation, imageDetail)}${capability("Tạo video", status.video_generation)}${capability("Tự chọn tool", status.autonomous_tool_selection)}${capability("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail)}${capability("Lập kế hoạch bounded", planning.enabled === true, planningDetail)}${capability("Resume bền vững", status.durable_resume)}</ul>`)
-    + card("Dịch vụ cho chat", `<ul class="statuses">${serviceRows(status).filter((row) => row.name !== "mcp").map(serviceRow).join("")}</ul><p class="muted">Cờ bật các dịch vụ nằm trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.</p>`)
-    + card("Hooks", `<ul class="statuses">${capability("Hooks", false, "cần approval flow")}</ul>`)
-    + card("Plugins / MCP", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", status.mcp) })}${status.mcp?.enabled ? `<li class="muted">${esc(status.mcp.servers ?? 0)} server · ${esc(status.mcp.tools ?? 0)} tool</li>` : ""}${capability("Plugins", false, "chưa có endpoint an toàn")}</ul><p class="muted">MCP chỉ dùng server Python đã ghim SHA-256, offline và được host đăng ký; mô tả từ peer không được đưa vào policy.</p>`);
+  const mcp = status.mcp;
+  const counts = mcp?.enabled ? `<li class="muted">${esc(mcp.servers ?? 0)} server · ${esc(mcp.tools ?? 0)} tool</li>` : "";
+  root.innerHTML = card("Connectors", empty("Chưa có connector nào. Connector Google đang trong kế hoạch và chờ owner quyết định; chưa có lịch."))
+    + card("MCP server", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", mcp) })}${counts}</ul><p class="muted">MCP chỉ dùng server Python đã ghim SHA-256, chạy offline và do host đăng ký; mô tả từ server không được đưa vào policy.</p>`)
+    + card("Hooks và plugin", `<ul class="statuses">${serviceRow({ label: "Hooks", tone: "off", text: "chưa nối vào chat" })}${serviceRow({ label: "Plugin", tone: "off", text: "chưa có cơ chế cài plugin" })}</ul>`)
+    + card("Model và năng lực máy chủ", `<p>Model đang chạy, chuyển stack, mức reasoning và các dịch vụ cho chat nằm trong Cài đặt.</p><p><button class="secondary" type="button" data-action="open-settings" data-section="model">Mở Model và context</button> <button class="secondary" type="button" data-action="open-settings" data-section="server">Mở Năng lực máy chủ</button></p>`);
 }
 
-const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, hooks: renderHooks, approvals: renderApprovalPanel };
+const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, connectors: renderConnectors, approvals: renderApprovalPanel };
 
 /** Update the parts of an open panel that show settings, in place so focus and other content stay put. */
 export function refreshSettingsViews(name, root) {
@@ -391,7 +342,7 @@ async function confirmThen(title, message, label, run) {
 }
 
 /** Handle a click on a [data-action] button inside a panel. */
-export async function handlePanelAction(button, root, { openSettings, switchStack }) {
+export async function handlePanelAction(button, root, { openSettings }) {
   const id = button.dataset.id;
   const [installation, workspace] = (id || "").split("|");
   switch (button.dataset.action) {
@@ -413,8 +364,7 @@ export async function handlePanelAction(button, root, { openSettings, switchStac
       }), () => renderPanel("approvals", root), { refreshOnError: true });
     }
     case "reload": return renderPanel(active, root);
-    case "stack-switch": return switchStack?.(id);
-    case "open-settings": return openSettings();
+    case "open-settings": return openSettings(button.dataset.section);
     case "archive-view":
       return toggleDetail(root, id, async () => payloadHtml((await api(`/context/archives/${encodeURIComponent(id)}`)).payload));
     case "archive-delete":
