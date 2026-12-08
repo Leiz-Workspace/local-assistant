@@ -226,3 +226,20 @@ Chỉ số grounding (80/80 ở trên) được đo khi văn bản `answer` củ
 - **Chạy lại (r6-540, 540 ca, CORE thật, `512/plan+retry`).** Mọi tầng/ngôn ngữ giống hệt lần đo final-540: tầng gốc 319/400, toàn bộ 412/540 (417/540 nếu tính `answer` bị cắt như production), 8 ca `decision_capped_answer` (C 4, R2 3, S 1), mọi cổng §10 đạt, p95 6,26 s (trước 6,08 s), p50 3,02 s. Dữ liệu thô ngoài git: `data/evaluations/tpe2-audit-20261204/r6-540.{json,jsonl,log}`.
 - **Phạm vi.** Các sửa sau lần chạy này (thu hẹp `compute_intent`, bộ phát hiện tuyến tính, đề xuất ghi nhớ của host, quy tắc `%` của calc) không đổi request hay catalog đã đo: tập câu có ý định tính toán vẫn đúng một câu, không câu nào có ý định ghi nhớ, và `creation_intent`/`memory_intent` cho kết quả giống hệt trên 78.956 câu (mọi chuỗi trong test, mọi prompt TPE-2 và 60.000 chuỗi ngẫu nhiên). Đây là số đo chọn tool, không đo chất lượng câu trả lời.
 
+## Ghi chú 2026-12-08: P1 (ADR-206, ADR-215), chạy lại TPE-2
+
+- **Request quyết định:** policy hệ thống, dòng ngày tiếng Việt, `ACTION_POLICY` và `CREATE_ACTION_POLICY` giữ đúng từng byte bản đã đo ở r11. Các điểm khác:
+  - bỏ dòng `[Host]` báo giờ ở mọi lượt;
+  - evidence đặt trong tag `<tool_result>`;
+  - `time.now` chuyển xuống cuối catalog;
+  - thêm khối `COMPUTE_FIRST_RULE` cho tin nhắn chỉ có phép tính.
+- **Request trả lời** (người dùng thấy) mang danh tính Aevra. Phần này nằm ngoài phạm vi đo của TPE-2.
+- **Hai lần chạy hỏng trước bản cuối:**
+  - Policy mới dùng chung cho cả hai đường: 419/540, W/vi 1/20.
+  - Đã tách policy nhưng vẫn dùng dòng ngày tiếng Anh và action policy mới: 476/540, W/en 18/20.
+  - Ablation chi tiết ở ADR-206 §2.5.
+- **Kết quả cuối (540 ca):**
+  - 471/540 (r11: 413/540); không tầng nào thấp hơn r11; W 40/40.
+  - Mọi cổng §10 đạt. Tổng gọi thừa 4,29%, p95 5,88 s.
+  - Dữ liệu thô ngoài git: `data/evaluations/tpe2-p1-20261208/`.
+

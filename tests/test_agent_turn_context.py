@@ -297,9 +297,9 @@ def test_tool_turn_answer_reads_latest_result_then_attachments_then_older_result
     steps = [{"index": index} for index in range(3)]
     final = routes.agent_answer_options(turn, AgentResult("x", steps, results, []))
     assert final["preset"] == "balanced"
-    assert final["evidence"][0].startswith(b"Tool result: calc (completed;")
+    assert final["evidence"][0].startswith(b"Tool result: calc (completed):")
     assert final["evidence"][1:3] == [b"A1", b"A2"]
-    assert final["evidence"][3].startswith(b"Tool result: web.fetch (failed;")
+    assert final["evidence"][3].startswith(b"Tool result: web.fetch (failed):")
     assert final["required_evidence"] == (0,)
     assert turn["evidence"] == [b"A1", b"A2"]
 
@@ -512,7 +512,7 @@ def test_stream_tool_turn_streams_the_answer_with_results_as_evidence(
     assert options["preset"] == "deep" and options["product"] is True
     result, attached = options["evidence"]
     assert attached == "Attached file: ghi-chu.txt\n\nGhi chú.".encode()
-    assert result.startswith(b"Tool result: calc (completed;")
+    assert result.startswith(b"Tool result: calc (completed):")
     assert b"5" in result
     assert options["required_evidence"] == (0,)
 
@@ -818,7 +818,7 @@ def test_incomplete_decision_after_a_tool_step_keeps_its_result(
     assert reply["agent_steps"] == [{"index": 0, "tool": "calc", "state": "completed"}]
     assert reply["context"]["agent_decision"] == "incomplete"
     ((_, options),) = inference.calls
-    assert options["evidence"][0].startswith(b"Tool result: calc (completed;")
+    assert options["evidence"][0].startswith(b"Tool result: calc (completed):")
     assert options["required_evidence"] == (0,)
 
 

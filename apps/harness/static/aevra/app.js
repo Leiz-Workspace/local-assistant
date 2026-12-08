@@ -14,7 +14,7 @@ import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from ".
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
-import { PANELS, handlePanelAction, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
+import { PANELS, PANEL_ALIASES, handlePanelAction, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
@@ -335,6 +335,7 @@ async function removeConversation(conversation) {
 function showSettings(section) {
   openSettings({
     section,
+    switchStack: (profile) => switchStack(profile),
     voice: {
       describe: () => (voice.capabilities ? `Stack này đã bật giọng nói${voice.resident ? " và đang giữ nó trên GPU" : ""}.` : "Stack này chưa bật giọng nói (ASSISTANT_VOICE_ENABLED=0, hoặc máy chủ khởi động thiếu VRAM)."),
       release: voice.capabilities ? () => voice.release("owner") : null,
@@ -889,22 +890,26 @@ async function logout() {
   showSessionRequired(sessionMessage(""));
 }
 
-/** Ask the host switcher (aevra-shell) to stop this stack and start `target`, after the owner confirms. */
+/**
+ * Ask the host switcher (aevra-shell) to stop this stack and start `target`, after the owner confirms.
+ * Resolves to false when nothing was requested (busy, cancelled or refused), true after a switch ran.
+ */
 async function switchStack(target) {
   if (switching) {
     toast(`Đang chuyển sang ${profileName(switching.target)}; chờ chuyển xong.`, "error");
-    return;
+    return false;
   }
   const text = switchConfirm(stackProfile || connection.profile, target);
-  if (!(await confirmDialog({ ...text, danger: true }))) return;
+  if (!(await confirmDialog({ ...text, danger: true }))) return false;
   let reply;
   try {
     reply = await post("/stack/switch", { profile: target });
   } catch (error) {
     if (error.code !== "session_required") toast(describe(error), "error");
-    return;
+    return false;
   }
   await followSwitch(reply.id, target);
+  return true;
 }
 
 /** Show progress until the switch finishes, then reconnect to the new stack or report the failure. */
@@ -949,6 +954,10 @@ async function resumeSwitch() {
 }
 
 async function showPanel(name) {
+  if (Object.hasOwn(PANEL_ALIASES, name)) {
+    name = PANEL_ALIASES[name];
+    history.replaceState(null, "", `#/panel/${name}`);
+  }
   if (!PANELS[name]) {
     navigate("#/");
     return;
@@ -989,7 +998,7 @@ async function route(force = false, { resume = false } = {}) {
 
 panelHost.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-action]");
-  if (button && state.panel) handlePanelAction(button, panelHost, { openSettings: () => showSettings("model"), switchStack: (profile) => switchStack(profile) });
+  if (button && state.panel) handlePanelAction(button, panelHost, { openSettings: (section) => showSettings(section || "model") });
 });
 
 conversationMenu.addEventListener("click", () => {

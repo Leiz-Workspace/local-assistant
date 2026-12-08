@@ -137,12 +137,15 @@ test("the Model card names a target only for a running state", () => {
   assert.equal(switchBusyText({ pending: true, state: "idle" }), SWITCH_WAITING_TEXT);
 });
 
-test("the Model card's busy line comes from switchBusyText", () => {
-  const panels = fs.readFileSync(new URL("../apps/harness/static/aevra/ui/panels.js", import.meta.url), "utf8");
-  const line = panels.split("\n").find((row) => row.includes("if (switchBusy(info))"));
+test("the Settings model status busy line comes from switchBusyText", () => {
+  const views = fs.readFileSync(new URL("../apps/harness/static/aevra/ui/status_views.js", import.meta.url), "utf8");
+  const line = views.split("\n").find((row) => row.includes("if (switchBusy(info))"));
   assert.ok(line);
-  assert.match(line, /esc\(switchBusyText\(info\)\)/);
+  assert.match(line, /text: switchBusyText\(info\)/);
   assert.doesNotMatch(line, /info\.profile/);
+  // The stack switch no longer lives in the workspace panels.
+  const panels = fs.readFileSync(new URL("../apps/harness/static/aevra/ui/panels.js", import.meta.url), "utf8");
+  assert.doesNotMatch(panels, /switchBusy|stack-switch/);
 });
 
 test("UI-only failure texts tell the owner what to run on the machine", () => {

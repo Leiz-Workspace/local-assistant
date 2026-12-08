@@ -64,7 +64,7 @@ globalThis.fetch = async (url) => {
 
 const AEVRA = "../apps/harness/static/aevra";
 const { createSidebar } = await import(`${AEVRA}/ui/sidebar.js`);
-const { PANELS, renderPanel, stopPanels } = await import(`${AEVRA}/ui/panels.js`);
+const { PANELS, PANEL_ALIASES, renderPanel, stopPanels } = await import(`${AEVRA}/ui/panels.js`);
 const { renderMarkdown } = await import(`${AEVRA}/markdown.js`);
 const { agentStepView, memoryApprovalNotice } = await import(`${AEVRA}/agent.js`);
 const { ERRORS } = await import(`${AEVRA}/api.js`);
@@ -154,16 +154,44 @@ test("a fast panel switch is not overwritten by a slower Approvals or Runs rende
   stopPanels();
 });
 
-test("the Hooks panel no longer says chat calls none of the services it lists as in use (sweep 29)", async () => {
-  bodies = { "/status": { web_search: { enabled: true, chat: true, reason: "explicit_tool" } }, "/models": { active: null, models: [] } };
+test("the Plugins / Connectors panel shows only real status, without config cards or fake buttons (roadmap 1.5)", async () => {
+  bodies = { "/status": { web_search: { enabled: true, chat: true, reason: "explicit_tool" }, mcp: { enabled: false, chat: false, reason: "adr_pending" } } };
   const root = new FakeEl("section");
-  await renderPanel("hooks", root);
+  await renderPanel("connectors", root);
   stopPanels();
-  assert.match(root.innerHTML, /Dịch vụ cho chat/);
-  assert.match(root.innerHTML, /chat dùng được/);
-  assert.doesNotMatch(root.innerHTML, /chưa gọi các dịch vụ này|gọi model một lần/);
-  // Where the flags live is still explained.
-  assert.match(root.innerHTML, /common\.env/);
+  const html = root.innerHTML;
+  assert.equal(PANELS.connectors[0], "Plugins / Connectors");
+  assert.equal(PANELS.hooks, undefined);
+  assert.equal(PANEL_ALIASES.hooks, "connectors");
+  // Model, Reasoning, Capabilities and chat services moved to Settings.
+  for (const moved of ["<h2>Model</h2>", "<h2>Reasoning</h2>", "<h2>Capabilities</h2>", "Dịch vụ cho chat", "common.env"]) assert.ok(!html.includes(moved), moved);
+  assert.match(html, /chờ ADR riêng/);
+  assert.match(html, /Hooks.*chưa nối vào chat/);
+  assert.match(html, /chưa có cơ chế cài plugin/);
+  assert.match(html, /Chưa có connector nào/);
+  // Only today's state: no transport or read/write permission is promised before the owner decides (roadmap P8).
+  assert.match(html, /chờ owner quyết định; chưa có lịch/);
+  assert.doesNotMatch(html, /chuẩn MCP|đọc và ghi|giai đoạn sau/);
+  // Every button is a real action: only links into the two Settings sections.
+  const actions = [...html.matchAll(/data-action="([^"]+)"(?: data-section="([^"]+)")?/g)].map(([, action, section]) => `${action}:${section}`);
+  assert.deepEqual(actions, ["open-settings:model", "open-settings:server"]);
+  assert.doesNotMatch(html, /stack-switch|disabled/);
+});
+
+test("the Plugins / Connectors panel shows MCP counts only when the registry runs (roadmap 1.5)", async () => {
+  bodies = { "/status": { mcp: { enabled: true, chat: false, reason: "not_wired", servers: 2, tools: 5 } } };
+  const root = new FakeEl("section");
+  await renderPanel("connectors", root);
+  stopPanels();
+  assert.match(root.innerHTML, /2 server · 5 tool/);
+  assert.match(root.innerHTML, /dịch vụ đang chạy · chat chưa được nối tới/);
+  // Boundary: a /status without an mcp entry is unknown, not "off for a reason".
+  bodies = { "/status": {} };
+  const bare = new FakeEl("section");
+  await renderPanel("connectors", bare);
+  stopPanels();
+  assert.match(bare.innerHTML, /máy chủ không báo trạng thái/);
+  assert.doesNotMatch(bare.innerHTML, / server · /);
 });
 
 test("a refused untrusted web.fetch step reads as Vietnamese, not its code (sweep 28)", () => {

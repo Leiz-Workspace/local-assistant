@@ -34,6 +34,7 @@ from apps.api.services.files import file_io
 from apps.harness import docx_edit_tool, document_tools, image_tool
 from apps.harness.inference import sse
 from src.application.services import host_clock
+from src.application.services.assistant_prompt import quote_host_markers
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.web_fetch_policy import WebFetchError
@@ -300,7 +301,9 @@ def cut_utf8(text, limit):
 
 def frame_evidence(name, text):
     """Encode one tool result as evidence bytes within the slot, cutting at a line when possible."""
-    head = f"Tool result: /{name} (host-run, untrusted)\n\n"
+    head = f"Tool result: /{name} (host-run)\n\n"
+    # Result lines that start like a host marker are quoted, so they read as data (ADR-206).
+    text = quote_host_markers(text)
     raw = (head + text).encode("utf-8")
     if len(raw) <= TOOL_EVIDENCE_BYTES:
         return raw, False

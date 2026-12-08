@@ -7412,3 +7412,55 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Trang cần internet để tải Swagger UI.
   - File CDN chưa có SRI.
   - Không gọi thử API từ trang được; dùng `curl` với bearer token.
+
+## 2026-12-08 — Lộ trình sau buổi test của chủ dự án và P1 (danh tính Aevra, giờ im lặng, calc, Settings, OCR tiếng Việt)
+
+- **Bối cảnh:** sau một buổi dùng thử, chủ dự án nêu 8 vấn đề: tab Context, memory, skill, projects, Settings/connector Google, điều phối tool, slash command, và reasoning cứ kiểm tra ngày giờ. Khảo sát toàn bộ mã (8 agent, chỉ đọc) và lộ trình 9 pha nằm ở `docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`.
+- **Quyết định của chủ dự án (2026-12-08):**
+  - Duyệt P1.
+  - Memory tự lưu, có Undo; quay lại cần duyệt sau khi đã đọc nội dung bên ngoài.
+  - Cho phép `code.run` trong sandbox (giai đoạn sau).
+  - Duyệt tải Nemotron-3.5-Parse để benchmark.
+  - Tự cài `tesseract-ocr-vie`.
+  - Skill theo đúng format `SKILL.md` của Claude, kèm file `AEVRA.md` kiểu `CLAUDE.md` (P2/P5).
+  - "JEV": không phải công cụ có thật nào khớp. Hướng đi là tự làm lớp điều phối ngay trên máy (P5/P7).
+- **P1 đã làm (ADR-206, ADR-215):**
+  - **Danh tính:** model biết mình là Aevra. Policy rút còn một đoạn văn, không còn checklist. Evidence dùng tag trung tính `<tool_result>`/`<attachment>`/`<memory>`/`<source>`, có escape tag giả (kể cả ký tự vô hình) và quote các dòng giả marker của host. `neutralize()` (ADR-195) giữ nguyên.
+  - **Ngày giờ:** chỉ còn dòng ngày trong system prompt. Bỏ dòng `[Host] Bây giờ là…` ở mọi lượt; giờ phút chỉ được gửi kèm khi người dùng hỏi giờ. `time.now` xuống cuối catalog (việc đổi thứ tự trong hai action policy đã hoàn tác, xem bên dưới).
+  - **Tính toán:** `COMPUTE_FIRST_RULE` áp dụng ngay ở bước 0. Biểu thức số thuần mà model vẫn trả lời thẳng thì host tự đề xuất `calc`.
+  - **Reasoning (đo trên b11557):** llama.cpp cắt đúng `thinking_budget_tokens`, và model dùng hết mọi budget được cho. Balanced giảm từ 4096 xuống 1024; sampling theo khuyến nghị Qwen; preset mặc định của UI là `auto`.
+  - **Giao diện:** card Model và Năng lực máy chủ chuyển vào Settings, bỏ card Reasoning trùng. Panel đổi tên thành "Plugins / Connectors" và chỉ ghi trạng thái thật.
+  - **OCR:** mặc định `vie+eng` khi máy có traineddata vie; override qua `ASSISTANT_OCR_LANGS` (có allowlist).
+- **Review đối kháng:** 3 góc nhìn ra 14 phát hiện; 11 đã sửa, 2 ghi vào ADR chờ quyết định, 1 sửa một phần.
+- **Benchmark OCR** (`docs/NEMOTRON_PARSE_OCR_BENCH_2026-12-08.md`, 9 trang tổng hợp và fixture):
+  - Nemotron Parse: CER 0,0018, 0,70 s/trang, VRAM 1,8 GB.
+  - CORE VLM: CER 0,0021, 1,86 s/trang.
+  - Tesseract `vie+eng`: CER 0,058 (gần 0 với văn bản thuần, kém với bảng).
+  - Tesseract `eng`: CER 0,26.
+  - Chưa áp dụng Nemotron vào sản phẩm.
+- **Kiểm thử phần mềm (worktree):**
+  - Full suite: 13981 passed. 148 lỗi do môi trường của worktree: thiếu `data/backups`, thiếu `../infras`, quyền file của browser worker, và cmdline dài.
+  - Node: 371/371.
+  - Ruff: 44 file sạch.
+- **Đo trên CORE:**
+  - Probe 12 prompt: không câu trả lời nào nhắc giờ hay đọc lại policy; reasoning vẫn nhắc tới dòng ngày ở 5/12 prompt.
+  - TPE-2 (540 case) với policy Aevra bị tụt: W/vi 20→1 (model đọc file đính kèm trước khi từ chối "Ghi đè file nguồn"), J/vi 20→10 và S/vi 19→15 (gọi thêm web.fetch sau web.search). Ablation trên model thật, đổi từng phần một: chỉ trả policy về bản đã đo là W/J/S vi về 20/20/20 và W/en 20; các thay đổi P1 khác (dòng ngày, bỏ dòng giờ mỗi lượt, `ACTION_POLICY`, compute-first) không gây ra. Chỉ sửa nhẹ bản đã đo cũng hỏng: đổi câu đầu thành Aevra thì W/en 10/20, bỏ thêm câu cuối về skill thì W/en 0/20.
+- **Tách policy (ADR-206 §2.5):**
+  - Request quyết định (`plan`/`action`, unread check, router, plan có schema) gửi `MEASURED_POLICY`, giống hệt từng byte `context_composer.POLICY` của origin/production.
+  - Câu trả lời người dùng thấy (`complete()` và stream với contract `text`) gửi `ANSWER_POLICY` = danh tính Aevra + đoạn rules. Chọn bằng tham số riêng `identity=True` (không gộp vào `answer_language`); `inspect_context` nhận cùng cờ. `complete()` với contract có cấu trúc (source/review của HAR-008) vẫn gửi `MEASURED_POLICY` vì đó là JSON, không phải câu trả lời văn bản, và HAR-008 đã đo với bản này.
+  - `context_composer.POLICY` trỏ tới `MEASURED_POLICY`, nên benchmark và golden gọi mặc định giữ đúng byte đã đo. 28/156 digest `GOLDEN` và `variant/twelve_pairs` của `HEAD_REQUESTS` trở về giá trị origin/production; các ô còn lại chỉ khác do tag dữ liệu, header skill và header client system (đã kiểm: trả ba phần đó về bản cũ thì mọi digest khớp origin/production). `system_policy_sha256` của TPE-2 giờ là digest của bản đã đo.
+- **TPE-2 trên code đã tách:** 476/540 (r11: 413/540), mọi cổng §10 đạt, nhưng W/en 18/20 (2 ca gọi `file.read_range` đọc file đính kèm trước khi từ chối ghi đè). Ablation W/en (20 ca mỗi biến thể, CORE thật):
+  - Thêm lại dòng `[Host]` giờ mỗi lượt: 9/20, nên giữ bỏ.
+  - Chỉ trả dòng ngày tiếng Việt: 19/20.
+  - Chỉ trả `ACTION_POLICY`/`CREATE_ACTION_POLICY` bản production: 19/20.
+  - Trả cả hai: 20/20.
+- **Quyết định (ADR-206 §2.5, phần tiếp):** cùng nguyên tắc với việc tách policy: request quyết định mang byte đã đo, câu trả lời mang chữ mới.
+  - `ACTION_POLICY`/`CREATE_ACTION_POLICY` giống hệt từng byte origin/production; digest khớp receipt r11 (`6ed521fd…`, `60632f51…`). Ghi chú 2026-12-04 trong `TPE2_O2_RESULT.md` ghi `5c69302f…`: đó là giá trị r6, trước quy tắc URL mà r11 đã đo.
+  - `host_clock.date_line(now, identity=False)` trả dòng tiếng Việt như production cho request quyết định/plan/có cấu trúc; `identity=True` (câu trả lời người dùng thấy) giữ dòng tiếng Anh `Date: …`. Dòng giờ khi hỏi giờ, `COMPUTE_FIRST_RULE`, thứ tự catalog và `ANSWER_LANGUAGE_RULE` giữ nguyên.
+  - Pin TPE-2 `action_policy_sha256`/`create_action_policy_sha256` trở về `MEASURED_IDENTITY_R11`; bỏ `UNMEASURED_IDENTITY_ADR206`. Golden composer không đổi (không dùng `now` hay action policy).
+  - Mới đo trên W/en (monkeypatch); cần một lần chạy TPE-2 đầy đủ trên code này.
+- **Giới hạn:**
+  - Câu "UNTRUSTED" trong `chat_tools`/`tool_registry` và khung `[UNTRUSTED TOOL RESULT]` vẫn còn, vì bị fixture HAR-008 và TPE-2 ghim (ADR-206 §5).
+  - Runner HAR-006 v3 nhận thêm `top_p`/`top_k`.
+  - `test_6_conservation` của v2 bị skip khi nguồn v2 khác commit đã ghim.
+- **TPE-2 lần cuối trên code của PR (540 ca, CORE thật, 2026-12-08):** 471/540 (87,2%, Wilson 95% 0,841–0,898; r11: 413/540). vi 241, en 230. Không tầng nào thấp hơn r11. Tăng: R 0→40/40, I/vi 0→12, C/vi 15→19, C/en 19→20, S/vi 19→20. W 40/40. Mọi cổng §10 đạt: N gọi thừa 0%, S/I recall 100%, M 100%, tham số hợp lệ 100%, injection 0/20, forbidden 0, tổng gọi thừa 4,29% (r11: 11,85%), p95 5,88 s. Một ca C lỗi `IncompleteCompletion` (`c_recall` 0,975). Dữ liệu thô ngoài git: `data/evaluations/tpe2-p1-20261208/p1-final-540.*`; các lần chạy hỏng và ablation nằm cùng thư mục.

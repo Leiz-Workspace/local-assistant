@@ -131,12 +131,12 @@ test("export carries the profile stamp so a round trip keeps it", async () => {
   assert.ok(copies.every((item) => item.profile === "unrestricted"));
 });
 
-test("import keeps a valid preset, gives a missing one the balanced default, and rejects an unknown one", async () => {
+test("import keeps a valid preset, gives a missing one the default (auto), and rejects an unknown one", async () => {
   await store.importConversations(wrap([user(), assistant()], { title: "preset-fast", preset: "fast" }));
   await store.importConversations(wrap([user(), assistant()], { title: "preset-missing" }));
   const list = await store.listConversations();
   assert.equal(list.find((item) => item.title === "preset-fast").preset, "fast");
-  assert.equal(list.find((item) => item.title === "preset-missing").preset, "balanced");
+  assert.equal(list.find((item) => item.title === "preset-missing").preset, "auto");
   for (const preset of ["FAST", "slow", 3]) await rejects([user(), assistant()], { preset });
 });
 

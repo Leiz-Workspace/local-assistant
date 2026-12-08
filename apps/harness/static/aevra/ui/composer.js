@@ -6,7 +6,7 @@ import { routeHint, suggestTools } from "../prerouter.js";
 import { moveActive, pickActive, skillSelection, slashItems, slashKey, timeText } from "../slash.js";
 import { availableTools } from "../tools.js";
 import { formatBytes, h, icon, menu, popover, promptDialog, toast } from "./dom.js";
-import { loadModels, loadSwitch } from "./panels.js";
+import { loadModels, loadSwitch } from "./status_views.js";
 import { activeModel, modelNote, profileName } from "../profile.js";
 import { UNKNOWN_SWITCH, canSwitch } from "../stack.js";
 import { joinDictation, voiceOffNote } from "../voice/voice.js";

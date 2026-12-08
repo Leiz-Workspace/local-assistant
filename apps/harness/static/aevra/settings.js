@@ -1,6 +1,7 @@
 /** Device-local preferences and the settings dialog. */
 import { MAX_PASTE_THRESHOLD, parsePasteThreshold } from "./limits.js";
 import { confirmDialog, dialog, h, toast } from "./ui/dom.js";
+import { modelStatusView, serverStatusView } from "./ui/status_views.js";
 import { deleteAll, exportConversations, importConversations, listConversations, storage } from "./store.js";
 import { LANE_LABEL } from "./voice/voice.js";
 import { DEFAULTS, HISTORY, PRESETS, STRATEGIES, THEMES, UUID, sanitize } from "./preferences.js";
@@ -85,7 +86,10 @@ export function downloadConversation(data, title) {
   download(`aevra-${safe}.json`, data);
 }
 
-export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}, section = "general", voice = null }) {
+/** Settings sections in navigation order; the dialog opens on "general" for an unknown name. */
+export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["data", "Dữ liệu"]];
+
+export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}, section = "general", voice = null, switchStack = null }) {
   const sections = {
     general: () => [
       field("Giao diện", select(THEMES, settings.theme, (value) => updateSettings({ theme: value }))),
@@ -105,11 +109,13 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
       toggle("Tự cuộn theo câu trả lời", settings.autoScroll, (value) => updateSettings({ autoScroll: value })),
     ],
     model: () => [
+      modelStatusView({ switchStack }),
       field("Mức reasoning mặc định", select(PRESETS, settings.preset, (value) => updateSettings({ preset: value })), "Mỗi hội thoại có thể đổi riêng ngay ở khung chat."),
       field("Chiến lược context", select(STRATEGIES, settings.strategy, (value) => updateSettings({ strategy: value }))),
       field("Chính sách lịch sử", select(HISTORY, settings.history, (value) => updateSettings({ history: value })), "Chỉ Extractive compact lưu phần bị rút gọn vào Context."),
       field("System message mặc định", h("textarea", { rows: 4, maxlength: 8000, value: settings.systemPrompt, on: { change: (event) => updateSettings({ systemPrompt: event.target.value }) } }), "Áp dụng cho hội thoại mới."),
     ],
+    server: () => [serverStatusView()],
     voice: () => [
       h("p", { class: "muted", role: "status", text: voice?.describe() || "Chưa đọc được trạng thái giọng nói của máy chủ." }),
       toggle("Bật giọng nói", settings.voiceEnabled, (value) => updateSettings({ voiceEnabled: value }), "Nút micro để đọc chính tả vào khung soạn và nút đọc to trên mỗi câu trả lời. Văn bản nhận dạng không bao giờ tự gửi."),
@@ -171,14 +177,13 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
       ];
     },
   };
-  const names = [["general", "Chung"], ["display", "Hiển thị"], ["model", "Model và context"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["data", "Dữ liệu"]];
   const content = h("div", { class: "settings-content" });
   const nav = h("nav", { class: "settings-nav", "aria-label": "Mục cài đặt" });
   const show = (name) => {
     content.replaceChildren(...sections[name]());
     nav.querySelectorAll("button").forEach((button) => button.setAttribute("aria-current", button.dataset.section === name ? "true" : "false"));
   };
-  names.forEach(([name, label]) => nav.append(h("button", { type: "button", dataset: { section: name }, text: label, on: { click: () => show(name) } })));
+  SETTINGS_SECTIONS.forEach(([name, label]) => nav.append(h("button", { type: "button", dataset: { section: name }, text: label, on: { click: () => show(name) } })));
   show(Object.hasOwn(sections, section) ? section : "general");
   await dialog({ title: "Cài đặt", body: h("div", { class: "settings" }, nav, content), wide: true });
 }

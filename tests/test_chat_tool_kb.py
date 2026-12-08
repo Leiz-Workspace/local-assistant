@@ -164,7 +164,7 @@ async def test_kb_renders_cited_excerpts_with_file_names_and_untrusted_framing(s
     assert outcome.state == "done" and outcome.code is None
     assert index.calls == [(owner, "tiền thuê nhà", 5, None)]
     text = outcome.evidence.decode()
-    assert text.startswith("Tool result: /kb (host-run, untrusted)")
+    assert text.startswith("Tool result: /kb (host-run)")
     assert "tệp chủ sở hữu đã tải lên và index" in text
     assert chat_tools.UNTRUSTED in text
     assert "[K1] kèm tên tệp" in text

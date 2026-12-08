@@ -40,9 +40,9 @@ from tests.test_agent_turn_context import Memory, chat_body, record_actions
 from tests.test_product_harness import PREFIX, bearer
 
 SKILL = SimpleNamespace(manifest=SimpleNamespace(identifier="sheet-helper"))
-# The measured step-0 catalog of a production turn with file tools, retrieval and memory.
+# The measured step-0 catalog of a production turn with file tools, retrieval and memory;
+# ADR-206 lists time.now after the other reads without changing the set.
 MEASURED = [
-    ("time.now", "R"),
     ("calc", "R"),
     ("web.search", "R"),
     ("web.fetch", "R"),
@@ -50,6 +50,7 @@ MEASURED = [
     ("file.outline", "R"),
     ("file.read_range", "R"),
     ("file.grep", "R"),
+    ("time.now", "R"),
 ]
 
 
@@ -115,12 +116,12 @@ def test_without_file_tools_memory_and_skill_keep_their_measured_places():
         ReadyTools(), uuid4(), retrieval=Retrieval(), memory=SimpleNamespace()
     )
     measured = [
-        "time.now",
         "calc",
         "web.search",
         "web.fetch",
         "knowledge.search",
         "file.search",
+        "time.now",
         "memory.remember",
     ]
     assert names(plain.catalog()) == measured
@@ -211,7 +212,11 @@ def test_extra_places_never_widen_a_smaller_explicit_cap_beyond_themselves():
         skill_registry=SimpleNamespace(),
         installed_skill=SKILL,
     )
-    assert names(registry.catalog()) == READ_TOOLS[:3] + list(EXTRA_ITEMS)
+    # The cap still selects in the historical order (time.now, calc, web.search); only
+    # the listing puts time.now behind the other reads (ADR-206).
+    assert names(registry.catalog()) == ["calc", "web.search", "time.now"] + list(
+        EXTRA_ITEMS
+    )
 
 
 @pytest.mark.asyncio

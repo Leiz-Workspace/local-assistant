@@ -13,6 +13,7 @@ from apps.api.runtime.presets import (
     CONTEXT_RESERVE,
     CONTEXT_SIZE,
     PRESETS,
+    THINKING_SAMPLING,
     PresetError,
     RuntimePreset,
     build_generation_params,
@@ -33,7 +34,7 @@ def test_preset_definitions():
     assert fast.max_output == 4096
 
     assert balanced.thinking is True
-    assert balanced.reasoning_budget == 4096
+    assert balanced.reasoning_budget == 1024
     assert balanced.max_output == 8192
 
     assert deep.thinking is True
@@ -77,8 +78,16 @@ def test_balanced_requires_answer_reserve():
     with pytest.raises(PresetError):
         calculate_budget(
             preset="balanced",
-            input_tokens=30000,
+            input_tokens=31100,
         )
+
+
+def test_balanced_reasoning_plus_answer_reserve_boundary():
+    """Balanced needs its 1024 reasoning tokens plus the answer reserve, exactly."""
+    edge = CONTEXT_SIZE - CONTEXT_RESERVE - (1024 + ANSWER_RESERVE)
+    assert calculate_budget(preset="balanced", input_tokens=edge).max_tokens == 1536
+    with pytest.raises(PresetError):
+        calculate_budget(preset="balanced", input_tokens=edge + 1)
 
 
 def test_deep_requires_answer_reserve():
@@ -110,6 +119,8 @@ def test_fast_disables_thinking():
     assert params["max_tokens"] == 4096
     assert params["chat_template_kwargs"]["enable_thinking"] is False
     assert "thinking_budget_tokens" not in params
+    # Fast keeps the caller's or the server's sampling.
+    assert not {"temperature", "top_p", "top_k"} & set(params)
 
 
 def test_balanced_reasoning_budget():
@@ -121,8 +132,28 @@ def test_balanced_reasoning_budget():
     params = build_generation_params(plan)
 
     assert params["max_tokens"] == 8192
-    assert params["thinking_budget_tokens"] == 4096
+    assert params["thinking_budget_tokens"] == 1024
     assert params["chat_template_kwargs"]["enable_thinking"] is True
+
+
+def test_thinking_sampling_is_the_qwen_recommendation():
+    assert THINKING_SAMPLING == {"temperature": 0.6, "top_p": 0.95, "top_k": 20}
+
+
+@pytest.mark.parametrize("preset", ["balanced", "deep", "unlimited"])
+def test_every_thinking_preset_carries_the_thinking_sampling(preset):
+    params = build_generation_params(calculate_budget(preset=preset, input_tokens=100))
+    assert params["chat_template_kwargs"]["enable_thinking"] is True
+    assert {key: params[key] for key in THINKING_SAMPLING} == THINKING_SAMPLING
+    assert type(params["top_k"]) is int
+
+
+def test_thinking_sampling_is_copied_not_shared():
+    params = build_generation_params(
+        calculate_budget(preset="balanced", input_tokens=100)
+    )
+    params["temperature"] = 0
+    assert THINKING_SAMPLING["temperature"] == 0.6
 
 
 def test_deep_reasoning_budget():
@@ -177,10 +208,11 @@ def test_completion_classification(
 
 
 # Plan section 3.7: fast output, balanced (reasoning, output), deep (reasoning, output).
+# Balanced reasoning is capped at a quarter of its output (measured 2026-12-08, roadmap 1.4).
 PLAN_LADDER = {
-    32768: (4096, (4096, 8192), (8192, 16384)),
-    24576: (3072, (3072, 6144), (6144, 12288)),
-    16384: (2048, (2048, 4096), (4096, 8192)),
+    32768: (4096, (1024, 8192), (8192, 16384)),
+    24576: (3072, (768, 6144), (6144, 12288)),
+    16384: (2048, (512, 4096), (4096, 8192)),
 }
 
 
@@ -193,7 +225,7 @@ def test_context_size_is_unchanged_and_owns_the_preset_budgets():
         for name, c in PRESETS.items()
     } == {
         RuntimePreset.FAST: (False, None, 4096),
-        RuntimePreset.BALANCED: (True, 4096, 8192),
+        RuntimePreset.BALANCED: (True, 1024, 8192),
         RuntimePreset.DEEP: (True, 8192, 16384),
         RuntimePreset.UNLIMITED: (True, -1, None),
     }
