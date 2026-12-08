@@ -1,7 +1,6 @@
 """ADR-207 §6.1: the owner memory routes, their errors and the /status memory capability."""
 
 import logging
-from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
