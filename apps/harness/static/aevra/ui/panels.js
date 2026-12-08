@@ -1,20 +1,20 @@
 /** Workspace panels: context archives, memory, skills, runs/jobs, plugins/connectors and approvals. */
-import { saveMemoryApproval } from "../agent.js";
 import { API, ApiError, api, describe, post, remove } from "../api.js";
 import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
 import { confirmDialog, toast } from "./dom.js";
+import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 export const PANELS = {
-  context: ["Context", "Archive lịch sử bị rút gọn trong phiên local · lưu trong RAM và tự hết hạn"],
-  memory: ["Memory", "Bộ nhớ ngắn hạn của phiên và chế độ lưu trữ"],
+  context: ["Context", "Archive lịch sử bị rút gọn, bộ nhớ phiên và summary cache"],
+  memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
   skills: ["Skills", "Skill được owner review theo đúng hash trước khi cài"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
   connectors: ["Plugins / Connectors", "Trạng thái thật của connector, MCP server, hooks và plugin"],
-  approvals: ["Phê duyệt", "Phê duyệt hành động ghi, memory và MCP"],
+  approvals: ["Phê duyệt", "Phê duyệt hành động ghi và MCP"],
 };
 /** Old panel names that still open their current panel (a saved #/panel/hooks link). */
 export const PANEL_ALIASES = { hooks: "connectors" };
@@ -24,9 +24,6 @@ let refreshTimer = null;
 let review = null;
 const runStates = new Map();
 let active = null;
-// Request id -> the memory content the owner was shown in this panel; saving re-checks it against a fresh review.
-const memoryReviews = new Map();
-const MAX_MEMORY_REVIEWS = 64;
 
 function short(value) {
   return esc(String(value ?? "").slice(0, 8));
@@ -96,20 +93,10 @@ async function approvalDetail(root, id) {
   const review = await api(`/approvals/${encodeURIComponent(id)}`);
   const target = root.querySelector(`[data-detail="${CSS.escape(id)}"]`);
   if (!target) return;
-  // A memory request is approved and saved in one step (ADR-203 §16), so no approved grant is left unused.
-  const memory = review.kind === "memory_remember";
-  if (memory) {
-    memoryReviews.delete(id);
-    memoryReviews.set(id, review.artifact);
-    while (memoryReviews.size > MAX_MEMORY_REVIEWS) memoryReviews.delete(memoryReviews.keys().next().value);
-  }
-  const approveButton = memory
-    ? `<button class="primary" type="button" data-action="approval-save-memory" data-id="${esc(id)}">${review.state === "approved" ? "Lưu vào memory" : "Duyệt và lưu vào memory"}</button>`
-    : `<button class="primary" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="approve">Duyệt</button>`;
-  const rejectButton = !memory || review.state === "pending" ? `<button class="danger" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="reject">Từ chối</button>` : "";
-  // POST /memory/remember replaces the owner's whole memory with exactly this content.
-  const memoryNote = memory ? `<p class="muted">Lưu sẽ thay toàn bộ memory hiện tại bằng đúng nội dung trên. Đề xuất từ chat đã gồm memory hiện tại và dòng mới; nếu memory thay đổi sau khi đề xuất, yêu cầu này sẽ bị từ chối.</p>` : "";
-  target.innerHTML = `<pre class="raw">${esc(review.artifact)}</pre>${memoryNote}<p class="muted">${duration(review.remaining_seconds)} còn lại</p><div class="button-row">${approveButton}${rejectButton}</div>`;
+  // Memory proposals are decided in the chat card or the Memory panel (ADR-207), not here.
+  const approveButton = `<button class="primary" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="approve">Duyệt</button>`;
+  const rejectButton = `<button class="danger" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="reject">Từ chối</button>`;
+  target.innerHTML = `<pre class="raw">${esc(review.artifact)}</pre><p class="muted">${duration(review.remaining_seconds)} còn lại</p><div class="button-row">${approveButton}${rejectButton}</div>`;
   target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.digest = review.scope_digest);
   target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.nonce = review.review_nonce || "");
   target.hidden = false;
@@ -118,26 +105,41 @@ async function approvalDetail(root, id) {
 async function renderApprovalPanel(root, current) {
   const list = await renderApprovals();
   if (!current()) return;
-  root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${list}</div><p class="muted">Ghi đè, memory, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner.</p>`);
+  root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${list}</div><p class="muted">Ghi đè, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner. Đề xuất ghi nhớ nằm trong mục Memory.</p>`);
 }
 
 async function renderContext(root, current) {
-  const archives = await api("/context/archives");
+  const [archives, status] = await Promise.all([api("/context/archives"), api("/status").catch(() => ({}))]);
   if (!current()) return;
   const hint = settings.history === "extractive-compact"
     ? "Chưa có archive. Archive được tạo khi hội thoại gần chạm giới hạn context và phần cũ bị rút gọn."
     : "Chưa có archive. Chỉ chính sách lịch sử Extractive compact (trong Cài đặt) lưu phần hội thoại bị rút gọn tại đây.";
   root.innerHTML = card("Context archives", archives.length ? `<ul class="rows">${archives.map(archiveRow).join("")}</ul>` : empty(hint))
-    + card("Chiến lược hiện tại", `<p data-strategy>${strategyHtml()}</p><p><button class="secondary" type="button" data-action="open-settings">Đổi trong Cài đặt</button></p>`);
+    + card("Chiến lược hiện tại", `<p data-strategy>${strategyHtml()}</p><p><button class="secondary" type="button" data-action="open-settings">Đổi trong Cài đặt</button></p>`)
+    + card("Bộ nhớ phiên", `<p class="muted">Archive và summary nằm trong RAM của tiến trình web và tự hết hạn.</p><ul class="facts"><li><span>Context archives</span><strong>${archives.length}</strong></li><li><span>Lưu lịch sử run</span><strong>${esc(status.persistence ?? "?")}</strong></li><li><span>Lưu kết quả thô</span><strong>${status.raw_results_persisted ? "có" : "không"}</strong></li><li><span>Archive</span><strong>${esc(status.context_archive ?? "?")}</strong></li><li><span>Summary phần bị cắt</span><strong>${esc(status.context_evicted_summary ?? "?")}</strong></li></ul>`)
+    + card("Summary cache", `<p class="muted">Tóm tắt các lượt bị rút gọn được cache trong RAM của tiến trình web.</p><p><button class="danger" type="button" data-action="purge-summaries">Xóa summary cache</button></p><p class="result" data-result="purge" role="status"></p>`)
+    + card("Lịch sử hội thoại", empty("Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu."));
 }
 
+/** Memory (ADR-207): the harness store's row from /status, with the PostgreSQL service as a diagnostic. */
 async function renderMemory(root, current) {
-  const [status, archives] = await Promise.all([api("/status"), api("/context/archives")]);
+  const status = await api("/status").catch((error) => {
+    if (error?.code === "session_required") throw error;
+    return {};
+  });
   if (!current()) return;
-  root.innerHTML = card("Bộ nhớ phiên", `<ul class="facts"><li><span>Context archives</span><strong>${archives.length}</strong></li><li><span>Lưu lịch sử run</span><strong>${esc(status.persistence)}</strong></li><li><span>Lưu kết quả thô</span><strong>${status.raw_results_persisted ? "có" : "không"}</strong></li><li><span>Archive</span><strong>${esc(status.context_archive)}</strong></li><li><span>Summary phần bị cắt</span><strong>${esc(status.context_evicted_summary)}</strong></li></ul>`)
-    + card("Summary cache", `<p class="muted">Tóm tắt các lượt bị rút gọn được cache trong RAM của tiến trình web.</p><p><button class="danger" type="button" data-action="purge-summaries">Xóa summary cache</button></p><p class="result" data-result="purge" role="status"></p>`)
-    + card("Lịch sử hội thoại", empty("Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu."))
-    + card("Memory dài hạn", `<ul class="statuses">${serviceRow({ label: "Bộ nhớ dài hạn", ...serviceReason("memory", status.memory) })}</ul>${empty("Memory bền vững (PostgreSQL) chưa có endpoint an toàn cho web; quản lý qua CLI/API. Giao diện không hiển thị nút giả.")}`);
+  await renderMemoryPanel(root, current, {
+    memoryRow: serviceReason("memory", status.memory),
+    memoryStatus: status.memory,
+    rowFor: (memory) => serviceReason("memory", memory),
+    serviceRow: serviceReason("memory_service", status.memory_service),
+    workspaceId: settings.workspace,
+  });
+}
+
+/** Reload the Memory panel in place after a memory change from chat or the feed. */
+export function refreshMemoryViews() {
+  if (active === "memory") memoryPanelChanged();
 }
 
 function skillRow(skill) {
@@ -286,6 +288,7 @@ export function refreshSettingsViews(name, root) {
 
 export function stopPanels() {
   active = null;
+  closeMemoryPanel();
   ticket += 1;
   clearTimeout(refreshTimer);
 }
@@ -353,14 +356,6 @@ export async function handlePanelAction(button, root, { openSettings }) {
         decision: button.dataset.decision,
         scope_digest: button.dataset.digest,
         review_nonce: button.dataset.nonce,
-      }), () => renderPanel("approvals", root), { refreshOnError: true });
-    }
-    case "approval-save-memory": {
-      const content = memoryReviews.get(id);
-      if (typeof content !== "string") return approvalDetail(root, id);
-      return act(saveMemoryApproval({ get: (path) => api(path), post }, { request_id: id, content }).then(() => {
-        memoryReviews.delete(id);
-        toast("Đã lưu vào memory.");
       }), () => renderPanel("approvals", root), { refreshOnError: true });
     }
     case "reload": return renderPanel(active, root);

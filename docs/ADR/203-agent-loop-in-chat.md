@@ -378,6 +378,8 @@ Rollback: revert this amendment's code. `ASSISTANT_AGENT_LOOP=off` (§9) still t
 
 ## 16. Amendment 2026-12-04 (round 4): skill, memory and calc places in the catalog
 
+> **Superseded in part (2026-12-08):** the memory approval rounds 5-7 below are superseded by ADR-207 (memory store v2, auto-save with undo, host memory proposals for tainted turns and propose mode); the catalog places of `memory.remember` and `skill.load` are unchanged.
+
 Status: accepted as an implementation correction within this ADR (round-4 review). Budgets, effect classes, approvals, `ACTION_POLICY`, `CREATE_ACTION_POLICY` and the answer grammar are unchanged.
 
 Defects: with file tools present, `ToolRegistry` fills the eight-item read cap with `time.now`, `calc`, `web.search`, `web.fetch`, `knowledge.search`, `file.outline`, `file.read_range` and `file.grep`, so `file.search`, `memory.remember` and `skill.load` were never offered in production.

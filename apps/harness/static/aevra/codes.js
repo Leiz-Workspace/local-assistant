@@ -5,7 +5,7 @@
  */
 
 /**
- * Codes the agent's file, grep and memory tools return unchanged (harness_file_tools.py, harness_memory.py),
+ * Codes the agent's file, grep and memory tools return unchanged (harness_file_tools.py, tool_registry.py),
  * and the agent loop's own step refusals (agent_loop.py) that api.js ERRORS does not cover.
  */
 export const AGENT_STEP_ERRORS = Object.freeze({
@@ -17,10 +17,11 @@ export const AGENT_STEP_ERRORS = Object.freeze({
   file_search_not_wired: "Máy chủ chưa bật tìm kiếm trong tệp.",
   grep_pattern_invalid: "Mẫu chữ cần tìm trong tệp trống hoặc quá dài.",
   grep_limit_invalid: "Số kết quả tìm chữ yêu cầu không hợp lệ.",
-  memory_unavailable: "Bộ nhớ ghi chú chưa sẵn sàng trên máy chủ.",
-  memory_too_large: "Tệp ghi nhớ đã vượt giới hạn dung lượng.",
-  memory_input_invalid: "Nội dung cần ghi nhớ trống hoặc quá dài.",
-  memory_changed: "Memory đã thay đổi sau khi Aevra đề xuất nên yêu cầu này không còn khớp; không có gì được lưu. Hãy yêu cầu Aevra ghi nhớ lại.",
+  memory_unavailable: "Bộ nhớ của Aevra chưa sẵn sàng trên máy chủ.",
+  memory_too_large: "Tệp bộ nhớ đã vượt giới hạn dung lượng.",
+  memory_input_invalid: "Nội dung cần ghi nhớ trống hoặc không hợp lệ.",
+  memory_entry_too_long: "Ghi nhớ dài quá 500 ký tự nên Aevra không lưu.",
+  memory_secret_refused: "Nội dung trông giống mật khẩu, khóa, token hoặc số thẻ nên Aevra không lưu vào bộ nhớ.",
   fetch_url_untrusted: "Aevra chỉ mở trang bạn đã gõ hoặc trang có trong kết quả tìm kiếm; trang này không được mở.",
 });
 
@@ -96,8 +97,9 @@ export function panelErrorText(error, describe) {
 }
 
 /**
- * The error line of a memory approval card (Xem và lưu / Bỏ qua): approval codes (PANEL_ERRORS), then the
- * memory codes of POST /memory/remember (AGENT_STEP_ERRORS), else api.js describe(); the code stays visible.
+ * The error line of a memory card or panel action (Lưu, Bỏ qua, Hoàn tác, Sửa, Xóa): codes.js texts
+ * (AGENT_STEP_ERRORS, then PANEL_ERRORS), else api.js describe(), which holds the memory and AEVRA.md
+ * codes (ADR-207); the code stays visible.
  */
 export function memoryApprovalErrorText(error, describe) {
   const code = typeof error?.code === "string" && CODE.test(error.code) ? error.code : "";

@@ -1,7 +1,8 @@
 import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, normalizeAgentEvent, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
-import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, post, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, patch, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { memoryApprovalErrorText } from "./codes.js";
 import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
+import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, effectiveSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, workspaceGate } from "./memory.js";
 import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
@@ -14,7 +15,7 @@ import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from ".
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
-import { PANELS, PANEL_ALIASES, handlePanelAction, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
+import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
@@ -33,6 +34,10 @@ const state = {
   sessionLost: false,
   draftPreset: null,
   draftSystemPrompt: null,
+  // The harness memory row of /status (ADR-207 §6.5): whether the extractor can run and auto-save is on.
+  memoryStatus: null,
+  // Turns whose extraction this page follows on the change feed: turn id -> conversation id.
+  followed: new Map(),
 };
 // The status chip reports the web session and the active model's readiness (true, false or null when not known yet).
 const connection = { web: false, core: null, profile: null };
@@ -84,6 +89,15 @@ voice.enabled = settings.voiceEnabled;
 let voiceReadable = false;
 
 const activeId = () => state.active?.conversation.id || null;
+// The system message a turn sends: the conversation's own, never the old default moved into AEVRA.md (ADR-207).
+const activeSystemPrompt = () => effectiveSystemPrompt(state.active ? state.active.conversation.systemPrompt : state.draftSystemPrompt ?? defaultSystemPrompt(settings), settings);
+const memoryApi = memoryClient({ get: (path, options) => api(path, options), post, put, patch, remove });
+// One change-feed follower per page (ADR-207 §6.2): extraction results arrive after [DONE].
+const feed = createFeedFollower({
+  get: (path, options) => api(path, options),
+  onEvents: (events) => events.forEach((event) => applyFeedEvent(event)),
+  onReset: () => refreshMemoryViews(),
+});
 const isBusy = (id) => Boolean(id && (state.streams.has(id) || state.pending.has(id)));
 
 const chatView = createChatView({
@@ -100,6 +114,8 @@ const chatView = createChatView({
   onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
   onMemoryApproval: (id, callId, choice) => decideMemoryApproval(id, callId, choice),
+  onMemoryUndo: (id, changeId) => undoMemory(id, changeId),
+  onMemoryProposal: (id, proposalId, choice) => decideMemoryProposal(id, proposalId, choice),
   readAloud: {
     available: () => voice.canRead,
     state: (id) => voice.readingState(id),
@@ -111,7 +127,7 @@ const composer = createComposer({
   voice,
   getConversation: () => state.active?.conversation || null,
   getPreset: () => state.active?.conversation.preset || state.draftPreset || settings.preset,
-  getSystemPrompt: () => (state.active ? state.active.conversation.systemPrompt || "" : state.draftSystemPrompt ?? settings.systemPrompt),
+  getSystemPrompt: () => (state.active ? state.active.conversation.systemPrompt || "" : state.draftSystemPrompt ?? defaultSystemPrompt(settings)),
   onSend: (draft) => send(draft),
   onStop: () => state.streams.get(activeId())?.controller.abort(),
   setPreset: async (preset) => {
@@ -144,7 +160,7 @@ const composer = createComposer({
     else showConnected();
   },
   exceedsTurn: (text, attachments) => {
-    const system = (state.active ? state.active.conversation.systemPrompt : state.draftSystemPrompt ?? settings.systemPrompt)?.trim() || "";
+    const system = activeSystemPrompt();
     return envelopeBytes(system, attachments) + byteSize({ role: "user", content: text }) > MAX_BYTES;
   },
 });
@@ -282,7 +298,8 @@ async function ensureConversation() {
   if (state.active) return state.active;
   const now = Date.now();
   if (!stackProfile) throw new ApiError("profile_unknown", 409);
-  const conversation = { id: newId(), title: "Hội thoại mới", createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? settings.systemPrompt ?? "", profile: stackProfile };
+  // The old default system message is copied only until it reached the global AEVRA.md (ADR-207).
+  const conversation = { id: newId(), title: "Hội thoại mới", createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? defaultSystemPrompt(settings), profile: stackProfile };
   await saveConversation(conversation);
   state.active = { conversation, nodes: new Map() };
   state.draftPreset = null;
@@ -389,6 +406,8 @@ function renderChat({ reveal = false } = {}) {
 }
 
 function showChat({ reveal = false } = {}) {
+  // The Memory panel may have changed Tự lưu; re-read it so the feed follows turns correctly.
+  if (state.panel === "memory") loadAttachmentCapabilities();
   stopPanels();
   state.panel = null;
   panelHost.hidden = true;
@@ -460,7 +479,7 @@ async function generate(active, assistantId) {
   const assistant = nodes.get(assistantId);
   const user = nodes.get(assistant.parent);
   const attachments = (user.attachments || []).map(requestAttachment);
-  const system = conversation.systemPrompt?.trim() || "";
+  const system = effectiveSystemPrompt(conversation.systemPrompt, settings);
   const controller = new AbortController();
   state.streams.set(conversation.id, { controller, messageId: assistant.id, active });
   state.pending.delete(conversation.id);
@@ -477,6 +496,13 @@ async function generate(active, assistantId) {
     if (settings.history) body.history_policy = { mode: settings.history };
     if (attachments.length) body.attachments = attachments;
     if (user.skill) body.skill = { installation_id: user.skill.installation_id, workspace_id: user.skill.workspace_id };
+    // Correlation for memory changes (ADR-207 §6.4); the workspace only once GET /instructions accepted it.
+    if (isUuid(conversation.id)) body.conversation_id = conversation.id;
+    if (isUuid(assistant.id)) body.turn_id = assistant.id;
+    const workspace = workspaceGate.forRequest(settings.workspace);
+    if (workspace) body.workspace_id = workspace;
+    // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
+    if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
     const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
     await streamChat(body, {
       signal: controller.signal,
@@ -502,6 +528,14 @@ async function generate(active, assistantId) {
         redraw();
         const step = assistant.agentSteps.find((item) => item.call_id === record.call_id && item.tool === record.tool);
         if (state.active === active && step) announce(agentStepView(step, (code) => ERRORS[code]).text);
+      },
+      onMemory: (payload) => {
+        const event = normalizeMemoryEvent(payload);
+        if (!event) return;
+        assistant.memory = applyMemoryEvent(assistant.memory, event);
+        redraw();
+        refreshMemoryViews();
+        if (state.active === active) announceMemory(event);
       },
       onArtifact: (payload) => {
         const record = normalizeArtifact(payload);
@@ -540,6 +574,8 @@ async function generate(active, assistantId) {
       // ADR-203 §15: the agent's next decision was cut inside a tool call (or before it could be
       // read), so that step did not run; the answer uses the steps shown, if any.
       if (assistant.context?.agent_decision === "incomplete") assistant.undecided = true;
+      // Aevra may save what the user said about themselves after the turn (ADR-207 §7.2).
+      if (shouldFollowFeed(state.memoryStatus, user.content)) followTurn(conversation.id, assistant.id);
     } else {
       assistant.status = "error";
       assistant.error = "empty_answer";
@@ -552,6 +588,7 @@ async function generate(active, assistantId) {
       assistant.status = "error";
       assistant.error = error?.code || "inference_unavailable";
       if (assistant.error === "inference_unavailable") setCoreReady(false);
+      if (WORKSPACE_REFUSALS.has(assistant.error)) forgetWorkspace(settings.workspace);
       if (assistant.error !== "session_required" && state.active === active) announce(describe(error));
     }
   } finally {
@@ -570,8 +607,7 @@ function send({ text, attachments, skill }) {
   const key = activeId() || DRAFT;
   if (isBusy(key) || state.sessionLost) return false;
   if (!writable(state.active?.conversation || null)) return false;
-  const system = (state.active ? state.active.conversation.systemPrompt : state.draftSystemPrompt ?? settings.systemPrompt)?.trim() || "";
-  if (tooLarge(system, attachments, text)) return false;
+  if (tooLarge(activeSystemPrompt(), attachments, text)) return false;
   state.pending.add(key);
   composer.setBusy(true);
   let started = null;
@@ -607,7 +643,7 @@ async function regenerate(assistantId) {
   const old = nodes.get(assistantId);
   const user = old?.parent ? nodes.get(old.parent) : null;
   if (!user) return;
-  if (tooLarge(conversation.systemPrompt?.trim() || "", user.attachments || [], user.content)) return;
+  if (tooLarge(effectiveSystemPrompt(conversation.systemPrompt, settings), user.attachments || [], user.content)) return;
   state.pending.add(conversation.id);
   try {
     const id = newId();
@@ -630,7 +666,7 @@ function editMessage(userId, text) {
   const { conversation, nodes } = active;
   const original = nodes.get(userId);
   if (!original) return false;
-  if (tooLarge(conversation.systemPrompt?.trim() || "", original.attachments || [], text)) return false;
+  if (tooLarge(effectiveSystemPrompt(conversation.systemPrompt, settings), original.attachments || [], text)) return false;
   state.pending.add(conversation.id);
   (async () => {
     try {
@@ -652,11 +688,11 @@ function editMessage(userId, text) {
   return true;
 }
 
-// Session API for the memory approval card: GET /approvals/{id}, then the decision and POST /memory/remember.
-const approvalClient = { get: (path) => api(path), post };
+// Session API for the propose-mode memory card: POST /memory/proposals/{id}/accept or /reject (ADR-207).
+const approvalClient = { post };
 
 /**
- * Xem và lưu / Bỏ qua on a memory approval card (ADR-203 §16). The request id, fact and content live only in this page;
+ * Lưu / Bỏ qua on a propose-mode memory card (ADR-207 §8). The proposal id and fact live only in this page;
  * the stored message keeps just the final outcome (store.js storableMessage), so a reload never replays it.
  */
 async function decideMemoryApproval(id, callId, choice) {
@@ -666,7 +702,7 @@ async function decideMemoryApproval(id, callId, choice) {
   const approval = step?.approval;
   const view = memoryApprovalView(step);
   if (!approval || !view?.buttons || view.busy) return;
-  const card = { request_id: approval.request_id, text: approval.text, content: approval.content };
+  const card = { request_id: approval.request_id, text: approval.text };
   // Reopening the conversation loads a new node map from the device, so "still shown" means
   // the same conversation is open, not the same map.
   const conversationId = active.conversation.id;
@@ -689,7 +725,8 @@ async function decideMemoryApproval(id, callId, choice) {
   try {
     const outcome = choice === "save" ? await saveMemoryApproval(approvalClient, card) : await skipMemoryApproval(approvalClient, card);
     step.approval = { ...card, status: outcome };
-    if (shown()) announce(outcome === "saved" ? "Đã lưu vào memory." : "Đã bỏ qua, không lưu vào memory.");
+    if (shown()) announce(outcome === "saved" ? "Đã lưu vào bộ nhớ." : "Đã bỏ qua, không lưu vào bộ nhớ.");
+    refreshMemoryViews();
   } catch (error) {
     if (error?.code === "session_required") {
       step.approval = { ...card, status: "pending" };
@@ -733,6 +770,128 @@ function applyOutcomes(conversationId, nodes) {
     const step = nodes.get(id)?.agentSteps?.find?.((item) => item?.call_id === callId && item.tool === "memory.remember");
     if (step) step.approval = { ...outcome };
   }
+}
+
+/** Tell a screen reader what an `event: memory` frame or feed event changed. */
+function announceMemory(event) {
+  if (event.type === "saved") announce(`Đã cập nhật bộ nhớ: ${event.ops.map((op) => op.text).join("; ")}`);
+  else if (event.type === "proposed") announce(`Aevra muốn ghi nhớ: ${event.ops.map((op) => op.text).join("; ")}. Cần bạn xác nhận.`);
+}
+
+/** Follow a completed turn on the change feed until its extraction finishes (bounded polls). */
+function followTurn(conversationId, turnId) {
+  state.followed.set(turnId, conversationId);
+  while (state.followed.size > 32) state.followed.delete(state.followed.keys().next().value);
+  feed.follow(turnId);
+}
+
+/** The in-memory copies of one message: the open view and a view still streaming in that conversation. */
+function liveCopies(conversationId, messageId) {
+  const views = [state.active, state.streams.get(conversationId)?.active].filter((view) => view?.conversation.id === conversationId);
+  return [...new Set(views.map((view) => view.nodes.get(messageId)).filter(Boolean))];
+}
+
+/**
+ * Change one message's memory record (chip and proposal state) in every live copy, or in the device copy
+ * when the conversation is not open (only when `load` is set), then persist it. A message still streaming
+ * is saved when its stream ends.
+ */
+async function updateMemoryRecord(conversationId, messageId, change, { load = false } = {}) {
+  if (!conversationId || state.deleted.has(conversationId)) return false;
+  let copies = liveCopies(conversationId, messageId);
+  if (!copies.length && load) {
+    const stored = await loadConversation(conversationId).catch(() => null);
+    copies = liveCopies(conversationId, messageId);
+    if (!copies.length) {
+      const message = stored?.messages.find((item) => item.id === messageId);
+      if (message) copies = [message];
+    }
+  }
+  if (!copies.length || state.deleted.has(conversationId)) return false;
+  for (const copy of copies) copy.memory = change(copy.memory);
+  if (state.streams.get(conversationId)?.messageId !== messageId) {
+    await saveMessages([copies[0]]).catch(() => toast("Không lưu được trạng thái bộ nhớ trên thiết bị này.", "error"));
+  }
+  if (state.active?.conversation.id === conversationId && !state.panel && !state.sessionLost) renderChat();
+  return true;
+}
+
+/** One change-feed event: attach it to its answer (the chip or card) and refresh an open Memory panel. */
+async function applyFeedEvent(event) {
+  refreshMemoryViews();
+  if (!event.turn_id) return;
+  const followed = state.followed.get(event.turn_id);
+  const conversationId = followed || event.conversation_id;
+  if (event.type === "extraction") state.followed.delete(event.turn_id);
+  const changed = await updateMemoryRecord(conversationId, event.turn_id, (record) => applyMemoryEvent(record, event), { load: Boolean(followed) });
+  if (changed && state.active?.conversation.id === conversationId) announceMemory(event);
+}
+
+/** Hoàn tác on a "Đã cập nhật bộ nhớ" chip: POST /memory/changes/{id}/undo. */
+async function undoMemory(messageId, changeId) {
+  const conversationId = activeId();
+  if (!conversationId) return;
+  await updateMemoryRecord(conversationId, messageId, (record) => setItemStatus(record, changeId, "busy"));
+  try {
+    await memoryApi.undo(changeId);
+    await updateMemoryRecord(conversationId, messageId, (record) => setItemStatus(record, changeId, "undone"));
+    announce("Đã hoàn tác cập nhật bộ nhớ.");
+    refreshMemoryViews();
+  } catch (error) {
+    const lost = error?.code === "session_required";
+    await updateMemoryRecord(conversationId, messageId, (record) => setItemStatus(record, changeId, lost ? "saved" : "error", lost ? null : error?.code || "request_failed"));
+    if (!lost) announce(memoryApprovalErrorText(error, describe));
+  }
+}
+
+/** Lưu / Bỏ qua on an "Aevra muốn ghi nhớ" card: accept or reject the proposal. */
+async function decideMemoryProposal(messageId, proposalId, choice) {
+  const conversationId = activeId();
+  if (!conversationId) return;
+  await updateMemoryRecord(conversationId, messageId, (record) => setItemStatus(record, proposalId, "busy"));
+  try {
+    if (choice === "accept") await memoryApi.accept(proposalId);
+    else await memoryApi.reject(proposalId);
+    const outcome = choice === "accept" ? "accepted" : "rejected";
+    await updateMemoryRecord(conversationId, messageId, (record) => setItemStatus(record, proposalId, outcome));
+    announce(outcome === "accepted" ? "Đã lưu vào bộ nhớ." : "Đã bỏ qua, không lưu vào bộ nhớ.");
+    refreshMemoryViews();
+  } catch (error) {
+    const lost = error?.code === "session_required";
+    // A rejected proposal that is already gone needs nothing more.
+    const gone = choice === "reject" && error?.code === "memory_proposal_not_found";
+    await updateMemoryRecord(conversationId, messageId, (record) => setItemStatus(record, proposalId, gone ? "rejected" : lost ? "pending" : "error", gone || lost ? null : error?.code || "request_failed"));
+    if (!lost && !gone) announce(memoryApprovalErrorText(error, describe));
+  }
+}
+
+/** A default workspace the server no longer knows is dropped for this page's session. */
+function forgetWorkspace(id) {
+  if (!isUuid(id) || workspaceGate.refused(id)) return;
+  workspaceGate.mark(id, false);
+  toast(WORKSPACE_GONE, "error", 8000);
+}
+
+/** Check the default workspace once (GET /instructions?workspace_id=) before chat sends it. */
+async function checkWorkspace() {
+  const id = settings.workspace;
+  if (!isUuid(id) || workspaceGate.known(id) || session.signedOut || state.sessionLost) return;
+  try {
+    await memoryApi.instructions(id);
+    workspaceGate.mark(id, true);
+  } catch (error) {
+    if (WORKSPACE_REFUSALS.has(error?.code)) forgetWorkspace(id);
+  }
+}
+
+/** Move the old default system message into AEVRA.md once (ADR-207 §8); failures retry at the next boot. */
+async function migrateInstructions() {
+  if (session.signedOut || state.sessionLost) return;
+  const outcome = await runMigration(memoryApi, settings);
+  if (!outcome) return;
+  updateSettings({ instructionsMigration: outcome.state });
+  if (outcome.moved) toast(`${MIGRATED_TOAST}.`, "info", 6000);
+  else if (outcome.state !== "done") toast("System message mặc định cũ chưa chuyển được sang Hướng dẫn tùy chỉnh; xem Cài đặt › Hướng dẫn tùy chỉnh.", "info", 8000);
 }
 
 /** Replace an answer's text locally; returns false when the edit is refused. */
@@ -843,6 +1002,7 @@ async function openConversation(id) {
 
 function showSessionRequired(message) {
   state.sessionLost = true;
+  feed.stop();
   previewPanel.close({ restoreFocus: false });
   voice.shutdown("session_lost");
   stopPanels();
@@ -876,6 +1036,8 @@ async function reconnect() {
   composer.refreshModels();
   await route(true, { resume: true });
   title.focus();
+  migrateInstructions();
+  checkWorkspace();
 }
 
 async function logout() {
@@ -1078,6 +1240,7 @@ function applyStatus(status) {
   composer.setAttachmentCapabilities(status?.attachments || null);
   composer.setToolCapabilities(status?.chat_tools || null);
   voice.setCapabilities(status?.voice || null);
+  state.memoryStatus = status?.memory && typeof status.memory === "object" ? status.memory : null;
   // Learn whether a voice group is already resident (for example after a reload); this never loads a model.
   if (voice.available) voice.refresh();
 }
@@ -1090,7 +1253,12 @@ session.onConnected = () => {
   webConnected();
   if (!attachmentsKnown) loadAttachmentCapabilities();
 };
+let lastWorkspace = settings.workspace;
 onSettings(() => {
+  if (settings.workspace !== lastWorkspace) {
+    lastWorkspace = settings.workspace;
+    checkWorkspace();
+  }
   voice.setEnabled(settings.voiceEnabled);
   sidebar.apply();
   if (state.panel) refreshSettingsViews(state.panel, panelHost);
@@ -1111,5 +1279,8 @@ async function checkStatus() {
 setStatus("Đang kết nối…", "warn");
 await refreshConversations();
 await route(true);
-checkStatus();
+checkStatus().then(() => {
+  migrateInstructions();
+  checkWorkspace();
+});
 resumeSwitch();

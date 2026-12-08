@@ -11,7 +11,6 @@ from src.application.services.agent_loop import (
     CALC_AFTER,
     CREATE_AFTER,
     FOLLOW_UPS,
-    AgentError,
     AgentLoop,
     build_action_schema,
     next_catalog,
@@ -36,7 +35,9 @@ from tests.test_agent_create_tools import (
     call,
     full_registry,
 )
-from tests.test_agent_turn_context import Memory, chat_body, record_actions
+from src.application.services.harness_memory import HarnessMemoryStore
+from src.application.services.memory_policy import MemoryTurn
+from tests.test_agent_turn_context import chat_body, record_actions
 from tests.test_product_harness import PREFIX, bearer
 
 SKILL = SimpleNamespace(manifest=SimpleNamespace(identifier="sheet-helper"))
@@ -67,19 +68,6 @@ class AppRetrieval(Retrieval):
 
     async def shutdown(self):
         return None
-
-
-class RecordingMemory:
-    """Owner memory stub that records any write attempt."""
-
-    def __init__(self):
-        self.writes = []
-
-    def load(self, owner):
-        return ""
-
-    def remember(self, *args, **kwargs):
-        self.writes.append((args, kwargs))
 
 
 # --- the step-0 catalog ------------------------------------------------------------------------
@@ -273,44 +261,57 @@ async def test_mcp_tools_filling_the_cap_keep_their_places_with_extras():
     assert extra == plain + list(EXTRA_ITEMS)
 
 
-# --- memory.remember keeps its approval semantics ----------------------------------------------
+# --- memory.remember keeps its catalog entry and saves with host effect M (ADR-207) --------
 
 
 @pytest.mark.asyncio
-async def test_a_memory_call_still_stops_with_approval_required_and_writes_nothing():
-    memory = RecordingMemory()
+async def test_a_memory_call_saves_at_once_with_host_effect_m(tmp_path):
+    memory = HarnessMemoryStore(tmp_path)
+    owner = uuid4()
     registry = ToolRegistry(
         ReadyTools(),
-        uuid4(),
+        owner,
         retrieval=Retrieval(),
         store=SimpleNamespace(),
         memory=memory,
         memory_requested=True,
+        memory_turn=MemoryTurn(
+            owner,
+            None,
+            None,
+            user_texts=("Hãy nhớ giúp mình là mình thích trà xanh.",),
+        ),
     )
+    spec = registry.get("memory.remember")
+    assert (spec.effect, spec.host_effect) == ("W", "M")
+    assert registry.catalog()[-1]["effect"] == "W"
 
     class Scripted:
-        async def action(self, messages, **options):
-            return {
-                "action": {
-                    "call": {
-                        "tool": "memory.remember",
-                        "args": {"text": "Mình thích trà xanh.", "approved": False},
+        def __init__(self):
+            self.queue = [
+                {
+                    "action": {
+                        "call": {
+                            "tool": "memory.remember",
+                            "args": {"text": "Mình thích trà xanh.", "approved": False},
+                        }
                     }
-                }
-            }
+                },
+                {"action": {"answer": {"text": "Đã lưu."}}},
+            ]
 
-    with pytest.raises(AgentError) as raised:
-        await AgentLoop(Scripted(), registry).run(
-            [{"role": "user", "content": "Hãy nhớ giúp mình là mình thích trà xanh."}]
-        )
-    assert (raised.value.code, raised.value.status) == ("approval_required", 409)
-    assert memory.writes == []
-    # The registry handler itself still refuses a write without approval.
-    with pytest.raises(RuntimeError, match="approval_required"):
-        await registry.execute(
-            "memory.remember", {"text": "Mình thích trà.", "approved": False}
-        )
-    assert memory.writes == []
+        async def action(self, messages, **options):
+            return self.queue.pop(0)
+
+    result = await AgentLoop(Scripted(), registry).run(
+        [{"role": "user", "content": "Hãy nhớ giúp mình là mình thích trà xanh."}]
+    )
+    assert [(step["tool"], step["state"]) for step in result.steps] == [
+        ("memory.remember", "completed")
+    ]
+    (entry,) = memory.view(owner).entries
+    assert (entry["text"], entry["origin"]) == ("Mình thích trà xanh.", "explicit")
+    assert result.observations[0].memory["type"] == "saved"
 
 
 # --- the route passes the user's own memory intent ---------------------------------------------
@@ -354,23 +355,22 @@ def test_chat_offers_memory_remember_only_for_the_users_own_memory_intent(
     auth_settings, tmp_path, monkeypatch, text, offered
 ):
     client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
-    seen = record_actions(inference, [answer("Được.")])
+    seen = record_actions(inference, [answer("Được."), answer("Đã lưu.")])
     with client:
-        client.app.state.memory_store = Memory("")
         # Production has retrieval, so the read catalog is the measured eight.
         client.app.state.retrieval_service = AppRetrieval()
         response = client.post(
             PREFIX + "/chat", headers=bearer(auth_settings), json=chat_body(text)
         )
+    assert response.status_code == 200, response.text
     if offered:
-        # The model answered, so the host proposes memory.remember itself (ADR-203 §16);
-        # this client has no approval store, so the stop is a finite approval_unavailable.
-        assert response.status_code == 503, response.text
-        (step,) = response.json()["detail"]["agent_steps"]
-        assert step["tool"] == "memory.remember"
-    else:
-        assert response.status_code == 200, response.text
-    (options,) = seen
+        # The model answered, so the host calls memory.remember itself (ADR-203 §16); it
+        # saves at once with Undo (ADR-207 §7.3).
+        (step,) = response.json()["agent_steps"]
+        assert (step["tool"], step["state"]) == ("memory.remember", "completed")
+        (event,) = response.json()["memory_events"]
+        assert event["type"] == "saved" and event["undoable"] is True
+    options = seen[0]
     reads = [name for name in options["catalog"] if name not in CREATE_TOOLS]
     if offered:
         assert reads == READ_TOOLS + ["memory.remember"]
@@ -397,37 +397,38 @@ def test_chat_memory_intent_without_a_memory_store_offers_nothing(
     assert options["catalog"] == READ_TOOLS
 
 
-def test_chat_memory_call_without_approvals_ends_with_a_finite_code(
+def test_chat_memory_call_saves_at_once_and_reports_the_change(
     auth_settings, tmp_path, monkeypatch
 ):
-    """No approval store: no request can be created, so the step ends approval_unavailable."""
+    """No approval store is involved: the call saves and /chat reports the change (ADR-207)."""
     client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
     record_actions(
         inference,
-        [call("memory.remember", {"text": "Mình thích trà xanh.", "approved": False})],
+        [
+            call(
+                "memory.remember", {"text": "Mình thích trà xanh.", "approved": False}
+            ),
+            answer("Đã lưu."),
+        ],
     )
-    memory = RecordingMemory()
     with client:
-        client.app.state.memory_store = memory
         client.app.state.retrieval_service = AppRetrieval()
         response = client.post(
             PREFIX + "/chat",
             headers=bearer(auth_settings),
             json=chat_body("Hãy nhớ giúp mình là mình thích trà xanh."),
         )
-    assert response.status_code == 503, response.text
-    assert response.json()["detail"] == {
-        "code": "approval_unavailable",
-        "agent_steps": [
-            {
-                "index": 0,
-                "tool": "memory.remember",
-                "state": "rejected",
-                "code": "approval_unavailable",
-            }
-        ],
-    }
-    assert memory.writes == []
+        view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    (step,) = reply["agent_steps"]
+    assert (step["tool"], step["state"]) == ("memory.remember", "completed")
+    (event,) = reply["memory_events"]
+    assert event["type"] == "saved" and event["origin"] == "explicit"
+    assert event["ops"][0]["text"] == "Mình thích trà xanh."
+    (entry,) = view["entries"]
+    assert entry["text"] == "Mình thích trà xanh." and entry["origin"] == "explicit"
+    assert view["proposals"] == []
 
 
 # --- calc after a completed read ---------------------------------------------------------------

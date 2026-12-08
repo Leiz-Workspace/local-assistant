@@ -2,6 +2,7 @@
 import { DEFAULT_PRESET } from "./preferences.js";
 import { keptFileId } from "./limits.js";
 import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
+import { storableMemory } from "./memory.js";
 import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
 
 const DB_NAME = "aevra";
@@ -217,6 +218,7 @@ function validMessage(message, convId) {
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
     && (message.duplicates === undefined || (Number.isInteger(message.duplicates) && message.duplicates >= 0 && message.duplicates <= 4))
     && (message.undecided === undefined || typeof message.undecided === "boolean")
+    && (message.memory === undefined || message.memory === null || (typeof message.memory === "object" && !Array.isArray(message.memory)))
     && numbers(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"])
     && numbers(message.timing, ["totalMs", "firstTokenMs", "generationMs"])
     && numbers(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]);
@@ -300,6 +302,8 @@ export async function importConversations(data) {
       ...(message.role === "assistant" && message.artifacts?.length ? { artifacts: message.artifacts.map(normalizeArtifact).filter(Boolean) } : {}),
       // Agent steps keep only their closed fields; a step still running in the file becomes cancelled.
       ...(message.role === "assistant" && message.agentSteps?.length ? { agentSteps: message.agentSteps.map(normalizeStoredStep).filter(Boolean) } : {}),
+      // The memory chip and proposal card state is re-validated and bounded; anything malformed is dropped.
+      ...(message.role === "assistant" && storableMemory(message.memory) ? { memory: storableMemory(message.memory) } : {}),
       ...(message.usage ? { usage: pick(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"]) } : {}),
       ...(message.timing ? { timing: pick(message.timing, ["totalMs", "firstTokenMs", "generationMs"]) } : {}),
       ...(message.context ? { context: pick(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]) } : {}),

@@ -1,0 +1,703 @@
+"""Post-turn memory jobs: extraction, debounced summary and the change feed (ADR-207 §7.2).
+
+One worker task runs every job in the background of the single CORE slot: it waits until
+the slot is idle, enters ``admission.background()``, and is cancelled by any foreground
+request (a new chat message, a stream, OCR, a run). A preempted extraction is retried once.
+Nothing here ever delays an answer, and audit lines carry ids, counts and codes only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import deque
+from dataclasses import dataclass
+from uuid import UUID, uuid4
+
+from apps.harness.inference import IncompleteCompletion
+from apps.harness.service import AdmissionBusy, AdmissionPreempted, HarnessError
+from src.application.services.harness_memory import MAX_ENTRIES, MAX_ENTRIES_BYTES
+from src.application.services.memory_extractor import (
+    MAX_OUTPUT_TOKENS as EXTRACT_TOKENS,
+    ExtractionFailure,
+    aliases_for,
+    build_extract_messages,
+    build_extract_schema,
+    editable_aliases,
+    event_ops,
+    is_duplicate,
+    parse_extract_output,
+    plan_operations,
+    same_turn_duplicate,
+    select_entries,
+    worth_extracting,
+)
+from src.application.services.memory_policy import MemoryError
+from src.application.services.memory_summary import (
+    MAX_OUTPUT_TOKENS as SUMMARY_TOKENS,
+    MIN_ENTRIES,
+    SUMMARY_SCHEMA,
+    SummaryFailure,
+    build_summary_messages,
+    parse_summary,
+    summary_entries,
+)
+
+LOGGER = logging.getLogger(__name__)
+QUEUE_SIZE = 4
+FEED_SIZE = 128
+MAX_WAITERS = 4
+EXPLICIT_SUMMARY_INTERVAL = 10.0
+
+
+def _id(value):
+    return str(value) if isinstance(value, (UUID, str)) and value else None
+
+
+def same_turn_proposals(turn, view) -> list[dict]:
+    """The pending proposals of this turn (memory.remember or the propose-mode stop)."""
+    turn_id = _id(turn.turn_id)
+    if turn_id is None:
+        return []
+    return [
+        proposal for proposal in view.proposals if proposal.get("turn_id") == turn_id
+    ]
+
+
+def _proposal_texts(proposals) -> list[str]:
+    return [
+        op["text"]
+        for proposal in proposals
+        for op in proposal.get("ops") or ()
+        if isinstance(op.get("text"), str)
+    ]
+
+
+def same_turn_texts(turn, view, *, include_pending=True) -> list[str]:
+    """What memory.remember already saved or proposed in this turn (agent texts and store).
+
+    Without ``include_pending`` the texts of this turn's pending proposals are left out: in
+    an untainted turn the extractor's grounded save wins over such a card, and the card is
+    resolved afterwards (``MemoryJobs._resolve_duplicates``).
+    """
+    texts = [text for text in getattr(turn, "agent_texts", ()) if isinstance(text, str)]
+    proposed = _proposal_texts(same_turn_proposals(turn, view))
+    if not include_pending:
+        texts = [text for text in texts if text not in proposed]
+    turn_id = _id(turn.turn_id)
+    if turn_id is None:
+        return texts
+    for entry in view.entries:
+        source = entry.get("source") or {}
+        if source.get("turn_id") == turn_id:
+            texts.append(entry["text"])
+    if include_pending:
+        texts.extend(proposed)
+    return texts
+
+
+@dataclass
+class _Job:
+    turn: object
+    retried: bool = False
+
+
+class _Feed:
+    """One owner's ring of recent memory events and its long-poll wakeup."""
+
+    def __init__(self):
+        self.events = deque(maxlen=FEED_SIZE)
+        self.seq = 0
+        self.waiters = 0
+        self.wake = asyncio.Event()
+
+    def notify(self):
+        self.wake.set()
+        self.wake = asyncio.Event()
+
+
+class _Summary:
+    """One owner's summary schedule: state, due time and the last CORE call (loop time)."""
+
+    def __init__(self):
+        self.state = "idle"
+        self.due = None
+        self.last = None
+        self.explicit = False
+
+
+class MemoryJobs:
+    """Frozen interface used by routes and main (ADR-207 §7.2)."""
+
+    def __init__(
+        self,
+        service,
+        store,
+        *,
+        quiet_seconds=1.0,
+        call_seconds=20.0,
+        summary_delay=30.0,
+        summary_min_interval=120.0,
+    ):
+        self.service, self.store = service, store
+        self.quiet_seconds, self.call_seconds = quiet_seconds, call_seconds
+        self.summary_delay = summary_delay
+        self.summary_min_interval = summary_min_interval
+        self.explicit_interval = min(EXPLICIT_SUMMARY_INTERVAL, summary_min_interval)
+        self.epoch = str(uuid4())
+        self.closed = False
+        self._jobs: dict = {}
+        self._summaries: dict = {}
+        self._feeds: dict = {}
+        self._loop = None
+        self._worker = None
+        self._wake = None
+
+    # --- scheduling ------------------------------------------------------------------------
+
+    def _ensure_worker(self) -> bool:
+        """Start the worker on the running loop; False when called off the loop."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        if self._loop is None:
+            self._loop = loop
+        if loop is not self._loop:
+            return False
+        if self._wake is None:
+            self._wake = asyncio.Event()
+        if self._worker is None or self._worker.done():
+            self._worker = loop.create_task(self._run(), name="memory-jobs")
+        self._wake.set()
+        return True
+
+    def _skipped(self, turn, state, code):
+        """The terminal extraction event of a turn the jobs will not run (stops client polls)."""
+        if turn.turn_id is not None:
+            self.publish(
+                turn.owner,
+                {
+                    "type": "extraction",
+                    "conversation_id": _id(turn.conversation_id),
+                    "turn_id": _id(turn.turn_id),
+                    "ops": [],
+                    "state": state,
+                    "code": code,
+                },
+            )
+
+    def turn_completed(self, turn) -> None:
+        """Enqueue one completed turn for extraction without blocking."""
+        if self.closed:
+            return
+        try:
+            settings = self.store.view(turn.owner).settings
+        except MemoryError as error:
+            LOGGER.warning(
+                "memory_extraction_skipped owner_id=%s code=%s", turn.owner, error.code
+            )
+            return
+        if not settings.get("auto_save") and not turn.explicit:
+            self._skipped(turn, "disabled", "auto_save_off")
+            return
+        if not worth_extracting(turn.user_text, turn.explicit):
+            self._skipped(turn, "skipped", "gate")
+            return
+        if not self._ensure_worker():
+            LOGGER.warning(
+                "memory_extraction_skipped owner_id=%s code=no_loop", turn.owner
+            )
+            return
+        queue = self._jobs.setdefault(turn.owner, deque())
+        queue.append(_Job(turn))
+        while len(queue) > QUEUE_SIZE:
+            dropped = queue.popleft()
+            LOGGER.warning("memory_extraction_dropped owner_id=%s", turn.owner)
+            self._skipped(dropped.turn, "cancelled", "queue_full")
+        LOGGER.info(
+            "memory_extraction_queued owner_id=%s queued=%d tainted=%s explicit=%s",
+            turn.owner,
+            len(queue),
+            turn.tainted,
+            turn.explicit,
+        )
+
+    def _summaries_enabled(self) -> bool:
+        """Summaries, like the extractor, use only the core stack's CORE slot."""
+        return getattr(self.service, "profile", None) == "core"
+
+    def entries_changed(self, owner, revision) -> None:
+        """Store on_change callback: debounce a summary regeneration."""
+        if self.closed or not self._summaries_enabled():
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            # A store write off the loop (a worker thread): hand the change to the loop.
+            if self._loop is not None and not self._loop.is_closed():
+                self._loop.call_soon_threadsafe(self.entries_changed, owner, revision)
+            return
+        if not self._ensure_worker():
+            return
+        state = self._summaries.setdefault(owner, _Summary())
+        now = self._loop.time()
+        due = now + self.summary_delay
+        if state.last is not None:
+            due = max(due, state.last + self.summary_min_interval)
+        if not state.explicit:
+            state.due = due
+        state.state = "queued"
+        self._wake.set()
+
+    def request_summary(self, owner) -> None:
+        """Queue an explicit summary regeneration (at most once per explicit interval)."""
+        if self.closed or not self._summaries_enabled() or not self._ensure_worker():
+            return
+        state = self._summaries.setdefault(owner, _Summary())
+        now = self._loop.time()
+        due = (
+            now if state.last is None else max(now, state.last + self.explicit_interval)
+        )
+        state.due = due if state.due is None else min(state.due, due)
+        state.explicit, state.state = True, "queued"
+        self._wake.set()
+
+    def summary_state(self, owner) -> str:
+        state = self._summaries.get(owner)
+        return state.state if state is not None else "idle"
+
+    def _pick(self):
+        """The next job: queued extractions first (owners in turn), then due summaries."""
+        for owner in list(self._jobs):
+            queue = self._jobs.pop(owner)
+            if queue:
+                job = queue.popleft()
+                if queue:
+                    self._jobs[owner] = queue
+                return "extract", owner, job
+        now = self._loop.time()
+        due = [
+            (state.due, owner)
+            for owner, state in self._summaries.items()
+            if state.due is not None
+        ]
+        if not due:
+            return None, None, None
+        moment, owner = min(due, key=lambda item: item[0])
+        if moment <= now:
+            return "summary", owner, None
+        return None, None, moment - now
+
+    async def _run(self):
+        while not self.closed:
+            kind, owner, job = self._pick()
+            if kind is None:
+                self._wake.clear()
+                try:
+                    async with asyncio.timeout(job):
+                        await self._wake.wait()
+                except TimeoutError:
+                    pass
+                continue
+            try:
+                if kind == "extract":
+                    await self._extract_job(owner, job)
+                else:
+                    await self._summary_job(owner)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Never let one job end the worker.
+                LOGGER.exception("memory_job_failed owner_id=%s kind=%s", owner, kind)
+
+    async def _background(self, call):
+        """Run ``call()`` in the background of the CORE slot under the call bound."""
+        admission = self.service.admission
+        while True:
+            await admission.wait_idle()
+            try:
+                async with admission.background():
+                    async with asyncio.timeout(self.call_seconds):
+                        return await call()
+            except AdmissionBusy:
+                continue
+
+    # --- extraction ------------------------------------------------------------------------
+
+    def _extraction_event(self, turn, state, code=None):
+        self.publish(
+            turn.owner,
+            {
+                "type": "extraction",
+                "conversation_id": _id(turn.conversation_id),
+                "turn_id": _id(turn.turn_id),
+                "ops": [],
+                "state": state,
+                "code": code,
+            },
+        )
+
+    async def _extract_job(self, owner, job):
+        turn = job.turn
+        await asyncio.sleep(self.quiet_seconds)
+        started = self._loop.time()
+        try:
+            state, code, counts = await self._background(lambda: self._extract(turn))
+        except AdmissionPreempted:
+            if not job.retried:
+                job.retried = True
+                queue = self._jobs.setdefault(owner, deque())
+                if len(queue) < QUEUE_SIZE:
+                    queue.appendleft(job)
+                    LOGGER.info("memory_extraction_requeued owner_id=%s", owner)
+                    return
+            LOGGER.info("memory_extraction_failed owner_id=%s code=preempted", owner)
+            self._extraction_event(turn, "cancelled", "preempted")
+            return
+        except TimeoutError:
+            state, code, counts = "failed", "timeout", None
+        except IncompleteCompletion:
+            state, code, counts = "failed", "incomplete", None
+        except ExtractionFailure as error:
+            state, code, counts = "failed", error.code, None
+        except MemoryError as error:
+            state, code, counts = "failed", error.code, None
+        except HarnessError as error:
+            state, code, counts = "failed", error.code, None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            state, code, counts = "failed", "extraction_failed", None
+        elapsed = int((self._loop.time() - started) * 1000)
+        if state == "failed":
+            LOGGER.warning(
+                "memory_extraction_failed owner_id=%s code=%s ms=%d",
+                owner,
+                code,
+                elapsed,
+            )
+        else:
+            added, updated, deleted, proposed, dropped = counts
+            LOGGER.info(
+                "memory_extraction_done owner_id=%s added=%d updated=%d deleted=%d "
+                "proposed=%d dropped=%d ms=%d",
+                owner,
+                added,
+                updated,
+                deleted,
+                proposed,
+                dropped,
+                elapsed,
+            )
+        self._extraction_event(turn, state, code)
+
+    async def _extract(self, turn):
+        """One extractor call; returns (state, code, (added, updated, deleted, proposed, dropped))."""
+        owner = turn.owner
+        view = self.store.view(owner)
+        if not view.settings.get("auto_save") and not turn.explicit:
+            return "disabled", "auto_save_off", (0, 0, 0, 0, 0)
+        inference = getattr(self.service, "inference", None)
+        if inference is None or not hasattr(inference, "plan"):
+            raise ExtractionFailure("extractor_unavailable")
+        aliases = aliases_for(select_entries(view.entries, turn.user_text))
+        editable = editable_aliases(aliases)
+        raw, _ = await inference.plan(
+            build_extract_messages(aliases, turn.previous_user_text, turn.user_text),
+            schema=build_extract_schema(editable),
+            max_output_tokens=EXTRACT_TOKENS,
+        )
+        parsed = parse_extract_output(raw, editable)
+        # Read again: the owner may have edited or removed entries during the call.
+        fresh = self.store.view(owner)
+        # In an untainted turn a card of this same turn never blocks the grounded save; the
+        # card is resolved after it instead (one turn, one item for one fact).
+        own = {proposal["id"] for proposal in same_turn_proposals(turn, fresh)}
+        proposals = (
+            fresh.proposals
+            if turn.tainted
+            else [proposal for proposal in fresh.proposals if proposal["id"] not in own]
+        )
+        ops, drops = plan_operations(
+            parsed,
+            aliases,
+            fresh.entries,
+            proposals,
+            (turn.user_text, turn.previous_user_text),
+            same_turn=same_turn_texts(turn, fresh, include_pending=turn.tainted),
+        )
+        if not ops:
+            return "none", drops[-1] if drops else None, (0, 0, 0, 0, len(drops))
+        origin = "explicit" if turn.explicit else "auto"
+        source = {"conversation_id": turn.conversation_id, "turn_id": turn.turn_id}
+        base = {
+            "conversation_id": _id(turn.conversation_id),
+            "turn_id": _id(turn.turn_id),
+            "origin": origin,
+        }
+        if turn.tainted:
+            proposal = self.store.propose(
+                owner, ops, origin=origin, reason="external_content", source=source
+            )
+            self.publish(
+                owner,
+                {
+                    **base,
+                    "type": "proposed",
+                    "proposal_id": proposal["id"],
+                    "reason": "external_content",
+                    "ops": event_ops(proposal["ops"], fresh.entries),
+                },
+            )
+            return "proposed", None, (0, 0, 0, len(proposal["ops"]), len(drops))
+        change = self.store.apply(owner, ops, origin=origin, source=source)
+        if change is None:
+            full = (
+                len(fresh.entries) >= MAX_ENTRIES
+                or fresh.usage.get("bytes", 0) >= MAX_ENTRIES_BYTES
+            )
+            code = "memory_capacity" if full else "store_refused"
+            return "none", code, (0, 0, 0, 0, len(drops) + len(ops))
+        self.publish(
+            owner,
+            {
+                **base,
+                "type": "saved",
+                "change_id": change["id"],
+                "ops": event_ops(change["ops"]),
+                "undoable": True,
+            },
+        )
+        self._resolve_duplicates(turn, base, change)
+        count = {"add": 0, "update": 0, "delete": 0}
+        for op in change["ops"]:
+            count[op["op"]] = count.get(op["op"], 0) + 1
+        dropped = len(drops) + len(ops) - len(change["ops"])
+        return (
+            "saved",
+            None,
+            (count["add"], count["update"], count["delete"], 0, dropped),
+        )
+
+    def _resolve_duplicates(self, turn, base, change):
+        """Reject this turn's pending cards that only repeat what the extractor just saved.
+
+        Untainted turns only (the caller saves, never proposes). A card is resolved when
+        every op adds a text that is a same-turn paraphrase, in either language, of a saved
+        text or an existing entry; the page shows it as already in memory.
+        """
+        try:
+            view = self.store.view(turn.owner)
+        except MemoryError:
+            return
+        saved = [
+            op["after"]["text"]
+            for op in change["ops"]
+            if isinstance(op.get("after"), dict)
+            and isinstance(op["after"].get("text"), str)
+        ]
+        if not saved:
+            return
+        entries = [entry["text"] for entry in view.entries]
+        for proposal in same_turn_proposals(turn, view):
+            ops = proposal.get("ops") or ()
+            if not ops or not all(
+                op.get("op") == "add"
+                and isinstance(op.get("text"), str)
+                and (
+                    same_turn_duplicate(op["text"], saved)
+                    or is_duplicate(op["text"], entries)
+                )
+                for op in ops
+            ):
+                continue
+            try:
+                self.store.reject(turn.owner, proposal["id"])
+            except MemoryError as error:
+                LOGGER.warning(
+                    "memory_duplicate_resolve_failed owner_id=%s code=%s",
+                    turn.owner,
+                    error.code,
+                )
+                continue
+            LOGGER.info(
+                "memory_duplicate_proposal_resolved owner_id=%s proposal_id=%s",
+                turn.owner,
+                proposal["id"],
+            )
+            self.publish(
+                turn.owner,
+                {
+                    **base,
+                    "type": "rejected",
+                    "proposal_id": proposal["id"],
+                    "origin": proposal.get("origin") or base["origin"],
+                    "code": "duplicate_saved",
+                    "ops": event_ops(ops, view.entries),
+                },
+            )
+
+    # --- summary ---------------------------------------------------------------------------
+
+    async def _summary_job(self, owner):
+        state = self._summaries[owner]
+        if self._jobs.get(owner):
+            # An extraction is queued: it may change the entries, so wait for it.
+            state.due = self._loop.time() + self.quiet_seconds
+            return
+        explicit, state.explicit, state.due = state.explicit, False, None
+        try:
+            view = self.store.view(owner)
+        except MemoryError as error:
+            state.state = "failed"
+            LOGGER.warning(
+                "memory_summary_failed owner_id=%s code=%s", owner, error.code
+            )
+            return
+        if len(summary_entries(view.entries)) < MIN_ENTRIES:
+            # Too few entries for a summary: clear it without a CORE call.
+            if view.summary.get("text"):
+                self.store.set_summary(
+                    owner, "", built_from_revision=view.entries_revision
+                )
+            self._settle(state, "idle")
+            return
+        if not view.stale and not explicit:
+            self._settle(state, "idle")
+            return
+        inference = getattr(self.service, "inference", None)
+        if inference is None or not hasattr(inference, "plan"):
+            self._settle(state, "failed")
+            return
+        started = self._loop.time()
+
+        async def call():
+            # Running only once the slot is held; while it waits for idle it stays queued.
+            state.state = "running"
+            state.last = self._loop.time()
+            raw, _ = await inference.plan(
+                build_summary_messages(view.entries),
+                schema=SUMMARY_SCHEMA,
+                max_output_tokens=SUMMARY_TOKENS,
+            )
+            return raw
+
+        try:
+            raw = await self._background(call)
+            text = parse_summary(raw)
+            self.store.set_summary(
+                owner, text, built_from_revision=view.entries_revision
+            )
+        except AdmissionPreempted:
+            # Back in the queue; a later idle moment runs it again.
+            state.state, state.explicit = "queued", explicit
+            state.due = self._loop.time() + self.quiet_seconds
+            LOGGER.info("memory_summary_requeued owner_id=%s", owner)
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            code = getattr(error, "code", None)
+            if isinstance(error, TimeoutError):
+                code = "timeout"
+            elif isinstance(error, IncompleteCompletion):
+                code = "incomplete"
+            elif not isinstance(code, str) or not isinstance(
+                error, (SummaryFailure, MemoryError, HarnessError)
+            ):
+                code = "summary_failed"
+            LOGGER.warning("memory_summary_failed owner_id=%s code=%s", owner, code)
+            self._settle(state, "failed")
+            return
+        LOGGER.info(
+            "memory_summary_done owner_id=%s revision=%d entries=%d chars=%d ms=%d",
+            owner,
+            view.entries_revision,
+            len(view.entries),
+            len(text),
+            int((self._loop.time() - started) * 1000),
+        )
+        self._settle(state, "idle")
+
+    @staticmethod
+    def _settle(state, outcome):
+        # A change during the run already queued the next summary; keep that state.
+        if state.due is None:
+            state.state = outcome
+
+    # --- the change feed -------------------------------------------------------------------
+
+    def _feed(self, owner):
+        feed = self._feeds.get(owner)
+        if feed is None:
+            feed = self._feeds[owner] = _Feed()
+        return feed
+
+    def publish(self, owner, event: dict) -> dict:
+        """Assign a sequence number and wake feed waiters; returns the published event."""
+        feed = self._feed(owner)
+        feed.seq += 1
+        published = {**event, "seq": feed.seq}
+        feed.events.append(published)
+        feed.notify()
+        return published
+
+    def _snapshot(self, feed, after, epoch):
+        oldest = feed.events[0]["seq"] if feed.events else feed.seq + 1
+        reset = (
+            (epoch is not None and epoch != self.epoch)
+            or after > feed.seq
+            or after < oldest - 1
+        )
+        events = [] if reset else [item for item in feed.events if item["seq"] > after]
+        return {
+            "epoch": self.epoch,
+            "cursor": feed.seq,
+            "reset": reset,
+            "events": [dict(item) for item in events],
+        }
+
+    async def changes(self, owner, after: int, wait: float, epoch: str | None) -> dict:
+        """Return events after ``after`` at once, or wait up to ``wait`` seconds for one."""
+        feed = self._feed(owner)
+        result = self._snapshot(feed, after, epoch)
+        if result["reset"] or result["events"] or wait <= 0 or self.closed:
+            return result
+        if feed.waiters >= MAX_WAITERS:
+            raise HarnessError("memory_feed_busy", 429)
+        feed.waiters += 1
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait
+        try:
+            while not self.closed:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                wake = feed.wake
+                try:
+                    async with asyncio.timeout(remaining):
+                        await wake.wait()
+                except TimeoutError:
+                    break
+                result = self._snapshot(feed, after, epoch)
+                if result["reset"] or result["events"]:
+                    return result
+        finally:
+            feed.waiters -= 1
+        return self._snapshot(feed, after, epoch)
+
+    async def close(self) -> None:
+        """Cancel and join the worker; queued jobs are dropped and nothing is published."""
+        self.closed = True
+        self._jobs.clear()
+        for state in self._summaries.values():
+            state.due = None
+        worker, self._worker = self._worker, None
+        if worker is not None and not worker.done():
+            worker.cancel()
+        if worker is not None:
+            await asyncio.gather(worker, return_exceptions=True)
+        for feed in self._feeds.values():
+            feed.notify()
+        LOGGER.info("memory_jobs_closed")
