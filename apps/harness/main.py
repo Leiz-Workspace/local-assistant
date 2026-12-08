@@ -44,6 +44,7 @@ LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
 VOICE_ENV = "ASSISTANT_VOICE_ENABLED"
 AGENT_ENV = "ASSISTANT_AGENT_LOOP"
+API_DOCS_ENV = "ASSISTANT_API_DOCS"
 
 
 def agent_mode():
@@ -51,6 +52,14 @@ def agent_mode():
     if value not in {"off", "propose", "auto"}:
         raise RuntimeError("agent_loop_flag_invalid")
     return value
+
+
+def api_docs_requested():
+    """Read the Swagger UI opt-in; unset, empty or 0 keeps /docs off, anything but 1 stops startup."""
+    value = os.environ.get(API_DOCS_ENV, "0")
+    if value not in {"", "0", "1"}:
+        raise RuntimeError("api_docs_flag_invalid")
+    return value == "1"
 
 
 def voice_requested():
@@ -91,7 +100,7 @@ def compose(
     mcp_registry=None,
 ):
     """Own an opt-in coordinator and browser boundary around the unchanged base lifespan and routes."""
-    from apps.harness.browser import register_browser
+    from apps.harness.browser import SECURITY, register_browser
 
     voice = None
 
@@ -324,6 +333,18 @@ def compose(
             {"error": {"message": code, "code": code, "type": "invalid_request_error"}},
             status_code=error.status_code,
         )
+
+    if api_docs_requested():
+        # Registered before the browser asset catch-all, which would otherwise answer /docs.
+        from apps.harness.api_docs import docs_page
+
+        @app.api_route("/docs", methods=["GET", "HEAD"], include_in_schema=False)
+        async def api_docs():
+            """Serve the read-only Swagger UI for this app's own schema."""
+            # The browser boundary skips /docs, so the page carries the product headers itself.
+            return docs_page(app.openapi(), SECURITY)
+
+        LOGGER.info("product_api_docs_enabled")
 
     if asset_root is None:
         register_browser(app)

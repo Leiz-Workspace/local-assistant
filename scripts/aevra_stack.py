@@ -178,6 +178,8 @@ FEATURES = (
 # included, stops the app at start (apps/harness/main.py agent_mode), so preflight refuses it.
 AGENT_LOOP_KEY = "ASSISTANT_AGENT_LOOP"
 AGENT_LOOP_MODES = frozenset({"off", "propose", "auto"})
+API_DOCS_KEY = "ASSISTANT_API_DOCS"
+API_DOCS_VALUES = frozenset({"", "0", "1"})
 # App-only switches the guard does not otherwise check. The first four are on only for exactly
 # "1"; the last two default on and treat any value but "0" or "1" as off with only a log warning.
 APP_FLAGS = {
@@ -518,11 +520,15 @@ def feature_flags(common):
 
 
 def app_value_refusals(common):
-    """Refuse an ASSISTANT_AGENT_LOOP value the app would stop at start on (always checked)."""
+    """Refuse ASSISTANT_AGENT_LOOP or ASSISTANT_API_DOCS values the app stops at start on (always checked)."""
+    refusals = []
     value = common.get(AGENT_LOOP_KEY)
     if value is not None and value not in AGENT_LOOP_MODES:
-        return [Refusal("agent_loop_flag_invalid", {"key": AGENT_LOOP_KEY})]
-    return []
+        refusals.append(Refusal("agent_loop_flag_invalid", {"key": AGENT_LOOP_KEY}))
+    value = common.get(API_DOCS_KEY)
+    if value is not None and value not in API_DOCS_VALUES:
+        refusals.append(Refusal("api_docs_flag_invalid", {"key": API_DOCS_KEY}))
+    return refusals
 
 
 def app_flag_refusals(common):
