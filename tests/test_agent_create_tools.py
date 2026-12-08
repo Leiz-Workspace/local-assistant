@@ -53,9 +53,9 @@ from src.infrastructure.artifact_store import ArtifactStore
 from tests.test_chat_tool_image import FakeBackend
 from tests.test_product_harness import PREFIX, FixtureInference, bearer, fixture_assets
 
-# The measured production read catalog (ADR-203 §12): the historical first eight tools.
+# The measured production read catalog (ADR-203 §12): the historical first eight tools,
+# with time.now listed after the other reads (ADR-206).
 READ_TOOLS = [
-    "time.now",
     "calc",
     "web.search",
     "web.fetch",
@@ -63,6 +63,7 @@ READ_TOOLS = [
     "file.outline",
     "file.read_range",
     "file.grep",
+    "time.now",
 ]
 ALL_ON = CreationFlags(documents=True, image=True)
 needs_sandbox = pytest.mark.skipif(
@@ -189,16 +190,20 @@ def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools(
         installed_skill=installed,
         max_items=16,
     )
+    # time.now stays behind every regular read, before the per-turn extras (ADR-206).
     assert [item["name"] for item in wide.catalog()] == (
-        READ_TOOLS
-        + ["file.search", "memory.remember", "skill.load"]
+        READ_TOOLS[:-1]
+        + ["file.search", "time.now", "memory.remember", "skill.load"]
         + list(CREATE_TOOLS)
     )
     # A smaller explicit limit cuts reads only.
     small = full_registry(ReadyTools(CREATE_TOOLS.values()), max_items=3)
-    assert [item["name"] for item in small.catalog()] == READ_TOOLS[:3] + list(
-        CREATE_TOOLS
-    )
+    # The cap selects in the historical order, so time.now is kept and listed last.
+    assert [item["name"] for item in small.catalog()] == [
+        "calc",
+        "web.search",
+        "time.now",
+    ] + list(CREATE_TOOLS)
 
 
 def test_without_file_tools_the_historical_cap_still_decides():
@@ -212,12 +217,12 @@ def test_without_file_tools_the_historical_cap_still_decides():
     )
     names = [item["name"] for item in registry.catalog()]
     assert names == [
-        "time.now",
         "calc",
         "web.search",
         "web.fetch",
         "knowledge.search",
         "file.search",
+        "time.now",
         "memory.remember",
     ] + list(CREATE_TOOLS)
 
@@ -905,7 +910,7 @@ def test_chat_json_reports_an_agent_created_document(
     assert final_options["preset"] == "balanced"
     result, attached = final_options["evidence"]
     assert attached == "Attached file: ghi-chu.txt\n\nGhi chú tuần.".encode()
-    assert result.startswith(b"Tool result: doc.create_docx (completed;")
+    assert result.startswith(b"Tool result: doc.create_docx (completed):")
     assert final_options["required_evidence"] == (0,)
     assert [row["id"] for row in body["artifacts"]] == [owned[0]["id"]]
     assert body["artifacts"][0]["tool"] == "doc.create_docx"
@@ -1091,13 +1096,13 @@ def test_route_catalog_follows_the_opt_in_flags(
     # The read catalog keeps its historical cap whatever the flags say. This app has no
     # retrieval, so memory.remember takes knowledge.search's place exactly as before.
     assert [name for name in catalog if name not in CREATE_TOOLS] == [
-        "time.now",
         "calc",
         "web.search",
         "web.fetch",
         "file.outline",
         "file.read_range",
         "file.grep",
+        "time.now",
         "memory.remember",
     ]
 

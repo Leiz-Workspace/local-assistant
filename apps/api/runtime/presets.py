@@ -4,12 +4,15 @@ Local Assistant - Runtime Presets & Context Budget Manager.
 Five user-facing presets:
     auto       : route to fast / balanced / deep
     fast       : thinking OFF, max output 4096
-    balanced   : thinking ON, budget 4096, max output 8192
+    balanced   : thinking ON, budget 1024, max output 8192
     deep       : thinking ON, budget 8192, max output 16384
     unlimited  : thinking ON, budget -1, output = remaining context
 
 Auto is a routing policy, not a separate inference mode.
 It cannot select Unlimited.
+
+Every thinking preset samples with THINKING_SAMPLING, the model
+card's recommendation for Qwen thinking mode.
 
 CONTEXT_SIZE is the single context-size parameter of the stack:
 the Aevra stack guard (scripts/aevra_stack.py) passes it to
@@ -60,11 +63,20 @@ class PresetConfig:
 # S8 VRAM measurement, a D14 and TPE-2 S/M rerun and owner approval
 # before CONTEXT_SIZE moves to them. A q8_0 KV cache, the step after
 # 24576, is a llama-server flag and leaves these budgets unchanged.
+# The balanced reasoning budget is a quarter of its output: measured
+# 2026-12-08 on build b11557, llama.cpp cuts thinking at exactly the
+# budget sent and Qwen3.5-9B fills it (256 -> 256, 1024 -> 1024 and
+# 4096 -> 4096 reasoning tokens, 12 s / 21 s / 64 s, same answer), so
+# 4096 spent about a minute thinking on a short word problem.
 CONTEXT_LADDER = {
-    32768: (4096, (4096, 8192), (8192, 16384)),
-    24576: (3072, (3072, 6144), (6144, 12288)),
-    16384: (2048, (2048, 4096), (4096, 8192)),
+    32768: (4096, (1024, 8192), (8192, 16384)),
+    24576: (3072, (768, 6144), (6144, 12288)),
+    16384: (2048, (512, 4096), (4096, 8192)),
 }
+
+# Sampling for thinking mode recommended on the Qwen3.5 model card.
+# Without it the server defaults apply (temperature 0.8, top_k 40).
+THINKING_SAMPLING = {"temperature": 0.6, "top_p": 0.95, "top_k": 20}
 
 
 def presets_for(
@@ -279,8 +291,12 @@ def build_generation_params(
     """
     Build request-level llama.cpp parameters.
 
-    thinking_budget_tokens is backend-specific.
-    Verify that the installed build honors it.
+    thinking_budget_tokens is backend-specific; build b11557
+    honours it as a hard cut (measured 2026-12-08). A thinking
+    plan also carries THINKING_SAMPLING. A caller may still set
+    its own temperature afterwards and it wins (llama_gateway's
+    explicit temperature, the structured plan's 0); top_p and
+    top_k always stay.
     """
 
     params: dict[str, Any] = {
@@ -292,6 +308,7 @@ def build_generation_params(
 
     if plan.thinking:
         params["thinking_budget_tokens"] = plan.reasoning_budget
+        params.update(THINKING_SAMPLING)
 
     return params
 

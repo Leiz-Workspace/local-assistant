@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.application.services.source_check import owner_words
+from src.application.services.assistant_prompt import QUOTED_LINE, quote_host_markers
 from src.application.services.fetch_provenance import (
     FETCH_FOCUS,
     URL_TOKEN,
@@ -262,11 +263,21 @@ def compact_tool_result(
     """
     if type(limit) is not int or limit < 256:
         raise ValueError("invalid_compaction_limit")
-    raw = str(text).encode("utf-8", "replace")
-    value = raw.decode("utf-8", "replace")
+    # Tool output lines that start like a host marker (this frame's closer, "[Host: ...]")
+    # are quoted before framing; a cut can start a new line, so cut pieces are quoted again.
+    value = quote_host_markers(
+        str(text).encode("utf-8", "replace").decode("utf-8", "replace")
+    )
+    raw = value.encode("utf-8")
     if page is not None:
         frame, close = "[UNTRUSTED TOOL RESULT]\n", "\n[/UNTRUSTED TOOL RESULT]"
-        body, cut = page_excerpt(value, limit - len((frame + close).encode()), *page)
+        budget = limit - len((frame + close).encode())
+        body, cut = page_excerpt(value, budget, *page)
+        body = quote_host_markers(body)
+        if len(body.encode()) > budget:
+            # Only the excerpt's matching part can begin a new line, so one quote's room.
+            body, cut = page_excerpt(value, budget - len(QUOTED_LINE), *page)
+            body = quote_host_markers(body)
         return frame + body + close, cut
     citations = re.findall(
         r"(?:https?://[^\s<>\"']+|\b(?:line|lines|p(?:age)?)[ \t]*\d+(?:[-–]\d+)?)",
@@ -294,6 +305,7 @@ def compact_tool_result(
     tail_bytes = available - head_bytes
     head = raw[:head_bytes].decode("utf-8", "ignore")
     tail = raw[-tail_bytes:].decode("utf-8", "ignore") if tail_bytes else ""
+    tail = quote_host_markers(tail)
     result = frame + head + marker + citation_text + "\n" + tail + close
     if len(result.encode()) > limit:
         result = (
@@ -1086,6 +1098,28 @@ class AgentLoop:
         logger.info("agent_memory_host_proposal step=%d", index)
         return ActionCall("memory.remember", {"text": fact, "approved": False})
 
+    def calc_fallback(self, offered, previous, index):
+        """The host's calc proposal when the model answered a message that is only arithmetic.
+
+        Live 2026-12-08: CORE answered "2349242235654 + 6243523642345" by adding the digits
+        in its reasoning instead of calling calc. When the user's own message is only an
+        expression (ToolRegistry.calc_expression) and this step offers calc not yet tried,
+        the loop runs calc with that expression; the reply is then written from its result.
+        """
+        expression = getattr(self.registry, "calc_expression", None)
+        if not isinstance(expression, str) or not expression:
+            return None
+        if "calc" in previous or "calc" not in offered:
+            return None
+        logger.info("agent_calc_host_proposal step=%d", index)
+        return ActionCall("calc", {"expression": expression})
+
+    def host_fallback(self, offered, previous, index):
+        """The host's own proposal for an answer decision, or None to let the answer stand."""
+        return self.memory_fallback(offered, previous, index) or self.calc_fallback(
+            offered, previous, index
+        )
+
     async def run(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
     ):
@@ -1166,7 +1200,7 @@ class AgentLoop:
                     "yes" if answered else "no",
                 )
                 fallback = (
-                    self.memory_fallback(offered, previous, index) if answered else None
+                    self.host_fallback(offered, previous, index) if answered else None
                 )
                 if fallback is None:
                     note_unmade(observations, action_history, requested, alternatives)
@@ -1182,7 +1216,7 @@ class AgentLoop:
             else:
                 action = parse_action(raw, decision_only=self.decision_only)
             if isinstance(action, ActionAnswer):
-                fallback = self.memory_fallback(offered, previous, index)
+                fallback = self.host_fallback(offered, previous, index)
                 if fallback is None:
                     logger.info("agent_action_answer step=%d", index)
                     note_unmade(observations, action_history, requested, alternatives)

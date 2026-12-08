@@ -209,6 +209,8 @@ ALLOWED_KEYS = {
             "model",
             "messages",
             "temperature",
+            "top_p",
+            "top_k",
             "stream",
             "max_tokens",
             "chat_template_kwargs",

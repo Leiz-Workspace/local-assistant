@@ -130,5 +130,5 @@ export function timeText(date) {
   const local = new Date(date.getTime() + VIETNAM_OFFSET_MS);
   const pad = (value) => String(value).padStart(2, "0");
   const day = `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}`;
-  return `Bây giờ là ${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}, ${WEEKDAYS[local.getUTCDay()]} ${day} (${SLASH_TIME_ZONE}, theo đồng hồ thiết bị này). Mỗi tin nhắn gửi đi đã kèm ngày giờ của máy chủ.`;
+  return `Bây giờ là ${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}, ${WEEKDAYS[local.getUTCDay()]} ${day} (${SLASH_TIME_ZONE}, theo đồng hồ thiết bị này). Giờ chỉ được gửi kèm khi bạn hỏi giờ; mỗi tin nhắn đã kèm ngày của máy chủ.`;
 }

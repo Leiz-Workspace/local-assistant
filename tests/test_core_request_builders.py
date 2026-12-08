@@ -283,7 +283,11 @@ async def test_gateway_template_classifier_and_complete_bodies_are_sealed():
     [
         ("fast", CHAT_KEYS | {"chat_template_kwargs"}),
         *(
-            (name, CHAT_KEYS | {"chat_template_kwargs", "thinking_budget_tokens"})
+            (
+                name,
+                CHAT_KEYS
+                | {"chat_template_kwargs", "thinking_budget_tokens", "top_p", "top_k"},
+            )
             for name in ("balanced", "deep", "unlimited")
         ),
         (None, CHAT_KEYS),
@@ -354,6 +358,63 @@ async def test_product_inference_structured_body_is_sealed_and_quotes_stay_raw()
     assert enum["properties"]["quote"]["enum"] == [quote]
     counted = [json.loads(raw)["messages"] for raw in core.bodies("/apply-template")]
     assert body["messages"] in counted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "preset, sampling",
+    [
+        ("fast", {"temperature": 0.7}),
+        ("balanced", {"temperature": 0.6, "top_p": 0.95, "top_k": 20}),
+    ],
+)
+async def test_product_inference_structured_sampling_follows_the_preset(
+    preset, sampling
+):
+    """A thinking preset keeps the Qwen thinking sampling; fast keeps temperature 0.7."""
+    quote = "marker = 1"
+    core = Core(lambda body: completion(json.dumps(dict(value=4, quote=quote))))
+    inference = ProductInference(transport=httpx.MockTransport(core))
+    await inference.complete(
+        [dict(role="user", content="Review the source.")],
+        evidence=[workspace_read("    " + quote)],
+        preset=preset,
+        output_contract=QUOTE_CONTRACT,
+    )
+    (final,) = core.bodies("/v1/chat/completions")
+    body = json.loads(final)
+    keys = ("temperature", "top_p", "top_k")
+    assert {key: body[key] for key in keys if key in body} == sampling
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "preset, temperature, expected",
+    [
+        ("balanced", None, (0.6, 0.95, 20)),
+        ("deep", None, (0.6, 0.95, 20)),
+        ("balanced", 0, (0, 0.95, 20)),
+        ("balanced", 1.1, (1.1, 0.95, 20)),
+        ("fast", None, (0.7, None, None)),
+        ("fast", 0, (0, None, None)),
+        (None, None, (0.7, None, None)),
+        (None, 0.2, (0.2, None, None)),
+    ],
+)
+async def test_gateway_explicit_temperature_wins_over_thinking_sampling(
+    preset, temperature, expected
+):
+    core = Core(lambda body: completion("answer"))
+    gateway = LlamaGateway(BASE, MODEL, transport=httpx.MockTransport(core))
+    await gateway.complete(
+        [dict(role="user", content="Hi")],
+        preset=preset,
+        temperature=temperature,
+        max_tokens=None,
+    )
+    (final,) = core.bodies("/v1/chat/completions")
+    body = json.loads(final)
+    assert (body["temperature"], body.get("top_p"), body.get("top_k")) == expected
 
 
 @pytest.mark.asyncio

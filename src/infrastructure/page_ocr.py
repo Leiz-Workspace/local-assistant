@@ -12,6 +12,7 @@ from src.application.services.file_storage_policy import (
 from src.application.services.ocr_contract import MAX_WORKER_BYTES, validate_page
 from src.infrastructure.file_verifier import MAX_WORKER_SOURCE_BYTES, sandbox_command
 from src.infrastructure.native_input import rewind_native_input
+from src.infrastructure.ocr_languages import FALLBACK, resolve_languages
 from src.infrastructure.sandbox_process import run_sandbox
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,8 @@ def prepare_page(source, suffix, number=1, mode="auto", max_file_bytes=None):
         )
     ):
         raise StoragePolicyError("invalid_ocr_request", 422)
+    # The VLM path never runs tesseract, so a bad language override cannot block it.
+    languages = FALLBACK if mode == "vlm" else resolve_languages()
     options = [] if max_file_bytes is None else [str(max_file_bytes)]
     rewind_native_input(source)
     try:
@@ -61,6 +64,7 @@ def prepare_page(source, suffix, number=1, mode="auto", max_file_bytes=None):
                         suffix,
                         str(number),
                         mode,
+                        languages,
                         *options,
                     ]
                 ),

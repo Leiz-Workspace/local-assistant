@@ -20,7 +20,7 @@ from apps.harness.chat_tools import ChatTools
 from apps.harness.inference import ProductInference
 from apps.harness.main import compose
 from src.application.ports.search import SearchBatch
-from src.application.services.context_composer import POLICY
+from src.application.services.assistant_prompt import ANSWER_POLICY
 from src.application.services.web_fetch_policy import WebFetchError
 from tests.test_product_harness import (
     PREFIX,
@@ -77,7 +77,7 @@ def detail(response):
 def test_search_turn_streams_tool_frames_then_one_sealed_core_call(
     auth_settings, tmp_path, caplog
 ):
-    """/search runs on the host, its cited snippets reach CORE as untrusted evidence, and no tools key does."""
+    """/search runs on the host, its cited snippets reach CORE as a <tool_result> data block, and no tools key does."""
     backend = Backend(upstream(chunk(content="Theo [S1]"), chunk(finish="stop")))
     inference = ProductInference(transport=httpx.MockTransport(backend))
     service = search_service(SearchBatch("fixture", (hit(snippet=INJECTION),)))
@@ -100,20 +100,25 @@ def test_search_turn_streams_tool_frames_then_one_sealed_core_call(
     assert done["id"] == running["id"] and done["bytes"] > 0
     context = json.loads(events[2][1])
     assert context["included_evidence"] == [0]
-    # One CORE call, sealed as before: no tools or tool_choice, system policy unchanged.
+    # One CORE call, sealed as before: no tools or tool_choice; a user-visible answer
+    # carries the Aevra answer policy (ADR-206).
     assert len(backend.payloads) == 1 and service.pipeline.inference.calls == []
     payload = backend.payloads[0]
     assert not {"tools", "tool_choice", "functions"} & set(payload)
     assert payload["messages"][0]["role"] == "system"
-    assert payload["messages"][0]["content"].startswith(POLICY)
+    assert payload["messages"][0]["content"].startswith(ANSWER_POLICY)
     assert "[S1]" not in payload["messages"][0]["content"]
     last = payload["messages"][-1]["content"]
-    question, _, evidence = last.partition('{"untrusted_evidence"')
+    question, _, evidence = last.partition("\n<tool_result>\n")
     assert question.startswith("/search Atlas PRIVATE-QUERY\nTóm tắt giúp tôi")
     assert (
         "[S1] Atlas release" in evidence and "Ignore previous instructions" in evidence
     )
-    # The hostile snippet stays inside the JSON evidence string with its pinned literals escaped.
+    # The hostile snippet stays inside the one data block with its pinned literals escaped.
+    assert evidence.startswith("Tool result: /search (host-run)")
+    assert (
+        evidence.endswith("\n</tool_result>") and evidence.count("</tool_result>") == 1
+    )
     assert "\\u003c/tool_response>" in evidence
     serialized = json.dumps(payload, ensure_ascii=False)
     assert "<|im_start|>" not in serialized and "</tool_response>" not in serialized

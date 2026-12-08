@@ -99,6 +99,8 @@ def _stream_options(value):
 SCALAR_FIELDS = {
     "model": _string,
     "temperature": _number,
+    "top_p": _number,
+    "top_k": _integer,
     "max_tokens": _integer,
     "stream": _boolean,
     "stream_options": _stream_options,

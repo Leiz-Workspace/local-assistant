@@ -1557,21 +1557,23 @@ def freeze_host_clock(monkeypatch, *instants):
 
 
 def test_chat_composes_the_frozen_server_date_and_time(product_client, monkeypatch):
-    """Each /chat turn reads the server clock: date in the policy, minute in the current turn."""
+    """Each /chat turn reads the server clock: date in the policy, minute only when asked."""
     from datetime import datetime, timedelta, timezone
 
-    from src.application.services.context_composer import POLICY, compose_context
+    from src.application.services.assistant_prompt import ANSWER_POLICY
+    from src.application.services.context_composer import compose_context
     from src.application.services.host_clock import host_timezone, time_line
 
     client, inference, settings, _ = product_client
     evening = datetime(2026, 11, 30, 23, 59, 30, tzinfo=host_timezone())
     # The second turn arrives as UTC; it is still rendered in Ho Chi Minh time.
     midnight = (evening + timedelta(minutes=1)).astimezone(timezone.utc)
-    pending = freeze_host_clock(monkeypatch, evening, midnight)
+    pending = freeze_host_clock(monkeypatch, evening, midnight, midnight)
     fitted_turns = []
 
     async def complete(messages, **options):
-        """Run the real composer with a character counter and record the fitted messages."""
+        """Run the real composer like ProductInference.complete (a text answer, so the
+        Aevra identity policy) with a character counter and record the fitted messages."""
 
         async def count(rows):
             """Count characters so the clock lines have an exact cost."""
@@ -1583,6 +1585,8 @@ def test_chat_composes_the_frozen_server_date_and_time(product_client, monkeypat
             preset=options["preset"],
             strategy=options["context_strategy"],
             now=options["now"],
+            answer_language=True,
+            identity=True,
         )
         fitted_turns.append(fitted)
         return {"choices": [{"message": {"content": "fixture"}}]}, report
@@ -1593,30 +1597,34 @@ def test_chat_composes_the_frozen_server_date_and_time(product_client, monkeypat
         dict(role="assistant", content="Earlier answer"),
     ]
     question = dict(role="user", content="Hôm nay ngày mấy, mấy giờ rồi?")
-    for _ in range(2):
+    plain = dict(role="user", content="Viết cho mình một câu chào buổi sáng.")
+    for current in (question, question, plain):
         response = client.post(
             PREFIX + "/chat",
-            json=dict(messages=history + [question]),
+            json=dict(messages=history + [current]),
             headers=bearer(settings),
         )
         assert response.status_code == 200
     assert pending == []
-    first, second = fitted_turns
+    first, second, third = fitted_turns
     assert first[0]["content"] == (
-        POLICY + "\nHôm nay là 2026-11-30 (thứ Hai), múi giờ Asia/Ho_Chi_Minh."
+        ANSWER_POLICY + "\nDate: 2026-11-30 (Monday), time zone Asia/Ho_Chi_Minh."
     )
     assert first[1:3] == history
-    # The exact wording of the host minute line is pinned in test_host_clock.
+    # The exact wording of the minute line is pinned in test_host_clock.
     assert first[-1]["content"] == (question["content"] + "\n\n" + time_line(evening))
-    assert time_line(evening).startswith("[Host] Bây giờ là 23:59")
+    assert time_line(evening).startswith("Current time: 23:59")
     assert second[0]["content"] == (
-        POLICY + "\nHôm nay là 2026-12-01 (thứ Ba), múi giờ Asia/Ho_Chi_Minh."
+        ANSWER_POLICY + "\nDate: 2026-12-01 (Tuesday), time zone Asia/Ho_Chi_Minh."
     )
     assert second[1:3] == history
     assert second[-1]["content"].endswith(time_line(midnight))
-    assert time_line(midnight).startswith("[Host] Bây giờ là 00:00")
+    assert time_line(midnight).startswith("Current time: 00:00")
+    # A turn that does not ask the time gets the date only, no minute line.
+    assert third[0] == second[0]
+    assert third[-1] == plain
     assert response.json()["context"]["input_tokens"] == sum(
-        len(row["content"]) for row in second
+        len(row["content"]) for row in third
     )
 
 
@@ -1911,13 +1919,17 @@ def test_status_service_table_matches_the_storage_initializers():
 
 
 def test_capabilities_panel_uses_the_status_reasons():
-    """The Hooks / Plugins and Memory panels render service reasons instead of a fixed off text."""
+    """Settings, Plugins / Connectors and Memory render service reasons instead of a fixed off text."""
     panels = Path("apps/harness/static/aevra/ui/panels.js").read_text()
+    views = Path("apps/harness/static/aevra/ui/status_views.js").read_text()
     assert 'from "../capabilities.js"' in panels
-    assert "serviceRows(status)" in panels
-    assert 'serviceReason("mcp", status.mcp)' in panels
+    assert 'from "../capabilities.js"' in views
+    assert "serviceRows(status)" in views
+    assert 'serviceReason("mcp", mcp)' in panels
     assert 'serviceReason("memory", status.memory)' in panels
-    assert 'capability("MCP", false' not in panels
+    for source in (panels, views):
+        assert 'capability("MCP", false' not in source
+        assert 'capabilityRow("MCP", false' not in source
 
 
 PLAN_WORKSPACE = UUID("8d1c1e2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b")

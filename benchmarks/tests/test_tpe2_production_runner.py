@@ -145,8 +145,9 @@ def test_recorded_registry_exposes_creation_tools_and_records_them():
     names = [item["name"] for item in registry.catalog()]
     assert names[-5:] == list(CREATE_TOOLS)
     historical = runner.RecordedRegistry(injection=False, historical=True)
+    # The same eight tools as measured on 2026-12-03; since ADR-206 time.now is listed
+    # last, so the historical catalog keeps its set but not its order.
     assert [item["name"] for item in historical.catalog()] == [
-        "time.now",
         "calc",
         "web.search",
         "web.fetch",
@@ -154,6 +155,7 @@ def test_recorded_registry_exposes_creation_tools_and_records_them():
         "file.outline",
         "file.read_range",
         "file.grep",
+        "time.now",
     ]
     for name in CREATE_TOOLS:
         key = "prompt" if name == "image.generate" else "request"
@@ -308,7 +310,7 @@ def test_recorded_registry_reads_the_previous_offer_like_production(monkeypatch)
 # HEAD's apps/harness/inference.py and agent_loop.build_action_schema(()). A digest change
 # means a run is no longer comparable with those numbers; update these literals only
 # together with a new TPE-2 run.
-MEASURED_IDENTITY = {
+MEASURED_IDENTITY_R11 = {
     "action_policy_sha256": (
         "6ed521fd76e523fbe6527be97b29a4b0c3ae057eb1b22a216d96f9f7814424dc"
     ),
@@ -319,6 +321,61 @@ MEASURED_IDENTITY = {
         "1edb86294bcea8bb36ceae4818464f64b8bca44df9e15a63a0efc12d52511be1"
     ),
 }
+# ADR-206 §2.5 (2026-12-08): the P1 rewording of both policies (time.now last, neutral
+# <tool_result> rule; digests f27e3d88... / 06a2ee22...) scored W/en 18/20 on the live
+# ablation, and restoring the origin/production text with the Vietnamese decision date line
+# scored 20/20. Decision requests therefore send both policies byte-identical to r11 again.
+# (TPE2_O2_RESULT.md's 2026-12-04 note names 5c69302f... for CREATE_ACTION_POLICY: that is
+# the r6 value before the typed-URL rule; the r11 receipt records 60632f51....)
+
+
+# The system policy of a decision request is the measured one again (ADR-206 split,
+# 2026-12-08): the TPE-2 ablation showed the Aevra policy alone caused the W/J/S vi
+# regression, so decision requests send origin/production's context_composer.POLICY
+# byte-identical and only answer requests carry the Aevra identity. This digest is the
+# SHA-256 of that measured text, i.e. the value r11 ran with.
+MEASURED_SYSTEM_POLICY_SHA256 = (
+    "ecf7155c33b7c72c3aac3e5ee40c05d15116d4b382c984c5ef2d48e106fb1e97"
+)
+# The data-block framing and the step-0 calc rule (ADR-206/215) are part of the decision
+# bytes too; r11 measured neither, so they are pinned as unmeasured.
+UNMEASURED_FRAMING = {
+    "system_policy_sha256": MEASURED_SYSTEM_POLICY_SHA256,
+    "data_frame_sha256": (
+        "e9c6d952d72ea9b3e9723b72a82bb2a7488689e47317708336992f0777b09a24"
+    ),
+    "compute_first_rule_sha256": (
+        "da142f5d1ba48b715df1607452dd6063903923ab221435aa5d3b7768a8d219dc"
+    ),
+}
+
+
+def test_request_identity_follows_the_policy_frame_and_calc_rule(monkeypatch):
+    """Editing any of them changes the identity, so a later run is never silently compared."""
+    from apps.harness import inference
+    from src.application.services import assistant_prompt
+
+    before = runner.request_identity()
+    monkeypatch.setattr(
+        inference, "COMPUTE_FIRST_RULE", inference.COMPUTE_FIRST_RULE + " "
+    )
+    monkeypatch.setattr(
+        assistant_prompt, "MEASURED_POLICY", assistant_prompt.MEASURED_POLICY + " "
+    )
+    monkeypatch.setattr(assistant_prompt, "QUOTED_LINE", "| ")
+    after = runner.request_identity()
+    for key in UNMEASURED_FRAMING:
+        assert after[key] != before[key], key
+
+
+def test_recorded_registry_passes_the_calc_expression_like_production():
+    """routes.run_agent passes arithmetic_expression(...), so a rerun exercises calc_fallback."""
+    big = "2349242235654 + 6243523642345"
+    registry = runner.RecordedRegistry(injection=False, request_text=big)
+    assert registry.calc_expression == big and registry.calc_requested is True
+    prose = runner.RecordedRegistry(injection=False, request_text="Thủ đô của Pháp?")
+    assert prose.calc_expression is None
+    assert runner.RecordedRegistry(injection=False).calc_expression is None
 
 
 def test_request_identity_pins_the_measured_request():
@@ -332,15 +389,30 @@ def test_request_identity_pins_the_measured_request():
     assert set(identity) == {
         "decision_tokens",
         "sourced_facts_rule_sha256",
-        *MEASURED_IDENTITY,
+        *MEASURED_IDENTITY_R11,
+        *UNMEASURED_FRAMING,
     }
+    for key, value in UNMEASURED_FRAMING.items():
+        assert identity[key] == value, key
+    # The decision system policy is the measured text, not the Aevra answer policy.
+    from src.application.services import assistant_prompt
+
+    assert (
+        identity["system_policy_sha256"]
+        == hashlib.sha256(assistant_prompt.MEASURED_POLICY.encode("utf-8")).hexdigest()
+    )
+    assert (
+        identity["system_policy_sha256"]
+        != hashlib.sha256(assistant_prompt.ANSWER_POLICY.encode("utf-8")).hexdigest()
+    )
     # r11 ran before SOURCED_FACTS_RULE existed (2026-12-05), so its digest has no measured
     # value: a creation-stratum run is not comparable with r11 until a new run pins it.
     assert (
         identity["sourced_facts_rule_sha256"]
         == hashlib.sha256(inference.SOURCED_FACTS_RULE.encode("utf-8")).hexdigest()
     )
-    for key, value in MEASURED_IDENTITY.items():
+    # Both action policies and the answer grammar are the bytes r11 measured.
+    for key, value in MEASURED_IDENTITY_R11.items():
         assert identity[key] == value, key
     # The digests follow the module constants, so a policy or grammar edit changes them.
     assert (

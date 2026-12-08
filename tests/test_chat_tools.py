@@ -133,7 +133,7 @@ def test_evidence_is_cut_to_the_slot_at_a_line():
     raw, cut = chat_tools.frame_evidence("fetch", text)
     assert cut and len(raw) <= chat_tools.TOOL_EVIDENCE_BYTES
     assert raw.decode().endswith("đã cắt bớt vì vượt giới hạn của một kết quả tool]")
-    assert raw.decode().startswith("Tool result: /fetch (host-run, untrusted)")
+    assert raw.decode().startswith("Tool result: /fetch (host-run)")
 
 
 # --- /calc -----------------------------------------------------------------------------------
@@ -345,7 +345,7 @@ def test_host_time_line_names_the_zone_and_offset():
     from src.application.services.host_clock import time_line
 
     assert time_line(TOKYO_CASE) == (
-        "[Host] Bây giờ là 10:05 giờ Việt Nam (Asia/Ho_Chi_Minh, UTC+07:00)."
+        "Current time: 10:05 (Asia/Ho_Chi_Minh, UTC+07:00)."
     )
 
 

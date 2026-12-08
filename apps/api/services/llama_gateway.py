@@ -273,7 +273,7 @@ class LlamaGateway:
     async def complete(
         self,
         messages: list[dict],
-        temperature: float = 0.7,
+        temperature: float | None = None,
         max_tokens: int | None = 512,
         preset: RuntimePreset | str | None = None,
     ) -> dict:
@@ -281,6 +281,9 @@ class LlamaGateway:
         Produce one text-chat completion.
 
         preset=None preserves the original gateway behavior.
+
+        temperature=None means 0.7, or the thinking sampling of a
+        thinking preset; an explicit temperature always wins.
 
         preset=auto performs routing before planning output.
         Explicit presets skip the classifier entirely.
@@ -299,7 +302,7 @@ class LlamaGateway:
                 payload: dict[str, Any] = {
                     "model": self.model_id,
                     "messages": messages,
-                    "temperature": temperature,
+                    "temperature": 0.7 if temperature is None else temperature,
                     "stream": False,
                 }
 
@@ -341,6 +344,8 @@ class LlamaGateway:
                     )
 
                     payload.update(build_generation_params(plan))
+                    if temperature is not None:
+                        payload["temperature"] = temperature
 
                 payload, _ = seal_payload(payload, "gateway_complete")
 

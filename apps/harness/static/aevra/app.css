@@ -246,6 +246,11 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .settings-nav button { border: 0; background: transparent; text-align: left; padding: 8px 10px; border-radius: 9px; cursor: pointer; color: var(--muted); white-space: nowrap; }
 .settings-nav button[aria-current="true"] { background: var(--surface-2); color: var(--text); }
 .settings-content textarea, .settings-content input[type="text"] { width: 100%; }
+.status-view { min-width: 0; overflow-wrap: anywhere; }
+.status-view:focus { outline: none; }
+.settings-group { margin: 0 0 18px; }
+.settings-group h3 { margin: 0 0 8px; font-size: 15px; }
+.settings-group p { margin: 8px 0 0; }
 .toasts { position: fixed; right: 16px; bottom: 16px; z-index: 80; display: grid; gap: 8px; }
 .toast { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; box-shadow: var(--shadow); max-width: 360px; transition: opacity .3s; }
 .toast-error { border-color: var(--danger-line); color: var(--danger); }
