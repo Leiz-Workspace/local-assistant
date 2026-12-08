@@ -309,6 +309,10 @@ def test_get_reports_pending_requests(product_client, runtime):
 )
 def test_get_reports_the_validated_state(product_client, runtime, state):
     """running, done and failed are returned with exactly the known fields."""
+    if state["state"] == "running":
+        # A running state older than STALE_RUNNING_SECONDS reads as stale, so it starts now.
+        started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        state = {**state, "started_at": started}
     client, _, settings, _ = product_client
     identifier = str(uuid4())
     write_state(
