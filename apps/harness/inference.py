@@ -25,7 +25,9 @@ from apps.api.runtime.presets import (
     get_preset,
 )
 from apps.api.services.llama_gateway import GatewayError, LlamaGateway
+from apps.harness.compact import CompactSummarizer
 from apps.harness.summarizer import GatewaySummarizer
+from src.application.services import compact_summary
 from src.application.services.agent_loop import (
     CALC_AFTER,
     CREATE_AFTER,
@@ -44,6 +46,12 @@ from src.application.services.agent_loop import (
     unread_owner_urls,
 )
 from src.application.services.context_composer import compose_context
+from src.application.services.context_usage import (
+    account,
+    budget_view,
+    build_usage,
+    category_tokens,
+)
 from src.application.services.host_clock import asks_time
 from src.application.services.arithmetic_intent import arithmetic_expression
 from src.application.services.creation_intent import DOCUMENT_KINDS, compute_intent
@@ -799,6 +807,57 @@ EVIDENCE_SLOTS = 4
 # memory or AEVRA.md text the decision bytes differ from the TPE-2 measurement by design;
 # dropping a key here takes it out of every decision request without a revert.
 DECISION_PERSONAL_CONTEXT = ("memory", "skill", "instructions")
+# Conversation context a decision request carries when the browser sends it (ADR-208 §4.5).
+# Only multi-turn requests can carry these, so single-turn decision bytes stay measured.
+DECISION_HISTORY_CONTEXT = ("compact", "turn_tools", "decision_history_policy")
+
+
+def history_pairs(messages):
+    """Count complete user/assistant history pairs before the final message."""
+    history = [item for item in messages[:-1] if item.get("role") != "system"]
+    return sum(
+        history[index].get("role") == "user"
+        and history[index + 1].get("role") == "assistant"
+        for index in range(len(history) - 1)
+    )
+
+
+def decision_history_policy(policy, messages):
+    """The reduced history policy a decision step uses, or None (ADR-208 §4.5.2).
+
+    Only a request with at least one history pair gets one. token-budget keeps its window
+    and pins without working state, summary or carried state; sliding-window and
+    extractive-compact become a sliding window of the same turns and pins. Neither adds
+    rule text to the system policy or needs an archive or summarizer.
+    """
+    if policy is None or history_pairs(messages) < 1:
+        return None
+    if not isinstance(policy, HistoryPolicy):
+        policy = HistoryPolicy.model_validate(policy)
+    mode = "token-budget" if policy.mode == "token-budget" else "sliding-window"
+    return HistoryPolicy(
+        mode=mode,
+        window_turns=policy.window_turns,
+        pinned_turns=policy.pinned_turns,
+        trigger_ratio=policy.trigger_ratio,
+        max_extracts=policy.max_extracts,
+    )
+
+
+def timings_fields(timings):
+    """Integer llama.cpp prompt-cache timings for the audit log; missing fields are -1."""
+    timings = timings if isinstance(timings, dict) else {}
+
+    def number(key):
+        value = timings.get(key)
+        return value if isinstance(value, (int, float)) and value >= 0 else -1
+
+    return (
+        int(number("prompt_n")),
+        int(number("cache_n")),
+        float(number("prompt_ms")),
+        int(number("predicted_n")),
+    )
 
 
 # The decision call only picks the next action; the user's reply is written afterwards on the
@@ -1115,6 +1174,18 @@ def action_required_evidence(observations, attachments=()):
     return (kept - 1,) if kept else ()
 
 
+def compact_frame(report):
+    """The context frame's ``compact`` object, or None without a compact context."""
+    compact = report.get("compact")
+    if not isinstance(compact, dict):
+        return None
+    return {
+        "applied": compact.get("summary_sha256") is not None,
+        "summary_tokens": compact.get("summary_tokens"),
+        "covered_pairs": compact.get("covered_pairs", 0),
+    }
+
+
 class ProductInference:
     """Own finite requests to the active profile without changing the established gateway or model configuration."""
 
@@ -1147,6 +1218,11 @@ class ProductInference:
         clock_time=None,
         identity=False,
         instructions=None,
+        compact=None,
+        turn_tools=(),
+        auto_compact=None,
+        usage=None,
+        decision_meter=None,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
 
@@ -1156,6 +1232,12 @@ class ProductInference:
         with the text contract): it sends the Aevra answer policy; every decision, plan or
         structured-contract request keeps the measured policy bytes (ADR-206).
         ``instructions`` is the rendered AEVRA.md block; empty adds nothing (ADR-207).
+        ``compact`` and ``turn_tools`` select the ADR-208 compact path and host stubs.
+        ``usage`` ({"request", "detail", "probe", "preset_assumed"}) adds the per-category
+        accounting as ``report["usage"]`` (``auto_compact`` sets its threshold); an answer
+        request reports ``None`` when accounting fails, a draft request raises.
+        ``decision_meter`` ({"content", "host"}) records the decision's tool-block tokens
+        as ``report["decision_usage"]``.
         """
         config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
@@ -1185,6 +1267,13 @@ class ProductInference:
                 summarizer = GatewaySummarizer(
                     gateway, client, deadline=summary_deadline, cache=summary_cache
                 )
+            extra = {}
+            if compact is not None:
+                extra["compact"] = compact
+            if turn_tools:
+                extra["turn_tools"] = turn_tools
+            if usage is not None:
+                extra["layout"] = True
             fitted, report = await compose_context(
                 messages,
                 count_tokens=count,
@@ -1206,7 +1295,25 @@ class ProductInference:
                 clock_time=clock_time,
                 identity=identity,
                 instructions=instructions,
+                **extra,
             )
+            layout = report.pop("usage_layout", None)
+            if usage is not None:
+                report["usage"] = await self.account_usage(
+                    fitted,
+                    report,
+                    layout,
+                    count,
+                    usage=usage,
+                    preset=selected.value,
+                    max_tokens=max_tokens,
+                    history_policy=history_policy,
+                    auto_compact=auto_compact,
+                )
+            if decision_meter is not None:
+                report["decision_usage"] = await self.meter_decision(
+                    fitted, report, decision_meter, count
+                )
             if inspect_layers:
                 report["inspection"] = await inspect_context(
                     messages,
@@ -1244,6 +1351,182 @@ class ProductInference:
         report["preset_selected"] = selected.value
         report["model_id"] = config["model_id"]
         return gateway, fitted, report
+
+    async def account_usage(
+        self,
+        fitted,
+        report,
+        layout,
+        count,
+        *,
+        usage,
+        preset,
+        max_tokens,
+        history_policy,
+        auto_compact,
+    ):
+        """Build the schema-1 usage object of one composed request (ADR-208 §4.1)."""
+        started = asyncio.get_running_loop().time()
+        draft = usage.get("request") == "draft"
+        try:
+            accounted = await account(
+                fitted,
+                layout,
+                count,
+                input_tokens=report["input_tokens"],
+                detail=usage.get("detail") is True,
+            )
+            untrimmed = report["input_tokens"]
+            calls = accounted["calls"]
+            if layout and layout.get("untrimmed"):
+                untrimmed = await count(layout["untrimmed"])
+                calls += 1
+            report["usage_calls"] = calls
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if draft:
+                raise
+            LOGGER.warning("context_usage_failed error=%s", type(error).__name__)
+            return None
+        trimmed_pairs = (
+            layout.get("trimmed_pairs", 0)
+            if layout
+            else (report.get("trimmed_messages") or 0) // 2
+        )
+        budget = budget_view(
+            input_limit=input_ceiling(preset, max_tokens, history_policy),
+            preset=preset,
+            max_tokens=max_tokens,
+            input_tokens=report["input_tokens"],
+            auto_compact=auto_compact,
+        )
+        result = build_usage(
+            request="draft" if draft else "answer",
+            accounted=accounted,
+            budget=budget,
+            preset=preset,
+            input_tokens=report["input_tokens"],
+            untrimmed_tokens=untrimmed,
+            trimmed_pairs=trimmed_pairs,
+            fallback="fallback_dropped_pairs" in report
+            and report["fallback_dropped_pairs"] > 0,
+            probe=usage.get("probe") is True,
+            preset_assumed=usage.get("preset_assumed") is True,
+        )
+        if isinstance(report.get("compact"), dict) and accounted["exact"]:
+            summary = category_tokens(result, "summary")
+            if report["compact"]["covered_pairs"] and summary:
+                report["compact"]["summary_tokens"] = summary
+        LOGGER.info(
+            "context_usage_accounted request=%s tokens=%d calls=%d exact=%s ms=%d",
+            result["request"],
+            report["input_tokens"],
+            calls,
+            accounted["exact"],
+            round(1000 * (asyncio.get_running_loop().time() - started)),
+        )
+        return result
+
+    async def usage(
+        self, messages, *, detail=False, probe=False, preset_assumed=False, **options
+    ):
+        """Account a draft request exactly as the answer stream would compose it.
+
+        No generation and no admission: llama-server answers /apply-template and
+        /tokenize on its HTTP threads. Returns (usage, count calls). Counter failures
+        propagate.
+        """
+        require_current_binding()
+        _, _, report = await self.prepare(
+            messages,
+            answer_language=True,
+            identity=options.get("output_contract", "text") == "text",
+            usage={
+                "request": "draft",
+                "detail": detail,
+                "probe": probe,
+                "preset_assumed": preset_assumed,
+            },
+            **options,
+        )
+        return report["usage"], report.get("usage_calls", 0)
+
+    async def compact_candidates(self, pairs, *, keep_recent, preset):
+        """Count the oldest pairs a compaction could cover, before it takes admission.
+
+        Tokenizer calls only (like ``usage``), so a compaction that has nothing to cover is
+        refused without preempting background work (ADR-208 §4.4.3).
+        """
+        require_current_binding()
+        config = get_model_profile(self.profile or active_profile())
+        gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
+        async with httpx.AsyncClient(
+            base_url=gateway.base_url,
+            transport=self.transport,
+            timeout=gateway._timeout(),
+            trust_env=False,
+        ) as client:
+            await gateway._verify_model(client)
+            port = CompactSummarizer(gateway, client)
+            kept = await compact_summary.split_recent(
+                pairs, keep_recent, input_ceiling(preset, None, None), port.count
+            )
+            return len(pairs) - kept
+
+    async def compact(
+        self, pairs, *, offset, previous, turn_tools, keep_recent, preset, deadline
+    ):
+        """Run one summary v3 compaction on CORE (thinking off); return (summary, report)."""
+        require_current_binding()
+        config = get_model_profile(self.profile or active_profile())
+        gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
+        loop = asyncio.get_running_loop()
+        async with httpx.AsyncClient(
+            base_url=gateway.base_url,
+            transport=self.transport,
+            timeout=gateway._timeout(),
+            trust_env=False,
+        ) as client:
+            await gateway._verify_model(client)
+            port = CompactSummarizer(
+                gateway, client, deadline=deadline, clock=loop.time
+            )
+            return await compact_summary.compact(
+                pairs,
+                offset=offset,
+                previous=previous,
+                turn_tools=turn_tools,
+                keep_recent=keep_recent,
+                input_limit=input_ceiling(preset, None, None),
+                port=port,
+                clock=loop.time,
+                deadline=deadline,
+            )
+
+    async def meter_decision(self, fitted, report, meter, count):
+        """Count the decision's tool-block tokens: input minus the same list without it."""
+        content, host = meter.get("content"), meter.get("host")
+        last = fitted[-1]["content"] if fitted else ""
+        offset = last.find(content) if isinstance(content, str) and content else -1
+        if offset < 0 or not isinstance(host, str) or not content.endswith(host):
+            return None
+        end = offset + len(content)
+        stripped = [dict(item) for item in fitted]
+        stripped[-1]["content"] = last[: end - len(host)] + last[end:]
+        try:
+            without = await count(stripped)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            LOGGER.warning(
+                "context_decision_meter_failed error=%s", type(error).__name__
+            )
+            return None
+        return {
+            "input_tokens": report["input_tokens"],
+            "tools_tokens": report["input_tokens"] - without,
+        }
 
     async def complete(self, messages, **options):
         """Return one verified gateway completion together with a redacted context report."""
@@ -1370,6 +1653,7 @@ class ProductInference:
             **options,
             "clock_time": last.get("role") == "user" and asks_time(last.get("content")),
         }
+        meter = options.get("usage_meter")
         refused = False
         if unread_check_needed(messages, catalog, action_history):
             refused = await self.unread_refused(
@@ -1390,9 +1674,24 @@ class ProductInference:
                 refused=refused,
             )
             required = action_required_evidence(observations, attachments)
+            step = options
+            if (
+                isinstance(meter, dict)
+                and "decision" not in meter
+                and last.get("role") == "user"
+                and content[-1]["content"].startswith(last["content"])
+            ):
+                # The host blocks follow the user's own words in the last message.
+                step = {
+                    **options,
+                    "meter_host": {
+                        "content": content[-1]["content"],
+                        "host": content[-1]["content"][len(last["content"]) :],
+                    },
+                }
             try:
                 return await self.decide(
-                    content, schema, evidence, catalog, required, options
+                    content, schema, evidence, catalog, required, step
                 )
             except InferenceFailure as error:
                 kept = required[0] + 1 if required else 0
@@ -1413,6 +1712,18 @@ class ProductInference:
         context = {
             key: options[key] for key in DECISION_PERSONAL_CONTEXT if options.get(key)
         }
+        # Compact context, stubs and the derived history policy only when present (§4.5.1).
+        context.update(
+            {key: options[key] for key in DECISION_HISTORY_CONTEXT if options.get(key)}
+        )
+        meter = options.get("usage_meter")
+        if (
+            isinstance(meter, dict)
+            and "decision" not in meter
+            and options.get("meter_host")
+        ):
+            context["usage_meter"] = meter
+            context["meter_host"] = options["meter_host"]
         if required:
             context["required_evidence"] = required
         if options.get("clock_time"):
@@ -1435,6 +1746,8 @@ class ProductInference:
             if not error.capped or is_answer_prefix(error.partial):
                 raise
             LOGGER.warning("product_action_cap_retry cap=%s", cap)
+            context.pop("usage_meter", None)
+            context.pop("meter_host", None)
             raw, _ = await self.plan(
                 content,
                 schema=schema,
@@ -1486,6 +1799,11 @@ class ProductInference:
         max_output_tokens=None,
         clock_time=False,
         instructions=None,
+        compact=None,
+        turn_tools=(),
+        decision_history_policy=None,
+        usage_meter=None,
+        meter_host=None,
         **_,
     ):
         """Ask CORE for one typed JSON plan under a response_format schema (ADR-202 D9).
@@ -1497,8 +1815,20 @@ class ProductInference:
         ``required_evidence`` names evidence the decision must not lose (the latest result).
         The content of a plan is host-built, so the clock minute is added only when the
         caller read a time question from the user's words (``clock_time``).
+        ``compact``, ``turn_tools`` and ``decision_history_policy`` reach the composer only
+        when given (ADR-208 §4.5); ``usage_meter`` records the first decision's tokens.
         """
         require_current_binding()
+        extra = {}
+        if compact is not None:
+            extra["compact"] = compact
+        if turn_tools:
+            extra["turn_tools"] = turn_tools
+        if decision_history_policy is not None:
+            extra["history_policy"] = decision_history_policy
+        metering = isinstance(usage_meter, dict) and "decision" not in usage_meter
+        if metering and meter_host:
+            extra["decision_meter"] = meter_host
         gateway, fitted, report = await self.prepare(
             messages,
             preset="fast",
@@ -1509,7 +1839,10 @@ class ProductInference:
             required_evidence=required_evidence,
             clock_time=clock_time,
             instructions=instructions,
+            **extra,
         )
+        if metering and report.get("decision_usage"):
+            usage_meter["decision"] = report["decision_usage"]
         try:
             budget = calculate_budget(
                 preset=report["preset_selected"], input_tokens=report["input_tokens"]
@@ -1565,6 +1898,10 @@ class ProductInference:
         if message.get("tool_calls"):
             raise GatewayError("unexpected_tool_call")
         LOGGER.info(
+            "product_plan_timings prompt_n=%d cache_n=%d prompt_ms=%.0f predicted_n=%d",
+            *timings_fields(result.get("timings")),
+        )
+        LOGGER.info(
             "product_plan_completed preset=%s input_tokens=%d",
             report["preset_selected"],
             report["input_tokens"],
@@ -1585,6 +1922,9 @@ class ProductInference:
         """
         require_current_binding()
         options.setdefault("preset", "fast")
+        if product:
+            # Per-category accounting of the exact answer request (ADR-208 §4.4.4).
+            options["usage"] = {"request": "answer"}
         loop = asyncio.get_running_loop()
         try:
             async with asyncio.timeout_at(deadline or loop.time() + 120):
@@ -1640,6 +1980,9 @@ class ProductInference:
                     ],
                     skill_sha256=report.get("skill_sha256"),
                     archive_id=(receipt.get("archive") or {}).get("id"),
+                    usage=report.get("usage"),
+                    compact=compact_frame(report),
+                    fallback_dropped_pairs=report.get("fallback_dropped_pairs", 0),
                 ),
                 event="context",
             )
@@ -1662,7 +2005,7 @@ class ProductInference:
             except TimeoutError:
                 raise GatewayError("stream_timeout") from None
             response.raise_for_status()
-            finish, parts = None, []
+            finish, parts, timings = None, [], None
             lines = await stack.enter_async_context(
                 contextlib.aclosing(sse_lines(response, deadline, byte_limit))
             )
@@ -1677,6 +2020,8 @@ class ProductInference:
                     yield b"data: [DONE]\n\n"
                     break
                 event = upstream_event(value)
+                if isinstance(event.get("timings"), dict):
+                    timings = event["timings"]
                 for choice in event.get("choices") or []:
                     if not isinstance(choice, dict):
                         raise GatewayError("invalid_stream")
@@ -1701,6 +2046,10 @@ class ProductInference:
                     yield sse({"usage": usage})
         if not finished:
             raise GatewayError("incomplete_stream")
+        LOGGER.info(
+            "product_stream_timings prompt_n=%d cache_n=%d prompt_ms=%.0f predicted_n=%d",
+            *timings_fields(timings),
+        )
         LOGGER.info(
             "product_stream_completed bytes=%d product=%s preset=%s",
             total,

@@ -177,3 +177,209 @@ test("a kept upload id survives an import; a malformed one is rejected", async (
   const question = loaded.messages.find((message) => message.role === "user");
   assert.deepEqual(question.attachments, [{ name: "a.docx", content: "x", size: 1, fileId: id }, { name: "b.txt", content: "y", size: 1 }]);
 });
+
+// ADR-208 §5.2: store version 2, the compact store and its records.
+const { compactDigests } = await import("../apps/harness/static/aevra/history.js");
+
+function fakeDb(existing) {
+  const stores = new Map(existing.map((name) => [name, { indexes: [] }]));
+  return {
+    stores,
+    objectStoreNames: { contains: (name) => stores.has(name) },
+    createObjectStore(name, options) {
+      if (stores.has(name)) throw new Error("ConstraintError");
+      const store = { options, indexes: [] };
+      stores.set(name, store);
+      return { createIndex: (index, key) => store.indexes.push([index, key]) };
+    },
+  };
+}
+
+test("upgrade from version 1 adds the compact store and leaves the others untouched", () => {
+  assert.equal(store.VERSION, 2);
+  const db = fakeDb(["conversations", "messages"]);
+  const before = { conversations: db.stores.get("conversations"), messages: db.stores.get("messages") };
+  store.upgrade(db, 1);
+  assert.deepEqual([...db.stores.keys()].sort(), ["compact", "conversations", "messages"]);
+  assert.equal(db.stores.get("conversations"), before.conversations);
+  assert.equal(db.stores.get("messages"), before.messages);
+  assert.deepEqual(db.stores.get("compact").options, { keyPath: "id" });
+  assert.deepEqual(db.stores.get("compact").indexes, [["conversation", "convId"]]);
+});
+
+test("upgrade from nothing creates all three stores; a current database is left as it is", () => {
+  const fresh = fakeDb([]);
+  store.upgrade(fresh, 0);
+  assert.deepEqual([...fresh.stores.keys()].sort(), ["compact", "conversations", "messages"]);
+  assert.deepEqual(fresh.stores.get("messages").indexes, [["conversation", "convId"]]);
+  const current = fakeDb(["conversations", "messages", "compact"]);
+  store.upgrade(current, 2);
+  assert.equal(current.stores.size, 3);
+  // Called without an event (a test double), the upgrade still works.
+  const bare = fakeDb(["conversations"]);
+  store.upgrade(bare);
+  assert.equal(bare.stores.size, 3);
+});
+
+const SUMMARY = Object.freeze({ version: 3, prompt_sha256: "b".repeat(64), model_id: "core-model", covered_pairs: 1, items: [], artifacts: [], pinned: [] });
+
+function record(over = {}) {
+  return { id: "k1", convId: "cc", boundaryId: "m2", previousId: null, coveredMessages: 2, coveredPairs: 1, pathSha256: "0".repeat(64), sourceSha256: "1".repeat(64), summary: structuredClone(SUMMARY), summaryTokens: 40, status: "applied", mode: "manual", modelId: "core-model", createdAt: START + 5, ...over };
+}
+
+test("compact records are saved, listed oldest first per conversation and deleted", async () => {
+  await store.saveCompact(record({ id: "k2", createdAt: START + 9 }));
+  await store.saveCompact(record());
+  await store.saveCompact(record({ id: "k3", convId: "other" }));
+  assert.deepEqual((await store.listCompacts("cc")).map((item) => item.id), ["k1", "k2"]);
+  // Stored copies are clones; changing a listed record changes nothing stored.
+  (await store.listCompacts("cc"))[0].status = "partial";
+  assert.equal((await store.listCompacts("cc"))[0].status, "applied");
+  await store.deleteCompacts(["k2"]);
+  assert.deepEqual((await store.listCompacts("cc")).map((item) => item.id), ["k1"]);
+  await store.deleteCompacts([]);
+  await assert.rejects(store.saveCompact({ id: 3 }), /invalid_compact/);
+  await store.deleteCompacts(["k1", "k3"]);
+});
+
+test("deleting messages deletes the records whose boundary went with them", async () => {
+  await store.saveCompact(record({ id: "d1", boundaryId: "x2" }));
+  await store.saveCompact(record({ id: "d2", boundaryId: "x4" }));
+  await store.saveCompact(record({ id: "d3", convId: "dd", boundaryId: "x4" }));
+  assert.deepEqual(await store.deleteCompactsForMessages(["x4", "x5"], "cc"), ["d2"]);
+  assert.deepEqual((await store.listCompacts("dd")).map((item) => item.id), ["d3"]);
+  // Without a conversation id every record is searched.
+  assert.deepEqual(await store.deleteCompactsForMessages(["x2", "x4"]), ["d1", "d3"]);
+  assert.deepEqual(await store.listCompacts("cc"), []);
+});
+
+test("deleting a conversation or everything also deletes its compact records", async () => {
+  const id = "123e4567-e89b-12d3-a456-426614170009";
+  await store.saveConversation({ id, title: "gone", createdAt: START, updatedAt: START, currNode: "g2", pinned: false, preset: "auto", systemPrompt: "" });
+  await store.saveMessages([user({ id: "g1", convId: id, children: ["g2"] }), assistant({ id: "g2", convId: id, parent: "g1" })]);
+  await store.saveCompact(record({ id: "g-k", convId: id, boundaryId: "g2" }));
+  await store.saveCompact(record({ id: "keep", convId: "survivor" }));
+  await store.deleteConversation(id);
+  assert.deepEqual(await store.listCompacts(id), []);
+  assert.deepEqual((await store.listCompacts("survivor")).map((item) => item.id), ["keep"]);
+  await store.deleteAll();
+  assert.deepEqual(await store.listCompacts("survivor"), []);
+  assert.deepEqual(await store.listConversations(), []);
+});
+
+async function seedCompacted(id, title, extra = {}) {
+  await store.saveConversation({ id, title, createdAt: START, updatedAt: START, currNode: "p4", pinned: false, preset: "auto", systemPrompt: "", ...extra });
+  const messages = [
+    user({ id: "p1", convId: id, children: ["p2"] }),
+    assistant({ id: "p2", convId: id, parent: "p1", children: ["p3"], context: { input_tokens: 9, usage: { schema_version: 1, method: "prefix-marginal-v2", exact: true, reason: null, request: "answer", input_tokens: 9, input_limit: 100, auto_compact: { value: "auto", ratio: 0.85, trigger_tokens: 85 }, categories: [{ id: "messages", tokens: 9, in_request: true, children: [{ id: "history", tokens: 4, pairs: 1 }, { id: "<b>", tokens: 1 }], pairs: [{ index: 1, tokens: 4 }] }, { id: "evil", tokens: 1, in_request: true }], decision: { input_tokens: 50, tools_tokens: 20 }, note: "dropped" }, compact: { applied: true, summary_tokens: 30, covered_pairs: 1 }, fallback_dropped_pairs: 2, trimmed_messages: 0 } }),
+    user({ id: "p3", convId: id, parent: "p2", children: ["p4"], content: "next" }),
+    assistant({ id: "p4", convId: id, parent: "p3", content: "later" }),
+  ];
+  await store.saveMessages(messages);
+  const prefix = messages.slice(0, 2);
+  const first = { id: "c-first", convId: id, boundaryId: "p2", previousId: null, coveredMessages: 2, coveredPairs: 1, ...(await compactDigests(prefix)), summary: structuredClone(SUMMARY), summaryTokens: 30, status: "applied", mode: "auto", modelId: "core-model", createdAt: START + 10 };
+  await store.saveCompact(first);
+  await store.saveCompact({ ...first, id: "c-second", boundaryId: "p4", previousId: "c-first", coveredMessages: 4, summary: { ...structuredClone(SUMMARY), covered_pairs: 2 }, coveredPairs: 2, ...(await compactDigests(messages)), createdAt: START + 20, status: "partial", mode: "manual" });
+  return messages;
+}
+
+test("export carries compact records without their conversation id; import remaps and re-pins them", async () => {
+  const id = "123e4567-e89b-12d3-a456-426614170010";
+  await seedCompacted(id, "compacted", { autoCompact: "60" });
+  const exported = JSON.parse(JSON.stringify(await store.exportConversations([id])));
+  const source = exported.conversations[0];
+  assert.deepEqual(source.compacts.map((item) => item.id), ["c-first", "c-second"]);
+  assert.ok(source.compacts.every((item) => !("convId" in item)));
+  assert.equal(source.autoCompact, "60");
+  assert.equal(await store.importConversations(exported), 1);
+  const copy = (await store.listConversations()).find((item) => item.title === "compacted" && item.id !== id);
+  assert.equal(copy.autoCompact, "60");
+  const loaded = await store.loadConversation(copy.id);
+  const byOld = new Map(["p1", "p2", "p3", "p4"].map((old, index) => [old, loaded.messages.find((message) => message.content === ["hi", "ok", "next", "later"][index])]));
+  const records = await store.listCompacts(copy.id);
+  assert.equal(records.length, 2);
+  const [first, second] = records;
+  assert.ok(!["c-first", "c-second"].includes(first.id));
+  assert.equal(first.boundaryId, byOld.get("p2").id);
+  assert.equal(second.boundaryId, byOld.get("p4").id);
+  assert.equal(second.previousId, first.id);
+  assert.equal(first.previousId, null);
+  assert.equal(second.coveredMessages, 4);
+  assert.equal(second.coveredPairs, 2);
+  assert.equal(second.status, "partial");
+  assert.equal(second.mode, "manual");
+  // The digests are recomputed for the new ids, so the records apply to the imported path.
+  const path = ["p1", "p2", "p3", "p4"].map((old) => byOld.get(old));
+  const fresh = await compactDigests(path);
+  assert.equal(second.pathSha256, fresh.pathSha256);
+  assert.equal(second.sourceSha256, fresh.sourceSha256);
+  // The stored usage keeps numbers and closed ids only.
+  const usage = byOld.get("p2").context.usage;
+  assert.equal(usage.method, "prefix-marginal-v2");
+  assert.deepEqual(usage.auto_compact, { value: "auto", ratio: 0.85, trigger_tokens: 85 });
+  assert.deepEqual(usage.categories.map((item) => item.id), ["messages"]);
+  assert.deepEqual(usage.categories[0].children, [{ id: "history", tokens: 4, pairs: 1 }]);
+  assert.equal("pairs" in usage.categories[0], false);
+  assert.deepEqual(usage.decision, { input_tokens: 50, tools_tokens: 20 });
+  assert.equal("note" in usage, false);
+  assert.deepEqual(byOld.get("p2").context.compact, { applied: true, summary_tokens: 30, covered_pairs: 1 });
+  assert.equal(byOld.get("p2").context.fallback_dropped_pairs, 2);
+});
+
+test("an invalid compact record is dropped and never fails the import", async () => {
+  const id = "123e4567-e89b-12d3-a456-426614170011";
+  await seedCompacted(id, "dropping");
+  const exported = JSON.parse(JSON.stringify(await store.exportConversations([id])));
+  const good = exported.conversations[0].compacts[1];
+  exported.conversations[0].compacts = [
+    good,
+    { ...good, id: "user-boundary", boundaryId: "p3" },
+    { ...good, id: "missing-boundary", boundaryId: "nowhere" },
+    { ...good, id: "old-version", summary: { ...good.summary, version: 2 } },
+    { ...good, id: "too-big", summary: { ...good.summary, items: [{ text: "x".repeat(25000) }] } },
+    { ...good, id: "too-many", summary: { ...good.summary, items: Array.from({ length: 49 }, () => ({})) } },
+    { ...good, id: "bad-status", status: "done" },
+    { ...good, id: "bad-time", createdAt: 1 },
+    "not a record",
+  ];
+  exported.conversations[0].title = "dropping-copy";
+  exported.conversations[0].autoCompact = "33";
+  assert.equal(await store.importConversations(exported), 1);
+  const copy = (await store.listConversations()).find((item) => item.title === "dropping-copy");
+  assert.equal("autoCompact" in copy, false);
+  const records = await store.listCompacts(copy.id);
+  assert.equal(records.length, 1);
+  // Its previous record was not imported, so the link is cleared.
+  assert.equal(records[0].previousId, null);
+  // A compacts field that is not a list is ignored.
+  exported.conversations[0].compacts = "x";
+  exported.conversations[0].title = "no-list";
+  assert.equal(await store.importConversations(exported), 1);
+  const plain = (await store.listConversations()).find((item) => item.title === "no-list");
+  assert.deepEqual(await store.listCompacts(plain.id), []);
+});
+
+test("an export without compact records keeps the version 1 format and no compacts key", async () => {
+  const id = "123e4567-e89b-12d3-a456-426614170012";
+  await store.saveConversation({ id, title: "plain", createdAt: START, updatedAt: START, currNode: "q2", pinned: false, preset: "auto", systemPrompt: "" });
+  await store.saveMessages([user({ id: "q1", convId: id, children: ["q2"] }), assistant({ id: "q2", convId: id, parent: "q1" })]);
+  const exported = await store.exportConversations([id]);
+  assert.equal(exported.version, 1);
+  assert.equal("compacts" in exported.conversations[0], false);
+});
+
+test("validSummary checks version, caps, covered pairs, digest, model and size", () => {
+  assert.equal(store.validSummary(SUMMARY), true);
+  for (const bad of [null, [], { ...SUMMARY, version: 3.0 + 1 }, { ...SUMMARY, covered_pairs: 0 }, { ...SUMMARY, covered_pairs: 1.5 }, { ...SUMMARY, prompt_sha256: "B".repeat(64) }, { ...SUMMARY, model_id: "" }, { ...SUMMARY, artifacts: Array(17).fill({}) }, { ...SUMMARY, pinned: Array(17).fill({}) }, { ...SUMMARY, items: "x" }]) {
+    assert.equal(store.validSummary(bad), false);
+  }
+  // Exactly at the byte bound passes; one byte more fails (multi-byte text counts in bytes).
+  const padded = (bytes) => {
+    const shell = { ...SUMMARY, items: [{ text: "" }] };
+    const fill = bytes - new TextEncoder().encode(JSON.stringify(shell)).length;
+    return { ...SUMMARY, items: [{ text: `${"ệ".repeat(Math.floor(fill / 3))}${"x".repeat(fill % 3)}` }] };
+  };
+  assert.equal(new TextEncoder().encode(JSON.stringify(padded(store.MAX_SUMMARY_BYTES))).length, 24576);
+  assert.equal(store.validSummary(padded(24576)), true);
+  assert.equal(store.validSummary(padded(24577)), false);
+});

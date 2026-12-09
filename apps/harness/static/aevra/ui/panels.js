@@ -3,13 +3,14 @@ import { API, ApiError, api, describe, post, remove } from "../api.js";
 import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
-import { HISTORY, PRESETS, STRATEGIES, isUuid, labelOf, settings, updateSettings } from "../settings.js";
-import { confirmDialog, toast } from "./dom.js";
+import { PRESETS, isUuid, settings, updateSettings } from "../settings.js";
+import { closeContextPanel, contextPanelChanged, renderContextPanel } from "./context_panel.js";
+import { confirmDialog, h, toast } from "./dom.js";
 import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 export const PANELS = {
-  context: ["Context", "Archive lịch sử bị rút gọn, bộ nhớ phiên và summary cache"],
+  context: ["Context", "Context của hội thoại đang mở: token theo từng loại và tự động tóm tắt"],
   memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
   skills: ["Skills", "Skill được owner review theo đúng hash trước khi cài"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
@@ -77,11 +78,6 @@ function payloadHtml(payload) {
   return `<ol class="transcript">${messages.map((message) => `<li><span class="chip">${esc(message?.role ?? "?")}</span><div>${esc(typeof message?.content === "string" ? message.content : JSON.stringify(message?.content))}</div></li>`).join("")}</ol>`;
 }
 
-function strategyHtml() {
-  const policy = settings.history ? labelOf(HISTORY, settings.history) : "";
-  return `Context: <strong>${esc(labelOf(STRATEGIES, settings.strategy))}</strong> · Lịch sử: <strong>${esc(policy || "giữ toàn bộ")}</strong>`;
-}
-
 async function renderApprovals() {
   const result = await api("/approvals");
   const rows = result?.approvals || [];
@@ -108,17 +104,42 @@ async function renderApprovalPanel(root, current) {
   root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${list}</div><p class="muted">Ghi đè, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner. Đề xuất ghi nhớ nằm trong mục Memory.</p>`);
 }
 
+// The HAR-009 experiment group stays where the owner left it (open or closed) across re-renders.
+let experimentOpen = false;
+
+/**
+ * The ADR-187/189 archive, session memory and summary cache cards, moved unchanged into a collapsed
+ * group at the bottom of the Context panel (ADR-208 §6.1 item 9). Its buttons keep their
+ * data-action names, so handlePanelAction still serves them.
+ */
+function experimentGroup(current) {
+  const host = h("div", { class: "ctx-experiment-body", "aria-busy": "true" }, h("p", { class: "muted", role: "status", text: "Đang tải…" }));
+  const group = h("details", { class: "card ctx-experiment", open: experimentOpen },
+    h("summary", {}, h("span", { text: "Thí nghiệm HAR-009: archive và summary cache" })),
+    h("p", { class: "muted", text: "Chỉ dùng với chính sách lịch sử trong Cài đặt › Nâng cao. " }, h("button", { class: "chip-action", type: "button", dataset: { action: "open-settings", section: "advanced" }, text: "Mở Cài đặt › Nâng cao" })),
+    host);
+  group.addEventListener("toggle", () => { experimentOpen = group.open; });
+  Promise.all([api("/context/archives"), api("/status").catch(() => ({}))]).then(([archives, status]) => {
+    if (!current()) return;
+    host.removeAttribute("aria-busy");
+    const hint = settings.history === "extractive-compact"
+      ? "Chưa có archive. Archive được tạo khi hội thoại gần chạm giới hạn context và phần cũ bị rút gọn."
+      : "Chưa có archive. Chỉ chính sách lịch sử Extractive compact (trong Cài đặt › Nâng cao) lưu phần hội thoại bị rút gọn tại đây.";
+    host.innerHTML = card("Context archives", archives.length ? `<ul class="rows">${archives.map(archiveRow).join("")}</ul>` : empty(hint))
+      + card("Bộ nhớ phiên", `<p class="muted">Archive và summary nằm trong RAM của tiến trình web và tự hết hạn.</p><ul class="facts"><li><span>Context archives</span><strong>${archives.length}</strong></li><li><span>Lưu lịch sử run</span><strong>${esc(status.persistence ?? "?")}</strong></li><li><span>Lưu kết quả thô</span><strong>${status.raw_results_persisted ? "có" : "không"}</strong></li><li><span>Archive</span><strong>${esc(status.context_archive ?? "?")}</strong></li><li><span>Summary phần bị cắt</span><strong>${esc(status.context_evicted_summary ?? "?")}</strong></li></ul>`)
+      + card("Summary cache", `<p class="muted">Tóm tắt các lượt bị rút gọn được cache trong RAM của tiến trình web.</p><p><button class="danger" type="button" data-action="purge-summaries">Xóa summary cache</button></p><p class="result" data-result="purge" role="status"></p>`)
+      + card("Lịch sử hội thoại", empty("Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu."));
+  }).catch((error) => {
+    if (error?.code === "session_required" || !current()) return;
+    host.removeAttribute("aria-busy");
+    host.innerHTML = `<p class="error" role="alert">${esc(describe(error))}</p>`;
+  });
+  return group;
+}
+
+/** The per-conversation Context panel (ADR-208); the archive experiment sits collapsed below it. */
 async function renderContext(root, current) {
-  const [archives, status] = await Promise.all([api("/context/archives"), api("/status").catch(() => ({}))]);
-  if (!current()) return;
-  const hint = settings.history === "extractive-compact"
-    ? "Chưa có archive. Archive được tạo khi hội thoại gần chạm giới hạn context và phần cũ bị rút gọn."
-    : "Chưa có archive. Chỉ chính sách lịch sử Extractive compact (trong Cài đặt) lưu phần hội thoại bị rút gọn tại đây.";
-  root.innerHTML = card("Context archives", archives.length ? `<ul class="rows">${archives.map(archiveRow).join("")}</ul>` : empty(hint))
-    + card("Chiến lược hiện tại", `<p data-strategy>${strategyHtml()}</p><p><button class="secondary" type="button" data-action="open-settings">Đổi trong Cài đặt</button></p>`)
-    + card("Bộ nhớ phiên", `<p class="muted">Archive và summary nằm trong RAM của tiến trình web và tự hết hạn.</p><ul class="facts"><li><span>Context archives</span><strong>${archives.length}</strong></li><li><span>Lưu lịch sử run</span><strong>${esc(status.persistence ?? "?")}</strong></li><li><span>Lưu kết quả thô</span><strong>${status.raw_results_persisted ? "có" : "không"}</strong></li><li><span>Archive</span><strong>${esc(status.context_archive ?? "?")}</strong></li><li><span>Summary phần bị cắt</span><strong>${esc(status.context_evicted_summary ?? "?")}</strong></li></ul>`)
-    + card("Summary cache", `<p class="muted">Tóm tắt các lượt bị rút gọn được cache trong RAM của tiến trình web.</p><p><button class="danger" type="button" data-action="purge-summaries">Xóa summary cache</button></p><p class="result" data-result="purge" role="status"></p>`)
-    + card("Lịch sử hội thoại", empty("Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu."));
+  renderContextPanel(root, current, undefined, { experiment: experimentGroup(current) });
 }
 
 /** Memory (ADR-207): the harness store's row from /status, with the PostgreSQL service as a diagnostic. */
@@ -280,21 +301,22 @@ async function renderConnectors(root, current) {
 const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, connectors: renderConnectors, approvals: renderApprovalPanel };
 
 /** Update the parts of an open panel that show settings, in place so focus and other content stay put. */
-export function refreshSettingsViews(name, root) {
+export function refreshSettingsViews(name) {
   if (name !== active) return;
-  const strategy = root.querySelector("[data-strategy]");
-  if (strategy) strategy.innerHTML = strategyHtml();
+  if (name === "context") contextPanelChanged();
 }
 
 export function stopPanels() {
   active = null;
   closeMemoryPanel();
+  closeContextPanel();
   ticket += 1;
   clearTimeout(refreshTimer);
 }
 
 export async function renderPanel(name, root) {
   active = name;
+  if (name !== "context") closeContextPanel();
   const mine = ++ticket;
   const current = () => mine === ticket;
   clearTimeout(refreshTimer);

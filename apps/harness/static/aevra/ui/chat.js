@@ -1,6 +1,7 @@
 /** Conversation view: messages, tool cards, live agent steps, artifact chips and thumbnails, reasoning, statistics, actions and version navigation. */
 import { agentStepView, artifactContentUrl, memoryApprovalNotice, memoryApprovalView, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
+import { droppedPairs, fallbackText } from "../context.js";
 import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
@@ -8,6 +9,7 @@ import { settings } from "../settings.js";
 import { previewKind, toolSpec, toolSummary } from "../tools.js";
 import { siblings } from "../tree.js";
 import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon } from "./dom.js";
+import { summaryView } from "./summary_view.js";
 
 // Focus that was on a control which disappears after the action moves to the matching message action.
 const FOCUS_ALIAS = { "edit-save": "edit", "edit-cancel": "edit", editor: "edit", retry: "refresh" };
@@ -77,6 +79,8 @@ export function createChatView(handlers) {
   let pendingFrame = 0;
   // The open inline editor; its text lives here, so any re-render restores it instead of dropping it.
   let editing = null;
+  // Compact boundaries whose summary the reader opened, kept across re-renders for this page only.
+  const summaryOpen = new Set();
 
   scroller.addEventListener("scroll", () => {
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
@@ -106,10 +110,10 @@ export function createChatView(handlers) {
     return h("h3", { class: "visually-hidden", text: name });
   }
 
-  function userMessage(nodes, message, busy) {
+  function userMessage(nodes, message, busy, compacted = false) {
     const files = (message.attachments || []).map((file) => h("span", { class: "chip-file" }, icon("file"), h("span", { class: "chip-name", text: file.name })));
     if (message.skill) files.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${message.skill.label || ""}` })));
-    return h("article", { class: "message user", dataset: { id: message.id } },
+    return h("article", { class: `message user${compacted ? " compacted" : ""}`, dataset: { id: message.id } },
       speaker("Bạn"),
       files.length ? h("div", { class: "message-files" }, files) : null,
       editing?.id === message.id ? editorFor(message, busy) : h("div", { class: "bubble", text: message.content }),
@@ -322,7 +326,47 @@ export function createChatView(handlers) {
     return button;
   }
 
-  function assistantMessage(nodes, message, busy, streaming) {
+  /** Under an answer whose context lost old pairs: the count, and on the latest answer "Tóm tắt thay vì bỏ". */
+  function fallbackNotice(message, busy, latest) {
+    const count = droppedPairs(message.context);
+    if (!count) return null;
+    const action = latest && handlers.onCompact
+      ? h("button", { type: "button", class: "chip-action", dataset: { act: "compact-instead" }, disabled: busy, title: busy ? "Đợi câu trả lời hiện tại xong" : null, on: { click: () => handlers.onCompact() } }, icon("refresh"), h("span", { text: "Tóm tắt thay vì bỏ" }))
+      : null;
+    return h("div", { class: "message-note fallback-note", dataset: { fallback: String(count) } }, h("p", { class: "note muted", text: fallbackText(count) }), action);
+  }
+
+  /** The compact boundary: what was summarized, with a disclosure of the summary (text only). */
+  function compactDivider(compact) {
+    const key = compact.boundaryId;
+    const open = summaryOpen.has(key);
+    const count = Number(compact.coveredMessages) || 0;
+    const label = `Đã tóm tắt ${count} tin nhắn trước`;
+    const regionId = `compact-summary-${String(key).replace(/[^\w-]/g, "")}`;
+    const region = h("div", { class: "compact-summary", id: regionId, hidden: !open }, open ? summaryView(compact.summary) : null);
+    const toggle = h("button", { type: "button", class: "chip-action", "aria-expanded": String(open), "aria-controls": regionId, dataset: { act: "compact-summary" } }, icon(open ? "chevronDown" : "chevronRight"), h("span", { text: open ? "Ẩn bản tóm tắt" : "Xem bản tóm tắt" }));
+    toggle.addEventListener("click", () => {
+      const next = !summaryOpen.has(key);
+      if (next) summaryOpen.add(key);
+      else summaryOpen.delete(key);
+      // Toggle in place so a long transcript does not re-render.
+      toggle.setAttribute("aria-expanded", String(next));
+      toggle.replaceChildren(icon(next ? "chevronDown" : "chevronRight"), h("span", { text: next ? "Ẩn bản tóm tắt" : "Xem bản tóm tắt" }));
+      region.replaceChildren(...(next ? [summaryView(compact.summary)] : []));
+      region.hidden = !next;
+    });
+    return h("div", { class: "compact-divider", dataset: { boundary: key } },
+      h("div", { class: "compact-divider-row" },
+        // The visible text follows, so the separator only names the boundary (no duplicate reading).
+        h("div", { class: "compact-divider-line", role: "separator", "aria-label": "Ranh giới tóm tắt" }),
+        h("span", { class: "compact-divider-text", text: label }),
+        compact.mode === "auto" ? h("small", { class: "muted", text: "tự động" }) : null,
+        toggle,
+        h("div", { class: "compact-divider-line", "aria-hidden": "true" })),
+      region);
+  }
+
+  function assistantMessage(nodes, message, busy, streaming, compacted = false, latest = false) {
     const raw = rawViews.has(message.id) && !streaming;
     const editingThis = editing?.id === message.id && !streaming;
     const body = editingThis ? editorFor(message, busy)
@@ -341,13 +385,14 @@ export function createChatView(handlers) {
     if (message.omitted) notices.push(h("p", { class: "note", text: `Model không nhận được ${message.omitted} tệp đính kèm (vượt ngân sách context hoặc kích thước).` }));
     if (message.undecided) notices.push(h("p", { class: "note", text: "Lệnh gọi công cụ tiếp theo của Aevra bị cắt giữa chừng nên bước đó chưa chạy; Aevra đã trả lời từ những gì đang có." }));
     if (message.duplicates) notices.push(h("p", { class: "note muted", text: `${message.duplicates} tệp đính kèm trùng nội dung với tệp khác nên chỉ gửi cho model một lần.` }));
+    if (!streaming) notices.push(fallbackNotice(message, busy, latest));
     const memoryNote = memoryApprovalNotice(message);
     if (memoryNote) {
       // The turn stopped at a memory proposal: the card above shows its state, so no generic approval error.
       notices.push(h("div", { class: "message-note", dataset: { memoryNote: memoryNote.kind } }, h("p", { class: "note", text: memoryNote.text }), memoryNote.retry ? retryButton(message, busy) : null));
     } else if (message.status === "error") notices.push(h("div", { class: "message-error" }, h("p", { text: describe({ code: message.error }) }), retryButton(message, busy)));
     const info = settings.showStats && !streaming && message.status === "done" ? stats(message) : "";
-    const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },
+    const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}${compacted ? " compacted" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },
       speaker("Aevra"),
       tools.length ? h("div", { class: "tool-cards" }, tools.map(toolCard)) : null,
       agentSteps(message),
@@ -395,8 +440,11 @@ export function createChatView(handlers) {
       h("p", { class: "muted", text: `${settings.sendOnEnter ? "Enter để gửi · Shift+Enter xuống dòng" : `${MOD_KEY}+Enter để gửi · Enter xuống dòng`} · nút + để thêm tệp, skill hoặc system message.` }));
   }
 
-  /** locked: the conversation belongs to another stack profile, so actions that change it are disabled like while busy. */
-  function render({ conversation, nodes, path, streamingId, busy, locked = false, reveal = false }) {
+  /**
+   * locked: the conversation belongs to another stack profile, so actions that change it are disabled like while busy.
+   * compact: the active summary boundary ({boundaryId, coveredMessages, createdAt, mode, summary}) or null.
+   */
+  function render({ conversation, nodes, path, streamingId, busy, locked = false, reveal = false, compact = null }) {
     const blocked = busy || locked;
     streamingNodes = null;
     // An editor whose message was deleted from this conversation has nothing left to restore.
@@ -408,7 +456,8 @@ export function createChatView(handlers) {
     // While an answer streams its actions are disabled, so focus parks on the title and
     // returns to the same action once the re-render after the stream enables it again.
     const parked = !focused && pendingFocus && (document.activeElement === title || document.activeElement === document.body);
-    const focusKey = focused?.dataset.act
+    const dividerFocused = focused?.dataset.act === "compact-summary";
+    const focusKey = dividerFocused ? null : focused?.dataset.act
       ? { act: focused.dataset.act, role: focused.closest(".message")?.classList.contains("user") ? "user" : "assistant", index: [...list.querySelectorAll(".message")].indexOf(focused.closest(".message")) }
       : parked ? pendingFocus : null;
     pendingFocus = null;
@@ -416,10 +465,24 @@ export function createChatView(handlers) {
       list.replaceChildren(emptyState(conversation));
       return;
     }
-    list.replaceChildren(...path.filter((message) => message.role !== "system").map((message) => (message.role === "user"
-      ? userMessage(nodes, message, blocked)
-      : assistantMessage(nodes, message, blocked, message.id === streamingId))));
+    const shown = path.filter((message) => message.role !== "system");
+    const boundary = compact?.boundaryId && shown.some((message) => message.id === compact.boundaryId) ? compact.boundaryId : null;
+    const latestId = shown.findLast((message) => message.role === "assistant")?.id;
+    // Messages up to and including the boundary are summarized: muted, still readable.
+    let compacted = Boolean(boundary);
+    const items = [];
+    for (const message of shown) {
+      items.push(message.role === "user"
+        ? userMessage(nodes, message, blocked, compacted)
+        : assistantMessage(nodes, message, blocked, message.id === streamingId, compacted, message.id === latestId));
+      if (message.id === boundary) {
+        items.push(compactDivider(compact));
+        compacted = false;
+      }
+    }
+    list.replaceChildren(...items);
     scrollToBottom(reveal);
+    if (dividerFocused) list.querySelector('[data-act="compact-summary"]')?.focus({ preventScroll: true });
     if (focusKey) {
       const messages = [...list.querySelectorAll(".message")];
       const article = messages[focusKey.index] || messages.filter((item) => item.classList.contains(focusKey.role)).at(-1);

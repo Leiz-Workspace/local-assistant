@@ -1,7 +1,8 @@
 import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, normalizeAgentEvent, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
-import { ApiError, ERRORS, api, bootstrapSession, describe, downloadItem, patch, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, patch, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { memoryApprovalErrorText } from "./codes.js";
-import { MAX_BYTES, buildRequest, byteSize } from "./history.js";
+import { chatBody, contextController, droppedPairs, fallbackText } from "./context.js";
+import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, effectiveSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, workspaceGate } from "./memory.js";
 import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
@@ -9,7 +10,7 @@ import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
-import { deleteConversation, deleteMessages, exportConversations, listConversations, loadConversation, newId, profileLock, saveConversation, saveMessages, validProfile } from "./store.js";
+import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, exportConversations, listCompacts, listConversations, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, storage, validProfile } from "./store.js";
 import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
@@ -116,6 +117,8 @@ const chatView = createChatView({
   onMemoryApproval: (id, callId, choice) => decideMemoryApproval(id, callId, choice),
   onMemoryUndo: (id, changeId) => undoMemory(id, changeId),
   onMemoryProposal: (id, proposalId, choice) => decideMemoryProposal(id, proposalId, choice),
+  // "Tóm tắt thay vì bỏ" under a fallback notice (ADR-208 §6.4).
+  onCompact: () => contextController.compactNow(),
   readAloud: {
     available: () => voice.canRead,
     state: (id) => voice.readingState(id),
@@ -129,7 +132,13 @@ const composer = createComposer({
   getPreset: () => state.active?.conversation.preset || state.draftPreset || settings.preset,
   getSystemPrompt: () => (state.active ? state.active.conversation.systemPrompt || "" : state.draftSystemPrompt ?? defaultSystemPrompt(settings)),
   onSend: (draft) => send(draft),
-  onStop: () => state.streams.get(activeId())?.controller.abort(),
+  // Stop ends a running turn; otherwise it cancels a manual compaction of this conversation.
+  onStop: () => {
+    const stream = state.streams.get(activeId());
+    if (stream) stream.controller.abort();
+    else contextController.cancelCompact();
+  },
+  onOpenContext: () => navigate("#/panel/context"),
   setPreset: async (preset) => {
     if (state.active && !writable(state.active.conversation)) return;
     if (state.active) {
@@ -166,6 +175,48 @@ const composer = createComposer({
 });
 
 const chatHost = h("section", { class: "chat-host" }, chatView.node, h("div", { class: "composer-dock" }, composer.node));
+
+// The Context panel, the transcript divider and auto-compact read one controller (ADR-208 §5.8).
+contextController.bind({
+  getState: () => {
+    if (!state.active) return null;
+    const conversation = state.active.conversation;
+    return { conversation, path: activePath(), busy: isBusy(conversation.id), readOnly: Boolean(profileLock(conversation, stackProfile)) };
+  },
+  profileCore: () => stackProfile === "core",
+  settings,
+  updateSettings,
+  updateConversation: (id, patch) => updateConversation(id, patch),
+  listCompacts,
+  saveCompact,
+  deleteCompacts,
+  usage: (body, options) => contextUsage(body, options),
+  compactStream: (body, options) => compactStream(body, options),
+  system: (conversation) => effectiveSystemPrompt(conversation.systemPrompt, settings),
+  maxBytes: (system, attachments) => MAX_BYTES - envelopeBytes(system, attachments),
+  getDraft: () => composer.getDraft?.() ?? null,
+  workspace: () => workspaceGate.forRequest(settings.workspace),
+  isUuid,
+  toast,
+  announce,
+  describe,
+  markBusy: (id, busy) => {
+    if (busy) state.pending.add(id);
+    else state.pending.delete(id);
+    if (activeId() === id && !state.panel && !state.sessionLost) renderChat();
+  },
+  onChange: () => {
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  },
+  newId,
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+  setTimer: (callback, delay) => window.setTimeout(callback, delay),
+  clearTimer: (timer) => window.clearTimeout(timer),
+});
+// Another tab still has the old database version open, or a newer page upgraded it (ADR-208 §5.2).
+storage.onBlocked = () => toast("Đóng các tab Aevra khác để nâng cấp dữ liệu.", "error", 10000);
+storage.onVersionChange = () => toast("Một tab Aevra mới hơn vừa nâng cấp dữ liệu; hãy tải lại trang này.", "error", 10000);
 const previewPanel = createPreviewPanel({ onDownload: (artifact, kind) => downloadArtifact(artifact, kind) });
 
 const sidebar = createSidebar({
@@ -393,13 +444,16 @@ function renderChat({ reveal = false } = {}) {
   const id = activeId();
   const stream = id ? state.streams.get(id) : null;
   const lock = state.active ? profileLock(state.active.conversation, stackProfile) : null;
-  chatView.render({ conversation: state.active?.conversation || null, nodes: state.active?.nodes || new Map(), path, streamingId: stream?.messageId || null, busy: isBusy(id), locked: Boolean(lock), reveal });
+  contextController.sync();
+  chatView.render({ conversation: state.active?.conversation || null, nodes: state.active?.nodes || new Map(), path, streamingId: stream?.messageId || null, busy: isBusy(id), locked: Boolean(lock), reveal, compact: contextController.compactView() });
   composer.setReadOnly(lock ? lockNote(lock) : null);
   const lastAssistant = [...path].reverse().find((message) => message.role === "assistant" && message.context);
   // A stopped answer has no usage frame; estimate its tokens because it is sent as history.
   const usage = lastAssistant?.usage || (lastAssistant ? { completion_tokens: estimateTokens(lastAssistant.content) } : null);
   composer.useDraft(id || DRAFT);
   composer.setContext(lastAssistant?.context ? { ...lastAssistant.context, usage } : null, estimateTokens(path.map((message) => message.content).join("")));
+  // Server numbers when the last turn carried them (ADR-208 §6.5); otherwise the composer estimates.
+  composer.setUsage?.(lastAssistant?.context?.usage || null, { completionTokens: usage?.completion_tokens || 0 });
   composer.setBusy(isBusy(id));
   composer.refresh();
   renderHeader();
@@ -409,6 +463,7 @@ function showChat({ reveal = false } = {}) {
   // The Memory panel may have changed Tự lưu; re-read it so the feed follows turns correctly.
   if (state.panel === "memory") loadAttachmentCapabilities();
   stopPanels();
+  contextController.setPanelOpen(false);
   state.panel = null;
   panelHost.hidden = true;
   chatHost.hidden = false;
@@ -489,21 +544,51 @@ async function generate(active, assistantId) {
   try {
     sidebar.render({ streamingIds: new Set(state.streams.keys()) });
     if (state.active === active && !state.panel) renderChat({ reveal: true });
-    const request = buildRequest(pathTo(nodes, user.id), system, MAX_BYTES - envelopeBytes(system, attachments));
+    const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
+    // The applicable summary, and auto-compact first when the request is over the threshold (ADR-208 §5.5).
+    const prepared = await contextController.prepareSend({
+      conversation,
+      path: pathTo(nodes, user.id),
+      system,
+      maxBytes: MAX_BYTES - envelopeBytes(system, attachments),
+      attachments,
+      skill: user.skill,
+      draftTokens: estimateTokens(user.content) + attachments.reduce((total, file) => total + estimateTokens(file.content), 0),
+      signal: controller.signal,
+      abort: controller,
+      onWaiting: (text) => {
+        assistant.waiting = text;
+        redraw();
+      },
+      onStatus: (payload) => {
+        const text = waitingText(payload);
+        if (!text) return;
+        assistant.waiting = text;
+        redraw();
+      },
+    });
+    if (assistant.waiting) {
+      delete assistant.waiting;
+      redraw();
+    }
+    const { request } = prepared;
     if (!request) throw new ApiError("request_limit", 413);
     if (request.droppedPairs > 0) toast(`Đã bỏ ${request.droppedPairs} cặp hỏi/đáp cũ nhất khỏi ngữ cảnh gửi model để vừa giới hạn.`);
-    const body = { messages: request.messages, preset: conversation.preset || settings.preset, context_strategy: settings.strategy };
-    if (settings.history) body.history_policy = { mode: settings.history };
-    if (attachments.length) body.attachments = attachments;
-    if (user.skill) body.skill = { installation_id: user.skill.installation_id, workspace_id: user.skill.workspace_id };
     // Correlation for memory changes (ADR-207 §6.4); the workspace only once GET /instructions accepted it.
-    if (isUuid(conversation.id)) body.conversation_id = conversation.id;
-    if (isUuid(assistant.id)) body.turn_id = assistant.id;
-    const workspace = workspaceGate.forRequest(settings.workspace);
-    if (workspace) body.workspace_id = workspace;
+    const body = chatBody(request, {
+      preset: conversation.preset || settings.preset,
+      strategy: settings.strategy,
+      history: settings.history,
+      threshold: prepared.threshold,
+      attachments,
+      skill: user.skill,
+      conversationId: conversation.id,
+      turnId: assistant.id,
+      workspace: workspaceGate.forRequest(settings.workspace),
+      isUuid,
+    });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
-    const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
     await streamChat(body, {
       signal: controller.signal,
       onStatus: (payload) => {
@@ -546,7 +631,10 @@ async function generate(active, assistantId) {
       },
       onContext: (context) => {
         assistant.context = context;
-        if (state.active === active) composer.setContext(context);
+        if (state.active === active) {
+          composer.setContext(context);
+          composer.setUsage?.(context?.usage || null, { completionTokens: 0 });
+        }
         // The context frame comes once the request is admitted: it is no longer waiting.
         if (assistant.waiting) {
           delete assistant.waiting;
@@ -558,6 +646,11 @@ async function generate(active, assistantId) {
         assistant.content += content;
         assistant.reasoning += reasoning;
         if (state.active === active && !state.panel) chatView.updateStreaming();
+      },
+      onContextUsage: (usage) => {
+        if (!assistant.context || !usage || typeof usage !== "object") return;
+        assistant.context = { ...assistant.context, usage };
+        if (state.active === active) composer.setUsage?.(usage, { completionTokens: assistant.usage?.completion_tokens || 0 });
       },
       onUsage: (usage) => { assistant.usage = usage; },
     });
@@ -574,6 +667,9 @@ async function generate(active, assistantId) {
       // ADR-203 §15: the agent's next decision was cut inside a tool call (or before it could be
       // read), so that step did not run; the answer uses the steps shown, if any.
       if (assistant.context?.agent_decision === "incomplete") assistant.undecided = true;
+      // Pairs the server left out to fit (compact fallback or the legacy window), once per turn (ADR-208 §5.6).
+      const dropped = droppedPairs(assistant.context);
+      if (dropped && state.active === active) toast(fallbackText(dropped));
       // Aevra may save what the user said about themselves after the turn (ADR-207 §7.2).
       if (shouldFollowFeed(state.memoryStatus, user.content)) followTurn(conversation.id, assistant.id);
     } else {
@@ -600,6 +696,7 @@ async function generate(active, assistantId) {
     await refreshConversations();
     if (state.active === active && !state.panel && !state.sessionLost) renderChat();
     else if (!state.panel && !state.sessionLost) composer.setBusy(isBusy(activeId()));
+    contextController.turnEnded();
   }
 }
 
@@ -904,6 +1001,8 @@ function editAssistant(id, text) {
   message.edited = true;
   if (message.status === "error") message.status = "done";
   saveMessages([message]).catch(() => toast("Không lưu được bản sửa trên thiết bị này.", "error")).finally(() => {
+    // A summary covering this answer no longer matches it; the controller drops it with a notice.
+    contextController.reload({ records: false });
     if (state.active === active && !state.panel) renderChat();
   });
   return true;
@@ -917,6 +1016,9 @@ async function deleteMessage(id) {
   if (!await confirmDialog({ title: "Xóa tin nhắn", message: count > 1 ? `Xóa tin nhắn này và ${count - 1} tin nhắn sau nó trong nhánh? Không thể hoàn tác.` : "Xóa tin nhắn này? Không thể hoàn tác.", confirmLabel: count > 1 ? `Xóa ${count} tin nhắn` : "Xóa", danger: true })) return;
   const { removed, next } = removeSubtree(nodes, id);
   await deleteMessages(removed);
+  // A summary whose boundary was deleted goes with it (ADR-208 §5.3).
+  await deleteCompactsForMessages(removed, conversation.id).catch(() => []);
+  contextController.reload();
   conversation.currNode = next;
   await updateConversation(conversation.id, { currNode: next, updatedAt: Date.now() });
   renderChat();
@@ -938,11 +1040,23 @@ async function forkFrom(id) {
   conversation.forkedFrom = active.conversation.id;
   if (messages.length) await saveMessages(messages);
   await saveConversation(conversation);
+  await forkCompact(active, path, messages, ids, conversation.id).catch(() => {});
   await refreshConversations();
   toast("Đã tách thành hội thoại mới.");
   // A fork from a question reopens it as the draft, with the same files and skill.
   if (draft) composer.seedDraft(conversation.id, { text: draft, attachments: (target.attachments || []).map((file) => ({ ...file, id: newId() })), skill: target.skill ? { ...target.skill } : null });
   navigate(`#/chat/${conversation.id}`);
+}
+
+/** Copy the summary that applies to a forked path into the fork, re-pinned to the new message ids. */
+async function forkCompact(active, path, messages, ids, convId) {
+  const shown = contextController.snapshot().compact;
+  const view = contextController.compactView();
+  if (!shown || !view || state.active !== active || !ids.has(view.boundaryId)) return;
+  const record = (await listCompacts(active.conversation.id)).find((item) => item.id === shown.id);
+  if (!record) return;
+  const prefix = messages.slice(0, path.findIndex((message) => message.id === view.boundaryId) + 1);
+  await saveCompact({ ...record, id: newId(), convId, boundaryId: ids.get(view.boundaryId), previousId: null, coveredMessages: prefix.length, ...(await compactDigests(prefix)) });
 }
 
 async function switchVersion(id, delta) {
@@ -1006,6 +1120,7 @@ function showSessionRequired(message) {
   previewPanel.close({ restoreFocus: false });
   voice.shutdown("session_lost");
   stopPanels();
+  contextController.setPanelOpen(false);
   state.panel = null;
   chatHost.hidden = true;
   panelHost.hidden = false;
@@ -1130,6 +1245,9 @@ async function showPanel(name) {
   renderHeader();
   sidebar.render({ panel: name });
   announce(`Đã mở ${PANELS[name][0]}`);
+  // The Context panel shows the open conversation's usage, measured when it opens (ADR-208 §5.8).
+  contextController.sync();
+  contextController.setPanelOpen(name === "context");
   await renderPanel(name, panelHost);
 }
 
@@ -1254,10 +1372,16 @@ session.onConnected = () => {
   if (!attachmentsKnown) loadAttachmentCapabilities();
 };
 let lastWorkspace = settings.workspace;
+let lastAutoCompact = settings.autoCompact;
 onSettings(() => {
   if (settings.workspace !== lastWorkspace) {
     lastWorkspace = settings.workspace;
     checkWorkspace();
+  }
+  // The usage trigger follows the threshold; an open Context panel measures again (ADR-208 §5.8).
+  if (settings.autoCompact !== lastAutoCompact) {
+    lastAutoCompact = settings.autoCompact;
+    if (state.panel === "context") contextController.refreshUsage();
   }
   voice.setEnabled(settings.voiceEnabled);
   sidebar.apply();
