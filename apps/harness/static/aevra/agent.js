@@ -17,7 +17,8 @@ const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const RESULT_STATES = new Set(["completed", "failed", "rejected", "cancelled"]);
 const APPROVALS = new Set(["none", "needed", "granted", "denied"]);
 // M: memory.remember's host effect (ADR-207 §7.3): applied at once, journaled and undoable.
-const EFFECTS = new Set(["R", "A", "W", "X", "M"]);
+// C: code.run, a program run in the networkless code sandbox (ADR-209 §2).
+const EFFECTS = new Set(["R", "A", "W", "X", "M", "C"]);
 // An upper bound for a proposed memory text; the store itself keeps entries to 500 characters.
 export const MAX_MEMORY_BYTES = 32 * 1024;
 // What happened to a memory approval card; only these outcomes are ever stored (never the request).
@@ -42,7 +43,76 @@ export const AGENT_TOOLS = Object.freeze({
   "file.create_md": { icon: "file", title: "Tạo tệp Markdown", running: "Đang tạo tệp Markdown…" },
   "file.create_csv": { icon: "table", title: "Tạo tệp CSV", running: "Đang tạo tệp CSV…" },
   "image.generate": { icon: "image", title: "Vẽ ảnh", running: "Đang vẽ ảnh…" },
+  "doc.create_pdf": { icon: "file", title: "Tạo tệp PDF", running: "Đang tạo tệp PDF…" },
+  "deck.create_pptx": { icon: "file", title: "Tạo bài trình chiếu", running: "Đang tạo bài trình chiếu PowerPoint…" },
+  "code.run": { icon: "code", title: "Chạy mã Python", running: "Đang chạy mã Python trong sandbox…" },
 });
+
+// Bounds of the code.run display record (ADR-209 §7.6), checked again in the browser.
+export const CODE_RUN_LIMITS = Object.freeze({
+  code: 12000,
+  // 6144 head + 2048 tail characters plus the host's "… (n characters omitted) …" marker.
+  stdout: 8320,
+  stderr: 4096,
+  files: 8,
+  name: 128,
+  elapsedMs: 24 * 3600 * 1000,
+});
+export const CODE_RUN_STATUSES = Object.freeze(["completed", "error", "timeout", "cpu_limit", "memory_limit", "output_limit", "cancelled"]);
+const FILE_STATES = new Set(["stored", "rejected"]);
+const MEDIA_TYPE = /^[a-z]+\/[a-z0-9][a-z0-9.+-]{0,99}$/;
+
+// The server bounds these strings in code points, so count code points, not UTF-16 units.
+function boundedString(value, max) {
+  if (typeof value !== "string") return false;
+  if (value.length <= max) return true;
+  if (value.length > 2 * max) return false;
+  let count = 0;
+  for (const _ of value) if (++count > max) return false;
+  return true;
+}
+
+function codeRunFile(file) {
+  if (!plainObject(file) || !boundedString(file.name, CODE_RUN_LIMITS.name) || !FILE_STATES.has(file.state)) return null;
+  const id = file.artifact_id ?? null;
+  const media = file.media_type ?? null;
+  const size = file.size ?? null;
+  const code = file.code ?? null;
+  if (id !== null && (typeof id !== "string" || !UUID.test(id))) return null;
+  if (media !== null && (typeof media !== "string" || !MEDIA_TYPE.test(media))) return null;
+  if (size !== null && !(Number.isInteger(size) && size >= 0 && size <= 1024 ** 3)) return null;
+  if (code !== null && (typeof code !== "string" || !CODE.test(code))) return null;
+  // A stored file always names its artifact; a refused one never does and carries its code.
+  if (file.state === "stored" ? id === null : id !== null || code === null) return null;
+  return { name: file.name, state: file.state, artifact_id: id, media_type: media, size, code };
+}
+
+/**
+ * Validate the owner-only display record of a code.run step (ADR-209 §7.6) into a bounded copy, or null.
+ * Any field outside its type, bound or closed set drops the whole record; the step itself stays.
+ */
+export function normalizeCodeRun(value) {
+  if (!plainObject(value) || value.language !== "python") return null;
+  if (!boundedString(value.code, CODE_RUN_LIMITS.code) || !boundedString(value.stdout, CODE_RUN_LIMITS.stdout) || !boundedString(value.stderr, CODE_RUN_LIMITS.stderr)) return null;
+  if (typeof value.stdout_truncated !== "boolean" || !CODE_RUN_STATUSES.includes(value.status)) return null;
+  const exit = value.exit_code ?? null;
+  if (exit !== null && !(Number.isInteger(exit) && exit >= -255 && exit <= 255)) return null;
+  if (!Number.isInteger(value.elapsed_ms) || value.elapsed_ms < 0 || value.elapsed_ms > CODE_RUN_LIMITS.elapsedMs) return null;
+  if (!Array.isArray(value.files) || value.files.length > CODE_RUN_LIMITS.files) return null;
+  const files = value.files.map(codeRunFile);
+  if (files.includes(null)) return null;
+  return {
+    language: "python",
+    code: value.code,
+    stdout: value.stdout,
+    stdout_truncated: value.stdout_truncated,
+    stderr: value.stderr,
+    status: value.status,
+    exit_code: exit,
+    elapsed_ms: value.elapsed_ms,
+    files,
+  };
+}
 
 function plainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -87,6 +157,7 @@ export function normalizeAgentEvent(event, payload) {
   if (event === "tool_result") {
     if (!RESULT_STATES.has(payload.state)) return null;
     const approval = normalizeMemoryApproval(payload);
+    const codeRun = payload.tool === "code.run" ? normalizeCodeRun(payload.code_run) : null;
     return {
       call_id: callId,
       tool: payload.tool,
@@ -94,6 +165,7 @@ export function normalizeAgentEvent(event, payload) {
       code: typeof payload.code === "string" && CODE.test(payload.code) ? payload.code : null,
       truncated: payload.truncated === true,
       ...(approval ? { approval } : {}),
+      ...(codeRun ? { code_run: codeRun } : {}),
     };
   }
   return null;
@@ -142,8 +214,15 @@ export function memoryOutcome(step) {
  */
 export function storableStep(step) {
   if (!plainObject(step)) return step;
-  if (!("approval" in step)) return step;
-  const { approval: _approval, ...rest } = step;
+  let copy = step;
+  if ("code_run" in step) {
+    // The display record is kept with the same bounds as a live frame, or dropped.
+    const codeRun = step.tool === "code.run" ? normalizeCodeRun(step.code_run) : null;
+    const { code_run: _codeRun, ...rest } = step;
+    copy = codeRun ? { ...rest, code_run: codeRun } : rest;
+  }
+  if (!("approval" in copy)) return copy;
+  const { approval: _approval, ...rest } = copy;
   const outcome = memoryOutcome(step);
   return outcome ? { ...rest, approval_outcome: outcome } : rest;
 }
@@ -160,7 +239,7 @@ export function storableMessage(message) {
     const { memory: _memory, ...rest } = message;
     copy = memory ? { ...rest, memory } : rest;
   }
-  if (!Array.isArray(copy.agentSteps) || !copy.agentSteps.some((step) => plainObject(step) && "approval" in step)) return copy;
+  if (!Array.isArray(copy.agentSteps) || !copy.agentSteps.some((step) => plainObject(step) && ("approval" in step || "code_run" in step))) return copy;
   return { ...copy, agentSteps: copy.agentSteps.map(storableStep) };
 }
 

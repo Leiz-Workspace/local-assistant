@@ -8,7 +8,14 @@ from docx import Document
 from openpyxl import Workbook
 from pypdf import PdfWriter
 from pypdf.annotations import Link
-from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+from pypdf.generic import (
+    ArrayObject,
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+    TextStringObject,
+)
 
 from src.infrastructure import office_output_checks as checks
 from src.infrastructure.office_create_worker import HTML_STYLE
@@ -304,6 +311,147 @@ def test_pdf_checks():
     assert rejected(checks.verify_pdf_output, pdf_bytes("js")) == "output_rejected"
     assert rejected(checks.verify_pdf_output, pdf_bytes("link")) == "output_rejected"
     assert rejected(checks.verify_pdf_output, b"PK\x03\x04") == "output_rejected"
+
+
+def annotated_pdf(annotation):
+    """Return a one-page PDF whose page carries one raw annotation dictionary."""
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.add_annotation(0, annotation)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def link_with_action(action):
+    """Return a link annotation whose /A is the given action dictionary."""
+    return DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/Rect"): ArrayObject(
+                [NumberObject(0)] * 2 + [NumberObject(50)] * 2
+            ),
+            NameObject("/A"): DictionaryObject(action),
+        }
+    )
+
+
+def name(value):
+    """Return a PDF name object."""
+    return NameObject(value)
+
+
+HOSTILE_PDF_ANNOTATIONS = {
+    "launch": lambda: link_with_action(
+        {name("/S"): name("/Launch"), name("/F"): TextStringObject("calc.exe")}
+    ),
+    "gotor": lambda: link_with_action(
+        {name("/S"): name("/GoToR"), name("/F"): TextStringObject("x.pdf")}
+    ),
+    "submit": lambda: link_with_action(
+        {name("/S"): name("/SubmitForm"), name("/Flags"): NumberObject(0)}
+    ),
+    "hide": lambda: link_with_action({name("/S"): name("/Hide")}),
+    "named": lambda: link_with_action(
+        {name("/S"): name("/Named"), name("/N"): name("/Print")}
+    ),
+    "next_launch": lambda: link_with_action(
+        {
+            name("/S"): name("/GoTo"),
+            name("/D"): ArrayObject([NumberObject(0), name("/Fit")]),
+            name("/Next"): DictionaryObject({name("/S"): name("/Launch")}),
+        }
+    ),
+    "attachment": lambda: DictionaryObject(
+        {
+            name("/Type"): name("/Annot"),
+            name("/Subtype"): name("/FileAttachment"),
+            name("/Rect"): ArrayObject([NumberObject(0)] * 2 + [NumberObject(10)] * 2),
+            name("/Name"): name("/PushPin"),
+        }
+    ),
+    "screen": lambda: DictionaryObject(
+        {
+            name("/Type"): name("/Annot"),
+            name("/Subtype"): name("/Screen"),
+            name("/Rect"): ArrayObject([NumberObject(0)] * 2 + [NumberObject(10)] * 2),
+        }
+    ),
+}
+
+
+def embedded_attachment_pdf():
+    """Return a PDF whose file-attachment annotation embeds a file through /FS and /EF."""
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    stream = DecodedStreamObject()
+    stream.set_data(b"MZ")
+    annotation = DictionaryObject(
+        {
+            name("/Type"): name("/Annot"),
+            name("/Subtype"): name("/Text"),
+            name("/Rect"): ArrayObject([NumberObject(0)] * 2 + [NumberObject(10)] * 2),
+            name("/FS"): DictionaryObject(
+                {
+                    name("/Type"): name("/Filespec"),
+                    name("/F"): TextStringObject("invoice.exe"),
+                    name("/EF"): DictionaryObject(
+                        {name("/F"): writer._add_object(stream)}
+                    ),
+                }
+            ),
+        }
+    )
+    writer.add_annotation(0, annotation)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("kind", sorted(HOSTILE_PDF_ANNOTATIONS))
+def test_pdf_actions_and_attachments_are_refused(kind):
+    """Launch, remote GoTo, form, named and chained actions and media annotations are refused."""
+    data = annotated_pdf(HOSTILE_PDF_ANNOTATIONS[kind]())
+    assert rejected(checks.verify_pdf_output, data) == "output_rejected"
+
+
+def test_pdf_embedded_file_is_refused():
+    """A filespec with an embedded file never passes, whatever annotation carries it."""
+    assert (
+        rejected(checks.verify_pdf_output, embedded_attachment_pdf())
+        == "output_rejected"
+    )
+
+
+def test_pdf_internal_goto_link_and_struct_attributes_pass():
+    """A GoTo link inside the document is kept; a structure element's /A attributes are not actions."""
+    internal = link_with_action(
+        {
+            name("/S"): name("/GoTo"),
+            name("/D"): ArrayObject([NumberObject(0), name("/Fit")]),
+        }
+    )
+    assert checks.verify_pdf_output(annotated_pdf(internal)) == dict(pages=1)
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    element = DictionaryObject(
+        {
+            name("/Type"): name("/StructElem"),
+            name("/S"): name("/P"),
+            name("/K"): NumberObject(0),
+            name("/A"): DictionaryObject({name("/O"): name("/Layout")}),
+        }
+    )
+    writer.root_object[name("/StructTreeRoot")] = DictionaryObject(
+        {
+            name("/Type"): name("/StructTreeRoot"),
+            name("/K"): writer._add_object(element),
+        }
+    )
+    output = io.BytesIO()
+    writer.write(output)
+    assert checks.verify_pdf_output(output.getvalue()) == dict(pages=1)
 
 
 def test_text_checks():

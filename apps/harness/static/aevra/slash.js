@@ -5,7 +5,9 @@ import { availableTools, toolCommands } from "./tools.js";
 // Stage 0 of the agent capability plan (QW3); stage 1 adds the server's chat tools (tools.js).
 export const SLASH_PRESETS = Object.freeze(["fast", "balanced", "deep"]);
 export const MAX_SLASH_QUERY = 64;
-export const MAX_SLASH_ITEMS = 20;
+// 5 built-ins plus 15 tools fill 20 rows; 24 leaves room for a few skills on the bare "/" list.
+// The popover scrolls (max-height 70vh), so the extra rows never push it off screen.
+export const MAX_SLASH_ITEMS = 24;
 // Matches inside a name start at two characters; a single letter matches name prefixes only.
 export const MIN_INNER_MATCH = 2;
 export const SLASH_TIME_ZONE = "Asia/Ho_Chi_Minh";

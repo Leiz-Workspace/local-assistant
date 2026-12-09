@@ -79,6 +79,9 @@ class ToolObservation:
     # The published memory event of a memory.remember step (ADR-207 §6.3); the stream sends
     # it after the step's result. Host-side only: never in public() or the observation text.
     memory: dict[str, Any] | None = field(default=None, compare=False, hash=False)
+    # The bounded code.run record for the owner's client (ADR-209 §7.6): code, stdout,
+    # stderr and file outcomes. Never in a prompt, history, logs or stubs.
+    display: dict[str, Any] | None = field(default=None, compare=False, hash=False)
 
     def public(self) -> dict[str, Any]:
         """Return the client record of this result (ADR-203 §8): no observation text."""
@@ -92,6 +95,8 @@ class ToolObservation:
         }
         if self.approval is not None:
             record["approval"] = dict(self.approval)
+        if self.tool == "code.run" and isinstance(self.display, dict):
+            record["code_run"] = dict(self.display)
         return record
 
 
@@ -353,6 +358,15 @@ FOLLOW_UPS: dict[str, frozenset[str]] = {
     "file.create_md": frozenset(),
     "file.create_csv": frozenset(),
     "image.generate": frozenset(),
+    # ADR-209: a program run is followed by the answer (or the requested file, CREATE_AFTER,
+    # or a retry after a failed run); the PDF and PowerPoint tools end the turn like the other
+    # creation tools; the workspace reads follow their natural order.
+    "code.run": frozenset(),
+    "doc.create_pdf": frozenset(),
+    "deck.create_pptx": frozenset(),
+    "workspace.inventory": frozenset({"workspace.search", "workspace.read"}),
+    "workspace.search": frozenset({"workspace.read"}),
+    "workspace.read": frozenset(),
 }
 
 
@@ -369,6 +383,23 @@ CREATE_AFTER: frozenset[str] = frozenset(
         "file.grep",
         "calc",
         "time.now",
+        "code.run",
+    }
+)
+
+# Completed read steps after which code.run stays allowed when the turn offers it (ADR-209
+# §7.6): the program can process what was read.
+CODE_AFTER: frozenset[str] = frozenset(
+    {
+        "web.search",
+        "web.fetch",
+        "knowledge.search",
+        "file.search",
+        "file.outline",
+        "file.read_range",
+        "file.grep",
+        "workspace.search",
+        "workspace.read",
     }
 )
 
@@ -394,6 +425,8 @@ CREATION_KINDS: dict[str, str] = {
     "file.create_md": "Markdown (.md)",
     "file.create_csv": "CSV (.csv)",
     "image.generate": "image / ảnh",
+    "doc.create_pdf": "PDF (.pdf)",
+    "deck.create_pptx": "PowerPoint (.pptx)",
 }
 
 # At most this many web.fetch steps run in one turn. A completed fetch is followed by another
@@ -458,6 +491,20 @@ def empty_search(item):
         and item.get("tool") == "web.search"
         and item.get("state") == "completed"
         and item.get("empty") is True
+    )
+
+
+def code_failed(item):
+    """True for a code.run step whose program ran but did not finish cleanly.
+
+    Like an empty search it is not spent: the model sees the traceback and may run a
+    corrected program once more (ADR-209 §7.6).
+    """
+    return (
+        isinstance(item, Mapping)
+        and item.get("tool") == "code.run"
+        and item.get("state") == "completed"
+        and item.get("code_failed") is True
     )
 
 
@@ -847,11 +894,13 @@ def next_catalog(
     completed = {
         item["tool"]
         for item in action_history
-        if item.get("state") == "completed" and not empty_search(item)
+        if item.get("state") == "completed"
+        and not empty_search(item)
+        and not code_failed(item)
     }
     failures: dict[str, int] = {}
     for item in action_history:
-        if item.get("state") != "completed" or empty_search(item):
+        if item.get("state") != "completed" or empty_search(item) or code_failed(item):
             failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
     fetches = sum(
         1
@@ -901,10 +950,13 @@ def next_catalog(
     if tool not in FOLLOW_UPS:
         return remaining
     allowed = set(FOLLOW_UPS[tool])
-    if last.get("state") != "completed" or empty_search(last):
+    if last.get("state") != "completed" or empty_search(last) or code_failed(last):
         allowed.add(tool)
     elif calc_after_reads and tool in CALC_AFTER:
         allowed.add("calc")
+    if last.get("state") == "completed" and tool in CODE_AFTER:
+        # Present only on turns that offer code.run and have not spent it.
+        allowed.add("code.run")
     if tool == "web.fetch" and last.get("state") == "completed" and more_pages:
         allowed.add("web.fetch")
     creation = {
@@ -1462,6 +1514,11 @@ class AgentLoop:
                 state, code = "completed", None
                 found = None
                 memory = getattr(result, "memory_change", None)
+                display = (
+                    getattr(result, "display", None)
+                    if spec.name == "code.run"
+                    else None
+                )
                 # A tool that cut its own result (file.read_range, file.outline) says so.
                 truncated = getattr(result, "truncated", False) is True
                 stored = created_artifacts(result)
@@ -1476,6 +1533,7 @@ class AgentLoop:
             except Exception as error:
                 found = None
                 memory = None
+                display = None
                 # The observation text is the measured one (TPE-2 2026-12-03). Identical
                 # failure blocks are left out by the composer as duplicates; the decision
                 # call accepts that while the first copy is in the context (prepare()).
@@ -1508,6 +1566,7 @@ class AgentLoop:
                 text,
                 truncated or compacted,
                 memory=memory if isinstance(memory, dict) else None,
+                display=display if isinstance(display, dict) else None,
             )
             observations.append(observation)
             self.note_read(spec.name, state)
@@ -1521,6 +1580,14 @@ class AgentLoop:
             if spec.name == "web.search" and state == "completed" and found == 0:
                 # A search with no relevant hit brought no source data (empty_search).
                 step["empty"] = True
+            if (
+                spec.name == "code.run"
+                and state == "completed"
+                and isinstance(display, dict)
+                and display.get("status") != "completed"
+            ):
+                # The program ran but failed; the model may retry once (code_failed).
+                step["code_failed"] = True
             action_history.append(step)
             steps.append({"index": index, "tool": spec.name, "state": state})
             artifacts.extend(stored)

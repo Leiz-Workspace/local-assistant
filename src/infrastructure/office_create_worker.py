@@ -1,9 +1,10 @@
-"""Render one validated office plan, or convert one verified file with LibreOffice, inside the creation sandbox.
+"""Render one validated office plan, convert one verified file with LibreOffice, or verify one
+generated file, inside the creation sandbox.
 
 Runs only under ``office_create.worker_command`` (bwrap: no network, uid nobody, cleared
 environment, read-only root, private bounded /tmp). Input arrives on stdin; one JSON result
-(base64 content plus namespace observations, or a finite error) leaves on stdout. Every output
-passes ``office_output_checks`` here before it is written.
+(base64 content plus namespace observations, the checks of a verified file, or a finite error)
+leaves on stdout. Every output passes ``office_output_checks`` here before it is written.
 """
 
 import base64
@@ -26,6 +27,10 @@ LOGGER = logging.getLogger(__name__)
 MAX_OUTPUT_BYTES = 25 * 1024 * 1024
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 LIBREOFFICE_SECONDS = 50
+# Suffixes the verify mode checks for code.run outputs (ADR-209 §8.4).
+VERIFY_SUFFIXES = ("docx", "xlsx", "pptx", "pdf", "svg", "json")
+# 16:9 slides, in EMU (13.333 x 7.5 inches).
+SLIDE_WIDTH, SLIDE_HEIGHT = 12192000, 6858000
 HEADER_FILL = "D9E1F2"
 # Office theme accent colors, one per scatter series in turn.
 SERIES_COLORS = ("4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47")
@@ -988,8 +993,151 @@ def create(kind, plan, images):
     if kind == "html":
         data = render_html(plan)
         return data, checks.verify_html_output(data, HTML_STYLE)
+    if kind == "pptx":
+        data = build_pptx(plan, images)
+        data = checks.normalize_targets(data)
+        return data, verify_pptx(data, plan)
     data = render_svg(plan)
     return data, checks.verify_svg_output(data)
+
+
+# ---------------------------------------------------------------------------------------------
+# PPTX
+
+
+def slide_text(frame, items):
+    """Write items into a text frame, one paragraph each, replacing its placeholder text."""
+    frame.clear()
+    for index, item in enumerate(items):
+        paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+        paragraph.text = item
+
+
+def build_pptx(plan, images):
+    """Build a 16:9 deck from typed slides with python-pptx's default template; no links or media."""
+    from pptx import Presentation
+    from pptx.util import Emu, Pt
+
+    deck = Presentation()
+    deck.slide_width, deck.slide_height = Emu(SLIDE_WIDTH), Emu(SLIDE_HEIGHT)
+    layouts = deck.slide_layouts
+    margin = Emu(457200)
+    top = Emu(1600200)
+    width = Emu(SLIDE_WIDTH - 2 * 457200)
+    height = Emu(SLIDE_HEIGHT - 1600200 - 457200)
+    for item in plan["slides"]:
+        layout = item["layout"]
+        if layout == "title":
+            slide = deck.slides.add_slide(layouts[0])
+            slide.shapes.title.text = item["title"]
+            subtitle = slide.placeholders[1]
+            if item["subtitle"]:
+                subtitle.text = item["subtitle"]
+            else:
+                subtitle.element.getparent().remove(subtitle.element)
+        elif layout == "bullets":
+            slide = deck.slides.add_slide(layouts[1])
+            slide.shapes.title.text = item["title"]
+            slide_text(slide.placeholders[1].text_frame, item["bullets"])
+        elif layout == "two_column":
+            slide = deck.slides.add_slide(layouts[3])
+            slide.shapes.title.text = item["title"]
+            for index, key in ((1, "left"), (2, "right")):
+                placeholder = slide.placeholders[index]
+                if item[key]:
+                    slide_text(placeholder.text_frame, item[key])
+                else:
+                    placeholder.element.getparent().remove(placeholder.element)
+        else:
+            slide = deck.slides.add_slide(layouts[5])
+            slide.shapes.title.text = item["title"]
+            if layout == "table":
+                rows = item["table"]
+                columns = max(len(row) for row in rows)
+                shape = slide.shapes.add_table(
+                    len(rows), columns, margin, top, width, Emu(370840 * len(rows))
+                )
+                for row_index, row in enumerate(rows):
+                    for column_index in range(columns):
+                        cell = shape.table.cell(row_index, column_index)
+                        cell.text = row[column_index] if column_index < len(row) else ""
+                        for paragraph in cell.text_frame.paragraphs:
+                            for run in paragraph.runs:
+                                run.font.size = Pt(14)
+            else:
+                data, pixels_wide, pixels_high = png_bytes(images[item["image"]])
+                # Fit the picture inside the content area, keeping its aspect ratio.
+                scale = min(width / max(pixels_wide, 1), height / max(pixels_high, 1))
+                shown_wide, shown_high = (
+                    int(pixels_wide * scale),
+                    int(pixels_high * scale),
+                )
+                slide.shapes.add_picture(
+                    io.BytesIO(data),
+                    Emu(margin + (width - shown_wide) // 2),
+                    top,
+                    Emu(shown_wide),
+                    Emu(shown_high),
+                )
+        if item["notes"]:
+            slide.notes_slide.notes_text_frame.text = item["notes"]
+    properties = deck.core_properties
+    properties.title = plan["title"]
+    properties.author = properties.last_modified_by = ""
+    properties.comments = properties.subject = properties.keywords = ""
+    properties.category = properties.identifier = ""
+    stamp = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None)
+    properties.created = properties.modified = stamp
+    properties.revision = 1
+    output = io.BytesIO()
+    deck.save(output)
+    return output.getvalue()
+
+
+def verify_pptx(data, plan):
+    """Run the package checks and reopen the deck to compare slide titles and text with the plan."""
+    from pptx import Presentation
+
+    from src.infrastructure.office_output_checks import reject, verify_pptx_output
+
+    checks = verify_pptx_output(data)
+    reopened = Presentation(io.BytesIO(data))
+    slides = list(reopened.slides)
+    if len(slides) != len(plan["slides"]) or checks["slides"] != len(slides):
+        reject()
+    for slide, item in zip(slides, plan["slides"]):
+        texts = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                texts.extend(
+                    paragraph.text for paragraph in shape.text_frame.paragraphs
+                )
+            if getattr(shape, "has_table", False) and shape.has_table:
+                texts.extend(
+                    cell.text for row in shape.table.rows for cell in row.cells
+                )
+        if slide.shapes.title is None or compact(slide.shapes.title.text) != compact(
+            item["title"]
+        ):
+            reject()
+        wanted = [
+            compact(value)
+            for key in ("subtitle", "bullets", "left", "right")
+            for value in (
+                [item[key]] if isinstance(item.get(key), str) else item.get(key, [])
+            )
+            if compact(value)
+        ]
+        wanted += [
+            compact(cell)
+            for row in item.get("table", [])
+            for cell in row
+            if compact(cell)
+        ]
+        actual = [compact(value) for value in texts if compact(value)]
+        if not subsequence(wanted, actual):
+            reject()
+    return checks
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1054,6 +1202,29 @@ def convert(source_bytes, source, target, root):
 
 
 # ---------------------------------------------------------------------------------------------
+# Verify mode: one file a code.run program wrote (ADR-209 §8.4). Nothing is rewritten.
+
+
+def verify(data, suffix):
+    """Run the output checks of one suffix over untrusted bytes; return the checks record."""
+    from src.infrastructure import office_output_checks as checks
+
+    if suffix == "docx":
+        return checks.verify_docx_output(data, absolute=True)
+    if suffix == "xlsx":
+        return checks.verify_xlsx_output(data, absolute=True)
+    if suffix == "pptx":
+        return checks.verify_pptx_output(data, absolute=True)
+    if suffix == "pdf":
+        return checks.verify_pdf_output(data)
+    if suffix == "svg":
+        return checks.verify_svg_output(data)
+    if suffix == "json":
+        return checks.verify_json_output(data)
+    checks.reject()
+
+
+# ---------------------------------------------------------------------------------------------
 
 
 def observations():
@@ -1071,8 +1242,33 @@ def observations():
     )
 
 
+def verify_main():
+    """Verify stdin as the file type named on the command line; return one JSON result."""
+    from src.infrastructure.office_output_checks import OutputRejected
+
+    try:
+        suffix = sys.argv[2] if len(sys.argv) == 3 else ""
+        if suffix not in VERIFY_SUFFIXES:
+            raise OutputRejected("output_rejected")
+        raw = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
+        if not 1 <= len(raw) <= MAX_OUTPUT_BYTES:
+            raise OutputRejected("output_limits_exceeded")
+        checks = verify(raw, suffix)
+        result = dict(verified=suffix, checks=checks, **observations())
+    except OutputRejected as error:
+        result = dict(error=error.code)
+    except MemoryError:
+        result = dict(error="output_limits_exceeded")
+    except Exception as error:
+        LOGGER.warning(
+            "office_worker_verify_failed error_type=%s", type(error).__name__
+        )
+        result = dict(error="output_rejected")
+    return json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
+
+
 def main():
-    """Apply budgets, read stdin, create or convert, and write exactly one JSON result."""
+    """Apply budgets, read stdin, create, convert or verify, and write exactly one JSON result."""
     resource.setrlimit(resource.RLIMIT_AS, (3 * 1024**3, 3 * 1024**3))
     resource.setrlimit(resource.RLIMIT_CPU, (90, 91))
     resource.setrlimit(resource.RLIMIT_FSIZE, (128 * 1024**2, 128 * 1024**2))
@@ -1090,6 +1286,10 @@ def main():
 
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     failure = "convert_failed" if mode == "convert" else "create_failed"
+    if mode == "verify":
+        sys.stdout.buffer.write(verify_main())
+        sys.stdout.buffer.flush()
+        return
     try:
         if mode == "create" and len(sys.argv) == 2:
             raw = sys.stdin.buffer.read(MAX_PAYLOAD_BYTES + 1)

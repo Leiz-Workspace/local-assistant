@@ -39,6 +39,30 @@ WORD_TYPE = (
 SHEET_TYPE = (
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
 )
+# Only a plain presentation: macro-enabled, slideshow and template main types are refused.
+PRESENTATION_TYPE = (
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+)
+P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+MAX_PPTX_SLIDES = 60
+# Active or external slide content: OLE objects, controls, click and hover actions (an action
+# can launch a program or open a URL), sounds and linked media.
+SLIDE_FORBIDDEN = {
+    "oleObj",
+    "control",
+    "controls",
+    "hlinkClick",
+    "hlinkHover",
+    "hlinkMouseOver",
+    "snd",
+    "sndTgt",
+    "wavAudioFile",
+    "audioFile",
+    "videoFile",
+    "quickTimeFile",
+    "externalData",
+    "embeddedFont",
+}
 FORBIDDEN_MEMBERS = (
     "vbaproject",
     "vbadata",
@@ -222,8 +246,13 @@ def serialize(root):
     return StandardTree.tostring(root, encoding="UTF-8", xml_declaration=True)
 
 
-def check_package(parts, main, main_type):
-    """Check content types, the main part and every relationship of an OOXML package."""
+def check_package(parts, main, main_type, *, absolute=False):
+    """Check content types, the main part and every relationship of an OOXML package.
+
+    ``absolute`` accepts internal targets written from the package root ("/xl/styles.xml",
+    as openpyxl writes them) for files the host only verifies and never rewrites; they must
+    still name a part of the package.
+    """
     if "[Content_Types].xml" not in parts or "_rels/.rels" not in parts:
         reject()
     if main not in parts:
@@ -256,9 +285,14 @@ def check_package(parts, main, main_type):
                 reject()
             if any(kind.endswith(word) for word in FORBIDDEN_RELATIONS):
                 reject()
+            rooted = absolute and target.startswith("/") and not target.startswith("//")
+            if rooted:
+                target = target[1:]
             if not target or target.startswith("/") or ":" in target or "\\" in target:
                 reject()
-            resolved = posixpath.normpath(posixpath.join(base, target))
+            resolved = posixpath.normpath(
+                posixpath.join("" if rooted else base, target)
+            )
             if resolved.startswith("../") or resolved not in parts:
                 reject()
             if name == "_rels/.rels" and kind.endswith("/officedocument"):
@@ -309,10 +343,10 @@ def check_fields(root):
         reject()
 
 
-def verify_docx_output(data):
+def verify_docx_output(data, *, absolute=False):
     """Verify one DOCX: package rules, no active or external Word content, allowed fields only."""
     parts = read_package(data)
-    check_package(parts, "word/document.xml", WORD_TYPE)
+    check_package(parts, "word/document.xml", WORD_TYPE, absolute=absolute)
     paragraphs = 0
     for name, raw in parts.items():
         if not (name.startswith("word/") and name.endswith(".xml")):
@@ -328,10 +362,10 @@ def verify_docx_output(data):
     return dict(parts=len(parts), paragraphs=paragraphs)
 
 
-def verify_xlsx_output(data):
+def verify_xlsx_output(data, *, absolute=False):
     """Verify one XLSX: package rules, no links or connections, every formula on the allowlist."""
     parts = read_package(data)
-    documents = check_package(parts, "xl/workbook.xml", SHEET_TYPE)
+    documents = check_package(parts, "xl/workbook.xml", SHEET_TYPE, absolute=absolute)
     book = parse_xml(parts["xl/workbook.xml"])
     names = [
         sheet.attrib.get("name", "")
@@ -368,6 +402,30 @@ def verify_xlsx_output(data):
     return dict(parts=len(parts), sheets=len(names), formulas=formulas)
 
 
+def verify_pptx_output(data, *, absolute=False):
+    """Verify one PPTX: plain presentation type, no macros, OLE, media, actions or external links.
+
+    Returns the slide count; more than MAX_PPTX_SLIDES slides is refused as over the limits.
+    """
+    parts = read_package(data)
+    check_package(parts, "ppt/presentation.xml", PRESENTATION_TYPE, absolute=absolute)
+    presentation = parse_xml(parts["ppt/presentation.xml"])
+    if presentation.tag != f"{{{P_NS}}}presentation":
+        reject()
+    slides = sum(1 for _ in presentation.iter(f"{{{P_NS}}}sldId"))
+    if slides > MAX_PPTX_SLIDES:
+        reject("output_limits_exceeded")
+    for name, raw in parts.items():
+        if not (name.startswith("ppt/") and name.endswith(".xml")):
+            continue
+        root = presentation if name == "ppt/presentation.xml" else parse_xml(raw)
+        for node in root.iter():
+            if local_name(node.tag) in SLIDE_FORBIDDEN:
+                reject()
+    LOGGER.info("office_output_pptx_checked parts=%d slides=%d", len(parts), slides)
+    return dict(parts=len(parts), slides=slides)
+
+
 PDF_FORBIDDEN = {
     "/OpenAction",
     "/AA",
@@ -383,7 +441,66 @@ PDF_FORBIDDEN = {
     "/GoToR",
     "/GoToE",
     "/URI",
+    "/EF",
+    "/FS",
+    "/RichMediaContent",
 }
+# Action types (the value of /S) that leave the document, run code, play media or change forms.
+PDF_FORBIDDEN_ACTIONS = {
+    "/Launch",
+    "/GoToR",
+    "/GoToE",
+    "/SubmitForm",
+    "/ImportData",
+    "/JavaScript",
+    "/URI",
+    "/Rendition",
+    "/Movie",
+    "/Sound",
+    "/Hide",
+    "/ResetForm",
+    "/RichMediaExecute",
+}
+PDF_FORBIDDEN_SUBTYPES = {
+    "/FileAttachment",
+    "/Screen",
+    "/Movie",
+    "/Sound",
+    "/RichMedia",
+    "/3D",
+}
+PDF_ACTION_KEYS = ("/A", "/PA", "/Next")
+
+
+def pdf_name(value):
+    """Return a resolved PDF name as a string, or None for any other value."""
+    if hasattr(value, "get_object"):
+        value = value.get_object()
+    return str(value) if isinstance(value, str) else None
+
+
+def check_pdf_actions(value):
+    """Refuse any action under /A, /PA or /Next that is not a GoTo inside the document.
+
+    A structure element also uses /A, for its attributes, so it is skipped here; the generic
+    /S walk still refuses a forbidden action type anywhere in the file.
+    """
+    if pdf_name(value.get("/Type")) == "/StructElem" or (
+        "/K" in value and "/P" in value
+    ):
+        return
+    for key in PDF_ACTION_KEYS:
+        if key not in value:
+            continue
+        action = value[key]
+        if hasattr(action, "get_object"):
+            action = action.get_object()
+        actions = action if isinstance(action, (list, tuple)) else [action]
+        for item in actions:
+            if hasattr(item, "get_object"):
+                item = item.get_object()
+            if not isinstance(item, dict) or pdf_name(item.get("/S")) != "/GoTo":
+                reject()
 
 
 def verify_pdf_output(data):
@@ -410,6 +527,11 @@ def verify_pdf_output(data):
             if isinstance(value, dict):
                 if PDF_FORBIDDEN.intersection(value):
                     reject()
+                if pdf_name(value.get("/S")) in PDF_FORBIDDEN_ACTIONS:
+                    reject()
+                if pdf_name(value.get("/Subtype")) in PDF_FORBIDDEN_SUBTYPES:
+                    reject()
+                check_pdf_actions(value)
                 stack.extend((item, depth + 1) for item in value.values())
             elif isinstance(value, (list, tuple)):
                 stack.extend((item, depth + 1) for item in value)

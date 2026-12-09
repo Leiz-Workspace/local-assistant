@@ -1,5 +1,8 @@
 """Run the office creation worker in a networkless, credential-free bwrap namespace (ADR-202 D9).
 
+The same worker verifies office, PDF, SVG and JSON files a code.run program wrote (ADR-209
+§8.4); untrusted packages are only ever parsed inside the namespace.
+
 The command is derived from the shared document sandbox: read-only root and code, cleared
 environment, all namespaces unshared (no network), uid/gid 65534, and a private bounded
 writable /tmp for LibreOffice's profile. Input goes in through the sandbox payload, one JSON
@@ -35,6 +38,7 @@ from src.infrastructure.sandbox_process import Sandbox
 LOGGER = logging.getLogger(__name__)
 CREATE_SECONDS = 45
 CONVERT_SECONDS = 60
+VERIFY_SECONDS = 30
 TMPFS_BYTES = 512 * 1024 * 1024
 MAX_RESULT_BYTES = (MAX_OUTPUT_BYTES + 2) // 3 * 4 + 65536
 BWRAP = "/usr/bin/bwrap"
@@ -43,7 +47,9 @@ MAGIC = {
     "docx": b"PK\x03\x04",
     "xlsx": b"PK\x03\x04",
     "pdf": b"%PDF-",
+    "pptx": b"PK\x03\x04",
 }
+VERIFY_SUFFIXES = ("docx", "xlsx", "pptx", "pdf", "svg", "json")
 # How long a chat tool waits for a preview conversion to free the single worker slot.
 SLOT_WAIT_SECONDS = 65
 # Worker codes the host passes on, with their HTTP status.
@@ -84,6 +90,8 @@ def ready(kind):
         return importlib.util.find_spec("docx") is not None
     if kind == "xlsx":
         return importlib.util.find_spec("openpyxl") is not None
+    if kind == "pptx":
+        return importlib.util.find_spec("pptx") is not None
     if kind == "convert":
         return os.path.isfile(LIBREOFFICE) and os.access(LIBREOFFICE, os.X_OK)
     return True
@@ -230,6 +238,41 @@ def parse_result(raw, suffix):
     return content, checks
 
 
+def parse_verify_result(raw, suffix):
+    """Accept one verify result: an allowed error code, or the checks of the named suffix."""
+    try:
+        value = json.loads(
+            raw, object_pairs_hook=unique_pairs, parse_constant=reject_constant
+        )
+    except (ValueError, UnicodeError, RecursionError):
+        raise OfficeWorkerError("create_failed") from None
+    if type(value) is dict and set(value) == {"error"}:
+        raise OfficeWorkerError(value["error"] if type(value["error"]) is str else "")
+    if type(value) is not dict or set(value) != {
+        "verified",
+        "checks",
+        "uid",
+        "gid",
+        "effective_capabilities",
+        "network_routes",
+    }:
+        raise OfficeWorkerError("create_failed")
+    if (
+        value["verified"] != suffix
+        or value["uid"] != 65534
+        or value["gid"] != 65534
+        or value["effective_capabilities"] != "0000000000000000"
+        or value["network_routes"] != 0
+        or type(value["checks"]) is not dict
+    ):
+        raise OfficeWorkerError("create_failed")
+    return {
+        key: item
+        for key, item in value["checks"].items()
+        if type(key) is str and re.fullmatch(r"[a-z_]{1,32}", key) and type(item) is int
+    }
+
+
 class OfficeWorker:
     """Run one creation or conversion at a time and join its namespace on cancellation.
 
@@ -255,7 +298,9 @@ class OfficeWorker:
         except TimeoutError:
             raise OfficeWorkerError("create_busy") from None
 
-    async def run(self, arguments, source, seconds, suffix, timeout_code):
+    async def run(
+        self, arguments, source, seconds, suffix, timeout_code, parse=parse_result
+    ):
         """Run the worker in a thread; a cancelled caller stops and joins it before re-raising."""
         await self.acquire()
         try:
@@ -282,7 +327,7 @@ class OfficeWorker:
                 raise
         finally:
             self.slot.release()
-        return parse_result(raw, suffix)
+        return parse(raw, suffix)
 
     async def create(self, kind, plan, images=()):
         """Render one decoded plan (as CORE wrote it; the worker validates it again) to verified bytes."""
@@ -298,6 +343,26 @@ class OfficeWorker:
             )
         LOGGER.info("office_create_completed kind=%s bytes=%d", kind, len(content))
         return content, checks
+
+    async def verify(self, content, suffix):
+        """Verify untrusted bytes as one file type inside the sandbox; return the checks record."""
+        if suffix not in VERIFY_SUFFIXES or type(content) is not bytes or not content:
+            raise OfficeWorkerError("output_rejected")
+        if len(content) > MAX_OUTPUT_BYTES:
+            raise OfficeWorkerError("output_limits_exceeded")
+        with tempfile.TemporaryFile() as source:
+            source.write(content)
+            source.seek(0)
+            checks = await self.run(
+                ["verify", suffix],
+                source,
+                VERIFY_SECONDS,
+                suffix,
+                "create_timeout",
+                parse=parse_verify_result,
+            )
+        LOGGER.info("office_verify_completed suffix=%s bytes=%d", suffix, len(content))
+        return checks
 
     async def convert(self, source, source_suffix, target):
         """Convert one verified file (an open regular file) to the target suffix."""

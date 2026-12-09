@@ -855,3 +855,21 @@ async def test_a_one_off_reminder_is_never_saved(setup):
     (done,) = await terminal(jobs, owner, item.turn_id)
     assert (done["state"], done["code"]) == ("none", "one_off_task")
     assert store.view(owner).entries == ()
+
+
+@pytest.mark.asyncio
+async def test_pending_stays_true_while_a_picked_job_waits_or_runs(setup):
+    """IndexJobs yield to an extraction in its quiet wait and in its CORE call, not only while queued."""
+    blocked = Blocked()
+    jobs, service, _ = setup([blocked], quiet_seconds=0.05)
+    owner = uuid4()
+    assert jobs.pending() is False
+    jobs.turn_completed(turn(owner))
+    assert jobs.pending() is True
+    await asyncio.sleep(0.01)
+    # Popped from the queue and in its quiet sleep: still pending.
+    assert not any(jobs._jobs.values()) and jobs.pending() is True
+    await asyncio.wait_for(blocked.started.wait(), 2)
+    assert jobs.pending() is True
+    await jobs.close()
+    assert blocked.cancelled == 1 and jobs.pending() is False

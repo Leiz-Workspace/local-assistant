@@ -66,6 +66,10 @@ READ_TOOLS = [
     "time.now",
 ]
 ALL_ON = CreationFlags(documents=True, image=True)
+# The five creation tools measured before ADR-209. A catalog not narrowed by request offers
+# at most MAX_CREATE_ITEMS of them in order, so doc.create_pdf and deck.create_pptx (appended
+# after image.generate) are offered only when a message asks for them.
+MEASURED_CREATE = list(CREATE_TOOLS)[:5]
 needs_sandbox = pytest.mark.skipif(
     not os.path.exists("/usr/bin/bwrap"), reason="needs /usr/bin/bwrap"
 )
@@ -144,7 +148,7 @@ def test_creation_tools_follow_readiness_one_by_one():
         ]
         assert names == READ_TOOLS + [name]
     every = full_registry(ReadyTools(CREATE_TOOLS.values())).catalog()
-    assert [item["name"] for item in every] == READ_TOOLS + list(CREATE_TOOLS)
+    assert [item["name"] for item in every] == READ_TOOLS + MEASURED_CREATE
     assert {item["effect"] for item in every if item["name"] in CREATE_TOOLS} == {"A"}
 
 
@@ -177,7 +181,7 @@ def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools(
         assert names[MAX_ITEMS] == "skill.load"
         assert not {"file.search", "memory.remember"} & set(names)
         created = [name for name in names if name in CREATE_TOOLS]
-        assert created == (list(CREATE_TOOLS) if creation == ALL_ON else [])
+        assert created == (MEASURED_CREATE if creation == ALL_ON else [])
         # Without a selected skill the read catalog is exactly the measured eight.
         plain = full_registry(ReadyTools(CREATE_TOOLS.values()), creation=creation)
         plain_names = [item["name"] for item in plain.catalog()]
@@ -194,7 +198,7 @@ def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools(
     assert [item["name"] for item in wide.catalog()] == (
         READ_TOOLS[:-1]
         + ["file.search", "time.now", "memory.remember", "skill.load"]
-        + list(CREATE_TOOLS)
+        + MEASURED_CREATE
     )
     # A smaller explicit limit cuts reads only.
     small = full_registry(ReadyTools(CREATE_TOOLS.values()), max_items=3)
@@ -203,7 +207,7 @@ def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools(
         "calc",
         "web.search",
         "time.now",
-    ] + list(CREATE_TOOLS)
+    ] + MEASURED_CREATE
 
 
 def test_without_file_tools_the_historical_cap_still_decides():
@@ -216,7 +220,7 @@ def test_without_file_tools_the_historical_cap_still_decides():
         creation=ALL_ON,
     )
     names = [item["name"] for item in registry.catalog()]
-    assert names == [
+    reads = [
         "calc",
         "web.search",
         "web.fetch",
@@ -224,7 +228,8 @@ def test_without_file_tools_the_historical_cap_still_decides():
         "file.search",
         "time.now",
         "memory.remember",
-    ] + list(CREATE_TOOLS)
+    ]
+    assert names == reads + MEASURED_CREATE
 
 
 @pytest.mark.asyncio
@@ -276,7 +281,7 @@ async def test_mcp_tools_fill_the_read_cap_first_and_creation_tools_follow():
     finally:
         await mcp.close()
     assert names[:MAX_ITEMS] == plain == [f"mcp.fixture.echo{n}" for n in range(8)]
-    assert names[MAX_ITEMS:] == list(CREATE_TOOLS)
+    assert names[MAX_ITEMS:] == MEASURED_CREATE
 
 
 class FakeReads:
@@ -311,10 +316,9 @@ def test_creation_flags_are_off_by_default_and_image_needs_both():
 
     assert offered(CreationFlags()) == []
     assert offered(CreationFlags(image=True)) == ["image.generate"]
-    assert offered(documents) == [
-        name for name in CREATE_TOOLS if name != "image.generate"
-    ]
-    assert offered(both) == list(CREATE_TOOLS)
+    documents_only = [name for name in CREATE_TOOLS if name != "image.generate"]
+    assert offered(documents) == documents_only[:MAX_CREATE_ITEMS]
+    assert offered(both) == MEASURED_CREATE
     # The default registry, as any caller that does not pass the flags, offers none.
     assert not {
         item["name"]
@@ -343,9 +347,10 @@ def test_descriptions_are_distinct_and_bilingual():
 
 def test_creation_schemas_and_grammar():
     """Documents take {request}, images take {prompt}; the grammar has one variant each."""
-    catalog = full_registry(ReadyTools(CREATE_TOOLS.values())).catalog()
-    schema = build_action_schema(catalog)
     for name in CREATE_TOOLS:
+        # One ready tool per catalog, so every creation tool gets its grammar variant.
+        catalog = full_registry(ReadyTools({CREATE_TOOLS[name]})).catalog()
+        schema = build_action_schema(catalog)
         key, limit = (
             ("prompt", PROMPT_CHARS)
             if name == "image.generate"
@@ -374,7 +379,7 @@ def test_creation_schemas_and_grammar():
 @pytest.mark.parametrize("name", list(CREATE_TOOLS))
 async def test_validator_agrees_with_schema(name):
     """Grammar-valid edge values run; blank, oversize, control text and extra keys never run."""
-    tools = ReadyTools(CREATE_TOOLS.values())
+    tools = ReadyTools({CREATE_TOOLS[name]})
     registry = full_registry(tools)
     key, limit = (
         ("prompt", PROMPT_CHARS)
@@ -451,9 +456,10 @@ def test_creation_seconds_cover_the_slowest_ready_tool():
         == chat_tools.TOOLS["docx"].seconds
     )
     assert creation_seconds(every, ALL_ON) == chat_tools.TOOLS["image"].seconds
-    assert (
-        creation_seconds(every, CreationFlags(documents=True))
-        == chat_tools.TOOLS["docx"].seconds
+    assert creation_seconds(every, CreationFlags(documents=True)) == max(
+        chat_tools.TOOLS[explicit].seconds
+        for explicit in CREATE_TOOLS.values()
+        if explicit != "image"
     )
     assert creation_seconds(ReadyTools({"image"}), CreationFlags(documents=True)) == 0
     registry = full_registry(ReadyTools({"md", "csv"}))
@@ -552,6 +558,8 @@ def test_creation_after_read_is_not_widened_for_other_tools():
         "file.grep",
         "calc",
         "time.now",
+        # ADR-209 §7.6: the file the user asked for may be made from a program's output.
+        "code.run",
     }
     catalog = entries() + [
         {"name": "file.search", "effect": "R"},
@@ -608,11 +616,11 @@ async def test_loop_searches_then_creates_a_document_in_one_turn():
         [{"role": "user", "content": "x"}]
     )
     assert executed == ["web.search", "doc.create_docx"]
-    assert inference.catalogs[1] == ["web.fetch"] + list(CREATE_TOOLS)
+    assert inference.catalogs[1] == ["web.fetch"] + MEASURED_CREATE
     # This registry is not narrowed by request, so the other kinds stay offered after the
     # Word step (round 13 audit); production offers only the kinds the message asks for.
     assert inference.catalogs[2] == [
-        name for name in CREATE_TOOLS if name != "doc.create_docx"
+        name for name in MEASURED_CREATE if name != "doc.create_docx"
     ]
     assert [row["name"] for row in result.artifacts] == ["docx.out"]
     assert tools.calls[0][1].argument.startswith("Báo cáo giá vàng")
@@ -1064,9 +1072,9 @@ ASKS_ALL = "Tạo file Word, file Excel, file Markdown, file CSV và vẽ một 
             True,
             False,
             ASKS_ALL,
-            [name for name in CREATE_TOOLS if name != "image.generate"],
+            [name for name in MEASURED_CREATE if name != "image.generate"],
         ),
-        (True, True, ASKS_ALL, list(CREATE_TOOLS)),
+        (True, True, ASKS_ALL, MEASURED_CREATE),
         # A message that asks for nothing gets no creation tool even with every flag on.
         (True, True, "Chào", []),
         (True, True, "Tạo file Excel chi tiêu", ["sheet.create_xlsx"]),
@@ -1187,8 +1195,9 @@ def test_chat_bounds_an_agent_turn_by_the_loop_budget(
         300,
         15,
     )
+    # The slowest ready document tool sets the bound: /pdf and /pptx (300 s) since ADR-209.
     assert seen == [
-        base + chat_tools.TOOLS["docx"].seconds,
+        base + chat_tools.TOOLS["pdf"].seconds,
         base + chat_tools.TOOLS["image"].seconds,
         base,
         120,

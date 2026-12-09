@@ -8,6 +8,7 @@ import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning
 import { settings } from "../settings.js";
 import { previewKind, toolSpec, toolSummary } from "../tools.js";
 import { siblings } from "../tree.js";
+import { codeRunView } from "./code_run_view.js";
 import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon } from "./dom.js";
 import { summaryView } from "./summary_view.js";
 
@@ -292,9 +293,14 @@ export function createChatView(handlers) {
       const card = memoryApprovalView(step);
       if (card) return memoryCard(message, step, card);
       const view = agentStepView(step, (code) => ERRORS[code]);
-      return h("li", { class: `tool-card agent-step tool-${view.tone}${view.running ? " running" : ""}`, dataset: { step: step.call_id }, role: view.running ? "status" : null },
+      // A code.run step also shows its program, output and files (ADR-209 §8.5).
+      const run = step.tool === "code.run" && step.code_run
+        ? codeRunView(step.code_run, { messageFor: (code) => ERRORS[code], onCopy: handlers.onCopy, onPreview: handlers.onPreview, canPreview: (artifact) => Boolean(previewKind(artifact)) })
+        : null;
+      return h("li", { class: `tool-card agent-step tool-${view.tone}${view.running ? " running" : ""}${run ? " has-code-run" : ""}`, dataset: { step: step.call_id }, role: view.running ? "status" : null },
         icon(view.icon),
-        h("span", { class: "agent-step-text", text: view.text }));
+        h("span", { class: "agent-step-text", text: view.text }),
+        run);
     }));
   }
 

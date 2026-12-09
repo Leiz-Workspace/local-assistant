@@ -31,7 +31,7 @@ function frame(over = {}) {
 }
 
 test("the catalog names every phase 1 server tool once, in menu order", () => {
-  assert.deepEqual(TOOL_NAMES, ["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx", "image"]);
+  assert.deepEqual(TOOL_NAMES, ["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image"]);
   assert.deepEqual(TOOL_CATALOG.map((item) => item.name), [...TOOL_NAMES]);
   assert.ok(Object.isFrozen(TOOL_NAMES) && Object.isFrozen(TOOL_CATALOG));
   for (const item of TOOL_CATALOG) {
@@ -39,7 +39,7 @@ test("the catalog names every phase 1 server tool once, in menu order", () => {
     assert.ok(["R", "A"].includes(item.effect), item.name);
   }
   // Class A: the tools that write a new artifact.
-  assert.deepEqual(TOOL_CATALOG.filter((item) => item.effect === "A").map((item) => item.name), ["docx", "xlsx", "md", "csv", "convert", "edit-docx", "image"]);
+  assert.deepEqual(TOOL_CATALOG.filter((item) => item.effect === "A").map((item) => item.name), ["docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image"]);
 });
 
 test("slash entries follow /status chat_tools: enabled, disabled with a reason, or absent", () => {
@@ -259,4 +259,24 @@ test("preview bodies are checked against their kind before the panel renders the
   assert.equal(normalizePreview({ kind: "svg", svg: "<html><script>" }), null);
   assert.equal(normalizePreview({ kind: "html", text: "<b>" }), null);
   assert.equal(normalizePreview(null), null);
+});
+
+test("/pdf and /pptx are creation commands with their own cards (ADR-209 §8.5)", () => {
+  assert.equal(commandTool("/pdf báo cáo quý"), "pdf");
+  assert.equal(commandTool("/pptx giới thiệu sản phẩm"), "pptx");
+  for (const [name, usage, title] of [["pdf", "/pdf <yêu cầu>", "Tạo tệp PDF"], ["pptx", "/pptx <yêu cầu>", "Tạo bài trình chiếu"]]) {
+    const spec = TOOL_CATALOG.find((item) => item.name === name);
+    assert.equal(spec.effect, "A");
+    assert.equal(spec.usage, usage);
+    assert.equal(spec.title, title);
+  }
+  const deck = toolSummary({ name: "pptx", state: "done", effect: "A", result: { name: "Giới thiệu.pptx", slides: 6, tables: 1 } });
+  assert.equal(deck.label, "Tạo bài trình chiếu");
+  assert.equal(deck.summary, "Giới thiệu.pptx");
+  assert.deepEqual(deck.rows.slice(0, 2), [["Slide", "6"], ["Bảng", "1"]]);
+  const pdf = toolSummary({ name: "pdf", state: "done", effect: "A", result: { name: "Báo cáo.pdf", pages: 3 } });
+  assert.deepEqual(pdf.rows, [["Trang", "3"]]);
+  const partial = toolCommands({ enabled: true, tools: { pdf: true, pptx: false } });
+  assert.equal(partial.find((item) => item.name === "pdf").disabled, false);
+  assert.equal(partial.find((item) => item.name === "pptx").disabled, true);
 });

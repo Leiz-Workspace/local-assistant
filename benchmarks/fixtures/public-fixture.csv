@@ -1,0 +1,13 @@
+month,region,product,units,revenue
+2026-01,North,Notebook,120,18000000
+2026-02,South,Pen,240,9600000
+2026-03,Central,Notebook,95,14250000
+2026-04,North,Backpack,60,21000000
+2026-05,South,Notebook,180,27000000
+2026-06,Central,Pen,310,12400000
+2026-07,North,Pen,205,8200000
+2026-08,South,Backpack,75,26250000
+2026-09,Central,Notebook,140,21000000
+2026-10,North,Notebook,165,24750000
+2026-11,South,Pen,280,11200000
+2026-12,Central,Backpack,90,31500000

@@ -1,7 +1,7 @@
 import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, normalizeAgentEvent, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
-import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, patch, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { memoryApprovalErrorText } from "./codes.js";
-import { chatBody, contextController, droppedPairs, fallbackText } from "./context.js";
+import { chatBody, contextController, droppedPairs, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, effectiveSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, workspaceGate } from "./memory.js";
 import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
@@ -10,13 +10,14 @@ import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
-import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, exportConversations, listCompacts, listConversations, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, storage, validProfile } from "./store.js";
+import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, exportConversations, listCompacts, listConversations, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, storage, validProfile, watchConversations } from "./store.js";
 import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
-import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
+import { PANELS, PANEL_ALIASES, handlePanelAction, onFileIndexState, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
+import { PENDING, indexState, nextPollDelay } from "./ui/files_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
@@ -127,6 +128,7 @@ const chatView = createChatView({
 });
 
 const composer = createComposer({
+  onIndexState: (fileId, value) => rememberIndexState(fileId, value),
   voice,
   getConversation: () => state.active?.conversation || null,
   getPreset: () => state.active?.conversation.preset || state.draftPreset || settings.preset,
@@ -586,6 +588,8 @@ async function generate(active, assistantId) {
       turnId: assistant.id,
       workspace: workspaceGate.forRequest(settings.workspace),
       isUuid,
+      // Earlier indexed attachments and this turn's cut ones may be searched (ADR-209 §10.3).
+      ragFileIds: ragFileIds(pathTo(nodes, user.id), user.attachments || [], (id) => indexStates.get(id) || null),
     });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
@@ -1344,6 +1348,75 @@ document.addEventListener("drop", (event) => {
   if (event.dataTransfer?.files?.length) composer.addFiles([...event.dataTransfer.files]);
 });
 
+// Last known index state of kept files (ADR-209 §10.2-10.3): it decides the RAG scope of a turn and
+// the chip badges. Pending files are polled with a 2 s -> 30 s backoff that stops when every file
+// is settled or the page is hidden, and resumes when it is shown again.
+const indexStates = new Map();
+const indexPoll = { timer: 0, delay: 0, loaded: false };
+
+function rememberIndexState(fileId, value) {
+  if (!fileId) return;
+  indexStates.set(fileId, indexState(value));
+  if (PENDING.has(indexStates.get(fileId))) scheduleIndexPoll();
+}
+
+function scheduleIndexPoll() {
+  if (indexPoll.timer || document.hidden) return;
+  const pending = [...indexStates].filter(([, value]) => PENDING.has(value));
+  if (!pending.length) {
+    indexPoll.delay = 0;
+    return;
+  }
+  indexPoll.delay = nextPollDelay(indexPoll.delay);
+  indexPoll.timer = setTimeout(pollIndexStates, indexPoll.delay);
+}
+
+async function pollIndexStates() {
+  indexPoll.timer = 0;
+  if (document.hidden) return;
+  const pending = [...indexStates].filter(([, value]) => PENDING.has(value)).map(([id]) => id);
+  for (const fileId of pending) {
+    try {
+      const row = await fileIndexStatus(fileId);
+      const value = indexState(row?.state);
+      if (value !== indexStates.get(fileId)) {
+        indexStates.set(fileId, value);
+        composer.setIndexState(fileId, value);
+      }
+    } catch (error) {
+      if (error?.code === "session_required") return;
+      // A refused id (removed file) stops being polled.
+      if (error?.status === 404 || error?.status === 422) indexStates.set(fileId, "unindexed");
+    }
+  }
+  scheduleIndexPoll();
+}
+
+/** Learn the states of kept files once per page load, so a reload keeps earlier files in scope. */
+function loadIndexStates(rag) {
+  if (indexPoll.loaded || !rag?.indexing) return;
+  indexPoll.loaded = true;
+  indexFiles().then((listing) => {
+    for (const file of Array.isArray(listing?.files) ? listing.files : []) {
+      if (!indexStates.has(file.file_id)) rememberIndexState(file.file_id, file.state);
+    }
+  }).catch(() => { indexPoll.loaded = false; });
+}
+
+onFileIndexState((fileId, value) => {
+  rememberIndexState(fileId, value);
+  composer.setIndexState(fileId, indexState(value));
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(indexPoll.timer);
+    indexPoll.timer = 0;
+  } else {
+    indexPoll.delay = 0;
+    scheduleIndexPoll();
+  }
+});
+
 // The composer offers PDF and image input only after /status says the server supports it.
 let attachmentsKnown = false;
 let statusLoad = null;
@@ -1359,6 +1432,7 @@ function applyStatus(status) {
   composer.setToolCapabilities(status?.chat_tools || null);
   voice.setCapabilities(status?.voice || null);
   state.memoryStatus = status?.memory && typeof status.memory === "object" ? status.memory : null;
+  loadIndexStates(status?.rag);
   // Learn whether a voice group is already resident (for example after a reload); this never loads a model.
   if (voice.available) voice.refresh();
 }
@@ -1402,6 +1476,8 @@ async function checkStatus() {
 
 setStatus("Đang kết nối…", "warn");
 await refreshConversations();
+// A conversation started or changed in another tab of this origin joins "Gần đây" without a reload.
+watchConversations(() => { refreshConversations().catch(() => {}); });
 await route(true);
 checkStatus().then(() => {
   migrateInstructions();

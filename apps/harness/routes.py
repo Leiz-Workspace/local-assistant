@@ -73,6 +73,7 @@ from src.application.services.creation_intent import (
     memory_intent,
 )
 from src.application.services.arithmetic_intent import arithmetic_expression
+from src.application.services.code_intent import code_inputs, code_intent
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_instructions import (
     InstructionsError,
@@ -105,6 +106,9 @@ from src.application.services.review_output_contract import (
     QUOTE_FIRST_NAME,
 )
 from src.application.ports.media_generation import GenerationRequest
+from src.application.services import passive_retrieval
+from src.application.services.workspace_intent import workspace_intent
+from apps.api.services.workspace_tools import WorkspaceToolRun
 from src.application.services.workspace_tool_contracts import (
     TOOL_REGISTRY,
     ToolEnvelope,
@@ -563,6 +567,9 @@ class ChatInput(Contract):
     compact: CompactContext | None = None
     turn_tools: list[TurnTools] = Field(default_factory=list, max_length=128)
     auto_compact: AutoCompact | None = None
+    # ADR-209 §10.3: kept file ids this turn may search (validated by rag_scope); an empty
+    # list changes nothing.
+    rag_file_ids: list[UUID] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -768,18 +775,228 @@ def artifact_capabilities(app):
     )
 
 
+def code_runner_of(app):
+    """Return the app's code runner when ASSISTANT_CODE_RUN enabled one, else None."""
+    state = getattr(app, "state", None)
+    return getattr(state, "code_runner", None) if state is not None else None
+
+
+def code_capability(app):
+    """Report code.run readiness and its limits, with only finite reasons (ADR-209 §7.7)."""
+    from src.infrastructure.code_sandbox import CodePolicy
+
+    runner = code_runner_of(app)
+    policy = getattr(runner, "policy", None) or CodePolicy()
+    return dict(
+        enabled=runner is not None,
+        ready=getattr(runner, "ready", False) is True,
+        reason=str(getattr(runner, "reason", "disabled")) if runner else "disabled",
+        limits=dict(
+            wall_seconds=policy.wall_seconds,
+            cpu_seconds=policy.cpu_soft_seconds,
+            memory_bytes=policy.address_space_bytes,
+            max_files=policy.max_output_files,
+            max_file_bytes=policy.max_output_file_bytes,
+        ),
+    )
+
+
+def data_attachments(body):
+    """Count this turn's attachments a program can analyse: kept data files and inline text.
+
+    The count does not check ownership; ``turn_code_inputs`` builds the validated list.
+    """
+    return len(code_inputs(getattr(body, "attachments", ())))
+
+
+def turn_code_inputs(request, owner, body):
+    """Return this turn's code.run inputs (code_intent.CodeInput), in attachment order.
+
+    A kept file is listed with the store's name and size only when it is the owner's kept
+    file; without an artifact store no kept file is listed. Inline CSV, TSV and JSON text
+    attachments get the host ids inline-1, inline-2, ... (ADR-209 §7.1).
+    """
+    attachments = getattr(body, "attachments", ())
+    if not attachments:
+        return ()
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+
+    def kept(file_id):
+        if store is None:
+            return None
+        try:
+            row = store.get(owner, file_id, "files")
+        except Exception:
+            return None
+        return row["name"], row["size"]
+
+    inputs = code_inputs(attachments, kept)
+    if inputs:
+        # Audit: counts only, never names or content.
+        inline = sum(1 for item in inputs if item.inline)
+        LOGGER.info(
+            "code_inputs_listed owner_id=%s kept=%d inline=%d",
+            owner,
+            len(inputs) - inline,
+            inline,
+        )
+    return inputs
+
+
 def rag_capability(app):
     """Report harness RAG readiness with only the bounded operator refusal codes."""
     readiness = getattr(app.state, "rag_readiness", None)
     if readiness is None:
         return dict(ready=False, reasons=["not_wired"], indexing=False, search=False)
     index = getattr(app.state, "index_service", None)
+    jobs = getattr(app.state, "index_jobs", None)
     return dict(
         ready=bool(readiness.ready),
         reasons=[str(reason) for reason in readiness.reasons][:16],
         indexing=index is not None,
         search=getattr(app.state, "retrieval_service", None) is not None,
+        auto_index=jobs is not None and jobs.enabled,
+        passive=passive_retrieval.passive_enabled()
+        and getattr(app.state, "retrieval_service", None) is not None,
     )
+
+
+def rag_scope(request, owner, body):
+    """Return the validated RAG scope of this turn: owned kept file ids, deduplicated.
+
+    Ids that are not the owner's files in the artifact store are dropped (audited by count
+    only), as are files whose index state is not active. Without a retrieval service, an artifact store or any id the scope is empty, and
+    an empty scope changes nothing in the requests (ADR-209 §10.3, R4).
+    """
+    if request is None or not getattr(body, "rag_file_ids", None):
+        return ()
+    cached = getattr(request.state, "rag_scope", None)
+    if cached is not None:
+        return cached
+    state = request.app.state
+    store = getattr(state, "artifact_store", None)
+    if getattr(state, "retrieval_service", None) is None or store is None:
+        request.state.rag_scope = ()
+        return ()
+    kept, dropped = [], 0
+    for file_id in dict.fromkeys(body.rag_file_ids):
+        try:
+            store.owned(owner, "files", file_id)
+        except Exception:
+            dropped += 1
+            continue
+        kept.append(file_id)
+    if dropped:
+        LOGGER.warning("rag_scope_dropped owner_id=%s count=%d", owner, dropped)
+    # A file without active points (still queued or being indexed, e.g. this turn's own cut
+    # attachment, whose job this turn preempts) would only narrow file.search to no hits.
+    active_ids = getattr(getattr(state, "index_service", None), "active_ids", None)
+    if callable(active_ids) and kept:
+        try:
+            active = active_ids(owner, kept)
+        except Exception:
+            active = ()
+        if len(active) != len(kept):
+            LOGGER.info(
+                "rag_scope_not_active owner_id=%s count=%d",
+                owner,
+                len(kept) - len(active),
+            )
+        kept = list(active)
+    request.state.rag_scope = tuple(kept)
+    return request.state.rag_scope
+
+
+async def with_passive_retrieval(request, owner, body, options):
+    """Append one retrieved-passages evidence block to the answer options (ADR-209 §10.4).
+
+    Off unless ASSISTANT_RAG_PASSIVE=1. Runs only with a non-empty validated scope and a
+    latest user text worth a search; the block goes last and only into a free slot, is never
+    required, and never reaches a decision request. A timeout or error skips it silently.
+    """
+    if request is None or not passive_retrieval.passive_enabled():
+        return options
+    scope = rag_scope(request, owner, body)
+    retrieval = getattr(request.app.state, "retrieval_service", None)
+    if not scope or retrieval is None:
+        return options
+    if len(options.get("evidence") or ()) >= EVIDENCE_SLOTS:
+        return options
+    latest = latest_user_text([message.model_dump() for message in body.messages])
+    if not passive_retrieval.worth_retrieving(latest):
+        return options
+    try:
+        async with asyncio.timeout(passive_retrieval.SEARCH_SECONDS):
+            async with retrieval.operation(
+                owner,
+                passive_retrieval.query_text(latest),
+                top_k=passive_retrieval.TOP_K,
+                file_ids=list(scope),
+            ) as (payload, _):
+                hits = passive_retrieval.select_hits(payload.get("hits"))
+    except TimeoutError:
+        LOGGER.info("rag_passive_skipped owner_id=%s code=timeout", owner)
+        return options
+    except Exception as error:
+        LOGGER.info(
+            "rag_passive_skipped owner_id=%s code=%s",
+            owner,
+            getattr(error, "code", type(error).__name__),
+        )
+        return options
+    names = {}
+    store = getattr(request.app.state, "artifact_store", None)
+    for hit in hits:
+        try:
+            names[hit["file_id"]] = store.owned(owner, "files", UUID(hit["file_id"]))[
+                "name"
+            ]
+        except Exception:
+            continue
+    block = passive_retrieval.passive_block(hits, names)
+    result = passive_retrieval.with_block(options, block, EVIDENCE_SLOTS)
+    LOGGER.info(
+        "rag_passive_done owner_id=%s hits=%d included=%s",
+        owner,
+        len(hits),
+        result is not options,
+    )
+    return result
+
+
+def workspace_tools_for(request, service, owner, body, latest):
+    """Return an owner-scoped WorkspaceToolRun for this turn, or None (ADR-209 §11).
+
+    Only when the workspace service is composed and authorized, the request names a
+    workspace this owner has, and the user's own latest message is about workspace code.
+    """
+    workspace = getattr(service, "workspace", None)
+    identifier = getattr(body, "workspace_id", None)
+    if (
+        request is None
+        or workspace is None
+        or identifier is None
+        or getattr(service, "tools_authorized", False) is not True
+        or not workspace_intent(latest)
+    ):
+        return None
+    catalog = getattr(workspace, "catalog", None)
+    owned = any(
+        spec.owner_id == owner and spec.workspace_id == identifier
+        for spec in getattr(catalog, "specifications", ())
+    )
+    if not owned:
+        return None
+    try:
+        return WorkspaceToolRun(workspace, owner, identifier)
+    except Exception as error:
+        LOGGER.warning(
+            "workspace_tools_unavailable owner_id=%s code=%s",
+            owner,
+            getattr(error, "code", type(error).__name__),
+        )
+        return None
 
 
 def planning_not_wired():
@@ -913,6 +1130,17 @@ async def index_file(body: IndexInput, request: Request):
     return await service.index(owner, body.file_id, wait=body.wait)
 
 
+def index_flags(request, owner):
+    """The auto-index and passive switches and this owner's queued job count."""
+    jobs = getattr(request.app.state, "index_jobs", None)
+    return {
+        "auto_index": jobs is not None and jobs.enabled,
+        "passive": passive_retrieval.passive_enabled()
+        and getattr(request.app.state, "retrieval_service", None) is not None,
+        "jobs_queued": 0 if jobs is None else jobs.queued(owner),
+    }
+
+
 @router.get("/index/status")
 async def index_status(request: Request):
     owner, _ = await owner_service(request)
@@ -923,8 +1151,48 @@ async def index_status(request: Request):
             "ready": False,
             "state": "not_ready",
             "database": False,
+            "queued": 0,
+            "deferred": 0,
+            **index_flags(request, owner),
         }
-    return service.status(owner)
+    return {**service.status(owner), **index_flags(request, owner)}
+
+
+INDEX_FILES_LIMIT = 200
+
+
+@router.get("/index/files")
+async def index_files(request: Request):
+    """List the owner's kept files with their index state, newest first (ADR-209 §10.2)."""
+    owner, _ = await owner_service(request)
+    store = getattr(request.app.state, "artifact_store", None)
+    if store is None:
+        return {"files": [], "ready": False}
+    service = getattr(request.app.state, "index_service", None)
+    rows = store.list(owner, "files")[:INDEX_FILES_LIMIT]
+    files = []
+    for row in rows:
+        state, updated, truncated = "unindexed", None, False
+        if service is not None:
+            try:
+                status = await service.get_status(owner, UUID(row["id"]))
+            except (HarnessIndexError, ValueError):
+                status = {}
+            state = status.get("state", "unindexed")
+            updated = status.get("updated_at")
+            truncated = bool(status.get("text_truncated"))
+        files.append(
+            {
+                "file_id": row["id"],
+                "name": row["name"],
+                "size": row["size"],
+                "media_type": row["media_type"],
+                "state": state,
+                "updated_at": updated,
+                "text_truncated": truncated,
+            }
+        )
+    return {"files": files, "ready": service is not None and service.ready}
 
 
 @router.get("/index/status/{file_id}")
@@ -1045,6 +1313,7 @@ async def status(request: Request):
         busy=busy,
         durable_resume=False,
         rag=rag_capability(request.app),
+        code_run=code_capability(request.app),
         planning=planning_capability(
             enabled=bool(getattr(request.app.state, "plan_managers", None)),
             reason=getattr(request.app.state, "planning_reason", None),
@@ -1298,9 +1567,16 @@ def creation_flags():
 
 def agent_seconds(service):
     """Return /chat's outer bound for an O2 turn: the loop budget plus a small slack."""
+    tools = getattr(service, "chat_tools", None)
+    runner = code_runner_of(getattr(tools, "app", None))
     return (
         AGENT_SECONDS
-        + creation_seconds(getattr(service, "chat_tools", None), creation_flags())
+        + creation_seconds(tools, creation_flags())
+        + (
+            tool_registry.CODE_RUN_SECONDS
+            if getattr(runner, "ready", False) is True
+            else 0
+        )
         + AGENT_SLACK_SECONDS
     )
 
@@ -1495,6 +1771,51 @@ async def run_agent(
         await mcp.discover(owner)
     messages = [message.model_dump() for message in body.messages]
     latest = latest_user_text(messages)
+    workspace_run = workspace_tools_for(request, service, owner, body, latest)
+    try:
+        return await run_agent_registry(
+            body,
+            owner,
+            service,
+            options,
+            request=request,
+            installed=installed,
+            on_event=on_event,
+            mode=mode,
+            retrieval=retrieval,
+            memory_store=memory_store,
+            artifact_store=artifact_store,
+            jobs=jobs,
+            messages=messages,
+            latest=latest,
+            workspace_run=workspace_run,
+        )
+    finally:
+        if workspace_run is not None:
+            # The turn's workspace run ends with the turn (ADR-209 §11).
+            await workspace_run.close()
+
+
+async def run_agent_registry(
+    body,
+    owner,
+    service,
+    options,
+    *,
+    request,
+    installed,
+    on_event,
+    mode,
+    retrieval,
+    memory_store,
+    artifact_store,
+    jobs,
+    messages,
+    latest,
+    workspace_run,
+):
+    """Build the turn's registry and run the loop (the body of ``run_agent``)."""
+    inputs = turn_code_inputs(request, owner, body)
     registry = ToolRegistry(
         service.chat_tools,
         owner,
@@ -1532,6 +1853,27 @@ async def run_agent(
         calc_requested=compute_intent(latest_user_text(messages)),
         # A message that is only an expression: calc is proposed if the model answers it.
         calc_expression=arithmetic_expression(latest_user_text(messages)),
+        # code.run is offered only when the user's own message needs a program run and the
+        # sandbox runner is ready (ADR-209 §7.3).
+        code_runner=code_runner_of(request.app) if request is not None else None,
+        code_requested=code_intent(
+            latest,
+            data_attachments=len(inputs),
+            creating=bool(
+                creation_flags()
+                .for_request(
+                    messages[-1]["content"] if messages else "",
+                    previous_offer(messages),
+                )
+                .requested
+            ),
+        ),
+        # file.search beyond the cap only with a validated RAG scope, and the workspace
+        # tools only with an owned workspace and a workspace question (ADR-209 §10.3, §11).
+        rag_scope=rag_scope(request, owner, body),
+        # The data files code.run may read: "files" admits only their ids (ADR-209 §7.1).
+        code_inputs=inputs,
+        workspace_tools=workspace_run,
     )
     # A summary holding earlier assistant output is model text: a memory save in this turn
     # becomes a proposal, as after any outside read (ADR-208 §3.5).
@@ -1565,7 +1907,9 @@ async def run_agent(
         service.inference,
         registry,
         mode=mode,
-        timeout=AGENT_SECONDS + registry.creation_seconds(),
+        timeout=AGENT_SECONDS
+        + registry.creation_seconds()
+        + getattr(registry, "code_seconds", lambda: 0)(),
         decision_only=True,
         incomplete=(IncompleteCompletion,),
         approval=request_approval,
@@ -1893,7 +2237,10 @@ async def answer_chat(
                     # The user-visible answer comes from the normal answer path with the
                     # user's preset; the loop's results are its evidence (ADR-203 §14).
                     final = with_summary_deadline(
-                        agent_answer_options(turn, agent), bound.when()
+                        await with_passive_retrieval(
+                            request, owner, body, agent_answer_options(turn, agent)
+                        ),
+                        bound.when(),
                     )
                     authorize_skill(service, owner, body, installed)
                     result, context = await service.inference.complete(
@@ -1930,6 +2277,7 @@ async def answer_chat(
                         raise HarnessError(outcome.code, outcome.status)
                     request.state.tool_artifacts = list(outcome.artifacts)
                     turn = with_tool_evidence(turn, outcome)
+                turn = await with_passive_retrieval(request, owner, body, turn)
                 turn = with_summary_deadline(turn, bound.when())
                 authorize_skill(service, owner, body, installed)
                 result, context = await service.inference.complete(
@@ -2197,7 +2545,11 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
         agent = task.result()
         if holder is not None:
             holder["agent"] = agent
-        final = with_summary_deadline(agent_answer_options(turn, agent))
+        final = with_summary_deadline(
+            await with_passive_retrieval(
+                request, owner, body, agent_answer_options(turn, agent)
+            )
+        )
         authorize_skill(service, owner, body, installed)
         async with contextlib.aclosing(
             service.inference.stream(
@@ -2294,6 +2646,7 @@ async def chat_stream(body: ChatInput, request: Request):
                             completed = True
                         yield frame
                 return
+            turn = await with_passive_retrieval(request, owner, body, turn)
             async with contextlib.aclosing(
                 service.inference.stream(
                     messages, product=True, **with_summary_deadline(turn)
