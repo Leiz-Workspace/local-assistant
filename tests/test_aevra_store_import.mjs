@@ -241,6 +241,44 @@ test("delete everything clears the compact store too", async () => {
   assert.deepEqual([...tx.stores].sort(), ["compact", "conversations", "messages"]);
 });
 
+test("another tab learns about saved, deleted and imported conversations", async () => {
+  // A second module instance is a second tab: same IndexedDB, its own conversation list.
+  const other = await import("../apps/harness/static/aevra/store.js?other-tab");
+  let seen = 0;
+  const unwatch = other.watchConversations(() => { seen += 1; });
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 20));
+  try {
+    const now = Date.now();
+    // A chat that produced an xlsx artifact is saved here and must reach the other tab's "Gần đây".
+    await store.saveConversation({ id: "xlsx-chat", title: "Tạo bảng tính", createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: "balanced", systemPrompt: "" });
+    await wait();
+    assert.equal(seen, 1);
+    assert.ok((await other.listConversations()).some((item) => item.id === "xlsx-chat"));
+    await store.importConversations(file("sync"));
+    await wait();
+    assert.equal(seen, 2);
+    await store.deleteConversation("xlsx-chat");
+    await wait();
+    assert.equal(seen, 3);
+    // A tab never hears its own changes, and a failed write announces nothing.
+    let own = 0;
+    const unwatchOwn = store.watchConversations(() => { own += 1; });
+    failure.afterPuts = failure.puts;
+    await assert.rejects(store.importConversations(file("broken")), /import_storage_failed/);
+    failure.afterPuts = Infinity;
+    await wait();
+    unwatchOwn();
+    assert.equal(own, 0);
+    assert.equal(seen, 3);
+  } finally {
+    unwatch();
+  }
+  await store.saveConversation({ id: "after", title: "t", createdAt: 1, updatedAt: 1, currNode: null, pinned: false, preset: "balanced", systemPrompt: "" });
+  await wait();
+  assert.equal(seen, 3);
+  assert.equal(typeof store.watchConversations(null), "function");
+});
+
 test("a blocked upgrade is reported, and a newer page closes this connection", async () => {
   // A second module instance opens its own connection.
   const second = await import("../apps/harness/static/aevra/store.js?blocked");

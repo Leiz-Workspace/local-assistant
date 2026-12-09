@@ -219,6 +219,26 @@ class IngestionJournal:
             self._rows = updated
             return True
 
+    def defer_unfinished(self):
+        """Mark rows left queued or indexing by an earlier process as deferred; return the count.
+
+        Called once at service start, when no job or index task of this process exists yet, so
+        every such row lost its job (a restart, a crash or a dropped queue).
+        """
+        stale = [
+            key
+            for key, row in self._rows.items()
+            if isinstance(row, dict) and row.get("state") in ("queued", "indexing")
+        ]
+        if not stale:
+            return 0
+        updated = dict(self._rows)
+        for key in stale:
+            updated[key] = {**updated[key], "state": "deferred", "updated_at": _now()}
+        self._persist(updated)
+        self._rows = updated
+        return len(stale)
+
     async def get(self, owner, file_id):
         row = self._rows.get(f"{owner}:{file_id}")
         return None if row is None else dict(row)
@@ -323,6 +343,13 @@ class HarnessIndexService:
     ):
         self.store = store
         self.journal = IngestionJournal(root)
+        try:
+            recovered = self.journal.defer_unfinished()
+        except HarnessIndexError as error:
+            LOGGER.warning("index_recovery_failed code=%s", error.code)
+        else:
+            if recovered:
+                LOGGER.info("index_recovered_unfinished rows=%d", recovered)
         self.selection = selection
         self.encoder = encoder
         self.vectors = vectors
@@ -372,6 +399,16 @@ class HarnessIndexService:
             return row
         return {**row, "state": "stale", "stale_reason": "namespace_rebound"}
 
+    def active_ids(self, owner, file_ids):
+        """Return the ids among ``file_ids`` whose effective index state is active, in order."""
+        rows = self.journal._rows
+        return tuple(
+            file_id
+            for file_id in file_ids
+            if self._effective(rows.get(f"{owner}:{file_id}") or {}).get("state")
+            == "active"
+        )
+
     def status(self, owner):
         rows = [
             self._effective(row)
@@ -398,6 +435,8 @@ class HarnessIndexService:
             "owner_items": len(rows),
             "active": sum(row.get("state") == "active" for row in rows),
             "pending": sum(row.get("state") in {"queued", "indexing"} for row in rows),
+            "queued": sum(row.get("state") == "queued" for row in rows),
+            "deferred": sum(row.get("state") == "deferred" for row in rows),
             "failed": sum(row.get("state") == "failed" for row in rows),
             "stale": sum(row.get("state") == "stale" for row in rows),
             "supported_types": list(INDEX_TYPES),
@@ -554,7 +593,54 @@ class HarnessIndexService:
             task.add_done_callback(_retrieve)
             raise
 
-    async def index(self, owner, file_id, *, wait=True):
+    async def _mark(self, owner, file_id, state, keep, **fields):
+        """Set a row's state unless it is in ``keep``; return the effective state."""
+        if not isinstance(owner, UUID) or not isinstance(file_id, UUID):
+            raise HarnessIndexError("index_input_invalid")
+        current = await self.journal.get(owner, file_id)
+        if current is not None and current.get("state") in keep:
+            return current["state"]
+        row = dict(current or {})
+        row.update(
+            key=f"{owner}:{file_id}",
+            owner_id=str(owner),
+            file_id=str(file_id),
+            state=state,
+            updated_at=_now(),
+            **fields,
+        )
+        await self.journal.put(row, replace=True)
+        return state
+
+    async def mark_queued(self, owner, file_id):
+        """Record that a background job will index this file (idempotent, ADR-209 §10.1).
+
+        A row that is already queued, being indexed or active keeps its state, so a repeated
+        upload of the same file never hides a finished index.
+        """
+        return await self._mark(
+            owner, file_id, "queued", {"queued", "indexing", "active"}
+        )
+
+    async def mark_deferred(self, owner, file_id):
+        """Record that background indexing gave up for now; the owner can press Index later."""
+        return await self._mark(
+            owner, file_id, "deferred", {"indexing", "active", "failed"}
+        )
+
+    async def mark_failed(self, owner, file_id, code):
+        """Record a background job refused before embedding (finite code, no text)."""
+        return await self._mark(
+            owner, file_id, "failed", {"indexing", "active", "failed"}, error=code
+        )
+
+    async def index(self, owner, file_id, *, wait=True, cancellable=False):
+        """Index one owned file; with ``cancellable`` a cancellation stops the embedding.
+
+        The default path shields the embedding, so a cancelled caller still waits for it.
+        With ``cancellable=True`` (background jobs) a cancellation cancels the running job,
+        waits until its journal row says ``cancelled`` and re-raises.
+        """
         if self._closing:
             raise HarnessIndexError("index_unavailable", 503)
         if not isinstance(owner, UUID) or not isinstance(file_id, UUID):
@@ -606,6 +692,17 @@ class HarnessIndexService:
             self._tasks[plan.job_id] = task
         if not wait:
             return queued
+        if cancellable:
+            try:
+                return await task
+            except asyncio.CancelledError:
+                if not task.done():
+                    task.cancel()
+                # The job writes its cancelled row before it ends; wait() never raises.
+                await asyncio.wait({task})
+                raise
+            finally:
+                self._tasks.pop(plan.job_id, None)
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:

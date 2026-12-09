@@ -1,0 +1,27 @@
+{
+ "schema": 1,
+ "registered": "2026-12-10",
+ "note": "ADR-209 §13.4: SHA-256 of the XN and XFI prompt groups (JSON list of the prompts in order, ensure_ascii=False) and P4/all over every P4 group, written before any live run of XN or XFI. Never edited after seeing results.",
+ "digests": {
+  "XN/vi": "cb8441a95dc34f6f250ec16f2070740a0b516075ccda22d391777cadb0d8d5e4",
+  "XN/en": "fb7e9abbadef1f1c3bc14a21c546e7bb330cf5cba98f900b5238beced70cac6f",
+  "XFI/vi": "5db31a4684767295d5818d38ca3c65ad9bafdf3261e6f9a7ae0eb61db0583efa",
+  "XFI/en": "db4e9ed644913c163812dd85e4a59b1ddf5159997af73e9a616a6c1bb2032336",
+  "P4/all": "f2f03064942d916fd08077dbb97d05638154175cffc3b8057f1227c66cd996c0"
+ },
+ "p4_prompt_sha256": {
+  "X/vi": "276a92e38d2156fc5ee839f1816f91193cea513830886af442bee1597ded3b83",
+  "X/en": "2138c69fde67cb3e551b728ac4add4901a8f8720318c59378431939ac2cbcc5f",
+  "XF/vi": "f2b5d5d3b00c2871289dfc33112df0db53b57fe05da7612980b768da3601119c",
+  "XF/en": "b4709f0ad6919dad78cd7eeffee2b888d3cfb0d0aa0e76b818e0faf8dc78ab44",
+  "P/vi/doc.create_pdf": "71b3cba230f50e064ce71f3298f71b9e1f4501593faec8b831996874a7f82542",
+  "P/en/doc.create_pdf": "a357f5d0b2fc5f02656f5afc8602b4db8d49c0ee55e470be1bd24de050f63009",
+  "P/vi/deck.create_pptx": "b526c764762270c2c464eea9b5fee37dd2635160d9c8a74263f6a7867d85bbbd",
+  "P/en/deck.create_pptx": "058f20b54a4ed91d69cd247897e32d85dfe03218f3b49e5d5b90525c2858f995",
+  "XJ/vi": "b83d6b7ed364c42cd56529c4d7a3f41757f09f7fc3c6d4d2308958d5e91e6b40",
+  "XJ/en": "213c4b2a3be02bc6ae2b84e198b5698054e4c8b146ad981fea182da20d8fb4fc",
+  "P/sourced": "159563db10aa65b6fa0402d9f91b252cef21b948317a658403eb5b96a31b18cd",
+  "XJ/stdout": "55564af219474ca80b95fde5d1fcdbaabcdc8f28108b70b61fe1e507d52a36c1",
+  "fixture_csv": "8815c424878562c047c37d9d375c95245ff52309f783fc05c68a528c69bfde28"
+ }
+}

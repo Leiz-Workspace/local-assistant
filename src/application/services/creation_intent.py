@@ -44,7 +44,21 @@ DOCUMENT_KINDS = {
     # A file name ends in ".md" right after a letter, so the dot is a lookbehind, not a boundary.
     "file.create_md": r"markdown|(?<=\.)md|tệp md|file md|dạng md",
     "file.create_csv": r"csv",
+    # ADR-209 §8.3. "pdf" covers "tệp pdf" and "file pdf".
+    "doc.create_pdf": r"pdf",
+    "deck.create_pptx": (
+        r"pptx|power\s?point|slides?|bài thuyết trình|bài trình chiếu|bản trình chiếu|deck"
+    ),
 }
+# Converting an existing file to PDF is /convert's job (file.convert), not a new document:
+# "chuyển file này sang pdf" never asks for doc.create_pdf.
+NO_CONVERT_KINDS = frozenset({"doc.create_pdf"})
+# With a create verb too, "lưu file Word này thành pdf" / "save this file as PDF" converts: a
+# conversion target right before the kind and an existing or office file in the gap.
+CONVERT_SOURCE = (
+    r"này|đó|kia|ấy|bên trên|ở trên|đính kèm|vừa gửi|đã gửi|this|that|these|those|attached|"
+    r"above|uploaded|word|docx|excel|xlsx|markdown|csv|pptx|powerpoint|slides?"
+)
 # Between the verb and the kind these words mean the file is read or explained, not created:
 # "Viết giải thích về file Word", "Write a review of …".
 READ_WORDS = (
@@ -160,6 +174,7 @@ _CREATE = re.compile(_word(CREATE_VERB), re.IGNORECASE)
 _CONVERT = re.compile(_word(CONVERT_VERB), re.IGNORECASE)
 _WANT = re.compile(_word(WANT_VERB), re.IGNORECASE)
 _CONVERT_TARGET = re.compile(CONVERT_TARGET, re.IGNORECASE)
+_CONVERT_SOURCE = re.compile(_word(CONVERT_SOURCE), re.IGNORECASE)
 _KINDS = {
     name: re.compile(_word(pattern), re.IGNORECASE)
     for name, pattern in DOCUMENT_KINDS.items()
@@ -423,11 +438,19 @@ def _document_kinds(line):
                 gap = line[verb.end() : match.start()]
                 if _GAP_NEGATION.search(gap):
                     continue
+                if (
+                    name in NO_CONVERT_KINDS
+                    and _CONVERT_TARGET.search(gap)
+                    and _CONVERT_SOURCE.search(gap)
+                ):
+                    continue
                 if kind == "want":
                     accepted = _object_gap(gap)
                 elif kind == "convert":
-                    accepted = bool(_CONVERT_TARGET.search(gap)) and not _READ.search(
-                        gap
+                    accepted = (
+                        name not in NO_CONVERT_KINDS
+                        and bool(_CONVERT_TARGET.search(gap))
+                        and not _READ.search(gap)
                     )
                 else:
                     accepted = not (_READ.search(gap) or _SUBJECT_END.search(gap))

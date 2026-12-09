@@ -27,6 +27,8 @@ CHAT_TOOL_SECONDS = {
     "md": 240,
     "csv": 240,
     "convert": 100,
+    "pdf": 300,
+    "pptx": 300,
 }
 COMMAND = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]|$)")
 NEEDS_ARGUMENT = frozenset({"search", "fetch", "kb", "docx", "xlsx", "image"})
@@ -45,7 +47,9 @@ ADMISSION_SECONDS = 120
 # AGENT_SLACK_SECONDS); the client waits for that bound plus its own slack.
 AGENT_SECONDS = 300
 AGENT_SLACK_SECONDS = 15
-CREATION_TOOLS = ("docx", "xlsx", "md", "csv", "image")
+CREATION_TOOLS = ("docx", "xlsx", "md", "csv", "image", "pdf", "pptx")
+# A ready code.run sandbox adds its bound (src/application/services/tool_registry.CODE_RUN_SECONDS).
+CODE_RUN_SECONDS = 120
 ARGUMENT_CHARS = 2048
 QUESTION_BYTES = 65536
 # The tool result takes one of the composer's four evidence slots.
@@ -82,11 +86,12 @@ def request_seconds(name):
 
 
 def agent_turn_seconds():
-    """Client timeout for a plain turn: the server's O2 bound with any creation tool, plus slack."""
+    """Client timeout for a plain turn: the server's O2 bound with any creation tool and code.run, plus slack."""
     return (
         ADMISSION_SECONDS
         + AGENT_SECONDS
         + max(CHAT_TOOL_SECONDS[name] for name in CREATION_TOOLS)
+        + CODE_RUN_SECONDS
         + AGENT_SLACK_SECONDS
         + SLACK_SECONDS
     )

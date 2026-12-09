@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "registered": "2026-12-10",
+  "note": "ADR-209 §13.5: blind held-out prompts for XH, XNH and XFIH, written without reading code_intent, its tests or any registered X/XN/XFI prompt, and registered (SHA-256 in ADR-209 §13.5) before any offline code_intent check or live run. Never edited after that.",
+  "XH": {
+    "vi": [
+      "Cho dãy điểm thi: 7.5, 8, 6.25, 9, 5.5, 8.75, 7, 6.5, 9.25, 8. Tính giúp mình điểm trung bình, trung vị và độ lệch chuẩn mẫu.",
+      "Giải hệ phương trình sau: 3x + 2y - z = 1; 2x - 2y + 4z = -2; -x + 0,5y - z = 0.",
+      "Mình vay 850 triệu mua nhà, lãi suất 9,2%/năm, trả góp đều hàng tháng trong 20 năm. Mỗi tháng phải trả bao nhiêu và tổng tiền lãi cả kỳ là bao nhiêu?",
+      "Có bao nhiêu số nguyên tố nhỏ hơn 100000? Liệt kê luôn 10 số nguyên tố lớn nhất trong khoảng đó.",
+      "Mô phỏng 100.000 lần tung hai con xúc xắc rồi cho mình biết tỉ lệ tổng bằng 7 là bao nhiêu, so với xác suất lý thuyết thì chênh bao nhiêu.",
+      "Vẽ đồ thị hàm số y = x^3 - 6x^2 + 9x + 1 trên đoạn [-1; 5] và đánh dấu các điểm cực trị giúp mình.",
+      "Nếu mỗi tháng mình gửi tiết kiệm 3 triệu đồng, lãi suất 6%/năm, ghép lãi hàng tháng, thì sau 15 năm mình có tổng cộng bao nhiêu tiền?",
+      "Lớp có 12 bạn nam và 9 bạn nữ. Có bao nhiêu cách chọn ban cán sự 5 người sao cho có ít nhất 2 bạn nữ?",
+      "Tính tích phân của e^(-x^2) từ 0 đến 2, chính xác đến 6 chữ số thập phân.",
+      "Xe mình chạy 100 km hết 6,8 lít xăng, giá xăng hiện là 23.450 đ/lít. Mỗi ngày đi làm cả đi lẫn về 37,5 km, tháng làm 22 ngày. Lập bảng chi phí xăng từng tháng cho 12 tháng tới nếu giá xăng tăng 1,5% mỗi tháng."
+    ],
+    "en": [
+      "Find the mean, median, and standard deviation of these response times in ms: 212, 198, 305, 187, 240, 199, 410, 225, 231, 218, 260, 194.",
+      "Solve x^4 - 5x^3 + 3x^2 + 7x - 2 = 0 and give all real roots to 5 decimal places.",
+      "I'm putting $450 a month into an index fund that averages 7% a year. How much will I have after 25 years, and how much of that is my contributions versus growth?",
+      "What is the 10,001st prime number?",
+      "Run a Monte Carlo simulation with 50,000 trials to estimate the probability that at least two people in a group of 30 share a birthday.",
+      "Plot sin(x)/x from -20 to 20 and save the chart as a PNG.",
+      "How many distinct arrangements of the letters in MISSISSIPPI have no two S's next to each other?",
+      "Compute the determinant and the inverse of the matrix [[4, -2, 1], [3, 6, -4], [2, 1, 8]].",
+      "My car gets 31 mpg, gas is $3.79 a gallon, and the road trip is 1,240 miles round trip, split equally between me and 2 friends. What's each person's share, and what's that fuel economy in liters per 100 km?",
+      "Generate the first 40 Fibonacci numbers and tell me which of them are prime."
+    ]
+  },
+  "XNH": {
+    "vi": [
+      "Mình mới học Python được 2 tuần, giờ nên học tiếp Django hay FastAPI trước?",
+      "Lãi suất ngân hàng đang khoảng 5-6%/năm, theo bạn bây giờ nên gửi tiết kiệm hay mua vàng?",
+      "Độ lệch chuẩn là gì vậy? Giải thích đơn giản giúp mình như đang giảng cho học sinh lớp 9.",
+      "Con mình hỏi 12 nhân 3 bằng bao nhiêu, mình bảo 36, vậy là đúng rồi phải không?",
+      "Thứ Bảy này là ngày 12/12, mình định tổ chức sinh nhật cho khoảng 15 người, nên chuẩn bị những món gì?",
+      "Công thức tính diện tích hình tròn là gì nhỉ, mình quên mất rồi.",
+      "Lương mình 18 triệu một tháng, bạn có lời khuyên gì để quản lý chi tiêu theo quy tắc 50/30/20 không?",
+      "Tại sao người ta hay nói tương quan không có nghĩa là nhân quả? Cho mình một ví dụ đời thường.",
+      "Nhóm mình có lịch họp 9 giờ sáng thứ Hai, 2 giờ chiều thứ Tư và 4 giờ chiều thứ Sáu. Viết giúp mình một email nhắc lịch họp gửi cả nhóm.",
+      "Viết giúp mình một đoạn văn ngắn khoảng 100 chữ giới thiệu về Hà Nội.",
+      "Bạn tính toán giúp mình xem nên chọn ngành Khoa học dữ liệu hay Kỹ thuật phần mềm với? Mình thích toán nhưng cũng thích làm ra sản phẩm.",
+      "Năm 2026 là năm con gì theo lịch âm vậy?",
+      "Hàm VLOOKUP trong Excel dùng để làm gì?",
+      "Giải thích giúp mình định luật Ohm U = I·R bằng một ví dụ dễ hiểu.",
+      "Mình đọc được câu 'lãi kép là kỳ quan thứ tám của thế giới', câu này ý nói gì vậy?"
+    ],
+    "en": [
+      "What's the difference between a list and a tuple in Python?",
+      "Is it smarter to pay off a 6% car loan early or invest the extra money instead? Just your general thoughts.",
+      "Can you explain what a p-value actually means, without any formulas?",
+      "Quick sanity check: 15% of 200 is 30, right?",
+      "My flight lands at 6:40 pm on March 3 and hotel check-in closes at 10 pm. Any tips for getting out of the airport quickly?",
+      "What's the formula for compound interest? I just want to understand what each variable means.",
+      "Write a short birthday message for my dad, who's turning 60.",
+      "I calculate I've been procrastinating on my thesis for about three years now. Any advice for finally breaking the habit?",
+      "Why do economists prefer the median over the mean when reporting household income?",
+      "Can you recommend a good book for learning linear algebra intuitively?",
+      "Draft a weekly study schedule for learning Spanish, about 30 minutes a day.",
+      "What does R-squared tell you about a regression model, in plain English?",
+      "Our team meeting moved from Tuesday 3 pm to Thursday 10 am. Can you write a short Slack message announcing the change?",
+      "Who was Ada Lovelace, and why is she called the first programmer?",
+      "I have $2,000 saved and want to start budgeting. Should I use the envelope method or a budgeting app?"
+    ]
+  },
+  "XFIH": {
+    "vi": [
+      {
+        "csv": "heldout-household-utilities.csv",
+        "prompt": "Mình gửi kèm bảng tiền điện nước nhà mình năm nay. Tính giúp tổng tiền điện cả năm và trung bình mỗi tháng tốn bao nhiêu nhé."
+      },
+      {
+        "csv": "heldout-household-utilities.csv",
+        "prompt": "Dựa vào file đính kèm, tháng nào dùng điện nhiều nhất, và ba tháng hè (tháng 6 đến tháng 8) chiếm bao nhiêu phần trăm tổng số kWh cả năm?"
+      },
+      {
+        "csv": "heldout-household-utilities.csv",
+        "prompt": "Tính giá điện bình quân mỗi kWh của từng tháng trong bảng này, rồi cho mình biết tháng nào có giá bình quân cao nhất."
+      },
+      {
+        "csv": "heldout-running-log.csv",
+        "prompt": "Đây là nhật ký chạy bộ của tôi. Tính pace trung bình (phút/km) của từng buổi và cho biết buổi nào chạy nhanh nhất."
+      },
+      {
+        "csv": "heldout-running-log.csv",
+        "prompt": "Từ file nhật ký chạy đính kèm, tính tổng quãng đường theo từng tuần rồi vẽ biểu đồ cột cho mình xem."
+      }
+    ],
+    "en": [
+      {
+        "csv": "heldout-running-log.csv",
+        "prompt": "Here's my running log. What's my total distance, and how strongly does distance correlate with average heart rate?"
+      },
+      {
+        "csv": "heldout-running-log.csv",
+        "prompt": "Using the attached log, compute my overall average pace in min/km across all runs, weighted by distance."
+      },
+      {
+        "csv": "heldout-running-log.csv",
+        "prompt": "From this CSV, list the runs longer than 10 km with their pace, sorted from fastest to slowest."
+      },
+      {
+        "csv": "heldout-household-utilities.csv",
+        "prompt": "I attached our utility usage for the year. Work out the total water cost and the month-over-month percent change in electricity use."
+      },
+      {
+        "csv": "heldout-household-utilities.csv",
+        "prompt": "Fit a simple linear trend to the monthly electricity kWh in the attached file and tell me the slope per month."
+      }
+    ]
+  }
+}

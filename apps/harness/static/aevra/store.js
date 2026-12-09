@@ -61,6 +61,47 @@ function open() {
   return dbPromise;
 }
 
+/*
+ * Tabs of one origin share IndexedDB but not their in-memory conversation list. After a persisted
+ * change of the list, the other tabs are told to re-read it; the message carries no content. A tab
+ * never receives its own posts, and memory-only storage is per tab, so it announces nothing.
+ */
+export const CHANGE_CHANNEL = "aevra-conversations";
+const CHANGED = "changed";
+let changes = null;
+
+function changeChannel() {
+  if (changes === null) {
+    try {
+      changes = typeof BroadcastChannel === "function" ? new BroadcastChannel(CHANGE_CHANNEL) : false;
+      // Node only: an idle channel must not keep a test process alive.
+      changes?.unref?.();
+    } catch {
+      changes = false;
+    }
+  }
+  return changes || null;
+}
+
+function announceChange() {
+  try {
+    changeChannel()?.postMessage(CHANGED);
+  } catch {
+    // Other tabs then see the change at their next refresh.
+  }
+}
+
+/** Call onChange whenever another tab saved, deleted or imported conversations; returns an unsubscribe function. */
+export function watchConversations(onChange) {
+  const channel = typeof onChange === "function" ? changeChannel() : null;
+  if (!channel) return () => {};
+  const listener = (event) => {
+    if (event?.data === CHANGED) onChange();
+  };
+  channel.addEventListener("message", listener);
+  return () => channel.removeEventListener("message", listener);
+}
+
 function done(transaction) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
@@ -137,6 +178,7 @@ export async function saveConversation(conversation) {
   const transaction = db.transaction("conversations", "readwrite");
   transaction.objectStore("conversations").put(conversation);
   await done(transaction);
+  announceChange();
 }
 
 /** Persist messages; a memory approval's request id and proposed text are never written (storableMessage). */
@@ -176,6 +218,7 @@ export async function deleteConversation(id) {
   const transaction = db.transaction("conversations", "readwrite");
   transaction.objectStore("conversations").delete(id);
   await done(transaction);
+  announceChange();
 }
 
 export async function deleteAll() {
@@ -191,6 +234,7 @@ export async function deleteAll() {
   transaction.objectStore("messages").clear();
   transaction.objectStore("compact").clear();
   await done(transaction);
+  announceChange();
 }
 
 /** The compact records of one conversation (ADR-208 §5.2), oldest first. */
@@ -474,6 +518,7 @@ async function writeAll(conversations, messages, compacts = []) {
     throw error;
   }
   await done(transaction);
+  announceChange();
 }
 
 export async function importConversations(data) {

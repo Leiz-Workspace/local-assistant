@@ -17,6 +17,7 @@ import {
   slashQuery,
   timeText,
 } from "../apps/harness/static/aevra/slash.js";
+import { TOOL_NAMES } from "../apps/harness/static/aevra/tools.js";
 
 const SKILL = { installation_id: "11111111-1111-4111-8111-111111111111", workspace_id: "22222222-2222-4222-8222-222222222222", id: "deploy-notes", version: "1.2.0", sha256: "x", permissions: [] };
 const names = (items) => items.map((item) => item.name);
@@ -99,6 +100,19 @@ test("filtering puts name prefixes before other matches and keeps list order", (
   assert.deepEqual(filterCommands(commands, "zzz"), []);
   assert.deepEqual(filterCommands(commands, null), []);
   assert.deepEqual(filterCommands(null, ""), []);
+});
+
+test("the bare menu keeps room for skills after every built-in and tool", () => {
+  assert.ok(MAX_SLASH_ITEMS >= 22 && MAX_SLASH_ITEMS <= 24, String(MAX_SLASH_ITEMS));
+  const allTools = { enabled: true, tools: Object.fromEntries(TOOL_NAMES.map((name) => [name, true])) };
+  const skills = Array.from({ length: 10 }, (_, index) => ({ ...SKILL, installation_id: `id-${index}`, id: `skill-${index}` }));
+  const items = slashItems("/", { tools: allTools, skills });
+  assert.equal(items.length, MAX_SLASH_ITEMS);
+  const fixed = items.filter((item) => !item.key.startsWith("skill:")).length;
+  // Built-ins and tools always fit, and at least two skills still show on the bare list.
+  assert.equal(fixed, 5 + TOOL_NAMES.length);
+  assert.ok(MAX_SLASH_ITEMS - fixed >= 2);
+  assert.equal(items.at(-1).key, `skill:id-${MAX_SLASH_ITEMS - fixed - 1}`);
 });
 
 test("the menu shows at most MAX_SLASH_ITEMS commands", () => {
@@ -185,8 +199,10 @@ const CHAT_TOOLS = { enabled: true, tools: { search: true, fetch: true, time: tr
 test("phase 1 tools join the menu after the built-ins and before skills", () => {
   const items = slashItems("/", { tools: CHAT_TOOLS, skills: [SKILL] });
   // The server runs /time, so the device-clock /time gives way to the tool.
-  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "convert", "edit-docx", "image", "deploy-notes"]);
+  // With /pdf and /pptx (ADR-209) built-ins and tools fill 20 rows; MAX_SLASH_ITEMS keeps room for skills.
+  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image", "deploy-notes"]);
   assert.ok(items.length <= MAX_SLASH_ITEMS);
+  assert.deepEqual(names(slashItems("/dep", { tools: CHAT_TOOLS, skills: [SKILL] })), ["deploy-notes"]);
   assert.equal(items.find((item) => item.name === "time").action.type, "tool");
   assert.equal(items.find((item) => item.name === "xlsx").disabled, true);
   assert.deepEqual(names(slashItems("/edit", { tools: CHAT_TOOLS })), ["edit-docx"]);

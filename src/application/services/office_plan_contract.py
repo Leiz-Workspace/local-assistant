@@ -44,8 +44,25 @@ MAX_CSV_COLUMNS = 100
 MAX_SVG_SHAPES = 500
 MAX_JSON_DEPTH = 16
 MAX_COLUMN = 16384
+# Slide deck plans (ADR-209 §8.2).
+MAX_SLIDES = 30
+SLIDE_TEXT_CHARS = 300
+SLIDE_ITEMS = 8
+SLIDE_TABLE_ROWS = 10
+SLIDE_TABLE_COLUMNS = 8
+SLIDE_CELL_CHARS = 200
+NOTES_CHARS = 2000
+SLIDE_LAYOUTS = ("title", "bullets", "two_column", "table", "image")
+# The content key each layout requires; any other content key is refused.
+SLIDE_CONTENT = {
+    "title": (),
+    "bullets": ("bullets",),
+    "two_column": ("left", "right"),
+    "table": ("table",),
+    "image": ("image",),
+}
 MAX_ROW = 1048576
-KINDS = ("docx", "xlsx", "md", "csv", "json", "html", "svg")
+KINDS = ("docx", "xlsx", "md", "csv", "json", "html", "svg", "pptx")
 SUFFIX = {kind: kind for kind in KINDS}
 NUMBER_FORMATS = (
     "General",
@@ -1157,6 +1174,88 @@ def validate_workbook_plan(value):
 
 
 # ---------------------------------------------------------------------------------------------
+# Slide deck plans (pptx).
+
+
+def slide_items(value, *, empty=False):
+    """Accept a list of at most SLIDE_ITEMS short single-line texts."""
+    if type(value) is not list or not (0 if empty else 1) <= len(value) <= SLIDE_ITEMS:
+        refuse()
+    return [
+        text(item, SLIDE_TEXT_CHARS, empty=False, single_line=True) for item in value
+    ]
+
+
+def slide_table(value):
+    """Accept a table of at most 10 rows by 8 columns of short single-line cells."""
+    if type(value) is not list or not 1 <= len(value) <= SLIDE_TABLE_ROWS:
+        refuse()
+    rows = []
+    for row in value:
+        if type(row) is not list or not 1 <= len(row) <= SLIDE_TABLE_COLUMNS:
+            refuse()
+        rows.append([text(cell, SLIDE_CELL_CHARS, single_line=True) for cell in row])
+    return rows
+
+
+def deck_slide(slide, allow_images):
+    """Validate one slide: a closed layout, its title and exactly the content its layout takes."""
+    if type(slide) is not dict:
+        refuse()
+    layout = slide.get("layout")
+    if layout not in SLIDE_LAYOUTS or (layout == "image" and not allow_images):
+        refuse()
+    content = SLIDE_CONTENT[layout]
+    optional = ("notes",) + (("subtitle",) if layout == "title" else ())
+    keys(slide, ("layout", "title", *content), optional)
+    clean = dict(
+        layout=layout,
+        title=text(slide["title"], TITLE_CHARS, empty=False, single_line=True),
+        notes=text(slide.get("notes", ""), NOTES_CHARS),
+    )
+    if layout == "title":
+        clean["subtitle"] = text(slide.get("subtitle", ""), SLIDE_TEXT_CHARS)
+    elif layout == "bullets":
+        clean["bullets"] = slide_items(slide["bullets"])
+    elif layout == "two_column":
+        clean["left"] = slide_items(slide["left"], empty=True)
+        clean["right"] = slide_items(slide["right"], empty=True)
+        if not clean["left"] and not clean["right"]:
+            refuse()
+    elif layout == "table":
+        clean["table"] = slide_table(slide["table"])
+    else:
+        try:
+            clean["image"] = str(UUID(slide["image"]))
+        except (TypeError, ValueError, AttributeError):
+            refuse("plan_image_invalid")
+    return clean
+
+
+def validate_deck_plan(value, *, allow_images=False):
+    """Validate a whole slide deck plan; refuse rather than repair any deviation."""
+    keys(value, ("title", "slides"))
+    slides = value["slides"]
+    if type(slides) is not list or not 1 <= len(slides) <= MAX_SLIDES:
+        refuse("plan_too_large" if type(slides) is list and slides else "plan_invalid")
+    clean = [deck_slide(slide, allow_images) for slide in slides]
+    if len({slide["image"] for slide in clean if "image" in slide}) > MAX_IMAGES:
+        refuse("plan_image_invalid")
+    return dict(title=title_of(value["title"]), slides=clean)
+
+
+def plan_images(kind, plan):
+    """Return the stored image ids a validated plan places, in plan order."""
+    if kind == "pptx":
+        return [slide["image"] for slide in plan["slides"] if "image" in slide]
+    return [
+        block["artifact_id"]
+        for block in plan.get("blocks", [])
+        if block["type"] == "image"
+    ]
+
+
+# ---------------------------------------------------------------------------------------------
 # Text plans (csv, json, svg).
 
 
@@ -1312,6 +1411,8 @@ def validate_plan(kind, value, *, allow_images=False):
         return validate_json_plan(value)
     if kind == "svg":
         return validate_svg_plan(value)
+    if kind == "pptx":
+        return validate_deck_plan(value, allow_images=allow_images)
     refuse("plan_kind_unsupported")
 
 
@@ -1473,8 +1574,89 @@ def table_schema():
     )
 
 
+def deck_schema(allow_images, image_ids=()):
+    """Return the slide deck plan schema: one closed object per layout."""
+    items = {"type": "array", "items": STRING, "maxItems": SLIDE_ITEMS}
+    notes = {"notes": STRING}
+    slides = [
+        strict(
+            {
+                "layout": {"const": "title"},
+                "title": STRING,
+                "subtitle": STRING,
+                **notes,
+            },
+            ("layout", "title"),
+        ),
+        strict(
+            {
+                "layout": {"const": "bullets"},
+                "title": STRING,
+                "bullets": items,
+                **notes,
+            },
+            ("layout", "title", "bullets"),
+        ),
+        strict(
+            {
+                "layout": {"const": "two_column"},
+                "title": STRING,
+                "left": items,
+                "right": items,
+                **notes,
+            },
+            ("layout", "title", "left", "right"),
+        ),
+        strict(
+            {
+                "layout": {"const": "table"},
+                "title": STRING,
+                "table": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": STRING,
+                        "minItems": 1,
+                        "maxItems": SLIDE_TABLE_COLUMNS,
+                    },
+                    "minItems": 1,
+                    "maxItems": SLIDE_TABLE_ROWS,
+                },
+                **notes,
+            },
+            ("layout", "title", "table"),
+        ),
+    ]
+    if allow_images:
+        slides.append(
+            strict(
+                {
+                    "layout": {"const": "image"},
+                    "title": STRING,
+                    "image": {"enum": list(image_ids)} if image_ids else STRING,
+                    **notes,
+                },
+                ("layout", "title", "image"),
+            )
+        )
+    return strict(
+        {
+            "title": STRING,
+            "slides": {
+                "type": "array",
+                "items": {"anyOf": slides},
+                "minItems": 1,
+                "maxItems": MAX_SLIDES,
+            },
+        },
+        ("title", "slides"),
+    )
+
+
 def response_schema(kind, *, allow_images=False, image_ids=()):
     """Return the response_format schema CORE must follow for one output kind."""
+    if kind == "pptx":
+        return deck_schema(allow_images, tuple(image_ids))
     if kind == "docx":
         return document_schema(allow_images, tuple(image_ids))
     if kind in ("md", "html"):
@@ -1544,11 +1726,7 @@ def parse_worker_payload(raw):
         if not 1 <= len(data) <= MAX_IMAGE_BYTES:
             refuse()
         images[identifier] = data
-    wanted = {
-        block["artifact_id"]
-        for block in plan.get("blocks", [])
-        if block["type"] == "image"
-    }
+    wanted = set(plan_images(value["kind"], plan))
     if wanted != set(images):
         refuse("plan_image_invalid")
     return value["kind"], plan, images
@@ -1604,7 +1782,8 @@ def map_content(kind, value, change):
     """Return a deep copy of a decoded plan with ``change`` applied to its content text.
 
     Content text is every text a reader sees in the body: heading, paragraph and list text,
-    table header and body cells, every workbook cell that is not a formula and CSV cells.
+    table header and body cells, every workbook cell that is not a formula, CSV cells and
+    slide subtitles, bullets, columns and table cells.
     The source check marks every copy of a name, so a workbook lookup that compares cells
     still finds its match (review 2026-12-05). Document titles, sheet names, code blocks,
     styles, formulas and chart references are left alone. A shape the validator would
@@ -1659,6 +1838,19 @@ def map_content(kind, value, change):
         if type(value.get("header")) is list:
             rows([value["header"]])
         rows(value.get("rows"))
+    elif kind == "pptx" and type(value.get("slides")) is list:
+        for slide in value["slides"]:
+            if type(slide) is not dict:
+                continue
+            if type(slide.get("subtitle")) is str:
+                slide["subtitle"] = change(slide["subtitle"])
+            for key in ("bullets", "left", "right"):
+                if type(slide.get(key)) is list:
+                    slide[key] = [
+                        change(item) if type(item) is str else item
+                        for item in slide[key]
+                    ]
+            rows(slide.get("table"))
     return value
 
 
