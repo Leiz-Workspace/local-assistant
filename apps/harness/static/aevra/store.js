@@ -1,15 +1,30 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
-import { DEFAULT_PRESET } from "./preferences.js";
+import { DEFAULT_PRESET, validAutoCompact } from "./preferences.js";
+import { compactDigests } from "./history.js";
 import { keptFileId } from "./limits.js";
 import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
 import { storableMemory } from "./memory.js";
 import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
 
 const DB_NAME = "aevra";
-const VERSION = 1;
-const memory = { conversations: new Map(), messages: new Map() };
+// Version 2 adds the compact store (ADR-208 §5.2). Keep it on rollback: an older page that opens a
+// version 2 database falls back to memory instead of losing data.
+export const VERSION = 2;
+const memory = { conversations: new Map(), messages: new Map(), compacts: new Map() };
 let dbPromise = null;
-export const storage = { persistent: true };
+/**
+ * persistent: false once IndexedDB is unavailable (memory only). blocked: true while another tab keeps
+ * the old version open and the upgrade waits. onBlocked and onVersionChange let the page explain both.
+ */
+export const storage = { persistent: true, blocked: false, onBlocked: () => {}, onVersionChange: () => {} };
+
+/** Create missing object stores; existing stores and their data are never touched. */
+export function upgrade(db, _oldVersion = 0) {
+  if (!db.objectStoreNames.contains("conversations")) db.createObjectStore("conversations", { keyPath: "id" });
+  if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages", { keyPath: "id" }).createIndex("conversation", "convId");
+  // Added in version 2; created whenever missing, so a half-finished upgrade repairs itself.
+  if (!db.objectStoreNames.contains("compact")) db.createObjectStore("compact", { keyPath: "id" }).createIndex("conversation", "convId");
+}
 
 function open() {
   if (dbPromise) return dbPromise;
@@ -22,12 +37,22 @@ function open() {
       resolve(null);
       return;
     }
-    requestDb.onupgradeneeded = () => {
-      const db = requestDb.result;
-      if (!db.objectStoreNames.contains("conversations")) db.createObjectStore("conversations", { keyPath: "id" });
-      if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages", { keyPath: "id" }).createIndex("conversation", "convId");
+    requestDb.onupgradeneeded = (event) => upgrade(requestDb.result, event?.oldVersion ?? 0);
+    // Another tab still holds the old version open; the upgrade continues once it closes.
+    requestDb.onblocked = () => {
+      storage.blocked = true;
+      storage.onBlocked();
     };
-    requestDb.onsuccess = () => resolve(requestDb.result);
+    requestDb.onsuccess = () => {
+      const db = requestDb.result;
+      storage.blocked = false;
+      // A newer page wants to upgrade: let it, and tell this page to reload.
+      db.onversionchange = () => {
+        db.close();
+        storage.onVersionChange();
+      };
+      resolve(db);
+    };
     requestDb.onerror = () => {
       storage.persistent = false;
       resolve(null);
@@ -142,6 +167,7 @@ export async function deleteConversation(id) {
   const loaded = await loadConversation(id);
   if (!loaded) return;
   await deleteMessages(loaded.messages.map((message) => message.id));
+  await deleteCompacts((await listCompacts(id)).map((record) => record.id));
   const db = await open();
   if (!db) {
     memory.conversations.delete(id);
@@ -157,19 +183,73 @@ export async function deleteAll() {
   if (!db) {
     memory.conversations.clear();
     memory.messages.clear();
+    memory.compacts.clear();
     return;
   }
-  const transaction = db.transaction(["conversations", "messages"], "readwrite");
+  const transaction = db.transaction(["conversations", "messages", "compact"], "readwrite");
   transaction.objectStore("conversations").clear();
   transaction.objectStore("messages").clear();
+  transaction.objectStore("compact").clear();
   await done(transaction);
+}
+
+/** The compact records of one conversation (ADR-208 §5.2), oldest first. */
+export async function listCompacts(convId) {
+  const db = await open();
+  const rows = db
+    ? await result(db.transaction("compact").objectStore("compact").index("conversation").getAll(convId))
+    : [...memory.compacts.values()].filter((record) => record.convId === convId).map((record) => structuredClone(record));
+  return rows.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function saveCompact(record) {
+  if (!record || typeof record.id !== "string" || typeof record.convId !== "string") throw new Error("invalid_compact");
+  const db = await open();
+  if (!db) {
+    memory.compacts.set(record.id, structuredClone(record));
+    return;
+  }
+  const transaction = db.transaction("compact", "readwrite");
+  transaction.objectStore("compact").put(record);
+  await done(transaction);
+}
+
+export async function deleteCompacts(ids) {
+  if (!ids.length) return;
+  const db = await open();
+  if (!db) {
+    ids.forEach((id) => memory.compacts.delete(id));
+    return;
+  }
+  const transaction = db.transaction("compact", "readwrite");
+  ids.forEach((id) => transaction.objectStore("compact").delete(id));
+  await done(transaction);
+}
+
+/**
+ * Delete the records whose boundary is among deleted messages. Deleting a message at or before a
+ * boundary removes the boundary with its subtree, so this covers both. Returns the deleted ids.
+ */
+export async function deleteCompactsForMessages(messageIds, convId = null) {
+  const removed = new Set(messageIds);
+  let rows;
+  if (convId) rows = await listCompacts(convId);
+  else {
+    const db = await open();
+    rows = db ? await result(db.transaction("compact").objectStore("compact").getAll()) : [...memory.compacts.values()];
+  }
+  const ids = rows.filter((record) => removed.has(record.boundaryId)).map((record) => record.id);
+  await deleteCompacts(ids);
+  return ids;
 }
 
 export async function exportConversations(ids) {
   const conversations = [];
   for (const id of ids) {
     const loaded = await loadConversation(id);
-    if (loaded) conversations.push({ ...loaded.conversation, messages: loaded.messages });
+    if (!loaded) continue;
+    const compacts = (await listCompacts(id)).map(({ convId: _convId, ...record }) => record);
+    conversations.push({ ...loaded.conversation, messages: loaded.messages, ...(compacts.length ? { compacts } : {}) });
   }
   return { format: "aevra-conversations", version: 1, exportedAt: new Date().toISOString(), conversations };
 }
@@ -253,21 +333,141 @@ function validConversation(source) {
 }
 
 const pick = (value, keys) => (value && typeof value === "object" ? Object.fromEntries(keys.filter((key) => Number.isFinite(value[key])).map((key) => [key, value[key]])) : undefined);
+const plain = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+// The usage object of ADR-208 §4.1.4: numbers and closed ids only survive an import.
+const USAGE_NUMBERS = ["schema_version", "context_size", "input_limit", "input_tokens", "untrimmed_tokens", "percent_used", "output_reserve", "output_max", "context_reserve", "autocompact_buffer", "free", "trimmed_pairs"];
+const USAGE_FLAGS = ["exact", "probe", "preset_assumed", "fallback"];
+const CATEGORY_IDS = new Set(["system", "instructions", "memory", "skills", "tools", "summary", "messages", "evidence", "mcp"]);
+const CHILD_IDS = new Set(["aevra_md", "conversation_system", "history", "tool_stubs", "current", "evidence"]);
+const EVIDENCE_KINDS = new Set(["attachment", "tool_result", "source"]);
+const tokens = (value) => (value === null || isAmount(value) ? value : null);
+
+function pickUsage(usage) {
+  if (!plain(usage)) return null;
+  const out = pick(usage, USAGE_NUMBERS);
+  USAGE_FLAGS.forEach((key) => { if (typeof usage[key] === "boolean") out[key] = usage[key]; });
+  if (usage.method === "prefix-marginal-v2") out.method = usage.method;
+  if (usage.request === "answer" || usage.request === "draft") out.request = usage.request;
+  if (PRESETS.has(usage.preset)) out.preset = usage.preset;
+  out.reason = typeof usage.reason === "string" && ERROR_CODE.test(usage.reason) ? usage.reason : null;
+  if (plain(usage.auto_compact) && validAutoCompact(usage.auto_compact.value)) {
+    const { value, ratio, trigger_tokens: trigger } = usage.auto_compact;
+    out.auto_compact = { value, ratio: Number.isFinite(ratio) && ratio > 0 && ratio < 1 ? ratio : null, trigger_tokens: isAmount(trigger) ? trigger : null };
+  }
+  out.categories = Array.isArray(usage.categories) ? usage.categories.slice(0, 12).filter((item) => plain(item) && CATEGORY_IDS.has(item.id)).map((item) => ({
+    id: item.id,
+    tokens: tokens(item.tokens),
+    in_request: item.in_request === true,
+    ...(typeof item.available === "boolean" ? { available: item.available } : {}),
+    ...(Array.isArray(item.children) ? { children: item.children.slice(0, 16).filter((child) => plain(child) && CHILD_IDS.has(child.id)).map((child) => ({
+      id: child.id,
+      tokens: tokens(child.tokens),
+      ...(isCount(child.index) && child.index <= 64 ? { index: child.index } : {}),
+      ...(EVIDENCE_KINDS.has(child.kind) ? { kind: child.kind } : {}),
+      ...(isCount(child.pairs) ? { pairs: child.pairs } : {}),
+    })) } : {}),
+  })) : null;
+  out.decision = plain(usage.decision) && isAmount(usage.decision.input_tokens) && isAmount(usage.decision.tools_tokens)
+    ? { input_tokens: usage.decision.input_tokens, tools_tokens: usage.decision.tools_tokens } : null;
+  return out;
+}
+
+/** The stored context frame of an imported answer: its totals, the usage object and the compact notice fields. */
+function pickContext(context) {
+  const out = pick(context, ["input_tokens", "input_limit", "context_size", "max_tokens", "trimmed_messages", "fallback_dropped_pairs"]);
+  if (!plain(context)) return out;
+  if (plain(context.usage)) out.usage = pickUsage(context.usage);
+  if (plain(context.compact)) {
+    out.compact = { applied: context.compact.applied === true, summary_tokens: isAmount(context.compact.summary_tokens) ? context.compact.summary_tokens : null, covered_pairs: isCount(context.compact.covered_pairs) ? context.compact.covered_pairs : 0 };
+  }
+  return out;
+}
+
+// Bounds of a stored summary v3 (ADR-208 §4.3.1); the server re-validates it strictly on every request.
+export const MAX_SUMMARY_BYTES = 24576;
+export const MAX_COMPACTS_PER_CONVERSATION = 64;
+const COMPACT_STATUSES = new Set(["applied", "partial"]);
+const COMPACT_MODES = new Set(["manual", "auto"]);
+
+/** A shallow check of a summary v3: version, array caps, covered pairs and size. */
+export function validSummary(summary) {
+  if (!plain(summary) || summary.version !== 3) return false;
+  if (!Number.isInteger(summary.covered_pairs) || summary.covered_pairs < 1 || summary.covered_pairs > 100000) return false;
+  if (!isText(summary.model_id, 200) || !summary.model_id || typeof summary.prompt_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(summary.prompt_sha256)) return false;
+  const lists = [["items", 48], ["artifacts", 16], ["pinned", 16]];
+  if (!lists.every(([key, max]) => Array.isArray(summary[key]) && summary[key].length <= max)) return false;
+  return new TextEncoder().encode(JSON.stringify(summary)).length <= MAX_SUMMARY_BYTES;
+}
+
+function validCompactSource(record) {
+  return plain(record) && isText(record.id, 128) && record.id.length > 0 && isText(record.boundaryId, 128)
+    && (record.previousId === undefined || record.previousId === null || isText(record.previousId, 128))
+    && validSummary(record.summary) && COMPACT_STATUSES.has(record.status) && COMPACT_MODES.has(record.mode)
+    && (record.summaryTokens === undefined || isCount(record.summaryTokens)) && isTime(record.createdAt);
+}
+
+/** The path from the root to one message, by parent pointers (the import is already acyclic). */
+function rootPath(byId, id) {
+  const path = [];
+  for (let current = byId.get(id); current; current = current.parent ? byId.get(current.parent) : null) path.unshift(current);
+  return path;
+}
+
+/**
+ * Re-validate imported compact records against the imported tree: boundaries and previous records are
+ * remapped to the new ids and both digests recomputed. An invalid record is dropped, never failing the import.
+ */
+async function importCompacts(source, messages, ids, convId) {
+  if (!Array.isArray(source.compacts)) return [];
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const valid = source.compacts.filter(validCompactSource)
+    .filter((record) => byId.get(ids.get(record.boundaryId))?.role === "assistant")
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .slice(-MAX_COMPACTS_PER_CONVERSATION);
+  const recordIds = new Map(valid.map((record) => [record.id, newId()]));
+  const out = [];
+  for (const record of valid) {
+    const boundaryId = ids.get(record.boundaryId);
+    const prefix = rootPath(byId, boundaryId);
+    out.push({
+      id: recordIds.get(record.id),
+      convId,
+      boundaryId,
+      previousId: recordIds.get(record.previousId) ?? null,
+      coveredMessages: prefix.length,
+      coveredPairs: record.summary.covered_pairs,
+      ...(await compactDigests(prefix)),
+      summary: structuredClone(record.summary),
+      summaryTokens: record.summaryTokens ?? 0,
+      status: record.status,
+      mode: record.mode,
+      modelId: record.summary.model_id,
+      createdAt: record.createdAt,
+    });
+  }
+  return out;
+}
 
 /** Write every record in one transaction over both stores, so a failure leaves nothing behind. */
-async function writeAll(conversations, messages) {
+async function writeAll(conversations, messages, compacts = []) {
   const db = await open();
   if (!db) {
     messages.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
+    compacts.forEach((record) => memory.compacts.set(record.id, structuredClone(record)));
     conversations.forEach((conversation) => memory.conversations.set(conversation.id, structuredClone(conversation)));
     return;
   }
   let transaction;
   try {
-    transaction = db.transaction(["conversations", "messages"], "readwrite");
+    transaction = db.transaction(compacts.length ? ["conversations", "messages", "compact"] : ["conversations", "messages"], "readwrite");
     const messageStore = transaction.objectStore("messages");
     const conversationStore = transaction.objectStore("conversations");
     messages.forEach((message) => messageStore.put(message));
+    if (compacts.length) {
+      const compactStore = transaction.objectStore("compact");
+      compacts.forEach((record) => compactStore.put(record));
+    }
     conversations.forEach((conversation) => conversationStore.put(conversation));
   } catch (error) {
     try { transaction?.abort(); } catch { /* already finished */ }
@@ -281,6 +481,7 @@ export async function importConversations(data) {
   if (data.conversations.length > 1000 || !data.conversations.every(validConversation)) throw new Error("invalid_import");
   const conversations = [];
   const records = [];
+  const compacts = [];
   for (const source of data.conversations) {
     const ids = new Map(source.messages.map((message) => [message.id, newId()]));
     const convId = newId();
@@ -306,18 +507,19 @@ export async function importConversations(data) {
       ...(message.role === "assistant" && storableMemory(message.memory) ? { memory: storableMemory(message.memory) } : {}),
       ...(message.usage ? { usage: pick(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"]) } : {}),
       ...(message.timing ? { timing: pick(message.timing, ["totalMs", "firstTokenMs", "generationMs"]) } : {}),
-      ...(message.context ? { context: pick(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]) } : {}),
+      ...(message.context ? { context: pickContext(message.context) } : {}),
       createdAt: message.createdAt,
       convId,
       parent: message.parent ? ids.get(message.parent) ?? null : null,
       children: message.children.map((child) => ids.get(child)).filter(Boolean),
     }));
     records.push(...messages);
+    compacts.push(...await importCompacts(source, messages, ids, convId));
     // Only known fields are kept; anything else in the file is ignored.
-    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || DEFAULT_PRESET, systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}) });
+    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || DEFAULT_PRESET, systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}), ...(validAutoCompact(source.autoCompact) ? { autoCompact: source.autoCompact } : {}) });
   }
   try {
-    await writeAll(conversations, records);
+    await writeAll(conversations, records, compacts);
   } catch {
     throw new Error("import_storage_failed");
   }

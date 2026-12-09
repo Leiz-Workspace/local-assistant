@@ -5,9 +5,9 @@ import { instructionsSettingsView } from "./ui/instructions_view.js";
 import { modelStatusView, serverStatusView } from "./ui/status_views.js";
 import { deleteAll, exportConversations, importConversations, listConversations, storage } from "./store.js";
 import { LANE_LABEL } from "./voice/voice.js";
-import { DEFAULTS, HISTORY, PRESETS, STRATEGIES, THEMES, UUID, sanitize } from "./preferences.js";
+import { AUTO_COMPACT, DEFAULT_AUTO_COMPACT, DEFAULTS, HISTORY, PRESETS, STRATEGIES, THEMES, UUID, sanitize } from "./preferences.js";
 
-export { HISTORY, PRESETS, STRATEGIES, THEMES };
+export { AUTO_COMPACT, HISTORY, PRESETS, STRATEGIES, THEMES };
 const KEY = "aevra-settings";
 
 export const settings = { ...DEFAULTS };
@@ -88,7 +88,16 @@ export function downloadConversation(data, title) {
 }
 
 /** Settings sections in navigation order; the dialog opens on "general" for an unknown name. */
-export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["instructions", "Hướng dẫn tùy chỉnh"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["data", "Dữ liệu"]];
+export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["instructions", "Hướng dẫn tùy chỉnh"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["data", "Dữ liệu"], ["advanced", "Nâng cao"]];
+export const AUTO_COMPACT_HINT = "Ngưỡng thấp hơn tốn ít context hơn; Aevra tóm tắt tin nhắn cũ sớm hơn";
+export const AUTO_COMPACT_PENDING = "Mặc định đang Off cho tới khi đo xong độ giữ thông tin (HAR-009).";
+export const ADVANCED_HINT = "Tùy chọn thí nghiệm HAR-009. Chỉ dùng khi hội thoại chưa có bản tóm tắt và tự động tóm tắt đang Off.";
+
+/** The global auto-compact select of Model và context; a pick is remembered as the owner's choice. */
+function autoCompactField() {
+  const pending = DEFAULT_AUTO_COMPACT === "off" && !settings.autoCompactChosen;
+  return field("Tự động tóm tắt khi đạt", select(AUTO_COMPACT, settings.autoCompact, (value) => updateSettings({ autoCompact: value, autoCompactChosen: true })), pending ? `${AUTO_COMPACT_HINT}. ${AUTO_COMPACT_PENDING}` : `${AUTO_COMPACT_HINT}. Mỗi hội thoại có thể đặt riêng trong mục Context.`);
+}
 
 export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}, section = "general", voice = null, switchStack = null }) {
   const sections = {
@@ -119,11 +128,16 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
     model: () => [
       modelStatusView({ switchStack }),
       field("Mức reasoning mặc định", select(PRESETS, settings.preset, (value) => updateSettings({ preset: value })), "Mỗi hội thoại có thể đổi riêng ngay ở khung chat."),
-      field("Chiến lược context", select(STRATEGIES, settings.strategy, (value) => updateSettings({ strategy: value }))),
-      field("Chính sách lịch sử", select(HISTORY, settings.history, (value) => updateSettings({ history: value })), "Chỉ Extractive compact lưu phần bị rút gọn vào Context."),
+      autoCompactField(),
       h("p", { class: "muted", text: "Quy tắc cho mọi cuộc trò chuyện nằm ở mục Hướng dẫn tùy chỉnh (AEVRA.md). Mỗi hội thoại vẫn có thể thêm system message riêng bằng nút + trong khung chat." }),
     ],
     server: () => [serverStatusView()],
+    // ADR-208 §6.6: the ADR-187/189 history experiments, unchanged, away from the main context controls.
+    advanced: () => [
+      h("p", { class: "muted", text: ADVANCED_HINT }),
+      field("Chiến lược context", select(STRATEGIES, settings.strategy, (value) => updateSettings({ strategy: value }))),
+      field("Chính sách lịch sử", select(HISTORY, settings.history, (value) => updateSettings({ history: value })), "Chỉ Extractive compact lưu phần bị rút gọn vào Context."),
+    ],
     voice: () => [
       h("p", { class: "muted", role: "status", text: voice?.describe() || "Chưa đọc được trạng thái giọng nói của máy chủ." }),
       toggle("Bật giọng nói", settings.voiceEnabled, (value) => updateSettings({ voiceEnabled: value }), "Nút micro để đọc chính tả vào khung soạn và nút đọc to trên mỗi câu trả lời. Văn bản nhận dạng không bao giờ tự gửi."),

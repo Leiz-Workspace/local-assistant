@@ -146,7 +146,8 @@ test("a fast panel switch is not overwritten by a slower Approvals or Runs rende
     delays = { [slow.path]: 40 };
     const root = new FakeEl("section");
     await Promise.all([renderPanel(slow.name, root), renderPanel("context", root)]);
-    assert.match(root.innerHTML, /Context archives/, slow.name);
+    // The Context panel (ADR-208) is built with h(), so it is the root's first child, not HTML text.
+    assert.match(root.children[0]?.className || "", /context-panel/, slow.name);
     assert.ok(!root.innerHTML.includes(slow.marker), slow.name);
     // Boundary: alone, the same panel still renders after its slow request.
     const alone = new FakeEl("section");

@@ -1012,7 +1012,8 @@ def test_stream_sends_the_frozen_server_date_and_time_to_core(
     # The date already answers "thứ mấy"; the minute line is only for time questions.
     assert sent[3] == current
     assert "09:30" not in json.dumps(sent, ensure_ascii=False)
-    assert counted and counted[-1] == sent
+    # The exact request is counted; ADR-208 accounting then counts its prefix documents.
+    assert counted and sent in counted
 
 
 # --- live O2 frames (agent_frames) -------------------------------------------------------------

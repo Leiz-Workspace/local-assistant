@@ -28,7 +28,11 @@ from apps.api.core.conversation_auth import authenticate_principal
 from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
 from apps.harness import chat_tools, stack_switch
-from apps.harness.inference import EVIDENCE_SLOTS, IncompleteCompletion
+from apps.harness.inference import (
+    EVIDENCE_SLOTS,
+    IncompleteCompletion,
+    decision_history_policy,
+)
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import HarnessError
@@ -47,6 +51,13 @@ from src.application.ports.plan_checkpoint import (
     parse_checkpoint,
     serialize_checkpoint,
 )
+from src.application.services.compact_summary import SummaryV3, summary_of
+from src.application.services.context_stubs import (
+    CODE_PATTERN,
+    STUB_STATES,
+    filter_rows,
+)
+from src.application.services import tool_registry
 from src.application.services.tool_registry import (
     MEMORY_DEFERRED_TEXT,
     MEMORY_DUPLICATE_TEXT,
@@ -122,7 +133,34 @@ PRIVATE_VALIDATION = {
     "/api/v1/harness/memory/proposals/{proposal_id}/reject": "memory_input_invalid",
     "/api/v1/harness/instructions": "instructions_input_invalid",
     "/api/v1/harness/instructions/migrate": "instructions_input_invalid",
+    # ADR-208: draft usage and compaction bodies carry conversation text.
+    "/api/v1/harness/context/usage": "invalid_context_request",
+    "/api/v1/harness/context/compact": "compact_input_invalid",
 }
+# Validator codes a body may fail with; the first one named in an error message wins.
+VALIDATION_CODES = (
+    "attachment_too_large",
+    "turn_tools_invalid",
+    "compact_policy_conflict",
+    "compact_invalid",
+)
+# A schema failure inside a stored summary is reported as compact_invalid.
+SUMMARY_FIELDS = frozenset({"summary", "previous"})
+
+
+def validation_code(errors, default):
+    """Return the finite code of a body validation failure without echoing the input."""
+    for item in errors:
+        message = str(item.get("msg", ""))
+        for code in VALIDATION_CODES:
+            if code in message:
+                return code
+    for item in errors:
+        if SUMMARY_FIELDS & {
+            part for part in item.get("loc") or () if isinstance(part, str)
+        }:
+            return "compact_invalid"
+    return default
 
 
 def json_media(request):
@@ -170,11 +208,7 @@ class HarnessRoute(APIRoute):
                 code = PRIVATE_VALIDATION.get(self.path)
                 if code is None:
                     raise
-                if any(
-                    "attachment_too_large" in str(item.get("msg", ""))
-                    for item in error.errors()
-                ):
-                    code = "attachment_too_large"
+                code = validation_code(error.errors(), code)
                 LOGGER.warning("product_api_validation_failed code=%s", code)
                 raise ContextError(code) from None
             response.headers.update(PRIVATE_HEADERS)
@@ -427,6 +461,85 @@ class ChatSkill(Contract):
     workspace_id: UUID
 
 
+# Tool names a history stub may name (ADR-208 §4.2.2): the agent catalog and the explicit
+# /tool commands. Imported, never copied; an empty set turns every stub off server-side.
+TOOL_STUB_NAMES = frozenset(tool_registry.ARGS_SCHEMAS) | frozenset(chat_tools.TOOLS)
+# The browser's shipped auto-compact default, mirrored on /status (ADR-208 §9.3).
+CONTEXT_AUTO_COMPACT_DEFAULT = "off"
+AutoCompact = Literal["auto", "75", "60", "50", "off"]
+ToolName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")]
+ToolCode = Annotated[str, StringConstraints(pattern="^" + CODE_PATTERN.pattern + "$")]
+
+
+class TurnToolCall(Contract):
+    """One host record of a tool run in an earlier turn; no arguments, results or text."""
+
+    tool: ToolName
+    state: Literal[STUB_STATES]
+    code: ToolCode | None = None
+    artifacts: list[UUID] = Field(default_factory=list, max_length=4)
+
+
+class TurnTools(Contract):
+    """The tool runs of one history user message, by its index in ``messages``."""
+
+    message: int = Field(ge=0)
+    calls: list[TurnToolCall] = Field(min_length=1, max_length=8)
+
+
+class CompactContext(Contract):
+    """The browser's durable summary for the pairs before its boundary (ADR-208 §4.4.1)."""
+
+    summary: SummaryV3 | None = None
+    covered_pairs: int = Field(ge=0, le=100000)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        """covered_pairs mirrors the summary; artifact rows name known tools only."""
+        expected = self.summary.covered_pairs if self.summary is not None else 0
+        if self.covered_pairs != expected:
+            raise ValueError("compact_invalid")
+        if self.summary is not None and any(
+            row.tool not in TOOL_STUB_NAMES for row in self.summary.artifacts
+        ):
+            raise ValueError("compact_invalid")
+        return self
+
+
+def stub_rows(turn_tools):
+    """Plain stub rows with canonical lowercase artifact ids."""
+    return [
+        {
+            "message": row.message,
+            "calls": [
+                {
+                    "tool": call.tool,
+                    "state": call.state,
+                    "code": call.code,
+                    "artifacts": [str(item) for item in call.artifacts],
+                }
+                for call in row.calls
+            ],
+        }
+        for row in turn_tools
+    ]
+
+
+def check_turn_tools(messages, turn_tools):
+    """Each row names a history user message followed by its answer, once (turn_tools_invalid)."""
+    seen = set()
+    for row in turn_tools:
+        index = row.message
+        if (
+            index in seen
+            or index >= len(messages) - 1
+            or messages[index].role != "user"
+            or messages[index + 1].role != "assistant"
+        ):
+            raise ValueError("turn_tools_invalid")
+        seen.add(index)
+
+
 class ChatInput(Contract):
     """Accept bounded CLI conversation turns using the shared context composer."""
 
@@ -445,6 +558,11 @@ class ChatInput(Contract):
     turn_id: UUID | None = None
     # Loads that owned workspace's AEVRA.md; an unknown or foreign id is refused.
     workspace_id: UUID | None = None
+    # ADR-208: the durable summary (compact path), host stubs of earlier tool runs and the
+    # auto-compact threshold (usage only; it never reaches the prompt).
+    compact: CompactContext | None = None
+    turn_tools: list[TurnTools] = Field(default_factory=list, max_length=128)
+    auto_compact: AutoCompact | None = None
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -454,6 +572,9 @@ class ChatInput(Contract):
             sum(sizes) > ATTACHMENTS_TOTAL_BYTES
         ):
             raise ValueError("attachment_too_large")
+        if self.compact is not None and self.history_policy is not None:
+            raise ValueError("compact_policy_conflict")
+        check_turn_tools(self.messages, self.turn_tools)
         return self
 
 
@@ -910,6 +1031,8 @@ async def status(request: Request):
         context_archive="owner-private-process-memory-1800s",
         context_working_state="opt-in-user-marked-lines-client-carried",
         context_evicted_summary="opt-in-experimental-v2-measured-gain",
+        context_compaction="compact-v3",
+        context_auto_compact_default=CONTEXT_AUTO_COMPACT_DEFAULT,
         workspace_tools=service.workspace is not None and service.tools_authorized,
         image_generation="image" in generation.backends,
         video_generation="video" in generation.backends,
@@ -1001,6 +1124,20 @@ def chat_options(body, owner, service, request=None):
             )
     if body.attachments:
         options["evidence"] = [attachment_evidence(item) for item in body.attachments]
+    # ADR-208 fields reach the composer only when the browser sends them, so a request
+    # without them keeps its measured bytes.
+    if body.compact is not None:
+        options["compact"] = body.compact
+    if body.turn_tools:
+        rows, dropped = filter_rows(stub_rows(body.turn_tools), TOOL_STUB_NAMES)
+        if dropped:
+            LOGGER.info(
+                "product_tool_stubs_dropped owner_id=%s calls=%d", owner, dropped
+            )
+        if rows:
+            options["turn_tools"] = rows
+    if body.auto_compact is not None:
+        options["auto_compact"] = body.auto_compact
     # Set only when non-empty, so a turn without them sends the measured bytes (ADR-207 §9).
     instructions = personal_instructions(request, owner, body)
     if instructions:
@@ -1396,6 +1533,13 @@ async def run_agent(
         # A message that is only an expression: calc is proposed if the model answers it.
         calc_expression=arithmetic_expression(latest_user_text(messages)),
     )
+    # A summary holding earlier assistant output is model text: a memory save in this turn
+    # becomes a proposal, as after any outside read (ADR-208 §3.5).
+    summary = summary_of(options.get("compact"))
+    if summary is not None and any(
+        item.section == "assistant_note" for item in summary.items
+    ):
+        registry.note_external_read("history_summary")
     # The selected skill (options["skill"]) stays: the action request composes it as a chat
     # turn does. The skill catalog hint is shown only on steps that offer skill.load.
     options = {
@@ -1403,6 +1547,10 @@ async def run_agent(
         "attachments": [agent_attachment_evidence(item) for item in body.attachments],
         "skill_catalog": service.skills.catalog_for(owner),
     }
+    # The decision step's reduced history policy, only with history pairs (ADR-208 §4.5.2).
+    derived = decision_history_policy(options.get("history_policy"), messages)
+    if derived is not None:
+        options["decision_history_policy"] = derived
 
     # The loop only decides (ADR-203 §15): the reply is written afterwards on the normal
     # answer path, so any answer variant means "no tool", and a decision call that did not
@@ -1868,6 +2016,18 @@ STREAM_MESSAGES = {
     "tool_evidence_omitted": "The tool result does not fit the model context.",
     "tool_evidence_full": "Four attachments leave no room for the tool result.",
     "agent_answer_invalid": "The model returned an empty answer.",
+    "compact_policy_conflict": "A summary cannot be combined with a history policy.",
+    "compact_invalid": "The stored conversation summary is invalid.",
+    "turn_tools_invalid": "The tool records do not match the conversation.",
+    "compact_nothing": "There is nothing to summarize yet.",
+    "compact_input_invalid": "The messages to summarize are invalid.",
+    "compact_unfinished": "The summary stopped before it was complete.",
+    "compact_invalid_output": "The model returned an invalid summary.",
+    "compact_none_verified": "No summary note could be verified.",
+    "compact_timeout": "The summary took too long and was stopped.",
+    "compact_unavailable_for_profile": "Summaries are available only on the core profile.",
+    "context_usage_busy": "A context usage request is already running.",
+    "context_usage_superseded": "A newer context usage request replaced this one.",
 }
 
 
@@ -1966,6 +2126,24 @@ AGENT_EVENTS_END = object()
 CONTEXT_FRAME = b"event: context\ndata: "
 
 
+def with_usage_decision(chunk, decision):
+    """Put the first decision step's token meter into the context frame's ``usage``."""
+    if (
+        not decision
+        or not isinstance(chunk, bytes)
+        or not chunk.startswith(CONTEXT_FRAME)
+    ):
+        return chunk
+    try:
+        payload = json.loads(chunk[len(CONTEXT_FRAME) :].strip())
+    except (ValueError, UnicodeError):
+        return chunk
+    if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
+        return chunk
+    usage = {**payload["usage"], "decision": decision}
+    return chat_tools.sse({**payload, "usage": usage}, event="context")
+
+
 def with_agent_decision(chunk, decision):
     """Add ``agent_decision`` to the product stream's context frame; other frames pass unchanged."""
     if not isinstance(chunk, bytes) or not chunk.startswith(CONTEXT_FRAME):
@@ -1993,6 +2171,8 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
     "agent" for the memory scheduling after the turn.
     """
     queue = asyncio.Queue()
+    # The first decision step records its input and tool-block tokens here (ADR-208 §4.5.3).
+    meter = {}
 
     async def forward(kind, payload):
         """Encode one closed event; never blocks the loop."""
@@ -2003,7 +2183,7 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             body,
             owner,
             service,
-            turn,
+            {**turn, "usage_meter": meter},
             request=request,
             installed=installed,
             on_event=forward,
@@ -2027,6 +2207,7 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             )
         ) as chunks:
             async for chunk in chunks:
+                chunk = with_usage_decision(chunk, meter.get("decision"))
                 if agent.decision != "answer":
                     # Same marker as /chat: the loop stopped without a finished decision.
                     chunk = with_agent_decision(chunk, agent.decision)

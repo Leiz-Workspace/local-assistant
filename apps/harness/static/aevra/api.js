@@ -290,6 +290,19 @@ export const ERRORS = {
   voice_timeout: "Xử lý giọng nói quá thời gian và đã dừng.",
   voice_invalid_result: "Bộ giọng nói trả về kết quả không hợp lệ.",
   voice_dependency_failed: "Không nạp hoặc chạy được bộ giọng nói local.",
+  // Context usage and compaction (ADR-208).
+  compact_policy_conflict: "Hội thoại đã có bản tóm tắt nên không dùng chung được với chính sách lịch sử trong Cài đặt › Nâng cao.",
+  compact_invalid: "Bản tóm tắt đã lưu của hội thoại không hợp lệ; hãy bỏ bản tóm tắt trong Context rồi thử lại.",
+  turn_tools_invalid: "Bản ghi công cụ của các lượt trước không khớp hội thoại.",
+  compact_nothing: "Chưa có tin nhắn cũ nào để tóm tắt.",
+  compact_input_invalid: "Các tin nhắn gửi đi để tóm tắt không hợp lệ.",
+  compact_unfinished: "Bản tóm tắt bị dừng trước khi hoàn tất.",
+  compact_invalid_output: "Model trả về bản tóm tắt không hợp lệ.",
+  compact_none_verified: "Không ghi chú nào trong bản tóm tắt khớp được với tin nhắn gốc nên không lưu.",
+  compact_timeout: "Tóm tắt quá thời gian cho phép (90 giây) và đã dừng.",
+  compact_unavailable_for_profile: "Chỉ stack core mới tóm tắt được hội thoại.",
+  context_usage_busy: "Đang đo context của một yêu cầu khác; hãy thử lại sau giây lát.",
+  context_usage_superseded: "Một lần đo context mới hơn đã thay lần đo này.",
 };
 
 export class ApiError extends Error {
@@ -400,6 +413,44 @@ function parseEvent(raw) {
 }
 
 /**
+ * Read server-sent events from a response as {event, data} records. An abort while reading is rethrown;
+ * any other read failure becomes network_unavailable. The generator ends when the body ends.
+ */
+async function* readEvents(response) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        throw new ApiError("network_unavailable", 0);
+      }
+      if (chunk.done) return;
+      buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary !== -1) {
+        const record = parseEvent(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf("\n\n");
+        if (record.data) yield record;
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
+
+function streamError(data) {
+  let code = "inference_unavailable";
+  try { code = JSON.parse(data)?.code || code; } catch { /* keep default */ }
+  return new ApiError(code, 200);
+}
+
+/**
  * Stream one chat completion; resolves on [DONE], rejects with ApiError, AbortError on stop.
  * Tool turns first send `event: status` (waiting for the model slot), `event: tool` (running, then done
  * or failed) and `event: artifact` frames (ADR-202 D8); they go to onStatus, onTool and onArtifact.
@@ -407,51 +458,56 @@ function parseEvent(raw) {
  * go to onAgent(event, payload); a step that saved or proposed memory is followed by one `event: memory`
  * frame (ADR-207 §6.4), which goes to onMemory(payload). `plan.update` frames are not used by the web UI.
  */
-export async function streamChat(body, { signal, onContext, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory }) {
+export async function streamChat(body, { signal, onContext, onContextUsage, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory }) {
   const response = await send(`${API}/chat/stream`, { method: "POST", body: JSON.stringify(body), signal }, true);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
   let finish = null;
-  for (;;) {
-    let chunk;
-    try {
-      chunk = await reader.read();
-    } catch (error) {
-      if (error?.name === "AbortError") throw error;
-      throw new ApiError("network_unavailable", 0);
-    }
-    if (chunk.done) break;
-    buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
-    let boundary = buffer.indexOf("\n\n");
-    while (boundary !== -1) {
-      const { event, data } = parseEvent(buffer.slice(0, boundary));
-      buffer = buffer.slice(boundary + 2);
-      boundary = buffer.indexOf("\n\n");
-      if (!data) continue;
-      if (event === "error") {
-        let code = "inference_unavailable";
-        try { code = JSON.parse(data)?.code || code; } catch { /* keep default */ }
-        throw new ApiError(code, 200);
-      }
-      if (data === "[DONE]") return { finish };
-      let payload;
-      try { payload = JSON.parse(data); } catch { continue; }
-      if (event === "context") { onContext?.(payload); continue; }
-      if (event === "status") { onStatus?.(payload); continue; }
-      if (event === "tool") { onTool?.(payload); continue; }
-      if (event === "artifact") { onArtifact?.(payload); continue; }
-      if (event === "tool_call" || event === "tool_result") { onAgent?.(event, payload); continue; }
-      if (event === "memory") { onMemory?.(payload); continue; }
-      if (event === "plan.update") continue;
-      if (payload?.error) throw new ApiError(payload.error.code || "inference_unavailable", 200);
-      if (payload?.usage) onUsage?.(payload.usage);
-      const choice = payload?.choices?.[0];
-      if (choice?.delta) onDelta?.({ content: choice.delta.content || "", reasoning: choice.delta.reasoning_content || "" });
-      if (choice?.finish_reason) finish = choice.finish_reason;
-    }
+  for await (const { event, data } of readEvents(response)) {
+    if (event === "error") throw streamError(data);
+    if (data === "[DONE]") return { finish };
+    let payload;
+    try { payload = JSON.parse(data); } catch { continue; }
+    if (event === "context") { onContext?.(payload); continue; }
+    // ADR-208 §4.4.4: usage may come after the answer when accounting runs beside generation.
+    if (event === "context_usage") { onContextUsage?.(payload); continue; }
+    if (event === "status") { onStatus?.(payload); continue; }
+    if (event === "tool") { onTool?.(payload); continue; }
+    if (event === "artifact") { onArtifact?.(payload); continue; }
+    if (event === "tool_call" || event === "tool_result") { onAgent?.(event, payload); continue; }
+    if (event === "memory") { onMemory?.(payload); continue; }
+    if (event === "plan.update") continue;
+    if (payload?.error) throw new ApiError(payload.error.code || "inference_unavailable", 200);
+    if (payload?.usage) onUsage?.(payload.usage);
+    const choice = payload?.choices?.[0];
+    if (choice?.delta) onDelta?.({ content: choice.delta.content || "", reasoning: choice.delta.reasoning_content || "" });
+    if (choice?.finish_reason) finish = choice.finish_reason;
   }
   throw new ApiError("incomplete_completion", 200);
+}
+
+/** POST /context/usage: the per-category token usage of a draft request (ADR-208 §4.4.2). */
+export function contextUsage(body, { signal } = {}) {
+  return request(`${API}/context/usage`, { method: "POST", body: JSON.stringify(body), signal });
+}
+
+/**
+ * POST /context/compact (ADR-208 §4.4.3): status frames go to onStatus; resolves with the `compact`
+ * payload, rejects with ApiError(code) on an error frame or a stream that ends without a result, and
+ * with an AbortError when the signal aborts (the server then cancels the summary).
+ */
+export async function compactStream(body, { signal, onStatus } = {}) {
+  const response = await send(`${API}/context/compact`, { method: "POST", body: JSON.stringify(body), signal }, true);
+  for await (const { event, data } of readEvents(response)) {
+    if (event === "error") throw streamError(data);
+    let payload;
+    try { payload = JSON.parse(data); } catch { continue; }
+    if (event === "status") { onStatus?.(payload); continue; }
+    if (event === "compact") {
+      if (!payload || typeof payload !== "object" || !payload.summary || !Number.isInteger(payload.covered_messages)) throw new ApiError("compact_invalid_output", 200);
+      return payload;
+    }
+  }
+  if (signal?.aborted) throw new DOMException("Compaction aborted", "AbortError");
+  throw new ApiError("compact_unfinished", 200);
 }
 
 const ITEM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
