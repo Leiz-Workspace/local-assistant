@@ -64,6 +64,30 @@ export const PANEL_ERRORS = Object.freeze({
 });
 
 /**
+ * SKILL.md skill codes (ADR-210 §5.6): the Skills panel, the slash menu, chat selection and the
+ * agent's skill.load / skill.read_file steps. api.js spreads them into ERRORS.
+ */
+export const SKILL_ERRORS = Object.freeze({
+  skill_not_found: "Không tìm thấy skill này (có thể đã bị xoá, đổi tên hoặc bị skill cùng tên ưu tiên hơn che).",
+  skill_invalid_frontmatter: "SKILL.md thiếu hoặc sai phần đầu: cần dòng --- rồi name và description, đóng bằng ---.",
+  skill_name_mismatch: "Trường name trong SKILL.md phải trùng tên thư mục của skill.",
+  skill_too_large: "SKILL.md vượt 256 KiB nên Aevra không đọc.",
+  skill_unsafe_permissions: "Tệp skill cho người khác quyền ghi nên Aevra không đọc; hãy chmod go-w.",
+  skill_not_owner: "Tệp skill không thuộc tài khoản của bạn nên Aevra không đọc.",
+  skill_symlink: "Skill là liên kết tượng trưng (symlink) nên Aevra không đọc.",
+  skill_scan_limit: "Có quá nhiều skill trong thư mục; Aevra chỉ đọc phần đầu danh sách.",
+  skill_exists: "Đã có skill cùng tên; hãy mở skill đó để sửa.",
+  skill_conflict: "Skill đã thay đổi trên đĩa kể từ khi bạn mở; hãy tải lại rồi sửa tiếp.",
+  skill_read_only: "Skill này chỉ đọc; chỉ skill của bạn (~/.config/aevra/skills) mới sửa được ở đây.",
+  skill_legacy: "Cách chọn skill cũ (manifest JSON) không còn dùng trong chat; hãy chọn lại skill bằng /tên-skill.",
+  skill_load_limit: "Lượt này đã nạp đủ số skill cho phép.",
+  skill_file_not_found: "Không tìm thấy tệp này trong thư mục skill.",
+  skill_file_too_large: "Tệp trong skill vượt 64 KiB nên không đọc.",
+  skill_file_binary: "Tệp trong skill không phải văn bản UTF-8.",
+  skill_path_invalid: "Đường dẫn tệp trong skill không hợp lệ.",
+});
+
+/**
  * Codes whose api.js text fits a /tool card but not an agent step: ERRORS.tool_failed points to
  * "the tool card", which an agent step does not have. These win over `messageFor`.
  */

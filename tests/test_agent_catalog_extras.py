@@ -560,3 +560,87 @@ async def test_loop_computes_over_what_a_read_step_returned():
     assert catalogs[1] == ["calc", "file.read_range"]
     assert catalogs[2] == []
     assert tools.calls == ["calc"]
+
+
+# --- ADR-210: the SKILL.md catalog and the transform tools beyond the cap ----------------------
+
+
+def p5_view(*names):
+    """A trimmed skill view over in-memory owner entries (no filesystem, no live roots)."""
+    from src.application.ports.skill_source import SkillEntry
+    from src.infrastructure.skill_library import skill_view
+
+    entries = [
+        SkillEntry(
+            scope="user",
+            name=name,
+            description=f"Mô tả {name}",
+            tier="owner",
+            state="ok",
+            root_kind="config",
+            bytes=10,
+            raw_sha256=name,
+            has_files=False,
+            ignored_keys=(),
+        )
+        for name in names
+    ]
+    return skill_view(entries, source=SimpleNamespace())
+
+
+def test_skill_view_takes_the_legacy_skill_load_place():
+    """A SKILL.md view offers skill.load where the legacy selection did, with an enum."""
+    registry = full_registry(
+        ReadyTools(CREATE_TOOLS.values()),
+        memory_requested=True,
+        skill_view=p5_view("minutes", "formal-email"),
+    )
+    catalog = registry.catalog()
+    assert names(catalog) == READ_TOOLS + list(EXTRA_ITEMS) + MEASURED_CREATE
+    (skill,) = [item for item in catalog if item["name"] == "skill.load"]
+    assert skill["args"]["properties"] == {
+        "name": {"enum": ["formal-email", "minutes"]}
+    }
+
+
+def test_an_empty_or_sourceless_view_offers_nothing():
+    from src.application.ports.skill_source import EMPTY_SKILL_VIEW
+
+    base = names(full_registry(ReadyTools()).catalog())
+    sourceless = p5_view("minutes")
+    sourceless = type(sourceless)(
+        catalog=sourceless.catalog,
+        names=sourceless.names,
+        entries=sourceless.entries,
+        source=None,
+    )
+    for view in (EMPTY_SKILL_VIEW, sourceless, None, "not a view"):
+        assert names(full_registry(ReadyTools(), skill_view=view).catalog()) == base
+
+
+def test_extras_then_the_promoted_transform_then_creation():
+    """Order: measured reads, extras, the promoted transform tool, then creation tools."""
+    from src.application.services.transform_intent import (
+        TransformTools,
+        transform_intent,
+    )
+
+    source = {"id": str(uuid4()), "name": "bao cao.docx", "suffix": "docx"}
+    text = "sửa lỗi chính tả trong file đính kèm"
+    registry = full_registry(
+        ReadyTools(CREATE_TOOLS.values()),
+        memory_requested=True,
+        skill_view=p5_view("minutes"),
+        transform_tools=TransformTools(convert=True, edit=True),
+        transform_sources=[source],
+        transform_intent=transform_intent(text, [source]),
+    )
+    offered = names(registry.catalog())
+    assert offered[: len(READ_TOOLS)] == READ_TOOLS
+    assert offered[len(READ_TOOLS) :][:3] == [*EXTRA_ITEMS, "doc.edit_docx"]
+    # The edit claims the docx kind; the next creation tool in order takes its place.
+    assert "doc.create_docx" not in offered
+    assert (
+        offered[len(READ_TOOLS) + 3 :]
+        == [name for name in CREATE_TOOLS if name != "doc.create_docx"][:5]
+    )

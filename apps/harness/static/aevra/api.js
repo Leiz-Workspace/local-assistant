@@ -1,4 +1,6 @@
 /** Same-origin API client: session recovery, error codes and the chat stream reader. */
+import { SKILL_ERRORS } from "./codes.js";
+
 export const API = "/api/v1/harness";
 
 export const ERRORS = {
@@ -319,6 +321,10 @@ export const ERRORS = {
   index_deferred: "Đang chờ máy rảnh để index.",
   rag_scope_invalid: "Danh sách tệp tra cứu không hợp lệ.",
   workspace_tools_unavailable: "Công cụ workspace chưa bật.",
+  // file.convert / doc.edit_docx in the agent loop (ADR-210 §9); agent steps read it too.
+  transform_source_invalid: "Không xác định được tệp nguồn cần chuyển đổi hoặc sửa; hãy đính kèm lại tệp.",
+  // SKILL.md skills (ADR-210).
+  ...SKILL_ERRORS,
 };
 
 export class ApiError extends Error {

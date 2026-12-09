@@ -32,7 +32,9 @@ class FixtureAPI:
     def request(self, method, path, payload=None):
         """Assert frozen inputs precede transport and emulate only the explicit admitted API contract."""
         assert (self.output / "frozen-inputs.json").exists()
-        if method == "GET" and path.endswith("/skills"):
+        # ADR-210 §5.7: GET /skills lists SKILL.md skills; the legacy installations moved.
+        assert not (method == "GET" and path.endswith("/skills")), path
+        if method == "GET" and path.endswith("/skills/installations"):
             return [
                 dict(
                     installation_id=identifier,
@@ -211,3 +213,20 @@ def test_failure_keeps_partial_receipts_and_never_retries(tmp_path):
     assert (output / "01-response.json").exists() and not (
         output / "03-response.json"
     ).exists()
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "har008",
+        "har008_contract",
+        "har008_maintenance",
+        "har008_review_order",
+        "har008_review_pairs",
+    ],
+)
+def test_scripts_list_legacy_installations_not_skill_md_rows(module):
+    """ADR-210 §5.7: the scripts read installation rows from GET /skills/installations."""
+    source = (Path(har008.__file__).parent / f"{module}.py").read_text()
+    assert '"GET", "/api/v1/harness/skills")' not in source
+    assert '"GET", "/api/v1/harness/skills/installations")' in source

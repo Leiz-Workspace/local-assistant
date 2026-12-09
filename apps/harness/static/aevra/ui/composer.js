@@ -24,6 +24,28 @@ const GENERIC_PASTE_NAME = /^(image\.(png|jpe?g|webp|gif))?$/i;
 const SLASH_MENU_ID = "composer-slash-menu";
 // Suggestion chips follow the draft after a short pause in typing.
 const ROUTE_DELAY_MS = 200;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WORKSPACE_GONE_CODES = new Set(["workspace_not_found", "workspace_unavailable"]);
+
+/**
+ * GET /skills (ADR-210 §5.7) with the default workspace when one is set, so its .aevra/skills and
+ * .claude/skills join the list; a workspace the server no longer knows falls back to no workspace.
+ */
+export async function loadSkillRows(workspace, request = api) {
+  if (typeof workspace === "string" && UUID.test(workspace)) {
+    try {
+      return await request(`/skills?workspace_id=${encodeURIComponent(workspace)}`);
+    } catch (error) {
+      if (!WORKSPACE_GONE_CODES.has(error?.code)) throw error;
+    }
+  }
+  return request("/skills");
+}
+
+/** The usable rows of GET /skills for the + menu: state ok and not shadowed. */
+function usableSkills(rows) {
+  return Array.isArray(rows) ? rows.filter((row) => row && row.state === "ok" && !row.shadowed_by && typeof row.name === "string") : [];
+}
 
 function progressText(attachment) {
   if (attachment.phase === "upload") return `Đang tải ${Math.round((attachment.fraction || 0) * 100)}%`;
@@ -407,20 +429,20 @@ export function createComposer(handlers) {
   async function chooseSkill() {
     let skills = [];
     try {
-      skills = await api("/skills");
+      skills = usableSkills(await loadSkillRows(settings.workspace));
     } catch (error) {
       if (error.code !== "session_required") toast("Không tải được danh sách skill.", "error");
       return;
     }
     if (!skills.length) {
-      menu(plusButton, [{ label: "Chưa có skill nào được cài", disabled: true }, { label: "Mở Skills để review và cài", icon: "skills", onSelect: () => handlers.openPanel("skills") }], { toggle: false });
+      menu(plusButton, [{ label: "Chưa có skill nào", disabled: true }, { label: "Mở Skills để tạo skill", icon: "skills", onSelect: () => handlers.openPanel("skills") }], { toggle: false });
       return;
     }
     menu(plusButton, skills.map((skill) => ({
-      label: `${skill.id}@${skill.version}`,
-      description: `workspace ${String(skill.workspace_id).slice(0, 8)} · ${(skill.permissions || []).join(", ")}`,
+      label: `/${skill.name}`,
+      description: [skill.scope === "user" ? "của bạn" : skill.scope === "workspace" ? `workspace ${skill.workspace_label || ""}`.trim() : "~/.claude", skill.description || ""].filter(Boolean).join(" · "),
       icon: "skills",
-      checked: state.skill?.installation_id === skill.installation_id,
+      checked: state.skill?.scope === skill.scope && state.skill?.name === skill.name,
       onSelect: () => {
         state.skill = skillSelection(skill);
         renderChips();
@@ -680,12 +702,12 @@ export function createComposer(handlers) {
   }
 
   /**
-   * Installed skills for the slash menu, fetched each time the menu opens so installs and removals
+   * SKILL.md skills for the slash menu, fetched each time the menu opens so new and removed skills
    * show up; the previous list stays until the answer arrives, and a failed fetch drops it.
    */
   function loadSlashSkills() {
     const request = ++slash.skillRequest;
-    api("/skills").then((skills) => {
+    loadSkillRows(settings.workspace).then((skills) => {
       if (request !== slash.skillRequest) return;
       slash.skills = Array.isArray(skills) ? skills : [];
       if (slash.close) updateSlash();
@@ -878,7 +900,7 @@ export function createComposer(handlers) {
   plusButton.addEventListener("click", () => menu(plusButton, [
     { label: "Thêm tệp văn bản/code", description: `Tối đa ${MAX_ATTACHMENTS} tệp, mỗi tệp ${MAX_ATTACHMENT_BYTES / 1024} KB`, icon: "file", onSelect: () => chooseFiles(ACCEPT) },
     documentItem(),
-    { label: "Dùng skill", description: "Skill đã review và cài", icon: "skills", onSelect: () => chooseSkill() },
+    { label: "Dùng skill", description: "Skill SKILL.md của bạn hoặc của workspace", icon: "skills", onSelect: () => chooseSkill() },
     { label: "System message", description: "Chỉ dẫn hệ thống cho hội thoại này", icon: "system", onSelect: () => editSystemPrompt() },
     { label: "Tệp và RAG", description: "Tệp đã giữ và trạng thái index", icon: "file", onSelect: () => handlers.openPanel("files") },
   ]));

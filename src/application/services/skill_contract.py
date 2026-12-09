@@ -1,4 +1,8 @@
-"""Validate versioned skill manifests and bind explicit owner-reviewed trust without registering tools or persisting prompt contents."""
+"""Validate versioned skill manifests and bind explicit owner-reviewed trust without registering tools or persisting prompt contents.
+
+Legacy (ADR-210 §5.7): JSON manifests for `/runs` and HAR-008 only; chat uses SKILL.md
+skills (src/infrastructure/skill_library.py) and never reads these.
+"""
 
 import hashlib
 import json

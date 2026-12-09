@@ -534,7 +534,9 @@ def test_tools_that_need_an_argument_require_one():
     with pytest.raises(ClientError):
         cli_tools.command_text("search", [])
     with pytest.raises(ClientError):
-        cli_tools.command_text("calc", ["1"])
+        cli_tools.command_text("calc", [])
+    with pytest.raises(ClientError):
+        cli_tools.command_text("nope", ["1"])
     with pytest.raises(ClientError):
         cli_tools.command_text("read", [], "x" * 70000)
 

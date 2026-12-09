@@ -119,7 +119,10 @@ def unmade(*kinds):
 
 
 def test_creation_kinds_name_every_creation_tool():
+    from src.application.services import capabilities
+
     assert set(CREATION_KINDS) == set(CREATE_TOOLS) == set(CREATE_TOOL_NAMES)
+    assert CREATION_KINDS == capabilities.creation_kinds()
 
 
 # --- finding 3: a rejected step unlocks nothing and removes nothing -------------------------

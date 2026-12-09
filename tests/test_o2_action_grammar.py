@@ -233,7 +233,9 @@ def test_no_schema_lets_the_model_supply_owner_root_namespace_or_workspace():
     for name, schema in ARGS_SCHEMAS.items():
         # workspace.read takes a path relative to the selected workspace, which the
         # workspace service resolves and confines (ADR-209 §11); never a host path.
-        allowed = {"path"} if name == "workspace.read" else set()
+        # skill.read_file takes a path relative to a loaded skill's folder, which the skill
+        # library confines to that folder (ADR-210 §6.3, S4).
+        allowed = {"path"} if name in {"workspace.read", "skill.read_file"} else set()
         assert not (forbidden - allowed) & set(schema["properties"]), name
         assert schema["additionalProperties"] is False
 
@@ -697,9 +699,10 @@ def test_loop_cancellation_before_action():
 
 def test_inference_creation_names_match_the_registry():
     from apps.harness.inference import CREATE_TOOL_NAMES
+    from src.application.services import capabilities
     from src.application.services.tool_registry import CREATE_TOOLS
 
-    assert CREATE_TOOL_NAMES == set(CREATE_TOOLS)
+    assert CREATE_TOOL_NAMES == set(CREATE_TOOLS) == set(capabilities.CREATE_ORDER)
 
 
 def test_stream_maps_agent_outcomes_to_their_own_code():

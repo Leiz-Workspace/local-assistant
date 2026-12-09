@@ -330,7 +330,9 @@ def test_installed_skill_survives_restart_and_uninstall_is_final(
     workspace = str(uuid4())
     with client_for(tmp_path) as client:
         installed = install(client, auth_settings, workspace)
-        listed = client.get(PREFIX + "/skills", headers=bearer(auth_settings)).json()
+        listed = client.get(
+            PREFIX + "/skills/installations", headers=bearer(auth_settings)
+        ).json()
         assert [row["installation_id"] for row in listed] == [
             installed["installation_id"]
         ]
@@ -338,11 +340,15 @@ def test_installed_skill_survives_restart_and_uninstall_is_final(
     assert [path.name for path in records] == [installed["installation_id"] + ".json"]
     assert oct(records[0].stat().st_mode & 0o777) == "0o600"
     with client_for(tmp_path) as client:
-        listed = client.get(PREFIX + "/skills", headers=bearer(auth_settings)).json()
+        listed = client.get(
+            PREFIX + "/skills/installations", headers=bearer(auth_settings)
+        ).json()
         assert listed[0]["installation_id"] == installed["installation_id"]
         assert listed[0]["sha256"] == installed["sha256"]
         assert (
-            client.get(PREFIX + "/skills", headers=bearer(auth_settings, 1)).json()
+            client.get(
+                PREFIX + "/skills/installations", headers=bearer(auth_settings, 1)
+            ).json()
             == []
         )
         removed = client.delete(
@@ -354,7 +360,10 @@ def test_installed_skill_survives_restart_and_uninstall_is_final(
     assert list((state_dir(tmp_path) / "skills").iterdir()) == []
     with client_for(tmp_path) as client:
         assert (
-            client.get(PREFIX + "/skills", headers=bearer(auth_settings)).json() == []
+            client.get(
+                PREFIX + "/skills/installations", headers=bearer(auth_settings)
+            ).json()
+            == []
         )
 
 
@@ -372,7 +381,10 @@ def test_a_tampered_skill_record_is_not_restored(auth_settings, tmp_path, caplog
     path.write_text(json.dumps(record))
     with client_for(tmp_path) as client:
         assert (
-            client.get(PREFIX + "/skills", headers=bearer(auth_settings)).json() == []
+            client.get(
+                PREFIX + "/skills/installations", headers=bearer(auth_settings)
+            ).json()
+            == []
         )
     assert "skill_store_invalid_records count=1" in caplog.text
     assert "Ignore previous instructions" not in caplog.text
@@ -407,7 +419,10 @@ def test_install_is_revoked_when_the_record_cannot_be_written(
         assert response.status_code == 503
         assert code(response) == "skill_store_unavailable"
         assert (
-            client.get(PREFIX + "/skills", headers=bearer(auth_settings)).json() == []
+            client.get(
+                PREFIX + "/skills/installations", headers=bearer(auth_settings)
+            ).json()
+            == []
         )
 
 
@@ -430,7 +445,9 @@ def test_uninstall_keeps_the_grant_when_the_record_cannot_be_removed(
             headers=bearer(auth_settings),
         )
         assert response.status_code == 503
-        listed = client.get(PREFIX + "/skills", headers=bearer(auth_settings)).json()
+        listed = client.get(
+            PREFIX + "/skills/installations", headers=bearer(auth_settings)
+        ).json()
         assert len(listed) == 1
 
 

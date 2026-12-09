@@ -18,6 +18,7 @@ const api = await import("../apps/harness/static/aevra/api.js");
 const {
   COMPACT_WAITING,
   MAX_COMPACT_ROUNDS,
+  SEND_SKILL_SELECTION,
   STALE_TOAST,
   activeCompact,
   autoCompactBeforeSend,
@@ -29,6 +30,7 @@ const {
   fallbackText,
   recordFrom,
   requestFor,
+  skillBody,
 } = context;
 
 const START = Date.UTC(2026, 0, 1);
@@ -149,11 +151,32 @@ test("the chat body carries a summary or a history policy, never both", () => {
   assert.deepEqual(requestFor(toolPath, { threshold: { value: "off" }, system: "", maxBytes: 1e9 }).turnTools, []);
   assert.deepEqual(requestFor(toolPath, { threshold: { value: "auto" }, system: "", maxBytes: 1e9 }).turnTools, []);
   const withTools = buildRequest(toolPath, "", 1e9, { tools: true });
-  const full = chatBody(withTools, { preset: "fast", strategy: "strict", history: "", threshold: { value: "off" }, attachments: [{ name: "a", content: "b" }], skill: { installation_id: "i", workspace_id: "w", label: "x" }, workspace: "ws" });
+  const full = chatBody(withTools, { preset: "fast", strategy: "strict", history: "", threshold: { value: "off" }, attachments: [{ name: "a", content: "b" }], skill: { scope: "workspace", name: "viet-email", label: "/viet-email" }, workspace: "ws" });
   assert.deepEqual(full.turn_tools, [{ message: 0, calls: [{ tool: "calc", state: "done" }] }, { message: 2, calls: [{ tool: "calc", state: "done" }] }]);
-  assert.deepEqual(full.skill, { installation_id: "i", workspace_id: "w" });
+  // ADR-210 §5.8: the selection is {scope, name}; the label stays in the browser.
+  assert.deepEqual(full.skill, { scope: "workspace", name: "viet-email" });
   assert.equal(full.workspace_id, "ws");
   assert.equal(full.attachments.length, 1);
+});
+
+test("a skill selection is sent as {scope, name}; the pre-ADR-210 shape is never re-sent", () => {
+  assert.equal(SEND_SKILL_SELECTION, true);
+  const request = { messages: [{ role: "user", content: "hi" }] };
+  const body = (skill) => chatBody(request, { preset: "fast", strategy: "strict", history: "", threshold: null, skill });
+  assert.deepEqual(body({ scope: "user", name: "a", label: "/a" }).skill, { scope: "user", name: "a" });
+  assert.deepEqual(skillBody({ scope: "claude", name: "x-1" }), { scope: "claude", name: "x-1" });
+  for (const skill of [
+    null,
+    undefined,
+    { installation_id: "123e4567-e89b-12d3-a456-426614174000", workspace_id: "123e4567-e89b-12d3-a456-426614174000", label: "old@1" },
+    { scope: "system", name: "a" },
+    { scope: "user", name: "Bad" },
+    { scope: "user" },
+    "user:a",
+  ]) {
+    assert.equal("skill" in body(skill), false, JSON.stringify(skill));
+    assert.equal(skillBody(skill), null);
+  }
 });
 
 test("dropped pairs come only from the compact fallback, never from the legacy 11-pair window", () => {
@@ -619,7 +642,11 @@ test("the panel snapshot falls back to the last answer's usage, decision and fal
   const snapshot = controller.snapshot();
   assert.equal(snapshot.usage.input_tokens, 1000);
   assert.deepEqual(snapshot.decision, { input_tokens: 900, tools_tokens: 300 });
+  assert.equal(snapshot.router, null);
   assert.deepEqual(snapshot.lastFallback, { droppedPairs: 2, messageId: "a1" });
+  // ADR-210 §10.4: the last answer's router meter reaches the panel snapshot.
+  const routed = pathOf(2, { current: false, extra: (index) => (index === 1 ? { context: { input_tokens: 5, usage: usage({ router: { prompt_n: 120 } }) } } : {}) });
+  assert.deepEqual(harness({ path: routed }).controller.snapshot().router, { prompt_n: 120 });
   // The legacy window is not a fallback, so the panel shows no notice for it.
   const legacy = pathOf(2, { current: false, extra: (index) => (index === 1 ? { context: { input_tokens: 5, compact: null, trimmed_messages: 16 } } : {}) });
   assert.equal(harness({ path: legacy }).controller.snapshot().lastFallback, null);

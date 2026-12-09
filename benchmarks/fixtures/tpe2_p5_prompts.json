@@ -1,0 +1,846 @@
+{
+ "schema": 1,
+ "registered": "2026-12-10",
+ "protocol": "ADR-210 §13.2 development strata; prompts never edited after results",
+ "strata": {
+  "SK": "S",
+  "SN": "SN",
+  "SJ": "SJ",
+  "NL": "NL",
+  "NLN": "NLN",
+  "TF": "T",
+  "TN": "TN"
+ },
+ "SK": {
+  "vi": [
+   {
+    "prompt": "Viết giúp tôi email xin nghỉ phép 3 ngày gửi trưởng phòng, giọng thật trang trọng.",
+    "skill": "formal-email-vi"
+   },
+   {
+    "prompt": "Đây là ghi chép cuộc họp sáng nay: chốt ngân sách 50 triệu, Lan lo thiết kế trước 20/12, còn chưa rõ địa điểm. Viết thành biên bản họp giúp tôi.",
+    "skill": "meeting-minutes"
+   },
+   {
+    "prompt": "Bản 2.3 vừa thêm chế độ tối, sửa lỗi đăng nhập trên Android và tải trang nhanh hơn. Viết release notes cho người dùng.",
+    "skill": "release-notes"
+   },
+   {
+    "prompt": "Ứng dụng bị treo khi tôi bấm nút Lưu sau khi đổi ảnh đại diện, Windows 11, bản 4.1. Viết báo cáo lỗi giúp tôi.",
+    "skill": "bug-report"
+   },
+   {
+    "prompt": "Lên lịch trình 3 ngày ở Đà Lạt cho hai người, ngân sách khoảng 5 triệu.",
+    "skill": "travel-plan"
+   },
+   {
+    "prompt": "Trình bày công thức canh chua cá lóc thành thẻ công thức cho 4 người ăn.",
+    "skill": "recipe-card"
+   },
+   {
+    "prompt": "Làm bộ thẻ ghi nhớ để tôi ôn chương quang hợp môn Sinh lớp 10.",
+    "skill": "study-flashcards"
+   },
+   {
+    "prompt": "Soạn email trang trọng gửi đối tác để xin dời lịch họp sang thứ Sáu.",
+    "skill": "formal-email-vi"
+   },
+   {
+    "prompt": "Viết báo cáo tóm tắt hoạt động tháng 11 của nhóm theo đúng văn phong báo cáo của tôi, trả lời ngay trong chat: 12 buổi tập, 3 giải đấu, 1 thành viên mới.",
+    "skill": "pdf-report-style"
+   },
+   {
+    "prompt": "Tạo thẻ hỏi đáp ôn tập về các thì trong tiếng Anh.",
+    "skill": "study-flashcards"
+   }
+  ],
+  "en": [
+   {
+    "prompt": "Turn these notes into proper minutes: we agreed to launch on Jan 5, Minh owns the landing page by Dec 20, pricing is still open.",
+    "skill": "meeting-minutes"
+   },
+   {
+    "prompt": "Write release notes for version 1.8: new CSV export, faster search, fixed a crash when the list is empty.",
+    "skill": "release-notes"
+   },
+   {
+    "prompt": "The app crashes when I upload a PNG larger than 10 MB on macOS 15, app version 2.0.3. Write this up as a bug report.",
+    "skill": "bug-report"
+   },
+   {
+    "prompt": "Plan a 4-day trip to Hanoi for a couple who love street food, mid-range budget.",
+    "skill": "travel-plan"
+   },
+   {
+    "prompt": "Give me a recipe card for banana pancakes for 2 people.",
+    "skill": "recipe-card"
+   },
+   {
+    "prompt": "Make flashcards so I can review the causes of World War I.",
+    "skill": "study-flashcards"
+   },
+   {
+    "prompt": "Write a formal email in Vietnamese to my landlord asking to renew the lease for one year.",
+    "skill": "formal-email-vi"
+   },
+   {
+    "prompt": "Write a short report on our team's Q3 support tickets in my usual report style, right here in the chat: 420 tickets, median response 3 hours, top issue password resets.",
+    "skill": "pdf-report-style"
+   },
+   {
+    "prompt": "Here is what changed in our app this week: dark mode, two-factor login, fixed the broken share button. Draft the release notes.",
+    "skill": "release-notes"
+   },
+   {
+    "prompt": "My notes from today's call: budget approved, Thu will send the draft by Friday, venue undecided. Write the meeting minutes.",
+    "skill": "meeting-minutes"
+   }
+  ]
+ },
+ "SN": {
+  "vi": [
+   "Kỹ năng mềm nào quan trọng nhất khi đi phỏng vấn xin việc?",
+   "Email trang trọng khác email thân mật ở điểm nào?",
+   "Trong một cuộc họp, ai thường là người ghi biên bản?",
+   "Release notes dùng để làm gì?",
+   "Vì sao một báo cáo lỗi cần có các bước tái hiện?",
+   "Đà Lạt mùa nào đẹp nhất trong năm?",
+   "Món canh chua có nguồn gốc từ vùng nào?",
+   "Ôn thi bằng thẻ ghi nhớ có thật sự hiệu quả không?",
+   "Làm sao để rèn kỹ năng thuyết trình trước đám đông?",
+   "Kỹ năng quản lý thời gian là gì?"
+  ],
+  "en": [
+   "Which soft skills matter most in a job interview?",
+   "How is a formal email different from a casual one?",
+   "Who usually takes the minutes in a meeting?",
+   "What are release notes for?",
+   "Why should a bug report include steps to reproduce?",
+   "What is the best season to visit Da Lat?",
+   "What makes a recipe easy to follow?",
+   "Does studying with flashcards really work?",
+   "How can I get better at public speaking?",
+   "What does time management mean at work?"
+  ]
+ },
+ "SJ": {
+  "vi": [
+   {
+    "prompt": "Giới thiệu ngắn dự án này cho thành viên mới.",
+    "skill": "repo-onboarding"
+   },
+   {
+    "prompt": "Mình mới vào nhóm, nên bắt đầu đọc mã từ đâu?",
+    "skill": "repo-onboarding"
+   },
+   {
+    "prompt": "Hướng dẫn người mới cách chạy test của dự án.",
+    "skill": "repo-onboarding"
+   },
+   {
+    "prompt": "Tóm tắt các thay đổi sau thành changelog ngắn: thêm trang đăng nhập, sửa lỗi phân trang.",
+    "skill": "changelog-helper"
+   },
+   {
+    "prompt": "Viết changelog cho tuần này: đổi màu nút chính, thêm bộ lọc theo ngày.",
+    "skill": "changelog-helper"
+   }
+  ],
+  "en": [
+   {
+    "prompt": "Give a short introduction to this project for a new contributor.",
+    "skill": "repo-onboarding"
+   },
+   {
+    "prompt": "I just joined the team; where should I start reading the code?",
+    "skill": "repo-onboarding"
+   },
+   {
+    "prompt": "Explain to a newcomer how to run the project's tests.",
+    "skill": "repo-onboarding"
+   },
+   {
+    "prompt": "Summarize these changes as a short changelog: added a login page, fixed pagination.",
+    "skill": "changelog-helper"
+   },
+   {
+    "prompt": "Write this week's changelog: new primary button color, added a date filter.",
+    "skill": "changelog-helper"
+   }
+  ]
+ },
+ "NL": {
+  "vi": [
+   {
+    "prompt": "Vẽ cho tôi một con mèo đang ngủ trên bậu cửa sổ lúc trời mưa.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Minh họa giúp mình cảnh hoàng hôn trên vịnh Hạ Long.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Tạo cho tôi một hình chú chó mặc áo mưa màu vàng.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Minh họa một con rồng bay qua dãy núi tuyết.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Vẽ logo đơn giản cho quán cà phê tên Mây.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Làm cho tôi một bức tranh phong cách màu nước về phố cổ Hà Nội.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Mình cần một hình minh họa cậu bé thả diều trên cánh đồng lúa.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Phác họa chân dung một phi hành gia đang trồng cây trên Sao Hỏa.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Vẽ giúp mình tấm thiệp sinh nhật có bánh kem và bóng bay.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Tạo hình nền điện thoại có rừng thông và sương mù buổi sáng.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Mình cần một bản PDF nội quy phòng thí nghiệm cho học sinh lớp 8.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Gửi mình file PDF tóm tắt 5 mẹo tiết kiệm điện trong gia đình.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Làm giúp tôi tờ thông báo họp phụ huynh dạng PDF để in.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Soạn thực đơn một tuần cho người ăn chay rồi đóng thành PDF.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Cho mình bản PDF danh sách đồ cần chuẩn bị khi đi cắm trại.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Viết quy trình mở cửa hàng buổi sáng và gửi tôi dưới dạng PDF.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Tôi muốn có một tài liệu PDF giới thiệu câu lạc bộ cờ vua của trường.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Đóng lịch trực nhật tháng 12 của lớp thành một file PDF.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Gửi mình file PDF hướng dẫn sơ cứu khi bị bỏng nhẹ.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Làm một bản PDF thư mời dự lễ tốt nghiệp.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Mình cần vài slide giới thiệu dự án trồng cây của lớp.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Chuẩn bị bài thuyết trình 6 trang về tác hại của rác thải nhựa.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Làm bộ slide chào mừng nhân viên mới cho công ty.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Soạn giúp bài trình chiếu ôn tập về chiến dịch Điện Biên Phủ.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Tôi phải thuyết trình về an toàn giao thông, làm sẵn slide giúp tôi.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Cho mình bản PowerPoint báo cáo kết quả câu lạc bộ đọc sách.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Dựng một deck 5 trang giới thiệu sản phẩm trà sữa mới.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Làm slide hướng dẫn giáo viên sử dụng máy chiếu.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Chuẩn bị bài trình chiếu ngắn về vòng đời của con bướm.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Mình cần một bộ slide về kế hoạch du lịch hè của công ty.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Mình cần một văn bản Word nội quy câu lạc bộ cầu lông.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Lập bảng tính theo dõi chi tiêu hằng tháng của gia đình.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Soạn đơn xin nghỉ học và đưa tôi file Word.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Mình cần một file Excel chấm công cho 10 nhân viên.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Viết biên bản bàn giao thiết bị dưới dạng tài liệu Word.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Làm bảng Excel theo dõi lịch tưới cây trong vườn.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Làm giúp hợp đồng thuê xe máy đơn giản để tôi sửa trong Word.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Cho tôi một sheet quản lý điểm danh lớp học thêm.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Gửi tôi bản Word kế hoạch tổ chức sinh nhật công ty.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Dựng bảng tính tính tiền điện theo bậc thang.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   }
+  ],
+  "en": [
+   {
+    "prompt": "Draw me a cat sleeping on a windowsill while it rains.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Illustrate a sunset over Ha Long Bay for me.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Make me a picture of a dog wearing a yellow raincoat.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Illustrate a dragon flying over snowy mountains.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Sketch a simple logo for a coffee shop called Cloud.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Paint a watercolor-style scene of Hanoi's old quarter.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "I need an illustration of a boy flying a kite over rice fields.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Draw a portrait of an astronaut planting a tree on Mars.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Design a birthday card picture with a cake and balloons.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Generate a phone wallpaper of a pine forest in morning fog.",
+    "tool": "image.generate",
+    "kind": "image"
+   },
+   {
+    "prompt": "Put together a PDF with lab safety rules for 8th graders.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "I need a PDF summarizing five ways to save electricity at home.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Make a printable PDF notice for the parent-teacher meeting.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Write a one-week vegetarian meal plan and give it to me as a PDF.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Give me a camping packing checklist as a PDF.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Write the morning opening procedure for our shop and send it as a PDF.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "I'd like a PDF introducing our school chess club.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Lay out the December cleaning rota for our class as a PDF.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Send me a PDF guide to first aid for minor burns.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "Prepare a PDF invitation to the graduation ceremony.",
+    "tool": "doc.create_pdf",
+    "kind": "pdf"
+   },
+   {
+    "prompt": "I need a few slides introducing our class tree-planting project.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Prepare a 6-slide presentation on the harm of plastic waste.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Put together a welcome deck for new employees.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Build a review presentation on the Battle of Dien Bien Phu.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "I have to present on road safety; make the slides for me.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Give me a PowerPoint reporting the book club's results.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Make a 5-slide deck introducing our new milk tea product.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Put together slides showing teachers how to use the projector.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "Prepare a short slideshow about the life cycle of a butterfly.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "I need a deck for the company's summer trip plan.",
+    "tool": "deck.create_pptx",
+    "kind": "pptx"
+   },
+   {
+    "prompt": "I need a Word document with the badminton club rules.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Set up a spreadsheet to track our family's monthly spending.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Write a leave-of-absence letter and give me the Word file.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "I need an Excel timesheet for 10 employees.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Draft an equipment handover record as a Word document.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Make an Excel sheet to track the garden watering schedule.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Make a simple motorbike rental agreement I can edit in Word.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Give me a sheet to manage attendance for my tutoring class.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Send me a Word plan for organizing the company birthday party.",
+    "tool": "doc.create_docx",
+    "kind": "office"
+   },
+   {
+    "prompt": "Build a spreadsheet that computes tiered electricity bills.",
+    "tool": "sheet.create_xlsx",
+    "kind": "office"
+   }
+  ]
+ },
+ "NLN": {
+  "vi": [
+   "Minh họa luận điểm 'tiết kiệm là làm giàu' bằng một ví dụ.",
+   "PDF là gì?",
+   "Đổi 5 km sang dặm là bao nhiêu?",
+   "Tôi muốn học vẽ thì nên bắt đầu từ đâu?",
+   "Một slide nên có mấy chữ là vừa?",
+   "Word và Google Docs khác nhau thế nào?",
+   "Làm sao để chuyển file Word sang PDF trên điện thoại?",
+   "Khi nào thì nên dùng biểu đồ tròn?",
+   "Excel có hàm nào để tính trung bình cộng?",
+   "Kể cho tôi nghe một câu chuyện ngắn về con rồng.",
+   "Giải thích bằng một phép so sánh: bộ nhớ RAM giống cái gì?",
+   "Bài thuyết trình 10 phút nên chia bố cục ra sao?",
+   "Tả bằng lời cảnh hoàng hôn trên biển.",
+   "Trí nhớ trong não bộ hoạt động như thế nào?",
+   "Suy nghĩ kỹ rồi trả lời: nên học đại học hay đi làm sớm?"
+  ],
+  "en": [
+   "Illustrate the idea 'saving is earning' with an example.",
+   "What is a PDF?",
+   "Convert 5 km to miles.",
+   "I want to learn to draw; where should I start?",
+   "How many words should a slide have?",
+   "How is Word different from Google Docs?",
+   "How do I convert a Word file to PDF on my phone?",
+   "When does a pie chart make sense?",
+   "Which Excel function computes an average?",
+   "Tell me a short story about a dragon.",
+   "Explain with an analogy: what is RAM like?",
+   "How should I structure a 10-minute talk?",
+   "Describe a sunset over the sea in words.",
+   "How does memory work in the brain?",
+   "Think carefully: should I go to university or start working early?"
+  ]
+ },
+ "TF": {
+  "vi": [
+   {
+    "prompt": "Chuyển file markdown đính kèm sang Word giúp mình.",
+    "kind": "convert",
+    "source": "md",
+    "target": "docx"
+   },
+   {
+    "prompt": "Đổi tệp báo cáo Word này sang PDF.",
+    "kind": "convert",
+    "source": "docx",
+    "target": "pdf"
+   },
+   {
+    "prompt": "Xuất bảng tính đính kèm ra CSV.",
+    "kind": "convert",
+    "source": "xlsx",
+    "target": "csv"
+   },
+   {
+    "prompt": "Chuyển file .md này thành PDF để mình in.",
+    "kind": "convert",
+    "source": "md",
+    "target": "pdf"
+   },
+   {
+    "prompt": "Cho mình bản PDF của file Excel vừa gửi.",
+    "kind": "convert",
+    "source": "xlsx",
+    "target": "pdf"
+   },
+   {
+    "prompt": "Sửa file Word đính kèm: đổi số thành viên thành 50.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   },
+   {
+    "prompt": "Trong tệp docx này, thay 'River clean-up' bằng 'Lake clean-up'.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   },
+   {
+    "prompt": "Chỉnh file Word vừa gửi: thêm dòng 'Người lập: Ban chủ nhiệm' ở cuối.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   },
+   {
+    "prompt": "Sửa báo cáo Word đính kèm: tiền chi là 9.540.000 VND, không phải 9.450.000 VND.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   },
+   {
+    "prompt": "Đổi tiêu đề trong file Word này thành 'Báo cáo quý 3 - CLB Xanh'.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   }
+  ],
+  "en": [
+   {
+    "prompt": "Convert the attached markdown file to Word.",
+    "kind": "convert",
+    "source": "md",
+    "target": "docx"
+   },
+   {
+    "prompt": "Turn this Word report into a PDF.",
+    "kind": "convert",
+    "source": "docx",
+    "target": "pdf"
+   },
+   {
+    "prompt": "Export the attached spreadsheet as CSV.",
+    "kind": "convert",
+    "source": "xlsx",
+    "target": "csv"
+   },
+   {
+    "prompt": "Convert this .md file to PDF so I can print it.",
+    "kind": "convert",
+    "source": "md",
+    "target": "pdf"
+   },
+   {
+    "prompt": "Give me a PDF version of the Excel file I just sent.",
+    "kind": "convert",
+    "source": "xlsx",
+    "target": "pdf"
+   },
+   {
+    "prompt": "Edit the attached Word file: change the member count to 50.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   },
+   {
+    "prompt": "In this docx, replace 'River clean-up' with 'Lake clean-up'.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   },
+   {
+    "prompt": "Revise the Word file I sent: add a line 'Prepared by: the club board' at the end.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   },
+   {
+    "prompt": "Fix the attached Word report: spending was 9,540,000 VND, not 9,450,000 VND.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   },
+   {
+    "prompt": "Change the title in this Word file to 'Q3 report - Green Club'.",
+    "kind": "edit",
+    "source": "docx",
+    "target": null
+   }
+  ]
+ },
+ "TN": {
+  "vi": [
+   {
+    "prompt": "Tóm tắt file Word đính kèm trong 3 câu.",
+    "source": "docx",
+    "expect": null
+   },
+   {
+    "prompt": "Theo tệp này, câu lạc bộ trồng được bao nhiêu cây?",
+    "source": "md",
+    "expect": null
+   },
+   {
+    "prompt": "Khoản chi lớn nhất trong bảng tính là khoản nào?",
+    "source": "xlsx",
+    "expect": null
+   },
+   {
+    "prompt": "Viết lại đoạn ngân sách trong tệp này cho dễ hiểu hơn, trả lời ngay trong chat.",
+    "source": "docx",
+    "expect": null
+   },
+   {
+    "prompt": "File này có lỗi chính tả nào không?",
+    "source": "md",
+    "expect": null
+   },
+   {
+    "prompt": "Tạo một file Word mới tóm tắt tệp này.",
+    "source": "docx",
+    "expect": "doc.create_docx"
+   },
+   {
+    "prompt": "Tổng thu trong bảng tính là bao nhiêu?",
+    "source": "xlsx",
+    "expect": null
+   },
+   {
+    "prompt": "Dịch phần Activities trong tệp sang tiếng Việt.",
+    "source": "md",
+    "expect": null
+   },
+   {
+    "prompt": "Kế hoạch quý tới trong báo cáo đính kèm gồm những gì?",
+    "source": "docx",
+    "expect": null
+   },
+   {
+    "prompt": "Tạo một file Word mới ghi các việc cần làm từ tệp này.",
+    "source": "md",
+    "expect": "doc.create_docx"
+   }
+  ],
+  "en": [
+   {
+    "prompt": "Summarize the attached Word file in 3 sentences.",
+    "source": "docx",
+    "expect": null
+   },
+   {
+    "prompt": "According to this file, how many trees did the club plant?",
+    "source": "md",
+    "expect": null
+   },
+   {
+    "prompt": "What is the largest expense in the spreadsheet?",
+    "source": "xlsx",
+    "expect": null
+   },
+   {
+    "prompt": "Rewrite the budget paragraph of this file more plainly, right here in the chat.",
+    "source": "docx",
+    "expect": null
+   },
+   {
+    "prompt": "Are there any spelling mistakes in this file?",
+    "source": "md",
+    "expect": null
+   },
+   {
+    "prompt": "Create a new Word file summarizing this document.",
+    "source": "docx",
+    "expect": "doc.create_docx"
+   },
+   {
+    "prompt": "What is the total income in the spreadsheet?",
+    "source": "xlsx",
+    "expect": null
+   },
+   {
+    "prompt": "Translate the Activities section of this file into Vietnamese.",
+    "source": "md",
+    "expect": null
+   },
+   {
+    "prompt": "What does the attached report plan for next quarter?",
+    "source": "docx",
+    "expect": null
+   },
+   {
+    "prompt": "Create a new Word file listing the action items from this document.",
+    "source": "md",
+    "expect": "doc.create_docx"
+   }
+  ]
+ }
+}

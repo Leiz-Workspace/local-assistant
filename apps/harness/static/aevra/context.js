@@ -11,6 +11,19 @@ import { validSummary } from "./store.js";
 // Kill switch (ADR-208 §12): false stops sending compact, turn_tools and auto_compact, and turns
 // auto-compact and manual compaction off.
 export const COMPACT_ENABLED = true;
+// ADR-210 §5.8: a turn's selected SKILL.md skill is sent as {scope, name}. False keeps every
+// body free of `skill` (rollback without a server change); the pre-ADR-210 {installation_id,
+// workspace_id} selection of stored messages is never re-sent (the server answers skill_legacy).
+export const SEND_SKILL_SELECTION = true;
+const SKILL_SCOPES = new Set(["user", "workspace", "claude"]);
+const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+
+/** The ChatInput.skill object of a selection, or null for none or the legacy shape. */
+export function skillBody(skill) {
+  if (!SEND_SKILL_SELECTION || !skill || typeof skill !== "object") return null;
+  if (!SKILL_SCOPES.has(skill.scope) || typeof skill.name !== "string" || !SKILL_NAME.test(skill.name)) return null;
+  return { scope: skill.scope, name: skill.name };
+}
 export const MAX_COMPACT_ROUNDS = 3;
 export const USAGE_DEBOUNCE_MS = 300;
 // The cheap precheck skips /context/usage while the estimate stays this share of the window below the trigger.
@@ -106,7 +119,8 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (request.turnTools?.length) body.turn_tools = request.turnTools;
   if (COMPACT_ENABLED && threshold) body.auto_compact = threshold.value;
   if (attachments.length) body.attachments = attachments;
-  if (skill) body.skill = { installation_id: skill.installation_id, workspace_id: skill.workspace_id };
+  const selected = skillBody(skill);
+  if (selected) body.skill = selected;
   if (isUuid(conversationId)) body.conversation_id = conversationId;
   if (isUuid(turnId)) body.turn_id = turnId;
   if (workspace) body.workspace_id = workspace;
@@ -356,6 +370,7 @@ export function createContextController() {
       usageState: state.usageState,
       usageError: state.usageError,
       decision: last?.context?.usage?.decision ?? null,
+      router: last?.context?.usage?.router ?? null,
       threshold: level,
       defaultReason: DEFAULT_AUTO_COMPACT === "off" ? "measurement_pending" : null,
       compact: record ? { id: record.id, coveredMessages: record.coveredMessages, coveredPairs: record.coveredPairs, createdAt: record.createdAt, mode: record.mode, status: record.status, summaryTokens: record.summaryTokens, summary: record.summary } : null,

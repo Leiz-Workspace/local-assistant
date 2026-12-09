@@ -8,13 +8,14 @@ import { closeContextPanel, contextPanelChanged, renderContextPanel } from "./co
 import { confirmDialog, h, toast } from "./dom.js";
 import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
 import { closeFilesPanel, renderFilesPanel } from "./files_panel.js";
+import { closeSkillsPanel, renderSkillsPanel } from "./skills_panel.js";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 export const PANELS = {
   context: ["Context", "Context của hội thoại đang mở: token theo từng loại và tự động tóm tắt"],
   memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
   files: ["Tệp và RAG", "Tệp đã giữ và trạng thái index để tra cứu"],
-  skills: ["Skills", "Skill được owner review theo đúng hash trước khi cài"],
+  skills: ["Skills", "Skill SKILL.md của bạn, của workspace và (nếu bật) ~/.claude/skills; gọi bằng /tên-skill"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
   connectors: ["Plugins / Connectors", "Trạng thái thật của connector, MCP server, hooks và plugin"],
   approvals: ["Phê duyệt", "Phê duyệt hành động ghi và MCP"],
@@ -24,7 +25,6 @@ export const PANEL_ALIASES = { hooks: "connectors" };
 
 let ticket = 0;
 let refreshTimer = null;
-let review = null;
 const runStates = new Map();
 let active = null;
 
@@ -52,10 +52,6 @@ function empty(text) {
 
 function badge(value) {
   return `<span class="badge" data-state="${esc(value)}">${esc(value)}</span>`;
-}
-
-function chips(values) {
-  return (values || []).map((value) => `<span class="chip">${esc(value)}</span>`).join("");
 }
 
 function workspaceField(id) {
@@ -165,40 +161,9 @@ export function refreshMemoryViews() {
   if (active === "memory") memoryPanelChanged();
 }
 
-function skillRow(skill) {
-  const key = `${skill.installation_id}|${skill.workspace_id}`;
-  return `<li class="row"><div class="row-main"><strong>${esc(skill.id)}@${esc(skill.version)}</strong><span class="muted">workspace ${short(skill.workspace_id)} · sha256 ${short(skill.sha256)}</span><span>${chips(skill.permissions)}</span></div><div class="actions"><button class="secondary" type="button" data-action="skill-view" data-id="${esc(key)}">Chi tiết</button><button class="danger" type="button" data-action="skill-remove" data-id="${esc(key)}">Gỡ</button></div><div class="detail" data-detail="${esc(key)}" hidden></div></li>`;
-}
-
-function reviewHtml() {
-  if (!review) return "";
-  return `<div class="review"><h3>Kết quả review</h3><ul class="facts"><li><span>Quyền</span><span>${chips(review.permissions)}</span></li><li><span>SHA-256</span><code class="hash">${esc(review.sha256)}</code></li><li><span>Hết hạn</span><strong>${duration(review.expires_in_seconds)}</strong></li></ul><pre class="raw">${esc(review.manifest)}</pre><button class="primary" type="button" data-action="skill-install">Cài đặt đúng hash ${short(review.sha256)}</button></div>`;
-}
-
-async function renderSkills(root) {
-  root.innerHTML = `<div data-host="skills"></div>`
-    + card("Review và cài skill", `<form data-form="skill-review" class="stack">${workspaceField("skill-workspace")}<label class="field"><span>Manifest JSON</span><textarea id="skill-manifest" rows="8" spellcheck="false" placeholder='{"schema_version": 1, "id": "...", ...}'></textarea></label><div><button class="secondary" type="submit">Review manifest</button></div></form><div data-host="review">${reviewHtml()}</div><p class="muted">Cài đặt chỉ chấp nhận đúng hash vừa review; skill chỉ được quyền ghi trong manifest. Skill đã cài dùng được ngay ở nút + trong khung chat.</p>`);
-  root.querySelector("[data-form='skill-review']").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const target = root.querySelector("[data-host='review']");
-    try {
-      const workspace = readWorkspace(root, "skill-workspace");
-      const manifest = root.querySelector("#skill-manifest").value;
-      if (!manifest.trim()) throw new ApiError("invalid_request", 0);
-      review = { ...(await post("/skills/reviews", { workspace_id: workspace, manifest })), workspace_id: workspace };
-      target.innerHTML = reviewHtml();
-    } catch (error) {
-      if (error.code !== "session_required") target.innerHTML = `<p class="error" role="alert">${esc(describe(error))}</p>`;
-    }
-  });
-  await refreshSkills(root);
-}
-
-async function refreshSkills(root) {
-  const skills = await api("/skills");
-  const host = root.querySelector("[data-host='skills']");
-  if (!host || active !== "skills") return;
-  host.innerHTML = card("Skill đã cài", skills.length ? `<ul class="rows">${skills.map(skillRow).join("")}</ul>` : empty("Chưa có skill nào được cài trong phiên này."));
+/** SKILL.md skills (ADR-210 §5.8); the legacy JSON review and install UI is gone (CLI only). */
+async function renderSkills(root, current) {
+  await renderSkillsPanel(root, current, { workspaceId: isUuid(settings.workspace) ? settings.workspace : "" });
 }
 
 function runRow(run) {
@@ -324,6 +289,7 @@ export function stopPanels() {
   closeMemoryPanel();
   closeContextPanel();
   closeFilesPanel();
+  closeSkillsPanel();
   ticket += 1;
   clearTimeout(refreshTimer);
 }
@@ -332,6 +298,7 @@ export async function renderPanel(name, root) {
   active = name;
   if (name !== "context") closeContextPanel();
   if (name !== "files") closeFilesPanel();
+  if (name !== "skills") closeSkillsPanel();
   const mine = ++ticket;
   const current = () => mine === ticket;
   clearTimeout(refreshTimer);
@@ -384,7 +351,6 @@ async function confirmThen(title, message, label, run) {
 /** Handle a click on a [data-action] button inside a panel. */
 export async function handlePanelAction(button, root, { openSettings }) {
   const id = button.dataset.id;
-  const [installation, workspace] = (id || "").split("|");
   switch (button.dataset.action) {
     case "approval-review":
       return approvalDetail(root, id);
@@ -411,26 +377,6 @@ export async function handlePanelAction(button, root, { openSettings }) {
           if (error.code !== "session_required") target.textContent = describe(error);
         }
       });
-    case "skill-view":
-      return toggleDetail(root, id, async () => {
-        const skill = await api(`/skills/installations/${encodeURIComponent(installation)}?workspace_id=${encodeURIComponent(workspace)}`);
-        return `<p>${esc(skill.description)}</p><ul class="facts"><li><span>Quyền</span><span>${chips(skill.permissions)}</span></li><li><span>SHA-256</span><code class="hash">${esc(skill.sha256)}</code></li></ul><pre class="raw">${esc(skill.instructions)}</pre>`;
-      });
-    case "skill-remove":
-      return confirmThen("Gỡ skill", "Gỡ skill này khỏi workspace? Các run và chat sau sẽ không dùng được skill.", "Gỡ", () => act(remove(`/skills/installations/${encodeURIComponent(installation)}?workspace_id=${encodeURIComponent(workspace)}`), () => refreshSkills(root)));
-    case "skill-install": {
-      if (!review) return undefined;
-      const target = root.querySelector("[data-host='review']");
-      try {
-        await post("/skills/installations", { workspace_id: review.workspace_id, review_id: review.review_id, sha256: review.sha256 });
-        review = null;
-        target.innerHTML = `<p class="result" role="status">Đã cài skill.</p>`;
-        await refreshSkills(root);
-      } catch (error) {
-        if (error.code !== "session_required") target.insertAdjacentHTML("beforeend", `<p class="error" role="alert">${esc(describe(error))}</p>`);
-      }
-      return undefined;
-    }
     case "run-view":
       return toggleDetail(root, id, async () => runDetail(await api(`/runs/${encodeURIComponent(id)}`)));
     case "run-cancel":

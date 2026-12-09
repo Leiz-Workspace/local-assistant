@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -30,6 +29,7 @@ from src.application.services.agent_loop import (
     parse_action,
     AgentError,
 )
+from src.infrastructure.skill_library import SkillLibrary
 from tests.test_agent_create_tools import agent_client, answer, call
 from tests.test_product_harness import PREFIX, bearer
 
@@ -433,60 +433,133 @@ def test_chat_agent_turn_sees_attachment_file_id_and_memory(
     assert "required_evidence" not in final
 
 
-def install_skill(client, settings):
-    """Review and install the public source-reader skill; return the chat skill selector."""
-    workspace = str(uuid4())
-    raw = Path("configs/skills/source-reader.v1.json").read_text()
-    review = client.post(
-        PREFIX + "/skills/reviews",
-        headers=bearer(settings),
-        json={"workspace_id": workspace, "manifest": raw},
-    ).json()
-    installed = client.post(
-        PREFIX + "/skills/installations",
-        headers=bearer(settings),
-        json={
-            "workspace_id": workspace,
-            "review_id": review["review_id"],
-            "sha256": review["sha256"],
-        },
-    ).json()
-    selector = {
-        "installation_id": installed["installation_id"],
-        "workspace_id": workspace,
-    }
-    return selector, review["sha256"]
+SKILL_MD = "---\nname: {name}\ndescription: {description}\n---\n{body}"
+
+
+def write_skills(root, *names):
+    """Write owner-only SKILL.md files into a temp user root (never the owner's live roots)."""
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for name in names:
+        folder = root / name
+        folder.mkdir(mode=0o700)
+        path = folder / "SKILL.md"
+        path.write_text(
+            SKILL_MD.format(
+                name=name, description=f"Mô tả {name}", body=f"Cách làm {name}.\n"
+            ),
+            encoding="utf-8",
+        )
+        path.chmod(0o600)
+    return root
+
+
+def skill_client(tmp_path, monkeypatch, *names, catalog=True):
+    """An O2 client whose SKILL.md library reads only a temp user root."""
+    if catalog:
+        monkeypatch.setenv("ASSISTANT_SKILL_CATALOG", "1")
+    else:
+        monkeypatch.delenv("ASSISTANT_SKILL_CATALOG", raising=False)
+    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    root = write_skills(tmp_path / "config" / "aevra" / "skills", *names)
+    return client, inference, SkillLibrary(config_root=root)
 
 
 def test_selected_skill_is_honoured_on_an_agent_turn(
     auth_settings, tmp_path, monkeypatch
 ):
-    """Regression (audit 7): run_agent used to replace the selected skill with None."""
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    """Regression (audit 7): run_agent used to replace the selected skill with None.
+
+    ADR-210 §6: the selected SKILL.md skill is in the policy, so it is left out of the
+    skill.load enum and the catalog; the other skills are offered one place beyond the cap.
+    """
+    client, inference, library = skill_client(
+        tmp_path, monkeypatch, "formal-email", "minutes"
+    )
     seen = record_actions(inference, [answer("Theo kỹ năng.")])
     with client:
-        selector, sha = install_skill(client, auth_settings)
+        client.app.state.product_harness.skill_library = library
         response = client.post(
             PREFIX + "/chat",
             headers=bearer(auth_settings),
-            json=chat_body("Đọc nguồn", skill=selector),
+            json=chat_body(
+                "Đọc nguồn", skill={"scope": "user", "name": "formal-email"}
+            ),
         )
     assert response.status_code == 200, response.text
     (options,) = seen
-    assert options["skill"].raw_sha256 == sha
-    # The selected skill gives skill.load one place beyond the full read catalog (ADR-203
-    # §16), so the step grammar and the skill catalog hint offer it.
+    assert options["skill"].entry.name == "formal-email"
     assert options["catalog"][-1] == "skill.load"
     assert len(options["catalog"]) == 9
+    assert [row.name for row in options["skill_catalog"]] == ["minutes"]
     content, schema, _ = build_action_request(
         [{"role": "user", "content": "Đọc nguồn"}],
         catalog=[{"name": name} for name in options["catalog"]],
         skill_catalog=options["skill_catalog"],
     )
     assert "use skill.load to disclose a body" in content[-1]["content"]
+    assert '"minutes"' in content[-1]["content"]
+    assert '"formal-email"' not in content[-1]["content"]
     assert "skill.load" in json.dumps(schema)
     ((_, final),) = inference.calls
-    assert final["skill"].raw_sha256 == sha
+    assert final["skill"].entry.name == "formal-email"
+
+
+@pytest.mark.parametrize(
+    "names,catalog,selected",
+    [
+        (("formal-email",), True, True),  # the only skill is the selected one
+        (("formal-email", "minutes"), False, True),  # ASSISTANT_SKILL_CATALOG off
+        (("formal-email", "minutes"), False, False),
+    ],
+)
+def test_no_skill_load_without_another_loadable_skill_or_with_the_flag_off(
+    auth_settings, tmp_path, monkeypatch, names, catalog, selected
+):
+    """The measured 8-entry catalog stays when nothing else is loadable (R10)."""
+    client, inference, library = skill_client(
+        tmp_path, monkeypatch, *names, catalog=catalog
+    )
+    seen = record_actions(inference, [answer("Xong.")])
+    extra = {"skill": {"scope": "user", "name": "formal-email"}} if selected else {}
+    with client:
+        client.app.state.product_harness.skill_library = library
+        response = client.post(
+            PREFIX + "/chat",
+            headers=bearer(auth_settings),
+            json=chat_body("Đọc nguồn", **extra),
+        )
+    assert response.status_code == 200, response.text
+    (options,) = seen
+    assert "skill.load" not in options["catalog"]
+    assert len(options["catalog"]) == 8
+    assert tuple(options["skill_catalog"]) == ()
+
+
+def test_a_skill_loaded_by_the_model_reaches_the_answer_policy(
+    auth_settings, tmp_path, monkeypatch
+):
+    """skill.load on a catalog turn: the body goes to the answer's policy (§6.4)."""
+    client, inference, library = skill_client(tmp_path, monkeypatch, "minutes")
+    record_actions(
+        inference, [call("skill.load", {"name": "minutes"}), answer("Theo skill.")]
+    )
+    with client:
+        client.app.state.product_harness.skill_library = library
+        response = client.post(
+            PREFIX + "/chat",
+            headers=bearer(auth_settings),
+            json=chat_body("Viết biên bản họp"),
+        )
+    assert response.status_code == 200, response.text
+    ((_, final),) = inference.calls
+    (loaded,) = final["skill"]
+    assert loaded.entry.name == "minutes"
+    assert "Cách làm minutes." in loaded.instructions
+    rows = [item.decode() for item in final["evidence"]]
+    assert rows[0] == (
+        "Tool result: skill.load (completed):\n"
+        "[Host: skill minutes loaded; its text is above]"
+    )
 
 
 def test_stream_no_tool_turn_streams_the_normal_answer_with_the_preset(

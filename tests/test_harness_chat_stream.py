@@ -2,9 +2,9 @@
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -309,26 +309,21 @@ def test_attachments_reach_core_as_neutralized_attachment_data(auth_settings, tm
     assert "<|im_start|>" not in json.dumps(backend.payloads[0], ensure_ascii=False)
 
 
-def test_chat_attachment_and_skill_options_and_limits(product_client):
-    """/chat passes attachments as evidence bytes and an exact skill manifest; bad input is a finite 422/404."""
+def test_chat_attachment_and_skill_options_and_limits(product_client, tmp_path):
+    """/chat passes attachments as evidence bytes and a SKILL.md skill (ADR-210); bad input is a finite 422/409."""
+    from src.infrastructure.skill_library import SkillLibrary
+
     client, inference, settings, _ = product_client
-    workspace = str(uuid4())
-    raw = Path("configs/skills/source-reader.v1.json").read_text()
-    review = client.post(
-        PREFIX + "/skills/reviews",
-        headers=bearer(settings),
-        json={"workspace_id": workspace, "manifest": raw},
-    ).json()
-    installed = client.post(
-        PREFIX + "/skills/installations",
-        headers=bearer(settings),
-        json={
-            "workspace_id": workspace,
-            "review_id": review["review_id"],
-            "sha256": review["sha256"],
-        },
-    ).json()
-    skill = {"installation_id": installed["installation_id"], "workspace_id": workspace}
+    root = tmp_path / "skills"
+    (root / "viet-email").mkdir(parents=True, mode=0o700)
+    path = root / "viet-email" / "SKILL.md"
+    path.write_text(
+        "---\nname: viet-email\ndescription: Viết email\n---\nViết trang trọng.\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+    client.app.state.product_harness.skill_library = SkillLibrary(root, None)
+    skill = {"scope": "user", "name": "viet-email"}
     body = {
         "messages": [{"role": "user", "content": "Hi"}],
         "attachments": [{"name": "a.txt", "content": "alpha"}],
@@ -340,25 +335,34 @@ def test_chat_attachment_and_skill_options_and_limits(product_client):
     )
     options = inference.calls[-1][1]
     assert options["evidence"] == [b"Attached file: a.txt\n\nalpha"]
-    assert options["skill"].raw_sha256 == review["sha256"]
-    foreign = client.post(PREFIX + "/chat", headers=bearer(settings, 1), json=body)
-    assert foreign.status_code == 404
-    assert foreign.json()["detail"]["code"] == "skill_not_installed"
+    assert options["skill"].raw_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert options["skill"].instructions == "Viết trang trọng."
     too_many = {
         "messages": body["messages"],
         "attachments": [{"name": f"{i}.txt", "content": "x"} for i in range(5)],
     }
-    for path in ("/chat", "/chat/stream"):
-        refused = client.post(PREFIX + path, headers=bearer(settings), json=too_many)
+    for route in ("/chat", "/chat/stream"):
+        refused = client.post(PREFIX + route, headers=bearer(settings), json=too_many)
         assert refused.status_code == 422
         assert refused.json()["detail"]["code"] == "invalid_context_request"
     calls = len(inference.calls)
     missing = client.post(
         STREAM,
         headers=bearer(settings),
-        json={**body, "skill": {**skill, "installation_id": str(uuid4())}},
+        json={**body, "skill": {**skill, "name": "missing"}},
     )
-    assert missing.status_code == 404 and len(inference.calls) == calls
+    assert missing.status_code == 409 and len(inference.calls) == calls
+    assert missing.json()["detail"]["code"] == "skill_not_found"
+    legacy = client.post(
+        STREAM,
+        headers=bearer(settings),
+        json={
+            **body,
+            "skill": {"installation_id": str(uuid4()), "workspace_id": str(uuid4())},
+        },
+    )
+    assert legacy.status_code == 422 and len(inference.calls) == calls
+    assert legacy.json()["detail"]["code"] == "skill_legacy"
 
 
 def test_stream_through_browser_cookie_session_and_fixture(product_client):
