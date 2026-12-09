@@ -33,6 +33,13 @@ from src.application.services.context_reduction import (
     input_limit,
 )
 from src.application.services.host_clock import asks_time, date_line, time_line
+from src.application.services.compact_summary import (
+    escape_summary_tag,
+    render_carrier,
+    summary_of,
+    summary_sha256,
+)
+from src.application.services.context_stubs import apply_tool_stubs
 from src.application.services.source_output_contract import NAME, INSTRUCTIONS
 from src.application.services.special_literals import require_current_binding
 from src.application.services.review_output_contract import (
@@ -126,6 +133,19 @@ def with_time_line(messages, now):
     ]
 
 
+def complete_pairs(messages):
+    """Count the complete user/assistant pairs select_whole_turns can keep (no cap)."""
+    history = [item for item in messages[:-1] if item["role"] != "system"]
+    return min(
+        127,
+        sum(
+            history[index]["role"] == "user"
+            and history[index + 1]["role"] == "assistant"
+            for index in range(len(history) - 1)
+        ),
+    )
+
+
 def evidence_block(raw: bytes) -> str:
     """Return the evidence suffix appended to the current task as one neutral data block.
 
@@ -158,6 +178,9 @@ async def compose_context(
     clock_time=None,
     identity=False,
     instructions=None,
+    compact=None,
+    turn_tools=(),
+    layout=False,
 ):
     """Fit mandatory policy/task/skill and recent whole turns, omitting oversized evidence explicitly.
 
@@ -173,6 +196,12 @@ async def compose_context(
     ``instructions`` is the pre-rendered, escaped AEVRA.md block
     (``harness_instructions.render_instructions``); it follows the policy and precedes the
     memory block, and an empty value adds nothing (ADR-207 §5.2).
+
+    ADR-208: ``compact`` (a validated compact context) takes the compact path: no 11-pair
+    cap and the host summary carrier on the first non-system message. ``turn_tools`` rows
+    (names already admitted by the caller) append host stubs to history user messages.
+    ``layout`` records the internal ``usage_layout`` for per-category accounting. With all
+    three at their defaults the request bytes are unchanged.
     """
     require_current_binding()
     if not messages or len(messages) > 256:
@@ -192,6 +221,18 @@ async def compose_context(
     if output_contract not in {"text", NAME, REVIEW_NAME, QUOTE_FIRST_NAME}:
         raise ValueError("unknown_output_contract")
     validate_target(output_contract, review_target)
+    if compact is not None and history_policy is not None:
+        raise ContextError("compact_policy_conflict")
+    summary = summary_of(compact)
+
+    def guarded(block):
+        """Escape history_summary literals in a data block when a carrier is sent."""
+        return escape_summary_tag(block) if summary is not None else block
+
+    stubbed = {}
+    if turn_tools:
+        messages, spans = apply_tool_stubs(messages, turn_tools)
+        stubbed = {id(messages[index]): span for index, span in spans.items()}
     # CORE's chat template accepts one system message, and only first. Client system
     # messages are folded into the host system message after every host-owned part; the
     # current (last) message is left in place so its role checks are unchanged.
@@ -200,22 +241,36 @@ async def compose_context(
         messages[-1]
     ]
     policy = system_policy(identity)
+    # Ordered (category, end) marks of the system message for accounting; bytes unchanged.
+    segments = []
+
+    def mark(category):
+        if not segments or segments[-1][1] != len(policy):
+            segments.append((category, len(policy)))
+
+    mark("system")
     if instructions:
         policy += instructions
+        mark("aevra_md")
     query = messages[-1]["content"]
     if memory:
         policy += (
             "\n"
             + MEMORY_HEADER
             + "\n"
-            + data_block("memory", memory.encode("utf-8", "replace").decode("utf-8"))
+            + guarded(
+                data_block("memory", memory.encode("utf-8", "replace").decode("utf-8"))
+            )
         )
+        mark("memory")
+    time_chars = 0
     if now is not None:
         # Decision requests keep the measured Vietnamese line; answers get the quiet one.
         policy += "\n" + date_line(now, identity=identity)
         asked = asks_time(query) if clock_time is None else clock_time
         if asked:
             messages = with_time_line(messages, now)
+            time_chars = len(messages[-1]["content"]) - len(query)
         if identity:
             # Answer requests of a live turn only (they always carry the host clock):
             # decision and plan requests, and answers composed without a clock (benchmarks,
@@ -232,8 +287,10 @@ async def compose_context(
             + "\nHost-selected review target: "
             + json.dumps(review_target, ensure_ascii=False)
         )
+    mark("system")
     if skill is not None:
         policy += SKILL_HEADER + skill.instructions
+        mark("skills")
     if history_policy is not None:
         configuration = HistoryPolicy.model_validate(history_policy)
         if configuration.mode == "extractive-compact":
@@ -246,8 +303,9 @@ async def compose_context(
             policy += "\n" + SUMMARY_POLICY
     if clients:
         policy += CLIENT_SYSTEM_HEADER + "\n\n".join(clients)
+        mark("conversation_system")
     if history_policy is not None:
-        return await compose_reduced_context(
+        fitted, report = await compose_reduced_context(
             [{"role": "system", "content": policy}] + messages,
             policy=configuration,
             count_tokens=count_tokens,
@@ -262,12 +320,36 @@ async def compose_context(
             summary_debug=summary_debug,
             query=query,
         )
+        if layout:
+            # The reduced path rewrites history (extracts, capsules); it is not accounted.
+            report["usage_layout"] = None
+        return fitted, report
+    carrier = render_carrier(summary) + "\n\n" if summary is not None else ""
+
+    def attach(candidate):
+        """Prefix the carrier to the first non-system message of a counted list."""
+        if not carrier:
+            return candidate
+        result = list(candidate)
+        for index, item in enumerate(result):
+            if item["role"] != "system":
+                result[index] = {**item, "content": carrier + item["content"]}
+                break
+        return result
+
+    async def counter(candidate):
+        """Count every candidate with the mandatory carrier attached."""
+        return await count_tokens(attach(candidate))
+
     original = [{"role": "system", "content": policy}] + messages
-    selected = select_whole_turns(original, 24)
-    omitted, included = [], []
+    # The compact path keeps every complete pair; the default keeps the newest 11 (ADR-208).
+    selected = select_whole_turns(original, 256 if compact is not None else 24)
+    omitted, included, blocks = [], [], []
     fitted = await fit_token_budget(
-        selected, preset=preset, max_tokens=max_tokens, count_tokens=count_tokens
+        selected, preset=preset, max_tokens=max_tokens, count_tokens=counter
     )
+    # Stub spans of the history kept so far; later fits only drop the oldest pairs.
+    history_spans = [stubbed.get(id(item)) for item in fitted[1:-1]]
     trimmed = len(original) - len(fitted)
     if strategy == "strict" and trimmed:
         raise ValueError("strict_context_would_trim")
@@ -282,13 +364,14 @@ async def compose_context(
             omitted.append({**reference, "reason": "source_byte_limit"})
             continue
         candidate = [dict(item) for item in fitted]
-        candidate[-1]["content"] += evidence_block(raw)
+        block = guarded(evidence_block(raw))
+        candidate[-1]["content"] += block
         try:
             accepted = await fit_token_budget(
                 candidate,
                 preset=preset,
                 max_tokens=max_tokens,
-                count_tokens=count_tokens,
+                count_tokens=counter,
             )
         except InferenceFailure as error:
             if error.code != "context_overflow":
@@ -301,9 +384,12 @@ async def compose_context(
         trimmed += len(candidate) - len(accepted)
         fitted = accepted
         included.append(reference)
+        text = raw.decode("utf-8", errors="replace")
+        blocks.append((index, evidence_tag(text), len(block)))
+    fitted = attach(fitted)
     report = {
         "schema_version": 1,
-        "strategy": "whole-turn-evidence-v1",
+        "strategy": "whole-turn-evidence-v1" if compact is None else "compact-v3",
         "source_priority": strategy,
         "input_tokens": await count_tokens(fitted),
         "retained_messages": len(fitted),
@@ -314,6 +400,57 @@ async def compose_context(
         "automatic_memory": False,
         "summarization": False,
     }
+    dropped_pairs = complete_pairs(original) - (len(fitted) - 2) // 2
+    if compact is not None:
+        report["compact"] = {
+            "summary_tokens": None,
+            "covered_pairs": summary.covered_pairs if summary is not None else 0,
+            "summary_sha256": summary_sha256(summary) if summary is not None else None,
+        }
+        report["fallback_dropped_pairs"] = dropped_pairs
+    if layout:
+        history = len(fitted) - 2
+        spans = history_spans[len(history_spans) - history :] if history else []
+        current = fitted[-1]["content"]
+        on_current = bool(carrier) and history == 0
+        user_end = (len(carrier) if on_current else 0) + len(query)
+        suffix, position = [], user_end
+        if time_chars:
+            suffix.append(("system", position, position + time_chars, None))
+            position += time_chars
+        for index, kind, size in blocks:
+            suffix.append(
+                ("evidence", position, position + size, {"index": index, "kind": kind})
+            )
+            position += size
+        untrimmed = None
+        if dropped_pairs > 0:
+            untrimmed = [dict(item) for item in select_whole_turns(original, 256)]
+            untrimmed[-1]["content"] = current[user_end - len(query) :]
+            untrimmed = attach(untrimmed)
+        report["usage_layout"] = {
+            "system": segments,
+            "carrier": ({"message": 1, "chars": len(carrier)} if carrier else None),
+            # Spans are positions in the fitted content (after the carrier on message 1).
+            "stubs": [
+                {
+                    "message": 1 + offset,
+                    "start": span[0] + (len(carrier) if offset == 0 else 0),
+                    "end": span[1] + (len(carrier) if offset == 0 else 0),
+                }
+                for offset, span in enumerate(spans)
+                if span is not None
+            ],
+            "history": [1, history] if history else None,
+            "current": {
+                "message": len(fitted) - 1,
+                "user_end": user_end,
+                "suffix": suffix,
+            },
+            "client_indices": [],
+            "trimmed_pairs": dropped_pairs,
+            "untrimmed": untrimmed,
+        }
     LOGGER.info(
         "product_context_composed tokens=%d trimmed=%d evidence=%d",
         report["input_tokens"],

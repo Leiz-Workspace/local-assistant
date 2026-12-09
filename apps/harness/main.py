@@ -17,6 +17,7 @@ from apps.harness.artifact_preview import router as preview_router
 from apps.harness.artifacts import router as artifact_router
 from apps.harness.attachments import router as attachment_router
 from apps.harness.attachments import upload_slot
+from apps.harness.context_routes import router as context_router
 from apps.harness.chat_tools import ChatTools
 from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
@@ -341,6 +342,7 @@ def compose(
     app.exception_handlers.update(base.exception_handlers)
     app.include_router(router)
     app.include_router(memory_router)
+    app.include_router(context_router)
     app.include_router(memory_events_router)
     app.include_router(attachment_router)
     app.include_router(artifact_router)
