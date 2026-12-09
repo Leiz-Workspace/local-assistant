@@ -254,3 +254,73 @@ test("file, memory and knowledge step codes get Vietnamese text, not the raw cod
   const server = Object.fromEntries([...block.matchAll(/"([a-z_]+)": "([a-z_]+)"/g)].map((m) => [m[1], m[2]]));
   assert.deepEqual(server, { ...KB_ALIASES });
 });
+
+// --- code.run (ADR-209 §8.5) ---------------------------------------------------------------------
+
+const RUN = {
+  language: "python",
+  code: "print(sum(range(10)))",
+  stdout: "45\n",
+  stdout_truncated: false,
+  stderr: "",
+  status: "completed",
+  exit_code: 0,
+  elapsed_ms: 812,
+  files: [{ name: "out.csv", state: "stored", artifact_id: ID, media_type: "text/csv", size: 12, code: null }],
+};
+
+test("class C steps keep their effect and the code.run tools have Vietnamese labels", () => {
+  const call = normalizeAgentEvent("tool_call", { call_id: "1", tool: "code.run", effect: "C" });
+  assert.equal(call.effect, "C");
+  assert.equal(AGENT_TOOLS["code.run"].title, "Chạy mã Python");
+  assert.equal(AGENT_TOOLS["doc.create_pdf"].title, "Tạo tệp PDF");
+  assert.equal(AGENT_TOOLS["deck.create_pptx"].title, "Tạo bài trình chiếu");
+  assert.equal(agentStepView({ tool: "code.run", state: "running" }).text, "Đang chạy mã Python trong sandbox…");
+  assert.equal(agentStepView({ tool: "deck.create_pptx", state: "completed" }).text, "Tạo bài trình chiếu: Đã xong");
+});
+
+test("a code.run result keeps a valid display record and drops a malformed one", () => {
+  const result = normalizeAgentEvent("tool_result", { call_id: "1", tool: "code.run", state: "completed", code_run: RUN });
+  assert.deepEqual(result.code_run, RUN);
+  assert.notEqual(result.code_run, RUN);
+  for (const bad of [{ ...RUN, status: "hacked" }, { ...RUN, code: "x".repeat(12001) }, { ...RUN, files: [{ ...RUN.files[0], artifact_id: "x" }] }, "text"]) {
+    const dropped = normalizeAgentEvent("tool_result", { call_id: "1", tool: "code.run", state: "completed", code_run: bad });
+    assert.equal(dropped.state, "completed");
+    assert.equal("code_run" in dropped, false);
+  }
+  // Only code.run steps carry the record; another tool's frame never gets one.
+  const other = normalizeAgentEvent("tool_result", { call_id: "2", tool: "calc", state: "completed", code_run: RUN });
+  assert.equal("code_run" in other, false);
+  // Unknown keys inside the record are dropped.
+  const extra = normalizeAgentEvent("tool_result", { call_id: "1", tool: "code.run", state: "completed", code_run: { ...RUN, secret: "x", files: [{ ...RUN.files[0], path: "/etc" }] } });
+  assert.equal("secret" in extra.code_run, false);
+  assert.equal("path" in extra.code_run.files[0], false);
+});
+
+test("astral characters count once, as the server bounds them in code points", () => {
+  const astral = { ...RUN, stderr: "😀".repeat(4096), stdout: "𝟘".repeat(8320), files: [{ ...RUN.files[0], name: "😀".repeat(128) }] };
+  const kept = normalizeAgentEvent("tool_result", { call_id: "1", tool: "code.run", state: "completed", code_run: astral });
+  assert.equal(kept.code_run.stderr, astral.stderr);
+  assert.equal(kept.code_run.files[0].name, astral.files[0].name);
+  const over = normalizeAgentEvent("tool_result", { call_id: "1", tool: "code.run", state: "completed", code_run: { ...astral, stderr: "😀".repeat(4097) } });
+  assert.equal("code_run" in over, false);
+});
+
+test("a stored code.run step keeps its bounded record across storage and reload", () => {
+  const step = mergeAgentStep(
+    mergeAgentStep([], normalizeAgentEvent("tool_call", { call_id: "1", tool: "code.run", effect: "C" })),
+    normalizeAgentEvent("tool_result", { call_id: "1", tool: "code.run", state: "completed", code_run: RUN }),
+  )[0];
+  assert.equal(step.effect, "C");
+  const stored = agent.storableStep(step);
+  assert.deepEqual(stored.code_run, RUN);
+  const reloaded = normalizeStoredStep(JSON.parse(JSON.stringify(stored)));
+  assert.equal(reloaded.effect, "C");
+  assert.deepEqual(reloaded.code_run, RUN);
+  // A tampered stored record is dropped; the step stays.
+  const tampered = normalizeStoredStep({ ...stored, code_run: { ...RUN, stdout: "x".repeat(9000) } });
+  assert.equal("code_run" in tampered, false);
+  assert.equal(agent.storableStep({ ...step, code_run: { ...RUN, elapsed_ms: -1 } }).code_run, undefined);
+  const message = agent.storableMessage({ id: "m", agentSteps: [{ ...step, code_run: { ...RUN, language: "js" } }] });
+  assert.equal("code_run" in message.agentSteps[0], false);
+});

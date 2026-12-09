@@ -11,6 +11,7 @@ import { loadModels, loadSwitch } from "./status_views.js";
 import { activeModel, modelNote, profileName } from "../profile.js";
 import { UNKNOWN_SWITCH, canSwitch } from "../stack.js";
 import { joinDictation, voiceOffNote } from "../voice/voice.js";
+import { badgeNode, indexButton, indexErrorText, indexState, startIndex } from "./files_panel.js";
 
 const TEXT_EXTENSIONS = ["txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "ini", "cfg", "conf", "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs", "php", "sh", "bash", "zsh", "sql", "swift", "dart", "lua", "r", "scala", "vue", "svelte", "tex", "rst", "adoc", "bib", "proto", "graphql", "gradle", "dockerfile", "makefile"];
 const ACCEPT = TEXT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + ",text/*";
@@ -136,12 +137,39 @@ export function createComposer(handlers) {
     if (attachment.pending) progressNodes.set(attachment.id, meta);
     const badges = (attachment.badges || []).map((badge) => h("span", { class: `chip-badge chip-badge-${badge.tone}`, text: badge.label }));
     const label = attachment.pending ? `Hủy tải tệp ${attachment.name}` : `Bỏ tệp ${attachment.name}`;
+    // The kept file's index state (ADR-209 §10.2), with an Index button when it can be (re)started.
+    const indexed = !attachment.pending && attachment.fileId && attachment.indexState ? [badgeNode(attachment.indexState), indexButton(attachment.fileId, attachment.name, attachment.indexState, () => indexAttachment(attachment))] : [];
     return h("span", { class: `chip-file${attachment.pending ? " chip-pending" : ""}`, "aria-busy": attachment.pending ? "true" : null },
       icon(attachment.kind === "image" ? "image" : "file"),
       h("span", { class: "chip-name", text: attachment.name, title: attachment.name }),
       meta,
       badges,
+      indexed,
       h("button", { type: "button", class: "chip-remove", "aria-label": label, title: attachment.pending ? "Hủy" : "Bỏ", on: { click: () => removeAttachment(attachment.id) } }, icon("close")));
+  }
+
+  /** Start indexing one kept attachment from its chip; the badge follows the server's state. */
+  async function indexAttachment(attachment) {
+    try {
+      setIndexState(attachment.fileId, await startIndex(attachment.fileId));
+    } catch (error) {
+      if (error?.code !== "session_required") toast(`${attachment.name}: ${indexErrorText(error)}`, "error");
+    }
+  }
+
+  /** Apply one file's index state to every draft chip of that file and tell the app (it polls). */
+  function setIndexState(fileId, value) {
+    let changed = false;
+    for (const list of [state.attachments, ...[...drafts.values()].map((draft) => draft.attachments || [])]) {
+      for (const item of list) {
+        if (item.fileId && item.fileId === fileId && item.indexState !== value) {
+          item.indexState = value;
+          changed = true;
+        }
+      }
+    }
+    handlers.onIndexState?.(fileId, value);
+    if (changed) renderChips();
   }
 
   function renderChips() {
@@ -299,7 +327,9 @@ export function createComposer(handlers) {
         return;
       }
       const bytes = evidenceBytes(name, result.content);
-      Object.assign(attachment, { name, content: result.content, size: result.size ?? bytes, fileId: keptFileId(result.file_id), pending: false, phase: "done", badges: documentBadges(result), file: null, controller: null });
+      const fileId = keptFileId(result.file_id);
+      Object.assign(attachment, { name, content: result.content, size: result.size ?? bytes, fileId, pending: false, phase: "done", badges: documentBadges(result), truncated: Boolean(result.truncated), indexState: fileId && result.index_state ? indexState(result.index_state) : null, file: null, controller: null });
+      if (fileId && attachment.indexState) handlers.onIndexState?.(fileId, attachment.indexState);
       const notice = longDocumentText(name, result);
       if (notice) toast(notice, "info", LONG_TOAST_MS);
       if (result.omitted_pages?.length) toast(`${name}: ${result.omitted_pages.length} trang quét chưa đọc (xem đầu tệp).`);
@@ -609,7 +639,7 @@ export function createComposer(handlers) {
       toast("Tệp đính kèm đang được xử lý. Chờ xong hoặc bỏ tệp đó trước khi gửi.", "error");
       return;
     }
-    const attachments = state.attachments.map(({ name, content, size, fileId }) => ({ name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}) }));
+    const attachments = state.attachments.map(({ name, content, size, fileId, truncated }) => ({ name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated && keptFileId(fileId) ? { truncated: true } : {}) }));
     const accepted = handlers.onSend({ text, attachments, skill: state.skill ? { ...state.skill } : null });
     if (accepted === false) return;
     if (availableTools(state.tools)) reportRouteHint(routeHint("sent", route.shown || route.current, { text, attachments: attachments.length }));
@@ -850,6 +880,7 @@ export function createComposer(handlers) {
     documentItem(),
     { label: "Dùng skill", description: "Skill đã review và cài", icon: "skills", onSelect: () => chooseSkill() },
     { label: "System message", description: "Chỉ dẫn hệ thống cho hội thoại này", icon: "system", onSelect: () => editSystemPrompt() },
+    { label: "Tệp và RAG", description: "Tệp đã giữ và trạng thái index", icon: "file", onSelect: () => handlers.openPanel("files") },
   ]));
   reasoningButton.addEventListener("click", () => menu(reasoningButton, PRESETS.map(([value, label, description]) => ({
     label,
@@ -931,6 +962,8 @@ export function createComposer(handlers) {
     },
     refreshModels,
     useDraft,
+    /** A kept file's index state from the server (poll or panel); updates its chips. */
+    setIndexState,
     renderVoice,
     /** Put a transcript into the draft that was open when recording started; it is never sent from here. */
     insertDictation,

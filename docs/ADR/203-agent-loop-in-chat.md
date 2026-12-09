@@ -830,3 +830,7 @@ After §22 the planner still paired found book titles with remembered authors. T
 Verification: `tests/test_source_check.py` and the agent, document, sweep and registry suites.
 
 Rollback: revert the round-16 commit. Nothing else depends on `ToolCall.sources`.
+
+## 24. Amendment 2026-12-09: effect class C (ADR-209)
+
+The table in §5 gains class **C**: "Runs model-written code in the ADR-209 sandbox: no network, no host files except copies of the files the call names, a private size-capped tmpfs, uid 65534, seccomp, rlimits and a wall clock; its only outputs are bounded stdout/stderr and new artifacts verified like office files. Example: `code.run`. Default execution: the host may execute in `auto`; approval in `propose`." Class **X** no longer lists "arbitrary shell/code"; it keeps llama-server built-in tools, MCP outside its own registry, shell, and any undeclared network or filesystem access. A class C result is untrusted data like any tool result, and a completed class C step taints the turn (ADR-207 §3.3). `code.run` enters the catalog only through ADR-209 §7.3 and never displaces a measured tool (§16 here, ADR-209 §7.4).

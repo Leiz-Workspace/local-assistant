@@ -27,6 +27,7 @@ from src.application.services.tool_registry import (
 )
 from tests.test_agent_create_tools import (
     ALL_ON,
+    MEASURED_CREATE,
     READ_TOOLS,
     ReadyTools,
     Retrieval,
@@ -90,7 +91,7 @@ def test_turn_without_skill_or_memory_intent_keeps_the_measured_catalog(creation
         reads = [item for item in catalog if item[0] not in CREATE_TOOLS]
         assert reads == MEASURED
         created = [name for name, _ in catalog if name in CREATE_TOOLS]
-        assert created == (list(CREATE_TOOLS) if creation == ALL_ON else [])
+        assert created == (MEASURED_CREATE if creation == ALL_ON else [])
     # Full entries (descriptions and argument schemas too) are unchanged by the new keyword.
     assert (
         full_registry(tools).catalog()
@@ -135,7 +136,7 @@ def test_selected_skill_offers_skill_load_beyond_the_cap():
     )
     catalog = registry.catalog()
     assert entries(registry)[:MAX_ITEMS] == MEASURED
-    assert names(catalog)[MAX_ITEMS:] == ["skill.load"] + list(CREATE_TOOLS)
+    assert names(catalog)[MAX_ITEMS:] == ["skill.load"] + MEASURED_CREATE
     (skill,) = [item for item in catalog if item["name"] == "skill.load"]
     assert skill["effect"] == "R"
     # The grammar admits only the selected skill's identifier.
@@ -187,7 +188,7 @@ def test_skill_and_memory_together_take_two_extra_places_in_a_fixed_order():
         installed_skill=SKILL,
     )
     assert names(registry.catalog()) == (
-        READ_TOOLS + list(EXTRA_ITEMS) + list(CREATE_TOOLS)
+        READ_TOOLS + list(EXTRA_ITEMS) + MEASURED_CREATE
     )
     assert EXTRA_ITEMS == ("memory.remember", "skill.load")
 

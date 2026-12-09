@@ -289,6 +289,8 @@ def test_status_reports_the_chat_tools(product_client, monkeypatch):
             xlsx=False,
             md=False,
             csv=False,
+            pdf=False,
+            pptx=False,
             convert=False,
             image=False,
             **{"edit-docx": False},

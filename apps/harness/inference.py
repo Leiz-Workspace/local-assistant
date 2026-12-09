@@ -289,7 +289,19 @@ CREATE_TOOL_NAMES = frozenset(
         "file.create_md",
         "file.create_csv",
         "image.generate",
+        "doc.create_pdf",
+        "deck.create_pptx",
     }
+)
+# Shown right after the action policy only on steps that offer a PDF or PowerPoint creation
+# tool (ADR-209 §8.3); every other request keeps its measured bytes.
+FORMAT_TOOL_NAMES = frozenset({"doc.create_pdf", "deck.create_pptx"})
+CREATE_FORMAT_RULE = (
+    "[Host: file formats]\n"
+    "To create a new PDF document call doc.create_pdf; to create a new PowerPoint slide deck "
+    "call deck.create_pptx. Pass the user's full request, with every fact, figure and source "
+    "URL the file needs. Tạo tệp PDF mới -> gọi doc.create_pdf; tạo bài trình chiếu "
+    "PowerPoint mới -> gọi deck.create_pptx, đưa đủ yêu cầu và dữ kiện vào request."
 )
 # The creation tools that write a document; an image carries no sourced facts.
 DOCUMENT_CREATE_TOOLS = CREATE_TOOL_NAMES - {"image.generate"}
@@ -386,6 +398,82 @@ def compute_step(catalog, action_history):
         and isinstance(last, Mapping)
         and last.get("state") == "completed"
         and last.get("tool") in CALC_AFTER
+    )
+
+
+# Registry names of the class C tools (ADR-209): a program run in the code sandbox.
+CODE_TOOL_NAMES = frozenset({"code.run"})
+
+# Shown on every step that offers code.run until a run completes cleanly (ADR-209 §7.5); it
+# replaces the calc rules there, so only one computation rule is ever shown. code.run is
+# offered only when the user's own message needs a program (code_intent).
+CODE_RUN_RULE = (
+    "[Host: code]\n"
+    "This request needs computation or data processing. Call code.run with a short Python 3 "
+    "program that computes the result and prints it; never compute, count, sort or tabulate "
+    "the numbers yourself. The program runs offline with numpy, pandas, sympy, matplotlib, "
+    "openpyxl, python-docx, python-pptx and reportlab. Put the file_id of each attached file "
+    "it needs in files; the program reads it from /work/in/<file name>. Save a file in "
+    "/work/out only when the user asks for one (at most 4). Use calc instead only for one "
+    "plain arithmetic expression. Read first with a listed tool only when the data is neither "
+    "in the message nor in an attached file.\n"
+    "Yêu cầu cần tính toán hoặc xử lý dữ liệu: gọi code.run với một chương trình Python ngắn "
+    "tính và in kết quả; không tự tính nhẩm. Tệp đính kèm cần dùng: đưa file_id vào files và "
+    "đọc từ /work/in/<tên tệp>. Chỉ lưu tệp vào /work/out khi người dùng yêu cầu."
+)
+
+
+# One host line on every step that offers code.run with this turn's code inputs (ADR-209
+# §7.5): the ids "files" admits, each input's /work/in name and size. Live 2026-12-09: a kept
+# CSV whose attachment evidence the composer left out (evidence=0) had no visible id, and the
+# model invented one; an inline CSV had no id at all.
+CODE_INPUTS_HEAD = (
+    "[Host: code.run input files] Put the id of each file the program needs in files; it is "
+    "read from /work/in/<name>: "
+)
+
+
+def code_inputs_line(catalog):
+    """Return the host line listing the code inputs of an offered code.run, or None.
+
+    The entries come from the host-owned catalog (ToolRegistry.catalog ``inputs``): ids the
+    host assigned, names it sanitized and sizes in bytes. A step without code.run, or a
+    code.run without inputs, gets no line, so every other request keeps its bytes.
+    """
+    entry = next(
+        (
+            item
+            for item in catalog
+            if isinstance(item, Mapping) and item.get("name") in CODE_TOOL_NAMES
+        ),
+        None,
+    )
+    inputs = entry.get("inputs") if entry is not None else None
+    if not isinstance(inputs, (list, tuple)):
+        return None
+    parts = [
+        f"{item['id']} = {json.dumps(item['name'], ensure_ascii=False)} "
+        f"({item['size']} bytes)"
+        for item in inputs[:4]
+        if isinstance(item, Mapping)
+        and type(item.get("id")) is str
+        and type(item.get("name")) is str
+        and type(item.get("size")) is int
+    ]
+    return CODE_INPUTS_HEAD + "; ".join(parts) if parts else None
+
+
+def code_step(catalog, action_history):
+    """True when this step offers code.run and no run of this turn has completed cleanly."""
+    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    if not offered & CODE_TOOL_NAMES:
+        return False
+    return not any(
+        isinstance(item, Mapping)
+        and item.get("tool") == "code.run"
+        and item.get("state") == "completed"
+        and item.get("code_failed") is not True
+        for item in action_history
     )
 
 
@@ -875,7 +963,12 @@ CREATE_DECISION_TOKENS = None
 def decision_tokens(catalog):
     """Return the decision call's output cap for the tools offered at this step."""
     names = {item.get("name") for item in catalog if isinstance(item, dict)}
-    return CREATE_DECISION_TOKENS if names & CREATE_TOOL_NAMES else DECISION_TOKENS
+    # A program (up to 12000 characters) needs the plan's own budget like a creation request.
+    return (
+        CREATE_DECISION_TOKENS
+        if names & (CREATE_TOOL_NAMES | CODE_TOOL_NAMES)
+        else DECISION_TOKENS
+    )
 
 
 # Asked before the step after a typed-page fetch is narrowed to the other typed pages. Seven
@@ -1082,6 +1175,12 @@ def build_action_request(
         if isinstance(item, dict)
     )
     blocks.append(CREATE_ACTION_POLICY if creating else ACTION_POLICY)
+    if any(
+        item.get("name") in FORMAT_TOOL_NAMES
+        for item in catalog
+        if isinstance(item, dict)
+    ):
+        blocks.append(CREATE_FORMAT_RULE)
     if recency:
         blocks.append(RECENCY_RULE)
     if sourced_facts_step(messages, catalog, action_history, attachments):
@@ -1109,10 +1208,15 @@ def build_action_request(
         blocks.append(
             rule.format(urls=", ".join(unread_urls(messages, action_history)))
         )
+    elif code_step(catalog, action_history):
+        blocks.append(CODE_RUN_RULE)
     elif compute_step(catalog, action_history):
         blocks.append(COMPUTE_RULE)
     elif compute_first_step(messages, catalog, action_history):
         blocks.append(COMPUTE_FIRST_RULE)
+    inputs_line = code_inputs_line(catalog)
+    if inputs_line is not None:
+        blocks.append(inputs_line)
     if create_after_failure(catalog, action_history):
         blocks.append(
             CREATE_AFTER_FAILURE_URL_RULE
