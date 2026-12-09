@@ -1,0 +1,660 @@
+/**
+ * Conversation context management in the browser (ADR-208 §5.3-5.8): which compact record applies to
+ * a path, the chat request body, auto-compact before sending and the Context panel controller.
+ * No DOM access and no session client: app.js binds the controller to the page, so Node tests can
+ * drive every part with fakes.
+ */
+import { AUTO_COMPACT_RATIO, DEFAULT_AUTO_COMPACT, validAutoCompact } from "./preferences.js";
+import { SEND_TURN_TOOLS, buildRequest, compactDigests, compactRequest, sendablePairs } from "./history.js";
+import { validSummary } from "./store.js";
+
+// Kill switch (ADR-208 §12): false stops sending compact, turn_tools and auto_compact, and turns
+// auto-compact and manual compaction off.
+export const COMPACT_ENABLED = true;
+export const MAX_COMPACT_ROUNDS = 3;
+export const USAGE_DEBOUNCE_MS = 300;
+// The cheap precheck skips /context/usage while the estimate stays this share of the window below the trigger.
+export const PRECHECK_MARGIN = 0.1;
+// A /context/usage call replaced by a newer one (another tab), or refused as busy by an older
+// server, is retried this often.
+export const USAGE_RETRIES = 2;
+export const USAGE_RETRY_MS = 400;
+// The probe the server appends when a draft ends with an answer; the browser drops it before sending.
+const PROBE = "…";
+export const COMPACT_WAITING = "Đang tóm tắt hội thoại cũ…";
+export const STALE_TOAST = "Bản tóm tắt cũ không còn khớp với hội thoại nên đã bị bỏ.";
+
+export const compactFailureText = (reason) => `Không tóm tắt được (${reason}). Aevra sẽ bỏ các cặp cũ nhất nếu vẫn vượt giới hạn.`;
+export const fallbackText = (pairs) => `Đã bỏ ${pairs} cặp hỏi/đáp cũ nhất khỏi ngữ cảnh vì vượt giới hạn.`;
+
+/** The same rough estimate as the composer ring: about three characters per token. */
+export function estimateTokens(text) {
+  return Math.ceil(String(text || "").length / 3);
+}
+
+/** The threshold a conversation uses: its own override, else the global preference. */
+export function effectiveThreshold(conversation, settings) {
+  if (validAutoCompact(conversation?.autoCompact)) {
+    const value = conversation.autoCompact;
+    return { value, scope: "conversation", ratio: AUTO_COMPACT_RATIO[value], isDefault: false };
+  }
+  const value = validAutoCompact(settings?.autoCompact) ? settings.autoCompact : DEFAULT_AUTO_COMPACT;
+  return { value, scope: "global", ratio: AUTO_COMPACT_RATIO[value], isDefault: settings?.autoCompactChosen !== true };
+}
+
+/**
+ * The compact record that applies to a path: the deepest one whose boundary is on the path and whose
+ * digests still match the path up to that boundary. Records that are on the path but no longer match
+ * (an answer edited in place, a corrupt import) are returned in `stale` for deletion.
+ */
+export async function activeCompact(path, records) {
+  const positions = new Map(path.map((message, index) => [message.id, index]));
+  const candidates = (Array.isArray(records) ? records : [])
+    .filter((record) => positions.has(record?.boundaryId))
+    .sort((a, b) => positions.get(b.boundaryId) - positions.get(a.boundaryId) || b.createdAt - a.createdAt);
+  const stale = [];
+  const digests = new Map();
+  for (const record of candidates) {
+    const index = positions.get(record.boundaryId);
+    if (!digests.has(index)) digests.set(index, await compactDigests(path.slice(0, index + 1)));
+    const { pathSha256, sourceSha256 } = digests.get(index);
+    if (path[index].role === "assistant" && record.pathSha256 === pathSha256 && record.sourceSha256 === sourceSha256 && validSummary(record.summary)) {
+      return { record, stale };
+    }
+    stale.push(record.id);
+  }
+  return { record: null, stale };
+}
+
+/**
+ * Pairs the compact path dropped as its last-resort fallback (ADR-208 §5.6). The legacy path's
+ * fixed 11-pair window (trimmed_messages) is the production behaviour, not a fallback, so it is
+ * never reported here.
+ */
+export function droppedPairs(context) {
+  if (!context || typeof context !== "object" || !context.compact) return 0;
+  return Number.isInteger(context.fallback_dropped_pairs) && context.fallback_dropped_pairs > 0 ? context.fallback_dropped_pairs : 0;
+}
+
+/** Whether a turn's input left any history out (window or fallback), so its count understates the path. */
+function leftOutHistory(context) {
+  return droppedPairs(context) > 0 || (Number.isInteger(context?.trimmed_messages) && context.trimmed_messages > 0);
+}
+
+/**
+ * The request for a path: the record's pairs after its boundary plus its summary when one applies, the
+ * compact path with a null summary when auto-compact is on, else the legacy request.
+ */
+export function requestFor(path, { record = null, threshold, system, maxBytes }) {
+  const enabled = COMPACT_ENABLED;
+  return buildRequest(path, system, maxBytes, {
+    compact: enabled ? record : null,
+    compactPath: enabled && (Boolean(record) || threshold?.value !== "off"),
+    // SEND_TURN_TOOLS is the separate rollback lever of change 1 (ADR-208 §7).
+    tools: enabled && SEND_TURN_TOOLS,
+  });
+}
+
+/**
+ * The /chat/stream (or /context/usage) body for one request. A history policy is sent only on the legacy
+ * path; the server refuses it together with a summary (compact_policy_conflict).
+ */
+export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false }) {
+  const body = { messages: request.messages, preset, context_strategy: strategy };
+  if (request.compact) body.compact = request.compact;
+  else if (history) body.history_policy = { mode: history };
+  if (request.turnTools?.length) body.turn_tools = request.turnTools;
+  if (COMPACT_ENABLED && threshold) body.auto_compact = threshold.value;
+  if (attachments.length) body.attachments = attachments;
+  if (skill) body.skill = { installation_id: skill.installation_id, workspace_id: skill.workspace_id };
+  if (isUuid(conversationId)) body.conversation_id = conversationId;
+  if (isUuid(turnId)) body.turn_id = turnId;
+  if (workspace) body.workspace_id = workspace;
+  return body;
+}
+
+/** The latest answer on a path that carries a context frame. */
+function lastContext(path) {
+  return [...path].reverse().find((message) => message.role === "assistant" && message.context && typeof message.context === "object") || null;
+}
+
+function abortError() {
+  return new DOMException("Aborted", "AbortError");
+}
+
+/**
+ * Turn a `compact` result into a record: the boundary is the answer that ends the last covered pair.
+ * Throws compact_invalid_output when the result does not fit the request.
+ */
+export async function recordFrom(payload, pairs, path, previous, { convId, mode, newId, now }) {
+  const covered = payload?.covered_messages;
+  if (!Number.isInteger(covered) || covered < 2 || covered % 2 || covered / 2 > pairs.length || !validSummary(payload.summary)) {
+    throw Object.assign(new Error("compact_invalid_output"), { code: "compact_invalid_output" });
+  }
+  const boundary = pairs[covered / 2 - 1].assistant;
+  const index = path.findIndex((message) => message.id === boundary.id);
+  return {
+    id: newId(),
+    convId,
+    boundaryId: boundary.id,
+    previousId: previous?.id ?? null,
+    coveredMessages: index + 1,
+    coveredPairs: payload.summary.covered_pairs,
+    ...(await compactDigests(path.slice(0, index + 1))),
+    summary: payload.summary,
+    summaryTokens: Number.isInteger(payload.summary_tokens) && payload.summary_tokens >= 0 ? payload.summary_tokens : 0,
+    status: payload.status === "partial" ? "partial" : "applied",
+    mode,
+    modelId: payload.summary.model_id,
+    createdAt: now(),
+  };
+}
+
+const USAGE_RETRY_CODES = new Set(["context_usage_busy", "context_usage_superseded"]);
+
+/** POST /context/usage, retried briefly when another usage call of this owner replaced it. */
+async function usageWithRetry(usage, body, { signal, sleep }) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await usage(body, { signal });
+    } catch (error) {
+      if (!USAGE_RETRY_CODES.has(error?.code) || attempt >= USAGE_RETRIES) throw error;
+      await sleep(USAGE_RETRY_MS);
+      if (signal?.aborted) throw abortError();
+    }
+  }
+}
+
+/**
+ * Auto-compact before sending (ADR-208 §5.5). Returns {record, request, rounds, failed}: the record and
+ * request to send, how many compactions ran and the code of a failed compaction (null when none failed).
+ * An abort (the turn's stop) rejects with an AbortError, and nothing is written after it.
+ *
+ * args: path (ending with the current user message), record, threshold, build(record) -> request,
+ * body(request) -> body, draftTokens, preset, conversationId, convId, signal, and the ports usage,
+ * compact, save, newId, now, sleep, onWaiting(text), onStatus(payload), onRecord(record).
+ */
+export async function autoCompactBeforeSend(args) {
+  const { path, threshold, build, body, signal } = args;
+  let record = args.record ?? null;
+  let request = build(record);
+  const result = (extra = {}) => ({ record, request, rounds, failed: null, ...extra });
+  let rounds = 0;
+  if (!COMPACT_ENABLED || !request || !threshold?.ratio) return result();
+  // No complete pair after the boundary: nothing could be summarized, so nothing is measured.
+  if (!sendablePairs(path, { after: record?.boundaryId ?? null }).length) return result();
+  // Cheap precheck from the previous answer's numbers: far below the trigger means no usage call.
+  const last = lastContext(path.slice(0, -1));
+  const context = last?.context;
+  if (context && Number.isFinite(context.input_tokens) && Number.isFinite(context.input_limit) && context.input_limit > 0 && !leftOutHistory(context) && !request.droppedPairs) {
+    const trigger = Math.floor(threshold.ratio * context.input_limit);
+    const completion = Number.isFinite(last.usage?.completion_tokens) ? last.usage.completion_tokens : estimateTokens(last.content);
+    if (context.input_tokens + completion + (args.draftTokens || 0) < trigger - PRECHECK_MARGIN * context.input_limit) return result();
+  }
+  for (;;) {
+    if (signal?.aborted) throw abortError();
+    let usage;
+    try {
+      usage = await usageWithRetry(args.usage, body(request), { signal, sleep: args.sleep });
+    } catch (error) {
+      if (error?.name === "AbortError" || error?.code === "session_required") throw error;
+      // Without a measurement the turn goes as built; the server's fallback still applies.
+      return result({ usageFailed: error?.code || "request_failed" });
+    }
+    const trigger = usage?.auto_compact?.trigger_tokens;
+    const over = (Number.isFinite(trigger) && usage.untrimmed_tokens >= trigger) || usage?.trimmed_pairs > 0 || request.droppedPairs > 0;
+    if (!over || rounds >= MAX_COMPACT_ROUNDS) return result();
+    const compaction = compactRequest(path, record, { keepRecent: "auto", mode: "auto", preset: args.preset, conversationId: args.conversationId });
+    if (!compaction) return result();
+    args.onWaiting?.(COMPACT_WAITING);
+    let payload;
+    try {
+      payload = await args.compact(compaction.body, { signal, onStatus: args.onStatus });
+    } catch (error) {
+      if (error?.name === "AbortError" || error?.code === "session_required") throw error;
+      // Only the kept recent pairs remain: nothing to summarize is not a failure (no toast).
+      if (error?.code === "compact_nothing") return result({ nothing: true });
+      return result({ failed: error?.code || "inference_unavailable" });
+    }
+    if (signal?.aborted) throw abortError();
+    let next;
+    try {
+      next = await recordFrom(payload, compaction.pairs, path, record, { convId: args.convId, mode: "auto", newId: args.newId, now: args.now });
+    } catch (error) {
+      return result({ failed: error?.code || "compact_invalid_output" });
+    }
+    if (signal?.aborted) throw abortError();
+    await args.save(next);
+    args.onRecord?.(next);
+    record = next;
+    request = build(record);
+    rounds += 1;
+    if (!request || payload.status !== "partial") return result();
+  }
+}
+
+const IDLE = Object.freeze({ usage: null, usageState: "idle", usageError: null });
+
+/**
+ * The controller the Context panel, the chat view and the composer read (ADR-208 §5.8). `bind(deps)`
+ * connects it to the page:
+ *   getState() -> {conversation, path, busy, readOnly} | null; profileCore() -> boolean;
+ *   settings, updateSettings(patch), updateConversation(id, patch);
+ *   listCompacts, saveCompact, deleteCompacts; usage(body, {signal}); compactStream(body, {signal, onStatus});
+ *   system(conversation) -> string; maxBytes(system, attachments) -> number; getDraft() -> {text} | null;
+ *   isUuid, workspace(); toast(text, tone), describe(error), announce(text);
+ *   markBusy(id, busy), onChange(); newId(), now(), sleep(ms), setTimer, clearTimer.
+ */
+export function createContextController() {
+  let deps = null;
+  const listeners = new Set();
+  const state = {
+    convId: null,
+    key: "",
+    version: 0,
+    records: null,
+    active: null,
+    ...IDLE,
+    usageFor: null,
+    compacting: null,
+    panelOpen: false,
+    // Settles once the record for the latest synced path is resolved.
+    ready: Promise.resolve(),
+  };
+  let seq = 0;
+  let usageTimer = null;
+  let usageAbort = null;
+  let usageWaiters = [];
+  let compactAbort = null;
+
+  const current = () => deps?.getState?.() || null;
+  const conversationOf = (view) => view?.conversation || null;
+  const pathOf = (view) => (Array.isArray(view?.path) ? view.path : []);
+
+  function notify() {
+    if (!listeners.size) return;
+    const value = snapshot();
+    listeners.forEach((listener) => {
+      try { listener(value); } catch { /* a broken view never stops the others */ }
+    });
+  }
+
+  function threshold(conversation = conversationOf(current())) {
+    return effectiveThreshold(conversation, deps?.settings);
+  }
+
+  function onPath(record, path) {
+    return Boolean(record && path.some((message) => message.id === record.boundaryId));
+  }
+
+  /** The record shown for the current path, or null while it is not resolved yet. */
+  function shownRecord(path = pathOf(current())) {
+    return onPath(state.active, path) ? state.active : null;
+  }
+
+  function blockedReason(view = current()) {
+    const conversation = conversationOf(view);
+    if (!COMPACT_ENABLED || !conversation) return "no_conversation";
+    if (view.readOnly) return "read_only";
+    if (!deps.profileCore?.()) return "profile";
+    if (view.busy || state.compacting) return "busy";
+    const record = shownRecord(pathOf(view));
+    return sendablePairs(pathOf(view), { after: record?.boundaryId ?? null }).length ? null : "nothing";
+  }
+
+  function lastFallback(path) {
+    const last = lastContext(path);
+    const pairs = droppedPairs(last?.context);
+    return pairs ? { droppedPairs: pairs, messageId: last.id } : null;
+  }
+
+  function snapshot() {
+    const view = current();
+    const conversation = conversationOf(view);
+    const path = pathOf(view);
+    const last = lastContext(path);
+    const record = shownRecord(path);
+    const own = state.usageFor === conversation?.id ? state.usage : null;
+    const reason = deps ? blockedReason(view) : "no_conversation";
+    const level = threshold(conversation);
+    return {
+      conversationId: conversation?.id ?? null,
+      title: conversation?.title ?? "",
+      readOnly: Boolean(view?.readOnly),
+      busy: Boolean(view?.busy || state.compacting),
+      profileCore: Boolean(deps?.profileCore?.()),
+      usage: own || last?.context?.usage || null,
+      usageState: state.usageState,
+      usageError: state.usageError,
+      decision: last?.context?.usage?.decision ?? null,
+      threshold: level,
+      defaultReason: DEFAULT_AUTO_COMPACT === "off" ? "measurement_pending" : null,
+      compact: record ? { id: record.id, coveredMessages: record.coveredMessages, coveredPairs: record.coveredPairs, createdAt: record.createdAt, mode: record.mode, status: record.status, summaryTokens: record.summaryTokens, summary: record.summary } : null,
+      compacting: state.compacting ? { mode: state.compacting.mode, startedAt: state.compacting.startedAt } : null,
+      canCompact: reason === null,
+      compactBlockedReason: reason,
+      lastFallback: lastFallback(path),
+    };
+  }
+
+  /** Re-resolve the record for the current path when the conversation, the path or the records changed. */
+  function sync() {
+    if (!deps) return;
+    const view = current();
+    const conversation = conversationOf(view);
+    const path = pathOf(view);
+    const convId = conversation?.id ?? null;
+    const key = `${convId}|${state.version}|${path.map((message) => message.id).join(",")}`;
+    if (key === state.key) return;
+    state.key = key;
+    if (convId !== state.convId) {
+      state.convId = convId;
+      state.records = null;
+      state.active = null;
+      Object.assign(state, IDLE, { usageFor: null });
+      usageAbort?.abort();
+      if (state.panelOpen && convId) refreshUsage();
+    }
+    const mine = ++seq;
+    state.ready = (async () => {
+      if (!convId) {
+        state.active = null;
+        notify();
+        return;
+      }
+      if (!state.records) state.records = await deps.listCompacts(convId);
+      if (mine !== seq) return;
+      const { record, stale } = await activeCompact(path, state.records);
+      if (mine !== seq) return;
+      if (stale.length) {
+        await deps.deleteCompacts(stale).catch(() => {});
+        state.records = (state.records || []).filter((item) => !stale.includes(item.id));
+        deps.toast?.(STALE_TOAST, "info");
+      }
+      const changed = state.active?.id !== record?.id;
+      state.active = record;
+      notify();
+      if (changed) deps.onChange?.();
+    })().catch(() => {});
+  }
+
+  /** Forget cached records (after messages were deleted or edited in place) and resolve again. */
+  function reload({ records = true } = {}) {
+    if (records) state.records = null;
+    state.version += 1;
+    sync();
+  }
+
+  function usageBody(view, record) {
+    const conversation = conversationOf(view);
+    const path = pathOf(view);
+    const draft = deps.getDraft?.();
+    const level = threshold(conversation);
+    const system = deps.system(conversation);
+    const maxBytes = deps.maxBytes(system, []);
+    let request;
+    if (typeof draft?.text === "string" && draft.text.trim()) {
+      request = requestFor([...path, { id: "draft", role: "user", content: draft.text }], { record, threshold: level, system, maxBytes });
+    } else {
+      // Build with a probe turn so the byte bound matches a real send, then let the server append its own probe.
+      request = requestFor([...path, { id: "probe", role: "user", content: PROBE }], { record, threshold: level, system, maxBytes });
+      if (request) request = { ...request, messages: request.messages.slice(0, -1) };
+    }
+    if (!request || !request.messages.some((message) => message.role !== "system")) return null;
+    return chatBody(request, {
+      preset: conversation.preset || deps.settings.preset,
+      strategy: deps.settings.strategy,
+      history: deps.settings.history,
+      threshold: level,
+      conversationId: conversation.id,
+      workspace: deps.workspace?.() || null,
+      isUuid: deps.isUuid || (() => false),
+    });
+  }
+
+  async function runUsage({ detail }) {
+    usageAbort?.abort();
+    const abort = new AbortController();
+    usageAbort = abort;
+    sync();
+    await state.ready;
+    if (abort.signal.aborted) return;
+    const view = current();
+    const conversation = conversationOf(view);
+    if (!conversation) {
+      Object.assign(state, IDLE, { usageFor: null });
+      return;
+    }
+    const body = usageBody(view, shownRecord(pathOf(view)));
+    if (!body) {
+      Object.assign(state, IDLE, { usageFor: conversation.id });
+      return;
+    }
+    if (detail) body.detail = true;
+    state.usageState = "loading";
+    state.usageError = null;
+    notify();
+    try {
+      const usage = await usageWithRetry(deps.usage, body, { signal: abort.signal, sleep: deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))) });
+      if (abort.signal.aborted || conversationOf(current())?.id !== conversation.id) return;
+      Object.assign(state, { usage, usageState: "idle", usageError: null, usageFor: conversation.id });
+    } catch (error) {
+      if (error?.name === "AbortError" || abort.signal.aborted) return;
+      Object.assign(state, { usageState: "error", usageError: error?.code || "request_failed", usageFor: conversation.id });
+    } finally {
+      if (usageAbort === abort) usageAbort = null;
+    }
+  }
+
+  /** POST /context/usage for the active path, debounced; a newer call aborts the older one. */
+  function refreshUsage({ detail = false } = {}) {
+    if (!deps) return Promise.resolve();
+    return new Promise((resolve) => {
+      usageWaiters.push(resolve);
+      (deps.clearTimer || clearTimeout)(usageTimer);
+      usageTimer = (deps.setTimer || setTimeout)(() => {
+        usageTimer = null;
+        const waiters = usageWaiters;
+        usageWaiters = [];
+        runUsage({ detail }).catch(() => {}).finally(() => {
+          notify();
+          waiters.forEach((done) => done());
+        });
+      }, USAGE_DEBOUNCE_MS);
+    });
+  }
+
+  function setThreshold(value, { scope = "global" } = {}) {
+    if (!deps) return;
+    const conversation = conversationOf(current());
+    if (scope === "conversation") {
+      if (!conversation || (value !== null && !validAutoCompact(value))) return;
+      deps.updateConversation(conversation.id, { autoCompact: value });
+    } else {
+      if (!validAutoCompact(value)) return;
+      deps.updateSettings({ autoCompact: value, autoCompactChosen: true });
+    }
+    notify();
+    if (state.panelOpen) refreshUsage();
+  }
+
+  function remember(record) {
+    if (record.convId !== state.convId) return;
+    state.records = [...(state.records || []).filter((item) => item.id !== record.id), record];
+    state.version += 1;
+  }
+
+  /** Manual "Compact session": keeps the newest pair verbatim when at least two are left. */
+  async function compactNow() {
+    if (!deps) return { ok: false, code: "no_conversation" };
+    const view = current();
+    const reason = blockedReason(view);
+    if (reason) return { ok: false, code: reason };
+    const conversation = conversationOf(view);
+    const path = pathOf(view);
+    const record = shownRecord(path);
+    const left = sendablePairs(path, { after: record?.boundaryId ?? null }).length;
+    const compaction = compactRequest(path, record, { keepRecent: left >= 2 ? 1 : 0, mode: "manual", preset: conversation.preset || deps.settings.preset, conversationId: conversation.id });
+    if (!compaction) return { ok: false, code: "nothing" };
+    const abort = new AbortController();
+    compactAbort = abort;
+    state.compacting = { mode: "manual", startedAt: deps.now(), abort };
+    deps.markBusy?.(conversation.id, true);
+    notify();
+    try {
+      const payload = await deps.compactStream(compaction.body, { signal: abort.signal });
+      if (abort.signal.aborted) throw abortError();
+      const next = await recordFrom(payload, compaction.pairs, path, record, { convId: conversation.id, mode: "manual", newId: deps.newId, now: deps.now });
+      if (abort.signal.aborted) throw abortError();
+      await deps.saveCompact(next);
+      remember(next);
+      if (onPath(next, pathOf(current()))) state.active = next;
+      // The open Context panel reports the outcome itself; elsewhere (the chat action) a toast does.
+      if (!state.panelOpen) {
+        const text = `Đã tóm tắt ${next.coveredMessages} tin nhắn trước.`;
+        deps.toast?.(text);
+        deps.announce?.(text);
+      }
+      return { ok: true };
+    } catch (error) {
+      if (error?.name === "AbortError") {
+        if (!state.panelOpen) deps.toast?.("Đã hủy tóm tắt.");
+        return { ok: false, code: "cancelled" };
+      }
+      if (error?.code !== "session_required" && !state.panelOpen) deps.toast?.(`Không tóm tắt được hội thoại: ${deps.describe ? deps.describe(error) : error?.code}`, "error", 8000);
+      return { ok: false, code: error?.code || "inference_unavailable" };
+    } finally {
+      if (compactAbort === abort) compactAbort = null;
+      state.compacting = null;
+      deps.markBusy?.(conversation.id, false);
+      sync();
+      notify();
+      deps.onChange?.();
+      if (state.panelOpen) refreshUsage();
+    }
+  }
+
+  /** Stop the running compaction; during an auto-compact this stops the turn, as its stop button does. */
+  function cancelCompact() {
+    state.compacting?.abort?.abort();
+  }
+
+  /** Delete every record whose boundary is on the current path, so no summary applies here any more. */
+  async function clearCompact() {
+    if (!deps) return;
+    const view = current();
+    const conversation = conversationOf(view);
+    if (!conversation) return;
+    const path = pathOf(view);
+    const records = state.records || await deps.listCompacts(conversation.id);
+    const ids = records.filter((record) => onPath(record, path)).map((record) => record.id);
+    await deps.deleteCompacts(ids);
+    state.records = records.filter((record) => !ids.includes(record.id));
+    state.active = null;
+    state.version += 1;
+    sync();
+    notify();
+    deps.onChange?.();
+    if (state.panelOpen) refreshUsage();
+  }
+
+  /**
+   * Everything generate() needs before streaming: the applicable record (stale ones deleted with one
+   * toast), auto-compact when over the threshold, and the final request. Throws AbortError on stop.
+   */
+  async function prepareSend({ conversation, path, system, maxBytes, attachments = [], skill = null, draftTokens = 0, signal, abort, onWaiting, onStatus }) {
+    const level = threshold(conversation);
+    // A store or digest failure never blocks the turn: it is then sent without a summary.
+    const records = await deps.listCompacts(conversation.id).catch(() => []);
+    const { record, stale } = await activeCompact(path, records).catch(() => ({ record: null, stale: [] }));
+    if (stale.length) {
+      await deps.deleteCompacts(stale).catch(() => {});
+      deps.toast?.(STALE_TOAST, "info");
+      if (conversation.id === state.convId) reload();
+    }
+    const build = (item) => requestFor(path, { record: item, threshold: level, system, maxBytes });
+    if (!COMPACT_ENABLED || level.value === "off" || !deps.profileCore?.()) return { record, request: build(record), threshold: level, failed: null };
+    usageAbort?.abort();
+    let started = false;
+    try {
+      const outcome = await autoCompactBeforeSend({
+        path,
+        record,
+        threshold: level,
+        build,
+        body: (request) => chatBody(request, { preset: conversation.preset || deps.settings.preset, strategy: deps.settings.strategy, history: deps.settings.history, threshold: level, attachments, skill, conversationId: conversation.id, workspace: deps.workspace?.() || null, isUuid: deps.isUuid || (() => false) }),
+        draftTokens,
+        preset: conversation.preset || deps.settings.preset,
+        conversationId: conversation.id,
+        convId: conversation.id,
+        signal,
+        usage: deps.usage,
+        compact: deps.compactStream,
+        save: deps.saveCompact,
+        newId: deps.newId,
+        now: deps.now,
+        sleep: deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+        onWaiting: (text) => {
+          started = true;
+          state.compacting = { mode: "auto", startedAt: deps.now(), abort };
+          notify();
+          onWaiting?.(text);
+        },
+        onStatus,
+        onRecord: (next) => {
+          remember(next);
+          if (conversation.id === state.convId) sync();
+        },
+      });
+      if (outcome.failed && outcome.failed !== "session_required") deps.toast?.(compactFailureText(deps.describe ? deps.describe({ code: outcome.failed }) : outcome.failed), "error", 8000);
+      return { ...outcome, threshold: level };
+    } finally {
+      if (started) {
+        state.compacting = null;
+        notify();
+        deps.onChange?.();
+      }
+    }
+  }
+
+  return {
+    bind(value) {
+      deps = value;
+      state.key = "";
+      sync();
+    },
+    snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    refreshUsage,
+    setThreshold,
+    compactNow,
+    cancelCompact,
+    clearCompact,
+    // Page hooks used by app.js (not part of the panel interface).
+    sync,
+    reload,
+    prepareSend,
+    threshold,
+    compactView() {
+      const record = shownRecord();
+      return record ? { boundaryId: record.boundaryId, coveredMessages: record.coveredMessages, createdAt: record.createdAt, mode: record.mode, summary: record.summary } : null;
+    },
+    setPanelOpen(open) {
+      const opened = open && !state.panelOpen;
+      state.panelOpen = Boolean(open);
+      if (opened) refreshUsage();
+      if (!open) usageAbort?.abort();
+    },
+    turnEnded() {
+      sync();
+      notify();
+      if (state.panelOpen) refreshUsage();
+    },
+    isCompacting: () => Boolean(state.compacting),
+  };
+}
+
+export const contextController = createContextController();

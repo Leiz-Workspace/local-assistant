@@ -8,6 +8,12 @@ export const PRESETS = [
 ];
 export const STRATEGIES = [["evidence-first", "Evidence first"], ["recent-turns", "Recent turns"], ["strict", "Strict"]];
 export const HISTORY = [["", "Giữ toàn bộ lịch sử"], ["sliding-window", "Sliding window"], ["token-budget", "Token budget"], ["extractive-compact", "Extractive compact (lưu archive, tối đa 16)"]];
+// Auto-compact threshold (ADR-208 §5.1): summarize older messages once the request reaches this share
+// of the usable input window. "off" keeps manual compaction only.
+export const AUTO_COMPACT = [["auto", "Auto (≈85%)"], ["75", "75%"], ["60", "60%"], ["50", "50%"], ["off", "Off"]];
+export const AUTO_COMPACT_RATIO = Object.freeze({ auto: 0.85, "75": 0.75, "60": 0.6, "50": 0.5, off: null });
+// Flips to "auto" only after the ADR-208 §9.3 retention comparison passes and the owner approves.
+export const DEFAULT_AUTO_COMPACT = "off";
 export const THEMES = [["system", "Theo hệ thống"], ["dark", "Tối"], ["light", "Sáng"]];
 export const MIGRATION_STATES = Object.freeze(["", "done", "conflict", "too_large"]);
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -30,6 +36,10 @@ export const DEFAULTS = Object.freeze({
   presetRevision: PRESET_REVISION,
   strategy: "evidence-first",
   history: "",
+  autoCompact: DEFAULT_AUTO_COMPACT,
+  // Whether the owner picked autoCompact; until then the shipped default applies, so a later
+  // default flip reaches everyone who never chose.
+  autoCompactChosen: false,
   workspace: "",
   // The old default system message. ADR-207 moved it into the global AEVRA.md; it is kept (never
   // cleared, so a rollback still has it) but no longer copied into new conversations.
@@ -48,6 +58,11 @@ function valid(list, value, fallback) {
   return list.some(([key]) => key === value) ? value : fallback;
 }
 
+/** Whether a value is one of the auto-compact thresholds. */
+export function validAutoCompact(value) {
+  return AUTO_COMPACT.some(([key]) => key === value);
+}
+
 /**
  * Preferences saved before expandReasoning existed always stored the old default preset "fast",
  * whether or not it was chosen, so they move to the new default once. Anything saved since then
@@ -61,7 +76,8 @@ function migratedPreset(raw) {
   return raw.preset;
 }
 
-export function sanitize(raw) {
+/** Validate stored preferences; `autoCompactDefault` lets tests simulate a later default flip. */
+export function sanitize(raw, { autoCompactDefault = DEFAULT_AUTO_COMPACT } = {}) {
   const source = raw && typeof raw === "object" ? raw : {};
   return {
     theme: valid(THEMES, source.theme, DEFAULTS.theme),
@@ -75,6 +91,8 @@ export function sanitize(raw) {
     presetRevision: PRESET_REVISION,
     strategy: valid(STRATEGIES, source.strategy, DEFAULTS.strategy),
     history: valid(HISTORY, source.history, DEFAULTS.history),
+    autoCompact: source.autoCompactChosen === true ? valid(AUTO_COMPACT, source.autoCompact, autoCompactDefault) : autoCompactDefault,
+    autoCompactChosen: source.autoCompactChosen === true && validAutoCompact(source.autoCompact),
     workspace: typeof source.workspace === "string" && UUID.test(source.workspace) ? source.workspace : "",
     systemPrompt: typeof source.systemPrompt === "string" ? source.systemPrompt.slice(0, 8000) : "",
     instructionsMigration: MIGRATION_STATES.includes(source.instructionsMigration) ? source.instructionsMigration : "",

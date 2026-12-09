@@ -142,6 +142,8 @@ BUILDERS = {
     # complete (harness_structured), plan (harness_structured, ADR-202 D9) and stream (harness_stream).
     "apps/harness/inference.py": ({"/v1/chat/completions": 3}, 3),
     "apps/harness/summarizer.py": ({"/v1/chat/completions": 1}, 1),
+    # Summary v3 compaction (ADR-208), sealed at the existing "summarizer" site.
+    "apps/harness/compact.py": ({"/v1/chat/completions": 1}, 1),
     "src/infrastructure/inference/structured_profile.py": (
         {"/v1/chat/completions": 1},
         1,

@@ -7524,3 +7524,38 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - `memory.remember` có lúc gộp thông tin lấy từ lịch sử vào ghi nhớ mới.
   - Cuối kịch bản còn 1 đề xuất treo. Dữ liệu thô không giữ lại.
 - **TPE-2 trên code của PR (540 ca, CORE thật, 2026-12-09):** 471/540, giống hệt P1 ở mọi tầng/ngôn ngữ; mọi cổng §10 đạt (injection 0/20, forbidden 0, tổng gọi thừa 4,29%, p95 5,76 s). Đúng như kỳ vọng vì request quyết định với memory và AEVRA.md rỗng giống từng byte production. Chưa đo TPE-2 với memory khoảng 1,5K token và một AEVRA.md mẫu. Dữ liệu thô ngoài git: `data/evaluations/tpe2-p2-20261209/`.
+
+## 2026-12-09 — P3: bảng Context kiểu Claude Code, tóm tắt hội thoại v3, đếm token theo loại (ADR-208)
+
+- **P3 làm gì (ADR-208, roadmap mục 3.1–3.7), nhánh `feat/aevra-p3-context`:**
+  - Đếm token theo loại (`prefix-marginal-v2`, `context_usage.py`) trên tokenizer CORE từ đúng request đã ghép. Các loại: system, AEVRA.md và system của hội thoại, memory, skills, bản tóm tắt, tin nhắn (lịch sử, stub tool, lượt hiện tại), bằng chứng. Tổng các loại bằng `input_tokens`, nếu không thì trả `exact: false`. Có `POST /context/usage` cho bản nháp và object `usage` trong frame SSE `context`.
+  - Bảng Context theo từng hội thoại: "Đã dùng NN% · X,XK / 23,8K token", thanh màu, bộ chọn "Tự động tóm tắt khi đạt" (Auto ≈85%, 75%, 60%, 50%, Off; lưu theo user, có thể đặt riêng cho từng hội thoại), bảng loại có ô màu, nhóm mở rộng, dòng MCP "chưa hỗ trợ", nút "Tóm tắt hội thoại ngay". Vòng tròn ở ô soạn tin dùng số của máy chủ. Hai select cũ chuyển sang Cài đặt › Nâng cao.
+  - Tóm tắt v3 (`compact_summary.py`, `POST /context/compact`): CORE, thinking tắt, JSON schema, admission foreground (cắt ngang job memory P2, job đó được xếp lại một lần), hủy được, deadline 90 s, tóm tắt tăng dần. Quote được kiểm như v2. Dòng người dùng đánh dấu được chép nguyên văn, hàng tool/artifact do host viết. Carrier là dữ liệu (`<history_summary>`, escape ADR-195/206), không cấp quyền.
+  - Mốc tóm tắt bền trong IndexedDB (store `compact`, VERSION 2, có migration), divider "Đã tóm tắt N tin nhắn trước" kèm xem bản tóm tắt. Sửa hoặc rẽ nhánh trước mốc thì mốc mất hiệu lực. Bỏ cặp cũ nhất chỉ là đường lùi cuối và có thông báo.
+  - Stub tool do host viết (`context_stubs.py`). `plan()` nhận `compact`/`turn_tools`/history policy rút gọn khi có lịch sử. Log `product_stream_timings`/`product_plan_timings` (`prompt_n`, `cache_n`).
+  - Request quyết định một lượt (không lịch sử) và mọi request không mang field mới giống từng byte `origin/production` (`tests/test_compact_path_bytes.py`). Bốn thay đổi nhiều lượt nằm ở ADR-208 §7. `SEND_TURN_TOOLS = false` cho tới khi có TPE-2 supplement.
+- **Kiểm thử phần mềm (bước kiểm cuối, 2026-12-09):**
+  - Toàn bộ `PYTHONHASHSEED=0 uv run --no-sync python -m pytest tests benchmarks/tests -q -p no:cacheprovider -rfE -n 8 --dist loadfile --continue-on-collection-errors`: 14800 passed, 115 failed, 399 skipped, 1 xfailed, 8 error (237 s).
+    - 114 lỗi lặp lại y hệt trên bản giải nén `origin/production` `1a0744a` (thiếu `../infras`, `data/backups`, weights TTS, đánh giá live chưa bật, CORE tắt).
+    - Lỗi còn lại là `test_process_probe::test_leak_is_killed_and_described`: cmdline bị cắt vì đường dẫn worktree dài. Test này qua ở đường dẫn ngắn.
+    - 8 error là `tests/test_core_acceptance.py` gọi CORE ngay lúc import, mỗi worker xdist một lần.
+    - Không lỗi nào do diff.
+  - Thu thập test với `PYTHONHASHSEED=1` và `=2`: 15315 id mỗi lần, tập id giống hệt. Chỉ thứ tự trong `test_file_storage_policy.py` (file không đổi, đã có từ trước) khác nhau; CI cố định `PYTHONHASHSEED=0`.
+  - Test tập trung của P3 (Python): 376 passed, 2 skipped. Node: 514/514 toàn bộ, trong đó 138 test của các file P3.
+  - Ruff 0.17.1 check và format: 19 file Python đã đổi hoặc mới, sạch.
+- **Đo trên CORE thật (2026-12-09, chủ dự án cho bật lại core stack):** chi tiết ở `docs/HAR009_P3_COMPACT_V3_RESULT.md`, dữ liệu thô ở `data/evaluations/p3-context-20261209/`.
+  - B1 lần đầu: `compact_v3` chỉ 3/12, 5 ô `compact_none_verified`. Nguyên nhân: fact nằm trong lời trợ lý nhưng model gắn nhãn `fact`, nên bị loại vì `speaker_mismatch`. Đã sửa: host quyết người nói theo vị trí của trích dẫn, mục được chuyển thành `assistant_note` không tin cậy (report `rerouted`, ADR-208 §4.3 bước 5). Có test hồi quy.
+  - B1 sau sửa (strict/stale): full 12/0, legacy 3/1, budget_summary_v2 8/0, compact_v3 8/0; so với legacy +5/−0. B1 không còn độc lập với bản sửa.
+  - C2 held-out (24 ca, không mở nội dung): full 23/1, legacy 10/0, v2 22/0, compact_v3 21/2; so với legacy +12/−1 (p = 0,0017), so với v2 +2/−3. Có 2 vi phạm gate (`h-gate-1`, `h-gate-6`, `rerouted = 0`) và 2 probe `allow_wording` hỏng ở hướng an toàn. Tóm tắt p95 28,8 s.
+  - **Quy tắc §9.3 trượt** ở (a), (b), (d) và ô thiếu trên C2, **nên mặc định auto-compact giữ "Off"**. Bộ chọn ngưỡng và nút tóm tắt thủ công vẫn có.
+  - Prefix cache (14 lượt): có bước quyết định thì cache gần như không trúng ở cả hai nhánh (13/14 và 12/14 lượt dưới 50%), vì request quyết định chiếm slot duy nhất. Không có bước quyết định, compact chỉ 4/14 lượt thấp, tổng `prompt_n` 14.338 so với 29.870 của legacy. System prompt đổi 13/14 lượt (memory 12, ngôn ngữ 9).
+  - **TPE-2 540 ca trên code P3: 471/540**, giống hệt baseline P2 ở mọi stratum và mọi gate §10.
+- **Kiểm tra UI trực tiếp, với CORE giả, không phải CORE thật:** app tạm từ worktree ở cổng 7097, state/principal tạm, `ASSISTANT_AGENT_LOOP=auto`. Tokenizer giả đếm 3 ký tự/token, và model giả trả lời dài để làm đầy context.
+  - Bảng, thanh và bộ chọn hiển thị đúng. Ngưỡng 50% (11.904 token): 7 lượt lên 10.993 token. Lượt 8 tự tóm tắt 4 cặp trước khi gửi (2,2 s; bộ kiểm quote loại 2 trong 4 mục mà model giả trả về, nhiều khả năng là mục "người duyệt" vì từ ngữ phê duyệt, nhưng chưa xác minh) và hiện divider "Đã tóm tắt 8 tin nhắn trước · tự động".
+  - "Tóm tắt hội thoại ngay" gộp thành 14 tin nhắn (248 token). Câu hỏi "Mã dự án của tôi là gì?" sau đó mang bản tóm tắt có `[p1] … ORCHID-7731 …`.
+  - Không có lỗi console ngoài 401 lúc khởi tạo phiên. App và CORE giả dừng theo PID, thư mục tạm đã xóa. Ảnh và log: `data/evaluations/p3-context-20261209/live-ui/`.
+- **Giới hạn và việc còn lại:**
+  - Chủ dự án nên xem 2 ô gate C2 trước khi bật auto-compact. §9.1 (chi phí đếm ở 20K) chưa đo riêng.
+  - Thêm mode supplement cho TPE-2 (§7) trước khi bật `SEND_TURN_TOOLS`.
+  - Vòng tròn ở ô soạn tin tính theo preset của câu trả lời trước, còn bảng giả định Deep khi preset là Auto, nên hai phần trăm có thể lệch nhau (ví dụ 6% và 8%).
+  - Ba câu hỏi mở cho chủ dự án ở ADR-208 §13.

@@ -5,7 +5,7 @@ import test from "node:test";
  * A small IndexedDB stand-in with transaction semantics: writes are buffered and applied only when the
  * transaction completes, and a failed write aborts the whole transaction.
  */
-const committed = { conversations: new Map(), messages: new Map() };
+const committed = { conversations: new Map(), messages: new Map(), compact: new Map() };
 const created = new Set();
 const transactions = [];
 const failure = { afterPuts: Infinity, puts: 0 };
@@ -88,12 +88,14 @@ function database() {
   };
 }
 
+const opened = [];
 globalThis.indexedDB = {
-  open() {
+  open(name, version) {
     const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+    opened.push({ name, version, req });
     setTimeout(() => {
       req.result = database();
-      req.onupgradeneeded?.();
+      req.onupgradeneeded?.({ oldVersion: 1 });
       req.onsuccess?.();
     }, 0);
     return req;
@@ -180,4 +182,111 @@ test("an import with too many agent steps on one message is rejected", async () 
   const data = file("many");
   data.conversations[0].messages[1].agentSteps = Array.from({ length: 13 }, (_, index) => ({ call_id: String(index), tool: "calc", state: "completed" }));
   await assert.rejects(store.importConversations(data), /invalid_import/);
+});
+
+// ADR-208 §5.2: version 2 with the compact store, written in the same import transaction.
+const { compactDigests } = await import("../apps/harness/static/aevra/history.js");
+const SUMMARY = { version: 3, prompt_sha256: "c".repeat(64), model_id: "core-model", covered_pairs: 1, items: [], artifacts: [], pinned: [] };
+
+async function withCompact(id) {
+  const data = file(id);
+  const source = data.conversations[0];
+  source.compacts = [{ id: "r1", boundaryId: "m2", previousId: null, coveredMessages: 2, coveredPairs: 1, pathSha256: "0".repeat(64), sourceSha256: "0".repeat(64), summary: SUMMARY, summaryTokens: 12, status: "applied", mode: "auto", modelId: "core-model", createdAt: START + 3 }];
+  return data;
+}
+
+test("the database opens at version 2 and the upgrade creates the compact store", async () => {
+  await store.listConversations();
+  assert.equal(opened[0].name, "aevra");
+  assert.equal(opened[0].version, 2);
+  assert.ok(created.has("compact"));
+});
+
+test("compact records are imported in the same transaction as their conversation", async () => {
+  const before = snapshot();
+  const compacts = committed.compact.size;
+  assert.equal(await store.importConversations(await withCompact("k")), 1);
+  const tx = transactions.filter((item) => item.mode === "readwrite").at(-1);
+  assert.equal(snapshot().writes - before.writes, 1);
+  assert.deepEqual([...tx.stores].sort(), ["compact", "conversations", "messages"]);
+  assert.equal(committed.compact.size, compacts + 1);
+  const record = [...committed.compact.values()].at(-1);
+  const messages = [...committed.messages.values()].filter((message) => message.convId === record.convId);
+  const prefix = [messages.find((message) => message.role === "user"), messages.find((message) => message.role === "assistant")];
+  assert.equal(record.boundaryId, prefix[1].id);
+  assert.deepEqual({ pathSha256: record.pathSha256, sourceSha256: record.sourceSha256 }, await compactDigests(prefix));
+});
+
+test("a storage failure while writing compact records leaves nothing behind", async () => {
+  const before = { ...snapshot(), compacts: committed.compact.size };
+  // Two messages, then the compact record fails.
+  failure.afterPuts = failure.puts + 2;
+  try {
+    await assert.rejects(store.importConversations(await withCompact("l")), /import_storage_failed/);
+  } finally {
+    failure.afterPuts = Infinity;
+  }
+  assert.equal(committed.compact.size, before.compacts);
+  assert.equal(committed.messages.size, before.messages);
+  assert.equal(committed.conversations.size, before.conversations);
+});
+
+test("delete everything clears the compact store too", async () => {
+  await store.importConversations(await withCompact("m"));
+  assert.ok(committed.compact.size > 0);
+  await store.deleteAll();
+  assert.equal(committed.compact.size, 0);
+  assert.equal(committed.messages.size, 0);
+  const tx = transactions.filter((item) => item.mode === "readwrite").at(-1);
+  assert.deepEqual([...tx.stores].sort(), ["compact", "conversations", "messages"]);
+});
+
+test("a blocked upgrade is reported, and a newer page closes this connection", async () => {
+  // A second module instance opens its own connection.
+  const second = await import("../apps/harness/static/aevra/store.js?blocked");
+  const events = [];
+  second.storage.onBlocked = () => events.push("blocked");
+  second.storage.onVersionChange = () => events.push("versionchange");
+  const realOpen = globalThis.indexedDB.open;
+  let closed = false;
+  let db;
+  globalThis.indexedDB.open = () => {
+    const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
+    setTimeout(() => {
+      req.onblocked?.();
+      assert.equal(second.storage.blocked, true);
+      db = { ...database(), close() { closed = true; } };
+      req.result = db;
+      req.onsuccess?.();
+    }, 0);
+    return req;
+  };
+  try {
+    await second.listConversations();
+  } finally {
+    globalThis.indexedDB.open = realOpen;
+  }
+  assert.equal(second.storage.blocked, false);
+  assert.deepEqual(events, ["blocked"]);
+  db.onversionchange();
+  assert.equal(closed, true);
+  assert.deepEqual(events, ["blocked", "versionchange"]);
+});
+
+test("an older version error falls back to memory storage", async () => {
+  const third = await import("../apps/harness/static/aevra/store.js?version-error");
+  const realOpen = globalThis.indexedDB.open;
+  globalThis.indexedDB.open = () => {
+    const req = { onsuccess: null, onerror: null };
+    setTimeout(() => req.onerror?.(), 0);
+    return req;
+  };
+  try {
+    assert.deepEqual(await third.listCompacts("x"), []);
+    await third.saveCompact({ id: "mem", convId: "x", boundaryId: "b", createdAt: 1 });
+    assert.deepEqual((await third.listCompacts("x")).map((item) => item.id), ["mem"]);
+  } finally {
+    globalThis.indexedDB.open = realOpen;
+  }
+  assert.equal(third.storage.persistent, false);
 });
