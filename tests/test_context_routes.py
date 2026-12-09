@@ -739,6 +739,24 @@ def test_usage_decision_is_merged_into_the_context_frame():
     assert routes.with_usage_decision(no_usage, {"input_tokens": 1}) == no_usage
 
 
+def test_usage_decision_adds_the_measured_skill_catalog_sub_row():
+    """ADR-210 §6.4: the decision's catalog tokens become a "skills" child outside the total."""
+    frame = (
+        b'event: context\ndata: {"usage": {"categories": '
+        b'[{"id": "skills", "tokens": 7, "in_request": true}]}}\n\n'
+    )
+    plain = routes.with_usage_decision(frame, {"input_tokens": 10, "tools_tokens": 4})
+    (row,) = json.loads(plain.split(b"data: ", 1)[1])["usage"]["categories"]
+    assert "children" not in row
+    meter = {"input_tokens": 10, "tools_tokens": 4, "skill_catalog_tokens": 3}
+    patched = routes.with_usage_decision(frame, meter)
+    (row,) = json.loads(patched.split(b"data: ", 1)[1])["usage"]["categories"]
+    assert row["tokens"] == 7
+    assert row["children"] == [
+        {"id": "skill_catalog", "tokens": 3, "in_request": False}
+    ]
+
+
 # --- decision step -----------------------------------------------------------------------
 
 CATALOG = [

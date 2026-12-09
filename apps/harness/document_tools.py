@@ -56,6 +56,9 @@ VERIFY_SECONDS = 20
 IMAGE_SUFFIXES = ("png", "jpg", "jpeg", "webp")
 IMAGE_LIST_LIMIT = 10
 SHARED_VERIFIED = ("docx", "xlsx", "pdf", "pptx", "csv", "md", "txt")
+# The ``tool`` label of stored artifact rows: the capability id of each command, except that
+# /md and /csv keep their historical label "file.create_text" (ADR-210 D8; stored rows and
+# history stubs already carry it, so it stays and tests/test_capabilities.py pins the mapping).
 TOOL_NAMES = {
     "docx": "doc.create_docx",
     "pdf": "doc.create_pdf",

@@ -834,3 +834,11 @@ Rollback: revert the round-16 commit. Nothing else depends on `ToolCall.sources`
 ## 24. Amendment 2026-12-09: effect class C (ADR-209)
 
 The table in §5 gains class **C**: "Runs model-written code in the ADR-209 sandbox: no network, no host files except copies of the files the call names, a private size-capped tmpfs, uid 65534, seccomp, rlimits and a wall clock; its only outputs are bounded stdout/stderr and new artifacts verified like office files. Example: `code.run`. Default execution: the host may execute in `auto`; approval in `propose`." Class **X** no longer lists "arbitrary shell/code"; it keeps llama-server built-in tools, MCP outside its own registry, shell, and any undeclared network or filesystem access. A class C result is untrusted data like any tool result, and a completed class C step taints the turn (ADR-207 §3.3). `code.run` enters the catalog only through ADR-209 §7.3 and never displaces a measured tool (§16 here, ADR-209 §7.4).
+
+## 25. Amendment 2026-12-10: P5 catalog places (ADR-210)
+
+- `skill.load` keeps its extra place and becomes an enum over the trimmed skill catalog when `ASSISTANT_SKILL_CATALOG=1`.
+- `skill.read_file` is a follow-up of `skill.load`.
+- `file.convert` and `doc.edit_docx` are promoted effect-A transform tools offered only with a kept source and a transform intent. They write new files, end the turn like creation tools, and come with `TRANSFORM_RULE`.
+- A step-0 router (`ASSISTANT_AGENT_ROUTER`) may add exactly one capability group that the regex heuristics missed. It never removes or reorders anything.
+- The measured policies and the cap of 8 are unchanged.

@@ -5,37 +5,26 @@ import re
 import unicodedata
 
 from apps.cli.client import ClientError
+from src.application.services import capabilities
 
 LOGGER = logging.getLogger(__name__)
 PREFIX = "/api/v1/harness"
-# Tool bounds mirror apps/harness/chat_tools.TOOLS; /chat allows 120 s for the answer plus the tool.
+# Tool bounds of apps/harness/chat_tools.TOOLS, from the capability registry: every explicit
+# /command is also a CLI subcommand (ADR-210 D1); /chat allows 120 s for the answer plus the tool.
 TOOL_SECONDS = {
-    "search": 20,
-    "fetch": 25,
-    "read": 90,
-    "kb": 60,
-    "docx": 240,
-    "xlsx": 240,
-    "edit-docx": 240,
-    "image": 960,
+    name: capabilities.BY_COMMAND[name].seconds for name in capabilities.COMMAND_ORDER
 }
 # Every tool the server runs from a chat turn, for `aevra chat --message '/<tool> ...'`.
-CHAT_TOOL_SECONDS = {
-    **TOOL_SECONDS,
-    "time": 2,
-    "calc": 2,
-    "md": 240,
-    "csv": 240,
-    "convert": 100,
-    "pdf": 300,
-    "pptx": 300,
-}
+CHAT_TOOL_SECONDS = dict(TOOL_SECONDS)
 COMMAND = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]|$)")
-NEEDS_ARGUMENT = frozenset({"search", "fetch", "kb", "docx", "xlsx", "image"})
+NEEDS_ARGUMENT = frozenset(
+    name for name, item in capabilities.BY_COMMAND.items() if item.needs_argument
+)
 # Person-facing help for subcommands whose purpose the bare /name does not tell.
 TOOL_HELP = {
-    "kb": "chạy /kb: tra tài liệu đã index, tìm ngữ nghĩa trong tệp đã tải lên (RAG), trả đoạn trích [K1]",
-    "image": "chạy /image: tạo một ảnh PNG bằng Stable Diffusion 1.5 trên máy chủ, lưu thành artifact mới",
+    name: capabilities.BY_COMMAND[name].cli_help
+    for name in capabilities.COMMAND_ORDER
+    if capabilities.BY_COMMAND[name].cli_help
 }
 ANSWER_SECONDS = 120
 SLACK_SECONDS = 15
@@ -47,7 +36,9 @@ ADMISSION_SECONDS = 120
 # AGENT_SLACK_SECONDS); the client waits for that bound plus its own slack.
 AGENT_SECONDS = 300
 AGENT_SLACK_SECONDS = 15
-CREATION_TOOLS = ("docx", "xlsx", "md", "csv", "image", "pdf", "pptx")
+CREATION_TOOLS = tuple(
+    capabilities.BY_ID[name].command for name in capabilities.CREATE_ORDER
+)
 # A ready code.run sandbox adds its bound (src/application/services/tool_registry.CODE_RUN_SECONDS).
 CODE_RUN_SECONDS = 120
 ARGUMENT_CHARS = 2048

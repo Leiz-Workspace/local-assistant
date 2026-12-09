@@ -19,7 +19,8 @@ import {
 } from "../apps/harness/static/aevra/slash.js";
 import { TOOL_NAMES } from "../apps/harness/static/aevra/tools.js";
 
-const SKILL = { installation_id: "11111111-1111-4111-8111-111111111111", workspace_id: "22222222-2222-4222-8222-222222222222", id: "deploy-notes", version: "1.2.0", sha256: "x", permissions: [] };
+// One row of GET /skills (ADR-210 §5.7).
+const SKILL = { scope: "user", name: "deploy-notes", description: "Ghi chú triển khai", tier: "owner", state: "ok", shadowed_by: null, bytes: 120, truncated: false, has_files: false, editable: true, path_hint: "~/.config/aevra/skills/deploy-notes/SKILL.md", ignored_keys: [], workspace_label: null, version: "1.2.0" };
 const names = (items) => items.map((item) => item.name);
 
 test("a draft opens the menu only while it is one slash line", () => {
@@ -52,39 +53,70 @@ test("only the preset in use is marked", () => {
   assert.match(builtinCommands().find((item) => item.name === "preset fast").description, /^Fast: /);
 });
 
-test("each installed skill becomes a command with the same selection as the + menu", () => {
+test("each usable skill becomes a /<name> command selecting {scope, name}", () => {
   const [command] = skillCommands([SKILL]);
   assert.equal(command.name, "deploy-notes");
   assert.equal(command.label, "/deploy-notes");
-  assert.equal(command.key, `skill:${SKILL.installation_id}`);
-  assert.match(command.description, /deploy-notes@1\.2\.0 · workspace 22222222$/);
-  assert.deepEqual(command.action, { type: "skill", skill: { installation_id: SKILL.installation_id, workspace_id: SKILL.workspace_id, label: "deploy-notes@1.2.0" } });
+  assert.equal(command.key, "skill:user:deploy-notes");
+  assert.equal(command.description, "Skill của bạn · Ghi chú triển khai");
+  assert.deepEqual(command.action, { type: "skill", skill: { scope: "user", name: "deploy-notes", label: "/deploy-notes" } });
   assert.deepEqual(command.action.skill, skillSelection(SKILL));
+  const workspace = skillCommands([{ ...SKILL, scope: "workspace", workspace_label: "Repo", description: "" }])[0];
+  assert.equal(workspace.key, "skill:workspace:deploy-notes");
+  assert.equal(workspace.description, "Skill workspace Repo");
+  assert.equal(skillCommands([{ ...SKILL, scope: "claude" }])[0].description, "Skill ~/.claude · Ghi chú triển khai");
 });
 
-test("malformed skill rows and non-list answers are skipped", () => {
+test("shadowed, refused and malformed skill rows and non-list answers are skipped", () => {
   const broken = [
     null,
     "deploy",
-    { ...SKILL, id: undefined },
-    { ...SKILL, id: "Deploy" },
-    { ...SKILL, id: "1deploy" },
-    { ...SKILL, id: "deploy notes" },
-    { ...SKILL, id: `a${"b".repeat(64)}` },
-    { ...SKILL, version: 1 },
-    { ...SKILL, version: "" },
-    { ...SKILL, version: "v".repeat(65) },
-    { ...SKILL, installation_id: "" },
-    { ...SKILL, workspace_id: null },
+    { ...SKILL, name: undefined },
+    { ...SKILL, name: "Deploy" },
+    { ...SKILL, name: "1deploy" },
+    { ...SKILL, name: "deploy notes" },
+    { ...SKILL, name: `a${"b".repeat(64)}` },
+    { ...SKILL, scope: "system" },
+    { ...SKILL, scope: undefined },
+    { ...SKILL, state: "shadowed", shadowed_by: "user" },
+    { ...SKILL, shadowed_by: "user" },
+    { ...SKILL, state: "invalid_frontmatter" },
+    { ...SKILL, state: "symlink" },
+    { ...SKILL, state: "unsafe_permissions" },
+    { ...SKILL, state: undefined },
+    // The pre-ADR-210 installation rows are not skills any more.
+    { installation_id: "11111111-1111-4111-8111-111111111111", workspace_id: "22222222-2222-4222-8222-222222222222", id: "deploy-notes", version: "1.2.0" },
   ];
   assert.deepEqual(skillCommands(broken), []);
   assert.equal(skillCommands([...broken, SKILL]).length, 1);
-  assert.equal(skillCommands([{ ...SKILL, id: `a${"b".repeat(63)}` }]).length, 1);
+  assert.equal(skillCommands([{ ...SKILL, name: `a${"b".repeat(63)}` }]).length, 1);
   for (const value of [null, undefined, {}, "x", 3]) assert.deepEqual(skillCommands(value), [], String(value));
 });
 
+test("/<name> works end to end from GET /skills rows", async () => {
+  // The same rows the HTTP route lists for a temporary skills folder (tests/test_skill_routes.py).
+  const rows = [
+    SKILL,
+    { ...SKILL, scope: "claude", name: "deploy-notes", state: "shadowed", shadowed_by: "user", tier: "third_party", editable: false },
+    { ...SKILL, scope: "claude", name: "viet-email", description: "Viết email", tier: "third_party", editable: false },
+  ];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify(rows), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const listed = await (await fetch("/api/v1/harness/skills")).json();
+    const items = slashItems("/viet", { skills: listed });
+    assert.deepEqual(names(items), ["viet-email"]);
+    assert.deepEqual(items[0].action.skill, { scope: "claude", name: "viet-email", label: "/viet-email" });
+    // The shadowed claude copy never appears; only the owner's skill answers /deploy-notes.
+    const deploy = slashItems("/deploy-notes", { skills: listed });
+    assert.deepEqual(deploy.map((item) => item.key), ["skill:user:deploy-notes"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("filtering puts name prefixes before other matches and keeps list order", () => {
-  const commands = [...builtinCommands(), ...skillCommands([{ ...SKILL, id: "deploy" }])];
+  const commands = [...builtinCommands(), ...skillCommands([{ ...SKILL, name: "deploy" }])];
   assert.deepEqual(names(filterCommands(commands, "")), ["file", "system", "preset fast", "preset balanced", "preset deep", "time", "deploy"]);
   assert.deepEqual(names(filterCommands(commands, "p")), ["preset fast", "preset balanced", "preset deep"]);
   assert.deepEqual(names(filterCommands(commands, "preset ")), ["preset fast", "preset balanced", "preset deep"]);
@@ -103,20 +135,20 @@ test("filtering puts name prefixes before other matches and keeps list order", (
 });
 
 test("the bare menu keeps room for skills after every built-in and tool", () => {
-  assert.ok(MAX_SLASH_ITEMS >= 22 && MAX_SLASH_ITEMS <= 24, String(MAX_SLASH_ITEMS));
+  assert.equal(MAX_SLASH_ITEMS, 5 + TOOL_NAMES.length + 4);
   const allTools = { enabled: true, tools: Object.fromEntries(TOOL_NAMES.map((name) => [name, true])) };
-  const skills = Array.from({ length: 10 }, (_, index) => ({ ...SKILL, installation_id: `id-${index}`, id: `skill-${index}` }));
+  const skills = Array.from({ length: 10 }, (_, index) => ({ ...SKILL, name: `skill-${index}` }));
   const items = slashItems("/", { tools: allTools, skills });
   assert.equal(items.length, MAX_SLASH_ITEMS);
   const fixed = items.filter((item) => !item.key.startsWith("skill:")).length;
   // Built-ins and tools always fit, and at least two skills still show on the bare list.
   assert.equal(fixed, 5 + TOOL_NAMES.length);
-  assert.ok(MAX_SLASH_ITEMS - fixed >= 2);
-  assert.equal(items.at(-1).key, `skill:id-${MAX_SLASH_ITEMS - fixed - 1}`);
+  assert.equal(MAX_SLASH_ITEMS - fixed, 4);
+  assert.equal(items.at(-1).key, `skill:user:skill-${MAX_SLASH_ITEMS - fixed - 1}`);
 });
 
 test("the menu shows at most MAX_SLASH_ITEMS commands", () => {
-  const many = Array.from({ length: 30 }, (_, index) => ({ ...SKILL, installation_id: `id-${index}`, id: `skill-${index}` }));
+  const many = Array.from({ length: 30 }, (_, index) => ({ ...SKILL, name: `skill-${index}` }));
   const items = slashItems("/", { skills: many });
   assert.equal(items.length, MAX_SLASH_ITEMS);
   assert.deepEqual(names(items).slice(0, 6), ["file", "system", "preset fast", "preset balanced", "preset deep", "time"]);

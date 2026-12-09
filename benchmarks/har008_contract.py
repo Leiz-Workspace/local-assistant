@@ -156,7 +156,7 @@ def evaluate(
     started, deadline = clock(), clock() + 480
     active, submission_uncertain, completed = None, False, False
     try:
-        existing = api.request("GET", "/api/v1/harness/skills")
+        existing = api.request("GET", "/api/v1/harness/skills/installations")
         for name, path in SKILLS.items():
             matches = [
                 row

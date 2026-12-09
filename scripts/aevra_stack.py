@@ -190,6 +190,15 @@ APP_FLAGS = {
     "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
 }
+# ADR-210 (P5) switches, each off unless exactly "1". The app stops at start on any other
+# value (apps/harness/assistant_flags.py), so every preflight checks them, with the app's code.
+P5_FLAGS = {
+    "ASSISTANT_SKILLS_CLAUDE_DIR": "skills_claude_dir_flag_invalid",
+    "ASSISTANT_SKILL_CATALOG": "skill_catalog_flag_invalid",
+    "ASSISTANT_AGENT_TRANSFORM_TOOLS": "transform_tools_flag_invalid",
+    "ASSISTANT_AGENT_ROUTER": "agent_router_flag_invalid",
+}
+P5_FLAG_VALUES = frozenset({"", "0", "1"})
 SEARXNG_PORT = 8889
 QDRANT_PORT = 6333
 DATABASE_SCHEME = "postgresql+psycopg://"
@@ -520,7 +529,7 @@ def feature_flags(common):
 
 
 def app_value_refusals(common):
-    """Refuse ASSISTANT_AGENT_LOOP or ASSISTANT_API_DOCS values the app stops at start on (always checked)."""
+    """Refuse ASSISTANT_AGENT_LOOP, ASSISTANT_API_DOCS or ADR-210 flag values the app stops at start on (always checked)."""
     refusals = []
     value = common.get(AGENT_LOOP_KEY)
     if value is not None and value not in AGENT_LOOP_MODES:
@@ -528,6 +537,10 @@ def app_value_refusals(common):
     value = common.get(API_DOCS_KEY)
     if value is not None and value not in API_DOCS_VALUES:
         refusals.append(Refusal("api_docs_flag_invalid", {"key": API_DOCS_KEY}))
+    for key, code in P5_FLAGS.items():
+        value = common.get(key)
+        if value is not None and value not in P5_FLAG_VALUES:
+            refusals.append(Refusal(code, {"key": key}))
     return refusals
 
 

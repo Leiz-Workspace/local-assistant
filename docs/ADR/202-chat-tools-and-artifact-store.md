@@ -88,6 +88,8 @@ Absent and foreign identifiers both answer `artifact_not_found` (404). Without a
 
 Runs, reviews, browser sessions and context archives stay process-local as before.
 
+> **D6 amended 2026-12-10 (ADR-210).** Chat skills are `SKILL.md` directories read from the owner's config folder (`~/.config/aevra/skills`), from a named owned workspace (`.aevra/skills`, `.claude/skills`), and, opt-in, from `~/.claude/skills`. They are trusted by filesystem ownership, carry no permissions, and grant no rights. The JSON manifest, its 120 s review, installations and `SkillStore` remain only for `/runs` and HAR-008 (legacy, frozen); chat never reads them.
+
 ### D7. More attachment formats
 
 `POST /api/v1/harness/attachments/extract` also accepts DOCX, XLSX, PPTX, Markdown and CSV (it already accepted PDF and images):

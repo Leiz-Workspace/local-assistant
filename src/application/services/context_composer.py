@@ -12,6 +12,7 @@ from src.application.services.assistant_prompt import (
     MEASURED_POLICY,
     MEMORY_HEADER,
     SKILL_HEADER,
+    THIRD_PARTY_SKILL_HEADER,
     data_block,
     evidence_tag,
     system_policy,
@@ -156,6 +157,51 @@ def evidence_block(raw: bytes) -> str:
     return "\n" + data_block(evidence_tag(text), text)
 
 
+def skill_items(skill):
+    """Return the skills of a request in policy order: one skill, a sequence, or none.
+
+    The answer of an agent turn passes the selected skill first, then the skills
+    ``skill.load`` loaded (ADR-210 §6.4); every other request passes one skill or None.
+    """
+    if skill is None:
+        return ()
+    if isinstance(skill, (tuple, list)):
+        return tuple(item for item in skill if item is not None)
+    return (skill,)
+
+
+def skill_header(skill):
+    """The header by trust tier: third-party text states its origin (ADR-210 §6.4)."""
+    tier = getattr(getattr(skill, "entry", None), "tier", None)
+    return THIRD_PARTY_SKILL_HEADER if tier == "third_party" else SKILL_HEADER
+
+
+def skill_body(skill):
+    """A SKILL.md body escaped like AEVRA.md (S5); a legacy manifest keeps its bytes."""
+    if getattr(skill, "entry", None) is None:
+        return skill.instructions
+    from src.application.services.harness_instructions import escape_instructions
+
+    # The library already escapes; escaping is idempotent, so a second pass changes nothing.
+    return escape_instructions(skill.instructions)
+
+
+def skill_block(skill):
+    """Return the system-policy text of the request's skills, in order (header + body each)."""
+    return "".join(skill_header(item) + skill_body(item) for item in skill_items(skill))
+
+
+def skill_digest(skill):
+    """The report's skill_sha256: the one skill's raw SHA-256, or one digest over several."""
+    items = skill_items(skill)
+    if not items:
+        return None
+    if len(items) == 1:
+        return items[0].raw_sha256
+    joined = "\n".join(str(item.raw_sha256) for item in items)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()
+
+
 async def compose_context(
     messages,
     *,
@@ -288,8 +334,8 @@ async def compose_context(
             + json.dumps(review_target, ensure_ascii=False)
         )
     mark("system")
-    if skill is not None:
-        policy += SKILL_HEADER + skill.instructions
+    if skill_items(skill):
+        policy += skill_block(skill)
         mark("skills")
     if history_policy is not None:
         configuration = HistoryPolicy.model_validate(history_policy)
@@ -315,7 +361,7 @@ async def compose_context(
             strategy=strategy,
             archive=archive,
             recall=recall,
-            skill_sha256=skill.raw_sha256 if skill is not None else None,
+            skill_sha256=skill_digest(skill),
             summarizer=summarizer,
             summary_debug=summary_debug,
             query=query,
@@ -396,7 +442,7 @@ async def compose_context(
         "trimmed_messages": trimmed,
         "included_evidence": included,
         "omitted_evidence": omitted,
-        "skill_sha256": skill.raw_sha256 if skill is not None else None,
+        "skill_sha256": skill_digest(skill),
         "automatic_memory": False,
         "summarization": False,
     }

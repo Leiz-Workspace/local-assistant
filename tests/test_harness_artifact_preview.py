@@ -530,12 +530,15 @@ def js_list(path, name):
 
 
 def test_vocabularies_match_the_browser_and_the_tool_runner():
-    """Rule and tool names agree across prerouter.js, tools.js, route_hints.py and chat_tools.py."""
+    """Rule and tool names agree across prerouter.js, the generated tool_capabilities.js
+    (re-exported by tools.js), route_hints.py, chat_tools.py and the capability registry."""
+    from src.application.services import capabilities
+
     assert js_list("apps/harness/static/aevra/prerouter.js", "ROUTE_RULES") == list(
         route_hints.RULES
     )
-    names = js_list("apps/harness/static/aevra/tools.js", "TOOL_NAMES")
-    assert names == list(chat_tools.TOOLS)
+    names = js_list("apps/harness/static/aevra/tool_capabilities.js", "TOOL_NAMES")
+    assert names == list(chat_tools.TOOLS) == list(capabilities.COMMAND_ORDER)
     assert set(route_hints.Tool.__args__) == set(names)
     assert set(route_hints.Rule.__args__) == set(route_hints.RULES)
 

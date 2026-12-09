@@ -157,7 +157,7 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
         updateSettings({ workspace: value });
         result.textContent = "Đã lưu.";
       });
-      return [field("Workspace mặc định", input, "Dùng cho skill, run và AEVRA.md của workspace trong chat."), result];
+      return [field("Workspace mặc định", input, "Dùng cho run, AEVRA.md và skill của workspace trong chat."), result];
     },
     data: () => {
       const file = h("input", { type: "file", accept: "application/json,.json", hidden: true, on: { change: async () => {

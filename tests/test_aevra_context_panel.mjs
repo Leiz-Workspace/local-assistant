@@ -6,7 +6,7 @@ import { FakeEl, byClass, byTag, find } from "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
 const panelModule = await import(`${AEVRA}/ui/context_panel.js`);
-const { CATEGORY_ROWS, COMPACT_BLOCKED_TEXT, barSegments, closeContextPanel, compactLine, formatTokens, pairRows, percentOfWindow, renderContextPanel, rowValues } = panelModule;
+const { CATEGORY_ROWS, COMPACT_BLOCKED_TEXT, ROUTER_ROW, barSegments, closeContextPanel, compactLine, formatTokens, pairRows, percentOfWindow, renderContextPanel, routerValues, rowValues } = panelModule;
 const { AUTO_COMPACT } = await import(`${AEVRA}/preferences.js`);
 
 const CONV = "00000000-0000-4000-8000-000000000900";
@@ -164,6 +164,27 @@ test("the tools row shows the decision step's catalog tokens outside the total",
   assert.match(rowFor(root, "tools").textContent, /2,1K/);
   // Off: the buffer row says why it is empty.
   assert.match(rowValues("autocompact_buffer", usage({ auto_compact: { value: "off", ratio: null, trigger_tokens: null } })).note, /đang tắt/);
+});
+
+test("the router row appears after Tools only when the last turn measured it (ADR-210 §10.4)", () => {
+  assert.equal(rowFor(mount().root, "router"), undefined);
+  assert.deepEqual(routerValues(null).cell, "—");
+  const { root } = mount({ router: { prompt_n: 1500, cache_n: 1400 } });
+  const ids = rows(root).map((row) => row.dataset.category);
+  assert.equal(ids[ids.indexOf("tools") + 1], ROUTER_ROW[0]);
+  const row = rowFor(root, "router");
+  assert.match(row.textContent, /Bộ định tuyến/);
+  assert.deepEqual(cells(row).slice(2), ["1,5K", "—"]);
+  assert.match(row.textContent, /không cộng vào tổng/);
+});
+
+test("Skills expands to the measured skill catalog sub-row (ADR-210 §6.4)", () => {
+  assert.equal(focusKey(mount().root, "expand-skills"), undefined);
+  const categories = usage().categories.map((row) => (row.id === "skills" ? { ...row, children: [{ id: "skill_catalog", tokens: 320 }] } : row));
+  const { root } = mount({ usage: usage({ categories }) });
+  focusKey(root, "expand-skills").click();
+  assert.match(root.textContent, /Danh mục skill/);
+  assert.match(root.textContent, /320/);
 });
 
 test("Messages, Instructions and Evidence expand to their children and collapse again", () => {

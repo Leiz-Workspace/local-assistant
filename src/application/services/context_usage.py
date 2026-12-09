@@ -396,6 +396,36 @@ def build_usage(
     }
 
 
+SKILL_CATALOG_ROW = "skill_catalog"
+
+
+def with_skill_catalog(usage, decision):
+    """Add the decision's skill catalog block as a "skill catalog" sub-row of "skills".
+
+    ADR-210 §6.4: the catalog is sent only in decision requests (as part of their host
+    block, like the tools list), so the row is ``in_request`` False and never adds to the
+    answer's total. Without a measured catalog the usage object is returned unchanged.
+    """
+    tokens = (decision or {}).get("skill_catalog_tokens")
+    if not isinstance(usage, dict) or type(tokens) is not int or tokens < 0:
+        return usage
+    categories = usage.get("categories")
+    if not isinstance(categories, list):
+        return usage
+    rows = []
+    for row in categories:
+        if isinstance(row, dict) and row.get("id") == "skills":
+            row = {
+                **row,
+                "children": [
+                    *(row.get("children") or ()),
+                    {"id": SKILL_CATALOG_ROW, "tokens": tokens, "in_request": False},
+                ],
+            }
+        rows.append(row)
+    return {**usage, "categories": rows}
+
+
 def category_tokens(usage, category):
     """Tokens of one category of a usage object, or None."""
     for row in (usage or {}).get("categories") or ():
