@@ -149,6 +149,9 @@ jobs:
         env:
           PYTHONPATH: .github/ci
           HOSTED_TEST_MODE: main
+          # CI runners have no pinned code venv (ADR-209 §5.6); the real-venv tests skip here
+          # and stay mandatory on the Home Server.
+          AEVRA_CODE_VENV_OPTIONAL: "1"
           # pytest-xdist needs every worker to collect the same parametrized ids; some ids come
           # from set iteration, so the hash seed is fixed.
           PYTHONHASHSEED: "0"
@@ -203,6 +206,9 @@ jobs:
         env:
           PYTHONPATH: .github/ci
           HOSTED_TEST_MODE: quarantine
+          # CI runners have no pinned code venv (ADR-209 §5.6); the real-venv tests skip here
+          # and stay mandatory on the Home Server.
+          AEVRA_CODE_VENV_OPTIONAL: "1"
         run: |
           # Pinned-Ruff tests look for the binary under ~/.cache/uv, as on the Home Server.
           export UV_CACHE_DIR="$HOME/.cache/uv"
