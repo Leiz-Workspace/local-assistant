@@ -99,7 +99,7 @@ export function requestFor(path, { record = null, threshold, system, maxBytes })
  * The /chat/stream (or /context/usage) body for one request. A history policy is sent only on the legacy
  * path; the server refuses it together with a summary (compact_policy_conflict).
  */
-export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false }) {
+export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [] }) {
   const body = { messages: request.messages, preset, context_strategy: strategy };
   if (request.compact) body.compact = request.compact;
   else if (history) body.history_policy = { mode: history };
@@ -110,7 +110,36 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (isUuid(conversationId)) body.conversation_id = conversationId;
   if (isUuid(turnId)) body.turn_id = turnId;
   if (workspace) body.workspace_id = workspace;
+  if (ragFileIds?.length) body.rag_file_ids = ragFileIds;
   return body;
+}
+
+// RAG scope of a turn (ADR-209 §10.3): at most this many kept file ids, as the server accepts.
+export const MAX_RAG_FILES = 16;
+const KEPT_FILE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The kept file ids this turn may search: this turn's attachments whose extraction was cut, then
+ * attachments of earlier user turns on the path whose last known index state is "active", newest
+ * first, so the cap keeps the most recent files. The server drops ids that are not active yet.
+ * Empty means the request carries no rag_file_ids and is unchanged.
+ */
+export function ragFileIds(path, attachments = [], stateOf = () => null) {
+  const ids = [];
+  const add = (value) => {
+    const id = typeof value === "string" ? value.toLowerCase() : "";
+    if (KEPT_FILE.test(id) && !ids.includes(id) && ids.length < MAX_RAG_FILES) ids.push(id);
+  };
+  for (const file of attachments || []) {
+    if (file?.truncated) add(file.fileId);
+  }
+  const earlier = (path || []).filter((message) => message?.role === "user").slice(0, -1).reverse();
+  for (const message of earlier) {
+    for (const file of [...(message.attachments || [])].reverse()) {
+      if (stateOf(file?.fileId) === "active") add(file.fileId);
+    }
+  }
+  return ids;
 }
 
 /** The latest answer on a path that carries a context frame. */

@@ -1,9 +1,10 @@
-"""Class A creation tools for chat turns: /docx, /xlsx, /md, /csv and /convert (ADR-202 D9).
+"""Class A creation tools for chat turns: /docx, /xlsx, /md, /csv, /pdf, /pptx and /convert.
 
-/docx, /xlsx, /md and /csv ask CORE for one typed JSON plan (preset fast, thinking off,
+/docx, /xlsx, /md, /csv and /pptx (ADR-202 D9, ADR-209 §8) ask CORE for one typed JSON plan (preset fast, thinking off,
 temperature 0, ``response_format`` at the ``harness_structured`` seal site), validate it
 without repair, render it in the networkless creation sandbox, verify the output again on the
-host and store it as a new artifact. /convert turns a kept file or artifact into a new artifact
+host and store it as a new artifact. /pdf writes a Word plan, renders it and converts the
+document to PDF with LibreOffice; only the PDF is kept. /convert turns a kept file or artifact into a new artifact
 with LibreOffice and an allowlisted filter pair. Nothing is overwritten. Audit logs carry codes,
 kinds and sizes only, never the request, the plan or the content.
 """
@@ -26,12 +27,14 @@ from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.office_plan_contract import (
     FORMULA_FUNCTIONS,
     OfficePlanError,
+    SLIDE_LAYOUTS,
     content_texts,
     convert_pair,
     decode_plan,
     file_name,
     formula_texts,
     map_content,
+    plan_images,
     response_schema,
     validate_plan,
 )
@@ -52,9 +55,11 @@ PLAN_SECONDS = 150
 VERIFY_SECONDS = 20
 IMAGE_SUFFIXES = ("png", "jpg", "jpeg", "webp")
 IMAGE_LIST_LIMIT = 10
-SHARED_VERIFIED = ("docx", "xlsx", "pdf", "csv", "md", "txt")
+SHARED_VERIFIED = ("docx", "xlsx", "pdf", "pptx", "csv", "md", "txt")
 TOOL_NAMES = {
     "docx": "doc.create_docx",
+    "pdf": "doc.create_pdf",
+    "pptx": "deck.create_pptx",
     "xlsx": "sheet.create_xlsx",
     "md": "file.create_text",
     "csv": "file.create_text",
@@ -119,6 +124,17 @@ INSTRUCTIONS = {
         "as its categories column and the y values as its data column, both on the data "
         "sheet. A chart is always an entry in the sheet's charts list, never a sheet of range "
         "formulas or labels describing one. "
+    ),
+    "pptx": (
+        "Host task: write the plan of a PowerPoint slide deck (.pptx) for the user request "
+        "below. Each slide has a layout and a short title: title (subtitle), bullets (1-8 "
+        "short points), two_column (left and right lists of at most 8 points), table (at "
+        "most 10 rows of at most 8 short text cells, the first row the column names) or "
+        "image. Optional notes hold the speaker notes. Use 1-30 slides, usually a title "
+        "slide first; one idea per point, no paragraphs on a slide. Slide text is plain "
+        "text, not Markdown. Facts and figures come only from the request and the attached "
+        "evidence; never invent them. Mỗi slide một ý chính, gạch đầu dòng ngắn gọn, chỉ "
+        "dùng dữ kiện có trong yêu cầu và nguồn đính kèm. "
     ),
     "csv": (
         "Host task: write the plan of a CSV file for the user request below: a header (column "
@@ -217,15 +233,18 @@ def image_listing(store, owner):
 def planner_messages(call, kind, images):
     """Build the planning turn: earlier turns as history, then the host task and the request."""
     task = INSTRUCTIONS[kind] + COMMON
-    if kind == "docx":
+    if kind in ("docx", "pptx"):
+        field = "image block artifact_id" if kind == "docx" else "image slide image"
         if images:
             task += (
-                "\nImages you may place (image block artifact_id must be one of these ids; "
+                f"\nImages you may place ({field} must be one of these ids; "
                 "names are user data):\n"
                 + "\n".join(f"- {row['id']} {row['name']}" for row in images)
             )
         else:
-            task += "\nNo stored images are available: do not use image blocks."
+            task += "\nNo stored images are available: do not use image " + (
+                "blocks." if kind == "docx" else "slides."
+            )
     task += "\n\nUser request:\n" + request_text(call)
     history = [
         dict(role=message["role"], content=message["content"])
@@ -694,7 +713,36 @@ def describe_plan(
     loop's compaction limit.
     """
     lines = []
-    if kind in ("docx", "md"):
+    if kind == "pptx":
+        slides = plan["slides"]
+        count = {
+            name: sum(slide["layout"] == name for slide in slides)
+            for name in SLIDE_LAYOUTS
+        }
+        lines.append(
+            f"Nội dung: {len(slides)} slide ({count['title']} slide tiêu đề, "
+            f"{count['bullets']} slide gạch đầu dòng, {count['two_column']} slide hai cột, "
+            f"{count['table']} slide bảng, {count['image']} slide ảnh)."
+        )
+        lines.append("Tiêu đề các slide:")
+        lines.extend(
+            budgeted(
+                (
+                    f"- {index}. {slide['title']}"
+                    for index, slide in enumerate(slides[:SUMMARY_HEADINGS], 1)
+                ),
+                [0, False],
+                HEADING_BYTES,
+                HEADING_CUT,
+            )
+        )
+        stats = dict(
+            slides=len(slides),
+            tables=count["table"],
+            images=count["image"],
+            notes=sum(bool(slide["notes"]) for slide in slides),
+        )
+    elif kind in ("docx", "md", "pdf"):
         blocks = plan["blocks"]
         count = {
             name: sum(block["type"] == name for block in blocks)
@@ -798,40 +846,73 @@ def artifact_lines(row):
     ]
 
 
-async def create_document(tools, owner, call, run_id):
-    """Run one /docx, /xlsx, /md or /csv turn end to end and return text, result and artifacts."""
-    kind = call.name
+async def planned_file(tools, owner, call, kind):
+    """Plan, source-check and render one file of ``kind``; return (content, plan, unsourced)."""
     store = getattr(tools.app.state, "artifact_store", None)
-    if store is None or not office_create.ready(kind):
-        raise CreationFailure("create_unavailable")
     # Offer stored images only when the request asks for a picture: otherwise the planner may
     # decorate an unrelated document (a leave request) with the owner's latest image.
     images = (
         image_listing(store, owner)
-        if kind == "docx" and mentions_image(request_text(call))
+        if kind in ("docx", "pptx") and mentions_image(request_text(call))
         else []
     )
     decoded, plan = await write_plan(tools, owner, call, kind, images)
     decoded, plan, unsourced = check_sources(call, kind, decoded, plan, images)
     blobs = []
-    if kind == "docx":
+    if kind in ("docx", "pptx"):
         allowed = {
             row["id"]: ("artifacts" if row["kind"] == "artifact" else "files", row)
             for row in images
         }
-        for identifier in dict.fromkeys(
-            block["artifact_id"] for block in plan["blocks"] if block["type"] == "image"
-        ):
+        for identifier in dict.fromkeys(plan_images(kind, plan)):
             data = await file_io(read_image, store, owner, identifier, allowed)
             blobs.append((identifier, data))
     try:
-        content, checks = await tools.office.create(kind, decoded, blobs)
+        content, _ = await tools.office.create(kind, decoded, blobs)
     except OfficeWorkerError as error:
         raise CreationFailure(error.code, error.status) from None
+    return content, plan, unsourced
+
+
+async def create_document(tools, owner, call, run_id):
+    """Run one /docx, /xlsx, /md, /csv or /pptx turn end to end; return text, result, artifacts."""
+    kind = call.name
+    store = getattr(tools.app.state, "artifact_store", None)
+    if store is None or not office_create.ready(kind):
+        raise CreationFailure(
+            "pptx_unavailable" if kind == "pptx" else "create_unavailable"
+        )
+    content, plan, unsourced = await planned_file(tools, owner, call, kind)
     row = await finish_output(
         tools, owner, call, run_id, content, file_name(plan["title"], kind), kind
     )
     return creation_text(kind, row, plan, unsourced)
+
+
+async def create_pdf(tools, owner, call, run_id):
+    """Run one /pdf turn: a Word plan rendered as DOCX, converted to PDF; only the PDF is kept."""
+    store = getattr(tools.app.state, "artifact_store", None)
+    if (
+        store is None
+        or not office_create.ready("docx")
+        or not office_create.ready("convert")
+    ):
+        raise CreationFailure("create_unavailable")
+    document, plan, unsourced = await planned_file(tools, owner, call, "docx")
+    with tempfile.TemporaryFile() as source:
+        await file_io(source.write, document)
+        source.seek(0)
+        try:
+            content, checks = await tools.office.convert(source, "docx", "pdf")
+        except OfficeWorkerError as error:
+            raise CreationFailure(error.code, error.status) from None
+    row = await finish_output(
+        tools, owner, call, run_id, content, file_name(plan["title"], "pdf"), "pdf"
+    )
+    text, result, rows = creation_text("pdf", row, plan, unsourced)
+    if "pages" in checks:
+        result["pages"] = checks["pages"]
+    return text, result, rows
 
 
 # Appended right after a person name that no source of the turn gives.
@@ -864,7 +945,7 @@ def check_sources(call, kind, decoded, plan, images):
     Returns the decoded plan, the checked plan and ``(names, marked names)``.
     """
     sources = getattr(call, "sources", None)
-    if sources is None or kind not in ("docx", "md", "xlsx", "csv"):
+    if sources is None or kind not in ("docx", "md", "xlsx", "csv", "pptx"):
         return decoded, plan, ((), ())
     evidence = [
         item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)

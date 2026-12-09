@@ -1,0 +1,11 @@
+/* RAG index badges and the "Tệp và RAG" panel (ADR-209 §10.2); styles are added by agent C. */
+.rag-badge.chip-badge-ok { color: var(--ok); border-color: var(--ok); }
+.rag-badge.chip-badge-error { color: var(--danger); border-color: var(--danger-line); }
+.rag-badge.chip-badge-pending { color: var(--accent); border-color: var(--line); }
+.rag-badge.chip-badge-info { color: var(--muted); }
+.rag-index { font-size: 12px; padding: 0 4px; }
+.rag-summary { margin: 0; }
+.rag-files { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.rag-file { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.rag-file:last-child { border-bottom: 0; }
+.rag-file-name { flex: 1 1 12rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -231,7 +231,10 @@ def test_catalog_schema_copies_cannot_mutate_host_schema():
 def test_no_schema_lets_the_model_supply_owner_root_namespace_or_workspace():
     forbidden = {"owner", "owner_id", "root", "namespace", "workspace", "path"}
     for name, schema in ARGS_SCHEMAS.items():
-        assert not forbidden & set(schema["properties"]), name
+        # workspace.read takes a path relative to the selected workspace, which the
+        # workspace service resolves and confines (ADR-209 §11); never a host path.
+        allowed = {"path"} if name == "workspace.read" else set()
+        assert not (forbidden - allowed) & set(schema["properties"]), name
         assert schema["additionalProperties"] is False
 
 
@@ -751,3 +754,131 @@ def test_thought_schema_writes_the_thought_first_and_is_off_by_default():
     assert ACTION_POLICY in content[-1]["content"]
     content, schema, _ = build_action_request(messages, catalog=catalog, thought=True)
     assert THOUGHT_RULE in content[-1]["content"] and schema == with_thought
+
+
+# --- ADR-209: code.run grammar, rule and decision budget ---------------------------------------
+
+CODE_CATALOG = [
+    {"name": "calc", "effect": "R", "description": "c", "args": ARGS_SCHEMAS["calc"]},
+    {
+        "name": "web.fetch",
+        "effect": "R",
+        "description": "f",
+        "args": ARGS_SCHEMAS["web.fetch"],
+    },
+    {
+        "name": "code.run",
+        "effect": "C",
+        "description": "r",
+        "args": ARGS_SCHEMAS["code.run"],
+    },
+]
+
+
+def test_code_run_schema_variant():
+    schema = build_action_schema(CODE_CATALOG)
+    ident = str(uuid4())
+    assert conforms(schema, call("code.run", {"code": "print(1)"}))
+    # Without code inputs the closed object has no files property (ADR-209 §7.1).
+    assert not conforms(
+        schema, call("code.run", {"code": "print(1)", "files": [ident]})
+    )
+    assert not conforms(schema, call("code.run", {}))
+    assert not conforms(schema, call("code.run", {"code": ""}))
+    assert not conforms(schema, call("code.run", {"code": "x", "path": "/etc"}))
+    assert not conforms(schema, call("code.run", {"code": "x", "files": ["bad"]}))
+    # One character past the host bound, so a closed string is refused, not cut.
+    assert conforms(schema, call("code.run", {"code": "x" * 12001}))
+    assert not conforms(schema, call("code.run", {"code": "x" * 12002}))
+    parsed = parse_action(call("code.run", {"code": "print(1)"}))
+    assert parsed.tool == "code.run"
+
+
+def test_code_run_files_admit_only_the_turn_input_ids():
+    from src.application.services.tool_registry import code_run_args_schema
+
+    ident = str(uuid4())
+    catalog = [
+        {**CODE_CATALOG[2], "args": code_run_args_schema([ident, "inline-1"])},
+    ]
+    schema = build_action_schema(catalog)
+    for files in ([ident], ["inline-1"], [ident, "inline-1"]):
+        assert conforms(schema, call("code.run", {"code": "x", "files": files}))
+    for files in ([str(uuid4())], ["inline-2"], [1], "inline-1"):
+        assert not conforms(schema, call("code.run", {"code": "x", "files": files}))
+    assert code_run_args_schema() == ARGS_SCHEMAS["code.run"]
+    assert code_run_args_schema(["", 3]) == ARGS_SCHEMAS["code.run"]
+
+
+def test_code_run_rule_is_pinned_and_policies_unchanged():
+    import hashlib
+
+    from apps.harness.inference import (
+        ACTION_POLICY,
+        CODE_RUN_RULE,
+        CREATE_ACTION_POLICY,
+    )
+
+    digest = lambda text: hashlib.sha256(text.encode()).hexdigest()  # noqa: E731
+    assert digest(CODE_RUN_RULE) == (
+        "3d631eca0e3a760b92bba1868534dd6a65b62a3303e51dad23eec6a9ab189aaa"
+    )
+    # origin/production 1a57960 bytes (ADR-206: the measured policies stay identical).
+    assert digest(ACTION_POLICY) == (
+        "6ed521fd76e523fbe6527be97b29a4b0c3ae057eb1b22a216d96f9f7814424dc"
+    )
+    assert digest(CREATE_ACTION_POLICY) == (
+        "60632f51b523f9b242d327801179ac73bc46a0951801794ed0d65e89d7eeac72"
+    )
+
+
+def test_code_run_rule_placement():
+    from apps.harness.inference import (
+        CODE_RUN_RULE,
+        COMPUTE_FIRST_RULE,
+        COMPUTE_RULE,
+        build_action_request,
+    )
+
+    messages = [{"role": "user", "content": "Tính độ lệch chuẩn của 12, 15, 18, 20"}]
+
+    def last(catalog, history=(), message=messages):
+        content, _, _ = build_action_request(
+            message, catalog=catalog, action_history=list(history)
+        )
+        return content[-1]["content"]
+
+    shown = last(CODE_CATALOG)
+    assert CODE_RUN_RULE in shown
+    assert COMPUTE_RULE not in shown and COMPUTE_FIRST_RULE not in shown
+    assert shown.count("[Host: code]") == 1
+    # Without code.run the measured calc rule is shown as before.
+    without = last(CODE_CATALOG[:2])
+    assert CODE_RUN_RULE not in without and COMPUTE_FIRST_RULE in without
+    # A failed run shows the rule again; a clean run ends it.
+    failed = {"tool": "code.run", "state": "completed", "code_failed": True, "args": {}}
+    assert CODE_RUN_RULE in last(CODE_CATALOG, [failed])
+    clean = {"tool": "code.run", "state": "completed", "args": {}}
+    assert CODE_RUN_RULE not in last(CODE_CATALOG, [clean])
+    # An unread page the user named comes before computing over the first one.
+    named = [
+        {
+            "role": "user",
+            "content": "Đọc https://example.com/a và https://example.com/b rồi tính trung vị",
+        }
+    ]
+    fetched = {
+        "tool": "web.fetch",
+        "state": "completed",
+        "args": {"url": "https://example.com/a"},
+    }
+    after = last(CODE_CATALOG, [fetched], message=named)
+    assert CODE_RUN_RULE not in after and "https://example.com/b" in after
+
+
+def test_decision_tokens_with_code_run():
+    from apps.harness.inference import DECISION_TOKENS, decision_tokens
+
+    assert decision_tokens(CODE_CATALOG) is None
+    assert decision_tokens(CODE_CATALOG[:2]) == DECISION_TOKENS == 512
+    assert decision_tokens([]) == 512

@@ -151,6 +151,8 @@ class MemoryJobs:
         self._feeds: dict = {}
         self._loop = None
         self._worker = None
+        # True from _pick until the picked job ends, so IndexJobs also yield to a job in flight.
+        self._busy = False
         self._wake = None
 
     # --- scheduling ------------------------------------------------------------------------
@@ -263,6 +265,23 @@ class MemoryJobs:
         state.explicit, state.state = True, "queued"
         self._wake.set()
 
+    def pending(self) -> bool:
+        """True while an extraction is queued or running, or a summary is due or running.
+
+        IndexJobs yield to it.
+        """
+        if self.closed:
+            return False
+        if self._busy or any(self._jobs.values()):
+            return True
+        if self._loop is None:
+            return False
+        now = self._loop.time()
+        return any(
+            state.due is not None and state.due <= now
+            for state in self._summaries.values()
+        )
+
     def summary_state(self, owner) -> str:
         state = self._summaries.get(owner)
         return state.state if state is not None else "idle"
@@ -300,6 +319,7 @@ class MemoryJobs:
                 except TimeoutError:
                     pass
                 continue
+            self._busy = True
             try:
                 if kind == "extract":
                     await self._extract_job(owner, job)
@@ -310,6 +330,8 @@ class MemoryJobs:
             except Exception:
                 # Never let one job end the worker.
                 LOGGER.exception("memory_job_failed owner_id=%s kind=%s", owner, kind)
+            finally:
+                self._busy = False
 
     async def _background(self, call):
         """Run ``call()`` in the background of the CORE slot under the call bound."""

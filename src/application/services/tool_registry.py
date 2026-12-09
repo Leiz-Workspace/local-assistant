@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
 from apps.harness import chat_tools
+from src.application.services.code_intent import CodeInput
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services.mcp_registry import McpRegistry
@@ -120,6 +121,28 @@ MAX_ITEMS = 8
 # the user selected an installed skill, memory.remember when the user's own message asks to
 # remember something. They never displace a measured tool.
 EXTRA_ITEMS = ("memory.remember", "skill.load")
+# Entries placed only on turns that promote them (ADR-209 §7.4): file.search with a RAG scope,
+# code.run when the user's message needs a program run, the workspace reads when the request
+# names an owned workspace. A promoted entry the cap would cut takes a place beyond it; an
+# entry not promoted on this turn is never listed (file.search keeps its measured place).
+PROMOTED_ITEMS = (
+    "file.search",
+    "code.run",
+    "workspace.inventory",
+    "workspace.search",
+    "workspace.read",
+)
+WORKSPACE_TOOLS = ("workspace.inventory", "workspace.search", "workspace.read")
+# Added to the loop timeout when code.run is offered: the 30 s run, input reads, output
+# verification and storage.
+CODE_RUN_SECONDS = 120
+# The longest program code.run accepts, in UTF-16 units (code_sandbox.CodePolicy.code_chars).
+CODE_CHARS = 12000
+CODE_DESCRIPTION = (
+    "Chạy một chương trình Python ngắn trong sandbox không mạng để tính toán, xử lý dữ liệu, "
+    "vẽ biểu đồ hoặc tạo tệp. Run a short offline Python program for computation, data "
+    "processing, charts or files."
+)
 MAX_CREATE_ITEMS = 5
 # Owner opt-in for model-selected creation tools (ADR-203 §13); both default off. The image
 # tool needs both flags, on top of the image backend's readiness.
@@ -133,6 +156,8 @@ CREATE_TOOLS = {
     "file.create_md": "md",
     "file.create_csv": "csv",
     "image.generate": "image",
+    "doc.create_pdf": "pdf",
+    "deck.create_pptx": "pptx",
 }
 REQUEST_CHARS = 4000
 PROMPT_CHARS = 1000
@@ -157,6 +182,14 @@ CREATE_DESCRIPTIONS = {
         "Vẽ, tạo một ảnh PNG mới từ mô tả bằng mô hình ảnh chạy cục bộ. "
         "Generate a new PNG image from a text description."
     ),
+    "doc.create_pdf": (
+        "Tạo một tệp PDF mới theo yêu cầu: báo cáo, tài liệu, thư. "
+        "Create a new PDF document from the user's request."
+    ),
+    "deck.create_pptx": (
+        "Tạo một bài trình chiếu PowerPoint (.pptx) mới gồm các slide. "
+        "Create a new PowerPoint (.pptx) slide deck from the user's request."
+    ),
 }
 # Distinct, bilingual descriptions: the model chooses between these by description only.
 FILE_DESCRIPTIONS = {
@@ -179,6 +212,21 @@ FILE_DESCRIPTIONS = {
     "knowledge.search": (
         "Tìm theo nghĩa trong tài liệu riêng đã index của chủ sở hữu (RAG). "
         "Semantic search over the owner's indexed documents."
+    ),
+}
+# Workspace tools beyond the cap (ADR-209 §11); bilingual like the file tools.
+WORKSPACE_DESCRIPTIONS = {
+    "workspace.inventory": (
+        "Liệt kê tệp trong workspace đã chọn (thư mục tương đối). "
+        "List files of the selected workspace."
+    ),
+    "workspace.search": (
+        "Tìm chính xác một chuỗi trong mã nguồn của workspace đã chọn. "
+        "Find exact text in the selected workspace."
+    ),
+    "workspace.read": (
+        "Đọc một khoảng dòng của một tệp trong workspace đã chọn. "
+        "Read lines of one file in the selected workspace."
     ),
 }
 _SEARCH_ARGS = _object_args(
@@ -244,12 +292,56 @@ ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
         if name != "image.generate"
     },
     "image.generate": _object_args({"prompt": _text(PROMPT_CHARS)}, ("prompt",)),
+    # The form of a turn without data inputs: no "files" property at all, so the closed
+    # object cannot carry an invented file id (code_run_args_schema adds it per turn).
+    "code.run": _object_args({"code": _text(CODE_CHARS)}, ("code",)),
+    # workspace_tool_contracts: relative directory and path (the service resolves them inside
+    # the selected workspace), an exact literal query of at most 256 characters.
+    "workspace.inventory": _object_args(
+        {"directory": {"type": "string", "maxLength": 4097}}
+    ),
+    "workspace.search": _object_args(
+        {"query": _text(256), "directory": {"type": "string", "maxLength": 4097}},
+        ("query",),
+    ),
+    "workspace.read": _object_args(
+        {
+            "path": _text(4096),
+            "start_line": {"type": "integer", "minimum": 1},
+            "end_line": {"type": "integer", "minimum": 1},
+        },
+        ("path",),
+    ),
 }
 
 
 def args_schema(name):
     """Return a private copy of the host-owned argument schema for one built-in tool."""
     return copy.deepcopy(ARGS_SCHEMAS.get(name, OPEN_ARGS))
+
+
+def code_run_args_schema(input_ids=()):
+    """Return the code.run argument schema for this turn's code inputs (ADR-209 §7.1).
+
+    Without inputs the schema has no ``files`` property. With inputs, ``files`` admits only
+    their ids (``enum``). The host takes at most four distinct inputs; a fifth item is
+    admitted so a longer list is refused rather than cut.
+    """
+    ids = list(dict.fromkeys(item for item in input_ids if type(item) is str and item))
+    if not ids:
+        return args_schema("code.run")
+    return _object_args(
+        {
+            "code": _text(CODE_CHARS),
+            "files": {
+                "type": "array",
+                "items": {"enum": ids},
+                "minItems": 1,
+                "maxItems": 5,
+            },
+        },
+        ("code",),
+    )
 
 
 def skill_args_schema(identifier):
@@ -449,6 +541,8 @@ class ToolResult:
     artifacts: tuple = ()
     # The published memory event of a memory.remember step (ADR-207 §6.3), host-side only.
     memory_change: dict | None = field(default=None, compare=False)
+    # The bounded code.run record for the owner's client (ADR-209 §7.6); never in a prompt.
+    display: dict | None = field(default=None, compare=False)
 
 
 class MemoryToolError(RuntimeError):
@@ -471,6 +565,10 @@ class ToolSpec:
     # Host-side effect class (ADR-207 §7.3), e.g. "M" for memory.remember; never part of
     # catalog(), so the measured catalog bytes keep ``effect``.
     host_effect: str | None = field(default=None, compare=False)
+    # code.run only: this turn's code inputs (code_intent.CodeInput). catalog() lists their
+    # id, name and size only when there are some; the decision request shows them in one
+    # host line (inference.code_inputs_line).
+    inputs: tuple = field(default=(), compare=False)
 
 
 class ToolRegistry:
@@ -499,8 +597,27 @@ class ToolRegistry:
         calc_expression=None,
         memory_turn=None,
         memory_events=None,
+        code_runner=None,
+        code_requested=False,
+        code_inputs=(),
+        rag_scope=(),
+        workspace_tools=None,
     ):
         self.tools, self.owner, self.retrieval = tools, owner, retrieval
+        self.store = store
+        # code.run (ADR-209 §7): offered only when the user's own message needs a program
+        # run (code_intent) and the sandbox runner reported ready.
+        self.code_runner = code_runner
+        self.code_requested = code_requested is True
+        # The turn's data inputs a program may read (code_intent.code_inputs, built by the
+        # host from this turn's attachments); "files" admits only their ids.
+        self.code_inputs = tuple(
+            item for item in code_inputs or () if isinstance(item, CodeInput)
+        )
+        # Validated owner file ids of this turn's RAG scope (routes.rag_scope) and the
+        # owner-scoped workspace run (routes.workspace_tools_for); both inert by default.
+        self.rag_scope = tuple(rag_scope or ())
+        self.workspace_tools = workspace_tools
         # The turn's memory correlation (memory_policy.MemoryTurn) and the event publisher
         # (MemoryJobs.publish) for memory.remember (ADR-207 §7.3).
         self.memory_turn = memory_turn
@@ -605,8 +722,16 @@ class ToolRegistry:
             # the clock (ADR-206).
             clock = specs.pop("time.now")
             names = list(specs)
+            # Before the first per-turn extra or promoted entry placed on this turn; without
+            # promoted entries this is the measured rule (ADR-209 §7.4).
+            promoted = self._promoted_names()
             at = next(
-                (i for i, name in enumerate(names) if name in EXTRA_ITEMS), len(names)
+                (
+                    i
+                    for i, name in enumerate(names)
+                    if name in EXTRA_ITEMS or name in promoted
+                ),
+                len(names),
             )
             names.insert(at, "time.now")
             specs = {
@@ -630,14 +755,25 @@ class ToolRegistry:
             added += 1
         return specs
 
+    def _promoted_names(self):
+        """Return the PROMOTED_ITEMS this turn places (ADR-209 §7.4)."""
+        promoted = set()
+        if self.code_requested and getattr(self.code_runner, "ready", False) is True:
+            promoted.add("code.run")
+        if self.rag_scope and self.retrieval is not None:
+            promoted.add("file.search")
+        if self.workspace_tools is not None:
+            promoted.update(WORKSPACE_TOOLS)
+        return promoted
+
     def _extra_names(self):
-        """Return the EXTRA_ITEMS this turn may place beyond the read cap."""
+        """Return the EXTRA_ITEMS and PROMOTED_ITEMS this turn may place beyond the read cap."""
         extras = set()
         if self.memory_requested and self.memory is not None:
             extras.add("memory.remember")
         if self.skill_registry is not None and self.installed_skill is not None:
             extras.add("skill.load")
-        return extras
+        return extras | self._promoted_names()
 
     def _build_reads(self):
         """Build the MCP and built-in catalog under ``max_items`` exactly as measured.
@@ -662,6 +798,8 @@ class ToolRegistry:
             "file.search",
             "memory.remember",
             "skill.load",
+            "code.run",
+            *WORKSPACE_TOOLS,
         )
         specs = {}
         extras = self._extra_names()
@@ -688,6 +826,21 @@ class ToolRegistry:
                     execute_mcp,
                     self._mcp_schema(binding),
                 )
+                continue
+            if name in PROMOTED_ITEMS and name != "file.search":
+                # Listed only when promoted on this turn, always beyond the cap, so it never
+                # takes a measured tool's place.
+                if name not in extras:
+                    continue
+                spec = (
+                    self._code_spec()
+                    if name == "code.run"
+                    else self._workspace_spec(name)
+                )
+                if spec is None:
+                    continue
+                beyond.add(name)
+                specs[name] = spec
                 continue
             if name in {"file.outline", "file.read_range", "file.grep"}:
                 if self.file_tools is None:
@@ -787,6 +940,9 @@ class ToolRegistry:
                                     file_ids = [UUID(value) for value in file_ids]
                                 except (ValueError, TypeError, AttributeError):
                                     raise ValueError("invalid_tool_args") from None
+                            elif self.rag_scope:
+                                # The turn's validated RAG scope (ADR-209 §10.3).
+                                file_ids = list(self.rag_scope)
                             top_k = args.get("top_k", 5)
                             if type(top_k) is not int or not 1 <= top_k <= 10:
                                 raise ValueError("invalid_tool_args")
@@ -871,6 +1027,8 @@ class ToolRegistry:
                             file_ids = [UUID(value) for value in file_ids]
                         except (ValueError, TypeError, AttributeError):
                             raise ValueError("invalid_tool_args") from None
+                    elif self.rag_scope:
+                        file_ids = list(self.rag_scope)
                     top_k = args.get("top_k", 5)
                     if type(top_k) is not int or not 1 <= top_k <= 10:
                         raise ValueError("invalid_tool_args")
@@ -1063,6 +1221,73 @@ class ToolRegistry:
             )
 
         return execute_create
+
+    def _office(self):
+        """Return the chat tools' office worker (office output verification), if any."""
+        return getattr(self.tools, "office", None)
+
+    def _code_spec(self):
+        """Build the code.run entry (effect C, ADR-209 §7.1), or None without a ready runner."""
+        if getattr(self.code_runner, "ready", False) is not True or self.store is None:
+            return None
+
+        async def execute_code(args):
+            from apps.harness.code_tool import run_code_tool
+
+            return await run_code_tool(
+                self.code_runner,
+                self.store,
+                self.owner,
+                self.run_id,
+                args,
+                office=self._office(),
+                inputs=self.code_inputs,
+            )
+
+        return ToolSpec(
+            "code.run",
+            "C",
+            CODE_DESCRIPTION,
+            execute_code,
+            code_run_args_schema(item.id for item in self.code_inputs),
+            inputs=self.code_inputs,
+        )
+
+    def _workspace_spec(self, name):
+        """Build one workspace.* entry over the turn's WorkspaceToolRun (ADR-209 §11).
+
+        The run is bound to the owner and the request's workspace by the host; the model
+        names only the tool and its relative arguments, never a workspace id.
+        """
+        run = self.workspace_tools
+        if run is None or name not in WORKSPACE_DESCRIPTIONS:
+            return None
+
+        async def execute_workspace(args, _name=name):
+            from src.application.services.mcp_adapter import canonical
+            from src.application.services.workspace_policy import WorkspaceAccessError
+
+            if not isinstance(args, dict):
+                raise ValueError("invalid_tool_args")
+            try:
+                body = await run.execute(canonical({"name": _name, "arguments": args}))
+            except WorkspaceAccessError as error:
+                failure = RuntimeError(error.code)
+                failure.code = error.code
+                raise failure from None
+            return ToolResult(text=bytes(body).decode("utf-8", "replace"))
+
+        return ToolSpec(
+            name,
+            "R",
+            WORKSPACE_DESCRIPTIONS[name],
+            execute_workspace,
+            args_schema(name),
+        )
+
+    def code_seconds(self):
+        """Return the code.run allowance for the loop timeout when it is offered, or 0."""
+        return CODE_RUN_SECONDS if "code.run" in self._specs else 0
 
     def creation_seconds(self):
         """Return the longest bound of the creation tools in this catalog, or 0."""
@@ -1284,16 +1509,26 @@ class ToolRegistry:
         return ToolResult(MEMORY_SAVED_TEXT, memory_change=event)
 
     def catalog(self):
-        """Return host-owned entries; ``args`` is the decoding schema for that tool's arguments."""
-        return tuple(
-            {
+        """Return host-owned entries; ``args`` is the decoding schema for that tool's arguments.
+
+        A code.run entry with this turn's code inputs also has ``inputs``: their id, /work/in
+        name and size, never their content. Every other entry keeps the measured keys.
+        """
+        entries = []
+        for s in self._specs.values():
+            entry = {
                 "name": s.name,
                 "effect": s.effect,
                 "description": s.description,
                 "args": copy.deepcopy(s.args_schema),
             }
-            for s in self._specs.values()
-        )
+            if s.inputs:
+                entry["inputs"] = [
+                    {"id": item.id, "name": item.name, "size": item.size}
+                    for item in s.inputs
+                ]
+            entries.append(entry)
+        return tuple(entries)
 
     def get(self, name):
         return self._specs.get(name)

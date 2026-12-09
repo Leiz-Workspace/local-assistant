@@ -55,6 +55,8 @@ Tool = Literal[
     "convert",
     "edit-docx",
     "image",
+    "pdf",
+    "pptx",
 ]
 
 router = APIRouter(prefix="/api/v1/harness", route_class=HarnessRoute)

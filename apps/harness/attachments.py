@@ -10,6 +10,7 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Request
@@ -36,6 +37,7 @@ from src.application.services.file_storage_policy import (
     StoragePolicyError,
     normalize_filename,
 )
+from src.application.services.harness_index import INDEX_TYPES
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.docx_processor import process_docx
 from src.infrastructure.file_verifier import verify_file
@@ -644,6 +646,25 @@ async def extract_document(service, source, name, suffix, declared):
     return document, assemble(name, document, sections)
 
 
+async def queue_index(request, owner, file_id, suffix):
+    """Queue a kept upload of an indexable type for background indexing (ADR-209 §10.1).
+
+    Returns "queued" or None; a failure here never fails the extraction.
+    """
+    jobs = getattr(request.app.state, "index_jobs", None)
+    if jobs is None or file_id is None or suffix not in INDEX_TYPES:
+        return None
+    try:
+        return await jobs.enqueue(owner, UUID(str(file_id)))
+    except Exception as error:
+        LOGGER.warning(
+            "product_attachment_index_queue_failed owner_id=%s error=%s",
+            owner,
+            type(error).__name__,
+        )
+        return None
+
+
 @router.post("/attachments/extract")
 async def extract_attachment(request: Request):
     """Extract one raw PDF, image, Office or text body into text the composer attaches as untrusted evidence."""
@@ -685,6 +706,7 @@ async def extract_attachment(request: Request):
         raise HarnessError("attachments_unavailable", 503) from None
     finally:
         slot.release()
+    index_state = await queue_index(request, owner, file_id, suffix)
     LOGGER.info(
         "product_attachment_extracted owner_id=%s media_type=%s unit=%s pages=%d included=%d "
         "vlm_pages=%d omitted=%d truncated=%s upload_bytes=%d text_bytes=%d spool=%s kept=%s",
@@ -717,4 +739,5 @@ async def extract_attachment(request: Request):
         review_required=bool(document["vlm_pages"]),
         content_trust="untrusted",
         file_id=file_id,
+        index_state=index_state,
     )

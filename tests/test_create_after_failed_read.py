@@ -26,6 +26,7 @@ from src.application.services.agent_loop import (
 )
 from src.application.services.tool_registry import CREATE_TOOLS, UNSOURCED_NOTE
 from tests.test_agent_create_tools import (
+    MEASURED_CREATE,
     ReadyTools,
     Scripted,
     answer,
@@ -131,7 +132,7 @@ async def run(first_state):
 @pytest.mark.asyncio
 async def test_a_failed_search_still_creates_the_file_with_the_host_note():
     tools, inference, result = await run("failed")
-    assert set(CREATE_TOOLS) <= set(inference.catalogs[1])
+    assert set(MEASURED_CREATE) <= set(inference.catalogs[1])
     assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
     argument = tools.calls[0][1].argument
     assert argument.startswith("Bảng so sánh giá 5 mẫu điện thoại")
@@ -160,7 +161,7 @@ async def test_an_empty_search_counts_as_missing_data():
     tools, inference, result = await run("empty")
     assert tools.calls[0][1].argument.endswith(UNSOURCED_NOTE)
     assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
-    assert set(CREATE_TOOLS) <= set(inference.catalogs[1])
+    assert set(MEASURED_CREATE) <= set(inference.catalogs[1])
 
 
 @pytest.mark.asyncio

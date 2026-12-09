@@ -303,6 +303,22 @@ export const ERRORS = {
   compact_unavailable_for_profile: "Chỉ stack core mới tóm tắt được hội thoại.",
   context_usage_busy: "Đang đo context của một yêu cầu khác; hãy thử lại sau giây lát.",
   context_usage_superseded: "Một lần đo context mới hơn đã thay lần đo này.",
+  // Running code, new documents and RAG (ADR-209).
+  code_run_unavailable: "Chạy mã chưa sẵn sàng trên máy chủ.",
+  code_run_busy: "Đang có một chương trình khác chạy; hãy thử lại sau ít giây.",
+  code_cleanup_uncertain: "Không xác nhận được sandbox đã dừng hẳn; chạy mã tạm khóa.",
+  code_input_not_found: "Không tìm thấy tệp đầu vào cho chương trình.",
+  code_input_too_large: "Tệp đầu vào quá lớn để chạy mã.",
+  code_input_invalid: "Tên tệp đầu vào không hợp lệ.",
+  code_output_invalid: "Chương trình trả về tệp không hợp lệ; tệp không được giữ.",
+  output_type_unsupported: "Loại tệp này không được giữ làm artifact.",
+  output_verify_unavailable: "Chưa kiểm tra được tệp kết quả.",
+  output_verify_timeout: "Kiểm tra tệp kết quả quá thời gian.",
+  output_too_large: "Tệp kết quả vượt giới hạn kích thước; tệp không được giữ.",
+  pptx_unavailable: "Tạo PowerPoint chưa sẵn sàng trên máy chủ.",
+  index_deferred: "Đang chờ máy rảnh để index.",
+  rag_scope_invalid: "Danh sách tệp tra cứu không hợp lệ.",
+  workspace_tools_unavailable: "Công cụ workspace chưa bật.",
 };
 
 export class ApiError extends Error {
@@ -630,3 +646,15 @@ const DOCUMENT_MEDIA = new Set([
   "text/markdown",
   "text/csv",
 ]);
+
+/**
+ * RAG index routes (ADR-209 §10.2). indexFile never waits for the embedding: the badge follows
+ * the journal state through fileIndexStatus or indexFiles.
+ */
+export const indexFile = (fileId) => post("/index", { file_id: fileId, wait: false });
+export const indexStatus = () => api("/index/status", { cache: "no-store" });
+export const indexFiles = () => api("/index/files", { cache: "no-store" });
+export const fileIndexStatus = (fileId) => {
+  if (!ITEM_ID.test(String(fileId))) return Promise.reject(new ApiError("index_input_invalid", 422));
+  return api(`/index/status/${fileId}`, { cache: "no-store" });
+};

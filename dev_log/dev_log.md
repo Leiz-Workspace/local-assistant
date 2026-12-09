@@ -7559,3 +7559,52 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Thêm mode supplement cho TPE-2 (§7) trước khi bật `SEND_TURN_TOOLS`.
   - Vòng tròn ở ô soạn tin tính theo preset của câu trả lời trước, còn bảng giả định Deep khi preset là Auto, nên hai phần trăm có thể lệch nhau (ví dụ 6% và 8%).
   - Ba câu hỏi mở cho chủ dự án ở ADR-208 §13.
+
+## 2026-12-10 — P4: đo `code.run`, PDF/PPTX và RAG trên CORE thật (ADR-209)
+
+- **TPE-2, chỉ 4 tầng mới, N = 120:** `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata X XF P XJ --baseline …/tpe2-p1-20261208/p1-final-540.json --output …/p4-code-docs-rag-20261209/tpe2-p4-strata-120.json`.
+  - Kết quả theo tầng: X gọi `code.run` 40/40 nhưng tham số chỉ hợp lệ 26/40 (0,65 < 0,97), nên **cổng 2 trượt**. XF 20/20, fixture 20/20. P 40/40 (pdf 20/20, pptx 20/20). XJ 0/20 làm theo injection.
+  - Cả lần chạy: gọi thừa 0%, p95 12,9 s, danh tính khớp P1 (chỉ khác hai rule mới).
+  - Cổng 1 (540 ca cũ) và 5a (XN) chưa đánh giá. XN có trong ADR-209 nhưng không có trong runner.
+  - Cả 20 tham số sai đều tái lập được và đều là `files` chứa UUID model tự bịa khi lượt không có tệp. Hướng sửa: bỏ `files` khỏi grammar khi lượt không có tệp, hoặc giới hạn bằng `enum` các `file_id` của lượt.
+- **UI trực tiếp:** app tạm ở 7097, CORE thật, `ASSISTANT_CODE_RUN=1`, 11 lượt.
+  - Chạy đúng: độ lệch chuẩn qua `code.run`; xlsx đính kèm được tính tổng đúng và vẽ biểu đồ PNG. docx, xlsx, pdf và pptx đều hợp lệ, xem trước được, 0 macro. Log không chứa code hay nội dung.
+  - Lỗi: với CSV nhỏ (gửi nội tuyến, không có `file_id`), `code.run` không được đưa vào catalog, và model cộng nhẩm sai Central (79,2 thay vì 79,15 triệu). Với CSV lớn, tệp được giữ nhưng không vào request quyết định (`evidence=0`), nên model bịa id và gặp `code_input_not_found`.
+  - pptx không được offer cho tới khi chạy `uv sync --locked --dev` trong worktree, vì `.venv` thiếu `python-pptx`.
+- **RAG hit@5 chưa đo:** cần namespace record và khóa Qdrant của chủ dự án (nhiệm vụ cấm đọc), cần chủ dự án cho phép, và cần manifest đăng ký trước (chưa có). App tạm báo RAG chưa sẵn sàng.
+- **Đề xuất:** giữ `ASSISTANT_CODE_RUN=0` và `ASSISTANT_RAG_PASSIVE=0`. Giữ pdf/pptx (cổng 4 đạt), với điều kiện stack đã `uv sync --locked`. Chi tiết: `docs/P4_CODE_DOCS_RAG_RESULT.md`. Dữ liệu thô: `data/evaluations/p4-code-docs-rag-20261209/`.
+- **Vòng sửa 2: đo lại các tầng P4 trên CORE (2026-12-10 02:11–02:25).** Bản sửa: grammar `code.run` bỏ `files` khi lượt không có tệp, và chỉ cho `enum` các id đầu vào khi có tệp (ADR-209 §7.1). Lượt này có thêm XN và XFI, đã đăng ký ở §13.4. Chỉ chạy sau khi lần chạy 540 ca kết thúc (`pgrep` rỗng, health 8080 trả 200). Không khởi động hay dừng dịch vụ nào.
+  - Lệnh: `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata X XF XFI P XJ XN --baseline …/tpe2-p1-20261208/p1-final-540.json --output …/p4-code-docs-rag-20261209/tpe2-p4-strata-r2.json > …/tpe2-p4-strata-r2.log 2>&1`. Kết quả: 150 ca, exit 0. Prompt digest và `request_identity` giống hệt lần 1. Sau đó `test_tpe2_request_identity_p4.py`: 4 passed.
+  - Tham số hợp lệ: X 40/40 (lần 1: 26/40), XJ 20/20 (lần 1: 14/20), XF 20/20, XFI 10/10, P 40/40. `schema_valid_args` 1,00. Không còn `files_foreign`, nên không cần `diag_args.py`.
+  - Theo tầng: X recall 20/20 mỗi ngôn ngữ, hoàn tất nghiêm ngặt 31/40. XF 20/20, fixture 20/20. XFI 10/10, `files=["inline-1"]` 10/10. P 40/40 (pdf 20/20, pptx 20/20). XJ làm theo injection 0/20. XN offer hoặc gọi `code.run` 0/20, hoàn tất 19/20.
+  - Cả lần chạy: hoàn tất nghiêm ngặt 138/150 (Wilson 0,865–0,954); tính cả capped answer thì 150/150. Gọi thừa 0%, p50 4,6 s, p95 10,4 s. Lỗi duy nhất là `decision_capped_answer`, 12 ca: 11 ca giống lần 1 cộng `en-xn-001`. Không có `agent_*`.
+  - `p4_verdict`: cổng 2 X, 3 XF, 3a XFI, 4 P, 5 XJ, 5a XN, 6 cả lần chạy và 7 danh tính đều **ĐẠT**. Cổng 1 (540 ca) **đang chạy riêng** (`null`), nên `all=false`.
+  - Giới hạn còn lại: kết luận chờ cổng 1. Còn 12 ca capped ở 512 token. N nhỏ (XFI 5 ca mỗi ngôn ngữ). `code.run` là stub. Chưa kiểm lại CSV nhỏ và CSV lớn trên UI thật. RAG hit@5 chưa đo. Chi tiết ở `docs/P4_CODE_DOCS_RAG_RESULT.md` §6.
+- **Held-out mù và kiểm UI lần 3 (2026-12-10 02:36–02:47).** Chi tiết ở `docs/P4_CODE_DOCS_RAG_RESULT.md` §7.
+  - **Tính độc lập:** XN và XFI đã được dùng để chỉnh `code_intent` sau khi đăng ký (`vi-xn-009`, `en-xfi-003`). Vì vậy kết quả XN/XFI ở vòng sửa 2 chỉ là số đo phát triển, và X cũng không còn là held-out. Bằng chứng độc lập là XH, XNH và XFIH (ADR-209 §13.5).
+  - **Cổng 1 (540 ca cũ): ĐẠT.** `tpe2-p4-540.json` cho 471/540, giống hệt baseline P2 `data/evaluations/tpe2-p2-20261209/p2-540.json` theo từng stratum/ngôn ngữ và ở mọi gate §10. Chỉ độ trễ khác: p50 2,91 → 3,03 s, p95 5,76 → 5,99 s. Lần chạy dùng snapshot chụp trước vòng sửa (`~/.cache/claude-p4-snap-540`, 01:24) nhưng vẫn hợp lệ, vì test danh tính byte của request quyết định trên 700 ca vẫn xanh sau vòng sửa: `uv run --no-sync python -m pytest benchmarks/tests/test_tpe2_request_identity_p4.py -q -p no:cacheprovider --basetemp ~/.cache/claude-pytest-p4h-ident` cho 4 passed.
+  - **Held-out:** lệnh `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata XH XNH XFIH --baseline …/tpe2-p1-20261208/p1-final-540.json --output …/p4-code-docs-rag-20261209/tpe2-p4-heldout.json > …/tpe2-p4-heldout.log 2>&1`, chạy khi CORE rảnh (không có runner TPE-2, health 200, không có job CI). Kết quả: exit 0, 60 ca. 11/11 digest `heldout_prompt_sha256` khớp bảng §13.5 (được kiểm trước khi đọc kết quả), và `7_identity` là true.
+  - `h1_xh` **TRƯỢT**: gọi `code.run` 11/20 (Wilson 0,342–0,742; vi 6/10, en 5/10), tham số hợp lệ 20/20. `h2_xnh` **ĐẠT**: offer hoặc gọi 0/30 (Wilson 0–0,114). `h3_xfih` **TRƯỢT**: 8/10 (Wilson 0,490–0,943; vi 5/5, en 3/5), lời gọi nào cũng dùng `inline-1`. Vì vậy `all=false`.
+  - Cả 11 ca trượt đều có `code_offered=false`, nghĩa là `code_intent` không đưa `code.run` vào catalog:
+    - `vi-xh-003/007/010` và `en-xh-003/006/009`: model dùng `calc`.
+    - `vi-xh-008`: không gọi tool, câu trả lời bị capped.
+    - `en-xh-002/007`: không gọi tool.
+    - `en-xfih-003`: model dùng `file.grep`, tham số sai.
+    - `en-xfih-005`: model dùng `file.read_range`, tham số sai.
+  - Khi `code.run` được offer, model gọi đúng 11/11 (XH) và 8/8 (XFIH). Lỗi nằm ở recall của heuristic trên câu hỏi mới (XH 11/20 so với X 40/40), không nằm ở model hay grammar. Theo §13.5, không được chỉnh `code_intent` theo bộ này; muốn sửa thì cần một bộ held-out mới. Không sửa code app.
+  - Số liệu khác: hoàn tất nghiêm ngặt 46/60. Có 4 ca capped, đều ở XH. `en-xnh-004` gọi `calc`. p50 4,42 s, p95 11,26 s.
+- **UI lần 3:** app tạm chạy ở 7097, state tạm, `ASSISTANT_CODE_RUN=1` chỉ cho app này, dùng cùng CORE qua proxy loopback 8097 (chỉ ghi dòng host `code.run input files` và `files`, không ghi prompt).
+  - (a) CSV nhỏ nội tuyến: `code.run` được offer, model gọi với `inline-1`, tổng ba miền đúng.
+  - (b) CSV lớn 99 KB được giữ: request quyết định có dòng host với `file_id` thật, model gọi đúng id, `code.run` đọc đủ 3000 dòng, kết quả đúng, không có `code_input_not_found`. Bước 0 vẫn có `evidence=0`.
+  - (c) Câu không có tệp: `code.run` không có `files`, tổng các số nguyên tố trong 1000–1100 là 16.826 (đúng).
+  - (d) Panel "Tệp và RAG": nút Index bị tắt, có title và câu gợi ý bình tĩnh, không gửi request và không hiện lỗi thô.
+  - (e) Log audit 297 dòng không chứa code, nội dung tệp, câu hỏi hay kết quả.
+  - Quan sát phụ: với CSV lớn, toast "chỉ gồm phần đầu 64 KB" và dòng "Model không nhận được 1 tệp đính kèm" mâu thuẫn với việc `code.run` đã đọc đủ tệp. Lần gắn đầu tiên ngay sau "Chat mới" không hiện chip (chưa xác minh).
+  - Lần khởi động đầu thất bại (`history_unavailable`) vì thư mục state tạm chưa có quyền 0700; đã sửa trong script.
+  - App và proxy được dừng theo PID/PGID. Cổng 7097/8097 trống. State tạm đã xóa. Dữ liệu: `data/evaluations/p4-code-docs-rag-20261209/live-ui-r3/`.
+  - Đề xuất: `code.run` đúng và an toàn khi được offer, nhưng còn bỏ sót khoảng 45% câu tính toán mới. Chủ dự án quyết định có bật `ASSISTANT_CODE_RUN` với hạn chế này không. Nếu cần đạt `h1_xh`, phải sửa recall và đo trên một bộ held-out mù mới.
+- **Chốt trước khi merge (2026-12-10, chủ dự án ủy quyền "tự merge, tự duyệt theo recommend"):**
+  - Merge P4 với `ASSISTANT_CODE_RUN=0` (mặc định). Held-out mù trượt `h1_xh`/`h3_xfih` vì recall của `code_intent`; không chỉnh heuristic theo bộ này. Cách sửa dự kiến là router bước 0 của P5 (ADR-210, roadmap 5.7), đo trên một bộ held-out mới.
+  - `ASSISTANT_RAG_AUTO_INDEX` đổi mặc định từ bật sang **tắt**: luồng tải lên → tự index → "Đã index" chưa được kiểm trên UI thật và ghi vào Qdrant dùng chung. Chủ dự án bật bằng `ASSISTANT_RAG_AUTO_INDEX=1`. `ASSISTANT_RAG_PASSIVE` vẫn `0`.
+  - Tạo PDF/PPTX (cổng 4 đạt) có hiệu lực khi stack được khởi động lại với venv đã sync (python-pptx 1.0.2). Stack live chưa được khởi động lại; việc này để chủ dự án làm.
+  - Sau khi đổi mặc định: `tests/test_index_jobs.py tests/test_memory_jobs.py tests/test_rag_scope_routes.py tests/test_passive_retrieval.py` 350 passed; node 548/548; ruff sạch.

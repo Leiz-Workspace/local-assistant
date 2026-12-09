@@ -730,7 +730,7 @@ def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     assert cli_tools.chat_seconds("/convert a.docx pdf") == 120 + 120 + 100 + 15
     assert cli_tools.chat_seconds("/time") == 120 + 120 + 2 + 15
     # A plain turn may run the O2 loop with creation tools: the server's bound plus slack.
-    agent = 120 + 300 + 960 + 15 + 15
+    agent = 120 + 300 + 960 + 120 + 15 + 15
     assert cli_tools.agent_turn_seconds() == agent
     for text in ("Chào", "/unknown x", " /md x", "/mdx", "x\n/md y"):
         assert cli_tools.chat_seconds(text) == agent, text
@@ -746,19 +746,23 @@ def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     server = chat_server(reply)
     run(server, "chat", "--message", "/csv danh sách")
     run(server, "chat", "--message", "Chào")
-    # 120 s slot wait + 300 s loop + the slowest creation tool (image, 960 s) + 15 s + 15 s client slack.
+    # 120 s slot wait + 300 s loop + the slowest creation tool (image, 960 s) + code.run (120 s)
+    # + 15 s + 15 s client slack.
     assert seen == [495, cli_tools.agent_turn_seconds()]
-    assert cli_tools.agent_turn_seconds() == 120 + 300 + 960 + 15 + 15
+    assert cli_tools.agent_turn_seconds() == 120 + 300 + 960 + 120 + 15 + 15
 
 
 def test_agent_turn_bound_matches_the_server_constants():
     """The CLI's O2 constants mirror the harness routes and the creation tool bounds."""
     from apps.harness import chat_tools as server_tools
     from apps.harness import routes as server_routes
+    from src.application.services import tool_registry
 
     assert cli_tools.AGENT_SECONDS == server_routes.AGENT_SECONDS
     assert cli_tools.AGENT_SLACK_SECONDS == server_routes.AGENT_SLACK_SECONDS
     assert cli_tools.ADMISSION_SECONDS == server_routes.ADMISSION_SECONDS
+    assert cli_tools.CODE_RUN_SECONDS == tool_registry.CODE_RUN_SECONDS
+    assert set(cli_tools.CREATION_TOOLS) == set(tool_registry.CREATE_TOOLS.values())
     for name in cli_tools.CREATION_TOOLS:
         assert cli_tools.CHAT_TOOL_SECONDS[name] == server_tools.TOOLS[name].seconds
     assert max(

@@ -79,11 +79,14 @@ TOOLS = {
     "xlsx": ToolSpec("xlsx", "A", 240, True),
     "md": ToolSpec("md", "A", 240, True),
     "csv": ToolSpec("csv", "A", 240, True),
+    # ADR-209 §8: a PDF plans, renders and converts; a deck plans and renders with python-pptx.
+    "pdf": ToolSpec("pdf", "A", 300, True),
+    "pptx": ToolSpec("pptx", "A", 300, True),
     "convert": ToolSpec("convert", "A", 100, True),
     "edit-docx": ToolSpec("edit-docx", "A", 240, False),
     "image": ToolSpec("image", "A", IMAGE_TOOL_SECONDS, True),
 }
-CREATION_TOOLS = ("docx", "xlsx", "md", "csv")
+CREATION_TOOLS = ("docx", "xlsx", "md", "csv", "pdf", "pptx")
 COMMAND = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]+(.*))?")
 # Finite tool codes the routes may surface; each maps to an HTTP status for /chat.
 STATUS = {
@@ -169,6 +172,20 @@ STATUS = {
     "image_worker_failed": 502,
     "image_timeout": 504,
     "image_output_invalid": 502,
+    # code.run and its outputs (ADR-209 §7.8).
+    "code_run_unavailable": 503,
+    "code_run_busy": 429,
+    "code_cleanup_uncertain": 503,
+    "code_input_not_found": 404,
+    "code_input_too_large": 413,
+    "code_input_invalid": 422,
+    "code_output_invalid": 502,
+    "output_type_unsupported": 415,
+    "output_verify_unavailable": 503,
+    "output_verify_timeout": 504,
+    "pptx_unavailable": 503,
+    "rag_scope_invalid": 422,
+    "workspace_tools_unavailable": 503,
     **office_create.STATUS,
 }
 # The stream's closed error event carries one of these umbrella codes; the tool event has the detail.
@@ -1572,7 +1589,7 @@ class ChatTools:
         )
 
     def creation_ready(self, name):
-        """Report whether one creation tool (docx, xlsx, md, csv or image) can run now.
+        """Report whether one creation tool (docx, xlsx, md, csv, pdf, pptx or image) can run now.
 
         /status and the O2 registry both read this, so a model-selected creation tool is offered
         exactly when the explicit command would be reported available.
@@ -1588,6 +1605,13 @@ class ChatTools:
             return False
         service = getattr(self.app.state, "product_harness", None)
         planner = hasattr(getattr(service, "inference", None), "plan")
+        if name == "pdf":
+            # A PDF is a Word plan rendered and then converted by LibreOffice.
+            return (
+                planner
+                and office_create.ready("docx")
+                and office_create.ready("convert")
+            )
         return planner and office_create.ready(name)
 
     async def run(self, owner, call, *, run_id):
@@ -1950,6 +1974,14 @@ class ChatTools:
 
     async def tool_csv(self, owner, call, run_id):
         """Create a new CSV artifact from a typed plan (file.create_text)."""
+        return await document_tools.create_document(self, owner, call, run_id)
+
+    async def tool_pdf(self, owner, call, run_id):
+        """Create a new PDF artifact from a Word plan converted by LibreOffice (doc.create_pdf)."""
+        return await document_tools.create_pdf(self, owner, call, run_id)
+
+    async def tool_pptx(self, owner, call, run_id):
+        """Create a new PPTX slide deck artifact from a typed plan (deck.create_pptx)."""
         return await document_tools.create_document(self, owner, call, run_id)
 
     async def tool_convert(self, owner, call, run_id):

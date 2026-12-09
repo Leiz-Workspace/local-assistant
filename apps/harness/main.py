@@ -23,6 +23,7 @@ from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
 from apps.harness.memory_events import router as memory_events_router
 from apps.harness.memory_jobs import MemoryJobs
+from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
 from apps.harness.routes import router, skill_error_reply
@@ -109,6 +110,42 @@ def open_instructions_store(state_dir):
         return None
 
 
+CODE_RUN_ENV = "ASSISTANT_CODE_RUN"
+CODE_VENV_ENV = "ASSISTANT_CODE_VENV"
+
+
+def code_run_requested():
+    """Read the code.run opt-in; only the exact value 1 enables it (ADR-209 §7.7)."""
+    return os.environ.get(CODE_RUN_ENV, "0") == "1"
+
+
+def start_code_runner():
+    """Build the code runner and start its probe in the background, or return (None, None)."""
+    if not code_run_requested():
+        return None, None
+    import asyncio
+
+    from src.infrastructure.code_sandbox import DEFAULT_VENV, CodeRunner
+
+    runner = CodeRunner(os.environ.get(CODE_VENV_ENV) or DEFAULT_VENV)
+    probe = asyncio.create_task(runner.probe())
+    probe.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+    return runner, probe
+
+
+async def stop_code_runner(runner, probe):
+    """Refuse new runs and join a probe still in flight."""
+    import asyncio
+
+    await runner.close()
+    if probe is not None and not probe.done():
+        probe.cancel()
+        try:
+            await probe
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
 def compose(
     base,
     *,
@@ -132,7 +169,8 @@ def compose(
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
             )
             product, jobs, voice_started = None, None, False
-            memory_jobs = None
+            memory_jobs = index_jobs = None
+            code_runner = code_probe = None
             artifacts = skills = tools = None
             plan_store = None
             plan_managers = {}
@@ -141,12 +179,14 @@ def compose(
             app.state.rag_deployment = None
             app.state.image_backend = None
             app.state.image_readiness = None
+            app.state.code_runner = None
             try:
                 artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
                 app.state.memory_store = memory
                 app.state.instructions_store = open_instructions_store(history_dir)
                 app.state.memory_jobs = None
+                app.state.index_jobs = None
                 # Harness approvals are process-local and use the same owner/workspace catalog.
                 app.state.approval_store = (
                     ApprovalStore(getattr(app.state, "workspace_service", None).catalog)
@@ -249,6 +289,15 @@ def compose(
                     memory_jobs = MemoryJobs(product, memory)
                     memory.on_change = memory_jobs.entries_changed
                     app.state.memory_jobs = memory_jobs
+                if app.state.index_service is not None:
+                    # Kept uploads are indexed in the background of the CORE slot, after
+                    # memory jobs (ADR-209 §10.1).
+                    index_jobs = IndexJobs(
+                        app.state.index_service,
+                        product.admission,
+                        memory_jobs=memory_jobs,
+                    )
+                    app.state.index_jobs = index_jobs
                 # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
                 # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
                 # With voice composed, image GPU jobs take a lease from the voice admission;
@@ -266,6 +315,10 @@ def compose(
                     else {"image": image_backend},
                 )
                 app.state.generation_jobs = jobs
+                # code.run stays off unless ASSISTANT_CODE_RUN=1 (ADR-209 §7.7); the probe
+                # runs in the background and never blocks startup.
+                code_runner, code_probe = start_code_runner()
+                app.state.code_runner = code_runner
                 if voice is not None:
                     voice_started = True
                     await voice.start()
@@ -277,6 +330,10 @@ def compose(
                         await voice.close()
                 finally:
                     try:
+                        if code_runner is not None:
+                            # Before the artifact store closes (ADR-209 §7.7).
+                            await stop_code_runner(code_runner, code_probe)
+                        app.state.code_runner = None
                         if tools is not None:
                             await tools.close()
                         if jobs is not None:
@@ -284,6 +341,10 @@ def compose(
                         if memory_jobs is not None:
                             # Cancel any extraction before the coordinator closes.
                             await memory_jobs.close()
+                        if index_jobs is not None:
+                            # Before the index service and the coordinator close.
+                            await index_jobs.close()
+                        app.state.index_jobs = None
                         if product is not None:
                             await product.close()
                         retrieval_service = getattr(

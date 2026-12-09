@@ -7,11 +7,13 @@ import { PRESETS, isUuid, settings, updateSettings } from "../settings.js";
 import { closeContextPanel, contextPanelChanged, renderContextPanel } from "./context_panel.js";
 import { confirmDialog, h, toast } from "./dom.js";
 import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
+import { closeFilesPanel, renderFilesPanel } from "./files_panel.js";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 export const PANELS = {
   context: ["Context", "Context của hội thoại đang mở: token theo từng loại và tự động tóm tắt"],
   memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
+  files: ["Tệp và RAG", "Tệp đã giữ và trạng thái index để tra cứu"],
   skills: ["Skills", "Skill được owner review theo đúng hash trước khi cài"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
   connectors: ["Plugins / Connectors", "Trạng thái thật của connector, MCP server, hooks và plugin"],
@@ -298,7 +300,18 @@ async function renderConnectors(root, current) {
     + card("Model và năng lực máy chủ", `<p>Model đang chạy, chuyển stack, mức reasoning và các dịch vụ cho chat nằm trong Cài đặt.</p><p><button class="secondary" type="button" data-action="open-settings" data-section="model">Mở Model và context</button> <button class="secondary" type="button" data-action="open-settings" data-section="server">Mở Năng lực máy chủ</button></p>`);
 }
 
-const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, connectors: renderConnectors, approvals: renderApprovalPanel };
+/** Kept files and their index state (ADR-209 §10.2); index states also reach the composer chips. */
+let filesStateListener = null;
+
+export function onFileIndexState(listener) {
+  filesStateListener = typeof listener === "function" ? listener : null;
+}
+
+async function renderFiles(root, current) {
+  await renderFilesPanel(root, current, { onState: (fileId, state) => filesStateListener?.(fileId, state) });
+}
+
+const RENDERERS = { context: renderContext, memory: renderMemory, files: renderFiles, skills: renderSkills, runs: renderRuns, connectors: renderConnectors, approvals: renderApprovalPanel };
 
 /** Update the parts of an open panel that show settings, in place so focus and other content stay put. */
 export function refreshSettingsViews(name) {
@@ -310,6 +323,7 @@ export function stopPanels() {
   active = null;
   closeMemoryPanel();
   closeContextPanel();
+  closeFilesPanel();
   ticket += 1;
   clearTimeout(refreshTimer);
 }
@@ -317,6 +331,7 @@ export function stopPanels() {
 export async function renderPanel(name, root) {
   active = name;
   if (name !== "context") closeContextPanel();
+  if (name !== "files") closeFilesPanel();
   const mine = ++ticket;
   const current = () => mine === ticket;
   clearTimeout(refreshTimer);
