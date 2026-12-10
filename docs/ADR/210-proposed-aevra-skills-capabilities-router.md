@@ -59,7 +59,7 @@ The other lists do not reach the model:
 Known drift:
 - **D1.** The CLI lacks 7 tools.
 - **D2.** `agent.js` lacks the `workspace.*` tools.
-- **D3.** `doc.create_pdf` and `deck.create_pptx` are tainted, unlike docx and xlsx.
+- **D3.** `doc.create_pdf` and `deck.create_pptx` are tainted, unlike docx and xlsx. **Đã giải quyết (2026-12-10):** chủ dự án duyệt D3, hai công cụ này nay không còn làm "nhiễm" lượt (untainted) giống docx và xlsx; xem mục 19 câu 3.
 - **D4.** The missing stub described in 1.1.
 - **D5.** Dead `file.search`/`file.read_range` code in `_build_reads`.
 - **D6.** Rule order in `route_hints`.
@@ -573,7 +573,7 @@ The module also declares:
   - the skill and memory description strings.
 - `inference`: `CREATE_TOOL_NAMES` (the import-cycle comment goes away), `FORMAT_TOOL_NAMES`, `CODE_TOOL_NAMES`;
 - `agent_loop`: `FOLLOW_UPS`, `CREATE_AFTER`, `CODE_AFTER`, `CALC_AFTER`, `CREATION_KINDS`;
-- `memory_policy.UNTAINTED_AGENT_TOOLS`, `UNTAINTED_EXPLICIT_TOOLS`. Values stay as today; D3 is **not** fixed (section 19 question 3);
+- `memory_policy.UNTAINTED_AGENT_TOOLS`, `UNTAINTED_EXPLICIT_TOOLS`. Values stay as today; D3 is **not** fixed (section 19 question 3). Cập nhật 2026-12-10: D3 đã được duyệt và sửa sau P5, xem mục 19 câu 3;
 - `route_hints.Tool`: the Literal is built from `COMMAND_ORDER`, with a typing test;
 - `routes.TOOL_STUB_NAMES` = all capability ids ∪ commands. This fixes D4, see R13;
 - CLI `apps/cli/tools.py`: `TOOL_SECONDS`, `CHAT_TOOL_SECONDS`, `NEEDS_ARGUMENT`, `CREATION_TOOLS`, `TOOL_HELP`. This fixes D1 in a separate commit;
@@ -1127,6 +1127,8 @@ After step 0, A, B, C and D run **in parallel** in one worktree. Each agent touc
 
 1. After the gates in section 13.4 pass, switch on `ASSISTANT_SKILL_CATALOG`, `ASSISTANT_AGENT_TRANSFORM_TOOLS` and `ASSISTANT_AGENT_ROUTER` in `common.env`, and restart the stack? Each flag is independent.
 2. Turn on `ASSISTANT_SKILLS_CLAUDE_DIR=1`? Of the 9 synced skills, several describe tools Aevra lacks (Google Workspace, the morning brief). They would show up in the catalog with their descriptions.
+   - **Trả lời của chủ dự án (2026-12-10): Không.** Aevra không đọc `~/.claude/skills`; `ASSISTANT_SKILLS_CLAUDE_DIR` giữ nguyên tắt.
 3. D3: should `doc.create_pdf` and `deck.create_pptx` become untainted like docx and xlsx? The recommendation is yes, for consistency. That is a memory-behaviour change, so this ADR keeps today's values.
+   - **Trả lời của chủ dự án (2026-12-10): Duyệt D3, đã triển khai.** `doc.create_pdf` và `deck.create_pptx` (cùng lệnh `/pdf`, `/pptx`) có `untainted_agent=True` và `untainted_explicit=True` trong `capabilities.py`, giống docx và xlsx. Thay đổi chỉ ảnh hưởng bộ nhớ (cổng taint của ADR-207 §3.3): một lượt chỉ tạo PDF hoặc PowerPoint không còn bị coi là đã đọc nội dung bên ngoài, còn lượt có thêm `web.fetch`, công cụ đọc khác hoặc tệp đính kèm vẫn bị nhiễm. Byte của yêu cầu quyết định không đổi: golden `capabilities_golden_p5.json` chỉ đổi hai khóa `memory_policy.UNTAINTED_*`, 4416 catalog giữ nguyên. Lưu ý: `untainted_explicit` chỉ là dữ liệu đồng bộ với docx/xlsx; lượt lệnh `/tool` hiện không qua bộ trích xuất bộ nhớ (`schedule_memory` trả về sớm khi có lệnh tường minh), nên thay đổi thực tế chỉ nằm ở `untainted_agent`.
 4. Should the skill library also scan project folders when P6 lands, with scope `project` and precedence between user and workspace?
 5. 5.3b (later): allow a loaded skill's `scripts/` to be passed as `code.run` inline inputs, as defined in section 2.8? This would add a new R condition and its own stratum.

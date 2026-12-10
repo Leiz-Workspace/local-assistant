@@ -123,11 +123,13 @@ A turn is **tainted** when, during that turn, the model could read text that is 
 | Source | Tainted? |
 |---|---|
 | `body.attachments` (one or more) | yes |
-| explicit `/tool` turn whose tool is not in `UNTAINTED_EXPLICIT_TOOLS = {time, calc, md, csv, docx, xlsx, image}` | yes. `search`, `fetch`, `read`, `kb` and `convert` taint. |
-| agent step with state `completed` whose tool is not in `UNTAINTED_AGENT_TOOLS = {time.now, calc, memory.remember, skill.load, doc.create_docx, sheet.create_xlsx, file.create_md, file.create_csv, image.generate}` | yes. Web, knowledge, file and MCP reads taint. |
+| explicit `/tool` turn whose tool is not in `UNTAINTED_EXPLICIT_TOOLS = {time, calc, md, csv, docx, xlsx, pdf, pptx, image}` | yes. `search`, `fetch`, `read`, `kb` and `convert` taint. |
+| agent step with state `completed` whose tool is not in `UNTAINTED_AGENT_TOOLS = {time.now, calc, memory.remember, skill.load, doc.create_docx, doc.create_pdf, sheet.create_xlsx, deck.create_pptx, file.create_md, file.create_csv, image.generate}` | yes. Web, knowledge, file and MCP reads taint. |
 | selected skill and `skill.load` body | no (owner-reviewed by exact hash) |
 | history, recall archives, evicted summary | no (the owner's own conversation) |
 | global or workspace `AEVRA.md` | no (owner-configured; section 3.1) |
+
+Ghi chú (2026-12-10): hai tập trên chỉ là bản sao để đọc; nguồn duy nhất là `capabilities.untainted_explicit()` và `capabilities.untainted_agent()` (ADR-210), `memory_policy` và `agent_loop` đều suy ra từ đó. `pdf`, `pptx`, `doc.create_pdf` và `deck.create_pptx` được thêm theo quyết định D3 của chủ dự án (ADR-210 §19, câu hỏi 3).
 
 In a tainted turn:
 - the extractor's operations become one **proposal**;
