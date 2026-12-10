@@ -1,4 +1,4 @@
-"""Read the ADR-210 (P5) feature flags; each is off unless its variable is exactly 1.
+"""Read the ADR-210 (P5) and ADR-211 (P5.1) feature flags; each is off unless exactly 1.
 
 Agents read these readers and never the environment themselves (ADR-210 §5.9). Each
 reader accepts only "", "0" or "1"; any other value raises RuntimeError
@@ -12,13 +12,15 @@ SKILLS_CLAUDE_DIR_ENV = "ASSISTANT_SKILLS_CLAUDE_DIR"
 SKILL_CATALOG_ENV = "ASSISTANT_SKILL_CATALOG"
 TRANSFORM_TOOLS_ENV = "ASSISTANT_AGENT_TRANSFORM_TOOLS"
 AGENT_ROUTER_ENV = "ASSISTANT_AGENT_ROUTER"
+DECISION_LAYER_ENV = "ASSISTANT_DECISION_LAYER"
 
-# (reader name, variable) in the order of ADR-210 §17.
+# (reader name, variable) in the order of ADR-210 §17, then ADR-211 §17.
 FLAGS = (
     ("skills_claude_dir", SKILLS_CLAUDE_DIR_ENV),
     ("skill_catalog", SKILL_CATALOG_ENV),
     ("transform_tools", TRANSFORM_TOOLS_ENV),
     ("agent_router", AGENT_ROUTER_ENV),
+    ("decision_layer", DECISION_LAYER_ENV),
 )
 FLAG_VALUES = frozenset({"", "0", "1"})
 
@@ -52,6 +54,11 @@ def agent_router(environ=None):
     return _flag("agent_router", AGENT_ROUTER_ENV, environ)
 
 
+def decision_layer(environ=None):
+    """Read ASSISTANT_DECISION_LAYER: the local System One decision layer (ADR-211)."""
+    return _flag("decision_layer", DECISION_LAYER_ENV, environ)
+
+
 def read_all(environ=None):
-    """Return every P5 flag by reader name; raises on the first invalid value (startup check)."""
+    """Return every P5/P5.1 flag by reader name; raises on the first invalid value (startup)."""
     return {name: _flag(name, variable, environ) for name, variable in FLAGS}

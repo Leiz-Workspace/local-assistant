@@ -639,7 +639,13 @@ class ToolRegistry:
         attachments=(),
         attachment_ids=(),
         route=None,
+        withheld_create=frozenset(),
     ):
+        # ADR-211 §6.1: creation tools the decision layer withholds on this turn (the user
+        # edits, overwrites or converts a file the turn carries); only CREATE_TOOLS names.
+        self.withheld_create = frozenset(
+            name for name in withheld_create or () if name in CREATE_TOOLS
+        )
         # ADR-210 §10.3: a step-0 route only ORs into the regex results (D's region).
         creation, code_requested, memory_requested, transform_intent = (
             self._apply_route(
@@ -861,7 +867,7 @@ class ToolRegistry:
         for name, explicit in CREATE_TOOLS.items():
             if added >= MAX_CREATE_ITEMS:
                 break
-            if explicit in claimed:
+            if explicit in claimed or name in self.withheld_create:
                 continue
             if not self.creation.allows(name) or not creation_ready(
                 self.tools, explicit

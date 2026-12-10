@@ -178,6 +178,15 @@ def compose(
         deployment = verify_deployment()
         # A bad ADR-210 flag value stops startup, like ASSISTANT_AGENT_LOOP (ADR-210 §5.9).
         assistant_flags.read_all()
+        # ADR-211 §10.2: the decision layer loads in the background only with its flag on;
+        # off, nothing is imported or read and /status reports "off".
+        decision = None
+        if assistant_flags.decision_layer():
+            from apps.harness.decision_runtime import DecisionRuntime
+
+            decision = DecisionRuntime()
+            decision.start()
+        app.state.decision_runtime = decision
         async with base.router.lifespan_context(app):
             history = (
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
@@ -404,6 +413,9 @@ def compose(
                         for store in (artifacts, skills, history):
                             if store is not None:
                                 store.close()
+                        if decision is not None:
+                            decision.close()
+                        app.state.decision_runtime = None
 
     app = FastAPI(
         title="Aevra",
