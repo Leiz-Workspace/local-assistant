@@ -1,4 +1,4 @@
-"""Encode approved instructed queries through existing bounded credential-free CPU admission."""
+"""Encode approved instructed queries through bounded credential-free CPU Qwen workers."""
 
 import json
 import logging
@@ -9,25 +9,54 @@ from uuid import uuid4
 from apps.api.services.files import file_io
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.infrastructure.qdrant_retrieval import search_options
+from src.infrastructure.qwen_query_worker import QwenQueryWorker
 from src.infrastructure.qwen_token_preflight import preflight_plan
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def query_prefix():
+    """Return the approved model's query instruction; passages stay unprefixed."""
+    profile = json.loads((ROOT / "configs/embedding-qwen-evaluation.json").read_text())
+    if profile["passage_prefix"] != "" or not profile["query_prefix"]:
+        raise ValueError("retrieval_query_format_invalid")
+    return profile["query_prefix"]
+
+
 class QwenQueryEmbedding:
-    """Share the existing encoder slot while applying the exact approved model's query instruction."""
+    """Encode instructed queries through one resident query worker bound to the approved model."""
+
+    def __init__(self, model, *, worker=None):
+        """Bind the model fingerprint; the worker starts lazily on first use or pre-warm."""
+        self.model = model
+        self.prefix = query_prefix()
+        self.worker = QwenQueryWorker(model) if worker is None else worker
+
+    async def encode(self, query):
+        """Count and encode the complete instructed input without silent truncation."""
+        search_options(query, 1)
+        count, vector = await self.worker.encode(self.prefix + query)
+        logger.info("retrieval_query_encoded tokens=%d", count)
+        return vector
+
+    async def prewarm(self):
+        """Start the resident worker in advance; False when it cannot start now."""
+        return await self.worker.prewarm()
+
+    async def close(self):
+        """Kill and reap the resident worker; later queries are refused."""
+        await self.worker.close()
+
+
+class OneShotQueryEmbedding:
+    """Reference two-spawn path (token preflight then ingestion encoder) kept for comparison tests."""
 
     def __init__(self, encoder, model):
-        """Bind an already approved model fingerprint and local immutable query formatting profile."""
+        """Share an ingestion encoder and its admission; not used by production retrieval."""
         self.encoder = encoder
         self.model = model
-        profile = json.loads(
-            (ROOT / "configs/embedding-qwen-evaluation.json").read_text()
-        )
-        if profile["passage_prefix"] != "" or not profile["query_prefix"]:
-            raise ValueError("retrieval_query_format_invalid")
-        self.prefix = profile["query_prefix"]
+        self.prefix = query_prefix()
 
     async def encode(self, query):
         """Count complete instructed input and encode exactly those bytes without silent truncation."""

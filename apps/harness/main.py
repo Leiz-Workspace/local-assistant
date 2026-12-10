@@ -1,5 +1,6 @@
 """Compose the explicitly enabled product harness and pinned UI without modifying the default API."""
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -55,6 +56,7 @@ from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
 from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.rag_deployment import create_harness_rag
+from src.infrastructure.qwen_query_worker import prewarm_enabled
 from src.infrastructure.qwen_token_preflight import preflight_plan_async
 
 LOGGER = logging.getLogger(__name__)
@@ -154,6 +156,24 @@ async def stop_code_runner(runner, probe):
             pass
 
 
+async def share_query_encoder(base_retrieval, index_service):
+    """Serve the base API retrieval from the harness's resident query worker when models match.
+
+    The base lifespan's RetrievalService (ASSISTANT_RETRIEVAL_ENABLED, also used by grounded
+    answers) would otherwise start a second resident worker in the same process.  Its own
+    encoder has served no request yet, so closing it never kills a process.
+    """
+    shared = index_service.query_encoder()
+    own = getattr(base_retrieval, "encoder", None)
+    if own is shared or getattr(own, "model", None) != shared.model:
+        return False
+    base_retrieval.encoder = shared
+    close = getattr(own, "close", None)
+    if close is not None:
+        await close()
+    return True
+
+
 def compose(
     base,
     *,
@@ -189,11 +209,15 @@ def compose(
             decision.start()
         app.state.decision_runtime = decision
         async with base.router.lifespan_context(app):
+            # The base lifespan owns this service; the harness replaces it on app.state while
+            # it runs and hands it back so the base finally still shuts it down.
+            base_retrieval = getattr(app.state, "retrieval_service", None)
             history = (
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
             )
             product, jobs, voice_started = None, None, False
             memory_jobs = index_jobs = None
+            query_prewarm = None
             code_runner = code_probe = None
             artifacts = skills = tools = None
             plan_store = None
@@ -297,6 +321,20 @@ def compose(
                     and app.state.index_service.ready
                     else None
                 )
+                if (
+                    base_retrieval is not None
+                    and app.state.index_service is not None
+                    and await share_query_encoder(
+                        base_retrieval, app.state.index_service
+                    )
+                ):
+                    LOGGER.info("harness_query_encoder_shared")
+                if app.state.retrieval_service is not None and prewarm_enabled():
+                    # Load the resident query worker in the background so the first chat
+                    # turn is not cold; a failed start only logs a finite code.
+                    query_prewarm = asyncio.create_task(
+                        app.state.index_service.query_encoder().prewarm()
+                    )
                 tools = app.state.chat_tools = ChatTools(app)
                 app.state.mcp_registry = mcp_registry
                 config_root, claude_root = skill_roots or (None, None)
@@ -387,6 +425,9 @@ def compose(
                         )
                         if retrieval_service is not None:
                             await retrieval_service.shutdown()
+                        if query_prewarm is not None:
+                            query_prewarm.cancel()
+                            await asyncio.wait([query_prewarm])
                         index_service = getattr(app.state, "index_service", None)
                         if index_service is not None:
                             await index_service.close()
@@ -407,7 +448,7 @@ def compose(
                         app.state.memory_jobs = None
                         app.state.instructions_store = None
                         app.state.index_service = None
-                        app.state.retrieval_service = None
+                        app.state.retrieval_service = base_retrieval
                         app.state.rag_deployment = None
                         app.state.image_backend = None
                         approval_store = getattr(app.state, "approval_store", None)

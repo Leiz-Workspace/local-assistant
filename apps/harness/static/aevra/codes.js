@@ -42,6 +42,10 @@ export const KB_ALIASES = Object.freeze({
   ingestion_memory_unavailable: "kb_unavailable",
   ingestion_memory_preflight_failed: "kb_unavailable",
   ingestion_token_runtime_unavailable: "kb_unavailable",
+  retrieval_encoder_unavailable: "kb_unavailable",
+  retrieval_encoder_memory_unavailable: "kb_unavailable",
+  retrieval_encoder_memory_preflight_failed: "kb_unavailable",
+  retrieval_encoder_timeout: "kb_unavailable",
 });
 
 /** Codes the Approvals and Runs / Jobs panel actions receive (approvals.py, generation.py). */
