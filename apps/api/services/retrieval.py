@@ -26,12 +26,13 @@ class RetrievalService:
     """Own one nonqueued response-lifetime search with trusted source/generation revalidation."""
 
     def __init__(self, ingestion, *, encoder=None):
-        """Reuse approved ingestion resources and share its encoder admission without new service writes."""
+        """Reuse approved ingestion resources; queries use their own resident encoder worker."""
         self.ingestion = ingestion
         self.files = ingestion.files
         self.journal = ingestion.journal
         self.vectors = QdrantRetrieval(ingestion.vectors)
-        self.encoder = encoder or QwenQueryEmbedding(ingestion.encoder, ingestion.model)
+        # A resident query worker, separate from the ingestion encoder's admission.
+        self.encoder = encoder or QwenQueryEmbedding(ingestion.model)
         self.admission = asyncio.Lock()
         self.operations = set()
         self.closing = False
@@ -193,4 +194,7 @@ class RetrievalService:
                 await finish_task(task)
             except BaseException:
                 logger.warning("retrieval_owned_operation_joined")
+        close = getattr(self.encoder, "close", None)
+        if close is not None:
+            await close()
         logger.info("retrieval_shutdown_complete")

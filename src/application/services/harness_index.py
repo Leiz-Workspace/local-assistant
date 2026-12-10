@@ -274,9 +274,8 @@ class HarnessRetrievalService:
     def __init__(self, index):
         self.index = index
         self.vectors = QdrantRetrieval(index.vectors)
-        self.encoder = QwenQueryEmbedding(
-            index.encoder, index.selection["collection"]["model_fingerprint"]
-        )
+        # One resident query worker per index service, shared by every retrieval view.
+        self.encoder = index.query_encoder()
         self.closing = False
         self._admission = asyncio.Lock()
 
@@ -400,6 +399,7 @@ class HarnessIndexService:
         self._tasks: dict[UUID, asyncio.Task] = {}
         self._closing = False
         self._retrieval = None
+        self._query_encoder = None
 
     @property
     def ready(self):
@@ -476,6 +476,14 @@ class HarnessIndexService:
             "supported_types": list(INDEX_TYPES),
         }
 
+    def query_encoder(self):
+        """Return the shared resident query encoder, created lazily without starting a worker."""
+        if self._query_encoder is None:
+            self._query_encoder = QwenQueryEmbedding(
+                self.selection["collection"]["model_fingerprint"]
+            )
+        return self._query_encoder
+
     async def close(self):
         self._closing = True
         tasks = list(self._tasks.values())
@@ -487,6 +495,9 @@ class HarnessIndexService:
             except BaseException:
                 pass
         self._tasks.clear()
+        if self._query_encoder is not None:
+            # Kill and reap the resident query worker with the service.
+            await self._query_encoder.close()
 
     def _source(self, owner, file_id):
         """Project an ArtifactStore manifest into the ingestion contract without trusting JSON fields."""
