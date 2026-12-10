@@ -1,5 +1,6 @@
 """Offline checks of the passive retrieval measurement's scoring and τ choice (ADR-209 §10.4)."""
 
+import asyncio
 import json
 
 import pytest
@@ -76,3 +77,129 @@ def test_manifest_validation(tmp_path):
             bench.load_manifest(path)
     path.write_text(json.dumps(good))
     assert bench.main(["--manifest", str(path)]) == 0
+
+
+def test_wilson_interval_matches_known_values():
+    low, high = bench.wilson(16, 20)
+    assert round(low, 3) == 0.584 and round(high, 3) == 0.919
+    assert bench.wilson(0, 0) == (0.0, 1.0)
+    low, high = bench.wilson(20, 20)
+    assert high == 1.0 and round(low, 3) == 0.839
+
+
+def test_breakdown_tau_table_and_raw_rows_carry_no_text():
+    results = [
+        {**row("dev", "a", ("a", 0.9)), "id": "q1", "lang": "vi", "text": "secret"},
+        {**row("heldout", "a", ("b", 0.9)), "id": "q2", "lang": "en", "text": "x"},
+    ]
+    offs = [{**off("heldout", 0.7), "id": "o1", "lang": "en", "text": "secret"}]
+    table = bench.breakdown(results, offs, 0.5)
+    assert table["dev/vi"]["hits"] == 1 and table["dev/vi"]["questions"] == 1
+    assert table["heldout/en"]["hits"] == 0
+    assert table["heldout/en"]["false_inclusions"] == 1
+    taus = bench.tau_table(results, offs)
+    assert [entry["tau"] for entry in taus] == list(bench.TAU_CANDIDATES)
+    assert taus[-1]["heldout_false_inclusion"] == 0.0
+    raw = bench.raw_rows(results + offs)
+    assert "secret" not in json.dumps(raw)
+    assert raw[0] == {
+        "id": "q1",
+        "split": "dev",
+        "lang": "vi",
+        "expected": "a",
+        "seconds": None,
+        "hits": [{"file_key": "a", "score": 0.9}],
+    }
+
+
+def test_live_run_records_an_index_failure_and_still_deletes_its_vectors(
+    tmp_path, monkeypatch
+):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from uuid import UUID, uuid4
+
+    from src.application.services import harness_index
+    from src.infrastructure import artifact_store, rag_deployment
+
+    deleted, scopes, names = [], [], {}
+
+    class Store:
+        def __init__(self, root):
+            pass
+
+        def put(self, owner, data, *, name, kind):
+            file_id = uuid4()
+            names[file_id] = name
+            return {"id": str(file_id)}
+
+    class Vectors:
+        async def delete(self, plan):
+            deleted.append(plan)
+
+    async def shutdown():
+        return None
+
+    deployment = SimpleNamespace(
+        selection={}, encoder=object(), vectors=Vectors(), shutdown=shutdown
+    )
+
+    class Index:
+        def __init__(self, store, root, **kwargs):
+            pass
+
+        async def index(self, owner, file_id):
+            await self._run(f"plan-{names[file_id]}", None, None)
+            if names[file_id] == "bad.txt":
+                raise harness_index.HarnessIndexError("index_failed", 503)
+
+        async def _run(self, plan, row, record):
+            return plan
+
+        async def close(self):
+            return None
+
+    class Retrieval:
+        def __init__(self, index):
+            pass
+
+        @asynccontextmanager
+        async def operation(self, owner, query, *, top_k, file_ids):
+            scopes.append(list(file_ids))
+            hit = {"file_id": str(file_ids[0]), "score": 0.9}
+            yield {"hits": [hit]}, ()
+
+    monkeypatch.setattr(artifact_store, "ArtifactStore", Store)
+    monkeypatch.setattr(
+        rag_deployment,
+        "create_harness_rag",
+        lambda store, state: (
+            deployment,
+            SimpleNamespace(ready=True, reasons=(), namespace_id=uuid4()),
+        ),
+    )
+    monkeypatch.setattr(harness_index, "HarnessIndexService", Index)
+    monkeypatch.setattr(harness_index, "HarnessRetrievalService", Retrieval)
+    for name in ("good.txt", "bad.txt"):
+        (tmp_path / name).write_text("x")
+    manifest = {
+        "documents": [
+            {"key": "good", "path": str(tmp_path / "good.txt")},
+            {"key": "bad", "path": str(tmp_path / "bad.txt")},
+        ],
+        "questions": [
+            {"id": "q1", "text": "a b c", "split": "dev", "expected": "good"},
+            {"id": "q2", "text": "d e f", "split": "dev", "expected": "bad"},
+        ],
+        "off_topic": [{"id": "o1", "text": "g h i", "split": "dev"}],
+    }
+    results, off_topic, failures = asyncio.run(bench.live(manifest, tmp_path))
+    assert failures == [{"key": "bad", "code": "index_failed"}]
+    assert sorted(deleted) == ["plan-bad.txt", "plan-good.txt"]
+    assert all(len(scope) == 1 and isinstance(scope[0], UUID) for scope in scopes)
+    assert [hit["file_key"] for row in results for hit in row["hits"]] == [
+        "good",
+        "good",
+    ]
+    assert bench.hit_rate(results, 0.5) == 0.5
+    assert all(isinstance(row["seconds"], float) for row in results + off_topic)

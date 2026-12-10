@@ -1,0 +1,94 @@
+CẨM NANG QUẢN LÝ NGÂN SÁCH GIA ĐÌNH
+Tài liệu mẫu hư cấu, viết riêng cho mục đích kiểm thử phần mềm. Nội dung mang tính tham khảo chung, không phải tư vấn tài chính cho trường hợp cụ thể.
+
+
+1. VÌ SAO CẦN MỘT NGÂN SÁCH
+
+Nhiều gia đình có thu nhập ổn định nhưng cuối tháng vẫn không biết tiền đã đi đâu. Ngân sách không phải là bản danh sách cấm đoán, mà là một kế hoạch cho biết mỗi đồng thu nhập sẽ được dùng vào việc gì trước khi tháng bắt đầu. Khi có kế hoạch, các khoản chi lớn như học phí, sửa xe hay quà Tết không còn là cú sốc, vì đã được chuẩn bị từ nhiều tháng trước.
+
+Cẩm nang này dành cho các gia đình từ hai đến năm người, có một hoặc hai nguồn thu nhập chính. Các con số trong cẩm nang chỉ là ví dụ minh họa; mỗi gia đình cần điều chỉnh theo hoàn cảnh của mình.
+
+
+2. BƯỚC ĐẦU TIÊN: GHI CHÉP TRONG BA MƯƠI NGÀY
+
+Trước khi lập ngân sách, hãy ghi lại mọi khoản chi trong ba mươi ngày liên tục, kể cả những khoản rất nhỏ như ly cà phê, gửi xe hay tiền nạp điện thoại. Có thể dùng một cuốn sổ nhỏ để ở cạnh tủ lạnh, một tệp bảng tính chung trên điện thoại hoặc ứng dụng ghi chép chi tiêu. Điều quan trọng là cả nhà cùng ghi, không chỉ một người.
+
+Cuối tháng, chia các khoản chi thành nhóm: nhà ở và hóa đơn, ăn uống, đi lại, giáo dục, sức khỏe, hiếu hỉ và quan hệ xã hội, mua sắm cá nhân, giải trí. Phần lớn các gia đình khi làm bước này lần đầu đều ngạc nhiên vì nhóm ăn uống ngoài và mua sắm nhỏ lẻ chiếm tỷ lệ lớn hơn họ nghĩ.
+
+
+3. QUY TẮC CHIA THU NHẬP 50 – 20 – 20 – 10
+
+Cẩm nang đề xuất một cách chia thu nhập sau thuế đơn giản để bắt đầu:
+
+- 50% cho chi tiêu thiết yếu: tiền nhà hoặc tiền trả góp nhà, điện nước, ăn uống tại nhà, đi lại, học phí, bảo hiểm.
+- 20% cho tiết kiệm và trả nợ: quỹ khẩn cấp, tiết kiệm cho mục tiêu dài hạn, trả nhanh các khoản vay.
+- 20% cho chi tiêu linh hoạt: ăn ngoài, du lịch, mua sắm, giải trí.
+- 10% cho gia đình mở rộng và cộng đồng: biếu cha mẹ, hiếu hỉ, từ thiện.
+
+Nhóm thứ tư được tách riêng vì trong nhiều gia đình Việt Nam, khoản biếu ông bà và tiền đám cưới, đám giỗ là khoản chi đều đặn chứ không phải bất thường. Khi gộp chung vào chi tiêu linh hoạt, gia đình thường cảm thấy có lỗi mỗi lần đi ăn cưới, hoặc ngược lại cắt giảm chi tiêu cho bản thân một cách thiếu kế hoạch.
+
+Nếu chi tiêu thiết yếu đang vượt quá 60% thu nhập, đừng cố ép ngay về 50%. Hãy giảm dần mỗi tháng một đến hai điểm phần trăm, bắt đầu từ những khoản dễ điều chỉnh như gói cước điện thoại, truyền hình trả tiền hoặc thói quen đặt đồ ăn giao tận nơi.
+
+
+4. PHƯƠNG PHÁP PHONG BÌ
+
+Với những gia đình hay chi quá tay cho ăn uống và mua sắm, phương pháp phong bì rất hiệu quả. Đầu tháng, rút tiền mặt cho các nhóm chi linh hoạt và chia vào từng phong bì có ghi tên: chợ, ăn ngoài, xăng xe, quà cáp. Khi phong bì nào hết tiền thì nhóm đó dừng chi cho đến tháng sau, hoặc phải chuyển tiền từ phong bì khác và ghi lại lý do.
+
+Nếu gia đình chủ yếu thanh toán không dùng tiền mặt, có thể tạo các tài khoản phụ hoặc ví con trong ứng dụng ngân hàng để làm "phong bì điện tử". Nguyên tắc vẫn giữ nguyên: mỗi ví chỉ dùng cho một mục đích và không tự động nạp thêm.
+
+
+5. QUỸ KHẨN CẤP
+
+Quỹ khẩn cấp là khoản tiền dành riêng cho những việc không lường trước: mất việc, ốm đau, xe hỏng, sửa nhà khẩn cấp. Mục tiêu của cẩm nang là quỹ khẩn cấp bằng sáu tháng chi tiêu thiết yếu đối với gia đình có một nguồn thu nhập, và bốn tháng đối với gia đình có hai nguồn thu nhập ổn định.
+
+Hãy xây quỹ theo từng chặng: chặng đầu là mười triệu đồng hoặc một tháng chi tiêu thiết yếu, tùy số nào nhỏ hơn; sau đó là ba tháng; cuối cùng là mục tiêu đầy đủ. Đạt được chặng đầu giúp gia đình có động lực và tránh phải vay nóng khi có chuyện nhỏ.
+
+Quỹ khẩn cấp nên để ở nơi rút được trong vòng một đến hai ngày và không bị mất giá trị gốc, tách riêng khỏi tài khoản chi tiêu hằng ngày. Không dùng quỹ khẩn cấp để mua sắm giảm giá hay đầu tư. Mỗi lần dùng quỹ, gia đình lập kế hoạch nạp lại trong vòng sáu tháng.
+
+
+6. TRẢ NỢ CÓ KẾ HOẠCH
+
+Bước đầu tiên là liệt kê tất cả các khoản nợ trên một trang giấy: tên khoản nợ, số dư còn lại, lãi suất năm và số tiền phải trả tối thiểu mỗi tháng. Bao gồm cả khoản mua trả góp điện thoại, dư nợ thẻ tín dụng và tiền vay người thân.
+
+Có hai cách trả nợ thường được dùng. Cách thứ nhất là ưu tiên khoản có lãi suất cao nhất: trả tối thiểu cho mọi khoản, dồn phần tiền còn lại vào khoản lãi cao nhất. Cách này tiết kiệm tổng tiền lãi nhiều nhất. Cách thứ hai, thường gọi là "quả cầu tuyết", ưu tiên khoản có số dư nhỏ nhất trước để nhanh chóng xóa được từng khoản, tạo cảm giác tiến bộ. Cẩm nang khuyên dùng cách lãi suất cao trước, trừ khi gia đình đã nhiều lần bỏ dở kế hoạch trả nợ và cần những chiến thắng nhỏ để giữ động lực.
+
+Trong thời gian trả nợ thẻ tín dụng, hãy cất thẻ ở nhà và gỡ thông tin thẻ khỏi các ứng dụng mua sắm. Tuyệt đối không vay ở nơi này để trả nơi khác với lãi suất cao hơn, và cảnh giác với các lời mời vay nhanh qua mạng không rõ nguồn gốc.
+
+
+7. CHI TIÊU THEO MÙA: TẾT, NĂM HỌC MỚI VÀ MÙA CƯỚI
+
+Ba mùa chi tiêu lớn trong năm của nhiều gia đình là Tết Nguyên đán, đầu năm học mới vào tháng Tám và mùa cưới cuối năm. Thay vì để các khoản này rơi vào một tháng, hãy ước tính tổng chi của năm trước rồi chia cho mười hai và trích ra mỗi tháng vào một quỹ riêng gọi là quỹ chi theo mùa.
+
+Ví dụ một gia đình chi khoảng mười tám triệu đồng cho Tết, sáu triệu đồng cho sách vở, đồng phục và học phí đầu năm, và chín triệu đồng tiền mừng cưới trong năm. Tổng ba mươi ba triệu đồng, chia mười hai tháng là hai triệu bảy trăm năm mươi nghìn đồng mỗi tháng. Khi đến mùa, tiền đã có sẵn và không ảnh hưởng đến các nhóm chi khác.
+
+Với Tết, nên lập danh sách quà và lì xì trước ngày hai mươi tháng Chạp, đặt hạn mức cho từng nhóm người nhận, và mua đồ khô từ sớm để tránh giá tăng những ngày cuối năm.
+
+
+8. TIẾT KIỆM HÓA ĐƠN TRONG NHÀ
+
+Điện thường là hóa đơn tăng mạnh nhất vào mùa nóng. Đặt điều hòa ở hai mươi sáu đến hai mươi bảy độ kết hợp với quạt giúp giảm đáng kể lượng điện tiêu thụ. Rút phích cắm các thiết bị không dùng, đặc biệt là bình nóng lạnh và máy giặt có chế độ chờ. Theo dõi chỉ số đồng hồ điện mỗi tuần trong tháng đầu tiên để biết thiết bị nào tiêu tốn nhiều nhất.
+
+Với nước, sửa ngay vòi rỉ, dùng vòi sen tiết kiệm và tận dụng nước vo gạo để tưới cây. Với internet và điện thoại, rà soát lại gói cước mỗi năm một lần vì các nhà mạng thường có gói mới rẻ hơn cho cùng mức sử dụng.
+
+
+9. DẠY CON VỀ TIỀN
+
+Trẻ học về tiền tốt nhất qua trải nghiệm thật. Cẩm nang gợi ý bắt đầu cho con tiền tiêu vặt hằng tuần từ khoảng sáu tuổi, với số tiền nhỏ và cố định. Cho con ba chiếc lọ: một lọ để tiêu, một lọ để dành cho món đồ con muốn mua, và một lọ để chia sẻ hoặc tặng quà.
+
+Từ mười tuổi, có thể chuyển sang tiền tiêu vặt hằng tháng để con tập lập kế hoạch dài hơn. Từ mười lăm tuổi, cho con tự quản lý một khoản chi cụ thể như tiền ăn sáng hoặc tiền điện thoại cả tháng. Khi con tiêu hết sớm, cha mẹ không nên cho thêm ngay mà cùng con xem lại vì sao tiền hết, để con hiểu hậu quả của lựa chọn.
+
+Không nên dùng tiền làm phần thưởng cho việc học hay các việc nhà cơ bản mà mọi thành viên đều phải làm. Có thể trả công cho những việc ngoài phần việc thường ngày, như rửa xe hoặc phụ giúp dọn kho, để con thấy mối liên hệ giữa công sức và thu nhập.
+
+
+10. HỌP NGÂN SÁCH GIA ĐÌNH
+
+Mỗi tháng một lần, vào cuối tuần đầu tiên của tháng, cả nhà dành khoảng ba mươi phút để xem lại ngân sách tháng trước và thống nhất cho tháng này. Buổi họp gồm ba câu hỏi: tháng trước nhóm nào vượt kế hoạch và vì sao; tháng này có khoản chi lớn nào đã biết trước; và gia đình đang tiến gần đến mục tiêu tiết kiệm nào.
+
+Hãy giữ không khí nhẹ nhàng, không đổ lỗi. Mục tiêu là cả nhà cùng hiểu tình hình, không phải để một người kiểm soát người khác. Khi đạt một mục tiêu, ví dụ quỹ khẩn cấp đủ ba tháng, hãy ăn mừng bằng một hoạt động nhỏ đã được đưa vào ngân sách từ trước.
+
+
+11. KHI THU NHẬP GIẢM ĐỘT NGỘT
+
+Nếu một thành viên mất việc hoặc thu nhập giảm mạnh, hãy chuyển ngay sang "ngân sách tối giản" trong đó chỉ giữ lại các khoản thiết yếu, tạm dừng tiết kiệm dài hạn và chi linh hoạt, nhưng vẫn trả tối thiểu cho các khoản nợ để không bị phạt. Liên hệ sớm với bên cho vay để hỏi về khả năng giãn nợ thay vì chờ đến khi quá hạn.
+
+Quỹ khẩn cấp lúc này phát huy tác dụng. Tính số tháng quỹ có thể duy trì ngân sách tối giản và đặt mục tiêu tìm nguồn thu nhập mới trước khi quỹ còn một tháng. Cẩm nang khuyên không bán tháo tài sản dài hạn trong tháng đầu tiên, vì quyết định vội vàng thường gây thiệt hại lớn hơn.
