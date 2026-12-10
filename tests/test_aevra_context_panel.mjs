@@ -40,7 +40,8 @@ function snapshot(over = {}) {
   return {
     conversationId: CONV, title: "Kế hoạch quý", readOnly: false, busy: false, profileCore: true,
     usage: usage(), usageState: "idle", usageError: null, decision: null,
-    threshold: { value: "off", scope: "global", ratio: null, isDefault: true }, defaultReason: "measurement_pending",
+    // The shipped default since ADR-208 Amendment 1: auto (about 85%), no pending reason.
+    threshold: { value: "auto", scope: "global", ratio: 0.85, isDefault: true }, defaultReason: null,
     compact: null, compacting: null, canCompact: true, compactBlockedReason: null, lastFallback: null,
     ...over,
   };
@@ -231,12 +232,18 @@ test("the auto-compact selector writes through setThreshold with its scope", () 
   const { root, controller } = mount();
   const select = byTag(root, "select")[0];
   assert.deepEqual(byTag(select, "option").map((option) => option.value), AUTO_COMPACT.map(([value]) => value));
-  assert.equal(byTag(select, "option").find((option) => option.selected).value, "off");
+  assert.equal(byTag(select, "option").find((option) => option.selected).value, "auto");
   assert.match(root.textContent, /Tự động tóm tắt khi đạt/);
   assert.match(root.textContent, /Ngưỡng thấp hơn tốn ít context hơn; Aevra tóm tắt tin nhắn cũ sớm hơn/);
+  assert.doesNotMatch(root.textContent, /Mặc định đang Off/);
+  assert.doesNotMatch(root.textContent, /Tự động tóm tắt đang tắt/);
+  // A rollback of the default to "off" brings the pending note back.
+  controller.set({ threshold: { value: "off", scope: "global", ratio: null, isDefault: true }, defaultReason: "measurement_pending" });
   assert.match(root.textContent, /Mặc định đang Off cho tới khi đo xong độ giữ thông tin \(HAR-009\)\./);
-  select.value = "60";
-  select.dispatch("change");
+  assert.match(root.textContent, /Tự động tóm tắt đang tắt/);
+  const select1 = byTag(root, "select")[0];
+  select1.value = "60";
+  select1.dispatch("change");
   assert.deepEqual(controller.calls.at(-1), ["setThreshold", "60", { scope: "global" }]);
   const scope = focusKey(root, "threshold-scope");
   assert.match(scope.parent.textContent, /Chỉ áp dụng cho hội thoại này/);

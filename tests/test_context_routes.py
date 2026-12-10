@@ -3,6 +3,8 @@
 import asyncio
 import json
 import logging
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -726,7 +728,21 @@ def test_status_reports_compaction(auth_settings, tmp_path):
     with client_for(tmp_path, inference) as client:
         status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
     assert status["context_compaction"] == "compact-v3"
-    assert status["context_auto_compact_default"] == "off"
+    # Auto by owner decision on 2026-12-10 (ADR-208 Amendment 1), mirrored from the browser.
+    assert status["context_auto_compact_default"] == "auto"
+    assert routes.CONTEXT_AUTO_COMPACT_DEFAULT == "auto"
+
+
+def test_status_default_mirrors_the_browser_default():
+    """The /status mirror must equal DEFAULT_AUTO_COMPACT in preferences.js (ADR-208 §14.7)."""
+    source = (
+        Path(routes.__file__).resolve().parent / "static/aevra/preferences.js"
+    ).read_text(encoding="utf-8")
+    found = re.findall(
+        r'^export const DEFAULT_AUTO_COMPACT = "([^"]*)";$', source, flags=re.MULTILINE
+    )
+    assert len(found) == 1
+    assert found[0] == routes.CONTEXT_AUTO_COMPACT_DEFAULT
 
 
 def test_usage_decision_is_merged_into_the_context_frame():

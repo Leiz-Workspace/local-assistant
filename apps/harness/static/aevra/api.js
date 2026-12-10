@@ -303,6 +303,7 @@ export const ERRORS = {
   compact_none_verified: "Không ghi chú nào trong bản tóm tắt khớp được với tin nhắn gốc nên không lưu.",
   compact_timeout: "Tóm tắt quá thời gian cho phép (90 giây) và đã dừng.",
   compact_unavailable_for_profile: "Chỉ stack core mới tóm tắt được hội thoại.",
+  compact_save_failed: "Trình duyệt không lưu được bản tóm tắt nên chưa dùng nó.",
   context_usage_busy: "Đang đo context của một yêu cầu khác; hãy thử lại sau giây lát.",
   context_usage_superseded: "Một lần đo context mới hơn đã thay lần đo này.",
   // Running code, new documents and RAG (ADR-209).

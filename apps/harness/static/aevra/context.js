@@ -34,7 +34,8 @@ export const USAGE_RETRIES = 2;
 export const USAGE_RETRY_MS = 400;
 // The probe the server appends when a draft ends with an answer; the browser drops it before sending.
 const PROBE = "…";
-export const COMPACT_WAITING = "Đang tóm tắt hội thoại cũ…";
+// Shown in the pending answer while an auto-compaction runs (it can take about 30 s on CORE).
+export const COMPACT_WAITING = "Đang tóm tắt hội thoại cũ để giữ ngữ cảnh (có thể mất khoảng nửa phút)…";
 export const STALE_TOAST = "Bản tóm tắt cũ không còn khớp với hội thoại nên đã bị bỏ.";
 
 export const compactFailureText = (reason) => `Không tóm tắt được (${reason}). Aevra sẽ bỏ các cặp cũ nhất nếu vẫn vượt giới hạn.`;
@@ -250,9 +251,11 @@ export async function autoCompactBeforeSend(args) {
     const compaction = compactRequest(path, record, { keepRecent: "auto", mode: "auto", preset: args.preset, conversationId: args.conversationId });
     if (!compaction) return result();
     args.onWaiting?.(COMPACT_WAITING);
+    // A CORE wait shows its own text; once the summary holds the slot the compaction text returns.
+    const onStatus = (frame) => (frame?.state === "waiting" ? args.onStatus?.(frame) : args.onWaiting?.(COMPACT_WAITING));
     let payload;
     try {
-      payload = await args.compact(compaction.body, { signal, onStatus: args.onStatus });
+      payload = await args.compact(compaction.body, { signal, onStatus });
     } catch (error) {
       if (error?.name === "AbortError" || error?.code === "session_required") throw error;
       // Only the kept recent pairs remain: nothing to summarize is not a failure (no toast).
@@ -267,7 +270,12 @@ export async function autoCompactBeforeSend(args) {
       return result({ failed: error?.code || "compact_invalid_output" });
     }
     if (signal?.aborted) throw abortError();
-    await args.save(next);
+    try {
+      await args.save(next);
+    } catch {
+      // An unsaved record is never used: the turn goes as built, as after any other failure.
+      return result({ failed: "compact_save_failed" });
+    }
     args.onRecord?.(next);
     record = next;
     request = build(record);
@@ -639,9 +647,11 @@ export function createContextController() {
         now: deps.now,
         sleep: deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
         onWaiting: (text) => {
-          started = true;
-          state.compacting = { mode: "auto", startedAt: deps.now(), abort };
-          notify();
+          if (!started) {
+            started = true;
+            state.compacting = { mode: "auto", startedAt: deps.now(), abort };
+            notify();
+          }
           onWaiting?.(text);
         },
         onStatus,
