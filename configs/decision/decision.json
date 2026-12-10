@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "version": "p51-v1",
+  "model": {
+    "id": "e5-small-int8",
+    "profile": "configs/embedding-candidates.json",
+    "max_tokens": 128,
+    "threads": 2
+  },
+  "bank": {
+    "path": "configs/decision/exemplars.json",
+    "sha256": "08e498c04a5eb18c165848224a5d670636f1dff0d9df6a7640c90f62b2ed719e"
+  },
+  "knn": {
+    "k": 5,
+    "temperature": 0.02
+  },
+  "group": {
+    "accept": 0.9,
+    "margin": 0.5
+  },
+  "file": {
+    "accept": 0.9,
+    "margin": 0.5
+  },
+  "skill": {
+    "accept": 0.92,
+    "margin": 0.05
+  },
+  "uncertain": {
+    "delta": 0.15,
+    "skill_delta": 0.03
+  },
+  "cross_encoder": {
+    "enabled": false
+  },
+  "calibration": {
+    "date": "2026-12-10",
+    "sets": [
+      "P5/dev",
+      "TPE2/540"
+    ],
+    "report": "docs/P51_DECISION_CALIBRATION.md",
+    "result_sha256": "7849725ecf6dc4fe3aa601fa64e73d4b32a0d9a95f39f693c4d0a4e41a5db91c"
+  }
+}

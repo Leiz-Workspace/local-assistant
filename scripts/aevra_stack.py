@@ -190,13 +190,15 @@ APP_FLAGS = {
     "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
 }
-# ADR-210 (P5) switches, each off unless exactly "1". The app stops at start on any other
+# ADR-210 (P5) and ADR-211 (P5.1) switches, each off unless exactly "1". The app stops at start on any other
 # value (apps/harness/assistant_flags.py), so every preflight checks them, with the app's code.
 P5_FLAGS = {
     "ASSISTANT_SKILLS_CLAUDE_DIR": "skills_claude_dir_flag_invalid",
     "ASSISTANT_SKILL_CATALOG": "skill_catalog_flag_invalid",
     "ASSISTANT_AGENT_TRANSFORM_TOOLS": "transform_tools_flag_invalid",
     "ASSISTANT_AGENT_ROUTER": "agent_router_flag_invalid",
+    # ADR-211 (P5.1): the local decision layer.
+    "ASSISTANT_DECISION_LAYER": "decision_layer_flag_invalid",
 }
 P5_FLAG_VALUES = frozenset({"", "0", "1"})
 SEARXNG_PORT = 8889

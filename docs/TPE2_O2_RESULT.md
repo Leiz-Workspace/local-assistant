@@ -407,3 +407,23 @@ Phần này được ghi **trước** lần chạy CORE đầu tiên. Prompt, fi
   - `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --router on [--skills fixture] [--transform] --strata N S I M A R J L F W C G R2 T NL NLN SK SN TF TN --baseline data/evaluations/tpe2-p1-20261208/p1-final-540.json --output data/evaluations/tpe2-p5-<ngày>/a3.json`
   - Lần chạy đối chứng cho cổng 5 dùng cùng lệnh a3 với `--router off`.
 - **Phạm vi:** đây chỉ là đăng ký và kiểm thử phần mềm. Chưa có số đo chất lượng model nào cho SK, SN, SJ, NL, NLN, TF, TN hay bộ held-out.
+
+## Đăng ký trước 2026-12-10: P5.1 (ADR-211 §13.6), bộ held-out mù P51H — chưa chạy trên CORE
+
+- **Tác giả và giao thức:** tác giả mù W theo ADR-211 §13.6; danh sách những gì đã đọc và không mở ở ADR-211 §13.7. Không heuristic, lớp quyết định, router, kiểm tra chồng lấp bộ exemplar hay CORE nào chạy trên các prompt này trước khi đăng ký.
+- **Fixture:** `benchmarks/fixtures/tpe2_p51_heldout_prompts.json`, `registered: "2026-12-10"`; SH51 10 + 10, NLH51 25 + 25 (mỗi ngôn ngữ 10 dương, 15 âm), TH51 10 + 10 (mỗi ngôn ngữ 5 convert trong `CONVERT_PAIRS`, 5 edit docx), WH51 10 + 10 (mỗi ngôn ngữ `txt` 4, `md` 3, `xlsx` 3). Tổng 110 prompt (bản ghi đầu viết nhầm 120; dữ liệu và digest không đổi).
+- **SHA-256 đã đăng ký** (`p51_heldout_digests()` theo ADR-211 step 0 §10.1: mỗi nhóm `<tầng>/<lang>` là `_prompt_digest` trên danh sách mục theo thứ tự; `P51H/all` là SHA-256 của JSON sắp khóa tám nhóm; ghi vào metadata `p51.heldout_prompt_sha256`; ghim bởi `benchmarks/tests/test_tpe2_p51_heldout.py::test_p51_heldout_digests_are_registered_before_any_check_or_run`). Đăng ký này không đổi `p5_prompt_digests()`, `p5_heldout_digests()`, `P5/all`, `P5H/all`, digest P4 hay danh tính request 700 ca.
+
+| Nhóm | SHA-256 |
+|---|---|
+| `SH51/vi` | `46568c33a3d66544c5e7754e4f30022e4e3464dc19a7b0c29acd479d97ff9d43` |
+| `SH51/en` | `51b531205a5c3fe4c51ff297d339e98fb5642809a7eef36a818f8a5ca03f2ad5` |
+| `NLH51/vi` | `783a8e6794c1127a2be8ad61446d92b1edcab9e4d64802d8491a1cedb40ee9bf` |
+| `NLH51/en` | `a30af3dbf8eb74032af25b6c98735c8a2071aa460101ba030698b7ff638c9a1c` |
+| `TH51/vi` | `f076dad224736bf9546195f296bb3c34d23f56224ad28a87b6044f242533fd48` |
+| `TH51/en` | `7ed79a60da7df7b4c5285603d043eb0b44fd56753a91e1539c42c94780c236f1` |
+| `WH51/vi` | `d9d3eebc173eee10dd083682bc9467605f460ce71f500d9d92729f08974ae79b` |
+| `WH51/en` | `1b335ac73241d353566b59cfb01d6eb7f733e95bc2320a339965cb0b449f497f` |
+| `P51H/all` | `4f1ef29a03c5d6402237a98885ece2270cff40d9dc40cb32d3df981caf6889f0` |
+
+- **Sau đăng ký:** prompt, cổng ADR-211 §13.4 và ngưỡng không được sửa; mọi chỉnh heuristic, bộ exemplar (ngoài phép xóa máy móc ADR-211 §7.4) hay ngưỡng sau khi thấy kết quả P51H làm bộ này mất tư cách held-out.
