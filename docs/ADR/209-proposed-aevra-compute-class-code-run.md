@@ -535,7 +535,7 @@ To create a new PDF document call doc.create_pdf; to create a new PowerPoint sli
   - it is not a greeting or acknowledgement (reuse the `creation_intent` reply words);
   - it does not consist only of an arithmetic expression.
 - **Query:** the latest user text cut to 4096 UTF-8 bytes; `retrieval.operation(owner, query, top_k=4, file_ids=scope)` under `asyncio.timeout(4)`. A timeout or error skips silently (audit `rag_passive_skipped code=…`).
-- **Selection:** keep hits with `score ≥ PASSIVE_MIN_SCORE` (calibrated, section 13.3), at most 4, ≤ 1200 bytes each, ≤ 6144 bytes in total.
+- **Selection:** keep hits with `score ≥ PASSIVE_MIN_SCORE` (calibrated, section 13.7), at most 4, ≤ 1200 bytes each, ≤ 6144 bytes in total.
 - **Block** (evidence tag `source`, because the header is neither `Tool result` nor `Attached file`; `DATA_TAGS` is unchanged):
 
 ```
@@ -714,6 +714,67 @@ The prompts and the CSV assigned to each XFIH case are in `benchmarks/fixtures/t
 The §13.4 digests, the 13 groups of `p4_prompt_digests()`, `P4/all` and the 700-case request identity are unchanged.
 
 Planned command (CORE idle, owner authorization, CI paused; the offline `code_intent` check on these prompts belongs to the measurement step and is reported separately as software behaviour, not as a model measurement): `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --strata XH XNH XFIH --output data/evaluations/tpe2-p4-<date>/p4-heldout.json`.
+
+### 13.6 Manifest đo RAG hit@5 (đăng ký ngày 2026-12-10, trước mọi lần chạy live)
+
+**Phạm vi.** Đây là manifest cho phép đo truy hồi thụ động ở §10.4 (`benchmarks/rag_passive_hit_at_k.py`). Chủ sở hữu đã cho phép chạy phép đo live ngày 2026-12-10: được ghi vector benchmark vào Qdrant dùng chung dưới owner benchmark riêng (`BENCHMARK_OWNER`) và phải xóa chúng sau khi chạy. Mục này chỉ đăng ký dữ liệu; chưa có kết quả đo nào.
+
+**Manifest.** `benchmarks/fixtures/rag_hit5/manifest.json`, SHA-256 (byte của tệp, đúng giá trị `load_manifest` trả về):
+
+`7d081ec4d30932c528ae3b49e3eb6d3150d4f844ff1ec83d37af6bbb201a1c8c`
+
+Giá trị này được ghim trong `benchmarks/tests/test_rag_hit5_manifest.py::test_manifest_digest_is_pinned`. Mỗi tài liệu có trường `sha256` trong manifest và test kiểm tra lại byte của từng tệp, nên SHA-256 của manifest bao phủ cả năm tài liệu. Đường dẫn trong manifest là tương đối so với thư mục gốc `ai/`, vì vậy script phải chạy từ thư mục đó.
+
+**Tài liệu** (năm tài liệu gốc, hư cấu, do tác giả manifest tự viết cho benchmark này, không sao chép văn bản của bên thứ ba; mọi tên người, tổ chức và địa danh đều là hư cấu):
+
+| Khóa | Tệp | Ngôn ngữ | Nội dung | SHA-256 |
+|---|---|---|---|---|
+| `clinic` | `clinic_staff_handbook.pdf` | vi | Sổ tay nội bộ của một phòng khám đa khoa: 16 trang, khoảng 7.200 từ, 19 chương, 3 phụ lục và 8 bảng | `39f68b215ec2cf07ec0af7430be768bd602faf0ced379494af2d0980f556e725` |
+| `bikeshare` | `bikeshare_member_policy.pdf` | en | Chính sách thành viên của một hệ thống xe đạp công cộng thành phố: 4 trang, 1 bảng | `5b63f56d06120b2396a3abfbce76ddf56b2579d10428225b6aeb9626cbe358d6` |
+| `release` | `quillmark_release_guide.md` | en | Hướng dẫn phát hành của một ứng dụng phần mềm nhỏ | `dd61d151ea861d838f393aac35832562af63347089f0b236f1ac1c47faca8fc4` |
+| `budget` | `household_budget_guide.txt` | vi | Cẩm nang quản lý ngân sách gia đình | `391fb34cbad12bf65fd5b385a02d34e408c6c51a2c6d5bf04127a29050204356` |
+| `library` | `community_library.docx` | vi (kèm một đoạn tóm tắt tiếng Anh) | Lịch sử và nội quy của một thư viện cộng đồng | `b8b1d27530cd380e3268f24b0616a6eb78ea68e0f27a21f4c32f09cb7a439ec7` |
+
+Tệp `.docx` được tạo bằng `python-docx`; hai tệp PDF được tạo bằng `python-docx` rồi chuyển sang PDF bằng LibreOffice chạy headless (có lớp văn bản gốc, phông Liberation). Script sinh tệp không được commit; byte của các tệp đã commit là bản gốc và được ghim bằng SHA-256 ở trên. Năm định dạng (`pdf`, `md`, `txt`, `docx`) đều thuộc `harness_index.INDEX_TYPES`.
+
+**Câu hỏi.**
+
+| Nhóm | dev | heldout |
+|---|---|---|
+| Câu hỏi có đáp án (`questions`) | 20 (10 vi, 10 en) | 20 (10 vi, 10 en) |
+| Câu hỏi lạc đề (`off_topic`) | 10 (5 vi, 5 en) | 10 (5 vi, 5 en) |
+
+- Mỗi câu hỏi có đáp án nằm trong đúng một tài liệu (trường `expected`); mỗi tài liệu có 4 câu dev và 4 câu heldout (2 vi, 2 en mỗi split). Một số câu hỏi hỏi chéo ngôn ngữ (câu tiếng Anh về tài liệu tiếng Việt và ngược lại). Câu hỏi được diễn đạt tự nhiên, không chép nguyên câu từ tài liệu.
+- Câu hỏi lạc đề là những câu chat hợp lý mà không tài liệu nào trả lời được; một phần là chủ đề gần (near-miss) với một tài liệu, ví dụ sốt xuất huyết, vắc-xin cho chó, xung đột merge trong git, lãi suất vay mua nhà, gợi ý tiểu thuyết.
+
+**Cam kết mù (blindness).** Tác giả manifest không chạy truy hồi, không chạy embedding, không chạy script ở chế độ `--live` trên các tài liệu và câu hỏi này, và không mở phần ngưỡng hay hiệu chỉnh của `src/application/services/passive_retrieval.py`. Tác giả không mở `passive_retrieval.py`. Những gì tác giả đã đọc: toàn bộ `benchmarks/rag_passive_hit_at_k.py` (gồm hàm `live`), khoảng 40 dòng đầu của `benchmarks/tests/test_rag_passive_hit_at_k.py`, các mục §10.4 và §13 của ADR này, và trong `harness_index.py` chỉ các hằng số định dạng (`TEXT_TYPES`, `DOCUMENT_TYPES`, `INDEX_TYPES`, `MAX_INDEX_TEXT_BYTES`) cùng đoạn ghép văn bản PDF theo trang, để chọn định dạng tệp. Ngoài kiểm tra offline (mục dưới), không có công cụ nào được chạy trên câu hỏi. SHA-256 ở trên được tính và ghi trước mọi lần nhúng, truy hồi hay chạy live. Sau mốc này không được sửa manifest, tài liệu hay ngưỡng gate; mọi chỉnh sửa sau khi xem kết quả làm mất giá trị heldout của bộ này và cần một bộ mù mới.
+
+**Kiểm tra offline đã chạy (kiểm thử phần mềm, không phải phép đo chất lượng mô hình hay truy hồi):**
+
+- `uv run --no-sync python benchmarks/rag_passive_hit_at_k.py --manifest benchmarks/fixtures/rag_hit5/manifest.json` trả về `documents` 5, `questions` 40, `off_topic` 20 và SHA-256 ở trên.
+- `benchmarks/tests/test_rag_hit5_manifest.py` kiểm tra SHA-256, số lượng theo split và ngôn ngữ, mỗi tài liệu đủ 4 câu mỗi split, byte và SHA-256 của từng tài liệu, kích thước dưới 2 MB, định dạng nằm trong `INDEX_TYPES`, PDF lớn có ít nhất 15 trang và lớp văn bản trích xuất được.
+
+**Lệnh chạy live dự kiến** (từ thư mục `ai/`, CORE rảnh, theo ủy quyền ngày 2026-12-10; kết quả thô ghi ngoài git): `uv run --no-sync python benchmarks/rag_passive_hit_at_k.py --manifest benchmarks/fixtures/rag_hit5/manifest.json --live --output data/evaluations/rag-hit5-<date>/report.json`. Gate giữ nguyên như §10.4: hit@5 heldout ≥ 0,8 và false inclusion heldout ≤ 10% tại τ chọn trên dev. Lưu ý: script hiện chọn τ trên dev và chấm heldout trong cùng một lần chạy, nên τ chỉ phụ thuộc dữ liệu dev theo mã (`choose_tau` chỉ nhận các dòng dev) chứ không được ghi vào ADR trước khi chấm heldout như câu chữ của §10.4; người chạy ghi τ và cả hai split vào ADR sau khi chạy.
+
+### 13.7 Kết quả đo RAG hit@5 và τ (2026-12-10)
+
+Chi tiết, lệnh, bảng τ, độ trễ và bằng chứng dọn dẹp: `docs/RAG_PASSIVE_HIT5_RESULT.md`. Kết quả thô ngoài git: `data/evaluations/rag-hit5-20261210/`. Manifest SHA-256 `7d081ec4d30932c528ae3b49e3eb6d3150d4f844ff1ec83d37af6bbb201a1c8c` khớp với giá trị ở §13.6; manifest và tài liệu không bị sửa.
+
+**τ hiệu chỉnh trên dev (lần chạy chính thức, đường production, chunk 2048 byte): τ = 0,55.** Ứng viên `0,00; 0,05; …; 0,95`. Luật `choose_tau` không đổi: hit dev cao nhất với false inclusion dev ≤ 10%, hòa thì lấy τ cao hơn. Dev hòa ở 0,60 trong khoảng τ 0,30–0,55.
+
+| Gate (§10.4) | Ngưỡng | Kết quả heldout tại τ = 0,55 | Đạt? |
+|---|---|---|---|
+| hit@5 | ≥ 0,8 | 10/20 = 0,50 (Wilson 95% [0,299; 0,701]); vi 5/10, en 5/10 | **Không** |
+| false inclusion | ≤ 10% | 0/10 = 0% (Wilson 95% [0; 0,278]) | Có |
+
+**Kết luận: KHÔNG ĐẠT.** Nguyên nhân chính là lỗi index chứ không phải τ: hai tài liệu PDF (`clinic`, `bikeshare`) không index được vì có chunk 2048 byte vượt giới hạn 512 token của worker Qwen (`embedding_token_limit` → `index_failed`), nên 8 câu heldout về chúng luôn trượt. Trên 3 tài liệu index được, tài liệu đúng luôn đứng hạng 1. Độ trễ mỗi lần truy hồi là trung vị 5,68 s, p95 5,79 s, vượt `SEARCH_SECONDS = 4.0`, vì mỗi truy vấn khởi một worker Qwen mới.
+
+Lần chạy chẩn đoán với chunk 1536 byte (vá trong tiến trình, chạy sau khi heldout đã lộ, không phải kết quả chính thức): cả 5 tài liệu index được, τ dev = 0,45, heldout hit@5 20/20 [0,839; 1,0], false inclusion heldout 0/10. Biên rất mỏng: điểm tài liệu đúng thấp nhất là 0,457, còn câu lạc đề cao nhất là 0,411.
+
+Hệ quả:
+
+- `PASSIVE_MIN_SCORE` trong `src/application/services/passive_retrieval.py` **giữ giá trị tạm 0,5**, vì gate không đạt và τ = 0,55 được hiệu chỉnh trên một hệ thống mà 2/5 tài liệu không index được. `ASSISTANT_RAG_PASSIVE` giữ mặc định `"0"`.
+- Trước khi bật cần: (1) sửa cắt chunk để mọi chunk vừa 512 token; (2) đưa độ trễ truy vấn xuống dưới ngân sách 4 s; (3) hiệu chỉnh lại τ trên đường đã sửa với một bộ câu hỏi mù mới, vì heldout này đã lộ.
 
 ## 14. Validation (software)
 
