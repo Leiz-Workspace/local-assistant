@@ -199,7 +199,9 @@
   ],
   "memory_policy.UNTAINTED_AGENT_TOOLS": [
    "calc",
+   "deck.create_pptx",
    "doc.create_docx",
+   "doc.create_pdf",
    "file.create_csv",
    "file.create_md",
    "image.generate",
@@ -214,6 +216,8 @@
    "docx",
    "image",
    "md",
+   "pdf",
+   "pptx",
    "time",
    "xlsx"
   ],
