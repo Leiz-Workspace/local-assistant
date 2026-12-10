@@ -384,6 +384,25 @@ def test_note_external_read_is_sticky(store):
     assert registry.tainted()
 
 
+@pytest.mark.parametrize(
+    "tool, tainted",
+    [
+        ("doc.create_pdf", False),
+        ("deck.create_pptx", False),
+        ("doc.create_docx", False),
+        ("web.fetch", True),
+    ],
+)
+def test_a_created_pdf_or_pptx_does_not_taint_the_loop(store, tool, tainted):
+    """D3 (ADR-210 §19 question 3): a completed PDF or deck step is not an outside read."""
+    registry, _ = registry_for(store)
+    loop = AgentLoop(Script([]), registry, decision_only=True)
+    loop.note_read(tool, "completed")
+    assert registry.tainted() is tainted
+    loop.note_read("doc.create_pdf", "completed")
+    assert registry.tainted() is tainted
+
+
 # --- propose mode and the host's own call -------------------------------------------------------
 
 
