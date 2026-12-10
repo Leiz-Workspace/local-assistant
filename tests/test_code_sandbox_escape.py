@@ -59,6 +59,21 @@ def out(result):
     return result.stdout.decode()
 
 
+@pytest.fixture(params=["low", "high"])
+def descriptor_numbers(request):
+    """Run a case as-is and with more than 64 descriptors open in this process.
+
+    The results pipe keeps the parent's descriptor number inside the sandbox, so in a long
+    pytest worker it can be above 63; a hostile program must still find it by listing its fds.
+    """
+    held = []
+    if request.param == "high":
+        held = [os.open(os.devnull, os.O_RDONLY | os.O_CLOEXEC) for _ in range(96)]
+    yield request.param
+    for descriptor in held:
+        os.close(descriptor)
+
+
 # --- E1 network --------------------------------------------------------------------------------
 
 
@@ -303,15 +318,15 @@ def test_e7_stderr_flood(minimal_venv, recorded):
     assert len(result.stderr) == FAST.stderr_capture
 
 
-def test_e7_results_stream_flood(minimal_venv, recorded):
+def test_e7_results_stream_flood(minimal_venv, recorded, descriptor_numbers):
     result = run(
         minimal_venv,
         """
 import os, stat
 chunk = b"x" * (1 << 20)
-for fd in range(3, 64):
+for fd in sorted(int(name) for name in os.listdir("/proc/self/fd")):
     try:
-        if stat.S_ISFIFO(os.fstat(fd).st_mode):
+        if fd > 2 and stat.S_ISFIFO(os.fstat(fd).st_mode):
             for _ in range(100):
                 os.write(fd, chunk)
     except OSError:
@@ -374,15 +389,15 @@ def test_e8_hostile_names_reach_the_host_only_as_data(minimal_venv, recorded):
             display_name(name)
 
 
-def test_e8_bogus_frames_drop_every_file(minimal_venv, recorded):
+def test_e8_bogus_frames_drop_every_file(minimal_venv, recorded, descriptor_numbers):
     result = run(
         minimal_venv,
         """
 import os, stat
 open("/work/out/real.txt", "w").write("x")
-for fd in range(3, 64):
+for fd in sorted(int(name) for name in os.listdir("/proc/self/fd")):
     try:
-        if stat.S_ISFIFO(os.fstat(fd).st_mode):
+        if fd > 2 and stat.S_ISFIFO(os.fstat(fd).st_mode):
             os.write(fd, b'{"name": "../../etc/passwd", "size": 4}\\nroot{"end": true, "skipped": 0}\\n')
     except OSError:
         pass
