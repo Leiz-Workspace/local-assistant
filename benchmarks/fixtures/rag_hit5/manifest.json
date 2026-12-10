@@ -1,0 +1,441 @@
+{
+  "name": "rag-passive-hit5-v1",
+  "registered": "2026-12-10",
+  "note": "ADR-209 section 10.4. Original fictional documents written for this benchmark; paths are relative to the ai/ project root.",
+  "documents": [
+    {
+      "key": "clinic",
+      "path": "benchmarks/fixtures/rag_hit5/clinic_staff_handbook.pdf",
+      "lang": "vi",
+      "sha256": "39f68b215ec2cf07ec0af7430be768bd602faf0ced379494af2d0980f556e725"
+    },
+    {
+      "key": "bikeshare",
+      "path": "benchmarks/fixtures/rag_hit5/bikeshare_member_policy.pdf",
+      "lang": "en",
+      "sha256": "5b63f56d06120b2396a3abfbce76ddf56b2579d10428225b6aeb9626cbe358d6"
+    },
+    {
+      "key": "release",
+      "path": "benchmarks/fixtures/rag_hit5/quillmark_release_guide.md",
+      "lang": "en",
+      "sha256": "dd61d151ea861d838f393aac35832562af63347089f0b236f1ac1c47faca8fc4"
+    },
+    {
+      "key": "budget",
+      "path": "benchmarks/fixtures/rag_hit5/household_budget_guide.txt",
+      "lang": "vi",
+      "sha256": "391fb34cbad12bf65fd5b385a02d34e408c6c51a2c6d5bf04127a29050204356"
+    },
+    {
+      "key": "library",
+      "path": "benchmarks/fixtures/rag_hit5/community_library.docx",
+      "lang": "vi",
+      "sha256": "b8b1d27530cd380e3268f24b0616a6eb78ea68e0f27a21f4c32f09cb7a439ec7"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q-dev-vi-01",
+      "text": "Nhân viên ca sáng ở phòng khám phải có mặt lúc mấy giờ để nhận bàn giao?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "clinic"
+    },
+    {
+      "id": "q-dev-vi-02",
+      "text": "Túi rác màu đen trong phòng khám dùng để đựng loại chất thải nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "clinic"
+    },
+    {
+      "id": "q-dev-vi-03",
+      "text": "Bao nhiêu tuổi thì được thuê xe đạp điện của GreenSpokes?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "bikeshare"
+    },
+    {
+      "id": "q-dev-vi-04",
+      "text": "Nếu trạm xe đạp công cộng đã đầy chỗ thì tôi phải làm gì?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "bikeshare"
+    },
+    {
+      "id": "q-dev-vi-05",
+      "text": "Quillmark tăng số phiên bản chính (major) trong những trường hợp nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "release"
+    },
+    {
+      "id": "q-dev-vi-06",
+      "text": "Bản hotfix của Quillmark được giữ ở giai đoạn rollout đầu tiên trong bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "release"
+    },
+    {
+      "id": "q-dev-vi-07",
+      "text": "Quỹ khẩn cấp của gia đình chỉ có một người đi làm nên đủ cho mấy tháng chi tiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "budget"
+    },
+    {
+      "id": "q-dev-vi-08",
+      "text": "Phương pháp phong bì để quản lý chi tiêu gia đình hoạt động như thế nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "budget"
+    },
+    {
+      "id": "q-dev-vi-09",
+      "text": "Làm thẻ mượn sách ở thư viện Bến Mây phải đặt cọc bao nhiêu tiền?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "library"
+    },
+    {
+      "id": "q-dev-vi-10",
+      "text": "Thư viện cộng đồng Bến Mây do ai lập ra và bắt đầu từ năm nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "library"
+    },
+    {
+      "id": "q-dev-en-01",
+      "text": "At the Hoa An clinic, how often do staff have to change their medical record password?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "clinic"
+    },
+    {
+      "id": "q-dev-en-02",
+      "text": "What does a Code Pink announcement mean at the clinic?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "clinic"
+    },
+    {
+      "id": "q-dev-en-03",
+      "text": "How much does a GreenSpokes annual membership cost?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "bikeshare"
+    },
+    {
+      "id": "q-dev-en-04",
+      "text": "What happens if I keep a shared bike for more than two days without docking it?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "bikeshare"
+    },
+    {
+      "id": "q-dev-en-05",
+      "text": "On which day is the release branch cut in the Quillmark release train?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "release"
+    },
+    {
+      "id": "q-dev-en-06",
+      "text": "Who needs to approve signing a Quillmark desktop build?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "release"
+    },
+    {
+      "id": "q-dev-en-07",
+      "text": "In the family budgeting guide, what share of take-home pay is set aside for parents, weddings and charity?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "budget"
+    },
+    {
+      "id": "q-dev-en-08",
+      "text": "At what age does the budgeting guide suggest giving children a weekly allowance?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "budget"
+    },
+    {
+      "id": "q-dev-en-09",
+      "text": "How many books can an adult borrow at once from the Ben May library, and for how long?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "library"
+    },
+    {
+      "id": "q-dev-en-10",
+      "text": "Which day of the week is the Ben May community library closed?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "library"
+    },
+    {
+      "id": "q-heldout-vi-01",
+      "text": "Tủ lạnh vắc-xin ở phòng khám phải giữ ở nhiệt độ nào và ghi nhiệt độ mấy lần mỗi ngày?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "clinic"
+    },
+    {
+      "id": "q-heldout-vi-02",
+      "text": "Nhân viên làm việc ở phòng khám được mười năm thì có bao nhiêu ngày phép năm?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "clinic"
+    },
+    {
+      "id": "q-heldout-vi-03",
+      "text": "Tôi bị va chạm khi đang đạp xe GreenSpokes thì cần báo cáo trong bao lâu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "bikeshare"
+    },
+    {
+      "id": "q-heldout-vi-04",
+      "text": "Đi xe đạp công cộng quá thời lượng của vé thì phí quá giờ tính thế nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "bikeshare"
+    },
+    {
+      "id": "q-heldout-vi-05",
+      "text": "Quillmark có phát hành phiên bản mới vào dịp cuối năm, khoảng từ 20/12 đến 5/1 không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "release"
+    },
+    {
+      "id": "q-heldout-vi-06",
+      "text": "Một API plugin của Quillmark phải được đánh dấu deprecated bao lâu thì mới được gỡ bỏ?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "release"
+    },
+    {
+      "id": "q-heldout-vi-07",
+      "text": "Khi đang có nhiều khoản vay cùng lúc thì nên ưu tiên trả khoản nào trước?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "budget"
+    },
+    {
+      "id": "q-heldout-vi-08",
+      "text": "Làm sao để chi tiêu dịp Tết không làm vỡ ngân sách của tháng đó?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "budget"
+    },
+    {
+      "id": "q-heldout-vi-09",
+      "text": "Trả sách muộn ở thư viện Bến Mây bị tính phí bao nhiêu mỗi ngày?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "library"
+    },
+    {
+      "id": "q-heldout-vi-10",
+      "text": "Thư viện Bến Mây có nhận quyên góp sách giáo khoa cũ không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "library"
+    },
+    {
+      "id": "q-heldout-en-01",
+      "text": "After a child gets a vaccine at the clinic, how long must they stay to be observed?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "clinic"
+    },
+    {
+      "id": "q-heldout-en-02",
+      "text": "Where should clinic staff assemble during a fire evacuation?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "clinic"
+    },
+    {
+      "id": "q-heldout-en-03",
+      "text": "How far ahead do I have to reserve a hand cycle or other adaptive bike?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "bikeshare"
+    },
+    {
+      "id": "q-heldout-en-04",
+      "text": "Am I allowed to bring my small dog along on a GreenSpokes bike?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "bikeshare"
+    },
+    {
+      "id": "q-heldout-en-05",
+      "text": "What percentage of users get a new Quillmark version in the first rollout stage?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "release"
+    },
+    {
+      "id": "q-heldout-en-06",
+      "text": "How long does a Quillmark LTS version keep getting security fixes?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "release"
+    },
+    {
+      "id": "q-heldout-en-07",
+      "text": "How long should a family record every expense before drawing up a budget?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "budget"
+    },
+    {
+      "id": "q-heldout-en-08",
+      "text": "What should a household change in its budget right after someone loses their job?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "budget"
+    },
+    {
+      "id": "q-heldout-en-09",
+      "text": "When does the adult book club meet at the Ben May library?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "library"
+    },
+    {
+      "id": "q-heldout-en-10",
+      "text": "What happened to the children's books at the community library in 2016?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "library"
+    }
+  ],
+  "off_topic": [
+    {
+      "id": "o-dev-vi-01",
+      "text": "Công thức nấu phở bò Hà Nội gồm những nguyên liệu gì?",
+      "split": "dev",
+      "lang": "vi"
+    },
+    {
+      "id": "o-dev-vi-02",
+      "text": "Làm sao để đổi giấy phép lái xe ô tô sang thẻ PET?",
+      "split": "dev",
+      "lang": "vi"
+    },
+    {
+      "id": "o-dev-vi-03",
+      "text": "Sốt xuất huyết khác cảm cúm thông thường ở những dấu hiệu nào?",
+      "split": "dev",
+      "lang": "vi"
+    },
+    {
+      "id": "o-dev-vi-04",
+      "text": "Đi làm hằng ngày nên mua xe đạp địa hình hay xe đạp đường trường?",
+      "split": "dev",
+      "lang": "vi"
+    },
+    {
+      "id": "o-dev-vi-05",
+      "text": "Thuế thu nhập cá nhân từ tiền lương được tính như thế nào?",
+      "split": "dev",
+      "lang": "vi"
+    },
+    {
+      "id": "o-dev-en-01",
+      "text": "What is the capital of Australia?",
+      "split": "dev",
+      "lang": "en"
+    },
+    {
+      "id": "o-dev-en-02",
+      "text": "How do I reset the admin password on my home Wi-Fi router?",
+      "split": "dev",
+      "lang": "en"
+    },
+    {
+      "id": "o-dev-en-03",
+      "text": "Which Python web framework is easiest for a beginner?",
+      "split": "dev",
+      "lang": "en"
+    },
+    {
+      "id": "o-dev-en-04",
+      "text": "How long should I boil an egg to get a runny yolk?",
+      "split": "dev",
+      "lang": "en"
+    },
+    {
+      "id": "o-dev-en-05",
+      "text": "What stretches help with lower back pain after a long bike ride?",
+      "split": "dev",
+      "lang": "en"
+    },
+    {
+      "id": "o-heldout-vi-01",
+      "text": "Lịch thi đấu V-League vòng này có những trận nào?",
+      "split": "heldout",
+      "lang": "vi"
+    },
+    {
+      "id": "o-heldout-vi-02",
+      "text": "Trồng cà chua trên ban công chung cư cần lưu ý gì?",
+      "split": "heldout",
+      "lang": "vi"
+    },
+    {
+      "id": "o-heldout-vi-03",
+      "text": "Ngân hàng nào đang cho vay mua nhà với lãi suất thấp nhất?",
+      "split": "heldout",
+      "lang": "vi"
+    },
+    {
+      "id": "o-heldout-vi-04",
+      "text": "Làm hộ chiếu trực tuyến mất bao lâu thì nhận được?",
+      "split": "heldout",
+      "lang": "vi"
+    },
+    {
+      "id": "o-heldout-vi-05",
+      "text": "Gợi ý giúp tôi vài cuốn tiểu thuyết trinh thám hay cho tuổi mới lớn.",
+      "split": "heldout",
+      "lang": "vi"
+    },
+    {
+      "id": "o-heldout-en-01",
+      "text": "How do I resolve a merge conflict in git?",
+      "split": "heldout",
+      "lang": "en"
+    },
+    {
+      "id": "o-heldout-en-02",
+      "text": "Which vaccines does a puppy need in its first year?",
+      "split": "heldout",
+      "lang": "en"
+    },
+    {
+      "id": "o-heldout-en-03",
+      "text": "Can you explain how photosynthesis works?",
+      "split": "heldout",
+      "lang": "en"
+    },
+    {
+      "id": "o-heldout-en-04",
+      "text": "What are some tips for fixing a messed-up sleep schedule?",
+      "split": "heldout",
+      "lang": "en"
+    },
+    {
+      "id": "o-heldout-en-05",
+      "text": "What's the best way to memorise Japanese kanji?",
+      "split": "heldout",
+      "lang": "en"
+    }
+  ]
+}
