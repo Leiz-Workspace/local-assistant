@@ -12,8 +12,9 @@ export const HISTORY = [["", "Giữ toàn bộ lịch sử"], ["sliding-window",
 // of the usable input window. "off" keeps manual compaction only.
 export const AUTO_COMPACT = [["auto", "Auto (≈85%)"], ["75", "75%"], ["60", "60%"], ["50", "50%"], ["off", "Off"]];
 export const AUTO_COMPACT_RATIO = Object.freeze({ auto: 0.85, "75": 0.75, "60": 0.6, "50": 0.5, off: null });
-// Flips to "auto" only after the ADR-208 §9.3 retention comparison passes and the owner approves.
-export const DEFAULT_AUTO_COMPACT = "off";
+// "auto" since the owner decision of 2026-12-10 (ADR-208 Amendment 1). A user who explicitly
+// chose a threshold keeps it; rollback: choose Off in Settings, or set this back to "off".
+export const DEFAULT_AUTO_COMPACT = "auto";
 export const THEMES = [["system", "Theo hệ thống"], ["dark", "Tối"], ["light", "Sáng"]];
 export const MIGRATION_STATES = Object.freeze(["", "done", "conflict", "too_large"]);
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

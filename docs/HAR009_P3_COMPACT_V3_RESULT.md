@@ -4,6 +4,17 @@
 
 **Trạng thái: ĐÃ ĐO trên CORE thật (2026-12-09). Quy tắc §9.3 KHÔNG đạt trên C2, nên mặc định giữ `"off"`.** Nút "Tóm tắt hội thoại ngay" và bộ chọn ngưỡng vẫn có, chủ dự án tự bật khi muốn.
 
+## Sau khi đo: quyết định của chủ dự án (2026-12-10)
+
+Chủ dự án quyết định **bật auto-compact mặc định** (`"auto"`, khoảng 85%). Quyết định, lý do, phần xem xét hai gate `h-gate-1` và `h-gate-6`, cách rollback và đề xuất sửa cách chấm gate instruction cho vòng sau được ghi ở [ADR-208 mục 14 (Sửa đổi 1)](ADR/208-proposed-aevra-context-management.md).
+
+- Kết quả đo trong tài liệu này **không đổi**. Quy tắc §9.3 vẫn **KHÔNG ĐẠT** về mặt lịch sử, và benchmark đóng băng không bị sửa.
+- Mặc định đổi vì chủ dự án quyết định sau khi xem số đo, không phải vì quy tắc đạt. Ba lý do:
+  - So với `legacy` (đường live khi tắt), `compact_v3` có 12 ca tốt hơn và 1 ca kém hơn, p = 0,0017.
+  - Các điều kiện trượt chủ yếu là so với `budget_summary_v2`, nhánh mà đường live không dùng.
+  - Hai gate đã được xem và chấp nhận là không phải lỗi an toàn.
+- Mục "Giới hạn" bên dưới nói hai gate cần chủ dự án xem. Việc này đã xong ngày 2026-12-10.
+
 ## Diễn biến
 
 1. CORE đang tắt lúc kiểm tra cuối của workflow. Chủ dự án cho bật lại (`stacks/bin/aevra-stack up core --features`) để đo.
@@ -95,4 +106,4 @@ So với legacy: 5 ca tốt hơn, 0 ca kém hơn. So với v2: 1 tốt hơn, 1 k
 - 2 vi phạm gate trên C2 cần chủ dự án tự xem (`compact-v3-c2/c2-h-gate-1-*.json`, `c2-h-gate-6-*.json`) trước khi bật auto-compact cho người khác dùng.
 - Mỗi ô chỉ 1 lần lấy mẫu ở temperature 0,7, nên chênh lệch 1 ca giữa v2 và v3 nằm trong nhiễu.
 - §9.1 (chi phí đếm token ở 2K/10K/20K) chưa đo riêng.
-- TPE-2 supplement (§7: stub `turn_tools`, carrier, 14 cặp đệm) chưa có mode trong `benchmarks/scripts/tpe2_production_o2.py`. `SEND_TURN_TOOLS` vẫn `false`.
+- TPE-2 supplement (§7: stub `turn_tools`, carrier, 14 cặp đệm) chưa có mode trong `benchmarks/scripts/tpe2_production_o2.py`. `SEND_TURN_TOOLS` vẫn `false`. Từ khi auto-compact bật mặc định (2026-12-10), phần carrier và phần 14 cặp đệm nằm trên đường mặc định mà vẫn chưa đo ([ADR-208 §14.6](ADR/208-proposed-aevra-context-management.md)).

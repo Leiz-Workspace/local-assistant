@@ -6,6 +6,7 @@ import { byClass, find } from "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
 const { createChatView } = await import(`${AEVRA}/ui/chat.js`);
+const { COMPACT_WAITING } = await import(`${AEVRA}/context.js`);
 
 const SUMMARY = { version: 3, prompt_sha256: "a".repeat(64), model_id: "core", covered_pairs: 2, items: [{ id: "s1", section: "goal", pair: 1, source: "user", text: "<b>Viết</b> báo cáo", quotes: ["viết báo cáo"] }], artifacts: [], pinned: [] };
 
@@ -130,4 +131,22 @@ test("chat.js keeps summary text out of innerHTML", () => {
   const divider = source.slice(source.indexOf("function compactDivider"), source.indexOf("function assistantMessage"));
   assert.ok(divider.length > 100);
   assert.doesNotMatch(divider, /html:|innerHTML|renderMarkdown/);
+});
+
+test("the pending answer shows the auto-compact status while the summary runs", () => {
+  const view = createChatView({ onRerender() {}, onCopy() {} });
+  const { nodes, path } = conversation();
+  const current = { id: "u4", role: "user", content: "Câu hỏi 4", parent: "a3", children: ["a4"] };
+  const pending = { id: "a4", role: "assistant", content: "", reasoning: "", status: "streaming", parent: "u4", children: [], waiting: COMPACT_WAITING };
+  nodes.get("a3").children = ["u4"];
+  nodes.set("u4", current).set("a4", pending);
+  view.render({ conversation: { id: "c", title: "t" }, nodes, path: [...path, current, pending], streamingId: "a4", busy: true, compact: null });
+  const shown = byClass(view.node, "pending");
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].textContent, COMPACT_WAITING);
+  assert.match(COMPACT_WAITING, /^Đang tóm tắt hội thoại cũ để giữ ngữ cảnh/);
+  // Without a status the generic pending text stays.
+  delete pending.waiting;
+  view.render({ conversation: { id: "c", title: "t" }, nodes, path: [...path, current, pending], streamingId: "a4", busy: true, compact: null });
+  assert.equal(byClass(view.node, "pending")[0].textContent, "Aevra đang xử lý…");
 });
