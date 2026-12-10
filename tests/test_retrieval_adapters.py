@@ -10,7 +10,7 @@ import pytest
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.infrastructure.qdrant_retrieval import QdrantRetrieval, search_options
 from src.infrastructure.qwen_embedding import EncodedBatch
-from src.infrastructure.qwen_query import QwenQueryEmbedding
+from src.infrastructure.qwen_query import OneShotQueryEmbedding
 
 VECTOR = tuple([1.0] + [0.0] * 1023)
 
@@ -194,7 +194,7 @@ async def test_query_instruction_exact_bytes_and_shared_encoder(monkeypatch):
             return EncodedBatch(plan.model_fingerprint, (23,), (VECTOR,))
 
     monkeypatch.setattr(qwen_query, "preflight_plan", preflight)
-    adapter = QwenQueryEmbedding(Encoder(), "a" * 64)
+    adapter = OneShotQueryEmbedding(Encoder(), "a" * 64)
     query = "  tài liệu\nnguyên bản  "
     assert await adapter.encode(query) == VECTOR
     profile = json.loads(
@@ -218,6 +218,6 @@ async def test_query_count_drift_is_rejected(monkeypatch):
 
     monkeypatch.setattr(qwen_query, "preflight_plan", preflight)
     with pytest.raises(StoragePolicyError):
-        await QwenQueryEmbedding(SimpleNamespace(encode=encode), "a" * 64).encode(
+        await OneShotQueryEmbedding(SimpleNamespace(encode=encode), "a" * 64).encode(
             "query"
         )
