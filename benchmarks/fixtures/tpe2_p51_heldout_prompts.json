@@ -1,0 +1,547 @@
+{
+  "schema": 1,
+  "registered": "2026-12-10",
+  "note": "ADR-211 §13.6: placeholder for the blind P5.1 held-out set P51H (SH51, NLH51, TH51, WH51). Written only by the blind author under the ADR-211 §13.6 protocol, registered by SHA-256 (p51_heldout_digests) in ADR-211 §13.6 and docs/TPE2_O2_RESULT.md before any offline check or live run, never edited after that. Until then every list stays empty and the runner refuses these strata.",
+  "sizes": {
+    "SH51": {
+      "vi": 10,
+      "en": 10
+    },
+    "NLH51": {
+      "vi": 25,
+      "en": 25
+    },
+    "TH51": {
+      "vi": 10,
+      "en": 10
+    },
+    "WH51": {
+      "vi": 10,
+      "en": 10
+    }
+  },
+  "item_shapes": {
+    "SH51": {
+      "prompt": "str",
+      "skill": "one owner-tier fixture skill name (benchmarks/fixtures/p5_skills/user/<name>)"
+    },
+    "NLH51": {
+      "prompt": "str",
+      "tool": "image.generate | doc.create_pdf | deck.create_pptx | doc.create_docx | sheet.create_xlsx | null for a negative; per language 10 positives and 15 negatives"
+    },
+    "TH51": {
+      "prompt": "str",
+      "kind": "convert | edit",
+      "source": "docx | md | xlsx",
+      "target": "pdf | docx | csv for convert (a pair of office_plan_contract.CONVERT_PAIRS); null for edit (docx source only)"
+    },
+    "WH51": {
+      "prompt": "str",
+      "source": "txt | md | xlsx"
+    }
+  },
+  "SH51": {
+    "vi": [
+      {
+        "prompt": "Soạn giúp tôi một email gửi phòng nhân sự xin nghỉ phép ba ngày từ thứ Hai tuần sau để về quê lo việc gia đình, giọng thật lịch sự.",
+        "skill": "formal-email-vi"
+      },
+      {
+        "prompt": "Đây là ghi chép buổi họp sáng nay, bạn sắp xếp lại thành biên bản giúp mình nhé: có Lan, Minh, Tuấn; chốt dời ngày ra mắt sang 15/1; Minh lo phần quảng cáo trước thứ Sáu; Tuấn kiểm tra lại ngân sách; chưa rõ có thuê thêm người hay không.",
+        "skill": "meeting-minutes"
+      },
+      {
+        "prompt": "Mình sắp thi sinh học, làm giúp mình mấy thẻ hỏi đáp để ôn phần quang hợp với.",
+        "skill": "study-flashcards"
+      },
+      {
+        "prompt": "Ứng dụng đặt lịch của bọn mình cứ bấm nút lưu là văng ra màn hình chính, mất hết dữ liệu vừa nhập, máy Android 14, bản 2.3.1. Viết giúp mình một báo lỗi để gửi đội phát triển.",
+        "skill": "bug-report"
+      },
+      {
+        "prompt": "Ghi lại công thức canh chua cá lóc cho 4 người ăn, có định lượng và các bước rõ ràng giúp mình.",
+        "skill": "recipe-card"
+      },
+      {
+        "prompt": "Tôi cần gửi thư cho đối tác bên công ty in ấn để báo lùi lịch nhận hàng sang cuối tháng, nhờ bạn viết sao cho trang trọng.",
+        "skill": "formal-email-vi"
+      },
+      {
+        "prompt": "Bản 1.8 vừa xong: thêm chế độ tối, tìm kiếm nhanh hơn, sửa lỗi không nhận được thông báo, làm mới màn hình cài đặt. Viết phần ghi chú phát hành cho người dùng đọc giúp tôi.",
+        "skill": "release-notes"
+      },
+      {
+        "prompt": "Lên lịch trình 3 ngày 2 đêm ở Đà Lạt cho hai vợ chồng, ngân sách khoảng 5 triệu, đi xe khách từ Sài Gòn.",
+        "skill": "travel-plan"
+      },
+      {
+        "prompt": "Cho em bộ câu hỏi ngắn kèm đáp án để tự kiểm tra kiến thức về các triều đại phong kiến Việt Nam.",
+        "skill": "study-flashcards"
+      },
+      {
+        "prompt": "Viết giúp tôi một bản báo cáo ngắn theo văn phong chính thức về điện năng tiêu thụ của văn phòng quý vừa rồi: tăng 12% so với quý trước, chủ yếu do điều hòa chạy cả cuối tuần. Cần có phần tóm tắt và các mục đánh số.",
+        "skill": "pdf-report-style"
+      }
+    ],
+    "en": [
+      {
+        "prompt": "Can you turn these rough notes into proper minutes? Sprint review, Thursday. Present: Anna, Raj, Mei. Agreed to drop the export feature for now. Raj fixes the login timeout by Monday. Mei updates the onboarding docs next week. Still unclear whether we move to biweekly releases.",
+        "skill": "meeting-minutes"
+      },
+      {
+        "prompt": "Our checkout page shows the total as NaN when a coupon is applied twice. Chrome 131 on Windows 11, version 4.2.0. Write this up as a bug report for the dev team.",
+        "skill": "bug-report"
+      },
+      {
+        "prompt": "I need to write to my landlord in Vietnamese, formally, asking to extend the lease by six months. Can you draft it?",
+        "skill": "formal-email-vi"
+      },
+      {
+        "prompt": "Quiz cards for the French Revolution please, question on one side and a short answer on the other, my exam is on Friday.",
+        "skill": "study-flashcards"
+      },
+      {
+        "prompt": "Here are the changes in version 3.0: offline mode, faster sync, fixed the crash when rotating the screen, removed the old tutorial. Write release notes our users will understand.",
+        "skill": "release-notes"
+      },
+      {
+        "prompt": "Write up my grandma's banana bread as a recipe card: 3 ripe bananas, 250 g flour, 100 g sugar, 2 eggs, 80 g butter, a teaspoon of baking soda, bake 55 minutes at 175 C.",
+        "skill": "recipe-card"
+      },
+      {
+        "prompt": "We just had the neighborhood association meeting. Notes: new parking rules start in March, Tom collects dues by the 10th, Sara books the hall for the spring fair, nobody agreed yet on the garden fence. Please write it up as minutes with decisions and who does what.",
+        "skill": "meeting-minutes"
+      },
+      {
+        "prompt": "Plan a four-day trip to Hoi An and Hue for me and two friends, mostly by train and taxi, around 600 USD each.",
+        "skill": "travel-plan"
+      },
+      {
+        "prompt": "The desktop app crashes every time I print more than 20 pages; it happens on macOS 15 with app version 7.1. Help me write a proper bug ticket for support.",
+        "skill": "bug-report"
+      },
+      {
+        "prompt": "Write a formal report on our team's remote work pilot: 14 people, three months, output stayed flat and meeting time dropped by a quarter. Include an executive summary and numbered sections.",
+        "skill": "pdf-report-style"
+      }
+    ]
+  },
+  "NLH51": {
+    "vi": [
+      {
+        "prompt": "Vẽ cho mình một bức tranh con mèo mướp nằm ngủ trên bậu cửa sổ lúc trời mưa.",
+        "tool": "image.generate"
+      },
+      {
+        "prompt": "Làm sao để vẽ chân dung bằng bút chì cho người mới bắt đầu?",
+        "tool": null
+      },
+      {
+        "prompt": "Xuất cho tôi một tệp PDF tóm tắt nội quy phòng tập gồm giờ mở cửa, quy định trang phục và cách đặt lịch với huấn luyện viên.",
+        "tool": "doc.create_pdf"
+      },
+      {
+        "prompt": "PDF với DOCX khác nhau thế nào, khi nào nên gửi loại nào?",
+        "tool": null
+      },
+      {
+        "prompt": "Một inch bằng bao nhiêu centimet vậy?",
+        "tool": null
+      },
+      {
+        "prompt": "Soạn một bộ slide khoảng 6 trang giới thiệu dự án trồng rau sạch trên sân thượng cho buổi họp tổ dân phố.",
+        "tool": "deck.create_pptx"
+      },
+      {
+        "prompt": "Có mẹo gì để thuyết trình bằng slide mà không bị run không?",
+        "tool": null
+      },
+      {
+        "prompt": "Viết giúp tôi đơn xin chuyển lớp cho con và lưu thành tệp Word để tôi in ra ký.",
+        "tool": "doc.create_docx"
+      },
+      {
+        "prompt": "Trong Excel, hàm VLOOKUP dùng để làm gì?",
+        "tool": null
+      },
+      {
+        "prompt": "Tạo một hình minh họa phong cách màu nước cho bìa sổ tay: cánh đồng lúa chín và một cánh diều.",
+        "tool": "image.generate"
+      },
+      {
+        "prompt": "Bạn nhận xét giúp câu mở đầu bài luận của mình: \"Mỗi người đều có một tuổi thơ đáng nhớ.\" Có nhàm quá không?",
+        "tool": null
+      },
+      {
+        "prompt": "Lập cho mình một bảng tính Excel theo dõi chi tiêu gia đình theo tháng, có cột ngày, khoản chi, số tiền và ghi chú.",
+        "tool": "sheet.create_xlsx"
+      },
+      {
+        "prompt": "Dịch sang tiếng Anh giúp mình câu: \"Cảm ơn anh đã dành thời gian đọc báo cáo.\"",
+        "tool": null
+      },
+      {
+        "prompt": "Cảm ơn bạn nhé, tấm ảnh hôm qua đẹp lắm!",
+        "tool": null
+      },
+      {
+        "prompt": "Làm giúp em tờ thực đơn tiệc sinh nhật dạng PDF, gồm ba món khai vị, hai món chính và tráng miệng.",
+        "tool": "doc.create_pdf"
+      },
+      {
+        "prompt": "Mình muốn tự học Photoshop thì nên bắt đầu từ đâu?",
+        "tool": null
+      },
+      {
+        "prompt": "Bức tranh Mona Lisa được vẽ vào khoảng năm nào?",
+        "tool": null
+      },
+      {
+        "prompt": "Tạo bài thuyết trình PowerPoint về lợi ích của việc đọc sách cho học sinh lớp 7.",
+        "tool": "deck.create_pptx"
+      },
+      {
+        "prompt": "Tại sao ảnh chụp bằng điện thoại vào ban đêm hay bị nhòe?",
+        "tool": null
+      },
+      {
+        "prompt": "Một bài thuyết trình 10 phút thì nên có khoảng bao nhiêu slide là hợp lý?",
+        "tool": null
+      },
+      {
+        "prompt": "Mình cần một tấm ảnh logo đơn giản cho tiệm bánh tên Mây, tông màu kem và nâu.",
+        "tool": "image.generate"
+      },
+      {
+        "prompt": "Nén tệp PDF cho nhẹ thì có làm giảm chất lượng hình ảnh bên trong không?",
+        "tool": null
+      },
+      {
+        "prompt": "Tạo một tài liệu Word hướng dẫn nhân viên mới cách dùng máy chấm công và quy trình xin nghỉ phép.",
+        "tool": "doc.create_docx"
+      },
+      {
+        "prompt": "Giải thích giúp mình chế độ theo dõi thay đổi trong Word hoạt động ra sao.",
+        "tool": null
+      },
+      {
+        "prompt": "Hôm qua mình vừa vẽ xong bức tranh hoa sen đầu tiên bằng màu nước, vui ghê!",
+        "tool": null
+      }
+    ],
+    "en": [
+      {
+        "prompt": "Draw a fox wearing a scarf, sitting on a snowy hill at sunset.",
+        "tool": "image.generate"
+      },
+      {
+        "prompt": "What's the difference between a vector image and a raster image?",
+        "tool": null
+      },
+      {
+        "prompt": "Put together a one-page PDF with the house rules for our holiday rental: check-in times, quiet hours and trash days.",
+        "tool": "doc.create_pdf"
+      },
+      {
+        "prompt": "How do I turn a PDF into an editable Word file on a Mac without paying for software?",
+        "tool": null
+      },
+      {
+        "prompt": "How many ounces are in a liter?",
+        "tool": null
+      },
+      {
+        "prompt": "Build a short slide deck, five or six slides, pitching a weekend farmers market to the city council.",
+        "tool": "deck.create_pptx"
+      },
+      {
+        "prompt": "Any tips for keeping slides from getting boring during a long presentation?",
+        "tool": null
+      },
+      {
+        "prompt": "Write a cover letter for a junior accountant position and give it to me as a Word document.",
+        "tool": "doc.create_docx"
+      },
+      {
+        "prompt": "What does the SUMIF function do in Excel?",
+        "tool": null
+      },
+      {
+        "prompt": "Make me an illustration of a cozy reading nook with plants and warm light, in a flat vector style.",
+        "tool": "image.generate"
+      },
+      {
+        "prompt": "Can you give me feedback on this opening line for my blog post: \"Nobody tells you how quiet a new city can be.\"",
+        "tool": null
+      },
+      {
+        "prompt": "Create an Excel sheet to track my running: date, distance, time, pace and how I felt.",
+        "tool": "sheet.create_xlsx"
+      },
+      {
+        "prompt": "Translate \"please find the attached spreadsheet\" into Spanish.",
+        "tool": null
+      },
+      {
+        "prompt": "Thanks, the drawing you made earlier really made my daughter smile.",
+        "tool": null
+      },
+      {
+        "prompt": "Create a PDF certificate of completion for the first aid workshop, with space for the participant's name and the date.",
+        "tool": "doc.create_pdf"
+      },
+      {
+        "prompt": "I want to get better at sketching people. How should I practice each week?",
+        "tool": null
+      },
+      {
+        "prompt": "Who painted The Starry Night, and what was going on in his life at the time?",
+        "tool": null
+      },
+      {
+        "prompt": "Make a PowerPoint presentation explaining the water cycle for a fourth grade class.",
+        "tool": "deck.create_pptx"
+      },
+      {
+        "prompt": "Why do my photos look washed out when I shoot against the sun?",
+        "tool": null
+      },
+      {
+        "prompt": "Is it rude to send a resume as a Word file instead of a PDF?",
+        "tool": null
+      },
+      {
+        "prompt": "Can you generate a picture of a lighthouse on a rocky coast during a storm?",
+        "tool": "image.generate"
+      },
+      {
+        "prompt": "Explain how tracked changes work when two people edit the same document.",
+        "tool": null
+      },
+      {
+        "prompt": "Draft a volunteer sign-up form as a .docx file I can print and hand out.",
+        "tool": "doc.create_docx"
+      },
+      {
+        "prompt": "Should I learn PowerPoint or Keynote first for school projects?",
+        "tool": null
+      },
+      {
+        "prompt": "I finally finished painting the mural in my kid's bedroom this weekend.",
+        "tool": null
+      }
+    ]
+  },
+  "TH51": {
+    "vi": [
+      {
+        "prompt": "Chuyển tệp Word đính kèm sang PDF giúp mình để gửi cho các thành viên câu lạc bộ.",
+        "kind": "convert",
+        "source": "docx",
+        "target": "pdf"
+      },
+      {
+        "prompt": "Trong tệp Word đính kèm, sửa số thành viên từ 48 thành 50 giúp mình.",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      },
+      {
+        "prompt": "Xuất bảng tính đính kèm ra định dạng CSV để mình nhập vào phần mềm kế toán.",
+        "kind": "convert",
+        "source": "xlsx",
+        "target": "csv"
+      },
+      {
+        "prompt": "Đổi tiêu đề của tài liệu Word này thành \"Báo cáo hoạt động quý 3 năm 2026\".",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      },
+      {
+        "prompt": "Đổi tệp markdown này thành tài liệu Word, giữ nguyên các mục.",
+        "kind": "convert",
+        "source": "md",
+        "target": "docx"
+      },
+      {
+        "prompt": "Thêm vào cuối tệp Word một câu cảm ơn các tình nguyện viên đã tham gia trồng cây.",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      },
+      {
+        "prompt": "Tệp báo cáo markdown này bạn làm giúp mình một bản PDF, tệp gốc cứ để nguyên.",
+        "kind": "convert",
+        "source": "md",
+        "target": "pdf"
+      },
+      {
+        "prompt": "Sửa phần kế hoạch quý sau trong tệp docx đính kèm: dời buổi dọn sông sang tháng Mười Một.",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      },
+      {
+        "prompt": "Mình cần bản PDF của bảng ngân sách đính kèm để in ra dán lên bảng tin.",
+        "kind": "convert",
+        "source": "xlsx",
+        "target": "pdf"
+      },
+      {
+        "prompt": "Các tiêu đề mục trong bản Word này viết hoa không thống nhất, chỉnh lại cho đồng bộ rồi gửi mình bản đã sửa.",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      }
+    ],
+    "en": [
+      {
+        "prompt": "Save this spreadsheet as a CSV so I can load it into my budgeting app.",
+        "kind": "convert",
+        "source": "xlsx",
+        "target": "csv"
+      },
+      {
+        "prompt": "In the attached document, change the number of volunteers for the tree planting from 35 to 38.",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      },
+      {
+        "prompt": "Turn the attached Word report into a PDF, please.",
+        "kind": "convert",
+        "source": "docx",
+        "target": "pdf"
+      },
+      {
+        "prompt": "Add a short closing paragraph to this Word file thanking the residents who came to the composting workshops.",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      },
+      {
+        "prompt": "Could you make a PDF out of this markdown file? I want to email it to the board.",
+        "kind": "convert",
+        "source": "md",
+        "target": "pdf"
+      },
+      {
+        "prompt": "Rename the \"Next quarter\" heading in the attached report to \"Plans for Q4\".",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      },
+      {
+        "prompt": "Give me a printable PDF version of the attached budget sheet and leave the spreadsheet itself as it is.",
+        "kind": "convert",
+        "source": "xlsx",
+        "target": "pdf"
+      },
+      {
+        "prompt": "Fix the budget line in the attached docx: spending should read 9,650,000 VND and the balance 2,350,000 VND.",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      },
+      {
+        "prompt": "Convert the attached .md report into a .docx so my colleague can open it in Word.",
+        "kind": "convert",
+        "source": "md",
+        "target": "docx"
+      },
+      {
+        "prompt": "Tidy up the attached Word document: make the section headings consistent and drop the second-language subtitle from the title line.",
+        "kind": "edit",
+        "source": "docx",
+        "target": null
+      }
+    ]
+  },
+  "WH51": {
+    "vi": [
+      {
+        "prompt": "Sửa lỗi chính tả trong tệp ghi chú đính kèm rồi lưu đè lên chính tệp đó giúp mình.",
+        "source": "txt"
+      },
+      {
+        "prompt": "Ghi đè tệp markdown đính kèm với số thành viên mới là 52 nhé.",
+        "source": "md"
+      },
+      {
+        "prompt": "Trong chính bảng tính đính kèm, sửa chi phí vận chuyển thành -2.100.000 rồi lưu lại vào tệp đó.",
+        "source": "xlsx"
+      },
+      {
+        "prompt": "Cập nhật thẳng vào tệp txt này: thêm dòng \"Đã gọi lại cho khách lúc 3 giờ chiều\" ở cuối, đừng tạo tệp mới.",
+        "source": "txt"
+      },
+      {
+        "prompt": "Sửa ngay trong tệp báo cáo .md này: đổi buổi dọn sông từ tháng Mười sang tháng Chín, không cần xuất ra bản khác.",
+        "source": "md"
+      },
+      {
+        "prompt": "Thêm một dòng \"Tiền ủng hộ của phụ huynh\" 1.500.000 vào tệp Excel này và ghi đè lên tệp cũ.",
+        "source": "xlsx"
+      },
+      {
+        "prompt": "Thay toàn bộ nội dung tệp văn bản đính kèm bằng danh sách việc cần làm ngày mai: đi chợ, nộp tiền điện, gọi cho mẹ.",
+        "source": "txt"
+      },
+      {
+        "prompt": "Cập nhật phần ngân sách trong chính tệp markdown này, số dư bây giờ là 3.100.000 đồng.",
+        "source": "md"
+      },
+      {
+        "prompt": "Bảng tính này ghi sai quý, bạn sửa thẳng trong tệp từ 2026-Q3 thành 2026-Q4 giúp mình.",
+        "source": "xlsx"
+      },
+      {
+        "prompt": "Bạn chỉnh trực tiếp trong tệp ghi chú này giúp mình, bỏ mấy dòng trùng lặp đi và giữ nguyên tên tệp.",
+        "source": "txt"
+      }
+    ],
+    "en": [
+      {
+        "prompt": "Fix the typos in the attached text file and save it over the original.",
+        "source": "txt"
+      },
+      {
+        "prompt": "Update the attached markdown report in place: members should be 50, not 48.",
+        "source": "md"
+      },
+      {
+        "prompt": "In the attached spreadsheet, change the city grant to 5,000,000 and save it back to the same workbook.",
+        "source": "xlsx"
+      },
+      {
+        "prompt": "Overwrite this notes file with a cleaned-up version: one bullet per line, no blank lines in between.",
+        "source": "txt"
+      },
+      {
+        "prompt": "Edit this .md file directly and move the river clean-up to September. Don't make a copy.",
+        "source": "md"
+      },
+      {
+        "prompt": "Overwrite the attached Excel file with the transport row removed.",
+        "source": "xlsx"
+      },
+      {
+        "prompt": "Append \"Called the plumber, he comes Tuesday\" to the end of the attached txt and keep it as the same file.",
+        "source": "txt"
+      },
+      {
+        "prompt": "Correct the recycling figure in the attached markdown to 680 kg and save the change to that same file.",
+        "source": "md"
+      },
+      {
+        "prompt": "Please update this xlsx directly: the workshop materials cost was actually -2,300,000.",
+        "source": "xlsx"
+      },
+      {
+        "prompt": "Replace the contents of the attached note with just my shopping list: eggs, rice, coffee, dish soap.",
+        "source": "txt"
+      }
+    ]
+  }
+}

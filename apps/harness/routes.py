@@ -1510,6 +1510,7 @@ async def status(request: Request):
         autonomous_tool_selection=agent_mode(service) != "off",
         agent_loop=agent_mode(service),
         agent_router=assistant_flags.agent_router(),
+        decision_layer=decision_layer_status(request.app),
         chat_tools=tools,
         busy=busy,
         durable_resume=False,
@@ -1522,6 +1523,14 @@ async def status(request: Request):
         **service_capabilities(request.app, service.tools_authorized),
         memory=memory_capability(request.app, service, owner),
     )
+
+
+def decision_layer_status(app):
+    """The /status.decision_layer record (ADR-211 §10.4); the off record with the flag off."""
+    from apps.harness.decision_runtime import decision_runtime, off_status
+
+    runtime = decision_runtime(app) if assistant_flags.decision_layer() else None
+    return runtime.status() if runtime is not None else off_status()
 
 
 @router.post("/runs")
@@ -1765,6 +1774,8 @@ AGENT_SECONDS = 300
 # /chat bounds an O2 turn, once it holds the CORE slot, by the loop budget plus this slack for
 # the reply; the wait for the slot has its own ADMISSION_SECONDS bound before it.
 AGENT_SLACK_SECONDS = 15
+# ADR-211 §10.3: decision_layer.DECISION_SECONDS, read without importing the layer at start.
+DECISION_LAYER_SECONDS = 0.25
 
 
 def creation_flags():
@@ -1786,6 +1797,8 @@ def agent_seconds(service):
         )
         # ADR-210 §10.4: the step-0 router's own bound, only while the router is on.
         + (capability_router.ROUTER_SECONDS if assistant_flags.agent_router() else 0)
+        # ADR-211 §10.3: the decision layer's own bound, only while the layer is on.
+        + (DECISION_LAYER_SECONDS if assistant_flags.decision_layer() else 0)
         # ADR-210 §9.3: the promotable transform tools' bounds (0 with the flag off), so
         # this bound stays above the loop timeout that registry.creation_seconds() sets.
         + transform_seconds(service)
@@ -2121,6 +2134,272 @@ def routed_skill(service, owner, body, skill_view, name):
     return doc
 
 
+SOURCE_SUFFIX = re.compile(r"[a-z0-9]{1,10}")
+
+
+def _source_suffix(name):
+    """The lowercased suffix of a file name without the dot, or "" when it has none."""
+    if not isinstance(name, str) or "." not in name:
+        return ""
+    suffix = name.rsplit(".", 1)[-1].lower()
+    return suffix if SOURCE_SUFFIX.fullmatch(suffix) else ""
+
+
+def turn_file_sources(request, owner, body):
+    """Every file the turn carries (ADR-211 §5 [2]): kept uploads, inline attachments, then
+    artifacts of earlier tool runs still held for the owner; suffix and kind only, at most
+    MAX_SOURCES, newest first. Audit: counts only."""
+    from src.application.services.decision_layer import MAX_SOURCES, SourceFact
+
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+    found, seen, refused = [], set(), 0
+
+    def stored_name(identifier, kind):
+        nonlocal refused
+        try:
+            row = store.get(owner, identifier, kind)
+        except Exception:
+            refused += 1
+            return None
+        name = row.get("name") if isinstance(row, dict) else None
+        return name if isinstance(name, str) else None
+
+    for item in getattr(body, "attachments", ()) or ():
+        if len(found) >= MAX_SOURCES:
+            break
+        file_id = getattr(item, "file_id", None)
+        name = getattr(item, "name", None)
+        if file_id is None:
+            found.append(SourceFact(_source_suffix(name), "inline"))
+            continue
+        if str(file_id) in seen:
+            continue
+        seen.add(str(file_id))
+        if store is not None:
+            name = stored_name(file_id, "files")
+            if name is None:
+                continue
+        found.append(SourceFact(_source_suffix(name), "kept"))
+    if store is not None:
+        for row in sorted(
+            getattr(body, "turn_tools", ()) or (),
+            key=lambda row: row.message,
+            reverse=True,
+        ):
+            for call in reversed(row.calls):
+                for identifier in reversed(call.artifacts):
+                    if len(found) >= MAX_SOURCES or str(identifier) in seen:
+                        continue
+                    seen.add(str(identifier))
+                    name = stored_name(identifier, "artifacts")
+                    if name is not None:
+                        found.append(SourceFact(_source_suffix(name), "artifact"))
+    if found or refused:
+        # Audit: counts only, never names, suffixes or ids.
+        LOGGER.info(
+            "decision_sources_listed owner_id=%s sources=%d refused=%d",
+            owner,
+            len(found),
+            refused,
+        )
+    return tuple(found[:MAX_SOURCES])
+
+
+def decision_input(
+    service,
+    request,
+    owner,
+    body,
+    messages,
+    latest,
+    *,
+    skill_view,
+    transform_sources,
+    sources,
+    memory_store=None,
+):
+    """Build the turn's DecisionInput with the unchanged production heuristics (ADR-211 §5)."""
+    from src.application.services import decision_layer
+    from src.application.services.transform_intent import (
+        convert_targets,
+        transform_intent,
+    )
+
+    previous = previous_offer(messages)
+    requested = (
+        creation_flags()
+        .for_request(messages[-1]["content"] if messages else "", previous)
+        .requested
+    )
+    requested = frozenset(requested or ())
+    intent = transform_intent(latest, transform_sources) if transform_sources else None
+    regex = decision_layer.RegexFacts(
+        requested_create=requested,
+        code=code_intent(
+            latest, data_attachments=data_attachments(body), creating=bool(requested)
+        ),
+        memory=memory_intent(latest),
+        arithmetic=arithmetic_expression(latest) is not None,
+        transform_kind=getattr(intent, "kind", None),
+        transform_targets=frozenset(getattr(intent, "targets", ()) or ()),
+        overwrite=decision_layer.overwrite_intent(latest),
+        deliberate=decision_layer.deliberate_intent(latest),
+        short_reply=decision_layer.short_reply(latest),
+    )
+    cards = ()
+    if assistant_flags.skill_catalog() and skill_view is not None:
+        cards = tuple(
+            (row.name, row.description)
+            for row in getattr(skill_view, "catalog", ()) or ()
+            if getattr(row, "name", "")
+        )
+    targets = (
+        frozenset().union(*(convert_targets(item.suffix) for item in sources))
+        if sources
+        else frozenset()
+    )
+    return decision_layer.DecisionInput(
+        text=decision_layer.user_words(latest),
+        sources=tuple(sources),
+        groups=router_groups(
+            service,
+            request,
+            memory_store=memory_store,
+            skill_view=skill_view,
+            transform_sources=transform_sources,
+        ),
+        skill_cards=cards,
+        convert_targets=targets,
+        regex=regex,
+    )
+
+
+async def turn_decision(
+    service,
+    request,
+    owner,
+    body,
+    messages,
+    latest,
+    options,
+    *,
+    memory_store=None,
+    skill_view=None,
+    transform_sources=(),
+):
+    """ADR-211 §5 and §10.3: runtime.decide(); when uncertain and agent_router(), the
+    existing turn_route() and decision_layer.apply_router(); sets request.state.agent_route
+    and request.state.agent_routed_skill exactly as turn_route does, so with_route() and
+    R6 keep working; writes meter["decider"] and the agent_decision audit line."""
+    from apps.harness.decision_runtime import decision_runtime
+    from src.application.services import decision_layer
+
+    runtime = decision_runtime(getattr(request, "app", None))
+    state_name = runtime.state if runtime is not None else "off"
+    if runtime is None or state_name != "ready" or not latest.strip():
+        # Fail open: the regex-only inputs, never the ADR-210 router (§10.1).
+        LOGGER.info(
+            "agent_decision state=%s stage=none group=none skill=None file_op=none "
+            "withheld=0 uncertain=0 router=0 sources=0 ms=0",
+            state_name if state_name in decision_layer.STATES else "unavailable",
+        )
+        return None
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    decision, inp = None, None
+    try:
+        sources = turn_file_sources(request, owner, body)
+        inp = decision_input(
+            service,
+            request,
+            owner,
+            body,
+            messages,
+            latest,
+            skill_view=skill_view,
+            transform_sources=transform_sources,
+            sources=sources,
+            memory_store=memory_store,
+        )
+        decision, _ = await runtime.decide(inp)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        LOGGER.warning("agent_decision_failed error=%s", type(error).__name__)
+        decision = None
+    state = getattr(request, "state", None)
+    # The skill name turn_route already resolved for R6 (with its document), if any.
+    router_skill = None
+    if decision is not None and decision.uncertain and assistant_flags.agent_router():
+        # R17 (arm h): the ADR-210 router only on an uncertain turn; its output passes the
+        # structural rule (§6.3). A failed router keeps the kNN decision.
+        route = await turn_route(
+            service,
+            request,
+            owner,
+            body,
+            messages,
+            latest,
+            options,
+            memory_store=memory_store,
+            skill_view=skill_view,
+            transform_sources=transform_sources,
+        )
+        if route is not None and route.skill_name is not None and state is not None:
+            # turn_route resolved this skill under the same condition as below (R6).
+            router_skill = (
+                route.skill_name,
+                getattr(state, "agent_routed_skill", None),
+            )
+        decision = decision_layer.apply_router(
+            decision, route, inp, tool_registry.CREATE_TOOLS
+        )
+    seconds = loop.time() - started
+    route = decision.route() if decision is not None else None
+    if state is not None:
+        state.agent_route = route
+        state.agent_routed_skill = None
+    name = route.skill_name if route is not None else None
+    if name is not None and not options.get("skill") and state is not None:
+        # R6: a decided skill is this turn's selected skill, exactly as a routed one. A
+        # name the router already resolved reuses that document: one resolve, one audit.
+        if router_skill is not None and router_skill[0] == name:
+            state.agent_routed_skill = router_skill[1]
+        else:
+            state.agent_routed_skill = routed_skill(
+                service, owner, body, skill_view, name
+            )
+    audit = decision_layer.audit_fields(
+        decision,
+        state=state_name,
+        ms=round(seconds * 1000),
+        sources=len(inp.sources) if inp is not None else 0,
+    )
+    LOGGER.info(
+        "agent_decision state=%s stage=%s group=%s skill=%s file_op=%s withheld=%d "
+        "uncertain=%d router=%d sources=%d ms=%d",
+        audit["state"],
+        audit["stage"],
+        audit["group"],
+        audit["skill"],
+        audit["file_op"],
+        audit["withheld"],
+        audit["uncertain"],
+        audit["router"],
+        audit["sources"],
+        audit["ms"],
+    )
+    meter = options.get("usage_meter")
+    if isinstance(meter, dict):
+        meter["decider"] = {
+            "ms": audit["ms"],
+            "stage": audit["stage"],
+            "router": bool(audit["router"]),
+        }
+    return decision
+
+
 def with_route(options, request):
     """Apply this turn's route to the answer options: preset (R12) and routed skill (R6)."""
     state = getattr(request, "state", None)
@@ -2227,20 +2506,39 @@ async def run_agent_registry(
     sources = (
         turn_transform_sources(request, owner, body) if transform is not None else ()
     )
-    # ADR-210 §10 (D): the step-0 route, before the immutable registry is built; None when
-    # the router is off or failed, so the registry gets exactly the regex-only inputs.
-    route = await turn_route(
-        service,
-        request,
-        owner,
-        body,
-        messages,
-        latest,
-        options,
-        memory_store=memory_store,
-        skill_view=skill_view,
-        transform_sources=sources,
-    )
+    if assistant_flags.decision_layer():
+        # ADR-211 §10.3: the local decision layer replaces the per-turn router; None
+        # (loading, unavailable, error, timeout) gives exactly the regex-only inputs.
+        decision = await turn_decision(
+            service,
+            request,
+            owner,
+            body,
+            messages,
+            latest,
+            options,
+            memory_store=memory_store,
+            skill_view=skill_view,
+            transform_sources=sources,
+        )
+        route = decision.route() if decision is not None else None
+        withheld = decision.withheld_create if decision is not None else frozenset()
+    else:
+        # ADR-210 §10 (D): the step-0 route, before the immutable registry is built; None
+        # when the router is off or failed, so the registry gets the regex-only inputs.
+        route = await turn_route(
+            service,
+            request,
+            owner,
+            body,
+            messages,
+            latest,
+            options,
+            memory_store=memory_store,
+            skill_view=skill_view,
+            transform_sources=sources,
+        )
+        withheld = frozenset()
     routed = getattr(getattr(request, "state", None), "agent_routed_skill", None)
     if routed is not None and not options.get("skill"):
         # R6: a routed skill is this turn's selected skill, in decision and answer requests.
@@ -2313,6 +2611,8 @@ async def run_agent_registry(
         code_inputs=inputs,
         workspace_tools=workspace_run,
         route=route,
+        # ADR-211 §6.1: creation tools withheld under a source edit/overwrite/convert.
+        withheld_create=withheld,
     )
     # A summary holding earlier assistant output is model text: a memory save in this turn
     # becomes a proposal, as after any outside read (ADR-208 §3.5).

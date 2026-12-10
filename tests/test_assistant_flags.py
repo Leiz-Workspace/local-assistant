@@ -5,6 +5,7 @@ import pytest
 from apps.harness import assistant_flags
 from apps.harness.assistant_flags import (
     AGENT_ROUTER_ENV,
+    DECISION_LAYER_ENV,
     FLAGS,
     SKILL_CATALOG_ENV,
     SKILLS_CLAUDE_DIR_ENV,
@@ -21,12 +22,14 @@ def test_flag_names_follow_the_adr_table():
         ("skill_catalog", SKILL_CATALOG_ENV),
         ("transform_tools", TRANSFORM_TOOLS_ENV),
         ("agent_router", AGENT_ROUTER_ENV),
+        ("decision_layer", DECISION_LAYER_ENV),
     )
     assert [variable for _, variable in FLAGS] == [
         "ASSISTANT_SKILLS_CLAUDE_DIR",
         "ASSISTANT_SKILL_CATALOG",
         "ASSISTANT_AGENT_TRANSFORM_TOOLS",
         "ASSISTANT_AGENT_ROUTER",
+        "ASSISTANT_DECISION_LAYER",
     ]
 
 
@@ -69,13 +72,18 @@ def test_read_all_defaults_off_and_reports_each_flag():
         "skill_catalog": False,
         "transform_tools": False,
         "agent_router": False,
+        "decision_layer": False,
     }
     assert read_all({SKILL_CATALOG_ENV: "1", AGENT_ROUTER_ENV: "0"}) == {
         "skills_claude_dir": False,
         "skill_catalog": True,
         "transform_tools": False,
         "agent_router": False,
+        "decision_layer": False,
     }
+    assert read_all({DECISION_LAYER_ENV: "1"})["decision_layer"] is True
+    with pytest.raises(RuntimeError, match="^decision_layer_flag_invalid$"):
+        read_all({DECISION_LAYER_ENV: "true"})
     with pytest.raises(RuntimeError, match="^transform_tools_flag_invalid$"):
         read_all({TRANSFORM_TOOLS_ENV: "yes"})
 
@@ -124,3 +132,34 @@ def test_stack_preflight_refuses_each_invalid_flag():
         assert app_value_refusals({variable: ""}) == []
         (refusal,) = app_value_refusals({variable: "true"})
         assert refusal.code == f"{name}_flag_invalid"
+
+
+def test_decision_layer_flag_on_starts_the_runtime_in_the_lifespan(
+    monkeypatch, tmp_path
+):
+    """ADR-211 §10.2: with the flag on the app starts a DecisionRuntime; off it has none."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from apps.harness import decision_runtime
+    from apps.harness.main import compose
+    from tests.test_product_harness import FixtureInference, fixture_assets
+
+    started = []
+
+    class Recorder(decision_runtime.DecisionRuntime):
+        def start(self):
+            started.append(self)
+
+    for _, other in FLAGS:
+        monkeypatch.delenv(other, raising=False)
+    monkeypatch.setattr(decision_runtime, "DecisionRuntime", Recorder)
+    assets = fixture_assets(tmp_path)
+    app = compose(FastAPI(), inference=FixtureInference(), asset_root=assets)
+    with TestClient(app):
+        assert app.state.decision_runtime is None
+    monkeypatch.setenv(DECISION_LAYER_ENV, "1")
+    app = compose(FastAPI(), inference=FixtureInference(), asset_root=assets)
+    with TestClient(app):
+        assert isinstance(app.state.decision_runtime, Recorder)
+    assert len(started) == 1 and app.state.decision_runtime is None
