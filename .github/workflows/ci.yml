@@ -168,13 +168,20 @@ jobs:
           parallel=()
           if uv run --no-sync python -c 'import xdist' 2>/dev/null; then
             workers=6; [ "$RUNNER_KIND" = github-hosted ] && workers=2
-            parallel=(-n "$workers" --dist loadfile)
+            # A worker that exits on the per-test timeout below has its file rescheduled; two
+            # restarts bound one hanging test to three timeouts before the run stops.
+            parallel=(-n "$workers" --dist loadfile --max-worker-restart=2)
           fi
           # A short base directory keeps AF_UNIX socket paths in tmp_path under 108 bytes.
           basetemp="${TMPDIR:-${RUNNER_TEMP:-/tmp}}/pt"
+          # A test that runs past 300 s (the slowest legitimate one takes about 21 s) dumps
+          # every thread's traceback to this log and exits its worker, so xdist reports the
+          # test id as crashed instead of the job stalling until the 45-minute timeout.
+          # Worst case: three 300 s timeouts (see --max-worker-restart above), then a failure.
           uv run --no-sync python -m pytest "${dirs[@]}" "${parallel[@]}" \
             -p hosted_exclusions -p no:cacheprovider -q -rfE \
             -o tmp_path_retention_policy=failed --basetemp="$basetemp" \
+            -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true \
             --junitxml=pytest-junit.xml
       # Nothing reads the JUnit file of a passing run, so it is kept only for a failed or
       # cancelled one.
@@ -219,6 +226,7 @@ jobs:
           uv run --no-sync python -m pytest "${dirs[@]}" \
             -p hosted_exclusions -p no:cacheprovider -q -rfE \
             -o tmp_path_retention_policy=failed \
+            -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true \
             --junitxml=pytest-junit.xml || status=$?
           # Exit 5 means no test was selected. Accept it only when the list has no entries,
           # so a stale or mistyped entry still fails this job.
