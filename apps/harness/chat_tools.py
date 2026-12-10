@@ -1531,6 +1531,11 @@ KB_CODES = {
     "ingestion_memory_unavailable": "kb_unavailable",
     "ingestion_memory_preflight_failed": "kb_unavailable",
     "ingestion_token_runtime_unavailable": "kb_unavailable",
+    # The resident query worker could not start, was refused memory, or timed out.
+    "retrieval_encoder_unavailable": "kb_unavailable",
+    "retrieval_encoder_memory_unavailable": "kb_unavailable",
+    "retrieval_encoder_memory_preflight_failed": "kb_unavailable",
+    "retrieval_encoder_timeout": "kb_unavailable",
 }
 
 
