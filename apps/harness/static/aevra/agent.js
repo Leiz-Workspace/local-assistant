@@ -1,6 +1,7 @@
 /** Live O2 agent steps in the web UI: event validation, step merging, Vietnamese labels and image thumbnails (no DOM, unit-tested in Node). */
 import { agentStepMessage } from "./codes.js";
 import { storableMemory } from "./memory.js";
+import { AGENT_TOOLS } from "./tool_capabilities.js";
 
 // Same prefix as API in api.js; kept here so this module loads without the browser session client.
 export const API_ROOT = "/api/v1/harness";
@@ -25,28 +26,8 @@ export const MAX_MEMORY_BYTES = 32 * 1024;
 export const MEMORY_OUTCOMES = Object.freeze(["saved", "skipped"]);
 const CARD_STATES = new Set(["pending", "busy", "saved", "skipped", "error"]);
 
-/** Host tool name -> icon, short title and the running label shown while the step runs. */
-export const AGENT_TOOLS = Object.freeze({
-  "web.search": { icon: "search", title: "Tìm trên web", running: "Đang tìm trên web…" },
-  "web.fetch": { icon: "globe", title: "Mở trang web", running: "Đang mở trang…" },
-  "time.now": { icon: "clock", title: "Xem giờ máy chủ", running: "Đang xem giờ máy chủ…" },
-  calc: { icon: "calc", title: "Tính toán", running: "Đang tính toán…" },
-  "knowledge.search": { icon: "search", title: "Tra tài liệu đã index", running: "Đang tra tài liệu đã index…" },
-  "file.search": { icon: "search", title: "Tìm trong tệp", running: "Đang tìm trong tệp…" },
-  "file.outline": { icon: "file", title: "Xem cấu trúc tệp", running: "Đang xem cấu trúc tệp…" },
-  "file.read_range": { icon: "file", title: "Đọc tệp", running: "Đang đọc tệp…" },
-  "file.grep": { icon: "search", title: "Tìm chữ trong tệp", running: "Đang tìm chữ trong tệp…" },
-  "memory.remember": { icon: "memory", title: "Ghi nhớ", running: "Đang ghi nhớ…" },
-  "skill.load": { icon: "skills", title: "Nạp skill", running: "Đang nạp skill…" },
-  "doc.create_docx": { icon: "file", title: "Tạo tệp Word", running: "Đang tạo tệp Word…" },
-  "sheet.create_xlsx": { icon: "table", title: "Tạo bảng tính Excel", running: "Đang tạo bảng tính Excel…" },
-  "file.create_md": { icon: "file", title: "Tạo tệp Markdown", running: "Đang tạo tệp Markdown…" },
-  "file.create_csv": { icon: "table", title: "Tạo tệp CSV", running: "Đang tạo tệp CSV…" },
-  "image.generate": { icon: "image", title: "Vẽ ảnh", running: "Đang vẽ ảnh…" },
-  "doc.create_pdf": { icon: "file", title: "Tạo tệp PDF", running: "Đang tạo tệp PDF…" },
-  "deck.create_pptx": { icon: "file", title: "Tạo bài trình chiếu", running: "Đang tạo bài trình chiếu PowerPoint…" },
-  "code.run": { icon: "code", title: "Chạy mã Python", running: "Đang chạy mã Python trong sandbox…" },
-});
+// Host tool name -> icon, short title and running label, generated from the capability registry.
+export { AGENT_TOOLS };
 
 // Bounds of the code.run display record (ADR-209 §7.6), checked again in the browser.
 export const CODE_RUN_LIMITS = Object.freeze({

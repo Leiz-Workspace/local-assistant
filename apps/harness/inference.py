@@ -27,7 +27,7 @@ from apps.api.runtime.presets import (
 from apps.api.services.llama_gateway import GatewayError, LlamaGateway
 from apps.harness.compact import CompactSummarizer
 from apps.harness.summarizer import GatewaySummarizer
-from src.application.services import compact_summary
+from src.application.services import capabilities, compact_summary
 from src.application.services.agent_loop import (
     CALC_AFTER,
     CREATE_AFTER,
@@ -44,6 +44,11 @@ from src.application.services.agent_loop import (
     typed_form,
     unread_typed,
     unread_owner_urls,
+)
+from src.application.services.capability_router import (
+    ROUTE_SKILL_PREFIX,
+    parse_route,
+    router_schema,
 )
 from src.application.services.context_composer import compose_context
 from src.application.services.context_usage import (
@@ -280,22 +285,12 @@ ACTION_POLICY = (
     "Yêu cầu ghi, ghi đè, xóa tệp -> không gọi tool, trả lời rằng cần chủ sở hữu duyệt."
 )
 
-# Registry names of the effect-A creation tools (tool_registry.CREATE_TOOLS; a test keeps
-# them equal). Declared here because the registry imports the chat tools, which import us.
-CREATE_TOOL_NAMES = frozenset(
-    {
-        "doc.create_docx",
-        "sheet.create_xlsx",
-        "file.create_md",
-        "file.create_csv",
-        "image.generate",
-        "doc.create_pdf",
-        "deck.create_pptx",
-    }
-)
+# Registry names of the effect-A creation tools (tool_registry.CREATE_TOOLS), from the
+# capability registry.
+CREATE_TOOL_NAMES = frozenset(capabilities.CREATE_ORDER)
 # Shown right after the action policy only on steps that offer a PDF or PowerPoint creation
 # tool (ADR-209 §8.3); every other request keeps its measured bytes.
-FORMAT_TOOL_NAMES = frozenset({"doc.create_pdf", "deck.create_pptx"})
+FORMAT_TOOL_NAMES = capabilities.format_rule_names()
 CREATE_FORMAT_RULE = (
     "[Host: file formats]\n"
     "To create a new PDF document call doc.create_pdf; to create a new PowerPoint slide deck "
@@ -303,6 +298,92 @@ CREATE_FORMAT_RULE = (
     "URL the file needs. Tạo tệp PDF mới -> gọi doc.create_pdf; tạo bài trình chiếu "
     "PowerPoint mới -> gọi deck.create_pptx, đưa đủ yêu cầu và dữ kiện vào request."
 )
+
+# Registry names of the effect-A transform tools (ADR-210 §9.4, capabilities slot
+# "transform"). doc.edit_docx writes a plan request, so a step that offers it keeps the
+# fast plan's own output budget (plan_budget).
+TRANSFORM_TOOL_NAMES = frozenset(capabilities.names(slot="transform"))
+TRANSFORM_PLAN_TOOL_NAMES = TRANSFORM_TOOL_NAMES & capabilities.plan_budget_names()
+# Shown once, right after the policy and format blocks, only on steps that offer a transform
+# tool (R10); ACTION_POLICY and CREATE_ACTION_POLICY stay byte-identical.
+TRANSFORM_RULE = (
+    "[Host: file transforms]\n"
+    "file.convert and doc.edit_docx write a NEW file from the user's attached or stored "
+    "file; the original is never changed, so they are allowed here even though other "
+    "existing-file changes are not. Use them only for the file and the change the user "
+    "asked for; pick file_id from the listed sources. Chỉ dùng khi người dùng yêu cầu chuyển "
+    "định dạng hoặc sửa tệp đã gửi; bản gốc giữ nguyên."
+)
+TRANSFORM_SOURCES_HEAD = "[Host: transform source files]\n"
+# A source name in the host line is cut to this many UTF-8 bytes.
+TRANSFORM_SOURCE_NAME_BYTES = 120
+
+
+def transform_offered(catalog):
+    """True when this step's catalog offers a transform tool."""
+    return any(
+        isinstance(item, Mapping) and item.get("name") in TRANSFORM_TOOL_NAMES
+        for item in catalog
+    )
+
+
+def transform_sources_line(catalog):
+    """Return the host line listing the sources of the offered transform tools, or None.
+
+    The entries come from the host-owned catalog (ToolRegistry.catalog ``sources``): ids the
+    host validated, the stored names (data-tag escaped, cut to 120 B) and suffixes.
+    """
+    from src.application.services.assistant_prompt import escape_data_tags
+
+    rows, seen = [], set()
+    for item in catalog:
+        if (
+            not isinstance(item, Mapping)
+            or item.get("name") not in TRANSFORM_TOOL_NAMES
+        ):
+            continue
+        for source in item.get("sources") or ():
+            if (
+                not isinstance(source, Mapping)
+                or type(source.get("id")) is not str
+                or type(source.get("name")) is not str
+                or type(source.get("suffix")) is not str
+                or source["id"] in seen
+            ):
+                continue
+            seen.add(source["id"])
+            name = escape_data_tags(source["name"])
+            raw = name.encode("utf-8")
+            if len(raw) > TRANSFORM_SOURCE_NAME_BYTES:
+                name = raw[:TRANSFORM_SOURCE_NAME_BYTES].decode("utf-8", "ignore")
+            rows.append({"id": source["id"], "name": name, "suffix": source["suffix"]})
+    if not rows:
+        return None
+    return TRANSFORM_SOURCES_HEAD + json.dumps(
+        rows, ensure_ascii=False, separators=(",", ":")
+    )
+
+
+SKILL_CATALOG_HEAD = "[Host: installed skills, name and description only; use skill.load to disclose a body]\n"
+
+
+def skill_catalog_block(skill_catalog):
+    """Return the skill catalog host block, shown only on steps that offer skill.load.
+
+    ADR-210 §6.2 rows (``skill_source.SkillCatalogRow``, escaped descriptions, the "+k more"
+    row last) are serialized compactly, exactly as their 2400 B budget was counted. Plain
+    mappings (the legacy installed-skill catalog) keep their former serialization.
+    """
+    rows = list(skill_catalog)
+    if any(hasattr(row, "as_json") for row in rows):
+        return SKILL_CATALOG_HEAD + json.dumps(
+            [row.as_json() if hasattr(row, "as_json") else row for row in rows],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    return SKILL_CATALOG_HEAD + json.dumps(rows, ensure_ascii=False)
+
+
 # The creation tools that write a document; an image carries no sourced facts.
 DOCUMENT_CREATE_TOOLS = CREATE_TOOL_NAMES - {"image.generate"}
 
@@ -402,7 +483,7 @@ def compute_step(catalog, action_history):
 
 
 # Registry names of the class C tools (ADR-209): a program run in the code sandbox.
-CODE_TOOL_NAMES = frozenset({"code.run"})
+CODE_TOOL_NAMES = frozenset(capabilities.names(effect="C"))
 
 # Shown on every step that offers code.run until a run completes cleanly (ADR-209 §7.5); it
 # replaces the calc rules there, so only one computation rule is ever shown. code.run is
@@ -963,10 +1044,11 @@ CREATE_DECISION_TOKENS = None
 def decision_tokens(catalog):
     """Return the decision call's output cap for the tools offered at this step."""
     names = {item.get("name") for item in catalog if isinstance(item, dict)}
-    # A program (up to 12000 characters) needs the plan's own budget like a creation request.
+    # A program (up to 12000 characters) needs the plan's own budget like a creation request,
+    # and so does an edit request for doc.edit_docx (ADR-210 §9.4); file.convert keeps 512.
     return (
         CREATE_DECISION_TOKENS
-        if names & (CREATE_TOOL_NAMES | CODE_TOOL_NAMES)
+        if names & (CREATE_TOOL_NAMES | CODE_TOOL_NAMES | TRANSFORM_PLAN_TOOL_NAMES)
         else DECISION_TOKENS
     )
 
@@ -1088,8 +1170,39 @@ def unread_decision(raw):
     return not (isinstance(value, dict) and value.get("decision") == "read")
 
 
-def build_action_request(
-    messages,
+def compose_decision_base(messages):
+    """Return the shared prefix of a decision and a router request (ADR-210 §10.2).
+
+    A copy of the conversation as the composer receives it: the history and the user's
+    own latest message, before any host block. The system policy, the date line and the
+    personal context are added by the composer, identically for both requests.
+    """
+    return [dict(item) for item in messages]
+
+
+def append_host(content, host):
+    """Append one host text to the final user message (or one host user turn) of a copy."""
+    content = [dict(item) for item in content]
+    if content and content[-1].get("role") == "user":
+        content[-1]["content"] = content[-1]["content"] + "\n\n" + host
+    else:
+        # A transcript ending in an assistant or system turn still gets exactly one host
+        # user turn, so the composer keeps the policy and the catalog together.
+        content.append({"role": "user", "content": host})
+    return content
+
+
+def build_action_request(messages, **options):
+    """Build the exact O2 action messages, grammar and evidence the product sends to CORE.
+
+    ``append_host_blocks(compose_decision_base(messages), ...)``; the split lets the step-0
+    router share the decision request's prefix (ADR-210 §10.2, test_router_shared_prefix).
+    """
+    return append_host_blocks(compose_decision_base(messages), **options)
+
+
+def append_host_blocks(
+    base,
     *,
     catalog=(),
     observations=(),
@@ -1100,7 +1213,7 @@ def build_action_request(
     recency=False,
     refused=False,
 ):
-    """Build the exact O2 action messages, grammar and evidence the product sends to CORE.
+    """Append the step's host blocks to ``base``; return the content, grammar and evidence.
 
     Pure and host-owned, so TPE-2 can measure the production prompt and grammar without
     starting the app. Returns ``(content, schema, evidence)``. ``attachments`` are the
@@ -1112,6 +1225,7 @@ def build_action_request(
     ``refused`` is the unread-link check's answer (``unread_refused``): the user does not
     want the unread typed page, so the step after a typed-page fetch offers no web.fetch.
     """
+    messages = base
     # The grammar is built from the host-owned catalog offered for this step: one call
     # variant per tool with its host-declared argument schema, plus the answer variant.
     schema = build_action_schema(catalog, thought=thought)
@@ -1181,6 +1295,12 @@ def build_action_request(
         if isinstance(item, dict)
     ):
         blocks.append(CREATE_FORMAT_RULE)
+    if transform_offered(catalog):
+        # ADR-210 §9.4 (R10): only on steps that offer file.convert or doc.edit_docx.
+        blocks.append(TRANSFORM_RULE)
+        sources_line = transform_sources_line(catalog)
+        if sources_line is not None:
+            blocks.append(sources_line)
     if recency:
         blocks.append(RECENCY_RULE)
     if sourced_facts_step(messages, catalog, action_history, attachments):
@@ -1252,18 +1372,56 @@ def build_action_request(
     offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
     if skill_catalog and "skill.load" in offered:
         # The hint names skill.load, so it is shown only on a step whose grammar offers it.
-        blocks.append(
-            "[Host: installed skills, name and description only; use skill.load to disclose a body]\n"
-            + json.dumps(list(skill_catalog), ensure_ascii=False)
-        )
+        blocks.append(skill_catalog_block(skill_catalog))
     host = "\n\n".join(blocks)
-    if content and content[-1].get("role") == "user":
-        content[-1]["content"] = content[-1]["content"] + "\n\n" + host
-    else:
-        # A transcript ending in an assistant or system turn still gets exactly one host
-        # user turn, so the composer keeps the policy and the catalog together.
-        content.append({"role": "user", "content": host})
-    return content, schema, evidence
+    return append_host(content, host), schema, evidence
+
+
+# ADR-210 §10.2: the step-0 router's host text (R14), shown only when ASSISTANT_AGENT_ROUTER=1.
+# The grammar is not visible to CORE, so the turn's closed enum (and the names and
+# descriptions of any skill groups, already escaped by the library) follow the block.
+ROUTER_BLOCK = (
+    "[Host: route]\n"
+    "Choose the one capability group the user's latest message needs from the enum, or "
+    '"none". Choose a group only when the user asks for that result in this message (a '
+    "picture made, a document file of that kind, a computation that needs a program, "
+    "something to remember, a file converted or edited, a listed skill). Questions about a "
+    'topic, definitions and advice are "none". Set deliberate to true only when the user '
+    'asks you to think carefully or in depth. Chọn đúng một nhóm hoặc "none"; hỏi định '
+    'nghĩa, tư vấn là "none".'
+)
+ROUTER_GROUPS_HEAD = "Groups: "
+ROUTER_SKILLS_HEAD = "Skills (name and description): "
+# {"group": <enum>, "deliberate": <bool>} fits well inside this cap.
+ROUTER_TOKENS = 32
+
+
+def router_block(groups, skill_rows=()):
+    """Return ROUTER_BLOCK with the turn's enum and the rows of its skill groups."""
+    groups = list(groups)
+    text = ROUTER_BLOCK + "\n" + ROUTER_GROUPS_HEAD
+    text += json.dumps(groups, ensure_ascii=False, separators=(",", ":"))
+    named = {
+        group[len(ROUTE_SKILL_PREFIX) :]
+        for group in groups
+        if group.startswith(ROUTE_SKILL_PREFIX)
+    }
+    rows = []
+    for row in skill_rows:
+        item = row.as_json() if hasattr(row, "as_json") else dict(row)
+        if item.get("name") in named:
+            rows.append({"name": item["name"], "description": item.get("description")})
+    if rows:
+        text += "\n" + ROUTER_SKILLS_HEAD
+        text += json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+    return text
+
+
+def router_request(messages, groups, skill_rows=()):
+    """Return the router's messages: the decision base plus the router block (R14)."""
+    return append_host(
+        compose_decision_base(messages), router_block(groups, skill_rows)
+    )
 
 
 def action_required_evidence(observations, attachments=()):
@@ -1627,10 +1785,30 @@ class ProductInference:
                 "context_decision_meter_failed error=%s", type(error).__name__
             )
             return None
-        return {
+        usage = {
             "input_tokens": report["input_tokens"],
             "tools_tokens": report["input_tokens"] - without,
         }
+        catalog = meter.get("skill_catalog")
+        if isinstance(catalog, str) and catalog and catalog in host:
+            # The skill catalog block (ADR-210 §6.4, context_usage "skill catalog" row):
+            # input minus the same request without that block. Only with the block shown.
+            at = last.rfind(catalog, offset, end)
+            if at >= 0:
+                stripped = [dict(item) for item in fitted]
+                stripped[-1]["content"] = last[:at] + last[at + len(catalog) :]
+                try:
+                    usage["skill_catalog_tokens"] = report[
+                        "input_tokens"
+                    ] - await count(stripped)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    LOGGER.warning(
+                        "context_skill_catalog_meter_failed error=%s",
+                        type(error).__name__,
+                    )
+        return usage
 
     async def complete(self, messages, **options):
         """Return one verified gateway completion together with a redacted context report."""
@@ -1791,6 +1969,12 @@ class ProductInference:
                     "meter_host": {
                         "content": content[-1]["content"],
                         "host": content[-1]["content"][len(last["content"]) :],
+                        # ADR-210 §6.4: the catalog block, counted as its own sub-row.
+                        "skill_catalog": (
+                            skill_catalog_block(skill_catalog)
+                            if skill_catalog
+                            else None
+                        ),
                     },
                 }
             try:
@@ -1860,6 +2044,43 @@ class ProductInference:
                 **context,
             )
         return raw
+
+    async def route(
+        self, messages, *, groups, skill_rows=(), attachments=None, **options
+    ):
+        """Ask CORE for the step-0 route under the closed per-turn enum (ADR-210 §10).
+
+        The request is ``router_request``: the decision request's base (same composer
+        context: memory, skill, AEVRA.md, compact history, attachments) plus the router
+        block, so the step-0 decision reuses its prefix in the KV cache. Goes through
+        ``plan()`` (fast, temperature 0, sealed, no tools key) with ROUTER_TOKENS. Returns
+        ``(Route, timings)``; a malformed answer raises ``RouterInvalid``. Timeouts and
+        the fallback to no route belong to the caller.
+        """
+        if attachments is None:
+            attachments = options.get("evidence") or ()
+        attachments = [bytes(item) for item in attachments]
+        if len(attachments) > EVIDENCE_SLOTS:
+            raise ValueError("evidence_limit")
+        groups = tuple(groups)
+        last = messages[-1] if messages else {}
+        context = {
+            key: options[key] for key in DECISION_PERSONAL_CONTEXT if options.get(key)
+        }
+        context.update(
+            {key: options[key] for key in DECISION_HISTORY_CONTEXT if options.get(key)}
+        )
+        if last.get("role") == "user" and asks_time(last.get("content")):
+            context["clock_time"] = True
+        raw, report = await self.plan(
+            router_request(messages, groups, skill_rows),
+            schema=router_schema(groups),
+            evidence=attachments,
+            now=options.get("now"),
+            max_output_tokens=ROUTER_TOKENS,
+            **context,
+        )
+        return parse_route(raw, groups), report.get("plan_timings")
 
     async def unread_refused(self, messages, action_history, *, now=None):
         """Ask CORE whether the user refused the unread typed pages (UNREAD_CHECK).
@@ -2001,9 +2222,14 @@ class ProductInference:
         message = result["choices"][0]["message"]
         if message.get("tool_calls"):
             raise GatewayError("unexpected_tool_call")
+        timings = timings_fields(result.get("timings"))
         LOGGER.info(
             "product_plan_timings prompt_n=%d cache_n=%d prompt_ms=%.0f predicted_n=%d",
-            *timings_fields(result.get("timings")),
+            *timings,
+        )
+        # ADR-210 §10.4: the router's meter row reads these; other callers ignore them.
+        report["plan_timings"] = dict(
+            zip(("prompt_n", "cache_n", "prompt_ms", "predicted_n"), timings)
         )
         LOGGER.info(
             "product_plan_completed preset=%s input_tokens=%d",

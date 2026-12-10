@@ -13,6 +13,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
+from src.application.services import capabilities
+
 KINDS = ("about_user", "preference", "project", "fact")
 KIND_RANK = {kind: rank for rank, kind in enumerate(KINDS)}
 ORIGINS = ("auto", "explicit", "owner_edit")
@@ -21,23 +23,10 @@ SCOPE_PATTERN = re.compile(r"^(?:global|project:[0-9a-f-]{36})$")
 MAX_ENTRY_CHARS = 500
 
 # Tools whose output is not outside content: the host computes it, or it only creates a file
-# from the user's own request. Written out literally to avoid importing tool_registry.
-UNTAINTED_AGENT_TOOLS = frozenset(
-    {
-        "time.now",
-        "calc",
-        "memory.remember",
-        "skill.load",
-        "doc.create_docx",
-        "sheet.create_xlsx",
-        "file.create_md",
-        "file.create_csv",
-        "image.generate",
-    }
-)
-UNTAINTED_EXPLICIT_TOOLS = frozenset(
-    {"time", "calc", "md", "csv", "docx", "xlsx", "image"}
-)
+# from the user's own request (capability registry; doc.create_pdf and deck.create_pptx stay
+# tainted, ADR-210 §19 question 3).
+UNTAINTED_AGENT_TOOLS = capabilities.untainted_agent()
+UNTAINTED_EXPLICIT_TOOLS = capabilities.untainted_explicit()
 
 
 class MemoryError(Exception):

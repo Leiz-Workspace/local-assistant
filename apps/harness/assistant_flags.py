@@ -1,0 +1,57 @@
+"""Read the ADR-210 (P5) feature flags; each is off unless its variable is exactly 1.
+
+Agents read these readers and never the environment themselves (ADR-210 §5.9). Each
+reader accepts only "", "0" or "1"; any other value raises RuntimeError
+("<name>_flag_invalid"), so ``read_all`` at startup stops a misconfigured stack the way
+``agent_mode`` and ``api_docs_requested`` do.
+"""
+
+import os
+
+SKILLS_CLAUDE_DIR_ENV = "ASSISTANT_SKILLS_CLAUDE_DIR"
+SKILL_CATALOG_ENV = "ASSISTANT_SKILL_CATALOG"
+TRANSFORM_TOOLS_ENV = "ASSISTANT_AGENT_TRANSFORM_TOOLS"
+AGENT_ROUTER_ENV = "ASSISTANT_AGENT_ROUTER"
+
+# (reader name, variable) in the order of ADR-210 §17.
+FLAGS = (
+    ("skills_claude_dir", SKILLS_CLAUDE_DIR_ENV),
+    ("skill_catalog", SKILL_CATALOG_ENV),
+    ("transform_tools", TRANSFORM_TOOLS_ENV),
+    ("agent_router", AGENT_ROUTER_ENV),
+)
+FLAG_VALUES = frozenset({"", "0", "1"})
+
+
+def _flag(name, variable, environ=None):
+    """Return True only for the exact value 1; unset, "" and 0 are off, anything else fails."""
+    source = os.environ if environ is None else environ
+    value = source.get(variable, "0")
+    if value not in FLAG_VALUES:
+        raise RuntimeError(f"{name}_flag_invalid")
+    return value == "1"
+
+
+def skills_claude_dir(environ=None):
+    """Read ASSISTANT_SKILLS_CLAUDE_DIR: add ~/.claude/skills as the third-party claude scope."""
+    return _flag("skills_claude_dir", SKILLS_CLAUDE_DIR_ENV, environ)
+
+
+def skill_catalog(environ=None):
+    """Read ASSISTANT_SKILL_CATALOG: the skill catalog block and skill.load enum (R7)."""
+    return _flag("skill_catalog", SKILL_CATALOG_ENV, environ)
+
+
+def transform_tools(environ=None):
+    """Read ASSISTANT_AGENT_TRANSFORM_TOOLS: file.convert and doc.edit_docx in the loop (R10)."""
+    return _flag("transform_tools", TRANSFORM_TOOLS_ENV, environ)
+
+
+def agent_router(environ=None):
+    """Read ASSISTANT_AGENT_ROUTER: the local step-0 capability router (R11, R12, R14)."""
+    return _flag("agent_router", AGENT_ROUTER_ENV, environ)
+
+
+def read_all(environ=None):
+    """Return every P5 flag by reader name; raises on the first invalid value (startup check)."""
+    return {name: _flag(name, variable, environ) for name, variable in FLAGS}

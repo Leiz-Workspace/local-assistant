@@ -12,6 +12,7 @@ from apps.harness.inference import (
 )
 from benchmarks.scripts import tpe2_production_o2 as runner
 from src.application.services.agent_loop import CREATION_KINDS
+from src.application.services.capabilities import CREATE_ORDER
 from src.application.services.creation_intent import creation_intent
 from src.application.services.tool_registry import (
     CREATE_DESCRIPTIONS,
@@ -141,6 +142,9 @@ def test_registry_loop_and_inference_name_the_same_creation_tools():
     assert CREATE_TOOLS[PDF] == "pdf" and CREATE_TOOLS[PPTX] == "pptx"
     assert set(CREATE_TOOLS) == set(CREATE_DESCRIPTIONS) == set(CREATE_TOOL_NAMES)
     assert set(CREATION_KINDS) == set(CREATE_TOOLS)
+    # All of them come from the capability registry's CREATE_ORDER (ADR-210 §8.2).
+    assert list(CREATE_TOOLS) == list(CREATE_DESCRIPTIONS) == list(CREATE_ORDER)
+    assert list(CREATION_KINDS) == list(CREATE_ORDER)
     assert CREATION_KINDS[PDF] == "PDF (.pdf)"
     assert CREATION_KINDS[PPTX] == "PowerPoint (.pptx)"
     assert MAX_CREATE_ITEMS == 5

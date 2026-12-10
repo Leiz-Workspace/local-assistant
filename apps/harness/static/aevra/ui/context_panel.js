@@ -30,7 +30,9 @@ export const CATEGORY_ROWS = Object.freeze([
   ["mcp", "Công cụ MCP"],
 ]);
 export const CATEGORY_LABELS = Object.freeze(Object.fromEntries([...CATEGORY_ROWS, ["input", "Input"]]));
-const EXPANDABLE = new Set(["messages", "instructions", "evidence"]);
+const EXPANDABLE = new Set(["messages", "instructions", "evidence", "skills"]);
+/** The step-0 router's own row (ADR-210 §10.4), shown only when the last turn measured it. */
+export const ROUTER_ROW = Object.freeze(["router", "Bộ định tuyến (router)"]);
 const EVIDENCE_KINDS = { attachment: "Tệp đính kèm", tool_result: "Kết quả công cụ", source: "Nguồn" };
 export const COMPACT_BLOCKED_TEXT = Object.freeze({
   no_conversation: "Mở một hội thoại để tóm tắt.",
@@ -104,6 +106,12 @@ export function rowValues(id, usage, decision) {
   return { tokens, cell: formatTokens(tokens), percent: percentOfWindow(tokens, size), note };
 }
 
+/** The router row: its own prompt tokens, sent before the decision step and never in the total. */
+export function routerValues(router) {
+  const tokens = Number.isFinite(router?.prompt_n) && router.prompt_n >= 0 ? router.prompt_n : null;
+  return { tokens, cell: tokens === null ? "—" : formatTokens(tokens), percent: "—", note: "chỉ gửi ở bước định tuyến, không cộng vào tổng" };
+}
+
 function childRows(id, usage) {
   const row = category(usage, id);
   const children = Array.isArray(row?.children) ? row.children.filter(Boolean) : [];
@@ -115,6 +123,7 @@ function childRows(id, usage) {
     });
   }
   if (id === "instructions") return children.map((child) => [child.id === "aevra_md" ? "AEVRA.md" : "System message của hội thoại", child.tokens]);
+  if (id === "skills") return children.filter((child) => child.id === "skill_catalog").map((child) => ["Danh mục skill (chỉ ở bước chọn công cụ, không cộng vào tổng)", child.tokens]);
   return children.map((child) => [`${EVIDENCE_KINDS[child.kind] || "Nguồn"} #${(Number(child.index) || 0) + 1}`, child.tokens]);
 }
 
@@ -326,6 +335,15 @@ function table(snapshot) {
             refresh({ detail: true });
           } } }, loadingPairs ? "Đang đo từng cặp…" : "Xem từng cặp"))));
       (pairs || []).forEach(([pairLabel, tokens], index) => body.append(childRow(`ctx-messages-pair-${index}`, pairLabel, tokens, size, open)));
+    }
+    if (id === "tools" && snapshot.router) {
+      const [routerId, routerLabel] = ROUTER_ROW;
+      const router = routerValues(snapshot.router);
+      body.append(h("tr", { class: "ctx-row", dataset: { category: routerId } },
+        h("td", { class: "ctx-swatch-cell" }, h("span", { class: `ctx-swatch ctx-${routerId}`, "aria-hidden": "true" })),
+        h("th", { scope: "row" }, h("span", { text: routerLabel }), h("small", { class: "muted ctx-note", text: router.note })),
+        h("td", { class: "num", text: router.cell }),
+        h("td", { class: "num", text: router.percent })));
     }
   }
   return h("table", { class: "ctx-table" },

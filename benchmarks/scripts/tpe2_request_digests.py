@@ -138,15 +138,21 @@ def default_registry(case, history):
     return runner.case_registry(case, history=history)
 
 
-async def case_digests(case, registry_factory=default_registry):
-    """Return the ordered step digests and the end state of one case's oracle path."""
+async def case_digests(case, registry_factory=default_registry, options=None):
+    """Return the ordered step digests and the end state of one case's oracle path.
+
+    ``options`` adds loop run options (ADR-210 P5 identity: the skill catalog rows a turn
+    with ASSISTANT_SKILL_CATALOG=1 passes); None keeps the measured call.
+    """
     history = runner.CONTEXT_HISTORY.get(case.case_id, [])
     registry = registry_factory(case, history)
     inference = OracleInference(case)
     loop = AgentLoop(inference, registry, mode="auto", max_steps=4, timeout=60)
     try:
         await loop.run(
-            [*history, {"role": "user", "content": runner.prompt_for(case)}], now=NOW
+            [*history, {"role": "user", "content": runner.prompt_for(case)}],
+            now=NOW,
+            **(options or {}),
         )
         end = "answer"
     except AgentError as error:
@@ -159,10 +165,11 @@ def all_cases():
     return runner.select_cases(ALL_STRATA)
 
 
-async def compute(registry_factory=default_registry):
+async def compute(registry_factory=default_registry, options=None):
     """Return the digest record of every runner case."""
     return {
-        case.case_id: await case_digests(case, registry_factory) for case in all_cases()
+        case.case_id: await case_digests(case, registry_factory, options)
+        for case in all_cases()
     }
 
 

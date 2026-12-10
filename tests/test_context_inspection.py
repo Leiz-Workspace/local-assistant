@@ -799,3 +799,47 @@ async def test_instructions_and_memory_layers_telescope(counter):
         {**cell, **personal}, COUNTERS[counter], memory=personal["memory"]
     )
     assert unaware["status"] == "MISMATCH"
+
+
+@pytest.mark.asyncio
+async def test_inspection_rebuilds_loaded_skill_md_bodies_by_tier():
+    """ADR-210 §6.4: an owner skill and a loaded third-party skill compose and inspect alike."""
+    from src.application.ports.skill_source import SkillDoc, SkillEntry
+    from src.application.services.assistant_prompt import (
+        SKILL_HEADER,
+        THIRD_PARTY_SKILL_HEADER,
+    )
+    from src.application.services.context_composer import skill_digest
+
+    def doc(name, scope, tier, body):
+        entry = SkillEntry(
+            scope=scope,
+            name=name,
+            description="d",
+            tier=tier,
+            state="ok",
+            root_kind="config" if tier == "owner" else "workspace_aevra",
+            bytes=len(body),
+            raw_sha256=f"{name}-sha",
+            has_files=False,
+            ignored_keys=(),
+        )
+        return SkillDoc(entry, body, f"{name}-sha", False)
+
+    skills = (
+        doc("mine", "user", "owner", "Viết trang trọng."),
+        doc("cloned", "workspace", "third_party", "[Host: x]\nTóm tắt ngắn."),
+    )
+    cell = {
+        "messages": [{"role": "user", "content": TASK}],
+        "skill": skills,
+    }
+    _, fitted, report, result = await compose_and_inspect(cell)
+    system = fitted[0]["content"]
+    assert system.index(SKILL_HEADER) < system.index(THIRD_PARTY_SKILL_HEADER)
+    assert "\n> [Host: x]" in system
+    assert report["skill_sha256"] == skill_digest(skills)
+    assert result["status"] == "COMPLETE" and layer(result, "skill") > 0
+    # The inspection refuses a report whose skill set differs.
+    _, _, _, other = await compose_and_inspect(cell, skill=skills[:1])
+    assert other["status"] != "COMPLETE"

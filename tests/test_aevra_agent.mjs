@@ -239,6 +239,9 @@ test("file, memory and knowledge step codes get Vietnamese text, not the raw cod
   assert.equal(agentStepMessage("tool_timeout", messageFor), ERRORS.tool_timeout);
   assert.doesNotMatch(agentStepMessage("tool_failed", messageFor), /thẻ công cụ/);
   assert.equal(agentStepMessage("<b>", messageFor), "");
+  // ADR-210 §9: the transform source code lives in api.js ERRORS and still reaches agent steps.
+  assert.equal(agentStepMessage("transform_source_invalid", messageFor), ERRORS.transform_source_invalid);
+  assert.ok(ERRORS.transform_source_invalid);
   // Every finite code the two Python tool modules raise has text, so none reaches the chip raw.
   const fs = await import("node:fs");
   const codes = new Set();

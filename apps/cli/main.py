@@ -137,6 +137,12 @@ def parser():
         choices=["fast", "balanced", "deep", "auto", "unlimited"],
         default="fast",
     )
+    chat.add_argument(
+        "--skill",
+        metavar="NAME|SCOPE:NAME",
+        help="apply one SKILL.md skill to every turn (scope user, workspace or claude)",
+    )
+    chat.add_argument("--workspace", type=UUID, help="workspace of a workspace skill")
     run = sub.add_parser("run")
     run.add_argument("--workspace", type=UUID, required=True)
     run.add_argument("--task-file", type=Path, required=True)
@@ -174,21 +180,9 @@ def parser():
     context.add_parser("archives")
     for action in ("recall", "forget"):
         context.add_parser(action).add_argument("id", type=UUID)
-    skills = sub.add_parser("skills").add_subparsers(dest="action", required=True)
-    skills.add_parser("list")
-    show = skills.add_parser("show")
-    show.add_argument("id", type=UUID)
-    show.add_argument("--workspace", type=UUID, required=True)
-    review = skills.add_parser("review")
-    review.add_argument("manifest", type=Path)
-    review.add_argument("--workspace", type=UUID, required=True)
-    install = skills.add_parser("install")
-    install.add_argument("--review", type=UUID, required=True)
-    install.add_argument("--sha256", required=True)
-    install.add_argument("--workspace", type=UUID, required=True)
-    remove = skills.add_parser("remove")
-    remove.add_argument("id", type=UUID)
-    remove.add_argument("--workspace", type=UUID, required=True)
+    from apps.cli.skills import add_parsers as add_skill_parsers
+
+    add_skill_parsers(sub)
     stack = sub.add_parser(
         "stack", help="status, switch or stop the Aevra stack on this machine"
     ).add_subparsers(dest="action", required=True)
@@ -761,6 +755,11 @@ def execute(args):
             access_log=False,
         )
         return {"stopped": True}
+    if args.command == "skills" and args.action in {"path", "migrate"}:
+        # Local file operations: no server and no token needed.
+        from apps.cli.skills import skills_command
+
+        return skills_command(None, args)
     if args.command == "ui" and args.action == "prepare":
         from apps.harness.assets import prepare_assets
 
@@ -836,6 +835,11 @@ def execute(args):
         if args.json and args.message is None:
             raise ClientError("json_chat_requires_message", 2)
         policy = chat_policy(args)
+        selected_skill = None
+        if args.skill:
+            from apps.cli.skills import skill_selector
+
+            selected_skill = skill_selector(args.skill)
         attachments = []
         if args.attach:
             from apps.cli.attachments import collect
@@ -885,6 +889,10 @@ def execute(args):
             if attachments:
                 # Like the web composer, files belong to the turn they were attached to.
                 body["attachments"], attachments = attachments, []
+            if selected_skill is not None:
+                body["skill"] = selected_skill
+            if args.workspace is not None:
+                body["workspace_id"] = str(args.workspace)
             if policy is not None:
                 body["history_policy"] = {
                     **policy,
@@ -983,7 +991,8 @@ def execute(args):
             raise ClientError("invalid_review_contract_options", 2) from None
         skill = args.skill
         if skill:
-            rows = client.request("GET", PREFIX + "/skills")
+            # Legacy JSON installations only (ADR-210 §5.7): /runs never takes SKILL.md skills.
+            rows = client.request("GET", PREFIX + "/skills/installations")
             matches = [
                 row["installation_id"]
                 for row in rows
@@ -1063,37 +1072,9 @@ def execute(args):
             "DELETE" if args.action == "remove" else "GET", PREFIX + f"/runs/{args.id}"
         )
     if args.command == "skills":
-        if args.action == "list":
-            return client.request("GET", PREFIX + "/skills")
-        if args.action == "show":
-            return client.request(
-                "GET",
-                PREFIX
-                + f"/skills/installations/{args.id}?workspace_id={args.workspace}",
-            )
-        if args.action == "review":
-            return client.request(
-                "POST",
-                PREFIX + "/skills/reviews",
-                dict(
-                    workspace_id=str(args.workspace),
-                    manifest=read_text(args.manifest, 32768),
-                ),
-            )
-        if args.action == "install":
-            return client.request(
-                "POST",
-                PREFIX + "/skills/installations",
-                dict(
-                    workspace_id=str(args.workspace),
-                    review_id=str(args.review),
-                    sha256=args.sha256,
-                ),
-            )
-        return client.request(
-            "DELETE",
-            PREFIX + f"/skills/installations/{args.id}?workspace_id={args.workspace}",
-        )
+        from apps.cli.skills import skills_command
+
+        return skills_command(client, args)
     raise ClientError("unsupported_command", 2)
 
 

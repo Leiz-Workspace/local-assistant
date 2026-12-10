@@ -243,7 +243,7 @@ def evaluate(
         },
     }
     save_json(output / "frozen-inputs.json", manifest)
-    existing = api.request("GET", "/api/v1/harness/skills")
+    existing = api.request("GET", "/api/v1/harness/skills/installations")
     installs, created, rows = {}, [], []
     started, deadline = clock(), clock() + 240
     summary, active, submission_uncertain = None, None, False

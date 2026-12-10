@@ -1,18 +1,20 @@
 /** Composer slash commands: parsing, the command list, filtering and keyboard selection; no DOM, so Node tests can import it. */
 import { PRESETS } from "./preferences.js";
-import { availableTools, toolCommands } from "./tools.js";
+import { TOOL_NAMES, availableTools, toolCommands } from "./tools.js";
 
 // Stage 0 of the agent capability plan (QW3); stage 1 adds the server's chat tools (tools.js).
 export const SLASH_PRESETS = Object.freeze(["fast", "balanced", "deep"]);
 export const MAX_SLASH_QUERY = 64;
-// 5 built-ins plus 15 tools fill 20 rows; 24 leaves room for a few skills on the bare "/" list.
-// The popover scrolls (max-height 70vh), so the extra rows never push it off screen.
-export const MAX_SLASH_ITEMS = 24;
+// The 5 built-ins plus every tool, then room for 4 skills on the bare "/" list; typing filters
+// further. The popover scrolls (max-height 70vh), so the extra rows never push it off screen.
+export const MAX_SLASH_ITEMS = 5 + TOOL_NAMES.length + 4;
 // Matches inside a name start at two characters; a single letter matches name prefixes only.
 export const MIN_INNER_MATCH = 2;
 export const SLASH_TIME_ZONE = "Asia/Ho_Chi_Minh";
-// Same rule as the server's skill manifest identifier.
-const SKILL_ID = /^[a-z][a-z0-9-]{0,63}$/;
+// Same rule as a SKILL.md skill name and its folder (ADR-210 §5.3).
+const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+export const SKILL_SCOPES = Object.freeze(["user", "workspace", "claude"]);
+const SCOPE_LABELS = Object.freeze({ user: "của bạn", workspace: "workspace", claude: "~/.claude" });
 const WEEKDAYS = ["Chủ nhật", "thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy"];
 // Vietnam has kept UTC+7 without daylight saving since 1975, so a fixed offset is exact.
 const VIETNAM_OFFSET_MS = 7 * 60 * 60 * 1000;
@@ -52,28 +54,37 @@ export function builtinCommands(currentPreset = null) {
   ];
 }
 
+/** A usable row of GET /skills: a known scope, a valid name and state "ok" (never shadowed or refused). */
 function validSkill(skill) {
   return Boolean(skill)
     && typeof skill === "object"
-    && typeof skill.id === "string" && SKILL_ID.test(skill.id)
-    && typeof skill.version === "string" && skill.version.length > 0 && skill.version.length <= 64
-    && typeof skill.installation_id === "string" && skill.installation_id.length > 0
-    && typeof skill.workspace_id === "string" && skill.workspace_id.length > 0;
+    && SKILL_SCOPES.includes(skill.scope)
+    && typeof skill.name === "string" && SKILL_NAME.test(skill.name)
+    && skill.state === "ok"
+    && !skill.shadowed_by;
 }
 
-/** The composer's skill selection for one installed skill, the same shape the `+` menu stores. */
+/** The composer's skill selection for one skill: {scope, name, label}, the shape ChatInput.skill takes. */
 export function skillSelection(skill) {
-  return { installation_id: skill.installation_id, workspace_id: skill.workspace_id, label: `${skill.id}@${skill.version}` };
+  return { scope: skill.scope, name: skill.name, label: `/${skill.name}` };
 }
 
-/** One command per installed skill from GET /skills; malformed rows are skipped. */
+function skillDescription(skill) {
+  const text = typeof skill.description === "string" ? skill.description.trim() : "";
+  const where = skill.scope === "workspace" && typeof skill.workspace_label === "string" && skill.workspace_label
+    ? `workspace ${skill.workspace_label}`
+    : SCOPE_LABELS[skill.scope];
+  return `Skill ${where}${text ? ` · ${text}` : ""}`;
+}
+
+/** One command per usable skill from GET /skills (ADR-210 §5.8); other rows are skipped. */
 export function skillCommands(skills) {
   if (!Array.isArray(skills)) return [];
   return skills.filter(validSkill).map((skill) => ({
-    key: `skill:${skill.installation_id}`,
-    name: skill.id,
-    label: `/${skill.id}`,
-    description: `Skill ${skill.id}@${skill.version} · workspace ${skill.workspace_id.slice(0, 8)}`,
+    key: `skill:${skill.scope}:${skill.name}`,
+    name: skill.name,
+    label: `/${skill.name}`,
+    description: skillDescription(skill),
     icon: "skills",
     action: { type: "skill", skill: skillSelection(skill) },
   }));

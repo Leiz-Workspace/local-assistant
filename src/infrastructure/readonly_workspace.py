@@ -26,6 +26,8 @@ RESOLVE_BENEATH = 0x08
 ROOT_RESOLVE = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS
 ENTRY_RESOLVE = ROOT_RESOLVE | RESOLVE_NO_XDEV
 OPENAT2_SYSCALL = 437
+# The only dot-prefixed paths a caller may name: skill folders (ADR-210 §5.2).
+SKILL_PREFIXES = (".aevra/skills", ".claude/skills")
 
 
 class OpenHow(ctypes.Structure):
@@ -141,6 +143,22 @@ class ReadonlyWorkspace:
         """Admit only a clean nonhidden caller path without traversal, links or mount crossings."""
         clean_parts(relative)
         with self._entry(relative) as descriptor:
+            yield descriptor
+
+    @contextmanager
+    def skill_entry(self, prefix, relative=""):
+        """Admit a path beneath .aevra/skills or .claude/skills (ADR-210 §5.2).
+
+        The fixed prefix is the only exception to the no-dot rule of ``entry``; the relative
+        part follows that rule, and the kernel walk is the same openat2 path as ``entry``.
+        """
+        if prefix not in SKILL_PREFIXES:
+            raise WorkspaceAccessError("workspace_path_invalid", 422)
+        path = prefix
+        if relative:
+            clean_parts(relative)
+            path = f"{prefix}/{relative}"
+        with self._entry(path) as descriptor:
             yield descriptor
 
     def discover(self):
