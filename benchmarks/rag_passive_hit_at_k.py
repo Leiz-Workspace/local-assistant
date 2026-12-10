@@ -198,6 +198,7 @@ async def live(manifest, state_dir):
         HarnessRetrievalService,
     )
     from src.infrastructure.artifact_store import ArtifactStore
+    from src.infrastructure.qwen_token_preflight import preflight_plan_async
     from src.infrastructure.rag_deployment import create_harness_rag
 
     store = ArtifactStore(state_dir / "artifacts")
@@ -218,6 +219,8 @@ async def live(manifest, state_dir):
         encoder=deployment.encoder,
         vectors=deployment.vectors,
         namespace_id=readiness.namespace_id,
+        # Same chunk-size ladder as the app (apps/harness/main.py).
+        preflight=preflight_plan_async,
     )
     retrieval = HarnessRetrievalService(index)
     keys = {}

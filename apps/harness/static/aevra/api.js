@@ -320,6 +320,9 @@ export const ERRORS = {
   output_too_large: "Tệp kết quả vượt giới hạn kích thước; tệp không được giữ.",
   pptx_unavailable: "Tạo PowerPoint chưa sẵn sàng trên máy chủ.",
   index_deferred: "Đang chờ máy rảnh để index.",
+  index_token_limit: "Tệp quá dày chữ: kể cả đoạn nhỏ nhất vẫn vượt 512 token của model embedding, nên không index được.",
+  index_chunk_limit: "Tệp quá dài và dày chữ: cắt đoạn đủ nhỏ cho model embedding thì vượt giới hạn 1000 đoạn, nên không index được.",
+  index_token_preflight_failed: "Chưa đếm được token của tệp nên chưa index; hãy thử lại sau.",
   rag_scope_invalid: "Danh sách tệp tra cứu không hợp lệ.",
   workspace_tools_unavailable: "Công cụ workspace chưa bật.",
   // file.convert / doc.edit_docx in the agent loop (ADR-210 §9); agent steps read it too.
