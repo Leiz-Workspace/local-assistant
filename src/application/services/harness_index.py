@@ -46,6 +46,26 @@ TEXT_CACHE_ITEMS = 16
 # another binding (for example before ``provision_harness_rag.py --rebind-stale``) is reported
 # as stale and re-embedded, never reused as if its points were in the current collection.
 BINDING_KEYS = ("collection_name", "model_fingerprint")
+# Chunk sizes in bytes, tried in order.  The encoder refuses any passage over 512 tokens, and
+# dense text (Vietnamese, tables, digits) can pass that at 2048 bytes, so index() keeps the
+# first size whose every chunk passes the exact token preflight.  Chunk ids digest the size,
+# so the journal row records it and retrieval rebuilds the chunks with the same size.
+CHUNK_BYTES_LADDER = (2048, 1536, 1024, 768, 512)
+DEFAULT_CHUNK_BYTES = CHUNK_BYTES_LADDER[0]
+# Tokenizer preflight codes that mean the count could not run (never "the text is too long").
+PREFLIGHT_FAULTS = (
+    "ingestion_token_preflight_failed",
+    "ingestion_token_runtime_unavailable",
+)
+
+
+def chunk_bytes(row):
+    """Return the chunk size a journal row was indexed with, or None when it is not valid.
+
+    Rows written before the ladder have no size and were indexed with 2048 bytes.
+    """
+    value = (row or {}).get("chunk_max_bytes", DEFAULT_CHUNK_BYTES)
+    return value if type(value) is int and value in CHUNK_BYTES_LADDER else None
 
 
 def document_text(stream, suffix):
@@ -300,9 +320,17 @@ class HarnessRetrievalService:
                     continue
                 if source["actual_sha256"] != payload["source_sha256"]:
                     raise StoragePolicyError("retrieval_source_changed", 409)
+                size = chunk_bytes(row)
+                if size is None:
+                    # A row with an unknown chunk size cannot rebuild its chunk ids.
+                    LOGGER.warning("harness_retrieval_chunk_size_invalid")
+                    continue
                 # Off the event loop; with a host slot, a first PDF/Office extraction takes it.
                 view = await self.index._view(
-                    owner, source, StoragePolicyError("retrieval_busy", 429)
+                    owner,
+                    source,
+                    StoragePolicyError("retrieval_busy", 429),
+                    max_bytes=size,
                 )
                 chunk = next(
                     (
@@ -340,6 +368,7 @@ class HarnessIndexService:
         vectors=None,
         namespace_id=None,
         slot=None,
+        preflight=None,
     ):
         self.store = store
         self.journal = IngestionJournal(root)
@@ -363,6 +392,11 @@ class HarnessIndexService:
         # The process-wide extraction slot (attachments.upload_slot) shared with /read, or
         # None when the host does not pass it (extraction then runs outside the slot).
         self._slot = slot
+        # Async exact Qwen passage token counter (qwen_token_preflight.preflight_plan_async),
+        # awaited before a plan is queued; cancelling it kills the counting worker and frees
+        # its admission.  None skips it; the encoder still refuses an oversized passage, but
+        # then the chunk size never steps down the ladder.
+        self._preflight = preflight
         self._tasks: dict[UUID, asyncio.Task] = {}
         self._closing = False
         self._retrieval = None
@@ -509,7 +543,7 @@ class HarnessIndexService:
                 self._texts.popitem(last=False)
         return result
 
-    def _text_view(self, owner, row, *, sandboxed=True):
+    def _text_view(self, owner, row, max_bytes, *, sandboxed=True):
         name = row["name"]
         suffix = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         if suffix not in INDEX_TYPES:
@@ -527,7 +561,7 @@ class HarnessIndexService:
                 "sha256": row["sha256"],
                 "processor": processor,
                 "chunker": "structured-chunks-v1",
-                "max_bytes": 2048,
+                "max_bytes": max_bytes,
                 "span_unit": "unicode_code_points",
                 "content_trust": "untrusted",
                 "access": {
@@ -544,8 +578,8 @@ class HarnessIndexService:
         view.truncated = truncated
         return view
 
-    def _make_view(self, owner, row, *, sandboxed=True):
-        view = self._text_view(owner, row, sandboxed=sandboxed)
+    def _make_view(self, owner, row, max_bytes=DEFAULT_CHUNK_BYTES, *, sandboxed=True):
+        view = self._text_view(owner, row, max_bytes, sandboxed=sandboxed)
         file_id = _file_uuid(row["id"])
         unit = text_unit(f"file:{file_id}#text", view.pop("_text"))
         built = build_chunks(
@@ -562,7 +596,7 @@ class HarnessIndexService:
         view.update(chunks=built["chunks"], empty_sources=built["empty_sources"])
         return view
 
-    async def _view(self, owner, row, busy):
+    async def _view(self, owner, row, busy, *, max_bytes=DEFAULT_CHUNK_BYTES):
         """Build a view off the event loop; an uncached extraction holds the shared slot.
 
         The slot is taken without waiting and a held slot raises ``busy``: retrieval runs
@@ -570,9 +604,11 @@ class HarnessIndexService:
         that admission, so waiting here could deadlock. A cached view never touches the slot.
         """
         if self._slot is None:
-            return await asyncio.to_thread(self._make_view, owner, row)
+            return await asyncio.to_thread(self._make_view, owner, row, max_bytes)
         try:
-            return await asyncio.to_thread(self._make_view, owner, row, sandboxed=False)
+            return await asyncio.to_thread(
+                self._make_view, owner, row, max_bytes, sandboxed=False
+            )
         except _CacheMiss:
             pass
         slot = self._slot
@@ -580,7 +616,9 @@ class HarnessIndexService:
             raise busy
         await slot.acquire()
         try:
-            task = asyncio.ensure_future(asyncio.to_thread(self._make_view, owner, row))
+            task = asyncio.ensure_future(
+                asyncio.to_thread(self._make_view, owner, row, max_bytes)
+            )
         except BaseException:
             slot.release()
             raise
@@ -649,28 +687,50 @@ class HarnessIndexService:
             raise HarnessIndexError("index_not_ready", 503)
         async with self._lock:
             row = self._source(owner, file_id)
-            view = await self._view(owner, row, HarnessIndexError("index_busy", 429))
-            # plan_ingestion rechecks owner, namespace, digest, chunk and model fences.
-            try:
-                plan = plan_ingestion(
-                    row, owner, self.namespace_id, view, self.selection
-                )
-            except StoragePolicyError as error:
-                raise HarnessIndexError(error.code, error.status_code) from None
             binding = self._binding()
             existing = await self.journal.get(owner, file_id)
-            # The generation digests the collection name and model fingerprint, so an active
-            # row is reused only when its points were written to the current collection.
-            if (
-                existing
-                and existing.get("source_sha256") == row["actual_sha256"]
-                and existing.get("state") == "active"
-                and existing.get("generation") == plan.generation
-            ):
-                if any(existing.get(key) != binding[key] for key in BINDING_KEYS):
-                    existing = {**existing, **binding}
-                    await self.journal.put(existing)
-                return existing
+            for size in self._ladder(existing, row, binding):
+                try:
+                    view, plan = await self._plan(owner, row, size)
+                except HarnessIndexError as error:
+                    # A smaller size can pass build_chunks' MAX_CHUNKS on a long document;
+                    # the larger sizes already did not fit, so the ladder ends here.
+                    if (
+                        error.code != "chunk_limits_exceeded"
+                        or size == DEFAULT_CHUNK_BYTES
+                    ):
+                        raise
+                    await self._refuse(
+                        owner, file_id, row, binding, "index_chunk_limit", 413
+                    )
+                # The generation digests the collection name, the model fingerprint and the
+                # chunk size, so an active row is reused only when its points were written to
+                # the current collection with these chunks; no preflight is needed then.
+                if (
+                    existing
+                    and existing.get("source_sha256") == row["actual_sha256"]
+                    and existing.get("state") == "active"
+                    and existing.get("generation") == plan.generation
+                ):
+                    if any(existing.get(key) != binding[key] for key in BINDING_KEYS):
+                        existing = {**existing, **binding}
+                        await self.journal.put(existing)
+                    return existing
+                if await self._fits(plan):
+                    break
+                LOGGER.info(
+                    "harness_index_chunk_size_too_large file_id=%s max_bytes=%d",
+                    file_id,
+                    size,
+                )
+            else:
+                await self._refuse(
+                    owner, file_id, row, binding, "index_token_limit", 422
+                )
+            if size != DEFAULT_CHUNK_BYTES:
+                LOGGER.info(
+                    "harness_index_chunk_size file_id=%s max_bytes=%d", file_id, size
+                )
             queued = {
                 "key": f"{owner}:{file_id}",
                 "owner_id": str(owner),
@@ -683,6 +743,7 @@ class HarnessIndexService:
                 "state": "queued",
                 "updated_at": _now(),
                 "chunks": len(plan.points),
+                "chunk_max_bytes": size,
             }
             if getattr(view, "truncated", False):
                 # The source text passed MAX_INDEX_TEXT_BYTES; only its start is searchable.
@@ -710,6 +771,80 @@ class HarnessIndexService:
             raise
         finally:
             self._tasks.pop(plan.job_id, None)
+
+    def _ladder(self, existing, row, binding):
+        """Return the chunk sizes to try, starting at the size this source was indexed with.
+
+        A row for the same source bytes and model keeps its recorded size, so re-indexing
+        (for example after a rebind) rebuilds the same chunks without stepping down again.
+        """
+        start = 0
+        if (
+            existing
+            and "chunk_max_bytes" in existing
+            and existing.get("source_sha256") == row["actual_sha256"]
+            and existing.get("model_fingerprint") == binding["model_fingerprint"]
+            and chunk_bytes(existing) is not None
+        ):
+            start = CHUNK_BYTES_LADDER.index(existing["chunk_max_bytes"])
+        return CHUNK_BYTES_LADDER[start:]
+
+    async def _plan(self, owner, row, size):
+        """Build the chunk view and the ingestion plan for one chunk size."""
+        try:
+            view = await self._view(
+                owner, row, HarnessIndexError("index_busy", 429), max_bytes=size
+            )
+            # plan_ingestion rechecks owner, namespace, digest, chunk and model fences.
+            plan = plan_ingestion(row, owner, self.namespace_id, view, self.selection)
+        except StoragePolicyError as error:
+            # build_chunks (chunk_limits_exceeded) and plan_ingestion refuse with these.
+            raise HarnessIndexError(error.code, error.status_code) from None
+        return view, plan
+
+    async def _fits(self, plan):
+        """Count every passage with the exact tokenizer; False when one is over the limit.
+
+        The counter is awaited on the event loop, so a cancelled index() (a preempted
+        background job) stops it and its shared admission is free when index() returns.
+        """
+        if self._preflight is None:
+            return True
+        try:
+            await self._preflight(plan)
+        except StoragePolicyError as error:
+            if error.code == "ingestion_token_limit":
+                return False
+            if error.code == "ingestion_token_busy":
+                raise HarnessIndexError("index_busy", 429) from None
+            if error.code in PREFLIGHT_FAULTS:
+                raise HarnessIndexError("index_token_preflight_failed", 503) from None
+            raise HarnessIndexError(error.code, error.status_code) from None
+        except Exception:
+            LOGGER.warning(
+                "harness_index_token_preflight_error file_id=%s", plan.file_id
+            )
+            raise HarnessIndexError("index_token_preflight_failed", 503) from None
+        return True
+
+    async def _refuse(self, owner, file_id, row, binding, code, status):
+        """Record that no chunk size can be indexed, then refuse (finite code, no text)."""
+        LOGGER.warning("harness_index_refused file_id=%s code=%s", file_id, code)
+        await self.journal.put(
+            {
+                "key": f"{owner}:{file_id}",
+                "owner_id": str(owner),
+                "file_id": str(file_id),
+                "namespace_id": str(self.namespace_id),
+                **binding,
+                "source_sha256": row["actual_sha256"],
+                "state": "failed",
+                "error": code,
+                "updated_at": _now(),
+            },
+            replace=True,
+        )
+        raise HarnessIndexError(code, status)
 
     async def _run(self, plan, row, record):
         record = {**record, "state": "indexing", "updated_at": _now()}
