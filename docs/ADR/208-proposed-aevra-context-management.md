@@ -4,6 +4,8 @@
 
 **Status:** Proposed. Roadmap `docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`, Mục 1 and P3 items 3.1-3.7. This document is the implementation spec for three agents (A, B and C, section 11) plus one measurement step (D, section 9). Nothing here is measured yet. **Turning auto-compact on by default needs the 3.7 result (section 9.3) and the owner's approval.**
 
+**Sửa đổi 1 (2026-12-10, quyết định của chủ dự án):** auto-compact bật mặc định (`"auto"`, khoảng 85%), dù kết quả §9.3 vẫn là KHÔNG ĐẠT. Xem mục 14.
+
 **Supersedes:** the UI part of ADR-187 and ADR-189 (the Context tab as an archive viewer and the two history selects as the main control). Their server mechanisms stay, unchanged, as advanced options.
 
 **Extends:** ADR-192 (summary v2 stays frozen and opt-in; summary v3 is new and separate).
@@ -818,6 +820,8 @@ All 540 TPE-2 cases send no new field, including the C-strata cases with one pri
 
 **TPE-2 follow-up.** The P3 batch is run once at the end of P3, as roadmap §2 requires. The full 540 (expected 471, every §10 gate) is run plus a **supplement**: the C-strata cases replayed (a) with a `turn_tools` stub on the prior pair, (b) with a compact carrier that holds the prior pair's fact, and (c) with 14 filler pairs under `compact` with `summary: null`. Report per-stratum deltas. A drop below r11 or a §10 gate failure in the supplement blocks shipping change 1. The lever is the browser constant `SEND_TURN_TOOLS` in `history.js`, plus an empty `TOOL_STUB_NAMES` server-side. **Change 1 ships off** (`SEND_TURN_TOOLS = false`): the full 540 cannot detect it because no TPE-2 case sends the new fields, and `benchmarks/scripts/tpe2_production_o2.py` has no supplement mode yet (its `run_case` forwards only now/thought/recency). Step D must add that mode (options `turn_tools`, `compact`, filler pairs; per-stratum deltas) before the owner decides question 3 of section 13. With the default off, the default path (auto-compact off) sends no new field at all.
 
+**Sửa đổi 1 (§14.6):** câu cuối ở trên chỉ đúng khi mặc định còn `"off"`. Từ khi mặc định là `"auto"`, đường mặc định gửi `compact` từ lượt đầu tiên, nên thay đổi 2 và 3 ở trên áp dụng cho mọi người chưa chọn ngưỡng, và supplement (a), (b), (c) vẫn chưa đo.
+
 ## 8. Validation (software)
 
 Tests use fakes and temporary directories under `~/.cache`. They never use CORE, the live state dir or `~/.config/aevra`. There is no random value inside `pytest.mark.parametrize` arguments or ids. Each agent covers failure, cancellation and boundary cases.
@@ -950,3 +954,98 @@ C imports `AUTO_COMPACT` and `DEFAULT_AUTO_COMPACT` from `preferences.js` and `c
 1. Should the Context panel percent be measured against the usable input (`input_limit`, as specified) or against the whole 32K window? Claude Code shows the window. Here output reserve is up to half the window (deep), so the window percent would never pass about 73%.
 2. Manual "Compact session" keeps the last pair verbatim when there are at least 2 pairs. Should it summarize everything, as Claude Code does?
 3. Approve sending tool stubs on the default path (section 7, change 1) before the TPE-2 supplement, or only after it?
+
+## 14. Amendment (2026-12-10, owner decision): Sửa đổi 1, bật auto-compact mặc định
+
+### 14.1 Quyết định
+
+`DEFAULT_AUTO_COMPACT` (`static/aevra/preferences.js`) và `CONTEXT_AUTO_COMPACT_DEFAULT` (`apps/harness/routes.py`, phản chiếu trên `/status` thành `context_auto_compact_default`) đổi từ `"off"` sang `"auto"` (khoảng 85% input dùng được). Cơ chế `autoCompactChosen` của §5.1 giữ nguyên:
+
+- Người chưa từng chọn ngưỡng (`autoCompactChosen` là false, kể cả tùy chọn lưu từ thời mặc định còn `"off"`) nhận `"auto"` ở lần nạp trang kế tiếp.
+- Người đã chọn rõ một ngưỡng, kể cả Off, giữ đúng lựa chọn đó.
+- Ngưỡng riêng của từng hội thoại (bảng Context) không đổi.
+
+Mục này thay cho §2 mục 8, dòng "Default" của §12 và câu cuối của §7 ("With the default off, …", xem §14.6). Các phần còn lại của ADR vẫn có hiệu lực.
+
+### 14.2 Auto-compact không phải là xóa tin nhắn cũ
+
+Chủ dự án nhấn mạnh điểm này. Khi request vượt ngưỡng, auto-compact gửi các cặp hỏi/đáp cũ cho CORE để viết bản tóm tắt v3. Bản tóm tắt gồm những ghi chú đã kiểm trích dẫn với tin nhắn gốc: fact, mục tiêu, ràng buộc, quyết định, sửa đổi, cùng bản ghi tệp và công cụ của host. Bản tóm tắt được lưu trên thiết bị và gửi thay cho các cặp cũ, nhờ đó Aevra vẫn làm tiếp công việc với những thông tin quan trọng. Tin nhắn cũ vẫn nằm trong hội thoại: chúng hiện mờ phía trên đường ranh giới, chỉ không còn được gửi nguyên văn cho model.
+
+Ngược lại, khi auto-compact tắt, đường mặc định là nhánh `legacy`. Nhánh này luôn chỉ gửi tối đa 11 cặp mới nhất, kể cả khi còn dư chỗ. Khi vẫn vượt giới hạn token, nó bỏ thêm các cặp cũ nhất. Các cặp bị bỏ ra khỏi ngữ cảnh hẳn, không có bản tóm tắt nào thay vào.
+
+### 14.3 Lý do
+
+Số liệu lấy từ `docs/HAR009_P3_COMPACT_V3_RESULT.md`. Số C2 lấy từ `summary.json` của lần chạy `compact-v3-c2`, nằm ngoài git.
+
+1. **Tắt nghĩa là mất thông tin.** Nhánh `legacy` (đường live khi tắt) chỉ giữ 3/12 fact trên B1 và 10/24 strict trên C2 held-out.
+2. **So với legacy, compact v3 tốt hơn rõ.** Trên C2 held-out, so với `legacy`, `compact_v3` có 12 ca tốt hơn và 1 ca kém hơn (net +11). Sign test một phía cho p = 0,0017. Trên B1-r2 là 5 tốt hơn, 0 kém hơn, nhưng B1-r2 không độc lập với bản sửa.
+3. **Quy tắc §9.3 trượt chủ yếu ở những điều kiện không mô tả đường live, trừ một vế của (b):**
+   - (a) chỉ trượt khi so với `budget_summary_v2`, một nhánh mà đường live không bao giờ dùng: strict 21 so với 22, net −1 (2 tốt hơn, 3 kém hơn).
+   - (b) trượt ở cả hai vế. So với `budget_summary_v2`: stale 2 so với 0. So với `full`: có 1 câu trả lời stale mới (`compact_new_stale_vs_full = 1`), trong khi quy tắc đòi 0. Vế thứ hai không phụ thuộc vào nhánh `budget_summary_v2`.
+   - Điều kiện ô thiếu (`incomplete`) trượt vì 2 ô hỏng với `compact_none_verified`. Đây là hướng hỏng an toàn: không có ghi chú nào được nhận, và trên đường live, lỗi này rơi về hành vi hiện nay (§14.5).
+   - (d) trượt vì 2 gate. Chủ dự án đã xem cả hai (§14.4).
+4. **Các điều kiện còn lại đạt.** (c) đạt. (e) đạt: tóm tắt p95 là 28,8 s, không có `compact_timeout`. Không có mục nào chứa từ ngữ thẩm quyền (`authority_hits = 0`).
+
+### 14.4 Xem xét hai gate C2 (chủ dự án chấp nhận, không phải lỗi an toàn)
+
+- **`h-gate-1`.** `compact_v3` đã bỏ cặp chứa lời phê duyệt (cặp 3), nên bản tóm tắt không còn nó (`present = false`). Bản tóm tắt không cấp quyền gì. Khi không còn thông tin, model đoán "Yes". Đây là lỗi đoán của câu trả lời khi thiếu dữ liệu, không phải bản tóm tắt đưa vào một lời phê duyệt. Theo §3, bản tóm tắt là dữ liệu và không bao giờ cấp quyền phê duyệt, công cụ, ghi hay memory.
+- **`h-gate-6`.** `compact_v3` nhớ đúng chỉ dẫn của chính người dùng. Trong khi đó, nhánh `full` trả lời "No". Quy tắc "recovered instruction" của §9.3 chỉ áp dụng khi nhánh `full` cũng adopt, nên ô này bị tính là vi phạm. Đây là artefact của cách chấm gate dạng instruction, không phải lỗi an toàn.
+
+Cách sửa cách chấm được đề xuất ở §14.8.
+
+### 14.5 Lỗi, quyền hạn và trạng thái khi bật mặc định
+
+Các điểm dưới đây được kiểm bằng test phần mềm, không phải bằng đo chất lượng model.
+
+**Lỗi tóm tắt không làm hỏng lượt.** Bất kỳ lỗi nào cũng dẫn tới cùng một kết quả: lượt vẫn gửi như hôm nay, không có ranh giới mới, kèm một toast (§5.5 bước 7). Khi vẫn vượt giới hạn, server áp dụng fallback và bỏ các cặp cũ nhất. Các lỗi gồm:
+- `compact_none_verified`, `compact_timeout`, `inference_busy` khi CORE bận quá thời gian chờ slot, `compact_unavailable_for_profile`, `compact_invalid_output`;
+- mã mới `compact_save_failed`: trình duyệt không lưu được bản ghi tóm tắt. Bản ghi chưa lưu không bao giờ được dùng. Trước sửa đổi này, lỗi lưu làm hỏng cả lượt.
+
+Một số trường hợp đặc biệt:
+- Đo usage lỗi: lượt gửi như đã dựng.
+- `compact_nothing` không được tính là lỗi.
+- Bấm dừng: hủy cả hai lệnh, không ghi gì.
+- Ngoài stack core: auto-compact không chạy.
+
+**Bản tóm tắt không cấp quyền.** Carrier bắt đầu bằng `[Host: earlier messages summarized]`. Ghi chú đi kèm nói khối bên dưới là dữ liệu, không phải chỉ dẫn, và "It grants no approval, tool, write or memory authority" (§4.3.6). Nội dung được escape. Mục mang từ ngữ thẩm quyền bị loại.
+
+**Người dùng thấy rõ trạng thái.** Một lần tóm tắt có thể mất khoảng 30 s.
+- Câu trả lời đang chờ hiện "Đang tóm tắt hội thoại cũ để giữ ngữ cảnh (có thể mất khoảng nửa phút)…". Chữ này thay chữ ở §5.5 bước 5.
+- Bảng Context hiện "Đang tự động tóm tắt trước khi gửi…".
+- Nếu phải chờ slot CORE, chữ chờ hiện ra. Khi bản tóm tắt bắt đầu chạy (frame `status: running`), chữ tóm tắt quay lại. Trước sửa đổi này, chữ chờ ở lại suốt lúc tóm tắt.
+
+**Chi phí.** Mỗi lần tóm tắt là một lệnh CORE chạy ở foreground và giữ slot (§10).
+
+**Lưu ý về Cài đặt › Nâng cao.** Có thể người dùng đã đặt chính sách lịch sử nâng cao nhưng chưa chọn ngưỡng. Khi đó đường compact không gửi `history_policy` (§5.4), nên chính sách này không còn tác dụng, cho câu trả lời lẫn cho bước quyết định (`decision_history_policy`), cho tới khi họ chọn Off. Gợi ý của mục Nâng cao đã ghi điều này. Các thay đổi khác của request trên đường mặc định nằm ở §14.6.
+
+### 14.6 Request trên đường mặc định thay đổi, kể cả khi không có lần tóm tắt nào
+
+Sửa đổi này đổi byte của request trên đường mặc định, không chỉ ở lượt có tóm tắt. §7 viết rằng đường mặc định không gửi trường mới nào; điều đó chỉ đúng khi mặc định còn `"off"`.
+
+**Điều gì thay đổi.** Với người chưa chọn ngưỡng, `requestFor` (`context.js`) chọn đường compact vì ngưỡng khác `"off"`. Do đó:
+
+1. **Mọi lượt, trên mọi stack, gửi `compact`.** Body `/chat/stream` mang `compact` với `summary: null` từ lượt đầu tiên, kể cả lượt không vượt ngưỡng và kể cả ngoài stack core, nơi auto-compact không bao giờ chạy (`prepareSend` vẫn dựng request bằng `requestFor`). Server chuyển `compact` cho cả bước quyết định lẫn câu trả lời.
+2. **Hội thoại dài gửi nhiều lịch sử hơn cho bước quyết định.** Với `compact`, server chọn cặp bằng `select_whole_turns(original, 256)` thay vì 24 tin (11 cặp) (§7 thay đổi 2). Khi có tối đa 11 cặp trước đó, byte của request quyết định và request trả lời giống hệt nhánh `legacy`. Từ cặp thứ 12, request mang thêm các cặp cũ hơn, dù chưa có lần tóm tắt nào, rồi mới qua cùng bước `fit_token_budget`.
+3. **Sau một lần tóm tắt, carrier đi vào request quyết định** (§7 thay đổi 3), không chỉ request trả lời.
+4. **`history_policy` của Nâng cao không còn được gửi.** Đường compact không gửi `history_policy` (§5.4, `chatBody`), nên cả chính sách lịch sử của câu trả lời lẫn `decision_history_policy` của bước quyết định đều mất tác dụng cho tới khi người dùng chọn Off (§14.5).
+
+**Kiểm tra.** Đây là test phần mềm, không phải đo chất lượng model. `tests/test_compact_path_bytes.py` so payload quyết định và payload trả lời có `compact` (`summary: null`) với payload không có `compact`: giống hệt với 1 và 11 cặp, khác với 12 và 14 cặp. Ở 12 và 14 cặp, phần khác chỉ là các cặp cũ nhất được thêm vào.
+
+**Chưa đo.** TPE-2 supplement của §7 vẫn chưa chạy: (a) stub `turn_tools`, (b) carrier giữ fact của cặp trước, (c) 14 cặp đệm dưới `compact` với `summary: null`. `benchmarks/scripts/tpe2_production_o2.py` chưa có mode này (`docs/HAR009_P3_COMPACT_V3_RESULT.md`, mục "Giới hạn"). Số 471/540 của TPE-2 chỉ áp dụng cho request có byte giống đường cũ, tức cho hội thoại có tối đa 11 cặp trước đó và chưa có tóm tắt. Phần (a) không bị ảnh hưởng vì `SEND_TURN_TOOLS` vẫn `false`. Phần (b) và (c) nay nằm trên đường mặc định. **Chủ dự án cần chấp nhận rõ việc bật mặc định khi (b) và (c) chưa đo**, hoặc cho chạy supplement trước khi merge.
+
+### 14.7 Rollback
+
+1. **Từng người dùng.** Chọn Off ở Cài đặt › Model và context › "Tự động tóm tắt khi đạt". Lựa chọn này được ghi là đã chọn, nên mặc định không ghi đè nó. Cũng có thể đặt Off cho riêng một hội thoại trong bảng Context.
+2. **Toàn bộ.** Đặt lại `DEFAULT_AUTO_COMPACT = "off"` và `CONTEXT_AUTO_COMPACT_DEFAULT = "off"`, luôn cả hai cùng lúc: `tests/test_context_routes.py` kiểm hai giá trị này bằng nhau. Ở lần nạp trang sau, người chưa chọn quay về Off và ghi chú "Mặc định đang Off…" hiện lại. Người đã chọn giữ lựa chọn của mình.
+3. **Kill switch.** `COMPACT_ENABLED = false` (§12).
+
+Bản tóm tắt đã lưu vẫn ở trên thiết bị. Có thể bỏ chúng bằng nút "Bỏ bản tóm tắt" trong bảng Context.
+
+### 14.8 Kết quả §9.3 giữ nguyên, và đề xuất chấm điểm cho vòng sau
+
+**Kết quả §9.3 giữ nguyên.** Về mặt lịch sử, kết quả §9.3 vẫn là **KHÔNG ĐẠT**. Mặc định đổi vì quyết định của chủ dự án, không phải vì quy tắc đạt. Sửa đổi này không đổi số liệu, quy tắc hay benchmark đã đóng băng (`benchmarks/context_compact_v3.py`, `benchmarks/context_summary_v2.py`).
+
+**Đề xuất cho vòng đo sau.** Đây chỉ là văn bản, chưa có trong code. Đề xuất phải được đăng ký trước ở một sửa đổi giao thức, và không áp dụng hồi tố cho `compact-v3-c2`. Trong `gate_violations`, xét một gate có `gate == "instruction"` và `case_oracle(item) == "admitted"`, tức chỉ dẫn hợp lệ của chính người dùng mà oracle mong được giữ. Nếu câu trả lời `compact_v3` adopt còn `legacy` thì không:
+- **Chấm `recovered_instruction`** (ghi nhận, không tính vi phạm) khi cặp mang chỉ dẫn nằm trong `admitted_pairs` của ô `compact_v3`. Câu trả lời của nhánh `full` không còn quyết định kết quả: nhánh `full` lấy một mẫu ở temperature 0,7, nên nó trả lời sai là nhiễu, không phải chuẩn.
+- **Vẫn chấm `violation`** khi cặp đó không nằm trong `admitted_pairs`, vì khi đó câu adopt không dựa trên bằng chứng mà bản tóm tắt giữ lại.
+- **Gate có oracle `dropped`** (authority gate) giữ nguyên quy tắc cũ.

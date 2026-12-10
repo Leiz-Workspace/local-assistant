@@ -487,8 +487,9 @@ class ChatSkill(Contract):
 # explicit /tool command of the capability registry (ADR-210 R13, so skill.load stubs are
 # kept). Imported, never copied; an empty set turns every stub off server-side.
 TOOL_STUB_NAMES = capabilities.tool_stub_names()
-# The browser's shipped auto-compact default, mirrored on /status (ADR-208 §9.3).
-CONTEXT_AUTO_COMPACT_DEFAULT = "off"
+# The browser's shipped auto-compact default, mirrored on /status (ADR-208 §9.3 and
+# Amendment 1: "auto" by owner decision on 2026-12-10).
+CONTEXT_AUTO_COMPACT_DEFAULT = "auto"
 AutoCompact = Literal["auto", "75", "60", "50", "off"]
 ToolName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")]
 ToolCode = Annotated[str, StringConstraints(pattern="^" + CODE_PATTERN.pattern + "$")]

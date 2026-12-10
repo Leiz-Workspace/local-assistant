@@ -64,9 +64,12 @@ test("Model và context has the global auto-compact select, which records the ow
   assert.deepEqual(options(select), AUTO_COMPACT.map(([value]) => value));
   assert.equal(byTag(select, "option").find((option) => option.selected).value, settings.autoCompact);
   assert.match(field.textContent, /Ngưỡng thấp hơn tốn ít context hơn; Aevra tóm tắt tin nhắn cũ sớm hơn/);
-  // Until the owner picks, the shipped default applies and the field says why it is Off.
+  // Until the owner picks, the shipped default (auto) applies; no "pending measurement" note.
   assert.equal(settings.autoCompactChosen, false);
-  assert.ok(field.textContent.includes(AUTO_COMPACT_PENDING));
+  assert.equal(settings.autoCompact, "auto");
+  assert.equal(byTag(select, "option").find((option) => option.selected).value, "auto");
+  assert.ok(!field.textContent.includes(AUTO_COMPACT_PENDING));
+  assert.match(field.textContent, /Mỗi hội thoại có thể đặt riêng trong mục Context/);
   select.value = "75";
   select.dispatch("change");
   assert.equal(settings.autoCompact, "75");

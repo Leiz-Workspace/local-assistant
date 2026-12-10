@@ -156,3 +156,62 @@ async def test_null_summary_compact_on_a_single_turn_adds_nothing():
     answer = await answer_payload([dict(CURRENT)], compact=compact)
     assert decision == golden["decision_single_turn"]
     assert answer == golden["answer_single_turn"]
+
+
+def filler_pairs(count):
+    """Return ``count`` short complete history pairs, oldest first."""
+    messages = []
+    for index in range(count):
+        messages.append({"role": "user", "content": f"Filler question {index}."})
+        messages.append({"role": "assistant", "content": f"Filler answer {index}."})
+    return messages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "build", [decision_payload, answer_payload], ids=["decision", "answer"]
+)
+@pytest.mark.parametrize("pairs", [1, 11])
+async def test_null_summary_compact_keeps_legacy_bytes_up_to_eleven_pairs(build, pairs):
+    """With at most 11 prior pairs, compact summary null sends the legacy bytes (ADR-208 §14.6)."""
+    messages = filler_pairs(pairs) + [dict(CURRENT)]
+    legacy = await build([dict(item) for item in messages])
+    compact = await build(
+        [dict(item) for item in messages], compact={"summary": None, "covered_pairs": 0}
+    )
+    assert compact == legacy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "build", [decision_payload, answer_payload], ids=["decision", "answer"]
+)
+@pytest.mark.parametrize("pairs", [12, 14])
+async def test_null_summary_compact_sends_more_than_eleven_pairs_by_design(
+    build, pairs
+):
+    """Past 11 prior pairs, compact summary null keeps every pair; legacy keeps the newest 11.
+
+    This is the default-path change of ADR-208 §14.6: with auto-compact on by default the
+    browser sends compact with a null summary on every turn, so long conversations carry more
+    history to the decision and answer steps even when no compaction has run.
+    """
+    messages = filler_pairs(pairs) + [dict(CURRENT)]
+    legacy = await build([dict(item) for item in messages])
+    compact = await build(
+        [dict(item) for item in messages], compact={"summary": None, "covered_pairs": 0}
+    )
+    assert compact != legacy
+    assert len(legacy["messages"]) == 1 + 2 * 11 + 1
+    assert len(compact["messages"]) == 1 + 2 * pairs + 1
+    legacy_text = json.dumps(legacy["messages"], ensure_ascii=False)
+    compact_text = json.dumps(compact["messages"], ensure_ascii=False)
+    assert "Filler question 0." not in legacy_text
+    assert "Filler question 0." in compact_text
+    # Only the extra oldest pairs differ: dropping them gives the legacy messages back.
+    extra = 2 * (pairs - 11)
+    trimmed = [compact["messages"][0]] + compact["messages"][1 + extra :]
+    assert trimmed == legacy["messages"]
+    assert {k: v for k, v in compact.items() if k != "messages"} == {
+        k: v for k, v in legacy.items() if k != "messages"
+    }

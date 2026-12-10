@@ -14,6 +14,7 @@ globalThis.fetch = async (url, options) => {
 const context = await import("../apps/harness/static/aevra/context.js");
 const { buildRequest, compactDigests } = await import("../apps/harness/static/aevra/history.js");
 const api = await import("../apps/harness/static/aevra/api.js");
+const { DEFAULT_AUTO_COMPACT, sanitize } = await import("../apps/harness/static/aevra/preferences.js");
 
 const {
   COMPACT_WAITING,
@@ -130,8 +131,12 @@ test("the effective threshold is the conversation override, else the global pref
   assert.deepEqual(effectiveThreshold({}, { autoCompact: "60", autoCompactChosen: true }), { value: "60", scope: "global", ratio: 0.6, isDefault: false });
   assert.deepEqual(effectiveThreshold({ autoCompact: "auto" }, { autoCompact: "off" }), { value: "auto", scope: "conversation", ratio: 0.85, isDefault: false });
   assert.equal(effectiveThreshold({ autoCompact: null }, { autoCompact: "75", autoCompactChosen: true }).value, "75");
-  assert.equal(effectiveThreshold({ autoCompact: "bogus" }, {}).value, "off");
-  assert.equal(effectiveThreshold(null, null).value, "off");
+  // Without a valid choice the shipped default applies (auto since ADR-208 Amendment 1).
+  assert.equal(effectiveThreshold({ autoCompact: "bogus" }, {}).value, "auto");
+  assert.deepEqual(effectiveThreshold(null, null), { value: "auto", scope: "global", ratio: 0.85, isDefault: true });
+  assert.deepEqual(effectiveThreshold({}, sanitize({})), { value: "auto", scope: "global", ratio: 0.85, isDefault: true });
+  // An owner who explicitly chose Off keeps Off.
+  assert.deepEqual(effectiveThreshold({}, sanitize({ autoCompact: "off", autoCompactChosen: true })), { value: "off", scope: "global", ratio: null, isDefault: false });
 });
 
 test("the chat body carries a summary or a history policy, never both", () => {
@@ -430,7 +435,7 @@ test("nothing left to summarize sends the turn as it is", async () => {
 
 // --- the controller the Context panel codes against (ADR-208 §5.8) ---
 
-function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: false, strategy: "evidence-first", history: "", preset: "auto" }, records = [], profileCore = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1) } = {}) {
+function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" }, records = [], profileCore = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1), saveError = null } = {}) {
   const log = { usage: [], compact: [], saved: [], deleted: [], toasts: [], settings: [], conversations: [], busy: [], changes: 0 };
   const stored = [...records];
   const view = { conversation, path, busy, readOnly };
@@ -449,6 +454,7 @@ function harness({ path = pathOf(3, { current: false }), conversation = { id: CO
     },
     listCompacts: async (id) => stored.filter((record) => record.convId === id),
     saveCompact: async (record) => {
+      if (saveError) throw saveError;
       log.saved.push(record);
       stored.push(record);
     },
@@ -488,14 +494,15 @@ function harness({ path = pathOf(3, { current: false }), conversation = { id: CO
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-test("without a conversation nothing can be compacted and the default reason is shown", async () => {
-  const { controller } = harness({ conversation: null });
+test("without a conversation nothing can be compacted; the shipped default is auto with no pending reason", async () => {
+  assert.equal(DEFAULT_AUTO_COMPACT, "auto");
+  const { controller } = harness({ conversation: null, settings: { ...sanitize({}) } });
   const snapshot = controller.snapshot();
   assert.equal(snapshot.conversationId, null);
   assert.equal(snapshot.canCompact, false);
   assert.equal(snapshot.compactBlockedReason, "no_conversation");
-  assert.equal(snapshot.defaultReason, "measurement_pending");
-  assert.deepEqual(snapshot.threshold, { value: "off", scope: "global", ratio: null, isDefault: true });
+  assert.equal(snapshot.defaultReason, null);
+  assert.deepEqual(snapshot.threshold, { value: "auto", scope: "global", ratio: 0.85, isDefault: true });
   assert.deepEqual(await controller.compactNow(), { ok: false, code: "no_conversation" });
   assert.equal(controller.compactView(), null);
 });
@@ -713,6 +720,72 @@ test("prepareSend auto-compacts over the threshold and toasts a failure", async 
   const other = harness({ path, settings: { ...on }, profileCore: false, usageReply: usage({ untrimmed_tokens: 18000 }) });
   await other.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal });
   assert.equal(other.log.usage.length, 0);
+});
+
+test("prepareSend auto-compacts for an owner who never chose a threshold (shipped default)", async () => {
+  const path = pathOf(4);
+  const fresh = harness({ path, settings: { ...sanitize({ autoCompact: "off" }) }, usageReply: usage({ untrimmed_tokens: 18000 }), compactReply: covering(2) });
+  const seen = [];
+  const stop = fresh.controller.subscribe((snapshot) => seen.push(snapshot.compacting?.mode || null));
+  const sent = await fresh.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal });
+  stop();
+  assert.equal(sent.threshold.value, "auto");
+  assert.equal(sent.threshold.isDefault, true);
+  assert.equal(sent.request.compact.summary.covered_pairs, 2);
+  assert.equal(fresh.log.saved.length, 1);
+  // The Context panel sees the auto-compaction while it runs, and its end.
+  assert.ok(seen.includes("auto"));
+  assert.equal(fresh.controller.snapshot().compacting, null);
+  // An explicit Off stays on the legacy path: no usage call, no compaction.
+  const off = harness({ path, settings: { ...sanitize({ autoCompact: "off", autoCompactChosen: true }) }, usageReply: usage({ untrimmed_tokens: 18000 }) });
+  const legacy = await off.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal });
+  assert.equal(legacy.request.compact, null);
+  assert.equal(off.log.usage.length, 0);
+});
+
+test("a CORE wait during compaction shows its own status, then the compaction status returns", async () => {
+  const path = pathOf(4);
+  const ports = fakePorts({ usages: [usage({ untrimmed_tokens: 20000 })] });
+  const statuses = [];
+  const result = await autoCompactBeforeSend(ports.args(path, {
+    compact: async (body, { onStatus }) => {
+      onStatus({ state: "waiting", holder: "inference" });
+      onStatus({ state: "running" });
+      return covering(2)(body);
+    },
+    onStatus: (frame) => statuses.push(frame.state),
+  }));
+  assert.equal(result.rounds, 1);
+  assert.deepEqual(statuses, ["waiting"]);
+  assert.deepEqual(ports.calls.waiting, [COMPACT_WAITING, COMPACT_WAITING]);
+  // The controller marks one auto-compaction, not one per status frame.
+  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };
+  const busy = harness({ path, settings: on, usageReply: usage({ untrimmed_tokens: 18000 }), compactReply: covering(2) });
+  let started = 0;
+  busy.controller.subscribe((snapshot) => { if (snapshot.compacting) started = snapshot.compacting.startedAt; });
+  const waiting = [];
+  await busy.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal, onWaiting: (text) => waiting.push(text) });
+  assert.equal(started, START + 7);
+  assert.deepEqual(waiting, [COMPACT_WAITING]);
+});
+
+test("a record the browser cannot save is never used: the turn goes as built", async () => {
+  const path = pathOf(4);
+  const ports = fakePorts({ usages: [usage({ untrimmed_tokens: 20000 })], compacts: [covering(2)] });
+  const result = await autoCompactBeforeSend(ports.args(path, { save: async () => { throw new Error("quota"); } }));
+  assert.equal(result.failed, "compact_save_failed");
+  assert.equal(result.record, null);
+  assert.equal(result.rounds, 0);
+  assert.deepEqual(ports.calls.records, []);
+  assert.deepEqual(result.request.compact, { summary: null, covered_pairs: 0 });
+  assert.match(api.ERRORS.compact_save_failed, /không lưu được bản tóm tắt/);
+  // Through the controller the failure is a toast, never a broken turn.
+  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };
+  const broken = harness({ path, settings: on, usageReply: usage({ untrimmed_tokens: 18000 }), compactReply: covering(2), saveError: new Error("quota") });
+  const sent = await broken.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal });
+  assert.equal(sent.failed, "compact_save_failed");
+  assert.deepEqual(sent.request.compact, { summary: null, covered_pairs: 0 });
+  assert.deepEqual(broken.log.toasts.at(-1), [compactFailureText("mô tả compact_save_failed"), "error"]);
 });
 
 test("nothing left to summarize is not a failure: no toast, the turn goes as built", async () => {
