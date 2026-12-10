@@ -29,6 +29,24 @@ test("rejects an empty user message", () => rejects([user({ content: "   " }), a
 
 test("rejects a skill reference that is not a UUID pair", () => rejects([user({ skill: { installation_id: "x", workspace_id: UUID } }), assistant()]));
 
+test("rejects an ADR-210 skill selection with an unknown scope or a bad name", async () => {
+  await rejects([user({ skill: { scope: "system", name: "a" } }), assistant()]);
+  await rejects([user({ skill: { scope: "user", name: "Bad Name" } }), assistant()]);
+  await rejects([user({ skill: { scope: "user" } }), assistant()]);
+  await rejects([user({ skill: { scope: "user", name: "a", label: 3 } }), assistant()]);
+});
+
+test("imports both skill shapes; the {scope, name} one keeps its label", async () => {
+  await store.importConversations({ format: "aevra-conversations", version: 1, conversations: [{ id: "c2", title: "skills", messages: [
+    { ...user({ convId: "c2", skill: { scope: "workspace", name: "viet-email" } }) },
+    { ...assistant({ convId: "c2" }) },
+  ] }] });
+  const list = await store.listConversations();
+  const loaded = await store.loadConversation(list.find((item) => item.title === "skills").id);
+  const question = loaded.messages.find((message) => message.role === "user");
+  assert.deepEqual(question.skill, { scope: "workspace", name: "viet-email", label: "/viet-email" });
+});
+
 test("rejects timestamps outside the supported range", async () => {
   await rejects([user({ createdAt: 1 }), assistant()]);
   await rejects([user(), assistant()], { updatedAt: Date.now() + 10 * 86400000 });
@@ -271,7 +289,7 @@ async function seedCompacted(id, title, extra = {}) {
   await store.saveConversation({ id, title, createdAt: START, updatedAt: START, currNode: "p4", pinned: false, preset: "auto", systemPrompt: "", ...extra });
   const messages = [
     user({ id: "p1", convId: id, children: ["p2"] }),
-    assistant({ id: "p2", convId: id, parent: "p1", children: ["p3"], context: { input_tokens: 9, usage: { schema_version: 1, method: "prefix-marginal-v2", exact: true, reason: null, request: "answer", input_tokens: 9, input_limit: 100, auto_compact: { value: "auto", ratio: 0.85, trigger_tokens: 85 }, categories: [{ id: "messages", tokens: 9, in_request: true, children: [{ id: "history", tokens: 4, pairs: 1 }, { id: "<b>", tokens: 1 }], pairs: [{ index: 1, tokens: 4 }] }, { id: "evil", tokens: 1, in_request: true }], decision: { input_tokens: 50, tools_tokens: 20 }, note: "dropped" }, compact: { applied: true, summary_tokens: 30, covered_pairs: 1 }, fallback_dropped_pairs: 2, trimmed_messages: 0 } }),
+    assistant({ id: "p2", convId: id, parent: "p1", children: ["p3"], context: { input_tokens: 9, usage: { schema_version: 1, method: "prefix-marginal-v2", exact: true, reason: null, request: "answer", input_tokens: 9, input_limit: 100, auto_compact: { value: "auto", ratio: 0.85, trigger_tokens: 85 }, categories: [{ id: "messages", tokens: 9, in_request: true, children: [{ id: "history", tokens: 4, pairs: 1 }, { id: "<b>", tokens: 1 }], pairs: [{ index: 1, tokens: 4 }] }, { id: "skills", tokens: 0, in_request: true, children: [{ id: "skill_catalog", tokens: 6, in_request: false }] }, { id: "evil", tokens: 1, in_request: true }], decision: { input_tokens: 50, tools_tokens: 20, skill_catalog_tokens: 6 }, router: { prompt_n: 120, cache_n: 100, completion_n: 9, seconds: 0.4, text: "dropped" }, note: "dropped" }, compact: { applied: true, summary_tokens: 30, covered_pairs: 1 }, fallback_dropped_pairs: 2, trimmed_messages: 0 } }),
     user({ id: "p3", convId: id, parent: "p2", children: ["p4"], content: "next" }),
     assistant({ id: "p4", convId: id, parent: "p3", content: "later" }),
   ];
@@ -317,10 +335,13 @@ test("export carries compact records without their conversation id; import remap
   const usage = byOld.get("p2").context.usage;
   assert.equal(usage.method, "prefix-marginal-v2");
   assert.deepEqual(usage.auto_compact, { value: "auto", ratio: 0.85, trigger_tokens: 85 });
-  assert.deepEqual(usage.categories.map((item) => item.id), ["messages"]);
+  assert.deepEqual(usage.categories.map((item) => item.id), ["messages", "skills"]);
   assert.deepEqual(usage.categories[0].children, [{ id: "history", tokens: 4, pairs: 1 }]);
   assert.equal("pairs" in usage.categories[0], false);
-  assert.deepEqual(usage.decision, { input_tokens: 50, tools_tokens: 20 });
+  // ADR-210 §6.4 / §10.4: the skill catalog sub-row and the router row survive, closed.
+  assert.deepEqual(usage.categories[1].children, [{ id: "skill_catalog", tokens: 6 }]);
+  assert.deepEqual(usage.decision, { input_tokens: 50, tools_tokens: 20, skill_catalog_tokens: 6 });
+  assert.deepEqual(usage.router, { prompt_n: 120, cache_n: 100, completion_n: 9, seconds: 0.4 });
   assert.equal("note" in usage, false);
   assert.deepEqual(byOld.get("p2").context.compact, { applied: true, summary_tokens: 30, covered_pairs: 1 });
   assert.equal(byOld.get("p2").context.fallback_dropped_pairs, 2);

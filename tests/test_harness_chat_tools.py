@@ -625,13 +625,23 @@ def test_chat_answer_failure_after_a_tool_still_reports_its_artifacts(
     assert plain.status_code == 502 and "artifacts" not in plain.json()["detail"]
 
 
+def api_errors_source(root):
+    """api.js, plus the codes.js SKILL_ERRORS block that api.js spreads into ERRORS (ADR-210)."""
+    api = (root / "apps/harness/static/aevra/api.js").read_text()
+    if "  ...SKILL_ERRORS," not in api:
+        return api
+    codes = (root / "apps/harness/static/aevra/codes.js").read_text()
+    block = codes[codes.index("export const SKILL_ERRORS = Object.freeze({") :]
+    return api + "\n" + block[: block.index("\n});")]
+
+
 def test_every_tool_store_and_stream_code_has_a_vietnamese_message():
     """Codes the tools, the artifact store and the stream can return all have UI text and a status."""
     import re
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    source = (root / "apps/harness/static/aevra/api.js").read_text()
+    source = api_errors_source(root)
     messages = set(re.findall(r"^  ([a-z0-9_]+):", source, re.M))
     raised = set()
     for path in (
@@ -675,7 +685,7 @@ def test_every_status_map_and_new_finite_code_has_a_vietnamese_message():
     from src.application.services import web_search_policy
 
     root = Path(__file__).resolve().parents[1]
-    source = (root / "apps/harness/static/aevra/api.js").read_text()
+    source = api_errors_source(root)
     messages = dict(re.findall(r'^  ([a-z0-9_]+): "(.+)",$', source, re.M))
     agent = (root / "src/application/services/agent_loop.py").read_text()
     codes = (

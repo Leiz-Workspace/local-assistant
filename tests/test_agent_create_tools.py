@@ -152,6 +152,17 @@ def test_creation_tools_follow_readiness_one_by_one():
     assert {item["effect"] for item in every if item["name"] in CREATE_TOOLS} == {"A"}
 
 
+def test_creation_tools_come_from_the_capability_registry():
+    """CREATE_TOOLS and the catalog descriptions are the registry's create rows (ADR-210)."""
+    from src.application.services import capabilities
+
+    assert CREATE_TOOLS == capabilities.create_tools()
+    every = full_registry(ReadyTools(CREATE_TOOLS.values())).catalog()
+    for item in every:
+        assert item["description"] == capabilities.BY_ID[item["name"]].description
+        assert item["effect"] == capabilities.BY_ID[item["name"]].effect
+
+
 def test_tools_without_readiness_or_raising_fail_closed():
     """A tools object without creation_ready, or one that raises, offers no creation tool."""
 

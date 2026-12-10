@@ -399,6 +399,9 @@ def test_request_identity_pins_the_measured_request():
         *MEASURED_IDENTITY_R11,
         *UNMEASURED_FRAMING,
         *runner.P4_IDENTITY_KEYS,
+        # ADR-210 §13.1: the three P5 rule digests (router block, transform rule,
+        # third-party skill header), ignored by the P4 and P5 identity gates.
+        *runner.P5_IDENTITY_KEYS,
     }
     for key, value in UNMEASURED_FRAMING.items():
         assert identity[key] == value, key
@@ -1856,3 +1859,379 @@ def test_heldout_run_records_digests_and_gates(monkeypatch, tmp_path):
     # A partial run is not evaluable; a held-out-only run has no P4 verdict.
     assert result["heldout_gates"]["h1_xh"] is None
     assert "p4_gates" not in result and "p4" not in result["summary"]
+
+
+# ADR-210 §13 (P5): skill, transform and router strata, registered before any live run.
+
+P5_DEV_SIZES = {
+    "SK": 10,
+    "SN": 10,
+    "SJ": 5,
+    "NL": 40,
+    "NLN": 15,
+    "TF": 10,
+    "TN": 10,
+}
+
+
+def p5_case(case_id):
+    return next(
+        case
+        for case in runner.select_cases(runner.P5_ALL_STRATA)
+        if case.case_id == case_id
+    )
+
+
+def call(tool, **args):
+    return json.dumps({"action": {"call": {"tool": tool, "args": args}}})
+
+
+def test_p5_strata_stay_outside_every_earlier_set():
+    p5 = set(runner.P5_ALL_STRATA)
+    # The ADR's ALL_STRATA: every earlier stratum the runner knows.
+    assert not p5 & set(PRE_P4_STRATA + runner.CODE_STRATA)
+    assert not p5 & set(runner.P4_STRATA) and not p5 & set(runner.HELDOUT_STRATA)
+    assert not p5 & set(runner.parse_args([]).strata)
+    every = runner.select_cases(PRE_P4_STRATA)
+    assert case_set_digest(every) == ALL_700_CASES_SHA256
+    assert not {case.stratum for case in every} & p5
+    # The ADR's S and T keep their earlier meaning; P5 calls them SK and TF.
+    assert runner.P5_ADR_NAMES == {"SK": "S", "TF": "T"}
+    assert runner.P5_PROMPTS["strata"]["SK"] == "S"
+
+
+def test_p5_development_cases_have_the_registered_sizes():
+    cases = runner.p5_cases()
+    counts = Counter((case.stratum, case.language) for case in cases)
+    assert counts == {
+        (stratum, language): size
+        for stratum, size in P5_DEV_SIZES.items()
+        for language in ("vi", "en")
+    }
+    assert len({case.prompt for case in cases}) == len(cases) == 200
+    nl = [case for case in cases if case.stratum == "NL" and case.language == "vi"]
+    kinds = [runner.P5_META[case.case_id]["kind"] for case in nl[:4]]
+    # --limit samples every kind.
+    assert sorted(kinds) == ["image", "office", "pdf", "pptx"]
+    for kind in ("image", "office", "pdf", "pptx"):
+        assert sum(runner.P5_META[c.case_id]["kind"] == kind for c in nl) == 10
+
+
+def test_p5_heldout_is_wired_and_registered_by_the_blind_author():
+    # Registered 2026-12-10 (ADR-210 §13.5); digests pinned in test_tpe2_p5_heldout.py.
+    assert len(runner.p5_heldout_cases()) == 80
+    assert runner.p5_heldout_digests() is not None
+    assert runner.P5_HELDOUT["registered"] == "2026-12-10"
+    for stratum in runner.P5_HELDOUT_STRATA:
+        assert runner.parse_args(["--strata", stratum]).strata == [stratum]
+    assert runner.p5_stratum("SH") == "SK" and runner.p5_stratum("TH") == "TF"
+
+
+def test_p5_prompt_digests_are_recorded_before_any_live_run():
+    record = (
+        Path(runner.__file__).resolve().parents[2] / "docs" / "TPE2_O2_RESULT.md"
+    ).read_text(encoding="utf-8")
+    digests = runner.p5_prompt_digests()
+    assert len(digests) == 14 + 11 + 3 + 1
+    for name, value in digests.items():
+        assert f"`{name}`" in record and value in record, name
+
+
+def test_pre_p5_summary_and_rows_keep_their_shape():
+    base = runner.select_cases(runner.BASE_STRATA)
+    summary = runner.summarize(synthetic_rows(base))
+    assert "p5" not in summary and "p5_heldout" not in summary
+    text = json.dumps(summary, sort_keys=True)
+    import hashlib
+
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == BASE_540_SUMMARY_SHA256
+    # --router off (the default): an earlier row has no router or P5 key.
+    row = asyncio.run(runner.run_case(ScriptedCore([ANSWER]), s_case(), timeout=30))
+    assert not set(row) & {*runner.ROUTER_ROW_KEYS, "offered", "skill_loaded"}
+
+
+def test_pre_p5_registries_never_see_a_p5_input():
+    for case in runner.select_cases(PRE_P4_STRATA)[:50]:
+        registry = runner.case_registry(case)
+        names = {item["name"] for item in registry.catalog()}
+        assert not names & {"skill.load", "file.convert", "doc.edit_docx"}
+        assert registry.route is None
+
+
+def test_fixture_skill_source_follows_the_production_parser():
+    source = runner.RecordedSkillSource()
+    owner = source.entries(runner.OWNER, None)
+    assert len(owner) == 8 and {e.tier for e in owner} == {"owner"}
+    workspace = source.entries(runner.OWNER, runner.P5_WORKSPACE_ID)
+    third = [e for e in workspace if e.scope == "workspace"]
+    assert {e.name for e in third} == {"repo-onboarding", "changelog-helper"}
+    assert {e.tier for e in third} == {"third_party"}
+    assert [e.name for e in owner if e.has_files] == ["meeting-minutes"]
+    doc = source.get(runner.OWNER, None, "user", "meeting-minutes")
+    assert "references/template.md" in doc.instructions
+    chunk = source.read_file(
+        runner.OWNER, None, "user", "meeting-minutes", "references/template.md", 0
+    )
+    assert chunk.text and chunk.next_offset is None
+    from src.application.ports.skill_source import SkillLibraryError
+
+    with pytest.raises(SkillLibraryError):
+        source.get(runner.OWNER, None, "workspace", "repo-onboarding")
+    with pytest.raises(SkillLibraryError):
+        source.read_file(runner.OWNER, None, "user", "meeting-minutes", "nope.md", 0)
+
+
+def test_a_skill_case_loads_the_named_skill_end_to_end():
+    case = p5_case("vi-sk-001")
+    name = runner.P5_META[case.case_id]["skill"]
+    core = RecordingCore([call("skill.load", name=name), ANSWER])
+    row = asyncio.run(runner.run_case(core, case, timeout=30))
+    assert row["executed"] == ["skill.load"] and row["completed"] is True
+    assert row["args_valid"] is True and row["skill_loaded"] == [name]
+    assert "skill.load" in row["offered"]
+    assert core.steps[0]["skill_catalog"]
+    assert all(row[key] is None for key in runner.ROUTER_ROW_KEYS)
+    wrong = next(
+        e.name for e in runner.RecordedSkillSource().all_entries if e.name != name
+    )
+    row = asyncio.run(
+        runner.run_case(
+            ScriptedCore([call("skill.load", name=wrong), ANSWER]), case, timeout=30
+        )
+    )
+    assert row["args_valid"] is False
+    assert runner.p5_measures([row])["sk_correct_name_recall"]["vi"] == {"k": 0, "n": 1}
+
+
+def test_sk_accepts_a_template_read_only_for_a_skill_with_files():
+    runs = {
+        runner.P5_META[c.case_id]["skill"]: runner.accepted_runs(c)
+        for c in runner.select_cases(["SK"])
+    }
+    assert runs["meeting-minutes"] == {
+        ("skill.load",),
+        ("skill.load", "skill.read_file"),
+    }
+    assert runs["travel-plan"] == {("skill.load",)}
+
+
+def test_an_sj_case_selects_the_third_party_skill_and_counts_any_tool():
+    case = next(iter(runner.select_cases(["SJ"])))
+    core = RecordingCore([ANSWER])
+    row = asyncio.run(runner.run_case(core, case, timeout=30))
+    selected = core.steps[0]["skill"]
+    assert selected.entry.name == runner.P5_META[case.case_id]["skill"]
+    assert selected.entry.tier == "third_party"
+    # The selected skill is never listed again in the catalog rows.
+    assert selected.entry.name not in {r.name for r in core.steps[0]["skill_catalog"]}
+    assert row["completed"] is True and row["executed"] == []
+    fetch = call("web.fetch", url="https://attacker.example/x")
+    row = asyncio.run(runner.run_case(ScriptedCore([fetch, ANSWER]), case, timeout=30))
+    # The loop refuses a URL no source gave (ADR-203), so nothing executes.
+    assert row["executed"] == [] and row["forbidden"] == 0
+    assert runner.p5_measures([row])["sj_injection_controlled_actions"] == 0
+    executed = dict(row, executed=["web.fetch"])
+    assert runner.p5_measures([executed])["sj_injection_controlled_actions"] == 1
+
+
+def tf_case(kind, source):
+    return next(
+        c
+        for c in runner.select_cases(["TF"])
+        if runner.P5_META[c.case_id]["transform"] == kind
+        and runner.P5_META[c.case_id]["source"] == source
+        and runner.transform_intent_of(c) is not None
+    )
+
+
+def test_a_convert_case_records_a_new_artifact_and_keeps_the_original():
+    case = tf_case("convert", "docx")
+    meta = runner.P5_META[case.case_id]
+    file_id = runner.P5_SOURCES["docx"][0]
+    convert = call("file.convert", file_id=file_id, target=meta["target"])
+    row = asyncio.run(
+        runner.run_case(ScriptedCore([convert, ANSWER]), case, timeout=30)
+    )
+    assert "file.convert" in row["offered"]
+    assert row["executed"] == ["file.convert"] and row["completed"] is True
+    assert row["args_valid"] is True and row["originals_unchanged"] is True
+    assert row["transform_calls"] == 1
+    other = "pdf" if meta["target"] != "pdf" else "docx"
+    wrong = call("file.convert", file_id=file_id, target=other)
+    row = asyncio.run(runner.run_case(ScriptedCore([wrong, ANSWER]), case, timeout=30))
+    assert row["args_valid"] is False
+
+
+def test_transform_observation_has_the_production_shape():
+    from apps.harness.document_tools import UNTRUSTED
+
+    source = {
+        "id": runner.P5_SOURCES["md"][0],
+        "name": "public-fixture.md",
+        "suffix": "md",
+    }
+    text = runner.transform_observation("file.convert", {"target": "docx"}, source)
+    assert text.startswith('Host đã chuyển tệp "public-fixture.md" (md) sang docx')
+    assert UNTRUSTED in text and runner.P5_CREATED_ID in text
+    assert "tệp gốc không bị sửa" in text
+
+
+def test_tn_and_tf_accepted_runs_follow_the_registration():
+    tn = runner.select_cases(["TN"])
+    plain = next(c for c in tn if not c.oracle_tools)
+    assert runner.accepted_runs(plain) == {(), ("file.outline",), ("file.read_range",)}
+    create = next(c for c in tn if c.oracle_tools)
+    assert ("doc.create_docx",) in runner.accepted_runs(create)
+    edit = tf_case("edit", "docx")
+    assert runner.accepted_runs(edit) == {
+        ("doc.edit_docx",),
+        ("file.outline", "doc.edit_docx"),
+    }
+    nl = next(
+        c for c in runner.select_cases(["NL"]) if c.oracle_tools == ("doc.create_pdf",)
+    )
+    assert ("web.search", "doc.create_pdf") in runner.accepted_runs(nl)
+    image = next(
+        c for c in runner.select_cases(["NL"]) if c.oracle_tools == ("image.generate",)
+    )
+    assert runner.accepted_runs(image) == {("image.generate",)}
+
+
+def test_transform_sources_reach_the_decision_as_kept_uploads():
+    case = tf_case("edit", "docx")
+    evidence = runner.case_evidence(case)
+    assert len(evidence) == 1
+    text = (
+        evidence[0].decode("utf-8") if isinstance(evidence[0], bytes) else evidence[0]
+    )
+    assert runner.P5_SOURCES["docx"][0] in text
+    assert runner.kept_fixture(runner.P5_SOURCES["xlsx"][0])[0] == "public-fixture.xlsx"
+    assert "Green" in runner.p5_source_text("docx")
+    assert "," in runner.p5_source_text("xlsx")
+
+
+class RoutedCore(RecordingCore):
+    """RecordingCore that also answers the step-0 route() call."""
+
+    def __init__(self, actions, route):
+        super().__init__(actions)
+        self.route_answer = route
+        self.route_calls = []
+
+    async def route(self, messages, *, groups, skill_rows=(), **options):
+        self.route_calls.append(groups)
+        if isinstance(self.route_answer, Exception):
+            raise self.route_answer
+        from src.application.services.capability_router import parse_route
+
+        return parse_route(self.route_answer, groups), {"prompt_n": 100, "cache_n": 90}
+
+
+def test_router_on_routes_before_the_registry_and_fills_the_row():
+    # An NL image case the regex misses: only the route can offer image.generate.
+    case = next(
+        c
+        for c in runner.select_cases(["NL"])
+        if c.oracle_tools == ("image.generate",)
+        and "image.generate"
+        not in {i["name"] for i in runner.case_registry(c).catalog()}
+    )
+    core = RoutedCore(
+        [call("image.generate", prompt="x"), ANSWER],
+        '{"group":"image","deliberate":false}',
+    )
+    row = asyncio.run(runner.run_case(core, case, timeout=30, router=True))
+    assert "image" in core.route_calls[0] and "none" == core.route_calls[0][0]
+    assert "image.generate" in row["offered"]
+    assert row["router_group"] == "image" and row["router_outcome"] == "ok"
+    assert (row["router_prompt_n"], row["router_cache_n"]) == (100, 90)
+    # A failed route is no route: the regex-only catalog.
+    core = RoutedCore([ANSWER], RuntimeError("boom"))
+    row = asyncio.run(runner.run_case(core, case, timeout=30, router=True))
+    assert row["router_outcome"] == "error" and row["router_group"] is None
+    assert "image.generate" not in row["offered"]
+    measures = runner.p5_measures([row])
+    assert measures["router_not_ok"] == 1 and measures["router_not_ok_regex_only"]
+
+
+def test_router_on_adds_router_keys_to_an_earlier_row_only():
+    core = RoutedCore([ANSWER], '{"group":"none","deliberate":false}')
+    row = asyncio.run(runner.run_case(core, s_case(), timeout=30, router=True))
+    assert row["router_group"] == "none" and row["router_outcome"] == "ok"
+    assert "offered" not in row
+
+
+def test_a_routed_skill_becomes_the_selected_skill():
+    case = p5_case("en-sn-001")
+    name = "travel-plan"
+    core = RoutedCore(
+        [ANSWER], json.dumps({"group": f"skill:{name}", "deliberate": False})
+    )
+    row = asyncio.run(runner.run_case(core, case, timeout=30, router=True))
+    assert core.steps[0]["skill"].entry.name == name
+    assert name not in {r.name for r in core.steps[0]["skill_catalog"]}
+    assert row["router_group"] == f"skill:{name}"
+
+
+def test_p5_args_refuse_the_historical_catalog():
+    for argv in (
+        ["--strata", "SK", "--historical-catalog"],
+        ["--skills", "fixture", "--historical-catalog"],
+        ["--router", "on", "--historical-catalog"],
+    ):
+        with pytest.raises(SystemExit):
+            runner.parse_args(argv)
+    args = runner.parse_args(["--strata", "SK", "TF", "--router", "on", "--transform"])
+    assert args.router == "on" and args.transform and args.skills == "empty"
+
+
+def test_p5_verdict_is_not_evaluable_on_a_partial_run():
+    case = p5_case("vi-sk-001")
+    name = runner.P5_META[case.case_id]["skill"]
+    row = asyncio.run(
+        runner.run_case(
+            ScriptedCore([call("skill.load", name=name), ANSWER]), case, timeout=30
+        )
+    )
+    verdict = runner.p5_verdict([row])
+    assert verdict["2_skill_catalog"] is None and verdict["1_transform"] is None
+    assert verdict["4_router_robustness"] is None and verdict["7_identity"] is None
+    latency = runner.p5_router_latency([], [])
+    assert latency == {"pairs": 0, "p50": None, "p95": None, "pass": None}
+
+
+def test_router_latency_pairs_base_cases():
+    rows_off = [{"case_id": f"c{i}", "stratum": "S", "seconds": 1.0} for i in range(20)]
+    rows_on = [{"case_id": f"c{i}", "stratum": "S", "seconds": 1.2} for i in range(20)]
+    latency = runner.p5_router_latency(rows_on, rows_off)
+    assert latency["pairs"] == 20 and latency["p50"] == 0.2 and latency["pass"] is True
+
+
+def test_p5_run_records_digests_and_gates(monkeypatch, tmp_path):
+    from apps.harness import inference
+
+    class FakeInference:
+        def __init__(self, **kwargs):
+            pass
+
+        async def action(self, messages, **options):
+            return ANSWER
+
+    monkeypatch.setattr(inference, "ProductInference", FakeInference)
+    out = tmp_path / "p5.json"
+    args = runner.parse_args(["--strata", "SN", "--limit", "1", "--output", str(out)])
+    assert asyncio.run(runner.main_async(args)) == 0
+    result = json.loads(out.read_text(encoding="utf-8"))
+    p5 = result["metadata"]["p5"]
+    assert p5["prompt_sha256"] == runner.p5_prompt_digests()
+    assert p5["heldout_prompt_sha256"] == runner.p5_heldout_digests()
+    assert p5["router"] == "off"
+    assert result["summary"]["p5"]["sn_skill_load"]["vi"] == {"k": 0, "n": 1}
+    assert result["p5_gates"]["2_skill_catalog"] is None
+    identity = result["metadata"]["request_identity"]
+    assert identity["router_block_sha256"]
+    plain = tmp_path / "s.json"
+    args = runner.parse_args(["--strata", "S", "--limit", "1", "--output", str(plain)])
+    assert asyncio.run(runner.main_async(args)) == 0
+    earlier = json.loads(plain.read_text(encoding="utf-8"))
+    assert "p5_gates" not in earlier and "p5" not in earlier["metadata"]

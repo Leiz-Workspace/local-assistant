@@ -15,7 +15,6 @@ from src.application.ports.inference import InferenceFailure
 from src.application.services.assistant_prompt import (
     CLIENT_SYSTEM_HEADER,
     MEMORY_HEADER,
-    SKILL_HEADER,
     data_block,
     escape_data_tags,
     system_policy,
@@ -23,6 +22,8 @@ from src.application.services.assistant_prompt import (
 from src.application.services.context_composer import (
     ANSWER_LANGUAGE_RULE,
     evidence_block,
+    skill_block as composed_skill_block,
+    skill_digest,
 )
 from src.application.services.conversation_context import (
     fit_token_budget,
@@ -281,7 +282,7 @@ async def _inspect(
         raise _Mismatch("report_flags")
     if report.get("summarization") is not False:
         raise _Mismatch("report_flags")
-    if report.get("skill_sha256") != (skill.raw_sha256 if skill is not None else None):
+    if report.get("skill_sha256") != skill_digest(skill):
         raise _Mismatch("skill_sha256")
     system = fitted[0]["content"]
     # The composer folds client system messages into the one host system message, after
@@ -294,7 +295,8 @@ async def _inspect(
     if fitted[0]["role"] != "system" or not system.endswith(client_block):
         raise _Mismatch("client_system")
     host = system[: len(system) - len(client_block)]
-    skill_block = SKILL_HEADER + skill.instructions if skill is not None else ""
+    # The composer's own rendering: header by tier, escaped SKILL.md body (ADR-210 §6.4).
+    skill_block = composed_skill_block(skill)
     if (
         not host.startswith(head)
         or not host.endswith(skill_block)

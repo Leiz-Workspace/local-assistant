@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from apps.harness.routes import HarnessRoute, owner_service
 from apps.harness.service import HarnessError
+from src.application.services import capabilities
 
 LOGGER = logging.getLogger(__name__)
 # Rule identifiers of prerouter.js, in its evaluation order.
@@ -41,23 +42,8 @@ Rule = Literal[
     "search_keyword",
     "kb_documents",
 ]
-Tool = Literal[
-    "search",
-    "fetch",
-    "time",
-    "calc",
-    "read",
-    "kb",
-    "docx",
-    "xlsx",
-    "md",
-    "csv",
-    "convert",
-    "edit-docx",
-    "image",
-    "pdf",
-    "pptx",
-]
+# Every /command, built from the capability registry (a Literal compares as a set).
+Tool = Literal[capabilities.COMMAND_ORDER]
 
 router = APIRouter(prefix="/api/v1/harness", route_class=HarnessRoute)
 

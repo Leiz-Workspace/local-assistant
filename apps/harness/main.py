@@ -26,12 +26,19 @@ from apps.harness.memory_jobs import MemoryJobs
 from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
+from apps.harness import assistant_flags
 from apps.harness.routes import router, skill_error_reply
+from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from src.infrastructure.harness_history import HarnessHistoryStore
+from src.infrastructure.skill_library import (
+    SkillLibrary,
+    default_claude_root,
+    default_config_root,
+)
 from src.infrastructure.skill_store import SkillStore, SkillStoreError
 from src.application.services.harness_memory import HarnessMemoryStore, MemoryError
 from src.application.services.harness_instructions import (
@@ -154,8 +161,13 @@ def compose(
     history_dir=None,
     voice_runtime=None,
     mcp_registry=None,
+    skill_roots=None,
 ):
-    """Own an opt-in coordinator and browser boundary around the unchanged base lifespan and routes."""
+    """Own an opt-in coordinator and browser boundary around the unchanged base lifespan and routes.
+
+    ``skill_roots`` is the (config, claude) pair of SKILL.md roots; ``create_app`` passes the
+    real ones, and without it the library has no filesystem root (tests, fixtures).
+    """
     from apps.harness.browser import SECURITY, register_browser
 
     voice = None
@@ -164,6 +176,8 @@ def compose(
     async def lifespan(app):
         """Close product tasks before the original workspace and database resources are released."""
         deployment = verify_deployment()
+        # A bad ADR-210 flag value stops startup, like ASSISTANT_AGENT_LOOP (ADR-210 §5.9).
+        assistant_flags.read_all()
         async with base.router.lifespan_context(app):
             history = (
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
@@ -272,15 +286,23 @@ def compose(
                 )
                 tools = app.state.chat_tools = ChatTools(app)
                 app.state.mcp_registry = mcp_registry
+                config_root, claude_root = skill_roots or (None, None)
+                workspace_service = getattr(app.state, "workspace_service", None)
                 product = ProductHarness(
                     inference or ProductInference(profile=deployment["profile"]),
-                    getattr(app.state, "workspace_service", None),
+                    workspace_service,
                     history=history,
                     skill_store=skills,
                     profile=deployment["profile"],
                     model_status=deployment["status"],
                     agent_loop=agent_mode(),
                     mcp_registry=mcp_registry,
+                    # SKILL.md skills (ADR-210 §5.8): no state of its own, read per request.
+                    skill_library=SkillLibrary(
+                        config_root=config_root,
+                        claude_root=claude_root,
+                        workspace_catalog=getattr(workspace_service, "catalog", None),
+                    ),
                 )
                 app.state.product_harness = product
                 product.chat_tools = tools
@@ -402,6 +424,8 @@ def compose(
     app.dependency_overrides.update(base.dependency_overrides)
     app.exception_handlers.update(base.exception_handlers)
     app.include_router(router)
+    # After the legacy /skills/installations* routes, which share the /skills prefix.
+    app.include_router(skill_router)
     app.include_router(memory_router)
     app.include_router(context_router)
     app.include_router(memory_events_router)
@@ -496,4 +520,17 @@ def create_app():
         return base
     if value != "1" or not os.environ.get("ASSISTANT_AUTH_FILE"):
         raise RuntimeError("harness_requires_explicit_flag_and_auth_file")
-    return compose(base, history_dir=os.environ.get("ASSISTANT_HARNESS_STATE_DIR"))
+    return compose(
+        base,
+        history_dir=os.environ.get("ASSISTANT_HARNESS_STATE_DIR"),
+        skill_roots=skill_roots(),
+    )
+
+
+def skill_roots(environ=None):
+    """The SKILL.md roots: ~/.config/aevra/skills, and ~/.claude/skills only when opted in."""
+    claude = assistant_flags.skills_claude_dir(environ)
+    return (
+        default_config_root(environ),
+        default_claude_root(environ) if claude else None,
+    )

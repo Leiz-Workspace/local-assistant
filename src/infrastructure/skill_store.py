@@ -1,4 +1,8 @@
-"""Persist owner-installed skill manifests in the harness state directory so /skill survives restarts (ADR-202)."""
+"""Persist owner-installed skill manifests in the harness state directory so /skill survives restarts (ADR-202).
+
+Legacy (ADR-210 §5.7): JSON manifests for `/runs` and HAR-008 only; chat uses SKILL.md
+skills (src/infrastructure/skill_library.py) and never reads these.
+"""
 
 import hashlib
 import json

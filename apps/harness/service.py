@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 from apps.api.services.harness_tools import HarnessToolRun
 from apps.api.services.skill_tools import SkillToolRun
+from src.application.ports.skill_source import SkillLibraryError
 from src.application.services.mcp_adapter import canonical
 from src.application.services.skill_contract import SkillError, SkillRegistry
 from src.infrastructure.harness_history import HistoryError
@@ -151,12 +152,15 @@ class ProductHarness:
         model_status="approved",
         agent_loop="off",
         mcp_registry=None,
+        skill_library=None,
     ):
         """Bind existing host services and restore only persisted skill installations (ADR-202)."""
         self.inference, self.workspace = inference, workspace
         self.profile, self.model_status = profile, model_status
         self.agent_loop = agent_loop
         self.mcp_registry = mcp_registry
+        # SKILL.md skills for chat (ADR-210 §5.8); the JSON registry below serves /runs only.
+        self.skill_library = skill_library
         self.skills = SkillRegistry()
         self.skill_store = skill_store
         if skill_store is not None:
@@ -220,6 +224,12 @@ class ProductHarness:
     def tools_authorized(self):
         """Tool authority stays with the literal core profile, whatever AEVRA_PROFILE selects."""
         return self.profile == "core"
+
+    def resolve_skill(self, owner, workspace_id, scope, name):
+        """Load one explicitly selected SKILL.md skill (ADR-210 §6.5); raises SkillLibraryError."""
+        if self.skill_library is None:
+            raise SkillLibraryError("skill_not_found")
+        return self.skill_library.get(owner, workspace_id, scope, name)
 
     def installed(self, owner, workspace, identifier):
         """Resolve an exact current installation owned by this principal and workspace."""

@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from src.application.services import capabilities
 from src.application.services.source_check import owner_words
 from src.application.services.memory_policy import UNTAINTED_AGENT_TOOLS
 from src.application.services.assistant_prompt import QUOTED_LINE, quote_host_markers
@@ -341,67 +342,17 @@ def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, b
 # Tools without an entry (MCP, skills) keep the whole remaining catalog.
 # calc after a completed read is added by CALC_AFTER below, not here. After a failed read the
 # catalog is the retry plus these follow-ups plus the requested creation tools (CREATE_AFTER).
-FOLLOW_UPS: dict[str, frozenset[str]] = {
-    "time.now": frozenset(),
-    "calc": frozenset(),
-    "web.search": frozenset({"web.fetch"}),
-    "web.fetch": frozenset(),
-    "knowledge.search": frozenset({"file.outline", "file.read_range"}),
-    "file.search": frozenset({"file.outline", "file.read_range"}),
-    "file.outline": frozenset({"file.read_range", "file.grep"}),
-    "file.grep": frozenset({"file.read_range"}),
-    "file.read_range": frozenset(),
-    "memory.remember": frozenset(),
-    # A creation tool is the last step: the model answers once the file or image exists.
-    "doc.create_docx": frozenset(),
-    "sheet.create_xlsx": frozenset(),
-    "file.create_md": frozenset(),
-    "file.create_csv": frozenset(),
-    "image.generate": frozenset(),
-    # ADR-209: a program run is followed by the answer (or the requested file, CREATE_AFTER,
-    # or a retry after a failed run); the PDF and PowerPoint tools end the turn like the other
-    # creation tools; the workspace reads follow their natural order.
-    "code.run": frozenset(),
-    "doc.create_pdf": frozenset(),
-    "deck.create_pptx": frozenset(),
-    "workspace.inventory": frozenset({"workspace.search", "workspace.read"}),
-    "workspace.search": frozenset({"workspace.read"}),
-    "workspace.read": frozenset(),
-}
+FOLLOW_UPS: dict[str, frozenset[str]] = capabilities.follow_ups()
 
 
 # Read steps after which the model may also create a file: from what it read when the step
 # completed (ADR-203 §13), or with the missing data marked when it failed (§19 item 8).
 # The creation tools themselves are found by their catalog effect "A".
-CREATE_AFTER: frozenset[str] = frozenset(
-    {
-        "web.search",
-        "web.fetch",
-        "knowledge.search",
-        "file.outline",
-        "file.read_range",
-        "file.grep",
-        "calc",
-        "time.now",
-        "code.run",
-    }
-)
+CREATE_AFTER: frozenset[str] = capabilities.after("create")
 
 # Completed read steps after which code.run stays allowed when the turn offers it (ADR-209
 # §7.6): the program can process what was read.
-CODE_AFTER: frozenset[str] = frozenset(
-    {
-        "web.search",
-        "web.fetch",
-        "knowledge.search",
-        "file.search",
-        "file.outline",
-        "file.read_range",
-        "file.grep",
-        "workspace.search",
-        "workspace.read",
-    }
-)
+CODE_AFTER: frozenset[str] = capabilities.after("code")
 
 
 # Completed read steps whose result holds content to compute over (ADR-203 §16, 2026-12-04):
@@ -409,9 +360,7 @@ CODE_AFTER: frozenset[str] = frozenset(
 # calc (if the catalog offers it and it was not spent); file.outline returns structure only,
 # and a calc step is still followed by the answer (or a creation tool, CREATE_AFTER). This
 # widens later-step catalogs measured by TPE-2 on 2026-12-04, so TPE-2 must be re-run.
-CALC_AFTER: frozenset[str] = frozenset(
-    {"web.fetch", "knowledge.search", "file.read_range", "file.grep"}
-)
+CALC_AFTER: frozenset[str] = capabilities.after("calc")
 
 
 # States of a step that ran. A "rejected" step (a repeat, an untrusted URL) never ran.
@@ -419,15 +368,7 @@ EXECUTED: frozenset[str] = frozenset({"completed", "failed"})
 
 # The built-in creation tools (tool_registry.CREATE_TOOLS; a test keeps them equal) and the
 # file kind each makes, as the host names it in UNMADE_NOTE.
-CREATION_KINDS: dict[str, str] = {
-    "doc.create_docx": "Word (.docx)",
-    "sheet.create_xlsx": "Excel (.xlsx)",
-    "file.create_md": "Markdown (.md)",
-    "file.create_csv": "CSV (.csv)",
-    "image.generate": "image / ảnh",
-    "doc.create_pdf": "PDF (.pdf)",
-    "deck.create_pptx": "PowerPoint (.pptx)",
-}
+CREATION_KINDS: dict[str, str] = capabilities.creation_kinds()
 
 # At most this many web.fetch steps run in one turn. A completed fetch is followed by another
 # only while a page the owner's latest message names is still unread (round 13 audit: a
@@ -1468,7 +1409,13 @@ class AgentLoop:
                         "approval": "none",
                     },
                 )
-            if spec.effect == "A" and hasattr(self.registry, "after_failed_read"):
+            if (
+                spec.effect == "A"
+                # A transform (ADR-210 §9.4) converts or edits the user's own file; it has no
+                # planner request to mark, so no UNSOURCED_NOTE.
+                and getattr(spec, "slot", None) != "transform"
+                and hasattr(self.registry, "after_failed_read")
+            ):
                 # Tell a creation tool when the read it follows failed (ADR-203 §19 item 8),
                 # past a rejected retry and past an earlier creation step of the same turn,
                 # unless an earlier read of the turn completed: a failed fetch after a
@@ -1481,8 +1428,16 @@ class AgentLoop:
                 )
                 if hasattr(self.registry, "sources"):
                     # The owner's words: user and system turns, AEVRA.md, memory and the
-                    # skill the owner selected (review 2026-12-05, ADR-207).
-                    skill = getattr(options.get("skill"), "instructions", None)
+                    # skill the owner selected (review 2026-12-05, ADR-207). A third-party
+                    # skill (workspace or synced folder) is never the owner's words
+                    # (ADR-210 §6.6); a legacy manifest has no tier and stays owner text.
+                    selected = options.get("skill")
+                    tier = getattr(getattr(selected, "entry", None), "tier", "owner")
+                    skill = (
+                        getattr(selected, "instructions", None)
+                        if tier == "owner"
+                        else None
+                    )
                     self.registry.sources = turn_sources(
                         action_history,
                         owner_words(

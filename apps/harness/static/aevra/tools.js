@@ -1,7 +1,9 @@
 /** Phase 1 chat tools in the web UI: catalog, slash entries, frame normalization, card text and preview data (no DOM, unit-tested in Node). */
 
-// Same names as chat_tools.TOOLS on the server, in menu order.
-export const TOOL_NAMES = Object.freeze(["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image"]);
+import { TOOL_CATALOG, TOOL_NAMES } from "./tool_capabilities.js";
+
+// Same names as chat_tools.TOOLS on the server, in menu order; generated from the capability registry.
+export { TOOL_CATALOG, TOOL_NAMES };
 export const MAX_TOOLS_PER_MESSAGE = 4;
 export const MAX_ARTIFACTS_PER_MESSAGE = 8;
 const MAX_TEXT = 500;
@@ -13,25 +15,6 @@ const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const KEY = /^[a-z][a-z0-9_]{0,31}$/;
 const TOOL_LABEL = /^[a-z][a-z0-9_.-]{0,63}$/;
 const STATES = new Set(["running", "done", "failed"]);
-
-/** One entry per tool: usage shown in the menu, the text a pick inserts, and what the card calls it. */
-export const TOOL_CATALOG = Object.freeze([
-  { name: "search", effect: "R", icon: "search", usage: "/search <câu hỏi>", title: "Tìm trên web", description: "Tìm qua SearXNG, trả nguồn có trích dẫn [S1]" },
-  { name: "fetch", effect: "R", icon: "globe", usage: "/fetch <url>", title: "Đọc trang web", description: "Tải một trang HTTPS công khai (chặn địa chỉ nội bộ)" },
-  { name: "time", effect: "R", icon: "clock", usage: "/time [múi giờ]", title: "Ngày giờ máy chủ", description: "Ngày giờ của máy chủ, mặc định Asia/Ho_Chi_Minh" },
-  { name: "calc", effect: "R", icon: "calc", usage: "/calc <biểu thức>", title: "Tính toán", description: "Bộ tính an toàn: số, phép toán, hàm math" },
-  { name: "read", effect: "R", icon: "file", usage: "/read [tệp] [N | N-M]", title: "Đọc tệp", description: "Đọc tệp đã tải lên hoặc artifact theo trang, slide, trang tính" },
-  { name: "kb", effect: "R", icon: "search", usage: "/kb <câu hỏi>", title: "Tra tài liệu đã index", description: "Tìm ngữ nghĩa trong tệp đã tải lên và index (RAG), trả đoạn trích [K1]" },
-  { name: "docx", effect: "A", icon: "file", usage: "/docx <yêu cầu>", title: "Tạo tệp Word", description: "Tạo tài liệu Word (DOCX) mới" },
-  { name: "xlsx", effect: "A", icon: "table", usage: "/xlsx <yêu cầu>", title: "Tạo bảng tính Excel", description: "Tạo bảng tính (XLSX) mới, công thức theo danh sách cho phép" },
-  { name: "md", effect: "A", icon: "file", usage: "/md <yêu cầu>", title: "Tạo tệp Markdown", description: "Tạo tệp Markdown mới" },
-  { name: "csv", effect: "A", icon: "table", usage: "/csv <yêu cầu>", title: "Tạo tệp CSV", description: "Tạo tệp CSV mới (UTF-8)" },
-  { name: "pdf", effect: "A", icon: "file", usage: "/pdf <yêu cầu>", title: "Tạo tệp PDF", description: "Tạo tài liệu PDF mới" },
-  { name: "pptx", effect: "A", icon: "file", usage: "/pptx <yêu cầu>", title: "Tạo bài trình chiếu", description: "Tạo PowerPoint (PPTX) mới" },
-  { name: "convert", effect: "A", icon: "refresh", usage: "/convert <tệp> <pdf|docx|xlsx|csv>", title: "Chuyển định dạng", description: "Chuyển tệp bằng LibreOffice ra bản mới; tệp gốc giữ nguyên" },
-  { name: "edit-docx", effect: "A", icon: "edit", usage: "/edit-docx [tệp] <yêu cầu>", title: "Sửa tệp Word", description: "Sửa chữ trong DOCX ra bản mới; bản gốc giữ nguyên" },
-  { name: "image", effect: "A", icon: "image", usage: "/image <mô tả>", title: "Tạo ảnh", description: "Tạo một ảnh PNG bằng Stable Diffusion 1.5 chạy trên máy chủ" },
-]);
 
 export function toolSpec(name) {
   return TOOL_CATALOG.find((item) => item.name === name) || null;

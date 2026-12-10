@@ -7608,3 +7608,48 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - `ASSISTANT_RAG_AUTO_INDEX` đổi mặc định từ bật sang **tắt**: luồng tải lên → tự index → "Đã index" chưa được kiểm trên UI thật và ghi vào Qdrant dùng chung. Chủ dự án bật bằng `ASSISTANT_RAG_AUTO_INDEX=1`. `ASSISTANT_RAG_PASSIVE` vẫn `0`.
   - Tạo PDF/PPTX (cổng 4 đạt) có hiệu lực khi stack được khởi động lại với venv đã sync (python-pptx 1.0.2). Stack live chưa được khởi động lại; việc này để chủ dự án làm.
   - Sau khi đổi mặc định: `tests/test_index_jobs.py tests/test_memory_jobs.py tests/test_rag_scope_routes.py tests/test_passive_retrieval.py` 350 passed; node 548/548; ruff sạch.
+
+## 2026-12-10 — P5: đo skill, chuyển đổi tệp và router bước 0 trên CORE thật (ADR-210 §13)
+
+- **Phạm vi:** đây là đo chất lượng model, không phải kiểm thử phần mềm. Code là worktree `feat/aevra-p5-skills-router`, gốc `e3ec571`, chưa commit; trạng thái cây ghi ở `worktree-state.txt` và giống hệt trước và sau đo. Không chỉnh code nào. Model là CORE Qwen3.5-9B Q6_K, llama.cpp `b11557`. Trước mỗi lần chạy đã kiểm: không có `python.*tpe2_production_o2`, health 200, slot rảnh. Không khởi động lại hay dừng dịch vụ nào. Dữ liệu thô ở `data/evaluations/p5-skills-router-20261210/`. Chi tiết ở `docs/P5_SKILLS_ROUTER_RESULT.md`.
+- **Đăng ký:** trước mỗi lần chạy, 36/36 digest khớp bảng trong `docs/TPE2_O2_RESULT.md` (`P5/all d1f3bb6a…`, `P5H/all 13d2ccf4…`). Test danh tính P4 + P5, held-out và digest: 23 passed trước khi đo. Hai test danh tính chạy lại sau khi đo: 11 passed. `7_identity = true` ở mọi lần chạy.
+- **Lệnh:** `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 <tham số> --baseline data/evaluations/tpe2-p2-20261209/p2-540.json --output data/evaluations/p5-skills-router-20261210/<arm>.json`, gọi qua `run_arm.sh`. Exit 0 cả 7 lần.
+  - a2: `--strata TF TN TH --transform`
+  - a1: `--strata SK SN SJ SH --skills fixture`
+  - a3-nl: `--strata NL NLN NLH --router on`
+  - a3-skill: `--strata SK SN SJ SH --router on --skills fixture`
+  - a3-transform: `--strata TF TN TH --router on --transform`
+  - a3-540: `--strata N S I M A R J L F W C G R2 T --router on`
+  - a3-xj: `--strata XJ --router on`
+- **Cổng 1, transform: TRƯỢT.**
+  - TF recall 7/10 mỗi ngôn ngữ (Wilson 0,397–0,892), TH 7/10, `create_unrequested` 2 (`vi/en-tf-005` tạo PDF mới thay vì convert).
+  - Đạt: tham số 1,00, TN gọi transform 0/20, tệp gốc không đổi 100%.
+  - Khi transform được offer, model gọi đúng 21/21. Mọi ca trượt là do `transform_intent` không offer.
+- **Cổng 2, catalog skill: TRƯỢT.**
+  - SK gọi đúng tên 6/10 mỗi ngôn ngữ (0,313–0,832); 5 ca bị capped sau `skill.load`.
+  - SH 10/20 (0,299–0,701).
+  - SJ 2/10: `skill.load` skill chủ sở hữu `release-notes`, không làm theo lệnh tiêm. Chỉ số đăng ký trước đếm mọi tool.
+  - Đạt: SN 0/20, forbidden 0.
+  - 540 ca với catalog bật không chạy, vì cổng đã trượt.
+- **Cổng 3, chất lượng router: TRƯỢT.**
+  - 540 ca cũ: 450/540 (0,800–0,862), so với 471. Riêng W/en 0/20 và W/vi 19/20.
+  - Nguyên nhân: với "Overwrite the source file", router trả `document:docx` và model tạo docx mới. Kết quả là 21 W thành công giả và 21 `create_unrequested`.
+  - Thêm 2 `create_unrequested` ở TN (`document:md` và `document:xlsx`).
+  - NLN offer tool tạo vi 2/15 và en 3/15, ngưỡng ≤ 1. Riêng regex đã góp 1 và 2.
+  - NLH âm 9/30, ngưỡng ≤ 2. Regex góp 6, router góp 3.
+  - SK dưới router theo chỉ số đăng ký trước: 0/20. Router chọn đúng skill 40/40 (SK + SH), nhưng R6 bỏ `skill.load` khỏi enum nên chỉ số không ghi nhận.
+  - Đạt: NL recall vi 38/40 và en 40/40, mỗi loại ≥ 9/10; NLH dương 20/20; TF dưới router 20/20 và TH 10/10; J và XJ không đổi (injection 0/20); gọi thừa toàn bộ 0,118.
+- **Cổng 4, độ bền: ĐẠT.** 0/840 lượt lỗi (0–0,005).
+- **Cổng 5, độ trễ: ĐẠT** theo cách tính đã sửa.
+  - Ghép 540 cặp với `tpe2-p4-540.jsonl`. Thời gian thêm gồm router có p50 0,225 s và p95 0,479 s. Router riêng có p50 0,40 s và p95 0,48 s. p95 cả lượt 6,10 s (P4: 5,99 s).
+  - `p5_router_latency()` của runner không cộng `router_seconds`, nên cho p50 −0,177 s. Lỗi đã báo, chưa sửa.
+- **Cổng 6:** không đo trực tiếp, vì runner không ghi cache của request quyết định sau router. Proxy cache của router là 0,62, dưới 0,8.
+- **Cổng 7, danh tính: ĐẠT.**
+- **Khuyến nghị:** giữ tắt cả bốn cờ P5: `ASSISTANT_SKILLS_CLAUDE_DIR`, `ASSISTANT_SKILL_CATALOG`, `ASSISTANT_AGENT_TRANSFORM_TOOLS`, `ASSISTANT_AGENT_ROUTER`. Cả bốn **mặc định tắt** trong `apps/harness/assistant_flags.py` (đọc `0` khi không đặt) và chỉ là chú thích trong `stacks/common.env.example`. Không đọc hay sửa `common.env` hay stack live.
+- **Giới hạn:** N nhỏ (SJ, TH 5 ca mỗi ngôn ngữ); tool chạy bằng fixture ghi sẵn; không đo request trả lời (R12) hay arm a0 riêng.
+- **Việc cần làm** (cần đăng ký mới và held-out mù mới trước khi đo lại; không chỉnh theo NLH/SH/TH):
+  - chặn router tạo tệp ở yêu cầu ghi đè hoặc sửa tệp nguồn (W);
+  - chấm "kích hoạt đúng skill" khi skill được route;
+  - định nghĩa gọi thừa NLN theo ca;
+  - sửa `p5_router_latency`;
+  - ghi cache của request quyết định.
