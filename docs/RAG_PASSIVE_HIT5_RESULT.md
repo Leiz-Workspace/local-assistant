@@ -173,6 +173,7 @@ Gần như toàn bộ thời gian là bước mã hóa truy vấn: `QwenEmbeddin
 ## 12. Việc cần làm trước khi bật truy hồi thụ động
 
 1. Sửa lỗi index: chunk phải vừa 512 token, ví dụ cắt chunk theo token hoặc tách lại chunk quá dài ở worker, hoặc ít nhất giảm `max_bytes` và kiểm tra token trước khi mã hóa. Việc này đổi generation (chunk id), nên các tệp đã index sẽ được nhúng lại khi index lại. Cần test hồi quy với PDF tiếng Việt và PDF có bảng.
+   - **Đã sửa (2026-12-10, ADR-209 §10.5):** index hạ cỡ chunk theo thang 2048 → 512 byte đến khi mọi đoạn qua bộ đếm token Qwen chính xác; tài liệu vừa 2048 byte giữ nguyên generation, chỉ tài liệu từng lỗi phải index lại.
 2. Giảm độ trễ truy vấn xuống dưới 4 s (worker mã hóa thường trú hoặc nạp sẵn), hoặc đổi ngân sách `SEARCH_SECONDS` có đo đạc.
 3. Hiệu chỉnh lại τ trên đường production đã sửa với một bộ câu hỏi mù mới, vì heldout của manifest này đã bị lộ sau hai lần chạy. Nên cân nhắc luật chọn τ ít sát mép hơn (ví dụ τ thấp nhất có FI dev = 0, hoặc điểm giữa vùng bằng phẳng) và đăng ký luật đó trước.
 4. Sau đó chủ sở hữu mới quyết định bật `ASSISTANT_RAG_PASSIVE`.

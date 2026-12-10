@@ -55,6 +55,7 @@ from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
 from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.rag_deployment import create_harness_rag
+from src.infrastructure.qwen_token_preflight import preflight_plan_async
 
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
@@ -283,6 +284,9 @@ def compose(
                         namespace_id=readiness.namespace_id,
                         # Sandboxed PDF/Office extraction shares /read's single slot.
                         slot=upload_slot(app),
+                        # Exact token count before queueing picks a chunk size the
+                        # 512-token encoder accepts (chunk-size ladder).
+                        preflight=preflight_plan_async,
                     )
                     if readiness.ready
                     else None

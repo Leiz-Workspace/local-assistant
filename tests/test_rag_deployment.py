@@ -588,7 +588,10 @@ async def test_retrieval_skips_evicted_artifact_and_keeps_other_hits(tmp_path):
         return {"actual_sha256": "a" * 64}
 
     service._source = source
-    service._make_view = lambda owner, row: {"chunks": [{"id": "c1", "text": "kept"}]}
+    sizes = []
+    service._make_view = lambda owner, row, max_bytes: (
+        sizes.append(max_bytes) or {"chunks": [{"id": "c1", "text": "kept"}]}
+    )
     retrieval = harness_index.HarnessRetrievalService.__new__(
         harness_index.HarnessRetrievalService
     )
@@ -617,6 +620,8 @@ async def test_retrieval_skips_evicted_artifact_and_keeps_other_hits(tmp_path):
     retrieval.encoder, retrieval.vectors = Encoder(), Vectors()
     async with retrieval.operation(OWNER, "query") as (result, _):
         assert [hit["file_id"] for hit in result["hits"]] == [str(kept)]
+    # Rows without chunk_max_bytes (indexed before the ladder) rebuild at 2048 bytes.
+    assert sizes == [2048]
 
     def broken(owner, file_id):
         raise HarnessIndexError("index_source_too_large", 413)
