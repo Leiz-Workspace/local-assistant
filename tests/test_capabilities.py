@@ -149,7 +149,7 @@ def test_inference_and_loop_constants_are_derived():
     assert "skill.read_file" not in agent_loop.FOLLOW_UPS
 
 
-def test_taint_lists_are_derived_and_d3_is_not_fixed():
+def test_taint_lists_are_derived_and_d3_is_fixed():
     assert memory_policy.UNTAINTED_AGENT_TOOLS == capabilities.untainted_agent()
     assert memory_policy.UNTAINTED_EXPLICIT_TOOLS == capabilities.untainted_explicit()
     assert memory_policy.UNTAINTED_AGENT_TOOLS == {
@@ -162,6 +162,8 @@ def test_taint_lists_are_derived_and_d3_is_not_fixed():
         "file.create_md",
         "file.create_csv",
         "image.generate",
+        "doc.create_pdf",
+        "deck.create_pptx",
     }
     assert memory_policy.UNTAINTED_EXPLICIT_TOOLS == {
         "time",
@@ -171,10 +173,19 @@ def test_taint_lists_are_derived_and_d3_is_not_fixed():
         "docx",
         "xlsx",
         "image",
+        "pdf",
+        "pptx",
     }
-    # ADR-210 §19 question 3: PDF and PowerPoint stay tainted until the owner decides.
-    for name in ("doc.create_pdf", "deck.create_pptx"):
-        assert name not in memory_policy.UNTAINTED_AGENT_TOOLS
+    # ADR-210 §19 question 3 (owner, 2026-12-10): PDF and PowerPoint carry the same flags
+    # as Word and Excel.
+    for name in (
+        "doc.create_docx",
+        "sheet.create_xlsx",
+        "doc.create_pdf",
+        "deck.create_pptx",
+    ):
+        item = capabilities.BY_ID[name]
+        assert item.untainted_agent and item.untainted_explicit, name
 
 
 def test_chat_tools_are_derived():

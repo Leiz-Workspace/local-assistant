@@ -221,6 +221,33 @@ def test_turn_tainted_table(attachments, explicit, steps, tainted):
     )
 
 
+@pytest.mark.parametrize("tool", ["doc.create_pdf", "deck.create_pptx"])
+def test_pdf_and_pptx_steps_alone_leave_the_turn_untainted(tool):
+    """D3 (ADR-210 §19 question 3): like docx and xlsx, a created file is not outside text."""
+    steps = [{"tool": tool, "state": "completed"}]
+    assert not turn_tainted(attachments=0, explicit_tool=None, agent_steps=steps)
+    both = [*steps, {"tool": "doc.create_docx", "state": "completed"}]
+    assert not turn_tainted(attachments=0, explicit_tool=None, agent_steps=both)
+
+
+@pytest.mark.parametrize("command", ["pdf", "pptx"])
+def test_explicit_pdf_and_pptx_commands_leave_the_turn_untainted(command):
+    assert not turn_tainted(attachments=0, explicit_tool=command, agent_steps=())
+    # An attachment still taints the explicit turn.
+    assert turn_tainted(attachments=1, explicit_tool=command, agent_steps=())
+
+
+@pytest.mark.parametrize("tool", ["doc.create_pdf", "deck.create_pptx"])
+@pytest.mark.parametrize("order", ["read_first", "create_first"])
+def test_a_pdf_or_pptx_turn_that_also_reads_stays_tainted(tool, order):
+    create = {"tool": tool, "state": "completed"}
+    read = {"tool": "web.fetch", "state": "completed"}
+    steps = [read, create] if order == "read_first" else [create, read]
+    assert turn_tainted(attachments=0, explicit_tool=None, agent_steps=steps)
+    # An attachment taints the turn even when the only step creates the file.
+    assert turn_tainted(attachments=1, explicit_tool=None, agent_steps=[create])
+
+
 def test_turn_tainted_reads_step_objects_and_none():
     class Step:
         tool, state = "knowledge.search", "completed"

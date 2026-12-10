@@ -495,6 +495,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         needs_argument=True,
         follow_ups=(),
         creation_kind="PDF (.pdf)",
+        # ADR-210 §19 question 3 (D3, owner 2026-12-10): created from the user's request.
+        untainted_agent=True,
+        untainted_explicit=True,
         format_rule=True,
         plan_budget=True,
     ),
@@ -520,6 +523,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         needs_argument=True,
         follow_ups=(),
         creation_kind="PowerPoint (.pptx)",
+        # ADR-210 §19 question 3 (D3, owner 2026-12-10): created from the user's request.
+        untainted_agent=True,
+        untainted_explicit=True,
         format_rule=True,
         plan_budget=True,
     ),

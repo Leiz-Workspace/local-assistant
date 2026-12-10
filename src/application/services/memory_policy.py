@@ -23,8 +23,8 @@ SCOPE_PATTERN = re.compile(r"^(?:global|project:[0-9a-f-]{36})$")
 MAX_ENTRY_CHARS = 500
 
 # Tools whose output is not outside content: the host computes it, or it only creates a file
-# from the user's own request (capability registry; doc.create_pdf and deck.create_pptx stay
-# tainted, ADR-210 §19 question 3).
+# from the user's own request (capability registry; doc.create_pdf and deck.create_pptx were
+# made untainted by the owner's D3 decision, ADR-210 §19 question 3).
 UNTAINTED_AGENT_TOOLS = capabilities.untainted_agent()
 UNTAINTED_EXPLICIT_TOOLS = capabilities.untainted_explicit()
 
