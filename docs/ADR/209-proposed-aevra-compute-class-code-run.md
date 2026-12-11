@@ -924,6 +924,26 @@ Chỉ có một lần chạy chính thức. Kết quả của lần đó (τ, hi
 
 **Sau mốc SHA-256 này không được sửa gì:** manifest, `evidence.json`, tám tài liệu, luật split, luật τ và gate đều cố định. Mọi chỉnh sửa sau khi đã nhúng, truy hồi hay xem kết quả làm mất giá trị heldout của bộ này và cần một bộ mù mới.
 
+### 13.9 Kết quả đo RAG hit@5 v2 (2026-12-11)
+
+Chi tiết, lệnh, bảng τ đầy đủ, từng câu, độ trễ và bằng chứng dọn dẹp: `docs/RAG_PASSIVE_HIT5_V2_RESULT.md`. Kết quả thô ngoài git: `data/evaluations/rag-hit5-v2-20261211/official/` (`report.json` SHA-256 `bfa0ba6007e3d70e71815dd16704954e98b209a0a539693f026a039add9ad76c`). Manifest SHA-256 `b3c2454d6a818b8498fa00f2ff434804be94d0dc8f9b7ee13122b1d57eebfbd5` khớp với §13.8 trước và sau khi chạy; manifest, `evidence.json`, tài liệu, luật và gate không bị sửa. Lần chạy duy nhất (07:23:40 → 07:26:32 +07:00) bắt đầu sau khi commit đăng ký `cb3f6df` đã được push lên origin (07:19:57) và chạy trên đúng HEAD đó; không chạy lại.
+
+**τ chọn trên dev theo `plateau-median-v2`: τ = 0,78.** F (false inclusion dev ≤ 0,05) = {0,76; 0,77; 0,78; 0,79; 0,80}; ở 0,75 false inclusion dev là 2/30. H* = 0,00, nên P = F và τ là trung vị dưới 0,78. Hai câu lạc đề `near` tiếng Việt của dev (`o-dev-near-vi-06` 0,7836 và `o-dev-near-vi-01` 0,7525, cùng hạng 1 là `halam_rules`) cao hơn điểm tốt nhất của tài liệu đúng ở mọi câu dev (lớn nhất 0,7461).
+
+| Gate (§10.4, §13.8) | Ngưỡng | Kết quả heldout tại τ = 0,78 | Đạt? |
+|---|---|---|---|
+| hit@5 | ≥ 0,8 | 0/40 = 0,00 (Wilson 95% [0; 0,0876]); vi 0/20, en 0/20 | **Không** |
+| false inclusion | ≤ 0,10 | 0/30 = 0,00 (Wilson 95% [0; 0,1135]); far 0/17, near 0/13 | Có |
+
+Dev tại τ = 0,78: hit 0/40, false inclusion 1/30 (`near` 1/13, `far` 0/17). `index_failures` rỗng (8/8 tài liệu index được, 62 điểm; chunk 2048 byte cho 1 tài liệu, 1536 cho 4, 1024 cho 3). `margins`: dev 0,3250 − 0,7836 = −0,4586; heldout 0,3925 − 0,7025 = −0,3100; không câu nào thiếu tài liệu đúng trong top-5. Tài liệu đúng đứng hạng 1 ở 38/40 câu dev và 40/40 câu heldout. Độ trễ `retrieval.operation`: trung vị 0,148 s, p95 0,184 s (140 truy vấn; truy vấn đầu 5,56 s do khởi động worker). Qdrant trước/sau: tổng 3/3, owner benchmark 0/0, owner live 3/3; 8 dòng `ingestion_vector_generation_deleted`, 0 dòng `benchmark_vector_delete_failed`.
+
+**Kết luận: KHÔNG ĐẠT.** Nguyên nhân không phải index, thứ hạng hay độ trễ, mà là điểm cosine của câu lạc đề cùng miền (`near`) phủ lên điểm của câu đúng, nên không có ngưỡng tuyệt đối nào tách được hai nhóm. Chỉ để mô tả, không dùng để chọn τ: trên lưới 0,20–0,80 không τ nào đạt cả hai gate heldout (hit heldout ≥ 0,8 cần τ ≤ 0,52, ở đó false inclusion heldout ≥ 0,20); ở giá trị tạm 0,50, false inclusion là 0,167 (dev) và 0,267 (heldout). Luật `plateau-median-v2` chạy đúng như đăng ký nhưng không có ngưỡng tối thiểu cho H*, nên đã chọn một τ mà hit dev bằng 0.
+
+Hệ quả:
+
+- `PASSIVE_MIN_SCORE` trong `src/application/services/passive_retrieval.py` **giữ giá trị tạm 0,5**; không đổi mã production. `ASSISTANT_RAG_PASSIVE` giữ mặc định `"0"` và không được bật với ngưỡng hiện tại.
+- Heldout v2 đã lộ. Trước lần đo tiếp theo cần đăng ký trước: (1) một tín hiệu quyết định chèn đoạn trích khác ngưỡng cosine tuyệt đối (ví dụ reranker, biên giữa các hit, hoặc để bước quyết định của mô hình chọn), có đo tài nguyên và độ trễ; (2) luật τ có điều kiện tối thiểu cho H*; (3) nếu chủ sở hữu muốn, xem lại gate false inclusion cho câu cùng miền; (4) một bộ mù mới cân bằng câu `near` giữa hai split.
+
 ## 14. Validation (software)
 
 ### 14.1 Escape suite (A): `tests/test_code_sandbox_escape.py`, real bwrap, minimal venv; each case asserts status, no host effect, and namespace retired
