@@ -1089,12 +1089,34 @@ def rag_scope(request, owner, body):
     return request.state.rag_scope
 
 
-async def with_passive_retrieval(request, owner, body, options):
+# Active retrieval tools whose successful call this turn replaces the passive search.
+ACTIVE_SEARCH_TOOLS = frozenset({"file.search", "knowledge.search"})
+
+
+def agent_searched(agent):
+    """Whether an O2 loop ran file.search or knowledge.search successfully (ADR-216 §5.5)."""
+    return any(
+        item.tool in ACTIVE_SEARCH_TOOLS and item.state == "completed"
+        for item in getattr(agent, "observations", None) or ()
+    )
+
+
+def call_searched(call):
+    """Whether an explicit /tool call is an active search (/kb); call only after it succeeded."""
+    if call is None:
+        return False
+    capability = capabilities.BY_COMMAND.get(call.name)
+    return capability is not None and capability.id in ACTIVE_SEARCH_TOOLS
+
+
+async def with_passive_retrieval(request, owner, body, options, *, searched=False):
     """Append one retrieved-passages evidence block to the answer options (ADR-209 §10.4).
 
     Off unless ASSISTANT_RAG_PASSIVE=1. Runs only with a non-empty validated scope and a
-    latest user text worth a search; the block goes last and only into a free slot, is never
-    required, and never reaches a decision request. A timeout or error skips it silently.
+    latest user text worth a search, and not when ``searched`` (this turn already ran a
+    successful active search, ADR-216 §5.5). The hits pass the far floor and relative cut
+    (``floor_hits``); the block goes last and only into a free slot, is never required, and
+    never reaches a decision request. A timeout or error skips it silently.
     """
     if request is None or not passive_retrieval.passive_enabled():
         return options
@@ -1103,9 +1125,13 @@ async def with_passive_retrieval(request, owner, body, options):
     if not scope or retrieval is None:
         return options
     if len(options.get("evidence") or ()) >= EVIDENCE_SLOTS:
+        LOGGER.info("rag_passive_skipped owner_id=%s code=no_slot", owner)
         return options
     latest = latest_user_text([message.model_dump() for message in body.messages])
     if not passive_retrieval.worth_retrieving(latest):
+        return options
+    if searched:
+        LOGGER.info("rag_passive_skipped owner_id=%s code=active_search", owner)
         return options
     try:
         async with asyncio.timeout(passive_retrieval.SEARCH_SECONDS):
@@ -1115,7 +1141,7 @@ async def with_passive_retrieval(request, owner, body, options):
                 top_k=passive_retrieval.TOP_K,
                 file_ids=list(scope),
             ) as (payload, _):
-                hits = passive_retrieval.select_hits(payload.get("hits"))
+                selection = passive_retrieval.floor_hits(payload.get("hits"))
     except TimeoutError:
         LOGGER.info("rag_passive_skipped owner_id=%s code=timeout", owner)
         return options
@@ -1128,20 +1154,33 @@ async def with_passive_retrieval(request, owner, body, options):
         return options
     names = {}
     store = getattr(request.app.state, "artifact_store", None)
-    for hit in hits:
+    for hit in selection.hits:
         try:
             names[hit["file_id"]] = store.owned(owner, "files", UUID(hit["file_id"]))[
                 "name"
             ]
         except Exception:
             continue
-    block = passive_retrieval.passive_block(hits, names)
+    block = passive_retrieval.passive_block(selection.hits, names)
     result = passive_retrieval.with_block(options, block, EVIDENCE_SLOTS)
+    if block is None:
+        reason = "floor"
+    elif result is options:
+        reason = "no_slot"
+    else:
+        reason = "included"
+    # Counts and the top score only; top1 is truncated to 0.01 and 0.00 without a valid
+    # hit (hits=0).
     LOGGER.info(
-        "rag_passive_done owner_id=%s hits=%d included=%s",
+        "rag_passive_done owner_id=%s hits=%d kept=%d pruned=%d top1=%.2f "
+        "included=%s reason=%s",
         owner,
-        len(hits),
+        selection.total,
+        len(selection.hits),
+        selection.pruned,
+        passive_retrieval.audit_top1(selection.top1),
         result is not options,
+        reason,
     )
     return result
 
@@ -3030,6 +3069,7 @@ async def answer_chat(
                             owner,
                             body,
                             agent_answer_options(with_route(turn, request), agent),
+                            searched=agent_searched(agent),
                         ),
                         bound.when(),
                     )
@@ -3068,7 +3108,9 @@ async def answer_chat(
                         raise HarnessError(outcome.code, outcome.status)
                     request.state.tool_artifacts = list(outcome.artifacts)
                     turn = with_tool_evidence(turn, outcome)
-                turn = await with_passive_retrieval(request, owner, body, turn)
+                turn = await with_passive_retrieval(
+                    request, owner, body, turn, searched=call_searched(call)
+                )
                 turn = with_summary_deadline(turn, bound.when())
                 authorize_skill(service, owner, body, installed)
                 result, context = await service.inference.complete(
@@ -3361,6 +3403,7 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
                 owner,
                 body,
                 agent_answer_options(with_route(turn, request), agent),
+                searched=agent_searched(agent),
             )
         )
         authorize_skill(service, owner, body, installed)
@@ -3460,7 +3503,9 @@ async def chat_stream(body: ChatInput, request: Request):
                             completed = True
                         yield frame
                 return
-            turn = await with_passive_retrieval(request, owner, body, turn)
+            turn = await with_passive_retrieval(
+                request, owner, body, turn, searched=call_searched(call)
+            )
             async with contextlib.aclosing(
                 service.inference.stream(
                     messages, product=True, **with_summary_deadline(turn)
