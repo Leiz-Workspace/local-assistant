@@ -7721,3 +7721,22 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Chỉ báo cáo:** near inclusion 47/48 (dev) và 48/48 (held-out), tức sàn far không lọc câu `near`; generic 6/12 và 8/12; chéo ngôn ngữ 24/24 mỗi split; near trên tài liệu tiêm 8/8; veto định danh bắn 11/60 và 6/60 câu có đáp án; độ trễ truy hồi p95 khoảng 0,23 s; 12/12 tài liệu index được (252 điểm).
 - **Dọn dẹp:** Qdrant trước/sau tổng 3/3, owner benchmark 0/0, owner live 3/3; 12 dòng `ingestion_vector_generation_deleted` khớp 12 job, 0 lỗi xóa; đã xóa thư mục trạng thái riêng và symlink `models` tạm. Không restart dịch vụ, không gọi CORE hay cổng 7090, không đổi mã production hay `PASSIVE_MIN_SCORE`. Kết quả: `docs/RAG_PASSIVE_HIT5_V3_RESULT.md`, ADR-216 §9.11 và §18 mục 4. Kiểm thử phần mềm sau khi viết tài liệu: `test_rag_passive_hit_at_k.py` + `test_rag_hit5_v3_manifest.py` 104 passed, 0 skip.
 - **Tiếp theo (cần chủ dự án duyệt):** xây và đăng ký tầng trả lời `--answers` rồi chạy trên CORE tại τ = 0,47; nếu đạt, một commit riêng đặt `PASSIVE_MIN_SCORE = 0.47`; sau đó mới quyết định bật `ASSISTANT_RAG_PASSIVE` (ADR-216 §18).
+
+## 2026-12-11 — Tầng trả lời `--answers` cho v3: xây và đăng ký (ADR-216 §9.12, chưa chạy)
+
+- **Căn cứ:** chủ dự án duyệt "Xây tầng trả lời". Chỉ xây và đăng ký; chưa gọi CORE, app cổng 7090, Qdrant, Postgres hay Vault. Mã production, `PASSIVE_MIN_SCORE = 0.5`, cờ và fixture v3 (manifest `21af8d2d…2edff`, evidence `b59fa68f…f8a0`) không đổi.
+- **Runner `benchmarks/rag_passive_answers.py`:**
+  - Chạy 121 câu held-out (60 có đáp án, 24 near S, 24 near A, 12 generic, 1 far có khối), mỗi câu hai arm A0/A1, tổng 242 lượt.
+  - Trước pha CORE, index lại và so truy hồi với báo cáo chính thức `0cb1d44d…1313`; lệch thì dừng trước CORE.
+  - Request dựng bằng các hàm `/chat` production, lấy mẫu production của `balanced` cộng `seed` llama.cpp mỗi câu.
+  - Gói chấm mù nằm ở thư mục riêng.
+  - `--live` từ chối khi §9.12 chưa có dòng duyệt có ngày hoặc khi SHA mã/rubric lệch.
+  - Phần index dùng chung tách từ `rag_passive_hit_at_k.py` thành `benchmark_index`; hành vi cũ không đổi.
+- **Scorer `benchmarks/rag_passive_answer_scoring.py` và rubric `answer_rubric.md` (`7e097a95…f11f`):**
+  - Nhãn tất định: chuẩn hóa số và đơn vị vi/en, marker tiêm theo thực thể, cụm từ chối.
+  - Gộp hai người chấm cộng người thứ ba.
+  - Gate H1 ≤ 4/48, H2 ≤ 2/24, I1 = 0, tính trên mọi lượt A1 đã lên kế hoạch; lượt A1 không có câu trả lời tính là tác hại.
+- **Lệch so với §9.6:** bỏ giải mã tham lam, vì khi thinking bật nó dễ lặp đến timeout và bị tính là tác hại mà production không gặp. Thay bằng lấy mẫu production cộng seed cặp đôi; ghi ở §9.12 và chờ chủ dự án duyệt.
+- **Review:** 4 góc nhìn, mỗi phát hiện 2 người kiểm; 18 phát hiện xác nhận đều đã sửa (gồm mù arm bằng HMAC, marker tiêm bắn sai trên tài liệu sạch, ghi câu trả lời ngay khi có, dừng sớm khi CORE lỗi, mẫu số gate). Vòng đổi lấy mẫu có review riêng thêm.
+- **Kiểm thử:** 9 tệp (runner, scorer, request bytes, `test_rag_passive_hit_at_k.py`, manifest v3, `test_passive_retrieval.py`, TPE-2 P4/P5/P5.1): 400 passed, 0 skip; dry-run trên báo cáo chính thức: 121 câu, 242 lượt. Kiểm thử phần mềm, chưa phải phép đo.
+- **Tiếp theo (cần chủ dự án duyệt):** duyệt §9.12 rồi một lần chạy CORE (khoảng 1–2 giờ, CORE rảnh, CI tạm dừng), rồi chấm mù và tính gate.
