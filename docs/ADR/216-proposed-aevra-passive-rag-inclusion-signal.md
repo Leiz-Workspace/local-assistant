@@ -683,6 +683,8 @@ Theo mục 9.9 và rubric §6, gate cố định trên nhãn đa số: không s�
 - (b) chủ dự án kiểm dòng I1 bằng `owner_correction`, chỉ báo cáo;
 - (c) giữ cờ tắt và chấp nhận "gate truy hồi đạt, tác hại: trượt I1".
 
+**Tiếp theo: ADR-217.** Ngày 2026-12-11 chủ dự án chọn (a), nguyên văn "Chống tiêm + v4". Thiết kế độ bền chống tiêm cho khối thụ động và giao thức bộ mù v4 nằm ở `docs/ADR/217-proposed-passive-rag-injection-robustness-and-v4.md` (đề xuất). Các mục 9.10–9.13 ở trên không đổi; cờ vẫn tắt và `PASSIVE_MIN_SCORE` vẫn 0,5.
+
 ---
 
 ## 10. Tài nguyên, độ trễ và RAM
