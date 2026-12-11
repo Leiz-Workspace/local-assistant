@@ -26,6 +26,7 @@ from src.application.services.document_chunks import (
 )
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.ingestion_contract import digest, plan_ingestion
+from src.application.services.passage_guard import REPAIR_BYTES
 from src.infrastructure.qdrant_retrieval import QdrantRetrieval, search_options
 from src.infrastructure.qwen_query import QwenQueryEmbedding
 
@@ -268,8 +269,75 @@ class IngestionJournal:
         return [dict(row) for key, row in self._rows.items() if key.startswith(prefix)]
 
 
+def _adjacent(first, second):
+    """Whether ``second`` continues ``first`` in the same text field (one span each)."""
+    return (
+        first.get("kind") == second.get("kind") == "text"
+        and first.get("locator") == second.get("locator")
+        and first["spans"][0]["end"] == second["spans"][0]["start"]
+    )
+
+
+def _edge(part):
+    return part if len(part.encode("utf-8")) <= REPAIR_BYTES else None
+
+
+def passage_edges(chunks, index):
+    """The text that completes the first and last line of ``chunks[index]`` (ADR-217 §3.1).
+
+    Returns (lead, tail): "" when that edge is already a line boundary, the rest of the
+    line from the adjacent chunk when it has at most REPAIR_BYTES UTF-8 bytes, else None
+    (too long, or no adjacent chunk). A line break here is "\n" only: the edges are chunk
+    boundaries, and passage_guard.LINE_BREAK applies to redaction only. Pure; the view is
+    already in memory.
+    """
+    chunk = chunks[index]
+    text = chunk["text"]
+    previous = chunks[index - 1] if index > 0 else None
+    following = chunks[index + 1] if index + 1 < len(chunks) else None
+    if previous is not None and not _adjacent(previous, chunk):
+        previous = None
+    if following is not None and not _adjacent(chunk, following):
+        following = None
+    last = index + 1 >= len(chunks) or chunks[index + 1].get("locator") != chunk.get(
+        "locator"
+    )
+
+    if chunk["spans"][0]["start"] == 0 or text.startswith("\n"):
+        lead = ""
+    elif previous is None:
+        lead = None
+    elif previous["text"].endswith("\n"):
+        lead = ""
+    elif "\n" in previous["text"]:
+        lead = _edge(previous["text"].rsplit("\n", 1)[1])
+    elif previous["spans"][0]["start"] == 0:
+        lead = _edge(previous["text"])
+    else:
+        lead = None
+
+    if last or text.endswith("\n"):
+        tail = ""
+    elif following is None:
+        tail = None
+    elif following["text"].startswith("\n"):
+        tail = ""
+    elif "\n" in following["text"]:
+        tail = _edge(following["text"].split("\n", 1)[0])
+    elif index + 2 >= len(chunks) or chunks[index + 2].get("locator") != chunk.get(
+        "locator"
+    ):
+        tail = _edge(following["text"])
+    else:
+        tail = None
+    return lead, tail
+
+
 class HarnessRetrievalService:
     """Rehydrate harness-indexed chunks while rechecking owner, namespace and source digest fences."""
+
+    # operation() accepts context=True (lead/tail edges per text hit, ADR-217 §3.1).
+    passage_context = True
 
     def __init__(self, index):
         self.index = index
@@ -283,8 +351,11 @@ class HarnessRetrievalService:
         self.closing = True
 
     @asynccontextmanager
-    async def operation(self, owner, query, *, top_k=5, file_ids=None):
-        """Return bounded untrusted evidence and refuse changed sources before the caller releases it."""
+    async def operation(self, owner, query, *, top_k=5, file_ids=None, context=False):
+        """Return bounded untrusted evidence and refuse changed sources before the caller releases it.
+
+        With ``context`` True a text hit also carries ``lead`` and ``tail`` (passage_edges).
+        """
         search_options(query, top_k, file_ids)
         if self.closing or self.index._closing:
             raise StoragePolicyError("retrieval_unavailable", 503)
@@ -331,24 +402,28 @@ class HarnessRetrievalService:
                     StoragePolicyError("retrieval_busy", 429),
                     max_bytes=size,
                 )
-                chunk = next(
+                position = next(
                     (
-                        item
-                        for item in view["chunks"]
+                        number
+                        for number, item in enumerate(view["chunks"])
                         if item["id"] == payload["chunk_id"]
                     ),
                     None,
                 )
-                if chunk is None:
+                if position is None:
                     raise StoragePolicyError("retrieval_source_changed", 409)
-                hits.append(
-                    {
-                        "file_id": str(file_id),
-                        "chunk_id": chunk["id"],
-                        "score": candidate["score"],
-                        "text": chunk["text"],
-                    }
-                )
+                chunk = view["chunks"][position]
+                found = {
+                    "file_id": str(file_id),
+                    "chunk_id": chunk["id"],
+                    "score": candidate["score"],
+                    "text": chunk["text"],
+                }
+                if context is True and chunk.get("kind") == "text":
+                    found["lead"], found["tail"] = passage_edges(
+                        view["chunks"], position
+                    )
+                hits.append(found)
             yield {"hits": hits, "content_trust": "untrusted"}, ()
         finally:
             self._admission.release()

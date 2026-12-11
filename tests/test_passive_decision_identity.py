@@ -118,6 +118,7 @@ def test_decision_bytes_are_identical_with_the_flag_on_or_off(
     # Not vacuous: with the flag on the answer request carries the passive block.
     assert pr.NOTE_OPTION not in off_answer
     assert pr.NOTE_OPTION in on_answer
-    assert on_answer["evidence"][on_answer[pr.NOTE_OPTION]].startswith(
-        pr.HEADER.encode()
-    )
+    block = on_answer["evidence"][on_answer[pr.NOTE_OPTION]]
+    assert block.startswith(pr.HEADER.encode())
+    # ADR-217 guarded format: the short untouched hit is kept and closed by "[/R1]".
+    assert "Hạn hợp đồng là 31/12." in block.decode() and block.endswith(b"\n[/R1]")
