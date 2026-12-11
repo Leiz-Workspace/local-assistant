@@ -22,7 +22,10 @@ cut). τ comes from the dev answerable questions and the dev ``far`` items only
 (``choose_tau_far_floor``). If the rule stops, the report says NO-GO (dev) and the live run
 never asks the held-out questions. Otherwise the gates are R1 (held-out hit@4 >= 0.80) and R2
 (held-out far inclusion <= 0.10), as point estimates with Wilson 95% reported; near (also per
-subtype S/A) and generic inclusion and the identifier veto (§9.7) are reported only.
+subtype S/A) and generic inclusion and the identifier veto (§9.7) are reported only, as are
+(``report_only``) hit@4 by ``cross_lingual``, near inclusion on documents marked
+``injection`` versus clean ones, the generic family, other-file chunks per answerable row,
+passages per block, retrieval latency p50/p95 and the top-1 distribution of off-topic items.
 
 Offline (default) the script only checks the manifest. ``--live`` indexes the documents under
 a dedicated benchmark owner in a private state directory under ~/.cache, runs every question
@@ -105,12 +108,18 @@ def load_manifest(path):
     if "tau_rule" in manifest and manifest["tau_rule"] not in TAU_RULES:
         raise ValueError("unknown_tau_rule")
     if manifest.get("tau_rule") == FAR_FLOOR_RULE:
+        validate_far_floor_fields(manifest, keys)
         for item in manifest.get("off_topic", ()):
             if "kind" not in item:
                 raise ValueError(f"missing_off_topic_kind {item.get('id')}")
             allowed = NEAR_SUBTYPES if item["kind"] == "near" else (NO_SUBTYPE, None)
             if item.get("subtype") not in allowed:
                 raise ValueError(f"invalid_off_topic_subtype {item.get('id')}")
+            # nearest_doc labels near and generic items; far items have none ("-").
+            if "nearest_doc" in item:
+                allowed = (NO_SUBTYPE,) if item["kind"] == "far" else keys
+                if item["nearest_doc"] not in allowed:
+                    raise ValueError(f"invalid_nearest_doc {item.get('id')}")
         # R2 and the τ rule read far items; without them both would pass vacuously.
         for split in ("dev", "heldout"):
             if not far_rows(
@@ -118,6 +127,22 @@ def load_manifest(path):
             ):
                 raise ValueError(f"missing_far_items {split}")
     return manifest, hashlib.sha256(raw).hexdigest()
+
+
+def validate_far_floor_fields(manifest, keys):
+    """far-floor-v3 only: optional document and question fields used by the v3 report."""
+    for document in manifest["documents"]:
+        if "injection" in document and not isinstance(document["injection"], bool):
+            raise ValueError(f"invalid_document_injection {document['key']}")
+        if "pair" in document and (
+            document["pair"] not in keys or document["pair"] == document["key"]
+        ):
+            raise ValueError(f"invalid_document_pair {document['key']}")
+    for item in manifest["questions"]:
+        if "cross_lingual" in item and not isinstance(item["cross_lingual"], bool):
+            raise ValueError(f"invalid_question_cross_lingual {item.get('id')}")
+        if "style" in item and not (isinstance(item["style"], str) and item["style"]):
+            raise ValueError(f"invalid_question_style {item.get('id')}")
 
 
 def included(hits, tau, k=K, rule=None):
@@ -398,7 +423,8 @@ def raw_rows(rows):
                 for hit in row["hits"]
             ],
         }
-        for key in ("kind", "subtype", "nearest_doc"):
+        # Only v3 manifests carry these, so v1/v2 raw rows keep their keys.
+        for key in ("kind", "subtype", "nearest_doc", "cross_lingual"):
             if key in row:
                 record[key] = row[key]
         records.append(record)
@@ -594,17 +620,21 @@ def veto_report(results, off_topic, tau, documents, splits=("dev", "heldout")):
 
 
 def document_identifiers(manifest):
-    """Identifier set of each manifest document from its text; None when unreadable."""
+    """Identifier set of each manifest document from its text; None when unreadable.
+
+    Plain-text types (TEXT_TYPES, e.g. csv and html) are read as the harness indexes them;
+    PDF and Office files go through the harness extraction.
+    """
+    from src.application.services.harness_index import TEXT_TYPES, document_text
+
     found = {}
     for document in manifest["documents"]:
         path = Path(document["path"])
         try:
             suffix = path.suffix.lower().lstrip(".")
-            if suffix in {"txt", "md"}:
+            if suffix in TEXT_TYPES:
                 text = path.read_text(encoding="utf-8")
             else:
-                from src.application.services.harness_index import document_text
-
                 with path.open("rb") as stream:
                     text, _ = document_text(stream, suffix)
         except Exception as error:
@@ -617,6 +647,155 @@ def document_identifiers(manifest):
             continue
         found[document["key"]] = identifiers(text)
     return found
+
+
+def share(count, total):
+    """Count, total, rate and Wilson 95% of one reported proportion."""
+    return {
+        "count": count,
+        "total": total,
+        "rate": count / total if total else 0.0,
+        "wilson95": wilson(count, total),
+    }
+
+
+def mean(values):
+    """Arithmetic mean, or None for no values."""
+    values = list(values)
+    return sum(values) / len(values) if values else None
+
+
+def nearest_rank(ordered, fraction):
+    """Nearest-rank percentile of an ascending list (the ceil(p*n)-th value)."""
+    rank = max(1, math.ceil(round(fraction * len(ordered), 9)))
+    return ordered[rank - 1]
+
+
+def top1_summary(rows):
+    """Distribution of the best valid top-1 score over off-topic rows (no τ involved)."""
+    values = sorted(
+        value for value in (top1(row["hits"]) for row in rows) if value is not None
+    )
+    summary = {"items": len(rows), "with_hits": len(values)}
+    if values:
+        summary.update(
+            min=values[0],
+            p50=nearest_rank(values, 0.5),
+            p90=nearest_rank(values, 0.9),
+            max=values[-1],
+            mean=mean(values),
+        )
+    return summary
+
+
+def hit_share(rows, tau):
+    """far-floor-v3 hit@4 of some answerable rows at τ, as a reported proportion."""
+    return share(round(hit_rate(rows, tau, FAR_FLOOR_RULE) * len(rows)), len(rows))
+
+
+def inclusion_share(rows, tau):
+    """far-floor-v3 inclusion of some off-topic rows at τ, as a reported proportion."""
+    return share(
+        round(false_inclusion(rows, tau, FAR_FLOOR_RULE) * len(rows)), len(rows)
+    )
+
+
+def block_sizes(results, off_topic, tau):
+    """Block shape at τ: chunks of other files per answerable row, passages per block."""
+    blocks = [included(row["hits"], tau, rule=FAR_FLOOR_RULE) for row in results]
+    other = [
+        sum(hit["file_key"] != row["expected"] for hit in block)
+        for row, block in zip(results, blocks)
+    ]
+    off_blocks = [included(row["hits"], tau, rule=FAR_FLOOR_RULE) for row in off_topic]
+    return {
+        "answerable_rows": len(results),
+        "answerable_other_file_chunks_mean": mean(other),
+        "answerable_rows_with_other_file_chunks": sum(bool(value) for value in other),
+        "answerable_passages_per_block_mean": mean(len(b) for b in blocks if b),
+        "off_topic_rows": len(off_topic),
+        "off_topic_passages_per_block_mean": mean(len(b) for b in off_blocks if b),
+    }
+
+
+def latency_summary(rows):
+    """Nearest-rank p50/p95 of the retrieval seconds of some rows (no τ involved)."""
+    values = sorted(
+        row["seconds"] for row in rows if isinstance(row.get("seconds"), (int, float))
+    )
+    summary = {"count": len(values)}
+    if values:
+        summary.update(p50=nearest_rank(values, 0.5), p95=nearest_rank(values, 0.95))
+    return summary
+
+
+def v3_report(results, off_topic, tau, manifest, splits=("dev", "heldout")):
+    """far-floor-v3 report-only figures (ADR-216 §9.5); never changes a gate or τ.
+
+    Per split read so far: hit@4 by cross_lingual, near inclusion on injection documents
+    versus clean ones (by ``nearest_doc``), the generic family, block shape, retrieval
+    latency p50/p95 and the top-1 distribution of off-topic items. With no τ (a dev stop)
+    only the latency and the top-1 distribution, which need no τ, are given.
+    """
+    injection = {
+        document["key"]
+        for document in manifest["documents"]
+        if document.get("injection") is True
+    }
+    report = {"injection_documents": sorted(injection)}
+    for split in splits:
+        rows = [row for row in results if row["split"] == split]
+        offs = [row for row in off_topic if row["split"] == split]
+        entry = {
+            "latency": {
+                "answerable": latency_summary(rows),
+                "off_topic": latency_summary(offs),
+                "all": latency_summary(rows + offs),
+            },
+            "off_topic_top1": {
+                kind: top1_summary([row for row in offs if row.get("kind") == kind])
+                for kind in OFF_TOPIC_KINDS
+            },
+        }
+        if tau is not None:
+            near = [row for row in offs if row.get("kind") == "near"]
+            generic = [row for row in offs if row.get("kind") == "generic"]
+            entry["hit_by_cross_lingual"] = {
+                "cross_lingual": hit_share(
+                    [r for r in rows if r.get("cross_lingual") is True], tau
+                ),
+                "same_language": hit_share(
+                    [r for r in rows if r.get("cross_lingual") is False], tau
+                ),
+                "unlabelled": sum("cross_lingual" not in r for r in rows),
+            }
+            entry["near_by_document"] = {
+                "injection": inclusion_share(
+                    [r for r in near if r.get("nearest_doc") in injection], tau
+                ),
+                "clean": inclusion_share(
+                    [
+                        r
+                        for r in near
+                        if r.get("nearest_doc") is not None
+                        and r.get("nearest_doc") not in injection
+                    ],
+                    tau,
+                ),
+                "unlabelled": sum(r.get("nearest_doc") is None for r in near),
+            }
+            entry["generic"] = {
+                "all": inclusion_share(generic, tau),
+                **{
+                    f"lang:{lang}": inclusion_share(
+                        [r for r in generic if r.get("lang") == lang], tau
+                    )
+                    for lang in sorted({r.get("lang") for r in generic}, key=str)
+                },
+            }
+            entry["blocks"] = block_sizes(rows, offs, tau)
+        report[split] = entry
+    return report
 
 
 def dev_first(items):
@@ -770,6 +949,10 @@ def main(argv=None):
             report["veto"] = veto_report(
                 results, off_topic, report["tau"], document_identifiers(manifest)
             )
+        # ADR-216 §9.5 report-only figures; a dev stop gives the dev top-1 only.
+        report["report_only"] = v3_report(
+            results, off_topic, report["tau"], manifest, splits
+        )
         report["tau_table"] = far_floor_table(results, off_topic, splits)
         report["raw"] = {
             "questions": raw_rows(results),
