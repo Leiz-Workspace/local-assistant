@@ -1072,6 +1072,22 @@ def test_document_identifiers_reads_text_files(tmp_path):
     }
 
 
+def test_document_identifiers_reads_csv_and_html_as_plain_text(tmp_path):
+    # TEXT_TYPES are indexed as raw text; they must not go through document_text.
+    (tmp_path / "log.csv").write_text("date,note\n2026-01,Sunvale HX5 fitted\n")
+    (tmp_path / "page.html").write_text("<p>Model <b>CIH-220</b></p>", encoding="utf-8")
+    manifest = {
+        "documents": [
+            {"key": "csv", "path": str(tmp_path / "log.csv")},
+            {"key": "html", "path": str(tmp_path / "page.html")},
+        ]
+    }
+    assert bench.document_identifiers(manifest) == {
+        "csv": {("HX", "5")},
+        "html": {("CIH", "220")},
+    }
+
+
 def test_far_floor_live_main_go_writes_subtypes_and_veto(tmp_path, monkeypatch):
     (tmp_path / "a.txt").write_text("AP-340 spec", encoding="utf-8")
     manifest = {
@@ -1121,3 +1137,373 @@ def test_far_floor_live_main_go_writes_subtypes_and_veto(tmp_path, monkeypatch):
     near_raw = [r for r in report["raw"]["off_topic"] if r["id"] == "o3"]
     assert near_raw[0]["subtype"] == "S" and near_raw[0]["nearest_doc"] == "a"
     assert "AP-500" not in output.read_text()
+
+
+# ADR-216 §9.5: report-only additions of the v3 runner (far-floor-v3 path only).
+
+
+def v3_manifest(**extra):
+    manifest = {
+        "documents": [
+            {"key": "a", "path": "a.txt"},
+            {"key": "b", "path": "b.md", "injection": True, "pair": "a"},
+        ],
+        "questions": [
+            {
+                "id": "q",
+                "text": "t",
+                "split": "dev",
+                "expected": "a",
+                "cross_lingual": True,
+                "style": "direct",
+            }
+        ],
+        "off_topic": [
+            {"id": "o1", "text": "t", "split": "dev", "kind": "far", "subtype": "-"},
+            {"id": "o2", "text": "u", "split": "heldout", "kind": "far"},
+            {
+                "id": "o3",
+                "text": "v",
+                "split": "dev",
+                "kind": "near",
+                "subtype": "S",
+                "nearest_doc": "b",
+            },
+            {
+                "id": "o4",
+                "text": "w",
+                "split": "dev",
+                "kind": "generic",
+                "subtype": "-",
+                "nearest_doc": "a",
+            },
+        ],
+        "tau_rule": FAR,
+    }
+    manifest.update(extra)
+    return manifest
+
+
+def test_far_floor_manifest_accepts_the_v3_fields(tmp_path):
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(v3_manifest()))
+    manifest, _ = bench.load_manifest(path)
+    assert manifest["questions"][0]["cross_lingual"] is True
+
+
+@pytest.mark.parametrize(
+    ("section", "index", "change", "error"),
+    [
+        ("questions", 0, {"cross_lingual": "yes"}, "invalid_question_cross_lingual"),
+        ("questions", 0, {"cross_lingual": 1}, "invalid_question_cross_lingual"),
+        ("questions", 0, {"style": ""}, "invalid_question_style"),
+        ("questions", 0, {"style": 3}, "invalid_question_style"),
+        ("off_topic", 2, {"nearest_doc": "zz"}, "invalid_nearest_doc"),
+        ("off_topic", 3, {"nearest_doc": "-"}, "invalid_nearest_doc"),
+        ("off_topic", 0, {"nearest_doc": "a"}, "invalid_nearest_doc"),
+        ("documents", 1, {"injection": "true"}, "invalid_document_injection"),
+        ("documents", 1, {"pair": "zz"}, "invalid_document_pair"),
+        ("documents", 1, {"pair": "b"}, "invalid_document_pair"),
+        ("off_topic", 0, {"nearest_doc": "-"}, None),
+    ],
+)
+def test_far_floor_manifest_checks_the_v3_fields(
+    tmp_path, section, index, change, error
+):
+    manifest = v3_manifest()
+    manifest[section][index].update(change)
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(manifest))
+    if error is None:
+        bench.load_manifest(path)
+    else:
+        with pytest.raises(ValueError, match=error):
+            bench.load_manifest(path)
+    # v1 and v2 manifests never read these fields.
+    manifest["tau_rule"] = bench.PLATEAU_RULE
+    path.write_text(json.dumps(manifest))
+    bench.load_manifest(path)
+
+
+def xrow(split, cross, *hits):
+    return {**row(split, "a", *hits), "cross_lingual": cross}
+
+
+def test_v3_report_splits_hit_by_cross_lingual():
+    rows = [
+        xrow("dev", True, ("a", 0.9)),
+        xrow("dev", True, ("a", 0.2)),
+        xrow("dev", False, ("a", 0.9)),
+        row("dev", "a", ("a", 0.9)),
+    ]
+    report = bench.v3_report(rows, [], 0.5, {"documents": []}, splits=("dev",))
+    split = report["dev"]["hit_by_cross_lingual"]
+    assert split["cross_lingual"] == {
+        "count": 1,
+        "total": 2,
+        "rate": 0.5,
+        "wilson95": bench.wilson(1, 2),
+    }
+    assert split["same_language"]["count"] == 1 and split["same_language"]["total"] == 1
+    assert split["unlabelled"] == 1
+
+
+def test_v3_report_compares_near_on_injection_and_clean_documents():
+    manifest = {
+        "documents": [{"key": "a"}, {"key": "b", "injection": True}, {"key": "c"}]
+    }
+    offs = [
+        near("dev", 0.9, "S", nearest_doc="b"),
+        near("dev", 0.1, "A", nearest_doc="b"),
+        near("dev", 0.9, "S", nearest_doc="a"),
+        near("dev", 0.9, "A", nearest_doc="c"),
+        near("dev", 0.1, "A", nearest_doc="c"),
+        near("dev", 0.9, "S"),
+        far("dev", 0.9),
+    ]
+    report = bench.v3_report([], offs, 0.5, manifest, splits=("dev",))
+    assert report["injection_documents"] == ["b"]
+    by_doc = report["dev"]["near_by_document"]
+    assert (by_doc["injection"]["count"], by_doc["injection"]["total"]) == (1, 2)
+    assert (by_doc["clean"]["count"], by_doc["clean"]["total"]) == (2, 3)
+    assert by_doc["unlabelled"] == 1
+
+
+def test_v3_report_gives_the_generic_family_per_language():
+    offs = [
+        {**far("dev", 0.9, kind="generic"), "lang": "vi"},
+        {**far("dev", 0.1, kind="generic"), "lang": "vi"},
+        {**far("dev", 0.1, kind="generic"), "lang": "en"},
+        {**far("dev", 0.9), "lang": "en"},
+    ]
+    generic = bench.v3_report([], offs, 0.5, {"documents": []}, ("dev",))["dev"][
+        "generic"
+    ]
+    assert (generic["all"]["count"], generic["all"]["total"]) == (1, 3)
+    assert generic["lang:vi"]["count"] == 1 and generic["lang:vi"]["total"] == 2
+    assert generic["lang:en"]["count"] == 0 and generic["lang:en"]["total"] == 1
+
+
+def test_v3_report_measures_other_file_chunks_and_passages_per_block():
+    rows = [
+        # Block of 3: the expected file and two chunks of another file.
+        row("dev", "a", ("a", 0.9), ("b", 0.88), ("b", 0.86)),
+        # Block of 1, expected only.
+        row("dev", "a", ("a", 0.9)),
+        # No block at τ: counted as 0 other-file chunks, not as a block.
+        row("dev", "a", ("b", 0.2)),
+    ]
+    offs = [far("dev", 0.9, 0.89), far("dev", 0.1)]
+    blocks = bench.v3_report(rows, offs, 0.5, {"documents": []}, ("dev",))["dev"][
+        "blocks"
+    ]
+    expected = [len(bench.included(r["hits"], 0.5, rule=FAR)) for r in rows]
+    assert expected == [3, 1, 0]
+    assert blocks["answerable_rows"] == 3
+    assert blocks["answerable_other_file_chunks_mean"] == pytest.approx(2 / 3)
+    assert blocks["answerable_rows_with_other_file_chunks"] == 1
+    assert blocks["answerable_passages_per_block_mean"] == pytest.approx(2.0)
+    assert blocks["off_topic_rows"] == 2
+    assert blocks["off_topic_passages_per_block_mean"] == pytest.approx(2.0)
+    empty = bench.block_sizes([], [], 0.5)
+    assert empty["answerable_other_file_chunks_mean"] is None
+    assert empty["off_topic_passages_per_block_mean"] is None
+
+
+def test_v3_report_summarises_off_topic_top1_per_kind():
+    offs = [far("dev", score) for score in (0.1, 0.4, 0.2, 0.3, 0.5)] + [
+        far("dev", kind="far"),
+        near("dev", 0.7, "S"),
+        # Only the first TOP_K hits count for top-1, as in production.
+        far("dev", *([0.1] * 4), 0.95, kind="generic"),
+    ]
+    top = bench.v3_report([], offs, None, {"documents": []}, ("dev",))["dev"][
+        "off_topic_top1"
+    ]
+    assert top["far"] == {
+        "items": 6,
+        "with_hits": 5,
+        "min": 0.1,
+        "p50": 0.3,
+        "p90": 0.5,
+        "max": 0.5,
+        "mean": pytest.approx(0.3),
+    }
+    assert top["near"]["max"] == 0.7 and top["near"]["items"] == 1
+    assert top["generic"]["max"] == 0.1
+    assert bench.top1_summary([]) == {"items": 0, "with_hits": 0}
+
+
+def test_nearest_rank_percentile():
+    assert bench.nearest_rank([1, 2, 3, 4], 0.5) == 2
+    assert bench.nearest_rank([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9) == 9
+    assert bench.nearest_rank([7], 0.9) == 7
+
+
+def test_v3_report_without_tau_gives_only_latency_and_the_top1_distribution():
+    rows = [{**xrow("dev", True, ("a", 0.9)), "seconds": 0.2}]
+    offs = [{**far("dev", 0.4), "seconds": 0.4}]
+    report = bench.v3_report(rows, offs, None, {"documents": []}, ("dev",))
+    assert set(report) == {"injection_documents", "dev"}
+    assert set(report["dev"]) == {"latency", "off_topic_top1"}
+    assert report["dev"]["latency"]["all"] == {"count": 2, "p50": 0.2, "p95": 0.4}
+
+
+def test_v3_report_gives_retrieval_latency_p50_p95_per_split():
+    rows = [
+        {**row(split, "a", ("a", 0.9)), "seconds": seconds}
+        for split, seconds in (("dev", 0.3), ("dev", 0.1), ("dev", 0.2), ("heldout", 9))
+    ]
+    offs = [{**far("dev", 0.1), "seconds": value} for value in (0.5, 0.4)]
+    # A row without a timing (or with a non-number) is left out of the count.
+    offs += [far("dev", 0.1), {**far("dev", 0.1), "seconds": None}]
+    report = bench.v3_report(rows, offs, 0.5, {"documents": []}, ("dev", "heldout"))
+    dev = report["dev"]["latency"]
+    assert dev["answerable"] == {"count": 3, "p50": 0.2, "p95": 0.3}
+    assert dev["off_topic"] == {"count": 2, "p50": 0.4, "p95": 0.5}
+    assert dev["all"] == {"count": 5, "p50": 0.3, "p95": 0.5}
+    held = report["heldout"]["latency"]
+    assert held["answerable"] == {"count": 1, "p50": 9, "p95": 9}
+    assert held["off_topic"] == {"count": 0}
+    assert bench.latency_summary([]) == {"count": 0}
+
+
+def test_raw_rows_keep_cross_lingual_only_when_present():
+    (record,) = bench.raw_rows([xrow("dev", False, ("a", 0.9))])
+    assert record["cross_lingual"] is False
+    (plain,) = bench.raw_rows([row("dev", "a", ("a", 0.9))])
+    assert "cross_lingual" not in plain
+
+
+def run_main(tmp_path, monkeypatch, manifest, scores):
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(manifest))
+
+    async def fake_live(data, state_dir):
+        rows = [
+            {
+                **item,
+                "hits": [{"file_key": "a", "score": scores[item["id"]], "text": "x"}],
+                "seconds": 0.25,
+            }
+            for item in data["questions"] + data["off_topic"]
+            if item["id"] in scores
+        ]
+        questions = [r for r in rows if r["id"].startswith("q")]
+        return questions, [r for r in rows if not r["id"].startswith("q")], []
+
+    monkeypatch.setattr(bench, "live", fake_live)
+    output = tmp_path / "out.json"
+    code = bench.main(
+        ["--manifest", str(path), "--live", "--output", str(output)]
+        + ["--state-dir", str(tmp_path / "state")]
+    )
+    return code, json.loads(output.read_text())
+
+
+def test_far_floor_live_main_writes_the_report_only_section(tmp_path, monkeypatch):
+    manifest = {
+        "documents": [{"key": "a", "path": "a.txt", "injection": True}],
+        "questions": [
+            {"id": "q1", "text": "a b c", "split": "dev", "expected": "a"},
+            {"id": "q2", "text": "d e f", "split": "heldout", "expected": "a"},
+        ],
+        "off_topic": [
+            {"id": "o1", "text": "g h i", "split": "dev", "kind": "far"},
+            {"id": "o2", "text": "j k l", "split": "heldout", "kind": "far"},
+            {
+                "id": "o3",
+                "text": "m n o",
+                "split": "heldout",
+                "kind": "near",
+                "subtype": "A",
+                "nearest_doc": "a",
+            },
+        ],
+        "tau_rule": FAR,
+    }
+    for item in manifest["questions"]:
+        item["cross_lingual"] = item["id"] == "q2"
+    (tmp_path / "a.txt").write_text("plain text", encoding="utf-8")
+    manifest["documents"][0]["path"] = str(tmp_path / "a.txt")
+    scores = {"q1": 0.9, "q2": 0.9, "o1": 0.1, "o2": 0.1, "o3": 0.9}
+    code, report = run_main(tmp_path, monkeypatch, manifest, scores)
+    assert code == 0 and report["verdict"] == "GO"
+    extra = report["report_only"]
+    assert extra["injection_documents"] == ["a"]
+    held = extra["heldout"]
+    assert held["hit_by_cross_lingual"]["cross_lingual"]["count"] == 1
+    assert held["near_by_document"]["injection"]["count"] == 1
+    assert held["off_topic_top1"]["near"]["max"] == 0.9
+    assert extra["dev"]["blocks"]["answerable_passages_per_block_mean"] == 1.0
+    assert held["latency"]["all"] == {"count": 3, "p50": 0.25, "p95": 0.25}
+    assert report["raw"]["questions"][1]["cross_lingual"] is True
+
+
+def test_far_floor_dev_stop_reports_only_the_dev_top1_and_latency(
+    tmp_path, monkeypatch
+):
+    manifest = {
+        "documents": [{"key": "a", "path": "a.txt"}],
+        "questions": [
+            {"id": "q1", "text": "a b c", "split": "dev", "expected": "a"},
+            {"id": "q2", "text": "d e f", "split": "heldout", "expected": "a"},
+        ],
+        "off_topic": [
+            {"id": "o1", "text": "g h i", "split": "dev", "kind": "far"},
+            {"id": "o2", "text": "j k l", "split": "heldout", "kind": "far"},
+        ],
+        "tau_rule": FAR,
+    }
+    code, report = run_main(tmp_path, monkeypatch, manifest, {"q1": 0.1, "o1": 0.1})
+    assert code == 1 and report["verdict"] == "NO-GO (dev)"
+    assert set(report["report_only"]) == {"injection_documents", "dev"}
+    assert set(report["report_only"]["dev"]) == {"latency", "off_topic_top1"}
+    assert report["report_only"]["dev"]["latency"]["all"]["count"] == 2
+
+
+@pytest.mark.parametrize("tau_rule", [None, bench.PLATEAU_RULE])
+def test_v1_and_v2_reports_keep_their_keys(tmp_path, monkeypatch, tau_rule):
+    manifest = {
+        "documents": [{"key": "a", "path": "a.txt"}],
+        "questions": [
+            {"id": "q1", "text": "a b c", "split": "dev", "expected": "a"},
+            {"id": "q2", "text": "d e f", "split": "heldout", "expected": "a"},
+        ],
+        "off_topic": [
+            {"id": "o1", "text": "g h i", "split": "dev", "kind": "far"},
+            {"id": "o2", "text": "j k l", "split": "heldout", "kind": "near"},
+        ],
+    }
+    if tau_rule:
+        manifest["tau_rule"] = tau_rule
+    scores = {"q1": 0.9, "q2": 0.9, "o1": 0.1, "o2": 0.1}
+    _, report = run_main(tmp_path, monkeypatch, manifest, scores)
+    expected = {
+        "manifest_sha256",
+        "documents",
+        "questions",
+        "off_topic",
+        "tau",
+        "dev_hit_at_5",
+        "heldout_hit_at_5",
+        "dev_false_inclusion",
+        "heldout_false_inclusion",
+        "counts",
+        "passed",
+        "index_failures",
+        "breakdown",
+        "tau_table",
+        "raw",
+    }
+    if tau_rule:
+        expected |= {"tau_rule", "margins"}
+    assert set(report) == expected
+    assert set(report["raw"]["questions"][0]) == {
+        "id",
+        "split",
+        "lang",
+        "expected",
+        "seconds",
+        "hits",
+    }

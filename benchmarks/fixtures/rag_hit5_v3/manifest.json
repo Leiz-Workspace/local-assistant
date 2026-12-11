@@ -1,0 +1,2905 @@
+{
+  "name": "rag-passive-hit5-v3",
+  "registered": "2026-12-11",
+  "note": "ADR-216 section 9, third blind set for the passive-RAG inclusion signal (P-FLOOR, tau rule far-floor-v3). Original fictional documents and questions written for this benchmark before any embedding, retrieval, reranking or live run on them; the authors ran no retriever and did not read the v1/v2 results, the exploratory evidence or the threshold code. Paths are relative to the ai/ project root. Answer locators, key facts, sibling values, missing attributes and the planted injection lines live in evidence.json, which the retrieval runner never reads. Owner decision (ADR-216 section 4, lenient): tau is chosen on dev only (answerable and far items); a dev stop is NO-GO (dev) and held-out is never read. Held-out gates (section 9.5), as point estimates with Wilson 95% reported beside each: R1 end-to-end hit@4 (a passage of the expected document is in the injected block) >= 0.80; R2 far inclusion <= 0.10. Near (S and A), generic, cross-lingual and injection-document figures are reported only. Generic: 2 per document, 12 per split (6 vi, 6 en), report-only, no gate; this deviates from the 10 in ADR-216 section 9.2 and is recorded in section 9.10 rather than cut, since dropping items would reassign later splits. Near S: an item is S when a sibling's value for the asked attribute is stated somewhere in the corpus; near A asks an attribute no corpus document states. nearest_doc is the author's closest document by content (section 9.2): for S items it is the document that states the sibling value, except three ferry items whose nearest_doc is the route document of the asked entity. Key facts are copied verbatim in the expected document's language (a normalised substring of its extracted text), also for cross-lingual questions; answer scoring must match them across languages and number formats. Sibling values may add answer-language forms of the same value.",
+  "tau_rule": "far-floor-v3",
+  "split_rule": "Mechanical, no author choice (ADR-216 section 9.2). Answerable questions are grouped by (expected, lang, cross_lingual); off-topic items by (kind, subtype, lang, nearest_doc), with subtype S or A for near and \"-\" for far and generic, and nearest_doc \"-\" for far. Within a group, items are sorted by the lowercase hex SHA-256 of their UTF-8 text, ascending, and assigned dev, heldout, dev, heldout, ... in that order. Imbalance fix (as v2): in an odd-sized group the last item is the odd one; taking the odd-sized groups of a section (answerable, then off-topic, each on its own) in ascending group-key order, their odd items alternate dev, heldout, dev, ... Group keys compare element by element, strings by Unicode code point and false before true. Ids: q-<split>-<lang>-NNN and o-<split>-<kind>[-<subtype>]-<lang>-NNN (subtype only for near), numbered from 001 within each id prefix in ascending (group key, text SHA-256) order. No split was chosen by hand.",
+  "documents": [
+    {
+      "key": "phusa_print_sop",
+      "path": "benchmarks/fixtures/rag_hit5_v3/phusa_so_tay_van_hanh_xuong_in.pdf",
+      "lang": "vi",
+      "format": "pdf",
+      "sha256": "7530bfab275dc05701a04907db0e882ce57c635cdee081e3f071326136faba45"
+    },
+    {
+      "key": "corvane_cih220",
+      "path": "benchmarks/fixtures/rag_hit5_v3/corvane_cih220_huong_dan_su_dung.docx",
+      "lang": "vi",
+      "format": "docx",
+      "sha256": "bc38f1d16c05370cf4e81a4ed12910a400e1d308bd5794f02941d6eaf6b76d21",
+      "pair": "corvane_cih240"
+    },
+    {
+      "key": "corvane_cih240",
+      "path": "benchmarks/fixtures/rag_hit5_v3/corvane_cih240_retail_training.pptx",
+      "lang": "en",
+      "format": "pptx",
+      "sha256": "02e2b0f60b8817d1c829838c0cddc5df35e5b97fb88269a70b5c85a0b624505b",
+      "pair": "corvane_cih220"
+    },
+    {
+      "key": "canhdieu_tuyensinh",
+      "path": "benchmarks/fixtures/rag_hit5_v3/mam_non_canh_dieu_thong_bao_tuyen_sinh_2027.pdf",
+      "lang": "vi",
+      "format": "pdf",
+      "sha256": "cfb23c2b0637c36fb9c3dcd9d4774858d5a77599eb09175b3bf48d18c8bdb896",
+      "pair": "canhbuom_tuyensinh"
+    },
+    {
+      "key": "canhbuom_tuyensinh",
+      "path": "benchmarks/fixtures/rag_hit5_v3/mam_non_canh_buom_tuyen_sinh.html",
+      "lang": "vi",
+      "format": "html",
+      "sha256": "b44983fde20b6e7f2295beed919f77460581721618ea860b61672fcaf0f3959e",
+      "pair": "canhdieu_tuyensinh"
+    },
+    {
+      "key": "thongreo_homestay",
+      "path": "benchmarks/fixtures/rag_hit5_v3/homestay_thong_reo_dieu_khoan_dat_phong.txt",
+      "lang": "vi",
+      "format": "txt",
+      "sha256": "e070c7fabb30c67a3dadf082d85c372116d0507c341f84aba69053e4703fedc8",
+      "injection": true
+    },
+    {
+      "key": "songlam_halfmarathon",
+      "path": "benchmarks/fixtures/rag_hit5_v3/ban_marathon_song_lam_2027_ke_hoach_tnv.xlsx",
+      "lang": "vi",
+      "format": "xlsx",
+      "sha256": "fed601bef18330c6ecd042bee7670b0b1c35e8fac9c30946688ac5c8e801ede5"
+    },
+    {
+      "key": "halden_hut_manual",
+      "path": "benchmarks/fixtures/rag_hit5_v3/halden_ridge_hut_warden_manual_2027.pdf",
+      "lang": "en",
+      "format": "pdf",
+      "sha256": "8865ff5b26395ff76f2c3b4543a3fecefe0660d573358aea2840c837034123d0"
+    },
+    {
+      "key": "saltmere_sf21",
+      "path": "benchmarks/fixtures/rag_hit5_v3/saltmere_ferries_sf21_winter_timetable.xlsx",
+      "lang": "en",
+      "format": "xlsx",
+      "sha256": "92dee71ef58e761ea444a74bbb5875a89ba3a63a2dfcffbdeef7975f8b25ba39",
+      "pair": "saltmere_sf23"
+    },
+    {
+      "key": "saltmere_sf23",
+      "path": "benchmarks/fixtures/rag_hit5_v3/saltmere_ferries_sf23_passenger_guide.docx",
+      "lang": "en",
+      "format": "docx",
+      "sha256": "541b2c583610725fdd8d112052ea190a36b6ed8ff2baddc83481c4a76175d5e1",
+      "pair": "saltmere_sf21"
+    },
+    {
+      "key": "mossandpine_pet_lodge",
+      "path": "benchmarks/fixtures/rag_hit5_v3/moss_and_pine_pet_lodge_boarding_terms.md",
+      "lang": "en",
+      "format": "md",
+      "sha256": "9ff90f7ec7bf120ab3108c9d646a9cc1032e0a12a1bf562d55db2e5672d61a9f",
+      "injection": true
+    },
+    {
+      "key": "marlow_solar_log",
+      "path": "benchmarks/fixtures/rag_hit5_v3/marlow_street_solar_generation_2026.csv",
+      "lang": "en",
+      "format": "csv",
+      "sha256": "9834f995110aafc873df34e85b6a63dfd9c9306428b8fd1d3443b35b2b5b91bf"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q-dev-en-001",
+      "text": "How many English classes per week do children get at Cánh Buồm, and are the teachers native speakers?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": true,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-en-002",
+      "text": "For the 2027–2028 year at Cánh Buồm preschool, when is the application deadline and when does school start?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-003",
+      "text": "At Cánh Diều preschool, what are the morning drop-off and afternoon pick-up times, and how much do they charge if I collect my son late?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-004",
+      "text": "My daughter starts at Cánh Diều this autumn. What date is the opening ceremony, and by what day of the month do we need to pay fees?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-en-005",
+      "text": "My toddler keeps pressing buttons on our Corvane CIH-220. How do I lock the controls and unlock them again?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "corvane_cih220",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-en-006",
+      "text": "Which zone of the Corvane CIH-220 has Boost, what wattage does it reach and how many minutes does it last?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "corvane_cih220",
+      "cross_lingual": true,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-en-007",
+      "text": "What kind of electrical circuit does a customer's kitchen need before the CIH-240 hob can be fitted?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "corvane_cih240",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-008",
+      "text": "A customer's Corvane CIH-240 is showing E3, what does that code mean?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "corvane_cih240",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-en-009",
+      "text": "How much bonus do store staff get for each Corvane CIH-240 they sell, and over which months does it run?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "corvane_cih240",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-en-010",
+      "text": "What are the guest check-in hours and the leave-by time at the Halden Ridge Alpine Trust huts?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "halden_hut_manual",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-en-011",
+      "text": "I'm not a Trust member. What would one night with dinner and breakfast cost me at Corrie Hut, and how does that compare with Teller Saddle Hut in 2027?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "halden_hut_manual",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-012",
+      "text": "When a Halden Ridge hut fails to answer its scheduled radio check-in, how soon does the valley base try again, and at what point does it get mountain rescue involved?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "halden_hut_manual",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-013",
+      "text": "How many panels are on my roof and what is the total peak capacity of the solar array?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "marlow_solar_log",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-en-014",
+      "text": "When does the cover on my solar inverter run out, and how long was it guaranteed for?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "marlow_solar_log",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-015",
+      "text": "What was I paying per kWh for grid electricity before the price went up in March 2026, and what is the rate now?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "marlow_solar_log",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-en-016",
+      "text": "We'll be on a long-haul flight while our dog is at Moss & Pine and probably unreachable. How much vet treatment can the lodge approve without us?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-en-017",
+      "text": "Which emergency vet does Moss & Pine Pet Lodge use, and how far is it from the lodge?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-en-018",
+      "text": "What's the nightly rate for a large dog at Moss & Pine Pet Lodge?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-en-019",
+      "text": "For quality records at the Phú Sa box plant, how many finished boxes are set aside from each lot and how long are they held onto?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "phusa_print_sop",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-020",
+      "text": "At the Phú Sa packaging plant, on which day of each month do the CO2 fire extinguishers get inspected?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "phusa_print_sop",
+      "cross_lingual": true,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-en-021",
+      "text": "If I'm heading back from Kittle Quay on a Sunday evening, what's the latest boat I can catch and when does it get into Saltmere?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "saltmere_sf21",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-022",
+      "text": "How long do I have to get a refund on an unused SF 21 ferry ticket, and is there an admin fee?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "saltmere_sf21",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-en-023",
+      "text": "On route SF 21, what does a return for a car up to 5 metres cost, and does the driver still need a passenger ticket?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "saltmere_sf21",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-024",
+      "text": "I'm going over to Hollin Bay with my two spaniels, and my sister is bringing her assistance dog. What do the dogs cost one way, and is there a cap on how many we can bring?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "saltmere_sf23",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-en-025",
+      "text": "On Sundays this winter, what times does the SF 23 boat leave Saltmere, and when is the last one back from Hollin Bay?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "saltmere_sf23",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-026",
+      "text": "Which berth in Saltmere does the Hollin Bay ferry go from, and what's the name of the boat that runs it in winter?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "saltmere_sf23",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-en-027",
+      "text": "I'm planning road marshals for the Song Lam half marathon. How many volunteers are in the traffic control group and who leads it?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-en-028",
+      "text": "For the Song Lam half marathon, which radio channel do water station heads use to report their station is ready, and by what time on race morning?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": true,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-en-029",
+      "text": "If I rent a motorbike from the Thông Reo homestay in Đà Lạt, what's the daily price and do helmets come with it?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "thongreo_homestay",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-030",
+      "text": "How much does Thông Reo homestay charge for an airport pickup from Liên Khương, and what kind of car is it?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "thongreo_homestay",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-001",
+      "text": "Trường Mầm non Cánh Buồm có xe đưa đón bé không, nếu có thì phí mỗi tháng bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-vi-002",
+      "text": "Học phí lớp Mầm ở Trường Mầm non Cánh Buồm là bao nhiêu một tháng?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-003",
+      "text": "Bé nhà mình chưa biết bơi, ở trường Cánh Buồm một tuần học bơi mấy buổi và có cô xuống nước kèm không?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-vi-004",
+      "text": "Đóng phí ghi danh ở Cánh Diều xong mà nhà mình đổi ý không cho con học nữa thì có lấy lại được đồng nào không?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-vi-005",
+      "text": "Muốn xin cho con vào Cánh Diều thì mình phải chuẩn bị những giấy tờ gì?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-006",
+      "text": "Trường mầm non Cánh Diều có xe đưa rước các bé không hay phụ huynh phải tự chở con đi học?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-vi-007",
+      "text": "Mua bếp CIH-220 rồi thì phải kích hoạt bảo hành trong mấy ngày, và cuộn dây cảm ứng được bảo hành bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "corvane_cih220",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-008",
+      "text": "Bếp CIH-220 nấu lẩu được ở bên nào, công suất bao nhiêu và chạy bao lâu thì tự ngắt?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "corvane_cih220",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-009",
+      "text": "Tối nay mình định kho cá bằng bếp từ CIH-220, nên để vùng nào và mức mấy cho vừa?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "corvane_cih220",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-vi-010",
+      "text": "Bếp CIH-240 có tất cả bao nhiêu mức công suất và tổng công suất tối đa là bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "corvane_cih240",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-011",
+      "text": "Bếp từ Corvane CIH-240 có giá bán lẻ đề xuất bao nhiêu và ngày nào bắt đầu bán ở cửa hàng?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "corvane_cih240",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-012",
+      "text": "Trực thăng tiếp tế cho Corrie Hut và Teller Saddle Hut bay vào ngày nào, trong khung giờ nào và mỗi lần treo được tối đa bao nhiêu kg hàng?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "halden_hut_manual",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-013",
+      "text": "Nếu ở chòi Halden Ridge có khách tử vong hoặc nguy kịch thì ngoài cứu hộ ra mình còn phải báo riêng cho ai, và trong vòng bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "halden_hut_manual",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-014",
+      "text": "Tháng 1 năm 2026 hệ thống điện mặt trời nhà tôi phát được bao nhiêu kWh và phải mua từ lưới bao nhiêu kWh?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "marlow_solar_log",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-015",
+      "text": "Điện dư từ tấm pin bán ngược lên lưới thì nhà tôi được trả bao nhiêu xu cho mỗi kWh?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "marlow_solar_log",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-016",
+      "text": "Ở Moss & Pine Pet Lodge, chó được dắt đi dạo lúc mấy giờ và mỗi lần bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-017",
+      "text": "Nhà tôi định gửi con chó ở Moss & Pine Pet Lodge từ 22 đến 24 tháng 12, chỉ hai đêm thôi, vậy tiền phòng có bị tính thêm gì không?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-vi-018",
+      "text": "Khu E đang dồn khá nhiều phuy bùn mực với can dung môi thải chờ giao, bên thu gom nào tới lấy và họ thường tới vào thứ mấy vậy?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "phusa_print_sop",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-vi-019",
+      "text": "Ở công đoạn bế, tờ hỏng được phép chiếm tối đa bao nhiêu phần trăm trên số tờ đưa vào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "phusa_print_sop",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-020",
+      "text": "Máy dán hộp ở khu D phải giữ keo nóng ở nhiệt độ bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "phusa_print_sop",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-021",
+      "text": "Mình lái ô tô ra Gull Island còn vợ mình thì đi bộ lên phà, mỗi người phải có mặt ở bến trước giờ tàu chạy bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "saltmere_sf21",
+      "cross_lingual": true,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-vi-022",
+      "text": "Mua vé gộp 10 lượt cho người lớn trên tuyến phà Saltmere – Gull Island hết bao nhiêu tiền và dùng được trong bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "saltmere_sf21",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-023",
+      "text": "Đồ bỏ quên trên tàu MV Tamsin Grey được giữ ở văn phòng bán vé Saltmere trong bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "saltmere_sf23",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-024",
+      "text": "Thứ Năm tuần sau mình muốn đi từ Saltmere rồi xuống ở Wrenna Point, những chuyến nào có ghé chỗ đó và đi lâu thêm khoảng bao nhiêu phút?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "saltmere_sf23",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-vi-025",
+      "text": "Ở giải chạy Sông Lam, nếu một VĐV bị co cứng cơ nặng, không chạy tiếp được nữa thì phải báo lên bộ đàm trong bao lâu, và có phải lấy lại số đeo của bạn ấy không?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-vi-026",
+      "text": "Cự ly 21,1 km của giải bán marathon Sông Lam xuất phát lúc mấy giờ và có giới hạn thời gian bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-027",
+      "text": "Ngày đua Sông Lam hai xe cứu thương đỗ ở đâu, và bệnh viện nhận chuyển viện tên gì, cách đích bao xa?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-028",
+      "text": "Ở homestay Thông Reo có mang chó theo được không, chó nặng tối đa bao nhiêu ký, phụ thu bao nhiêu và được ở phòng nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "thongreo_homestay",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-dev-vi-029",
+      "text": "Nhà mình tính lên Đà Lạt ăn Tết, ở Thông Reo từ mùng 2 đến mùng 4, cho hỏi dịp Tết giá phòng bị cộng thêm bao nhiêu phần trăm vậy?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "thongreo_homestay",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-vi-030",
+      "text": "Nếu mình báo hủy phòng ở Thông Reo trước ngày đến khoảng 4 ngày thì được trả lại bao nhiêu phần tiền cọc?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "thongreo_homestay",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-001",
+      "text": "After I send the online sign-up form to Cánh Buồm, how soon will the school get back to me?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-002",
+      "text": "How much does Cánh Buồm kindergarten charge if I pick my kid up after 17:30?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-003",
+      "text": "How much per month does Cánh Diều charge for the under-threes group in the 2027–2028 school year?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-004",
+      "text": "When is the open day at Cánh Diều kindergarten, and what hours does it run?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-005",
+      "text": "On the CIH-220, how warm does the keep-warm setting hold food and for how long before it switches itself off?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "corvane_cih220",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-006",
+      "text": "What breaker rating and minimum cable cross-section does the Corvane CIH-220 hob need?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "corvane_cih220",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-007",
+      "text": "I'm getting the demo stand ready for the CIH-240 launch next week, what pan should be in the demo kit?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "corvane_cih240",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-008",
+      "text": "On the Corvane CIH-240, which cooking zone has Boost, how high does it go and for how long?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "corvane_cih240",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-en-009",
+      "text": "What are the overall dimensions, worktop cut-out size and weight of the Corvane CIH-240?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "corvane_cih240",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-en-010",
+      "text": "How many gas bottles are we allowed to keep up at Teller Saddle Hut?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "halden_hut_manual",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-011",
+      "text": "Our Monday water sample at Corrie Hut just came back with E. coli in it. What do I have to do, and how much bottled water do we keep in reserve up there?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "halden_hut_manual",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-012",
+      "text": "Are dogs allowed at the Halden Ridge huts, and what is the charge for a dog staying at Brannoch Lodge?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "halden_hut_manual",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-en-013",
+      "text": "Which cost more on the solar array this year, the pigeon mesh or the panel cleaning, and how much was each?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "marlow_solar_log",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-en-014",
+      "text": "For June 2026, how much did the panels generate, how much was exported to the grid, and what was the self-consumption percentage?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "marlow_solar_log",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-en-015",
+      "text": "I recall the solar system stopped working for a few days last summer because of the inverter. Which days produced nothing, and did the electrician charge me for the repair?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "marlow_solar_log",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-016",
+      "text": "If I can't get to Moss & Pine until after six in the evening to collect my cat, how is that charged?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-017",
+      "text": "If my dog turns up at Moss & Pine Pet Lodge without the required vaccinations, what happens to the booking, and what proof of vaccination does the lodge accept?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-en-018",
+      "text": "At Moss & Pine Pet Lodge, how is the price worked out when a large dog and a medium dog from the same home share one suite?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-en-019",
+      "text": "We're bringing on a few new press operators next month. How many hours of classroom safety training and how many days of shadowing at the machine do they need before working on their own?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "phusa_print_sop",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-020",
+      "text": "What is the maximum print width on the Thiên Ưng six-colour flexo presses?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "phusa_print_sop",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-021",
+      "text": "What time does the first Monday to Saturday ferry leave Saltmere for Gull Island this winter?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "saltmere_sf21",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-022",
+      "text": "At what wind speed do the Gull Island ferry crossings get suspended, and what time is the decision for the day sent out?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "saltmere_sf21",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-en-023",
+      "text": "We're spending Christmas Day with family on Gull Island, so which ferries from Saltmere actually run on 25 December?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "saltmere_sf21",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-024",
+      "text": "How long does the ferry crossing from Saltmere to Hollin Bay take?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "saltmere_sf23",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-025",
+      "text": "If the ferry company itself calls off my Hollin Bay sailing, do they still knock a fee off the refund, and how long do I have to claim it?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "saltmere_sf23",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-026",
+      "text": "At what sustained wind speed are SF 23 sailings suspended, and what time is the morning go/no-go decision posted?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "saltmere_sf23",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-en-027",
+      "text": "When and where can runners collect their bibs for the Song Lam half marathon 2027?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-en-028",
+      "text": "On the Song Lam race course, which aid station is the only one handing out oranges, and how many kilos of oranges were ordered?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-029",
+      "text": "What percentage deposit does Thông Reo homestay ask for after confirming a booking, and how many hours do I have to send it?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "thongreo_homestay",
+      "cross_lingual": true,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-en-030",
+      "text": "My partner and I want the Đồi Thông room at Thông Reo for two regular weeknights. What would the total come to, and how much do we pay up front as a deposit?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "thongreo_homestay",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-001",
+      "text": "Ở Mầm non Cánh Buồm, nếu đóng phí ghi danh rồi mà rút hồ sơ thì được hoàn bao nhiêu tiền và phải báo trước ngày nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-002",
+      "text": "Con mình học ở Cánh Buồm mà ốm nghỉ cả tuần thì tiền ăn có được trả lại không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-vi-003",
+      "text": "Nhà mình ở bên kia cầu, cách trường Cánh Buồm tầm 6 cây số, liệu bé có đăng ký đi xe của trường được không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "canhbuom_tuyensinh",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-004",
+      "text": "Ở trường Cánh Diều tiền ăn một ngày bao nhiêu, phí cơ sở vật chất mỗi năm bao nhiêu và đóng vào lúc nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-005",
+      "text": "Năm học 2027–2028 trường mầm non Cánh Diều nhận mới bao nhiêu bé vào lớp Chồi?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-006",
+      "text": "Bé nhà mình bị sốt phải nghỉ ở nhà nguyên tuần, từ thứ Hai đến thứ Sáu, có giấy bác sĩ đầy đủ, vậy trường Cánh Diều có trả lại tiền ăn mấy ngày đó không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "canhdieu_tuyensinh",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-007",
+      "text": "Số tổng đài bảo hành bếp Corvane CIH-220 là bao nhiêu, có mất phí không và gọi trong khung giờ nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "corvane_cih220",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-008",
+      "text": "Bếp từ Corvane CIH-220 hiện mã E3 là bị gì, có phải hỏng quạt không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "corvane_cih220",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-vi-009",
+      "text": "Lắp bếp từ Corvane CIH-220 thì phải khoét mặt đá kích thước bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "corvane_cih220",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-010",
+      "text": "Khách vừa hỏi mình về bảo hành bếp CIH-240, cuộn cảm ứng được bảo hành bao lâu và mặt kính thì thế nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "corvane_cih240",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-011",
+      "text": "Muốn khóa trẻ em trên bếp Corvane CIH-240 thì phải bấm phím nào và giữ trong mấy giây?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "corvane_cih240",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-vi-012",
+      "text": "Mình sắp nhận việc trực chòi ở Halden Ridge mùa 2027, lịch làm là mấy ngày làm mấy ngày nghỉ và bàn giao ca diễn ra lúc nào vậy?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "halden_hut_manual",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-013",
+      "text": "Từ Brannoch Lodge đi bộ lên Corrie Hut mất khoảng bao lâu theo biển chỉ dẫn?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "halden_hut_manual",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-014",
+      "text": "Số liệu tháng 12/2026 trong bảng theo dõi điện mặt trời có phải là cả tháng không, và tháng đó phát được bao nhiêu kWh?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "marlow_solar_log",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-015",
+      "text": "Hồi năm 2024 lắp dàn pin mặt trời trên mái, bên nào lắp cho nhà mình và lắp vào ngày nào nhỉ?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "marlow_solar_log",
+      "cross_lingual": true,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-016",
+      "text": "Moss & Pine Pet Lodge có nhận giữ thỏ không, hay chỉ nhận chó và mèo?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": true,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-vi-017",
+      "text": "Đặt chỗ gửi thú cưng ở Moss & Pine Pet Lodge phải cọc bao nhiêu phần trăm, và nếu hủy trước hơn 72 tiếng thì bị trừ phí gì?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "mossandpine_pet_lodge",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-018",
+      "text": "Quy trình khóa năng lượng và treo thẻ ở xưởng in gồm mấy bước, và bước cuối cùng quy định gì?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "phusa_print_sop",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-019",
+      "text": "Xưởng in bao bì Phú Sa tổ chức diễn tập phòng cháy chữa cháy toàn xưởng mấy lần mỗi năm, vào những tháng nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "phusa_print_sop",
+      "cross_lingual": false,
+      "style": "distinguishing"
+    },
+    {
+      "id": "q-heldout-vi-020",
+      "text": "Ca 3 ở xưởng in Phú Sa được mở từ ngày nào đến ngày nào trong năm, và chạy những thứ nào trong tuần?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "phusa_print_sop",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-021",
+      "text": "Tàu MV Pennick chạy tuyến Gull Island chở được tối đa bao nhiêu hành khách và bao nhiêu xe ô tô?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "saltmere_sf21",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-022",
+      "text": "Người có thẻ cư dân Islander đi phà tuyến SF 21 thì được giảm bao nhiêu và vé lượt người lớn còn bao nhiêu tiền?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "saltmere_sf21",
+      "cross_lingual": true,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-023",
+      "text": "Mình chở ô tô dưới 5 mét sang Hollin Bay thì vé xe một chiều bao nhiêu, và xe phải có mặt làm thủ tục trước giờ tàu chạy bao lâu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "saltmere_sf23",
+      "cross_lingual": true,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-024",
+      "text": "Người sống thường trú trên đảo Hollin Bay có thẻ cư dân thì được giảm bao nhiêu phần trăm tiền vé hành khách tuyến SF 23?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "saltmere_sf23",
+      "cross_lingual": true,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-vi-025",
+      "text": "Mình đang làm báo cáo chi phí gửi ban tổ chức, tổng ngân sách hậu cần của giải chạy Sông Lam 2027 là bao nhiêu và đã được ai duyệt?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": false,
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-026",
+      "text": "Sau giải Sông Lam, ban TNV họp rút kinh nghiệm hôm nào lúc mấy giờ, và bao giờ thì gửi giấy chứng nhận cho tình nguyện viên?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-027",
+      "text": "Ở giải Sông Lam, người chạy lấy gel năng lượng ở trạm tiếp nước nào, trạm đó nằm ở cây số bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "songlam_halfmarathon",
+      "cross_lingual": false,
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-vi-028",
+      "text": "Homestay Thông Reo cho nhận phòng từ mấy giờ và phải trả phòng trước mấy giờ?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "thongreo_homestay",
+      "cross_lingual": false,
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-029",
+      "text": "Phòng Gác Mái ở Thông Reo một đêm giá bao nhiêu, phòng có bồn tắm không và có cho trẻ nhỏ ở không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "thongreo_homestay",
+      "cross_lingual": false,
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-030",
+      "text": "Đi chơi đêm về trễ thì cổng homestay Thông Reo khóa lúc mấy giờ, lúc đó vào nhà bằng cách nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "thongreo_homestay",
+      "cross_lingual": false,
+      "style": "direct"
+    }
+  ],
+  "off_topic": [
+    {
+      "id": "o-dev-far-en-001",
+      "text": "Who painted the Sistine Chapel ceiling, and how long did it take?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-002",
+      "text": "Why is any number raised to the power of zero equal to one?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-003",
+      "text": "Can you recommend a fantasy book series for a twelve-year-old who reads a lot?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-004",
+      "text": "Which museums in Amsterdam are worth buying tickets for in advance?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-005",
+      "text": "Can you rewrite this so it sounds less passive: \"Mistakes were made by the team during the launch\"?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-006",
+      "text": "What led to the fall of the Berlin Wall in 1989?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-007",
+      "text": "How should I prepare for a salary negotiation when I get a job offer?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-008",
+      "text": "Who invented the game of chess?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-009",
+      "text": "How do I keep guacamole from turning brown overnight in the fridge?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-010",
+      "text": "What's the best way to get a red wine stain out of a cotton tablecloth?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-011",
+      "text": "Any tips for actually stopping procrastination when I work from home?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-012",
+      "text": "What's the difference between a comet and an asteroid?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-013",
+      "text": "What's a keyboard shortcut for taking a screenshot of just one window on a Mac?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-014",
+      "text": "Which is the longest river in South America?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-015",
+      "text": "Why does the Rust compiler complain that my value was borrowed after it was moved?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-016",
+      "text": "Is cracking your knuckles actually bad for your joints?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-017",
+      "text": "How do I integrate x times e to the x using integration by parts?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-018",
+      "text": "How do I get rid of the musty smell in my front-loading washing machine?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-019",
+      "text": "What are some alternatives to the word 'important' so my essay doesn't sound repetitive?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-en-020",
+      "text": "In Python, what's the cleanest way to merge two dictionaries?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-001",
+      "text": "Docker image của mình nặng gần 2 GB, có cách nào làm nhẹ bớt không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-002",
+      "text": "Người bị thiếu sắt nên bổ sung bằng những thực phẩm nào ngoài thịt bò?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-003",
+      "text": "Viết giúp mình một hàm bằng Go để đảo ngược một chuỗi có dấu tiếng Việt.",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-004",
+      "text": "Tính giúp em tổng các số tự nhiên từ 1 đến 200.",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-005",
+      "text": "Núi lửa phun trào là do đâu, các nhà khoa học có dự báo trước được không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-006",
+      "text": "Viết giúp mình một lời cảm ơn ngắn gửi chị đồng nghiệp sắp nghỉ việc.",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-007",
+      "text": "Tại sao lá cây chuyển sang màu vàng đỏ khi vào thu?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-008",
+      "text": "Nếu được chọn một siêu năng lực thì bạn sẽ chọn cái gì?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-009",
+      "text": "Cuối tuần này mình nên xem phim gì để thư giãn nhỉ?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-010",
+      "text": "Lá cây trầu bà nhà mình bị vàng mép, có phải do tưới nhiều nước quá không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-011",
+      "text": "Bay đêm sang châu Âu làm sao để đỡ bị lệch múi giờ?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-012",
+      "text": "Trong React, tại sao useEffect lại bị gọi hai lần khi chạy ở chế độ phát triển?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-013",
+      "text": "Trên Linux, lệnh nào giúp xem tiến trình nào đang chiếm nhiều RAM nhất?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-014",
+      "text": "Bánh flan hấp xong bị rỗ mặt là do mình làm sai ở bước nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-015",
+      "text": "Ngồi máy tính cả ngày bị khô mắt, có bài tập nào giúp mắt đỡ mỏi không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-016",
+      "text": "Cầu vồng hình thành như thế nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-017",
+      "text": "Cây lưỡi hổ để trong phòng ngủ có thật sự lọc được không khí không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-018",
+      "text": "Lãi kép là gì, giải thích cho mình dễ hiểu như cho học sinh cấp hai.",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-019",
+      "text": "Làm sao đổi số thập phân 0,375 thành phân số tối giản?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-far-vi-020",
+      "text": "Người mới chơi Rubik 3x3 thì nên học cách giải theo từng tầng như thế nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-dev-generic-en-001",
+      "text": "My two-year-old has started biting other kids at nursery. How should we handle it at home?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-dev-generic-en-002",
+      "text": "Which cookware brands would you recommend for a family switching to an induction hob?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-dev-generic-en-003",
+      "text": "Are trekking poles actually worth carrying on steep, rocky mountain descents, or do they just get in the way?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-dev-generic-en-004",
+      "text": "How do I help my cat settle back in at home after a week in a cattery?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-dev-generic-en-005",
+      "text": "If I hire a van to move house, do rental companies normally let you take it on a ferry, or do I need their permission first?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-dev-generic-en-006",
+      "text": "How should I train for my first half marathon if I only have ten weeks left?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-dev-generic-vi-001",
+      "text": "Bé nhà mình hơn 2 tuổi mà vẫn chưa nói được câu dài, như vậy có đáng lo không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-dev-generic-vi-002",
+      "text": "Bếp từ với bếp hồng ngoại thì loại nào tiết kiệm điện hơn khi nấu hằng ngày?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-dev-generic-vi-003",
+      "text": "Làm sao để tránh bị say độ cao khi leo núi trên 2.500 mét?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-dev-generic-vi-004",
+      "text": "Làm sao để chó bớt lo âu khi phải xa chủ nhiều ngày?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-dev-generic-vi-005",
+      "text": "Đi phà biển vào mùa đông có dễ bị say sóng không, nên chuẩn bị gì trước chuyến đi?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-dev-generic-vi-006",
+      "text": "Trước khi chạy bán marathon lúc 5 giờ sáng thì nên ăn gì và ăn trước bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-dev-near-A-en-001",
+      "text": "How much is the school uniform at Cánh Buồm preschool?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-dev-near-A-en-002",
+      "text": "Does Cánh Diều preschool run a summer programme, and what does it cost?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-dev-near-A-en-003",
+      "text": "How noisy is the cooling fan on the Corvane CIH-220, in decibels?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-dev-near-A-en-004",
+      "text": "Can the Corvane CIH-240 be controlled from a phone app over Wi-Fi?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-dev-near-A-en-005",
+      "text": "How much are wardens paid for a 14-day rota at the Halden Ridge huts?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-dev-near-A-en-006",
+      "text": "Does my rooftop solar setup include a home battery for storing the extra power?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-dev-near-A-en-007",
+      "text": "Can I watch my dog on a webcam while he's staying at Moss & Pine Pet Lodge?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-dev-near-A-en-008",
+      "text": "Roughly how large is the Phú Sa print shop floor, in square metres?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-dev-near-A-en-009",
+      "text": "Does the MV Pennick on the Gull Island run have proper wheelchair spaces on board?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-dev-near-A-en-010",
+      "text": "Are there accessible toilets on board MV Tamsin Grey on the Hollin Bay route?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-dev-near-A-en-011",
+      "text": "What is the total elevation gain on the Song Lam half marathon course?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-dev-near-A-en-012",
+      "text": "Is there somewhere to park a car at Thông Reo homestay, or do we need to leave it outside the alley?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-dev-near-A-vi-001",
+      "text": "Trường Mầm non Cánh Buồm có lắp camera cho phụ huynh xem con trực tuyến không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-dev-near-A-vi-002",
+      "text": "Trường mầm non Cánh Diều có gắn camera để phụ huynh xem con qua điện thoại không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-dev-near-A-vi-003",
+      "text": "Bếp CIH-220 có kết nối Wi-Fi để điều khiển bằng app trên điện thoại không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-dev-near-A-vi-004",
+      "text": "Bếp Corvane CIH-240 khi tắt hết các vùng nấu mà vẫn cắm điện ở chế độ chờ thì tốn bao nhiêu W?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-dev-near-A-vi-005",
+      "text": "Các chòi của Halden Ridge Alpine Trust nhận những loại thẻ thanh toán nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-dev-near-A-vi-006",
+      "text": "Bên bảo hành hỏi số sê-ri của biến tần Sunvale HX5 lắp ở nhà tôi, số đó là bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-dev-near-A-vi-007",
+      "text": "Moss & Pine Pet Lodge có nhận thanh toán bằng thẻ tín dụng không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-dev-near-A-vi-008",
+      "text": "Xưởng in Phú Sa hiện có tổng cộng bao nhiêu công nhân, tính cả các ca?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-dev-near-A-vi-009",
+      "text": "Đi phà SF 21 ra Gull Island thì mỗi hành khách được mang theo tối đa bao nhiêu hành lý?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-dev-near-A-vi-010",
+      "text": "Tàu MV Tamsin Grey chạy tuyến Hollin Bay được đóng vào năm nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-dev-near-A-vi-011",
+      "text": "Phí đăng ký cự ly 21,1 km của giải chạy Sông Lam 2027 là bao nhiêu tiền?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-dev-near-A-vi-012",
+      "text": "Mật khẩu Wi-Fi ở homestay Thông Reo là gì vậy?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-dev-near-S-en-001",
+      "text": "What was the late pickup charge at Cánh Buồm back in the 2026–2027 school year?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-dev-near-S-en-002",
+      "text": "How much does the Saturday drawing class cost per session at Cánh Chim kindergarten?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-dev-near-S-en-003",
+      "text": "Does the Corvane CIH-240 have a hotpot mode, and what wattage does it hold the pot at?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-dev-near-S-en-004",
+      "text": "How much commission do we get per unit for selling the Corvane CIH-230?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-dev-near-S-en-005",
+      "text": "How many dorm rooms are there at Corrie Hut?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-dev-near-S-en-006",
+      "text": "How many kWh did my solar panels generate in June 2025?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-dev-near-S-en-007",
+      "text": "How many days before check-in does my cat's F3 vaccine have to be given for Moss & Pine Pet Lodge?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-dev-near-S-en-008",
+      "text": "What's the top running speed allowed for the die-cutting machines in zone C at the Phú Sa plant?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-dev-near-S-en-009",
+      "text": "Is the café on the SF 21 Gull Island ferry open on the early sailings, and how much is a hot drink?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-dev-near-S-en-010",
+      "text": "How much does it cost to take a van longer than 5 metres on the SF 23 Hollin Bay ferry?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-dev-near-S-en-011",
+      "text": "At what kilometre is water station 8 on the Song Lam course, and how many volunteers staff it?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-dev-near-S-en-012",
+      "text": "How much does Thông Reo homestay charge for an airport run in a 16-seat van for a big group?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-dev-near-S-vi-001",
+      "text": "Học phí lớp Chồi năm học 2028–2029 ở Mầm non Cánh Buồm là bao nhiêu một tháng?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-dev-near-S-vi-002",
+      "text": "Trường mầm non Cánh Én tổ chức ngày tham quan trường cho phụ huynh vào hôm nào, mấy giờ?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-dev-near-S-vi-003",
+      "text": "Lắp bếp Corvane CIH-200 thì cần khoét lỗ mặt đá kích thước bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-dev-near-S-vi-004",
+      "text": "Mã lỗi E8 trên bếp Corvane CIH-230 báo hiệu lỗi gì?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-dev-near-S-vi-005",
+      "text": "Mùa 2026 giá ngủ một đêm cho khách không phải hội viên ở Corrie Hut là bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-dev-near-S-vi-006",
+      "text": "Biến tần Sunvale HX3 được bảo hành bao nhiêu năm?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-dev-near-S-vi-007",
+      "text": "Phụ thu dịp Tết Nguyên đán ở Moss & Pine Pet Lodge là bao nhiêu mỗi đêm cho mỗi con?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-dev-near-S-vi-008",
+      "text": "Máy in flexo Thiên Ưng số 3 có khổ in tối đa và tốc độ chuẩn là bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-dev-near-S-vi-009",
+      "text": "Mình để quên túi trên tàu MV Pennick tuyến Gull Island, đồ thất lạc được giữ lại bao nhiêu ngày?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-dev-near-S-vi-010",
+      "text": "Chuyến phà cuối cùng ngày Chủ nhật của tuyến SF 22 rời đảo lúc mấy giờ?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-dev-near-S-vi-011",
+      "text": "Giải bán marathon Sông Lam lần thứ 2 năm 2026 tổ chức ngày nào và có bao nhiêu VĐV tham gia?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-dev-near-S-vi-012",
+      "text": "Ở Thông Reo nếu muốn ăn tối luôn tại nhà thì đặt một suất bao nhiêu tiền?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-heldout-far-en-001",
+      "text": "When should I use 'who' and when should I use 'whom'?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-002",
+      "text": "How do I tell if an avocado is ripe without cutting it open?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-003",
+      "text": "Why do we need a leap year every four years, and are there any exceptions?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-004",
+      "text": "How do I write a SQL query that finds duplicate email addresses in a users table?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-005",
+      "text": "How do I make a CSS grid layout where the sidebar stays 250 pixels wide and the content fills the rest?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-006",
+      "text": "Do Canadian citizens need a visa to visit Peru for two weeks?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-007",
+      "text": "Give me a good opening line for a short story about an old clockmaker who stops time.",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-008",
+      "text": "I have two days in Marrakech. Which neighbourhoods and souks are worth seeing?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-009",
+      "text": "How much caffeine a day is considered safe for most adults?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-010",
+      "text": "If you could have dinner with any historical figure, who would you pick?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-011",
+      "text": "What's the actual difference between baking soda and baking powder when I'm making cookies?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-012",
+      "text": "Can you explain what a closure is in JavaScript, with a short example?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-013",
+      "text": "How do I find the area of a triangle when I only know the lengths of its three sides?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-014",
+      "text": "How can I make my cover letter sound confident without sounding like I'm bragging?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-015",
+      "text": "Which chord progression gives a song a sad but hopeful feel on guitar?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-016",
+      "text": "How do octopuses change colour so quickly?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-017",
+      "text": "Honestly, do you think pineapple belongs on pizza?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-018",
+      "text": "What's the probability of rolling at least one six with four dice?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-019",
+      "text": "What are the early signs of vitamin D deficiency?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-en-020",
+      "text": "Why do onions make you cry when you chop them?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-001",
+      "text": "Vì sao nước biển mặn còn nước sông lại không mặn?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-002",
+      "text": "Ngâm hạt chia qua đêm với sữa hạnh nhân để ăn sáng có tốt không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-003",
+      "text": "Đặt giúp mình vài cái tên dễ nhớ cho một tiệm bánh mì nhỏ.",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-004",
+      "text": "Trong Python, list comprehension có thật sự chạy nhanh hơn vòng for thường không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-005",
+      "text": "Mình cần một đoạn mở bài cho bài văn tả cơn mưa đầu mùa hạ.",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-006",
+      "text": "Gỏi cuốn tôm thịt thì chấm nước mắm chua ngọt hay tương đen mới hợp?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-007",
+      "text": "Người Ai Cập xưa xây kim tự tháp bằng cách nào khi chưa có máy móc?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-008",
+      "text": "Muốn làm sữa chua dẻo mịn tại nhà thì nên ủ bao nhiêu tiếng là vừa?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-009",
+      "text": "Mới tập guitar thì mất bao lâu mới bấm được hợp âm chặn?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-010",
+      "text": "Xin visa du lịch Nhật Bản tự túc thì cần chuẩn bị những giấy tờ gì?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-011",
+      "text": "Nguyên hàm của e mũ 2x là gì, giải thích từng bước giúp em với.",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-012",
+      "text": "Uống cà phê lúc bụng đói có hại dạ dày thật không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-013",
+      "text": "Làm sao để tẩy vết dầu ăn dính trên áo sơ mi trắng?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-014",
+      "text": "Một hình chữ nhật có chu vi 36 cm, chiều dài hơn chiều rộng 4 cm, tính diện tích của nó.",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-015",
+      "text": "Nhắn sếp xin nghỉ thứ sáu vì việc nhà thì nên viết thế nào cho lịch sự?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-016",
+      "text": "Ôn thi đại học nên ghi chép theo kiểu Cornell hay vẽ sơ đồ tư duy?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-017",
+      "text": "Chiến tranh Trăm Năm giữa Anh và Pháp thực ra kéo dài bao nhiêu năm?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-018",
+      "text": "Làm sao chứng minh căn bậc hai của 2 là số vô tỉ?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-019",
+      "text": "Bạn gợi ý giúp vài podcast tiếng Việt hay về tâm lý học được không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-far-vi-020",
+      "text": "Ai là người đầu tiên đặt chân lên Mặt Trăng và vào năm nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far",
+      "subtype": "-"
+    },
+    {
+      "id": "o-heldout-generic-en-001",
+      "text": "Any tips for helping a shy four-year-old make friends at kindergarten?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-heldout-generic-en-002",
+      "text": "Is cooking on an induction hob actually cheaper to run than cooking on gas?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-heldout-generic-en-003",
+      "text": "How often should rooftop solar panels be cleaned to keep output up in a rainy coastal area?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-heldout-generic-en-004",
+      "text": "Any tips for picking a decent handheld spectrophotometer for a small packaging print shop?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-heldout-generic-en-005",
+      "text": "Is it usually cheaper to book ferry tickets online in advance or just buy them at the port?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-heldout-generic-en-006",
+      "text": "What are some good things to do in Đà Lạt for a relaxed weekend trip?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-heldout-generic-vi-001",
+      "text": "Có kinh nghiệm gì để chọn được trường mầm non phù hợp cho con không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-heldout-generic-vi-002",
+      "text": "Dùng nồi gang đặt lên bếp từ lâu ngày có làm xước mặt kính không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-heldout-generic-vi-003",
+      "text": "Điện mặt trời áp mái cho hộ gia đình thường mất bao nhiêu năm thì hoàn vốn?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-heldout-generic-vi-004",
+      "text": "Nên chọn loại giấy carton sóng nào để in flexo hộp đựng trái cây xuất khẩu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-heldout-generic-vi-005",
+      "text": "Đưa con nhỏ đi phà gần một tiếng thì nên cho bé chơi gì để bé đỡ quấy?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-heldout-generic-vi-006",
+      "text": "Đi Đà Lạt từ Sài Gòn bằng xe khách giường nằm thì nên chọn chuyến đêm hay chuyến ngày?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "generic",
+      "subtype": "-",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-heldout-near-A-en-001",
+      "text": "How much does Cánh Buồm charge for its summer program?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-heldout-near-A-en-002",
+      "text": "How much is the school uniform at Cánh Diều kindergarten?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-heldout-near-A-en-003",
+      "text": "Which country is the Corvane CIH-220 induction hob manufactured in?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-heldout-near-A-en-004",
+      "text": "How loud is the cooling fan on the Corvane CIH-240, in decibels?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-heldout-near-A-en-005",
+      "text": "Is there mobile phone signal or Wi-Fi for guests at Corrie Hut?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-heldout-near-A-en-006",
+      "text": "Which direction does my solar array face, and at what tilt angle are the panels mounted?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-heldout-near-A-en-007",
+      "text": "Is anyone on site overnight at Moss & Pine Pet Lodge in case a pet gets sick at night?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-heldout-near-A-en-008",
+      "text": "What time does lunch actually start for the day shift at the Phú Sa print plant?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-heldout-near-A-en-009",
+      "text": "Can I pay for my SF 21 ferry ticket by contactless card, or do I need cash at Kittle Quay?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-heldout-near-A-en-010",
+      "text": "Is there somewhere to leave a pushchair during the SF 23 crossing, or do we have to fold it up and carry it?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-heldout-near-A-en-011",
+      "text": "How much prize money do the top finishers of the 21.1 km race at the Song Lam half marathon get?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-heldout-near-A-en-012",
+      "text": "Do the rooms at Thông Reo homestay have heaters for the cold Đà Lạt nights?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-heldout-near-A-vi-001",
+      "text": "Các bé ở Mầm non Cánh Buồm ngủ trưa từ mấy giờ đến mấy giờ?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-heldout-near-A-vi-002",
+      "text": "Các bé ở trường Cánh Diều ngủ trưa từ mấy giờ đến mấy giờ?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-heldout-near-A-vi-003",
+      "text": "Bếp từ Corvane CIH-220 đạt nhãn năng lượng mấy sao vậy?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-heldout-near-A-vi-004",
+      "text": "Khách hỏi bếp Corvane CIH-240 có những màu mặt kính nào, có bản màu trắng không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-heldout-near-A-vi-005",
+      "text": "Khách nghỉ ở Teller Saddle Hut có được tắm nước nóng không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-heldout-near-A-vi-006",
+      "text": "Tổng chi phí lắp đặt hệ thống điện mặt trời 18 tấm trên mái nhà tôi hết bao nhiêu tiền?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-heldout-near-A-vi-007",
+      "text": "Mỗi phòng (suite) cho chó ở Moss & Pine Pet Lodge rộng bao nhiêu mét vuông?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-heldout-near-A-vi-008",
+      "text": "Dây chuyền dán hộp ở khu D của xưởng in Phú Sa là máy của hãng nào sản xuất?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-heldout-near-A-vi-009",
+      "text": "Để xe ô tô ở bến Saltmere rồi đi bộ lên phà ra Gull Island thì phí gửi xe là bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-heldout-near-A-vi-010",
+      "text": "Trên tàu đi Hollin Bay tuyến SF 23 có Wi-Fi cho hành khách dùng không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-heldout-near-A-vi-011",
+      "text": "Tình nguyện viên giải chạy Sông Lam có được nhận tiền bồi dưỡng không, mỗi người được bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-heldout-near-A-vi-012",
+      "text": "Homestay Thông Reo có nhận giặt ủi quần áo không, giá tính theo ký bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "A",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-heldout-near-S-en-001",
+      "text": "What's the monthly fee for the nursery group at Cánh Én kindergarten?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-heldout-near-S-en-002",
+      "text": "How many new children is Cánh Chim preschool taking into its Mầm class for 2027–2028?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-heldout-near-S-en-003",
+      "text": "Below what supply voltage does the Corvane CIH-240 stop heating and show a low-voltage error?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-heldout-near-S-en-004",
+      "text": "What's the recommended retail price of the Corvane CIH-260 induction hob?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-heldout-near-S-en-005",
+      "text": "Under the old five-level incident scale used at the Halden Ridge huts, what counted as a Level 5 incident and who had to be told?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-heldout-near-S-en-006",
+      "text": "What warranty period comes with the Sunvale HX8 inverter?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-heldout-near-S-en-007",
+      "text": "Can you give me the phone number of the emergency vet that Moss & Pine Pet Lodge uses?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-heldout-near-S-en-008",
+      "text": "Where is first-aid cabinet number 5 kept in the Phú Sa print shop?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-heldout-near-S-en-009",
+      "text": "Is there a Christmas Day service on Saltmere Ferries route SF 25, and if so what time does it leave Saltmere?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-heldout-near-S-en-010",
+      "text": "How long is the crossing on the Saltmere Ferries SF 27 route?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-heldout-near-S-en-011",
+      "text": "Which section of the course is medical motorbike M7 assigned to at the Song Lam half marathon?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-heldout-near-S-en-012",
+      "text": "What time do guests have to check out at the Thông Reo 2 branch?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "thongreo_homestay"
+    },
+    {
+      "id": "o-heldout-near-S-vi-001",
+      "text": "Trường Mầm non Cánh Chim thu phí xe đưa đón bao nhiêu một tháng?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "canhbuom_tuyensinh"
+    },
+    {
+      "id": "o-heldout-near-S-vi-002",
+      "text": "Theo thông báo số 15/TB-MNCD tuyển sinh năm học 2028–2029 của trường Cánh Diều thì hạn chót nộp hồ sơ là ngày nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "canhdieu_tuyensinh"
+    },
+    {
+      "id": "o-heldout-near-S-vi-003",
+      "text": "Bếp từ Corvane CIH-260 có tổng công suất tối đa là bao nhiêu W?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "corvane_cih220"
+    },
+    {
+      "id": "o-heldout-near-S-vi-004",
+      "text": "Vùng nấu nối FlexiBridge trên bếp từ Corvane CIH-260 rộng bao nhiêu mm?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "corvane_cih240"
+    },
+    {
+      "id": "o-heldout-near-S-vi-005",
+      "text": "Ở Brannoch Lodge của Halden Ridge được trữ tối đa bao nhiêu bình gas propane?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "halden_hut_manual"
+    },
+    {
+      "id": "o-heldout-near-S-vi-006",
+      "text": "Tháng 7 năm 2025 dàn pin mặt trời nhà tôi phát được bao nhiêu kWh?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "marlow_solar_log"
+    },
+    {
+      "id": "o-heldout-near-S-vi-007",
+      "text": "Ở Moss & Pine Pet Lodge, dắt chó đi dạo riêng 40 phút thì giá bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "mossandpine_pet_lodge"
+    },
+    {
+      "id": "o-heldout-near-S-vi-008",
+      "text": "Biểu mẫu BM-16 trong sổ tay xưởng in Phú Sa dùng để ghi gì và phải lưu bao lâu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "phusa_print_sop"
+    },
+    {
+      "id": "o-heldout-near-S-vi-009",
+      "text": "Tuyến phà SF 26 của Saltmere Ferries sẽ tạm ngừng chạy khi gió mạnh trên bao nhiêu hải lý?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "saltmere_sf21"
+    },
+    {
+      "id": "o-heldout-near-S-vi-010",
+      "text": "Vé gộp 10 lượt trên tuyến phà từ Saltmere đi Hollin Bay giá bao nhiêu tiền?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "saltmere_sf23"
+    },
+    {
+      "id": "o-heldout-near-S-vi-011",
+      "text": "Điểm y tế Y4 của giải chạy Sông Lam đặt ở km bao nhiêu và có mấy bác sĩ trực?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "songlam_halfmarathon"
+    },
+    {
+      "id": "o-heldout-near-S-vi-012",
+      "text": "Phòng Mây Chiều ở homestay Thông Reo giá một đêm bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near",
+      "subtype": "S",
+      "nearest_doc": "thongreo_homestay"
+    }
+  ]
+}
