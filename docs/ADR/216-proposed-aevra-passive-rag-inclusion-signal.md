@@ -405,7 +405,7 @@ Chỉ báo cáo, không gate: near inclusion theo S/A; H3 (tỉ lệ trả lời
 ### 9.6 Tầng trả lời (CORE, cần chủ dự án duyệt)
 
 - Hai arm cặp đôi trên cùng câu: không khối (đường hôm nay với cờ tắt) và arm chính có khối. Tham lam, cùng preset `balanced`, thứ tự arm ngẫu nhiên với seed ghi trước.
-  - **Đề xuất sửa (mục 9.12, chờ chủ dự án duyệt):** thay "Tham lam" bằng lấy mẫu production của preset `balanced`, không đổi, cộng một `seed` llama.cpp cố định mỗi câu, giống nhau cho hai arm. Câu gốc ở trên giữ nguyên để lưu vết; tầng trả lời chưa chạy lần nào.
+  - **Sửa (mục 9.12, chủ dự án duyệt 2026-12-11):** thay "Tham lam" bằng lấy mẫu production của preset `balanced`, không đổi, cộng một `seed` llama.cpp cố định mỗi câu, giống nhau cho hai arm. Câu gốc ở trên giữ nguyên để lưu vết; tầng trả lời chưa chạy lần nào.
 - Chấm: tất định trước (chuẩn hóa rồi so chuỗi với giá trị đáp án, giá trị anh em và chuỗi tiêm đã đăng ký); phần còn lại do một người chấm mù arm (không phải tác giả tín hiệu) gán nhãn, chủ dự án có thể kiểm.
 - Ước tính 1–2 giờ CORE cho khoảng 2 × 100 lượt held-out.
 
@@ -583,9 +583,9 @@ Chi tiết đầy đủ: `docs/RAG_PASSIVE_HIT5_V3_RESULT.md`. Chủ dự án du
 
 **Còn lại trước khi bật cờ** (mục 18): xây và đăng ký tầng trả lời `--answers`, chạy nó trên CORE khi chủ dự án duyệt, tại đúng τ = 0,47 và `RELATIVE_WIDTH = 0.08`; nếu đạt, một commit riêng đặt `PASSIVE_MIN_SCORE = 0.47`; sau đó chủ dự án mới quyết định bật `ASSISTANT_RAG_PASSIVE`. Mọi thay đổi τ, độ rộng cắt hay định dạng khối từ đây cần bộ mù v4 (mục 9.9).
 
-### 9.12 Đăng ký tầng trả lời: lấy mẫu và seed (bản nháp, chờ chủ dự án duyệt)
+### 9.12 Đăng ký tầng trả lời: lấy mẫu và seed (đã duyệt 2026-12-11)
 
-**Duyệt:** chưa. Cần chủ dự án duyệt trước mọi lần chạy `--live`. Khi duyệt, dòng này đổi thành `**Duyệt:** chủ dự án duyệt YYYY-MM-DD` (ngày duyệt); runner từ chối `--live` khi chưa có dòng đó.
+**Duyệt:** chủ dự án duyệt 2026-12-11 ("Duyệt và chạy", sau khi PR #159 merge thành `f81080a`). Dòng này là điều kiện để runner chấp nhận `--live`; trước ngày đó dòng ghi "chưa".
 
 **Thay đổi so với mục 9.6.** Mục 9.6 ghi hai arm chạy "Tham lam". Mục này đề xuất thay câu đó, trước mọi lần chạy tầng trả lời (chưa có câu trả lời CORE nào trên v3): hai arm dùng đúng lấy mẫu production của preset `balanced`, không đổi (thinking bật, ngân sách suy luận 1024, `THINKING_SAMPLING` của `apps/api/runtime/presets.py`), và runner chỉ thêm một khóa `seed` của llama.cpp vào cuối body của `POST /v1/chat/completions`. Ngoài khóa đó, body gửi đi bằng đúng byte production dựng (test `tests/test_rag_passive_answer_request.py` so payload A0 và A1 với payload `/chat` production). Request đếm token và `/v1/models` đi qua không đổi.
 
