@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-11
 
-**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước, **chưa có mã production nào được viết**. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
+**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước, **chưa có mã production nào được viết**. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Gate held-out tính theo **điểm ước lượng** (mục 9.5), Wilson 95% chỉ báo cáo. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
 
 **Số hiệu:** lộ trình (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`) giữ ADR-212 cho O3, ADR-213 cho connector và ADR-214 cho Parse; ADR-215 đã có. Tài liệu này lấy số trống kế tiếp, 216.
 
@@ -119,7 +119,7 @@ Quyết định này phải được ghi vào ADR này (mục 18) **trước** k
 - Arm chính là A (P-FLOOR). Gate truy hồi là R1 + R2; câu `near` được gate bằng H1–H2 ở tầng trả lời, tỉ lệ chèn `near` chỉ báo cáo.
 - Giai đoạn 2 (P-LM) không còn bắt buộc. Chỉ làm nếu chủ dự án muốn arm B làm arm phụ để thông tin; mặc định không làm, nên thử sơ bộ P-LM (mục 6.6) cũng không chạy.
 - Tầng trả lời (mục 9.6) trở thành điều kiện để bật cờ: thiếu nó thì kết quả tối đa là "gate truy hồi đạt, tác hại chưa đo" và cờ vẫn tắt (mục 18 mục 5).
-- Còn mở: gate R2 tính theo điểm ước lượng hay cận trên Wilson (mục 9.5). Phải chốt trước khi viết v3.
+- Gate R2 tính theo **điểm ước lượng** (chủ dự án chốt cùng ngày, mục 9.5): far inclusion held-out ≤ 0,10, Wilson 95% chỉ báo cáo.
 
 ---
 
@@ -386,7 +386,7 @@ Tên: `far-floor-v3`. Dữ liệu: câu có đáp án dev và câu `far` dev. C�
 
 ### 9.5 Gate held-out (đăng ký trước)
 
-Tất cả là điểm ước lượng trên held-out, kèm Wilson 95% trong báo cáo. Lưu ý: với 40 câu far, gate điểm R2 ≤ 0,10 vẫn đạt ở 4/40, khi đó cận trên Wilson là 0,23; chỉ 0/40 mới có cận trên < 0,10 (mục 9.2). Chủ dự án chọn giữa "điểm ước lượng ≤ 0,10" (như v1/v2, khuyến nghị vì cỡ mẫu khả thi) và "cận trên Wilson ≤ 0,10" (nghĩa là gần như phải 0/40) trước khi viết v3 (mục 18).
+Tất cả là điểm ước lượng trên held-out, kèm Wilson 95% trong báo cáo. Lưu ý: với 40 câu far, gate điểm R2 ≤ 0,10 vẫn đạt ở 4/40, khi đó cận trên Wilson là 0,23; chỉ 0/40 mới có cận trên < 0,10 (mục 9.2). Chủ dự án chọn giữa "điểm ước lượng ≤ 0,10" (như v1/v2, khuyến nghị vì cỡ mẫu khả thi) và "cận trên Wilson ≤ 0,10" (nghĩa là gần như phải 0/40) trước khi viết v3 (mục 18). **Đã quyết 2026-12-11: điểm ước lượng.** Mọi gate trong bảng dưới so điểm ước lượng với ngưỡng; báo cáo vẫn ghi Wilson 95% cạnh từng gate, và kết luận phải nêu cận trên Wilson khi gate R2 đạt mà far > 0/40.
 
 | Mã | Áp dụng | Gate |
 |---|---|---|
@@ -555,7 +555,7 @@ Kiểm thử phần mềm, tách khỏi mọi phép đo chất lượng. Chạy 
 
 ## 18. Quyết định cần chủ dự án
 
-1. **Câu `near` có tính là false inclusion không?** **Đã quyết 2026-12-11: *nới*** (gate far + tác hại trong câu trả lời), arm chính A. Còn mở: gate far tính theo điểm ước lượng (khuyến nghị) hay cận trên Wilson (mục 9.5); cần trước khi viết v3.
+1. **Câu `near` có tính là false inclusion không?** **Đã quyết 2026-12-11: *nới*** (gate far + tác hại trong câu trả lời), arm chính A. Gate far tính theo **điểm ước lượng** (đã quyết cùng ngày; Wilson 95% chỉ báo cáo, mục 9.5).
 2. Duyệt review và merge mã giai đoạn 1 (và giai đoạn 2 nếu *nghiêm*), với `ASSISTANT_RAG_PASSIVE` vẫn tắt.
 3. Duyệt thử sơ bộ P-LM trên CORE (CORE rảnh, CI tạm dừng, khoảng 100 lần kiểm tra trên v2 đã lộ, cộng đo TTFT).
 4. Duyệt viết và đăng ký bộ mù v3 (khoảng 300 câu, ≥ 12 tài liệu, gồm 2 tài liệu tiêm) và một lần chạy truy hồi ghi/xóa vector dưới owner benchmark trong Qdrant dùng chung như v1/v2.
