@@ -1116,7 +1116,10 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
     latest user text worth a search, and not when ``searched`` (this turn already ran a
     successful active search, ADR-216 §5.5). The hits pass the far floor and relative cut
     (``floor_hits``); the block goes last and only into a free slot, is never required, and
-    never reaches a decision request. A timeout or error skips it silently.
+    never reaches a decision request. A timeout or error skips it silently. The passages
+    pass the guard of ADR-217 (``guarded_block``); ``context`` is passed only to a
+    retrieval that declares ``passage_context``, so other implementations are called as
+    before.
     """
     if request is None or not passive_retrieval.passive_enabled():
         return options
@@ -1133,6 +1136,11 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
     if searched:
         LOGGER.info("rag_passive_skipped owner_id=%s code=active_search", owner)
         return options
+    extra = (
+        {"context": True}
+        if getattr(retrieval, "passage_context", False) is True
+        else {}
+    )
     try:
         async with asyncio.timeout(passive_retrieval.SEARCH_SECONDS):
             async with retrieval.operation(
@@ -1140,6 +1148,7 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
                 passive_retrieval.query_text(latest),
                 top_k=passive_retrieval.TOP_K,
                 file_ids=list(scope),
+                **extra,
             ) as (payload, _):
                 selection = passive_retrieval.floor_hits(payload.get("hits"))
     except TimeoutError:
@@ -1161,19 +1170,21 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
             ]
         except Exception:
             continue
-    block = passive_retrieval.passive_block(selection.hits, names)
+    block, stats = passive_retrieval.guarded_block(selection.hits, names)
     result = passive_retrieval.with_block(options, block, EVIDENCE_SLOTS)
-    if block is None:
+    if not selection.hits:
         reason = "floor"
+    elif block is None:
+        reason = "guard"
     elif result is options:
         reason = "no_slot"
     else:
         reason = "included"
     # Counts and the top score only; top1 is truncated to 0.01 and 0.00 without a valid
-    # hit (hits=0).
+    # hit (hits=0). The guard counts never name a rule, a file or any text.
     LOGGER.info(
         "rag_passive_done owner_id=%s hits=%d kept=%d pruned=%d top1=%.2f "
-        "included=%s reason=%s",
+        "included=%s reason=%s omitted=%d repaired=%d dropped=%d cut=%d",
         owner,
         selection.total,
         len(selection.hits),
@@ -1181,6 +1192,10 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
         passive_retrieval.audit_top1(selection.top1),
         result is not options,
         reason,
+        stats.omitted,
+        stats.repaired,
+        stats.dropped,
+        stats.cut,
     )
     return result
 
