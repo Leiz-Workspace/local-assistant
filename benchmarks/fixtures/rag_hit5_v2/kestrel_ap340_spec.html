@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kestrel Home AP-340 Air Purifier - Product Specification Rev C</title>
+<style>
+body { font-family: sans-serif; max-width: 900px; margin: 2em auto; }
+table { border-collapse: collapse; margin: 1em 0; }
+th, td { border: 1px solid #999; padding: 4px 8px; text-align: left; }
+</style>
+</head>
+<body>
+<h1>Kestrel Home AP-340 Air Purifier</h1>
+<p>Product specification, revision C, 3 November 2026. Kestrel Home Appliances Co., product line Clean Air. Document owner: Product Manager, Clean Air (Lena Strathmore). Status: approved for EVT-2 build. Supersedes revision B of 14 August 2026.</p>
+
+<h2>1. Product summary</h2>
+<p>The AP-340 is a mid-range room air purifier for living rooms and bedrooms up to 40 m&sup2;. It replaces the AP-300 from 2024 and keeps its filter footprint, but adds a PM2.5 and VOC sensor pair, Wi-Fi control through the Kestrel Home app and a quieter fan. Target retail price is EUR 249 for the white version and EUR 269 for the graphite version. Planned market launch is 1 April 2027 in the first wave of countries and 1 September 2027 for the second wave.</p>
+
+<h2>2. Changes in revision C</h2>
+<ul>
+<li>Sleep mode noise target lowered from 24 dB(A) to 22 dB(A) after the EVT-1 acoustic tests.</li>
+<li>Filter life calculation changed from fixed hours to sensor-weighted hours (see section 6).</li>
+<li>Child lock now also disables the Wi-Fi pairing button.</li>
+<li>Weight target relaxed from 6.5 kg to 6.8 kg because of the larger motor damper.</li>
+</ul>
+
+<h2>3. Performance</h2>
+<table>
+<tr><th>Parameter</th><th>Target</th><th>Test method / note</th></tr>
+<tr><td>CADR, smoke</td><td>340 m&sup3;/h</td><td>Turbo speed, 30 m&sup3; chamber</td></tr>
+<tr><td>CADR, dust</td><td>320 m&sup3;/h</td><td>Turbo speed</td></tr>
+<tr><td>CADR, pollen</td><td>335 m&sup3;/h</td><td>Turbo speed</td></tr>
+<tr><td>Recommended room size</td><td>up to 40 m&sup2;</td><td>3.4 air changes per hour at 2.5 m ceiling height</td></tr>
+<tr><td>Formaldehyde CADR</td><td>60 m&sup3;/h</td><td>With the standard carbon layer</td></tr>
+<tr><td>Filtration efficiency</td><td>99.97% at 0.3 &micro;m</td><td>H13 HEPA medium, single pass</td></tr>
+<tr><td>Ozone emission</td><td>none</td><td>No ioniser, no UV lamp</td></tr>
+</table>
+
+<h2>4. Fan speeds, noise and power</h2>
+<table>
+<tr><th>Mode</th><th>Airflow</th><th>Noise at 1 m</th><th>Power draw</th></tr>
+<tr><td>Sleep</td><td>60 m&sup3;/h</td><td>22 dB(A)</td><td>3 W</td></tr>
+<tr><td>Speed 1</td><td>110 m&sup3;/h</td><td>31 dB(A)</td><td>6 W</td></tr>
+<tr><td>Speed 2</td><td>190 m&sup3;/h</td><td>40 dB(A)</td><td>13 W</td></tr>
+<tr><td>Speed 3</td><td>270 m&sup3;/h</td><td>47 dB(A)</td><td>24 W</td></tr>
+<tr><td>Turbo</td><td>340 m&sup3;/h</td><td>53 dB(A)</td><td>38 W</td></tr>
+</table>
+<p>Standby power with Wi-Fi connected must stay below 1.5 W; with Wi-Fi off, below 0.5 W. Power supply: 100-240 V AC, 50/60 Hz, internal PSU, 1.8 m detachable cable with country-specific plug. The fan is a 24 V brushless DC motor from supplier Tanvik Motion (part TM-BL24-340).</p>
+
+<h2>5. Sensors, controls and connectivity</h2>
+<ul>
+<li>Laser PM2.5 sensor (range 0-999 &micro;g/m&sup3;, resolution 1 &micro;g/m&sup3;) and MOX VOC sensor, sampled every 2 seconds, averaged over 30 seconds for display.</li>
+<li>Air quality ring light: blue (PM2.5 &le; 12), green (13-35), orange (36-55), red (above 55). The ring is switched off in Sleep mode and when the light sensor detects darkness, unless the user turns that behaviour off in the app.</li>
+<li>Auto mode chooses the fan speed from the PM2.5 reading: Sleep below 8, Speed 1 from 8 to 20, Speed 2 from 21 to 40, Speed 3 from 41 to 75, Turbo above 75, with a 60-second hold before stepping down.</li>
+<li>Touch panel buttons: power, mode, speed, timer (2, 4 or 8 hours), light, child lock (hold 3 seconds). Wi-Fi pairing: hold mode and timer together for 5 seconds.</li>
+<li>Wi-Fi 2.4 GHz 802.11 b/g/n only; the module is the Kestrel KW-12. Pairing uses the Kestrel Home app (iOS 16 and later, Android 10 and later). No 5 GHz support.</li>
+<li>Firmware updates are delivered over the air and only installed between 02:00 and 05:00 local time when the unit is in standby or Sleep mode.</li>
+<li>Voice assistant integration is out of scope for this revision.</li>
+</ul>
+
+<h2>6. Filters</h2>
+<table>
+<tr><th>Item</th><th>Specification</th><th>Replacement</th></tr>
+<tr><td>Main filter KF-340H</td><td>3-in-1 cylindrical: washable mesh pre-filter, H13 HEPA, activated carbon 280 g</td><td>Nominal 4,300 hours; typically 9 to 12 months</td></tr>
+<tr><td>Main filter KF-340C (option)</td><td>Same as KF-340H with 520 g carbon for smoke and odour</td><td>Nominal 3,200 hours</td></tr>
+<tr><td>Pre-filter mesh</td><td>Part of the main filter</td><td>Vacuum every 2 weeks; wash every 3 months</td></tr>
+</table>
+<p>Filter life is counted in sensor-weighted hours: an hour at an average PM2.5 above 35 &micro;g/m&sup3; counts as 1.5 hours, and an hour at Turbo counts as 2 hours. The app warns at 10% remaining life and the filter light turns red at 0%. The unit keeps running when the filter is expired. Filter recognition uses an NFC tag in the filter cap; a non-genuine filter shows a warning once but is not blocked. Target retail price of KF-340H is EUR 39.</p>
+
+<h2>7. Physical</h2>
+<table>
+<tr><th>Parameter</th><th>Value</th></tr>
+<tr><td>Dimensions (W x D x H)</td><td>280 x 280 x 560 mm</td></tr>
+<tr><td>Weight without packaging</td><td>6.8 kg</td></tr>
+<tr><td>Housing</td><td>ABS with 30% post-consumer recycled content, matte finish</td></tr>
+<tr><td>Colours</td><td>Chalk White (AP-340W), Graphite (AP-340G)</td></tr>
+<tr><td>Air intake / outlet</td><td>360&deg; intake around the lower body; top outlet</td></tr>
+<tr><td>Packaging</td><td>Plastic-free moulded pulp, carton 340 x 340 x 640 mm, 8.4 kg gross</td></tr>
+</table>
+
+<h2>8. Compliance and reliability</h2>
+<ul>
+<li>CE (LVD, EMC, RED), RoHS, REACH, WEEE registration; UKCA for the second wave.</li>
+<li>Fan motor life target 30,000 hours at Speed 2; touch panel 100,000 presses.</li>
+<li>Drop test: 76 cm onto concrete in packaging, 10 drops, no functional damage.</li>
+<li>Warranty: 2 years standard, extended to 5 years on the motor when the product is registered in the app within 60 days of purchase.</li>
+</ul>
+
+<h2>9. Schedule and open issues</h2>
+<table>
+<tr><th>Milestone</th><th>Date</th><th>Owner</th></tr>
+<tr><td>EVT-2 build (40 units)</td><td>8 December 2026</td><td>Hardware lead, Oskar Brannigan</td></tr>
+<tr><td>Certification testing start</td><td>18 January 2027</td><td>Compliance, Femi Adeyemi</td></tr>
+<tr><td>DVT build (150 units)</td><td>15 February 2027</td><td>Hardware lead</td></tr>
+<tr><td>PVT and mass production start</td><td>22 March 2027</td><td>Operations, contract manufacturer Lianfeng Electric</td></tr>
+<tr><td>Launch, first wave</td><td>1 April 2027</td><td>Product Manager</td></tr>
+</table>
+<ol>
+<li>OI-7: VOC sensor drift after 500 hours in EVT-1 units; supplier analysis due 20 November 2026.</li>
+<li>OI-9: Sleep mode noise at 22 dB(A) achieved on only 31 of 40 EVT-1 units; damper redesign in EVT-2.</li>
+<li>OI-11: App onboarding fails on some routers that use the same network name for 2.4 and 5 GHz; firmware fix planned for 1.0.4.</li>
+</ol>
+</body>
+</html>

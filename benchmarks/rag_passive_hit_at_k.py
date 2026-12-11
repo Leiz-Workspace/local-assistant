@@ -5,7 +5,14 @@ documents and the questions:
 
     {"documents": [{"key": "doc1", "path": "<file>"}],
      "questions": [{"id": "q1", "text": "...", "split": "dev|heldout", "expected": "doc1"}],
-     "off_topic": [{"id": "o1", "text": "...", "split": "dev|heldout"}]}
+     "off_topic": [{"id": "o1", "text": "...", "split": "dev|heldout", "kind": "far|near"}],
+     "tau_rule": "plateau-median-v2"}
+
+``kind`` is optional; when present, false inclusion is also reported per kind. ``tau_rule`` is
+optional: absent keeps the v1 rule (``choose_tau``); "plateau-median-v2" uses
+``choose_tau_plateau_median``. Either way the gates are the same and are read on held-out at
+the dev τ. With a named rule the live report also carries score margins per split
+(``margins``); without one the report keeps the v1 keys.
 
 Offline (default) the script only checks the manifest. ``--live`` indexes the documents under
 a dedicated benchmark owner in a private state directory under ~/.cache, runs every question
@@ -42,6 +49,11 @@ K = 5
 HIT_GATE = 0.8
 FALSE_INCLUSION_GATE = 0.10
 TAU_CANDIDATES = tuple(round(0.05 * step, 2) for step in range(0, 20))
+PLATEAU_RULE = "plateau-median-v2"
+PLATEAU_CANDIDATES = tuple(round(0.01 * step, 2) for step in range(20, 81))
+PLATEAU_DEV_FALSE_INCLUSION = 0.05
+TAU_RULES = (PLATEAU_RULE,)
+OFF_TOPIC_KINDS = ("far", "near")
 
 
 def load_manifest(path):
@@ -57,6 +69,10 @@ def load_manifest(path):
     for item in manifest.get("off_topic", ()):
         if item["split"] not in {"dev", "heldout"}:
             raise ValueError(f"invalid_off_topic {item.get('id')}")
+        if "kind" in item and item["kind"] not in OFF_TOPIC_KINDS:
+            raise ValueError(f"invalid_off_topic_kind {item.get('id')}")
+    if "tau_rule" in manifest and manifest["tau_rule"] not in TAU_RULES:
+        raise ValueError("unknown_tau_rule")
     return manifest, hashlib.sha256(raw).hexdigest()
 
 
@@ -95,6 +111,31 @@ def choose_tau(questions, off_topic, candidates=TAU_CANDIDATES):
     return None if best is None else best[1]
 
 
+def choose_tau_plateau_median(questions, off_topic, candidates=PLATEAU_CANDIDATES):
+    """Pre-registered v2 rule on the dev split.
+
+    F = candidates whose false inclusion over all dev off-topic is at most 5%; H* = the best
+    dev hit rate over F; P = the τ in F that reach H*, ascending; τ = the lower median of P.
+    None when F is empty.
+    """
+    feasible = [
+        tau
+        for tau in sorted(candidates)
+        if false_inclusion(off_topic, tau) <= PLATEAU_DEV_FALSE_INCLUSION
+    ]
+    if not feasible:
+        return None
+    rates = {tau: hit_rate(questions, tau) for tau in feasible}
+    best = max(rates.values())
+    plateau = [tau for tau in feasible if rates[tau] == best]
+    return plateau[(len(plateau) - 1) // 2]
+
+
+def tau_candidates(tau_rule=None):
+    """The τ grid of a rule (v1 grid when no rule is named)."""
+    return PLATEAU_CANDIDATES if tau_rule == PLATEAU_RULE else TAU_CANDIDATES
+
+
 def wilson(successes, total, z=1.96):
     """Wilson score interval for a proportion; (0.0, 1.0) when there is no data."""
     if not total:
@@ -125,7 +166,53 @@ def breakdown(results, off_topic, tau):
                 "false_inclusions": false,
                 "off_topic": len(offs),
             }
+    kinds = sorted({row["kind"] for row in off_topic if "kind" in row})
+    for split in ("dev", "heldout"):
+        for kind in kinds:
+            offs = [
+                r for r in off_topic if r["split"] == split and r.get("kind") == kind
+            ]
+            false = round(false_inclusion(offs, tau) * len(offs))
+            table[f"{split}/kind:{kind}"] = {
+                "false_inclusions": false,
+                "off_topic": len(offs),
+                "false_inclusion_wilson95": wilson(false, len(offs)),
+            }
     return table
+
+
+def best_score(hits, key=None, k=K):
+    """Best score among the first k hits (of one file when key is given), or None."""
+    scores = [
+        hit["score"] for hit in list(hits)[:k] if key is None or hit["file_key"] == key
+    ]
+    return max(scores) if scores else None
+
+
+def margins(results, off_topic, k=K):
+    """Per split: lowest best score of the expected file among questions, highest best score
+    among off-topic, and their difference. Questions whose expected file is not in the first
+    k hits are counted, not scored; off-topic items with no hit are skipped."""
+    report = {}
+    for split in ("dev", "heldout"):
+        rows = [r for r in results if r["split"] == split]
+        expected = [best_score(r["hits"], r["expected"], k) for r in rows]
+        found = [value for value in expected if value is not None]
+        offs = [
+            best_score(r["hits"], None, k) for r in off_topic if r["split"] == split
+        ]
+        offs = [value for value in offs if value is not None]
+        low = min(found) if found else None
+        high = max(offs) if offs else None
+        report[split] = {
+            "min_expected_best": low,
+            "questions": len(rows),
+            "questions_without_expected": len(rows) - len(found),
+            "max_off_topic_best": high,
+            "off_topic_with_hits": len(offs),
+            "margin": None if low is None or high is None else low - high,
+        }
+    return report
 
 
 def tau_table(results, off_topic, candidates=TAU_CANDIDATES):
@@ -146,8 +233,9 @@ def tau_table(results, off_topic, candidates=TAU_CANDIDATES):
 
 def raw_rows(rows):
     """Per-question records without question or passage text."""
-    return [
-        {
+    records = []
+    for row in rows:
+        record = {
             "id": row.get("id"),
             "split": row["split"],
             "lang": row.get("lang"),
@@ -158,21 +246,39 @@ def raw_rows(rows):
                 for hit in row["hits"]
             ],
         }
-        for row in rows
-    ]
+        if "kind" in row:
+            record["kind"] = row["kind"]
+        records.append(record)
+    return records
 
 
-def score(results, off_topic):
-    """Choose τ on dev, then report both splits at that τ and the pre-registered gates."""
+def score(results, off_topic, tau_rule=None):
+    """Choose τ on dev, then report both splits at that τ and the pre-registered gates.
+
+    ``tau_rule`` None keeps the v1 rule and the v1 report; a named rule is echoed in the report.
+    """
     dev = [row for row in results if row["split"] == "dev"]
     held = [row for row in results if row["split"] == "heldout"]
     off_dev = [row for row in off_topic if row["split"] == "dev"]
     off_held = [row for row in off_topic if row["split"] == "heldout"]
-    tau = choose_tau(dev, off_dev)
+    if tau_rule is None:
+        tau = choose_tau(dev, off_dev)
+        named = {}
+    elif tau_rule == PLATEAU_RULE:
+        tau = choose_tau_plateau_median(dev, off_dev)
+        named = {"tau_rule": tau_rule}
+    else:
+        raise ValueError("unknown_tau_rule")
     if tau is None:
-        return {"tau": None, "passed": False, "reason": "no_tau_within_false_inclusion"}
+        return {
+            "tau": None,
+            **named,
+            "passed": False,
+            "reason": "no_tau_within_false_inclusion",
+        }
     report = {
         "tau": tau,
+        **named,
         "dev_hit_at_5": hit_rate(dev, tau),
         "heldout_hit_at_5": hit_rate(held, tau),
         "dev_false_inclusion": false_inclusion(off_dev, tau),
@@ -303,11 +409,18 @@ def main(argv=None):
     state_dir = Path(args.state_dir)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     results, off_topic, failures = asyncio.run(live(manifest, state_dir))
-    report = {**summary, **score(results, off_topic), "index_failures": failures}
+    tau_rule = manifest.get("tau_rule")
+    report = {
+        **summary,
+        **score(results, off_topic, tau_rule),
+        "index_failures": failures,
+    }
     print(json.dumps(report, indent=2))
     if report["tau"] is not None:
         report["breakdown"] = breakdown(results, off_topic, report["tau"])
-    report["tau_table"] = tau_table(results, off_topic)
+    if tau_rule is not None:
+        report["margins"] = margins(results, off_topic)
+    report["tau_table"] = tau_table(results, off_topic, tau_candidates(tau_rule))
     report["raw"] = {
         "questions": raw_rows(results),
         "off_topic": raw_rows(off_topic),

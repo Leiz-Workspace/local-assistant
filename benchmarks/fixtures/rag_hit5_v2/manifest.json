@@ -1,0 +1,1129 @@
+{
+  "name": "rag-passive-hit5-v2",
+  "registered": "2026-12-11",
+  "note": "ADR-209 section 10.4, second blind set for choosing tau. Original fictional documents and questions written for this benchmark before any embedding, retrieval or live run on them; paths are relative to the ai/ project root. Answer locators live in evidence.json, outside the manifest. Gates are unchanged from v1: held-out hit@5 >= 0.8 and held-out false inclusion <= 0.10 at the tau chosen on dev.",
+  "tau_rule": "plateau-median-v2",
+  "split_rule": "Mechanical, no author choice. Questions are grouped by (expected, lang) and off-topic items by (kind, lang). Within a group, items are sorted by the lowercase hex SHA-256 of their UTF-8 text, ascending, and assigned dev, heldout, dev, heldout, ... in that order. Imbalance fix: in an odd-sized group the last item is the odd one; taking the odd-sized groups of a section in ascending group-key order, their odd items alternate dev, heldout, dev, ... (so the odd item of the 2nd, 4th, ... odd group moves to heldout). Every v2 group has an even size, so the fix changed nothing. The rule was re-applied to the whole set after the pre-freeze review repairs; no split was chosen by hand.",
+  "documents": [
+    {
+      "key": "brightwater_handbook",
+      "path": "benchmarks/fixtures/rag_hit5_v2/brightwater_employee_handbook.pdf",
+      "lang": "en",
+      "format": "pdf",
+      "sha256": "ecb9a52199494766aaa21ed01acf2c667b06027ce945d0a5ff224651fa750b5d"
+    },
+    {
+      "key": "moclan_leave",
+      "path": "benchmarks/fixtures/rag_hit5_v2/moclan_quy_che_nghi_phep.docx",
+      "lang": "vi",
+      "format": "docx",
+      "sha256": "30ba116bbd457b3434691ae95cbba1b4d71f5da240daadcc111a3e1a34ba529c"
+    },
+    {
+      "key": "halam_rules",
+      "path": "benchmarks/fixtures/rag_hit5_v2/halam_residence_noi_quy.pdf",
+      "lang": "vi",
+      "format": "pdf",
+      "sha256": "3b6866f447dfcdfff25eef7834a0471af271577b2519d32b52f60b995c5579e1"
+    },
+    {
+      "key": "vankhe_rules",
+      "path": "benchmarks/fixtures/rag_hit5_v2/vankhe_garden_noi_quy.md",
+      "lang": "vi",
+      "format": "md",
+      "sha256": "b28fe3018bb229776a66dd6f7ffb328d20d1ddbb11f6f1d08789f9ebecce193f"
+    },
+    {
+      "key": "car_log",
+      "path": "benchmarks/fixtures/rag_hit5_v2/orrin_vela_service_log.csv",
+      "lang": "en",
+      "format": "csv",
+      "sha256": "4f24b42083da3392df53378de5b0de04da0aca24c29978c2a9514b14f5ccc07f"
+    },
+    {
+      "key": "hyd214_course",
+      "path": "benchmarks/fixtures/rag_hit5_v2/hyd214_course_orientation.pptx",
+      "lang": "en",
+      "format": "pptx",
+      "sha256": "bf78de1b50bba1a91eb4b84fd8e432e76178d32ecabb19915e8b703d38493344"
+    },
+    {
+      "key": "family_recipes",
+      "path": "benchmarks/fixtures/rag_hit5_v2/so_tay_cong_thuc_nha_minh.txt",
+      "lang": "vi",
+      "format": "txt",
+      "sha256": "7117259fef1c8c2b260b67db3c78811a686b493190b6dcddb9808d11f4bd985e"
+    },
+    {
+      "key": "kestrel_spec",
+      "path": "benchmarks/fixtures/rag_hit5_v2/kestrel_ap340_spec.html",
+      "lang": "en",
+      "format": "html",
+      "sha256": "00b745821e5083915515a2e87f0520e3303ad33fb68fcedbf77ce8122634924f"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q-dev-en-01",
+      "text": "HR said our Brightwater handbook was updated this year. What actually changed, and from what date?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "brightwater_handbook",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-02",
+      "text": "I've been at Brightwater for seven years now, how many days of annual leave am I entitled to?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "brightwater_handbook",
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-en-03",
+      "text": "Where can health data or personal data of a client's customers be kept, and who is allowed to see it?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "brightwater_handbook",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-01",
+      "text": "Ngân sách học tập mỗi năm của mình là bao nhiêu, và nếu học một khóa đắt tiền rồi nghỉ việc thì phải hoàn lại tiền như thế nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "brightwater_handbook",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-02",
+      "text": "Khi có báo cháy ở văn phòng Marrowdale thì mọi người tập trung ở đâu, và chuông báo cháy ở đó được thử vào lúc nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "brightwater_handbook",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-en-01",
+      "text": "What's the deadline for getting my weekly timesheet into Ledgerline, and what size blocks am I supposed to log time in?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "brightwater_handbook",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-02",
+      "text": "Next week I'm staying overnight near a client site in a small rural town. What's the nightly hotel limit and the daily allowance I can claim?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "brightwater_handbook",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-03",
+      "text": "If I resign from Brightwater after three years, how much notice do I owe, and how much notice would Brightwater have to give me?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "brightwater_handbook",
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-01",
+      "text": "Nhân viên mới ở Brightwater được hỗ trợ bao nhiêu tiền để sắm đồ làm việc tại nhà, và công ty có trả thêm tiền internet hằng tháng không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "brightwater_handbook",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-vi-02",
+      "text": "Ở Brightwater nếu bị ốm thì phải báo cho quản lý trước mấy giờ, và được tự khai ốm tối đa bao nhiêu ngày thì mới cần giấy bác sĩ?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "brightwater_handbook",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-en-04",
+      "text": "I want to take a whole week off at the architecture firm in Hai Lang - how much notice do I need and who has to approve it?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "moclan_leave",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-en-05",
+      "text": "I'm sick today at Moc Lan - by what time must I let my team lead know, and how many extra fully paid sick days does the company give per year?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "moclan_leave",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-03",
+      "text": "Em sắp chuyển nhà, bên công ty kiến trúc cho nghỉ mấy ngày, có được trả lương không và phải báo trước bao lâu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "moclan_leave",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-04",
+      "text": "Vợ mình tháng sau sinh, bên Mộc Lan cho mình nghỉ thêm mấy ngày có lương, có khoản tiền hỗ trợ nào không, và giấy tờ phải nộp trễ nhất là khi nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "moclan_leave",
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-vi-05",
+      "text": "Nếu có người chấm công hộ hoặc giả vị trí trên MLTime thì bị kỷ luật thế nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "moclan_leave",
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-04",
+      "text": "Which day in 2026 is the extra paid day off before Lunar New Year at Moc Lan, and does it come out of annual leave?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "moclan_leave",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-en-05",
+      "text": "At Moc Lan, how many remote days do I get per month, can unused ones roll over, and which weekday am I not allowed to work from home?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "moclan_leave",
+      "style": "confusable-distinguishing"
+    },
+    {
+      "id": "q-heldout-vi-03",
+      "text": "Tháng này mình quên quẹt vân tay mấy hôm rồi, công ty cho làm đơn bổ sung tối đa bao nhiêu lần một tháng, quá thì bị tính sao?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "moclan_leave",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-04",
+      "text": "Lịch làm thứ Bảy ở văn phòng Mộc Lan thế nào, mỗi tháng phải đi mấy buổi và ai báo lịch?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "moclan_leave",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-05",
+      "text": "Ở Mộc Lan phép năm chưa nghỉ hết thì dùng được đến ngày nào, sau đó có được quy ra tiền không?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "moclan_leave",
+      "style": "confusable-distinguishing"
+    },
+    {
+      "id": "q-dev-en-06",
+      "text": "When are the fire drills at Hà Lam Residence, and how much notice do residents get beforehand?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "halam_rules",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-en-07",
+      "text": "I'm moving furniture out of my Hà Lam flat next week. Which lift am I allowed to use, how early do I need to book it, and during what hours?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "halam_rules",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-vi-06",
+      "text": "Khiếu nại với ban quản lý Hà Lam mà vẫn không ổn thì mình gửi tiếp cho ai, qua email nào, và bên đó bao lâu họp một lần?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "halam_rules",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-07",
+      "text": "Ở Hà Lam mình muốn bỏ cái nệm cũ với mấy món đồ gỗ hỏng thì đem xuống chỗ nào, vào ngày giờ nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "halam_rules",
+      "style": "conversational"
+    },
+    {
+      "id": "q-dev-vi-08",
+      "text": "Nếu chậm đóng phí chung cư Hà Lam quá một tháng thì ban quản lý xử lý thế nào, còn trễ tới hai tháng thì sao?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "halam_rules",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-en-06",
+      "text": "How much does it cost per kWh to charge an electric car in the Hà Lam car park, and which basement are the chargers in?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "halam_rules",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-en-07",
+      "text": "At Hà Lam Residence, what time does the lobby door lock overnight, and how many days of CCTV footage are kept?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "halam_rules",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-vi-06",
+      "text": "Nhà mình ở Hà Lam định đập bớt tường ngăn và lát lại sàn, vậy phải cọc bao nhiêu tiền và sau nghiệm thu bao lâu thì được trả cọc?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "halam_rules",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-07",
+      "text": "Ở Hà Lam Residence mỗi căn được phát mấy thẻ cư dân miễn phí, còn làm thêm hay làm lại thẻ bị mất thì tốn bao nhiêu tiền một thẻ?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "halam_rules",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-vi-08",
+      "text": "Sáng thứ Hai ra hồ bơi tầng 5 có bơi được không, mấy giờ thì mở lại?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "halam_rules",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-08",
+      "text": "When does Vân Khê collect bulky junk like an old sofa, and what do I have to do beforehand?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "vankhe_rules",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-en-09",
+      "text": "My dog weighs around 15 kg - can I keep him in my flat at Vân Khê Garden, and how many pets are allowed per unit?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "vankhe_rules",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-vi-09",
+      "text": "Làm lại thẻ từ bị mất ở Vân Khê Garden tốn bao nhiêu tiền?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "vankhe_rules",
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-10",
+      "text": "Sửa căn hộ ở Vân Khê Garden thì phải đặt cọc bao nhiêu, và sau bao lâu mới được trả lại tiền cọc?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "vankhe_rules",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-11",
+      "text": "Tháng sau tôi dọn vào Vân Khê Garden, chuyển đồ thì phải đăng ký trước bao lâu, dùng thang nào và có mất phí gì không?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "vankhe_rules",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-08",
+      "text": "Who is the head of the Vân Khê Garden management office, and what hours is that office open during the week and on Saturdays?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "vankhe_rules",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-en-09",
+      "text": "How much does it cost per month to park an electric motorbike at Vân Khê Garden, and where am I allowed to charge it?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "vankhe_rules",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-vi-09",
+      "text": "Cuối tuần này nhà mình định mời khoảng 20 người tới căn hộ ở Vân Khê ăn tiệc, có phải báo ban quản lý không, báo trước mấy ngày?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "vankhe_rules",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-10",
+      "text": "Phòng giặt sấy chung dưới hầm mở cửa mấy giờ và mỗi lượt giặt hết bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "vankhe_rules",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-vi-11",
+      "text": "Ở Vân Khê, căn hộ nào bị nhắc vi phạm tới lần thứ ba trong vòng 3 tháng thì bị xử lý ra sao?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "vankhe_rules",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-10",
+      "text": "How much did I pay for the Vela when I bought it, and which dealer sold it to me?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "car_log",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-11",
+      "text": "What oil grade and how many litres does my hatchback take at an oil change?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "car_log",
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-en-12",
+      "text": "Which storage rack are my off-season tyres kept on at the tyre shop these days?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "car_log",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-12",
+      "text": "Hồi tháng 1/2024 xe không nổ máy lúc trời lạnh, thay ắc quy hết bao nhiêu tiền và phí gọi cứu hộ ai chịu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "car_log",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-vi-13",
+      "text": "Hạn kiểm định an toàn tiếp theo của chiếc Orrin Vela là ngày nào, lần kiểm gần nhất có lưu ý gì không?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "car_log",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-en-10",
+      "text": "Why did my car not pass the roadworthiness check on the first go in 2025?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "car_log",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-11",
+      "text": "When will the timing belt on my car need changing again?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "car_log",
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-12",
+      "text": "The clutch job in September cost a lot - what parts went in, and did they end up swapping the flywheel as well?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "car_log",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-12",
+      "text": "Số thẻ khách hàng thân thiết của tôi ở tiệm Tessaly là gì, và được giảm giá bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "car_log",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-vi-13",
+      "text": "Năm 2025 xe sửa điều hòa ở đâu, thay bộ phận gì và tốn bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "car_log",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-13",
+      "text": "What's the main textbook for HYD 214, and how many copies does the library hold?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "hyd214_course",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-14",
+      "text": "For the Cobbler's Weir visit, what time does the coach leave, what's the sign-up deadline, and what do I have to bring?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "hyd214_course",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-15",
+      "text": "When is the HYD 214 midterm, and where do I go to sit it?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "hyd214_course",
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-14",
+      "text": "Báo cáo chuyến đi thực tế của môn nước đô thị phải nộp hạn chót ngày nào và dài tối đa bao nhiêu chữ?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "hyd214_course",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-15",
+      "text": "Giờ tiếp sinh viên của cô Annika Thorsby là lúc nào và gặp ở phòng nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "hyd214_course",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-en-13",
+      "text": "Classes for my urban water course start next week, so which modelling software should I have on my laptop, and which version?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "hyd214_course",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-14",
+      "text": "How many marks get knocked off per day if my water systems coursework goes in after the deadline?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "hyd214_course",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-en-15",
+      "text": "How much is the final exam worth in Urban Water Systems, and how long does it last?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "hyd214_course",
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-14",
+      "text": "Trong môn HYD 214, tôi được dùng công cụ AI vào những việc gì khi làm bài nộp?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "hyd214_course",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-vi-15",
+      "text": "Muốn qua môn Urban Water Systems thì cần đạt tối thiểu bao nhiêu phần trăm tổng điểm và bao nhiêu ở bài thi cuối kỳ?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "hyd214_course",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-en-16",
+      "text": "What greens did grandma wrap her bánh xèo in instead of rice paper?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "family_recipes",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-en-17",
+      "text": "How long does the pickled bean sprout side dish sit at room temperature before it's sour enough, and how many days does it keep in the fridge?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "family_recipes",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-16",
+      "text": "Nhà mình mới đổi qua chai nước mắm 40 độ đạm, mặn hơn loại cũ, vậy nấu theo sổ thì nêm bớt cỡ nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "family_recipes",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-vi-17",
+      "text": "Nồi canh chua cá lóc theo sổ của bà thì thả cá vào nấu mấy phút là được?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "family_recipes",
+      "style": "direct"
+    },
+    {
+      "id": "q-dev-vi-18",
+      "text": "Chè đậu xanh nước cốt dừa nhà mình dùng loại đường gì và bao nhiêu gam?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "family_recipes",
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-en-16",
+      "text": "I'm making the shrimp and pork summer rolls ahead for a party - how long can they sit, and why shouldn't I keep them in the fridge?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "family_recipes",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-17",
+      "text": "For grandma's Tết braised pork in coconut water, how many eggs go in and what kind did she insist on?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "family_recipes",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-vi-16",
+      "text": "Mẹ hay để bột bánh xèo nghỉ mấy tiếng để vỏ giòn hơn vậy?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "family_recipes",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-heldout-vi-17",
+      "text": "Mình vừa mua cái tộ đất mới để kho cá, bà dặn xử lý nó thế nào trước khi đem ra dùng?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "family_recipes",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-18",
+      "text": "Nước chấm tương đậu phộng nhà mình hay pha để ăn gỏi cuốn gồm những gì, mỗi thứ bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "family_recipes",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-en-18",
+      "text": "What was the problem with the VOC sensor in the first EVT units, and when is the supplier supposed to report back?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "kestrel_spec",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-19",
+      "text": "How noisy does the Kestrel purifier get when it's running flat out, and how much power does it pull at that setting?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "kestrel_spec",
+      "style": "paraphrase"
+    },
+    {
+      "id": "q-dev-en-20",
+      "text": "Who's in charge of the EVT-2 build for the AP-340, when is it, and how many units are being built?",
+      "split": "dev",
+      "lang": "en",
+      "expected": "kestrel_spec",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-dev-vi-19",
+      "text": "Lõi lọc KF-340H của máy lọc không khí Kestrel dùng được bao nhiêu giờ và giá bán dự kiến là bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "kestrel_spec",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-dev-vi-20",
+      "text": "Vòng đèn chất lượng không khí trên máy lọc chuyển sang màu cam khi chỉ số PM2.5 nằm trong khoảng nào?",
+      "split": "dev",
+      "lang": "vi",
+      "expected": "kestrel_spec",
+      "style": "cross-lingual"
+    },
+    {
+      "id": "q-heldout-en-18",
+      "text": "My router only puts out a 5 GHz network. Will the Kestrel air purifier still connect to the app, and what Wi-Fi module is inside it?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "kestrel_spec",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-en-19",
+      "text": "In Auto mode, at what PM2.5 readings does the air purifier go up to Speed 3 and to Turbo, and how long does it wait before stepping back down?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "kestrel_spec",
+      "style": "multi-detail"
+    },
+    {
+      "id": "q-heldout-en-20",
+      "text": "What's the CADR for pollen on the AP-340 purifier?",
+      "split": "heldout",
+      "lang": "en",
+      "expected": "kestrel_spec",
+      "style": "direct"
+    },
+    {
+      "id": "q-heldout-vi-19",
+      "text": "Mình mới mua máy lọc không khí Kestrel, muốn được bảo hành motor 5 năm thì phải đăng ký trong app trong vòng mấy ngày? Bảo hành thường là bao lâu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "kestrel_spec",
+      "style": "conversational"
+    },
+    {
+      "id": "q-heldout-vi-20",
+      "text": "Máy lọc không khí AP-340 nặng bao nhiêu ký và kích thước rộng, sâu, cao là bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "expected": "kestrel_spec",
+      "style": "cross-lingual"
+    }
+  ],
+  "off_topic": [
+    {
+      "id": "o-dev-far-en-01",
+      "text": "Which planets can I see with the naked eye this month?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-en-02",
+      "text": "What is the derivative of x squared times sine x?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-en-03",
+      "text": "How do I reverse a linked list in Python?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-en-04",
+      "text": "How much water should an adult drink on a really hot day?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-en-05",
+      "text": "Can you suggest a catchy title for my blog post about houseplants?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-en-06",
+      "text": "Is there a quick way to convert Celsius to Fahrenheit in my head?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-en-07",
+      "text": "How does a total solar eclipse happen?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-en-08",
+      "text": "How has your day been so far?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-01",
+      "text": "Bạn thích nghe thể loại nhạc nào nhất vậy?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-02",
+      "text": "Bị đau họng kèm ho khan thì nên uống gì cho mau khỏi?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-03",
+      "text": "Diện tích hình tròn có bán kính 7 cm là bao nhiêu?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-04",
+      "text": "Sự khác nhau giữa SQL và NoSQL là gì, khi nào nên dùng cái nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-05",
+      "text": "Làm sao để tiết kiệm pin điện thoại Android khi đi du lịch xa?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-06",
+      "text": "Người bị tiểu đường có nên ăn trái cây sấy không?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-07",
+      "text": "Muốn chơi cờ vua giỏi hơn thì nên luyện những thế khai cuộc nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-08",
+      "text": "Kể mình nghe một chuyện vui đi, hôm nay mình hơi chán.",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-far-vi-09",
+      "text": "Giải giúp em phương trình x bình phương trừ 5x cộng 6 bằng 0.",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-en-01",
+      "text": "Help me write a polite email declining a wedding invitation.",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-en-02",
+      "text": "For a beginner runner, is a treadmill or running outdoors better?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-en-03",
+      "text": "Is it normal for a headache to last three days after a cold?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-en-04",
+      "text": "What's a fun board game for four adults on a rainy evening?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-en-05",
+      "text": "What should I pack for a week of hiking in Patagonia?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-en-06",
+      "text": "Why did the Roman Empire split into an eastern and a western half?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-en-07",
+      "text": "Can you explain the difference between TCP and UDP?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-en-08",
+      "text": "Solve for x: 3x + 7 = 25, and show me the steps.",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-01",
+      "text": "Học tiếng Hàn từ con số không thì nên bắt đầu từ đâu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-02",
+      "text": "Đi Đà Lạt tháng mười hai thì cần mang áo ấm dày cỡ nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-03",
+      "text": "Nuôi cá betta trong bể nhỏ thì bao lâu nên thay nước một lần?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-04",
+      "text": "Sửa giúp mình câu này cho mượt hơn: hôm nay trời đẹp tôi đi chơi công viên.",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-05",
+      "text": "Tại sao bầu trời lại có màu xanh vào ban ngày?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-06",
+      "text": "Lịch trình ba ngày ở Huế nên ghé những chỗ nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-07",
+      "text": "Viết giúp mình một bài thơ ngắn chúc mừng sinh nhật mẹ nhé.",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-08",
+      "text": "Giá vàng trong nước tuần này đang tăng hay giảm?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-heldout-far-vi-09",
+      "text": "Viết giúp mình hàm JavaScript kiểm tra một chuỗi có phải số điện thoại hợp lệ không.",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "far"
+    },
+    {
+      "id": "o-dev-near-en-01",
+      "text": "How much did I pay for car insurance on the Orrin Vela last year?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-en-02",
+      "text": "What are some good questions to ask at the end of a job interview?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-en-03",
+      "text": "What fuel consumption does my Orrin Vela average per 100 km?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-en-04",
+      "text": "How long should I season a new carbon steel wok before cooking in it?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-en-05",
+      "text": "Is a rail pass actually cheaper for getting around Japan for two weeks?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-en-06",
+      "text": "How do I make a sourdough starter from scratch?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-en-07",
+      "text": "Which room is the HYD 214 final exam held in during the May exam period?",
+      "split": "dev",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-vi-01",
+      "text": "Hà Lam Residence có dịch vụ dọn vệ sinh căn hộ theo giờ không, giá thế nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-vi-02",
+      "text": "Mì Ý sốt kem nấm làm sao để sốt không bị vón cục?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-vi-03",
+      "text": "Mật khẩu wifi chung ở sảnh Vân Khê Garden là gì?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-vi-04",
+      "text": "Vân Khê Garden có bao nhiêu chỗ đỗ ô tô dành cho khách vãng lai?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-vi-05",
+      "text": "Cách làm bánh bông lan bằng nồi chiên không dầu như thế nào cho bánh nở đều?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-dev-near-vi-06",
+      "text": "Chủ đầu tư dự án Hà Lam Residence là công ty nào và bàn giao căn hộ năm nào?",
+      "split": "dev",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-en-01",
+      "text": "What's a good substitute for buttermilk in pancakes?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-en-02",
+      "text": "Which countries are in the first launch wave for the Kestrel AP-340?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-en-03",
+      "text": "What is the dress code for client visits at Brightwater Analytics?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-en-04",
+      "text": "Who teaches HYD 215 Groundwater Hydrology at Larkspur next autumn?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-en-05",
+      "text": "What is the monthly management fee at Song Ngoc Tower in Hai Lang?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-en-06",
+      "text": "What is the smoke CADR and filter price of the Kestrel AP-500?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-en-07",
+      "text": "On which day of the month does Brightwater pay salaries?",
+      "split": "heldout",
+      "lang": "en",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-vi-01",
+      "text": "Bảo hiểm thân vỏ của chiếc Orrin Vela hết hạn vào ngày nào?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-vi-02",
+      "text": "Trong sổ tay nhà mình có công thức gà kho gừng không, kho bao lâu thì được?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-vi-03",
+      "text": "Mức lương khởi điểm của kiến trúc sư mới vào làm ở Mộc Lan là bao nhiêu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-vi-04",
+      "text": "Máy lọc không khí Kestrel AP-340 có chế độ tạo ẩm không, bình nước chứa bao nhiêu lít?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-vi-05",
+      "text": "Bà ngoại có ghi cách gói bánh chưng ngày Tết không, nếp phải ngâm bao lâu?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near"
+    },
+    {
+      "id": "o-heldout-near-vi-06",
+      "text": "Công ty Mộc Lan có hỗ trợ tiền ăn trưa hay phụ cấp gửi xe cho nhân viên không?",
+      "split": "heldout",
+      "lang": "vi",
+      "kind": "near"
+    }
+  ]
+}
