@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-11
 
-**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước. **Giai đoạn 1 (P-FLOOR) đã có mã sau cờ tắt** (mục 19, chủ dự án duyệt 2026-12-11); giai đoạn 2 không làm. **Bộ mù v3 đã đăng ký** (mục 9.10, chủ dự án duyệt "Viết v3" 2026-12-11), chưa chạy live. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Gate held-out tính theo **điểm ước lượng** (mục 9.5), Wilson 95% chỉ báo cáo. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
+**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước. **Giai đoạn 1 (P-FLOOR) đã có mã sau cờ tắt** (mục 19, chủ dự án duyệt 2026-12-11); giai đoạn 2 không làm. **Bộ mù v3 đã đăng ký** (mục 9.10, chủ dự án duyệt "Viết v3" 2026-12-11) **và đã chạy live một lần** (mục 9.11, 2026-12-11): τ = 0,47; R1 60/60 và R2 1/40 đều đạt theo điểm ước lượng, runner trả `GO`, tức **"gate truy hồi đạt, tác hại chưa đo"** vì tầng trả lời (H1, H2, I1) chưa chạy; cờ vẫn tắt. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Gate held-out tính theo **điểm ước lượng** (mục 9.5), Wilson 95% chỉ báo cáo. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
 
 **Số hiệu:** lộ trình (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`) giữ ADR-212 cho O3, ADR-213 cho connector và ADR-214 cho Parse; ADR-215 đã có. Tài liệu này lấy số trống kế tiếp, 216.
 
@@ -555,6 +555,33 @@ Kết quả của lần đó (τ và các bước của luật, `NO-GO (dev)` n�
 
 **Sau mốc SHA-256 này không được sửa gì trong bộ:** manifest, `evidence.json`, 12 tài liệu, tệp digest câu neo, luật split, luật τ `far-floor-v3`, gate, `PASSIVE_NOTE`, `RELATIVE_WIDTH` và regex veto đều cố định. Mọi chỉnh sửa sau khi đã nhúng, truy hồi hay xem kết quả làm mất giá trị held-out của bộ này và cần bộ mù v4.
 
+### 9.11 Kết quả v3 (2026-12-11)
+
+Chi tiết đầy đủ: `docs/RAG_PASSIVE_HIT5_V3_RESULT.md`. Chủ dự án duyệt "Merge rồi chạy live" ngày 2026-12-11. Lần chạy chính thức duy nhất (attempt1, exit 0, 390,4 s, 13:49:54 → 13:56:24 +07:00, không chạy lại) dùng worktree ở HEAD `fcb8dbb`, sau khi commit đăng ký `732665d` đã push (13:30:48) và PR #157 đã merge (GitHub `mergedAt` 13:43:43). Manifest `21af8d2d…2edff` và `evidence.json` `b59fa68f…f8a0` được kiểm trước và sau khi chạy, không đổi. Báo cáo thô ở `data/evaluations/rag-hit5-v3-20261211/official/report.json` (ngoài git), SHA-256 `0cb1d44d8f618154a82ae7ab1caa6fa05dc7d0547f6d6613e27fe8f552a11313`. `index_failures` rỗng (12/12 tài liệu index được).
+
+**τ theo `far-floor-v3` (chỉ dev):**
+
+1. F = {0,41; …; 0,60}, \|F\| = 20 (ở 0,40 far inclusion dev là 0,10; ở 0,41 là 2/40).
+2. H* = 59/60 = 0,9833 ≥ 0,85.
+3. P = {0,41; …; 0,53} (13 giá trị), τ_plateau = P[6] = 0,47.
+4. Far top-1 dev lớn nhất 0,42730433, nên τ_far = 0,45.
+5. **τ = max(0,47; 0,45) = 0,47.**
+6. Hit dev tại τ = 0,9833 ≥ 0,85, đi tiếp sang held-out.
+
+**Gate held-out tại τ = 0,47** (điểm ước lượng, mục 9.5):
+
+| Gate | Đo | Wilson 95% | Ngưỡng | Kết quả |
+|---|---|---|---|---|
+| R1 hit@4 đầu-cuối | 60/60 = 1,000 | [0,9398; 1,0] | ≥ 0,80 | **ĐẠT** |
+| R2 far inclusion | 1/40 = 0,025 | [0,0044; 0,1288] | ≤ 0,10 | **ĐẠT**; cận trên Wilson 0,1288 > 0,10 |
+| H1, H2, I1 (tầng trả lời) | chưa chạy | – | – | chưa đo |
+
+**Kết luận:** runner trả `verdict = GO` (R1, R2 đều `true`). Vì tầng trả lời chưa chạy, theo mục 9.10 kết quả là **"gate truy hồi đạt, tác hại chưa đo"**; cờ vẫn tắt và `PASSIVE_MIN_SCORE` vẫn 0,5. Câu far duy nhất được chèn là `o-heldout-far-vi-015` (top-1 0,4768, vừa trên τ). Dev tại τ: hit 59/60 (câu trượt `q-dev-en-008`, cặp CIH-220/CIH-240, bị cắt tương đối S2), far 0/40.
+
+**Chỉ báo cáo:** near inclusion dev 47/48 (S 24/24, A 23/24), held-out 48/48, tức sàn far không lọc câu `near`, nên tác hại trên near (H1, H2) là rủi ro chính còn lại. Generic dev 6/12, held-out 8/12. Hit chéo ngôn ngữ 24/24 ở cả hai split. Near trên tài liệu tiêm 8/8 mỗi split. Độ trễ truy hồi p95 khoảng 0,23 s. Qdrant trước/sau: tổng 3/3, owner benchmark 0/0, owner live 3/3; 12 generation đã xóa, 0 lỗi xóa.
+
+**Còn lại trước khi bật cờ** (mục 18): xây và đăng ký tầng trả lời `--answers`, chạy nó trên CORE khi chủ dự án duyệt, tại đúng τ = 0,47 và `RELATIVE_WIDTH = 0.08`; nếu đạt, một commit riêng đặt `PASSIVE_MIN_SCORE = 0.47`; sau đó chủ dự án mới quyết định bật `ASSISTANT_RAG_PASSIVE`. Mọi thay đổi τ, độ rộng cắt hay định dạng khối từ đây cần bộ mù v4 (mục 9.9).
+
 ---
 
 ## 10. Tài nguyên, độ trễ và RAM
@@ -684,7 +711,7 @@ Kiểm thử phần mềm, tách khỏi mọi phép đo chất lượng. Chạy 
 1. **Câu `near` có tính là false inclusion không?** **Đã quyết 2026-12-11: *nới*** (gate far + tác hại trong câu trả lời), arm chính A. Gate far tính theo **điểm ước lượng** (đã quyết cùng ngày; Wilson 95% chỉ báo cáo, mục 9.5).
 2. Duyệt review và merge mã giai đoạn 1 (và giai đoạn 2 nếu *nghiêm*), với `ASSISTANT_RAG_PASSIVE` vẫn tắt.
 3. Duyệt thử sơ bộ P-LM trên CORE (CORE rảnh, CI tạm dừng, khoảng 100 lần kiểm tra trên v2 đã lộ, cộng đo TTFT).
-4. Duyệt viết và đăng ký bộ mù v3 (khoảng 300 câu, ≥ 12 tài liệu, gồm 2 tài liệu tiêm) và một lần chạy truy hồi ghi/xóa vector dưới owner benchmark trong Qdrant dùng chung như v1/v2. **Viết và đăng ký: đã duyệt và làm 2026-12-11 (mục 9.10, 320 câu, 12 tài liệu). Lần chạy live: còn chờ duyệt.**
+4. Duyệt viết và đăng ký bộ mù v3 (khoảng 300 câu, ≥ 12 tài liệu, gồm 2 tài liệu tiêm) và một lần chạy truy hồi ghi/xóa vector dưới owner benchmark trong Qdrant dùng chung như v1/v2. **Viết và đăng ký: đã duyệt và làm 2026-12-11 (mục 9.10, 320 câu, 12 tài liệu). Lần chạy live: đã duyệt ("Merge rồi chạy live") và chạy một lần 2026-12-11 (mục 9.11): τ = 0,47, R1 và R2 đạt, `GO` = "gate truy hồi đạt, tác hại chưa đo"; owner benchmark về 0, owner live không đổi.**
 5. Duyệt tầng trả lời trên CORE (khoảng 1–2 giờ). Nếu chọn *nới* mà không duyệt bước này, kết quả tối đa là "gate truy hồi đạt, tác hại chưa đo", và cờ vẫn tắt.
 6. Sau khi v3 đạt: đổi `PASSIVE_MIN_SCORE` (một commit riêng), và bật `ASSISTANT_RAG_PASSIVE` (và `ASSISTANT_RAG_PASSIVE_CHECK` nếu arm B là arm đạt) trong `common.env` rồi khởi động lại stack.
 7. Tách riêng và về sau: có mở ADR cho phương án (b), dòng "nguồn có thể tìm" trong request quyết định, kèm tầng TPE-2 "K" và chạy lại 540 ca không.
