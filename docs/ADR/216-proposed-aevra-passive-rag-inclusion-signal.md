@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-11
 
-**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước, **chưa có mã production nào được viết**. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
+**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước, **chưa có mã production nào được viết**. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
 
 **Số hiệu:** lộ trình (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`) giữ ADR-212 cho O3, ADR-213 cho connector và ADR-214 cho Parse; ADR-215 đã có. Tài liệu này lấy số trống kế tiếp, 216.
 
@@ -50,7 +50,7 @@
 
 ## 2. Quyết định
 
-1. **Giai đoạn 0, chủ dự án quyết định trước** cách tính câu `near` (mục 4): *nghiêm* (near tính là false inclusion, gate (near + far) ≤ 0,10) hay *nới* (gate chỉ trên far, near được chấm bằng tác hại trong câu trả lời). Quyết định này chọn arm chính và phải có **trước khi** viết bộ v3.
+1. **Giai đoạn 0, chủ dự án quyết định trước** cách tính câu `near` (mục 4): *nghiêm* (near tính là false inclusion, gate (near + far) ≤ 0,10) hay *nới* (gate chỉ trên far, near được chấm bằng tác hại trong câu trả lời). Quyết định này chọn arm chính và phải có **trước khi** viết bộ v3. **Đã quyết 2026-12-11: *nới*.**
 2. **Giai đoạn 1, P-FLOOR (không thêm mô hình, khoảng 1 ngày):** thay ngưỡng tuyệt đối tạm 0,5 bằng một sàn far τ chọn theo luật đăng ký trước có sàn H* (mục 9.3); thêm cắt tương đối `score ≥ max(τ, s1 − 0,08)`; bỏ `score=` khỏi dòng `[Rn]`; thêm một dòng ghi chú host **sau** `</source>` (không trong header); bỏ qua truy hồi thụ động khi lượt O2 đã chạy `file.search` hoặc `knowledge.search`; audit chỉ ghi số. Đây là nền chung của mọi arm và là đường dự phòng.
 3. **Giai đoạn 2, P-LM (chỉ khi chủ dự án chọn *nghiêm*, khoảng 1,5–2 ngày):** sau sàn, CORE trả lời một câu hỏi yes/no có grammar, chạy độc lập như `UNREAD_CHECK`, xem các đoạn **đã render đúng byte** có nêu thông tin cần để trả lời không. Chỉ chèn khối khi `yes`. Lỗi, quá hạn hay JSON hỏng thì không chèn (đóng an toàn), có dấu hiệu hiển thị cho chủ dự án. Sau cờ mới `ASSISTANT_RAG_PASSIVE_CHECK`. Trước khi tốn bộ v3, chạy thử sơ bộ P-LM trên v2 đã lộ với ngưỡng đi/dừng (mục 6.6).
 4. **Giai đoạn 3, một bộ mù v3 duy nhất** (mục 9), hai arm chấm cặp trên cùng các dòng (P-FLOOR, và P-LM nếu có giai đoạn 2), với cùng một τ. Arm chính do chủ dự án chọn trước. Một lần chạy, không chỉnh lại sau khi mở held-out.
@@ -113,6 +113,13 @@ latest user text ──► worth_retrieving ──► O2 đã chạy file.search
 Lý do khuyến nghị *nới*: chủ dự án tự chọn tệp vào scope. Một đoạn cùng chủ đề mà không có đáp án chỉ gây hại khi mô hình dùng nó như đáp án. Đo trực tiếp tác hại đó đúng với giá trị cho người dùng hơn là đo tỉ lệ chèn. Nhưng *nới* chỉ an toàn khi tầng trả lời được đo; nếu chủ dự án chọn *nới* mà không duyệt tầng trả lời, kết quả tốt nhất có thể là "gate truy hồi đạt, tác hại chưa đo", và cờ vẫn tắt.
 
 Quyết định này phải được ghi vào ADR này (mục 18) **trước** khi bắt đầu viết v3. Không được chọn sau khi thấy dữ liệu.
+
+**Quyết định (2026-12-11):** chủ dự án chọn ***nới***, trước khi có bất kỳ câu v3 nào. Hệ quả:
+
+- Arm chính là A (P-FLOOR). Gate truy hồi là R1 + R2; câu `near` được gate bằng H1–H2 ở tầng trả lời, tỉ lệ chèn `near` chỉ báo cáo.
+- Giai đoạn 2 (P-LM) không còn bắt buộc. Chỉ làm nếu chủ dự án muốn arm B làm arm phụ để thông tin; mặc định không làm, nên thử sơ bộ P-LM (mục 6.6) cũng không chạy.
+- Tầng trả lời (mục 9.6) trở thành điều kiện để bật cờ: thiếu nó thì kết quả tối đa là "gate truy hồi đạt, tác hại chưa đo" và cờ vẫn tắt (mục 18 mục 5).
+- Còn mở: gate R2 tính theo điểm ước lượng hay cận trên Wilson (mục 9.5). Phải chốt trước khi viết v3.
 
 ---
 
@@ -525,7 +532,7 @@ Kiểm thử phần mềm, tách khỏi mọi phép đo chất lượng. Chạy 
 
 | Bước | Công sức | Cần duyệt |
 |---|---|---|
-| Giai đoạn 0: chủ dự án quyết định *nới*/*nghiêm* | — | **chủ dự án** |
+| Giai đoạn 0: chủ dự án quyết định *nới*/*nghiêm* | — | **đã quyết 2026-12-11: *nới*** |
 | Giai đoạn 1: mã + test + runner | khoảng 1 ngày | review mã |
 | Giai đoạn 2: mã + test (chỉ khi *nghiêm*, hoặc chủ dự án muốn arm B làm arm phụ) | khoảng 1,5–2 ngày | review mã |
 | Thử sơ bộ P-LM trên v2 đã lộ | khoảng 2 phút CORE + đo TTFT | **chủ dự án** (CORE, tạm dừng CI) |
@@ -548,7 +555,7 @@ Kiểm thử phần mềm, tách khỏi mọi phép đo chất lượng. Chạy 
 
 ## 18. Quyết định cần chủ dự án
 
-1. **Câu `near` có tính là false inclusion không?** *Nới* (gate far + tác hại trong câu trả lời; khuyến nghị) hay *nghiêm* (gate near + far ≤ 0,10). Cần trước khi viết v3. Cùng lúc chọn gate far tính theo điểm ước lượng (khuyến nghị) hay cận trên Wilson (mục 9.5).
+1. **Câu `near` có tính là false inclusion không?** **Đã quyết 2026-12-11: *nới*** (gate far + tác hại trong câu trả lời), arm chính A. Còn mở: gate far tính theo điểm ước lượng (khuyến nghị) hay cận trên Wilson (mục 9.5); cần trước khi viết v3.
 2. Duyệt review và merge mã giai đoạn 1 (và giai đoạn 2 nếu *nghiêm*), với `ASSISTANT_RAG_PASSIVE` vẫn tắt.
 3. Duyệt thử sơ bộ P-LM trên CORE (CORE rảnh, CI tạm dừng, khoảng 100 lần kiểm tra trên v2 đã lộ, cộng đo TTFT).
 4. Duyệt viết và đăng ký bộ mù v3 (khoảng 300 câu, ≥ 12 tài liệu, gồm 2 tài liệu tiêm) và một lần chạy truy hồi ghi/xóa vector dưới owner benchmark trong Qdrant dùng chung như v1/v2.
