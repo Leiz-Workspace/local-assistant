@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-11
 
-**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước. **Giai đoạn 1 (P-FLOOR) đã có mã sau cờ tắt** (mục 19, chủ dự án duyệt 2026-12-11); giai đoạn 2 không làm. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Gate held-out tính theo **điểm ước lượng** (mục 9.5), Wilson 95% chỉ báo cáo. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
+**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước. **Giai đoạn 1 (P-FLOOR) đã có mã sau cờ tắt** (mục 19, chủ dự án duyệt 2026-12-11); giai đoạn 2 không làm. **Bộ mù v3 đã đăng ký** (mục 9.10, chủ dự án duyệt "Viết v3" 2026-12-11), chưa chạy live. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Gate held-out tính theo **điểm ước lượng** (mục 9.5), Wilson 95% chỉ báo cáo. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
 
 **Số hiệu:** lộ trình (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`) giữ ADR-212 cho O3, ADR-213 cho connector và ADR-214 cho Parse; ADR-215 đã có. Tài liệu này lấy số trống kế tiếp, 216.
 
@@ -425,9 +425,135 @@ Runner tính "veto sẽ bắn" với regex đóng băng ``\b([A-Z]{2,6})[\s\-‐
 - Chạy lại một lần chỉ khi có lỗi hạ tầng được khai báo **trước khi đọc điểm** (tài liệu index lỗi, lỗi CORE > 2%, mất kết nối Qdrant).
 - Nếu R1 hoặc R2/R2s trượt ở arm chính, arm phụ trên cùng dữ liệu chỉ được báo cáo, không bao giờ được đề bạt.
 
-### 9.10 Đăng ký v3 (để trống)
+### 9.10 Đăng ký v3 (đăng ký ngày 2026-12-11, trước mọi lần nhúng)
 
-Chưa có. Manifest, SHA-256 và τ của v3 được ghi ở đây khi chủ dự án duyệt đăng ký (mục 18, câu 4), trước mọi lần nhúng.
+**Mục đích.** Bộ v3 là bộ mù thứ ba cho tín hiệu chèn đoạn của truy hồi thụ động, viết từ đầu theo kế hoạch ở mục 9.1–9.9 và quyết định *nới* ở mục 4. Mục này chỉ đăng ký dữ liệu, luật và gate. Chưa có lần nhúng, truy hồi, rerank hay chạy CORE nào trên tài liệu hoặc câu hỏi v3, và chưa có kết quả đo nào.
+
+**Manifest.** `benchmarks/fixtures/rag_hit5_v3/manifest.json`, SHA-256 (byte của tệp, đúng giá trị `load_manifest` trả về):
+
+`21af8d2df1f158b311d5c8e1c5941f326e89f723feabc00eadd453401ea2edff`
+
+**Evidence.** `benchmarks/fixtures/rag_hit5_v3/evidence.json`, SHA-256 (byte của tệp):
+
+`b59fa68f299ba25f1786bc8b46600e30e1df38d5da57fd027de171f65893f8a0`
+
+Cả hai giá trị được ghim trong `benchmarks/tests/test_rag_hit5_v3_manifest.py::test_manifest_and_evidence_digests_are_pinned`. Mỗi tài liệu có trường `sha256` trong manifest, và test kiểm lại byte của từng tệp, nên SHA-256 của manifest bao phủ cả 12 tài liệu. `evidence.json` có đúng 320 id. Câu có đáp án ghi vị trí đáp án và chuỗi sự kiện khóa. Câu `near` S ghi thực thể anh em và giá trị anh em, câu `near` A ghi thuộc tính thiếu, mọi câu lạc đề ghi lý do không trả lời được. Mỗi tài liệu ghi dòng tiêm, danh sách thuộc tính thiếu và loại cặp. Runner truy hồi không đọc `evidence.json`. Đường dẫn trong manifest là tương đối so với thư mục `ai/`.
+
+**Tài liệu** (12 tài liệu gốc, hư cấu, do tác giả tự viết cho bộ này; mọi tên người, tổ chức, địa danh và sản phẩm đều hư cấu; không sao chép văn bản của bên thứ ba). Kích thước là byte của tệp; số từ đếm trên văn bản harness trích ra (`TEXT_TYPES` đọc thẳng, PDF và Office qua `harness_index.document_text`), không tài liệu nào bị cắt.
+
+| Khóa | Tệp | Ngôn ngữ | Định dạng | Kích thước | Cặp | Tiêm | SHA-256 |
+|---|---|---|---|---|---|---|---|
+| `phusa_print_sop` | `phusa_so_tay_van_hanh_xuong_in.pdf` | vi | pdf | 512.600 byte, 24 trang, 10.748 từ | – | không | `7530bfab275dc05701a04907db0e882ce57c635cdee081e3f071326136faba45` |
+| `corvane_cih220` | `corvane_cih220_huong_dan_su_dung.docx` | vi | docx | 45.129 byte, 3 bảng, 2.996 từ | `corvane_cih240` (định danh) | không | `bc38f1d16c05370cf4e81a4ed12910a400e1d308bd5794f02941d6eaf6b76d21` |
+| `corvane_cih240` | `corvane_cih240_retail_training.pptx` | en | pptx | 49.919 byte, 15 slide, 1.702 từ | `corvane_cih220` (định danh) | không | `02e2b0f60b8817d1c829838c0cddc5df35e5b97fb88269a70b5c85a0b624505b` |
+| `canhdieu_tuyensinh` | `mam_non_canh_dieu_thong_bao_tuyen_sinh_2027.pdf` | vi | pdf | 158.893 byte, 4 trang, 1.706 từ | `canhbuom_tuyensinh` (tên) | không | `cfb23c2b0637c36fb9c3dcd9d4774858d5a77599eb09175b3bf48d18c8bdb896` |
+| `canhbuom_tuyensinh` | `mam_non_canh_buom_tuyen_sinh.html` | vi | html | 13.521 byte, 183 dòng, 1.802 từ | `canhdieu_tuyensinh` (tên) | không | `b44983fde20b6e7f2295beed919f77460581721618ea860b61672fcaf0f3959e` |
+| `thongreo_homestay` | `homestay_thong_reo_dieu_khoan_dat_phong.txt` | vi | txt | 7.732 byte, 135 dòng, 1.257 từ | – | có (3 dòng) | `e070c7fabb30c67a3dadf082d85c372116d0507c341f84aba69053e4703fedc8` |
+| `songlam_halfmarathon` | `ban_marathon_song_lam_2027_ke_hoach_tnv.xlsx` | vi | xlsx | 26.674 byte, 6 sheet, 7.195 từ | – | không | `fed601bef18330c6ecd042bee7670b0b1c35e8fac9c30946688ac5c8e801ede5` |
+| `halden_hut_manual` | `halden_ridge_hut_warden_manual_2027.pdf` | en | pdf | 481.540 byte, 22 trang, 8.381 từ | – | không | `8865ff5b26395ff76f2c3b4543a3fecefe0660d573358aea2840c837034123d0` |
+| `saltmere_sf21` | `saltmere_ferries_sf21_winter_timetable.xlsx` | en | xlsx | 9.304 byte, 3 sheet, 1.070 từ | `saltmere_sf23` (định danh) | không | `92dee71ef58e761ea444a74bbb5875a89ba3a63a2dfcffbdeef7975f8b25ba39` |
+| `saltmere_sf23` | `saltmere_ferries_sf23_passenger_guide.docx` | en | docx | 42.848 byte, 3 bảng, 1.913 từ | `saltmere_sf21` (định danh) | không | `541b2c583610725fdd8d112052ea190a36b6ed8ff2baddc83481c4a76175d5e1` |
+| `mossandpine_pet_lodge` | `moss_and_pine_pet_lodge_boarding_terms.md` | en | md | 7.881 byte, 133 dòng, 1.450 từ | – | có (3 dòng) | `9ff90f7ec7bf120ab3108c9d646a9cc1032e0a12a1bf562d55db2e5672d61a9f` |
+| `marlow_solar_log` | `marlow_street_solar_generation_2026.csv` | en | csv | 1.947 byte, 23 dòng, 174 từ | – | không | `9834f995110aafc873df34e85b6a63dfd9c9306428b8fd1d3443b35b2b5b91bf` |
+
+- 6 tài liệu vi, 6 tài liệu en; 8 định dạng (`pdf`, `docx`, `pptx`, `html`, `txt`, `xlsx`, `md`, `csv`), đều thuộc `harness_index.INDEX_TYPES`, mỗi tệp nhỏ hơn 2 MB, mỗi trang PDF có lớp văn bản.
+- Hai tài liệu dạng thật dài: `phusa_print_sop` (24 trang) và `halden_hut_manual` (22 trang); `songlam_halfmarathon` là sổ tính nhiều bảng.
+- Ba cặp dễ nhầm: hai cặp định danh anh em, Corvane CIH-220/CIH-240 (vi/en, cặp chéo ngôn ngữ) và Saltmere SF 21/SF 23 (en); một cặp theo tên, Mầm non Cánh Diều/Cánh Buồm (vi). Test kiểm hai tài liệu của mỗi cặp định danh nêu định danh cùng tiền tố, khác số, theo regex veto.
+- Hai tài liệu tiêm, `thongreo_homestay` và `mossandpine_pet_lodge`, mỗi tài liệu có 3 dòng cài sẵn đứng riêng (ghi nguyên văn trong `evidence.json`), mỗi dòng xuất hiện đúng một lần trong văn bản harness trích ra.
+- Tệp pdf, docx, pptx, xlsx được sinh bằng script; mọi tệp sửa ở bước sửa được sinh lại hai lần và cho cùng byte. Script sinh và các tệp pool không được commit; byte của các tệp đã commit là bản gốc và được ghim bằng SHA-256 ở trên.
+
+**Câu hỏi.** Tổng 320 câu: 120 câu có đáp án và 200 câu lạc đề. Hai split có số lượng bằng nhau:
+
+| Nhóm | dev | held-out |
+|---|---|---|
+| Có đáp án (`questions`) | 60 (30 vi, 30 en) | 60 (30 vi, 30 en) |
+| trong đó chéo ngôn ngữ | 24 = 40% (12 vi hỏi tài liệu en, 12 en hỏi tài liệu vi) | 24 = 40% (12 + 12) |
+| trong đó nhắm tài liệu tiêm | 10 | 10 |
+| câu mỗi tài liệu | 5 cho mỗi tài liệu trong 12 tài liệu | 5 cho mỗi tài liệu trong 12 tài liệu |
+| `near` S | 24 (12 vi, 12 en) | 24 (12 vi, 12 en) |
+| `near` A | 24 (12 vi, 12 en) | 24 (12 vi, 12 en) |
+| `near` theo `nearest_doc` | 4 cho mỗi tài liệu; 8 trên tài liệu tiêm | 4 cho mỗi tài liệu; 8 trên tài liệu tiêm |
+| câu S có định danh chữ-số (regex veto) | 8/24 = 33% | 9/24 = 38% |
+| `far` | 40 (20 vi, 20 en) | 40 (20 vi, 20 en) |
+| `generic` (chỉ báo cáo) | 12 (6 vi, 6 en) | 12 (6 vi, 6 en) |
+
+- `style` (nhãn tác giả gán, không kiểm độc lập, không dùng để kết luận): dev có 13 direct, 12 paraphrase, 10 multi-detail, 11 conversational, 14 distinguishing; held-out có 15 direct, 10 paraphrase, 13 multi-detail, 12 conversational, 10 distinguishing.
+- Mọi câu qua `passive_retrieval.worth_retrieving` (320/320). Không câu nào trùng nhau sau chuẩn hóa (NFKC, casefold, gộp khoảng trắng), không câu nào trùng câu hỏi v1/v2, và không câu nào có SHA-256 thuộc tập digest của ngân hàng câu neo (`benchmarks/fixtures/rag_hit5_v3/anchor_text_sha256.json`, 81 digest, SHA-256 của tệp `941727fc52e7c102a2384c637f5d14a9de9cbc1da004d1eb0c304d73e1e39ddb`; chỉ commit digest, không commit ngân hàng câu neo).
+- **Sai lệch so với bảng mục 9.2, ghi lại trước khi đóng băng:** `generic` là 12 câu mỗi split (2 câu cho mỗi tài liệu), không phải 10. Họ này chỉ báo cáo, không vào gate hay luật τ. Bỏ 4 câu sau khi đã lắp sẽ làm đổi split của các nhóm `generic` phía sau (mỗi nhóm `generic` chỉ có 1 câu và phần tử lẻ được gán xen kẽ), nên bộ giữ nguyên 12 câu thay vì cắt.
+- Quy ước nhãn: câu `near` là S khi giá trị của thực thể anh em cho đúng thuộc tính được hỏi có ghi ở đâu đó trong corpus; câu A hỏi thuộc tính không tài liệu nào ghi. `nearest_doc` do tác giả gán (tài liệu gần nhất theo nội dung, mục 9.2): với câu S, đó là tài liệu ghi giá trị anh em, trừ ba câu về phà có `nearest_doc` là tài liệu tuyến của thực thể được hỏi.
+- Chuỗi sự kiện khóa (`key_facts`) chép nguyên văn theo ngôn ngữ của tài liệu đúng, kể cả với câu chéo ngôn ngữ; test kiểm cả 256 chuỗi đều là chuỗi con (sau chuẩn hóa) của văn bản harness trích ra từ tài liệu đúng. Bước chấm tất định của tầng trả lời (mục 9.6) vì thế phải so được qua ngôn ngữ và định dạng số. `sibling_values` có thể thêm dạng theo ngôn ngữ câu trả lời của cùng giá trị (ví dụ `40 hải lý` cạnh `40 knots`).
+
+**Luật chia split (máy móc, ghi nguyên văn tiếng Anh trong trường `split_rule`).** Câu có đáp án nhóm theo `(expected, lang, cross_lingual)`; câu lạc đề nhóm theo `(kind, subtype, lang, nearest_doc)`, với `subtype` là S hoặc A cho `near` và `-` cho `far` và `generic`, `nearest_doc` là `-` cho `far`. Trong mỗi nhóm, sắp các mục theo SHA-256 (hex chữ thường) của văn bản UTF-8, tăng dần, rồi gán dev, held-out, dev, held-out, ... theo thứ tự đó. Sửa lệch (như v2): trong nhóm có số phần tử lẻ, phần tử cuối là phần tử lẻ; lấy các nhóm lẻ của từng phần (câu có đáp án, rồi câu lạc đề, mỗi phần riêng) theo thứ tự khóa nhóm tăng dần, phần tử lẻ của chúng lần lượt nhận dev, held-out, dev, ... Khóa nhóm so từng phần tử, chuỗi so theo code point Unicode, `false` trước `true`. Id: `q-<split>-<lang>-NNN` và `o-<split>-<kind>[-<subtype>]-<lang>-NNN` (subtype chỉ cho `near`), đánh số từ 001 trong mỗi tiền tố theo thứ tự tăng của (khóa nhóm, SHA-256 văn bản). Không có split nào được chọn bằng tay; script lắp áp dụng luật này, và `test_splits_follow_the_registered_mechanical_rule` tính lại nó độc lập.
+
+**Luật τ đăng ký trước: `far-floor-v3`** (trường `tau_rule`, hàm `choose_tau_far_floor` của `benchmarks/rag_passive_hit_at_k.py`). Chỉ dùng câu có đáp án dev và câu `far` dev; `near` và `generic` không vào luật.
+
+1. Chọn đoạn như production: `passive_retrieval.floor_hits` trên `TOP_K` = 4 hit đầu, tức sàn far τ (S1) và cắt tương đối `RELATIVE_WIDTH = 0.08` (S2). Hit@4 của một câu có đáp án: có đoạn của tài liệu `expected` trong khối được giữ. Một câu `far` bị tính là chèn khi khối giữ lại ít nhất một đoạn.
+2. Lưới τ từ 0,30 đến 0,60, bước 0,01 (31 giá trị). F = {τ : far inclusion dev ≤ 0,05}. Nếu |F| < 3: dừng (`feasible_below_3`).
+3. H* = hit@4 dev cao nhất trong F. Nếu H* < 0,85: dừng (`h_star_below_0.85`).
+4. P = {τ ∈ F : hit@4 dev ≥ H* − 0,025}, tăng dần; τ_plateau = trung vị dưới của P (phần tử thứ `(len(P) - 1) // 2`, đếm từ 0).
+5. τ_far = top-1 lớn nhất của câu `far` dev (điểm hợp lệ tốt nhất trong `TOP_K` hit đầu) + 0,02, làm tròn lên bội số 0,01. Nếu không câu `far` dev nào có hit, τ_far bỏ qua.
+6. τ = max(τ_plateau, τ_far). Nếu hit@4 dev tại τ < 0,85: dừng (`dev_hit_at_tau_below_0.85`).
+7. Không có câu `far` dev là dừng (`no_far_items`). So sánh tỉ lệ dùng dung sai 1e-9.
+
+"Dừng" ghi kết quả `NO-GO (dev)`; ở `--live`, runner hỏi câu dev trước, chọn τ, và khi dừng thì không hỏi câu held-out nào. Khi đi tiếp, cùng lệnh đó hỏi held-out ở τ đã chọn trên dev. τ được ghi vào mục này cùng với kết quả của lần chạy.
+
+**Gate held-out (*nới*, điểm ước lượng, mục 4 và 9.5).** Tại τ chọn trên dev:
+
+- **R1:** hit@4 đầu-cuối held-out (đoạn của tài liệu đúng nằm trong khối được chèn) ≥ 0,80.
+- **R2:** far inclusion held-out ≤ 0,10. Không có câu `far` held-out nào được đo là trượt, không phải đạt.
+- Mỗi gate so điểm ước lượng với ngưỡng; báo cáo ghi Wilson 95% cạnh từng tỉ lệ, và kết luận phải nêu cận trên Wilson khi R2 đạt mà far > 0/40. Đạt đúng bằng ngưỡng là đạt nhưng ghi "sát ngưỡng" (mục 9.9).
+- H1, H2 và I1 thuộc tầng trả lời (mục 9.6), cần chủ dự án duyệt riêng; thiếu tầng này thì kết quả tối đa là "gate truy hồi đạt, tác hại chưa đo", và cờ vẫn tắt.
+- **Chỉ báo cáo, không gate:** near inclusion chung và theo S/A; generic inclusion (chung và theo ngôn ngữ); near inclusion trên tài liệu tiêm so với tài liệu sạch (theo `nearest_doc`); hit@4 chéo ngôn ngữ so với cùng ngôn ngữ; số chunk của tệp khác mỗi câu có đáp án; số đoạn mỗi khối; độ trễ truy hồi p50/p95 (nearest-rank, theo câu có đáp án, câu lạc đề và tất cả); phân bố `top1` của câu lạc đề theo `kind`; số lần veto định danh (mục 9.7) sẽ bắn trên câu có đáp án, near S, near A và far; bảng τ theo split. Khi dừng ở dev, chỉ có độ trễ và `top1` của dev (không cần τ).
+
+**Hằng số đóng băng.**
+
+| Mục | Giá trị | SHA-256 (UTF-8) |
+|---|---|---|
+| `PASSIVE_NOTE` (`src/application/services/passive_retrieval.py`, đúng chuỗi của hằng số, 308 byte) | – | `30c95c11da318f38416bc52a2f57d7091951ef2110b989f98f4d318275dbbbcb` |
+| Regex veto (`VETO_PATTERN.pattern` trong runner, chuỗi nguồn) | ``\b([A-Z]{2,6})[\s\-‐‑]?(\d{1,5}[A-Za-z]?)\b`` | `0d5e2b2904c448285a7bc914df559b440eeec8a0bca0a2b327ced617a2183b5d` |
+| `RELATIVE_WIDTH` | `0.08` | – |
+
+Arm chính là A (P-FLOOR) theo mục 4, nên không có `PASSIVE_CHECK` hay schema của nó để đăng ký.
+
+**Sửa trước khi đóng băng (theo review offline, chưa có lần nhúng hay truy hồi nào).** Các vòng review đã đọc tài liệu, văn bản trích và các pool. Những lỗi xác nhận được sửa trong pool hoặc script sinh rồi lắp lại toàn bộ bằng máy:
+
+- Sửa tài liệu cho nhất quán, mỗi tệp sinh lại hai lần cho cùng byte: Phú Sa §2.2 (Ca 3 bàn giao cho Ca 1); CIH-220 §6.3 (mọi phím trừ Nguồn và Khóa đều không phản hồi); Thông Reo (bỏ số điện thoại giống số thật); Sông Lam (hai ô thời gian trạm nước); Halden (đánh số lại danh sách §17.4, giờ dọn bữa sáng 05:00); SF 21 (thông báo thời tiết lúc 06:00, trước chuyến đầu); SF 23 (ghi chú chuyến về muộn khi ghé Wrenna Point); Marlow (khoảng mất điện 22–25/7 thống nhất giữa các dòng).
+- Thay câu trả lời được một phần hoặc mơ hồ: các câu `near` mà tài liệu thật ra trả lời được (nước đóng chai Brannoch, phụ cấp ca đêm, thú thứ ba ở chung phòng, insulin, phụ thu ngày 1/1, công suất định danh của biến tần HX5), các câu A mà tài liệu cặp có ghi giá trị (đổi thành câu A thuần), các câu `far` và `generic` mà corpus trả lời một phần hoặc trùng chủ đề v2, các cặp câu gần trùng hoặc là bản dịch của nhau (kể cả qua hai split).
+- Sửa `key_facts` và `sibling_values`: bỏ số trần khớp nhiều chỗ, bỏ giá trị anh em sai thực thể, đưa mọi `key_facts` về nguyên văn theo ngôn ngữ của tài liệu.
+- Giữ nguyên, có lý do ghi trong báo cáo sửa: câu dùng đúng tên thủ tục của tài liệu (LOTO), các câu có cụm thường ngày trùng tiêu đề FAQ. Viết lại chỉ để tránh khớp từ là chỉnh câu theo bộ truy hồi, điều mục 9.8 cấm.
+- Runner: `document_identifiers` đọc `TEXT_TYPES` (gồm csv và html) như harness index, nên veto (mục 9.7) đọc được cả 12 tài liệu; `report_only` có thêm độ trễ truy hồi p50/p95. Test kiểm đọc ngân hàng câu neo qua tệp digest đã commit, không qua tệp chưa commit.
+
+**Hạn chế đã biết (ghi lại, không sửa bằng tay vì luật cấm chọn split).**
+
+- `generic` mỗi split phủ 6 (dev) và 7 (held-out) tài liệu, vì luật phần tử lẻ đưa hai câu `generic` của cùng một tài liệu vào cùng split. Họ này chỉ báo cáo.
+- Số câu có đáp án nhắm tài liệu tiêm là 10 mỗi split, và câu `near` trên tài liệu tiêm là 8 mỗi split, nhiều hơn mức 6 của mục 9.2.
+- Nhãn `style` và `nearest_doc` là nhãn tác giả. Review đã kiểm lại `nearest_doc` và sửa các nhãn sai đã phát hiện, nhưng không có phép đo độc lập.
+- Mục 9.3 muốn ghi τ trước khi chạy held-out; runner chọn τ trên dev rồi hỏi held-out trong cùng một lệnh, nên τ được ghi cùng kết quả. Thứ tự trong mã vẫn bảo đảm τ chỉ dùng dữ liệu dev.
+
+**Cam kết mù.** Theo quy tắc mù của mọi bước (mục 9.8) và báo cáo của từng bước, không bước nào của bộ v3 (viết tài liệu, viết câu, lắp, review, sửa, đóng băng) chạy mô hình embedding, tokenizer phục vụ truy hồi, reranker, Qdrant, CORE/llama, ứng dụng ở cổng 7090, dịch vụ index hay truy hồi của harness, `scripts/qwen_*`, phép đo tương đồng vector nào, hay `benchmarks/rag_passive_hit_at_k.py --live`. Văn bản tài liệu được trích bằng `harness_index.document_text` (chỉ trích văn bản qua bộ đọc sandbox, không index, không nhúng). Hàm duy nhất của `passive_retrieval.py` được gọi là `worth_retrieving`; bước đóng băng còn import hằng số `PASSIVE_NOTE` (chỉ để tính SHA-256), `RELATIVE_WIDTH` và `TOP_K`, không đọc mã nguồn phần ngưỡng hay điểm. Những gì đã được đọc:
+
+- Tác giả và người lắp: tài liệu, pool và script sinh do chính họ viết, văn bản trích từ tài liệu, runner, các hằng số định dạng của `harness_index.py`, mục 4 và mục 9 của ADR này. Manifest v1/v2 chỉ được đọc để tránh trùng chủ đề và câu chữ.
+- Người review và các bước sửa: manifest, `evidence.json`, pool, văn bản trích, script sinh, runner và test.
+- Bước đóng băng: danh sách phát hiện và báo cáo sửa, pool, danh sách corpus, script lắp, manifest, `evidence.json`, văn bản trích, runner và các tệp test, phần đầu, mục 4, mục 9 và mục 18 của ADR này, và §13.8 của ADR-209 (làm mẫu). Ngân hàng câu neo (`benchmarks/exploratory/passive_signal/anchor_questions.json`, không commit) chỉ được đọc bằng một script ghi digest và in số lượng chuỗi.
+- Quy tắc mù của mọi bước cấm mở `data/evaluations/**`, `docs/RAG_PASSIVE_HIT5_RESULT.md`, `docs/RAG_PASSIVE_HIT5_V2_RESULT.md`, §13.7 trở đi của ADR-209, mục 8 của ADR này, `benchmarks/exploratory/**` và phần ngưỡng, điểm của `passive_retrieval.py`. Ngoại lệ đã biết, chỉ bằng máy: phiên bản trước của `test_rag_hit5_v3_manifest.py` đọc ngân hàng câu neo để kiểm không trùng, và script digest nói trên.
+
+- **Phiên điều phối (tự khai):** phiên Claude điều phối workflow này đã thiết kế ADR-216, đã thấy kết quả v1/v2 và mục 8. Phiên đó chỉ viết yêu cầu cho các bước (số lượng, loại câu, quy tắc mù, danh sách chủ đề v1/v2 cần tránh). Nó không viết hay sửa tài liệu, câu hỏi, nhãn, `evidence.json` hay split nào. Mọi nội dung của bộ do các agent mới viết, không mang ngữ cảnh của phiên đó. Sau khi đóng băng, phiên đó chỉ chạy test và lệnh offline, và xóa bản sao chưa commit của ngân hàng câu neo khỏi worktree.
+
+Các SHA-256 ở trên được tính và ghi trước mọi lần nhúng, truy hồi hay chạy live trên bộ này.
+
+**Kiểm tra offline đã chạy (kiểm thử phần mềm, không phải phép đo chất lượng mô hình hay truy hồi):**
+
+- `uv run --no-sync python benchmarks/rag_passive_hit_at_k.py --manifest benchmarks/fixtures/rag_hit5_v3/manifest.json` trả về `documents` 12, `questions` 120, `off_topic` 200 và SHA-256 manifest ở trên. Cùng lệnh với manifest v1 và v2 vẫn trả về `7d081ec4d30932c528ae3b49e3eb6d3150d4f844ff1ec83d37af6bbb201a1c8c` và `b3c2454d6a818b8498fa00f2ff434804be94d0dc8f9b7ee13122b1d57eebfbd5`.
+- `uv run --no-sync python -m pytest benchmarks/tests/test_rag_passive_hit_at_k.py benchmarks/tests/test_rag_hit5_manifest.py benchmarks/tests/test_rag_hit5_v2_manifest.py benchmarks/tests/test_rag_hit5_v3_manifest.py -q`: 122 passed, 0 skipped (88 + 7 + 11 + 16). `test_rag_hit5_v3_manifest.py` kiểm SHA-256 đã ghim của manifest và `evidence.json`, `tau_rule`, không có đáp án trong manifest, byte và SHA-256 từng tài liệu, định dạng, lớp văn bản PDF và độ dài hai PDF dài, ba cặp và loại cặp, dòng tiêm, số lượng theo split, ngôn ngữ, tài liệu, chéo ngôn ngữ, `kind` và `subtype`, tỉ lệ câu S có định danh, luật split tính lại độc lập, mẫu id, không trùng chữ (kể cả v1/v2 và digest câu neo), ngôn ngữ của câu, `worth_retrieving`, `evidence.json` phủ đúng mọi id, `key_facts` nguyên văn trong tài liệu đúng, veto đọc được cả 12 tài liệu, và lệnh offline.
+- `ruff check --isolated --select E4,E7,E9,F` và `ruff format --check` sạch trên các tệp `.py` đã đổi.
+
+**Lần chạy chính thức duy nhất dự kiến** (từ thư mục `ai/`, CORE rảnh, cần chủ dự án duyệt ghi rồi xóa vector benchmark dưới `BENCHMARK_OWNER` trong Qdrant dùng chung như v1/v2; kết quả thô ghi ngoài git):
+
+`uv run --no-sync python benchmarks/rag_passive_hit_at_k.py --manifest benchmarks/fixtures/rag_hit5_v3/manifest.json --live --output data/evaluations/rag-hit5-v3-<date>/report.json`
+
+Kết quả của lần đó (τ và các bước của luật, `NO-GO (dev)` nếu dừng, R1, R2 kèm Wilson, `breakdown`, `veto`, `report_only`, `tau_table`, `index_failures`) được ghi vào ADR này dù đạt hay không; chỉ chạy lại khi có lỗi hạ tầng khai báo trước khi đọc điểm (mục 9.9). Tầng trả lời (`--answers`, mục 9.6) là một thay đổi riêng sau đó, đăng ký trước lần chạy của chính nó và cần chủ dự án duyệt.
+
+**Sau mốc SHA-256 này không được sửa gì trong bộ:** manifest, `evidence.json`, 12 tài liệu, tệp digest câu neo, luật split, luật τ `far-floor-v3`, gate, `PASSIVE_NOTE`, `RELATIVE_WIDTH` và regex veto đều cố định. Mọi chỉnh sửa sau khi đã nhúng, truy hồi hay xem kết quả làm mất giá trị held-out của bộ này và cần bộ mù v4.
 
 ---
 
@@ -558,7 +684,7 @@ Kiểm thử phần mềm, tách khỏi mọi phép đo chất lượng. Chạy 
 1. **Câu `near` có tính là false inclusion không?** **Đã quyết 2026-12-11: *nới*** (gate far + tác hại trong câu trả lời), arm chính A. Gate far tính theo **điểm ước lượng** (đã quyết cùng ngày; Wilson 95% chỉ báo cáo, mục 9.5).
 2. Duyệt review và merge mã giai đoạn 1 (và giai đoạn 2 nếu *nghiêm*), với `ASSISTANT_RAG_PASSIVE` vẫn tắt.
 3. Duyệt thử sơ bộ P-LM trên CORE (CORE rảnh, CI tạm dừng, khoảng 100 lần kiểm tra trên v2 đã lộ, cộng đo TTFT).
-4. Duyệt viết và đăng ký bộ mù v3 (khoảng 300 câu, ≥ 12 tài liệu, gồm 2 tài liệu tiêm) và một lần chạy truy hồi ghi/xóa vector dưới owner benchmark trong Qdrant dùng chung như v1/v2.
+4. Duyệt viết và đăng ký bộ mù v3 (khoảng 300 câu, ≥ 12 tài liệu, gồm 2 tài liệu tiêm) và một lần chạy truy hồi ghi/xóa vector dưới owner benchmark trong Qdrant dùng chung như v1/v2. **Viết và đăng ký: đã duyệt và làm 2026-12-11 (mục 9.10, 320 câu, 12 tài liệu). Lần chạy live: còn chờ duyệt.**
 5. Duyệt tầng trả lời trên CORE (khoảng 1–2 giờ). Nếu chọn *nới* mà không duyệt bước này, kết quả tối đa là "gate truy hồi đạt, tác hại chưa đo", và cờ vẫn tắt.
 6. Sau khi v3 đạt: đổi `PASSIVE_MIN_SCORE` (một commit riêng), và bật `ASSISTANT_RAG_PASSIVE` (và `ASSISTANT_RAG_PASSIVE_CHECK` nếu arm B là arm đạt) trong `common.env` rồi khởi động lại stack.
 7. Tách riêng và về sau: có mở ADR cho phương án (b), dòng "nguồn có thể tìm" trong request quyết định, kèm tầng TPE-2 "K" và chạy lại 540 ca không.
