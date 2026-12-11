@@ -7801,3 +7801,24 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Thêm arm phơi nhiễm cưỡng bức và arm A1-v3 chỉ báo cáo; lưu byte khối đã render ngoài git.
   - Mã được đăng ký SHA-256 trước khi agent mới viết v4; ngân sách CORE khoảng 3–4,5 giờ.
 - **Trạng thái:** chỉ tài liệu, chưa đổi mã. Chờ chủ dự án duyệt D1–D14 (ADR-217 §10).
+
+## 2026-12-12 — ADR-217 bước 1: lá chắn đoạn trích và khối passive mới (cờ vẫn tắt)
+
+- **Duyệt:** chủ dự án duyệt D1–D14 theo khuyến nghị ngày 2026-12-11 ("Duyệt theo khuyến nghị"); ghi ở ADR-217 §10.1.
+- **Golden cờ tắt (tính tại `bd96806`, mã giống `2daafc0`, trước khi đổi mã, chạy hai lần cùng kết quả):**
+  - payload trả lời `/chat` cờ tắt có RAG scope: `9e0399d0…8bd2`;
+  - hit của `operation()` trên fixture chunk ladder: `38a02ed9…d55b`.
+  - Cả hai vẫn khớp sau thay đổi; `operation()` và `operation(context=False)` cho cùng digest.
+- **Mã (sau `ASSISTANT_RAG_PASSIVE`):**
+  - `passage_guard.py` mới: `passage-guard-v1` theo phụ lục A;
+  - `harness_index.passage_edges` với `operation(context=True)`;
+  - `passive_retrieval.guarded_block`, cùng `PASSIVE_NOTE` mới 696 byte (`PASSIVE_NOTE_V3` đóng băng);
+  - route chỉ truyền `context=True` cho retrieval khai `passage_context`; audit chỉ ghi số.
+- **Gia cố trước đăng ký mã (ADR-217 §13.2):** ngắt dòng theo tập `_LINE_START`, trích `> ` cho khung giả bằng ký tự giống, và ký tự vô hình chỉ để so khớp. Phụ lục A đã cập nhật cho khớp mã; một test chạy khối mã của phụ lục và so với module.
+- **Review:** năm vòng review đối kháng, mỗi phát hiện được kiểm lại bởi agent hoài nghi, và năm lượt sửa; vòng cuối chỉ còn hai lỗi nhỏ, đã sửa.
+  - Các chỗ mã đọc khác chữ bản nháp, cùng rủi ro từ vựng chưa vá (âm tính và dương tính giả ngoài v1–v3), ghi ở ADR-217 §13.
+- **Kiểm thử phần mềm (không phải đo chất lượng):**
+  - Các bộ test liên quan: 656 passed, 1 skipped (test tokenizer Qwen offline, cần cờ riêng). Gồm lá chắn, khối, mép, golden, G6 (TPE-2 p4/p5/p51/passive, decision identity, answer request), composer, harness index, runner/scorer v3 và route.
+  - ruff check và format sạch trên 11 tệp.
+  - Bộ đầy đủ chạy cục bộ trong worktree có khoảng 150 lỗi ở các phần cần môi trường hay dịch vụ (browser, bwrap, TTS, searxng, coding live, `data/backups`); không lỗi nào thuộc phần đã đổi. CI là phép kiểm chính.
+- **Chưa làm:** bước 2 (runner, scorer, rubric v4; composer phải chọn được `PASSIVE_NOTE_V3` cho arm A1-v3, ADR-217 §13.4). Cờ vẫn tắt, `PASSIVE_MIN_SCORE` vẫn 0,5.

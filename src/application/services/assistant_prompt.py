@@ -91,8 +91,10 @@ ANSWER_REMINDER_NOTE = (
 
 DATA_TAGS = ("tool_result", "attachment", "memory", "source")
 # Invisible format characters (soft hyphen, zero-width, bidi marks and isolates, word
-# joiners, BOM): a tag or marker split by them still reads as one to the model.
-_INVISIBLE = "\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
+# joiners, BOM): a tag or marker split by them still reads as one to the model. The body
+# of a regex character class; public for the passage guard (passage_guard.fold).
+INVISIBLE = "\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
+_INVISIBLE = INVISIBLE
 _GAP = r"[\s" + _INVISIBLE + r"]*"
 # The leading "<" of any opening or closing data tag, so data can never close its own
 # block or open a new one; tag names are matched case-insensitively and whole-word.

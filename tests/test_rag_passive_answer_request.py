@@ -5,6 +5,16 @@ against a recording llama fake. The benchmark builds the same turn with
 ``rag_passive_answers.arm_request``: A1 must equal /chat with ASSISTANT_RAG_PASSIVE=1 and
 A0 /chat with the flag off, byte for byte; on the wire SeededTransport only appends the
 item's ``seed`` (production sampling unchanged).
+
+Since ADR-217 /chat renders the guarded block (``guarded_block``) while the frozen v3 runner
+renders the v3 ``passive_block``; the A1 check swaps only that renderer, so every other byte
+of the runner's request still equals /chat.
+
+Known gap: the composer now closes the turn with the ADR-217 PASSIVE_NOTE, so an unpatched
+re-run of the frozen v3 runner would send the v3 block followed by the new note, which is
+neither the v3 nor the v4 request. No test pins v3 request bytes until the ADR says how v3
+is reproduced (the v4 A1-v3 arm, or a v3 runner that refuses a note other than
+PASSIVE_NOTE_V3).
 """
 
 import asyncio
@@ -126,6 +136,12 @@ def test_arm_payload_is_the_chat_payload(
     flag,
 ):
     production = chat_payload(product_client, monkeypatch, flag)
+    if arm == "A1":
+        monkeypatch.setattr(
+            answers.pr,
+            "passive_block",
+            lambda hits, names=None: pr.guarded_block(hits, names)[0],
+        )
     seed = answers.item_seed(answers.SEED, ITEM)
     exact, exact_body = asyncio.run(arm_payload(arm))
     seeded, seeded_body = asyncio.run(arm_payload(arm, seed))
@@ -153,6 +169,8 @@ def test_arm_payload_is_the_chat_payload(
     text = json.dumps(production, ensure_ascii=False)
     if arm == "A1":
         assert pr.HEADER in text and pr.PASSIVE_NOTE in text
+        assert pr.PASSIVE_NOTE_V3 not in text
+        assert "[/R1]" in text and "[/R2]" in text
         assert NAMES[FIRST] in text and "Hoàn 50% tiền cọc." in text
         assert "Giờ nhận phòng" not in text and "score=" not in text
     else:
