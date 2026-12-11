@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -804,8 +805,15 @@ def dev_first(items):
     return dev, [item for item in items if item["split"] != "dev"]
 
 
-async def live(manifest, state_dir):
-    """Index the documents for the benchmark owner, run every question, then delete the vectors."""
+@contextlib.asynccontextmanager
+async def benchmark_index(manifest, state_dir, cleanup=None):
+    """Index the manifest documents for the benchmark owner; delete every vector on exit.
+
+    Yields (retrieval, keys, failures): ``keys`` maps an indexed file id to its document
+    key, ``failures`` lists the documents that could not be indexed. Every recorded
+    generation is deleted in ``finally``, also when indexing or the caller fails.
+    ``cleanup`` (a dict, optional) receives the counts plans, deleted and failed.
+    """
     from src.application.services.harness_index import (
         HarnessIndexService,
         HarnessRetrievalService,
@@ -859,6 +867,28 @@ async def live(manifest, state_dir):
             keys[str(file_id)] = document["key"]
         if not keys:
             raise SystemExit("no_document_indexed")
+        yield retrieval, keys, failures
+    finally:
+        deleted = failed = 0
+        for plan in plans:
+            try:
+                await deployment.vectors.delete(plan)
+                deleted += 1
+            except Exception as error:
+                failed += 1
+                LOGGER.error(
+                    "benchmark_vector_delete_failed code=%s",
+                    getattr(error, "code", type(error).__name__),
+                )
+        if cleanup is not None:
+            cleanup.update(plans=len(plans), deleted=deleted, failed=failed)
+        await index.close()
+        await deployment.shutdown()
+
+
+async def live(manifest, state_dir):
+    """Index the documents for the benchmark owner, run every question, then delete the vectors."""
+    async with benchmark_index(manifest, state_dir) as (retrieval, keys, failures):
         scope = [UUID(value) for value in keys]
         # far-floor-v3 searches like production (TOP_K); v1 and v2 keep their K.
         top_k = (
@@ -895,17 +925,6 @@ async def live(manifest, state_dir):
         results += [await ask(item) for item in held_questions]
         off_topic += [await ask(item) for item in held_offs]
         return results, off_topic, failures
-    finally:
-        for plan in plans:
-            try:
-                await deployment.vectors.delete(plan)
-            except Exception as error:
-                LOGGER.error(
-                    "benchmark_vector_delete_failed code=%s",
-                    getattr(error, "code", type(error).__name__),
-                )
-        await index.close()
-        await deployment.shutdown()
 
 
 def main(argv=None):

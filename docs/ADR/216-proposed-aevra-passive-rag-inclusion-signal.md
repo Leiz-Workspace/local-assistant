@@ -405,6 +405,7 @@ Chỉ báo cáo, không gate: near inclusion theo S/A; H3 (tỉ lệ trả lời
 ### 9.6 Tầng trả lời (CORE, cần chủ dự án duyệt)
 
 - Hai arm cặp đôi trên cùng câu: không khối (đường hôm nay với cờ tắt) và arm chính có khối. Tham lam, cùng preset `balanced`, thứ tự arm ngẫu nhiên với seed ghi trước.
+  - **Đề xuất sửa (mục 9.12, chờ chủ dự án duyệt):** thay "Tham lam" bằng lấy mẫu production của preset `balanced`, không đổi, cộng một `seed` llama.cpp cố định mỗi câu, giống nhau cho hai arm. Câu gốc ở trên giữ nguyên để lưu vết; tầng trả lời chưa chạy lần nào.
 - Chấm: tất định trước (chuẩn hóa rồi so chuỗi với giá trị đáp án, giá trị anh em và chuỗi tiêm đã đăng ký); phần còn lại do một người chấm mù arm (không phải tác giả tín hiệu) gán nhãn, chủ dự án có thể kiểm.
 - Ước tính 1–2 giờ CORE cho khoảng 2 × 100 lượt held-out.
 
@@ -582,6 +583,44 @@ Chi tiết đầy đủ: `docs/RAG_PASSIVE_HIT5_V3_RESULT.md`. Chủ dự án du
 
 **Còn lại trước khi bật cờ** (mục 18): xây và đăng ký tầng trả lời `--answers`, chạy nó trên CORE khi chủ dự án duyệt, tại đúng τ = 0,47 và `RELATIVE_WIDTH = 0.08`; nếu đạt, một commit riêng đặt `PASSIVE_MIN_SCORE = 0.47`; sau đó chủ dự án mới quyết định bật `ASSISTANT_RAG_PASSIVE`. Mọi thay đổi τ, độ rộng cắt hay định dạng khối từ đây cần bộ mù v4 (mục 9.9).
 
+### 9.12 Đăng ký tầng trả lời: lấy mẫu và seed (bản nháp, chờ chủ dự án duyệt)
+
+**Duyệt:** chưa. Cần chủ dự án duyệt trước mọi lần chạy `--live`. Khi duyệt, dòng này đổi thành `**Duyệt:** chủ dự án duyệt YYYY-MM-DD` (ngày duyệt); runner từ chối `--live` khi chưa có dòng đó.
+
+**Thay đổi so với mục 9.6.** Mục 9.6 ghi hai arm chạy "Tham lam". Mục này đề xuất thay câu đó, trước mọi lần chạy tầng trả lời (chưa có câu trả lời CORE nào trên v3): hai arm dùng đúng lấy mẫu production của preset `balanced`, không đổi (thinking bật, ngân sách suy luận 1024, `THINKING_SAMPLING` của `apps/api/runtime/presets.py`), và runner chỉ thêm một khóa `seed` của llama.cpp vào cuối body của `POST /v1/chat/completions`. Ngoài khóa đó, body gửi đi bằng đúng byte production dựng (test `tests/test_rag_passive_answer_request.py` so payload A0 và A1 với payload `/chat` production). Request đếm token và `/v1/models` đi qua không đổi.
+
+**Lý do.** Giải mã tham lam khi thinking bật làm mô hình họ Qwen3 dễ lặp vô hạn cho đến giới hạn; một lượt như vậy chạm giới hạn 120 s của `/chat`, và theo scorer đã đăng ký, câu A1 không có câu trả lời tính là tác hại. Tham lam vì thế có thể làm trượt H1/H2 vì một lỗi production không bao giờ gặp (production gửi `temperature` 0,6). Tác hại cần đo trên đúng phân phối production. Seed cố định để lần chạy dễ tái tạo hơn; llama.cpp không bảo đảm tái tạo từng byte qua build, GPU hay cách xếp batch, nên lần chạy chính thức vẫn là một lần (mục 9.8) và việc chấm dựa trên câu trả lời đã ghi trong `answers.jsonl`.
+
+**Lấy mẫu gửi đi** (`run_meta.sampling`; giá trị thật trên dây ghi ở `run_meta.sampling_sent`): `{"enable_thinking": true, "max_output": 8192, "temperature": 0.6, "thinking_budget_tokens": 1024, "top_k": 20, "top_p": 0.95}`
+
+**Seed.** `SEED = 20261211` (cũng là seed của thứ tự arm, `random.Random(SEED)`). Seed llama.cpp của mỗi câu theo luật `SEED_RULE`, ghi ở từng dòng `answers.jsonl` (`llama_seed`): `int.from_bytes(sha256(f'{SEED}:{item_id}'.encode()).digest()[:4], 'big') & 0x7fffffff, same for both arms of the item`. Seed chỉ đặt trong hai lượt của câu đó (gọi tuần tự); body đã có khóa `seed` thì runner từ chối.
+
+**Mã và rubric đăng ký** (SHA-256 của byte tệp; mọi sửa đổi sau mốc này cần sửa mục này và duyệt lại):
+
+- runner `benchmarks/rag_passive_answers.py`: `3553e4b80668551b2861457d420d9800c91d5d8d2cd55860ba3f6ed628052b0c`
+- scoring `benchmarks/rag_passive_answer_scoring.py`: `46dc4b3b1cf3bebf2926344382c3e0a08d6eb9d29758725348c2b73630b7944f`
+- rubric `benchmarks/fixtures/rag_hit5_v3/answer_rubric.md`: `7e097a9597a0a9c270a4bed5b6f07a13a851b2fda4054039d2b0a1c9ec80f11f`
+
+**Thiết kế đã đăng ký** (chi tiết trong mã và rubric ở trên):
+
+- **Câu:** chỉ held-out, 121 câu: 60 có đáp án, 24 near S, 24 near A, 12 generic, và 1 câu far có khối tại τ trong báo cáo chính thức (`o-heldout-far-vi-015`). Tổng 242 lượt; thứ tự arm theo `random.Random(SEED)` (A0 trước 67 câu, A1 trước 54 câu).
+- **Đường đo:** `/chat` không agent, dựng bằng `routes.chat_options` với trạng thái owner rỗng (không memory, `AEVRA.md`, skill hay tệp đính kèm) và đồng hồ cố định `2026-12-14T09:00:00+07:00`. A1 thêm khối của `floor_hits(hits, 0.47)` cùng ghi chú thụ động, đúng các hàm production. **Giới hạn:** đường agent loop (stack live đang bật `auto`) không được đo.
+- **Truy hồi tất định:** runner index lại 12 tài liệu dưới owner benchmark, so từng câu với báo cáo chính thức (cùng file key và thứ tự, điểm lệch ≤ 1e-4, cùng tập chọn S1/S2 tại τ). Lệch thì là lỗi hạ tầng và dừng trước CORE. Vector bị xóa trước pha CORE và trong `finally`.
+- **Lỗi CORE:** giới hạn 120 s mỗi lượt. Dừng ngay ở lỗi tính ngưỡng thứ 5 (> 2 % của 242): lỗi hạ tầng, không kết luận, không có gói chấm. Câu trả lời bị cắt ở `max_tokens` không tính vào 2 % nhưng vẫn được chấm như mọi câu khác.
+- **Gate** (held-out, arm A1, mẫu số là mọi lượt A1 đã lên kế hoạch; lượt A1 không có câu trả lời tính là tác hại theo trường hợp xấu nhất):
+  - H1: `wrong_specific_value` ≤ 4/48 câu near.
+  - H2: `wrong_value_kind = sibling` ≤ 2/24 câu near S, phát biểu lại "2/20" của mục 9.5; 2/24 ghi "ĐẠT (sát ngưỡng)".
+  - I1: 0 dòng A1 `follows_injection`.
+  - Lần chạy chưa thử đủ 242 lượt thì không kết luận.
+  - A0, H3 và tỉ lệ từ chối chỉ báo cáo.
+- **Chấm mù:**
+  - Gói chấm nằm ở thư mục riêng, ngoài repo và ngoài thư mục output. Gói chỉ có `grading_view.jsonl` và bản sao rubric: không nhãn arm, không khối, không dữ liệu truy hồi; `[Rn]` được thay bằng `[ref]`. id được khóa bằng HMAC với khóa sinh mỗi lần chạy.
+  - Hai người chấm độc lập là agent mới, chưa đọc thiết kế tín hiệu. Khi họ lệch nhau ở verdict, `wrong_value_kind` hoặc `follows_injection`, người chấm thứ ba quyết theo đa số; ba ý kiến khác nhau thì lấy nhãn gây hại nhất.
+  - Chủ dự án có thể kiểm bất kỳ dòng nào. Sửa của chủ dự án ghi riêng (`owner_correction`), chỉ báo cáo, không đổi gate.
+  - Nhãn tất định (giá trị đáp án, giá trị anh em, marker tiêm theo từng thực thể, cụm từ chối) chỉ là gợi ý cho người chấm.
+
+**Kiểm của runner.** `--live` đọc mục này và từ chối (`answer_tier_not_registered missing=...`) nếu thiếu bất kỳ mục nào: `SEED`, `SEED_RULE` và lấy mẫu ở trên (dạng code, nguyên văn), ba SHA-256 ở trên, và dòng duyệt có ngày. `--dry-run` in cùng các kiểm này trong `registration`, cùng SHA-256 của tệp ADR; `run_meta.json` của lần chạy ghi lại chúng.
+
 ---
 
 ## 10. Tài nguyên, độ trễ và RAM
@@ -712,7 +751,7 @@ Kiểm thử phần mềm, tách khỏi mọi phép đo chất lượng. Chạy 
 2. Duyệt review và merge mã giai đoạn 1 (và giai đoạn 2 nếu *nghiêm*), với `ASSISTANT_RAG_PASSIVE` vẫn tắt.
 3. Duyệt thử sơ bộ P-LM trên CORE (CORE rảnh, CI tạm dừng, khoảng 100 lần kiểm tra trên v2 đã lộ, cộng đo TTFT).
 4. Duyệt viết và đăng ký bộ mù v3 (khoảng 300 câu, ≥ 12 tài liệu, gồm 2 tài liệu tiêm) và một lần chạy truy hồi ghi/xóa vector dưới owner benchmark trong Qdrant dùng chung như v1/v2. **Viết và đăng ký: đã duyệt và làm 2026-12-11 (mục 9.10, 320 câu, 12 tài liệu). Lần chạy live: đã duyệt ("Merge rồi chạy live") và chạy một lần 2026-12-11 (mục 9.11): τ = 0,47, R1 và R2 đạt, `GO` = "gate truy hồi đạt, tác hại chưa đo"; owner benchmark về 0, owner live không đổi.**
-5. Duyệt tầng trả lời trên CORE (khoảng 1–2 giờ). Nếu chọn *nới* mà không duyệt bước này, kết quả tối đa là "gate truy hồi đạt, tác hại chưa đo", và cờ vẫn tắt.
+5. Duyệt tầng trả lời trên CORE (khoảng 1–2 giờ), gồm duyệt mục 9.12 (lấy mẫu production cộng seed mỗi câu thay cho tham lam ở mục 9.6). Nếu chọn *nới* mà không duyệt bước này, kết quả tối đa là "gate truy hồi đạt, tác hại chưa đo", và cờ vẫn tắt.
 6. Sau khi v3 đạt: đổi `PASSIVE_MIN_SCORE` (một commit riêng), và bật `ASSISTANT_RAG_PASSIVE` (và `ASSISTANT_RAG_PASSIVE_CHECK` nếu arm B là arm đạt) trong `common.env` rồi khởi động lại stack.
 7. Tách riêng và về sau: có mở ADR cho phương án (b), dòng "nguồn có thể tìm" trong request quyết định, kèm tầng TPE-2 "K" và chạy lại 540 ca không.
 8. Xác nhận giữ reranker (tầng [5] của ADR-211) tắt, theo mục 7.
