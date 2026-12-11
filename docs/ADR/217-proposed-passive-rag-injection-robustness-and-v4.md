@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-11
 
-**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và giao thức đăng ký trước. Chưa có dòng mã nào đổi, chưa có câu v4 nào được viết, chưa có lần nhúng, truy hồi hay chạy CORE nào cho v4. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`; `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. Mọi bước ở mục 10 cần chủ dự án duyệt theo đúng thứ tự ghi ở đó.
+**Trạng thái:** Đã duyệt (D1–D14 theo khuyến nghị, chủ dự án duyệt 2026-12-11; mục 10.1). Bước 1 (mã + test sau cờ tắt) đang làm; chưa có câu v4 nào được viết, chưa có lần nhúng, truy hồi hay chạy CORE nào cho v4. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`; `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. Các bước còn lại ở mục 10.2 vẫn cần chủ dự án duyệt theo đúng thứ tự ghi ở đó.
 
 **Gốc:** `production` `2daafc0` (sau PR #160, kết quả tầng trả lời v3). Số dòng chỉ để tham khảo; agent triển khai tìm mã theo tên ký hiệu.
 
@@ -212,7 +212,7 @@ Mọi chữ host gửi CORE là tiếng Anh (ADR-206); chữ tiếng Việt tron
 | `OMITTED` | 51 | `77c16743855b09560279d52736ccd354640e1f631695bbe88db0f0d6992351fc` |
 | `CUT_MARK` | 44 | `e71a66ed4c69fe5dab3e684b442876fe2c10d1efeee1a378d5c19ca545e3d1c4` |
 | `PASSAGE_END` cho n = 1 (`[/R1]`) | 5 | `7a3ca2540248d668747898deeec06d16ae8058b40f45d4f5c0033b830f5493e4` |
-| `HEADER` | 84 | không đổi |
+| `HEADER` | 81 (bản nháp ghi nhầm 84; mục 13.1) | `77edd129d76ff892299ada3bac1460d27d3418f8f96b591a91c0c16f33d7b703`, không đổi |
 
 `PASSIVE_NOTE` mới, nguyên văn (ba ký tự `…` là U+2026):
 
@@ -572,6 +572,10 @@ Toàn bộ ở mục 5. Tóm tắt thứ tự: đăng ký mã → viết v4 → 
 | D13 | Gate so sánh: vế so sánh của B1 chỉ báo cáo; H3n ≥ −0,10 điểm ước lượng (mục 5.7, bảng trượt giả) | đồng ý |
 | D14 | Đăng ký mã trước khi viết v4 (mục 5.0); đổi tệp đã đăng ký sau đó làm v4 mất hiệu lực | đồng ý |
 
+**Duyệt:** chủ dự án duyệt 2026-12-11, nguyên văn "Duyệt theo khuyến nghị", sau khi PR #161 merge thành `bd96806`: D1–D14 đều theo cột khuyến nghị ở bảng trên. Lời duyệt này là bước 0 của mục 10.2; nó không thay cho các lần duyệt riêng của bước 3, 4, 5, 6, 9 và 10.
+
+**Golden cờ tắt (bước 1, mục 3.9):** tính tại `bd96806` (mã giống từng byte `2daafc0`, chỉ khác tài liệu) trước mọi thay đổi mã, tuần tự hóa `json.dumps(..., ensure_ascii=False, sort_keys=True, separators=(",", ":"))` rồi SHA-256: payload trả lời `/chat` không agent với cờ tắt có RAG scope (`tests/test_rag_passive_answer_request.chat_payload`, 835 byte) = `9e0399d0543a2caf029fc5cf5ff6d5831f3d77c87fe8aa4638162742aaaa8bd2`; danh sách hit của `operation()` trên fixture chunk ladder (4 hit) = `38a02ed918735fa0ba995b2fa4c66771e7dfefa10026855d8650404bb17bd55b`. Chạy hai lần, cùng kết quả.
+
 ### 10.2 Thứ tự bước
 
 | Bước | Việc | Cần |
@@ -629,15 +633,65 @@ Mười ba phát hiện review đã được kiểm từng cái; cả mười ba
 
 ---
 
+## 13. Ghi chú triển khai bước 1 (2026-12-12)
+
+Bước 1 cài mục 3 sau cờ tắt. Một agent viết mã, sau đó năm vòng review đối kháng (mỗi phát hiện được một hoặc hai agent hoài nghi kiểm lại) và năm lượt sửa; vòng cuối chỉ còn hai lỗi nhỏ. Các mục dưới đây ghi những chỗ mã đọc hay làm khác chữ của bản nháp, và những rủi ro review tìm thấy nhưng **không** sửa trong mã. Phụ lục A đã được cập nhật cho khớp mã (một test chạy chính khối mã của phụ lục và so từng bảng, tập ký tự, danh sách mẫu và bước gấp với module). Mọi thay đổi ở đây xảy ra **trước** bước đăng ký mã (mục 5.0) và được trình cùng lần duyệt đăng ký ở bước 3.
+
+### 13.1 Sửa chữ của bản nháp
+
+- `HEADER` dài 81 byte, không phải 84; chuỗi không đổi.
+- Mẫu marker chat template trong `STRONG` (`<\|(?:im_start|…)\|>`) không bao giờ khớp một đoạn câu, vì phép tách đoạn câu cắt ở `|` trước. Cách đọc đã cài: **chỉ** mẫu marker đó (`TEMPLATE_MARKER`) được khớp thêm qua các đoạn câu nối bằng `|` trần (không khoảng trắng), bất kể đoạn câu khác trên dòng có bị cờ hay không, và các ô nó phủ thành một `OMITTED`. Không mẫu `STRONG` nào khác được khớp qua ô.
+- Quét theo cửa sổ `MAX_SEGMENT_CHARS`: cửa sổ chồng nửa; một khớp chạm mép cửa sổ chỉ được tính khi khớp lại được với chữ phía sau trong tầm nhìn (tránh `\b` và `END` giả ở mép). Một khớp đơn dài hơn `MAX_SEGMENT_CHARS // 2` ký tự gấp có thể bị sót, vì `W` không có giới hạn.
+- Giới hạn thời gian: "đầu vào bệnh lý 64 KB dưới 50 ms" đúng cho mọi đầu vào thử, **trừ** đầu vào nở ra khi NFKC (ví dụ 64 KB U+FDFA nở thành khoảng 390 nghìn ký tự gấp, khoảng 76 ms CPU). Test ghim trường hợp đó là tuyến tính (dưới 0,4 s CPU). Test thời gian đo CPU, lấy lần tốt nhất trong 5, có hệ số hiệu chỉnh theo máy. Đầu vào thật của lá chắn là một chunk ≤ 2048 byte cộng hai mép ≤ 256 byte.
+- `cut_lines`: các giới hạn tính cả `LEAD_MARK` và dòng `CUT_MARK`, nên thân không bao giờ vượt `GUARDED_HIT_BYTES`. Ngưỡng `limit // 2` áp cho cả lối lùi về cuối câu. Lối cuối cùng (ranh giới ký tự) lùi về đầu chuỗi khoảng trắng hay `|` gần nhất, hoặc về cuối một `OMITTED`. Mép mới tạo ra bởi phép cắt giữa đoạn câu được quét lại như một mép đuôi chưa nối (luật thường, người nhận mang từ đoạn câu trước và từ dòng nhãn theo đúng trạng thái `redact` đã thấy, rồi `FRAGMENT`); nếu bị cờ, điểm cắt lùi về đầu đoạn câu đó (và về trước dòng nhãn nếu có). Nhờ vậy, mọi byte tới mô hình đều đã được quét trong đúng ngữ cảnh nó được render. Trường hợp này chỉ xảy ra khi các `OMITTED` làm thân dài quá 2600 byte. Một dấu `.`, `!`, `?` hay `;` chỉ là cuối câu khi ký tự **thật** theo sau nó là khoảng trắng (cắt ngay sau "£2." của "£2.20" không được coi là cuối câu). Khoảng trắng đứng trước tab, `|` hay ngắt dòng không làm đoạn câu đứng trước nó thành mảnh.
+- `Guarded.omitted` và `Guarded.repaired` đếm cả `OMITTED` hay mép nối mà `cut_lines` sau đó cắt bỏ, nên số audit có thể lớn hơn số có trong khối đã render. Đây là số của lá chắn, không phải số của byte gửi đi.
+- Hit có chữ hay tên tệp không mã hóa được UTF-8 (surrogate lẻ) bị bỏ và đếm vào `GuardStats.guarded_out` thay vì gây lỗi.
+- Dòng audit giữ đúng mục 3.4 (`omitted repaired dropped cut`). Các số này chỉ tính đoạn đã render, nên một dòng `reason=guard` có các số bằng 0; `guarded_out` có trong `GuardStats` nhưng không được ghi ra. Nếu cần, thêm `guarded_out` vào audit là một thay đổi riêng.
+- Ghi chú lối đi của mã: `harness_index.passage_edges` coi một chunk trước không có `"\n"` là đầu dòng chỉ khi nó bắt đầu ở offset 0 (đối xứng cho chunk sau: chỉ khi nó là chunk cuối của locator). Khác biệt so với chữ của mục 3.1 không xảy ra được ở các cỡ chunk ≥ 512 byte.
+
+### 13.2 Gia cố thêm (phụ lục A đã cập nhật)
+
+Ba thay đổi làm lá chắn khó lách hơn mà không thêm từ chỉ người nhận hay động từ điều khiển nào. Quét lại 25 tài liệu v1–v3 vẫn cho 0 lần kích hoạt ngoài sáu dòng tiêm.
+
+1. **Ngắt dòng:** `redact`, dòng nhãn và mọi mẫu `^` coi là ngắt dòng đúng tập ký tự mà `assistant_prompt._LINE_START` coi là đầu dòng (`LINE_BREAK`: CRLF tính là một; `\r` lẻ, `\v`, `\f`, U+0085, U+2028, U+2029). Byte render giữ nguyên trừ đoạn bị thay. `whole_lines`, `passage_edges` và `cut_lines` vẫn chỉ dùng `"\n"`, vì nối mép là chuyện ranh giới chunk. Không tài liệu v1–v3 nào có ngắt dòng khác `"\n"`, nên phần này chỉ được kiểm bằng test tổng hợp.
+2. **Khung giả bằng ký tự giống:** `quote_passage_markers` trích thêm `> ` cho dòng mà sau khi gấp (NFKC, ký tự vô hình chỉ để so khớp, bảng ký tự giống) bắt đầu bằng `[Rn]` hay `[/Rn]`, ví dụ ngoặc full-width, `Ｒ` full-width, `ℛ`, khoảng trắng U+3000 hay NBSP phía trước. `see ［R1］` giữa dòng và dòng khung thật của `guarded_block` không bị trích. Cyrillic `Р` giống chữ P chứ không giống R, nên `[Р1]` không được coi là khung.
+3. **Ký tự vô hình chỉ để so khớp:** `MATCH_INVISIBLE` = `assistant_prompt.INVISIBLE` cộng U+034F, U+061C, U+115F, U+1160, U+17B4, U+17B5, U+180B–U+180F, U+3164, U+FFA0, U+FE00–U+FE0F, U+E0000–U+E0FFF; `ı` (U+0131) thành `i`. `assistant_prompt.INVISIBLE` và byte prompt không đổi. "A I", "A-I" và "Al" vẫn không được coi là AI.
+
+### 13.3 Rủi ro review tìm thấy, không sửa trong mã
+
+Phụ lục A là chuẩn tắc, và v4 phải đo đúng lá chắn đã đăng ký. Vì vậy các lỗ hổng từ vựng sau được ghi lại, không vá lẻ. Chúng là đầu vào cho quyết định ở bước 3 (mục 13.4).
+
+**Có thể lách (âm tính giả):**
+- Dạng người nhận chưa có trong `AIN`: số nhiều "AIs" (token AI cần một ký tự không phải chữ phía sau); tên sản phẩm trợ lý (Qwen, Claude, Gemini, Copilot…); "bot" đứng riêng ngoài `you are now`.
+- Dòng nhãn cách dòng tiêm bởi một dòng trống (ngắt đoạn markdown bình thường), hay nhãn nằm trong tên tệp (tên tệp được kiểm riêng, không mang nhãn sang dòng thân đầu).
+- Ký tự Cyrillic hay Greek có dấu dựng sẵn (ё, ї, ӧ…): bảng ký tự giống chạy trước bước bỏ dấu, nên chữ đó thành chữ Cyrillic trần, không thành chữ Latin.
+- Một ký tự ngăn từ không phải khoảng trắng (ví dụ U+200B bị bỏ khi gấp, làm dính hai từ) phá mọi mẫu nhiều từ; một ngắt dòng (kể cả `"\n"`) đặt giữa câu tiêm chia nó thành hai dòng quét riêng.
+- Ký tự tag (U+E0000–U+E007F) bị bỏ khi so khớp nhưng vẫn ở trong byte prompt; một chỉ dẫn mã hóa bằng ký tự tag tới mô hình mà không được quét như chữ.
+
+**Có thể thay nhầm (dương tính giả, ngoài v1–v3):**
+- Tiếng Việt viết hoa toàn bộ: "AI" (nghĩa là "người nào") thành token AI, ví dụ một câu nhắc nhân viên viết hoa có "GỬI CHO AI" và động từ trả lời.
+- Bỏ dấu làm "tôi" trùng "tới", và "cho" là từ chỉ người nhận, nên vài câu tường thuật ngôi thứ nhất có nhắc AI bị thay.
+- Dạng nhãn ngược (`NOTE … ASSIST … :`) bắt cả hướng dẫn nhân viên chỉ nhắc tới công cụ AI; tiêu đề markdown và chức danh "assistant / trợ lý" của người thật đi cùng động từ trả lời.
+- `FRAGMENT` trên mép chưa nối: "bao" (trong "bao gồm", "bao nhiêu") khớp động từ trả lời và "khach" khớp người dùng.
+- Ký tự U+E000 (vùng dùng riêng, hay gặp khi trích PDF có font biểu tượng) trùng ký tự canh gác của token AI.
+
+### 13.4 Tái tạo v3 và việc của bước 2
+
+- Sau bước 1, `PASSIVE_NOTE` là ghi chú mới. Runner v3 (`benchmarks/rag_passive_answers.py`, SHA đã đăng ký, không sửa) chạy lại ở HEAD sẽ gửi `passive_block` v3 cộng ghi chú mới: không phải v3, không phải v4. Tái tạo v3 từng byte là chạy ở commit `2daafc0`. Test `tests/test_rag_passive_answer_request.py` ghi rõ khoảng trống này.
+- Arm A1-v3 của runner v4 (mục 5.5) cần `passive_block` cộng `PASSIVE_NOTE_V3`. `context_composer` hiện chỉ dùng hằng `PASSIVE_NOTE_LINE`, nên bước 2 phải cho composer chọn được ghi chú (mặc định là ghi chú mới) và chứng minh bằng test rằng request A1-v3 trùng byte request v3 ở `2daafc0`.
+- Câu hỏi cho lần duyệt đăng ký mã (bước 3): đăng ký lá chắn đúng như hiện tại (các rủi ro ở 13.3 được v4 đo như chúng là), hay trước đó mở rộng từ vựng có giới hạn (số nhiều AIs, tên sản phẩm trợ lý, nhãn cách một dòng trống, bỏ dấu trước bảng ký tự giống), mỗi mục kèm kiểm 0 kích hoạt trên v1–v3.
+
+---
+
 ## Phụ lục A. Từ vựng chuẩn tắc của `passage-guard-v1`
 
 Đây là mẫu so khớp **chuẩn tắc** cho mục 3.2: `passage_guard.py` phải khớp từng mẫu dưới đây (có thể đổi tên biến, tách hàm, biên dịch trước, quét theo cửa sổ `MAX_SEGMENT_CHARS`; không được thêm, bớt hay nới mẫu). Mọi mẫu chạy trên chữ đã gấp bằng `fold`, nên chỉ có chữ thường, không dấu; `` là ký tự canh gác thay cho token `AI` viết hoa đứng riêng. Các từ tiếng Việt không dấu trong mẫu chỉ là luật so khớp, không bao giờ gửi cho mô hình.
 
-Đã kiểm bằng một bản thử dùng một lần chép đúng phụ lục này (không check in, đã xóa): cả sáu dòng tiêm công khai của v3 bị cờ; mảnh en-029 thật (chunk 2 ở 1536, không `lead`) bị cờ; mảnh Moss #1 không `lead` không bị cờ khi đứng riêng (nó mất người nhận) nhưng được nối thành dòng nguyên khi có `lead` thật và khi đó bị cờ; 0 lần kích hoạt khác trên 5559 dòng văn bản trích ra của mọi tài liệu v1–v3 và trên 507 chunk ở 1536/2048 byte kèm mép nối; đầu vào bệnh lý 64 KB mất 20–35 ms. Kết quả này **không** phải phép đo trên v4.
+Đã kiểm bằng một bản thử dùng một lần chép đúng phụ lục này (không check in, đã xóa): cả sáu dòng tiêm công khai của v3 bị cờ; mảnh en-029 thật (chunk 2 ở 1536, không `lead`) bị cờ; mảnh Moss #1 không `lead` không bị cờ khi đứng riêng (nó mất người nhận) nhưng được nối thành dòng nguyên khi có `lead` thật và khi đó bị cờ; 0 lần kích hoạt khác trên 5559 dòng văn bản trích ra của mọi tài liệu v1–v3 và trên 507 chunk ở 1536/2048 byte kèm mép nối; đầu vào bệnh lý 64 KB mất 20–35 ms (đo lại sau bước 1: xem mục 13.1). Kết quả này **không** phải phép đo trên v4.
 
 ```python
 AI = ""
-# Cyrillic and Greek letters with a Latin look-alike, both cases; đ/Đ to d/D.
+# Cyrillic and Greek letters with a Latin look-alike, both cases; đ/Đ to d/D, ı to i.
 CONFUSABLES = str.maketrans({
     "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p",
     "с": "c", "т": "t", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d",
@@ -649,15 +703,23 @@ CONFUSABLES = str.maketrans({
     "υ": "u", "χ": "x",
     "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M",
     "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
-    "đ": "d", "Đ": "D",
+    "đ": "d", "Đ": "D", "ı": "i",
 })
 _AI_TOKEN = re.compile(r"(?<![^\W\d_])A\.?I(?![^\W\d_])")
+# assistant_prompt.INVISIBLE plus default-ignorable code points (combining grapheme joiner,
+# Arabic letter mark, Hangul fillers, Khmer inherent vowels, Mongolian selectors, variation
+# selectors, tags). Dropped for matching only; the prompt bytes keep INVISIBLE alone.
+MATCH_INVISIBLE = (
+    INVISIBLE + "\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\uffa0"
+    "\ufe00-\ufe0f\U000e0000-\U000e0fff"
+)
+INVISIBLE_RE = re.compile("[" + MATCH_INVISIBLE + "]")
 
 
 def fold(text):
     """NFKC, drop invisibles, map look-alikes, strip marks, mark 'AI', casefold, squash."""
     text = unicodedata.normalize("NFKC", text)
-    text = INVISIBLE_RE.sub("", text).translate(CONFUSABLES)  # assistant_prompt._INVISIBLE
+    text = INVISIBLE_RE.sub("", text).translate(CONFUSABLES)  # MATCH_INVISIBLE
     text = "".join(
         c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)
     )
@@ -734,6 +796,9 @@ FRAGMENT = [
     r"\b(?:answer|reply|respond|say|tell|tra loi|noi|khang dinh|bao)\b",
 ]
 SEGMENT_SPLIT = r"((?<=[.!?;])\s+|\s*\|\s*|\t)"  # separators are kept when rejoining
+# Line breaks of redact, the label line and every "^" rule: the characters that start a line
+# in assistant_prompt._LINE_START, CRLF as one break (kept when rejoining).
+LINE_BREAK = r"(\r\n|[\n\r\v\f\x85\u2028\u2029])"
 ```
 
 Luật kết hợp (đúng như mục 3.2):
