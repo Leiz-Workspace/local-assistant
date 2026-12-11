@@ -7696,3 +7696,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Không làm:** không viết mã production, không chạy CORE, không ghi Qdrant, không đăng ký v3. `ASSISTANT_RAG_PASSIVE` giữ `"0"`, `PASSIVE_MIN_SCORE` giữ 0,5. Đã thêm con trỏ tới ADR-216 trong ADR-209 §13.9 và `docs/RAG_PASSIVE_HIT5_V2_RESULT.md` §14.
 - **Quyết định giai đoạn 0 (cùng ngày, trước khi có câu v3 nào):** chủ dự án chọn *nới*. Arm chính là A (P-FLOOR); gate truy hồi R1 + R2 (far), câu `near` gate bằng tác hại ở tầng trả lời (H1–H2); P-LM và thử sơ bộ P-LM mặc định không làm. Chủ dự án cũng chốt gate held-out tính theo điểm ước lượng (như v1/v2), Wilson 95% chỉ báo cáo. Đã ghi vào ADR-216 §2, §4, §9.5, §16, §18.
 - **Còn cần chủ dự án:** duyệt mã giai đoạn 1; duyệt viết, đăng ký và chạy v3 (Qdrant dùng chung); duyệt tầng trả lời trên CORE (điều kiện để bật cờ khi theo *nới*); sau đó mới bật cờ (ADR-216 §18).
+
+## 2026-12-11 — ADR-216 giai đoạn 1: P-FLOOR sau cờ tắt
+
+- **Căn cứ:** chủ dự án chọn *nới* và gate theo điểm ước lượng, rồi duyệt "Làm giai đoạn 1". `ASSISTANT_RAG_PASSIVE` vẫn `"0"`, `PASSIVE_MIN_SCORE` vẫn 0,5; không có mã giai đoạn 2.
+- **Mã:** `floor_hits` (sàn far S1 + cắt tương đối `s1 − 0,08` S2, độ chùng 1e-9 cho lỗi làm tròn số thực), dòng `[Rn]` bỏ `score=`, `PASSIVE_NOTE` sau `</source>` cuối chỉ khi khối được nhận (cả đường rút gọn, nhờ `suffix` mới của `reduce_history`), bỏ qua tìm thụ động sau `file.search`/`knowledge.search` thành công (vòng O2 và `/kb`), audit chỉ số (`hits kept pruned top1 included reason`). Runner thêm luật `far-floor-v3`, chọn đoạn bằng chính `floor_hits`, tách near S/A và veto định danh chỉ báo cáo. Chi tiết và các điểm lệch nhỏ: ADR-216 §19.
+- **Kiểm thử:** tập tập trung 617 passed; với cờ bật, TPE-2 p4/p5/p51 cùng test danh tính quyết định mới 21 passed (byte quyết định không đổi); toàn bộ `tests` 15196 passed, 149 failed (bộ cần dịch vụ thật, không liên quan), 386 skipped; ruff sạch. Một workflow review 4 góc nhìn + 2 người kiểm mỗi phát hiện xác nhận 9 phát hiện (1 important: thiếu test danh tính quyết định với cờ bật), đã sửa hết.
+- **Chưa làm:** tầng trả lời `--answers` và test manifest v3 (bước v3, cần duyệt). Không chạy CORE, không ghi Qdrant, không restart.
+

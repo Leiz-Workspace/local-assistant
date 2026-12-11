@@ -1485,6 +1485,7 @@ class ProductInference:
         auto_compact=None,
         usage=None,
         decision_meter=None,
+        passive_note=None,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
 
@@ -1499,7 +1500,8 @@ class ProductInference:
         accounting as ``report["usage"]`` (``auto_compact`` sets its threshold); an answer
         request reports ``None`` when accounting fails, a draft request raises.
         ``decision_meter`` ({"content", "host"}) records the decision's tool-block tokens
-        as ``report["decision_usage"]``.
+        as ``report["decision_usage"]``. ``passive_note`` is the evidence index of the
+        passive-retrieval block (ADR-216 §5.4); None, the default, changes no byte.
         """
         config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
@@ -1536,6 +1538,8 @@ class ProductInference:
                 extra["turn_tools"] = turn_tools
             if usage is not None:
                 extra["layout"] = True
+            if passive_note is not None:
+                extra["passive_note"] = passive_note
             fitted, report = await compose_context(
                 messages,
                 count_tokens=count,

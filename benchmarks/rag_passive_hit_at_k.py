@@ -14,6 +14,16 @@ optional: absent keeps the v1 rule (``choose_tau``); "plateau-median-v2" uses
 the dev τ. With a named rule the live report also carries score margins per split
 (``margins``); without one the report keeps the v1 keys.
 
+"far-floor-v3" (ADR-216 §9.3) needs a ``kind`` (far, near or generic) on every off-topic item,
+a ``subtype`` S or A on every near item (``-`` or none otherwise; ``nearest_doc`` is kept in
+the raw rows) and at least one far item in each split. It selects hits as production does
+(``passive_retrieval.floor_hits`` over the first TOP_K hits: far floor τ and the relative
+cut). τ comes from the dev answerable questions and the dev ``far`` items only
+(``choose_tau_far_floor``). If the rule stops, the report says NO-GO (dev) and the live run
+never asks the held-out questions. Otherwise the gates are R1 (held-out hit@4 >= 0.80) and R2
+(held-out far inclusion <= 0.10), as point estimates with Wilson 95% reported; near (also per
+subtype S/A) and generic inclusion and the identifier veto (§9.7) are reported only.
+
 Offline (default) the script only checks the manifest. ``--live`` indexes the documents under
 a dedicated benchmark owner in a private state directory under ~/.cache, runs every question
 through the same retrieval path as passive retrieval (top_k 4, file scope = all documents),
@@ -32,8 +42,10 @@ import hashlib
 import json
 import logging
 import math
+import re
 import sys
 import time
+import unicodedata
 from pathlib import Path
 from uuid import UUID
 
@@ -52,8 +64,27 @@ TAU_CANDIDATES = tuple(round(0.05 * step, 2) for step in range(0, 20))
 PLATEAU_RULE = "plateau-median-v2"
 PLATEAU_CANDIDATES = tuple(round(0.01 * step, 2) for step in range(20, 81))
 PLATEAU_DEV_FALSE_INCLUSION = 0.05
-TAU_RULES = (PLATEAU_RULE,)
-OFF_TOPIC_KINDS = ("far", "near")
+FAR_FLOOR_RULE = "far-floor-v3"
+TAU_RULES = (PLATEAU_RULE, FAR_FLOOR_RULE)
+OFF_TOPIC_KINDS = ("far", "near", "generic")
+# ADR-216 §9.2: near items are S (sibling value) or A (missing attribute); others are "-".
+NEAR_SUBTYPES = ("S", "A")
+NO_SUBTYPE = "-"
+# ADR-216 §9.7, frozen: an identifier (prefix, number) read after NFKC. Report only.
+VETO_PATTERN = re.compile(r"\b([A-Z]{2,6})[\s\-‐‑]?(\d{1,5}[A-Za-z]?)\b")
+# far-floor-v3 (ADR-216 §9.3): grid 0.30..0.60 in exact hundredths.
+FAR_FLOOR_CANDIDATES = tuple(round(0.01 * step, 2) for step in range(30, 61))
+FAR_FLOOR_DEV_FAR = 0.05
+FAR_FLOOR_MIN_FEASIBLE = 3
+FAR_FLOOR_MIN_HIT = 0.85
+FAR_FLOOR_PLATEAU = 0.025
+FAR_FLOOR_MARGIN = 0.02
+FAR_FLOOR_HIT_GATE = 0.80
+FAR_FLOOR_FAR_GATE = 0.10
+# Rates are k/n with small n, so distinct rates differ by far more than this; it only
+# absorbs float error such as 0.9 - 0.025 or 0.05 written as 2/40.
+RATE_SLACK = 1e-9
+NO_GO_DEV = "NO-GO (dev)"
 
 
 def load_manifest(path):
@@ -73,30 +104,55 @@ def load_manifest(path):
             raise ValueError(f"invalid_off_topic_kind {item.get('id')}")
     if "tau_rule" in manifest and manifest["tau_rule"] not in TAU_RULES:
         raise ValueError("unknown_tau_rule")
+    if manifest.get("tau_rule") == FAR_FLOOR_RULE:
+        for item in manifest.get("off_topic", ()):
+            if "kind" not in item:
+                raise ValueError(f"missing_off_topic_kind {item.get('id')}")
+            allowed = NEAR_SUBTYPES if item["kind"] == "near" else (NO_SUBTYPE, None)
+            if item.get("subtype") not in allowed:
+                raise ValueError(f"invalid_off_topic_subtype {item.get('id')}")
+        # R2 and the τ rule read far items; without them both would pass vacuously.
+        for split in ("dev", "heldout"):
+            if not far_rows(
+                [r for r in manifest.get("off_topic", ()) if r["split"] == split]
+            ):
+                raise ValueError(f"missing_far_items {split}")
     return manifest, hashlib.sha256(raw).hexdigest()
 
 
-def included(hits, tau, k=K):
-    """The hits passive retrieval would include at τ (best first, at most MAX_HITS)."""
+def included(hits, tau, k=K, rule=None):
+    """The hits passive retrieval would include at τ (best first, at most MAX_HITS).
+
+    v1 and plateau-median-v2 keep the ADR-209 absolute selection over the first ``k`` hits;
+    far-floor-v3 uses the production S1 + S2 selection over the first TOP_K hits.
+    """
+    if rule == FAR_FLOOR_RULE:
+        hits = list(hits)[: passive_retrieval.TOP_K]
+        return list(passive_retrieval.floor_hits(hits, tau).hits)
     return passive_retrieval.select_hits(list(hits)[:k], min_score=tau)
 
 
-def hit_rate(results, tau):
+def hit_rate(results, tau, rule=None):
     """Share of questions whose expected document is among the included hits at τ."""
     if not results:
         return 0.0
     hits = sum(
-        any(hit["file_key"] == row["expected"] for hit in included(row["hits"], tau))
+        any(
+            hit["file_key"] == row["expected"]
+            for hit in included(row["hits"], tau, rule=rule)
+        )
         for row in results
     )
     return hits / len(results)
 
 
-def false_inclusion(results, tau):
+def false_inclusion(results, tau, rule=None):
     """Share of off-topic questions that would get any block at τ."""
     if not results:
         return 0.0
-    return sum(bool(included(row["hits"], tau)) for row in results) / len(results)
+    return sum(bool(included(row["hits"], tau, rule=rule)) for row in results) / len(
+        results
+    )
 
 
 def choose_tau(questions, off_topic, candidates=TAU_CANDIDATES):
@@ -131,8 +187,75 @@ def choose_tau_plateau_median(questions, off_topic, candidates=PLATEAU_CANDIDATE
     return plateau[(len(plateau) - 1) // 2]
 
 
+def far_rows(off_topic):
+    """The off-topic items of kind far; near and generic never enter far-floor-v3."""
+    return [row for row in off_topic if row.get("kind") == "far"]
+
+
+def top1(hits, k=None):
+    """Best valid score among the first ``k`` hits (TOP_K by default), or None."""
+    ranked = passive_retrieval.candidates(
+        list(hits)[: passive_retrieval.TOP_K if k is None else k]
+    )
+    return float(ranked[0]["score"]) if ranked else None
+
+
+def ceil_hundredth(value):
+    """Round up to a multiple of 0.01, ignoring float error below 1e-8 (0.40 + 0.02 is 0.42)."""
+    return round(math.ceil(round(value * 100, 6)) / 100, 2)
+
+
+def choose_tau_far_floor(questions, off_topic, candidates=FAR_FLOOR_CANDIDATES):
+    """Pre-registered far-floor-v3 rule on the dev split (ADR-216 §9.3).
+
+    (a) F = grid τ with dev far inclusion <= 0.05; stop if |F| < 3. (b) H* = best dev hit
+    rate in F; stop if H* < 0.85. (c) P = τ in F with hit >= H* - 0.025, ascending;
+    τ_plateau = lower median of P. (d) τ_far = dev far max top-1 + 0.02, rounded up to
+    0.01. (e) τ = max(τ_plateau, τ_far). (f) stop if the dev hit rate at τ < 0.85.
+    Returns a dict: ``tau`` (None on a stop), ``reason`` on a stop, and the steps.
+    """
+    far = far_rows(off_topic)
+    if not far:
+        # Every τ would be feasible with nothing measured (ADR-216 §9.2 needs far items).
+        return {"tau": None, "reason": "no_far_items", "questions": len(questions)}
+    grid = sorted(candidates)
+    rates = {tau: hit_rate(questions, tau, FAR_FLOOR_RULE) for tau in grid}
+    feasible = [
+        tau
+        for tau in grid
+        if false_inclusion(far, tau, FAR_FLOOR_RULE) <= FAR_FLOOR_DEV_FAR + RATE_SLACK
+    ]
+    steps = {"feasible": feasible, "questions": len(questions), "far": len(far)}
+    if len(feasible) < FAR_FLOOR_MIN_FEASIBLE:
+        return {"tau": None, "reason": "feasible_below_3", **steps}
+    best = max(rates[tau] for tau in feasible)
+    steps["h_star"] = best
+    if best < FAR_FLOOR_MIN_HIT - RATE_SLACK:
+        return {"tau": None, "reason": "h_star_below_0.85", **steps}
+    plateau = [
+        tau for tau in feasible if rates[tau] >= best - FAR_FLOOR_PLATEAU - RATE_SLACK
+    ]
+    tau_plateau = plateau[(len(plateau) - 1) // 2]
+    tops = [value for value in (top1(row["hits"]) for row in far) if value is not None]
+    far_max = max(tops) if tops else None
+    tau_far = None if far_max is None else ceil_hundredth(far_max + FAR_FLOOR_MARGIN)
+    tau = tau_plateau if tau_far is None else max(tau_plateau, tau_far)
+    steps.update(
+        plateau=plateau,
+        tau_plateau=tau_plateau,
+        far_max_top1=far_max,
+        tau_far=tau_far,
+        dev_hit_at_tau=hit_rate(questions, tau, FAR_FLOOR_RULE),
+    )
+    if steps["dev_hit_at_tau"] < FAR_FLOOR_MIN_HIT - RATE_SLACK:
+        return {"tau": None, "reason": "dev_hit_at_tau_below_0.85", **steps}
+    return {"tau": tau, **steps}
+
+
 def tau_candidates(tau_rule=None):
     """The τ grid of a rule (v1 grid when no rule is named)."""
+    if tau_rule == FAR_FLOOR_RULE:
+        return FAR_FLOOR_CANDIDATES
     return PLATEAU_CANDIDATES if tau_rule == PLATEAU_RULE else TAU_CANDIDATES
 
 
@@ -148,7 +271,7 @@ def wilson(successes, total, z=1.96):
     return (max(0.0, centre - margin), min(1.0, centre + margin))
 
 
-def breakdown(results, off_topic, tau):
+def breakdown(results, off_topic, tau, rule=None):
     """Hit rate and false inclusion at τ per split and language, with Wilson 95% intervals."""
     table = {}
     for split in ("dev", "heldout"):
@@ -157,8 +280,8 @@ def breakdown(results, off_topic, tau):
             offs = [
                 r for r in off_topic if r["split"] == split and r.get("lang") == lang
             ]
-            hits = round(hit_rate(rows, tau) * len(rows))
-            false = round(false_inclusion(offs, tau) * len(offs))
+            hits = round(hit_rate(rows, tau, rule) * len(rows))
+            false = round(false_inclusion(offs, tau, rule) * len(offs))
             table[f"{split}/{lang}"] = {
                 "hits": hits,
                 "questions": len(rows),
@@ -172,12 +295,23 @@ def breakdown(results, off_topic, tau):
             offs = [
                 r for r in off_topic if r["split"] == split and r.get("kind") == kind
             ]
-            false = round(false_inclusion(offs, tau) * len(offs))
+            false = round(false_inclusion(offs, tau, rule) * len(offs))
             table[f"{split}/kind:{kind}"] = {
                 "false_inclusions": false,
                 "off_topic": len(offs),
                 "false_inclusion_wilson95": wilson(false, len(offs)),
             }
+            # Per subtype only when the manifest has one (far-floor-v3 near S/A).
+            for subtype in sorted(
+                {r["subtype"] for r in offs if r.get("subtype") not in (None, "-")}
+            ):
+                rows = [r for r in offs if r.get("subtype") == subtype]
+                false = round(false_inclusion(rows, tau, rule) * len(rows))
+                table[f"{split}/kind:{kind}:{subtype}"] = {
+                    "false_inclusions": false,
+                    "off_topic": len(rows),
+                    "false_inclusion_wilson95": wilson(false, len(rows)),
+                }
     return table
 
 
@@ -231,6 +365,24 @@ def tau_table(results, off_topic, candidates=TAU_CANDIDATES):
     return rows
 
 
+def far_floor_table(results, off_topic, splits=("dev", "heldout")):
+    """far-floor-v3 hit@4 and far inclusion at every grid τ, for the splits read so far."""
+    rows = []
+    for tau in FAR_FLOOR_CANDIDATES:
+        entry = {"tau": tau}
+        for split in splits:
+            entry[f"{split}_hit_at_4"] = hit_rate(
+                [r for r in results if r["split"] == split], tau, FAR_FLOOR_RULE
+            )
+            entry[f"{split}_far_inclusion"] = false_inclusion(
+                far_rows([r for r in off_topic if r["split"] == split]),
+                tau,
+                FAR_FLOOR_RULE,
+            )
+        rows.append(entry)
+    return rows
+
+
 def raw_rows(rows):
     """Per-question records without question or passage text."""
     records = []
@@ -246,8 +398,9 @@ def raw_rows(rows):
                 for hit in row["hits"]
             ],
         }
-        if "kind" in row:
-            record["kind"] = row["kind"]
+        for key in ("kind", "subtype", "nearest_doc"):
+            if key in row:
+                record[key] = row[key]
         records.append(record)
     return records
 
@@ -257,6 +410,8 @@ def score(results, off_topic, tau_rule=None):
 
     ``tau_rule`` None keeps the v1 rule and the v1 report; a named rule is echoed in the report.
     """
+    if tau_rule == FAR_FLOOR_RULE:
+        return score_far_floor(results, off_topic)
     dev = [row for row in results if row["split"] == "dev"]
     held = [row for row in results if row["split"] == "heldout"]
     off_dev = [row for row in off_topic if row["split"] == "dev"]
@@ -295,6 +450,179 @@ def score(results, off_topic, tau_rule=None):
         and report["heldout_false_inclusion"] <= FALSE_INCLUSION_GATE
     )
     return report
+
+
+def kind_inclusion(rows, tau, kind, subtype=None):
+    """Inclusion count, total and Wilson 95% of one off-topic kind (and subtype) at τ."""
+    offs = [
+        row
+        for row in rows
+        if row.get("kind") == kind
+        and (subtype is None or row.get("subtype") == subtype)
+    ]
+    count = round(false_inclusion(offs, tau, FAR_FLOOR_RULE) * len(offs))
+    return {
+        "inclusions": count,
+        "off_topic": len(offs),
+        "rate": count / len(offs) if offs else 0.0,
+        "wilson95": wilson(count, len(offs)),
+    }
+
+
+def score_far_floor(results, off_topic):
+    """far-floor-v3: τ from dev only; on a stop NO-GO (dev) and held-out is never read.
+
+    Gates on held-out at the dev τ, as point estimates: R1 hit@4 >= 0.80 and R2 far
+    inclusion <= 0.10. Near and generic inclusion are reported, never gated.
+    """
+    dev = [row for row in results if row["split"] == "dev"]
+    off_dev = [row for row in off_topic if row["split"] == "dev"]
+    decision = choose_tau_far_floor(dev, off_dev)
+    tau = decision["tau"]
+    if tau is None:
+        return {
+            "tau": None,
+            "tau_rule": FAR_FLOOR_RULE,
+            "verdict": NO_GO_DEV,
+            "passed": False,
+            "reason": decision["reason"],
+            "dev": decision,
+        }
+    held = [row for row in results if row["split"] == "heldout"]
+    off_held = [row for row in off_topic if row["split"] == "heldout"]
+    held_hits = round(hit_rate(held, tau, FAR_FLOOR_RULE) * len(held))
+    report = {
+        "tau": tau,
+        "tau_rule": FAR_FLOOR_RULE,
+        "relative_width": passive_retrieval.RELATIVE_WIDTH,
+        "dev": decision,
+        "dev_hit_at_4": decision["dev_hit_at_tau"],
+        "dev_far_inclusion": false_inclusion(far_rows(off_dev), tau, FAR_FLOOR_RULE),
+        "heldout_hit_at_4": held_hits / len(held) if held else 0.0,
+        "heldout_hit_wilson95": wilson(held_hits, len(held)),
+        "heldout": {
+            **{kind: kind_inclusion(off_held, tau, kind) for kind in OFF_TOPIC_KINDS},
+            **{
+                f"near:{subtype}": kind_inclusion(off_held, tau, "near", subtype)
+                for subtype in NEAR_SUBTYPES
+            },
+        },
+        "counts": {
+            "dev": len(dev),
+            "heldout": len(held),
+            "off_dev": len(off_dev),
+            "off_heldout": len(off_held),
+        },
+    }
+    report["heldout_far_inclusion"] = report["heldout"]["far"]["rate"]
+    report["gates"] = {
+        "R1": report["heldout_hit_at_4"] >= FAR_FLOOR_HIT_GATE - RATE_SLACK,
+        # No held-out far item measured is a failure, not a vacuous pass.
+        "R2": report["heldout"]["far"]["off_topic"] > 0
+        and report["heldout_far_inclusion"] <= FAR_FLOOR_FAR_GATE + RATE_SLACK,
+    }
+    report["passed"] = all(report["gates"].values())
+    report["verdict"] = "GO" if report["passed"] else "NO-GO (heldout)"
+    return report
+
+
+def identifiers(text):
+    """The (prefix, number) identifiers of a text under the frozen §9.7 pattern, after NFKC."""
+    normal = unicodedata.normalize("NFKC", text or "")
+    return set(VETO_PATTERN.findall(normal))
+
+
+def veto_fires(question, files):
+    """Whether the §9.7 identifier veto would fire on one question (report only).
+
+    ``files`` holds the identifier sets of the files with a kept hit (None: text unknown).
+    It fires when some such file has an identifier with the asked prefix and another
+    number, and does not contain the asked identifier itself.
+    """
+    for found in files:
+        if not found:
+            continue
+        for prefix, number in question:
+            if (prefix, number) in found:
+                continue
+            if any(other == prefix and value != number for other, value in found):
+                return True
+    return False
+
+
+def veto_report(results, off_topic, tau, documents, splits=("dev", "heldout")):
+    """Per split, how often the §9.7 veto would fire at τ on answerable, near S/A and far.
+
+    ``documents`` maps a document key to its identifier set (None when its text could not
+    be read; such a file never fires). Never changes a gate or the selection.
+    """
+    groups = {
+        "answerable": lambda rows: rows[0],
+        "near:S": lambda rows: [
+            r for r in rows[1] if r.get("kind") == "near" and r.get("subtype") == "S"
+        ],
+        "near:A": lambda rows: [
+            r for r in rows[1] if r.get("kind") == "near" and r.get("subtype") == "A"
+        ],
+        "far": lambda rows: far_rows(rows[1]),
+    }
+    report = {
+        "pattern": VETO_PATTERN.pattern,
+        "documents_without_text": sorted(
+            key for key, found in documents.items() if found is None
+        ),
+    }
+    for split in splits:
+        rows = (
+            [r for r in results if r["split"] == split],
+            [r for r in off_topic if r["split"] == split],
+        )
+        entry = {}
+        for name, pick in groups.items():
+            chosen = pick(rows)
+            fires = 0
+            for row in chosen:
+                keys = dict.fromkeys(
+                    hit["file_key"]
+                    for hit in included(row["hits"], tau, rule=FAR_FLOOR_RULE)
+                )
+                files = [documents.get(key) for key in keys]
+                fires += veto_fires(identifiers(row.get("text")), files)
+            entry[name] = {"fires": fires, "items": len(chosen)}
+        report[split] = entry
+    return report
+
+
+def document_identifiers(manifest):
+    """Identifier set of each manifest document from its text; None when unreadable."""
+    found = {}
+    for document in manifest["documents"]:
+        path = Path(document["path"])
+        try:
+            suffix = path.suffix.lower().lstrip(".")
+            if suffix in {"txt", "md"}:
+                text = path.read_text(encoding="utf-8")
+            else:
+                from src.application.services.harness_index import document_text
+
+                with path.open("rb") as stream:
+                    text, _ = document_text(stream, suffix)
+        except Exception as error:
+            LOGGER.warning(
+                "benchmark_veto_text_failed key=%s code=%s",
+                document["key"],
+                getattr(error, "code", type(error).__name__),
+            )
+            found[document["key"]] = None
+            continue
+        found[document["key"]] = identifiers(text)
+    return found
+
+
+def dev_first(items):
+    """Split manifest items into (dev, heldout), each in manifest order."""
+    dev = [item for item in items if item["split"] == "dev"]
+    return dev, [item for item in items if item["split"] != "dev"]
 
 
 async def live(manifest, state_dir):
@@ -353,12 +681,16 @@ async def live(manifest, state_dir):
         if not keys:
             raise SystemExit("no_document_indexed")
         scope = [UUID(value) for value in keys]
+        # far-floor-v3 searches like production (TOP_K); v1 and v2 keep their K.
+        top_k = (
+            passive_retrieval.TOP_K if manifest.get("tau_rule") == FAR_FLOOR_RULE else K
+        )
 
         async def ask(item):
             query = passive_retrieval.query_text(item["text"])
             started = time.monotonic()
             async with retrieval.operation(
-                BENCHMARK_OWNER, query, top_k=K, file_ids=scope
+                BENCHMARK_OWNER, query, top_k=top_k, file_ids=scope
             ) as (payload, _):
                 hits = [
                     {
@@ -370,8 +702,19 @@ async def live(manifest, state_dir):
                 ]
             return {**item, "hits": hits, "seconds": time.monotonic() - started}
 
-        results = [await ask(item) for item in manifest["questions"]]
-        off_topic = [await ask(item) for item in manifest.get("off_topic", ())]
+        if manifest.get("tau_rule") != FAR_FLOOR_RULE:
+            results = [await ask(item) for item in manifest["questions"]]
+            off_topic = [await ask(item) for item in manifest.get("off_topic", ())]
+            return results, off_topic, failures
+        # far-floor-v3: the held-out questions are asked only after a dev go (ADR-216 §9.3).
+        questions, held_questions = dev_first(manifest["questions"])
+        offs, held_offs = dev_first(manifest.get("off_topic", ()))
+        results = [await ask(item) for item in questions]
+        off_topic = [await ask(item) for item in offs]
+        if choose_tau_far_floor(results, off_topic)["tau"] is None:
+            return results, off_topic, failures
+        results += [await ask(item) for item in held_questions]
+        off_topic += [await ask(item) for item in held_offs]
         return results, off_topic, failures
     finally:
         for plan in plans:
@@ -416,6 +759,25 @@ def main(argv=None):
         "index_failures": failures,
     }
     print(json.dumps(report, indent=2))
+    if tau_rule == FAR_FLOOR_RULE:
+        # On a dev stop only dev rows exist; nothing below reads held-out.
+        splits = ("dev",) if report["tau"] is None else ("dev", "heldout")
+        if report["tau"] is not None:
+            report["breakdown"] = breakdown(
+                results, off_topic, report["tau"], FAR_FLOOR_RULE
+            )
+            # §9.7: report only, at the chosen τ; a dev stop has no τ to read it at.
+            report["veto"] = veto_report(
+                results, off_topic, report["tau"], document_identifiers(manifest)
+            )
+        report["tau_table"] = far_floor_table(results, off_topic, splits)
+        report["raw"] = {
+            "questions": raw_rows(results),
+            "off_topic": raw_rows(off_topic),
+        }
+        if args.output:
+            Path(args.output).write_text(json.dumps(report, indent=2))
+        return 0 if report.get("passed") else 1
     if report["tau"] is not None:
         report["breakdown"] = breakdown(results, off_topic, report["tau"])
     if tau_rule is not None:

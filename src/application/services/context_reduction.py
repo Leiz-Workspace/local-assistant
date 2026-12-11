@@ -365,8 +365,13 @@ async def reduce_history(
     query=None,
     summarizer=None,
     summary_debug=False,
+    suffix="",
 ):
-    """Fit pinned/current history, optionally offloading omitted pairs and retrieving exact relevant archived pairs."""
+    """Fit pinned/current history, optionally offloading omitted pairs and retrieving exact relevant archived pairs.
+
+    ``suffix`` is host text kept at the very end of the current task, after every capsule
+    (the passive-retrieval note, ADR-216 §5.4); it is counted in every fit.
+    """
     require_current_binding()
     policy = HistoryPolicy.model_validate(policy)
     systems, turns, current = history_parts(messages)
@@ -402,6 +407,7 @@ async def reduce_history(
         if capsule is not None:
             context = encode(dict(untrusted_history_context=capsule)).decode()
             last["content"] += "\n" + neutralize(context)[0]
+        last["content"] += suffix
         return (
             systems
             + [
