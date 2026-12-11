@@ -244,6 +244,7 @@ Gate không đạt, nên theo §13.8 **không đổi `PASSIVE_MIN_SCORE`** và g
 4. **Bộ mù v3** (nếu đo lại): viết mới, cân bằng `near` giữa hai split ngay từ luật chia (ví dụ nhóm theo `(kind, lang, tài liệu gần nhất)`), và đăng ký SHA-256 trước mọi lần nhúng.
 5. Truy hồi chủ động (`/kb`) không bị ảnh hưởng bởi kết quả này và đã nhanh (§10).
 6. Sau đó chủ sở hữu mới quyết định bật `ASSISTANT_RAG_PASSIVE`.
+7. **Thiết kế đề xuất (2026-12-11):** ADR-216 (`docs/ADR/216-proposed-aevra-passive-rag-inclusion-signal.md`) trả lời các điểm 1–4 ở trên: giai đoạn 0 chủ sở hữu quyết định câu `near` có tính là false inclusion không; giai đoạn 1 (không thêm mô hình) dùng sàn far với luật τ `far-floor-v3` có sàn H* ≥ 0,85, cắt tương đối và ghi chú host ngoài thẻ `<source>`; giai đoạn 2 (chỉ khi gate nghiêm) để CORE kiểm tra yes/no xem đoạn trích có trả lời được không; reranker không được chọn; kế hoạch đăng ký trước bộ mù v3. Chưa có mã production và chưa đăng ký v3. Phân tích thăm dò trên điểm chính thức của báo cáo này: `benchmarks/exploratory/passive_signal/official_scores.py` (dữ liệu đã lộ, không phải bằng chứng chấp nhận).
 
 ## Phụ lục A. Từng câu hỏi tại τ = 0,78
 
