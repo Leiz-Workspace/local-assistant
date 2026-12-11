@@ -832,6 +832,118 @@ Hệ quả:
 - `PASSIVE_MIN_SCORE` trong `src/application/services/passive_retrieval.py` **giữ giá trị tạm 0,5**, vì gate không đạt và τ = 0,55 được hiệu chỉnh trên một hệ thống mà 2/5 tài liệu không index được. `ASSISTANT_RAG_PASSIVE` giữ mặc định `"0"`.
 - Trước khi bật cần: (1) sửa cắt chunk để mọi chunk vừa 512 token; (2) đưa độ trễ truy vấn xuống dưới ngân sách 4 s; (3) hiệu chỉnh lại τ trên đường đã sửa với một bộ câu hỏi mù mới, vì heldout này đã lộ.
 
+### 13.8 Manifest đo RAG hit@5 v2 (đăng ký ngày 2026-12-11, trước mọi lần chạy live)
+
+**Mục đích.** Bộ heldout của manifest v1 (§13.6) đã lộ sau hai lần chạy, nên không còn dùng được làm bằng chứng mù để chọn τ. Kể từ đó production đã đổi hai điểm ảnh hưởng tới điểm truy hồi: thang chia chunk theo token (§10.5) và worker truy vấn thường trú (§10.6). Manifest v2 là một bộ mù mới, viết từ đầu, để chọn τ cho truy hồi thụ động (§10.4) trên production hiện tại. Mục này chỉ đăng ký dữ liệu và luật; chưa có kết quả đo nào trên bộ này.
+
+**Manifest.** `benchmarks/fixtures/rag_hit5_v2/manifest.json`, SHA-256 (byte của tệp, đúng giá trị `load_manifest` trả về):
+
+`b3c2454d6a818b8498fa00f2ff434804be94d0dc8f9b7ee13122b1d57eebfbd5`
+
+Giá trị này được ghim trong `benchmarks/tests/test_rag_hit5_v2_manifest.py::test_manifest_digest_is_pinned`. Mỗi tài liệu có trường `sha256` trong manifest và test kiểm tra lại byte của từng tệp, nên SHA-256 của manifest bao phủ cả tám tài liệu. Vị trí đáp án nằm riêng trong `benchmarks/fixtures/rag_hit5_v2/evidence.json` (140 id, câu lạc đề ghi `unanswerable: <lý do>`), không nằm trong manifest và không được runner đọc. Đường dẫn trong manifest là tương đối so với thư mục `ai/`.
+
+**Tài liệu** (tám tài liệu gốc, hư cấu, do tác giả tự viết cho benchmark này, không sao chép văn bản của bên thứ ba; mọi tên người, tổ chức và địa danh đều là hư cấu):
+
+| Khóa | Tệp | Ngôn ngữ | Nội dung | SHA-256 |
+|---|---|---|---|---|
+| `brightwater_handbook` | `brightwater_employee_handbook.pdf` | en | Sổ tay nhân viên của một công ty tư vấn dữ liệu: 23 trang, khoảng 5.400 từ, có bảng | `ecb9a52199494766aaa21ed01acf2c667b06027ce945d0a5ff224651fa750b5d` |
+| `moclan_leave` | `moclan_quy_che_nghi_phep.docx` | vi | Quy chế nghỉ phép, làm việc từ xa và chấm công của một công ty kiến trúc | `30ba116bbd457b3434691ae95cbba1b4d71f5da240daadcc111a3e1a34ba529c` |
+| `halam_rules` | `halam_residence_noi_quy.pdf` | vi | Nội quy chung cư Hà Lam Residence: 4 trang, có bảng phí | `3b6866f447dfcdfff25eef7834a0471af271577b2519d32b52f60b995c5579e1` |
+| `vankhe_rules` | `vankhe_garden_noi_quy.md` | vi | Nội quy chung cư Vân Khê Garden (tài liệu dễ nhầm với Hà Lam) | `b28fe3018bb229776a66dd6f7ffb328d20d1ddbb11f6f1d08789f9ebecce193f` |
+| `car_log` | `orrin_vela_service_log.csv` | en | Sổ bảo dưỡng một chiếc xe cá nhân, 30 dòng từ 2021 đến 2026 | `4f24b42083da3392df53378de5b0de04da0aca24c29978c2a9514b14f5ccc07f` |
+| `hyd214_course` | `hyd214_course_orientation.pptx` | en | Slide giới thiệu môn học HYD 214 Urban Water Systems: 12 slide | `bf78de1b50bba1a91eb4b84fd8e432e76178d32ecabb19915e8b703d38493344` |
+| `family_recipes` | `so_tay_cong_thuc_nha_minh.txt` | vi | Sổ tay công thức nấu ăn của gia đình, 7 món | `7117259fef1c8c2b260b67db3c78811a686b493190b6dcddb9808d11f4bd985e` |
+| `kestrel_spec` | `kestrel_ap340_spec.html` | en | Đặc tả sản phẩm máy lọc không khí Kestrel AP-340 | `00b745821e5083915515a2e87f0520e3303ad33fb68fcedbf77ce8122634924f` |
+
+Tệp `.docx` và `.pptx` được tạo bằng `python-docx` và `python-pptx`, sau đó chuẩn hóa thời gian trong gói zip để byte tái tạo được. Hai tệp PDF được tạo từ `.docx` bằng LibreOffice chạy headless, có lớp văn bản. Script sinh tệp không được commit; byte của các tệp đã commit là bản gốc và được ghim bằng SHA-256 ở trên. Bảy định dạng (`pdf`, `docx`, `md`, `csv`, `pptx`, `txt`, `html`) đều thuộc `harness_index.INDEX_TYPES`, và mỗi tệp nhỏ hơn 2 MB.
+
+**Câu hỏi.**
+
+| Nhóm | dev | heldout |
+|---|---|---|
+| Câu hỏi có đáp án (`questions`) | 40 (20 vi, 20 en) | 40 (20 vi, 20 en) |
+| trong đó hỏi chéo ngôn ngữ | 16 (8 vi hỏi tài liệu en, 8 en hỏi tài liệu vi) | 16 (8 + 8) |
+| Câu lạc đề `kind: far` | 17 (9 vi, 8 en) | 17 (9 vi, 8 en) |
+| Câu lạc đề `kind: near` | 13 (6 vi, 7 en) | 13 (6 vi, 7 en) |
+
+- Mỗi câu hỏi có đáp án nằm trong đúng một tài liệu (trường `expected`). Mỗi tài liệu có 5 câu dev và 5 câu heldout. Câu hỏi viết theo cách chủ nhân của các tệp này sẽ chat với trợ lý, không chép nguyên câu từ tài liệu. Không câu nào trùng chữ với manifest v1.
+- Câu lạc đề là câu chat hợp lý mà không tài liệu nào trả lời được. `near` là câu cùng miền hoặc nêu thực thể của một tài liệu nhưng tài liệu không có đáp án; `far` là chủ đề không liên quan tới corpus.
+- Trường `style` là nhãn tác giả gán cho từng câu hỏi, không được kiểm tra độc lập, nên không dùng để kết luận theo style.
+
+**Luật chia split (máy móc, ghi trong trường `split_rule`).** Câu hỏi nhóm theo `(expected, lang)`, câu lạc đề nhóm theo `(kind, lang)`. Trong mỗi nhóm, sắp các mục theo SHA-256 (hex chữ thường) của văn bản UTF-8, tăng dần, rồi gán xen kẽ dev, heldout, dev, heldout, bắt đầu bằng dev. Với nhóm có số phần tử lẻ, phần tử cuối là phần tử lẻ; lấy các nhóm lẻ theo thứ tự khóa nhóm tăng dần, phần tử lẻ của chúng lần lượt nhận dev, heldout, dev, ... Mọi nhóm ở v2 đều có số phần tử chẵn nên bước sửa lẻ không đổi gì. Id được đánh lại sau khi chia: `q-<split>-<lang>-NN` và `o-<split>-<kind>-<lang>-NN`. Không có split nào được chọn bằng tay; `test_splits_follow_the_registered_mechanical_rule` tính lại luật này độc lập với script sinh.
+
+**Luật τ đăng ký trước: `plateau-median-v2`** (trường `tau_rule` của manifest, hàm `choose_tau_plateau_median`). Chỉ dùng dữ liệu dev:
+
+1. Lưới ứng viên: τ từ 0,20 đến 0,80, bước 0,01 (61 giá trị).
+2. F là tập τ trong lưới có false inclusion trên toàn bộ câu lạc đề dev ≤ 0,05 (một câu lạc đề bị tính là false inclusion khi truy hồi thụ động, qua `passive_retrieval.select_hits` trên top-5, giữ lại ít nhất một đoạn ở τ đó).
+3. H* là hit rate dev cao nhất trong F (hit khi tài liệu `expected` nằm trong các đoạn được giữ lại ở τ đó).
+4. P là các τ trong F có hit rate dev đúng bằng H*, xếp tăng dần; P có thể không liền nhau.
+5. τ là trung vị dưới của P, tức phần tử thứ `(len(P) - 1) // 2` (đếm từ 0).
+6. Nếu F rỗng thì không có τ: báo cáo ghi `tau: null`, `passed: false`, lý do `no_tau_within_false_inclusion`.
+
+Manifest không có `tau_rule` (như v1) vẫn dùng `choose_tau` của v1 và báo cáo giữ đúng các khóa của v1.
+
+**Gate (không đổi so với §10.4 và §13.6).** Tại τ chọn trên dev: hit@5 heldout ≥ 0,8 và false inclusion heldout ≤ 0,10. Báo cáo live của v2 có thêm `breakdown` theo `kind` (kèm khoảng Wilson 95%) và `margins` theo split; hai phần này chỉ để đọc, không phải gate.
+
+**Sửa trước khi freeze (theo review, chưa có lần nhúng hay truy hồi nào).** Review offline của bộ do tác giả lắp đã chỉ ra các lỗi sau, và chúng được sửa trước khi tính SHA-256 ở trên:
+
+- Đáp án mơ hồ vì câu không nêu tên tòa nhà, trong khi Vân Khê cũng trả lời được: câu về rác cồng kềnh, câu về diễn tập phòng cháy và câu về sạc ô tô điện được thêm tên Hà Lam.
+- Rò rỉ từ vựng hoặc lộ đáp án: viết lại câu về chế độ khi vợ sinh con ở Mộc Lan, câu về nước mắm 40 độ đạm, câu về xử lý tộ đất mới và câu về khiếu nại lên Ban quản trị Hà Lam. Câu chỉ khớp trang bìa sổ tay Brightwater (số phiên bản) được viết lại theo cách người dùng không biết số phiên bản.
+- Hai câu về canh chua và nước chấm tương đậu phộng có thể trả lời bằng kiến thức nấu ăn chung: thêm neo vào sổ tay của gia đình.
+- Sửa nội dung tài liệu cho nhất quán: Điều 7 của quy chế Mộc Lan ghi rõ khoản hỗ trợ 3.000.000 đồng áp dụng cả khi vợ của lao động nam sinh con; lưu ý của lần kiểm định tháng 2/2026 trong sổ xe đổi thành đĩa phanh trước gần mức tối thiểu (lốp mùa đông khi đó mới thay); CADR phấn hoa của AP-340 đổi từ 350 thành 335 m³/h để không vượt lưu lượng gió tối đa 340 m³/h. Câu về trứng trong nồi thịt kho Tết của bà giữ nguyên; `evidence.json` ghi thêm phần ghi chú nồi Tết nấu gấp ba (30 quả trứng vịt).
+- Sáu câu lạc đề trước gắn `far` nhưng cùng miền với một tài liệu (bốn câu nấu ăn, câu hỏi phỏng vấn xin việc, câu vé tàu đi Nhật) được gắn lại `near`. Một câu xã giao ở heldout gần như là bản dịch của một câu ở dev được thay bằng câu xã giao khác.
+- Sau các sửa đổi, luật chia split được chạy lại máy móc trên toàn bộ tập qua script sinh; số lượng câu không đổi (80 câu hỏi, 60 câu lạc đề).
+
+**Hạn chế đã biết (ghi lại, không sửa bằng tay vì luật cấm chọn split).**
+
+- Phân bố `style` lệch giữa hai split: dev có 13 multi-detail, 11 cross-lingual, 6 direct, 6 paraphrase, 4 conversational; heldout có 6 multi-detail, 11 cross-lingual, 4 direct, 7 paraphrase, 10 conversational và 2 confusable-distinguishing (cả hai thuộc `moclan_leave`). Nhãn `confusable-distinguishing` không phủ hết các cặp câu thật sự dễ nhầm giữa Hà Lam và Vân Khê, hoặc giữa Brightwater và Mộc Lan.
+- Trong sáu câu được gắn lại `near`, năm câu rơi vào dev và một câu vào heldout theo luật hash. Phần lạc đề của dev vì vậy có nhiều câu cùng miền hơn heldout, có thể đẩy τ chọn trên dev lên cao hơn mức cần cho heldout.
+- Review đếm offline n-gram chữ (không embedding) và thấy heldout chung từ vựng với tài liệu đúng nhiều hơn dev; ba câu được nêu tên trong phép đếm này đã được viết lại, nhưng không đo lại sau khi sửa để tránh chỉnh câu theo một thước đo khớp từ.
+
+**Cam kết mù.** Không bước nào của bộ v2 (viết, lắp, review, sửa và freeze) chạy mô hình embedding, tokenizer phục vụ truy hồi, Qdrant, dịch vụ index hay truy hồi của harness, `scripts/qwen_*`, bộ mã hóa e5, phép đo tương đồng vector nào, hay `benchmarks/rag_passive_hit_at_k.py --live`. Hàm duy nhất của `passive_retrieval.py` được gọi là `worth_retrieving`, để xác nhận cả 140 câu đều qua bộ lọc (không câu nào bị loại). Theo báo cáo của từng bước, những gì đã được đọc:
+
+- Tác giả và người lắp: nội dung tài liệu và câu hỏi do chính họ viết; `benchmarks/rag_passive_hit_at_k.py`; các hằng số định dạng trong `harness_index.py`; trong `passive_retrieval.py` chỉ các dòng `def`. Văn bản câu hỏi v1 chỉ được đọc trong test để kiểm tra không trùng.
+- Người review: manifest, `evidence.json`, văn bản trích từ tám tài liệu, các tệp đầu vào của script sinh, runner và test. Review có đếm n-gram chữ offline giữa câu hỏi và tài liệu đúng; không có embedding hay truy hồi.
+- Bước sửa và freeze: danh sách phát hiện của review, manifest, `evidence.json`, script sinh và tệp đầu vào, văn bản trích từ tài liệu, các phần `load_manifest`, hàm chấm điểm, `breakdown`, `margins`, `score` và `main` của runner cùng hai tệp test, §13.6 và danh sách tiêu đề của ADR này.
+- Không ai trong các bước trên mở `docs/RAG_PASSIVE_HIT5_RESULT.md`, `data/evaluations/**`, §13.7 của ADR này, hay phần ngưỡng và điểm của `src/application/services/passive_retrieval.py`.
+- Ngoại lệ, ghi lại cho đầy đủ: sau khi SHA-256 ở trên đã được tính và ghim, lúc chèn mục này vào ADR, lệnh `git diff` của bước freeze in ra ba dòng ngữ cảnh cuối của §13.7 (kết quả v1: gate không đạt, τ v1 = 0,55, `PASSIVE_MIN_SCORE` giữ 0,5). Manifest, tài liệu, luật split và luật τ đã cố định trước thời điểm đó và không được sửa sau đó.
+
+SHA-256 ở trên được tính và ghi trước mọi lần nhúng, truy hồi hay chạy live trên bộ này.
+
+**Kiểm tra offline đã chạy (kiểm thử phần mềm, không phải phép đo chất lượng mô hình hay truy hồi):**
+
+- `uv run --no-sync python benchmarks/rag_passive_hit_at_k.py --manifest benchmarks/fixtures/rag_hit5_v2/manifest.json` trả về `documents` 8, `questions` 80, `off_topic` 60 và SHA-256 ở trên. Cùng lệnh với manifest v1 vẫn trả về `7d081ec4d30932c528ae3b49e3eb6d3150d4f844ff1ec83d37af6bbb201a1c8c`.
+- `uv run --no-sync python -m pytest benchmarks/tests/test_rag_passive_hit_at_k.py benchmarks/tests/test_rag_hit5_manifest.py benchmarks/tests/test_rag_hit5_v2_manifest.py -q`: 40 passed, 0 skipped. `test_rag_hit5_v2_manifest.py` kiểm tra SHA-256 đã ghim, `tau_rule`, không có đáp án trong manifest, `evidence.json` phủ đúng mọi id, byte và SHA-256 từng tài liệu, định dạng thuộc `INDEX_TYPES`, PDF lớn có ít nhất 15 trang và 5.000 từ, số lượng theo split, ngôn ngữ, tài liệu và `kind`, luật chia split tính lại độc lập, mẫu id, không trùng chữ (kể cả với v1), ngôn ngữ của câu, và `worth_retrieving`. Test của runner kiểm tra luật `plateau-median-v2` (trung vị dưới khi P lẻ và chẵn, P một điểm, P có khoảng hở và ứng viên không theo thứ tự, chỉ nhận τ đạt đúng H*, biên 5%, F rỗng), gate không đổi, v1 không đổi kể cả báo cáo ghi ra tệp (không có `margins` khi không có `tau_rule`), và khoảng Wilson theo `kind`.
+- `ruff check --isolated --select E4,E7,E9,F` và `ruff format --check` sạch trên các tệp `.py` đã đổi.
+
+**Lệnh chạy live dự kiến** (từ thư mục `ai/`, CORE rảnh, cần chủ sở hữu cho phép ghi vector benchmark vào Qdrant dùng chung dưới `BENCHMARK_OWNER` như §13.6 và xóa sau khi chạy; kết quả thô ghi ngoài git):
+
+`uv run --no-sync python benchmarks/rag_passive_hit_at_k.py --manifest benchmarks/fixtures/rag_hit5_v2/manifest.json --live --output data/evaluations/rag-hit5-v2-<date>/report.json`
+
+Chỉ có một lần chạy chính thức. Kết quả của lần đó (τ, hit@5 và false inclusion của cả hai split, `breakdown`, `margins`, `index_failures`) được ghi vào ADR dù đạt hay không đạt; không chạy lại để chọn kết quả. Nếu gate đạt, `PASSIVE_MIN_SCORE` được đặt bằng τ chọn trên dev trong một thay đổi riêng sau đó; cờ `ASSISTANT_RAG_PASSIVE` vẫn tắt cho tới khi chủ sở hữu quyết định. Nếu gate không đạt, không đổi `PASSIVE_MIN_SCORE`.
+
+**Sau mốc SHA-256 này không được sửa gì:** manifest, `evidence.json`, tám tài liệu, luật split, luật τ và gate đều cố định. Mọi chỉnh sửa sau khi đã nhúng, truy hồi hay xem kết quả làm mất giá trị heldout của bộ này và cần một bộ mù mới.
+
+### 13.9 Kết quả đo RAG hit@5 v2 (2026-12-11)
+
+Chi tiết, lệnh, bảng τ đầy đủ, từng câu, độ trễ và bằng chứng dọn dẹp: `docs/RAG_PASSIVE_HIT5_V2_RESULT.md`. Kết quả thô ngoài git: `data/evaluations/rag-hit5-v2-20261211/official/` (`report.json` SHA-256 `bfa0ba6007e3d70e71815dd16704954e98b209a0a539693f026a039add9ad76c`). Manifest SHA-256 `b3c2454d6a818b8498fa00f2ff434804be94d0dc8f9b7ee13122b1d57eebfbd5` khớp với §13.8 trước và sau khi chạy; manifest, `evidence.json`, tài liệu, luật và gate không bị sửa. Lần chạy duy nhất (07:23:40 → 07:26:32 +07:00) bắt đầu sau khi commit đăng ký `cb3f6df` đã được push lên origin (07:19:57) và chạy trên đúng HEAD đó; không chạy lại.
+
+**τ chọn trên dev theo `plateau-median-v2`: τ = 0,78.** F (false inclusion dev ≤ 0,05) = {0,76; 0,77; 0,78; 0,79; 0,80}; ở 0,75 false inclusion dev là 2/30. H* = 0,00, nên P = F và τ là trung vị dưới 0,78. Hai câu lạc đề `near` tiếng Việt của dev (`o-dev-near-vi-06` 0,7836 và `o-dev-near-vi-01` 0,7525, cùng hạng 1 là `halam_rules`) cao hơn điểm tốt nhất của tài liệu đúng ở mọi câu dev (lớn nhất 0,7461).
+
+| Gate (§10.4, §13.8) | Ngưỡng | Kết quả heldout tại τ = 0,78 | Đạt? |
+|---|---|---|---|
+| hit@5 | ≥ 0,8 | 0/40 = 0,00 (Wilson 95% [0; 0,0876]); vi 0/20, en 0/20 | **Không** |
+| false inclusion | ≤ 0,10 | 0/30 = 0,00 (Wilson 95% [0; 0,1135]); far 0/17, near 0/13 | Có |
+
+Dev tại τ = 0,78: hit 0/40, false inclusion 1/30 (`near` 1/13, `far` 0/17). `index_failures` rỗng (8/8 tài liệu index được, 62 điểm; chunk 2048 byte cho 1 tài liệu, 1536 cho 4, 1024 cho 3). `margins`: dev 0,3250 − 0,7836 = −0,4586; heldout 0,3925 − 0,7025 = −0,3100; không câu nào thiếu tài liệu đúng trong top-5. Tài liệu đúng đứng hạng 1 ở 38/40 câu dev và 40/40 câu heldout. Độ trễ `retrieval.operation`: trung vị 0,148 s, p95 0,184 s (140 truy vấn; truy vấn đầu 5,56 s do khởi động worker). Qdrant trước/sau: tổng 3/3, owner benchmark 0/0, owner live 3/3; 8 dòng `ingestion_vector_generation_deleted`, 0 dòng `benchmark_vector_delete_failed`.
+
+**Kết luận: KHÔNG ĐẠT.** Nguyên nhân không phải index, thứ hạng hay độ trễ, mà là điểm cosine của câu lạc đề cùng miền (`near`) phủ lên điểm của câu đúng, nên không có ngưỡng tuyệt đối nào tách được hai nhóm. Chỉ để mô tả, không dùng để chọn τ: trên lưới 0,20–0,80 không τ nào đạt cả hai gate heldout (hit heldout ≥ 0,8 cần τ ≤ 0,52, ở đó false inclusion heldout ≥ 0,20); ở giá trị tạm 0,50, false inclusion là 0,167 (dev) và 0,267 (heldout). Luật `plateau-median-v2` chạy đúng như đăng ký nhưng không có ngưỡng tối thiểu cho H*, nên đã chọn một τ mà hit dev bằng 0.
+
+Hệ quả:
+
+- `PASSIVE_MIN_SCORE` trong `src/application/services/passive_retrieval.py` **giữ giá trị tạm 0,5**; không đổi mã production. `ASSISTANT_RAG_PASSIVE` giữ mặc định `"0"` và không được bật với ngưỡng hiện tại.
+- Heldout v2 đã lộ. Trước lần đo tiếp theo cần đăng ký trước: (1) một tín hiệu quyết định chèn đoạn trích khác ngưỡng cosine tuyệt đối (ví dụ reranker, biên giữa các hit, hoặc để bước quyết định của mô hình chọn), có đo tài nguyên và độ trễ; (2) luật τ có điều kiện tối thiểu cho H*; (3) nếu chủ sở hữu muốn, xem lại gate false inclusion cho câu cùng miền; (4) một bộ mù mới cân bằng câu `near` giữa hai split.
+
 ## 14. Validation (software)
 
 ### 14.1 Escape suite (A): `tests/test_code_sandbox_escape.py`, real bwrap, minimal venv; each case asserts status, no host effect, and namespace retired
