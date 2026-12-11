@@ -943,6 +943,7 @@ Hệ quả:
 
 - `PASSIVE_MIN_SCORE` trong `src/application/services/passive_retrieval.py` **giữ giá trị tạm 0,5**; không đổi mã production. `ASSISTANT_RAG_PASSIVE` giữ mặc định `"0"` và không được bật với ngưỡng hiện tại.
 - Heldout v2 đã lộ. Trước lần đo tiếp theo cần đăng ký trước: (1) một tín hiệu quyết định chèn đoạn trích khác ngưỡng cosine tuyệt đối (ví dụ reranker, biên giữa các hit, hoặc để bước quyết định của mô hình chọn), có đo tài nguyên và độ trễ; (2) luật τ có điều kiện tối thiểu cho H*; (3) nếu chủ sở hữu muốn, xem lại gate false inclusion cho câu cùng miền; (4) một bộ mù mới cân bằng câu `near` giữa hai split.
+- Thiết kế đề xuất cho bốn điểm trên (2026-12-11, chưa có mã production, chưa đăng ký v3): ADR-216 (`docs/ADR/216-proposed-aevra-passive-rag-inclusion-signal.md`). Tóm tắt: chủ sở hữu quyết định trước cách tính câu `near`; giai đoạn 1 không thêm mô hình (sàn far với luật τ `far-floor-v3` có sàn H* ≥ 0,85, cắt tương đối `s1 − 0,08`, bỏ `score=`, ghi chú host đặt sau `</source>`, bỏ trùng với `file.search`); giai đoạn 2 chỉ khi gate nghiêm: CORE kiểm tra yes/no có grammar; không dùng reranker; bộ mù v3 với ≥ 40 câu `far` và ≥ 40 câu `near` (S/A) mỗi split. Các con số trong ADR-216 §8 chỉ là thăm dò trên dữ liệu đã lộ.
 
 ## 14. Validation (software)
 
