@@ -1,0 +1,23 @@
+record,date_or_month,generated_kwh,exported_kwh,imported_kwh,self_consumption_pct,peak_day,peak_day_kwh,note
+system,2024-03-14,,,,,,,"Array: 18 panels x 410 W = 7.38 kWp. Installed 14 March 2024 by Coastal Current Electrical."
+system,2024-03-14,,,,,,,"Inverter: Sunvale HX5. Inverter warranty 10 years (to March 2034)."
+system,2024-03-14,,,,,,,"Panel warranty 25 years."
+system,,,,,,,,"Export tariff 8.5p/kWh for everything sent to the grid."
+system,2026-03-01,,,,,,,"Import tariff 31.2p/kWh since 2026-03-01 (was 29.8p/kWh before that)."
+month,2026-01,214,41,612,80.8,2026-01-27,12.3,"Short days; snow on the panels 8-9 Jan."
+month,2026-02,298,77,540,74.2,2026-02-24,18.7,
+month,2026-03,552,214,388,61.2,2026-03-30,29.4,"New import rate from 1 Mar."
+month,2026-04,731,330,301,54.9,2026-04-18,35.8,
+month,2026-05,862,418,244,51.5,2026-05-21,38.9,"Panels cleaned 9 May."
+month,2026-06,905,452,221,50.1,2026-06-14,41.6,"Best month so far. 14 Jun was the best day of the year."
+month,2026-07,640,289,263,54.8,2026-07-09,37.4,"Down because of the inverter fault: nothing generated 22-25 Jul."
+month,2026-08,818,391,236,52.2,2026-08-03,36.2,
+month,2026-09,611,256,297,58.1,2026-09-06,31.2,
+month,2026-10,402,120,410,70.1,2026-10-04,22.8,"Bird mesh fitted 3 Oct."
+month,2026-11,236,39,566,83.5,2026-11-02,14.1,
+month,2026-12,58,6,211,89.7,2026-12-03,9.6,"Partial month: 1-10 Dec only."
+event,2026-03-01,,,,,,,"Import tariff changed from 29.8p to 31.2p per kWh. Export rate unchanged at 8.5p."
+event,2026-05-09,,,,,,,"Panels cleaned by Clearpane Rope Access, £95."
+event,2026-07-22,,,,,,,"Inverter isolation fault first thing in the morning, nothing generated all day. Called Coastal Current Electrical."
+event,2026-07-25,,,,,,,"Inverter repaired under warranty by Coastal Current Electrical late in the day, no charge. Generating again from 26 Jul."
+event,2026-10-03,,,,,,,"Bird mesh fitted around the array to stop pigeons nesting underneath, £240."

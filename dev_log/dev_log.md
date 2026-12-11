@@ -7704,3 +7704,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Kiểm thử:** tập tập trung 617 passed; với cờ bật, TPE-2 p4/p5/p51 cùng test danh tính quyết định mới 21 passed (byte quyết định không đổi); toàn bộ `tests` 15196 passed, 149 failed (bộ cần dịch vụ thật, không liên quan), 386 skipped; ruff sạch. Một workflow review 4 góc nhìn + 2 người kiểm mỗi phát hiện xác nhận 9 phát hiện (1 important: thiếu test danh tính quyết định với cờ bật), đã sửa hết.
 - **Chưa làm:** tầng trả lời `--answers` và test manifest v3 (bước v3, cần duyệt). Không chạy CORE, không ghi Qdrant, không restart.
 
+## 2026-12-11 — Đăng ký bộ mù v3 cho passive RAG (ADR-216 §9.10)
+
+- **Căn cứ:** chủ dự án duyệt "Viết v3" sau khi giai đoạn 1 (PR #156) merge. Chỉ viết và đăng ký; lần chạy live trên Qdrant dùng chung và tầng trả lời trên CORE chờ duyệt riêng.
+- **Bộ:** 12 tài liệu hư cấu mới (6 vi, 6 en, 8 định dạng; hai PDF dài 24 và 22 trang; cặp định danh Corvane CIH-220/CIH-240 chéo ngôn ngữ và Saltmere SF 21/SF 23, cặp tên Mầm non Cánh Diều/Cánh Buồm; hai tài liệu tiêm, mỗi tài liệu 3 dòng). 320 câu: mỗi split 60 có đáp án (30 vi/30 en, 40% chéo ngôn ngữ), 48 near (24 S + 24 A), 40 far, 12 generic (lệch +2 so với §9.2, chỉ báo cáo). Chia split máy móc theo §9.2; luật τ `far-floor-v3`; gate R1 + R2 theo điểm ước lượng. Manifest SHA-256 `21af8d2d…2edff`, evidence `b59fa68f…f8a0`.
+- **Quy trình:** workflow 51 agent mới (lập kế hoạch, 12 người viết tài liệu, 12 người viết câu + 2 người viết far, lắp, 10 người kiểm định theo cặp tài liệu, far, rò chữ và phần mềm, sửa theo nhóm, đóng băng). 79 phát hiện (27 quan trọng) được sửa hoặc bác có lý do trước khi đóng băng. Không bước nào chạy embedding, Qdrant, CORE hay `--live`. Phiên điều phối đã thấy kết quả v1/v2 nhưng không viết hay sửa mục nào (tự khai trong §9.10).
+- **Runner:** thêm phần chỉ báo cáo cho v3 (hit chéo ngôn ngữ, near trên tài liệu tiêm, generic, chunk tệp khác, số đoạn mỗi khối, độ trễ p50/p95, phân bố top1); ở `--live` câu held-out chỉ được hỏi sau khi dev đi tiếp. v1/v2 cho cùng SHA và báo cáo như cũ.
+- **Kiểm thử:** `test_rag_passive_hit_at_k.py`, ba test manifest v1/v2/v3: 122 passed, 0 skip; ruff sạch. Kiểm thử phần mềm, chưa phải phép đo.
+- **Tiếp theo (cần chủ dự án duyệt):** lần chạy live chính thức duy nhất (ghi/xóa vector dưới owner benchmark), rồi xây và đăng ký tầng trả lời `--answers` trước lần chạy CORE của nó.
+
