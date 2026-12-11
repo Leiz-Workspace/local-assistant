@@ -43,6 +43,7 @@ from src.application.services.compact_summary import (
 from src.application.services.context_stubs import apply_tool_stubs
 from src.application.services.source_output_contract import NAME, INSTRUCTIONS
 from src.application.services.special_literals import require_current_binding
+from src.application.services.passive_retrieval import PASSIVE_NOTE
 from src.application.services.review_output_contract import (
     NAME as REVIEW_NAME,
     INSTRUCTIONS as REVIEW_INSTRUCTIONS,
@@ -51,6 +52,9 @@ from src.application.services.review_output_contract import (
 )
 
 LOGGER = logging.getLogger(__name__)
+# Closes the current user turn after the last evidence block when the passive-retrieval
+# block was accepted (ADR-216 §5.4): host text, outside every data tag, never in the policy.
+PASSIVE_NOTE_LINE = "\n" + PASSIVE_NOTE
 # The default (decision) policy: benchmarks, the CLI and the goldens compose without
 # ``identity`` and keep the measured bytes; answer requests pass identity=True (ADR-206).
 POLICY = MEASURED_POLICY
@@ -157,6 +161,19 @@ def evidence_block(raw: bytes) -> str:
     return "\n" + data_block(evidence_tag(text), text)
 
 
+def passive_index(passive_note, evidence):
+    """Validate the evidence index of the passive-retrieval block (None: no block)."""
+    if passive_note is None:
+        return None
+    if (
+        isinstance(passive_note, bool)
+        or not isinstance(passive_note, int)
+        or not 0 <= passive_note < len(evidence)
+    ):
+        raise ValueError("invalid_passive_note")
+    return passive_note
+
+
 def skill_items(skill):
     """Return the skills of a request in policy order: one skill, a sequence, or none.
 
@@ -227,6 +244,7 @@ async def compose_context(
     compact=None,
     turn_tools=(),
     layout=False,
+    passive_note=None,
 ):
     """Fit mandatory policy/task/skill and recent whole turns, omitting oversized evidence explicitly.
 
@@ -248,6 +266,11 @@ async def compose_context(
     (names already admitted by the caller) append host stubs to history user messages.
     ``layout`` records the internal ``usage_layout`` for per-category accounting. With all
     three at their defaults the request bytes are unchanged.
+
+    ADR-216 §5.4: ``passive_note`` is the evidence index of the passive-retrieval block.
+    When that item is accepted, PASSIVE_NOTE closes the current user turn after the last
+    evidence block; it is counted with the block, so an item that does not fit with it is
+    omitted. None (the default) changes no byte.
     """
     require_current_binding()
     if not messages or len(messages) > 256:
@@ -262,6 +285,7 @@ async def compose_context(
         raise ValueError("invalid_messages")
     if len(evidence) > 4:
         raise ValueError("evidence_limit")
+    passive = passive_index(passive_note, evidence)
     if strategy not in {"evidence-first", "recent-turns", "strict"}:
         raise ValueError("unknown_context_strategy")
     if output_contract not in {"text", NAME, REVIEW_NAME, QUOTE_FIRST_NAME}:
@@ -365,6 +389,7 @@ async def compose_context(
             summarizer=summarizer,
             summary_debug=summary_debug,
             query=query,
+            passive_note=passive,
         )
         if layout:
             # The reduced path rewrites history (extracts, capsules); it is not accounted.
@@ -383,9 +408,20 @@ async def compose_context(
                 break
         return result
 
+    # The passive note, once its block is accepted (or while that block is being fitted).
+    tail = {"text": ""}
+
+    def closed(candidate):
+        """Append the pending passive note to the current (last) message of a list."""
+        if not tail["text"]:
+            return candidate
+        result = list(candidate)
+        result[-1] = {**result[-1], "content": result[-1]["content"] + tail["text"]}
+        return result
+
     async def counter(candidate):
-        """Count every candidate with the mandatory carrier attached."""
-        return await count_tokens(attach(candidate))
+        """Count every candidate with the mandatory carrier and the pending note attached."""
+        return await count_tokens(attach(closed(candidate)))
 
     original = [{"role": "system", "content": policy}] + messages
     # The compact path keeps every complete pair; the default keeps the newest 11 (ADR-208).
@@ -412,6 +448,9 @@ async def compose_context(
         candidate = [dict(item) for item in fitted]
         block = guarded(evidence_block(raw))
         candidate[-1]["content"] += block
+        pending = tail["text"]
+        if index == passive:
+            tail["text"] = PASSIVE_NOTE_LINE
         try:
             accepted = await fit_token_budget(
                 candidate,
@@ -420,11 +459,13 @@ async def compose_context(
                 count_tokens=counter,
             )
         except InferenceFailure as error:
+            tail["text"] = pending
             if error.code != "context_overflow":
                 raise
             omitted.append({**reference, "reason": "token_budget"})
             continue
         if strategy in {"recent-turns", "strict"} and len(accepted) < len(candidate):
+            tail["text"] = pending
             omitted.append({**reference, "reason": "history_priority"})
             continue
         trimmed += len(candidate) - len(accepted)
@@ -432,7 +473,8 @@ async def compose_context(
         included.append(reference)
         text = raw.decode("utf-8", errors="replace")
         blocks.append((index, evidence_tag(text), len(block)))
-    fitted = attach(fitted)
+    note_chars = len(tail["text"])
+    fitted = attach(closed(fitted))
     report = {
         "schema_version": 1,
         "strategy": "whole-turn-evidence-v1" if compact is None else "compact-v3",
@@ -469,6 +511,8 @@ async def compose_context(
                 ("evidence", position, position + size, {"index": index, "kind": kind})
             )
             position += size
+        if note_chars:
+            suffix.append(("system", position, position + note_chars, None))
         untrimmed = None
         if dropped_pairs > 0:
             untrimmed = [dict(item) for item in select_whole_turns(original, 256)]
@@ -521,14 +565,22 @@ async def compose_reduced_context(
     summarizer=None,
     summary_debug=False,
     query=None,
+    passive_note=None,
 ):
-    """Combine explicit history reduction with source priority without ever trimming pinned pairs."""
+    """Combine explicit history reduction with source priority without ever trimming pinned pairs.
+
+    ``passive_note`` (a validated evidence index) adds PASSIVE_NOTE after the last evidence
+    block when that item is accepted; it is counted with the block (ADR-216 §5.4). It always
+    ends the current turn: the evidence-first path hands it to ``reduce_history`` as the
+    suffix after the history capsules.
+    """
     limit = input_limit(preset, max_tokens)
     working = [dict(row) for row in original]
     # Recall ranks against the user's own words, never the host time line.
     if query is None:
         query = original[-1]["content"]
     included, omitted, seen = [], [], set()
+    noted = False
     receipt = None
     if strategy != "evidence-first":
         working, receipt = await reduce_history(
@@ -558,9 +610,18 @@ async def compose_reduced_context(
                 if strategy == "evidence-first"
                 else candidate
             )
+            if noted or index == passive_note:
+                # Counted where it will sit: after the working-state capsule, last.
+                minimum = minimum[:-1] + [
+                    {
+                        **minimum[-1],
+                        "content": minimum[-1]["content"] + PASSIVE_NOTE_LINE,
+                    }
+                ]
             if await count_tokens(minimum) <= limit:
                 working = candidate
                 included.append(reference)
+                noted = noted or index == passive_note
                 continue
             reason = (
                 "token_budget" if strategy == "evidence-first" else "history_priority"
@@ -578,7 +639,13 @@ async def compose_reduced_context(
             query=query,
             summarizer=summarizer,
             summary_debug=summary_debug,
+            suffix=PASSIVE_NOTE_LINE if noted else "",
         )
+    elif noted:
+        working[-1] = {
+            **working[-1],
+            "content": working[-1]["content"] + PASSIVE_NOTE_LINE,
+        }
     report = dict(
         schema_version=2,
         strategy="explicit-history-v1",

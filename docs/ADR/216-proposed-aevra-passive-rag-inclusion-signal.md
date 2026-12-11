@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-11
 
-**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước, **chưa có mã production nào được viết**. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Gate held-out tính theo **điểm ước lượng** (mục 9.5), Wilson 95% chỉ báo cáo. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
+**Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước. **Giai đoạn 1 (P-FLOOR) đã có mã sau cờ tắt** (mục 19, chủ dự án duyệt 2026-12-11); giai đoạn 2 không làm. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Gate held-out tính theo **điểm ước lượng** (mục 9.5), Wilson 95% chỉ báo cáo. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.
 
 **Số hiệu:** lộ trình (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`) giữ ADR-212 cho O3, ADR-213 cho connector và ADR-214 cho Parse; ADR-215 đã có. Tài liệu này lấy số trống kế tiếp, 216.
 
@@ -563,3 +563,31 @@ Kiểm thử phần mềm, tách khỏi mọi phép đo chất lượng. Chạy 
 6. Sau khi v3 đạt: đổi `PASSIVE_MIN_SCORE` (một commit riêng), và bật `ASSISTANT_RAG_PASSIVE` (và `ASSISTANT_RAG_PASSIVE_CHECK` nếu arm B là arm đạt) trong `common.env` rồi khởi động lại stack.
 7. Tách riêng và về sau: có mở ADR cho phương án (b), dòng "nguồn có thể tìm" trong request quyết định, kèm tầng TPE-2 "K" và chạy lại 540 ca không.
 8. Xác nhận giữ reranker (tầng [5] của ADR-211) tắt, theo mục 7.
+
+---
+
+## 19. Triển khai giai đoạn 1 (2026-12-11)
+
+Chủ dự án duyệt "Làm giai đoạn 1" ngày 2026-12-11, sau hai quyết định giai đoạn 0 (*nới*, gate theo điểm ước lượng). `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, `PASSIVE_MIN_SCORE` vẫn 0,5. Không có mã giai đoạn 2 (`PASSIVE_CHECK`, `ASSISTANT_RAG_PASSIVE_CHECK`).
+
+**Đã làm:**
+
+- `passive_retrieval.py`: `floor_hits(hits, tau, width)` (S1 + S2, trả `Selection` gồm hit giữ, số ứng viên, số bị cắt ở S2, top1), `RELATIVE_WIDTH = 0.08`, `PASSIVE_NOTE` đúng chữ mục 5.4, `NOTE_OPTION`, `audit_top1`. Dòng `[Rn]` bỏ `score=`. `select_hits` cũ giữ nguyên, chỉ để luật v1 và `plateau-median-v2` tái tạo đúng báo cáo cũ.
+- Composer: `with_block` ghi chỉ số khối thụ động vào tùy chọn `passive_note`; `ProductInference.prepare` chỉ chuyển nó cho composer khi khác None (không vào payload llama). `compose_context` và `compose_reduced_context` đếm ghi chú cùng khối, nên khối chỉ vừa khi không có ghi chú sẽ bị bỏ với `token_budget`. Ghi chú được thêm đúng một lần, sau `</source>` cuối, chỉ khi khối được nhận. Trên đường rút gọn evidence-first, `reduce_history` nhận tham số `suffix` để ghi chú đứng sau cả các capsule working-state, summary và history, tức luôn là chữ cuối của lượt; mặc định `""` không đổi byte nào.
+- Routes: bỏ qua tìm thụ động khi vòng O2 có `file.search`/`knowledge.search` ở trạng thái `completed` (`agent_searched`), và cả khi lượt là lệnh `/kb` chạy thành công (`call_searched`; mở rộng nhất quán của mục 5.5, vì đường lệnh đơn cũng chạy được `knowledge.search`). Audit `rag_passive_done ... hits kept pruned top1 included reason` với `reason ∈ {included, floor, no_slot}`; `top1` cắt xuống bội 0,01 (0,4996 in ra 0,49, không in thành τ), 0,00 khi không có hit hợp lệ.
+- Runner: luật `far-floor-v3` theo mục 9.3 (lưới 0,30–0,60; chỉ câu `far`; mọi nhánh dừng cho báo cáo `NO-GO (dev)` và không hỏi held-out); chọn đoạn bằng chính `floor_hits` trên 4 hit đầu; gate R1 + R2 theo điểm ước lượng, kèm Wilson 95%; R2 trượt nếu held-out không có câu far nào. Manifest `far-floor-v3` phải gán `kind` cho mọi câu lạc đề (`far`, `near` với `subtype` S/A, hoặc `generic`) và có câu far ở cả hai split. Báo cáo tách near S/A và có veto định danh mục 9.7 (chỉ báo cáo, sau khi dev đạt).
+
+**Khác hoặc chi tiết hơn so với văn bản ở trên:**
+
+- So sánh S1/S2 có độ chùng `SCORE_SLACK = 1e-9`, vì `0.9 − 0.08` trong số thực nhị phân là `0.8200000000000001`, nên phép `>=` trần sẽ bỏ một hit đúng bằng 0,82. Cosine là float32 (cách nhau khoảng 6e-8 quanh 0,5), nên 1e-9 không bao giờ nhận một điểm khác thật. "τ − ε thì không có khối" đúng với ε > 1e-9; test dùng ε = 1e-6.
+- Khi không còn khe evidence trước khi tìm, mã giữ lối ra sớm (không tìm) và ghi `rag_passive_skipped code=no_slot`. `reason=no_slot` trên `rag_passive_done` chỉ còn là nhánh phòng thủ.
+- `pruned` chỉ đếm hit bị S2 cắt. Hit bị cắt bởi `MAX_HITS` thì không tính là giữ hay cắt; với `top_k = 4` điều này không xảy ra.
+- **Chưa làm** (thuộc bước v3, cần duyệt riêng ở mục 18): chế độ `--answers` (tầng trả lời, gate H1–H2, I1) và test manifest v3. Chế độ `--check` thuộc arm B nên không làm.
+
+**Kiểm thử phần mềm** (từ `ai/`, worktree, `--basetemp` trên đĩa, `-p no:cacheprovider`):
+
+- Tập tập trung (passive, composer, reduction, routes RAG/agent/stream/`/kb`, runner, hai manifest, ba test danh tính TPE-2 và bản chạy lại với cờ bật): 617 passed, 0 skip.
+- Với `ASSISTANT_RAG_PASSIVE=1`: TPE-2 p4/p5/p51, `test_tpe2_request_identity_passive.py` và `tests/test_passive_decision_identity.py` (payload quyết định qua `/chat` và `/chat/stream` giống hệt byte khi cờ bật/tắt, request trả lời có khối và ghi chú): 21 passed.
+- Toàn bộ `tests` (agent triển khai, trước vòng sửa): 15196 passed, 149 failed, 386 skipped, 1 xfailed. 149 lỗi là các bộ cần dịch vụ thật hoặc môi trường dùng chung của worktree (searxng, browser, oracle coding, voxtral/TTS, integration), không bộ nào chạm mã đổi.
+- `ruff check --select E4,E7,E9,F` và `ruff format --check` (0.17.1) sạch trên 11 tệp `.py`.
+- Đây là kiểm thử phần mềm, không phải đo chất lượng truy hồi; τ vẫn chờ bộ mù v3.

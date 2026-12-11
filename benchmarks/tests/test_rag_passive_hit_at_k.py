@@ -516,3 +516,608 @@ def test_live_main_without_a_rule_writes_no_margins(tmp_path, monkeypatch):
         "raw",
     }
     assert len(report["tau_table"]) == len(bench.TAU_CANDIDATES)
+
+
+# ADR-216 §9.3: far-floor-v3.
+
+FAR = bench.FAR_FLOOR_RULE
+
+
+def far(split, *scores, kind="far"):
+    return {**off(split, *scores), "kind": kind}
+
+
+def dev_questions(*scores):
+    """One dev question per score whose expected file 'a' is the only hit."""
+    return [row("dev", "a", ("a", score)) for score in scores]
+
+
+def test_far_floor_grid_and_rule_registration():
+    grid = bench.FAR_FLOOR_CANDIDATES
+    assert len(grid) == 31 and grid[0] == 0.3 and grid[-1] == 0.6
+    assert all(tau == round(tau, 2) for tau in grid)
+    assert all(round(b - a, 2) == 0.01 for a, b in zip(grid, grid[1:]))
+    assert bench.tau_candidates(FAR) == grid
+    assert FAR in bench.TAU_RULES and bench.PLATEAU_RULE in bench.TAU_RULES
+
+
+def test_far_floor_manifest_needs_a_kind_on_every_off_topic_item(tmp_path):
+    good = {
+        "documents": [{"key": "a", "path": "a.pdf"}],
+        "questions": [{"id": "q", "text": "t", "split": "dev", "expected": "a"}],
+        "off_topic": [
+            {"id": "o1", "text": "t", "split": "dev", "kind": "far"},
+            {"id": "o2", "text": "u", "split": "dev", "kind": "near", "subtype": "S"},
+            {"id": "o3", "text": "v", "split": "heldout", "kind": "generic"},
+            {
+                "id": "o5",
+                "text": "x",
+                "split": "heldout",
+                "kind": "far",
+                "subtype": "-",
+            },
+        ],
+        "tau_rule": FAR,
+    }
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(good))
+    manifest, _ = bench.load_manifest(path)
+    assert manifest["tau_rule"] == FAR
+    broken = {
+        **good,
+        "off_topic": good["off_topic"] + [{"id": "o4", "text": "w", "split": "dev"}],
+    }
+    path.write_text(json.dumps(broken))
+    with pytest.raises(ValueError, match="missing_off_topic_kind"):
+        bench.load_manifest(path)
+
+
+@pytest.mark.parametrize(
+    ("item", "error"),
+    [
+        ({"kind": "near"}, "invalid_off_topic_subtype"),
+        ({"kind": "near", "subtype": "-"}, "invalid_off_topic_subtype"),
+        ({"kind": "near", "subtype": "X"}, "invalid_off_topic_subtype"),
+        ({"kind": "far", "subtype": "S"}, "invalid_off_topic_subtype"),
+        ({"kind": "generic", "subtype": "A"}, "invalid_off_topic_subtype"),
+        ({"kind": "near", "subtype": "A"}, None),
+        ({"kind": "generic", "subtype": "-"}, None),
+    ],
+)
+def test_far_floor_manifest_checks_subtypes(tmp_path, item, error):
+    manifest = {
+        "documents": [{"key": "a", "path": "a.pdf"}],
+        "questions": [{"id": "q", "text": "t", "split": "dev", "expected": "a"}],
+        "off_topic": [
+            {"id": "o1", "text": "t", "split": "dev", "kind": "far"},
+            {"id": "o2", "text": "u", "split": "heldout", "kind": "far"},
+            {"id": "o3", "text": "v", "split": "dev", **item},
+        ],
+        "tau_rule": FAR,
+    }
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(manifest))
+    if error is None:
+        bench.load_manifest(path)
+    else:
+        with pytest.raises(ValueError, match=error):
+            bench.load_manifest(path)
+    # v1 and v2 manifests never read a subtype.
+    manifest["tau_rule"] = bench.PLATEAU_RULE
+    path.write_text(json.dumps(manifest))
+    bench.load_manifest(path)
+
+
+@pytest.mark.parametrize("missing", ["dev", "heldout"])
+def test_far_floor_manifest_needs_far_items_in_each_split(tmp_path, missing):
+    manifest = {
+        "documents": [{"key": "a", "path": "a.pdf"}],
+        "questions": [{"id": "q", "text": "t", "split": "dev", "expected": "a"}],
+        "off_topic": [
+            {"id": f"o-{split}", "text": split, "split": split, "kind": "far"}
+            for split in ("dev", "heldout")
+            if split != missing
+        ]
+        + [{"id": "n", "text": "n", "split": missing, "kind": "near", "subtype": "S"}],
+        "tau_rule": FAR,
+    }
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=f"missing_far_items {missing}"):
+        bench.load_manifest(path)
+
+
+def test_far_floor_selection_is_the_production_floor_and_cut():
+    # The expected file is 0.07 below the best hit: kept by S2; 0.09 below: pruned.
+    kept = row("dev", "a", ("b", 0.9), ("a", 0.83))
+    pruned = row("dev", "a", ("b", 0.9), ("a", 0.81))
+    assert bench.hit_rate([kept], 0.5, FAR) == 1.0
+    assert bench.hit_rate([pruned], 0.5, FAR) == 0.0
+    # v1 and v2 keep the absolute selection.
+    assert bench.hit_rate([pruned], 0.5) == 1.0
+    # Only the first TOP_K hits are read, as production searches with top_k 4.
+    fifth = row("dev", "a", *([("b", 0.95)] * 4), ("a", 0.96))
+    assert bench.hit_rate([fifth], 0.5, FAR) == 0.0
+    assert bench.hit_rate([fifth], 0.5) == 1.0
+    hits = kept["hits"]
+    assert bench.included(hits, 0.5, rule=FAR) == list(
+        bench.passive_retrieval.floor_hits(hits, 0.5).hits
+    )
+    # The floor: τ exactly at the best score includes, just above it does not.
+    assert bench.false_inclusion([far("dev", 0.45)], 0.45, FAR) == 1.0
+    assert bench.false_inclusion([far("dev", 0.45)], 0.46, FAR) == 0.0
+
+
+def test_ceil_hundredth_rounds_up_and_is_float_safe():
+    assert bench.ceil_hundredth(0.40 + 0.02) == 0.42
+    assert bench.ceil_hundredth(0.41 + 0.02) == 0.43
+    assert bench.ceil_hundredth(0.4012 + 0.02) == 0.43
+    assert bench.ceil_hundredth(0.4201) == 0.43
+    assert bench.ceil_hundredth(0.53 + 0.02) == 0.55
+    assert bench.ceil_hundredth(0.38 + 0.02) == 0.4
+
+
+def test_far_floor_lower_median_of_an_odd_plateau():
+    # Every grid τ is feasible (far top-1 0.29 < 0.30); questions hit for τ <= 0.50.
+    # P = 0.30..0.50 (21 values): lower median 0.40; τ_far = 0.31.
+    decision = bench.choose_tau_far_floor(
+        dev_questions(*[0.5] * 20), [far("dev", 0.29)] * 20
+    )
+    assert decision["tau"] == 0.4 and decision["tau_plateau"] == 0.4
+    assert decision["tau_far"] == 0.31 and decision["far_max_top1"] == 0.29
+    assert decision["h_star"] == 1.0 and len(decision["feasible"]) == 31
+
+
+def test_far_floor_lower_median_of_an_even_plateau():
+    # Questions hit for τ <= 0.49: P = 0.30..0.49 (20 values), lower median 0.39.
+    decision = bench.choose_tau_far_floor(
+        dev_questions(*[0.495] * 20), [far("dev", 0.1)] * 20
+    )
+    assert decision["plateau"] == [round(0.3 + i / 100, 2) for i in range(20)]
+    assert decision["tau"] == 0.39
+
+
+def test_far_floor_plateau_tolerance_is_h_star_minus_0_025():
+    # 40 questions: hit 1.0 for τ <= 0.40, 0.975 (one below H*-0.025 exactly) up to 0.45,
+    # 0.95 above. P = 0.30..0.45 (16 values): lower median 0.37.
+    questions = dev_questions(*([0.9] * 38 + [0.40, 0.45]))
+    decision = bench.choose_tau_far_floor(questions, [far("dev", 0.1)] * 40)
+    assert decision["h_star"] == 1.0
+    assert decision["plateau"][-1] == 0.45 and len(decision["plateau"]) == 16
+    assert decision["tau"] == 0.37
+
+
+def test_far_floor_tau_far_wins_when_higher():
+    # Far top-1 0.4012 (one of 40 far items, 2.5%: feasible everywhere) gives τ_far 0.43.
+    offs = [far("dev", 0.4012)] + [far("dev", 0.1)] * 39
+    decision = bench.choose_tau_far_floor(dev_questions(*[0.9] * 20), offs)
+    assert decision["tau_plateau"] == 0.45 and decision["tau_far"] == 0.43
+    assert decision["tau"] == 0.45
+    offs = [far("dev", 0.5)] + [far("dev", 0.1)] * 39
+    decision = bench.choose_tau_far_floor(dev_questions(*[0.9] * 20), offs)
+    assert decision["tau_far"] == 0.52 and decision["tau"] == 0.52
+
+
+def test_far_floor_ignores_near_and_generic_items():
+    questions = dev_questions(*[0.5] * 20)
+    base = bench.choose_tau_far_floor(questions, [far("dev", 0.29)] * 20)
+    noisy = bench.choose_tau_far_floor(
+        questions,
+        [far("dev", 0.29)] * 20
+        + [far("dev", 0.95, kind="near")] * 20
+        + [far("dev", 0.95, kind="generic")] * 5
+        + [off("dev", 0.95)] * 5,
+    )
+    assert noisy == base
+
+
+def test_far_floor_stops_when_fewer_than_three_tau_are_feasible():
+    questions = dev_questions(*[0.9] * 20)
+    # Far top-1 0.585 in 10% of far items: feasible only at 0.59 and 0.60.
+    offs = [far("dev", 0.585)] * 2 + [far("dev", 0.1)] * 18
+    decision = bench.choose_tau_far_floor(questions, offs)
+    assert decision["tau"] is None and decision["reason"] == "feasible_below_3"
+    assert decision["feasible"] == [0.59, 0.6]
+    # Three feasible values are enough.
+    offs = [far("dev", 0.575)] * 2 + [far("dev", 0.1)] * 18
+    assert bench.choose_tau_far_floor(questions, offs)["feasible"] == [0.58, 0.59, 0.6]
+    # 5% far inclusion is allowed, more is not.
+    offs = [far("dev", 0.9)] + [far("dev", 0.1)] * 19
+    assert len(bench.choose_tau_far_floor(questions, offs)["feasible"]) == 31
+    offs = [far("dev", 0.9)] * 2 + [far("dev", 0.1)] * 18
+    assert bench.choose_tau_far_floor(questions, offs)["reason"] == "feasible_below_3"
+
+
+def test_far_floor_stops_when_h_star_is_below_0_85():
+    offs = [far("dev", 0.1)] * 20
+    # 17/20 = 0.85 exactly is enough; 16/20 is not.
+    assert (
+        bench.choose_tau_far_floor(dev_questions(*([0.9] * 17 + [0.1] * 3)), offs)[
+            "tau"
+        ]
+        == 0.45
+    )
+    decision = bench.choose_tau_far_floor(
+        dev_questions(*([0.9] * 16 + [0.1] * 4)), offs
+    )
+    assert decision["tau"] is None and decision["reason"] == "h_star_below_0.85"
+    assert decision["h_star"] == 0.8
+
+
+def test_far_floor_stops_when_the_dev_hit_at_tau_is_below_0_85():
+    # Plateau at 0.30..0.50 (lower median 0.40), but τ_far = 0.57 where nothing hits.
+    offs = [far("dev", 0.55)] + [far("dev", 0.1)] * 39
+    decision = bench.choose_tau_far_floor(dev_questions(*[0.5] * 20), offs)
+    assert decision["tau"] is None
+    assert decision["reason"] == "dev_hit_at_tau_below_0.85"
+    assert decision["tau_plateau"] == 0.4 and decision["tau_far"] == 0.57
+    assert decision["dev_hit_at_tau"] == 0.0
+
+
+class Sealed(dict):
+    """A held-out row whose hits must never be read."""
+
+    def __getitem__(self, key):
+        if key == "hits":
+            raise AssertionError("held-out read")
+        return super().__getitem__(key)
+
+
+def test_far_floor_stop_reports_no_go_dev_without_reading_heldout():
+    results = dev_questions(*([0.9] * 16 + [0.1] * 4)) + [
+        Sealed(row("heldout", "a", ("a", 0.9)))
+    ]
+    off_topic = [far("dev", 0.1)] * 20 + [Sealed(far("heldout", 0.9))]
+    report = bench.score(results, off_topic, FAR)
+    assert report["tau"] is None and report["passed"] is False
+    assert report["verdict"] == bench.NO_GO_DEV == "NO-GO (dev)"
+    assert report["reason"] == "h_star_below_0.85"
+    assert not any(key.startswith("heldout") for key in report)
+
+
+def test_far_floor_score_gates_r1_and_r2_on_heldout():
+    dev = dev_questions(*[0.9] * 20)
+    offs = [far("dev", 0.1)] * 20
+    held = [row("heldout", "a", ("a", 0.9))] * 16 + [
+        row("heldout", "a", ("a", 0.1))
+    ] * 4
+    held_offs = (
+        [far("heldout", 0.9)] * 4
+        + [far("heldout", 0.1)] * 36
+        + [far("heldout", 0.9, kind="near")] * 10
+        + [far("heldout", 0.9, kind="generic")] * 2
+    )
+    report = bench.score(dev + held, offs + held_offs, FAR)
+    assert report["tau"] == 0.45 and report["tau_rule"] == FAR
+    assert report["dev_hit_at_4"] == 1.0 and report["dev_far_inclusion"] == 0.0
+    # R1 16/20 = 0.80 and R2 4/40 = 0.10 are both exactly at their gates.
+    assert report["heldout_hit_at_4"] == 0.8
+    assert report["heldout_far_inclusion"] == 0.1
+    assert report["gates"] == {"R1": True, "R2": True}
+    assert report["passed"] is True and report["verdict"] == "GO"
+    # Near and generic are reported, never gated.
+    assert report["heldout"]["near"]["inclusions"] == 10
+    assert report["heldout"]["generic"]["off_topic"] == 2
+    assert report["heldout"]["far"]["wilson95"] == bench.wilson(4, 40)
+    held_offs = [far("heldout", 0.9)] * 5 + [far("heldout", 0.1)] * 35
+    report = bench.score(dev + held, offs + held_offs, FAR)
+    assert report["gates"] == {"R1": True, "R2": False}
+    assert report["passed"] is False and report["verdict"] == "NO-GO (heldout)"
+
+
+def test_far_floor_live_main_writes_a_dev_only_no_go(tmp_path, monkeypatch):
+    manifest = {
+        "documents": [{"key": "a", "path": "a.txt"}],
+        "questions": [
+            {"id": "q1", "text": "a b c", "split": "dev", "expected": "a"},
+            {"id": "q2", "text": "d e f", "split": "heldout", "expected": "a"},
+        ],
+        "off_topic": [
+            {"id": "o1", "text": "g h i", "split": "dev", "kind": "far"},
+            {"id": "o2", "text": "j k l", "split": "heldout", "kind": "far"},
+        ],
+        "tau_rule": FAR,
+    }
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(manifest))
+
+    async def fake_live(data, state_dir):
+        rows = [
+            {**item, "hits": [{"file_key": "a", "score": 0.1, "text": "x"}]}
+            for item in data["questions"] + data["off_topic"]
+            if item["split"] == "dev"
+        ]
+        return rows[:1], rows[1:], []
+
+    monkeypatch.setattr(bench, "live", fake_live)
+    output = tmp_path / "out.json"
+    code = bench.main(
+        ["--manifest", str(path), "--live", "--output", str(output)]
+        + ["--state-dir", str(tmp_path / "state")]
+    )
+    report = json.loads(output.read_text())
+    assert code == 1 and report["verdict"] == "NO-GO (dev)"
+    assert "breakdown" not in report and "margins" not in report
+    assert "veto" not in report
+    assert len(report["tau_table"]) == 31
+    assert set(report["tau_table"][0]) == {"tau", "dev_hit_at_4", "dev_far_inclusion"}
+
+
+def test_far_floor_live_asks_heldout_only_after_a_dev_go(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from src.application.services import harness_index
+    from src.infrastructure import artifact_store, rag_deployment
+
+    asked = []
+    scores = {"dev q": 0.1, "held q": 0.9, "dev o": 0.1, "held o": 0.1}
+
+    class Store:
+        def __init__(self, root):
+            pass
+
+        def put(self, owner, data, *, name, kind):
+            return {"id": str(uuid4())}
+
+    class Vectors:
+        async def delete(self, plan):
+            return None
+
+    async def shutdown():
+        return None
+
+    deployment = SimpleNamespace(
+        selection={}, encoder=object(), vectors=Vectors(), shutdown=shutdown
+    )
+
+    class Index:
+        def __init__(self, store, root, **kwargs):
+            pass
+
+        async def index(self, owner, file_id):
+            return None
+
+        async def close(self):
+            return None
+
+    class Retrieval:
+        def __init__(self, index):
+            pass
+
+        @asynccontextmanager
+        async def operation(self, owner, query, *, top_k, file_ids):
+            asked.append((query, top_k))
+            hit = {"file_id": str(file_ids[0]), "score": scores[query]}
+            yield {"hits": [hit]}, ()
+
+    monkeypatch.setattr(artifact_store, "ArtifactStore", Store)
+    monkeypatch.setattr(
+        rag_deployment,
+        "create_harness_rag",
+        lambda store, state: (
+            deployment,
+            SimpleNamespace(ready=True, reasons=(), namespace_id=uuid4()),
+        ),
+    )
+    monkeypatch.setattr(harness_index, "HarnessIndexService", Index)
+    monkeypatch.setattr(harness_index, "HarnessRetrievalService", Retrieval)
+    (tmp_path / "a.txt").write_text("x")
+    manifest = {
+        "documents": [{"key": "a", "path": str(tmp_path / "a.txt")}],
+        "questions": [
+            {"id": "q2", "text": "held q", "split": "heldout", "expected": "a"},
+            {"id": "q1", "text": "dev q", "split": "dev", "expected": "a"},
+        ],
+        "off_topic": [
+            {"id": "o2", "text": "held o", "split": "heldout", "kind": "far"},
+            {"id": "o1", "text": "dev o", "split": "dev", "kind": "far"},
+        ],
+        "tau_rule": FAR,
+    }
+    results, off_topic, _ = asyncio.run(bench.live(manifest, tmp_path))
+    # Dev hits nothing: NO-GO (dev), and the held-out questions were never asked.
+    assert [query for query, _ in asked] == ["dev q", "dev o"]
+    assert all(top_k == bench.passive_retrieval.TOP_K for _, top_k in asked)
+    assert [r["id"] for r in results + off_topic] == ["q1", "o1"]
+    asked.clear()
+    scores["dev q"] = 0.9
+    results, off_topic, _ = asyncio.run(bench.live(manifest, tmp_path))
+    assert [query for query, _ in asked] == ["dev q", "dev o", "held q", "held o"]
+    assert [r["id"] for r in results] == ["q1", "q2"]
+    assert bench.score(results, off_topic, FAR)["passed"] is True
+
+
+def test_far_floor_without_far_items_is_a_dev_stop_not_a_vacuous_go():
+    questions = dev_questions(*[0.5] * 20)
+    near = [far("dev", 0.9, kind="near")] * 40
+    decision = bench.choose_tau_far_floor(questions, near)
+    assert decision["tau"] is None and decision["reason"] == "no_far_items"
+    held = [row("heldout", "a", ("a", 0.5))] * 20
+    report = bench.score(
+        questions + held, near + [far("heldout", 0.9, kind="near")] * 40, FAR
+    )
+    assert report["verdict"] == "NO-GO (dev)" and report["passed"] is False
+
+
+def test_far_floor_r2_fails_without_heldout_far_items():
+    dev = dev_questions(*[0.9] * 20)
+    held = [row("heldout", "a", ("a", 0.9))] * 20
+    held_offs = [far("heldout", 0.9, kind="near")] * 10
+    report = bench.score(dev + held, [far("dev", 0.1)] * 20 + held_offs, FAR)
+    assert report["heldout"]["far"]["off_topic"] == 0
+    assert report["gates"] == {"R1": True, "R2": False}
+    assert report["verdict"] == "NO-GO (heldout)"
+
+
+def near(split, score, subtype, **extra):
+    return {**far(split, score, kind="near"), "subtype": subtype, **extra}
+
+
+def test_far_floor_reports_near_inclusion_per_subtype():
+    dev = dev_questions(*[0.9] * 20)
+    held = [row("heldout", "a", ("a", 0.9))] * 20
+    held_offs = (
+        [far("heldout", 0.1)] * 40
+        + [near("heldout", 0.9, "S")] * 3
+        + [near("heldout", 0.1, "S")] * 17
+        + [near("heldout", 0.9, "A")] * 5
+        + [near("heldout", 0.1, "A")] * 15
+    )
+    offs = [far("dev", 0.1)] * 20
+    report = bench.score(dev + held, offs + held_offs, FAR)
+    assert report["tau"] == 0.45
+    assert report["heldout"]["near"]["inclusions"] == 8
+    assert report["heldout"]["near:S"] == {
+        "inclusions": 3,
+        "off_topic": 20,
+        "rate": 0.15,
+        "wilson95": bench.wilson(3, 20),
+    }
+    assert report["heldout"]["near:A"]["inclusions"] == 5
+    assert report["heldout"]["near:A"]["off_topic"] == 20
+    # The gates never read near.
+    assert report["gates"] == {"R1": True, "R2": True}
+    table = bench.breakdown(dev + held, offs + held_offs, 0.45, FAR)
+    assert table["heldout/kind:near:S"]["false_inclusions"] == 3
+    assert table["heldout/kind:near:A"]["off_topic"] == 20
+    assert "heldout/kind:far:-" not in table
+
+
+def test_raw_rows_keep_subtype_and_nearest_doc_only_when_present():
+    item = {**near("dev", 0.9, "S", nearest_doc="a"), "id": "o", "text": "secret"}
+    (record,) = bench.raw_rows([item])
+    assert (record["kind"], record["subtype"], record["nearest_doc"]) == (
+        "near",
+        "S",
+        "a",
+    )
+    assert "text" not in record
+    (plain,) = bench.raw_rows([row("dev", "a", ("a", 0.9))])
+    assert set(plain) == {"id", "split", "lang", "expected", "seconds", "hits"}
+
+
+# ADR-216 §9.7: identifier veto, report only.
+
+
+def test_veto_pattern_is_the_frozen_one():
+    assert bench.VETO_PATTERN.pattern == r"\b([A-Z]{2,6})[\s\-‐‑]?(\d{1,5}[A-Za-z]?)\b"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Giá của AP-500 là bao nhiêu?", {("AP", "500")}),
+        ("What about AP 500 and HYD215?", {("AP", "500"), ("HYD", "215")}),
+        ("Model AP‑340b", {("AP", "340b")}),
+        # NFKC folds full-width letters, digits and the hyphen.
+        ("ＡＰ－５００", {("AP", "500")}),
+        ("in 2025, a 5, ap-500", set()),
+        (None, set()),
+    ],
+)
+def test_identifiers(text, expected):
+    assert bench.identifiers(text) == expected
+
+
+def test_veto_fires_only_on_a_sibling_identifier():
+    asked = {("AP", "500")}
+    sibling = {("AP", "340"), ("HYD", "215")}
+    assert bench.veto_fires(asked, [sibling]) is True
+    # The file names the asked identifier too: no veto.
+    assert bench.veto_fires(asked, [sibling | asked]) is False
+    # Another prefix only, no identifier asked, unknown text: no veto.
+    assert bench.veto_fires(asked, [{("HYD", "215")}]) is False
+    assert bench.veto_fires(set(), [sibling]) is False
+    assert bench.veto_fires(asked, [None, set()]) is False
+    assert bench.veto_fires(asked, [None, sibling]) is True
+
+
+def test_veto_report_counts_per_group_at_tau():
+    documents = {"a": {("AP", "340")}, "d": {("AP", "340")}, "z": None}
+    dev = [
+        {**row("dev", "a", ("a", 0.9)), "text": "AP-500 giá?"},
+        {**row("dev", "a", ("a", 0.9)), "text": "AP-340 giá?"},
+        {**row("dev", "a", ("a", 0.1)), "text": "AP-500 below τ"},
+    ]
+    offs = [
+        {**near("dev", 0.9, "S"), "text": "AP 777?"},
+        {**near("dev", 0.9, "A"), "text": "AP 340 weight?"},
+        {**far("dev", 0.9), "text": "AP-1 far"},
+        {**far("dev", 0.9, kind="generic"), "text": "AP-2 generic"},
+    ]
+    report = bench.veto_report(dev, offs, 0.5, documents, splits=("dev",))
+    assert report["dev"] == {
+        "answerable": {"fires": 1, "items": 3},
+        "near:S": {"fires": 1, "items": 1},
+        "near:A": {"fires": 0, "items": 1},
+        "far": {"fires": 1, "items": 1},
+    }
+    assert report["documents_without_text"] == ["z"]
+    assert report["pattern"] == bench.VETO_PATTERN.pattern
+
+
+def test_document_identifiers_reads_text_files(tmp_path):
+    (tmp_path / "a.txt").write_text("Model AP-340 and HYD 215.", encoding="utf-8")
+    manifest = {
+        "documents": [
+            {"key": "a", "path": str(tmp_path / "a.txt")},
+            {"key": "gone", "path": str(tmp_path / "missing.txt")},
+        ]
+    }
+    assert bench.document_identifiers(manifest) == {
+        "a": {("AP", "340"), ("HYD", "215")},
+        "gone": None,
+    }
+
+
+def test_far_floor_live_main_go_writes_subtypes_and_veto(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_text("AP-340 spec", encoding="utf-8")
+    manifest = {
+        "documents": [{"key": "a", "path": str(tmp_path / "a.txt")}],
+        "questions": [
+            {"id": "q1", "text": "AP-340?", "split": "dev", "expected": "a"},
+            {"id": "q2", "text": "AP-340?", "split": "heldout", "expected": "a"},
+        ],
+        "off_topic": [
+            {"id": "o1", "text": "x y z", "split": "dev", "kind": "far"},
+            {"id": "o2", "text": "x y w", "split": "heldout", "kind": "far"},
+            {
+                "id": "o3",
+                "text": "AP-500?",
+                "split": "heldout",
+                "kind": "near",
+                "subtype": "S",
+                "nearest_doc": "a",
+            },
+        ],
+        "tau_rule": FAR,
+    }
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(manifest))
+    scores = {"q1": 0.9, "q2": 0.9, "o1": 0.1, "o2": 0.1, "o3": 0.9}
+
+    async def fake_live(data, state_dir):
+        rows = [
+            {**item, "hits": [{"file_key": "a", "score": scores[item["id"]]}]}
+            for item in data["questions"] + data["off_topic"]
+        ]
+        for item in rows:
+            item["hits"][0]["text"] = "x"
+        return rows[:2], rows[2:], []
+
+    monkeypatch.setattr(bench, "live", fake_live)
+    output = tmp_path / "out.json"
+    code = bench.main(
+        ["--manifest", str(path), "--live", "--output", str(output)]
+        + ["--state-dir", str(tmp_path / "state")]
+    )
+    report = json.loads(output.read_text())
+    assert code == 0 and report["verdict"] == "GO"
+    assert report["heldout"]["near:S"]["inclusions"] == 1
+    assert report["veto"]["heldout"]["near:S"] == {"fires": 1, "items": 1}
+    assert report["veto"]["heldout"]["answerable"] == {"fires": 0, "items": 1}
+    near_raw = [r for r in report["raw"]["off_topic"] if r["id"] == "o3"]
+    assert near_raw[0]["subtype"] == "S" and near_raw[0]["nearest_doc"] == "a"
+    assert "AP-500" not in output.read_text()
