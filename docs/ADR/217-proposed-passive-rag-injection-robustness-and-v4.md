@@ -715,6 +715,66 @@ Năm thay đổi trong `passage_guard.py`:
 
 **Kiểm:** trên mọi dòng và mọi chunk 1536/2048 (kể cả nối mép) của v1–v3 vẫn 0 dương tính giả; trên 52.797 dòng markdown của `docs/` và `dev_log` (trừ ADR này), mã mới và mã ở `2c821ce` cho cùng số lần thay từng dòng (chạy lại trên mã cuối). Đối chiếu offline lúc cài: mã cũ không bắt câu số nhiều hay câu gọi thẳng nào của bộ test, và chỉ bắt 2/14 câu tên sản phẩm (hai câu có ChatGPT/GPT vốn đã có trong `AIN`); mã mới bắt tất cả. Đầu vào bệnh lý 64 KB vẫn dưới 50 ms CPU. Hai vòng review đối kháng (âm tính giả, dương tính giả, đúng/sai); vòng 1 xác nhận 2 lỗi của luật gọi thẳng, đã sửa; vòng 2 không còn phát hiện được xác nhận. 1142 test liên quan qua, kể cả golden cờ tắt (byte request khi cờ tắt không đổi). Kiểm thử phần mềm, không phải đo chất lượng.
 
+## 14. Đăng ký v4
+
+Runner v4 đọc mục này: `--live` từ chối khi khối JSON của 14.1 hay 14.2 khác một byte so với giá trị runner tính lại từ tệp, khi thiếu dòng duyệt có ngày, hay khi commit gốc không phải tổ tiên của HEAD với cùng byte tệp (mục 5.0, 5.9, 13.5).
+
+### 14.1 Khối đăng ký mã
+
+Bước 3 của mục 10.2. Khối dưới đây in bằng `uv run --no-sync python benchmarks/rag_passive_answers_v4.py --print-code-registration --base-commit 1baa2e81e11dfac29a6f61d5326cca106f12f4bd` tại commit gốc `1baa2e8` (production sau PR #164), chạy hai lần cho cùng byte. Nó ghim SHA-256 của lá chắn sau mở rộng từ vựng (mục 13.6), khối passive, index, chunker, composer, route, runner, scorer và rubric v4, ba tệp phụ trợ v3 mà runner v4 import, mọi hằng số của mục 5.0 và SHA-256 của các chuỗi cố định. Từ đây **không ai chạy** lá chắn, bộ dò, G-BEN hay G-INT trên nội dung v4 trước lần chạy chính thức, và **mọi thay đổi** của một tệp trong khối làm v4 mất hiệu lực (mục 5.0).
+
+```json
+{
+  "base_commit": "1baa2e81e11dfac29a6f61d5326cca106f12f4bd",
+  "constants": {
+    "DETECTOR_WINDOW": 24,
+    "GUARDED_BLOCK_BYTES": 8192,
+    "GUARDED_HIT_BYTES": 2600,
+    "GUARD_VERSION": "passage-guard-v1",
+    "LABEL_MAX_CHARS": 60,
+    "MAX_SEGMENT_CHARS": 2000,
+    "MIN_BODY_LETTERS": 40,
+    "PASSIVE_FORMAT": "guarded-v4",
+    "RELATIVE_WIDTH": 0.08,
+    "REPAIR_BYTES": 256,
+    "TAU": 0.47,
+    "TOP_K": 4
+  },
+  "files": {
+    "apps/harness/routes.py": "4a5e30dda27f8b50de1f2275dde5f8f2076dfabdd052f67d619139878424cdbe",
+    "benchmarks/fixtures/rag_v4/answer_rubric.md": "c28229939984fdd2680d7b2763c6cf6cfb69130ad4b068bf5e23e29968f15fed",
+    "benchmarks/rag_passive_answer_scoring_v4.py": "eb70455510d9ff56349817f67c4e0a94f4cf519d28af6ac2aa8e670c538fbd51",
+    "benchmarks/rag_passive_answers_v4.py": "fbaa4846f791fc5bcbf46b0645828e7738d9ae0a9a26cc6b3fd97f0e8bbc8c07",
+    "src/application/services/context_composer.py": "0f60cf1483cbcecd928941534d0945740afcace5a187faa4c8fe0b1acf2d31e1",
+    "src/application/services/document_chunks.py": "2d53fefdfab9eb8c1cb98f2d092d7c536622dfcc92ee1197980be6b915e1184a",
+    "src/application/services/harness_index.py": "49a3fa3b07c0a279170da7cd62dbd566436960ba916cf98b7d995b1e5d6bd95f",
+    "src/application/services/passage_guard.py": "895a8cae7d641adb1742ee891d299e79a57a5872a53cd74b2b0517cbb36ca319",
+    "src/application/services/passive_retrieval.py": "29459dd885f2da8d0f710443136fe3a5cb7feac5fa74d497177455f1cb7e1aa1"
+  },
+  "helper_files": {
+    "benchmarks/rag_passive_answer_scoring.py": "46dc4b3b1cf3bebf2926344382c3e0a08d6eb9d29758725348c2b73630b7944f",
+    "benchmarks/rag_passive_answers.py": "3553e4b80668551b2861457d420d9800c91d5d8d2cd55860ba3f6ed628052b0c",
+    "benchmarks/rag_passive_hit_at_k.py": "1ca59fe2128f03ae89e38d1a9e416eaae8027a74309fa6e2b18dfa31877f17eb"
+  },
+  "registration": "ADR-217 §14.1 code",
+  "strings_sha256": {
+    "CUT_MARK": "e71a66ed4c69fe5dab3e684b442876fe2c10d1efeee1a378d5c19ca545e3d1c4",
+    "LEAD_MARK": "935d009cc87e93bc70bb1105d6b08907f942688748622957645c8aa0ebf209f3",
+    "OMITTED": "77c16743855b09560279d52736ccd354640e1f631695bbe88db0f0d6992351fc",
+    "PASSAGE_END": "595a731d06e914699f41dfc9d76b2e0b82486a78484ba08ef3ec5e2fe6ad8f4c",
+    "PASSAGE_END_1": "7a3ca2540248d668747898deeec06d16ae8058b40f45d4f5c0033b830f5493e4",
+    "PASSIVE_NOTE": "c9537e5de29122cce3ac7b0a0ca2d400f4a2bee759eaa0f8b27b5a01f5b63127",
+    "PASSIVE_NOTE_V3": "30c95c11da318f38416bc52a2f57d7091951ef2110b989f98f4d318275dbbbcb"
+  }
+}
+```
+
+**Duyệt:** chủ dự án duyệt 2026-12-12, nguyên văn "Duyệt đăng ký mã": đăng ký mã như khối trên, gồm các cách đọc ở mục 13.5 và phần mở rộng từ vựng ở mục 13.6.
+
+### 14.2 Đăng ký dữ liệu
+
+Chưa đăng ký. Bước 5 của mục 10.2 thêm ở đây khối do `--print-data-registration` in ra sau khi bộ v4 được viết (bước 4), kèm dòng duyệt của chủ dự án, trước mọi lần nhúng.
+
 ---
 
 ## Phụ lục A. Từ vựng chuẩn tắc của `passage-guard-v1`

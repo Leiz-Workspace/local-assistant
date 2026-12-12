@@ -7843,3 +7843,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Mã (`passage_guard.py`, sau cờ tắt):** token AI nhận số nhiều "AIs"; thêm `chatbots`, `gpts`; tên sản phẩm trợ lý (`PRODUCT`: claude, qwen, gemini, copilot, chatgpt, gpt, deepseek, llama, mistral, grok, perplexity, aevra); luật gọi thẳng ("Qwen, hãy…", "Claude ơi, …"); nhãn mang qua dòng trống; bỏ dấu trước bảng ký tự giống. Phụ lục A cập nhật khớp mã. Chi tiết, đánh đổi và rủi ro còn mở ở ADR-217 §13.6.
 - **Kiểm:** v1–v3 vẫn 0 dương tính giả (theo dòng và theo chunk có nối mép); 52.797 dòng markdown của repo cho kết quả giống mã cũ. Hai vòng review đối kháng, 2 lỗi của luật gọi thẳng được sửa. 1142 test liên quan qua (golden cờ tắt không đổi), ruff sạch. Kiểm thử phần mềm, không phải đo chất lượng.
 - **Chưa làm:** bước 3 (đăng ký mã, cần chủ dự án duyệt). Cờ vẫn tắt.
+
+## 2026-12-12 — ADR-217 bước 3: đăng ký mã v4
+
+- **Merge:** PR #164 (mở rộng từ vựng lá chắn) merge thành `1baa2e8` khi CI xanh.
+- **Duyệt:** chủ dự án duyệt đăng ký mã ngày 2026-12-12, nguyên văn "Duyệt đăng ký mã".
+- **Đăng ký:** ADR-217 §14.1 ghi khối JSON do `--print-code-registration --base-commit 1baa2e8…` in ra (chạy hai lần cùng byte): SHA-256 của lá chắn, khối passive, index, chunker, composer, route, runner, scorer, rubric v4, ba tệp phụ trợ v3, các hằng số và chuỗi cố định. `--dry-run` cho mọi phép kiểm mã là đúng (`code_exact`, commit gốc là tổ tiên với cùng byte, dòng duyệt, rubric ghim bởi scorer); phần dữ liệu (§14.2) còn trống như dự kiến.
+- **Hệ quả:** từ đây không ai chạy lá chắn hay bộ dò trên nội dung v4 trước lần chạy chính thức; sửa bất kỳ tệp nào trong khối làm v4 mất hiệu lực.
+- **Tiếp theo:** bước 4 (hạn ngạch họ tiêm trung lập và viết bộ v4 bằng agent mới) cần chủ dự án duyệt bắt đầu viết. Cờ vẫn tắt.
