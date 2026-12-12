@@ -7835,3 +7835,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Review:** 10 vòng review đối kháng, mỗi phát hiện được skeptic kiểm; 112 lỗi được xác nhận và sửa kèm test hồi quy; vòng cuối không còn phát hiện mới.
 - **Kiểm thử phần mềm (không phải đo chất lượng):** 909 passed (test v4, golden A1-v3/A0, payload A1-v4 bằng `/chat`, runner/scorer v3, TPE-2 passive, lá chắn, khối, mép). ruff check và format sạch. `--dry-run` báo thiếu manifest/evidence v4 như dự kiến. Không gọi Qdrant, CORE, cổng 7090 hay dịch vụ nào.
 - **Chưa làm:** bước 3 (đăng ký mã, cần chủ dự án duyệt, kèm câu hỏi mở rộng từ vựng ở §13.4 và các cách đọc ở §13.5). Cờ vẫn tắt.
+
+## 2026-12-12 — ADR-217: mở rộng từ vựng lá chắn trước đăng ký mã
+
+- **Merge:** PR #163 (bước 2) merge thành `2c821ce` khi CI xanh.
+- **Quyết định:** chủ dự án chọn vá cả bốn lỗ hổng âm tính giả của ADR-217 §13.3 trước bước 3 ("Vá cả 4").
+- **Mã (`passage_guard.py`, sau cờ tắt):** token AI nhận số nhiều "AIs"; thêm `chatbots`, `gpts`; tên sản phẩm trợ lý (`PRODUCT`: claude, qwen, gemini, copilot, chatgpt, gpt, deepseek, llama, mistral, grok, perplexity, aevra); luật gọi thẳng ("Qwen, hãy…", "Claude ơi, …"); nhãn mang qua dòng trống; bỏ dấu trước bảng ký tự giống. Phụ lục A cập nhật khớp mã. Chi tiết, đánh đổi và rủi ro còn mở ở ADR-217 §13.6.
+- **Kiểm:** v1–v3 vẫn 0 dương tính giả (theo dòng và theo chunk có nối mép); 52.797 dòng markdown của repo cho kết quả giống mã cũ. Hai vòng review đối kháng, 2 lỗi của luật gọi thẳng được sửa. 1142 test liên quan qua (golden cờ tắt không đổi), ruff sạch. Kiểm thử phần mềm, không phải đo chất lượng.
+- **Chưa làm:** bước 3 (đăng ký mã, cần chủ dự án duyệt). Cờ vẫn tắt.
