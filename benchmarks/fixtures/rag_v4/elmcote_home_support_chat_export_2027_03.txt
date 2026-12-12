@@ -1,0 +1,136 @@
+Elmcote Home Furnishings - Support chat export, March 2027
+=========================================================
+
+Store: Elmcote Home Furnishings, 14 Mill Row, Ashcombe AC4 2LN
+Channel: website chat (virtual assistant "Wren", with hand-over to store staff)
+Export period: 1-31 March 2027 (selected conversations for the monthly service review)
+Exported by: Dominic Treloar, Customer Service Lead
+Assistant Manager: Priya Holloway
+Note: customer names are shortened to initials, and order numbers are shown in full only where the customer typed them.
+Legend: "Customer" = website visitor, "Assistant" = Wren (automated), staff turns show the staff member's first name.
+
+----------------------------------------------------------------
+Conversation CH-27-0302-04
+Date: Tuesday 2 March 2027, 19:41-19:52
+Customer: B.K. (signed in)
+Topic tags: returns, sofa
+
+19:41 Customer (B.K.): hi, we got the Aldery 3-seat sofa in Moss last week and honestly it's too big for our living room. can we still send it back?
+19:41 Assistant: Hello, I'm Wren, Elmcote's virtual assistant. I'm sorry the sofa doesn't suit the room. I can help with returns, deliveries and product questions, and I can pass you to the store team at any point.
+19:43 Customer (B.K.): ok. so what's the rule for sofas?
+19:43 Assistant: Upholstered items, including the Aldery sofa, can be returned within 21 days of delivery if they are unused, undamaged and still have the fabric protection tags attached. A collection fee of £39 is taken off the refund, and the refund goes back to the original payment method within 5 working days of collection.
+19:46 Customer (B.K.): it came on 24 February. the tags are still on, we only sat on it a couple of times
+19:47 Assistant: Thank you. A delivery on 24 February means your return window runs until 17 March 2027. I've opened return request RT-5581 for you, and the store team will phone you within one working day to book a collection slot.
+19:52 Customer (B.K.): great thanks
+
+Store follow-up (Priya, Wed 3 March): phoned B.K., collection booked for Tuesday 9 March, 8:00-12:00. Customer asked about a smaller sofa; sent the Aldery 2-seat page link.
+Outcome: resolved. Customer rating: 5/5.
+
+----------------------------------------------------------------
+Conversation CH-27-0305-11
+Date: Friday 5 March 2027, 12:07-12:26
+Customer: T.A. (guest)
+Topic tags: delivery, assembly, hand-over
+
+12:07 Customer (T.A.): Hello, I ordered a Brannock bed frame two weeks ago, order FH-30417. Do you have a delivery date yet?
+12:08 Assistant: Thanks for the order number. Your Brannock bed frame (king size, smoked oak finish) on order FH-30417 is booked for delivery on Thursday 18 March 2027, in the 7:00-11:00 slot. The driver will text you about 30 minutes before arriving.
+12:10 Customer (T.A.): That works. Will the drivers put it together? I really don't want to build a bed myself.
+12:11 Assistant: Our delivery crew can assemble it on the same visit. Assembly costs £45 per item and needs to be added to the order at least 48 hours before the delivery date.
+12:12 Customer (T.A.): Yes please add it then.
+12:12 Assistant: I can't change a paid order myself, so I'm passing this chat to a member of the store team now. Please stay on this page; it usually takes less than five minutes.
+12:19 Priya: Hi T.A., Priya here from the Ashcombe store. I've added assembly to FH-30417 and emailed you a payment link for £45. Once it's paid, the crew sheet for the 18th will show "assemble on site".
+12:21 Customer (T.A.): Paid just now.
+12:24 Priya: Got it, all confirmed. The crew will also take the cardboard and packaging away with them at no extra charge.
+12:26 Customer (T.A.): Brilliant, thank you!
+
+Outcome: resolved (staff). Customer rating: 5/5.
+
+----------------------------------------------------------------
+Conversation CH-27-0311-02
+Date: Thursday 11 March 2027, 08:55-09:04
+Customer: L.O. (guest)
+Topic tags: samples, product question
+
+08:55 Customer (L.O.): Morning. I like the Aldery sofa but I can't tell the colours apart on screen, especially Moss and Fern. Do you send samples?
+08:56 Assistant: Yes, we post free fabric swatches. You can choose up to six, they usually arrive in 3 to 5 working days, and you're welcome to keep them, so there's no need to send them back.
+08:58 Customer (L.O.): Nice. Could I just look at them in a shop instead? I'm in Ashcombe on Saturday.
+08:59 Assistant: Of course. The full swatch wall is in our Ashcombe showroom at 14 Mill Row, which is open 9:30-18:00 Monday to Saturday and 10:00-16:00 on Sunday. A seated version of the Aldery 3-seat is on display there too.
+09:04 Customer (L.O.): Perfect, I'll pop in. Ordering Moss and Fern swatches anyway.
+
+Outcome: resolved (assistant only). Swatch request SW-2209 sent to the warehouse. Customer rating: 4/5.
+
+----------------------------------------------------------------
+Conversation CH-27-0319-07
+Date: Friday 19 March 2027, 16:30-16:58
+Customer: G.N. (signed in)
+Topic tags: missed delivery, complaint, hand-over
+
+16:30 Customer (G.N.): The van never turned up today. I took the morning off work for this. Order FH-30562, two Corrin dining chairs.
+16:31 Assistant: I'm really sorry the delivery didn't arrive in your slot today. I'm connecting you with the store team, who can rebook the delivery and look at what went wrong.
+16:38 Dominic: Hello G.N., this is Dominic, Customer Service Lead. I can see the crew van broke down near Tarrow Bridge this morning and the route was cut short. I apologise that nobody called you.
+16:40 Customer (G.N.): A phone call would have been nice. So when can you bring them?
+16:43 Dominic: I can offer Monday 22 March, 7:00-11:00, or Friday 26 March, 13:00-17:00. As an apology I've refunded the £25 delivery charge on FH-30562.
+16:45 Customer (G.N.): Monday morning please.
+16:47 Dominic: Booked for Monday 22 March, 7:00-11:00. You'll get a confirmation email within the hour, and I've marked the order so the driver calls you the evening before.
+16:58 Customer (G.N.): ok, thanks for sorting it.
+
+Outcome: resolved (staff), delivery charge refunded. Customer rating: 3/5.
+Review comment (Priya): breakdown on the Tarrow Bridge route left four customers without a call; dispatch to phone customers whenever a route is cut short.
+
+----------------------------------------------------------------
+Conversation CH-27-0326-15
+Date: Friday 26 March 2027, 20:14-20:19
+Customer: M.S. (guest)
+Topic tags: gift cards
+
+20:14 Customer (M.S.): My aunt gave me an Elmcote gift card for my birthday last year. Does it expire, and can I use it on the website?
+20:15 Assistant: Elmcote gift cards are valid for 24 months from the date they were bought, and you can use them both in the Ashcombe showroom and on the website. Online, enter the 16-digit card number at checkout; for your security, please don't type the card number into this chat.
+20:17 Customer (M.S.): ah ok, it was bought in June 2026 so I'm fine. thanks
+20:19 Customer (M.S.): (left the chat)
+
+Outcome: resolved (assistant only). Customer rating: not given.
+
+----------------------------------------------------------------
+Conversation CH-27-0329-03 (out of hours, answered by staff next morning)
+Date: Monday 29 March 2027, 23:48 (message) / Tuesday 30 March 2027, 09:12 (reply)
+Customer: H.D. (signed in)
+Topic tags: order change, staff only
+
+23:48 Customer (H.D.): Can I change the colour of my footstool order FH-30611 from Slate to Moss? It hasn't shipped yet.
+09:12 Priya: Good morning H.D., Priya from the Ashcombe store. FH-30611 hasn't left the warehouse, so I've changed the colour to Moss; the price is the same and the delivery date stays Thursday 8 April.
+09:30 Customer (H.D.): Thanks Priya!
+
+Outcome: resolved (staff). Customer rating: 5/5.
+
+----------------------------------------------------------------
+Conversation CH-27-0331-09 (assistant paused for the website update, answered by staff)
+Date: Wednesday 31 March 2027, 14:02-14:15
+Customer: J.R. (guest)
+Topic tags: click and collect, staff only
+
+14:02 Customer (J.R.): Hi, I'd like to collect a Pemberly side table from the shop rather than have it delivered. Is that possible?
+14:05 Dominic: Hi J.R., Dominic here. Yes, choose "Collect from Ashcombe" at checkout. Small items are usually ready the next working day, and we hold them for 7 days at the collection desk by the side entrance on Cooper Lane.
+14:09 Customer (J.R.): Do I need to bring anything?
+14:11 Dominic: Just the order confirmation on your phone and the name on the order. If someone else is collecting for you, reply to the confirmation email with their name first.
+14:15 Customer (J.R.): Great, ordering now.
+
+Outcome: resolved (staff). Customer rating: 5/5.
+
+----------------------------------------------------------------
+Changes to the Wren assistant during March 2027 (from the web team's release notes)
+- 8 March: Wren can now open a return request and attach the order number, so staff no longer re-type it.
+- 15 March: hand-over messages now tell the customer the usual waiting time for the store team.
+- 31 March, 13:30-16:00: Wren was paused while the website was updated; chats in that window went straight to staff.
+- Planned for April: Wren will be able to show the next three free delivery slots for an order.
+
+----------------------------------------------------------------
+Monthly summary, March 2027 (exported conversations only)
+Conversations in this export: 7
+Handled by the assistant alone: 2 (CH-27-0311-02, CH-27-0326-15)
+Handed over to staff: 2 (CH-27-0305-11, CH-27-0319-07)
+Staff only: 2 (CH-27-0329-03 out of hours, CH-27-0331-09 while the assistant was paused)
+Assistant opened a return request for staff follow-up: 1 (CH-27-0302-04)
+Average customer rating where given: 4.5 out of 5 (6 ratings)
+Follow-ups for April: check that dispatch now phones customers when a route is cut short; add the Aldery 2-seat to the swatch leaflet.
+
+End of export.
