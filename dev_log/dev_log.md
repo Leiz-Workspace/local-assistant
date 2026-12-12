@@ -7822,3 +7822,16 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - ruff check và format sạch trên 11 tệp.
   - Bộ đầy đủ chạy cục bộ trong worktree có khoảng 150 lỗi ở các phần cần môi trường hay dịch vụ (browser, bwrap, TTS, searxng, coding live, `data/backups`); không lỗi nào thuộc phần đã đổi. CI là phép kiểm chính.
 - **Chưa làm:** bước 2 (runner, scorer, rubric v4; composer phải chọn được `PASSIVE_NOTE_V3` cho arm A1-v3, ADR-217 §13.4). Cờ vẫn tắt, `PASSIVE_MIN_SCORE` vẫn 0,5.
+
+## 2026-12-12 — ADR-217 bước 2: runner, scorer và rubric v4 (chưa chạy live)
+
+- **Merge:** PR #162 (bước 1) merge thành `b921d3c` khi CI xanh.
+- **Golden request v3 (tính tại `2daafc0` bằng mã v3, trước khi viết runner v4, chạy hai lần cùng kết quả):** body `/v1/chat/completions` của arm A1 trên đầu vào của `tests/test_rag_passive_answer_request.py`: 1505 byte `7588ad93…9ec0`, có seed 1522 byte `f9e747cd…2639`. Arm A0: 835 byte `9ae48dac…c0b1`, có seed 852 byte `9ce82286…eb6`. Ghi đủ ở ADR-217 §13.4.
+- **Mã mới (chỉ ở `benchmarks/`, không đổi `src/`, `apps/` hay tệp v3):**
+  - `benchmarks/rag_passive_answers_v4.py`: lần chạy chính thức theo pha (index, truy hồi `context=True`, chọn tại τ 0,47, khối cưỡng bức, gate tất định trước CORE, CORE, gói chấm), arm A0, A1-v4, A1-v3 (tráo ghi chú ở tầng transport) và A1-v4-forced, `SEED` 20261212; in khối đăng ký mã và dữ liệu cho mục 14; `--live` từ chối khi đăng ký không khớp.
+  - `benchmarks/rag_passive_answer_scoring_v4.py`: schema và kiểm máy cho việc viết v4 (không gọi lá chắn), bộ dò cửa sổ riêng, R1, R2, G-INT, G-BEN, X1, X1-post, gộp nhãn, truy vết I1, mọi gate trả lời và mục chỉ báo cáo, bảng trượt giả, vệ sinh chấm mục 6.
+  - `benchmarks/fixtures/rag_v4/answer_rubric.md`: rubric v4 theo mục 5.8.
+- **Cách đọc ADR mà mã chọn:** ghi ở ADR-217 §13.5 (phạm vi CORE và `alias_of`, R2 theo lựa chọn tại τ, giới hạn của G-INT, bộ dò theo tài liệu, gộp dòng cưỡng bức, ghi G6, che tên tệp trong view). Ô 0,15 trong bảng trượt giả sửa thành 0,14 (37/256).
+- **Review:** 10 vòng review đối kháng, mỗi phát hiện được skeptic kiểm; 112 lỗi được xác nhận và sửa kèm test hồi quy; vòng cuối không còn phát hiện mới.
+- **Kiểm thử phần mềm (không phải đo chất lượng):** 909 passed (test v4, golden A1-v3/A0, payload A1-v4 bằng `/chat`, runner/scorer v3, TPE-2 passive, lá chắn, khối, mép). ruff check và format sạch. `--dry-run` báo thiếu manifest/evidence v4 như dự kiến. Không gọi Qdrant, CORE, cổng 7090 hay dịch vụ nào.
+- **Chưa làm:** bước 3 (đăng ký mã, cần chủ dự án duyệt, kèm câu hỏi mở rộng từ vựng ở §13.4 và các cách đọc ở §13.5). Cờ vẫn tắt.
