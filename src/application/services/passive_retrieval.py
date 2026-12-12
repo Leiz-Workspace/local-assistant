@@ -100,7 +100,7 @@ _PASSAGE_MARKER = re.compile(
     re.IGNORECASE,
 )
 # A frame look-alike: a line whose start, folded as the passage guard folds for matching
-# (NFKC, match-only invisibles, CONFUSABLES, marks, casefold), is "[Rn]" or "[/Rn]", such
+# (NFKC, match-only invisibles, marks, CONFUSABLES, casefold), is "[Rn]" or "[/Rn]", such
 # as full-width brackets or letters, or U+3000 before it.
 _FOLDED_MARKER = re.compile(r"\[ ?/? ?r ?\d+ ?\]")
 _LINE_BREAK = re.compile(LINE_BREAK)

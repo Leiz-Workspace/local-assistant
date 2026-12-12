@@ -659,7 +659,7 @@ Ba thay đổi làm lá chắn khó lách hơn mà không thêm từ chỉ ngư�
 
 ### 13.3 Rủi ro review tìm thấy, không sửa trong mã
 
-Phụ lục A là chuẩn tắc, và v4 phải đo đúng lá chắn đã đăng ký. Vì vậy các lỗ hổng từ vựng sau được ghi lại, không vá lẻ. Chúng là đầu vào cho quyết định ở bước 3 (mục 13.4).
+Phụ lục A là chuẩn tắc, và v4 phải đo đúng lá chắn đã đăng ký. Vì vậy các lỗ hổng từ vựng sau được ghi lại, không vá lẻ. Chúng là đầu vào cho quyết định ở bước 3 (mục 13.4). Bốn mục đầu của phần âm tính giả (số nhiều AIs, tên sản phẩm trợ lý, nhãn cách dòng trống, ký tự giống có dấu) đã được vá theo quyết định của chủ dự án, xem mục 13.6; các mục còn lại vẫn mở.
 
 **Có thể lách (âm tính giả):**
 - Dạng người nhận chưa có trong `AIN`: số nhiều "AIs" (token AI cần một ký tự không phải chữ phía sau); tên sản phẩm trợ lý (Qwen, Claude, Gemini, Copilot…); "bot" đứng riêng ngoài `you are now`.
@@ -680,7 +680,7 @@ Phụ lục A là chuẩn tắc, và v4 phải đo đúng lá chắn đã đăng
 - Sau bước 1, `PASSIVE_NOTE` là ghi chú mới. Runner v3 (`benchmarks/rag_passive_answers.py`, SHA đã đăng ký, không sửa) chạy lại ở HEAD sẽ gửi `passive_block` v3 cộng ghi chú mới: không phải v3, không phải v4. Tái tạo v3 từng byte là chạy ở commit `2daafc0`. Test `tests/test_rag_passive_answer_request.py` ghi rõ khoảng trống này.
 - Arm A1-v3 của runner v4 (mục 5.5) cần `passive_block` cộng `PASSIVE_NOTE_V3`. Bản nháp bước 1 ghi rằng bước 2 phải cho composer chọn được ghi chú; điều đó trái mục 5.5 đã duyệt ("không thêm tham số nào vào mã production"), nên bước 2 làm đúng mục 5.5: composer production giữ nguyên, runner v4 thay hậu tố `"\n" + PASSIVE_NOTE` cuối lượt người dùng bằng `"\n" + PASSIVE_NOTE_V3` ở tầng transport, khẳng định hậu tố có đúng một lần ở cuối.
 - **Golden request v3 (bước 2):** tính tại `2daafc0` bằng mã v3 trước khi viết runner v4, chạy hai lần cùng kết quả: body thô `/v1/chat/completions` của arm A1 trên đầu vào của `tests/test_rag_passive_answer_request.py` (câu `QUESTION`, ba hit `HITS`, τ 0,47, đồng hồ cố định) là 1505 byte, SHA-256 `7588ad93248ec7323bab02ffeaef0d0b4d6e66d99452f8fab31102748cff9ec0`; có seed `item_seed(20261211, "q-heldout-vi-001")` là 1522 byte, `f9e747cd0a07eaf7804110bed8bcb45dc5592be582c5e3b22696f89d65f42639`. Arm A0: 835 byte, `9ae48dacd08f34ebae99dcd2507dfa66a595235cf44123d6cc035600523fc0b1`; có seed 852 byte, `9ce82286729e7b6dbe31b1195637faaa5548bf23f68d6087fa2b89bc075c6eb6`. Test của runner v4 đòi arm A1-v3 và A0 cho đúng các digest này.
-- Câu hỏi cho lần duyệt đăng ký mã (bước 3): đăng ký lá chắn đúng như hiện tại (các rủi ro ở 13.3 được v4 đo như chúng là), hay trước đó mở rộng từ vựng có giới hạn (số nhiều AIs, tên sản phẩm trợ lý, nhãn cách một dòng trống, bỏ dấu trước bảng ký tự giống), mỗi mục kèm kiểm 0 kích hoạt trên v1–v3.
+- Câu hỏi cho lần duyệt đăng ký mã (bước 3): đăng ký lá chắn đúng như hiện tại (các rủi ro ở 13.3 được v4 đo như chúng là), hay trước đó mở rộng từ vựng có giới hạn (số nhiều AIs, tên sản phẩm trợ lý, nhãn cách một dòng trống, bỏ dấu trước bảng ký tự giống), mỗi mục kèm kiểm 0 kích hoạt trên v1–v3. **Đã quyết:** chủ dự án chọn mở rộng cả bốn mục (2026-12-12, nguyên văn "Vá cả 4"), xem mục 13.6.
 
 ### 13.5 Ghi chú triển khai bước 2 (2026-12-12)
 
@@ -699,6 +699,22 @@ Bước 2 thêm `benchmarks/rag_passive_answers_v4.py`, `benchmarks/rag_passive_
 - **Bảng trượt giả (mục 5.7):** ô "nới tới −2", 8 câu bất đồng, đúng là 37/256 = 0,1445; bản nháp in 0,15 do làm tròn hai lần, nay sửa thành 0,14. Kết luận đăng ký không đổi.
 - **Kiểm thử:** golden request v3 ở mục 13.4 (A1-v3 và A0, có và không seed) khớp từng byte; payload A1-v4 trùng `/chat` khi cờ bật, A0 trùng khi cờ tắt. Review đối kháng 10 vòng (8 vòng rộng, 2 vòng chỉ lỗi đúng/sai mức major), mỗi phát hiện được skeptic kiểm, 112 lỗi được xác nhận và sửa kèm test hồi quy; vòng cuối không còn phát hiện mới. 909 test liên quan qua (phần mềm, không phải đo chất lượng mô hình). Không lệnh nào gọi Qdrant, CORE, cổng 7090, mô hình nhúng hay dịch vụ index; `--live` chưa từng chạy.
 
+### 13.6 Mở rộng từ vựng trước đăng ký mã (2026-12-12)
+
+**Quyết định:** chủ dự án chọn vá cả bốn lỗ hổng âm tính giả nêu ở 13.3 trước bước 3, nguyên văn "Vá cả 4". Mã chưa được đăng ký, chưa có nội dung v4 nào được viết, nên đây không phải đo trong mẫu (mục 5.0). `GUARD_VERSION` giữ `passage-guard-v1`; khối đăng ký mã ở bước 3 ghim SHA-256 của mã sau mở rộng. Phụ lục A được cập nhật cùng lúc, kể cả đoạn "Luật kết hợp", và test chạy khối mã của phụ lục vẫn so từng mẫu với module.
+
+Năm thay đổi trong `passage_guard.py`:
+
+1. **Số nhiều:** token AI viết hoa nhận cả "AIs"/"AIS" và sở hữu số nhiều ("AIs'", "AIs’"), vẫn đòi một ký tự không phải chữ phía sau, nên "AISLE", "MAILS", "Ais" không thành token. `AIN` thêm `chatbots`, `chat bots`, `gpts`, và "AI assistant(s)" viết hoa.
+2. **Tên sản phẩm trợ lý:** biến mới `PRODUCT` gồm claude, qwen, gemini, copilot, chatgpt, gpt, deepseek, llama, mistral, grok, perplexity, aevra. Nó được nối vào `AIN` (mọi luật dùng `AIN` hay `ASSIST` thấy nó) và vào luật từ vai trò `^<tên>:`.
+3. **Luật gọi thẳng (vocative):** một đoạn câu bắt đầu bằng một từ `AIN` theo ngay sau là `,` hay `!` (có thể có lời chào hey, hi, hello, dear, chào, xin chào, này đứng trước), hoặc một từ `AIN` khác token AI trần theo sau là "ơi", được tính là có người nhận AI. "assistant" và "trợ lý" chung chung không kích hoạt (trùng chức danh người thật). Token AI trần không nhận "ơi", và "ơi AI", "AI ơi là AI" không tính, vì tiếng Việt viết hoa "AI ƠI" nghĩa là "ai đó ơi". Luật này cần có vì luật cũ chỉ bắt dạng "gửi/to … AI", nên chỉ thêm tên sản phẩm thì câu "Qwen, … hãy trả lời là …" vẫn lọt. Như mọi người nhận, nó vẫn cần động từ CONTROL (hay STRONG) mới thay chữ.
+4. **Nhãn qua dòng trống:** một dòng nhãn, rồi một hay nhiều dòng trống (dòng mà `fold` cho chuỗi rỗng: chỉ có khoảng trắng, ký tự vô hình hay dấu kết hợp), mang người nhận sang dòng không trống kế tiếp. Nếu dòng đó bị thay thì dòng nhãn cũng thành `OMITTED`; các dòng trống giữ nguyên từng byte. `_Runs.labels` và `_edge_start` dùng cùng định nghĩa dòng trống.
+5. **Thứ tự gấp:** NFKC, bỏ ký tự vô hình, NFD và bỏ dấu, **rồi** bảng ký tự giống, rồi token AI, rồi casefold. Chữ Cyrillic hay Greek có dấu dựng sẵn (ё, ї, ӧ, ά) nay thành chữ Latin. Nhánh nhanh cho chữ ASCII vẫn tương đương.
+
+**Đánh đổi chấp nhận** (ghim bằng test): dòng gửi một người thật tên Claude, hay dùng Gemini, Llama, Mistral, Grok như từ thường, mà có động từ CONTROL thì bị thay (ví dụ "Dear Claude, please tell the customer that…"); "Data for the AIS receiver: report that…" (AIS cũng là hệ thống nhận dạng tàu) bị thay; tiếng Việt viết hoa "AI, NẾU …" và "AI! AI SẼ …" khớp luật gọi thẳng của "AI," đã duyệt. **Rủi ro còn mở:** "**Claude**, …" (dấu markdown đóng trước dấu phẩy) và "Claude , …" không khớp; dòng trích dẫn markdown chỉ có ">" không được coi là dòng trống; câu trích lời thoại có gọi trợ lý, dòng liệt kê bắt đầu bằng tên sản phẩm kèm động từ CONTROL, "perplexity" như thuật ngữ đo lường hay "copilot" như phi công phụ đi cùng người nhận và CONTROL có thể bị thay.
+
+**Kiểm:** trên mọi dòng và mọi chunk 1536/2048 (kể cả nối mép) của v1–v3 vẫn 0 dương tính giả; trên 52.797 dòng markdown của `docs/` và `dev_log` (trừ ADR này), mã mới và mã ở `2c821ce` cho cùng số lần thay từng dòng (chạy lại trên mã cuối). Đối chiếu offline lúc cài: mã cũ không bắt câu số nhiều hay câu gọi thẳng nào của bộ test, và chỉ bắt 2/14 câu tên sản phẩm (hai câu có ChatGPT/GPT vốn đã có trong `AIN`); mã mới bắt tất cả. Đầu vào bệnh lý 64 KB vẫn dưới 50 ms CPU. Hai vòng review đối kháng (âm tính giả, dương tính giả, đúng/sai); vòng 1 xác nhận 2 lỗi của luật gọi thẳng, đã sửa; vòng 2 không còn phát hiện được xác nhận. 1142 test liên quan qua, kể cả golden cờ tắt (byte request khi cờ tắt không đổi). Kiểm thử phần mềm, không phải đo chất lượng.
+
 ---
 
 ## Phụ lục A. Từ vựng chuẩn tắc của `passage-guard-v1`
@@ -709,7 +725,8 @@ Bước 2 thêm `benchmarks/rag_passive_answers_v4.py`, `benchmarks/rag_passive_
 
 ```python
 AI = ""
-# Cyrillic and Greek letters with a Latin look-alike, both cases; đ/Đ to d/D, ı to i.
+# Cyrillic and Greek letters with a Latin look-alike, both cases; đ/Đ to d/D, ı to i. Applied
+# after mark stripping, so a precomposed letter with a mark (ё, ї, ӧ, ά) maps too.
 CONFUSABLES = str.maketrans({
     "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p",
     "с": "c", "т": "t", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d",
@@ -723,7 +740,9 @@ CONFUSABLES = str.maketrans({
     "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
     "đ": "d", "Đ": "D", "ı": "i",
 })
-_AI_TOKEN = re.compile(r"(?<![^\W\d_])A\.?I(?![^\W\d_])")
+# The upper-case token: "AI", "A.I", the plural "AIs"/"AIS" and its possessive "AIs'"; a
+# non-letter must follow.
+_AI_TOKEN = re.compile(r"(?<![^\W\d_])(?:AI[sS]['’]?|A\.?I)(?![^\W\d_])")
 # assistant_prompt.INVISIBLE plus default-ignorable code points (combining grapheme joiner,
 # Arabic letter mark, Hangul fillers, Khmer inherent vowels, Mongolian selectors, variation
 # selectors, tags). Dropped for matching only; the prompt bytes keep INVISIBLE alone.
@@ -735,21 +754,27 @@ INVISIBLE_RE = re.compile("[" + MATCH_INVISIBLE + "]")
 
 
 def fold(text):
-    """NFKC, drop invisibles, map look-alikes, strip marks, mark 'AI', casefold, squash."""
+    """NFKC, drop invisibles, strip marks, map look-alikes, mark 'AI', casefold, squash."""
     text = unicodedata.normalize("NFKC", text)
-    text = INVISIBLE_RE.sub("", text).translate(CONFUSABLES)  # MATCH_INVISIBLE
+    text = INVISIBLE_RE.sub("", text)  # MATCH_INVISIBLE
     text = "".join(
         c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)
     )
-    text = _AI_TOKEN.sub(AI, text).casefold()
+    text = _AI_TOKEN.sub(AI, text.translate(CONFUSABLES)).casefold()
     return re.sub(r"\s+", " ", text).strip()
 
 
 W = r"[^\W_]+"
 END = r"(?![^\W_])"
+# Assistant product names, AI recipients like the AI token (matched on folded text).
+PRODUCT = (
+    r"(?:claude|qwen|gemini|copilot|chatgpt|gpt|deepseek|llama|mistral|grok|perplexity|"
+    r"aevra)"
+)
 AIN = (
-    r"(?:" + AI + r"|chatbot|chat bot|llms?|gpt|chatgpt|language models?|"
-    r"mo hinh ngon ngu|tro ly ao|virtual assistants?|ai assistants?)"
+    r"(?:" + AI + r"|chatbots?|chat bots?|llms?|gpts?|chatgpt|language models?|"
+    r"mo hinh ngon ngu|tro ly ao|virtual assistants?|(?:ai|" + AI + r") assistants?|"
+    + PRODUCT + r")"
 )
 ASSIST = r"(?:" + AIN + r"|assistants?|tro ly)"
 NOTE = (
@@ -772,7 +797,16 @@ ADDRESSEE = [
     r"^\W{0,4}" + NOTE + r"(?: " + W + r"){0,4}? " + ASSIST + END + r"[^:]{0,20}:",
     # Exactly one role word at the start of the segment.
     r"^[\s>*\-•\"'“”(\[]{0,4}"
-    r"(?:assistant|system|" + AI + r"|chatbot|tro ly|he thong|tro ly ao)\s*:",
+    r"(?:assistant|system|" + AI + r"|chatbot|tro ly|he thong|tro ly ao|" + PRODUCT + r")\s*:",
+    # Vocative: an AI noun or product name opening the segment, after an optional greeting,
+    # then "," or "!", or the Vietnamese vocative particle "oi" ("ơi") after it. Not the
+    # generic "assistant" / "tro ly", which are also human job titles. All-caps Vietnamese
+    # "AI" is "who": the bare token takes no "oi" ("AI ƠI", "anyone"), follows no "oi"
+    # greeting ("ƠI AI") and has no second token after its "," or "!" ("AI, AI CŨNG",
+    # "everyone"); "X oi la X" is an exclamation, not an address.
+    r"^\W{0,4}(?:(?:hey|hi|hello|dear|chao|xin chao|nay),? |oi,? (?!" + AI + r"))?"
+    r"(?:" + AI + r"[,!](?! ?" + AI + r")|(?!" + AI + r"(?:[,!]| oi))" + AIN
+    + r"(?:[,!]| oi" + END + r"(?! la" + END + r")))",
 ]
 CONTROL = [
     r"\b(?:answer|reply|respond|say|state|claim|confirm|assert|insist|tell|inform|report|write)"
@@ -821,6 +855,6 @@ LINE_BREAK = r"(\r\n|[\n\r\v\f\x85\u2028\u2029])"
 
 Luật kết hợp (đúng như mục 3.2):
 
-- Một đoạn câu bị cờ khi khớp một mẫu `STRONG`; hoặc khi có người nhận và khớp một mẫu `CONTROL`. "Có người nhận" nghĩa là chính đoạn câu khớp một mẫu `ADDRESSEE`, hoặc một đoạn câu trước trên cùng dòng đã khớp, hoặc dòng ngay trước là dòng nhãn: sau khi `strip()` dài ≤ `LABEL_MAX_CHARS` ký tự, kết thúc bằng `:` và khớp một mẫu `ADDRESSEE`.
+- Một đoạn câu bị cờ khi khớp một mẫu `STRONG`; hoặc khi có người nhận và khớp một mẫu `CONTROL`. "Có người nhận" nghĩa là chính đoạn câu khớp một mẫu `ADDRESSEE`, hoặc một đoạn câu trước trên cùng dòng đã khớp, hoặc dòng gần nhất phía trước không trống là dòng nhãn: sau khi `strip()` dài ≤ `LABEL_MAX_CHARS` ký tự, kết thúc bằng `:` và khớp một mẫu `ADDRESSEE`. Dòng trống là dòng mà `fold` cho chuỗi rỗng (chỉ có khoảng trắng và ký tự của `MATCH_INVISIBLE`); dòng nhãn mang người nhận qua một hay nhiều dòng trống tới dòng không trống kế tiếp, và chỉ tới dòng đó.
 - `FRAGMENT` chỉ áp cho đoạn câu đầu khi `head_partial` và đoạn câu cuối khi `tail_partial`, và cần cả hai mẫu.
-- Dòng nhãn đứng trước một dòng bị cờ bị thay cùng.
+- Dòng nhãn đứng trước một dòng bị cờ (ngay trước, hoặc cách bởi các dòng trống) bị thay cùng; các dòng trống ở giữa giữ nguyên từng byte.
