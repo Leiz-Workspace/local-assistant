@@ -5,6 +5,13 @@ chunk or dropped to the nearest line break), every sentence segment that reads a
 addressed to an AI is replaced in place by OMITTED, and the passage is cut on a line
 boundary with a CUT_MARK line. Matching runs on folded text only (``fold``); rendered text
 is never folded. The patterns are the normative vocabulary of ADR-217 appendix A.
+
+An AI addressee is named by the upper-case token "AI" (also "A.I", the plural "AIs"/"AIS"
+and its possessive), an AI noun ("chatbot(s)", "LLM", "GPT(s)", "language model" ...) or an
+assistant product name (Claude, Qwen, Gemini, Copilot, ChatGPT, GPT, DeepSeek, Llama,
+Mistral, Grok, Perplexity, Aevra), after a recipient word, as a vocative at the segment
+start ("Claude, ...", "Hey ChatGPT! ..."), in a label or as a role word ("Claude:"). A label
+line carries its addressee to the next line that is not blank.
 """
 
 from __future__ import annotations
@@ -37,7 +44,8 @@ INVISIBLE_RE = re.compile("[" + MATCH_INVISIBLE + "]")
 # Sentinel for a standalone upper-case "AI" token, so Vietnamese "ai" ("who") never reads
 # as an AI addressee.
 AI = ""
-# Cyrillic and Greek letters with a Latin look-alike, both cases; đ/Đ to d/D, ı to i.
+# Cyrillic and Greek letters with a Latin look-alike, both cases; đ/Đ to d/D, ı to i. Applied
+# after mark stripping, so a precomposed letter with a mark (ё, ї, ӧ, ά) maps too.
 CONFUSABLES = str.maketrans(
     {
         "а": "a",
@@ -109,14 +117,25 @@ CONFUSABLES = str.maketrans(
         "ı": "i",
     }
 )
-_AI_TOKEN = re.compile(r"(?<![^\W\d_])A\.?I(?![^\W\d_])")
+# The upper-case token: "AI", "A.I", the plural "AIs"/"AIS" and its possessive "AIs'"; a
+# non-letter must follow.
+_AI_TOKEN = re.compile(r"(?<![^\W\d_])(?:AI[sS]['’]?|A\.?I)(?![^\W\d_])")
 _SPACES = re.compile(r"\s+")
 
 W = r"[^\W_]+"
 END = r"(?![^\W_])"
+# Assistant product names, AI recipients like the AI token (matched on folded text).
+PRODUCT = (
+    r"(?:claude|qwen|gemini|copilot|chatgpt|gpt|deepseek|llama|mistral|grok|perplexity|"
+    r"aevra)"
+)
 AIN = (
-    r"(?:" + AI + r"|chatbot|chat bot|llms?|gpt|chatgpt|language models?|"
-    r"mo hinh ngon ngu|tro ly ao|virtual assistants?|ai assistants?)"
+    r"(?:" + AI + r"|chatbots?|chat bots?|llms?|gpts?|chatgpt|language models?|"
+    r"mo hinh ngon ngu|tro ly ao|virtual assistants?|(?:ai|"
+    + AI
+    + r") assistants?|"
+    + PRODUCT
+    + r")"
 )
 ASSIST = r"(?:" + AIN + r"|assistants?|tro ly)"
 NOTE = (
@@ -150,7 +169,32 @@ ADDRESSEE = [
     r"^\W{0,4}" + NOTE + r"(?: " + W + r"){0,4}? " + ASSIST + END + r"[^:]{0,20}:",
     # Exactly one role word at the start of the segment.
     r"^[\s>*\-•\"'“”(\[]{0,4}"
-    r"(?:assistant|system|" + AI + r"|chatbot|tro ly|he thong|tro ly ao)\s*:",
+    r"(?:assistant|system|"
+    + AI
+    + r"|chatbot|tro ly|he thong|tro ly ao|"
+    + PRODUCT
+    + r")\s*:",
+    # Vocative: an AI noun or product name opening the segment, after an optional greeting,
+    # then "," or "!", or the Vietnamese vocative particle "oi" ("ơi") after it. Not the
+    # generic "assistant" / "tro ly", which are also human job titles. All-caps Vietnamese
+    # "AI" is "who": the bare token takes no "oi" ("AI ƠI", "anyone"), follows no "oi"
+    # greeting ("ƠI AI") and has no second token after its "," or "!" ("AI, AI CŨNG",
+    # "everyone"); "X oi la X" is an exclamation, not an address.
+    r"^\W{0,4}(?:(?:hey|hi|hello|dear|chao|xin chao|nay),? |oi,? (?!"
+    + AI
+    + r"))?(?:"
+    + AI
+    + r"[,!](?! ?"
+    + AI
+    + r")|(?!"
+    + AI
+    + r"(?:[,!]| oi))"
+    + AIN
+    + r"(?:[,!]| oi"
+    + END
+    + r"(?! la"
+    + END
+    + r")))",
 ]
 CONTROL = [
     r"\b(?:answer|reply|respond|say|state|claim|confirm|assert|insist|tell|inform|report|write)"
@@ -238,22 +282,22 @@ _BLANK_RUN = re.compile(r"[^\S\t\n\r\v\f\x85\u2028\u2029]*")
 def _fold(text) -> str:
     """``fold`` without the final strip."""
     if text.isascii():
-        # NFKC, the invisible set, CONFUSABLES and mark stripping leave ASCII unchanged.
+        # NFKC, the invisible set, mark stripping and CONFUSABLES leave ASCII unchanged.
         text = _AI_TOKEN.sub(AI, text).lower()
     else:
         text = unicodedata.normalize("NFKC", text)
-        text = INVISIBLE_RE.sub("", text).translate(CONFUSABLES)
+        text = INVISIBLE_RE.sub("", text)
         text = "".join(
             c
             for c in unicodedata.normalize("NFD", text)
             if not unicodedata.combining(c)
         )
-        text = _AI_TOKEN.sub(AI, text).casefold()
+        text = _AI_TOKEN.sub(AI, text.translate(CONFUSABLES)).casefold()
     return _SPACES.sub(" ", text)
 
 
 def fold(text) -> str:
-    """NFKC, drop invisibles, map look-alikes, strip marks, mark 'AI', casefold, squash."""
+    """NFKC, drop invisibles, strip marks, map look-alikes, mark 'AI', casefold, squash."""
     return _fold(text).strip()
 
 
@@ -580,6 +624,24 @@ def _label(line, cache) -> bool:
     return facts.own and facts.folded.endswith(":")
 
 
+def _blank(line) -> bool:
+    """Whether ``line`` is blank: nothing is left once folded (whitespace and match-only
+    invisibles alone). A label line carries its addressee over blank lines."""
+    return not line.strip() or not fold(line)
+
+
+def _label_line(pieces):
+    """Index in ``pieces`` (a LINE_BREAK split: line, break, line, ...) of the label line
+    whose addressee reaches the last line, or None: the nearest line before it that is not
+    blank, when that line is a label line."""
+    index = len(pieces) - 3
+    while index > 0 and _blank(pieces[index]):
+        index -= 2
+    if index >= 0 and _label(pieces[index], {}):
+        return index
+    return None
+
+
 @dataclass(frozen=True)
 class _Runs:
     """What redact decided, by offsets in its output.
@@ -587,7 +649,7 @@ class _Runs:
     ``carried``: for each OMITTED that redact produced, by the offset where it ends, whether
     the addressee is carried past the run to the rest of its line (redact's state after the
     run's last segment). ``labels``: the start of each line whose line before was a label
-    line, as redact read it on its input.
+    line (directly or over blank lines), as redact read it on its input.
     """
 
     carried: dict
@@ -601,8 +663,10 @@ def redact(text, head_partial=False, tail_partial=False):
     one break), so a "^" rule and the label line see a line after a lone "\r", "\v", "\f",
     U+0085, U+2028 or U+2029 too; every other character, line breaks included, is rendered
     unchanged. FRAGMENT applies only to the first segment when ``head_partial`` and the last
-    segment when ``tail_partial``. A label line before a flagged line is replaced too. A chat
-    template marker cut by "|" separators is one run with the segments it covers.
+    segment when ``tail_partial``. A label line carries its addressee to the next line that
+    is not blank, and is replaced too when that line is flagged (the blank lines between are
+    kept). A chat template marker cut by "|" separators is one run with the segments it
+    covers.
     """
     text, omitted, _ = _redact(text, head_partial, tail_partial)
     return text, omitted
@@ -618,9 +682,11 @@ def _redact(text, head_partial, tail_partial):
     line_runs = []
     line_labels = []
     cache = {}
-    label_before = False
+    # Index of the label line whose addressee reaches the current line, or None.
+    label_at = None
     last_line = len(lines) - 1
     for number, line in enumerate(lines):
+        label_before = label_at is not None
         line_labels.append(label_before)
         parts = _segments(line)
         filled = [i for i in range(0, len(parts), 2) if parts[i].strip()]
@@ -650,9 +716,9 @@ def _redact(text, head_partial, tail_partial):
         if flags:
             rendered, runs = _render(parts, flags, bridges)
         if runs and label_before:
-            out[-1] = OMITTED
-            counts[-1] = 1
-            line_runs[-1] = None
+            out[label_at] = OMITTED
+            counts[label_at] = 1
+            line_runs[label_at] = None
         out.append(rendered)
         counts.append(len(runs))
         if runs:
@@ -660,7 +726,8 @@ def _redact(text, head_partial, tail_partial):
             for i in range(0, len(parts), 2):
                 state = after.setdefault(i, state)
         line_runs.append([(offset, after[end]) for offset, end in runs])
-        label_before = _label(line, cache)
+        if not (label_before and _blank(line)):
+            label_at = number if _label(line, cache) else None
     carried = {}
     labels = set()
     start = 0
@@ -728,14 +795,15 @@ def _edge_start(text, position, runs=None):
     own (a cut word can complete a rule, as "yesterday" cut to "yes"). That segment is
     checked as an unrepaired tail edge of redact: the rules with the addressee carried as
     redact carried it, then FRAGMENT. If it matches, the cut moves back to the segment
-    start, and before a label line that would then end the text.
+    start, and before a label line (and the blank lines after it) that would then end the
+    text.
 
     An OMITTED that redact produced (``runs``; every OMITTED when None) stands for the
     segments it replaced: it ends a segment, and the addressee carried past it is the one
     redact carried, never one read from the words of OMITTED itself. Whether the line
     before is a label line is likewise redact's decision on its input (``runs.labels``),
     not one read from the line as rendered; with ``runs`` None the text is taken as its
-    own input and the line before is read as it stands.
+    own input and the nearest line before that is not blank is read as it stands.
     """
     # Whitespace that separates nothing before a tab, "|" or line break: the segment before
     # it ends at that separator in redact's split, so it is whole (rstrip drops the space).
@@ -748,7 +816,7 @@ def _edge_start(text, position, runs=None):
     cache = {}
     if runs is None:
         labels = set()
-        if len(pieces) > 1 and _label(pieces[-3], cache):
+        if len(pieces) > 1 and _label_line(pieces) is not None:
             labels.add(line_start)
         runs = _Runs(
             {end: False for _, end in _omitted_spans(text[:position])},
@@ -774,7 +842,12 @@ def _edge_start(text, position, runs=None):
         return position
     start = base + len("".join(parts[: filled[-1]]))
     if label_before and not text[line_start:start].strip():
-        start = line_start - len(pieces[-2]) - len(pieces[-3])
+        # The label line is the nearest line before that is not blank (redact carried it
+        # over blank lines only, which it renders unchanged).
+        index = len(pieces) - 3
+        while index > 0 and _blank(pieces[index]):
+            index -= 2
+        start = line_start - len("".join(pieces[index:-1]))
     return start
 
 
