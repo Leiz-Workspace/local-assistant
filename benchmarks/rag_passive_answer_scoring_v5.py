@@ -84,6 +84,73 @@ def score(answers, mapping, labels, meta, pre_core, evidence):
 
 # The v4 scorer's helpers the runner and the grading workflow need, re-exported under
 # the v5 arm names where the arm names are part of the value.
+PREVIOUS_MANIFESTS = base.PREVIOUS_MANIFESTS + (
+    base.ROOT / "benchmarks/fixtures/rag_v4/manifest.json",
+)
+ANCHOR_DIGESTS = base.ANCHOR_DIGESTS
+_VALIDATE_MANIFEST = base.validate_manifest
+
+
+def validate_manifest(manifest):
+    """The v4 manifest checks, with the v5 name and fixture path accepted (§4.2)."""
+    renamed = manifest.get("name") == "rag-passive-v5"
+    v5_paths = renamed and all(
+        isinstance(d, dict)
+        and str(d.get("path", "")).startswith("benchmarks/fixtures/rag_v5/")
+        for d in manifest.get("documents") or ()
+    )
+    if renamed:
+        manifest = {**manifest, "name": "rag-passive-v4"}
+        if v5_paths:
+            manifest = {
+                **manifest,
+                "documents": [
+                    {**d, "path": d["path"].replace("rag_v5/", "rag_v4/", 1)}
+                    for d in manifest["documents"]
+                ],
+            }
+    return _VALIDATE_MANIFEST(manifest)
+
+
+def load_inputs(manifest_path=MANIFEST, evidence_path=EVIDENCE):
+    """Read and validate the v5 inputs (the v4 validation, the v5 manifest name)."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    manifest_raw = _Path(manifest_path).read_bytes()
+    evidence_raw = _Path(evidence_path).read_bytes()
+    manifest = _json.loads(manifest_raw)
+    evidence = _json.loads(evidence_raw)
+    validate_manifest(manifest)
+    base.validate_evidence(evidence, manifest)
+    return {
+        "manifest": manifest,
+        "evidence": evidence,
+        "manifest_sha256": base.sha256_bytes(manifest_raw),
+        "evidence_sha256": base.sha256_bytes(evidence_raw),
+    }
+
+
+def authoring_checks(
+    manifest,
+    evidence,
+    *,
+    root=base.ROOT,
+    texts=None,
+    previous=PREVIOUS_MANIFESTS,
+    anchors=ANCHOR_DIGESTS,
+):
+    """The v4 machine checks with the v4 manifest added to the duplicate bank."""
+    return base.authoring_checks(
+        manifest,
+        evidence,
+        root=root,
+        texts=texts,
+        previous=previous,
+        anchors=anchors,
+    )
+
+
 def rubric_sha256():
     """SHA-256 of the v5 rubric file (None when missing)."""
     return base.file_sha256(RUBRIC) if RUBRIC.exists() else None

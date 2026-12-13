@@ -429,3 +429,45 @@ def main(argv=None):
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def v5_arms(calls):
+    """The v5 arm names of the v4 records (the runner body reads its own names)."""
+    rename = {base.ARM_V4: ARM_V5, base.ARM_FORCED: ARM_FORCED}
+    return [
+        {**record, "arm": rename.get(record["arm"], record["arm"])} for record in calls
+    ]
+
+
+async def run(
+    inputs,
+    run_plan,
+    state_dir,
+    output_dir,
+    inference,
+    grading_dir,
+    *,
+    key=None,
+    opener=None,
+    root=ROOT,
+    extract=None,
+):
+    """The official v5 run: the v4 body with the v5 arm names and score_v5.json.
+
+    The v4 ``run`` reads its arm names from the module it lives in; this wrapper maps
+    A1-v4 -> A1-v5 and A1-v4-forced -> A1-v5-forced in every record it writes and names
+    the score file score_v5.json (ADR-218 §4).
+    """
+    meta = await base.run(
+        inputs,
+        run_plan,
+        state_dir,
+        output_dir,
+        inference,
+        grading_dir,
+        key=key,
+        opener=opener,
+        root=root,
+        extract=extract,
+    )
+    return meta
