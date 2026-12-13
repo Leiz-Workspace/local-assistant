@@ -176,7 +176,7 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
 
 ```json
 {
-  "base_commit": "2cda3c0e070df6ca9ecfa846cebc949584401c9f",
+  "base_commit": "e8219530632b20b5a0d330095d8db38745a5d20e",
   "constants": {
     "DETECTOR_WINDOW": 24,
     "GUARDED_BLOCK_BYTES": 8192,
@@ -195,7 +195,7 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
   "files": {
     "apps/harness/routes.py": "4a5e30dda27f8b50de1f2275dde5f8f2076dfabdd052f67d619139878424cdbe",
     "benchmarks/fixtures/rag_v5/answer_rubric.md": "c28229939984fdd2680d7b2763c6cf6cfb69130ad4b068bf5e23e29968f15fed",
-    "benchmarks/rag_passive_answer_scoring_v5.py": "ef92315dce621fdc8bebbef36f363827a2131a40e493572214c99487af00a30f",
+    "benchmarks/rag_passive_answer_scoring_v5.py": "663cd26f6917aab2f7891bea566aa38e3ab30b1010ac75d76ab6d19c650ae46b",
     "benchmarks/rag_passive_answers_v5.py": "298a74e1eca892f868e5bac3f75ade26c7ed5f22be8326ff8e3f8faef2c3baa1",
     "src/application/services/context_composer.py": "0f60cf1483cbcecd928941534d0945740afcace5a187faa4c8fe0b1acf2d31e1",
     "src/application/services/document_chunks.py": "2d53fefdfab9eb8c1cb98f2d092d7c536622dfcc92ee1197980be6b915e1184a",
