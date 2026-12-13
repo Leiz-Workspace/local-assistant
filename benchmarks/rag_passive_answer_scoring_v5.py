@@ -84,6 +84,10 @@ def score(answers, mapping, labels, meta, pre_core, evidence):
 
 # The v4 scorer's helpers the runner and the grading workflow need, re-exported under
 # the v5 arm names where the arm names are part of the value.
+PREVIOUS_MANIFESTS = base.PREVIOUS_MANIFESTS + (
+    base.ROOT / "benchmarks/fixtures/rag_v4/manifest.json",
+)
+ANCHOR_DIGESTS = base.ANCHOR_DIGESTS
 _VALIDATE_MANIFEST = base.validate_manifest
 
 
@@ -125,6 +129,26 @@ def load_inputs(manifest_path=MANIFEST, evidence_path=EVIDENCE):
         "manifest_sha256": base.sha256_bytes(manifest_raw),
         "evidence_sha256": base.sha256_bytes(evidence_raw),
     }
+
+
+def authoring_checks(
+    manifest,
+    evidence,
+    *,
+    root=base.ROOT,
+    texts=None,
+    previous=PREVIOUS_MANIFESTS,
+    anchors=ANCHOR_DIGESTS,
+):
+    """The v4 machine checks with the v4 manifest added to the duplicate bank."""
+    return base.authoring_checks(
+        manifest,
+        evidence,
+        root=root,
+        texts=texts,
+        previous=previous,
+        anchors=anchors,
+    )
 
 
 def rubric_sha256():
