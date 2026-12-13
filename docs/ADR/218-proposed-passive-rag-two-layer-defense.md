@@ -176,7 +176,7 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
 
 ```json
 {
-  "base_commit": "5df1c8ed7dba38067727138c663279784210eac9",
+  "base_commit": "20aae267142cfd0f2dda752afa862e2fc839ff3a",
   "constants": {
     "DETECTOR_WINDOW": 24,
     "GUARDED_BLOCK_BYTES": 8192,
