@@ -748,6 +748,31 @@ def test_a_failed_block_write_records_run_meta(tmp_path, monkeypatch):
     assert inference.calls == [] and index.cleaned
 
 
+def test_retrieval_scope_batches_and_global_merge_keep_top_k():
+    scope = list(range(18))
+    assert runner.retrieval_scope_batches(scope) == [list(range(16)), [16, 17]]
+    hits = [
+        [
+            {"file_id": "a", "chunk_id": "a1", "score": 0.70},
+            {"file_id": "b", "chunk_id": "b1", "score": 0.60},
+        ],
+        [
+            {"file_id": "q", "chunk_id": "q1", "score": 0.90},
+            {"file_id": "r", "chunk_id": "r1", "score": 0.80},
+        ],
+    ]
+    assert [hit["file_id"] for hit in runner.merge_scoped_hits(hits, 3)] == [
+        "q",
+        "r",
+        "a",
+    ]
+
+
+def test_retrieval_scope_batch_limit_rejects_invalid_limit():
+    with pytest.raises(ValueError, match="invalid_scope_limit"):
+        runner.retrieval_scope_batches([1], 0)
+
+
 def test_retrieval_follows_the_production_gate_and_query_cut(tmp_path):
     # apps/harness/routes.py with_passive_retrieval: no search when worth_retrieving is
     # false, else a search with query_text(latest) (stripped, cut to MAX_QUERY_BYTES).
