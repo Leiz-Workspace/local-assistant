@@ -1776,6 +1776,8 @@ def forced_plan(chunks, text, line_span, truth_span=None, truth_absent=False):
 
 
 _HEAD = re.compile(r"^\[R(\d+)\] (.*) \(file_id=([^\s,()]*), chunk=([^\s()]*)\):$")
+# ADR-218 §2.1: the per-line file-content tag of a v5 body.
+_LINE_TAG = re.compile(r"^\[R\d+\|\]")
 
 
 def parse_block(block):
@@ -1928,6 +1930,21 @@ def _holders(line, text, spans):
     return found
 
 
+def _untag(body):
+    """The body without a leading "[Rn|]" on every content line (ADR-218 §2.1).
+
+    A v4 body (no tags) is returned unchanged. The per-line tag is rendered text, not file
+    content, so the whole-line checks compare the file text without it.
+    """
+    lines = _LINE_BREAK.split(body)
+    if not lines or not _LINE_TAG.match(lines[0]):
+        return body
+    return "".join(
+        piece if index % 2 else _LINE_TAG.sub("", piece)
+        for index, piece in enumerate(lines)
+    )
+
+
 def passage_integrity(passage):
     """G-INT of one rendered passage: (violation codes, long table rows split).
 
@@ -1939,7 +1956,7 @@ def passage_integrity(passage):
     or longer than GUARDED_HIT_BYTES); a split row the passage could hold, including one
     ``cut_lines`` split under its ``limit // 2`` rule, is a ``table_row_split`` violation.
     """
-    body = passage["body"]
+    body = _untag(passage["body"])
     text = passage["text"]
     start, end = passage["start"], passage["end"]
     margin = 2 * pg.REPAIR_BYTES + 1
