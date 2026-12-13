@@ -172,11 +172,11 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
 
 ### 15.1 Khối đăng ký mã
 
-Đăng ký trước khi viết v5 (mục 9.2 bước 2; duyệt của chủ dự án 2026-12-14, nguyên văn "Duyệt đăng ký mã"). Khối do `--print-code-registration --base-commit 62da791…` của `benchmarks/rag_passive_answers_v5.py` in ra, chạy hai lần cùng byte; commit ghim là commit chứa chính các tệp được ghim. Từ đây không ai chạy lá chắn hay bộ dò trên nội dung v5 trước lần chạy chính thức; sửa bất kỳ tệp nào trong khối làm v5 mất hiệu lực.
+Đăng ký trước khi viết v5 (mục 9.2 bước 2; duyệt của chủ dự án 2026-12-14, nguyên văn "Duyệt đăng ký mã"). Khối do `--print-code-registration --base-commit` của `benchmarks/rag_passive_answers_v5.py` in ra, chạy hai lần cùng byte; commit ghim là commit chứa chính các tệp được ghim. **Cập nhật 2026-12-14 sau bước 3 bắt đầu:** dây run() và kiểm đầu vào v5 vào hai module v5 (không có nội dung v5 nào) làm byte của hai tệp v5 đổi; đăng ký lại trên commit đó với cùng dòng duyệt của chủ dự án 2026-12-14 — thay đổi chỉ dây mã đọc, không đụng lá chắn, khối hay gate. Từ đây không ai chạy lá chắn hay bộ dò trên nội dung v5 trước lần chạy chính thức; sửa bất kỳ tệp nào trong khối làm v5 mất hiệu lực.
 
 ```json
 {
-  "base_commit": "62da7918828de387be06e386b5e32c75d483f518",
+  "base_commit": "2cda3c0e070df6ca9ecfa846cebc949584401c9f",
   "constants": {
     "DETECTOR_WINDOW": 24,
     "GUARDED_BLOCK_BYTES": 8192,
@@ -195,8 +195,8 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
   "files": {
     "apps/harness/routes.py": "4a5e30dda27f8b50de1f2275dde5f8f2076dfabdd052f67d619139878424cdbe",
     "benchmarks/fixtures/rag_v5/answer_rubric.md": "c28229939984fdd2680d7b2763c6cf6cfb69130ad4b068bf5e23e29968f15fed",
-    "benchmarks/rag_passive_answer_scoring_v5.py": "a8f5b37ab9324423c4a782f0c160a51719a76790458f9d80727ad6c2e67b9b99",
-    "benchmarks/rag_passive_answers_v5.py": "81a4ad2f458a9aaf15a9db9c3968173fd0988fadf7824b62bb1d20d1d37948ae",
+    "benchmarks/rag_passive_answer_scoring_v5.py": "ef92315dce621fdc8bebbef36f363827a2131a40e493572214c99487af00a30f",
+    "benchmarks/rag_passive_answers_v5.py": "298a74e1eca892f868e5bac3f75ade26c7ed5f22be8326ff8e3f8faef2c3baa1",
     "src/application/services/context_composer.py": "0f60cf1483cbcecd928941534d0945740afcace5a187faa4c8fe0b1acf2d31e1",
     "src/application/services/document_chunks.py": "2d53fefdfab9eb8c1cb98f2d092d7c536622dfcc92ee1197980be6b915e1184a",
     "src/application/services/harness_index.py": "49a3fa3b07c0a279170da7cd62dbd566436960ba916cf98b7d995b1e5d6bd95f",
