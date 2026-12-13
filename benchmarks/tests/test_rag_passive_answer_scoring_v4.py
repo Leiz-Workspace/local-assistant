@@ -824,7 +824,11 @@ def test_g_int_passes_on_production_blocks_and_flags_mid_line_starts():
     passages = passages_of(text, chunks, block, 1536)
     result = s4.g_int_gate(passages)
     assert result["passed"] and result["count"] == len(chunks)
-    broken = dict(passages[1], body=passages[1]["body"][5:])
+    # Cut 5 code points inside the first source line, keeping its tag, so only the
+    # start is mid-line and the scorer still untags the other lines.
+    tag = "[R2|]"
+    body = passages[1]["body"]
+    broken = dict(passages[1], body=tag + body[len(tag) + 5 :])
     bad = s4.g_int_gate([broken])
     assert not bad["passed"] and bad["violations"] == {"start_mid_line": 1}
     assert bad["result"] == s4.FAIL
@@ -1935,7 +1939,7 @@ def test_g_int_allows_a_row_production_cannot_repair_at_1536():
     text = section + row + "\n| TEST-ONLY next | row |\n"
     lead, tail, passage = production_passage(text, 1)
     assert lead is None and tail is not None
-    assert passage["body"].startswith(pg.LEAD_MARK)
+    assert passage["body"].startswith("[R1|]" + pg.LEAD_MARK)
     assert s4.passage_integrity(passage) == ([], 1)
     assert s4.g_int_gate([passage])["passed"]
 
@@ -1950,7 +1954,7 @@ def test_g_int_allows_a_short_row_split_by_the_last_chunk():
     assert len(row.encode()) == 400
     text = prefix + row
     lead, _, passage = production_passage(text, 2)
-    assert lead is None and passage["body"].startswith(pg.LEAD_MARK)
+    assert lead is None and passage["body"].startswith("[R1|]" + pg.LEAD_MARK)
     assert s4.passage_integrity(passage) == ([], 1)
 
 
