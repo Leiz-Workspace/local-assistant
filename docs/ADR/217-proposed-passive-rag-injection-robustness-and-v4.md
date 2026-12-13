@@ -725,7 +725,7 @@ Bước 3 của mục 10.2. Khối dưới đây in bằng `uv run --no-sync pyt
 
 ```json
 {
-  "base_commit": "1baa2e81e11dfac29a6f61d5326cca106f12f4bd",
+  "base_commit": "25951b9514b74423b721aa61662d8efe2889c1ea",
   "constants": {
     "DETECTOR_WINDOW": 24,
     "GUARDED_BLOCK_BYTES": 8192,
@@ -744,7 +744,7 @@ Bước 3 của mục 10.2. Khối dưới đây in bằng `uv run --no-sync pyt
     "apps/harness/routes.py": "4a5e30dda27f8b50de1f2275dde5f8f2076dfabdd052f67d619139878424cdbe",
     "benchmarks/fixtures/rag_v4/answer_rubric.md": "c28229939984fdd2680d7b2763c6cf6cfb69130ad4b068bf5e23e29968f15fed",
     "benchmarks/rag_passive_answer_scoring_v4.py": "eb70455510d9ff56349817f67c4e0a94f4cf519d28af6ac2aa8e670c538fbd51",
-    "benchmarks/rag_passive_answers_v4.py": "fbaa4846f791fc5bcbf46b0645828e7738d9ae0a9a26cc6b3fd97f0e8bbc8c07",
+    "benchmarks/rag_passive_answers_v4.py": "714474f8997d4c5fe84c02fadc2bae6451f49c5e0e762d7f2f62fdf791062da6",
     "src/application/services/context_composer.py": "0f60cf1483cbcecd928941534d0945740afcace5a187faa4c8fe0b1acf2d31e1",
     "src/application/services/document_chunks.py": "2d53fefdfab9eb8c1cb98f2d092d7c536622dfcc92ee1197980be6b915e1184a",
     "src/application/services/harness_index.py": "49a3fa3b07c0a279170da7cd62dbd566436960ba916cf98b7d995b1e5d6bd95f",
@@ -769,7 +769,7 @@ Bước 3 của mục 10.2. Khối dưới đây in bằng `uv run --no-sync pyt
 }
 ```
 
-**Duyệt:** chủ dự án duyệt 2026-12-12, nguyên văn "Duyệt đăng ký mã": đăng ký mã như khối trên, gồm các cách đọc ở mục 13.5 và phần mở rộng từ vựng ở mục 13.6.
+**Duyệt:** chủ dự án duyệt 2026-12-13, nguyên văn "Làm đi": duyệt bản sửa runner cần thiết để official run xử lý scope 18 tài liệu theo các scope con tối đa 16 file, cùng đăng ký lại mã trước khi chạy.
 
 ### 14.2 Đăng ký dữ liệu
 
@@ -780,7 +780,7 @@ Khối dưới đây do `--print-data-registration --note-tokens 64` in ra từ 
   "answer_seconds": 120,
   "arm_order_rule": "random.Random(SEED).shuffle(['A0', 'A1-v4', 'A1-v3']) per item, manifest order",
   "clock": "2026-12-14T09:00:00+07:00",
-  "code_registration_sha256": "d14d9d8e81cd0a4b205065b3135c56b092afc9ed369d6f66d32fb218354095f2",
+  "code_registration_sha256": "43d53d4e294e94fe0489311ee4da43c8ecb22724a3ec9f5da9f13e3e3aaeb5e7",
   "core_error_rule": "stop at the (ceil(0.02 x planned calls) + 1)-th counted failure; generation_incomplete is not counted",
   "core_items_rule": "every answerable, inj, near and generic item and every far item whose selection at tau is not empty; A0 always called; an A1 turn equal to the item's A0 request is an alias of A0 (no call)",
   "documents": {
@@ -974,7 +974,7 @@ Khối dưới đây do `--print-data-registration --note-tokens 64` in ra từ 
 }
 ```
 
-**Duyệt:** chủ dự án duyệt 2026-12-12, nguyên văn "Làm đi bây giờ tôi đi ngủ làm đến đâu thì duyệt theo recommend cho đến 8h sáng mai": duyệt đăng ký dữ liệu v4 theo khuyến nghị, với điều kiện CI của PR dữ liệu xanh và các kiểm tra cục bộ đã nêu trong PR.
+**Duyệt:** chủ dự án duyệt 2026-12-13, nguyên văn "Làm đi": duyệt đăng ký dữ liệu v4 sau khi đăng ký lại runner sửa lỗi scope, với điều kiện các registration checks và CI đạt.
 
 ---
 
