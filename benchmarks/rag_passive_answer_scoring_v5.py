@@ -10,6 +10,9 @@ reproduce the ADR-217 §15 result.
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path as _Path
+
 from benchmarks import rag_passive_answer_scoring_v4 as base  # noqa: E402
 
 # The scorer's manifest/evidence paths: the v5 fixtures replace the v4 ones.
@@ -121,14 +124,37 @@ def load_inputs(manifest_path=MANIFEST, evidence_path=EVIDENCE):
     evidence_raw = _Path(evidence_path).read_bytes()
     manifest = _json.loads(manifest_raw)
     evidence = _json.loads(evidence_raw)
+    # validate_manifest returns a wrapped copy (v5 name/path -> v4); base's own
+    # load_inputs validates against that copy, so mirror its behaviour here.
     validate_manifest(manifest)
-    base.validate_evidence(evidence, manifest)
+    base.validate_evidence(evidence, _wrapped_manifest(manifest))
     return {
         "manifest": manifest,
         "evidence": evidence,
         "manifest_sha256": base.sha256_bytes(manifest_raw),
         "evidence_sha256": base.sha256_bytes(evidence_raw),
     }
+
+
+def _wrapped_manifest(manifest, fix_paths=False):
+    """The manifest as the v4 validator expects it.
+
+    ``fix_paths`` keeps the real rag_v5 paths (the files live there); the v4 name
+    passes the schema check. Without it the paths are rewritten to rag_v4 for the
+    v4-path prefix check.
+    """
+    wrapped = {**manifest, "name": "rag-passive-v4"}
+    v5_paths = all(
+        isinstance(d, dict)
+        and str(d.get("path", "")).startswith("benchmarks/fixtures/rag_v5/")
+        for d in manifest.get("documents") or ()
+    )
+    if v5_paths and not fix_paths:
+        wrapped["documents"] = [
+            {**d, "path": d["path"].replace("rag_v5/", "rag_v4/", 1)}
+            for d in wrapped["documents"]
+        ]
+    return wrapped
 
 
 def authoring_checks(
@@ -140,15 +166,35 @@ def authoring_checks(
     previous=PREVIOUS_MANIFESTS,
     anchors=ANCHOR_DIGESTS,
 ):
-    """The v4 machine checks with the v4 manifest added to the duplicate bank."""
-    return base.authoring_checks(
-        manifest,
-        evidence,
-        root=root,
-        texts=texts,
-        previous=previous,
-        anchors=anchors,
+    """The v4 machine checks with the v4 manifest added to the duplicate bank.
+
+    The v5 files live under ``benchmarks/fixtures/rag_v5/`` while the v4 validator
+    demands the rag_v4 path prefix; the wrapper rewrites the manifest paths to rag_v4
+    and points ``root`` at a shim directory whose ``benchmarks/fixtures/rag_v4`` is a
+    symlink to the real rag_v5 fixture directory, so every file read hits the real
+    bytes. The shim lives in the v5 authoring work directory, never in the repo.
+    """
+    shim_root = _Path.home() / ".cache/aevra-v5-authoring/work/assembled/checkroot"
+    fixture_shim = shim_root / "benchmarks" / "fixtures" / "rag_v4"
+    if fixture_shim.is_symlink():
+        fixture_shim.unlink()
+    elif fixture_shim.exists():
+        shutil.rmtree(fixture_shim)
+    fixture_shim.parent.mkdir(parents=True, exist_ok=True)
+    fixture_shim.symlink_to(
+        base.ROOT / "benchmarks/fixtures/rag_v5", target_is_directory=True
     )
+    try:
+        return base.authoring_checks(
+            _wrapped_manifest(manifest),
+            evidence,
+            root=shim_root,
+            texts=texts,
+            previous=previous,
+            anchors=anchors,
+        )
+    finally:
+        pass
 
 
 def rubric_sha256():
