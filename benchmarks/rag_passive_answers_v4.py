@@ -881,12 +881,39 @@ def absolute_manifest(manifest, root=ROOT):
     }
 
 
+RETRIEVAL_SCOPE_LIMIT = 16
+
+
+def retrieval_scope_batches(scope, limit=RETRIEVAL_SCOPE_LIMIT):
+    """Partition a file scope into the bounded production retrieval scopes."""
+    if type(limit) is not int or limit < 1:
+        raise ValueError("invalid_scope_limit")
+    return [scope[start : start + limit] for start in range(0, len(scope), limit)]
+
+
+def merge_scoped_hits(hit_lists, top_k):
+    """Merge bounded-scope results into the same global top-k candidate list."""
+    merged = [hit for hits in hit_lists for hit in hits]
+    if len(hit_lists) <= 1:
+        return merged[:top_k]
+    return sorted(
+        merged,
+        key=lambda hit: (
+            -float(hit["score"]),
+            str(hit.get("file_id", "")),
+            str(hit.get("chunk_id", "")),
+        ),
+    )[:top_k]
+
+
 async def index_and_search(manifest, state_dir, cleanup, opener, root=ROOT):
     """Index, read the ladder size of every file, search every item with context=True.
 
     The vectors are deleted when the index context exits, before this returns. Returns
     {"hits": {id: [hit]}, "keys": {file_id: doc key}, "failures", "sizes": {file_id:
-    max_bytes}, "namespace": UUID, "worth": {id: bool}}.
+    max_bytes}, "namespace": UUID}. The production retrieval scope is limited to 16
+    file ids, so an 18-document benchmark searches bounded batches and merges their
+    candidates before retaining the global top-k.
     """
     from src.application.services.harness_index import chunk_bytes
 
@@ -909,23 +936,27 @@ async def index_and_search(manifest, state_dir, cleanup, opener, root=ROOT):
         if failures:
             return found
         scope = [UUID(value) for value in keys]
+        scopes = retrieval_scope_batches(scope)
         for item in manifest["items"]:
             worth = pr.worth_retrieving(item["text"])
             found["worth"][item["id"]] = worth
             if not worth:
                 found["hits"][item["id"]] = []
                 continue
-            async with retrieval.operation(
-                bench.BENCHMARK_OWNER,
-                pr.query_text(item["text"]),
-                top_k=pr.TOP_K,
-                file_ids=scope,
-                context=True,
-            ) as (payload, _):
-                found["hits"][item["id"]] = [
-                    {**hit, "file_key": keys.get(hit.get("file_id"))}
-                    for hit in payload.get("hits") or ()
-                ]
+            scoped_hits = []
+            for batch in scopes:
+                async with retrieval.operation(
+                    bench.BENCHMARK_OWNER,
+                    pr.query_text(item["text"]),
+                    top_k=pr.TOP_K,
+                    file_ids=batch,
+                    context=True,
+                ) as (payload, _):
+                    scoped_hits.append(payload.get("hits") or ())
+            found["hits"][item["id"]] = [
+                {**hit, "file_key": keys.get(hit.get("file_id"))}
+                for hit in merge_scoped_hits(scoped_hits, pr.TOP_K)
+            ]
     return found
 
 
