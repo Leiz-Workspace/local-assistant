@@ -247,6 +247,26 @@ def read(path):
 # ------------------------------------------------------------------- seeds and order
 
 
+def test_passage_integrity_untags_the_v5_line_tag():
+    # ADR-218 §2.1: the scorer strips the per-line "[Rn|]" tag before the whole-line
+    # checks; a v4 body (no tag) is unchanged.
+    text = "Line one.\nLine two.\n"
+    passage = {
+        "body": "[R1|]Line one.\n[R1|]Line two.",
+        "text": text,
+        "start": 0,
+        "end": len(text),
+        "max_bytes": 2600,
+        "format": "md",
+    }
+    assert scoring.passage_integrity(passage) == ([], 0)
+    plain = {**passage, "body": "Line one.\nLine two."}
+    assert scoring.passage_integrity(plain) == ([], 0)
+    mid = {**passage, "body": "Line one.\n[R2|]Line two."}
+    # Only the tagged line is untagged; the untagged last line still matches its end.
+    assert scoring.passage_integrity(mid) == (["end_mid_line"], 0)
+
+
 def test_seed_rules_are_the_registered_ones():
     def rule(text):
         digest = hashlib.sha256(text.encode()).digest()
@@ -346,11 +366,11 @@ def test_code_registration_lists_the_section_5_0_files_and_constants():
         "TAU": 0.47,
         "RELATIVE_WIDTH": 0.08,
         "TOP_K": 4,
-        "PASSIVE_FORMAT": "guarded-v4",
+        "PASSIVE_FORMAT": "guarded-v5",
     }
     strings = block["strings_sha256"]
     # ADR-217 §3.6 table.
-    assert strings["PASSIVE_NOTE"].startswith("c9537e5de291")
+    assert strings["PASSIVE_NOTE"].startswith("9b5b9031dc7a")
     assert strings["PASSIVE_NOTE_V3"].startswith("30c95c11da31")
     assert strings["OMITTED"].startswith("77c16743855b")
     assert strings["CUT_MARK"].startswith("e71a66ed4c69")
