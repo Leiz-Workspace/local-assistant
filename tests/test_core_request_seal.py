@@ -675,9 +675,9 @@ def test_agent_site_refuses_everything_the_shape_closes():
     with pytest.raises(CoreRequestRejected) as error:
         seal_payload({**body("x"), "tool_choice": "auto"}, "gateway_complete")
     assert error.value.reason == "top_level_key"
-    # Malformed tool specs.
+    # Malformed tool specs. An empty list is valid: the narrowed O3 catalog of a step
+    # where every tool was spent still sends the native shape with zero entries.
     for tools in (
-        [],
         "tools",
         [agent_tool()] * 17,
         [{"type": "function"}],

@@ -38,6 +38,13 @@ CONTRACT = "aevra-agent-action-v1"
 DEFAULT_STEPS = 6
 # Phase 5 keeps every autonomous turn finite. Six is the shared ceiling for O2 and plans.
 MAX_STEPS = 6
+# The O3 loop's own ceiling (ADR-212 §4): 12 by default, more only by explicit config.
+MAX_STEPS_O3 = 20
+DEFAULT_STEPS_O3 = 12
+# At most this many calls in one O3 step; the A/W/X rule then keeps only one (§5.1).
+MAX_CALLS_PER_STEP = 3
+# The call steps keep the measured fast plan; only the stop step thinks (§5.3).
+AGENT_TOOLS_SPEC = "{type: function, function: {name, description, parameters}}"
 OBSERVATION_BYTES = 16384
 COMPACT_EVIDENCE_BYTES = 8192
 # A failed creation step must not read as a created file in the model's next step.
@@ -195,6 +202,23 @@ ANSWER_VARIANT: dict[str, Any] = {
     },
 }
 OPEN_ARGS: dict[str, Any] = {"type": "object"}
+
+# The narrowed catalog of a step whose every tool was spent still sends the native shape
+# with zero entries (ADR-212 §5.1); the seal accepts an empty tools list on this site.
+_NO_TOOLS: list[dict[str, Any]] = []
+
+
+# The native tools array entry of one host-owned catalog item (ADR-212 §3.1). The
+# description rides in the exempt tools field; the seal bounds its bytes.
+def _tool_spec(item: Mapping) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": item["name"],
+            "description": item.get("description") or "",
+            "parameters": copy.deepcopy(dict(item.get("args") or OPEN_ARGS)),
+        },
+    }
 
 
 THOUGHT_CHARS = 300
@@ -915,6 +939,66 @@ def next_catalog(
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
+def next_catalog_o3(
+    catalog, action_history, calc_after_reads=False, owner_urls=(), more_files=False
+):
+    """The O3 catalog narrowing (ADR-212 §5.2): the pair guard replaces "never offered again".
+
+    A completed read stays offered — the same tool with different arguments is a new
+    action, and the pair guard below rejects an exact (tool, args) repeat. A failed read
+    keeps one retry like O2; a failed effect-A call is never offered again, since it may
+    have acted. Everything else narrows exactly as the measured O2 grammar does
+    (follow-ups, calc after reads, the creation keeps, unread fetches).
+    """
+    effects = {item["name"]: item.get("effect") for item in catalog}
+    # Only an exact failed effect-A call or a double-failed read leaves the catalog.
+    spent: set[str] = set()
+    failures: dict[str, int] = {}
+    for item in action_history:
+        if item.get("state") == "failed":
+            failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
+    for tool, count in failures.items():
+        if count > 1 or effects.get(tool) == "A":
+            spent.add(tool)
+    remaining = tuple(item for item in catalog if item["name"] not in spent)
+    if not action_history:
+        return remaining
+    last = action_history[-1]
+    if last.get("state") == "rejected":
+        executed = [
+            position
+            for position, item in enumerate(action_history)
+            if item.get("state") in EXECUTED
+        ]
+        if not executed:
+            return remaining
+        return tuple(
+            item
+            for item in next_catalog_o3(
+                catalog,
+                action_history[: executed[-1] + 1],
+                calc_after_reads,
+                owner_urls,
+                more_files,
+            )
+            if item["name"] in {entry["name"] for entry in remaining}
+        )
+    # Read tools stay; creation tools follow the O2 rule (one requested file per kind).
+    creation = {
+        name for name, effect in effects.items() if effect == "A" and name in FOLLOW_UPS
+    }
+    if last.get("state") in EXECUTED and last.get("tool") in creation:
+        tried = {
+            item.get("tool") for item in action_history if item.get("state") in EXECUTED
+        }
+        remaining = tuple(
+            item
+            for item in remaining
+            if item["name"] not in creation or item["name"] not in tried
+        )
+    return remaining
+
+
 def note_unmade(observations, action_history, requested, alternatives=False):
     """Name requested file kinds no step created in the latest executed result, in place.
 
@@ -984,11 +1068,12 @@ class AgentLoop:
         registry,
         *,
         mode="auto",
-        max_steps=DEFAULT_STEPS,
+        max_steps=None,
         timeout=300,
         decision_only=False,
         incomplete=(),
         approval=None,
+        engine="o2",
     ):
         """``decision_only`` marks a caller that writes the reply itself afterwards.
 
@@ -1003,10 +1088,19 @@ class AgentLoop:
         (for example the pending request it created) or None; an ``AgentError`` it raises
         ends the step and the run with that finite code instead of ``approval_required``,
         and any other failure ends them with ``approval_unavailable``.
+
+        ``engine="o3"`` runs the native tool-calling loop of ADR-212 §5; ``"o2"`` (the
+        default) is the measured ADR-203 loop, byte-identical.
         """
         if approval is not None and not callable(approval):
             raise ValueError("invalid_approval_callback")
-        if max_steps < 1 or max_steps > MAX_STEPS:
+        if engine not in {"o2", "o3"}:
+            raise ValueError("invalid_engine")
+        ceiling = MAX_STEPS_O3 if engine == "o3" else MAX_STEPS
+        default_steps = DEFAULT_STEPS_O3 if engine == "o3" else DEFAULT_STEPS
+        if max_steps is None:
+            max_steps = default_steps
+        if max_steps < 1 or max_steps > ceiling:
             raise ValueError("invalid_step_limit")
         if mode not in {"propose", "auto"}:
             raise ValueError("invalid_agent_mode")
@@ -1022,6 +1116,7 @@ class AgentLoop:
         self.max_steps, self.timeout = max_steps, timeout
         self.decision_only, self.incomplete = decision_only is True, incomplete
         self.approval = approval
+        self.engine = engine
 
     async def request_approval(self, tool, args):
         """Ask the host callback once for a stopped step; return (code, status, host fields)."""
@@ -1113,6 +1208,451 @@ class AgentLoop:
         if callable(note):
             note(tool)
 
+    async def run_o3(
+        self, messages, *, forced=None, on_event=None, cancel=None, **options
+    ):
+        """The ADR-212 §5 loop: native tool calls, parallel read execution, a written answer.
+
+        Each step is one `agent_call` at the harness_agent site: the model returns native
+        tool calls, plain text (the final answer) or both. The host validates each call in
+        the order the model named them, runs the reads in parallel and every A/W/X call
+        alone, and feeds each result back as a role `tool` message. A step whose reply
+        carries text ends the run with that text — no second completion call.
+        """
+        observations: list[ToolObservation] = []
+        steps: list[dict[str, Any]] = []
+        artifacts: list[dict[str, Any]] = []
+        action_history: list[dict[str, Any]] = []
+        seen: dict[tuple[str, str], int] = {}
+        trusted_urls = owner_targets(owner_text(messages))
+        owner_urls = latest_owner_urls(messages)
+        requested: list[str] = []
+        alternatives = alternative_files(messages)
+        deadline = asyncio.get_running_loop().time() + self.timeout
+        # The conversation grows by one assistant (call) turn and one role `tool` result
+        # per executed call; the model reads its own history this way (ADR-212 §5.1).
+        conversation = list(messages)
+        for index in range(self.max_steps):
+            if cancel is not None and cancel.is_set():
+                raise AgentError("agent_cancelled", 499)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise AgentError("agent_timeout", 504)
+            catalog = self.registry.catalog()
+            previous = {item["tool"] for item in action_history}
+            if index == 0:
+                requested = [
+                    item["name"]
+                    for item in catalog
+                    if item.get("effect") == "A" and item["name"] in CREATION_KINDS
+                ]
+            else:
+                catalog = next_catalog_o3(
+                    catalog,
+                    action_history,
+                    calc_after_reads=getattr(self.registry, "calc_requested", False)
+                    is True,
+                    owner_urls=owner_urls,
+                    more_files=len(requested) > 1 and not alternatives,
+                )
+            offered = {item["name"] for item in catalog}
+            logger.info(
+                "agent_action_catalog engine=o3 step=%d tools=%s",
+                index,
+                ",".join(item["name"] for item in catalog) or "-",
+            )
+            try:
+                raw = await asyncio.wait_for(
+                    self.inference.agent_call(
+                        conversation,
+                        tools=[_tool_spec(item) for item in catalog] or _NO_TOOLS,
+                        thinking=False,
+                        observations=observations,
+                        action_history=action_history,
+                        **options,
+                    ),
+                    remaining,
+                )
+            except TimeoutError:
+                raise AgentError("agent_timeout", 504) from None
+            except self.incomplete as error:
+                # The stop step's thinking ran out or the call did not finish: the loop
+                # ends and the caller answers on the normal O2 path with the results
+                # gathered so far (ADR-212 §5.5).
+                status = getattr(error, "status", None)
+                logger.warning(
+                    "agent_call_incomplete engine=o3 step=%d status=%s",
+                    index,
+                    status if isinstance(status, str) and len(status) <= 32 else "-",
+                )
+                note_unmade(observations, action_history, requested, alternatives)
+                note_unread(observations, action_history, owner_urls)
+                return AgentResult(
+                    getattr(error, "partial", None) or "",
+                    steps,
+                    observations,
+                    artifacts,
+                    "answer"
+                    if is_answer_prefix(getattr(error, "partial", None))
+                    else "incomplete",
+                )
+            text, calls, _report = raw
+            if text.strip():
+                # A stop step: the answer is written; pending calls still run first.
+                if calls:
+                    await self._run_o3_calls(
+                        calls,
+                        index,
+                        deadline,
+                        observations,
+                        steps,
+                        artifacts,
+                        action_history,
+                        seen,
+                        offered,
+                        previous,
+                        forced,
+                        on_event,
+                        trusted_urls,
+                        options,
+                        conversation,
+                    )
+                logger.info("agent_call_answer engine=o3 step=%d", index)
+                note_unmade(observations, action_history, requested, alternatives)
+                note_unread(observations, action_history, owner_urls)
+                return AgentResult(text, steps, observations, artifacts)
+            if not calls:
+                # Neither a call nor an answer: one invalid step ends the run finite, as
+                # an unparseable decision does in O2.
+                raise AgentError("agent_invalid_action")
+            ran = await self._run_o3_calls(
+                calls,
+                index,
+                deadline,
+                observations,
+                steps,
+                artifacts,
+                action_history,
+                seen,
+                offered,
+                previous,
+                forced,
+                on_event,
+                trusted_urls,
+                options,
+                conversation,
+            )
+            if not ran:
+                # Every call in this step was rejected; the loop continues so the model
+                # reads the rejections and answers or calls differently. Two fully
+                # rejected steps in a row end the run (the repeat guard's own bound).
+                if (
+                    action_history[-2:]
+                    and all(
+                        item.get("state") == "rejected" for item in action_history[-2:]
+                    )
+                    and len(action_history) >= 2
+                ):
+                    raise AgentError("agent_repeat", 422)
+        if cancel is not None and cancel.is_set():
+            raise AgentError("agent_cancelled", 499)
+        # Budget exhausted: like the O2 decision_only exit, the caller answers from the
+        # results gathered so far when at least one step completed.
+        if action_history and any(
+            item.get("state") == "completed" for item in action_history
+        ):
+            logger.info("agent_budget_answer engine=o3 steps=%d", len(action_history))
+            note_unmade(observations, action_history, requested, alternatives)
+            note_unread(observations, action_history, owner_urls)
+            return AgentResult("", steps, observations, artifacts)
+        raise AgentError("agent_budget_exhausted", 422)
+
+    async def _run_o3_calls(
+        self,
+        calls,
+        index,
+        deadline,
+        observations,
+        steps,
+        artifacts,
+        action_history,
+        seen,
+        offered,
+        previous,
+        forced,
+        on_event,
+        trusted_urls,
+        options,
+        conversation=None,
+    ):
+        """Validate and run one step's calls; return True when at least one executed.
+
+        Calls run in the order the model named them. Reads run concurrently; a step with
+        an A/W/X call runs that call alone (ADR-212 §5.4). Rejections append their
+        observation and continue with the next call, like an O2 rejected repeat.
+        """
+        if len(calls) > MAX_CALLS_PER_STEP:
+            calls = calls[:MAX_CALLS_PER_STEP]
+        specs, rejected = [], []
+        for position, call in enumerate(calls):
+            name = call.get("name")
+            args = call.get("arguments")
+            if not isinstance(name, str) or not name or not isinstance(args, dict):
+                observation = ToolObservation(
+                    f"{index}.{position}",
+                    str(name)[:64],
+                    "rejected",
+                    "invalid_tool_args",
+                )
+                rejected.append(observation)
+                continue
+            spec = self.registry.get(name)
+            if spec is None or name not in offered:
+                observation = ToolObservation(
+                    f"{index}.{position}", name, "rejected", "agent_unknown_tool"
+                )
+                rejected.append(observation)
+                continue
+            canonical = (
+                spec.name,
+                json.dumps(
+                    args, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                ),
+            )
+            repeats = seen.get(canonical, 0)
+            if repeats >= 1 or (spec.name not in offered and spec.name in previous):
+                observation = ToolObservation(
+                    f"{index}.{position}",
+                    spec.name,
+                    "rejected",
+                    "repeated_action",
+                    "Repeated action rejected; it was not executed. Answer with the "
+                    "evidence you already have or choose a different listed action.",
+                )
+                rejected.append(observation)
+                continue
+            if forced is not None and index == 0 and spec.name != forced:
+                observation = ToolObservation(
+                    f"{index}.{position}", spec.name, "rejected", "agent_policy_denied"
+                )
+                rejected.append(observation)
+                continue
+            if spec.name == "web.fetch" and not fetch_url_trusted(
+                args.get("url") if isinstance(args, Mapping) else None,
+                trusted_urls,
+            ):
+                logger.warning("agent_fetch_url_untrusted engine=o3 step=%d", index)
+                observation = ToolObservation(
+                    f"{index}.{position}",
+                    spec.name,
+                    "rejected",
+                    "fetch_url_untrusted",
+                    FETCH_URL_UNTRUSTED,
+                )
+                rejected.append(observation)
+                continue
+            seen[canonical] = repeats + 1
+            specs.append((position, spec, args))
+        for observation in rejected:
+            observations.append(observation)
+            action_history.append(
+                {
+                    "tool": observation.tool,
+                    "args": {},
+                    "state": "rejected",
+                    "code": observation.code,
+                    "observation": observation.text,
+                }
+            )
+            steps.append(
+                {
+                    "index": index,
+                    "tool": observation.tool,
+                    "state": "rejected",
+                    "code": observation.code,
+                }
+            )
+            if on_event:
+                await on_event("tool_result", observation)
+        if not specs:
+            return False
+        if conversation is not None:
+            # The assistant turn the model just produced: its native calls, in the order
+            # it named them, become the history the next step reads (ADR-212 §3.2).
+            conversation.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"{index}.{position}",
+                            "type": "function",
+                            "function": {
+                                "name": spec.name,
+                                "arguments": json.dumps(args, ensure_ascii=False),
+                            },
+                        }
+                        for position, spec, args in specs
+                    ],
+                }
+            )
+        # Approvals and the A/W/X isolation run before anything executes: a step with a
+        # non-read call runs that call alone, and an unapproved W stops the run.
+        for _position, spec, args in specs:
+            if self.mode == "propose" or effective_effect(spec) in {"W", "X"}:
+                await self.stop_for_approval(
+                    index, spec, args, observations, steps, on_event
+                )
+        non_read = any(
+            effective_effect(spec) in {"A", "W", "X"} for _p, spec, _a in specs
+        )
+        if non_read:
+            # Sequential: the step's calls reduce to the one non-read call; anything else
+            # the model named in this step waits for a later step.
+            await self._run_o3_one(
+                index,
+                specs[0][0],
+                specs[0][1],
+                specs[0][2],
+                deadline,
+                observations,
+                steps,
+                artifacts,
+                action_history,
+                on_event,
+                options,
+                trusted_urls,
+                conversation,
+            )
+            return True
+        # Parallel reads (ADR-212 §5.1): independent I/O calls run concurrently.
+        await asyncio.gather(
+            *(
+                self._run_o3_one(
+                    index,
+                    position,
+                    spec,
+                    args,
+                    deadline,
+                    observations,
+                    steps,
+                    artifacts,
+                    action_history,
+                    on_event,
+                    options,
+                    trusted_urls,
+                    conversation,
+                )
+                for position, spec, args in specs
+            )
+        )
+        return True
+
+    async def _run_o3_one(
+        self,
+        index,
+        position,
+        spec,
+        args,
+        deadline,
+        observations,
+        steps,
+        artifacts,
+        action_history,
+        on_event,
+        options,
+        trusted_urls=None,
+        conversation=None,
+    ):
+        """Execute one validated call and append its observation; never raises for tool failure.
+
+        ``conversation`` is the run's growing message list: this call's role `tool`
+        result (framed, with the host-issued id) is appended after execution
+        (ADR-212 §3.2, §5.1). The assistant call turn was already appended by
+        ``_run_o3_calls`` before the first call ran. ``trusted_urls`` is the run's
+        shared set: a completed web.search adds its validated hit URLs in place,
+        like the O2 loop does (fetch_provenance).
+        """
+        call_id = f"{index}.{position}"
+        if on_event:
+            await on_event(
+                "tool_call",
+                {
+                    "index": call_id,
+                    "tool": spec.name,
+                    "effect": effective_effect(spec),
+                    "approval": "none",
+                },
+            )
+        try:
+            result = await asyncio.wait_for(
+                self.registry.execute(spec.name, args),
+                max(0.001, deadline - asyncio.get_running_loop().time()),
+            )
+            text = result.text if hasattr(result, "text") else str(result)
+            state, code = "completed", None
+            memory = getattr(result, "memory_change", None)
+            display = (
+                getattr(result, "display", None) if spec.name == "code.run" else None
+            )
+            truncated = getattr(result, "truncated", False) is True
+            stored = created_artifacts(result)
+            hits = getattr(result, "urls", None)
+            if (
+                spec.name == "web.search"
+                and isinstance(hits, (list, tuple))
+                and trusted_urls is not None
+            ):
+                trusted_urls |= search_targets(hits)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            text, state, code, truncated = (
+                FAILED_CREATION if spec.effect == "A" else "Tool failed.",
+                "failed",
+                failure_code(error),
+                False,
+            )
+            memory, display, stored = None, None, []
+        text, cut = bound_observation(text)
+        truncated = truncated or cut
+        text, compacted = compact_tool_result(text)
+        observation = ToolObservation(
+            call_id,
+            spec.name,
+            state,
+            code,
+            text,
+            truncated or compacted,
+            memory=memory if isinstance(memory, dict) else None,
+            display=display if isinstance(display, dict) else None,
+        )
+        observations.append(observation)
+        self.note_read(spec.name, state)
+        step = {
+            "tool": spec.name,
+            "args": args,
+            "state": state,
+            "code": code,
+            "observation": text,
+        }
+        action_history.append(step)
+        steps.append({"index": call_id, "tool": spec.name, "state": state})
+        artifacts.extend(stored)
+        if conversation is not None:
+            conversation.append(
+                {
+                    "role": "tool",
+                    "content": f"<tool_result>\n{text}\n</tool_result>",
+                    "tool_call_id": call_id,
+                }
+            )
+        if on_event:
+            await on_event("tool_result", observation)
+            for row in stored:
+                await on_event("artifact", {"call_id": call_id, "row": row})
+        return state == "completed"
+
     async def run_host_step(
         self, index, spec, args, deadline, observations, steps, action_history, on_event
     ):
@@ -1196,6 +1736,10 @@ class AgentLoop:
         self, messages, *, forced=None, on_event=None, cancel=None, **options
     ):
         """Run until a verified answer, finite failure, cancellation or budget exhaustion."""
+        if self.engine == "o3":
+            return await self.run_o3(
+                messages, forced=forced, on_event=on_event, cancel=cancel, **options
+            )
         observations: list[ToolObservation] = []
         steps: list[dict[str, Any]] = []
         artifacts: list[dict[str, Any]] = []
