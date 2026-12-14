@@ -311,7 +311,7 @@ export async function listProjects() {
 
 export async function saveProject(project) {
   // Only the closed field set of a project row is ever stored; anything else is dropped.
-  const stored = { id: project.id, name: project.name, createdAt: project.createdAt };
+  const stored = { id: project.id, name: project.name, createdAt: project.createdAt, ...(typeof project.instructions === "string" && project.instructions.trim() ? { instructions: project.instructions } : {}) };
   const db = await open();
   if (!db) {
     memory.projects.set(stored.id, stored);
@@ -587,10 +587,13 @@ async function writeAll(conversations, messages, compacts = [], projects = []) {
 }
 
 const PROJECT_NAME_MAX = 120;
+/** A project's instructions share the AEVRA.md byte bound (P6.3); the store mirrors it on import. */
+const PROJECT_INSTRUCTIONS_BYTES = 8192;
 
-/** A project row of the file format v2 (P6.1): a name, a creation time and nothing else. */
+/** A project row of the file format v2 (P6.1): a name, optional instructions and a creation time. */
 function validProject(project) {
-  return plain(project) && isText(project.id, 128) && project.id.length > 0 && isText(project.name, PROJECT_NAME_MAX) && project.name.length > 0 && isTime(project.createdAt);
+  return plain(project) && isText(project.id, 128) && project.id.length > 0 && isText(project.name, PROJECT_NAME_MAX) && project.name.length > 0 && isTime(project.createdAt)
+    && (project.instructions === undefined || (isText(project.instructions, PROJECT_INSTRUCTIONS_BYTES) && new TextEncoder().encode(project.instructions).length <= PROJECT_INSTRUCTIONS_BYTES));
 }
 
 export async function importConversations(data) {
@@ -643,7 +646,7 @@ export async function importConversations(data) {
   }
   try {
     // Project rows keep only their closed fields, exactly like conversation rows.
-    await writeAll(conversations, records, compacts, projects.map(({ id, name, createdAt }) => ({ id, name, createdAt })));
+    await writeAll(conversations, records, compacts, projects.map(({ id, name, createdAt, instructions }) => ({ id, name, createdAt, ...(typeof instructions === "string" && instructions.trim() ? { instructions } : {}) })));
   } catch {
     throw new Error("import_storage_failed");
   }
