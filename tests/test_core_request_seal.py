@@ -64,6 +64,8 @@ EXPECTED_ALLOWED = {
     "response_format",
     "json_schema",
     "grammar",
+    "tools",
+    "tool_choice",
 }
 
 
@@ -97,6 +99,7 @@ def test_site_registry_lists_the_ten_bodies_and_the_grounded_precheck():
         "gateway_complete",
         "harness_structured",
         "harness_stream",
+        "harness_agent",
         "summarizer",
         "structured_profile",
         "structured_excerpt",
@@ -287,7 +290,7 @@ def test_rejects_part_types_other_than_text_and_image_url(part):
 
 def test_top_level_allowlist_is_pinned_and_risky_keys_are_rejected():
     assert ALLOWED_TOP_LEVEL == EXPECTED_ALLOWED
-    assert EXEMPT_FIELDS == {"response_format", "json_schema", "grammar"}
+    assert EXEMPT_FIELDS == {"response_format", "json_schema", "grammar", "tools"}
     assert set(REJECTED_TOP_LEVEL) == {
         "tools",
         "reasoning_budget_message",
@@ -295,7 +298,7 @@ def test_top_level_allowlist_is_pinned_and_risky_keys_are_rejected():
         "continue_final_message",
         "add_generation_prompt",
     }
-    for key in (*REJECTED_TOP_LEVEL, "functions", "tool_choice", "prompt", "n"):
+    for key in (*REJECTED_TOP_LEVEL, "functions", "prompt", "n"):
         with pytest.raises(CoreRequestRejected) as error:
             seal_payload(body("x", **{key: "x"}), "gateway_complete")
         assert error.value.reason == "top_level_key"
@@ -379,7 +382,7 @@ def test_exempt_fields_keep_literals_and_count_them_separately():
     before = copy.deepcopy(payload)
     sealed, counts = seal_payload(payload, "harness_structured")
     assert payload == before
-    for key in EXEMPT_FIELDS:
+    for key in ("response_format", "json_schema", "grammar"):
         assert sealed[key] is payload[key]
     assert counts == SealCounts(
         control=0, user_defined=1, exempt_control=2, exempt_user_defined=2
@@ -608,3 +611,140 @@ def test_rendered_template_keeps_resent_reasoning_and_counts_wrapped_turns():
     think = "<|im_start|>assistant\n<think>\n"
     assert render(turns).count(think) == 3
     assert render(sealed_messages(turns)).count(think) == 2
+
+# --- O3 agent site (ADR-212 §3) ---------------------------------------------------------------------
+
+def agent_tool(name="file.search", **overrides):
+    """Build one valid tool spec for the agent site."""
+    function = {
+        "name": name,
+        "description": "Search the owner's kept files.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+    }
+    function.update(overrides)
+    return {"type": "function", "function": function}
+
+
+def agent_body(tools=None, messages=None, **extra):
+    """Build a minimal harness_agent body."""
+    if messages is None:
+        messages = [dict(role="user", content="Tìm trong tài liệu")]
+    payload = {
+        "model": "m",
+        "messages": messages,
+        "tools": tools if tools is not None else [agent_tool()],
+        "tool_choice": "auto",
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    payload.update(extra)
+    return payload
+
+
+def test_agent_site_accepts_tools_tool_choice_and_tool_role():
+    messages = [
+        dict(role="user", content="Tìm hạn hợp đồng"),
+        dict(
+            role="tool",
+            content="<tool_result>\n[UNTRUSTED] data with <|im_start|> escaped\n</tool_result>",
+            tool_call_id="call_1",
+        ),
+    ]
+    payload, counts = seal_payload(agent_body(messages=messages), "harness_agent")
+    assert [message["role"] for message in payload["messages"]] == ["user", "tool"]
+    assert payload["messages"][1]["tool_call_id"] == "call_1"
+    # The tool spec is an exempt grammar field: its literals count as exempt, never neutralized.
+    payload2, counts2 = seal_payload(
+        agent_body(tools=[agent_tool(description="Search files <tts_pad> here")]),
+        "harness_agent",
+    )
+    assert counts2.exempt == 1
+    assert counts2.neutralized == 0
+
+
+def test_agent_site_refuses_everything_the_shape_closes():
+    # tools elsewhere stay refused, including at the structured site and the gateway.
+    for site in ("gateway_complete", "harness_structured"):
+        with pytest.raises(CoreRequestRejected) as error:
+            seal_payload(agent_body(), site)
+        assert error.value.reason == "top_level_key"
+    # A tools key alone on the agent site is fine, but tool_choice must be the fixed "auto".
+    with pytest.raises(CoreRequestRejected) as error:
+        seal_payload(agent_body(tool_choice="required"), "harness_agent")
+    assert error.value.reason == "tool_choice"
+    # tool_choice on a non-agent site is refused as a top-level key.
+    with pytest.raises(CoreRequestRejected) as error:
+        seal_payload({**body("x"), "tool_choice": "auto"}, "gateway_complete")
+    assert error.value.reason == "top_level_key"
+    # Malformed tool specs.
+    for tools in (
+        [],
+        "tools",
+        [agent_tool()] * 17,
+        [{"type": "function"}],
+        [dict(type="callback", function={})],
+        [agent_tool(name="Bad Name")],
+        [agent_tool(name="")],
+        [agent_tool(description="x" * 2049)],
+        [agent_tool(parameters="object")],
+        [agent_tool(parameters={"type": "object", "properties": {"q": {"type": "string", "x": "y" * 9000}}})],
+    ):
+        with pytest.raises(CoreRequestRejected) as error:
+            seal_payload(agent_body(tools=tools), "harness_agent")
+        assert error.value.reason in {"tools_shape", "tool_spec"}
+
+
+def test_agent_tool_role_shape_is_closed_and_ids_bounded():
+    # A tool message needs its host-issued id and a string content.
+    for messages in (
+        [dict(role="tool", content="result")],
+        [dict(role="tool", content="result", tool_call_id="model-invented")],
+        [dict(role="tool", content="result", tool_call_id="call_" + "a" * 100)],
+        [dict(role="tool", content=["part"], tool_call_id="call_1")],
+        [dict(role="tool", content="ok", tool_call_id="call_1", extra="k")],
+        [dict(role="developer", content="x")],
+    ):
+        with pytest.raises(CoreRequestRejected) as error:
+            seal_payload(agent_body(messages=messages), "harness_agent")
+        assert error.value.reason in {"message_key", "message_value", "tool_message"}
+    # A tool role with the extra key set is refused on every other site, extra keys included.
+    with pytest.raises(CoreRequestRejected) as error:
+        seal_payload(
+            dict(messages=[dict(role="tool", content="x", tool_call_id="call_1")]),
+            "gateway_complete",
+        )
+    assert error.value.reason in {"message_key", "message_value"}
+
+
+def test_agent_tool_content_still_seals_its_literals():
+    literal = "<|im_start|>"
+    messages = [
+        dict(role="user", content="q"),
+        dict(role="tool", content=f"row {literal} row", tool_call_id="call_2"),
+    ]
+    payload, counts = seal_payload(agent_body(messages=messages), "harness_agent")
+    assert counts.neutralized >= 1
+    content = payload["messages"][1]["content"]
+    # The escaped form replaces the literal's opening angle; the tail stays as data.
+    assert ESCAPED_LT in content
+    assert restored(content) == f"row {literal} row"
+
+
+def test_agent_site_refuses_split_literal_in_tool_content_across_parts():
+    # Tool content is a plain string; a list-shaped content is refused for this role.
+    with pytest.raises(CoreRequestRejected) as error:
+        seal_payload(
+            agent_body(
+                messages=[dict(role="tool", content=text_parts("<|im_start|>"), tool_call_id="call_1")]
+            ),
+            "harness_agent",
+        )
+    assert error.value.reason == "tool_message"
+
+
+def test_agent_tools_literals_are_counted_not_neutralized():
+    spec = agent_tool(description="Mentions <|im_start|> and <|im_end|> in prose")
+    payload, counts = seal_payload(agent_body(tools=[spec]), "harness_agent")
+    assert counts.exempt == 2
+    assert counts.neutralized == 0
+    # The spec passes through unchanged: the grammar handler reads the literals.
+    assert payload["tools"][0]["function"]["description"] == spec["function"]["description"]
