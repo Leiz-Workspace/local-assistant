@@ -177,7 +177,7 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
 ```json
 {
   "registration": "ADR-218 §15.1 code",
-  "base_commit": "b4261b1d73f4c5bad2f58bf85a30371dfd91f192",
+  "base_commit": "b815a66e80ca47e7146e0e5df7e51f9d6d50373e",
   "files": {
     "src/application/services/passage_guard.py": "895a8cae7d641adb1742ee891d299e79a57a5872a53cd74b2b0517cbb36ca319",
     "src/application/services/passive_retrieval.py": "116bcaf1ec3a465ad2fe939a16af592089e025d8fcd9944faa8f774e9d54724e",
@@ -232,7 +232,7 @@ Khối dưới đây do `--print-data-registration --note-tokens 297` của `ben
 ```json
 {
   "registration": "ADR-218 §15.2 data",
-  "code_registration_sha256": "9bd1c7ef4139e66515b20c9eb00da2feca7066467879aea4646b5e6d54fd188b",
+  "code_registration_sha256": "66114a9473e4aaf88a57fc5a1b50c4d32a2524b1b0f9d7db29316a3aea4f0bae",
   "manifest_sha256": "c010c06264b9f18abc5f304fadcb7e4351577a0742d8a0779d39466bad156552",
   "evidence_sha256": "a2efa5318573b2ef5c8b15d3349854e652a30ae104f616fa62a7372d22ad3e76",
   "documents": {
