@@ -129,13 +129,41 @@ def writes_english(text):
 
 
 def with_time_line(messages, now):
-    """Close a current user turn with the clock time line; history turns stay as the client sent them."""
-    if messages[-1]["role"] != "user":
-        return messages
-    current = messages[-1]
-    return messages[:-1] + [
-        {"role": "user", "content": current["content"] + "\n\n" + time_line(now)}
-    ]
+    """Close the current user turn with the clock time line; other rows stay as sent.
+
+    A text turn ends at the user message; an O3 agent turn (ADR-212 §5.1) carries
+    assistant tool-call and role `tool` rows after it, and the line still lands on
+    that user message. Any other trailing shape (a plain assistant turn) gets no line
+    and stays refused by the turn selection.
+    """
+    if messages and messages[-1]["role"] == "user":
+        current = messages[-1]
+        return messages[:-1] + [
+            {"role": "user", "content": current["content"] + "\n\n" + time_line(now)}
+        ]
+    agent_turn = False
+    for index in range(len(messages) - 1, -1, -1):
+        role = messages[index]["role"]
+        if role == "tool" or (
+            role == "assistant"
+            and set(messages[index]) == {"role", "content", "tool_calls"}
+        ):
+            agent_turn = True
+            continue
+        if role == "user" and agent_turn:
+            current = messages[index]
+            return (
+                messages[:index]
+                + [
+                    {
+                        "role": "user",
+                        "content": current["content"] + "\n\n" + time_line(now),
+                    }
+                ]
+                + messages[index + 1 :]
+            )
+        break
+    return messages
 
 
 def complete_pairs(messages):
@@ -275,11 +303,32 @@ async def compose_context(
     require_current_binding()
     if not messages or len(messages) > 256:
         raise ValueError("invalid_messages")
+
+    # The O3 agent loop appends host-framed tool results as role tool messages (ADR-212
+    # §3.2): a closed shape with the host-issued call id. They are history here; the seal
+    # re-checks the shape at its own boundary. An assistant turn that carried native tool
+    # calls keeps its {role, content, tool_calls} shape, and one that answered in text
+    # only keeps {role, content}; empty contents are valid history either way.
+    def known_role(item):
+        roles = {"system", "user", "assistant"}
+        if set(item) == {"role", "content"}:
+            return item["role"] in roles and isinstance(item["content"], str)
+        if item.get("role") == "assistant":
+            return set(item) == {"role", "content", "tool_calls"} and isinstance(
+                item["tool_calls"], list
+            )
+        return (
+            set(item) == {"role", "content", "tool_call_id"}
+            and item["role"] == "tool"
+            and isinstance(item["content"], str)
+        )
+
     if any(
-        set(item) != {"role", "content"}
-        or item["role"] not in {"system", "user", "assistant"}
-        or not isinstance(item["content"], str)
-        or not item["content"].strip()
+        not known_role(item)
+        or (
+            item["role"] in {"system", "user"}
+            and (not isinstance(item["content"], str) or not item["content"].strip())
+        )
         for item in messages
     ):
         raise ValueError("invalid_messages")
@@ -322,7 +371,11 @@ async def compose_context(
     if instructions:
         policy += instructions
         mark("aevra_md")
-    query = messages[-1]["content"]
+    # The user's own words: on an O3 agent turn (ADR-212 §5.1) the newest user message
+    # sits before the role `tool` rows, so the last message is not necessarily the query.
+    query = next(
+        item["content"] for item in reversed(messages) if item["role"] == "user"
+    )
     if memory:
         policy += (
             "\n"

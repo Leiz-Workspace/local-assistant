@@ -1911,6 +1911,137 @@ class ProductInference:
         LOGGER.info("product_inference_completed preset=%s", report["preset_selected"])
         return result, report
 
+    async def agent_call(
+        self,
+        messages,
+        *,
+        tools,
+        thinking,
+        evidence=(),
+        now=None,
+        memory=None,
+        skill=None,
+        required_evidence=(),
+        clock_time=False,
+        instructions=None,
+        compact=None,
+        turn_tools=(),
+        max_output_tokens=None,
+        **_,
+    ):
+        """One O3 agent step at the harness_agent seal site (ADR-212 §5.1).
+
+        The host-built catalog becomes the native ``tools`` array; the model answers with
+        native tool calls, plain text (the final answer) or both. ``thinking`` picks the
+        preset's decision plan: a call step sends preset fast with a bounded output cap, a
+        stop step sends the user's preset so the answer's reasoning budget is the normal
+        one. Returns ``(text, tool_calls, report)`` where ``tool_calls`` is the host's
+        parsed list of ``{"name", "arguments"}`` dicts (possibly empty) and ``text`` the
+        plain content (possibly empty). The template renders tool results sent back as
+        role ``tool`` inside <tool_response> tags; the host frames them with data_block
+        before the seal ever sees the message (ADR-212 §3.2).
+        """
+        require_current_binding()
+        extra = {}
+        if compact is not None:
+            extra["compact"] = compact
+        if turn_tools:
+            extra["turn_tools"] = turn_tools
+        # A call step keeps the measured fast plan (thinking off, bounded output); a stop
+        # step writes the final answer, so it takes the user's own preset and reasoning
+        # budget. Both keep the decision policy bytes (identity False, ADR-206).
+        gateway, fitted, report = await self.prepare(
+            messages,
+            preset="fast" if not thinking else "unlimited",
+            evidence=evidence,
+            now=now,
+            memory=memory,
+            skill=skill,
+            required_evidence=required_evidence,
+            clock_time=clock_time,
+            instructions=instructions,
+            identity=False,
+            **extra,
+        )
+        plan = calculate_budget(
+            preset=report["preset_selected"],
+            input_tokens=report["input_tokens"],
+        )
+        payload = build_generation_params(plan)
+        if max_output_tokens is not None and max_output_tokens < payload["max_tokens"]:
+            payload["max_tokens"] = max_output_tokens
+        payload.update(
+            model=gateway.model_id,
+            messages=fitted,
+            tools=tools,
+            tool_choice="auto",
+            stream=False,
+        )
+        payload, counts = seal_payload(payload, "harness_agent")
+        async with httpx.AsyncClient(
+            base_url=gateway.base_url,
+            transport=self.transport,
+            timeout=gateway._timeout(),
+            trust_env=False,
+        ) as client:
+            response = await client.post("/v1/chat/completions", json=payload)
+            response.raise_for_status()
+            if len(response.content) > 262144:
+                raise GatewayError("plan_too_large")
+            try:
+                result = response.json()
+            except ValueError:
+                raise GatewayError("invalid_response") from None
+        status = classify_completion(result) if isinstance(result, dict) else "ERROR"
+        # A tool-call reply carries its calls outside `content`, so an empty content with
+        # calls is PASS, not INCOMPLETE; the gateway verifier never sees this site.
+        message = (
+            result["choices"][0].get("message", {})
+            if status != "ERROR" and result.get("choices")
+            else {}
+        )
+        if (
+            status == "INCOMPLETE"
+            and isinstance(message, dict)
+            and message.get("tool_calls")
+        ):
+            status = "PASS"
+        if status == "INCOMPLETE":
+            choice = result["choices"][0]
+            raise IncompleteCompletion(
+                status,
+                choice.get("message", {}).get("content"),
+                capped=choice.get("finish_reason") == "length",
+            )
+        if status != "PASS":
+            LOGGER.warning("product_agent_call_incomplete status=%s", status)
+            raise IncompleteCompletion(status, None)
+        text = message.get("content") or ""
+        calls = []
+        for call in message.get("tool_calls") or ():
+            function = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(function, dict):
+                raise GatewayError("invalid_response")
+            try:
+                arguments = json.loads(function.get("arguments") or "{}")
+            except ValueError:
+                # A native call whose arguments are not JSON is one invalid call: the
+                # loop reports it as invalid_tool_args and the model sees the rejection.
+                arguments = None
+            calls.append({"name": function.get("name"), "arguments": arguments})
+        timings = timings_fields(result.get("timings"))
+        LOGGER.info(
+            "product_agent_call_timings prompt_n=%d cache_n=%d prompt_ms=%.0f predicted_n=%d",
+            *timings,
+        )
+        LOGGER.info(
+            "product_agent_call_completed preset=%s calls=%d text=%d",
+            report["preset_selected"],
+            len(calls),
+            len(text),
+        )
+        return text, calls, report
+
     async def action(
         self,
         messages,
