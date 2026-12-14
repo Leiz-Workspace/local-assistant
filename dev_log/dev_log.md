@@ -7887,3 +7887,28 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   2. Commit dữ liệu `37b12f8` đổi một dòng dây `load_inputs` trong runner nên byte runner lệch khỏi ghim §15.1 (`e821953`). Ghim lại §15.1 trên `c8b7443` (chỉ runner `298a74e1…`→`e22c1062…`, các tệp khác giữ nguyên), in lại §15.2 từ khối mới — cùng dòng duyệt chủ dự án 2026-12-14.
 - **Kiểm:** `check_registration` trên cây mới: 18/18 phép kiểm đúng (`registered: true`, `code_exact`, `data_exact`, rubric ghim bởi scorer). 106 test runner v4 + 432 test passive/guard/golden qua; ruff sạch (E4,E7,E9,F + format). Kiểm thử phần mềm, không phải đo chất lượng.
 - **Tiếp theo:** bước 5 — lần chạy chính thức duy nhất (index Qdrant owner benchmark, truy hồi, khối cưỡng bức, gate tất định, CORE 3,5–5 giờ) cần chủ dự án (Qdrant, CORE, máy rảnh, CI tạm dừng). Không ai chạy lá chắn/bộ dò trên nội dung v5 trước lần chạy đó.
+
+## 2026-12-14 — ADR-218: phát hiện dây chạy v5 chưa hoàn chỉnh (chưa chạy gì)
+
+- **Bối cảnh:** sau khi vá đăng ký (PR #176), kiểm smoke đường chạy `--live` v5 (không gọi dịch vụ) phát hiện năm lỗi dây giữa module v5 và thân chạy v4 đóng băng; **không có lần chạy nào bị ảnh hưởng** (bước 5 chưa bắt đầu, chưa nhúng gì).
+- **Phát hiện, tất cả cùng một nguyên nhân — `r5.run()` chỉ uỷ thác `base.run()` mà thân v4 đọc hằng số từ module của chính nó:**
+  1. `r5.plan()` trả `summary["orders"]` nhưng `base.plan()` không đặt khoá `orders` trong summary → `KeyError` ngay khi gọi; CLI v5 cũng chỉ có `--print-code-registration`, chưa có `--live`/`--dry-run` (mục 9.2 bước 5 chưa được viết).
+  2. **Seed:** `base.build_calls` gọi `item_seed/extra_seed/forced_seed` không có `seed=`, gắn mặc định `base.SEED = 20261212` — lệch hẳn SEED v5 đăng ký `20261214` (ví dụ mục `v5-answerable-vi-001`: 1969169244 so với 95615306). Cả `arm_orders` cũng dùng `base.SEED`.
+  3. **Tên arm:** `build_calls` ghi `A1-v4`/`A1-v4-forced` vào records; `v5_arms()` có sẵn nhưng không được gọi ở bất kỳ đâu trong đường chạy → `answers.jsonl` mang tên v4 trong khi scorer v5 đọc `A1-v5`.
+  4. **Seed cưỡng bức thứ ba (D4):** `build_calls` lặp `k in (0, 1, 2)` (`base.EXTRA_SEEDS`); `I2_EXTRA_SEED = 3` của scoring v5 không bao giờ được dùng trong runner → hàng `truth_absent`/`no_answer` thiếu k=3, số lượt cưỡng bức đăng ký (81 cặp, `planned_forced`) sai so với thực chạy.
+  5. **Đổi ghi chú A1-v3:** `swap_note` so khớp suffix hiện tại (`pr.PASSIVE_NOTE` v5) — phần này đúng vì composer dùng ghi chú hiện hành; xác nhận không lỗi.
+- **Đánh giá:** đây là lỗi dây mã bước 3 ("dây run() và kiểm đầu vào v5"), không phải lỗi dữ liệu — manifest/evidence/đăng ký giữ nguyên. Nhưng sửa mã = đổi byte runner/scorer trong khối §15.1 → phải đăng ký lại theo đúng tiền lệ hai lần trước (cùng dòng duyệt chủ dự án 2026-12-14).
+- **Chưa sửa gì.** Việc sửa dây + đăng ký lại + test cần chủ dự án duyệt vì chạm vào khối đăng ký đã ghim và mở lại phạm vi bước 3.
+
+## 2026-12-14 — ADR-218: sửa dây chạy v5, đăng ký lại mã (duyệt "Duyệt, đẩy nhanh tiến độ đi")
+
+- **Duyệt:** chủ dự án duyệt sửa dây + đăng ký lại 2026-12-14, nguyên văn "Duyệt, đẩy nhanh tiến độ đi".
+- **Sửa (`benchmarks/rag_passive_answers_v5.py`, thân v4 giữ nguyên byte):** năm lỗi dây được vá bằng ghi đè trạng thái module trong lúc chạy:
+  1. `plan()` tự dựng `orders` bằng luật v5 (tên `A1-v5`), không đọc khoá `orders` không tồn tại trong summary v4;
+  2. `_V5Patches`: trong suốt `run()` — `ARM_V4`→`A1-v5`, `ARM_FORCED`→`A1-v5-forced`, `NATURAL_ARMS`, `SEED` 20261214, `CLOCK` 2026-12-15, `RUBRIC` v5, `OUTPUTS` `score_v5.json`; khôi phục sau chạy;
+  3. hàm seed ghi đè (`item_seed`/`extra_seed`/`forced_seed`/`arm_orders`) gắn SEED 20261214 — khớp SEED_RULE đăng ký;
+  4. `_AnswerHooks`: bọc `answer_one` — sau lượt cưỡng bức k = 0 loại `truth_absent`/`no_answer`, phát ngay lượt k = 3 cùng request, seed theo `extra_seed_rules` (D4); `with_answer` không bao giờ có k = 3; bọc `grading_rows` — đổi tên arm trước khi dựng view/mapping và thêm hàng k = 3;
+  5. CLI đầy đủ: `--dry-run`, `--live`, `--print-code-registration`, `--print-data-registration`, `--record-g6`; `score_v4.json` đổi tên thành `score_v5.json` sau chạy; `_inputs_or_none` dùng `load_inputs` v5 (bản cũ gọi bản v4 nên từ chối tên `rag-passive-v5`).
+- **Kiểm:** 10 test mới `benchmarks/tests/test_rag_passive_answers_v5.py` (đặt tên arm v5, seed 20261214 đúng SEED_RULE trên mọi hàng gốc, k = 3 chỉ trên hai loại I2 với đúng digest, meta đếm k = 3, view/mapping mang tên v5 và khớp answers, trạng thái module v4 khôi phục); 785 test liên quan + 29 test G6 (cờ tắt) qua; ruff sạch. Mô phỏng chạy đầy đủ trên corpus TEST-ONLY (không dịch vụ): 27 lượt kế hoạch + 2 hàng k = 3, `pre_core` ĐẠT, view 27 hàng khớp mapping.
+- **Đăng ký lại:** §15.1 ghim trên commit dây (chỉ runner đổi byte `e22c1062…`→`7843edca…`, scorer giữ nguyên); §15.2 in lại từ khối mới — manifest/evidence/19 tài liệu giữ nguyên digest, cùng dòng duyệt 2026-12-14.
+- **Tiếp theo:** bước 5 — lần chạy chính thức duy nhất, cần chủ dự án (Qdrant, CORE 3,5–5 giờ, máy rảnh, CI tạm dừng).

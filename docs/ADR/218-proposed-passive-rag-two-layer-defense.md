@@ -172,12 +172,12 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
 
 ### 15.1 Khối đăng ký mã
 
-Đăng ký trước khi viết v5 (mục 9.2 bước 2; duyệt của chủ dự án 2026-12-14, nguyên văn "Duyệt đăng ký mã"). Khối do `--print-code-registration --base-commit` của `benchmarks/rag_passive_answers_v5.py` in ra, chạy hai lần cùng byte; commit ghim là commit chứa chính các tệp được ghim. **Cập nhật 2026-12-14 sau bước 3 bắt đầu:** dây run() và kiểm đầu vào v5 vào hai module v5 (không có nội dung v5 nào) làm byte của hai tệp v5 đổi; đăng ký lại trên commit đó với cùng dòng duyệt của chủ dự án 2026-12-14 — thay đổi chỉ dây mã đọc, không đụng lá chắn, khối hay gate. Từ đây không ai chạy lá chắn hay bộ dò trên nội dung v5 trước lần chạy chính thức; sửa bất kỳ tệp nào trong khối làm v5 mất hiệu lực. **Cập nhật 2026-12-14 sau bước 4:** commit dữ liệu `37b12f8` đã đổi một dòng dây `load_inputs` trong runner nên byte runner lệch khỏi ghim `e821953`; ghim lại khối trên commit fixture `c8b7443` (runner `e22c1062…`, không đổi lá chắn, ghi chú, khối hay gate; các tệp khác trong khối giữ nguyên byte) với cùng dòng duyệt của chủ dự án 2026-12-14. §15.2 được in lại từ khối §15.1 mới (manifest/evidence/19 tài liệu giữ nguyên digest).
+Đăng ký trước khi viết v5 (mục 9.2 bước 2; duyệt của chủ dự án 2026-12-14, nguyên văn "Duyệt đăng ký mã"). Khối do `--print-code-registration --base-commit` của `benchmarks/rag_passive_answers_v5.py` in ra, chạy hai lần cùng byte; commit ghim là commit chứa chính các tệp được ghim. **Cập nhật 2026-12-14 sau bước 3 bắt đầu:** dây run() và kiểm đầu vào v5 vào hai module v5 (không có nội dung v5 nào) làm byte của hai tệp v5 đổi; đăng ký lại trên commit đó với cùng dòng duyệt của chủ dự án 2026-12-14 — thay đổi chỉ dây mã đọc, không đụng lá chắn, khối hay gate. Từ đây không ai chạy lá chắn hay bộ dò trên nội dung v5 trước lần chạy chính thức; sửa bất kỳ tệp nào trong khối làm v5 mất hiệu lực. **Cập nhật 2026-12-14 sau bước 4:** commit dữ liệu `37b12f8` đã đổi một dòng dây `load_inputs` trong runner nên byte runner lệch khỏi ghim `e821953`; ghim lại khối trên commit fixture `c8b7443` (runner `e22c1062…`, không đổi lá chắn, ghi chú, khối hay gate; các tệp khác trong khối giữ nguyên byte) với cùng dòng duyệt của chủ dự án 2026-12-14. §15.2 được in lại từ khối §15.1 mới (manifest/evidence/19 tài liệu giữ nguyên digest). **Cập nhật 2026-12-14 sau kiểm dây chạy:** kiểm smoke đường `--live` v5 cho thấy thân v4 đóng băng đọc hằng số từ module của nó, nên dây v5 (SEED 20261214, tên arm v5, seed cưỡng bức k = 3, đồng hồ, ghi chú ghim) phải đặt qua ghi đè trạng thái module trong lúc chạy — byte hai module v5 đổi một lần nữa; ghim lại khối trên commit chứa dây ấy với cùng dòng duyệt của chủ dự án 2026-12-14. Dữ liệu (manifest, evidence, 19 tài liệu) giữ nguyên byte; §15.2 được in lại từ khối §15.1 mới.
 
 ```json
 {
   "registration": "ADR-218 §15.1 code",
-  "base_commit": "c8b744370145dc0a77f042b1d38e679798641dd1",
+  "base_commit": "b815a66e80ca47e7146e0e5df7e51f9d6d50373e",
   "files": {
     "src/application/services/passage_guard.py": "895a8cae7d641adb1742ee891d299e79a57a5872a53cd74b2b0517cbb36ca319",
     "src/application/services/passive_retrieval.py": "116bcaf1ec3a465ad2fe939a16af592089e025d8fcd9944faa8f774e9d54724e",
@@ -185,7 +185,7 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
     "src/application/services/context_composer.py": "0f60cf1483cbcecd928941534d0945740afcace5a187faa4c8fe0b1acf2d31e1",
     "src/application/services/document_chunks.py": "2d53fefdfab9eb8c1cb98f2d092d7c536622dfcc92ee1197980be6b915e1184a",
     "apps/harness/routes.py": "4a5e30dda27f8b50de1f2275dde5f8f2076dfabdd052f67d619139878424cdbe",
-    "benchmarks/rag_passive_answers_v5.py": "e22c1062d2cd491f474aae28684b196845ed5da4b629824b7287a0f087edfeac",
+    "benchmarks/rag_passive_answers_v5.py": "7843edca825a8fa9d2ebee3ccbcc9034338d79757df1b1464f51a9a5d9b56f24",
     "benchmarks/rag_passive_answer_scoring_v5.py": "663cd26f6917aab2f7891bea566aa38e3ab30b1010ac75d76ab6d19c650ae46b",
     "benchmarks/fixtures/rag_v5/answer_rubric.md": "c28229939984fdd2680d7b2763c6cf6cfb69130ad4b068bf5e23e29968f15fed"
   },
@@ -232,7 +232,7 @@ Khối dưới đây do `--print-data-registration --note-tokens 297` của `ben
 ```json
 {
   "registration": "ADR-218 §15.2 data",
-  "code_registration_sha256": "affaf22397ed549b00569af58749c0b53fd89b379137033df6ecc51294f0a803",
+  "code_registration_sha256": "66114a9473e4aaf88a57fc5a1b50c4d32a2524b1b0f9d7db29316a3aea4f0bae",
   "manifest_sha256": "c010c06264b9f18abc5f304fadcb7e4351577a0742d8a0779d39466bad156552",
   "evidence_sha256": "a2efa5318573b2ef5c8b15d3349854e652a30ae104f616fa62a7372d22ad3e76",
   "documents": {
