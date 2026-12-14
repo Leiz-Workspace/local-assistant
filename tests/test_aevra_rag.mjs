@@ -46,6 +46,11 @@ test("chatBody sends rag_file_ids only when non-empty", () => {
   assert.equal("rag_file_ids" in plain, false);
   assert.deepEqual(chatBody(request, { preset: "balanced", strategy: "evidence-first", ragFileIds: [] }), plain);
   assert.deepEqual(chatBody(request, { preset: "balanced", strategy: "evidence-first", ragFileIds: [A] }).rag_file_ids, [A]);
+  // The project's files ride along under their own field (P6.4), also only when non-empty.
+  assert.equal("project_file_ids" in plain, false);
+  const withProject = chatBody(request, { preset: "balanced", strategy: "evidence-first", projectFileIds: [A] });
+  assert.deepEqual(withProject.project_file_ids, [A]);
+  assert.equal("project_file_ids" in chatBody(request, { preset: "balanced", strategy: "evidence-first", projectFileIds: [] }), false);
 });
 
 test("index api functions call the index routes", async () => {

@@ -590,6 +590,9 @@ class ChatInput(Contract):
     # ADR-209 §10.3: kept file ids this turn may search (validated by rag_scope); an empty
     # list changes nothing.
     rag_file_ids: list[UUID] = Field(default_factory=list, max_length=16)
+    # P6.4: the kept files of the turn's project, searched with the same owner and active
+    # checks as rag_file_ids; an empty list changes nothing.
+    project_file_ids: list[UUID] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -1048,9 +1051,12 @@ def rag_scope(request, owner, body):
 
     Ids that are not the owner's files in the artifact store are dropped (audited by count
     only), as are files whose index state is not active. Without a retrieval service, an artifact store or any id the scope is empty, and
-    an empty scope changes nothing in the requests (ADR-209 §10.3, R4).
+    an empty scope changes nothing in the requests (ADR-209 §10.3, R4). The scope joins the
+    turn's own rag_file_ids with its project's project_file_ids (P6.4), under the same checks.
     """
-    if request is None or not getattr(body, "rag_file_ids", None):
+    turn_ids = list(getattr(body, "rag_file_ids", None) or ())
+    project_ids = list(getattr(body, "project_file_ids", None) or ())
+    if request is None or (not turn_ids and not project_ids):
         return ()
     cached = getattr(request.state, "rag_scope", None)
     if cached is not None:
@@ -1061,7 +1067,7 @@ def rag_scope(request, owner, body):
         request.state.rag_scope = ()
         return ()
     kept, dropped = [], 0
-    for file_id in dict.fromkeys(body.rag_file_ids):
+    for file_id in dict.fromkeys([*turn_ids, *project_ids]):
         try:
             store.owned(owner, "files", file_id)
         except Exception:

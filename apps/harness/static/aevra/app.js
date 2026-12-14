@@ -5,6 +5,7 @@ import { chatBody, contextController, droppedPairs, fallbackText, ragFileIds } f
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
 import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, requestAttachment } from "./limits.js";
+import { MAX_PROJECT_FILES } from "./store.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
@@ -96,6 +97,8 @@ let voiceReadable = false;
 const activeId = () => state.active?.conversation.id || null;
 /** The project instructions of a conversation: its project row's text, or "". */
 const projectInstructionsFor = (conversation) => state.projects.find((project) => project.id === conversation?.projectId)?.instructions || "";
+/** The kept file ids of a conversation's project, for the turn's RAG scope (P6.4). */
+const projectFileIdsFor = (conversation) => state.projects.find((project) => project.id === conversation?.projectId)?.fileIds || [];
 // The system message a turn sends (P6.3): the conversation's own instructions, then the project's —
 // never the old default moved into AEVRA.md, and never the global AEVRA.md (the server adds it).
 const activeComposedSystem = () => composeSystemPrompt({ conversationPrompt: state.active ? state.active.conversation.systemPrompt : state.draftSystemPrompt ?? defaultSystemPrompt(settings), projectInstructions: state.active ? projectInstructionsFor(state.active.conversation) : "" });
@@ -505,6 +508,8 @@ async function showProject(id) {
     ? h("ul", { class: "project-conversations" }, members.map(open))
     : h("p", { class: "muted empty-list", text: "Chưa có hội thoại nào trong dự án này." });
   const bytes = utf8Bytes(project.instructions || "");
+  const files = Array.isArray(project.fileIds) ? project.fileIds : [];
+  const fileNames = files.map((id) => indexFileNames.get(id) || id.slice(0, 8));
   panelHost.replaceChildren(
     h("div", { class: "panel-card" },
       h("header", { class: "panel-head" },
@@ -513,8 +518,52 @@ async function showProject(id) {
           h("button", { type: "button", class: "secondary", on: { click: () => editProjectInstructions(project) } }, "Hướng dẫn dự án"),
           h("button", { type: "button", class: "primary", on: { click: () => newChatInProject(project) } }, "Chat mới trong dự án"))),
       project.instructions?.trim() ? h("p", { class: "muted", text: `Hướng dẫn dự án: ${bytes} byte, ghép vào system message của mọi hội thoại trong dự án.` }) : null,
+      h("div", { class: "project-files" },
+        h("h3", { text: `Tệp của dự án (${files.length}/${MAX_PROJECT_FILES})` }),
+        h("p", { class: "muted", text: "Tệp đã giữ trong chat được gán vào dự án sẽ được tra cứu cùng lượt hỏi của mọi hội thoại trong dự án." }),
+        files.length ? h("ul", { class: "project-file-list" }, files.map((id, position) => h("li", {},
+          h("span", { text: fileNames[position] }),
+          h("button", { type: "button", class: "icon-button small", title: "Bỏ tệp khỏi dự án", "aria-label": `Bỏ ${fileNames[position]} khỏi dự án`, on: { click: () => removeProjectFile(project, id) } }, icon("close"))))) : h("p", { class: "muted empty-list", text: "Chưa có tệp nào được gán vào dự án." }),
+        h("button", { type: "button", class: "secondary", on: { click: () => assignProjectFile(project) }, disabled: files.length >= MAX_PROJECT_FILES }, "Gán tệp đã giữ")),
       rows));
   announce(`Đã mở dự án ${project.name}`);
+}
+
+/** Pick one of the owner's kept files to add to the project's RAG scope (P6.4). */
+async function assignProjectFile(project) {
+  let listing;
+  try {
+    listing = await indexFiles();
+  } catch (error) {
+    toast(describe(error), "error");
+    return;
+  }
+  const kept = (Array.isArray(listing?.files) ? listing.files : []).filter((file) => !(project.fileIds || []).includes(file.file_id));
+  if (!kept.length) {
+    toast("Không còn tệp đã giữ nào để gán; tải tệp lên trong chat trước.", "info");
+    return;
+  }
+  for (const file of kept) indexFileNames.set(file.file_id, file.name);
+  const chosen = await dialogChoice({
+    title: "Gán tệp vào dự án",
+    message: `Chọn tệp đã giữ cho dự án "${project.name}" (tối đa ${MAX_PROJECT_FILES} tệp).`,
+    actions: kept.slice(0, 12).map((file) => ({ label: file.name, value: file.file_id })),
+  });
+  if (chosen === null) return;
+  const fileIds = [...(project.fileIds || []), chosen].slice(0, MAX_PROJECT_FILES);
+  await saveProject({ ...project, fileIds });
+  await refreshConversations();
+  if (activeProjectId() === project.id) await route(true);
+  toast("Đã gán tệp vào dự án.");
+}
+
+/** Remove one file from a project's RAG scope (P6.4). */
+async function removeProjectFile(project, fileId) {
+  const fileIds = (project.fileIds || []).filter((id) => id !== fileId);
+  await saveProject({ ...project, fileIds });
+  await refreshConversations();
+  if (activeProjectId() === project.id) await route(true);
+  toast("Đã bỏ tệp khỏi dự án.");
 }
 
 /** Edit a project's instructions: the text joins the system message of every conversation in it (P6.3). */
@@ -727,8 +776,10 @@ async function generate(active, assistantId) {
       turnId: assistant.id,
       workspace: workspaceGate.forRequest(settings.workspace),
       isUuid,
-      // Earlier indexed attachments and this turn's cut ones may be searched (ADR-209 §10.3).
+      // Earlier indexed attachments and this turn's cut ones may be searched (ADR-209 §10.3),
+      // then the conversation's project files (P6.4); the server validates ownership and state.
       ragFileIds: ragFileIds(pathTo(nodes, user.id), user.attachments || [], (id) => indexStates.get(id) || null),
+      projectFileIds: projectFileIdsFor(conversation),
     });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
@@ -1563,10 +1614,14 @@ function loadIndexStates(rag) {
   indexPoll.loaded = true;
   indexFiles().then((listing) => {
     for (const file of Array.isArray(listing?.files) ? listing.files : []) {
+      indexFileNames.set(file.file_id, file.name);
       if (!indexStates.has(file.file_id)) rememberIndexState(file.file_id, file.state);
     }
   }).catch(() => { indexPoll.loaded = false; });
 }
+
+// Display names of the owner's kept files, for the project page's file list (P6.4).
+const indexFileNames = new Map();
 
 onFileIndexState((fileId, value) => {
   rememberIndexState(fileId, value);

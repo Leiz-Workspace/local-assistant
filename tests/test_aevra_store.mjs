@@ -455,6 +455,25 @@ test("a project carries instructions up to 8 KiB; the export and import keep the
   assert.equal("instructions" in saved, false);
 });
 
+test("a project carries up to 32 normalized file ids; malformed lists are dropped (P6.4)", async () => {
+  const uuid = "123E4567-E89B-12D3-A456-4266141700FF";
+  const id = "123e4567-e89b-12d3-a456-426614170016";
+  await store.saveConversation({ id, title: "proj-files", createdAt: START, updatedAt: START, currNode: null, pinned: false, preset: "auto", systemPrompt: "" });
+  const exported = await store.exportConversations([id]);
+  // Uppercase ids are normalized; the round-trip keeps them.
+  await store.importConversations({ ...exported, projects: [{ id: "pf1", name: "Tệp", createdAt: START, fileIds: [uuid, "123e4567-e89b-12d3-a456-4266141700aa"] }] });
+  const kept = (await store.listProjects()).find((item) => item.id === "pf1");
+  assert.deepEqual(kept.fileIds, [uuid.toLowerCase(), "123e4567-e89b-12d3-a456-4266141700aa"]);
+  // A duplicate collapses; a non-UUID, an over-cap list and a non-array are all invalid on import…
+  await assert.rejects(store.importConversations({ ...exported, projects: [{ id: "pf2", name: "x", createdAt: START, fileIds: ["not-a-uuid"] }] }), /invalid_import/);
+  await assert.rejects(store.importConversations({ ...exported, projects: [{ id: "pf2", name: "x", createdAt: START, fileIds: Array.from({ length: 33 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`) }] }), /invalid_import/);
+  // …and saveProject through the app simply drops them instead of storing broken rows.
+  await store.saveProject({ id: "pf3", name: "y", createdAt: START, fileIds: ["nope"] });
+  assert.equal("fileIds" in (await store.listProjects()).find((item) => item.id === "pf3"), false);
+  await store.saveProject({ id: "pf3", name: "y", createdAt: START, fileIds: [uuid] });
+  assert.deepEqual((await store.listProjects()).find((item) => item.id === "pf3").fileIds, [uuid.toLowerCase()]);
+});
+
 test("validSummary checks version, caps, covered pairs, digest, model and size", () => {
   assert.equal(store.validSummary(SUMMARY), true);
   for (const bad of [null, [], { ...SUMMARY, version: 3.0 + 1 }, { ...SUMMARY, covered_pairs: 0 }, { ...SUMMARY, covered_pairs: 1.5 }, { ...SUMMARY, prompt_sha256: "B".repeat(64) }, { ...SUMMARY, model_id: "" }, { ...SUMMARY, artifacts: Array(17).fill({}) }, { ...SUMMARY, pinned: Array(17).fill({}) }, { ...SUMMARY, items: "x" }]) {
