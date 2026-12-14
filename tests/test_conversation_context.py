@@ -45,6 +45,76 @@ def test_context_requires_current_user(messages):
     assert error.value.code == "invalid_context"
 
 
+def test_o3_agent_turn_rides_with_its_user_message():
+    """An O3 turn (assistant tool calls and role tool results after the newest user
+    message) stays whole and untrimmed; history before it pairs as before (ADR-212 §5.1)."""
+    system = message("system", "Keep this instruction")
+    context = [
+        system,
+        message("user", "old"),
+        message("assistant", "old reply"),
+        message("user", "Find the contract deadline"),
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "0.0", "type": "function"}],
+        },
+        {"role": "tool", "content": "row", "tool_call_id": "0.0"},
+    ]
+    assert select_whole_turns(context, 4) == context
+    # The window caps history pairs only; the agent turn itself is never trimmed.
+    assert select_whole_turns(context, 2) == [system, *context[3:]]
+
+
+def test_o3_agent_turn_rejects_rows_it_cannot_own():
+    """A row that is neither the newest user message nor an agent-turn row is rejected."""
+    with pytest.raises(InferenceFailure) as error:
+        select_whole_turns(
+            [
+                message("user", "task"),
+                {"role": "tool", "content": "x", "tool_call_id": "1.0"},
+                message("user", "again"),
+                message("system", "late system"),
+            ],
+            24,
+        )
+    assert error.value.code == "invalid_context"
+    with pytest.raises(InferenceFailure) as error:
+        select_whole_turns(
+            [
+                message("user", "task"),
+                message("assistant", "spoke"),
+                message("system", "late system"),
+            ],
+            24,
+        )
+    assert error.value.code == "invalid_context"
+
+
+@pytest.mark.asyncio
+async def test_budget_never_trims_the_agent_turn():
+    """The role `tool` rows of the current turn are not trim candidates; only history pairs go."""
+    system = message("system", "system")
+    context = [
+        system,
+        message("user", "old"),
+        message("assistant", "reply"),
+        message("user", "task"),
+        {"role": "tool", "content": "row", "tool_call_id": "0.0"},
+    ]
+    calls = []
+
+    async def count_tokens(candidate):
+        """Overflow until the old pair is gone, then fit."""
+        calls.append(len(candidate))
+        return 32768 if len(candidate) > 3 else 32000
+
+    assert await fit_token_budget(
+        context, preset="fast", max_tokens=512, count_tokens=count_tokens
+    ) == [system, *context[3:]]
+    assert calls == [5, 3]
+
+
 @pytest.mark.asyncio
 async def test_budget_drops_whole_pairs_and_keeps_system():
     """Use the supplied tokenizer count rather than text length to decide trimming."""

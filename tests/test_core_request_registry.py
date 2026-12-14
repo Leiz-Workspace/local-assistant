@@ -139,8 +139,9 @@ BUILDERS = {
         {"/apply-template": 1, "/tokenize": 1, "/v1/chat/completions": 2},
         3,
     ),
-    # complete (harness_structured), plan (harness_structured, ADR-202 D9) and stream (harness_stream).
-    "apps/harness/inference.py": ({"/v1/chat/completions": 3}, 3),
+    # complete (harness_structured), plan (harness_structured, ADR-202 D9) and stream (harness_stream),
+    # plus agent_call (harness_agent, ADR-212) — four builders, four seals.
+    "apps/harness/inference.py": ({"/v1/chat/completions": 4}, 4),
     "apps/harness/summarizer.py": ({"/v1/chat/completions": 1}, 1),
     # Summary v3 compaction (ADR-208), sealed at the existing "summarizer" site.
     "apps/harness/compact.py": ({"/v1/chat/completions": 1}, 1),

@@ -132,11 +132,15 @@ PART_KEYS = {
     "text": frozenset({"type", "text"}),
     "image_url": frozenset({"type", "image_url"}),
 }
-# A tool call id the host issued: a short bounded string with a safe charset, never model text.
-TOOL_CALL_ID = re.compile(r"^call_[0-9a-z]{1,63}$")
+# A tool call id the host issued: a short bounded string with a safe charset, never model
+# text. The O3 loop issues both shapes: "call_<n>" for the call a step makes and
+# "<step>.<position>" for the resent record of one.
+TOOL_CALL_ID = re.compile(r"^(call_[0-9a-z]{1,63}|[0-9]{1,4}\.[0-9]{1,3})$")
 # The fixed choice the O3 request sends; the seal refuses anything else so no request can
 # switch the model's selection mode through this field.
 AGENT_TOOL_CHOICE = "auto"
+# At most this many native calls ride in one resent assistant turn (ADR-212 §5.1).
+MAX_CALLS_RESENT = 3
 REASONS = frozenset(
     {
         "unknown_site",
@@ -288,16 +292,29 @@ def _seal_messages(messages, kinds, agent_site=False):
         if type(message) is not dict:
             raise CoreRequestRejected("messages_shape")
         roles = AGENT_ROLES if agent_site else ROLES
-        if set(message) != {"role", "content"}:
-            # A tool message carries its call id; both key sets are closed per role below.
-            if not (agent_site and set(message) == {"role", "content", "tool_call_id"}):
+        keys = set(message)
+        if keys == {"role", "content"}:
+            identifier = None
+        elif (
+            agent_site
+            and message.get("role") == "assistant"
+            and keys == {"role", "content", "tool_calls"}
+        ):
+            # The resent native call turn: the host built it from its own validated
+            # records; the shape is closed and the call ids are host-issued.
+            if _validate_resent_calls(message["tool_calls"]):
+                identifier = None
+            else:
                 raise CoreRequestRejected("message_key")
+        elif keys == {"role", "content", "tool_call_id"}:
+            identifier = message.get("tool_call_id")
+        else:
+            raise CoreRequestRejected("message_key")
         if type(message["role"]) is not str or message["role"] not in roles:
             raise CoreRequestRejected("message_value")
         if message["role"] == "tool":
             # The id names the host-issued call this result answers; a model-invented or
             # reused id cannot frame host text, so the shape alone is bounded here.
-            identifier = message.get("tool_call_id")
             if type(identifier) is not str or not TOOL_CALL_ID.match(identifier):
                 raise CoreRequestRejected("tool_message")
             if type(message["content"]) is not str:
@@ -331,6 +348,35 @@ def _count_exempt(value, kinds, depth=0):
         raise CoreRequestRejected("exempt_value")
 
 
+def _validate_resent_calls(tool_calls):
+    """The assistant turn's resent native calls: a closed shape with host-issued ids.
+
+    Each call is {id, type: "function", function: {name, arguments}}; the id must match
+    the host pattern and the arguments must be a JSON string of bounded size. True when
+    every call fits; the caller turns a False into the closed message_key rejection.
+    """
+    if type(tool_calls) is not list or len(tool_calls) > MAX_CALLS_RESENT:
+        return False
+    for call in tool_calls:
+        if type(call) is not dict or set(call) != {"id", "type", "function"}:
+            return False
+        if call["type"] != "function":
+            return False
+        if type(call["id"]) is not str or not TOOL_CALL_ID.match(call["id"]):
+            return False
+        function = call["function"]
+        if type(function) is not dict or set(function) != {"name", "arguments"}:
+            return False
+        if type(function["name"]) is not str or not re.match(
+            r"^[a-z][a-z0-9_.]{0,63}$", function["name"]
+        ):
+            return False
+        arguments = function["arguments"]
+        if type(arguments) is not str or len(arguments.encode("utf-8")) > 16384:
+            return False
+    return True
+
+
 def _validate_tools(tools):
     """Refuse a tools array the pinned template handler and grammar cannot bound (ADR-212 §3.1).
 
@@ -339,7 +385,7 @@ def _validate_tools(tools):
     one function each, a bounded name, a bounded description and a JSON-schema parameters
     object of bounded size. Counting happens afterwards in _count_exempt.
     """
-    if type(tools) is not list or not tools or len(tools) > 16:
+    if type(tools) is not list or len(tools) > 16:
         raise CoreRequestRejected("tools_shape")
     for tool in tools:
         if type(tool) is not dict or set(tool) != {"type", "function"}:
