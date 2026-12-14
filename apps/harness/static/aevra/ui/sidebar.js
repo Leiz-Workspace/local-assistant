@@ -1,10 +1,13 @@
-/** Collapsible sidebar: conversations, search, workspace tools, settings and session. */
+/** Collapsible sidebar: projects, conversations, search, workspace tools, settings and session. */
 import { titleMatches } from "../history.js";
 import { settings } from "../settings.js";
 import { MOD_KEY, h, icon, menu } from "./dom.js";
 
 const KEY = "aevra-sidebar";
 const TOOLS = [["context", "Context", "context"], ["memory", "Memory", "memory"], ["files", "Tệp và RAG", "file"], ["skills", "Skills", "skills"], ["runs", "Runs / Jobs", "runs"], ["connectors", "Plugins / Connectors", "plug"], ["approvals", "Phê duyệt", "check"]];
+
+/** The sidebar marks the project whose page route is open. */
+const projectHash = (id) => `#/project/${id}`;
 
 export function isMobile() {
   return window.matchMedia("(max-width: 767px)").matches;
@@ -16,7 +19,7 @@ export function createSidebar(handlers) {
   let query = "";
   let pendingFocusId = null;
   let searching = false;
-  let model = { conversations: [], activeId: null, panel: null, streamingIds: new Set() };
+  let model = { conversations: [], projects: [], activeId: null, panel: null, streamingIds: new Set() };
   let mobile = isMobile();
 
   const toggleButton = h("button", { type: "button", class: "icon-button", on: { click: () => toggle() } }, icon("sidebar"));
@@ -36,9 +39,12 @@ export function createSidebar(handlers) {
     searchButton.focus();
   } } });
   const listHost = h("div", { class: "conversation-list" });
+  // The Projects section sits above the conversation list; hidden entirely when there are no projects yet.
+  const projectsHost = h("div", { class: "project-list" });
   // On mobile the overlay closes first, so a dialog opened by the button returns focus to a reachable control.
   const navButton = (name, label, glyph, onClick, extra = {}, closesOverlay = true) => h("button", { type: "button", class: "nav", title: label, "aria-label": label, on: { click: () => { if (closesOverlay && isMobile()) toggle(false); onClick(); } }, ...extra }, icon(glyph), h("span", { class: "label", text: label }));
   const newChat = navButton("new", "Chat mới", "plus", () => handlers.onNewChat(), { title: `Chat mới (${MOD_KEY}+Shift+O)` });
+  const newProject = navButton("new-project", "Dự án mới", "folder", () => handlers.onProjectNew?.(), { title: "Dự án mới" });
   const searchButton = navButton("search", "Tìm kiếm", "search", () => openSearch(), { title: `Tìm kiếm (${MOD_KEY}+K)` }, false);
   const tools = TOOLS.map(([name, label, glyph]) => navButton(name, label, glyph, () => handlers.onPanel(name), { dataset: { panel: name } }));
   const status = h("span", { class: "status-line label" });
@@ -46,8 +52,9 @@ export function createSidebar(handlers) {
   const logoutButton = navButton("logout", "Đăng xuất", "logout", () => handlers.onLogout());
   const node = h("aside", { class: "sidebar", id: "sidebar", "aria-label": "Thanh bên" },
     h("div", { class: "sidebar-head" }, logo, toggleButton),
-    h("nav", { class: "nav-list", "aria-label": "Hội thoại" }, newChat, searchButton),
+    h("nav", { class: "nav-list", "aria-label": "Hội thoại" }, newChat, newProject, searchButton),
     search,
+    projectsHost,
     listHost,
     h("nav", { class: "nav-list tools", "aria-label": "Công cụ workspace" }, h("p", { class: "nav-heading label", text: "Workspace" }), tools),
     h("div", { class: "sidebar-foot" }, settingsButton, logoutButton, status));
@@ -112,6 +119,7 @@ export function createSidebar(handlers) {
       menu(more, [
         { label: conversation.pinned ? "Bỏ ghim" : "Ghim", icon: "pin", onSelect: () => { pendingFocusId = conversation.id; handlers.onPin(conversation); } },
         { label: "Đổi tên", icon: "edit", onSelect: () => { pendingFocusId = conversation.id; handlers.onRename(conversation); } },
+        { label: "Chuyển vào dự án…", icon: "folder", disabled: !(model.projects || []).length, hint: (model.projects || []).length ? null : "Chưa có dự án nào", onSelect: () => handlers.onMoveToProject?.(conversation) },
         { label: "Xuất JSON", icon: "download", onSelect: () => handlers.onExport(conversation) },
         { separator: true },
         { label: "Xóa", icon: "trash", danger: true, onSelect: () => handlers.onDelete(conversation) },
@@ -125,7 +133,39 @@ export function createSidebar(handlers) {
       more);
   }
 
+  function projectRow(project) {
+    const active = (globalThis.location?.hash ?? "") === projectHash(project.id);
+    const more = h("button", { type: "button", class: "icon-button small row-more", title: "Thao tác", "aria-label": `Thao tác với dự án ${project.name}`, "aria-haspopup": "menu", on: { click: (event) => {
+      event.stopPropagation();
+      menu(more, [
+        { label: "Đổi tên", icon: "edit", onSelect: () => handlers.onProjectRename?.(project) },
+        { separator: true },
+        { label: "Xóa dự án", icon: "trash", danger: true, onSelect: () => handlers.onProjectDelete?.(project) },
+      ], { placement: "bottom" });
+    } } }, icon("more"));
+    return h("li", { class: `project${active ? " active" : ""}`, dataset: { projectId: project.id } },
+      h("button", { type: "button", class: "conversation-open", "aria-current": active ? "page" : null, title: project.name, on: { click: () => { handlers.onProjectOpen?.(project.id); if (isMobile()) toggle(false); } } },
+        icon("folder"),
+        h("span", { class: "conversation-title", text: project.name })),
+      more);
+  }
+
+  function renderProjects() {
+    // A project of another profile is still shown; its page opens read-only like a locked chat.
+    const groups = [];
+    if (model.projects.length || !model.conversations.length) groups.push(h("p", { class: "nav-heading", text: "Dự án" }));
+    if (model.projects.length) groups.push(h("ul", {}, model.projects.map(projectRow)));
+    if (searching && query) {
+      // While searching, only projects whose name matches stay visible.
+      const matched = model.projects.filter((project) => titleMatches(project.name, query));
+      if (model.projects.length && !matched.length) groups.length = 0;
+      else if (matched.length && matched.length < model.projects.length) groups.splice(1, groups.length - 1, h("ul", {}, matched.map(projectRow)));
+    }
+    projectsHost.replaceChildren(...groups);
+  }
+
   function renderList() {
+    renderProjects();
     const items = model.conversations.filter((conversation) => titleMatches(conversation.title, query));
     const pinned = items.filter((conversation) => conversation.pinned);
     const recent = items.filter((conversation) => !conversation.pinned);

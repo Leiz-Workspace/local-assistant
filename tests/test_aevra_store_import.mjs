@@ -5,7 +5,7 @@ import test from "node:test";
  * A small IndexedDB stand-in with transaction semantics: writes are buffered and applied only when the
  * transaction completes, and a failed write aborts the whole transaction.
  */
-const committed = { conversations: new Map(), messages: new Map(), compact: new Map() };
+const committed = { conversations: new Map(), messages: new Map(), compact: new Map(), projects: new Map() };
 const created = new Set();
 const transactions = [];
 const failure = { afterPuts: Infinity, puts: 0 };
@@ -195,11 +195,12 @@ async function withCompact(id) {
   return data;
 }
 
-test("the database opens at version 2 and the upgrade creates the compact store", async () => {
+test("the database opens at version 3 and the upgrade creates the compact and projects stores", async () => {
   await store.listConversations();
   assert.equal(opened[0].name, "aevra");
-  assert.equal(opened[0].version, 2);
+  assert.equal(opened[0].version, 3);
   assert.ok(created.has("compact"));
+  assert.ok(created.has("projects"));
 });
 
 test("compact records are imported in the same transaction as their conversation", async () => {
@@ -327,4 +328,77 @@ test("an older version error falls back to memory storage", async () => {
     globalThis.indexedDB.open = realOpen;
   }
   assert.equal(third.storage.persistent, false);
+});
+
+// --- P6.1 projects ---------------------------------------------------------------------------------
+
+function project(id, name) {
+  return { id, name, createdAt: START + 5 };
+}
+
+function fileV2(...ids) {
+  const data = file(...ids);
+  data.version = 2;
+  data.projects = [];
+  return data;
+}
+
+test("the projects store participates in imports and lists its rows", async () => {
+  const fourth = await import("../apps/harness/static/aevra/store.js?projects-version");
+  assert.deepEqual(await fourth.listProjects(), []);
+});
+
+test("imported projects and conversations land in one transaction over all stores", async () => {
+  const before = snapshot();
+  const data = fileV2("pv");
+  data.projects = [project("pj1", "Công việc")];
+  data.conversations[0].projectId = "pj1";
+  assert.equal(await store.importConversations(data), 1);
+  const tx = transactions.filter((item) => item.mode === "readwrite").at(-1);
+  assert.equal(snapshot().writes - before.writes, 1);
+  assert.deepEqual([...tx.stores].sort(), ["conversations", "messages", "projects"]);
+  assert.deepEqual(await store.listProjects(), [project("pj1", "Công việc")]);
+  // The imported copy has a fresh id; the newest conversation carries the project reference.
+  const imported = (await store.listConversations())[0];
+  const loaded = await store.loadConversation(imported.id);
+  assert.equal(loaded.conversation.projectId, "pj1");
+});
+
+test("a storage failure while writing a project leaves nothing behind", async () => {
+  const before = { ...snapshot(), projects: (await store.listProjects()).length };
+  const data = fileV2("pf");
+  data.projects = [project("pj2", "Riêng")];
+  // Two message puts, then the project put fails.
+  failure.afterPuts = failure.puts + 2;
+  try {
+    await assert.rejects(store.importConversations(data), /import_storage_failed/);
+  } finally {
+    failure.afterPuts = Infinity;
+  }
+  assert.equal((await store.listProjects()).length, before.projects);
+  assert.equal(committed.conversations.size, before.conversations);
+  assert.equal(committed.messages.size, before.messages);
+});
+
+test("a v1 file imports with no projects, and a dangling projectId is dropped", async () => {
+  const before = (await store.listProjects()).length;
+  const v1 = file("v1-file");
+  v1.conversations[0].projectId = "missing-project";
+  assert.equal(await store.importConversations(v1), 1);
+  assert.equal((await store.listProjects()).length, before);
+  // The imported copy got fresh ids, so it is the newest conversation with this title.
+  const list = await store.listConversations();
+  const imported = list.find((item) => item.title === "t-v1-file" || item.title === v1.conversations[0].title);
+  const loaded = await store.loadConversation((imported ?? list[0]).id);
+  assert.equal("projectId" in loaded.conversation, false);
+});
+
+test("malformed project lists are rejected before any write", async () => {
+  const before = snapshot();
+  for (const projects of ["x", [null], [{ id: "p", name: "", createdAt: START }], [{ id: "p", name: "n", createdAt: 1 }], Array(1001).fill(project("p", "n"))]) {
+    const data = fileV2("bad-projects");
+    data.projects = projects;
+    await assert.rejects(store.importConversations(data), /invalid_import/);
+  }
+  assert.equal(snapshot().writes, before.writes);
 });
