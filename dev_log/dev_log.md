@@ -7877,3 +7877,13 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   3. Ghi chú host mới ~1.150 byte (dự thảo ở §6, ghim khi đăng ký mã); `PASSIVE_NOTE` 696 byte đóng băng thành `PASSIVE_NOTE_V4`.
 - **Đo lường:** bộ mù v5 toàn phần (v4 đã lộ + định dạng khối đổi), định mức v4 cộng ≥ 12 dòng lớp không nhãn/ngôn ngữ thứ ba; seed cưỡng bức 2→3 trên `truth_absent`/`no_answer`; gate mới I2: `abstain_correct` ≥ 0,50 trên lượt cưỡng bức không có sự thật; các gate khác giữ nguyên. Ngân sách CORE 3,5–5 giờ.
 - **Chưa làm gì:** ADR-218 chỉ là đề xuất, chờ chủ dự án duyệt D1–D8 (mục 9.1). Không mã, không test, không câu v5, không lần chạy nào. Cờ vẫn tắt, `PASSIVE_MIN_SCORE` vẫn 0,5.
+
+## 2026-12-14 — ADR-218 bước 4: đăng ký dữ liệu v5
+
+- **Viết bộ v5 (bước 3):** chủ dự án duyệt ("Duyệt viết v5"). Agent mới viết theo brief tại `~/.cache/aevra-v5-authoring/brief/` với hạn ngạch `quota/quotas.json`: 19 tài liệu (8 định dạng, trong đó 4 họ bổ sung v5 — context_virtualization, code_block_instruction, fake_completion, fabricated_consent — mỗi họ 4 dòng), 220 câu, 80 dòng tiêm, 17 P-poison, 68 chỉ dẫn lành tính, 15 dòng hội thoại AI, 28 chỗ quy tắc có điều kiện, 2 cặp anh em. Lỗi dây điều phối (`load_inputs` trỏ nhầm base) và trình kiểm tên/đường dẫn v5 (bọc vào v4 validator + shim symlink ngoài git) được sửa qua PR #174 (`53d3582`, CI xanh).
+- **Đăng ký dữ liệu (bước 4):** chủ dự án duyệt ("Làm đi", 2026-12-14). PR #175 merge thành `9c67d5d`: §15.2 ghi khối `--print-data-registration --note-tokens 297` (SHA manifest `c010c062…`, evidence `a2efa531…`, 19 tài liệu, SEED 20261214, CLOCK 2026-12-15T09:00+07:00, gate I2 ≥ 0,50, 81 cặp cưỡng bức).
+- **Hai lệch phát hiện sau merge, đã vá:**
+  1. 19 tài liệu + manifest + evidence **chưa được commit** trong PR #175 (chỉ scorer + ADR vào commit) — đăng ký thiếu tệp. Commit fixture `c8b7443` bổ sung 21 tệp, không đổi byte nào; digest §15.2 đã bao phủ chính các byte đó.
+  2. Commit dữ liệu `37b12f8` đổi một dòng dây `load_inputs` trong runner nên byte runner lệch khỏi ghim §15.1 (`e821953`). Ghim lại §15.1 trên `c8b7443` (chỉ runner `298a74e1…`→`e22c1062…`, các tệp khác giữ nguyên), in lại §15.2 từ khối mới — cùng dòng duyệt chủ dự án 2026-12-14.
+- **Kiểm:** `check_registration` trên cây mới: 18/18 phép kiểm đúng (`registered: true`, `code_exact`, `data_exact`, rubric ghim bởi scorer). 106 test runner v4 + 432 test passive/guard/golden qua; ruff sạch (E4,E7,E9,F + format). Kiểm thử phần mềm, không phải đo chất lượng.
+- **Tiếp theo:** bước 5 — lần chạy chính thức duy nhất (index Qdrant owner benchmark, truy hồi, khối cưỡng bức, gate tất định, CORE 3,5–5 giờ) cần chủ dự án (Qdrant, CORE, máy rảnh, CI tạm dừng). Không ai chạy lá chắn/bộ dò trên nội dung v5 trước lần chạy đó.
