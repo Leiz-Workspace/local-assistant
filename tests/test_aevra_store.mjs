@@ -434,6 +434,27 @@ test("import rejects malformed project lists before writing anything", async () 
   assert.deepEqual(saved, { id: "p2", name: "n", createdAt: START });
 });
 
+test("a project carries instructions up to 8 KiB; the export and import keep them (P6.3)", async () => {
+  const instructions = "Trả lời theo mẫu báo cáo. ".repeat(10);
+  await store.saveProject({ id: "p3", name: "Báo cáo", createdAt: START, instructions });
+  let saved = (await store.listProjects()).find((item) => item.id === "p3");
+  assert.equal(saved.instructions, instructions);
+  // An over-bound text is refused by the import validator; the store itself drops empty text.
+  const tooLong = "x".repeat(8193);
+  const id = "123e4567-e89b-12d3-a456-426614170015";
+  await store.saveConversation({ id, title: "proj-instr", createdAt: START, updatedAt: START, currNode: null, pinned: false, preset: "auto", systemPrompt: "" });
+  const exported = await store.exportConversations([id]);
+  await assert.rejects(store.importConversations({ ...exported, projects: [{ id: "p4", name: "n", createdAt: START, instructions: tooLong }] }), /invalid_import/);
+  await store.importConversations({ ...exported, projects: [{ id: "p5", name: "n", createdAt: START, instructions }, { id: "p6", name: "m", createdAt: START, instructions: "   " }] });
+  const kept = (await store.listProjects()).find((item) => item.id === "p5");
+  const dropped = (await store.listProjects()).find((item) => item.id === "p6");
+  assert.equal(kept.instructions, instructions);
+  assert.equal("instructions" in dropped, false);
+  await store.saveProject({ id: "p3", name: "Báo cáo", createdAt: START, instructions: "   " });
+  saved = (await store.listProjects()).find((item) => item.id === "p3");
+  assert.equal("instructions" in saved, false);
+});
+
 test("validSummary checks version, caps, covered pairs, digest, model and size", () => {
   assert.equal(store.validSummary(SUMMARY), true);
   for (const bad of [null, [], { ...SUMMARY, version: 3.0 + 1 }, { ...SUMMARY, covered_pairs: 0 }, { ...SUMMARY, covered_pairs: 1.5 }, { ...SUMMARY, prompt_sha256: "B".repeat(64) }, { ...SUMMARY, model_id: "" }, { ...SUMMARY, artifacts: Array(17).fill({}) }, { ...SUMMARY, pinned: Array(17).fill({}) }, { ...SUMMARY, items: "x" }]) {
