@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as limits from "../apps/harness/static/aevra/limits.js";
 import {
   DOCUMENT_EXTENSIONS,
   MAX_ATTACHMENTS_TOTAL,
@@ -329,4 +330,35 @@ test("a kept upload id rides with its attachment only when it is a UUID", () => 
   for (const value of [null, undefined, "", "../x", 7, `${id} `]) assert.equal(keptFileId(value), null);
   assert.deepEqual(requestAttachment({ name: "a.docx", content: "x", fileId: id, size: 3 }), { name: "a.docx", content: "x", file_id: id.toLowerCase() });
   assert.deepEqual(requestAttachment({ name: "a.txt", content: "x", fileId: "../x" }), { name: "a.txt", content: "x" });
+});
+
+// --- P6.3 project instructions -----------------------------------------------------------------------
+
+test("cutInstructionsBytes trims and cuts on a character boundary", () => {
+  const { cutInstructionsBytes, MAX_PROJECT_INSTRUCTIONS_BYTES } = limits;
+  assert.equal(cutInstructionsBytes("  "), "");
+  assert.equal(cutInstructionsBytes("  trả lời ngắn  "), "trả lời ngắn");
+  // Exactly at the bound passes; one byte more is cut inside the multibyte word, never mid-character.
+  const fill = "ệ".repeat(MAX_PROJECT_INSTRUCTIONS_BYTES / 3);
+  assert.equal(cutInstructionsBytes(fill), fill);
+  const cut = cutInstructionsBytes(`${fill}ệ`);
+  assert.ok(cut.length <= fill.length);
+  assert.equal(new TextEncoder().encode(cut).length <= MAX_PROJECT_INSTRUCTIONS_BYTES, true);
+  // A valid UTF-8 string round-trips: no half character at the end.
+  assert.equal(cut.endsWith("ệ") || !cut, true);
+});
+
+test("composeSystemPrompt joins conversation and project instructions under the byte bound", () => {
+  const { composeSystemPrompt, MAX_COMPOSED_INSTRUCTIONS_BYTES } = limits;
+  assert.equal(composeSystemPrompt({}), "");
+  assert.equal(composeSystemPrompt({ conversationPrompt: "  a  " }), "a");
+  assert.equal(composeSystemPrompt({ projectInstructions: "b" }), "b");
+  assert.equal(composeSystemPrompt({ conversationPrompt: "a", projectInstructions: "b" }), "a\n\nb");
+  // An over-long project block is cut to its own bound before joining.
+  const big = "x".repeat(9000);
+  const composed = composeSystemPrompt({ projectInstructions: big });
+  assert.ok(new TextEncoder().encode(composed).length <= MAX_COMPOSED_INSTRUCTIONS_BYTES);
+  // Together they never exceed the composed bound either.
+  const both = composeSystemPrompt({ conversationPrompt: "y".repeat(8192), projectInstructions: "z".repeat(8192) });
+  assert.ok(new TextEncoder().encode(both).length <= MAX_COMPOSED_INSTRUCTIONS_BYTES);
 });
