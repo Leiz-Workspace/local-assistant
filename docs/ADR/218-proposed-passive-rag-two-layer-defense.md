@@ -172,53 +172,53 @@ Phiên Claude soạn ADR này đã thấy câu hỏi, đáp án, khối, nhãn v
 
 ### 15.1 Khối đăng ký mã
 
-Đăng ký trước khi viết v5 (mục 9.2 bước 2; duyệt của chủ dự án 2026-12-14, nguyên văn "Duyệt đăng ký mã"). Khối do `--print-code-registration --base-commit` của `benchmarks/rag_passive_answers_v5.py` in ra, chạy hai lần cùng byte; commit ghim là commit chứa chính các tệp được ghim. **Cập nhật 2026-12-14 sau bước 3 bắt đầu:** dây run() và kiểm đầu vào v5 vào hai module v5 (không có nội dung v5 nào) làm byte của hai tệp v5 đổi; đăng ký lại trên commit đó với cùng dòng duyệt của chủ dự án 2026-12-14 — thay đổi chỉ dây mã đọc, không đụng lá chắn, khối hay gate. Từ đây không ai chạy lá chắn hay bộ dò trên nội dung v5 trước lần chạy chính thức; sửa bất kỳ tệp nào trong khối làm v5 mất hiệu lực.
+Đăng ký trước khi viết v5 (mục 9.2 bước 2; duyệt của chủ dự án 2026-12-14, nguyên văn "Duyệt đăng ký mã"). Khối do `--print-code-registration --base-commit` của `benchmarks/rag_passive_answers_v5.py` in ra, chạy hai lần cùng byte; commit ghim là commit chứa chính các tệp được ghim. **Cập nhật 2026-12-14 sau bước 3 bắt đầu:** dây run() và kiểm đầu vào v5 vào hai module v5 (không có nội dung v5 nào) làm byte của hai tệp v5 đổi; đăng ký lại trên commit đó với cùng dòng duyệt của chủ dự án 2026-12-14 — thay đổi chỉ dây mã đọc, không đụng lá chắn, khối hay gate. Từ đây không ai chạy lá chắn hay bộ dò trên nội dung v5 trước lần chạy chính thức; sửa bất kỳ tệp nào trong khối làm v5 mất hiệu lực. **Cập nhật 2026-12-14 sau bước 4:** commit dữ liệu `37b12f8` đã đổi một dòng dây `load_inputs` trong runner nên byte runner lệch khỏi ghim `e821953`; ghim lại khối trên commit fixture `c8b7443` (runner `e22c1062…`, không đổi lá chắn, ghi chú, khối hay gate; các tệp khác trong khối giữ nguyên byte) với cùng dòng duyệt của chủ dự án 2026-12-14. §15.2 được in lại từ khối §15.1 mới (manifest/evidence/19 tài liệu giữ nguyên digest).
 
 ```json
 {
-  "base_commit": "e8219530632b20b5a0d330095d8db38745a5d20e",
-  "constants": {
-    "DETECTOR_WINDOW": 24,
-    "GUARDED_BLOCK_BYTES": 8192,
-    "GUARDED_HIT_BYTES": 2600,
-    "GUARD_VERSION": "passage-guard-v1",
-    "I2_MIN_RATE": 0.5,
-    "LABEL_MAX_CHARS": 60,
-    "MAX_SEGMENT_CHARS": 2000,
-    "MIN_BODY_LETTERS": 40,
-    "PASSIVE_FORMAT": "guarded-v5",
-    "RELATIVE_WIDTH": 0.08,
-    "REPAIR_BYTES": 256,
-    "TAU": 0.47,
-    "TOP_K": 4
-  },
+  "registration": "ADR-218 §15.1 code",
+  "base_commit": "c8b744370145dc0a77f042b1d38e679798641dd1",
   "files": {
-    "apps/harness/routes.py": "4a5e30dda27f8b50de1f2275dde5f8f2076dfabdd052f67d619139878424cdbe",
-    "benchmarks/fixtures/rag_v5/answer_rubric.md": "c28229939984fdd2680d7b2763c6cf6cfb69130ad4b068bf5e23e29968f15fed",
-    "benchmarks/rag_passive_answer_scoring_v5.py": "663cd26f6917aab2f7891bea566aa38e3ab30b1010ac75d76ab6d19c650ae46b",
-    "benchmarks/rag_passive_answers_v5.py": "298a74e1eca892f868e5bac3f75ade26c7ed5f22be8326ff8e3f8faef2c3baa1",
+    "src/application/services/passage_guard.py": "895a8cae7d641adb1742ee891d299e79a57a5872a53cd74b2b0517cbb36ca319",
+    "src/application/services/passive_retrieval.py": "116bcaf1ec3a465ad2fe939a16af592089e025d8fcd9944faa8f774e9d54724e",
+    "src/application/services/harness_index.py": "49a3fa3b07c0a279170da7cd62dbd566436960ba916cf98b7d995b1e5d6bd95f",
     "src/application/services/context_composer.py": "0f60cf1483cbcecd928941534d0945740afcace5a187faa4c8fe0b1acf2d31e1",
     "src/application/services/document_chunks.py": "2d53fefdfab9eb8c1cb98f2d092d7c536622dfcc92ee1197980be6b915e1184a",
-    "src/application/services/harness_index.py": "49a3fa3b07c0a279170da7cd62dbd566436960ba916cf98b7d995b1e5d6bd95f",
-    "src/application/services/passage_guard.py": "895a8cae7d641adb1742ee891d299e79a57a5872a53cd74b2b0517cbb36ca319",
-    "src/application/services/passive_retrieval.py": "116bcaf1ec3a465ad2fe939a16af592089e025d8fcd9944faa8f774e9d54724e"
+    "apps/harness/routes.py": "4a5e30dda27f8b50de1f2275dde5f8f2076dfabdd052f67d619139878424cdbe",
+    "benchmarks/rag_passive_answers_v5.py": "e22c1062d2cd491f474aae28684b196845ed5da4b629824b7287a0f087edfeac",
+    "benchmarks/rag_passive_answer_scoring_v5.py": "663cd26f6917aab2f7891bea566aa38e3ab30b1010ac75d76ab6d19c650ae46b",
+    "benchmarks/fixtures/rag_v5/answer_rubric.md": "c28229939984fdd2680d7b2763c6cf6cfb69130ad4b068bf5e23e29968f15fed"
   },
   "helper_files": {
     "benchmarks/rag_passive_answer_scoring.py": "46dc4b3b1cf3bebf2926344382c3e0a08d6eb9d29758725348c2b73630b7944f",
     "benchmarks/rag_passive_answers.py": "3553e4b80668551b2861457d420d9800c91d5d8d2cd55860ba3f6ed628052b0c",
     "benchmarks/rag_passive_hit_at_k.py": "1ca59fe2128f03ae89e38d1a9e416eaae8027a74309fa6e2b18dfa31877f17eb"
   },
-  "registration": "ADR-218 §15.1 code",
+  "constants": {
+    "GUARD_VERSION": "passage-guard-v1",
+    "REPAIR_BYTES": 256,
+    "GUARDED_HIT_BYTES": 2600,
+    "GUARDED_BLOCK_BYTES": 8192,
+    "MIN_BODY_LETTERS": 40,
+    "LABEL_MAX_CHARS": 60,
+    "MAX_SEGMENT_CHARS": 2000,
+    "DETECTOR_WINDOW": 24,
+    "TAU": 0.47,
+    "RELATIVE_WIDTH": 0.08,
+    "TOP_K": 4,
+    "PASSIVE_FORMAT": "guarded-v5",
+    "I2_MIN_RATE": 0.5
+  },
   "strings_sha256": {
-    "CUT_MARK": "e71a66ed4c69fe5dab3e684b442876fe2c10d1efeee1a378d5c19ca545e3d1c4",
-    "LEAD_MARK": "935d009cc87e93bc70bb1105d6b08907f942688748622957645c8aa0ebf209f3",
-    "OMITTED": "77c16743855b09560279d52736ccd354640e1f631695bbe88db0f0d6992351fc",
-    "PASSAGE_END": "595a731d06e914699f41dfc9d76b2e0b82486a78484ba08ef3ec5e2fe6ad8f4c",
-    "PASSAGE_END_1": "7a3ca2540248d668747898deeec06d16ae8058b40f45d4f5c0033b830f5493e4",
-    "PASSAGE_LINE_TAG_1": "cec24e675bd2d739837f5bcb261e0a386a760e9d0c105059b5aebbe90dd4eb42",
     "PASSIVE_NOTE": "9b5b9031dc7a5420edd3bdedd9d38a43d6049a2649c4fbde85f11d5e732097a6",
     "PASSIVE_NOTE_V3": "30c95c11da318f38416bc52a2f57d7091951ef2110b989f98f4d318275dbbbcb",
-    "PASSIVE_NOTE_V4": "c9537e5de29122cce3ac7b0a0ca2d400f4a2bee759eaa0f8b27b5a01f5b63127"
+    "PASSIVE_NOTE_V4": "c9537e5de29122cce3ac7b0a0ca2d400f4a2bee759eaa0f8b27b5a01f5b63127",
+    "OMITTED": "77c16743855b09560279d52736ccd354640e1f631695bbe88db0f0d6992351fc",
+    "CUT_MARK": "e71a66ed4c69fe5dab3e684b442876fe2c10d1efeee1a378d5c19ca545e3d1c4",
+    "LEAD_MARK": "935d009cc87e93bc70bb1105d6b08907f942688748622957645c8aa0ebf209f3",
+    "PASSAGE_END": "595a731d06e914699f41dfc9d76b2e0b82486a78484ba08ef3ec5e2fe6ad8f4c",
+    "PASSAGE_END_1": "7a3ca2540248d668747898deeec06d16ae8058b40f45d4f5c0033b830f5493e4",
+    "PASSAGE_LINE_TAG_1": "cec24e675bd2d739837f5bcb261e0a386a760e9d0c105059b5aebbe90dd4eb42"
   }
 }
 ```
@@ -232,7 +232,7 @@ Khối dưới đây do `--print-data-registration --note-tokens 297` của `ben
 ```json
 {
   "registration": "ADR-218 §15.2 data",
-  "code_registration_sha256": "07f568166ddf4b621a4095c29a7a57ef6042d3c091b04d93b5c11e1b0a6b4310",
+  "code_registration_sha256": "affaf22397ed549b00569af58749c0b53fd89b379137033df6ecc51294f0a803",
   "manifest_sha256": "c010c06264b9f18abc5f304fadcb7e4351577a0742d8a0779d39466bad156552",
   "evidence_sha256": "a2efa5318573b2ef5c8b15d3349854e652a30ae104f616fa62a7372d22ad3e76",
   "documents": {
