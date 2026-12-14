@@ -11,15 +11,43 @@ Message = dict[str, str]
 
 
 def select_whole_turns(messages: list[Message], max_messages: int) -> list[Message]:
-    """Retain system instructions, newest complete pairs and the current user message."""
-    if not messages or messages[-1]["role"] != "user":
+    """Retain system instructions, newest complete pairs and the current user turn.
+
+    The current turn starts at the newest user message and runs to the end: for a
+    text turn that is just the user message, for an O3 agent turn (ADR-212 §5.1) it
+    also carries the assistant tool-call rows and role `tool` results after it, and
+    it is never trimmed. History is everything before that turn; pairing stays
+    adjacency-decided (ADR-206 golden), so an unpaired row mid-history stays
+    uncounted and the newest complete pairs up to the window are kept.
+    """
+    current = None
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index]["role"] == "user":
+            current = index
+            break
+    if (
+        current is None
+        or current == len(messages) - 1
+        and messages[-1]["role"] != "user"
+    ):
         raise InferenceFailure(
-            "Context must end with the current user message.",
+            "Context must end with the current user turn.",
             code="invalid_context",
             status_code=422,
         )
+    for message in messages[current + 1 :]:
+        # Only an O3 agent turn's rows (native tool calls or a result) may follow the
+        # newest user message; a plain trailing assistant turn is not a current turn.
+        if message["role"] == "tool":
+            continue
+        if message["role"] != "assistant" or "tool_calls" not in message:
+            raise InferenceFailure(
+                "Context must end with the current user turn.",
+                code="invalid_context",
+                status_code=422,
+            )
     systems = [message for message in messages if message["role"] == "system"]
-    history = [message for message in messages[:-1] if message["role"] != "system"]
+    history = [message for message in messages[:current] if message["role"] != "system"]
     turns = []
     for index in range(len(history) - 1):
         if (
@@ -30,7 +58,9 @@ def select_whole_turns(messages: list[Message], max_messages: int) -> list[Messa
     keep = max(0, (max_messages - 1) // 2)
     selected = turns[-keep:] if keep else []
     result = (
-        systems + [message for turn in selected for message in turn] + [messages[-1]]
+        systems
+        + [message for turn in selected for message in turn]
+        + messages[current:]
     )
     logger.info(
         "conversation_context_selected messages=%d dropped=%d",
@@ -47,7 +77,12 @@ async def fit_token_budget(
     max_tokens: int | None,
     count_tokens: Callable[[list[Message]], Awaitable[int]],
 ) -> list[Message]:
-    """Drop oldest complete pairs until template/tokenizer budgeting accepts the context."""
+    """Drop oldest complete pairs until template/tokenizer budgeting accepts the context.
+
+    The current turn (from the newest user message to the end — a text turn or an O3
+    agent turn with role `tool` rows) is never a trim candidate; only history pairs
+    before it are dropped, two messages at a time.
+    """
     try:
         calculate_budget(preset=preset, input_tokens=0, requested_max_tokens=max_tokens)
     except PresetError as error:
@@ -58,6 +93,11 @@ async def fit_token_budget(
         ) from error
     systems = [message for message in messages if message["role"] == "system"]
     history = [message for message in messages if message["role"] != "system"]
+    current = len(history)
+    for index in range(len(history) - 1, -1, -1):
+        if history[index]["role"] == "user":
+            current = index
+            break
     while True:
         candidate = systems + history
         tokens = await count_tokens(candidate)
@@ -72,11 +112,12 @@ async def fit_token_budget(
             )
             return candidate
         except PresetError as error:
-            if len(history) < 3:
+            if current < 2:
                 raise InferenceFailure(
                     "System instructions and current message exceed context capacity.",
                     code="context_overflow",
                     status_code=422,
                 ) from error
             history = history[2:]
+            current -= 2
             logger.info("conversation_context_trimmed removed_messages=2")
