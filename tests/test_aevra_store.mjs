@@ -214,29 +214,30 @@ function fakeDb(existing) {
 }
 
 test("upgrade from version 1 adds the compact store and leaves the others untouched", () => {
-  assert.equal(store.VERSION, 2);
+  assert.equal(store.VERSION, 3);
   const db = fakeDb(["conversations", "messages"]);
   const before = { conversations: db.stores.get("conversations"), messages: db.stores.get("messages") };
   store.upgrade(db, 1);
-  assert.deepEqual([...db.stores.keys()].sort(), ["compact", "conversations", "messages"]);
+  assert.deepEqual([...db.stores.keys()].sort(), ["compact", "conversations", "messages", "projects"]);
   assert.equal(db.stores.get("conversations"), before.conversations);
   assert.equal(db.stores.get("messages"), before.messages);
   assert.deepEqual(db.stores.get("compact").options, { keyPath: "id" });
   assert.deepEqual(db.stores.get("compact").indexes, [["conversation", "convId"]]);
+  assert.deepEqual(db.stores.get("projects").options, { keyPath: "id" });
 });
 
-test("upgrade from nothing creates all three stores; a current database is left as it is", () => {
+test("upgrade from nothing creates all four stores; a current database is left as it is", () => {
   const fresh = fakeDb([]);
   store.upgrade(fresh, 0);
-  assert.deepEqual([...fresh.stores.keys()].sort(), ["compact", "conversations", "messages"]);
+  assert.deepEqual([...fresh.stores.keys()].sort(), ["compact", "conversations", "messages", "projects"]);
   assert.deepEqual(fresh.stores.get("messages").indexes, [["conversation", "convId"]]);
-  const current = fakeDb(["conversations", "messages", "compact"]);
-  store.upgrade(current, 2);
-  assert.equal(current.stores.size, 3);
+  const current = fakeDb(["conversations", "messages", "compact", "projects"]);
+  store.upgrade(current, 3);
+  assert.equal(current.stores.size, 4);
   // Called without an event (a test double), the upgrade still works.
   const bare = fakeDb(["conversations"]);
   store.upgrade(bare);
-  assert.equal(bare.stores.size, 3);
+  assert.equal(bare.stores.size, 4);
 });
 
 const SUMMARY = Object.freeze({ version: 3, prompt_sha256: "b".repeat(64), model_id: "core-model", covered_pairs: 1, items: [], artifacts: [], pinned: [] });
@@ -380,13 +381,57 @@ test("an invalid compact record is dropped and never fails the import", async ()
   assert.deepEqual(await store.listCompacts(plain.id), []);
 });
 
-test("an export without compact records keeps the version 1 format and no compacts key", async () => {
+test("an export without compact records keeps no compacts key (P6.1: the file is now version 2)", async () => {
   const id = "123e4567-e89b-12d3-a456-426614170012";
   await store.saveConversation({ id, title: "plain", createdAt: START, updatedAt: START, currNode: "q2", pinned: false, preset: "auto", systemPrompt: "" });
   await store.saveMessages([user({ id: "q1", convId: id, children: ["q2"] }), assistant({ id: "q2", convId: id, parent: "q1" })]);
   const exported = await store.exportConversations([id]);
-  assert.equal(exported.version, 1);
+  assert.equal(exported.version, 2);
   assert.equal("compacts" in exported.conversations[0], false);
+});
+
+test("projects round-trip through the file format v2, and a v1 file still imports (P6.1)", async () => {
+  const project = { id: "p1", name: "Việc nhà", createdAt: START };
+  await store.saveProject(project);
+  assert.deepEqual(await store.listProjects(), [project]);
+  const id = "123e4567-e89b-12d3-a456-426614170013";
+  await store.saveConversation({ id, title: "in-project", createdAt: START, updatedAt: START, currNode: null, pinned: false, preset: "auto", systemPrompt: "", projectId: "p1" });
+  // The export is a v2 file listing the project and the conversation keeps its reference.
+  const exported = await store.exportConversations([id]);
+  assert.equal(exported.version, 2);
+  assert.deepEqual(exported.projects, [project]);
+  assert.equal(exported.conversations[0].projectId, "p1");
+  assert.equal(await store.importConversations(exported), 1);
+  const copy = (await store.listConversations()).find((item) => item.title === "in-project" && item.id !== id);
+  assert.equal(copy.projectId, "p1");
+  // A v1 file (no projects) imports as before; its conversations have no project.
+  const v1 = { format: "aevra-conversations", version: 1, exportedAt: new Date().toISOString(), conversations: exported.conversations.map(({ projectId: _projectId, ...rest }) => rest) };
+  assert.equal(await store.importConversations(v1), 1);
+  const fromV1 = (await store.listConversations()).find((item) => item.title === "in-project" && item.id !== id && item.id !== copy.id);
+  assert.equal("projectId" in fromV1, false);
+  // A projectId naming a project that is not in the file is dropped, never left dangling.
+  const stray = structuredClone(exported);
+  stray.projects = [];
+  assert.equal(await store.importConversations(stray), 1);
+  const orphan = (await store.listConversations()).find((item) => item.title === "in-project" && item.projectId === undefined);
+  assert.ok(orphan);
+  await store.deleteProject("p1");
+  assert.deepEqual(await store.listProjects(), []);
+});
+
+test("import rejects malformed project lists before writing anything", async () => {
+  const id = "123e4567-e89b-12d3-a456-426614170014";
+  await store.saveConversation({ id, title: "proj-src", createdAt: START, updatedAt: START, currNode: null, pinned: false, preset: "auto", systemPrompt: "" });
+  const exported = await store.exportConversations([id]);
+  const before = (await store.listConversations()).length;
+  for (const projects of [undefined, "x", [null], [{ id: "p", name: "", createdAt: START }], [{ id: "p", name: "n", createdAt: 1 }], Array(1001).fill({ id: "p", name: "n", createdAt: START })]) {
+    await assert.rejects(store.importConversations({ ...exported, projects }), /invalid_import/);
+  }
+  assert.equal((await store.listConversations()).length, before);
+  // A project row with extra fields survives only as its known fields.
+  await store.importConversations({ ...exported, projects: [{ id: "p2", name: "n", createdAt: START, evil: "<b>" }] });
+  const saved = (await store.listProjects()).find((item) => item.id === "p2");
+  assert.deepEqual(saved, { id: "p2", name: "n", createdAt: START });
 });
 
 test("validSummary checks version, caps, covered pairs, digest, model and size", () => {
