@@ -3,8 +3,8 @@ import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, d
 import { memoryApprovalErrorText } from "./codes.js";
 import { chatBody, contextController, droppedPairs, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
-import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, effectiveSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, workspaceGate } from "./memory.js";
-import { classifyOmitted, evidenceLayout, requestAttachment } from "./limits.js";
+import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
+import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, requestAttachment } from "./limits.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
@@ -94,8 +94,11 @@ voice.enabled = settings.voiceEnabled;
 let voiceReadable = false;
 
 const activeId = () => state.active?.conversation.id || null;
-// The system message a turn sends: the conversation's own, never the old default moved into AEVRA.md (ADR-207).
-const activeSystemPrompt = () => effectiveSystemPrompt(state.active ? state.active.conversation.systemPrompt : state.draftSystemPrompt ?? defaultSystemPrompt(settings), settings);
+/** The project instructions of a conversation: its project row's text, or "". */
+const projectInstructionsFor = (conversation) => state.projects.find((project) => project.id === conversation?.projectId)?.instructions || "";
+// The system message a turn sends (P6.3): the conversation's own instructions, then the project's —
+// never the old default moved into AEVRA.md, and never the global AEVRA.md (the server adds it).
+const activeComposedSystem = () => composeSystemPrompt({ conversationPrompt: state.active ? state.active.conversation.systemPrompt : state.draftSystemPrompt ?? defaultSystemPrompt(settings), projectInstructions: state.active ? projectInstructionsFor(state.active.conversation) : "" });
 const memoryApi = memoryClient({ get: (path, options) => api(path, options), post, put, patch, remove });
 // One change-feed follower per page (ADR-207 §6.2): extraction results arrive after [DONE].
 const feed = createFeedFollower({
@@ -174,7 +177,7 @@ const composer = createComposer({
     else showConnected();
   },
   exceedsTurn: (text, attachments) => {
-    const system = activeSystemPrompt();
+    const system = activeComposedSystem();
     return envelopeBytes(system, attachments) + byteSize({ role: "user", content: text }) > MAX_BYTES;
   },
 });
@@ -197,7 +200,7 @@ contextController.bind({
   deleteCompacts,
   usage: (body, options) => contextUsage(body, options),
   compactStream: (body, options) => compactStream(body, options),
-  system: (conversation) => effectiveSystemPrompt(conversation.systemPrompt, settings),
+  system: (conversation) => composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }),
   maxBytes: (system, attachments) => MAX_BYTES - envelopeBytes(system, attachments),
   getDraft: () => composer.getDraft?.() ?? null,
   workspace: () => workspaceGate.forRequest(settings.workspace),
@@ -501,13 +504,27 @@ async function showProject(id) {
   const rows = members.length
     ? h("ul", { class: "project-conversations" }, members.map(open))
     : h("p", { class: "muted empty-list", text: "Chưa có hội thoại nào trong dự án này." });
+  const bytes = utf8Bytes(project.instructions || "");
   panelHost.replaceChildren(
     h("div", { class: "panel-card" },
       h("header", { class: "panel-head" },
         h("div", {}, h("h2", { text: project.name }), h("p", { class: "muted", text: `${members.length} hội thoại` })),
-        h("button", { type: "button", class: "primary", on: { click: () => newChatInProject(project) } }, "Chat mới trong dự án")),
+        h("div", { class: "button-row" },
+          h("button", { type: "button", class: "secondary", on: { click: () => editProjectInstructions(project) } }, "Hướng dẫn dự án"),
+          h("button", { type: "button", class: "primary", on: { click: () => newChatInProject(project) } }, "Chat mới trong dự án"))),
+      project.instructions?.trim() ? h("p", { class: "muted", text: `Hướng dẫn dự án: ${bytes} byte, ghép vào system message của mọi hội thoại trong dự án.` }) : null,
       rows));
   announce(`Đã mở dự án ${project.name}`);
+}
+
+/** Edit a project's instructions: the text joins the system message of every conversation in it (P6.3). */
+async function editProjectInstructions(project) {
+  const value = await promptDialog({ title: `Hướng dẫn cho dự án "${project.name}"`, label: `Ghép sau system message của hội thoại, trước AEVRA.md toàn cục (tối đa ${MAX_PROJECT_INSTRUCTIONS_BYTES / 1024} KB)`, value: project.instructions || "", multiline: true, maxLength: MAX_PROJECT_INSTRUCTIONS_BYTES });
+  if (value === null) return;
+  await saveProject({ id: project.id, name: project.name, createdAt: project.createdAt, instructions: value });
+  await refreshConversations();
+  if (activeProjectId() === project.id) await route(true);
+  toast(value.trim() ? "Đã lưu hướng dẫn dự án." : "Đã xóa hướng dẫn dự án.");
 }
 
 /** Start a conversation that belongs to the project from its first message. */
@@ -658,7 +675,7 @@ async function generate(active, assistantId) {
   const assistant = nodes.get(assistantId);
   const user = nodes.get(assistant.parent);
   const attachments = (user.attachments || []).map(requestAttachment);
-  const system = effectiveSystemPrompt(conversation.systemPrompt, settings);
+  const system = composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) });
   const controller = new AbortController();
   state.streams.set(conversation.id, { controller, messageId: assistant.id, active });
   state.pending.delete(conversation.id);
@@ -830,7 +847,7 @@ function send({ text, attachments, skill }) {
   const key = activeId() || DRAFT;
   if (isBusy(key) || state.sessionLost) return false;
   if (!writable(state.active?.conversation || null)) return false;
-  if (tooLarge(activeSystemPrompt(), attachments, text)) return false;
+  if (tooLarge(activeComposedSystem(), attachments, text)) return false;
   state.pending.add(key);
   composer.setBusy(true);
   let started = null;
@@ -866,7 +883,7 @@ async function regenerate(assistantId) {
   const old = nodes.get(assistantId);
   const user = old?.parent ? nodes.get(old.parent) : null;
   if (!user) return;
-  if (tooLarge(effectiveSystemPrompt(conversation.systemPrompt, settings), user.attachments || [], user.content)) return;
+  if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), user.attachments || [], user.content)) return;
   state.pending.add(conversation.id);
   try {
     const id = newId();
@@ -889,7 +906,7 @@ function editMessage(userId, text) {
   const { conversation, nodes } = active;
   const original = nodes.get(userId);
   if (!original) return false;
-  if (tooLarge(effectiveSystemPrompt(conversation.systemPrompt, settings), original.attachments || [], text)) return false;
+  if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), original.attachments || [], text)) return false;
   state.pending.add(conversation.id);
   (async () => {
     try {

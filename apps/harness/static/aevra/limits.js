@@ -6,6 +6,10 @@ export const MAX_ATTACHMENTS_TOTAL = 196608;
 export const MAX_INLINE_PASTE_BYTES = 200000;
 export const MAX_PASTE_THRESHOLD = 100000;
 export const PASTE_FILE_NAME = "van-ban-dan.txt";
+// A project's instructions use the same per-file byte bound as AEVRA.md; the composed system
+// message carries at most one conversation block and one project block (P6.3).
+export const MAX_PROJECT_INSTRUCTIONS_BYTES = 8192;
+export const MAX_COMPOSED_INSTRUCTIONS_BYTES = 2 * 8192;
 
 const encoder = new TextEncoder();
 
@@ -50,6 +54,31 @@ export function parsePasteThreshold(raw, current) {
   const text = String(raw ?? "").trim();
   if (!/^\d+$/.test(text)) return current;
   return Math.min(MAX_PASTE_THRESHOLD, Number(text));
+}
+
+/**
+ * Cut an instructions block to its byte bound on a character boundary, or "" when it is empty
+ * or the bound leaves nothing. Multi-byte text never comes back half a character.
+ */
+export function cutInstructionsBytes(text, maxBytes = MAX_PROJECT_INSTRUCTIONS_BYTES) {
+  const body = typeof text === "string" ? text.trim() : "";
+  if (!body) return "";
+  if (encoder.encode(body).length <= maxBytes) return body;
+  let end = body.length;
+  while (end > 0 && encoder.encode(body.slice(0, end)).length > maxBytes) end = Math.floor(end / 2);
+  while (end > 0 && (body.charCodeAt(end) & 0xc0) === 0x80) end -= 1;
+  return body.slice(0, end);
+}
+
+/**
+ * The system message a turn sends (P6.3): the conversation's own instructions, then the project's,
+ * each trimmed and cut to its byte bound. The global AEVRA.md is not part of this string — the
+ * server adds it itself after the policy, and sending it twice would repeat it.
+ */
+export function composeSystemPrompt({ conversationPrompt = "", projectInstructions = "" } = {}) {
+  const parts = [cutInstructionsBytes(conversationPrompt), cutInstructionsBytes(projectInstructions, MAX_PROJECT_INSTRUCTIONS_BYTES)].filter(Boolean);
+  if (!parts.length) return "";
+  return parts.join("\n\n").slice(0, MAX_COMPOSED_INSTRUCTIONS_BYTES);
 }
 
 // Agent step states whose result the server sends to the final answer (ANSWER_STATES in routes.py).
