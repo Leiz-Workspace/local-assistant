@@ -69,6 +69,7 @@ const ICONS = {
   trash: ["M4 7h16", "M9 7V4h6v3", "M6 7l1 13h10l1-13"],
   more: ["M6 12h.01", "M12 12h.01", "M18 12h.01"],
   pin: ["M9 4h6l-1 6 3 3H7l3-3z", "M12 13v7"],
+  folder: ["M3 6h6l2 2h10v11H3z"],
   chevronLeft: ["M15 6l-6 6 6 6"],
   chevronRight: ["M9 6l6 6-6 6"],
   chevronDown: ["M6 9l6 6 6-6"],
@@ -282,6 +283,19 @@ export async function confirmDialog({ title, message, confirmLabel = "Xác nhậ
     initialFocus: danger ? "[data-role='cancel']" : null,
   });
   return result === true;
+}
+
+/** A dialog with named buttons; resolves one action's value, or null on dismiss (Escape, overlay). */
+export async function dialogChoice({ title, message, actions }) {
+  const describedBy = `choice-${Math.random().toString(36).slice(2)}`;
+  const submit = actions.find((action) => action.submit);
+  return dialog({
+    title,
+    body: h("p", { id: describedBy, text: message }),
+    describedBy,
+    actions: actions.map((action) => ({ ...action, submit: undefined })),
+    initialFocus: submit ? "[data-role='cancel']" : null,
+  });
 }
 
 export async function promptDialog({ title, label, value = "", multiline = false, maxLength = 200 }) {

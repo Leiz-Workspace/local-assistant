@@ -10,12 +10,12 @@ import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
-import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, exportConversations, listCompacts, listConversations, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, storage, validProfile, watchConversations } from "./store.js";
+import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, saveProject, storage, validProfile, watchConversations } from "./store.js";
 import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
-import { announce, confirmDialog, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
+import { announce, confirmDialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
 import { PANELS, PANEL_ALIASES, handlePanelAction, onFileIndexState, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
 import { PENDING, indexState, nextPollDelay } from "./ui/files_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
@@ -25,6 +25,7 @@ import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
 const DRAFT = "draft";
 const state = {
   conversations: [],
+  projects: [],
   active: null,
   panel: null,
   streams: new Map(),
@@ -35,6 +36,8 @@ const state = {
   outcomes: new Map(),
   sessionLost: false,
   draftPreset: null,
+  // The project a "Chat mới trong dự án" click chose, applied when the conversation is created (P6.2).
+  draftProjectId: null,
   draftSystemPrompt: null,
   // The harness memory row of /status (ADR-207 §6.5): whether the extractor can run and auto-save is on.
   memoryStatus: null,
@@ -237,6 +240,11 @@ const sidebar = createSidebar({
   onRename: (conversation) => renameConversation(conversation),
   onExport: async (conversation) => downloadConversation(await exportConversations([conversation.id]), conversation.title),
   onDelete: (conversation) => removeConversation(conversation),
+  onProjectOpen: (id) => navigate(`#/project/${id}`),
+  onProjectNew: () => createProject().then((project) => { if (project) navigate(projectHash(project.id)); }),
+  onProjectRename: (project) => renameProject(project),
+  onProjectDelete: (project) => removeProject(project),
+  onMoveToProject: (conversation) => moveToProject(conversation),
 });
 
 const main = h("main", { class: "main" },
@@ -337,9 +345,9 @@ async function copy(text) {
 }
 
 async function refreshConversations() {
-  state.conversations = await listConversations();
+  [state.conversations, state.projects] = await Promise.all([listConversations(), listProjects()]);
   // The session screen shows no conversation, so none is highlighted until the user reconnects.
-  sidebar.render({ conversations: state.conversations, activeId: state.sessionLost ? null : activeId(), panel: state.panel, streamingIds: new Set(state.streams.keys()) });
+  sidebar.render({ conversations: state.conversations, projects: state.projects, activeId: state.sessionLost ? null : activeId(), panel: state.panel, streamingIds: new Set(state.streams.keys()) });
 }
 
 function titleFrom(text) {
@@ -353,6 +361,9 @@ async function ensureConversation() {
   if (!stackProfile) throw new ApiError("profile_unknown", 409);
   // The old default system message is copied only until it reached the global AEVRA.md (ADR-207).
   const conversation = { id: newId(), title: "Hội thoại mới", createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? defaultSystemPrompt(settings), profile: stackProfile };
+  // A "Chat mới trong dự án" click stamps the project before the first message exists (P6.2).
+  if (state.draftProjectId && state.projects.some((project) => project.id === state.draftProjectId)) conversation.projectId = state.draftProjectId;
+  state.draftProjectId = null;
   await saveConversation(conversation);
   state.active = { conversation, nodes: new Map() };
   state.draftPreset = null;
@@ -371,7 +382,10 @@ async function updateConversation(id, patch) {
   }
   const stored = await loadConversation(id);
   if (!stored) return;
-  await saveConversation({ ...stored.conversation, ...patch });
+  const merged = { ...stored.conversation, ...patch };
+  // A patch of undefined removes the field (leaving a project) instead of storing undefined.
+  for (const [key, value] of Object.entries(patch)) if (value === undefined) delete merged[key];
+  await saveConversation(merged);
   await refreshConversations();
   if (!state.sessionLost) renderHeader();
 }
@@ -402,6 +416,106 @@ async function removeConversation(conversation) {
   else if (!document.activeElement || document.activeElement === document.body) title.focus();
 }
 
+// --- Projects (P6.2) -------------------------------------------------------------------------------
+
+/** The project page route of a project id. */
+const projectHash = (id) => `#/project/${id}`;
+
+function activeProjectId() {
+  const [, kind, value] = (location.hash || "#/").split("/");
+  return kind === "project" ? value : null;
+}
+
+async function createProject() {
+  const value = await promptDialog({ title: "Dự án mới", label: "Tên dự án", value: "", maxLength: 120 });
+  const name = value?.trim();
+  if (!name) return null;
+  const project = { id: newId(), name: name.slice(0, 120), createdAt: Date.now() };
+  await saveProject(project);
+  await refreshConversations();
+  toast(`Đã tạo dự án "${project.name}".`);
+  return project;
+}
+
+async function renameProject(project) {
+  const value = await promptDialog({ title: "Đổi tên dự án", label: "Tên dự án", value: project.name, maxLength: 120 });
+  if (value?.trim()) {
+    await saveProject({ id: project.id, name: value.trim().slice(0, 120), createdAt: project.createdAt });
+    await refreshConversations();
+    if (activeProjectId() === project.id) renderHeader();
+  }
+}
+
+/**
+ * Delete a project after asking what happens to its conversations: move them out (the default) or
+ * delete every conversation in it. The project row itself always goes.
+ */
+async function removeProject(project) {
+  const members = state.conversations.filter((conversation) => conversation.projectId === project.id);
+  const choice = await dialogChoice({
+    title: "Xóa dự án",
+    message: members.length
+      ? `Xóa dự án "${project.name}"? ${members.length} hội thoại trong dự án sẽ được chuyển ra ngoài hoặc xóa luôn.`
+      : `Xóa dự án "${project.name}" khỏi thiết bị này?`,
+    actions: members.length
+      ? [{ label: "Chuyển ra ngoài", value: "keep", role: "cancel" }, { label: "Xóa hội thoại", value: "delete", tone: "danger" }, { label: "Hủy", value: null }]
+      : [{ label: "Hủy", value: null, role: "cancel" }, { label: "Xóa", value: "delete", tone: "danger", submit: true }],
+  });
+  if (choice === null) return;
+  for (const conversation of members) {
+    if (choice === "delete") {
+      forget(conversation.id);
+      composer.dropDraft(conversation.id);
+      chatView.discardEdit(conversation.id);
+      await deleteConversation(conversation.id);
+      if (activeId() === conversation.id) state.active = null;
+    } else {
+      await updateConversation(conversation.id, { projectId: undefined });
+    }
+  }
+  if (choice === "delete") toast(`Đã xóa dự án và ${members.length} hội thoại.`);
+  await deleteProject(project.id);
+  await refreshConversations();
+  if (activeProjectId() === project.id) navigate("#/");
+  else renderHeader();
+}
+
+/** The project page: the project's conversations in the panel host, with a new-chat-in-project button. */
+async function showProject(id) {
+  const project = state.projects.find((item) => item.id === id);
+  if (!project) {
+    navigate("#/");
+    return;
+  }
+  state.panel = `project:${id}`;
+  chatHost.hidden = true;
+  panelHost.hidden = false;
+  renderHeader();
+  sidebar.render({ panel: state.panel });
+  const members = state.conversations.filter((conversation) => conversation.projectId === id);
+  const open = (conversation) => {
+    const button = h("button", { type: "button", class: "conversation-open", title: conversation.title, on: { click: () => navigate(`#/chat/${conversation.id}`) } },
+      h("span", { class: "conversation-title", text: conversation.title }));
+    return h("li", { class: "conversation", dataset: { id: conversation.id } }, open);
+  };
+  const rows = members.length
+    ? h("ul", { class: "project-conversations" }, members.map(open))
+    : h("p", { class: "muted empty-list", text: "Chưa có hội thoại nào trong dự án này." });
+  panelHost.replaceChildren(
+    h("div", { class: "panel-card" },
+      h("header", { class: "panel-head" },
+        h("div", {}, h("h2", { text: project.name }), h("p", { class: "muted", text: `${members.length} hội thoại` })),
+        h("button", { type: "button", class: "primary", on: { click: () => newChatInProject(project) } }, "Chat mới trong dự án")),
+      rows));
+  announce(`Đã mở dự án ${project.name}`);
+}
+
+/** Start a conversation that belongs to the project from its first message. */
+async function newChatInProject(project) {
+  state.draftProjectId = project.id;
+  navigate("#/");
+}
+
 function showSettings(section) {
   openSettings({
     section,
@@ -429,6 +543,14 @@ function activePath() {
 }
 
 function renderHeader() {
+  const projectId = activeProjectId();
+  if (state.panel?.startsWith("project:")) {
+    const project = state.projects.find((item) => item.id === projectId);
+    title.textContent = project ? project.name : "Dự án";
+    subtitle.textContent = "Dự án · Aevra";
+    conversationMenu.hidden = true;
+    return;
+  }
   if (state.panel) {
     const [name, description] = PANELS[state.panel];
     title.textContent = name;
@@ -1267,6 +1389,8 @@ async function route(force = false, { resume = false } = {}) {
   if (kind !== "chat" || value !== activeId() || state.panel) previewPanel.close({ restoreFocus: false });
   if (kind === "panel") {
     await showPanel(value);
+  } else if (kind === "project" && value) {
+    await showProject(value);
   } else if (kind === "chat" && value) {
     if (force || activeId() !== value || state.panel || chatHost.hidden) await openConversation(value);
     composer.focus();
@@ -1288,14 +1412,38 @@ panelHost.addEventListener("click", (event) => {
 conversationMenu.addEventListener("click", () => {
   const conversation = state.active?.conversation;
   if (!conversation) return;
-  menu(conversationMenu, [
+  menu(conversationMenu, conversationMenuItems(conversation), { placement: "bottom" });
+});
+
+/** The conversation actions both the topbar menu and the sidebar row menu offer. */
+function conversationMenuItems(conversation) {
+  return [
     { label: "Đổi tên", icon: "edit", onSelect: () => renameConversation(conversation) },
     { label: conversation.pinned ? "Bỏ ghim" : "Ghim", icon: "pin", onSelect: () => updateConversation(conversation.id, { pinned: !conversation.pinned }) },
+    { label: "Chuyển vào dự án…", icon: "folder", disabled: !state.projects.length, hint: state.projects.length ? null : "Chưa có dự án nào", onSelect: () => moveToProject(conversation) },
     { label: "Xuất JSON", icon: "download", onSelect: async () => downloadConversation(await exportConversations([conversation.id]), conversation.title) },
     { separator: true },
     { label: "Xóa hội thoại", icon: "trash", danger: true, onSelect: () => removeConversation(conversation) },
-  ], { placement: "bottom" });
-});
+  ];
+}
+
+/** Pick a project for a conversation; a conversation already inside leaves it (P6.2). */
+async function moveToProject(conversation) {
+  const actions = state.projects.map((project) => ({
+    label: project.id === conversation.projectId ? `Rời khỏi "${project.name}"` : project.name,
+    value: project.id,
+    checked: project.id === conversation.projectId,
+  }));
+  const chosen = await dialogChoice({ title: "Chuyển vào dự án", message: `Chọn dự án cho "${conversation.title}" — chọn dự án đang chứa để đưa ra ngoài.`, actions });
+  if (chosen === null) return;
+  const project = state.projects.find((item) => item.id === chosen);
+  // Picking the current project moves the conversation out; otherwise it joins the picked one.
+  const same = conversation.projectId === chosen;
+  await updateConversation(conversation.id, { projectId: same ? undefined : chosen });
+  toast(same ? "Đã chuyển hội thoại ra khỏi dự án." : `Đã chuyển vào dự án "${project?.name}".`);
+  // The project page lists its members; keep it current when the move is visible there.
+  if (state.panel?.startsWith("project:")) await route(true);
+}
 menuButton.addEventListener("click", () => sidebar.toggle(true));
 
 // Escape, a hidden tab and leaving the page stop recording and release the microphone at once.
