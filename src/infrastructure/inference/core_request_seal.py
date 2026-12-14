@@ -24,6 +24,7 @@ The exempt fields become a grammar under the pinned template handler and are nev
 rendered into the prompt; re-check that when the template or the llama.cpp pin changes.
 """
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ SITES = frozenset(
         "gateway_complete",
         "harness_structured",
         "harness_stream",
+        "harness_agent",
         "summarizer",
         "structured_profile",
         "structured_excerpt",
@@ -55,7 +57,9 @@ SITES = frozenset(
     }
 )
 # Never rendered into the prompt by the pinned template handler; literals stay and are counted.
-EXEMPT_FIELDS = frozenset({"response_format", "json_schema", "grammar"})
+# The O3 agent site carries its tool specs as an exempt grammar field, exactly like
+# response_format (ADR-212 §3.1); re-check that rule when the template or the pin changes.
+EXEMPT_FIELDS = frozenset({"response_format", "json_schema", "grammar", "tools"})
 # Known risky keys; the allowlist below already rejects them, they are named for the tests.
 REJECTED_TOP_LEVEL = (
     "tools",
@@ -111,13 +115,28 @@ SCALAR_FIELDS = {
     "reasoning_budget_tokens": _integer,
 }
 ALLOWED_TOP_LEVEL = frozenset(
-    {"messages", "chat_template_kwargs", *SCALAR_FIELDS, *EXEMPT_FIELDS}
+    {
+        "messages",
+        "chat_template_kwargs",
+        *SCALAR_FIELDS,
+        *EXEMPT_FIELDS,
+        # Agent-site only: the seal branch checks both against the site before accepting.
+        "tool_choice",
+    }
 )
 ROLES = frozenset({"system", "user", "assistant"})
+# The O3 agent loop reports a tool result the model itself produced: the host frames it as
+# untrusted data before the seal ever sees it, so only the shape is checked here (ADR-212 §3.2).
+AGENT_ROLES = frozenset({*ROLES, "tool"})
 PART_KEYS = {
     "text": frozenset({"type", "text"}),
     "image_url": frozenset({"type", "image_url"}),
 }
+# A tool call id the host issued: a short bounded string with a safe charset, never model text.
+TOOL_CALL_ID = re.compile(r"^call_[0-9a-z]{1,63}$")
+# The fixed choice the O3 request sends; the seal refuses anything else so no request can
+# switch the model's selection mode through this field.
+AGENT_TOOL_CHOICE = "auto"
 REASONS = frozenset(
     {
         "unknown_site",
@@ -132,6 +151,10 @@ REASONS = frozenset(
         "part_shape",
         "exempt_value",
         "seal_mismatch",
+        "tools_shape",
+        "tool_spec",
+        "tool_choice",
+        "tool_message",
     }
 )
 
@@ -256,7 +279,7 @@ def _seal_content(content, kinds):
     return content if sealed is None else sealed
 
 
-def _seal_messages(messages, kinds):
+def _seal_messages(messages, kinds, agent_site=False):
     """Seal every message and return the possibly new list."""
     if type(messages) is not list:
         raise CoreRequestRejected("messages_shape")
@@ -264,10 +287,21 @@ def _seal_messages(messages, kinds):
     for index, message in enumerate(messages):
         if type(message) is not dict:
             raise CoreRequestRejected("messages_shape")
+        roles = AGENT_ROLES if agent_site else ROLES
         if set(message) != {"role", "content"}:
-            raise CoreRequestRejected("message_key")
-        if type(message["role"]) is not str or message["role"] not in ROLES:
+            # A tool message carries its call id; both key sets are closed per role below.
+            if not (agent_site and set(message) == {"role", "content", "tool_call_id"}):
+                raise CoreRequestRejected("message_key")
+        if type(message["role"]) is not str or message["role"] not in roles:
             raise CoreRequestRejected("message_value")
+        if message["role"] == "tool":
+            # The id names the host-issued call this result answers; a model-invented or
+            # reused id cannot frame host text, so the shape alone is bounded here.
+            identifier = message.get("tool_call_id")
+            if type(identifier) is not str or not TOOL_CALL_ID.match(identifier):
+                raise CoreRequestRejected("tool_message")
+            if type(message["content"]) is not str:
+                raise CoreRequestRejected("tool_message")
         content = _seal_content(message["content"], kinds)
         if content is not message["content"]:
             if sealed is None:
@@ -297,6 +331,45 @@ def _count_exempt(value, kinds, depth=0):
         raise CoreRequestRejected("exempt_value")
 
 
+def _validate_tools(tools):
+    """Refuse a tools array the pinned template handler and grammar cannot bound (ADR-212 §3.1).
+
+    The specs never render as prompt text under the pinned handler; they become the function
+    grammar, exactly like response_format. The shape is therefore closed: whole objects with
+    one function each, a bounded name, a bounded description and a JSON-schema parameters
+    object of bounded size. Counting happens afterwards in _count_exempt.
+    """
+    if type(tools) is not list or not tools or len(tools) > 16:
+        raise CoreRequestRejected("tools_shape")
+    for tool in tools:
+        if type(tool) is not dict or set(tool) != {"type", "function"}:
+            raise CoreRequestRejected("tools_shape")
+        if tool["type"] != "function":
+            raise CoreRequestRejected("tool_spec")
+        function = tool["function"]
+        if type(function) is not dict or set(function) != {
+            "name",
+            "description",
+            "parameters",
+        }:
+            raise CoreRequestRejected("tool_spec")
+        name = function["name"]
+        if type(name) is not str or not re.match(r"^[a-z][a-z0-9_.]{0,63}$", name):
+            raise CoreRequestRejected("tool_spec")
+        description = function["description"]
+        if type(description) is not str or len(description.encode("utf-8")) > 2048:
+            raise CoreRequestRejected("tool_spec")
+        parameters = function["parameters"]
+        if type(parameters) is not dict:
+            raise CoreRequestRejected("tool_spec")
+        try:
+            size = len(json.dumps(parameters).encode("utf-8"))
+        except (TypeError, ValueError):
+            raise CoreRequestRejected("tool_spec") from None
+        if size > 8192:
+            raise CoreRequestRejected("tool_spec")
+
+
 def seal_payload(payload, site):
     """Refuse a stale binding or an uncovered shape, then neutralize every content literal of one CORE body."""
     label = site if site in SITES else "unknown"
@@ -315,12 +388,13 @@ def seal_payload(payload, site):
             raise CoreRequestRejected("unknown_site")
         if type(payload) is not dict or "messages" not in payload:
             raise CoreRequestRejected("payload_shape")
+        agent_site = site == "harness_agent"
         content, exempt, sealed = [], [], None
         for key, value in payload.items():
             if key not in ALLOWED_TOP_LEVEL:
                 raise CoreRequestRejected("top_level_key")
             if key == "messages":
-                messages = _seal_messages(value, content)
+                messages = _seal_messages(value, content, agent_site)
                 if messages is not value:
                     sealed = dict(payload)
                     sealed["messages"] = messages
@@ -331,6 +405,18 @@ def seal_payload(payload, site):
                     or type(value["enable_thinking"]) is not bool
                 ):
                     raise CoreRequestRejected("chat_template_kwargs")
+            elif key == "tools":
+                # The tool specs are an exempt grammar only at the agent site; elsewhere the
+                # top_level_key branch above already refused them (REJECTED_TOP_LEVEL note).
+                if not agent_site:
+                    raise CoreRequestRejected("top_level_key")
+                _validate_tools(value)
+                _count_exempt(value, exempt)
+            elif key == "tool_choice":
+                if not agent_site:
+                    raise CoreRequestRejected("top_level_key")
+                if value is not AGENT_TOOL_CHOICE:
+                    raise CoreRequestRejected("tool_choice")
             elif key in EXEMPT_FIELDS:
                 _count_exempt(value, exempt)
             elif not SCALAR_FIELDS[key](value):
