@@ -45,6 +45,14 @@ code, pre, .hash { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 .conversation { display: flex; align-items: center; border-radius: 9px; }
 .conversation:hover, .conversation.active { background: var(--surface-2); }
 .conversation.active { box-shadow: inset 3px 0 0 var(--accent); }
+.project { display: flex; align-items: center; border-radius: 9px; }
+.project:hover, .project.active { background: var(--surface-2); }
+.project.active { box-shadow: inset 3px 0 0 var(--accent); }
+.project .icon { width: 15px; height: 15px; flex: none; color: var(--muted); }
+.project-list ul { list-style: none; margin: 0; padding: 0; }
+.project-conversations { list-style: none; margin: 0; padding: 0; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.panel-head h2 { margin: 0; font-size: 17px; }
 .conversation-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 8px 10px; text-align: left; cursor: pointer; color: var(--text); }
 .conversation-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-more { opacity: 0; }

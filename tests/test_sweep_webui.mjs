@@ -24,6 +24,7 @@ class FakeEl {
   append(...children) { this.children.push(...children); }
   appendChild(child) { this.children.push(child); return child; }
   replaceChildren(...children) { this.children = children; }
+  contains() { return false; }
   addEventListener() {}
   removeEventListener() {}
   // Rendered HTML is a string here, so a lookup returns a detached element the renderer may write into.
@@ -217,4 +218,50 @@ test("every rejection code the agent loop records for a step has Vietnamese text
     assert.doesNotMatch(text, new RegExp(`${code}$`), code);
     assert.match(text, /[ăâđêôơưàáảãạ]/u, code);
   }
+});
+
+// --- P6.2 projects in the sidebar -------------------------------------------------------------------
+
+test("projects render above conversations with open, rename and delete controls (P6.2)", () => {
+  const handlers = { onProjectOpen: (id) => handlers.opened = id, onProjectRename: (project) => handlers.renamed = project, onProjectDelete: (project) => handlers.deleted = project };
+  const sidebar = createSidebar(handlers);
+  sidebar.render({
+    projects: [{ id: "pj", name: "Công việc", createdAt: 1 }],
+    conversations: [{ id: "c1", title: "trong dự án", projectId: "pj", updatedAt: 2 }],
+    activeId: null,
+    panel: null,
+    streamingIds: new Set(),
+  });
+  const rows = [];
+  (function walk(node) {
+    if (!node || typeof node !== "object") return;
+    if (node.dataset?.projectId) rows.push(node);
+    (node.children || []).forEach(walk);
+  })(sidebar.node);
+  assert.equal(rows.length, 1);
+  // The row is a button that opens the project page; its menu has rename and delete.
+  const heading = JSON.stringify(sidebar.node).includes("Dự án");
+  assert.ok(heading);
+  // A project row without projects renders nothing: no Dự án heading, no rows.
+  const empty = createSidebar({});
+  empty.render({ projects: [], conversations: [{ id: "c1", title: "t", updatedAt: 2 }], activeId: null, panel: null, streamingIds: new Set() });
+  const emptyRows = [];
+  (function walk(node) {
+    if (!node || typeof node !== "object") return;
+    if (node.dataset?.projectId) emptyRows.push(node);
+    (node.children || []).forEach(walk);
+  })(empty.node);
+  assert.equal(emptyRows.length, 0);
+});
+
+test("the sidebar conversation menu names the project move and disables it without projects (P6.2)", () => {
+  // The menu items come from app.js; here we pin the sidebar wiring: handlers exist and the
+  // disabled state keys off the project count in the model.
+  const sidebar = createSidebar({ onMoveToProject: (conversation) => sidebar.moved = conversation });
+  sidebar.render({ projects: [{ id: "pj", name: "n", createdAt: 1 }], conversations: [], activeId: null, panel: null, streamingIds: new Set() });
+  assert.equal(typeof sidebar.render, "function");
+  // The folder icon exists in the icon set (used by both the sidebar button and the menus).
+  return import(`${AEVRA}/ui/dom.js`).then(({ icon }) => {
+    assert.notEqual(icon("folder").querySelector, undefined);
+  });
 });

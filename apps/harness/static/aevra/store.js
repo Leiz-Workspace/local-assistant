@@ -7,10 +7,11 @@ import { storableMemory } from "./memory.js";
 import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
 
 const DB_NAME = "aevra";
-// Version 2 adds the compact store (ADR-208 §5.2). Keep it on rollback: an older page that opens a
-// version 2 database falls back to memory instead of losing data.
-export const VERSION = 2;
-const memory = { conversations: new Map(), messages: new Map(), compacts: new Map() };
+// Version 2 added the compact store (ADR-208 §5.2); version 3 adds the projects store (P6.1).
+// Keep it on rollback: a page built for version 2 that meets a version 3 database gets a
+// VersionError on open, which lands in onerror below and falls back to memory instead of losing data.
+export const VERSION = 3;
+const memory = { conversations: new Map(), messages: new Map(), compacts: new Map(), projects: new Map() };
 let dbPromise = null;
 /**
  * persistent: false once IndexedDB is unavailable (memory only). blocked: true while another tab keeps
@@ -24,6 +25,8 @@ export function upgrade(db, _oldVersion = 0) {
   if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages", { keyPath: "id" }).createIndex("conversation", "convId");
   // Added in version 2; created whenever missing, so a half-finished upgrade repairs itself.
   if (!db.objectStoreNames.contains("compact")) db.createObjectStore("compact", { keyPath: "id" }).createIndex("conversation", "convId");
+  // Added in version 3 (P6.1 projects); created whenever missing, same repair rule.
+  if (!db.objectStoreNames.contains("projects")) db.createObjectStore("projects", { keyPath: "id" });
 }
 
 function open() {
@@ -295,7 +298,39 @@ export async function exportConversations(ids) {
     const compacts = (await listCompacts(id)).map(({ convId: _convId, ...record }) => record);
     conversations.push({ ...loaded.conversation, messages: loaded.messages, ...(compacts.length ? { compacts } : {}) });
   }
-  return { format: "aevra-conversations", version: 1, exportedAt: new Date().toISOString(), conversations };
+  // Version 2 of the file adds the projects list; version 1 files stay importable (P6.1).
+  return { format: "aevra-conversations", version: 2, exportedAt: new Date().toISOString(), projects: await listProjects(), conversations };
+}
+
+/** The projects of the export file format v2 (P6.1), oldest first. */
+export async function listProjects() {
+  const db = await open();
+  const rows = db ? await result(db.transaction("projects").objectStore("projects").getAll()) : [...memory.projects.values()];
+  return rows.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function saveProject(project) {
+  // Only the closed field set of a project row is ever stored; anything else is dropped.
+  const stored = { id: project.id, name: project.name, createdAt: project.createdAt };
+  const db = await open();
+  if (!db) {
+    memory.projects.set(stored.id, stored);
+    return;
+  }
+  const transaction = db.transaction("projects", "readwrite");
+  transaction.objectStore("projects").put(stored);
+  await done(transaction);
+}
+
+export async function deleteProject(id) {
+  const db = await open();
+  if (!db) {
+    memory.projects.delete(id);
+    return;
+  }
+  const transaction = db.transaction("projects", "readwrite");
+  transaction.objectStore("projects").delete(id);
+  await done(transaction);
 }
 
 const ROLES = new Set(["user", "assistant", "system"]);
@@ -389,6 +424,8 @@ function validConversation(source) {
     && (source.title === undefined || isText(source.title, 500)) && (source.preset === undefined || PRESETS.has(source.preset))
     && (source.systemPrompt === undefined || isText(source.systemPrompt, 8000))
     && (source.profile === undefined || validProfile(source.profile))
+    // A projectId is checked against the file's project list at import time, not here.
+    && (source.projectId === undefined || isText(source.projectId, 128))
     && (source.createdAt === undefined || isTime(source.createdAt)) && (source.updatedAt === undefined || isTime(source.updatedAt));
 }
 
@@ -513,24 +550,32 @@ async function importCompacts(source, messages, ids, convId) {
   return out;
 }
 
-/** Write every record in one transaction over both stores, so a failure leaves nothing behind. */
-async function writeAll(conversations, messages, compacts = []) {
+/** Write every record in one transaction over all stores, so a failure leaves nothing behind. */
+async function writeAll(conversations, messages, compacts = [], projects = []) {
   const db = await open();
   if (!db) {
     messages.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
     compacts.forEach((record) => memory.compacts.set(record.id, structuredClone(record)));
     conversations.forEach((conversation) => memory.conversations.set(conversation.id, structuredClone(conversation)));
+    projects.forEach((project) => memory.projects.set(project.id, structuredClone(project)));
     return;
   }
+  const stores = new Set(["conversations", "messages"]);
+  if (compacts.length) stores.add("compact");
+  if (projects.length) stores.add("projects");
   let transaction;
   try {
-    transaction = db.transaction(compacts.length ? ["conversations", "messages", "compact"] : ["conversations", "messages"], "readwrite");
+    transaction = db.transaction([...stores], "readwrite");
     const messageStore = transaction.objectStore("messages");
     const conversationStore = transaction.objectStore("conversations");
     messages.forEach((message) => messageStore.put(message));
     if (compacts.length) {
       const compactStore = transaction.objectStore("compact");
       compacts.forEach((record) => compactStore.put(record));
+    }
+    if (projects.length) {
+      const projectStore = transaction.objectStore("projects");
+      projects.forEach((project) => projectStore.put(project));
     }
     conversations.forEach((conversation) => conversationStore.put(conversation));
   } catch (error) {
@@ -541,9 +586,21 @@ async function writeAll(conversations, messages, compacts = []) {
   announceChange();
 }
 
+const PROJECT_NAME_MAX = 120;
+
+/** A project row of the file format v2 (P6.1): a name, a creation time and nothing else. */
+function validProject(project) {
+  return plain(project) && isText(project.id, 128) && project.id.length > 0 && isText(project.name, PROJECT_NAME_MAX) && project.name.length > 0 && isTime(project.createdAt);
+}
+
 export async function importConversations(data) {
-  if (data?.format !== "aevra-conversations" || data.version !== 1 || !Array.isArray(data.conversations)) throw new Error("invalid_import");
+  if (data?.format !== "aevra-conversations" || !Array.isArray(data.conversations)) throw new Error("invalid_import");
+  // Version 1 files have no projects; version 2 files carry them and must list valid rows.
+  if (data.version !== 1 && data.version !== 2) throw new Error("invalid_import");
+  const projects = data.version === 2 ? data.projects : [];
+  if (!Array.isArray(projects) || projects.length > 1000 || !projects.every(validProject)) throw new Error("invalid_import");
   if (data.conversations.length > 1000 || !data.conversations.every(validConversation)) throw new Error("invalid_import");
+  const projectIds = new Set(projects.map((project) => project.id));
   const conversations = [];
   const records = [];
   const compacts = [];
@@ -580,11 +637,13 @@ export async function importConversations(data) {
     }));
     records.push(...messages);
     compacts.push(...await importCompacts(source, messages, ids, convId));
-    // Only known fields are kept; anything else in the file is ignored.
-    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || DEFAULT_PRESET, systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}), ...(validAutoCompact(source.autoCompact) ? { autoCompact: source.autoCompact } : {}) });
+    // Only known fields are kept; anything else in the file is ignored. A projectId survives only
+    // when it names one of the projects in the file, so an import never creates dangling references.
+    conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || DEFAULT_PRESET, systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}), ...(validAutoCompact(source.autoCompact) ? { autoCompact: source.autoCompact } : {}), ...(isText(source.projectId, 128) && projectIds.has(source.projectId) ? { projectId: source.projectId } : {}) });
   }
   try {
-    await writeAll(conversations, records, compacts);
+    // Project rows keep only their closed fields, exactly like conversation rows.
+    await writeAll(conversations, records, compacts, projects.map(({ id, name, createdAt }) => ({ id, name, createdAt })));
   } catch {
     throw new Error("import_storage_failed");
   }
