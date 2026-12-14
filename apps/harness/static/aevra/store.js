@@ -311,7 +311,14 @@ export async function listProjects() {
 
 export async function saveProject(project) {
   // Only the closed field set of a project row is ever stored; anything else is dropped.
-  const stored = { id: project.id, name: project.name, createdAt: project.createdAt, ...(typeof project.instructions === "string" && project.instructions.trim() ? { instructions: project.instructions } : {}) };
+  const files = projectFileIds(project.fileIds);
+  const stored = {
+    id: project.id,
+    name: project.name,
+    createdAt: project.createdAt,
+    ...(typeof project.instructions === "string" && project.instructions.trim() ? { instructions: project.instructions } : {}),
+    ...(files?.length ? { fileIds: files } : {}),
+  };
   const db = await open();
   if (!db) {
     memory.projects.set(stored.id, stored);
@@ -589,11 +596,27 @@ async function writeAll(conversations, messages, compacts = [], projects = []) {
 const PROJECT_NAME_MAX = 120;
 /** A project's instructions share the AEVRA.md byte bound (P6.3); the store mirrors it on import. */
 const PROJECT_INSTRUCTIONS_BYTES = 8192;
+/** A project holds at most this many kept file ids (P6.4); the server accepts 32 per turn. */
+export const MAX_PROJECT_FILES = 32;
+const KEPT_FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The normalized file ids of a project row: lowercase UUIDs, unique, capped. */
+function projectFileIds(value) {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set();
+  for (const item of value) {
+    const id = typeof item === "string" ? item.toLowerCase() : "";
+    if (!KEPT_FILE_ID.test(id)) return undefined;
+    seen.add(id);
+  }
+  return seen.size <= MAX_PROJECT_FILES ? [...seen] : undefined;
+}
 
 /** A project row of the file format v2 (P6.1): a name, optional instructions and a creation time. */
 function validProject(project) {
   return plain(project) && isText(project.id, 128) && project.id.length > 0 && isText(project.name, PROJECT_NAME_MAX) && project.name.length > 0 && isTime(project.createdAt)
-    && (project.instructions === undefined || (isText(project.instructions, PROJECT_INSTRUCTIONS_BYTES) && new TextEncoder().encode(project.instructions).length <= PROJECT_INSTRUCTIONS_BYTES));
+    && (project.instructions === undefined || (isText(project.instructions, PROJECT_INSTRUCTIONS_BYTES) && new TextEncoder().encode(project.instructions).length <= PROJECT_INSTRUCTIONS_BYTES))
+    && (project.fileIds === undefined || projectFileIds(project.fileIds) !== undefined);
 }
 
 export async function importConversations(data) {
@@ -646,7 +669,10 @@ export async function importConversations(data) {
   }
   try {
     // Project rows keep only their closed fields, exactly like conversation rows.
-    await writeAll(conversations, records, compacts, projects.map(({ id, name, createdAt, instructions }) => ({ id, name, createdAt, ...(typeof instructions === "string" && instructions.trim() ? { instructions } : {}) })));
+    await writeAll(conversations, records, compacts, projects.map(({ id, name, createdAt, instructions, fileIds }) => {
+      const files = projectFileIds(fileIds);
+      return { id, name, createdAt, ...(typeof instructions === "string" && instructions.trim() ? { instructions } : {}), ...(files?.length ? { fileIds: files } : {}) };
+    }));
   } catch {
     throw new Error("import_storage_failed");
   }
