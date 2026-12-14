@@ -289,3 +289,44 @@ async def test_upload_queues_index(suffix, file_id, jobs, expected):
     assert state == expected
     if expected:
         assert jobs.calls == [FILE]
+
+
+# --- P6.4 project files ------------------------------------------------------------------------------
+
+
+def project_body_for(turn_ids, project_ids):
+    return routes.ChatInput(
+        messages=[{"role": "user", "content": "Tìm trong tài liệu dự án"}],
+        rag_file_ids=list(turn_ids),
+        project_file_ids=list(project_ids),
+    )
+
+
+def test_project_files_join_the_scope_under_the_same_checks():
+    """The project's files are searched alongside the turn's own ids, owned and active only."""
+    request = request_for(index_service=IndexStates({(OWNER, FILE): "active", (OWNER, SECOND): "active"}))
+    assert routes.rag_scope(request, OWNER, project_body_for([FILE], [SECOND])) == (FILE, SECOND)
+    # A foreign project id is dropped exactly like a foreign turn id.
+    foreign = request_for(index_service=IndexStates({(OWNER, FILE): "active"}))
+    assert routes.rag_scope(foreign, OWNER, project_body_for([], [FOREIGN, FILE])) == (FILE,)
+    # A queued project file never scopes.
+    queued = request_for(index_service=IndexStates({(OWNER, SECOND): "queued"}))
+    assert routes.rag_scope(queued, OWNER, project_body_for([], [SECOND])) == ()
+    # Duplicates between the turn and the project collapse to one id.
+    dup = request_for(index_service=IndexStates({(OWNER, FILE): "active"}))
+    assert routes.rag_scope(dup, OWNER, project_body_for([FILE], [FILE])) == (FILE,)
+
+
+def test_project_file_ids_bounds_and_defaults():
+    body = routes.ChatInput(messages=[{"role": "user", "content": "x"}])
+    assert body.project_file_ids == []
+    with pytest.raises(ValueError):
+        routes.ChatInput(
+            messages=[{"role": "user", "content": "x"}],
+            project_file_ids=[UUID(int=i + 1) for i in range(33)],
+        )
+
+
+def test_empty_project_ids_keep_the_turn_scope_only():
+    request = request_for(index_service=IndexStates({(OWNER, FILE): "active"}))
+    assert routes.rag_scope(request, OWNER, project_body_for([FILE], [])) == (FILE,)
