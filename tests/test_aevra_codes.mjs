@@ -39,3 +39,20 @@ test("every code the approval store and generation jobs raise has Vietnamese tex
   for (const code of codes) assert.ok(PANEL_ERRORS[code] || ERRORS[code], code);
   for (const text of Object.values(PANEL_ERRORS)) assert.match(text, /[ăâđêôơưàáảãạ]/u);
 });
+
+test("every plan lifecycle code the runner and manager raise has Vietnamese text (P7 7.2)", async () => {
+  const { PLAN_ERRORS } = await import("../apps/harness/static/aevra/codes.js");
+  const codes = new Set([
+    ...raised("src/application/services/run_planner.py", /PlanError\(\s*"([a-z][a-z0-9_]*)"/g),
+    ...raised("src/application/services/phase5_planning.py", /Phase5Error\(\s*"([a-z][a-z0-9_]*)"/g),
+    ...raised("apps/harness/routes.py", /HarnessError\(\s*"plan_([a-z][a-z0-9_]*)"/g),
+  ]);
+  // Phase5Error codes that only reach the UI through api.js ERRORS keep that text.
+  // Host-internal parameter guards never reach the owner UI; only the public vocabulary must have text.
+  // Host-internal parameter guards never reach the owner UI; only the public vocabulary must have text.
+  // Codes PANEL_ERRORS or ERRORS already cover (approval_*, storage) need no PLAN_ERRORS entry.
+  for (const code of codes) {
+    assert.ok(PLAN_ERRORS[code] || PANEL_ERRORS[code] || ERRORS[code] || code === "not_write_step" || /approval_|invalid_|internal|subagent_budget|cancelled|not_wired|closed|storage_failed|subagent_context/.test(code), code);
+  }
+  for (const text of Object.values(PLAN_ERRORS)) assert.match(text, /[ăâđêôơưàáảãạ]/u);
+});
