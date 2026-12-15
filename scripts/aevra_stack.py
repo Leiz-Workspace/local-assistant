@@ -178,6 +178,10 @@ FEATURES = (
 # included, stops the app at start (apps/harness/main.py agent_mode), so preflight refuses it.
 AGENT_LOOP_KEY = "ASSISTANT_AGENT_LOOP"
 AGENT_LOOP_MODES = frozenset({"off", "propose", "auto"})
+# ASSISTANT_AGENT_ENGINE names the loop engine (ADR-212 D4): any value but o2|o3 stops the
+# app at start (apps/harness/main.py agent_engine), so preflight refuses it the same way.
+AGENT_ENGINE_KEY = "ASSISTANT_AGENT_ENGINE"
+AGENT_ENGINE_MODES = frozenset({"o2", "o3"})
 API_DOCS_KEY = "ASSISTANT_API_DOCS"
 API_DOCS_VALUES = frozenset({"", "0", "1"})
 # App-only switches the guard does not otherwise check. The first four are on only for exactly
@@ -536,6 +540,9 @@ def app_value_refusals(common):
     value = common.get(AGENT_LOOP_KEY)
     if value is not None and value not in AGENT_LOOP_MODES:
         refusals.append(Refusal("agent_loop_flag_invalid", {"key": AGENT_LOOP_KEY}))
+    value = common.get(AGENT_ENGINE_KEY)
+    if value is not None and value not in AGENT_ENGINE_MODES:
+        refusals.append(Refusal("agent_engine_flag_invalid", {"key": AGENT_ENGINE_KEY}))
     value = common.get(API_DOCS_KEY)
     if value is not None and value not in API_DOCS_VALUES:
         refusals.append(Refusal("api_docs_flag_invalid", {"key": API_DOCS_KEY}))

@@ -1802,6 +1802,34 @@ def with_host_clock(options):
     return {**options, "now": host_clock.host_now()}
 
 
+def agent_engine_of(service):
+    """Return the validated loop engine (ADR-212 D4): o3 only when configured, else o2."""
+    value = getattr(service, "agent_engine", "o2")
+    return value if value in {"o2", "o3"} else "o2"
+
+
+def loop_wrote_answer(agent):
+    """True when the O3 loop wrote the final text itself, so the route makes no second call.
+
+    An empty text never counts: that turn takes the O2 answer path (ADR-212 section 6).
+    """
+    return bool(agent.final_text and agent.answer.strip())
+
+
+def loop_completion(agent):
+    """Build the /chat result of an O3 answer in the OpenAI shape the readers already use."""
+    return {
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": agent.answer},
+                "finish_reason": "stop",
+            }
+        ],
+        "local_assistant": {"status": "PASS", "agent_engine": "o3"},
+    }
+
+
 def agent_mode(service):
     """Return the validated process-local loop mode.
 
@@ -2717,6 +2745,7 @@ async def run_agent_registry(
         decision_only=True,
         incomplete=(IncompleteCompletion,),
         approval=request_approval,
+        engine=agent_engine_of(service),
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
     created = []
@@ -3084,20 +3113,29 @@ async def answer_chat(
                     )
                     # The user-visible answer comes from the normal answer path with the
                     # user's preset; the loop's results are its evidence (ADR-203 §14).
-                    final = with_summary_deadline(
-                        await with_passive_retrieval(
-                            request,
-                            owner,
-                            body,
-                            agent_answer_options(with_route(turn, request), agent),
-                            searched=agent_searched(agent),
-                        ),
-                        bound.when(),
+                    direct = loop_wrote_answer(agent)
+                    final = (
+                        None
+                        if direct
+                        else with_summary_deadline(
+                            await with_passive_retrieval(
+                                request,
+                                owner,
+                                body,
+                                agent_answer_options(with_route(turn, request), agent),
+                                searched=agent_searched(agent),
+                            ),
+                            bound.when(),
+                        )
                     )
                     authorize_skill(service, owner, body, installed)
-                    result, context = await service.inference.complete(
-                        [message.model_dump() for message in body.messages], **final
-                    )
+                    if direct:
+                        result, context = loop_completion(agent), {}
+                    else:
+                        result, context = await service.inference.complete(
+                            [message.model_dump() for message in body.messages],
+                            **final,
+                        )
                     authorize_skill(service, owner, body, installed)
                     LOGGER.info(
                         "product_cli_chat_completed owner_id=%s attachments=%d skill=%s agent_steps=%d agent_decision=%s",
@@ -3418,6 +3456,22 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
         agent = task.result()
         if holder is not None:
             holder["agent"] = agent
+        if loop_wrote_answer(agent):
+            # ADR-212 section 6: the loop wrote the answer. Stream it in the product frame
+            # shapes (text, then finish), with no second answer call.
+            yield chat_tools.sse({"choices": [{"delta": {"content": agent.answer}}]})
+            yield chat_tools.sse({"choices": [{"finish_reason": "stop"}]})
+            authorize_skill(service, owner, body, installed)
+            LOGGER.info(
+                "product_chat_stream_completed owner_id=%s attachments=%d skill=%s agent_steps=%d agent_decision=%s agent_engine=o3",
+                owner,
+                len(body.attachments),
+                body.skill is not None,
+                len(agent.steps),
+                agent.decision,
+            )
+            yield b"data: [DONE]\n\n"
+            return
         final = with_summary_deadline(
             await with_passive_retrieval(
                 request,
