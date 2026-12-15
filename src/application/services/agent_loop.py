@@ -945,13 +945,15 @@ def next_catalog(
 def next_catalog_o3(
     catalog, action_history, calc_after_reads=False, owner_urls=(), more_files=False
 ):
-    """The O3 catalog narrowing (ADR-212 §5.2): the pair guard replaces "never offered again".
+    """The O3 catalog narrowing (ADR-212 §5.2, siết after TPE-2-O3 2026-12-15).
 
-    A completed read stays offered — the same tool with different arguments is a new
-    action, and the pair guard below rejects an exact (tool, args) repeat. A failed read
-    keeps one retry like O2; a failed effect-A call is never offered again, since it may
-    have acted. Everything else narrows exactly as the measured O2 grammar does
-    (follow-ups, calc after reads, the creation keeps, unread fetches).
+    A completed read stays offered only while it is a real follow-up of the last step: the
+    measured O2 graph (``next_catalog``) decides, so a completed ``web.search`` no longer
+    comes back for a second query and a completed ``file.read_range`` no longer comes back
+    at all (the second live run failed 87 cases by repeating a finished read). Within one
+    turn the pair guard still admits several calls of one tool, each with its own args.
+    A failed read keeps one retry like O2; a failed effect-A call is never offered again,
+    since it may have acted.
     """
     effects = {item["name"]: item.get("effect") for item in catalog}
     # Only an exact failed effect-A call or a double-failed read leaves the catalog.
@@ -986,20 +988,15 @@ def next_catalog_o3(
             )
             if item["name"] in {entry["name"] for entry in remaining}
         )
-    # Read tools stay; creation tools follow the O2 rule (one requested file per kind).
-    creation = {
-        name for name, effect in effects.items() if effect == "A" and name in FOLLOW_UPS
-    }
-    if last.get("state") in EXECUTED and last.get("tool") in creation:
-        tried = {
-            item.get("tool") for item in action_history if item.get("state") in EXECUTED
-        }
-        remaining = tuple(
-            item
-            for item in remaining
-            if item["name"] not in creation or item["name"] not in tried
+    # The O2 graph after this step, over the same history: a completed read narrows to its
+    # follow-ups (or leaves), a failed one keeps its single retry, creation keeps its rule.
+    allowed = {
+        item["name"]
+        for item in next_catalog(
+            catalog, action_history, calc_after_reads, owner_urls, more_files
         )
-    return remaining
+    }
+    return tuple(item for item in remaining if item["name"] in allowed)
 
 
 def note_unmade(observations, action_history, requested, alternatives=False):

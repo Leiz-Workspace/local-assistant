@@ -83,17 +83,19 @@ class Spec:
 class Registry:
     """One read tool, executed on the event loop so parallel gathers interleave."""
 
-    def __init__(self, executed, effect="R", delay=0.0):
+    def __init__(self, executed, effect="R", delay=0.0, names=("file.search",)):
         self.executed, self.effect, self.delay = executed, effect, delay
+        self.names = names
 
     def catalog(self):
         return [
             {
-                "name": "file.search",
+                "name": name,
                 "effect": self.effect,
                 "description": "d",
                 "args": {"type": "object"},
             }
+            for name in self.names
         ]
 
     def get(self, name):
@@ -192,8 +194,15 @@ async def test_a_repeated_pair_is_rejected_and_a_third_identical_call_ends_the_r
 
 
 @pytest.mark.asyncio
-async def test_a_different_args_call_of_the_same_tool_is_allowed(core):
-    """The pair guard keys on (tool, args): the same tool with new args still runs."""
+async def test_a_different_args_call_of_the_same_tool_after_completion_is_not_offered(
+    core,
+):
+    """After a completed read the O2 graph narrows the catalog (ADR-212 §5.2, 2026-12-15).
+
+    file.search has no follow-up, so the next turn offers nothing and the model's second
+    call with new args is rejected: within one turn the pair guard still admits several
+    calls, but a finished read does not come back for another query.
+    """
     core["replies"].append(
         {
             "finish_reason": "stop",
@@ -206,33 +215,72 @@ async def test_a_different_args_call_of_the_same_tool_is_allowed(core):
             "message": {"content": "", "tool_calls": [tool_call(2, query="b")]},
         }
     )
-    core["replies"].append(
-        {"finish_reason": "stop", "message": {"content": "Xong hai lượt."}}
-    )
+    core["replies"].append({"finish_reason": "stop", "message": {"content": "Xong."}})
     registry = Registry(core["executed"])
     result = await o3_loop(core["inference"], registry).run(MESSAGES)
-    assert len(core["executed"]) == 2
-    assert result.answer == "Xong hai lượt."
+    assert len(core["executed"]) == 1
+    assert result.answer == "Xong."
+
+
+@pytest.mark.asyncio
+async def test_two_calls_of_one_read_tool_in_one_turn_both_run(core):
+    """The pair guard still admits parallel calls of one tool within a single turn."""
+    core["replies"].append(
+        {
+            "finish_reason": "stop",
+            "message": {
+                "content": "",
+                "tool_calls": [tool_call(1, query="a"), tool_call(2, query="b")],
+            },
+        }
+    )
+    core["replies"].append({"finish_reason": "stop", "message": {"content": "Xong."}})
+    registry = Registry(core["executed"])
+    result = await o3_loop(core["inference"], registry).run(MESSAGES)
+    assert [args["query"] for _, args in core["executed"]] == ["a", "b"]
+    assert result.answer == "Xong."
 
 
 @pytest.mark.asyncio
 async def test_budget_exhaustion_with_a_completed_step_answers_from_results(core):
-    for index in range(12):
+    """The budget ends after completed steps: the loop answers from the results gathered.
+
+    Under the narrowed catalog (ADR-212 §5.2) only web.fetch may repeat after completion,
+    while owner pages stay unread, so the run is two fetches of typed URLs with a two-step
+    budget: the second step completes and the budget exit answers instead of failing.
+    """
+    for index in range(2):
         core["replies"].append(
             {
                 "finish_reason": "stop",
                 "message": {
                     "content": "",
                     "tool_calls": [
-                        tool_call(index + 1, query=f"q{index}"),
+                        {
+                            "id": f"call_{index + 1}",
+                            "type": "function",
+                            "function": {
+                                "name": "web.fetch",
+                                "arguments": json.dumps(
+                                    {"url": f"https://example.com/public/{index}"}
+                                ),
+                            },
+                        }
                     ],
                 },
             }
         )
-    registry = Registry(core["executed"])
-    result = await o3_loop(core["inference"], registry).run(MESSAGES)
+    registry = Registry(core["executed"], names=("web.fetch",))
+    result = await o3_loop(core["inference"], registry, max_steps=2).run(
+        [
+            {
+                "role": "user",
+                "content": "Đọc https://example.com/public/0 và https://example.com/public/1",
+            }
+        ]
+    )
     assert result.decision == "answer"
-    assert len(core["executed"]) == 12
+    assert len(core["executed"]) == 2
 
 
 @pytest.mark.asyncio
