@@ -670,6 +670,7 @@ export const planRunStatus = (runId) => {
   }
   return api(`/plans/${runId}/status`, { cache: "no-store" });
 };
+export const startPlan = (workspaceId, plan) => post("/plans", { workspace_id: workspaceId, plan, explicit_start: true });
 export const pausePlan = (runId) => {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(runId))) {
     return Promise.reject(new ApiError("invalid_run_id", 422));

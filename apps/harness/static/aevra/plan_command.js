@@ -5,9 +5,21 @@
 
 export const PLAN_COMMAND = /^\/plan\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\s+(pause))?$/i;
 
+export const PLAN_START = /^\/plan\s+start\s+(\{[\s\S]*\})$/i;
+
 /** The command words of a /plan draft, or null for every other text. The run id normalizes lowercase. */
 export function planCommand(text) {
   if (typeof text !== "string") return null;
+  const started = PLAN_START.exec(text.trim());
+  if (started) {
+    try {
+      const plan = JSON.parse(started[1]);
+      if (plan && typeof plan === "object" && !Array.isArray(plan) && plan.version === 1 && Array.isArray(plan.steps)) return { start: true, plan };
+    } catch {
+      // Falls through to the invalid_plan answer below.
+    }
+    return { start: true, invalid: true };
+  }
   const match = PLAN_COMMAND.exec(text.trim());
   if (!match) return null;
   return { runId: match[1].toLowerCase(), pause: match[2] === "pause" };
