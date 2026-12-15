@@ -34,9 +34,9 @@ test("a draft opens the menu only while it is one slash line", () => {
   }
 });
 
-test("built-in commands cover file, system, three presets and time", () => {
-  assert.deepEqual(names(builtinCommands()), ["file", "system", "preset fast", "preset balanced", "preset deep", "time"]);
-  assert.deepEqual(builtinCommands().map((item) => item.action), [{ type: "file" }, { type: "system" }, { type: "preset", value: "fast" }, { type: "preset", value: "balanced" }, { type: "preset", value: "deep" }, { type: "time" }]);
+test("built-in commands cover file, system, three presets, time and plan", () => {
+  assert.deepEqual(names(builtinCommands()), ["file", "system", "preset fast", "preset balanced", "preset deep", "time", "plan"]);
+  assert.deepEqual(builtinCommands().map((item) => item.action), [{ type: "file" }, { type: "system" }, { type: "preset", value: "fast" }, { type: "preset", value: "balanced" }, { type: "preset", value: "deep" }, { type: "time" }, { type: "plan" }]);
   assert.deepEqual([...SLASH_PRESETS], ["fast", "balanced", "deep"]);
   for (const value of SLASH_PRESETS) assert.ok(PRESETS.some(([key]) => key === value), value);
   assert.ok(Object.isFrozen(SLASH_PRESETS));
@@ -117,8 +117,8 @@ test("/<name> works end to end from GET /skills rows", async () => {
 
 test("filtering puts name prefixes before other matches and keeps list order", () => {
   const commands = [...builtinCommands(), ...skillCommands([{ ...SKILL, name: "deploy" }])];
-  assert.deepEqual(names(filterCommands(commands, "")), ["file", "system", "preset fast", "preset balanced", "preset deep", "time", "deploy"]);
-  assert.deepEqual(names(filterCommands(commands, "p")), ["preset fast", "preset balanced", "preset deep"]);
+  assert.deepEqual(names(filterCommands(commands, "")), ["file", "system", "preset fast", "preset balanced", "preset deep", "time", "plan", "deploy"]);
+  assert.deepEqual(names(filterCommands(commands, "p")), ["preset fast", "preset balanced", "preset deep", "plan"]);
   assert.deepEqual(names(filterCommands(commands, "preset ")), ["preset fast", "preset balanced", "preset deep"]);
   assert.deepEqual(names(filterCommands(commands, "preset")), ["preset fast", "preset balanced", "preset deep"]);
   assert.deepEqual(names(filterCommands(commands, "fast")), ["preset fast"]);
@@ -135,14 +135,14 @@ test("filtering puts name prefixes before other matches and keeps list order", (
 });
 
 test("the bare menu keeps room for skills after every built-in and tool", () => {
-  assert.equal(MAX_SLASH_ITEMS, 5 + TOOL_NAMES.length + 4);
+  assert.equal(MAX_SLASH_ITEMS, 5 + TOOL_NAMES.length + 5);
   const allTools = { enabled: true, tools: Object.fromEntries(TOOL_NAMES.map((name) => [name, true])) };
   const skills = Array.from({ length: 10 }, (_, index) => ({ ...SKILL, name: `skill-${index}` }));
   const items = slashItems("/", { tools: allTools, skills });
   assert.equal(items.length, MAX_SLASH_ITEMS);
   const fixed = items.filter((item) => !item.key.startsWith("skill:")).length;
   // Built-ins and tools always fit, and at least two skills still show on the bare list.
-  assert.equal(fixed, 5 + TOOL_NAMES.length);
+  assert.equal(fixed, 5 + TOOL_NAMES.length + 1);
   assert.equal(MAX_SLASH_ITEMS - fixed, 4);
   assert.equal(items.at(-1).key, `skill:user:skill-${MAX_SLASH_ITEMS - fixed - 1}`);
 });
@@ -232,7 +232,7 @@ test("phase 1 tools join the menu after the built-ins and before skills", () => 
   const items = slashItems("/", { tools: CHAT_TOOLS, skills: [SKILL] });
   // The server runs /time, so the device-clock /time gives way to the tool.
   // With /pdf and /pptx (ADR-209) built-ins and tools fill 20 rows; MAX_SLASH_ITEMS keeps room for skills.
-  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image", "deploy-notes"]);
+  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "plan", "search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image", "deploy-notes"]);
   assert.ok(items.length <= MAX_SLASH_ITEMS);
   assert.deepEqual(names(slashItems("/dep", { tools: CHAT_TOOLS, skills: [SKILL] })), ["deploy-notes"]);
   assert.equal(items.find((item) => item.name === "time").action.type, "tool");
@@ -257,10 +257,17 @@ test("phase 1 tools join the menu after the built-ins and before skills", () => 
 test("without server tools the menu keeps the device-clock /time and lists no tool", () => {
   for (const tools of [null, { enabled: false, tools: CHAT_TOOLS.tools }]) {
     const items = slashItems("/", { tools });
-    assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "time"]);
-    assert.deepEqual(items.at(-1).action, { type: "time" });
+    assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "time", "plan"]);
+    assert.deepEqual(items.at(-1).action, { type: "plan" });
   }
   // Tools enabled but /time not available: the local one stays beside the disabled tool entry.
   const items = slashItems("/ti", { tools: { enabled: true, tools: { time: false } } });
   assert.deepEqual(items.map((item) => [item.key, Boolean(item.disabled)]), [["time", false], ["tool:time", true]]);
+});
+
+test("/plan matches its own command and leaves tool rows alone", () => {
+  assert.deepEqual(names(slashItems("/plan", { tools: CHAT_TOOLS })), ["plan"]);
+  const [plan] = slashItems("/plan", { tools: CHAT_TOOLS });
+  assert.equal(plan.label, "/plan <run-id>");
+  assert.match(plan.description, /plan run/);
 });
