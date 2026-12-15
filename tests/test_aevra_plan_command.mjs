@@ -49,3 +49,12 @@ test("planRunView shows the error line through PLAN_ERRORS first", () => {
   assert.equal(planRunView(null, null, WORDS), "Không đọc được plan run này.");
   assert.equal(planRunView(null, null, WORDS), "Không đọc được plan run này.");
 });
+
+test("planCommand parses /plan start with a version 1 plan and flags anything else", () => {
+  const plan = { version: 1, steps: [{ id: "a", tool: "workspace.inventory", arguments: {} }] };
+  assert.deepEqual(planCommand(`/plan start ${JSON.stringify(plan)}`), { start: true, plan });
+  assert.deepEqual(planCommand("/plan start {nope}"), { start: true, invalid: true });
+  assert.deepEqual(planCommand('/plan start {"version":2,"steps":[]}'), { start: true, invalid: true });
+  assert.deepEqual(planCommand('/plan start {"version":1}'), { start: true, invalid: true });
+  assert.equal(planCommand("/plan start"), null);
+});
