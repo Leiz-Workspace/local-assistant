@@ -1,5 +1,5 @@
 import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
-import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
 import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
 import { chatBody, contextController, droppedPairs, fallbackText, ragFileIds } from "./context.js";
@@ -905,6 +905,13 @@ async function generate(active, assistantId) {
 
 /** The /plan command runs straight against the plan lifecycle API (P7 7.2), never through the model. */
 async function runPlanCommand(command) {
+  if (command.start) {
+    if (command.invalid) throw new ApiError("invalid_plan", 422);
+    if (!isUuid(settings.workspace)) throw new ApiError("invalid_workspace_id", 422);
+    const result = await startPlan(settings.workspace, command.plan);
+    toast(planRunView({ ...result, total_steps: command.plan.steps.length }, null, { planErrors: PLAN_ERRORS, describe }), "info");
+    return;
+  }
   if (command.pause) {
     await pausePlan(command.runId);
     toast(`Đã yêu cầu tạm dừng plan run ${command.runId} giữa các bước.`, "info");
