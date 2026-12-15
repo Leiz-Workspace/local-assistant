@@ -3997,7 +3997,11 @@ def o3_verdict(rows, *, identity=None, baseline=None) -> dict:
         verdict["8_identity"] = None
     else:
         verdict["8_identity"] = True
-    verdict["all"] = all(value is True for value in verdict.values())
+    # A gate is met when its value is True or a detailed dict whose "pass" is True.
+    verdict["all"] = all(
+        (value.get("pass") if isinstance(value, dict) else value) is True
+        for value in verdict.values()
+    )
     return verdict
 
 
