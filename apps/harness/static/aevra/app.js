@@ -1,6 +1,7 @@
 import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
-import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
-import { memoryApprovalErrorText } from "./codes.js";
+import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
+import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
 import { chatBody, contextController, droppedPairs, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
@@ -902,9 +903,32 @@ async function generate(active, assistantId) {
   }
 }
 
+/** The /plan command runs straight against the plan lifecycle API (P7 7.2), never through the model. */
+async function runPlanCommand(command) {
+  if (command.pause) {
+    await pausePlan(command.runId);
+    toast(`Đã yêu cầu tạm dừng plan run ${command.runId} giữa các bước.`, "info");
+    return;
+  }
+  toast(planRunView(await planRunStatus(command.runId), null, { planErrors: PLAN_ERRORS, describe }), "info");
+}
+
 function send({ text, attachments, skill }) {
   const key = activeId() || DRAFT;
   if (isBusy(key) || state.sessionLost) return false;
+  const planCommand = parsePlanCommand(text);
+  if (planCommand) {
+    if (state.pending.has(key)) return false;
+    state.pending.add(key);
+    composer.setBusy(true);
+    runPlanCommand(planCommand)
+      .catch((error) => toast(planRunView(null, error, { planErrors: PLAN_ERRORS, describe }), "error"))
+      .finally(() => {
+        state.pending.delete(key);
+        composer.setBusy(isBusy(activeId()));
+      });
+    return true;
+  }
   if (!writable(state.active?.conversation || null)) return false;
   if (tooLarge(activeComposedSystem(), attachments, text)) return false;
   state.pending.add(key);

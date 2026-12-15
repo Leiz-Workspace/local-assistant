@@ -817,6 +817,12 @@ export function createComposer(handlers) {
     } else if (action.type === "time") {
       toast(timeText(new Date()));
       textarea.focus();
+    } else if (action.type === "plan") {
+      // The command stays as "/plan <run-id> [pause]" so the owner finishes the argument and sends.
+      textarea.value = "/plan ";
+      resize();
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     }
   }
 

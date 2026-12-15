@@ -42,6 +42,7 @@ export const ERRORS = {
   ui_csrf_required: "Yêu cầu bị chặn vì không đến từ giao diện Aevra.",
   local_session_required: "Chỉ chấp nhận truy cập trực tiếp từ máy local.",
   invalid_workspace_id: "Workspace ID phải là UUID hợp lệ.",
+  invalid_run_id: "Run ID phải là UUID hợp lệ.",
   auto_session_disabled: "Máy chủ đang tắt tự tạo phiên.",
   auth_unavailable: "Máy chủ không đọc được file principals (kiểm tra AEVRA_PRINCIPALS_FILE, quyền 0600 và uid của container).",
   single_local_principal_required: "Tự tạo phiên chỉ hỗ trợ file principals có đúng một principal.",
@@ -657,6 +658,24 @@ const DOCUMENT_MEDIA = new Set([
   "text/markdown",
   "text/csv",
 ]);
+
+/**
+ * Bounded plan lifecycle (P7 7.2). The capability gate lives at GET /plans/status; start and
+ * pause are explicit owner actions and every run route is owner/workspace-bound server-side.
+ */
+export const planCapability = () => api("/plans/status", { cache: "no-store" });
+export const planRunStatus = (runId) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(runId))) {
+    return Promise.reject(new ApiError("invalid_run_id", 422));
+  }
+  return api(`/plans/${runId}/status`, { cache: "no-store" });
+};
+export const pausePlan = (runId) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(runId))) {
+    return Promise.reject(new ApiError("invalid_run_id", 422));
+  }
+  return post(`/plans/${runId}/pause`);
+};
 
 /**
  * RAG index routes (ADR-209 §10.2). indexFile never waits for the embedding: the badge follows

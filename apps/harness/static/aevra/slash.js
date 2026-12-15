@@ -7,7 +7,7 @@ export const SLASH_PRESETS = Object.freeze(["fast", "balanced", "deep"]);
 export const MAX_SLASH_QUERY = 64;
 // The 5 built-ins plus every tool, then room for 4 skills on the bare "/" list; typing filters
 // further. The popover scrolls (max-height 70vh), so the extra rows never push it off screen.
-export const MAX_SLASH_ITEMS = 5 + TOOL_NAMES.length + 4;
+export const MAX_SLASH_ITEMS = 5 + TOOL_NAMES.length + 5;
 // Matches inside a name start at two characters; a single letter matches name prefixes only.
 export const MIN_INNER_MATCH = 2;
 export const SLASH_TIME_ZONE = "Asia/Ho_Chi_Minh";
@@ -51,6 +51,7 @@ export function builtinCommands(currentPreset = null) {
       };
     }),
     { key: "time", name: "time", label: "/time", description: `Xem ngày giờ hiện tại (${SLASH_TIME_ZONE})`, icon: "clock", action: { type: "time" } },
+    { key: "plan", name: "plan", label: "/plan <run-id>", description: "Xem trạng thái hoặc tạm dừng một plan run theo mã run", icon: "runs", action: { type: "plan" } },
   ];
 }
 

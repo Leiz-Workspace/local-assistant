@@ -68,6 +68,25 @@ export const PANEL_ERRORS = Object.freeze({
 });
 
 /**
+ * Plan lifecycle codes (P7 7.2): the `/plan` command's status and pause actions. The runner and
+ * manager vocabulary (run_planner.py PlanError, phase5_planning.py Phase5Error) mapped to Vietnamese.
+ */
+export const PLAN_ERRORS = Object.freeze({
+  plan_not_wired: "Máy chủ chưa nối PlanManager (kiểm tra ASSISTANT_PLANNING_ENABLED và workspace).",
+  plan_disabled: "Lập kế hoạch bounded chưa bật trên máy chủ này.",
+  not_found: "Không tìm thấy plan run này.",
+  stale: "Checkpoint đã cũ so với run hiện tại; hãy tải lại trạng thái rồi thử lại.",
+  expired: "Plan run đã quá hạn dùng; hãy bắt đầu run mới.",
+  budget: "Plan run đã đạt giới hạn bước hoặc kích thước đầu ra.",
+  busy: "Plan run khác đang chạy; hãy chờ hoặc tạm dừng nó rồi thử lại.",
+  closed: "PlanManager đã đóng; hãy tải lại trang.",
+  not_resumable: "Plan run này không tạm dừng được (chưa chạy hoặc đã xong).",
+  explicit_action_required: "Hành động này cần chủ sở hữu xác nhận tường minh.",
+  invalid_plan: "Tài liệu kế hoạch không hợp lệ.",
+  uncertain_write: "Bước ghi không chắc chắn nên đã dừng để chờ duyệt.",
+});
+
+/**
  * SKILL.md skill codes (ADR-210 §5.6): the Skills panel, the slash menu, chat selection and the
  * agent's skill.load / skill.read_file steps. api.js spreads them into ERRORS.
  */
