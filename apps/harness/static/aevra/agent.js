@@ -362,3 +362,42 @@ export function artifactContentUrl(id) {
 export function thumbnailArtifacts(artifacts) {
   return (Array.isArray(artifacts) ? artifacts : []).filter(hasThumbnail);
 }
+
+/** The closed plan-progress record of one `plan.update` frame (ADR-212 §6.1): ids and counters only. */
+export function normalizePlanUpdate(payload) {
+  if (!plainObject(payload)) return null;
+  const state = PLAN_STATES.has(payload.state) ? payload.state : null;
+  const step = Number.isInteger(payload.step) ? payload.step : null;
+  const total = Number.isInteger(payload.total) ? payload.total : null;
+  const completed = Number.isInteger(payload.completed) ? payload.completed : null;
+  if (!state || step === null || total === null || completed === null) return null;
+  if (step < 0 || step > MAX_AGENT_STEPS || total < 1 || total > MAX_AGENT_STEPS) return null;
+  if (completed < 0 || completed > total) return null;
+  return {
+    run_id: typeof payload.run_id === "string" && UUID.test(payload.run_id) ? payload.run_id : null,
+    state,
+    step,
+    total,
+    completed,
+  };
+}
+
+/** The one plan card of a message: the latest update wins; a finished state freezes the card. */
+export function mergePlanUpdate(current, record) {
+  if (!record) return current instanceof Object ? current : null;
+  if (current instanceof Object && PLAN_DONE.has(current.state)) return current;
+  return record;
+}
+
+/** The Vietnamese copy of the plan progress card, or null when there is nothing to show. */
+export function planCardView(plan) {
+  if (!(plan instanceof Object) || !PLAN_STATES.has(plan.state)) return null;
+  const share = plan.total > 0 ? Math.min(plan.completed, plan.total) : 0;
+  const text = plan.state === "running"
+    ? `Đang thực hiện bước ${plan.step}/${plan.total}…`
+    : `Đã hoàn thành ${share}/${plan.total} bước.`;
+  return { running: plan.state === "running", text };
+}
+
+const PLAN_STATES = new Set(["running", "completed", "failed", "paused", "cancelled"]);
+const PLAN_DONE = new Set(["completed", "failed", "cancelled"]);

@@ -1,5 +1,5 @@
 /** Conversation view: messages, tool cards, live agent steps, artifact chips and thumbnails, reasoning, statistics, actions and version navigation. */
-import { agentStepView, artifactContentUrl, memoryApprovalNotice, memoryApprovalView, thumbnailArtifacts } from "../agent.js";
+import { agentStepView, artifactContentUrl, memoryApprovalNotice, memoryApprovalView, planCardView, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
 import { droppedPairs, fallbackText } from "../context.js";
 import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
@@ -304,6 +304,15 @@ export function createChatView(handlers) {
     }));
   }
 
+  /** One plan progress row: the step counter of the turn's plan (ADR-212 §6.1), Vietnamese copy only. */
+  function planCard(message) {
+    const view = planCardView(message.plan);
+    if (!view) return null;
+    return h("div", { class: `plan-card tool-card tool-${view.running ? "running" : "ok"}${view.running ? " running" : ""}`, role: view.running ? "status" : null },
+      icon(view.running ? "refresh" : "check"),
+      h("span", { class: "agent-step-text", text: view.text }));
+  }
+
   /**
    * An inline thumbnail of a stored raster image, loaded from the same-origin artifact content route with
    * the session cookie. The element is reused across re-renders; a click opens the preview pane.
@@ -402,6 +411,7 @@ export function createChatView(handlers) {
       speaker("Aevra"),
       tools.length ? h("div", { class: "tool-cards" }, tools.map(toolCard)) : null,
       agentSteps(message),
+      planCard(message),
       memoryChanges(message),
       artifacts.length ? h("div", { class: "artifact-chips", role: "group", "aria-label": "Tệp Aevra đã tạo" }, artifacts.map(artifactChip)) : null,
       images.length ? h("div", { class: "artifact-thumbs", role: "group", "aria-label": "Ảnh Aevra đã tạo" }, images.map((artifact) => thumbnail(message, artifact))) : null,

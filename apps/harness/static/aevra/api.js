@@ -482,9 +482,10 @@ function streamError(data) {
  * or failed) and `event: artifact` frames (ADR-202 D8); they go to onStatus, onTool and onArtifact.
  * Agent turns (ADR-203 §8) send `event: tool_call` and `event: tool_result` while each step runs; they
  * go to onAgent(event, payload); a step that saved or proposed memory is followed by one `event: memory`
- * frame (ADR-207 §6.4), which goes to onMemory(payload). `plan.update` frames are not used by the web UI.
+ * frame (ADR-207 §6.4), which goes to onMemory(payload). A `plan.update` frame (ADR-212 §6.1) goes
+ * to onPlan(payload).
  */
-export async function streamChat(body, { signal, onContext, onContextUsage, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory }) {
+export async function streamChat(body, { signal, onContext, onContextUsage, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory, onPlan }) {
   const response = await send(`${API}/chat/stream`, { method: "POST", body: JSON.stringify(body), signal }, true);
   let finish = null;
   for await (const { event, data } of readEvents(response)) {
@@ -500,7 +501,7 @@ export async function streamChat(body, { signal, onContext, onContextUsage, onDe
     if (event === "artifact") { onArtifact?.(payload); continue; }
     if (event === "tool_call" || event === "tool_result") { onAgent?.(event, payload); continue; }
     if (event === "memory") { onMemory?.(payload); continue; }
-    if (event === "plan.update") continue;
+    if (event === "plan.update") { onPlan?.(payload); continue; }
     if (payload?.error) throw new ApiError(payload.error.code || "inference_unavailable", 200);
     if (payload?.usage) onUsage?.(payload.usage);
     const choice = payload?.choices?.[0];

@@ -379,6 +379,11 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .agent-step.tool-error > .icon, .agent-step.tool-error .agent-step-text { color: var(--danger); }
 .agent-step.running > .icon { animation: agent-pulse 1s ease-in-out infinite alternate; }
 .agent-step-text { overflow-wrap: anywhere; }
+/* plan card (ADR-212 §6.1): one progress row under the step list, same visual family. */
+.plan-card { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
+.plan-card > .icon { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.plan-card.tool-ok > .icon { color: var(--ok); }
+.plan-card.running > .icon { animation: agent-pulse 1s ease-in-out infinite alternate; }
 /* code.run card (ADR-209 §8.5): the step row wraps so the card takes the full width below it. */
 .agent-step.has-code-run { flex-wrap: wrap; }
 .code-run { flex: 1 0 100%; display: flex; flex-direction: column; gap: 6px; margin: 4px 0 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
