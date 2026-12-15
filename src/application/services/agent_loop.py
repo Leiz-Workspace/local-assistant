@@ -118,6 +118,9 @@ class AgentResult:
     # How the loop ended: "answer" (the model chose no further tool) or "incomplete" (a
     # decision-only loop whose decision call did not finish; ADR-203 §15).
     decision: str = "answer"
+    # True when the O3 loop wrote the final text itself (ADR-212 section 6); the route then
+    # skips the second answer call. False for O2 and for every fallback path.
+    final_text: bool = False
 
 
 def _loads(raw: Any) -> dict[str, Any]:
@@ -1320,7 +1323,9 @@ class AgentLoop:
                 logger.info("agent_call_answer engine=o3 step=%d", index)
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
-                return AgentResult(text, steps, observations, artifacts)
+                return AgentResult(
+                    text, steps, observations, artifacts, final_text=True
+                )
             if not calls:
                 # Neither a call nor an answer: one invalid step ends the run finite, as
                 # an unparseable decision does in O2.

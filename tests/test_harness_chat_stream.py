@@ -1238,3 +1238,70 @@ def test_agent_call_record_is_closed():
         "effect": "A",
         "approval": "none",
     }
+
+
+# --- O3 final text (ADR-212 section 6) ---------------------------------------------------------
+
+
+def o3_agent(answer, *, final_text=True):
+    """Stand in for run_agent with a result whose text the loop wrote itself."""
+
+    async def run(body, owner, service, options, *, on_event, **kwargs):
+        return AgentResult(answer, [], [], [], final_text=final_text)
+
+    return run
+
+
+async def collect_frames(service):
+    return [
+        frame
+        async for frame in routes.agent_frames(
+            agent_body(), "owner", service, {}, None, None
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_agent_frames_stream_the_o3_answer_without_a_second_call(monkeypatch):
+    """A loop-written answer is one text frame, one finish frame and [DONE]; no answer call."""
+    monkeypatch.setattr(routes, "run_agent", o3_agent("Da xong."))
+    service = answer_service()
+    out = await collect_frames(service)
+    assert len(out) == 3
+    assert out[-1] == b"data: [DONE]\n\n"
+    first, second = (json.loads(frames(f.decode())[0][1]) for f in out[:2])
+    assert first["choices"][0]["delta"]["content"] == "Da xong."
+    assert second["choices"][0]["finish_reason"] == "stop"
+    assert service.inference.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer, final_text", [("", True), ("  \n", True), ("Da xong.", False)]
+)
+async def test_agent_frames_keep_the_o2_answer_path_without_usable_loop_text(
+    monkeypatch, answer, final_text
+):
+    """An empty loop text or an unset flag still streams the answer through the product call."""
+    monkeypatch.setattr(routes, "run_agent", o3_agent(answer, final_text=final_text))
+    service = answer_service()
+    out = await collect_frames(service)
+    assert len(service.inference.calls) == 1
+    assert out[-1] == b"data: [DONE]\n\n"
+
+
+@pytest.mark.parametrize(
+    "answer, final_text, expected",
+    [("Ok.", True, True), ("", True, False), (" ", True, False), ("Ok.", False, False)],
+)
+def test_loop_wrote_answer_needs_text_and_the_flag(answer, final_text, expected):
+    agent = AgentResult(answer, final_text=final_text)
+    assert routes.loop_wrote_answer(agent) is expected
+
+
+def test_loop_completion_uses_the_openai_shape():
+    result = routes.loop_completion(AgentResult("Ok.", final_text=True))
+    (choice,) = result["choices"]
+    assert choice["message"] == {"role": "assistant", "content": "Ok."}
+    assert choice["finish_reason"] == "stop"
+    assert result["local_assistant"]["agent_engine"] == "o3"
