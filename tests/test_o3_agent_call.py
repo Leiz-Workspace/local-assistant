@@ -163,7 +163,30 @@ async def test_a_cut_reply_raises_incomplete_completion_with_partial(core):
 
 
 @pytest.mark.asyncio
+async def test_a_tool_calls_finish_with_calls_is_a_completed_step(core):
+    # Live llama.cpp ends a call step with finish_reason "tool_calls" and the calls in
+    # the message (TPE-2-O3 2026-12-15: UNVERIFIED without this branch, 316/400 dead).
+    core["reply"](
+        finish="tool_calls",
+        tool_calls=[
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "file.search", "arguments": '{"query": "hạn"}'},
+            }
+        ],
+    )
+    text, calls, _report = await core["inference"].agent_call(
+        MESSAGES, tools=TOOLS, thinking=False
+    )
+    assert text == ""
+    assert calls == [{"name": "file.search", "arguments": {"query": "hạn"}}]
+
+
+@pytest.mark.asyncio
 async def test_an_unverified_status_raises_incomplete_without_partial(core):
+    # UNVERIFIED without tool calls stays a finite failure: an exotic finish reason
+    # (or a tool_calls finish whose message carries no calls) is not a step.
     core["reply"](finish="tool_calls")
     with pytest.raises(IncompleteCompletion) as error:
         await core["inference"].agent_call(MESSAGES, tools=TOOLS, thinking=False)
