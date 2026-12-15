@@ -1,4 +1,4 @@
-import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, normalizeAgentEvent, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
+import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, post, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { memoryApprovalErrorText } from "./codes.js";
 import { chatBody, contextController, droppedPairs, fallbackText, ragFileIds } from "./context.js";
@@ -807,6 +807,14 @@ async function generate(active, assistantId) {
         redraw();
         const step = assistant.agentSteps.find((item) => item.call_id === record.call_id && item.tool === record.tool);
         if (state.active === active && step) announce(agentStepView(step, (code) => ERRORS[code]).text);
+      },
+      onPlan: (payload) => {
+        const record = normalizePlanUpdate(payload);
+        if (!record) return;
+        assistant.plan = mergePlanUpdate(assistant.plan, record);
+        delete assistant.waiting;
+        redraw();
+        if (state.active === active) announce(planCardView(assistant.plan)?.text || "");
       },
       onMemory: (payload) => {
         const event = normalizeMemoryEvent(payload);
