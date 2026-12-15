@@ -179,8 +179,10 @@ test("imported agent steps keep only closed fields and a running step comes back
 });
 
 test("an import with too many agent steps on one message is rejected", async () => {
+  const { MAX_AGENT_STEPS } = await import("../apps/harness/static/aevra/agent.js");
   const data = file("many");
-  data.conversations[0].messages[1].agentSteps = Array.from({ length: 13 }, (_, index) => ({ call_id: String(index), tool: "calc", state: "completed" }));
+  // MAX_AGENT_STEPS now tracks the O3 ceiling (20, ADR-212): one more exceeds it.
+  data.conversations[0].messages[1].agentSteps = Array.from({ length: MAX_AGENT_STEPS + 1 }, (_, index) => ({ call_id: String(index), tool: "calc", state: "completed" }));
   await assert.rejects(store.importConversations(data), /invalid_import/);
 });
 

@@ -4191,6 +4191,27 @@ def test_preflight_accepts_the_three_agent_loop_modes(layout, caplog, value):
     assert "agent_loop_flag_invalid" not in caplog.text
 
 
+@pytest.mark.parametrize("value", ["0", "1", "", "O3", "o1", "on"])
+def test_preflight_refuses_an_agent_engine_value_the_app_stops_on(
+    layout, caplog, value
+):
+    """ASSISTANT_AGENT_ENGINE takes o2|o3; any other value would kill the app after llama loads."""
+    set_common(layout, f"ASSISTANT_AGENT_ENGINE={value}")
+    code, host = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert "code=agent_engine_flag_invalid key=ASSISTANT_AGENT_ENGINE" in caplog.text
+    # The refusal names the key, never the value.
+    assert "O3" not in caplog.text
+
+
+@pytest.mark.parametrize("value", ["o2", "o3", None])
+def test_preflight_accepts_the_two_agent_engines(layout, caplog, value):
+    set_common(layout, *([f"ASSISTANT_AGENT_ENGINE={value}"] if value else []))
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_OK
+    assert "agent_engine_flag_invalid" not in caplog.text
+
+
 @pytest.mark.parametrize("value", ["true", "yes", "1 # bật", "on", "2"])
 def test_preflight_refuses_an_api_docs_value_the_app_stops_on(layout, caplog, value):
     """ASSISTANT_API_DOCS takes 1, 0 or empty; anything else would kill the app after llama loads."""

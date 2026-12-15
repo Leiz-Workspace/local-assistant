@@ -5,14 +5,16 @@ import { AGENT_TOOLS } from "./tool_capabilities.js";
 
 // Same prefix as API in api.js; kept here so this module loads without the browser session client.
 export const API_ROOT = "/api/v1/harness";
-// The loop's absolute step ceiling (ADR-203 §6), plus room for rejected repeats.
-export const MAX_AGENT_STEPS = 12;
+// The loop's absolute step ceiling: 20 for the O3 engine (ADR-212 §4), which also bounds O2's
+// six steps plus its rejected repeats. Rejected repeats of O3 still count, so the cap stays.
+export const MAX_AGENT_STEPS = 20;
 export const THUMBNAIL_MEDIA = Object.freeze(["image/png", "image/jpeg", "image/webp"]);
 // Larger images keep their card only; a thumbnail never downloads more than this.
 export const MAX_THUMBNAIL_BYTES = 16 * 1024 * 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const CALL_ID = /^[0-9]{1,3}$/;
+// O2 ids are integers; O3 ids are "<step>.<position>" with the same bounds (ADR-212 §3.2).
+const CALL_ID = /^(?:[0-9]{1,3}|[0-9]{1,4}\.[0-9]{1,3})$/;
 const TOOL = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const RESULT_STATES = new Set(["completed", "failed", "rejected", "cancelled"]);

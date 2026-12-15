@@ -109,6 +109,13 @@ class LlamaGateway:
         """
         require_current_binding()
 
+        # An O3 agent step ends with role tool or resends native tool calls; only the agent
+        # site accepts those shapes (ADR-212 §3.2), so count them at the same site that sends them.
+        agent_shape = any(
+            isinstance(message, dict)
+            and (message.get("role") == "tool" or "tool_calls" in message)
+            for message in messages
+        )
         body, _ = seal_payload(
             {
                 "messages": messages,
@@ -116,7 +123,7 @@ class LlamaGateway:
                     "enable_thinking": thinking,
                 },
             },
-            "gateway_apply_template",
+            "harness_agent" if agent_shape else "gateway_apply_template",
         )
 
         template_response = await client.post(
