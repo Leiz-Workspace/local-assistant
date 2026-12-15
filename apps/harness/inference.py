@@ -1995,13 +1995,17 @@ class ProductInference:
         status = classify_completion(result) if isinstance(result, dict) else "ERROR"
         # A tool-call reply carries its calls outside `content`, so an empty content with
         # calls is PASS, not INCOMPLETE; the gateway verifier never sees this site.
+        # classify_completion is text-only (ADR-203 answer path): a finish reason other
+        # than stop/length lands in UNVERIFIED. Live llama.cpp ends a call step with
+        # finish_reason "tool_calls", so any choice carrying tool calls is a completed
+        # agent step (ADR-212 §5.1).
         message = (
             result["choices"][0].get("message", {})
             if status != "ERROR" and result.get("choices")
             else {}
         )
         if (
-            status == "INCOMPLETE"
+            status in {"INCOMPLETE", "UNVERIFIED"}
             and isinstance(message, dict)
             and message.get("tool_calls")
         ):
