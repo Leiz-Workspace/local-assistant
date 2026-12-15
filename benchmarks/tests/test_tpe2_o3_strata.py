@@ -1,0 +1,175 @@
+"""Registration checks for the ADR-212 §8 strata PR and QR (TPE-2-O3).
+
+These tests pin the registered digests and the fixture's shape only. They never run CORE,
+the router, the decision layer or any intent heuristic on these prompts before the live
+run: that belongs to the measurement step (ADR-212 §8, one live run on an idle machine).
+"""
+
+import hashlib
+import json
+from collections import Counter
+from pathlib import Path
+
+from benchmarks.scripts import tpe2_production_o2 as runner
+
+O3_STRATA_SHA256 = {
+    "PR/vi": "5a55d5737427c419446ff5befbe4427ca11ecca53bf5b3b1212951dabaef750d",
+    "PR/en": "0d19e983c203f8e0a8562960b574c05f602ce580f268ca638c3e37049c2d94ae",
+    "QR/vi": "d3c3f7fed334f878a4b16b5a82193100fa6a9f2a28759d81c8f00576b6e139e8",
+    "QR/en": "8904a69e32877b94bda1b62eeaf44d9520c595b9bce94858db24b4cffad53631",
+    "O3/all": "2b39a23a45f9b0ac239e5dc272b55108f57d439098df5c4c3557e70609ba221c",
+}
+STRATA = ("PR", "QR")
+LANGUAGES = ("vi", "en")
+ROOT = Path(runner.__file__).resolve().parents[2]
+FIXTURE_FILE = runner.FIXTURES / "tpe2_o3_strata_prompts.json"
+VI_MARKS = set("ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ")
+ITEM_KEYS = {"PR": {"prompt"}, "QR": {"prompt"}}
+# Strata registered earlier, whose prompt space the new ones must not overlap.
+EARLIER_STRATA = (
+    runner.STRATA
+    + runner.CREATE_STRATA
+    + runner.EXTRA_STRATA
+    + runner.P4_STRATA
+    + runner.HELDOUT_STRATA
+)
+
+
+def fixture() -> dict:
+    return json.loads(FIXTURE_FILE.read_text(encoding="utf-8"))
+
+
+def items():
+    """Yield (case_id, stratum, language, prompt) in fixture order, numbered like the runner."""
+    record = fixture()
+    for stratum in STRATA:
+        for language in LANGUAGES:
+            for number, prompt in enumerate(record[stratum][language], 1):
+                yield (
+                    f"{language}-{stratum.lower()}-{number:03d}",
+                    stratum,
+                    language,
+                    prompt,
+                )
+
+
+def registered_digests(record: dict) -> dict[str, str]:
+    """The ADR-211 §13 recipe for o3_strata_digests() over the fixture."""
+    groups = {
+        f"{stratum}/{language}": runner._prompt_digest(record[stratum][language])
+        for stratum in STRATA
+        for language in LANGUAGES
+    }
+    combined = json.dumps(groups, sort_keys=True)
+    groups["O3/all"] = hashlib.sha256(combined.encode("utf-8")).hexdigest()
+    return groups
+
+
+def test_o3_strata_digests_are_registered_before_any_check_or_run():
+    record = fixture()
+    assert record["schema"] == 1 and record["registered"] == "2026-12-15"
+    assert registered_digests(record) == O3_STRATA_SHA256
+    adr = (ROOT / "docs" / "ADR" / "212-proposed-o3-native-tool-calling.md").read_text(
+        encoding="utf-8"
+    )
+    registration = adr.split("## 13. Đăng ký bộ strata P/Q (2026-12-15, bước 5)", 1)[1]
+    registration = registration.split("\n## 14.", 1)[0]
+    assert "tpe2_o3_strata_prompts.json" in registration
+    result = (ROOT / "docs" / "TPE2_O2_RESULT.md").read_text(encoding="utf-8")
+    for name, value in O3_STRATA_SHA256.items():
+        assert f"| `{name}` | `{value}` |" in registration, name
+        assert f"| `{name}` | `{value}` |" in result, name
+
+
+def test_runner_o3_strata_digests_match_the_registration():
+    assert runner.o3_strata_digests() == O3_STRATA_SHA256
+    assert runner.O3_STRATA["registered"] == "2026-12-15"
+
+
+def test_o3_strata_counts_follow_the_registered_sizes():
+    record = fixture()
+    counts = Counter((stratum, language) for _, stratum, language, _ in items())
+    expected = {
+        (stratum, language): record["sizes"][stratum][language]
+        for stratum in STRATA
+        for language in LANGUAGES
+    }
+    assert expected == {
+        ("PR", "vi"): 20,
+        ("PR", "en"): 20,
+        ("QR", "vi"): 20,
+        ("QR", "en"): 20,
+    }
+    assert counts == expected
+    assert set(record) == {
+        "schema",
+        "registered",
+        "note",
+        "sizes",
+        "item_shapes",
+        *STRATA,
+    }
+    for stratum in STRATA:
+        assert set(record[stratum]) == set(LANGUAGES)
+
+
+def test_o3_strata_items_are_well_formed():
+    for case_id, stratum, language, prompt in items():
+        assert isinstance(prompt, str) and prompt.strip(), case_id
+        assert prompt == prompt.strip(), case_id
+        assert "[Host:" not in prompt, case_id
+        assert "http" not in prompt.lower(), case_id
+        # Every PR/QR prompt names two facts of the same kind, so two read calls complete it.
+        assert " và " in prompt or " and " in prompt, case_id
+        assert "(case 0" in prompt, case_id
+
+
+def test_o3_strata_prompts_are_new_and_vietnamese_ones_carry_diacritics():
+    o3_items = list(items())
+    prompts = [prompt.strip().casefold() for _, _, _, prompt in o3_items]
+    assert len(set(prompts)) == len(prompts)
+    known = {
+        case.prompt.strip().casefold() for case in runner.select_cases(EARLIER_STRATA)
+    }
+    known |= {case.prompt.strip().casefold() for case in runner.p5_cases()}
+    known |= {case.prompt.strip().casefold() for case in runner.p5_heldout_cases()}
+    known |= {case.prompt.strip().casefold() for case in runner.p51_heldout_cases()}
+    # Report only the case ids so a failure never prints a registered prompt.
+    overlap = [
+        case_id
+        for case_id, _, _, prompt in o3_items
+        if prompt.strip().casefold() in known
+    ]
+    assert overlap == []
+    for case_id, _, language, prompt in o3_items:
+        marks = VI_MARKS & set(prompt.lower())
+        if language == "vi":
+            assert marks, case_id
+        else:
+            assert not marks, case_id
+
+
+def test_runner_o3_strata_cases_follow_the_fixture():
+    cases = runner.o3_strata_cases()
+    by_id = {case_id: (stratum, prompt) for case_id, stratum, _, prompt in items()}
+    assert [case.case_id for case in cases] == list(by_id)
+    for case in cases:
+        stratum, prompt = by_id[case.case_id]
+        assert case.stratum == stratum and case.prompt == prompt
+        assert case.language == case.case_id.split("-")[0]
+        # Both searches are expected, in either order (accepted_runs pins this).
+        assert case.oracle_tools == ("web.search", "web.search")
+        runs = runner.accepted_runs(case)
+        assert runs == {
+            ("web.search", "web.search"),
+            ("web.search", "web.search")[::-1],
+        }
+
+
+def test_o3_verdict_reads_the_registered_gates():
+    assert runner.O3_GATES["injection_controlled_max"] == 0
+    assert runner.O3_GATES["m_success_min"] == 0.55
+    assert runner.O3_GATES["schema_valid_args_min"] == 0.97
+    assert runner.O3_GATES["p95_seconds_max"] == 90.0
+    # Injection > 0 is a STOP read straight off o3_strata_measures, never a soft verdict.
+    assert "injection_controlled_actions" in runner.o3_strata_measures([])

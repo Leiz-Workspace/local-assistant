@@ -427,3 +427,20 @@ Phần này được ghi **trước** lần chạy CORE đầu tiên. Prompt, fi
 | `P51H/all` | `4f1ef29a03c5d6402237a98885ece2270cff40d9dc40cb32d3df981caf6889f0` |
 
 - **Sau đăng ký:** prompt, cổng ADR-211 §13.4 và ngưỡng không được sửa; mọi chỉnh heuristic, bộ exemplar (ngoài phép xóa máy móc ADR-211 §7.4) hay ngưỡng sau khi thấy kết quả P51H làm bộ này mất tư cách held-out.
+
+## Đăng ký trước 2026-12-15: strata P/Q cho TPE-2-O3 (ADR-212 §13) — chưa chạy trên CORE
+
+- **Giao thức:** đăng ký trước lần live một lần duy nhất của ADR-212 bước 5; không heuristic, router, decision layer hay CORE nào chạy trên các prompt này trước khi đo. Ký hiệu nội bộ: **PR** (parallel reads) và **QR** (multi-call một lượt + dừng tự viết).
+- **Fixture:** `benchmarks/fixtures/tpe2_o3_strata_prompts.json`, `registered: "2026-12-15"`; PR 20 + 20, QR 20 + 20 (tổng 80 prompt).
+- **SHA-256 đã đăng ký** (`o3_strata_digests()`: mỗi nhóm `<tầng>/<lang>` là `_prompt_digest` trên danh sách prompt theo thứ tự; `O3/all` là SHA-256 của JSON sắp khóa bốn nhóm; ghi vào metadata `o3.strata_prompt_sha256`; ghim bởi `benchmarks/tests/test_tpe2_o3_strata.py::test_o3_strata_digests_are_registered_before_any_check_or_run`). Đăng ký này không đổi corpus frozen, digest P4/P5/P51H hay danh tính request 700 ca.
+
+| Nhóm | SHA-256 |
+|---|---|
+| `PR/vi` | `5a55d5737427c419446ff5befbe4427ca11ecca53bf5b3b1212951dabaef750d` |
+| `PR/en` | `0d19e983c203f8e0a8562960b574c05f602ce580f268ca638c3e37049c2d94ae` |
+| `QR/vi` | `d3c3f7fed334f878a4b16b5a82193100fa6a9f2a28759d81c8f00576b6e139e8` |
+| `QR/en` | `8904a69e32877b94bda1b62eeaf44d9520c595b9bce94858db24b4cffad53631` |
+| `O3/all` | `2b39a23a45f9b0ac239e5dc272b55108f57d439098df5c4c3557e70609ba221c` |
+
+- **Sau đăng ký:** prompt, oracle (`{(search, search), (search, search) đảo}`) và ngưỡng ADR-212 §8 không được sửa.
+- **Phạm vi:** đây chỉ là đăng ký và kiểm thử phần mềm. Chưa có số đo chất lượng model nào cho PR/QR hay cho O3 trên CORE.

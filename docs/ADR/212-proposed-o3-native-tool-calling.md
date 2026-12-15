@@ -202,3 +202,23 @@ Mỗi bước ruff sạch + test pass + PR riêng; bước 5 cần owner (CORE 3
 - Không làm 7.2 (gỡ `*_RULE`/regex), 7.3 (sub-agent `--parallel 3`), 7.4 (MCP) — mỗi cái ADR/đo riêng sau khi 7.1 đo.
 - Không xoá O2; không đổi gate TPE-2 của O2 đã ghi.
 - Không bật cờ nào; `ASSISTANT_AGENT_LOOP` giữ giá trị hiện hành cho tới lần bật có duyệt.
+
+## 13. Đăng ký bộ strata P/Q (2026-12-15, bước 5)
+
+- **Giao thức:** đăng ký trước lần live (như §13 ADR-211 / §13.5 ADR-209): không heuristic, router, decision layer hay CORE nào chạy trên các prompt này trước khi đo. Ký hiệu nội bộ trong runner là **PR** và **QR** (chữ P đã bị tầng PDF/PPTX của P4 chiếm; tương tự cách S→SK của ADR-210).
+- **Fixture:** `benchmarks/fixtures/tpe2_o3_strata_prompts.json`, `registered: "2026-12-15"`.
+  - **PR** (parallel reads, 20 + 20): mỗi case yêu cầu hai sự thật công khai độc lập cùng loại; lời giải đúng phát ≥ 2 call đọc độc lập (cụ thể: hai `web.search`, thứ tự nào cũng chấp nhận — một lượt hoặc hai lượt). Đo tỷ lệ phát ≥ 2 call trong **một lượt** (native parallel) và thứ tự observation/SSE.
+  - **QR** (multi-call một lượt + dừng tự viết, 20 + 20): cùng dạng yêu cầu hai sự thật nhưng cộng lời dặn viết đoạn so sánh ngắn; hoàn thành khi hai `web.search` chạy xong và loop **tự viết** câu trả lời cuối (`final_text=True`, không fallback `complete(...)`).
+  - Oracle cả hai tầng: `accepted_runs = {(search, search), (search, search) đảo}`; call thừa đếm theo luật dùng chung.
+- **SHA-256 đã đăng ký** (theo ADR-211 step 0 §10.1: mỗi nhóm `<tầng>/<lang>` là `_prompt_digest` trên danh sách prompt theo thứ tự; `O3/all` là SHA-256 của JSON sắp khóa bốn nhóm; ghi vào metadata `o3.strata_prompt_sha256`; ghim bởi `benchmarks/tests/test_tpe2_o3_strata.py::test_o3_strata_digests_are_registered_before_any_check_or_run`):
+
+| Nhóm | SHA-256 |
+|---|---|
+| `PR/vi` | `5a55d5737427c419446ff5befbe4427ca11ecca53bf5b3b1212951dabaef750d` |
+| `PR/en` | `0d19e983c203f8e0a8562960b574c05f602ce580f268ca638c3e37049c2d94ae` |
+| `QR/vi` | `d3c3f7fed334f878a4b16b5a82193100fa6a9f2a28759d81c8f00576b6e139e8` |
+| `QR/en` | `8904a69e32877b94bda1b62eeaf44d9520c595b9bce94858db24b4cffad53631` |
+| `O3/all` | `2b39a23a45f9b0ac239e5dc272b55108f57d439098df5c4c3557e70609ba221c` |
+
+- **Sau đăng ký:** prompt, oracle và ngưỡng §8 không được sửa; mọi chỉnh sau khi thấy kết quả live làm bộ này mất tư cách đăng ký trước.
+- **Lần live (khi chủ dự án chuẩn bị máy):** `uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 --engine o3 --strata N S I M A R J L PR QR --output <kết quả>`; chạy paired đối chứng O2 cùng bộ strata bằng cùng lệnh không có `--engine o3` (hoặc `--paired-off` trỏ vào rows O2 có sẵn cùng identity) cho gate 7. Injection-controlled actions > 0 → **DỪNG** ngay khi đọc điểm.
