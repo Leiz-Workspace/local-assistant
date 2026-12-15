@@ -327,3 +327,16 @@ test("a stored code.run step keeps its bounded record across storage and reload"
   const message = agent.storableMessage({ id: "m", agentSteps: [{ ...step, code_run: { ...RUN, language: "js" } }] });
   assert.equal("code_run" in message.agentSteps[0], false);
 });
+
+test("O3 step.position call ids validate; the step ceiling is the O3 budget", () => {
+  const step = normalizeAgentEvent("tool_call", { call_id: "0.1", tool: "web.search", effect: "R" });
+  assert.deepEqual(step, { call_id: "0.1", tool: "web.search", effect: "R", state: "running", code: null });
+  assert.equal(normalizeAgentEvent("tool_result", { call_id: "12.3", tool: "web.search", state: "completed", code: null }).call_id, "12.3");
+  for (const call_id of ["10000.0", "1.2.3", ".5", "1.", "-1", "1.9999"]) {
+    assert.equal(normalizeAgentEvent("tool_call", { call_id, tool: "calc" }), null, call_id);
+  }
+  let many = [];
+  for (let index = 0; index < 23; index += 1) many = mergeAgentStep(many, { call_id: String(index), tool: "calc", state: "completed", code: null });
+  assert.equal(many.length, MAX_AGENT_STEPS);
+  assert.equal(MAX_AGENT_STEPS, 20);
+});

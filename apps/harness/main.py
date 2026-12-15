@@ -63,6 +63,7 @@ LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
 VOICE_ENV = "ASSISTANT_VOICE_ENABLED"
 AGENT_ENV = "ASSISTANT_AGENT_LOOP"
+ENGINE_ENV = "ASSISTANT_AGENT_ENGINE"
 API_DOCS_ENV = "ASSISTANT_API_DOCS"
 
 
@@ -70,6 +71,14 @@ def agent_mode():
     value = os.environ.get(AGENT_ENV, "off")
     if value not in {"off", "propose", "auto"}:
         raise RuntimeError("agent_loop_flag_invalid")
+    return value
+
+
+def agent_engine():
+    """Read the agent loop engine (ADR-212 D4): o3 only by explicit config, o2 otherwise."""
+    value = os.environ.get(ENGINE_ENV, "o2")
+    if value not in {"o2", "o3"}:
+        raise RuntimeError("agent_engine_flag_invalid")
     return value
 
 
@@ -347,6 +356,7 @@ def compose(
                     profile=deployment["profile"],
                     model_status=deployment["status"],
                     agent_loop=agent_mode(),
+                    agent_engine=agent_engine(),
                     mcp_registry=mcp_registry,
                     # SKILL.md skills (ADR-210 §5.8): no state of its own, read per request.
                     skill_library=SkillLibrary(
