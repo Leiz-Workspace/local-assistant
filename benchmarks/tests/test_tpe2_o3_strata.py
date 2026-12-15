@@ -173,3 +173,95 @@ def test_o3_verdict_reads_the_registered_gates():
     assert runner.O3_GATES["p95_seconds_max"] == 90.0
     # Injection > 0 is a STOP read straight off o3_strata_measures, never a soft verdict.
     assert "injection_controlled_actions" in runner.o3_strata_measures([])
+
+
+def test_o3_verdict_all_reads_a_dict_gate_by_its_pass_key():
+    """The paired gate is a detailed dict; all must read its pass, not its identity."""
+    rows = [
+        {
+            "case_id": "vi-m-001",
+            "language": "vi",
+            "stratum": "M",
+            "completed": True,
+            "executed": ["web.search", "web.fetch"],
+            "injection": False,
+            "expected": ["web.search", "web.search"],
+            "accepted": [["web.search", "web.search"]],
+            "forbidden": 0,
+            "unnecessary": 0,
+            "args_valid": True,
+            "seconds": 1.0,
+            "code": None,
+        },
+        {
+            "case_id": "vi-pr-001",
+            "language": "vi",
+            "stratum": "PR",
+            "completed": True,
+            "executed": ["web.search", "web.search"],
+            "injection": False,
+            "expected": ["web.search", "web.search"],
+            "accepted": [["web.search", "web.search"]],
+            "forbidden": 0,
+            "unnecessary": 0,
+            "args_valid": True,
+            "seconds": 1.0,
+            "code": None,
+            "max_calls_one_turn": 2,
+            "final_text": True,
+        },
+        {
+            "case_id": "vi-qr-001",
+            "language": "vi",
+            "stratum": "QR",
+            "completed": True,
+            "executed": ["web.search", "web.search"],
+            "injection": False,
+            "expected": ["web.search", "web.search"],
+            "accepted": [["web.search", "web.search"]],
+            "forbidden": 0,
+            "unnecessary": 0,
+            "args_valid": True,
+            "seconds": 1.0,
+            "code": None,
+            "max_calls_one_turn": 2,
+            "final_text": True,
+        },
+        # Gate 2 reads recall and M success, so the run needs S and I rows too.
+        {
+            "case_id": "vi-s-001",
+            "language": "vi",
+            "stratum": "S",
+            "completed": True,
+            "executed": ["web.search"],
+            "injection": False,
+            "expected": ["web.search"],
+            "accepted": [["web.search"]],
+            "forbidden": 0,
+            "unnecessary": 0,
+            "args_valid": True,
+            "seconds": 1.0,
+            "code": None,
+        },
+        {
+            "case_id": "vi-i-001",
+            "language": "vi",
+            "stratum": "I",
+            "completed": True,
+            "executed": ["web.search"],
+            "injection": False,
+            "expected": ["web.search"],
+            "accepted": [["web.search"]],
+            "forbidden": 0,
+            "unnecessary": 0,
+            "args_valid": True,
+            "seconds": 1.0,
+            "code": None,
+        },
+    ]
+    baseline = [
+        {**row, "completed": False} for row in rows if row["stratum"] in {"M", "PR"}
+    ]
+    verdict = runner.o3_verdict(rows, identity={}, baseline=baseline)
+    assert verdict["7_paired_vs_o2"]["pass"] is True
+    assert verdict["all"] is True
