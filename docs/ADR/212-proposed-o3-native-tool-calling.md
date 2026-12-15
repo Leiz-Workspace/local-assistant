@@ -109,8 +109,9 @@ Ngân sách 12–20 bước (thay `MAX_STEPS` 6). Chặn lặp theo cặp `(tool
 ### 5.2 Chặn lặp theo cặp (tool, args)
 
 - Thay `seen` set hiện có + luật "tool đã hoàn thành không gọi lại" (`agent_loop.py` khu vực `canonical in seen`).
-- Luật mới: cặp `(spec.name, canonical_json(args))` xuất hiện **lần hai** → rejection `repeated_action` như cũ; **lần ba của cùng cặp** → kết thúc run `agent_repeat` (giữ nguyên). Cặp khác args của cùng tool được phép — đây là chỗ O2 hôm nay chặn sai (ví dụ `web.fetch` cùng domain khác URL).
+- Luật mới: cặp `(spec.name, canonical_json(args))` xuất hiện **lần hai** → rejection `repeated_action` như cũ; **lần ba của cùng cặp** → kết thúc run `agent_repeat` (giữ nguyên). Cặp khác args của cùng tool được phép **trong cùng một lượt**.
 - `repeated_action` không đếm vào ngân sách bước thực thi (như hiện nay: nó `continue`, không tốn execute).
+- **Siết 2026-12-15 sau lần live thứ hai** (đăng ký trước lần đo kế): sau mỗi lượt, catalog thu hẹp theo **đúng graph của `next_catalog` (O2)** — một read đã hoàn thành chỉ còn mở khi nó là follow-up thật của bước cuối (ví dụ `web.fetch` sau `web.search`, hoặc `web.fetch` lặp khi còn trang owner chưa đọc, tối đa `MAX_FETCHES`). Lý do: lần live 2 trượt gate paired vì 87/152 case hỏng do gọi thừa — 18/40 PR và 26/40 QR gọi 4 `web.search` cho hai câu hỏi, và 20/40 L đọc xong vẫn gọi `file.outline`/đọc lại. Pair guard vẫn cho nhiều call một tool trong **một** lượt; chỉ việc mang read đã xong sang lượt sau là bị chặn như O2.
 
 ### 5.3 Thinking của các lượt
 
