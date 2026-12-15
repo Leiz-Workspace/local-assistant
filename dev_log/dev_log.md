@@ -7941,3 +7941,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **PR #194 (merge `438f15d`):** lệnh `/plan` đọc trạng thái và tạm dừng một lượt chạy kế hoạch từ chat.
 - **PR #195 (merge `7b620d7`, squash, head `a74eff5`):** lệnh `/plan start <plan JSON>` gọi `POST /plans` để bắt đầu kế hoạch có giới hạn từ chat; toast lấy số bước từ kế hoạch gửi đi vì kết quả start không có `total_steps`. Test node của lệnh qua 26/26; CI `prepare`, `test-js`, `test-python`, `ci-gate` đều pass.
 - **Gỡ `*_RULE`: hoãn.** `agent_call` (O3) không gọi `append_host_blocks`, `ACTION_POLICY` hay `*_RULE` nào; các khối này chỉ nằm trên đường O2 (`compose_decision`). Gỡ chúng không đổi hành vi O3 production, chỉ làm yếu fallback O2. Giữ đến khi O3 chạy ổn vài ngày, sau đó đo TPE-2 nhánh O2; cần chủ dự án duyệt trước khi chạy live.
+
+## 2026-12-15 — P7 bước 7.4 phần 1: MCP per-turn (CI xanh, đã merge)
+
+- **PR #197 (merge `6edc535`, squash, head `fcc63da`):** ngân sách MCP 60 giây / 8 RPC giờ đo một lượt chat thay vì tuổi adapter. `McpAdapter.begin_turn()` reset calls/bytes/cửa sổ thời gian; `McpRegistry.begin_turn()` reset rồi discover lại cho lượt; routes.py gọi `begin_turn(owner)` thay `discover(owner)`. Adapter đã đóng vì timeout vẫn đóng (fail-closed); schema validation chạy lại ở discover của lượt mới.
+- **Kiểm:** 35 test MCP (adapter/registry/stdio) + 216 test MCP-adjacent pass; ruff sạch. Test ghim cũ (budget trọn đời adapter) giữ nguyên ý nghĩa cho cửa sổ một lượt; thêm test reset lượt mới và test registry begin_turn.
+- **Phạm vi:** phần 2 của 7.4 (biến env `ASSISTANT_MCP_CONFIG_FILE` nối server MCP ghim SHA) chưa làm — hiện không có server MCP nào cấu hình; chủ dự án chọn "chỉ phần 1". Phần 2 làm khi cần server thật.
+- **P7 tổng kết:** 7.1 O3 đã bật production (ADR-212, cả 8 gate); 7.2 xong (#193–#196); 7.3 hoãn theo roadmap (lợi ích song song đã có từ call R của 7.1); gỡ `*_RULE` hoãn chờ O3 ổn định; 7.4 phần 1 xong.
