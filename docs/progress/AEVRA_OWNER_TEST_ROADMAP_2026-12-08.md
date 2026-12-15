@@ -198,6 +198,8 @@ Phụ thuộc: P4 và P5.
 
 Ghi chú về 7.3: phần lớn lợi ích "song song" trong thực tế đến từ **chạy song song các call R** của 7.1 (web, fetch, đọc file chủ yếu chờ I/O), không cần slot LLM thêm. Chỉ làm 7.3 nếu 7.1 vẫn chưa đủ.
 
+**Trạng thái 7.2 (2026-12-15):** đã xong thẻ tiến độ kế hoạch (#193), `/plan` đọc và tạm dừng (#194), `/plan start` (#195). Còn lại: gỡ `*_RULE` và regex. Hoãn, vì O3 không dùng chúng và O2 còn là fallback; chỉ làm khi O3 ổn định và TPE-2 nhánh O2 không thụt.
+
 ### P8: Connector Google (khoảng 5-7 tuần; phụ thuộc owner tạo OAuth client)
 Phụ thuộc: ADR egress, owner setup, Vault reader. Phần lõi connector có thể làm sau P5.
 

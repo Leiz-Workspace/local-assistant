@@ -7934,3 +7934,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **P6.4 (PR #181):** `ChatInput.project_file_ids` ≤ 32; `rag_scope` gộp với `rag_file_ids` — cùng kiểm owner + active, mọi đường tiêu thụ (passive retrieval, `file.search`) không đổi interface. Project row lưu `fileIds` (UUID chuẩn hóa, ≤ 32); trang project có mục gán/bỏ tệp đã giữ; lượt chat thuộc project gửi `project_file_ids`.
 - **Kiểm:** 533 test node (`tests/test_aevra_*.mjs` + sweep web UI) và 179 test python liên quan (`test_rag_scope_routes.py`, `test_tool_registry_promoted.py`, `test_passive_retrieval.py`, `test_passive_decision_identity.py`, `test_rag_passive_answer_request.py`) qua; ruff sạch trên `routes.py`. Smoke runtime sidebar + store CRUD qua memory fallback; server tĩnh 7090 phục vụ mã mới (file tĩnh đọc trực tiếp, không cần restart).
 - **Giới hạn:** memory/skill theo project để sau (đúng ghi chú dưới bảng P6); project là khái niệm client-side — server chỉ kiểm owner + active; UI gán tệp hiển thị tối đa 12 lựa chọn một lần.
+
+## 2026-12-15 — P7 bước 7.2: kế hoạch hiển thị và điều khiển từ chat (3 PR, CI xanh, đã merge)
+
+- **PR #193 (merge `c62a4b9`):** thẻ tiến độ kế hoạch trong luồng chat, nối `PlanManager` vào orchestrator.
+- **PR #194 (merge `438f15d`):** lệnh `/plan` đọc trạng thái và tạm dừng một lượt chạy kế hoạch từ chat.
+- **PR #195 (merge `7b620d7`, squash, head `a74eff5`):** lệnh `/plan start <plan JSON>` gọi `POST /plans` để bắt đầu kế hoạch có giới hạn từ chat; toast lấy số bước từ kế hoạch gửi đi vì kết quả start không có `total_steps`. Test node của lệnh qua 26/26; CI `prepare`, `test-js`, `test-python`, `ci-gate` đều pass.
+- **Gỡ `*_RULE`: hoãn.** `agent_call` (O3) không gọi `append_host_blocks`, `ACTION_POLICY` hay `*_RULE` nào; các khối này chỉ nằm trên đường O2 (`compose_decision`). Gỡ chúng không đổi hành vi O3 production, chỉ làm yếu fallback O2. Giữ đến khi O3 chạy ổn vài ngày, sau đó đo TPE-2 nhánh O2; cần chủ dự án duyệt trước khi chạy live.
