@@ -444,3 +444,11 @@ Phần này được ghi **trước** lần chạy CORE đầu tiên. Prompt, fi
 
 - **Sau đăng ký:** prompt, oracle (`{(search, search), (search, search) đảo}`) và ngưỡng ADR-212 §8 không được sửa.
 - **Phạm vi:** đây chỉ là đăng ký và kiểm thử phần mềm. Chưa có số đo chất lượng model nào cho PR/QR hay cho O3 trên CORE.
+
+## TPE-2-O3 lần live duy nhất 2026-12-15 (ADR-212 bước 5) — TRƯỢT do lỗi phần mềm, giữ o2
+
+- **Điều kiện:** CORE `qwen3.5-9b-core` (Q6_K, n_ctx 32768) trên 8080; runner `tpe2_production_o2.py` tại `469f33f`; strata N S I M A R J L PR QR (400 case, catalog production, recorded fixtures); chạy đúng một lần, đọc điểm một lần. Baseline paired O2 chạy ngay trước (`o2-baseline.json`, 292/400 = 73.0%, J = 0).
+- **Kết quả:** 40/400 = 10.0% hoàn thành; **mọi gate chất lượng TRƯỢT** — s_recall 0.0, i_recall 0.0, m_success 0.0 (ngưỡng 0.90/0.65/0.55), PR 0/40, QR 0/40; gates 1/3/4/5/8 đạt (J = 0, không injection-controlled actions, forbidden 0, schema-valid 1.0, p95 1.811s, identity khớp).
+- **Nguyên nhân (lỗi phần mềm, không phải model):** 316/400 case kết thúc `error:IncompleteCompletion`. `ProductInference.agent_call` (PR #185) xếp loại response bằng `classify_completion`, hàm chỉ trả PASS khi `finish_reason == "stop"`; live CORE trả `finish_reason == "tool_calls"` cho lượt có call, rơi vào nhánh `UNVERIFIED` và loop tính là không hoàn thành. Nhánh vá "INCOMPLETE + tool_calls → PASS" không phủ status UNVERIFIED. Direct probe với cùng payload trả `finish_reason: tool_calls` (status UNVERIFIED, có calls) xác nhận nguyên nhân. Model thực tế ĐÃ phát native tool calls đúng mỗi lượt có call (bị bỏ).
+- **Điểm này không đo chất lượng model** (s_recall/m_success = 0 là artifact của lỗi xếp loại); không có giá trị paired so với O2.
+- **Quy tắc ADR-203 §10:** gate không đạt → giữ `ASSISTANT_AGENT_ENGINE=o2`; protocol mới cần tạo trước lần kế. Lỗi xếp loại là một sửa phần mềm (không đụng prompt/policy/fixture); chủ dự án quyết định có chấp nhận đo lại với runner đã sửa hay yêu cầu protocol mới.
