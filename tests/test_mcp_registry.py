@@ -97,3 +97,17 @@ def test_registry_caps_tools_and_rejects_duplicate_host_names():
 class StrictArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     text: str = Field(min_length=1, max_length=128)
+
+
+@pytest.mark.asyncio
+async def test_begin_turn_restarts_budgets_then_rediscoveries_for_this_turn():
+    """Each chat turn resets the adapter budget and pays its own discovery (P7 7.4)."""
+    owner, _, registry = make_registry()
+    assert await registry.begin_turn(owner) == ("mcp.fixture.echo",)
+    assert registry.catalog() == ({"name": "mcp.fixture.echo", "effect": "R", "description": "Read fixture evidence"},)
+    # A closed adapter stays closed across turn boundaries (fail-closed).
+    await registry.close()
+    from src.application.services.mcp_adapter import McpError
+
+    with pytest.raises(McpError, match="closed"):
+        await registry.begin_turn(owner)
