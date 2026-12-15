@@ -2535,7 +2535,8 @@ async def run_agent(
     )
     mcp = getattr(service, "mcp_registry", None)
     if mcp is not None:
-        await mcp.discover(owner)
+        # P7 7.4: this turn owns a fresh 60-second / request budget; discovery is part of it.
+        await mcp.begin_turn(owner)
     messages = [message.model_dump() for message in body.messages]
     latest = latest_user_text(messages)
     workspace_run = workspace_tools_for(request, service, owner, body, latest)

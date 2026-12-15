@@ -165,6 +165,18 @@ class McpAdapter:
             raise McpError("timeout")
         return value
 
+    def begin_turn(self):
+        """Restart the per-turn time/attempt/output budgets for one chat turn (P7 7.4).
+
+        The budgets measure one turn, not the adapter lifetime: a long-running host that
+        reuses one adapter would otherwise refuse every MCP operation after the first
+        turn's 60 seconds. Discovery results and the closed state are not touched — a
+        turn that timed out stays closed (fail-closed), and schema validation reruns on
+        the next turn's discover anyway.
+        """
+        self.started = self.now()
+        self.calls, self.output_bytes = 0, 0
+
     def server(self, owner, server_id, profile):
         """Resolve only fixed owner/CORE/server admission, never a server-reported identity, URL or model permission."""
         if self.closed:
