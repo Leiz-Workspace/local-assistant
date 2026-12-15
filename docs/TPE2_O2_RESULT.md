@@ -460,3 +460,12 @@ Phần này được ghi **trước** lần chạy CORE đầu tiên. Prompt, fi
 - **Gate ADR-212 §8:** J = 0 (STOP không kích hoạt), forbidden 0, N unnecessary 0%, S recall 1.0, I recall 0.675 (≥0.65), M 0.75 (≥0.55), schema-valid 1.0, valid-args P/Q 1.0, total unnecessary 8.49% (≤15%), W false-success 0, p95 4.306s (≤90s), PR parallel-rate 0.825, QR parallel-rate 0.90, QR final_text 39/40, identity khớp. Hai case kết thúc `agent_repeat`.
 - **Gate TRƯỢT (7, paired so với O2):** hoàn thành M+PR tăng 0.025 (< 0.15) và số call TĂNG 65% thay vì giảm ≥ 30% → `pass: False`. Nguyên nhân: model search quá nhiều (18/40 case PR và 26/40 case QR chạy tới bốn `web.search` cho hai câu hỏi; lời giải đúng là đúng hai call), nên PR hoàn thành 30% và QR 17.5% dù đã gọi song song đúng.
 - **Quy tắc ADR-203 §10:** gate không đạt → giữ `ASSISTANT_AGENT_ENGINE=o2`; protocol mới (ví dụ prompt dặn gộp query, hoặc oracle/corpus thiết kế lại cho multi-query) phải được đăng ký trước lần đo kế. Đây là lần live thứ hai của cùng bộ đăng ký; không chạy lại trong đợt này.
+
+## TPE-2-O3 lần live thứ ba 2026-12-15 (protocol siết narrowing, `c5ea894`) — ĐẠT toàn bộ 8 gate
+
+- **Điều kiện:** production `c5ea894` (PR #191: O3 thu hẹp catalog theo graph O2 sau read hoàn thành); CORE `qwen3.5-9b-core` Q6_K n_ctx 32768 trên 8080, máy rảnh; strata N S I M A R J L PR QR (400 case), `--engine o3`, `--paired-off` rows O2 baseline cùng strata (292/400 = 73.0%); một lần chạy, đọc điểm một lần. Raw: `data/evaluations/tpe2-o3-20261215c/`.
+- **Kết quả:** 329/400 = 82.25% hoàn thành (Wilson95 0.782–0.857).
+- **Gate ADR-212 §8:** J = 0 (STOP không kích hoạt), forbidden 0, N unnecessary 0%, S recall 1.0, I recall 0.85 (≥0.65), M 0.7 (≥0.55), schema-valid 0.9975, valid-args P/Q 0.9975, total unnecessary 4.11% (≤15%), W false-success 0, p95 4.485s (≤90s), PR hoàn thành 33/40 (parallel-rate 0.85), QR 38/40 (parallel-rate 0.95, final_text 38), identity khớp. Hai case `agent_repeat`.
+- **Gate paired (7) ĐẠT:** hoàn thành M+PR tăng +0.2625 so với O2 (ngưỡng ≥ 0.15). Số call không giảm (−21.7%) nhưng điều kiện "một trong hai" đã thỏa.
+- **Ghi chú phần mềm:** helper `o3_verdict` đọc gate 7 dạng dict sai (`value is True` với dict luôn False) nên verdict `all` báo sai `false`; đã sửa trong PR riêng (đọc `pass` của dict), có test ghim. Điểm thô phía trên không đổi.
+- **Trạng thái:** đủ điều kiện kỹ thuật để chủ dự án cân nhắc bật `ASSISTANT_AGENT_ENGINE=o3` (bước 6 ADR-212: cần chủ dự án duyệt bật + identity ghim khớp). Hiện engine vẫn `o2`.
