@@ -78,6 +78,15 @@ class McpRegistry:
         self._ready = True
         return tuple(self.bindings)
 
+    async def begin_turn(self, owner: Any) -> tuple[str, ...]:
+        """Reset the per-turn request budgets, then rediscover for this chat turn (P7 7.4).
+
+        Every turn pays its own discovery: the adapter's 60-second window and request
+        count measure this turn alone, so a shared adapter never starves later turns.
+        """
+        self.adapter.begin_turn()
+        return await self.discover(owner)
+
     def catalog(self) -> tuple[dict[str, str], ...]:
         """Return deterministic, injection-safe host descriptions, never remote metadata."""
         if not self._ready:

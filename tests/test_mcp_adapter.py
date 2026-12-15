@@ -245,6 +245,32 @@ async def test_rpc_attempts_and_monotonic_run_budget_cannot_be_reset_by_discover
 
 
 @pytest.mark.asyncio
+async def test_begin_turn_restarts_the_request_budget_for_one_chat_turn():
+    """A new turn pays fresh budgets (P7 7.4): the per-turn window replaces the adapter-lifetime one."""
+    clock = [0.0]
+    adapter, owner, peer, _ = fixture(clock=lambda: clock[0])
+    await adapter.discover(owner, "fixture")
+    for _ in range(6):
+        await adapter.call(owner, "fixture", "echo", {"text": "ok"})
+    with pytest.raises(McpError, match="limit"):
+        await adapter.call(owner, "fixture", "echo", {"text": "ok"})
+    # The next chat turn resets calls, bytes and the 60-second window; validation stays.
+    adapter.begin_turn()
+    clock[0] = 30.0
+    await adapter.call(owner, "fixture", "echo", {"text": "ok"})
+    assert adapter.calls == 1
+    # The fresh turn keeps its own 60-second bound: time spent in older turns is gone.
+    clock[0] = 90.5
+    with pytest.raises(McpError, match="limit"):
+        await adapter.call(owner, "fixture", "echo", {"text": "ok"})
+    # The reset never revives a closed adapter: a timed-out turn stays fail-closed.
+    await adapter.close()
+    adapter.begin_turn()
+    with pytest.raises(McpError, match="closed"):
+        await adapter.call(owner, "fixture", "echo", {"text": "ok"})
+
+
+@pytest.mark.asyncio
 async def test_repeated_caller_cancellation_joins_cleanup_before_releasing_rpc_admission():
     """Keep the real exchange owned through cancellation cleanup and prevent another request from overlapping it."""
     adapter, owner, peer, _ = fixture()
