@@ -3,6 +3,8 @@ import { DEFAULT_PRESET, validAutoCompact } from "./preferences.js";
 import { compactDigests } from "./history.js";
 import { keptFileId } from "./limits.js";
 import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
+
+const PLAN_STATES = new Set(["running", "completed", "failed", "paused", "cancelled"]);
 import { storableMemory } from "./memory.js";
 import { MAX_ARTIFACTS_PER_MESSAGE, MAX_TOOLS_PER_MESSAGE, normalizeArtifact, normalizeTool } from "./tools.js";
 
@@ -352,6 +354,26 @@ const isTime = (value) => Number.isFinite(value) && value >= MIN_TIME && value <
 const isCount = (value) => Number.isInteger(value) && value >= 0 && value <= 1e9;
 const isAmount = (value) => Number.isFinite(value) && value >= 0 && value <= 1e12;
 
+/** The closed plan record a message may store: counters only, a running one becomes cancelled. */
+function storedPlan(plan) {
+  if (!plan || typeof plan !== "object" || !PLAN_STATES.has(plan.state)) return null;
+  const state = plan.state === "running" ? "cancelled" : plan.state;
+  const numbers = [plan.step, plan.total, plan.completed].every(
+    (value) => Number.isInteger(value) && value >= 0 && value <= MAX_AGENT_STEPS,
+  );
+  if (!numbers || plan.total < 1 || plan.completed > plan.total) return null;
+  return { state, step: plan.step, total: plan.total, completed: plan.completed };
+}
+
+function validPlan(plan) {
+  if (!plan || typeof plan !== "object" || !PLAN_STATES.has(plan.state)) return false;
+  return [plan.step, plan.total, plan.completed].every(
+    (value) => Number.isInteger(value) && value >= 0 && value <= MAX_AGENT_STEPS,
+  )
+    && plan.total >= 1
+    && plan.completed <= plan.total;
+}
+
 function validAttachment(item) {
   return item && isText(item.name, 256) && item.name.length > 0 && isText(item.content, 65536) && item.content.length > 0
     && (item.size === undefined || isCount(item.size))
@@ -395,6 +417,7 @@ function validMessage(message, convId) {
     && (message.tools === undefined || (Array.isArray(message.tools) && message.tools.length <= MAX_TOOLS_PER_MESSAGE))
     && (message.artifacts === undefined || (Array.isArray(message.artifacts) && message.artifacts.length <= MAX_ARTIFACTS_PER_MESSAGE))
     && (message.agentSteps === undefined || (Array.isArray(message.agentSteps) && message.agentSteps.length <= MAX_AGENT_STEPS))
+    && (message.plan === undefined || validPlan(message.plan))
     && (message.error === undefined || message.error === null || (typeof message.error === "string" && ERROR_CODE.test(message.error)))
     && (message.edited === undefined || typeof message.edited === "boolean")
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
@@ -651,6 +674,8 @@ export async function importConversations(data) {
       ...(message.role === "assistant" && message.artifacts?.length ? { artifacts: message.artifacts.map(normalizeArtifact).filter(Boolean) } : {}),
       // Agent steps keep only their closed fields; a step still running in the file becomes cancelled.
       ...(message.role === "assistant" && message.agentSteps?.length ? { agentSteps: message.agentSteps.map(normalizeStoredStep).filter(Boolean) } : {}),
+      // The plan card keeps its closed counters; a still-running plan reloads as cancelled.
+      ...(message.role === "assistant" && message.plan ? { plan: storedPlan(message.plan) } : {}),
       // The memory chip and proposal card state is re-validated and bounded; anything malformed is dropped.
       ...(message.role === "assistant" && storableMemory(message.memory) ? { memory: storableMemory(message.memory) } : {}),
       ...(message.usage ? { usage: pick(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"]) } : {}),

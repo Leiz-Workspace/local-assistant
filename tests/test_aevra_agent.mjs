@@ -53,7 +53,6 @@ test("malformed agent frames are ignored", () => {
     ["tool_call", { call_id: "0", tool: "<img src=x>" }],
     ["tool_call", { call_id: "0", tool: "" }],
     ["tool_result", { call_id: "0", tool: "calc", state: "done" }],
-    ["plan.update", { call_id: "0", tool: "calc", state: "completed" }],
   ]) assert.equal(normalizeAgentEvent(event, payload), null, JSON.stringify(payload));
 });
 
@@ -185,7 +184,7 @@ test("stored steps are re-validated and a running one comes back cancelled", () 
   assert.equal(normalizeStoredStep("step"), null);
 });
 
-test("streamChat hands tool_call and tool_result frames to onAgent in order and ignores plan.update", async () => {
+test("streamChat hands tool_call, tool_result and plan.update frames to their callbacks in order", async () => {
   nextBody = [
     sse("tool_call", { call_id: "0", index: 0, tool: "image.generate", effect: "A", approval: "none" }),
     sse("plan.update", { run_id: null, state: "running", step: 1, total: 6, completed: 0 }),
@@ -196,12 +195,15 @@ test("streamChat hands tool_call and tool_result frames to onAgent in order and 
   ].join("");
   const seen = [];
   const deltas = [];
+  const plans = [];
   await streamChat({ messages: [] }, {
     onAgent: (event, payload) => seen.push([event, payload.call_id, payload.state || null]),
     onArtifact: (payload) => seen.push(["artifact", payload.call_id, null]),
+    onPlan: (payload) => plans.push(payload),
     onDelta: ({ content }) => deltas.push(content),
   });
   assert.deepEqual(seen, [["tool_call", "0", null], ["tool_result", "0", "completed"], ["artifact", "0", null]]);
+  assert.deepEqual(plans, [{ run_id: null, state: "running", step: 1, total: 6, completed: 0 }]);
   assert.deepEqual(deltas, ["Ảnh đây."]);
 });
 
@@ -339,4 +341,44 @@ test("O3 step.position call ids validate; the step ceiling is the O3 budget", ()
   for (let index = 0; index < 23; index += 1) many = mergeAgentStep(many, { call_id: String(index), tool: "calc", state: "completed", code: null });
   assert.equal(many.length, MAX_AGENT_STEPS);
   assert.equal(MAX_AGENT_STEPS, 20);
+});
+
+test("plan.update frames validate into closed plan records", () => {
+  const good = { run_id: null, state: "running", step: 2, total: 6, completed: 1 };
+  assert.deepEqual(agent.normalizePlanUpdate(good), good);
+  // An id that is not a UUID stays null; the card never shows a foreign id.
+  assert.equal(agent.normalizePlanUpdate({ ...good, run_id: "not-a-uuid" }).run_id, null);
+  // Anything malformed or out of bounds is dropped, never shown.
+  for (const payload of [
+    null,
+    [],
+    {},
+    { state: "weird", step: 1, total: 6, completed: 0 },
+    { state: "running", step: 21, total: 20, completed: 0 },
+    { state: "running", step: 1, total: 0, completed: 0 },
+    { state: "running", step: 1, total: 6, completed: 7 },
+    { state: "running", step: -1, total: 6, completed: 0 },
+  ]) {
+    assert.equal(agent.normalizePlanUpdate(payload), null, JSON.stringify(payload));
+  }
+});
+
+test("mergePlanUpdate keeps the latest live update and freezes a finished card", () => {
+  const running = { run_id: null, state: "running", step: 1, total: 2, completed: 0 };
+  const later = { run_id: null, state: "running", step: 2, total: 2, completed: 1 };
+  const done = { run_id: null, state: "completed", step: 2, total: 2, completed: 2 };
+  assert.deepEqual(agent.mergePlanUpdate(null, running), running);
+  assert.deepEqual(agent.mergePlanUpdate(running, later), later);
+  // A finished state freezes: a stray later frame cannot reopen the card.
+  assert.deepEqual(agent.mergePlanUpdate(done, running), done);
+  // A malformed record keeps the current card.
+  assert.deepEqual(agent.mergePlanUpdate(running, null), running);
+});
+
+test("planCardView speaks Vietnamese and only the live state runs", () => {
+  assert.deepEqual(agent.planCardView({ state: "running", step: 3, total: 12, completed: 2 }), { running: true, text: "Đang thực hiện bước 3/12…" });
+  assert.deepEqual(agent.planCardView({ state: "completed", step: 12, total: 12, completed: 12 }), { running: false, text: "Đã hoàn thành 12/12 bước." });
+  assert.deepEqual(agent.planCardView({ state: "completed", step: 6, total: 12, completed: 5 }), { running: false, text: "Đã hoàn thành 5/12 bước." });
+  assert.equal(agent.planCardView(null), null);
+  assert.equal(agent.planCardView({ state: "weird", step: 1, total: 2, completed: 1 }), null);
 });
