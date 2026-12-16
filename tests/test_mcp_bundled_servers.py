@@ -15,7 +15,11 @@ from uuid import uuid4
 import pytest
 
 from src.application.services.mcp_adapter import McpError
-from src.application.services.mcp_runtime import build_registry, load_server_specs
+from src.application.services.mcp_runtime import (
+    MAX_DESCRIPTION_BYTES,
+    build_registry,
+    load_server_specs,
+)
 
 SERVERS = Path("src/infrastructure/mcp_servers")
 
@@ -1348,6 +1352,31 @@ def test_find_text_stops_at_its_time_budget(folder, monkeypatch):
 
 
 # --- config script and the real sandbox ------------------------------------------------------
+
+
+def test_every_path_argument_is_described_as_relative_to_the_approved_root(
+    repository, folder
+):
+    """The model only sees descriptions: an absolute path is refused with a bare
+    peer_error, so the description must say what a path is before the first call."""
+    document = mcp_config.build_document(str(repository), str(folder))
+    described = 0
+    for server in document["servers"]:
+        for binding in server["bindings"]:
+            text = binding["description"]
+            assert len(text.encode("utf-8")) <= MAX_DESCRIPTION_BYTES
+            if "path" in binding["schema"]["properties"]:
+                described += 1
+                assert "relative to" in text, binding["name"]
+                assert "absolute paths and ~ are refused" in text, binding["name"]
+    assert described == 5
+    list_dir = [
+        binding["description"]
+        for server in document["servers"]
+        for binding in server["bindings"]
+        if binding["name"] == "mcp.filesystem.list_dir"
+    ]
+    assert 'Start with "." when the folder is unknown.' in list_dir[0]
 
 
 def test_the_config_script_pins_hashes_and_schemas_verbatim(
