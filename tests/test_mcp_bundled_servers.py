@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import pathlib
 import re
 import stat
 import subprocess
@@ -791,8 +792,9 @@ def test_both_servers_retire_before_the_sandbox_cpu_limit(server, monkeypatch, c
 
 def test_only_names_the_folder_itself_lists_are_accepted(folder):
     root = os.path.realpath(folder)
-    assert fs_server.on_disk(root, "report.md")
-    assert not fs_server.on_disk(root, "REPORT.md")
+    later = fs_server.time.monotonic() + 5
+    assert fs_server.on_disk(root, "report.md", later)
+    assert not fs_server.on_disk(root, "REPORT.md", later)
     # A folding filesystem would open these; here they simply are not listed.
     for alias in ("ENV~1", "report.md.", "sub./plan.txt"):
         with pytest.raises(fs_server.Refused) as refused:
@@ -814,7 +816,9 @@ def test_huge_folders_of_hidden_names_stop_at_the_entry_limit(folder, monkeypatc
 
 
 def test_the_time_budget_is_checked_while_skipping_hidden_names(folder, monkeypatch):
-    monkeypatch.setattr(fs_server, "SEARCH_SECONDS", -1.0)
+    spent = fs_server.Budget
+    # The scan's own budget is already over; resolving the path still has time.
+    monkeypatch.setattr(fs_server, "Budget", lambda seconds: spent(-1.0))
     crowd = folder / "crowd"
     crowd.mkdir()
     for index in range(10):
@@ -1057,6 +1061,78 @@ def test_unicode_separators_and_bidi_controls_cannot_forge_rows(folder, mark):
 )
 def test_more_credential_files_are_hidden(name):
     assert fs_server.hidden(name) and git_server.hidden(name)
+
+
+def test_refusals_never_tell_whether_a_hidden_name_exists(folder):
+    (folder / ".ssh").mkdir()
+    (folder / ".ssh" / "id_ed25519").write_text("KEY\n")
+    root = os.path.realpath(folder)
+    answers = set()
+    for path in (
+        ".ssh/id_ed25519/../..",
+        ".ssh/missing/../..",
+        ".ssh/id_ed25519/x/../../..",
+        ".env/..",
+        ".nothing/..",
+    ):
+        with pytest.raises(fs_server.Refused) as refused:
+            fs_server.answer(root, "list_dir", {"path": path})
+        answers.add(str(refused.value))
+    assert answers == {"path_refused"}
+
+
+def test_a_file_cannot_be_walked_through_like_a_folder(folder):
+    root = os.path.realpath(folder)
+    for path in ("report.md/..", "report.md/x", "sub/plan.txt/../plan.txt"):
+        with pytest.raises(fs_server.Refused):
+            fs_server.answer(root, "read_text", {"path": path})
+
+
+def test_every_name_check_starts_inside_the_call_deadline(folder):
+    root = os.path.realpath(folder)
+    past = fs_server.time.monotonic() - 1
+    with pytest.raises(fs_server.Refused) as refused:
+        fs_server.on_disk(root, "report.md", past)
+    assert str(refused.value) == "path_timeout"
+    with pytest.raises(fs_server.Refused) as refused:
+        fs_server.inside(root, "report.md", past)
+    assert str(refused.value) == "path_timeout"
+
+
+def test_a_name_scan_stops_when_the_deadline_passes_mid_folder(folder, monkeypatch):
+    many = folder / "many"
+    many.mkdir()
+    for index in range(600):
+        (many / f"n{index:04d}").write_text("")
+    calls = []
+
+    def over(deadline):
+        calls.append(deadline)
+        return len(calls) > 1
+
+    monkeypatch.setattr(fs_server, "over", over)
+    with pytest.raises(fs_server.Refused) as refused:
+        fs_server.on_disk(str(many), "missing", 0)
+    assert str(refused.value) == "path_timeout" and len(calls) == 2
+
+
+def test_absolute_link_targets_resolve_as_the_kernel_does(folder):
+    root = os.path.realpath(folder)
+    (folder / "deep").mkdir()
+    (folder / "x.txt").write_text("top\n")
+    (folder / "deep" / "x.txt").write_text("deep\n")
+    (folder / "inner").mkdir()
+    (folder / "link").symlink_to("deep/inner_missing_parent")
+    (folder / "deep" / "inner_missing_parent").mkdir()
+    (folder / "via").symlink_to(f"{root}/link/../x.txt")
+    (folder / "double").symlink_to(f"/{root}/x.txt")
+    (folder / "dotted").symlink_to(f"{root}/./x.txt")
+    for path, first in (("via", "deep"), ("double", "top"), ("dotted", "top")):
+        read = fs_server.answer(root, "read_text", {"path": path, "max_lines": 1})
+        assert read.startswith(f"1: {first}"), path
+        assert read.startswith(f"1: {first}") == (
+            pathlib.Path(folder / path).read_text().startswith(first)
+        )
 
 
 def test_find_text_stops_at_its_time_budget(folder, monkeypatch):

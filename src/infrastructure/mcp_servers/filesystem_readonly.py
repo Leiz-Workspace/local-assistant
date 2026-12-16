@@ -242,90 +242,106 @@ def unsafe(name):
     return CONTROL.search(name) is not None or any(mark in name for mark in "\n\t\r")
 
 
-def on_disk(parent, name, deadline=None):
+def over(deadline):
+    """Whether this call ran out of wall time or the process is near its CPU limit."""
+    return time.monotonic() > deadline or cpu_seconds() > CPU_CEILING
+
+
+def on_disk(parent, name, deadline):
     """Whether ``parent`` holds an entry spelled exactly ``name``.
 
     vfat and other folding filesystems also open ``.env.``, ``ENV~1`` or ``.ENV``; only a
     name the folder itself lists is accepted, so ``hidden`` always sees the real name.
+    Scanned as bytes (no per-entry path decoding) within the call's deadline.
     """
-    if deadline is None:
-        deadline = time.monotonic() + SEARCH_SECONDS
+    if over(deadline):
+        raise Refused("path_timeout")
+    wanted = os.fsencode(name)
     try:
-        with os.scandir(parent) as entries:
-            for count, entry in enumerate(entries):
-                if entry.name == name:
+        with os.scandir(os.fsencode(parent)) as entries:
+            for count, entry in enumerate(entries, start=1):
+                if entry.name == wanted:
                     return True
-                if count >= MAX_NAME_SCAN or (
-                    count
-                    and count % 1024 == 0
-                    and (time.monotonic() > deadline or cpu_seconds() > CPU_CEILING)
-                ):
+                if count >= MAX_NAME_SCAN:
                     raise Refused("folder_too_large")
+                if count % 256 == 0 and over(deadline):
+                    raise Refused("path_timeout")
     except OSError:
         return False
     return False
 
 
-def resolve(root, value, deadline):
+def absolute_parts(root, target):
+    """The components of an absolute link target below the root, or None if outside.
+
+    ``//`` and ``.`` are no-ops as for the kernel; the remainder keeps its ``..``
+    components so they are resolved after the symlinks before them.
+    """
+    parts = [part for part in target.split("/") if part not in ("", ".")]
+    prefix = [part for part in root.split("/") if part]
+    if parts[: len(prefix)] != prefix:
+        return None
+    return parts[len(prefix) :]
+
+
+def inside(root, value, deadline=None):
     """Resolve a root-relative path one component at a time, never leaving the root.
 
-    Replaces ``os.path.realpath``, whose cost a folder of nested symlinks controls:
-    here every step counts against a hop limit, a step limit, the call's deadline and
-    the lifetime CPU ceiling.
+    Replaces ``os.path.realpath``, whose cost a folder of nested symlinks controls.
+    Every component consumed — including one a later ``..`` removes, and every symlink
+    name — must be visible, safely named and spelled exactly as its folder lists it,
+    so a refusal never tells whether a hidden name exists. Hops, steps, the call's
+    deadline and the lifetime CPU ceiling bound the work.
     """
-    pending = [part for part in reversed(value.split("/"))]
-    current, hops, steps = [], 0, 0
+    if type(value) is not str or "\x00" in value or os.path.isabs(value):
+        raise Refused("path_refused")
+    if deadline is None:
+        deadline = time.monotonic() + SEARCH_SECONDS
+    pending = list(reversed(value.split("/")))
+    current, hops, steps, directory = [], 0, 0, True
     while pending:
         steps += 1
         if steps > MAX_STEPS or hops > MAX_HOPS:
             raise Refused("path_refused")
-        if steps % 64 == 0 and (
-            time.monotonic() > deadline or cpu_seconds() > CPU_CEILING
-        ):
+        if steps % 64 == 0 and over(deadline):
             raise Refused("path_timeout")
         part = pending.pop()
         if part in ("", "."):
             continue
+        if not directory:
+            # "file.txt/x" or "file.txt/..": the kernel answers ENOTDIR.
+            raise Refused("path_refused")
         if part == "..":
             if not current:
                 raise Refused("path_refused")
             current.pop()
             continue
-        candidate = os.path.join(root, *current, part)
+        parent = os.path.join(root, *current)
+        if hidden(part) or unsafe(part) or not on_disk(parent, part, deadline):
+            raise Refused("path_refused")
+        candidate = os.path.join(parent, part)
         try:
             mode = os.lstat(candidate).st_mode
         except OSError:
             raise Refused("path_refused") from None
         if not stat.S_ISLNK(mode):
             current.append(part)
+            directory = stat.S_ISDIR(mode)
             continue
         hops += 1
         try:
             target = os.readlink(candidate)
         except OSError:
             raise Refused("path_refused") from None
-        if os.path.isabs(target):
-            if target != root and not target.startswith(root + os.sep):
+        if target.startswith("/"):
+            below = absolute_parts(root, target)
+            if below is None:
                 raise Refused("path_refused")
-            current = []
-            target = os.path.relpath(target, root)
-        pending.extend(reversed(target.split("/")))
-    return current
-
-
-def inside(root, value, deadline=None):
-    """Resolve a root-relative path; refuse anything outside the root, hidden or aliased."""
-    if type(value) is not str or "\x00" in value or os.path.isabs(value):
-        raise Refused("path_refused")
-    if deadline is None:
-        deadline = time.monotonic() + SEARCH_SECONDS
-    parts = resolve(root, value, deadline)
-    current = root
-    for part in parts:
-        if hidden(part) or unsafe(part) or not on_disk(current, part, deadline):
-            raise Refused("path_refused")
-        current = os.path.join(current, part)
-    return current
+            current, pending_parts = [], below
+        else:
+            pending_parts = target.split("/")
+        pending.extend(reversed(pending_parts))
+    return os.path.join(root, *current)
 
 
 class Budget:
