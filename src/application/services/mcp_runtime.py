@@ -13,6 +13,7 @@ configured means no servers: the product behaves exactly as before this module e
 Any malformed file fails closed with the finite code ``invalid_configuration``.
 """
 
+import asyncio
 import copy
 import json
 import logging
@@ -103,6 +104,10 @@ class ConfiguredMcpRegistry(McpRegistry):
         self.signals = tuple(signals)
         self.rebuild = rebuild
         self.turn_names = frozenset()
+        self.shut_down = False
+        # One exchange at a time per adapter: the O3 loop runs a step's reads together,
+        # and the adapter refuses a second concurrent exchange as ``busy``.
+        self._serial = asyncio.Lock()
 
     def signaled(self, text, limit):
         """Return at most ``limit`` binding names the user's own text signals, best first.
@@ -134,8 +139,24 @@ class ConfiguredMcpRegistry(McpRegistry):
 
     async def begin_turn(self, owner, names=None):
         """Restart the turn budgets and discover only the servers of ``names`` (all if None)."""
+        async with self._serial:
+            return await self._begin_turn(owner, names)
+
+    async def execute(self, owner, name, arguments):
+        async with self._serial:
+            return await super().execute(owner, name, arguments)
+
+    async def _begin_turn(self, owner, names):
         self._ready, self.turn_names = False, frozenset()
-        if self.adapter.closed and self.rebuild is not None:
+        if self.shut_down:
+            # Closed by the host on purpose: never respawn servers nobody will reap.
+            raise McpError("closed")
+        # A timed-out adapter, or one whose server crashed or sent a bad frame (its
+        # transport closes on its own), would refuse every later turn: start fresh.
+        broken = self.adapter.closed or any(
+            _gone(row.transport) for row in self.adapter.servers.values()
+        )
+        if broken and self.rebuild is not None:
             closed, self.adapter = self.adapter, self.rebuild()
             await closed.close()
             logger.info("mcp_adapter_rebuilt")
@@ -153,6 +174,10 @@ class ConfiguredMcpRegistry(McpRegistry):
         self._ready = True
         return chosen
 
+    async def close(self):
+        self.shut_down, self._ready, self.turn_names = True, False, frozenset()
+        await super().close()
+
     def catalog(self):
         return tuple(
             item for item in super().catalog() if item["name"] in self.turn_names
@@ -160,6 +185,14 @@ class ConfiguredMcpRegistry(McpRegistry):
 
     def get(self, name):
         return super().get(name) if name in self.turn_names else None
+
+
+def _gone(transport):
+    """A transport that closed itself, or whose server exited (a CPU-ceiling retirement)."""
+    if getattr(transport, "closed", False) is True:
+        return True
+    process = getattr(transport, "process", None)
+    return process is not None and process.returncode is not None
 
 
 def _mentions(folded, terms):
@@ -499,7 +532,7 @@ def _input_model(name, schema):
         or schema.get("type") != "object"
         or schema.get("additionalProperties", False) is not False
         or type(schema.get("properties")) is not dict
-        or not 1 <= len(schema["properties"]) <= MAX_PROPERTIES
+        or len(schema["properties"]) > MAX_PROPERTIES
         or ("title" in schema and not _text(schema["title"]))
         or ("description" in schema and not _text(schema["description"]))
     ):
