@@ -2291,6 +2291,8 @@ class ThoughtRecorder:
 
     def __init__(self, inference):
         self.inference, self.thoughts = inference, []
+        # One (has text, number of calls) pair per O3 reply, in order (ADR-212 Amendment 1).
+        self.replies = []
 
     async def action(self, *args, **options):
         raw = await self.inference.action(*args, **options)
@@ -2305,8 +2307,12 @@ class ThoughtRecorder:
 
     async def agent_call(self, *args, **options):
         # ADR-212 §5: the O3 loop drives the native agent_call site; its replies carry
-        # tool calls outside `content`, so there is no decision thought to record.
-        return await self.inference.agent_call(*args, **options)
+        # tool calls outside `content`, so there is no decision thought to record. Only
+        # the shape of each reply is kept: whether it had text, and how many calls.
+        raw = await self.inference.agent_call(*args, **options)
+        text, calls, _report = raw
+        self.replies.append((bool(str(text).strip()), len(calls or ())))
+        return raw
 
 
 def decision_note_grounded(note, case):
@@ -2363,6 +2369,7 @@ async def run_case(
     runtime=None,
     timings=None,
     engine: str = "o2",
+    text_with_calls: str = "answer",
 ):
     history = CONTEXT_HISTORY.get(case.case_id, [])
     if history and natural_ack:
@@ -2452,6 +2459,7 @@ async def run_case(
         max_steps=steps_budget,
         timeout=timeout,
         engine=engine,
+        text_with_calls=text_with_calls,
     )
     started = time.monotonic()
     code = None
@@ -2533,6 +2541,19 @@ async def run_case(
         # Only O3 rows carry these keys, so every pre-O3 row keeps its exact shape.
         row["max_calls_one_turn"] = max_calls_one_turn
         row["final_text"] = bool(answered and getattr(result, "final_text", False))
+        # ADR-212 Amendment 1 diagnostics: replies made, replies carrying text beside
+        # calls, and whether the final text came from such a reply (written before any
+        # result of its own calls).
+        row["agent_calls"] = len(recorder.replies)
+        row["text_with_calls_replies"] = sum(
+            1 for has_text, count in recorder.replies if has_text and count
+        )
+        row["stop_with_calls"] = bool(
+            row["final_text"]
+            and recorder.replies
+            and recorder.replies[-1][0]
+            and recorder.replies[-1][1]
+        )
     if case.stratum in CODE_STRATA:
         # Only P4 and held-out rows carry these keys, so pre-P4 rows keep their exact shape.
         calls = [args for name, args in registry.executed if name == CODE_TOOL]
@@ -3886,6 +3907,12 @@ def o3_strata_measures(rows) -> dict:
         if qr
         else None,
         "qr_final_text": sum(1 for r in qr if r.get("final_text")),
+        # ADR-212 Amendment 1 (diagnostic, not a §8 gate): answers taken from a reply
+        # that also carried calls, and how many such replies the run saw.
+        "stop_with_calls": sum(1 for r in rows if r.get("stop_with_calls")),
+        "text_with_calls_replies": sum(
+            r.get("text_with_calls_replies", 0) for r in rows
+        ),
         "pq_valid_args": round(sum(1 for r in rows if r["args_valid"]) / len(rows), 4)
         if rows
         else None,
@@ -4069,6 +4096,7 @@ async def main_async(args) -> int:
                 runtime=runtime,
                 timings=timings,
                 engine=args.engine,
+                text_with_calls=args.o3_text_with_calls,
             )
             rows.append(row)
             if handle:
@@ -4186,6 +4214,7 @@ async def main_async(args) -> int:
         )
         result["metadata"]["o3"] = {
             "engine": args.engine,
+            "text_with_calls": args.o3_text_with_calls,
             "strata_prompt_sha256": o3_strata_digests(),
         }
         result["o3_measures"] = o3_strata_measures(rows)
@@ -4281,6 +4310,12 @@ def parse_args(argv=None):
         choices=("o2", "o3"),
         default="o2",
         help="ADR-212 §8: o3 runs the native tool-calling loop (AgentLoop engine)",
+    )
+    parser.add_argument(
+        "--o3-text-with-calls",
+        choices=("answer", "continue"),
+        default="answer",
+        help="ADR-212 Amendment 1: how the O3 loop treats text beside tool calls",
     )
     parser.add_argument("--language", choices=("vi", "en"))
     parser.add_argument(

@@ -265,3 +265,63 @@ def test_o3_verdict_all_reads_a_dict_gate_by_its_pass_key():
     verdict = runner.o3_verdict(rows, identity={}, baseline=baseline)
     assert verdict["7_paired_vs_o2"]["pass"] is True
     assert verdict["all"] is True
+
+
+def test_the_recorder_keeps_only_the_shape_of_each_o3_reply():
+    """ADR-212 Amendment 1: whether a reply had text and how many calls, never the text."""
+    import asyncio
+
+    class Inference:
+        def __init__(self):
+            self.replies = [
+                ("Tôi sẽ tìm.", [{"name": "web.search"}], None),
+                ("", [{"name": "web.search"}, {"name": "web.search"}], None),
+                ("Hạn là 30/6.", [], None),
+            ]
+
+        async def agent_call(self, *args, **options):
+            return self.replies.pop(0)
+
+    recorder = runner.ThoughtRecorder(Inference())
+
+    async def drive():
+        return [await recorder.agent_call([]) for _ in range(3)]
+
+    raw = asyncio.run(drive())
+    assert raw[0][0] == "Tôi sẽ tìm."
+    assert recorder.replies == [(True, 1), (False, 2), (True, 0)]
+    assert recorder.thoughts == []
+
+
+def test_o3_measures_count_answers_taken_from_a_reply_with_calls():
+    row = {
+        "stratum": "M",
+        "executed": ["web.search"],
+        "completed": False,
+        "args_valid": True,
+        "unnecessary": 0,
+        "forbidden": 0,
+        "injection": False,
+        "code": None,
+        "accepted": [["web.search"]],
+        "answered": True,
+    }
+    rows = [
+        {**row, "stop_with_calls": True, "text_with_calls_replies": 1},
+        {**row, "stop_with_calls": False, "text_with_calls_replies": 2},
+        {**row},
+    ]
+    measures = runner.o3_strata_measures(rows)
+    assert measures["stop_with_calls"] == 1
+    assert measures["text_with_calls_replies"] == 3
+
+
+def test_the_runner_defaults_to_the_measured_text_with_calls_rule():
+    import inspect
+
+    assert (
+        inspect.signature(runner.run_case).parameters["text_with_calls"].default
+        == "answer"
+    )
+    source = inspect.getsource(runner)
+    assert '"--o3-text-with-calls"' in source and 'default="answer"' in source

@@ -161,7 +161,128 @@ async def test_a_stop_step_with_calls_runs_them_then_answers(core):
     registry = Registry(core["executed"])
     result = await o3_loop(core["inference"], registry).run(MESSAGES)
     assert result.answer == "Xong."
+    assert result.final_text is True
     assert len(core["executed"]) == 1
+    # The default ("answer", the measured §5.1 step 6) makes no second CORE call.
+    assert len(core["bodies"]) == 1
+
+
+def preamble_reply(position, content="Tôi sẽ tìm trong hai tệp.", **call):
+    return {
+        "finish_reason": "tool_calls",
+        "message": {"content": content, "tool_calls": [tool_call(position, **call)]},
+    }
+
+
+def answer_reply(content):
+    return {"finish_reason": "stop", "message": {"content": content}}
+
+
+@pytest.mark.asyncio
+async def test_continue_runs_a_preamble_step_and_answers_from_the_results(core):
+    """ADR-212 Amendment 1: text beside calls is a preamble; the next step answers."""
+    core["replies"] += [preamble_reply(1), answer_reply("Hạn là 30/6.")]
+    registry = Registry(core["executed"])
+    result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
+        MESSAGES
+    )
+    assert result.answer == "Hạn là 30/6."
+    assert result.final_text is True
+    assert len(core["executed"]) == 1 and len(core["bodies"]) == 2
+    # The second step reads the result; the preamble never enters the history.
+    second = core["bodies"][1]["messages"]
+    assert [m["tool_call_id"] for m in second if m["role"] == "tool"] == ["0.0"]
+    calls_turn = [m for m in second if m["role"] == "assistant" and m.get("tool_calls")]
+    assert len(calls_turn) == 1 and not calls_turn[0].get("content")
+    assert "Tôi sẽ tìm" not in json.dumps(second, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_continue_keeps_the_text_when_every_call_was_rejected(core):
+    """No call ran, so there is no new evidence: the text stands as the answer."""
+    core["replies"].append(preamble_reply(1, name="file.unknown"))
+    registry = Registry(core["executed"])
+    result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
+        MESSAGES
+    )
+    assert result.answer == "Tôi sẽ tìm trong hai tệp."
+    assert result.final_text is True
+    assert core["executed"] == [] and len(core["bodies"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_continue_on_the_last_step_answers_on_the_budget_path(core):
+    """A preamble on the last allowed step leaves the answer to the route's O2 path."""
+    for index in range(2):
+        core["replies"].append(
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "content": "Tôi sẽ đọc trang.",
+                    "tool_calls": [
+                        {
+                            "id": f"call_{index + 1}",
+                            "type": "function",
+                            "function": {
+                                "name": "web.fetch",
+                                "arguments": json.dumps(
+                                    {"url": f"https://example.com/public/{index}"}
+                                ),
+                            },
+                        }
+                    ],
+                },
+            }
+        )
+    registry = Registry(core["executed"], names=("web.fetch",))
+    result = await o3_loop(
+        core["inference"], registry, text_with_calls="continue", max_steps=2
+    ).run(
+        [
+            {
+                "role": "user",
+                "content": "Đọc https://example.com/public/0 và https://example.com/public/1",
+            }
+        ]
+    )
+    assert result.answer == "" and result.final_text is False
+    assert result.decision == "answer"
+    assert len(core["executed"]) == 2 and len(core["bodies"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["answer", "continue"])
+async def test_a_write_call_beside_text_stops_for_approval_in_both_modes(core, mode):
+    core["replies"].append(preamble_reply(1, name="file.write"))
+    registry = Registry(core["executed"], effect="W", names=("file.write",))
+    with pytest.raises(AgentError) as stopped:
+        await o3_loop(core["inference"], registry, text_with_calls=mode).run(MESSAGES)
+    assert stopped.value.code == "approval_required"
+    assert core["executed"] == []
+
+
+@pytest.mark.asyncio
+async def test_continue_honours_cancellation_before_the_next_step(core):
+    core["replies"] += [preamble_reply(1), answer_reply("không tới")]
+    cancel = asyncio.Event()
+    executed = core["executed"]
+
+    class Cancelling(Registry):
+        async def execute(self, name, args):
+            cancel.set()
+            return await super().execute(name, args)
+
+    with pytest.raises(AgentError) as cancelled:
+        await o3_loop(
+            core["inference"], Cancelling(executed), text_with_calls="continue"
+        ).run(MESSAGES, cancel=cancel)
+    assert cancelled.value.code == "agent_cancelled"
+    assert len(core["bodies"]) == 1
+
+
+def test_an_unknown_text_with_calls_value_is_refused():
+    with pytest.raises(ValueError, match="invalid_text_with_calls"):
+        AgentLoop(object(), object(), engine="o3", text_with_calls="yes")
 
 
 @pytest.mark.asyncio
