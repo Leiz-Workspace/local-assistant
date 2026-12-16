@@ -154,6 +154,7 @@ class ProductHarness:
         agent_engine="o2",
         mcp_registry=None,
         skill_library=None,
+        connector_runtime=None,
     ):
         """Bind existing host services and restore only persisted skill installations (ADR-202)."""
         self.inference, self.workspace = inference, workspace
@@ -161,6 +162,8 @@ class ProductHarness:
         self.agent_loop = agent_loop
         self.agent_engine = agent_engine
         self.mcp_registry = mcp_registry
+        # Native connectors (P8 8.2b, ADR-213 §3): None unless the caller injects one.
+        self.connector_runtime = connector_runtime
         # SKILL.md skills for chat (ADR-210 §5.8); the JSON registry below serves /runs only.
         self.skill_library = skill_library
         self.skills = SkillRegistry()

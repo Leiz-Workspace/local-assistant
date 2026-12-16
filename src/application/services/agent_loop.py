@@ -52,6 +52,11 @@ FAILED_CREATION = (
     "Tool failed; nothing was created. Tell the user the file or image was not created. "
     "Công cụ lỗi, chưa tạo được tệp hay ảnh nào."
 )
+# A failed MCP or connector action (ADR-213 §3) created no file or image: it says so neutrally.
+FAILED_ACTION = (
+    "Tool failed; the action was not carried out. Tell the user it did not happen. "
+    "Công cụ lỗi, thao tác chưa được thực hiện."
+)
 
 
 class AgentError(Exception):
@@ -818,6 +823,15 @@ def effective_effect(spec) -> str:
     it saves at once (journaled, undoable) or, in a tainted turn, only proposes.
     """
     return getattr(spec, "host_effect", None) or spec.effect
+
+
+def failed_text(spec) -> str:
+    """The observation of a failed step: the measured texts, FAILED_ACTION for connector A."""
+    if spec.effect != "A":
+        return "Tool failed."
+    if getattr(spec, "slot", None) == "connector":
+        return FAILED_ACTION
+    return FAILED_CREATION
 
 
 def failure_code(error: BaseException) -> str:
@@ -1610,7 +1624,7 @@ class AgentLoop:
             raise
         except Exception as error:
             text, state, code, truncated = (
-                FAILED_CREATION if spec.effect == "A" else "Tool failed.",
+                failed_text(spec),
                 "failed",
                 failure_code(error),
                 False,
@@ -2039,7 +2053,7 @@ class AgentLoop:
                 # failure blocks are left out by the composer as duplicates; the decision
                 # call accepts that while the first copy is in the context (prepare()).
                 text, state, code, truncated = (
-                    FAILED_CREATION if spec.effect == "A" else "Tool failed.",
+                    failed_text(spec),
                     "failed",
                     failure_code(error),
                     False,

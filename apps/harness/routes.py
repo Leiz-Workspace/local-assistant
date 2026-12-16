@@ -58,6 +58,13 @@ from src.application.services.context_stubs import (
     filter_rows,
 )
 from src.application.services import capabilities, capability_router, tool_registry
+from src.application.services.connectors import (
+    ConnectorError,
+    checked_turn,
+    close_turn,
+    connector_code,
+)
+from src.application.services.connectors import signaled as connector_signaled
 from src.application.services.mcp_adapter import McpError
 from src.application.services.mcp_runtime import (
     ConfiguredMcpRegistry,
@@ -722,6 +729,25 @@ def service_capabilities(app, tools_authorized=False):
             servers=len(tuple(mcp.adapter.servers)),
             tools=len(mcp.bindings),
         )
+    report["connectors"] = dict(enabled=False, chat=False, reason="not_configured")
+    runtime = getattr(app.state, "connector_runtime", None)
+    if runtime is not None:
+        # P8 8.2b: available() reads local state only (no network); a raising runtime
+        # reports missing_service instead of failing /status. Reasons stay in
+        # CAPABILITY_REASONS, as for MCP: explicit_tool means offered on signaled turns.
+        try:
+            ready = runtime.available() is True
+            tools = len(runtime.manifest.tools)
+        except Exception:
+            ready, tools = False, 0
+        chat = tools_authorized and ready
+        capability = dict(enabled=ready, chat=chat, reason="missing_service")
+        if ready:
+            capability["reason"] = "explicit_tool" if chat else "not_wired"
+        else:
+            capability["missing"] = "startup"
+        capability["tools"] = tools
+        report["connectors"] = capability
     return report
 
 
@@ -2561,6 +2587,30 @@ async def run_agent(
             LOGGER.warning("agent_mcp_unavailable code=%s", error.code)
             mcp_names = ()
     workspace_run = workspace_tools_for(request, service, owner, body, latest)
+    connector_names, connector_turn = (), None
+    runtime = getattr(service, "connector_runtime", None)
+    if runtime is not None:
+        # P8 8.2b: native connector tools share the MCP slots and the same signal rule;
+        # the turn instance is built only for a signaled turn and closed with it.
+        try:
+            if runtime.available() is True:
+                connector_names = connector_signaled(
+                    runtime.manifest, latest, MAX_CONNECTOR_TOOLS - len(mcp_names)
+                )
+            if connector_names:
+                # The manifest is one owner's (ADR-213 §3); like McpAdapter owner
+                # admission, another principal never reaches it.
+                if runtime.manifest.owner_id != owner:
+                    raise ConnectorError("connector_not_allowed")
+                connector_turn = runtime.turn(owner)
+                if checked_turn(connector_turn) is None:
+                    raise ConnectorError("connector_unavailable")
+        except Exception as error:
+            # Like a failed MCP discovery: the turn runs on without connector tools.
+            LOGGER.warning("agent_connector_unavailable code=%s", connector_code(error))
+            if connector_turn is not None:
+                await close_turn(connector_turn)
+            connector_names, connector_turn = (), None
     try:
         return await run_agent_registry(
             body,
@@ -2579,11 +2629,19 @@ async def run_agent(
             latest=latest,
             workspace_run=workspace_run,
             mcp_names=mcp_names,
+            connector_turn=connector_turn,
+            connector_names=connector_names,
         )
     finally:
-        if workspace_run is not None:
-            # The turn's workspace run ends with the turn (ADR-209 §11).
-            await workspace_run.close()
+        try:
+            if workspace_run is not None:
+                # The turn's workspace run ends with the turn (ADR-209 §11).
+                await workspace_run.close()
+        finally:
+            if connector_turn is not None:
+                # The turn's connector instance ends with the turn (ADR-213 §3); a
+                # failing close is logged and never replaces the turn's outcome.
+                await close_turn(connector_turn)
 
 
 async def run_agent_registry(
@@ -2604,6 +2662,8 @@ async def run_agent_registry(
     latest,
     workspace_run,
     mcp_names=(),
+    connector_turn=None,
+    connector_names=(),
 ):
     """Build the turn's registry and run the loop (the body of ``run_agent``)."""
     inputs = turn_code_inputs(request, owner, body)
@@ -2665,6 +2725,9 @@ async def run_agent_registry(
         # Only the signaled, discovered bindings of this turn (ADR-213 §3).
         mcp=getattr(service, "mcp_registry", None) if mcp_names else None,
         mcp_names=mcp_names,
+        # P8 8.2b: only a signaled turn's connector instance and names.
+        connectors=connector_turn if connector_names else None,
+        connector_names=connector_names,
         # ADR-210 §6.1: chat skills come from the SKILL.md library, never the legacy
         # installation registry (skill_registry=, installed_skill= are /runs-era inputs).
         skill_view=skill_view,
