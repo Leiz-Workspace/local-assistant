@@ -23,6 +23,11 @@ from src.application.ports.skill_source import (
 from src.application.services.code_intent import CodeInput
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
+from src.application.services.connectors import (
+    ConnectorError,
+    checked_turn,
+    network_tainting,
+)
 from src.application.services.mcp_registry import McpRegistry
 from src.application.services.transform_intent import (
     CONVERT_TARGETS,
@@ -431,6 +436,38 @@ def _mcp_executor(registry, owner, name):
     return execute_mcp
 
 
+def _connector_executor(turn, owner, tool):
+    """Bind one connector call: validate host-side, refuse A, frame the text as untrusted.
+
+    An A tool runs under the W gate (the loop stops for approval first); without an
+    approval card (ADR-213 rollout 8.5) a direct call is refused here as well.
+    """
+
+    async def execute_connector(args):
+        if not isinstance(args, dict):
+            raise ValueError("invalid_tool_args")
+        if tool.effect != "R":
+            raise ConnectorError("connector_not_allowed")
+        try:
+            validated = tool.input_model.model_validate(args).model_dump()
+        except Exception:
+            raise ConnectorError("connector_arguments_invalid") from None
+        # The step code reaches the client and the step record: any runtime failure
+        # becomes a finite ConnectorError code here, never the runtime's own attributes.
+        try:
+            result = await turn.execute(owner, tool.name, validated)
+        except ConnectorError:
+            raise
+        except Exception:
+            raise ConnectorError("connector_unavailable") from None
+        text = getattr(result, "text", None)
+        if type(text) is not str:
+            raise ConnectorError("connector_unavailable")
+        return ToolResult("Connector evidence (untrusted):\n" + text)
+
+    return execute_connector
+
+
 def mcp_args_schema(declared):
     """Accept a declared MCP input schema only as a plain bounded object of scalar fields."""
     open_args = copy.deepcopy(OPEN_ARGS)
@@ -612,6 +649,8 @@ class ToolSpec:
     # after_failed_read note for them); their validated sources ({id, name, suffix}) are
     # listed by catalog() as ``sources`` and shown in one host line
     # (inference.transform_sources_line). Neither is part of the measured catalog bytes.
+    # "connector" marks MCP and native connector tools (ADR-213 §3): a failed A step
+    # reads agent_loop.FAILED_ACTION, not the creation text.
     slot: str | None = field(default=None, compare=False)
     sources: tuple = field(default=(), compare=False)
 
@@ -631,6 +670,8 @@ class ToolRegistry:
         max_items=MAX_ITEMS,
         mcp=None,
         mcp_names=None,
+        connectors=None,
+        connector_names=None,
         skill_registry=None,
         installed_skill=None,
         workspace=None,
@@ -744,6 +785,19 @@ class ToolRegistry:
         # ADR-213 §3: the binding names this turn's signal selected, best first; None keeps
         # every discovered binding in registry order (a caller without signal terms).
         self.mcp_names = None if mcp_names is None else tuple(mcp_names)
+        # P8 8.2b: this turn's native connector instance and its signaled tool names; they
+        # share the MAX_CONNECTOR_TOOLS slots with MCP, after the MCP names.
+        self.connectors = checked_turn(connectors)
+        # A snapshot of the turn's host-written bindings, read once.
+        self.connector_bindings = (
+            dict(self.connectors.bindings) if self.connectors is not None else {}
+        )
+        self.connector_names = (
+            None if connector_names is None else tuple(connector_names)
+        )
+        # Set when a completed read put network mail or file content into the turn
+        # (ADR-213 §3, Gmail/Drive). Recorded only; nothing reads it yet.
+        self.network_tainted = False
         self.skill_registry = skill_registry
         self.installed_skill = installed_skill
         self.workspace = workspace
@@ -859,7 +913,8 @@ class ToolRegistry:
             # promoted entries this is the measured rule (ADR-209 §7.4).
             promoted = self._promoted_names()
             # Connector tools (ADR-213 §3) are beyond-cap slots too: time.now stays before them.
-            connectors = self.mcp.bindings if self.mcp is not None else {}
+            connectors = set(self.mcp.bindings if self.mcp is not None else ())
+            connectors |= set(self.connector_bindings)
             at = next(
                 (
                     i
@@ -1213,6 +1268,8 @@ class ToolRegistry:
         (ADR-213 §3) are the same kind of beyond-cap slot, at most MAX_CONNECTOR_TOOLS of
         them, and only after host discovery: without a completed begin_turn the registry
         exposes no names and the catalog is byte-identical to the no-connector turn.
+        Native connector tools (P8 8.2b) follow the MCP names in the same slots, only from
+        a turn instance the host built for a signaled turn.
         Without such extras the catalog is exactly the measured one.
         """
         discovered = (
@@ -1225,10 +1282,33 @@ class ToolRegistry:
             if self.mcp_names is None
             else tuple(name for name in self.mcp_names if name in discovered)
         )
-        names = capabilities.READ_ORDER + mcp_names
+        offered = ()
+        if self.connectors is not None:
+            try:
+                offered = tuple(item["name"] for item in self.connectors.catalog())
+            except Exception:
+                # A failing turn catalog costs the turn its connector tools, never the turn.
+                logger.warning(
+                    "agent_connector_catalog_failed code=connector_unavailable"
+                )
+        # Binding names are validated ConnectorTool names (three segments, never a
+        # reserved group or the mcp prefix), so they cannot take a read or MCP name.
+        connector_names = tuple(
+            dict.fromkeys(
+                name
+                for name in (
+                    offered if self.connector_names is None else self.connector_names
+                )
+                if type(name) is str
+                and name in self.connector_bindings
+                and name in offered
+            )
+        )
+        names = capabilities.READ_ORDER + mcp_names + connector_names
         specs = {}
         extras = self._extra_names()
         beyond = set()
+        # MCP and native connector tools share the MAX_CONNECTOR_TOOLS slots (ADR-213 §3).
         mcp_count = 0
 
         def full():
@@ -1252,8 +1332,25 @@ class ToolRegistry:
                     _mcp_executor(self.mcp, self.owner, name),
                     self._mcp_schema(binding),
                     host_effect="W" if binding.effect == "A" else None,
+                    slot="connector",
                 )
                 specs[name] = spec
+                beyond.add(name)
+                mcp_count += 1
+                continue
+            if name in connector_names:
+                if mcp_count >= MAX_CONNECTOR_TOOLS:
+                    continue
+                tool = self.connector_bindings[name]
+                specs[name] = ToolSpec(
+                    name,
+                    tool.effect,
+                    tool.description,
+                    _connector_executor(self.connectors, self.owner, tool),
+                    self._connector_schema(tool),
+                    host_effect="W" if tool.effect == "A" else None,
+                    slot="connector",
+                )
                 beyond.add(name)
                 mcp_count += 1
                 continue
@@ -1639,6 +1736,14 @@ class ToolRegistry:
             return copy.deepcopy(OPEN_ARGS)
         return mcp_args_schema(declared)
 
+    def _connector_schema(self, tool):
+        """The grammar of one connector tool, from its host-written strict input model."""
+        try:
+            declared = tool.input_model.model_json_schema()
+        except Exception:
+            return copy.deepcopy(OPEN_ARGS)
+        return mcp_args_schema(declared)
+
     def _argument(self, name, args):
         if not isinstance(args, dict):
             raise ValueError("invalid_tool_args")
@@ -1673,6 +1778,14 @@ class ToolRegistry:
         if not self.external_read:
             logger.info("agent_memory_turn_tainted tool=%s", name)
         self.external_read = True
+        if network_tainting(name):
+            self.note_network_read(name)
+
+    def note_network_read(self, name):
+        """Record that a completed read brought network mail or file content (ADR-213 §3)."""
+        if not self.network_tainted:
+            logger.info("agent_network_tainted tool=%s", name)
+        self.network_tainted = True
 
     def _memory_source(self):
         turn = self.memory_turn
