@@ -18,6 +18,13 @@ from apps.harness.artifact_preview import router as preview_router
 from apps.harness.artifacts import router as artifact_router
 from apps.harness.attachments import router as attachment_router
 from apps.harness.attachments import upload_slot
+from apps.harness.connector_routes import (
+    build_google_connector,
+    callback_router as connector_callback_router,
+    connector_google_requested,
+    off_router as connector_off_router,
+    router as connector_router,
+)
 from apps.harness.context_routes import router as context_router
 from apps.harness.chat_tools import ChatTools
 from apps.harness.inference import ProductInference
@@ -203,15 +210,22 @@ def compose(
     voice_runtime=None,
     mcp_registry=None,
     skill_roots=None,
+    google_connector=None,
 ):
     """Own an opt-in coordinator and browser boundary around the unchanged base lifespan and routes.
 
     ``skill_roots`` is the (config, claude) pair of SKILL.md roots; ``create_app`` passes the
     real ones, and without it the library has no filesystem root (tests, fixtures).
+    ``google_connector`` injects a built connector (tests); otherwise the Google connector
+    routes exist only with ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1 and the connector is built
+    from its configuration files at startup.
     """
     from apps.harness.browser import SECURITY, register_browser
 
     voice = None
+    # A bad flag value stops startup like ASSISTANT_VOICE_ENABLED; off, only a hidden 404 route
+    # (outside the OpenAPI schema) answers the connector paths.
+    google_enabled = connector_google_requested() or google_connector is not None
 
     @asynccontextmanager
     async def lifespan(app):
@@ -250,7 +264,21 @@ def compose(
             app.state.image_backend = None
             app.state.image_readiness = None
             app.state.code_runner = None
+            app.state.google_connector = None
             try:
+                if google_enabled:
+                    # Google connector (ADR-213 section 16): local files only, no Vault or Google
+                    # request at startup; a refused configuration keeps the app up and the
+                    # connector routes answer 503 connector_disabled.
+                    if google_connector is not None:
+                        app.state.google_connector = google_connector
+                    else:
+                        built, code = build_google_connector()
+                        if built is None:
+                            LOGGER.error("product_connector_disabled code=%s", code)
+                        else:
+                            LOGGER.info("product_connector_enabled connector=google")
+                        app.state.google_connector = built
                 artifacts, skills, memory = open_state_stores(history_dir)
                 app.state.artifact_store = artifacts
                 app.state.memory_store = memory
@@ -495,6 +523,7 @@ def compose(
                         if owned_mcp is not None:
                             await owned_mcp.close()
                         app.state.mcp_registry = None
+                        app.state.google_connector = None
                         app.state.chat_tools = None
                         app.state.artifact_store = None
                         app.state.memory_store = None
@@ -543,6 +572,11 @@ def compose(
     app.include_router(artifact_router)
     app.include_router(preview_router)
     app.include_router(route_hint_router)
+    if google_enabled:
+        app.include_router(connector_router)
+        app.include_router(connector_callback_router)
+    else:
+        app.include_router(connector_off_router)
     if voice_requested():
         from apps.harness.voice import compose_voice
 
