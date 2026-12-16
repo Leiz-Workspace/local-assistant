@@ -12,6 +12,7 @@ import collections
 import json
 import os
 import re
+import stat
 import resource
 import sys
 import time
@@ -36,6 +37,10 @@ LIST_BYTES = 8000
 MAX_LINKS = 32
 # Characters of one line read_text returns (a minified file is one huge line).
 LINE_CHARS = 2000
+# Symlinks one path may expand, like the kernel's limit; and path steps in total.
+MAX_HOPS = 40
+LINE_BREAK = re.compile(r"\r\n|\r|\n")
+MAX_STEPS = 4096
 # Tool and cache folders find_text never descends into (list_dir still shows them).
 FIND_SKIPPED = {
     ".cache",
@@ -98,7 +103,7 @@ HIDDEN = (
     ".htpasswd",
     "credentials.json",
     "service-account*.json",
-    "*_history",
+    ".*_history",
     ".credentials.json",
     "auth.json",
     ".my.cnf",
@@ -261,22 +266,66 @@ def on_disk(parent, name, deadline=None):
     return False
 
 
+def resolve(root, value, deadline):
+    """Resolve a root-relative path one component at a time, never leaving the root.
+
+    Replaces ``os.path.realpath``, whose cost a folder of nested symlinks controls:
+    here every step counts against a hop limit, a step limit, the call's deadline and
+    the lifetime CPU ceiling.
+    """
+    pending = [part for part in reversed(value.split("/"))]
+    current, hops, steps = [], 0, 0
+    while pending:
+        steps += 1
+        if steps > MAX_STEPS or hops > MAX_HOPS:
+            raise Refused("path_refused")
+        if steps % 64 == 0 and (
+            time.monotonic() > deadline or cpu_seconds() > CPU_CEILING
+        ):
+            raise Refused("path_timeout")
+        part = pending.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not current:
+                raise Refused("path_refused")
+            current.pop()
+            continue
+        candidate = os.path.join(root, *current, part)
+        try:
+            mode = os.lstat(candidate).st_mode
+        except OSError:
+            raise Refused("path_refused") from None
+        if not stat.S_ISLNK(mode):
+            current.append(part)
+            continue
+        hops += 1
+        try:
+            target = os.readlink(candidate)
+        except OSError:
+            raise Refused("path_refused") from None
+        if os.path.isabs(target):
+            if target != root and not target.startswith(root + os.sep):
+                raise Refused("path_refused")
+            current = []
+            target = os.path.relpath(target, root)
+        pending.extend(reversed(target.split("/")))
+    return current
+
+
 def inside(root, value, deadline=None):
     """Resolve a root-relative path; refuse anything outside the root, hidden or aliased."""
     if type(value) is not str or "\x00" in value or os.path.isabs(value):
         raise Refused("path_refused")
-    target = os.path.realpath(os.path.join(root, value))
-    if target != root and not target.startswith(root + os.sep):
-        raise Refused("path_refused")
-    relative = os.path.relpath(target, root)
-    if relative == ".":
-        return target
+    if deadline is None:
+        deadline = time.monotonic() + SEARCH_SECONDS
+    parts = resolve(root, value, deadline)
     current = root
-    for part in relative.split(os.sep):
+    for part in parts:
         if hidden(part) or unsafe(part) or not on_disk(current, part, deadline):
             raise Refused("path_refused")
         current = os.path.join(current, part)
-    return target
+    return current
 
 
 class Budget:
@@ -343,10 +392,12 @@ def read_lines(path):
         return None
     # Newline-only splitting, so cited line numbers match the file (splitlines would
     # also break at form feeds, \x1c-\x1e and U+2028).
-    lines = text.split("\n")
+    # Line breaks are \n, \r\n and a lone \r (classic Mac files), as editors count
+    # them; splitlines would also break at form feeds, \x1c-\x1e and U+2028.
+    lines = LINE_BREAK.split(text)
     if lines and lines[-1] == "":
         lines.pop()
-    return [line[:-1] if line.endswith("\r") else line for line in lines], complete
+    return lines, complete
 
 
 def cpu_seconds():
@@ -374,7 +425,7 @@ def answer(root, name, arguments):
                     # checked within this call's deadline and a per-page cap.
                     links += 1
                     if links > MAX_LINKS:
-                        raise Refused("link_limit")
+                        break
                     target = inside(
                         root, os.path.relpath(entry.path, root), budget.deadline
                     )
@@ -400,8 +451,6 @@ def answer(root, name, arguments):
                 f"...[{len(entries)} entries; shown {offset}-{offset + shown - 1};"
                 f" next offset={offset + shown}]"
             )
-        if links > MAX_LINKS:
-            rows.append(f"...[only the first {MAX_LINKS} symlinks of a page are shown]")
         if note is not None:
             rows.append(note + " (listing incomplete)")
         return "\n".join(rows) or "empty_folder"
@@ -468,7 +517,11 @@ def answer(root, name, arguments):
                 for number, line in enumerate(read[0] if read else (), start=1):
                     if term in line:
                         relative = os.path.relpath(entry.path, root)
-                        matches.append(f"{relative}:{number}: {line[:200]}")
+                        at = max(0, line.index(term) - 80)
+                        excerpt = line[at : at + 200]
+                        if at:
+                            excerpt = "..." + excerpt
+                        matches.append(f"{relative}:{number}: {excerpt}")
                         if len(matches) >= MAX_MATCHES:
                             return "\n".join(matches) + "\n...[more matches]"
             if note is not None:

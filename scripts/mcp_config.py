@@ -56,7 +56,15 @@ CATALOG = {
         "filesystem_readonly.py",
         # Specific words only: plain "tệp"/"file" are how users talk about uploaded
         # attachments, which must not pull in the local root.
-        ["thư mục", "folder", "hệ thống tệp"],
+        [
+            "thư mục",
+            "folder",
+            "hệ thống tệp",
+            "trên máy",
+            "cục bộ",
+            "local file",
+            "local folder",
+        ],
         {
             "list_dir": (
                 "list_dir",
@@ -65,7 +73,7 @@ CATALOG = {
             ),
             "read_text": (
                 "read_text",
-                ["tệp trên máy", "file trên máy", "tệp cục bộ", "file cục bộ"],
+                [],
                 "Read numbered lines of one text file under the approved local root (first 1 MiB of large files).",
             ),
             "find_text": (

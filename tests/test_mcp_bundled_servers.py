@@ -950,14 +950,85 @@ def test_read_text_keeps_its_footer_for_long_lines(folder):
     assert text.splitlines()[-1].startswith("[lines 1-") and text.endswith(" of 300]")
 
 
-def test_one_page_resolves_a_bounded_number_of_symlinks(folder):
+def test_symlinks_beyond_a_page_cap_are_reached_on_later_pages(folder):
     links = folder / "links"
     links.mkdir()
     for index in range(40):
         (links / f"l{index:02d}").symlink_to(folder / "report.md")
-    listing = fs_server.answer(os.path.realpath(folder), "list_dir", {"path": "links"})
-    assert listing.count("@") == fs_server.MAX_LINKS
-    assert "only the first 32 symlinks" in listing
+    root, seen, offset = os.path.realpath(folder), [], 0
+    while True:
+        page = fs_server.answer(root, "list_dir", {"path": "links", "offset": offset})
+        rows = page.splitlines()
+        assert sum(row.endswith("@") for row in rows) <= fs_server.MAX_LINKS
+        seen += [row for row in rows if row.endswith("@")]
+        if not rows[-1].startswith("...[40 entries"):
+            break
+        offset = int(rows[-1].rsplit("next offset=", 1)[1].rstrip("]"))
+    assert seen == [f"l{index:02d}@" for index in range(40)]
+
+
+def test_nested_symlink_farms_are_refused_quickly(folder):
+    farm = folder / "farm"
+    (farm / "d").mkdir(parents=True)
+    (farm / "notes.txt").write_text("x\n")
+    # A chain longer than the kernel-style hop limit.
+    for index in range(60):
+        (farm / f"h{index:02d}").symlink_to(f"h{index + 1:02d}")
+    (farm / "h60").symlink_to("notes.txt")
+    # Links whose targets are ~1600 d/.. steps each, and one link through several.
+    detour = "/".join(["d", ".."] * 790) + "/notes.txt"
+    for index in range(4):
+        (farm / f"c{index}").symlink_to(detour)
+    (farm / "b").symlink_to("c0/../c1/../c2/../c3")
+    root = os.path.realpath(folder)
+    started = fs_server.time.monotonic()
+    assert (
+        fs_server.answer(root, "read_text", {"path": "farm/c0"})
+        == "1: x\n[lines 1-1 of 1]"
+    )
+    for path in ("farm/h00", "farm/b"):
+        with pytest.raises(fs_server.Refused):
+            fs_server.answer(root, "read_text", {"path": path})
+    listing, offset = "", 0
+    while True:
+        page = fs_server.answer(root, "list_dir", {"path": "farm", "offset": offset})
+        listing += page + "\n"
+        last = page.splitlines()[-1]
+        if "next offset=" not in last:
+            break
+        offset = int(last.rsplit("next offset=", 1)[1].rstrip("]"))
+    rows = listing.splitlines()
+    assert "c0@" in rows and "h60@" in rows and "notes.txt\t2" in rows
+    assert "h00@" not in rows and "b@" not in rows
+    assert fs_server.time.monotonic() - started < 2
+
+
+def test_symlinks_with_absolute_targets_inside_the_root_resolve(folder):
+    (folder / "abs.md").symlink_to(os.path.realpath(folder / "report.md"))
+    root = os.path.realpath(folder)
+    read = fs_server.answer(root, "read_text", {"path": "abs.md", "max_lines": 1})
+    assert read.startswith("1: Doanh thu")
+
+
+def test_classic_mac_line_endings_count_as_lines(folder):
+    (folder / "mac.csv").write_text(
+        "".join(f"row{i},name{i},value{i}\r" for i in range(3000))
+    )
+    (folder / "long.txt").write_text("x" * 5000 + "row2500 needle\n")
+    root = os.path.realpath(folder)
+    read = fs_server.answer(
+        root, "read_text", {"path": "mac.csv", "start_line": 2, "max_lines": 1}
+    )
+    assert read == "2: row1,name1,value1\n[lines 2-2 of 3000]"
+    found = fs_server.answer(root, "find_text", {"term": "row2500"})
+    assert "mac.csv:2501: row2500,name2500,value2500" in found
+    assert "long.txt:1: ...xxx" in found and "row2500 needle" in found
+
+
+@pytest.mark.parametrize("name", ["chat_history", "order_history.csv", "price_history"])
+def test_ordinary_history_named_data_stays_visible(name):
+    assert not fs_server.hidden(name) and not git_server.hidden(name)
+    assert fs_server.hidden(".bash_history") and fs_server.hidden(".sqlite_history")
 
 
 @pytest.mark.parametrize("mark", ["\x85", "\u2028", "\u2029", "\u202e", "\x9b"])
@@ -1044,6 +1115,11 @@ async def test_both_servers_answer_through_the_sandboxed_registry(
         names = registry.signaled("tìm trong thư mục báo cáo", 3)
         assert registry.signaled("tóm tắt tệp PDF tôi vừa tải lên", 3) == ()
         assert registry.signaled("đọc file hợp đồng tôi đã gửi", 3) == ()
+        assert registry.signaled("Đọc file notes.txt trên máy giúp tôi", 3) == (
+            "mcp.filesystem.list_dir",
+            "mcp.filesystem.read_text",
+            "mcp.filesystem.find_text",
+        )
         # find_text's own keyword ranks it first.
         assert names == (
             "mcp.filesystem.find_text",

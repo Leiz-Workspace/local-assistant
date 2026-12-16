@@ -107,7 +107,7 @@ HIDDEN = (
     ".htpasswd",
     "credentials.json",
     "service-account*.json",
-    "*_history",
+    ".*_history",
     ".credentials.json",
     "auth.json",
     ".my.cnf",
