@@ -1116,6 +1116,93 @@ def test_a_name_scan_stops_when_the_deadline_passes_mid_folder(folder, monkeypat
     assert str(refused.value) == "path_timeout" and len(calls) == 2
 
 
+def test_surrogate_spellings_of_hidden_names_are_refused(folder):
+    (folder / ".\u017fsh").mkdir()
+    (folder / ".\u017fsh" / "config").write_text("Host prod\n")
+    (folder / "\uff49\uff44_rsa").write_text("KEY\n")
+    (folder / "x\u202ey.txt").write_text("x\n")
+    root = os.path.realpath(folder)
+    for path in (
+        ".\udcc5\udcbfsh",
+        ".\udcc5\udcbfsh/config",
+        "\udcef\udcbd\udc89\udcef\udcbd\udc84_rsa",
+        "x\udce2\udc80\udcaey.txt",
+        "\ud800",
+        "report\udcff.md",
+    ):
+        for tool in ("list_dir", "read_text"):
+            with pytest.raises(fs_server.Refused) as refused:
+                fs_server.answer(root, tool, {"path": path})
+            assert str(refused.value) == "path_refused", (tool, path)
+    with pytest.raises(fs_server.Refused):
+        fs_server.answer(root, "find_text", {"term": "Host", "path": ".\udcc5\udcbfsh"})
+
+
+def test_non_utf8_names_are_still_reached_by_their_escaped_spelling(folder):
+    root = os.path.realpath(folder)
+    with open(os.path.join(os.fsencode(root), b"caf\xe9.txt"), "wb") as handle:
+        handle.write(b"latin\n")
+    read = fs_server.answer(root, "read_text", {"path": "caf\udce9.txt"})
+    assert read.startswith("1: latin")
+
+
+def test_links_that_leave_and_reenter_the_root_resolve(folder):
+    root = os.path.realpath(folder)
+    name = os.path.basename(root)
+    (folder / "inner").mkdir()
+    (folder / "inner" / "q.txt").write_text("q\n")
+    (folder / "reenter").symlink_to(f"../{name}/inner")
+    (folder / "around").symlink_to(
+        f"../../{os.path.basename(os.path.dirname(root))}/{name}/inner"
+    )
+    (folder / "elsewhere").symlink_to(f"../{name}-other/inner")
+    for path in ("reenter/q.txt", "around/q.txt"):
+        assert fs_server.answer(root, "read_text", {"path": path}).startswith("1: q")
+    for path in (
+        "elsewhere/q.txt",
+        "elsewhere",
+        f"../{name}/inner/q.txt",
+        "inner/../../x",
+    ):
+        with pytest.raises(fs_server.Refused):
+            fs_server.answer(root, "read_text", {"path": path})
+    (folder / "up").symlink_to("..")
+    for path in ("up", f"up/{name}/inner/q.txt", f"up/../{name}"):
+        with pytest.raises(fs_server.Refused):
+            fs_server.answer(root, "list_dir", {"path": path})
+    listing = fs_server.answer(root, "list_dir", {"path": "."}).splitlines()
+    assert "reenter/@" in listing
+    assert "elsewhere@" not in listing and not any(r.startswith("up") for r in listing)
+
+
+def test_a_symlink_checked_too_late_starts_the_next_page(folder, monkeypatch):
+    links = folder / "late"
+    links.mkdir()
+    (links / "a.txt").write_text("a\n")
+    for index in range(3):
+        (links / f"l{index}").symlink_to("a.txt")
+    real_inside = fs_server.inside
+
+    def slow_inside(root, value, deadline=None):
+        if value.endswith("l1"):
+            raise fs_server.Refused("path_timeout")
+        return real_inside(root, value, deadline)
+
+    monkeypatch.setattr(fs_server, "inside", slow_inside)
+    root = os.path.realpath(folder)
+    page = fs_server.answer(root, "list_dir", {"path": "late"})
+    assert page.splitlines() == [
+        "a.txt\t2",
+        "l0@",
+        "...[4 entries; shown 0-1; next offset=2]",
+    ]
+    page = fs_server.answer(root, "list_dir", {"path": "late", "offset": 2})
+    assert page.splitlines() == [
+        "l2@",
+        "...[1 symlink not checked in time; not shown]",
+    ]
+
+
 def test_absolute_link_targets_resolve_as_the_kernel_does(folder):
     root = os.path.realpath(folder)
     (folder / "deep").mkdir()

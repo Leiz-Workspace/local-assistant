@@ -295,26 +295,46 @@ def inside(root, value, deadline=None):
     """
     if type(value) is not str or "\x00" in value or os.path.isabs(value):
         raise Refused("path_refused")
+    try:
+        # One spelling per on-disk name: "\udcc5\udcbf" escapes the bytes of "ſ",
+        # so the checks below must see the name those bytes decode to.
+        canonical = os.fsdecode(os.fsencode(value))
+    except UnicodeError:
+        raise Refused("path_refused") from None
+    if canonical != value:
+        raise Refused("path_refused")
     if deadline is None:
         deadline = time.monotonic() + SEARCH_SECONDS
     pending = list(reversed(value.split("/")))
-    current, hops, steps, directory = [], 0, 0, True
+    # ``above`` counts levels climbed above the root by "..": the only way on from
+    # there is back down the root's own path ("../proj/sub" from inside "proj").
+    ancestors = [part for part in root.split("/") if part]
+    current, hops, steps, directory, above = [], 0, 0, True, 0
+    pending = [(part, False) for part in pending]
     while pending:
         steps += 1
         if steps > MAX_STEPS or hops > MAX_HOPS:
             raise Refused("path_refused")
         if steps % 64 == 0 and over(deadline):
             raise Refused("path_timeout")
-        part = pending.pop()
+        part, from_link = pending.pop()
         if part in ("", "."):
             continue
         if not directory:
             # "file.txt/x" or "file.txt/..": the kernel answers ENOTDIR.
             raise Refused("path_refused")
         if part == "..":
-            if not current:
+            if current:
+                current.pop()
+            elif above < len(ancestors):
+                above += 1
+            continue
+        if above:
+            # Only a link target may name the folders above the root; the caller's
+            # own path never can, so it learns nothing about where the root lives.
+            if not from_link or part != ancestors[len(ancestors) - above]:
                 raise Refused("path_refused")
-            current.pop()
+            above -= 1
             continue
         parent = os.path.join(root, *current)
         if hidden(part) or unsafe(part) or not on_disk(parent, part, deadline):
@@ -337,10 +357,12 @@ def inside(root, value, deadline=None):
             below = absolute_parts(root, target)
             if below is None:
                 raise Refused("path_refused")
-            current, pending_parts = [], below
+            current, above, pending_parts = [], 0, below
         else:
             pending_parts = target.split("/")
-        pending.extend(reversed(pending_parts))
+        pending.extend((piece, True) for piece in reversed(pending_parts))
+    if above:
+        raise Refused("path_refused")
     return os.path.join(root, *current)
 
 
@@ -431,7 +453,7 @@ def answer(root, name, arguments):
             raise Refused("not_a_folder")
         budget = Budget(SEARCH_SECONDS)
         entries, note = visible_entries(folder, budget)
-        offset, rows, size, links = values["offset"], [], 0, 0
+        offset, rows, size, links, late = values["offset"], [], 0, 0, 0
         if entries and offset >= len(entries):
             return f"...[{len(entries)} entries; offset {offset} is past the end]"
         for entry in entries[offset:]:
@@ -452,7 +474,14 @@ def answer(root, name, arguments):
                     row = f"{entry.name}\t{entry.stat(follow_symlinks=False).st_size}"
                 else:
                     row = entry.name + "\t(special)"
-            except (OSError, Refused):
+            except Refused as refusal:
+                if str(refusal) not in ("path_timeout", "folder_too_large"):
+                    row = None
+                elif rows:
+                    break  # the next page starts with this link
+                else:
+                    row, late = None, late + 1
+            except OSError:
                 row = None
             # Measured as it will be sent (JSON-escaped UTF-8), so the footer survives.
             cost = sent_size(row or "") + 2
@@ -467,6 +496,8 @@ def answer(root, name, arguments):
                 f"...[{len(entries)} entries; shown {offset}-{offset + shown - 1};"
                 f" next offset={offset + shown}]"
             )
+        if late:
+            rows.append(f"...[{late} symlink not checked in time; not shown]")
         if note is not None:
             rows.append(note + " (listing incomplete)")
         return "\n".join(rows) or "empty_folder"
