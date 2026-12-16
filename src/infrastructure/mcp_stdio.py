@@ -18,8 +18,21 @@ MAX_FRAME = 16384
 class PinnedPythonStdio:
     """Run only an approved local standard-library Python source snapshot without host roots, ambient credentials or network."""
 
-    def __init__(self, script, expected_sha256):
+    def __init__(self, script, expected_sha256, *, pinned_args=()):
         """Verify exact bounded source bytes before adopting a private execution snapshot; do not start a server yet."""
+        if (
+            type(pinned_args) is not tuple
+            or len(pinned_args) > 4
+            or not all(
+                type(item) is str
+                and 1 <= len(item.encode("utf-8")) <= 512
+                and item == item.strip()
+                and "\n" not in item
+                and "\r" not in item
+                for item in pinned_args
+            )
+        ):
+            raise McpError("invalid_configuration")
         try:
             descriptor = os.open(
                 script, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -40,6 +53,9 @@ class PinnedPythonStdio:
         self.snapshot.write_bytes(raw)
         self.snapshot.chmod(0o400)
         self.source_sha256 = expected_sha256
+        # Host-pinned launch arguments (for example one approved read-only data root),
+        # validated in __init__ and passed after the script path (P8 MCP config).
+        self.pinned_args = pinned_args
         self.process, self.stderr_task = None, None
         self.stderr_bytes = 0
         self.stderr_overflow = False
@@ -49,8 +65,8 @@ class PinnedPythonStdio:
         logger.info("mcp_source_snapshot_verified sha256=%s", expected_sha256)
 
     def command(self):
-        """Expose only stdlib and the immutable approved script inside fresh offline namespaces and fixed resource limits."""
-        return [
+        """Expose only stdlib, the immutable approved script and pinned read-only data roots inside offline namespaces."""
+        command = [
             "/usr/bin/bwrap",
             "--unshare-all",
             "--die-with-parent",
@@ -83,6 +99,14 @@ class PinnedPythonStdio:
             "16777216",
             "--tmpfs",
             "/tmp",
+        ]
+        # Each pinned argument that names an existing host directory is bound read-only at
+        # the same absolute path, so the server sees exactly that subtree and nothing else
+        # around it (P8 MCP config); pinned_args are validated in __init__.
+        for item in self.pinned_args:
+            if os.path.isdir(item):
+                command += ["--ro-bind", item, item]
+        command += [
             "--setenv",
             "PATH",
             "/usr/bin:/bin",
@@ -106,7 +130,9 @@ class PinnedPythonStdio:
             "--",
             "/usr/bin/python3",
             "/app/server.py",
+            *self.pinned_args,
         ]
+        return command
 
     async def drain_stderr(self):
         """Drain bounded peer diagnostics without retaining or logging their potentially sensitive text."""
