@@ -1,0 +1,301 @@
+"""Native connector registry core: host-written manifests and a per-turn runtime (P8 8.2b).
+
+ADR-213 §3: a native connector (Google first, P8 8.4) is described by a closed manifest the
+host writes: pinned base URLs, pinned scopes and a closed tool list (dotted lowercase name
+``<connector>.<service>.<operation>``, effect R or A, host-written description, a strict
+Pydantic input model bound to its SHA-256 schema digest). Remote metadata is never
+authority. A runtime builds one turn instance per signaled chat turn and the host closes
+it in ``finally``. W and X are refused at construction (the ADR's X class stays off; the
+two deferred W tools are not part of this batch). Nothing real is wired by this module:
+without an injected runtime the product behaves exactly as before.
+"""
+
+from __future__ import annotations
+
+import inspect
+import logging
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from src.application.services import capabilities
+from src.application.services.mcp_adapter import McpError, schema_digest
+from src.application.services.signal_terms import fold, mentions, terms
+
+logger = logging.getLogger(__name__)
+
+EFFECTS = frozenset({"R", "A"})
+MAX_DESCRIPTION = 512
+MAX_MANIFEST_TOOLS = 16
+MAX_BASE_URLS = 4
+MAX_SCOPES = 8
+MAX_SCOPE_CHARS = 256
+MAX_KEYWORDS = 8
+MAX_KEYWORD_CHARS = 64
+CONNECTOR_ID = re.compile(r"[a-z][a-z0-9]{0,31}")
+TOOL_NAME = re.compile(
+    r"[a-z][a-z0-9]{0,31}\.[a-z][a-z0-9]{0,31}\.[a-z][a-z0-9_]{0,63}"
+)
+HASH = re.compile(r"[0-9a-f]{64}")
+# Names a connector may not take: the MCP prefix and every built-in tool group.
+RESERVED_IDS = frozenset(
+    {"mcp"} | {name.split(".", 1)[0] for name in capabilities.names()}
+)
+# A link to one of these hosts in the user's text signals the services it serves.
+SIGNAL_HOSTS = {
+    "docs.google.com": frozenset({"docs", "sheets", "slides", "drive"}),
+    "drive.google.com": frozenset({"drive"}),
+    "sheets.google.com": frozenset({"sheets"}),
+}
+# The exact host only: no longer label before it, no further label after it.
+HOST_PATTERN = re.compile(
+    r"(?<![\w.-])("
+    + "|".join(re.escape(host) for host in SIGNAL_HOSTS)
+    + r")(?!\.?[\w-])"
+)
+# Reads of these services put mail or file content from the network into the turn.
+NETWORK_TAINT_PREFIXES = ("google.gmail.", "google.drive.")
+ERROR_CODES = frozenset(
+    {
+        "connector_disabled",
+        "connector_not_allowed",
+        "connector_arguments_invalid",
+        "connector_unavailable",
+    }
+)
+
+
+class ConnectorError(RuntimeError):
+    """A finite connector failure; any unknown code reads as ``connector_unavailable``."""
+
+    def __init__(self, code):
+        self.code = code if code in ERROR_CODES else "connector_unavailable"
+        super().__init__(self.code)
+
+
+def _short_text(value, limit):
+    return (
+        type(value) is str
+        and value.strip() == value
+        and bool(value)
+        and value.isprintable()
+        and len(value.encode("utf-8")) <= limit
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorTool:
+    """Host-authored authority for one connector operation."""
+
+    name: str
+    operation: str
+    effect: str
+    description: str
+    input_model: type[BaseModel]
+    schema_digest: str
+    keywords: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.name) is not str
+            or TOOL_NAME.fullmatch(self.name) is None
+            or type(self.operation) is not str
+            or self.name.split(".", 1)[0] in RESERVED_IDS
+            or self.name.rsplit(".", 1)[1] != self.operation
+            or self.effect not in EFFECTS
+            or type(self.description) is not str
+            or not self.description.strip()
+            or len(self.description.encode("utf-8")) > MAX_DESCRIPTION
+            or type(self.schema_digest) is not str
+            or HASH.fullmatch(self.schema_digest) is None
+            or type(self.keywords) is not tuple
+            or len(self.keywords) > MAX_KEYWORDS
+            or len(set(self.keywords)) != len(self.keywords)
+            or not all(
+                _short_text(item, MAX_KEYWORD_CHARS) and len(item) >= 2
+                for item in self.keywords
+            )
+        ):
+            raise ValueError("invalid_connector_tool")
+        try:
+            digest = schema_digest(self.input_model)
+        except McpError:
+            raise ValueError("invalid_connector_tool") from None
+        if digest != self.schema_digest:
+            raise ValueError("invalid_connector_tool")
+
+    @property
+    def service(self) -> str:
+        return self.name.split(".")[1]
+
+
+def _base_url(value):
+    if not _short_text(value, 512):
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+        and port in (None, 443)
+        and not parts.query
+        and not parts.fragment
+        and "%" not in value
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorManifest:
+    """The closed, host-written description of one connector for one owner."""
+
+    connector_id: str
+    owner_id: UUID
+    base_urls: tuple[str, ...]
+    scopes: tuple[str, ...]
+    tools: tuple[ConnectorTool, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.connector_id) is not str
+            or CONNECTOR_ID.fullmatch(self.connector_id) is None
+            or self.connector_id in RESERVED_IDS
+            or not isinstance(self.owner_id, UUID)
+            or type(self.base_urls) is not tuple
+            or not 1 <= len(self.base_urls) <= MAX_BASE_URLS
+            or len(set(self.base_urls)) != len(self.base_urls)
+            or not all(_base_url(item) for item in self.base_urls)
+            or type(self.scopes) is not tuple
+            or len(self.scopes) > MAX_SCOPES
+            or len(set(self.scopes)) != len(self.scopes)
+            or not all(_short_text(item, MAX_SCOPE_CHARS) for item in self.scopes)
+            or type(self.tools) is not tuple
+            or not 1 <= len(self.tools) <= MAX_MANIFEST_TOOLS
+            or any(type(item) is not ConnectorTool for item in self.tools)
+            or len({item.name for item in self.tools}) != len(self.tools)
+            or any(
+                not item.name.startswith(self.connector_id + ".") for item in self.tools
+            )
+        ):
+            raise ValueError("invalid_connector_manifest")
+
+    def get(self, name):
+        return next((item for item in self.tools if item.name == name), None)
+
+
+@runtime_checkable
+class ConnectorTurn(Protocol):
+    """One chat turn's connector instance; the host closes it when the turn ends."""
+
+    bindings: Mapping[str, ConnectorTool]
+
+    def catalog(self) -> tuple[dict[str, str], ...]: ...
+
+    async def execute(self, owner: Any, name: str, arguments: dict[str, Any]) -> Any:
+        """Run one validated call and return an object with ``text`` (untrusted)."""
+        ...
+
+    async def close(self) -> None: ...
+
+
+@runtime_checkable
+class ConnectorRuntime(Protocol):
+    """The host's connector source; ``available`` reads local state only, never the network."""
+
+    manifest: ConnectorManifest
+
+    def available(self) -> bool: ...
+
+    def turn(self, owner: Any) -> ConnectorTurn: ...
+
+
+def connector_code(error):
+    """The finite code of any connector failure: unknown exceptions read as unavailable."""
+    if isinstance(error, ConnectorError):
+        return ConnectorError(error.code).code
+    return "connector_unavailable"
+
+
+def checked_turn(value):
+    """Return ``value`` when it has the members the host uses, else None.
+
+    ``bindings`` may be any mapping (the Protocol's type) whose values are host-written
+    ConnectorTool entries filed under their own names; ``catalog``, ``execute`` and
+    ``close`` must be callable. None, or the coroutine of an async ``turn()``, is refused.
+    """
+    try:
+        bindings = getattr(value, "bindings", None)
+        if not isinstance(bindings, Mapping) or not all(
+            type(item) is ConnectorTool and item.name == key
+            for key, item in bindings.items()
+        ):
+            return None
+        if not all(
+            callable(getattr(value, member, None))
+            for member in ("catalog", "execute", "close")
+        ):
+            return None
+    except Exception:
+        return None
+    return value
+
+
+async def close_turn(turn):
+    """Close one turn's connector instance; a failure is logged, never raised.
+
+    The chat turn has its answer (or its own error) by now; a misbehaving close must not
+    replace it. Cancellation still propagates.
+    """
+    try:
+        closing = turn.close()
+        if inspect.isawaitable(closing):
+            await closing
+    except Exception as error:
+        logger.warning("agent_connector_close_failed code=%s", connector_code(error))
+
+
+def signaled(manifest, text, limit):
+    """Return at most ``limit`` tool names the user's own text signals, best first.
+
+    A tool whose ``<service> <operation>`` or own keyword is named comes first; then the
+    tools of a service named as ``<connector> <service>`` or linked by a Google URL, in
+    manifest order. No signal returns () and the turn's catalog stays byte-identical.
+    """
+    if (
+        type(manifest) is not ConnectorManifest
+        or type(text) is not str
+        or not text
+        or type(limit) is not int
+        or limit < 1
+    ):
+        return ()
+    folded = fold(text)
+    linked = set()
+    for host in HOST_PATTERN.findall(folded):
+        linked |= SIGNAL_HOSTS[host]
+    own, by_service = [], []
+    for tool in manifest.tools:
+        tool_terms = terms(f"{tool.service}_{tool.operation}") + terms(
+            *tool.keywords, floor=2
+        )
+        if mentions(folded, tool_terms):
+            own.append(tool.name)
+        elif tool.service in linked or mentions(
+            folded, terms(f"{manifest.connector_id} {tool.service}")
+        ):
+            by_service.append(tool.name)
+    return tuple(own + by_service)[:limit]
+
+
+def network_tainting(name):
+    """Whether a completed read of this tool puts network mail or file content in the turn."""
+    return type(name) is str and name.startswith(NETWORK_TAINT_PREFIXES)

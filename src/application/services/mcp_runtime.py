@@ -35,6 +35,8 @@ from src.application.services.mcp_adapter import (
     schema_digest,
 )
 from src.application.services.mcp_registry import MAX_TOOLS, McpBinding, McpRegistry
+from src.application.services.signal_terms import mentions as _mentions
+from src.application.services.signal_terms import terms as _terms
 from src.infrastructure.mcp_stdio import PinnedPythonStdio
 
 logger = logging.getLogger(__name__)
@@ -74,7 +76,6 @@ MAX_KEYWORDS = 8
 MAX_KEYWORD_CHARS = 64
 # Each discovered server costs two of the adapter's eight requests per turn.
 MAX_TURN_SERVERS = 2
-MIN_DERIVED_TERM = 3
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -193,29 +194,6 @@ def _gone(transport):
         return True
     process = getattr(transport, "process", None)
     return process is not None and process.returncode is not None
-
-
-def _mentions(folded, terms):
-    """Whether one of the terms appears in the folded text as a whole word or phrase."""
-    return any(
-        re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", folded) is not None
-        for term in terms
-    )
-
-
-def _terms(*values, floor=MIN_DERIVED_TERM):
-    """Fold signal terms the way ``signaled`` folds the user text.
-
-    Terms derived from identifiers and operation names shorter than ``floor`` would fire
-    on ordinary words ("a", "q") and are dropped; owner keywords pass floor=2.
-    """
-    out = []
-    for value in values:
-        for item in (value, value.replace("-", " "), value.replace("_", " ")):
-            term = unicodedata.normalize("NFC", item).casefold().strip()
-            if len(term) >= floor and term not in out:
-                out.append(term)
-    return tuple(out)
 
 
 def turn_bindings(registry, text, limit):
