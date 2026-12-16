@@ -152,6 +152,7 @@ class ProductHarness:
         model_status="approved",
         agent_loop="off",
         agent_engine="o2",
+        agent_text_with_calls="answer",
         mcp_registry=None,
         skill_library=None,
     ):
@@ -160,6 +161,7 @@ class ProductHarness:
         self.profile, self.model_status = profile, model_status
         self.agent_loop = agent_loop
         self.agent_engine = agent_engine
+        self.agent_text_with_calls = agent_text_with_calls
         self.mcp_registry = mcp_registry
         # SKILL.md skills for chat (ADR-210 §5.8); the JSON registry below serves /runs only.
         self.skill_library = skill_library

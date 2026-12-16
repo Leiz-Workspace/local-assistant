@@ -4212,6 +4212,29 @@ def test_preflight_accepts_the_two_agent_engines(layout, caplog, value):
     assert "agent_engine_flag_invalid" not in caplog.text
 
 
+@pytest.mark.parametrize("value", ["0", "1", "", "Continue", "on", "yes"])
+def test_preflight_refuses_an_o3_text_with_calls_value_the_app_stops_on(
+    layout, caplog, value
+):
+    """ASSISTANT_O3_TEXT_WITH_CALLS takes answer|continue (ADR-212 Amendment 1)."""
+    set_common(layout, f"ASSISTANT_O3_TEXT_WITH_CALLS={value}")
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert (
+        "code=o3_text_with_calls_flag_invalid key=ASSISTANT_O3_TEXT_WITH_CALLS"
+        in caplog.text
+    )
+    assert "Continue" not in caplog.text
+
+
+@pytest.mark.parametrize("value", ["answer", "continue", None])
+def test_preflight_accepts_the_two_o3_text_with_calls_rules(layout, caplog, value):
+    set_common(layout, *([f"ASSISTANT_O3_TEXT_WITH_CALLS={value}"] if value else []))
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_OK
+    assert "o3_text_with_calls_flag_invalid" not in caplog.text
+
+
 @pytest.mark.parametrize("value", ["true", "yes", "1 # bật", "on", "2"])
 def test_preflight_refuses_an_api_docs_value_the_app_stops_on(layout, caplog, value):
     """ASSISTANT_API_DOCS takes 1, 0 or empty; anything else would kill the app after llama loads."""

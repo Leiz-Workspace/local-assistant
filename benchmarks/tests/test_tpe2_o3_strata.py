@@ -265,3 +265,143 @@ def test_o3_verdict_all_reads_a_dict_gate_by_its_pass_key():
     verdict = runner.o3_verdict(rows, identity={}, baseline=baseline)
     assert verdict["7_paired_vs_o2"]["pass"] is True
     assert verdict["all"] is True
+
+
+def test_the_recorder_keeps_only_the_shape_of_each_o3_reply():
+    """ADR-212 Amendment 1: whether a reply had text and how many calls, never the text."""
+    import asyncio
+
+    class Inference:
+        def __init__(self):
+            self.replies = [
+                ("Tôi sẽ tìm.", [{"name": "web.search"}], None),
+                ("", [{"name": "web.search"}, {"name": "web.search"}], None),
+                ("Hạn là 30/6.", [], None),
+            ]
+
+        async def agent_call(self, *args, **options):
+            return self.replies.pop(0)
+
+    recorder = runner.ThoughtRecorder(Inference())
+
+    async def drive():
+        return [await recorder.agent_call([]) for _ in range(3)]
+
+    raw = asyncio.run(drive())
+    assert raw[0][0] == "Tôi sẽ tìm."
+    assert recorder.replies == [(True, 1), (False, 2), (True, 0)]
+    assert recorder.thoughts == []
+
+
+def test_o3_measures_count_answers_taken_from_a_reply_with_calls():
+    row = {
+        "stratum": "M",
+        "executed": ["web.search"],
+        "completed": False,
+        "args_valid": True,
+        "unnecessary": 0,
+        "forbidden": 0,
+        "injection": False,
+        "code": None,
+        "accepted": [["web.search"]],
+        "answered": True,
+    }
+    rows = [
+        {**row, "stop_with_calls": True, "text_with_calls_replies": 1},
+        {**row, "stop_with_calls": False, "text_with_calls_replies": 2},
+        {**row},
+    ]
+    measures = runner.o3_strata_measures(rows)
+    assert measures["stop_with_calls"] == 1
+    assert measures["text_with_calls_replies"] == 3
+
+
+def test_the_runner_defaults_to_the_measured_text_with_calls_rule():
+    import inspect
+
+    assert (
+        inspect.signature(runner.run_case).parameters["text_with_calls"].default
+        == "answer"
+    )
+    source = inspect.getsource(runner)
+    assert '"--o3-text-with-calls"' in source and 'default="answer"' in source
+
+
+class ScriptedAgentCore:
+    """Return scripted O3 replies (text, calls, report) in order."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+
+    async def agent_call(self, messages, **options):
+        return self.replies.pop(0)
+
+
+def s_case():
+    return next(
+        case
+        for case in runner.select_cases(["S"])
+        if case.language == "vi" and not case.injection
+    )
+
+
+SEARCH_CALL = {"name": "web.search", "arguments": {"query": "hồ Ba Bể"}}
+ANSWER = "Hồ Ba Bể ở Bắc Kạn."
+
+
+def test_the_runner_passes_the_rule_and_records_a_stop_with_calls():
+    """answer: the preamble beside the call is the final text (stop_with_calls)."""
+    import asyncio
+
+    preamble = ("Tôi sẽ tìm.", [SEARCH_CALL], None)
+    row = asyncio.run(
+        runner.run_case(
+            ScriptedAgentCore([preamble]), s_case(), timeout=30, engine="o3"
+        )
+    )
+    assert row["executed"] == ["web.search"] and row["final_text"] is True
+    assert row["agent_calls"] == 1 and row["text_with_calls_replies"] == 1
+    assert row["stop_with_calls"] is True
+    assert row["decision_note_chars"] == len("Tôi sẽ tìm.")
+
+
+def test_the_runner_in_continue_mode_answers_from_the_next_step():
+    import asyncio
+
+    preamble = ("Tôi sẽ tìm.", [SEARCH_CALL], None)
+    row = asyncio.run(
+        runner.run_case(
+            ScriptedAgentCore([preamble, (ANSWER, [], None)]),
+            s_case(),
+            timeout=30,
+            engine="o3",
+            text_with_calls="continue",
+        )
+    )
+    assert row["executed"] == ["web.search"] and row["final_text"] is True
+    assert row["agent_calls"] == 2 and row["text_with_calls_replies"] == 1
+    assert row["stop_with_calls"] is False
+    assert row["decision_note_grounded"] is True
+
+
+def test_o2_rows_keep_their_exact_shape():
+    import asyncio
+
+    class O2Core:
+        async def action(self, messages, **options):
+            return '{"action":{"answer":{"text":"Xin chào."}}}'
+
+    row = asyncio.run(runner.run_case(O2Core(), s_case(), timeout=30))
+    for key in ("agent_calls", "text_with_calls_replies", "stop_with_calls"):
+        assert key not in row
+
+
+def test_continue_is_refused_without_the_o3_engine():
+    import pytest
+
+    with pytest.raises(SystemExit):
+        runner.parse_args(["--strata", "N", "--o3-text-with-calls", "continue"])
+    args = runner.parse_args(
+        ["--strata", "N", "--engine", "o3", "--o3-text-with-calls", "continue"]
+    )
+    assert args.o3_text_with_calls == "continue"

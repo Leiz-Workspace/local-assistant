@@ -182,6 +182,10 @@ AGENT_LOOP_MODES = frozenset({"off", "propose", "auto"})
 # app at start (apps/harness/main.py agent_engine), so preflight refuses it the same way.
 AGENT_ENGINE_KEY = "ASSISTANT_AGENT_ENGINE"
 AGENT_ENGINE_MODES = frozenset({"o2", "o3"})
+# ASSISTANT_O3_TEXT_WITH_CALLS (ADR-212 Amendment 1): answer|continue; any other value stops
+# the app at start (apps/harness/main.py agent_text_with_calls), so preflight refuses it.
+TEXT_WITH_CALLS_KEY = "ASSISTANT_O3_TEXT_WITH_CALLS"
+TEXT_WITH_CALLS_MODES = frozenset({"answer", "continue"})
 API_DOCS_KEY = "ASSISTANT_API_DOCS"
 API_DOCS_VALUES = frozenset({"", "0", "1"})
 # App-only switches the guard does not otherwise check. The first four are on only for exactly
@@ -543,6 +547,11 @@ def app_value_refusals(common):
     value = common.get(AGENT_ENGINE_KEY)
     if value is not None and value not in AGENT_ENGINE_MODES:
         refusals.append(Refusal("agent_engine_flag_invalid", {"key": AGENT_ENGINE_KEY}))
+    value = common.get(TEXT_WITH_CALLS_KEY)
+    if value is not None and value not in TEXT_WITH_CALLS_MODES:
+        refusals.append(
+            Refusal("o3_text_with_calls_flag_invalid", {"key": TEXT_WITH_CALLS_KEY})
+        )
     value = common.get(API_DOCS_KEY)
     if value is not None and value not in API_DOCS_VALUES:
         refusals.append(Refusal("api_docs_flag_invalid", {"key": API_DOCS_KEY}))

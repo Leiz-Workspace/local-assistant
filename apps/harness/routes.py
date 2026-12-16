@@ -1818,6 +1818,12 @@ def agent_engine_of(service):
     return value if value in {"o2", "o3"} else "o2"
 
 
+def text_with_calls_of(service):
+    """Return the validated O3 text-beside-calls rule (ADR-212 Amendment 1), else answer."""
+    value = getattr(service, "agent_text_with_calls", "answer")
+    return value if value in {"answer", "continue"} else "answer"
+
+
 def loop_wrote_answer(agent):
     """True when the O3 loop wrote the final text itself, so the route makes no second call.
 
@@ -2772,6 +2778,7 @@ async def run_agent_registry(
         incomplete=(IncompleteCompletion,),
         approval=request_approval,
         engine=agent_engine_of(service),
+        text_with_calls=text_with_calls_of(service),
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
     created = []
