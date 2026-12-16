@@ -38,7 +38,7 @@ CATALOG = {
             "git_log": (
                 "log",
                 ["lịch sử commit", "git log"],
-                "List recent commits of the approved git repository, optionally for one path.",
+                'List recent commits of the approved git repository, optionally for one path. A path is relative to the repository top (e.g. "src/app.py"); leave it empty for the whole repository; absolute paths and ~ are refused.',
             ),
             "git_show": (
                 "show",
@@ -48,7 +48,7 @@ CATALOG = {
             "git_diff": (
                 "diff",
                 ["diff", "chưa commit", "thay đổi chưa commit", "git diff"],
-                "Show uncommitted or staged changes in the approved git repository; secret-looking paths are omitted.",
+                'Show uncommitted or staged changes in the approved git repository; secret-looking paths are omitted. An optional path is relative to the repository top (e.g. "src"); absolute paths and ~ are refused.',
             ),
         },
     ),
@@ -69,17 +69,17 @@ CATALOG = {
             "list_dir": (
                 "list_dir",
                 ["liệt kê thư mục"],
-                "List one folder under the approved local root, a page at a time (use offset for the next page); secret-looking names are hidden.",
+                'List one folder under the approved local root, a page at a time (use offset for the next page); secret-looking names are hidden. Paths are relative to that root: "." is the root itself, "notes" a folder in it; absolute paths and ~ are refused, as is .. above the root. Start with "." when the folder is unknown.',
             ),
             "read_text": (
                 "read_text",
                 [],
-                "Read numbered lines of one text file under the approved local root (first 1 MiB of large files).",
+                'Read numbered lines of one text file under the approved local root (first 1 MiB of large files). The path is relative to that root, as list_dir shows it (e.g. "README.md" or "notes/plan.txt"); absolute paths and ~ are refused.',
             ),
             "find_text": (
                 "find_text",
                 ["tìm trong thư mục"],
-                "Find lines containing a literal term in text files under the approved local root.",
+                'Find lines containing a literal term in text files under the approved local root. path narrows the search to a folder relative to that root ("." searches all of it); absolute paths and ~ are refused.',
             ),
         },
     ),
