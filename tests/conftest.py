@@ -11,6 +11,8 @@ import pytest
 from src.application.services.special_literals import reset_binding_for_tests
 
 logger = logging.getLogger(__name__)
+# Budget for the one fixture template build per test run, not for any code under test.
+CHECK_RUNTIME_TEMPLATE_SECONDS = 600
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +55,79 @@ def default_deployment_profile():
     deployment.reset_for_tests()
     yield from without_env(deployment.PROFILE_ENV, deployment.TESTING_OPT_IN_ENV)
     deployment.reset_for_tests()
+
+
+@pytest.fixture(scope="session")
+def check_runtime_seed(tmp_path_factory):
+    """Copy one run-wide built check runtime into a fresh store root, so fixtures reopen it instead of rebuilding.
+
+    A fresh capsule build fsyncs every captured stdlib file (about 1300 fsyncs) and can exceed the
+    20 s production capture budget on a contended disk. The template is built once per test run
+    (shared by xdist workers through a lock) by the production build; every copy is then verified
+    by the production reopen path with the production budget. Tests of the build itself construct
+    their own capsules.
+    """
+    import fcntl
+    import os
+    import shutil
+    import stat
+    import tempfile
+    from pathlib import Path
+
+    from src.infrastructure import check_runtime
+
+    base = tmp_path_factory.getbasetemp()
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        base = base.parent
+    templates = {}
+
+    def template(spec):
+        """Return the verified template runtime for one spec, building it at most once per run."""
+        key = spec.digest()
+        if key in templates:
+            return templates[key]
+        final = base / ("check-runtime-" + key[:32])
+        with open(base / (final.name + ".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not final.is_dir():
+                staging = Path(tempfile.mkdtemp(prefix=final.name + "-", dir=base))
+                staging.chmod(0o700)
+                descriptor = os.open(
+                    staging, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+                )
+                try:
+                    with pytest.MonkeyPatch.context() as patch:
+                        patch.setattr(
+                            check_runtime,
+                            "CAPTURE_SECONDS",
+                            CHECK_RUNTIME_TEMPLATE_SECONDS,
+                        )
+                        check_runtime.RuntimeCapsule(descriptor, spec).close()
+                finally:
+                    os.close(descriptor)
+                os.rename(staging, final)
+                logger.info("test_check_runtime_template_built")
+        templates[key] = final / "runtime"
+        return templates[key]
+
+    def seed(spec, root):
+        """Copy the template into root/runtime with fresh private inodes and exact modes, without fsync."""
+        source = template(spec)
+        target = Path(root) / "runtime"
+        count = 0
+        for directory, _, names in os.walk(source):
+            destination = target / Path(directory).relative_to(source)
+            destination.mkdir(mode=0o700)
+            destination.chmod(0o700)
+            for name in names:
+                shutil.copyfile(Path(directory) / name, destination / name)
+                mode = stat.S_IMODE(os.stat(Path(directory) / name).st_mode)
+                (destination / name).chmod(mode)
+                count += 1
+        logger.info("test_check_runtime_seeded files=%d", count)
+        return target
+
+    return seed
 
 
 @pytest.fixture
