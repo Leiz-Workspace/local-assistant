@@ -24,6 +24,7 @@ from apps.harness.connector_routes import (
     build_google_connector,
     callback_router as connector_callback_router,
     connector_actions_requested,
+    connector_destructive_requested,
     connector_google_requested,
     off_router as connector_off_router,
     router as connector_router,
@@ -235,6 +236,9 @@ def compose(
     # P8 8.5 (ADR-213 §18): the approval cards of connector A tools, only with the Google
     # connector; a bad value stops startup even while the connector is off.
     actions_enabled = connector_actions_requested() and google_enabled
+    # ADR-213 §19: the X tools need their own opt-in on top of the approval cards; a bad
+    # value stops startup even while either is off.
+    destructive_enabled = connector_destructive_requested() and actions_enabled
 
     @asynccontextmanager
     async def lifespan(app):
@@ -436,11 +440,13 @@ def compose(
                         else ()
                     )
                     if owners:
-                        # A tools are offered only with the approval path (ADR-213 §18).
+                        # A and W tools are offered only with the approval path (ADR-213
+                        # §18, §19); X tools also need the destructive opt-in.
                         owned_connectors = GoogleConnectorRuntime(
                             app.state.google_connector,
                             owners[0].owner_id,
                             allow_actions=actions_enabled,
+                            allow_destructive=destructive_enabled,
                         )
                         active_connectors = owned_connectors
                         LOGGER.info(

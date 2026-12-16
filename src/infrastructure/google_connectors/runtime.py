@@ -3,8 +3,11 @@
 ``GoogleConnectorRuntime`` implements the ConnectorRuntime protocol of
 ``src/application/services/connectors.py`` over the 8.3b connector (token provider in RAM) and
 the 8.4a pinned API client. The manifest is closed and host-written: the eight R tools of §5,
-``slides.read`` and, only while actions can run, the five A tools (§15). W and X tools are
-not part of it.
+``slides.read`` and, only while actions can run, the five A tools (§15) and the five W tools
+(§19); the four X tools join only with the separate destructive opt-in. A, W and X calls never
+run from a chat turn: each runs once through ``execute_approved`` after the owner's card, and a
+W/X call first re-reads its target and refuses (connector_action_stale) when what the card
+showed has changed.
 
 Every call is validated by the tool's strict input model before any I/O, maps to fixed
 requests built from the pinned endpoint table, and returns a compact plain-text summary capped
@@ -19,6 +22,8 @@ import asyncio
 import base64
 import binascii
 import csv
+import hashlib
+import hmac
 import io
 import json
 import logging
@@ -28,6 +33,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from email.message import EmailMessage
+from email.utils import getaddresses
 from html import unescape
 from html.parser import HTMLParser
 from types import MappingProxyType
@@ -37,6 +43,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.application.ports.connector_credentials import ConnectorCredentialError
+from src.application.services.connector_actions import MAX_PREVIEW_CHARS
 from src.application.services.connectors import (
     ConnectorError,
     ConnectorManifest,
@@ -78,6 +85,15 @@ MAX_MIME_PARTS = 100
 MAX_DEPTH = 12
 SNIPPET_CHARS = 200
 CALL_SECONDS = 45
+# W/X bounds (ADR-213 §19).
+MAX_UPDATE_ROWS = 20
+MAX_UPDATE_COLUMNS = 10
+MAX_RECIPIENTS = 10
+MAX_SLIDE_LINES = 20
+# Effects that need the approval card; W and X also need the card-time snapshot (guard).
+ACTION_EFFECTS = frozenset({"A", "W", "X"})
+GUARDED_EFFECTS = frozenset({"W", "X"})
+GUARD = re.compile(r"[0-9a-f]{64}")
 
 GOOGLE_DOC = "application/vnd.google-apps.document"
 GOOGLE_SHEET = "application/vnd.google-apps.spreadsheet"
@@ -160,6 +176,14 @@ ERROR_TEXT = {
     "connector_unavailable": (
         "Không gọi được Google lúc này; hãy thử lại sau.",
         "Google could not be reached right now; try again later.",
+    ),
+    "connector_action_stale": (
+        "Mục trên Google đã thay đổi sau khi thẻ duyệt được tạo nên Aevra không ghi gì. Hãy yêu cầu lại để xem bản xem trước mới.",
+        "The Google item changed after the approval card was made, so nothing was written. Ask again to see a fresh preview.",
+    ),
+    "connector_action_uncertain": (
+        "Yêu cầu đã được gửi tới Google nhưng không xác nhận được kết quả, nên thao tác có thể đã được thực hiện. Hãy kiểm tra trên Google trước khi yêu cầu lại.",
+        "The request reached Google but its outcome could not be confirmed, so the action may have been carried out. Check on Google before asking again.",
     ),
 }
 
@@ -474,6 +498,265 @@ class CalendarCreateArgs(StrictArgs):
         return self
 
 
+# --- W and X inputs (ADR-213 §19) ---------------------------------------------------------
+
+BOUNDED_RANGE = re.compile(
+    r"(?:[A-Za-z0-9_]{1,64}!)?([A-Z]{1,3})([0-9]{1,7}):([A-Z]{1,3})([0-9]{1,7})"
+)
+
+
+def column_index(letters):
+    """The 1-based column number of A1 column letters."""
+    number = 0
+    for char in letters:
+        number = number * 26 + ord(char) - 64
+    return number
+
+
+def column_letters(number):
+    """A1 column letters of a 1-based column number."""
+    letters = ""
+    while number:
+        number, rest = divmod(number - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def range_box(value):
+    """(rows, columns, first column, first row) of a bounded A1:B2 range of at most 20 x 10 cells."""
+    match = BOUNDED_RANGE.fullmatch(value)
+    if match is None:
+        raise ValueError("range_shape")
+    first_column, first_row = column_index(match[1]), int(match[2])
+    last_column, last_row = column_index(match[3]), int(match[4])
+    if first_row < 1 or last_row < first_row or last_column < first_column:
+        raise ValueError("range_order")
+    rows, columns = last_row - first_row + 1, last_column - first_column + 1
+    if rows > MAX_UPDATE_ROWS or columns > MAX_UPDATE_COLUMNS:
+        raise ValueError("range_too_large")
+    return rows, columns, first_column, first_row
+
+
+def update_rows(text):
+    """Parse the CSV of a range update: at most 20 rows x 10 columns of bounded cells."""
+    rows = list(csv.reader(io.StringIO(text)))
+    if (
+        not rows
+        or len(rows) > MAX_UPDATE_ROWS
+        or any(
+            len(row) > MAX_UPDATE_COLUMNS
+            or any(len(cell) > MAX_CELL_CHARS for cell in row)
+            for row in rows
+        )
+    ):
+        raise ValueError("table_shape")
+    return rows
+
+
+def recipient_list(value):
+    """1-10 distinct addresses separated by commas, as a list."""
+    items = [item.strip() for item in value.split(",")]
+    if (
+        not 1 <= len(items) <= MAX_RECIPIENTS
+        or any(EMAIL.fullmatch(item) is None for item in items)
+        or len({item.casefold() for item in items}) != len(items)
+    ):
+        raise ValueError("recipients")
+    return items
+
+
+def slide_lines(text):
+    """The body lines of an appended slide: stripped, bullet markers removed, blanks dropped."""
+    lines = [line.strip().lstrip("-*• ").strip() for line in text.split("\n")]
+    lines = [line for line in lines if line]
+    if len(lines) > MAX_SLIDE_LINES or any(len(line) > 500 for line in lines):
+        raise ValueError("slide_too_large")
+    return lines
+
+
+def _optional_line(value):
+    return value if value == "" else _action_line(value)
+
+
+def _local_time(value):
+    if value == "":
+        return value
+    if LOCAL_TIME.fullmatch(value) is None:
+        raise ValueError("time_shape")
+    datetime.fromisoformat(value)
+    return value
+
+
+# Model-written text of a W/X call is shown on its card in full (ADR-213 §19), so its bound
+# stays within what a card holds (MAX_PREVIEW_CHARS); prepare_action refuses a longer card.
+MAX_WRITE_TEXT = 2000
+
+
+class DocsAppendArgs(StrictArgs):
+    document_id: str = Field(min_length=10, max_length=128)
+    text: str = Field(min_length=1, max_length=MAX_WRITE_TEXT)
+
+    @field_validator("document_id")
+    @classmethod
+    def check_id(cls, value):
+        return _shape("file_id", value)
+
+    @field_validator("text")
+    @classmethod
+    def check_text(cls, value):
+        _action_body(value)
+        if not value.strip():
+            raise ValueError("blank")
+        return value
+
+
+class DocsReplaceArgs(StrictArgs):
+    document_id: str = Field(min_length=10, max_length=128)
+    find: str = Field(min_length=1, max_length=200)
+    replace: str = Field(default="", max_length=1000)
+
+    @field_validator("document_id")
+    @classmethod
+    def check_id(cls, value):
+        return _shape("file_id", value)
+
+    check_find = field_validator("find")(_action_line)
+    check_replace = field_validator("replace")(_optional_line)
+
+    @model_validator(mode="after")
+    def check_change(self):
+        if self.find == self.replace:
+            raise ValueError("no_change")
+        return self
+
+
+class SheetsUpdateArgs(StrictArgs):
+    spreadsheet_id: str = Field(min_length=10, max_length=128)
+    range: str = Field(min_length=5, max_length=80)
+    values_csv: str = Field(min_length=1, max_length=20000)
+
+    @field_validator("spreadsheet_id")
+    @classmethod
+    def check_id(cls, value):
+        return _shape("file_id", value)
+
+    @field_validator("range")
+    @classmethod
+    def check_range(cls, value):
+        _shape("a1_range", value)
+        range_box(value)
+        return value
+
+    @field_validator("values_csv")
+    @classmethod
+    def check_values(cls, value):
+        _action_body(value)
+        update_rows(value)
+        return value
+
+    @model_validator(mode="after")
+    def check_fit(self):
+        rows, columns = range_box(self.range)[:2]
+        values = update_rows(self.values_csv)
+        if len(values) != rows or any(len(row) != columns for row in values):
+            raise ValueError("table_does_not_fit_range")
+        return self
+
+
+class SlidesAppendArgs(StrictArgs):
+    presentation_id: str = Field(min_length=10, max_length=128)
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=MAX_WRITE_TEXT)
+
+    @field_validator("presentation_id")
+    @classmethod
+    def check_id(cls, value):
+        return _shape("file_id", value)
+
+    check_title = field_validator("title")(_action_line)
+
+    @field_validator("body")
+    @classmethod
+    def check_body(cls, value):
+        _action_body(value)
+        slide_lines(value)
+        return value
+
+
+class EventArgs(StrictArgs):
+    event_id: str = Field(min_length=5, max_length=1024)
+
+    @field_validator("event_id")
+    @classmethod
+    def check_id(cls, value):
+        return _shape("event_id", value)
+
+
+class CalendarUpdateArgs(EventArgs):
+    summary: str = Field(default="", max_length=200)
+    start: str = Field(default="", max_length=16)
+    end: str = Field(default="", max_length=16)
+    description: str = Field(default="", max_length=1500)
+    location: str = Field(default="", max_length=200)
+
+    check_summary = field_validator("summary")(_optional_line)
+    check_location = field_validator("location")(_optional_line)
+    check_description = field_validator("description")(_action_body)
+    check_times = field_validator("start", "end")(_local_time)
+
+    @model_validator(mode="after")
+    def check_change(self):
+        if not any(
+            (self.summary, self.start, self.end, self.description, self.location)
+        ):
+            raise ValueError("no_change")
+        if (self.start == "") != (self.end == ""):
+            raise ValueError("start_and_end_together")
+        if self.start:
+            start = datetime.fromisoformat(self.start)
+            end = datetime.fromisoformat(self.end)
+            if not start < end <= start + timedelta(days=14):
+                raise ValueError("time_order")
+        return self
+
+
+class CalendarDeleteArgs(EventArgs):
+    pass
+
+
+class GmailSendDraftArgs(StrictArgs):
+    draft_id: str = Field(min_length=2, max_length=34)
+
+    @field_validator("draft_id")
+    @classmethod
+    def check_id(cls, value):
+        return _shape("draft_id", value)
+
+
+class GmailSendArgs(StrictArgs):
+    to: str = Field(min_length=6, max_length=2600)
+    subject: str = Field(default="", max_length=200)
+    body: str = Field(min_length=1, max_length=MAX_WRITE_TEXT)
+
+    @field_validator("to")
+    @classmethod
+    def check_to(cls, value):
+        # Normalized, so the card shows exactly the header that is sent.
+        return ", ".join(recipient_list(value))
+
+    check_subject = field_validator("subject")(_optional_line)
+    check_body = field_validator("body")(_action_body)
+
+
+class DriveTrashArgs(StrictArgs):
+    file_id: str = Field(min_length=10, max_length=128)
+
+    @field_validator("file_id")
+    @classmethod
+    def check_id(cls, value):
+        return _shape("file_id", value)
+
+
 # --- the closed manifest -----------------------------------------------------------------
 
 
@@ -617,6 +900,123 @@ TOOL_DEFS = (
         "server time YYYY-MM-DDTHH:MM. No guests are invited. Needs the owner's approval.",
         ("tạo sự kiện google", "thêm vào lịch google", "google calendar event"),
     ),
+    # W (ADR-213 §19): change content that already exists; one approval card per call with a
+    # host-rendered diff from a pre-read, re-checked before the write.
+    ToolDef(
+        "google.docs.append_text",
+        "W",
+        DocsAppendArgs,
+        "Append plain text as a new paragraph at the end of one Google Docs document "
+        "(document_id). Needs the owner's approval; the card shows the added text.",
+        ("thêm vào google doc", "viết tiếp google doc", "append google doc"),
+    ),
+    ToolDef(
+        "google.docs.replace_text",
+        "W",
+        DocsReplaceArgs,
+        "Replace every case-sensitive occurrence of find with replace (empty removes it) in "
+        "one Google Docs document. Needs the owner's approval; the card shows the number of "
+        "matches.",
+        (
+            "thay thế trong google doc",
+            "thay chữ trong google doc",
+            "replace google doc",
+        ),
+    ),
+    ToolDef(
+        "google.sheets.update_range",
+        "W",
+        SheetsUpdateArgs,
+        "Overwrite one Google Sheets range in A1:B2 form (at most 20 rows x 10 columns, "
+        "optional sheet name without spaces) with CSV values of exactly that size, written "
+        "as plain values. Needs the owner's approval; the card shows before and after.",
+        (
+            "cập nhật google sheet",
+            "sửa google sheet",
+            "ghi vào google sheet",
+            "update google sheet",
+            "cập nhật bảng tính google",
+            "sửa bảng tính google",
+        ),
+    ),
+    ToolDef(
+        "google.slides.append_slide",
+        "W",
+        SlidesAppendArgs,
+        "Append one slide with a title and optional body text (one line per bullet) at the "
+        "end of one Google Slides presentation. Needs the owner's approval.",
+        (
+            "thêm trang chiếu",
+            "thêm slide google",
+            "append google slide",
+            "add google slide",
+        ),
+    ),
+    ToolDef(
+        "google.calendar.update_event",
+        "W",
+        CalendarUpdateArgs,
+        "Change the title, start and end (local server time YYYY-MM-DDTHH:MM, both "
+        "together), description or location of one event on the owner's primary Google "
+        "Calendar by event_id; empty fields stay as they are. Guests are not notified. "
+        "Needs the owner's approval.",
+        (
+            "sửa sự kiện google",
+            "cập nhật sự kiện google",
+            "đổi giờ sự kiện google",
+            "dời lịch google",
+            "update google calendar event",
+        ),
+    ),
+    # X (ADR-213 §19): leaves the account or removes something; only with the destructive
+    # opt-in, each call behind its own card.
+    ToolDef(
+        "google.gmail.send_draft",
+        "X",
+        GmailSendDraftArgs,
+        "Send one existing Gmail draft by draft_id (given when the draft was created). The "
+        "mail leaves the account and cannot be recalled. Needs the owner's approval; the "
+        "card shows recipients, subject and the start of the body.",
+        ("gửi thư nháp", "gửi nháp gmail", "gửi bản nháp gmail", "send gmail draft"),
+    ),
+    ToolDef(
+        "google.gmail.send",
+        "X",
+        GmailSendArgs,
+        "Send a new plain-text Gmail message to at most 10 addresses (comma separated) with "
+        "a subject and body. The mail leaves the account and cannot be recalled. Needs the "
+        "owner's approval.",
+        ("gửi gmail", "gửi thư gmail", "gửi email bằng gmail", "send gmail"),
+    ),
+    ToolDef(
+        "google.calendar.delete_event",
+        "X",
+        CalendarDeleteArgs,
+        "Delete one event from the owner's primary Google Calendar by event_id. Guests are "
+        "not notified. Needs the owner's approval.",
+        (
+            "xóa sự kiện google",
+            "xoá sự kiện google",
+            "hủy sự kiện google",
+            "huỷ sự kiện google",
+            "delete google calendar event",
+        ),
+    ),
+    ToolDef(
+        "google.drive.trash",
+        "X",
+        DriveTrashArgs,
+        "Move one Google Drive file or folder to the Drive trash by file_id (not a "
+        "permanent delete; it can be restored from the trash). Needs the owner's approval; "
+        "the card shows its name, type and owner.",
+        (
+            "xóa tệp drive",
+            "xoá tệp drive",
+            "thùng rác drive",
+            "chuyển vào thùng rác drive",
+            "trash drive file",
+        ),
+    ),
 )
 TOOL_NAMES = tuple(item.name for item in TOOL_DEFS)
 
@@ -640,20 +1040,29 @@ def build_tools():
 TOOLS = build_tools()
 # The R tools only: what a turn offers while A tools cannot run (no approval card, 8.5).
 READ_TOOLS = tuple(item for item in TOOLS if item.effect == "R")
+# With the approval path: R, A and W. X only with the destructive opt-in as well.
+ACTION_TOOLS = tuple(item for item in TOOLS if item.effect != "X")
 
 
-def build_manifest(owner, actions=False):
-    """The closed Google manifest for one owner; A tools only when actions can run.
+def build_manifest(owner, actions=False, destructive=False):
+    """The closed Google manifest for one owner; A and W tools only when actions can run.
 
-    Without the approval path an offered A tool would end the turn in approval_required
+    Without the approval path an offered A/W tool would end the turn in approval_required
     with nothing the owner can approve, and would take one of the shared connector slots.
+    X tools need ``destructive`` as well (ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED).
     """
+    if actions is not True:
+        tools = READ_TOOLS
+    elif destructive is True:
+        tools = TOOLS
+    else:
+        tools = ACTION_TOOLS
     return ConnectorManifest(
         connector_id=CONNECTOR_ID,
         owner_id=owner,
         base_urls=BASE_URLS,
         scopes=SCOPES,
-        tools=TOOLS if actions is True else READ_TOOLS,
+        tools=tools,
     )
 
 
@@ -851,6 +1260,16 @@ def header_map(part):
     return result
 
 
+def draft_header(part, name):
+    """Every value of one header of a Gmail payload part, joined as one address list."""
+    return ", ".join(
+        value
+        for row in rows_of(part, "headers")
+        if text_of(row.get("name")).lower() == name
+        and (value := text_of(row.get("value")))
+    )
+
+
 def base64url(data):
     """Decode Gmail's unpadded base64url body data, or None when malformed."""
     if type(data) is not str:
@@ -989,22 +1408,231 @@ def column_name(count):
     return chr(ord("A") + count - 1)
 
 
+# --- W and X helpers (ADR-213 §19) ----------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Observed:
+    """A W/X target as read before the write; repr is suppressed (owner content).
+
+    ``state`` is what the card showed (its digest is the guard), ``preview`` the card text,
+    ``context`` values the write needs from the same read (a revision id).
+    """
+
+    state: dict
+    preview: str
+    context: dict = None
+
+    def __post_init__(self):
+        if self.context is None:
+            object.__setattr__(self, "context", {})
+
+
+def guard_digest(name, args, state):
+    """SHA-256 of the tool, its validated arguments and the observed state, as canonical JSON."""
+    raw = json.dumps(
+        {"tool": name, "arguments": args.model_dump(), "state": state},
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def diff_body(mark, value):
+    """Every model-written line of a diff, each behind "> <mark> ".
+
+    Nothing is cut: what a W/X call writes or sends is on its card in full, and a card too
+    long for the pending table is refused (prepare_action) rather than shortened.
+    """
+    text = clean(value).strip()
+    return "\n".join(f"> {mark} " + line for line in text.split("\n"))
+
+
+def document_link(document_id):
+    return (
+        f"document_id: {document_id}\n"
+        f"link: https://docs.google.com/document/d/{document_id}/edit"
+    )
+
+
+def doc_paragraphs(elements, out, depth=0):
+    """Append the raw text of every body paragraph (tables and contents included)."""
+    if depth > MAX_DEPTH:
+        return
+    for element in elements:
+        paragraph = element.get("paragraph")
+        if type(paragraph) is dict:
+            out.append(
+                "".join(
+                    text_of(item.get("textRun", {}).get("content"))
+                    for item in rows_of(paragraph, "elements")
+                    if type(item.get("textRun")) is dict
+                )
+            )
+            continue
+        table = element.get("table")
+        if type(table) is dict:
+            for row in rows_of(table, "tableRows"):
+                for cell in rows_of(row, "tableCells"):
+                    doc_paragraphs(rows_of(cell, "content"), out, depth + 1)
+            continue
+        contents = element.get("tableOfContents")
+        if type(contents) is dict:
+            doc_paragraphs(rows_of(contents, "content"), out, depth + 1)
+
+
+def cell_text(value):
+    """One formatted Sheets cell as text (numbers and booleans as Google renders them)."""
+    if type(value) is str:
+        return value
+    if type(value) is bool:
+        return "TRUE" if value else "FALSE"
+    if type(value) in (int, float):
+        return str(value)
+    return ""
+
+
+def table_preview(rows, limit):
+    """Quoted table rows; ``limit`` None shows every cell in full."""
+    return [
+        "> " + " | ".join(one_line(cell, limit) or "·" for cell in row) for row in rows
+    ]
+
+
+# Both tables of a range update stay under this size, else the card lists changed cells.
+SHEET_PREVIEW_CHARS = 1800
+# A cell written as a JSON number under RAW: a plain decimal of at most 15 digits (what a
+# Sheets double keeps exactly), no leading zero (an id such as 007 stays text), no exponent,
+# no grouping. Every other cell is sent as a string, which RAW stores as text.
+SHEET_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+
+
+def sheet_value(cell):
+    """A CSV cell as the JSON value RAW stores: a number for a plain decimal, else the text."""
+    if SHEET_NUMBER.fullmatch(cell) is None or sum(c.isdigit() for c in cell) > 15:
+        return cell
+    return float(cell) if "." in cell else int(cell)
+
+
+def sheet_diff(shown_range, before, after, first_column, first_row):
+    """Before/after tables of a range update, or its changed cells when the tables are too wide.
+
+    Every value written is shown in full (ADR-213 §19); only the current values may be
+    shortened. A change too large to show in full is refused (connector_arguments_invalid).
+    """
+    height, width = len(after), len(after[0]) if after else 0
+    changed = [
+        (row, column)
+        for row in range(height)
+        for column in range(width)
+        if before[row][column] != after[row][column]
+    ]
+    numbers = sum(type(sheet_value(cell)) is not str for row in after for cell in row)
+    lines = [
+        f"Vùng: {shown_range} ({height} dòng × {width} cột), ghi dạng giá trị thô "
+        "(không chạy công thức)",
+        f"Ô ghi thành số: {numbers}; các ô khác ghi thành chữ."
+        if numbers
+        else "Mọi ô được ghi thành chữ (không có ô nào là số thuần).",
+        f"Ô thay đổi: {len(changed)}/{height * width}"
+        + (" — không có ô nào đổi." if not changed else ""),
+    ]
+    for limit in (PREVIEW_CELL_CHARS, 12):
+        tables = (
+            ["Trước:"]
+            + table_preview(before, limit)
+            + ["Sau:"]
+            + table_preview(after, None)
+        )
+        if sum(len(line) + 1 for line in tables) <= SHEET_PREVIEW_CHARS:
+            return "\n".join(lines + tables)
+    lines.append("Các ô thay đổi (trước -> sau):")
+    used = 0
+    for row, column in changed:
+        name = f"{column_letters(first_column + column)}{first_row + row}"
+        line = (
+            f"> {name}: {one_line(before[row][column], 30) or '·'} -> "
+            f"{one_line(after[row][column], None) or '·'}"
+        )
+        used += len(line) + 1
+        if used > SHEET_PREVIEW_CHARS:
+            # The owner would approve values they cannot see: no card.
+            raise ConnectorError("connector_arguments_invalid")
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def event_time(value):
+    """The dateTime or date of a Calendar start/end object."""
+    value = value if type(value) is dict else {}
+    if text_of(value.get("dateTime")):
+        return {"dateTime": text_of(value.get("dateTime"))}
+    return {"date": text_of(value.get("date"))}
+
+
+OCCURRENCE_LINE = "Đây là một lần của sự kiện lặp lại: chỉ lần này bị "
+
+
+def event_when(value):
+    """A start/end as shown on the card: local minutes, or the date of an all-day event."""
+    if "dateTime" in value:
+        return one_line(value["dateTime"][:16].replace("T", " "), 40)
+    return (one_line(value.get("date"), 40) or "?") + " (cả ngày)"
+
+
+# Google refused these before acting on a write (or it never left the host): nothing was
+# written. Any other failure of a write may have happened after Google acted on it.
+NOT_WRITTEN = frozenset(
+    {
+        "google_arguments_invalid",
+        "google_reauth_required",
+        "google_scope_denied",
+        "google_forbidden",
+        "google_not_found",
+        "google_rate_limited",
+        "google_request_invalid",
+        "google_redirect_refused",
+        "google_tls_failed",
+        "google_address_denied",
+    }
+)
+# The paragraph and character style an appended paragraph is reset to (inherited otherwise).
+APPEND_PARAGRAPH_FIELDS = (
+    "namedStyleType,alignment,indentStart,indentEnd,indentFirstLine,spaceAbove,"
+    "spaceBelow,lineSpacing"
+)
+APPEND_TEXT_FIELDS = (
+    "bold,italic,underline,strikethrough,smallCaps,backgroundColor,foregroundColor,"
+    "fontSize,weightedFontFamily,baselineOffset,link"
+)
+
+
+# The tools that take a calendar.list event id.
+EVENT_ID_TOOLS = ("google.calendar.update_event", "google.calendar.delete_event")
+
+
 # --- the per-turn instance ----------------------------------------------------------------
 
 
 class GoogleConnectorTurn:
     """One chat turn's Google tools; the host closes it in finally."""
 
-    def __init__(self, runtime, *, approved=None):
+    def __init__(self, runtime, *, approved=None, guard=None):
         self._runtime = runtime
         self.bindings = MappingProxyType(
             {item.name: item for item in runtime.manifest.tools}
         )
         self._client = None
         self._closed = False
-        # The one A tool name this turn may run: set only by execute_approved for the
-        # owner's approved call (ADR-213 §18). A chat turn never runs an A tool.
+        # The one A/W/X tool name this turn may run: set only by execute_approved for the
+        # owner's approved call (ADR-213 §18). A chat turn never runs an action.
         self._approved = approved
+        # The card-time snapshot digest a W/X call must still match (ADR-213 §19).
+        self._guard = guard
+        # True once a W/X write request may have left: a later failure is uncertain.
+        self._writing = False
 
     def catalog(self):
         return tuple(
@@ -1032,10 +1660,19 @@ class GoogleConnectorTurn:
             logger.info("connector_google_tool outcome=connector_not_allowed")
             raise ConnectorError("connector_not_allowed")
         if tool.effect != "R" and (
-            not self._runtime.allow_actions or self._approved != name
+            not self._runtime.allow_actions
+            or self._approved != name
+            or self._runtime.manifest.get(name) is None
+            or (
+                tool.effect in GUARDED_EFFECTS
+                and (
+                    type(self._guard) is not str or GUARD.fullmatch(self._guard) is None
+                )
+            )
         ):
-            # A tools run only through execute_approved, after the owner's approval card
-            # (ADR-213 §18): never from a chat turn, and only the approved tool.
+            # A/W/X tools run only through execute_approved, after the owner's approval card
+            # (ADR-213 §18, §19): never from a chat turn, only the approved tool, X only with
+            # the destructive opt-in, and W/X only with the card's snapshot digest.
             logger.info(
                 "connector_google_tool tool=%s outcome=connector_not_allowed", name
             )
@@ -1050,11 +1687,13 @@ class GoogleConnectorTurn:
                 name,
             )
             raise ConnectorError("connector_arguments_invalid") from None
-        handler = HANDLERS[name]
         code = "ok"
         try:
             async with asyncio.timeout(CALL_SECONDS):
-                text = await handler(self, args)
+                if tool.effect in GUARDED_EFFECTS:
+                    text = await self.guarded(name, args)
+                else:
+                    text = await HANDLERS[name](self, args)
         except asyncio.CancelledError:
             code = "cancelled"
             raise
@@ -1063,6 +1702,14 @@ class GoogleConnectorTurn:
             raise
         except GoogleApiError as error:
             code = surface_code(error)
+            raise ConnectorError(code) from None
+        except TimeoutError:
+            # The turn's deadline: during a write, Google may already have acted.
+            code = (
+                "connector_action_uncertain"
+                if self._writing
+                else "connector_unavailable"
+            )
             raise ConnectorError(code) from None
         except Exception:
             code = "connector_unavailable"
@@ -1326,6 +1973,11 @@ class GoogleConnectorTurn:
 
     async def calendar_list(self, args):
         start, end = self.window(args.start_date, args.days)
+        # Event ids only serve calendar.update_event / delete_event (ADR-213 §19): a
+        # read-only manifest keeps its result (and its result budget) as before.
+        with_ids = any(
+            self._runtime.manifest.get(name) is not None for name in EVENT_ID_TOOLS
+        )
         reply = await self.client().request(
             "GET",
             API_HOST,
@@ -1338,7 +1990,9 @@ class GoogleConnectorTurn:
                 "orderBy": "startTime",
                 "maxResults": args.max_results,
                 "timeZone": HOST_TIMEZONE,
-                "fields": "items(summary,start,end,location,status)",
+                "fields": "items(id,summary,start,end,location,status)"
+                if with_ids
+                else "items(summary,start,end,location,status)",
             },
             max_bytes=MAX_RESPONSE_BYTES,
         )
@@ -1362,6 +2016,10 @@ class GoogleConnectorTurn:
             ]
             if text_of(event.get("location")):
                 row.append("at " + one_line(event.get("location"), 120))
+            event_id = text_of(event.get("id"))
+            if with_ids and SLOT_PATTERNS["event_id"].fullmatch(event_id):
+                # For calendar.update_event / delete_event (ADR-213 §19).
+                row.append("event_id: " + event_id)
             lines.append("- " + " | ".join(row))
         return "\n".join(lines)
 
@@ -1532,10 +2190,14 @@ class GoogleConnectorTurn:
         )
         if type(reply.get("id")) is not str:
             raise GoogleApiError("google_response_invalid")
-        return (
+        text = (
             f"Created a Gmail draft (not sent) to {args.to}, subject: "
             f"{one_line(args.subject) or '(none)'}"
         )
+        if SLOT_PATTERNS["draft_id"].fullmatch(reply["id"]):
+            # For gmail.send_draft (ADR-213 §19).
+            text += f"\ndraft_id: {reply['id']}"
+        return text
 
     async def calendar_create_event(self, args):
         event = {
@@ -1563,6 +2225,671 @@ class GoogleConnectorTurn:
             f"{args.start} -> {args.end} ({HOST_TIMEZONE})"
         )
 
+    # --- W and X tools (ADR-213 §19): observe, compare with the card, then write ---------
+
+    async def guarded(self, name, args):
+        """Re-read the target, refuse when the card's snapshot no longer holds, then write once.
+
+        Nothing is written when the digest of the fresh observation differs from the one
+        recorded with the card: the owner approved a preview of a state that is gone.
+        """
+        observed = await OBSERVERS[name](self, args)
+        if not hmac.compare_digest(
+            guard_digest(name, args, observed.state), self._guard
+        ):
+            raise ConnectorError("connector_action_stale")
+        # From here the write request may reach Google. A failure that does not prove
+        # Google refused it (a timeout, a 5xx, a dropped connection, a success reply of
+        # an unexpected shape) may still have written or sent: the owner is told so
+        # instead of seeing a plain failure that invites a second send (execute()).
+        self._writing = True
+        try:
+            return await WRITERS[name](self, args, observed)
+        except GoogleApiError as error:
+            if error.code in NOT_WRITTEN:
+                raise
+            raise ConnectorError("connector_action_uncertain") from None
+        except (ConnectorError, asyncio.CancelledError):
+            raise
+        except Exception:
+            raise ConnectorError("connector_action_uncertain") from None
+
+    async def revision_moved(self, host, template, file_id, revision):
+        """Whether a Docs/Slides file is no longer at ``revision`` (after a refused write)."""
+        try:
+            reply = await self.client().request(
+                "GET",
+                host,
+                template,
+                {"file_id": file_id},
+                query={"fields": "revisionId"},
+                max_bytes=65536,
+            )
+        except GoogleApiError:
+            return False
+        return text_of(reply.get("revisionId")) != revision
+
+    async def revision_write(self, host, template, file_id, body, revision):
+        """POST one batchUpdate pinned to ``revision``; a refusal because the file moved on is stale.
+
+        Google answers 400 when writeControl.requiredRevisionId is no longer the latest
+        revision, the same status as a malformed request: a re-read of the revision tells
+        the two apart, so an edit made between the re-check and the write reads as
+        connector_action_stale rather than as invalid arguments. Nothing was written.
+        """
+        if revision:
+            body["writeControl"] = {"requiredRevisionId": revision}
+        try:
+            return await self.client().request(
+                "POST",
+                host,
+                template + ":batchUpdate",
+                {"file_id": file_id},
+                json_body=body,
+                max_bytes=MAX_RESPONSE_BYTES,
+            )
+        except GoogleApiError as error:
+            if (
+                revision
+                and error.code == "google_request_invalid"
+                and await self.revision_moved(host, template, file_id, revision)
+            ):
+                raise ConnectorError("connector_action_stale") from None
+            raise
+
+    async def observe_docs_title(self, args):
+        # The end of the body (indices only, no content) places and styles the new paragraph.
+        reply = await self.client().request(
+            "GET",
+            DOCS_HOST,
+            "/v1/documents/{file_id}",
+            {"file_id": args.document_id},
+            query={"fields": "title,revisionId,body(content(startIndex,endIndex))"},
+            max_bytes=MAX_RESPONSE_BYTES,
+        )
+        title = text_of(reply.get("title"))
+        preview = [
+            f"Tài liệu: {one_line(title) or '(không tên)'}",
+            f"Thêm thành đoạn mới ở cuối tài liệu, kiểu chữ thường không gạch đầu dòng "
+            f"({len(args.text)} ký tự):",
+            diff_body("+", args.text),
+        ]
+        content = rows_of(reply.get("body"), "content")
+        last = content[-1] if content else {}
+        start, end = last.get("startIndex", 0), last.get("endIndex")
+        context = {"revision": text_of(reply.get("revisionId"))}
+        if type(start) is int and type(end) is int and 1 <= start < end:
+            context.update(end=end, empty=end - start == 1)
+        return Observed({"title": title}, "\n".join(preview), context)
+
+    async def write_docs_append(self, args, observed):
+        # Line breaks as the card shows them (clean() turns CR LF and CR into LF).
+        text = args.text.replace("\r\n", "\n").replace("\r", "\n")
+        end = observed.context.get("end")
+        revision = observed.context.get("revision")
+        if end is None or not revision:
+            # No usable indices: append at the end of the body as before.
+            requests = [
+                {"insertText": {"endOfSegmentLocation": {}, "text": "\n" + text}}
+            ]
+            revision = None
+        else:
+            # The last paragraph ends at end - 1 (the body's final newline). An empty last
+            # paragraph (a new document) takes the text itself; otherwise the text starts
+            # a new paragraph after it. Inserted text inherits the paragraph and character
+            # style of where it goes (a heading, a bullet, a link), so both are reset to
+            # plain text for exactly the inserted range (Docs indices are UTF-16 units).
+            empty = observed.context.get("empty") is True
+            first = end - 1 if empty else end
+            units = len(text.encode("utf-16-le")) // 2
+            span = {"startIndex": first, "endIndex": first + units}
+            requests = [
+                {
+                    "insertText": {
+                        "location": {"index": end - 1},
+                        "text": text if empty else "\n" + text,
+                    }
+                },
+                {
+                    "updateParagraphStyle": {
+                        "range": span,
+                        "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+                        "fields": APPEND_PARAGRAPH_FIELDS,
+                    }
+                },
+                {
+                    "updateTextStyle": {
+                        "range": span,
+                        "textStyle": {},
+                        "fields": APPEND_TEXT_FIELDS,
+                    }
+                },
+                {"deleteParagraphBullets": {"range": span}},
+            ]
+        await self.revision_write(
+            DOCS_HOST,
+            "/v1/documents/{file_id}",
+            args.document_id,
+            {"requests": requests},
+            revision,
+        )
+        return (
+            f"Appended {len(args.text)} character(s) as a new paragraph at the end of the "
+            f"Google Docs document.\n{document_link(args.document_id)}"
+        )
+
+    async def observe_docs_matches(self, args):
+        reply = await self.client().request(
+            "GET",
+            DOCS_HOST,
+            "/v1/documents/{file_id}",
+            {"file_id": args.document_id},
+            query={"fields": "title,revisionId,body"},
+            max_bytes=MAX_RESPONSE_BYTES,
+        )
+        title = text_of(reply.get("title"))
+        revision = text_of(reply.get("revisionId"))
+        paragraphs = []
+        doc_paragraphs(rows_of(reply.get("body"), "content"), paragraphs)
+        matches = sum(text.count(args.find) for text in paragraphs)
+        preview = [
+            f"Tài liệu: {one_line(title) or '(không tên)'}",
+            "Thay mọi chỗ khớp (phân biệt chữ hoa/thường, đúng từng dấu cách trong “”):",
+            # Exactly the strings sent: single lines already free of control and
+            # invisible characters (_action_line), so no whitespace is collapsed here.
+            f"> - “{args.find}”",
+            f"> + “{args.replace}”" if args.replace else "> + (xóa chữ tìm thấy)",
+            f"Số chỗ khớp tìm thấy trong thân tài liệu: {matches}",
+        ]
+        if matches == 0:
+            preview.append(
+                "Không có chỗ nào khớp: duyệt sẽ không đổi gì trong thân tài liệu."
+            )
+        preview.append(
+            "Google thay ở mọi chỗ khớp, kể cả đầu trang, chân trang hoặc tab khác nếu có."
+        )
+        state = {"title": title, "revision": revision, "matches": matches}
+        return Observed(state, "\n".join(preview), {"revision": revision})
+
+    async def write_docs_replace(self, args, observed):
+        body = {
+            "requests": [
+                {
+                    "replaceAllText": {
+                        "containsText": {"text": args.find, "matchCase": True},
+                        "replaceText": args.replace,
+                    }
+                }
+            ]
+        }
+        # The write applies only to the revision just re-checked.
+        reply = await self.revision_write(
+            DOCS_HOST,
+            "/v1/documents/{file_id}",
+            args.document_id,
+            body,
+            observed.context.get("revision"),
+        )
+        replies = rows_of(reply, "replies")
+        done = replies[0].get("replaceAllText") if replies else None
+        changed = done.get("occurrencesChanged") if type(done) is dict else None
+        changed = changed if type(changed) is int and changed >= 0 else 0
+        return (
+            f"Replaced {changed} occurrence(s) in the Google Docs document.\n"
+            f"{document_link(args.document_id)}"
+        )
+
+    async def observe_sheet_range(self, args):
+        reply = await self.client().request(
+            "GET",
+            SHEETS_HOST,
+            "/v4/spreadsheets/{file_id}/values/{a1_range}",
+            {"file_id": args.spreadsheet_id, "a1_range": args.range},
+            query={"majorDimension": "ROWS", "valueRenderOption": "FORMATTED_VALUE"},
+            max_bytes=MAX_RESPONSE_BYTES,
+        )
+        rows, columns, first_column, first_row = range_box(args.range)
+        values = reply.get("values")
+        source = values if type(values) is list else []
+        before = []
+        for index in range(rows):
+            row = source[index] if index < len(source) else []
+            row = row if type(row) is list else []
+            before.append(
+                [
+                    cell_text(row[column]) if column < len(row) else ""
+                    for column in range(columns)
+                ]
+            )
+        after = update_rows(args.values_csv)
+        preview = sheet_diff(
+            one_line(reply.get("range"), 120) or args.range,
+            before,
+            after,
+            first_column,
+            first_row,
+        )
+        return Observed({"range": args.range, "values": before}, preview)
+
+    async def write_sheet_range(self, args, observed):
+        reply = await self.client().request(
+            "PUT",
+            SHEETS_HOST,
+            "/v4/spreadsheets/{file_id}/values/{a1_range}",
+            {"file_id": args.spreadsheet_id, "a1_range": args.range},
+            query={"valueInputOption": "RAW"},
+            json_body={
+                "range": args.range,
+                "majorDimension": "ROWS",
+                # RAW keeps "=..." literal; plain decimals go as numbers (sheet_value).
+                "values": [
+                    [sheet_value(cell) for cell in row]
+                    for row in update_rows(args.values_csv)
+                ],
+            },
+            max_bytes=65536,
+        )
+        cells = reply.get("updatedCells")
+        cells = cells if type(cells) is int and cells >= 0 else 0
+        return (
+            f"Updated {cells} cell(s) in range {args.range} of the Google Sheets "
+            f"spreadsheet.\nspreadsheet_id: {args.spreadsheet_id}\n"
+            f"link: https://docs.google.com/spreadsheets/d/{args.spreadsheet_id}/edit"
+        )
+
+    async def observe_slides(self, args):
+        reply = await self.client().request(
+            "GET",
+            SLIDES_HOST,
+            "/v1/presentations/{file_id}",
+            {"file_id": args.presentation_id},
+            query={"fields": "title,revisionId,slides(objectId)"},
+            max_bytes=MAX_RESPONSE_BYTES,
+        )
+        title = text_of(reply.get("title"))
+        count = len(rows_of(reply, "slides"))
+        lines = slide_lines(args.body)
+        preview = [
+            f"Bản trình bày: {one_line(title) or '(không tên)'}",
+            f"Hiện có {count} trang chiếu; thêm trang thứ {count + 1} ở cuối "
+            "(bố cục tiêu đề và nội dung):",
+            "> + Tiêu đề: " + one_line(args.title),
+        ]
+        if lines:
+            preview.append(f"Nội dung ({len(lines)} dòng):")
+            preview.append(diff_body("+", "\n".join(lines)))
+        else:
+            preview.append("Nội dung: (trống)")
+        state = {"title": title, "slides": count}
+        context = {"revision": text_of(reply.get("revisionId"))}
+        return Observed(state, "\n".join(preview), context)
+
+    async def write_slide(self, args, observed):
+        suffix = secrets.token_hex(8)
+        slide_id = f"aevra_slide_{suffix}"
+        title_id = f"aevra_title_{suffix}"
+        body_id = f"aevra_body_{suffix}"
+        lines = slide_lines(args.body)
+        mappings = [
+            {"layoutPlaceholder": {"type": "TITLE", "index": 0}, "objectId": title_id}
+        ]
+        if lines:
+            mappings.append(
+                {"layoutPlaceholder": {"type": "BODY", "index": 0}, "objectId": body_id}
+            )
+        requests = [
+            {
+                "createSlide": {
+                    "objectId": slide_id,
+                    "slideLayoutReference": {"predefinedLayout": "TITLE_AND_BODY"},
+                    "placeholderIdMappings": mappings,
+                }
+            },
+            {
+                "insertText": {
+                    "objectId": title_id,
+                    "insertionIndex": 0,
+                    "text": args.title,
+                }
+            },
+        ]
+        if lines:
+            requests.append(
+                {
+                    "insertText": {
+                        "objectId": body_id,
+                        "insertionIndex": 0,
+                        "text": "\n".join(lines),
+                    }
+                }
+            )
+        await self.revision_write(
+            SLIDES_HOST,
+            "/v1/presentations/{file_id}",
+            args.presentation_id,
+            {"requests": requests},
+            observed.context.get("revision"),
+        )
+        return (
+            "Appended one slide at the end of the Google Slides presentation.\n"
+            f"presentation_id: {args.presentation_id}\n"
+            f"link: https://docs.google.com/presentation/d/{args.presentation_id}/edit"
+        )
+
+    async def read_event(self, args):
+        """The current event (primary calendar, server time zone); a cancelled one is gone.
+
+        A recurring series itself (its master, which has ``recurrence``) gets no card: a
+        DELETE or PATCH of the master acts on every occurrence, past and future, while the
+        card would show only the first one. One occurrence (an id calendar.list returns,
+        with ``recurringEventId``) is fine and the card says so.
+        """
+        reply = await self.client().request(
+            "GET",
+            API_HOST,
+            "/calendar/v3/calendars/{calendar_id}/events/{event_id}",
+            {"calendar_id": "primary", "event_id": args.event_id},
+            query={
+                "timeZone": HOST_TIMEZONE,
+                "fields": "etag,status,summary,description,location,start,end,"
+                "attendees(email),recurrence,recurringEventId",
+            },
+            max_bytes=262144,
+        )
+        if text_of(reply.get("status")) == "cancelled":
+            raise GoogleApiError("google_not_found")
+        if reply.get("recurrence") not in (None, []):
+            raise ConnectorError("connector_arguments_invalid")
+        state = {
+            "etag": text_of(reply.get("etag")),
+            "summary": text_of(reply.get("summary")),
+            "description": text_of(reply.get("description")),
+            "location": text_of(reply.get("location")),
+            "start": event_time(reply.get("start")),
+            "end": event_time(reply.get("end")),
+            "guests": len(rows_of(reply, "attendees")),
+            "occurrence": bool(text_of(reply.get("recurringEventId"))),
+        }
+        return state
+
+    async def observe_event_update(self, args):
+        state = await self.read_event(args)
+        if args.start and (state["start"].get("date") or state["end"].get("date")):
+            # An all-day event has date, not dateTime; a patch would mix both.
+            raise ConnectorError("connector_arguments_invalid")
+        preview = [
+            f"Sự kiện: {one_line(state['summary']) or '(không tên)'}",
+            f"Hiện tại: {event_when(state['start'])} -> {event_when(state['end'])} "
+            f"({HOST_TIMEZONE})",
+            "Thay đổi (trước -> sau):",
+        ]
+        if args.summary:
+            preview.append(
+                f"> Tên: {one_line(state['summary']) or '(trống)'} -> {one_line(args.summary)}"
+            )
+        if args.start:
+            preview.append(
+                f"> Bắt đầu: {event_when(state['start'])} -> {preview_time(args.start)}"
+            )
+            preview.append(
+                f"> Kết thúc: {event_when(state['end'])} -> {preview_time(args.end)}"
+            )
+        if args.location:
+            preview.append(
+                f"> Địa điểm: {one_line(state['location']) or '(trống)'} -> "
+                f"{one_line(args.location)}"
+            )
+        if args.description:
+            preview.append("Mô tả trước:")
+            preview.append(preview_body(state["description"], 300) or "(trống)")
+            preview.append("Mô tả sau:")
+            preview.append(preview_body(args.description, None) or "(trống)")
+        if state["occurrence"]:
+            preview.append(OCCURRENCE_LINE + "sửa; các lần khác giữ nguyên.")
+        guests = state["guests"]
+        preview.append(
+            f"Không gửi thông báo cho khách mời ({guests} khách)."
+            if guests
+            else "Sự kiện không có khách mời; không gửi thông báo."
+        )
+        return Observed(state, "\n".join(preview))
+
+    async def write_event_update(self, args, observed):
+        patch = {}
+        if args.summary:
+            patch["summary"] = args.summary
+        if args.description:
+            patch["description"] = args.description
+        if args.location:
+            patch["location"] = args.location
+        if args.start:
+            patch["start"] = {"dateTime": args.start + ":00", "timeZone": HOST_TIMEZONE}
+            patch["end"] = {"dateTime": args.end + ":00", "timeZone": HOST_TIMEZONE}
+        reply = await self.client().request(
+            "PATCH",
+            API_HOST,
+            "/calendar/v3/calendars/{calendar_id}/events/{event_id}",
+            {"calendar_id": "primary", "event_id": args.event_id},
+            query={"sendUpdates": "none"},
+            json_body=patch,
+            max_bytes=262144,
+            operation="google.calendar.update_event",
+        )
+        if type(reply.get("id")) is not str:
+            raise GoogleApiError("google_response_invalid")
+        return (
+            f"Updated the calendar event ({', '.join(sorted(patch))}); guests were not "
+            f"notified.\nevent_id: {args.event_id}"
+        )
+
+    async def observe_event_delete(self, args):
+        state = await self.read_event(args)
+        guests = state["guests"]
+        preview = [
+            f"Sự kiện: {one_line(state['summary']) or '(không tên)'}",
+            f"Thời gian: {event_when(state['start'])} -> {event_when(state['end'])} "
+            f"({HOST_TIMEZONE})",
+        ]
+        if state["location"]:
+            preview.append(f"Địa điểm: {one_line(state['location'])}")
+        if state["occurrence"]:
+            preview.append(OCCURRENCE_LINE + "xóa; các lần khác giữ nguyên.")
+        preview.append(
+            f"Khách mời: {guests}; không gửi thông báo hủy."
+            if guests
+            else "Sự kiện không có khách mời."
+        )
+        preview.append("Sự kiện bị xóa khỏi lịch chính ngay khi bạn bấm Duyệt.")
+        return Observed(state, "\n".join(preview))
+
+    async def write_event_delete(self, args, observed):
+        await self.client().request(
+            "DELETE",
+            API_HOST,
+            "/calendar/v3/calendars/{calendar_id}/events/{event_id}",
+            {"calendar_id": "primary", "event_id": args.event_id},
+            query={"sendUpdates": "none"},
+            max_bytes=65536,
+            operation="google.calendar.delete_event",
+        )
+        return (
+            "Deleted the event from the primary calendar; guests were not notified.\n"
+            f"event_id: {args.event_id}"
+        )
+
+    async def observe_draft(self, args):
+        reply = await self.client().request(
+            "GET",
+            GMAIL_HOST,
+            "/gmail/v1/users/me/drafts/{draft_id}",
+            {"draft_id": args.draft_id},
+            query={"format": "full"},
+            max_bytes=MAX_RESPONSE_BYTES,
+        )
+        message = reply.get("message") if type(reply.get("message")) is dict else {}
+        payload = message.get("payload") if type(message.get("payload")) is dict else {}
+        heads = header_map(payload)
+        to, cc, bcc = (draft_header(payload, name) for name in ("to", "cc", "bcc"))
+        # Every address Gmail would deliver to, parsed the way a mail header is (strict:
+        # a malformed list parses to an empty address). An address the EMAIL shape does
+        # not cover (an IP literal, a quoted local part, an IDN top-level domain) is
+        # refused rather than left out of the count and the bound.
+        addresses = [
+            address for _, address in getaddresses([v for v in (to, cc, bcc) if v])
+        ]
+        if not 1 <= len(addresses) <= MAX_RECIPIENTS or any(
+            EMAIL.fullmatch(address) is None for address in addresses
+        ):
+            # Nothing to send to, an address the card cannot vouch for, or more
+            # recipients than a card may approve at once.
+            raise ConnectorError("connector_arguments_invalid")
+        count = len(addresses)
+        plain, html, attachments, broken = mail_parts(payload)
+        plain_body = "\n\n".join(plain)
+        # Most mail readers show the HTML part when there is one, so the card shows that.
+        html_body = "\n\n".join(html_text(item) for item in html)
+        body = html_body if html else plain_body
+        state = {
+            "message": text_of(message.get("id")),
+            "from": heads.get("from", ""),
+            "to": to,
+            "cc": cc,
+            "bcc": bcc,
+            "subject": heads.get("subject", ""),
+            "body": body,
+            "plain": plain_body,
+            "attachments": [list(item) for item in attachments],
+            "broken": broken,
+        }
+        preview = []
+        if state["from"]:
+            preview.append(f"Gửi từ: {one_line(state['from'], 300)}")
+        preview.append(f"Người nhận ({count}): {one_line(to, 600) or '(không có)'}")
+        if cc:
+            preview.append(f"Cc: {one_line(cc, 600)}")
+        if bcc:
+            preview.append(f"Bcc: {one_line(bcc, 600)}")
+        preview.append(f"Tiêu đề thư: {one_line(state['subject']) or '(không có)'}")
+        if attachments:
+            names = ", ".join(name for name, _, _ in attachments[:5])
+            more = (
+                f" và {len(attachments) - 5} tệp khác" if len(attachments) > 5 else ""
+            )
+            preview.append(f"Tệp đính kèm ({len(attachments)}): {names}{more}")
+        cleaned = clean(body).strip()
+        preview.append(
+            f"Nội dung{' (phần HTML)' if html else ''} ({len(cleaned)} ký tự):"
+        )
+        # The whole body (ADR-213 §19); a draft too long for a card gets no card.
+        preview.append(preview_body(body, None) or "(trống)")
+        if html and plain:
+            preview.append(
+                f"Thư kèm bản văn bản thuần ({len(clean(plain_body).strip())} ký tự) "
+                "cho trình đọc thư không hiện HTML."
+            )
+        preview.append("Thư được gửi đi ngay khi bạn bấm Duyệt và không thu hồi được.")
+        return Observed(state, "\n".join(preview))
+
+    async def write_draft_send(self, args, observed):
+        reply = await self.client().request(
+            "POST",
+            GMAIL_HOST,
+            "/gmail/v1/users/me/drafts/send",
+            json_body={"id": args.draft_id},
+            max_bytes=65536,
+            operation="google.gmail.send_draft",
+        )
+        message_id = text_of(reply.get("id"))
+        if SLOT_PATTERNS["message_id"].fullmatch(message_id) is None:
+            raise GoogleApiError("google_response_invalid")
+        return f"Sent the Gmail draft.\nmessage_id: {message_id}"
+
+    async def observe_send(self, args):
+        recipients = recipient_list(args.to)
+        preview = [
+            f"Người nhận ({len(recipients)}): {args.to}",
+            f"Tiêu đề thư: {one_line(args.subject) or '(không có)'}",
+            f"Nội dung ({len(args.body)} ký tự, văn bản thuần):",
+            preview_body(args.body, None) or "(trống)",
+            "Thư được gửi đi ngay khi bạn bấm Duyệt và không thu hồi được.",
+        ]
+        # Nothing to re-read: the card shows exactly the message that is sent.
+        return Observed({}, "\n".join(preview))
+
+    async def write_send(self, args, observed):
+        message = EmailMessage()
+        message["To"] = args.to
+        message["Subject"] = args.subject
+        message.set_content(args.body)
+        raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii").rstrip("=")
+        reply = await self.client().request(
+            "POST",
+            GMAIL_HOST,
+            "/gmail/v1/users/me/messages/send",
+            json_body={"raw": raw},
+            max_bytes=65536,
+            operation="google.gmail.send",
+        )
+        message_id = text_of(reply.get("id"))
+        if SLOT_PATTERNS["message_id"].fullmatch(message_id) is None:
+            raise GoogleApiError("google_response_invalid")
+        count = len(recipient_list(args.to))
+        return (
+            f"Sent a Gmail message to {count} recipient(s): {args.to}, subject: "
+            f"{one_line(args.subject) or '(none)'}\nmessage_id: {message_id}"
+        )
+
+    async def observe_trash(self, args):
+        reply = await self.client().request(
+            "GET",
+            API_HOST,
+            "/drive/v3/files/{file_id}",
+            {"file_id": args.file_id},
+            query={
+                "fields": "id,name,mimeType,ownedByMe,trashed",
+                "supportsAllDrives": True,
+            },
+            max_bytes=65536,
+        )
+        if reply.get("trashed") is True:
+            # Already in the trash: there is nothing to approve.
+            raise ConnectorError("connector_arguments_invalid")
+        name = text_of(reply.get("name"))
+        mime = text_of(reply.get("mimeType"))
+        owned = reply.get("ownedByMe") is True
+        preview = [
+            f"Tệp: {one_line(name, 200) or '(không tên)'}",
+            f"Loại: {KIND_LABEL.get(mime, one_line(mime, 80) or '(không rõ)')}",
+            "Chủ sở hữu: "
+            + ("bạn" if owned else "không phải bạn (Google có thể từ chối thao tác)"),
+        ]
+        if mime == GOOGLE_FOLDER:
+            preview.append("Đây là thư mục: mọi tệp bên trong cũng vào thùng rác.")
+        preview.append(
+            "Chuyển vào thùng rác Google Drive, không xóa vĩnh viễn; khôi phục được từ "
+            "thùng rác (Google tự xóa hẳn sau 30 ngày)."
+        )
+        state = {"name": name, "mime": mime, "owned": owned, "trashed": False}
+        return Observed(state, "\n".join(preview))
+
+    async def write_trash(self, args, observed):
+        reply = await self.client().request(
+            "PATCH",
+            API_HOST,
+            "/drive/v3/files/{file_id}",
+            {"file_id": args.file_id},
+            query={"supportsAllDrives": True, "fields": "id,trashed"},
+            json_body={"trashed": True},
+            max_bytes=65536,
+            operation="google.drive.trash",
+        )
+        if reply.get("trashed") is not True:
+            raise GoogleApiError("google_response_invalid")
+        return (
+            "Moved the file to the Google Drive trash; it can be restored from the trash.\n"
+            f"file_id: {args.file_id}"
+        )
+
 
 # --- approval previews (host-rendered plain text, ADR-213 §18) ---------------------------
 
@@ -1583,11 +2910,14 @@ def quoted(text):
 
 
 def preview_body(value, limit=PREVIEW_BODY_CHARS):
-    """The first ``limit`` characters of a cleaned body, quoted, with how much is left out."""
+    """The first ``limit`` characters of a cleaned body, quoted, with how much is left out.
+
+    ``limit`` None quotes the whole body (what a W/X call writes or sends, ADR-213 §19).
+    """
     text = clean(value).strip()
     if not text:
         return ""
-    if len(text) <= limit:
+    if limit is None or len(text) <= limit:
         return quoted(text)
     return quoted(text[:limit].rstrip()) + f"\n… (còn {len(text) - limit} ký tự nữa)"
 
@@ -1697,6 +3027,42 @@ HANDLERS = {
     "google.gmail.create_draft": GoogleConnectorTurn.gmail_create_draft,
     "google.calendar.create_event": GoogleConnectorTurn.calendar_create_event,
 }
+# W/X tools (ADR-213 §19): the read that builds the card and is repeated before the write,
+# then the write itself. HANDLERS never runs them; GoogleConnectorTurn.guarded does.
+OBSERVERS = {
+    "google.docs.append_text": GoogleConnectorTurn.observe_docs_title,
+    "google.docs.replace_text": GoogleConnectorTurn.observe_docs_matches,
+    "google.sheets.update_range": GoogleConnectorTurn.observe_sheet_range,
+    "google.slides.append_slide": GoogleConnectorTurn.observe_slides,
+    "google.calendar.update_event": GoogleConnectorTurn.observe_event_update,
+    "google.gmail.send_draft": GoogleConnectorTurn.observe_draft,
+    "google.gmail.send": GoogleConnectorTurn.observe_send,
+    "google.calendar.delete_event": GoogleConnectorTurn.observe_event_delete,
+    "google.drive.trash": GoogleConnectorTurn.observe_trash,
+}
+WRITERS = {
+    "google.docs.append_text": GoogleConnectorTurn.write_docs_append,
+    "google.docs.replace_text": GoogleConnectorTurn.write_docs_replace,
+    "google.sheets.update_range": GoogleConnectorTurn.write_sheet_range,
+    "google.slides.append_slide": GoogleConnectorTurn.write_slide,
+    "google.calendar.update_event": GoogleConnectorTurn.write_event_update,
+    "google.gmail.send_draft": GoogleConnectorTurn.write_draft_send,
+    "google.gmail.send": GoogleConnectorTurn.write_send,
+    "google.calendar.delete_event": GoogleConnectorTurn.write_event_delete,
+    "google.drive.trash": GoogleConnectorTurn.write_trash,
+}
+# The first line of every W/X card: the class of the change (the web card shows it as well).
+CLASS_LINES = {
+    "google.docs.append_text": "Loại thao tác: Ghi — sửa tài liệu đang có trên Google.",
+    "google.docs.replace_text": "Loại thao tác: Ghi — sửa tài liệu đang có trên Google.",
+    "google.sheets.update_range": "Loại thao tác: Ghi — ghi đè các ô đang có trên Google.",
+    "google.slides.append_slide": "Loại thao tác: Ghi — sửa bản trình bày đang có trên Google.",
+    "google.calendar.update_event": "Loại thao tác: Ghi — sửa sự kiện đang có trên lịch.",
+    "google.gmail.send_draft": "Loại thao tác: Gửi thư — không hoàn tác được.",
+    "google.gmail.send": "Loại thao tác: Gửi thư — không hoàn tác được.",
+    "google.calendar.delete_event": "Loại thao tác: Xóa sự kiện — không hoàn tác được trong Aevra.",
+    "google.drive.trash": "Loại thao tác: Chuyển vào thùng rác Google Drive.",
+}
 
 
 class GoogleConnectorRuntime:
@@ -1706,12 +3072,20 @@ class GoogleConnectorRuntime:
     invalid grant (reauth_required), after a disconnect, or when the last load found no
     stored grant, until a reconnect resets the provider. ``allow_actions`` is True only when
     the host composed the approval path (ADR-213 §18): the manifest then also offers the A
-    tools, which still never run from a chat turn; only ``execute_approved`` runs one, for
-    the owner's approved call. Without it the manifest holds the R tools only.
+    and W tools, which still never run from a chat turn; only ``execute_approved`` runs one,
+    for the owner's approved call. ``allow_destructive`` (with ``allow_actions``) adds the X
+    tools (ADR-213 §19). Without the approval path the manifest holds the R tools only.
     """
 
     def __init__(
-        self, connector, owner, *, transport_factory=None, now=None, allow_actions=False
+        self,
+        connector,
+        owner,
+        *,
+        transport_factory=None,
+        now=None,
+        allow_actions=False,
+        allow_destructive=False,
     ):
         uuid = owner_uuid(owner)
         if connector is None or uuid is None:
@@ -1720,7 +3094,10 @@ class GoogleConnectorRuntime:
         self.connector = connector
         self.provider = connector.provider(uuid)
         self.allow_actions = allow_actions is True
-        self.manifest = build_manifest(uuid, self.allow_actions)
+        # X tools (send mail, delete an event, trash a file) need their own opt-in on top
+        # of the approval path (ADR-213 §19).
+        self.allow_destructive = self.allow_actions and allow_destructive is True
+        self.manifest = build_manifest(uuid, self.allow_actions, self.allow_destructive)
         self.transport_factory = transport_factory
         self.now = now or host_now
         self._turns = set()
@@ -1749,40 +3126,108 @@ class GoogleConnectorRuntime:
         self._turns.discard(turn)
 
     def action_tool(self, name):
-        """The A tool of this name when actions can run, else connector_not_allowed."""
-        tool = TOOL_BY_NAME.get(name) if type(name) is str else None
-        if tool is None or tool.effect != "A" or not self.allow_actions:
+        """The A/W/X tool of this name in this manifest when actions can run, else refused.
+
+        X tools are in the manifest only with the destructive opt-in.
+        """
+        tool = self.manifest.get(name) if type(name) is str else None
+        if tool is None or tool.effect not in ACTION_EFFECTS or not self.allow_actions:
             raise ConnectorError("connector_not_allowed")
         return tool
+
+    def validated(self, tool, arguments):
+        if not isinstance(arguments, Mapping):
+            raise ConnectorError("connector_arguments_invalid")
+        try:
+            return tool.input_model.model_validate(dict(arguments))
+        except Exception:
+            raise ConnectorError("connector_arguments_invalid") from None
 
     def action_preview(self, name, arguments):
         """Validate one A call; return (validated arguments, host-rendered plain-text preview).
 
         The preview is built from the validated fields only (title, the first characters of
         a body, event times, the draft's recipient and subject), never from model markup.
+        A W/X call needs a read of its target first: use prepare_action.
         """
         tool = self.action_tool(name)
-        if not isinstance(arguments, Mapping):
-            raise ConnectorError("connector_arguments_invalid")
+        if tool.effect != "A":
+            raise ConnectorError("connector_not_allowed")
+        args = self.validated(tool, arguments)
         try:
-            args = tool.input_model.model_validate(dict(arguments))
             preview = PREVIEWS[name](args)
         except Exception:
             raise ConnectorError("connector_arguments_invalid") from None
         return args.model_dump(), preview
 
-    async def execute_approved(self, owner, name, arguments):
-        """Run exactly one approved A call in its own turn, closed afterwards (ADR-213 §18).
+    async def prepare_action(self, owner, name, arguments):
+        """Validate one A/W/X call and build its card: (arguments, preview, guard).
 
-        The caller (the owner's approve route) passes the arguments it stored when the turn
-        stopped; they are validated again here. Cancellation closes the turn and propagates.
+        A: the plain-text preview of action_preview and no guard. W/X (ADR-213 §19): one
+        read of the target in its own closed turn (never a write), a preview headed by the
+        class of the change, and the SHA-256 guard of tool, arguments and the state shown,
+        which the approved call must still match before it writes.
         """
         if self._closed:
             raise ConnectorError("connector_disabled")
         if owner_uuid(owner) != self.owner:
             raise ConnectorError("connector_not_allowed")
-        self.action_tool(name)
-        turn = GoogleConnectorTurn(self, approved=name)
+        tool = self.action_tool(name)
+        if tool.effect == "A":
+            arguments, preview = self.action_preview(name, arguments)
+            return arguments, preview, None
+        args = self.validated(tool, arguments)
+        turn = GoogleConnectorTurn(self)
+        self._turns.add(turn)
+        code = "ok"
+        try:
+            async with asyncio.timeout(CALL_SECONDS):
+                observed = await OBSERVERS[name](turn, args)
+            preview = CLASS_LINES[name] + "\n" + observed.preview
+            if len(preview) > MAX_PREVIEW_CHARS:
+                # The pending table would cut the card, and the owner would approve text
+                # they cannot see: no card; the call has to be smaller (ADR-213 §19).
+                raise ConnectorError("connector_arguments_invalid")
+        except asyncio.CancelledError:
+            code = "cancelled"
+            raise
+        except ConnectorError as error:
+            code = error.code
+            raise
+        except GoogleApiError as error:
+            code = surface_code(error)
+            raise ConnectorError(code) from None
+        except Exception:
+            code = "connector_unavailable"
+            raise ConnectorError(code) from None
+        finally:
+            logger.info("connector_google_prepare tool=%s outcome=%s", name, code)
+            await turn.close()
+        return args.model_dump(), preview, guard_digest(name, args, observed.state)
+
+    async def execute_approved(self, owner, name, arguments, guard=None):
+        """Run exactly one approved call in its own turn, closed afterwards (ADR-213 §18, §19).
+
+        The caller (the owner's approve route) passes the arguments it stored when the turn
+        stopped; they are validated again here. A W/X call also needs the guard recorded with
+        its card: the target is read again and a changed state is refused as
+        connector_action_stale before anything is written. Cancellation closes the turn and
+        propagates.
+        """
+        if self._closed:
+            raise ConnectorError("connector_disabled")
+        if owner_uuid(owner) != self.owner:
+            raise ConnectorError("connector_not_allowed")
+        tool = self.action_tool(name)
+        if tool.effect in GUARDED_EFFECTS and (
+            type(guard) is not str or GUARD.fullmatch(guard) is None
+        ):
+            raise ConnectorError("connector_not_allowed")
+        turn = GoogleConnectorTurn(
+            self,
+            approved=name,
+            guard=guard if tool.effect in GUARDED_EFFECTS else None,
+        )
         self._turns.add(turn)
         try:
             return await turn.execute(owner, name, arguments)

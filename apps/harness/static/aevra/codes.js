@@ -151,6 +151,9 @@ export const CONNECTOR_ERRORS = Object.freeze({
   connector_action_used: "Thẻ duyệt này đã được quyết định rồi; mỗi thẻ chỉ dùng được một lần.",
   connector_action_conversation_mismatch: "Thẻ duyệt không thuộc cuộc trò chuyện đang mở.",
   connector_action_unavailable: "Máy chủ chưa tạo được yêu cầu duyệt thao tác Google.",
+  // W/X cards (ADR-213 §19; runtime.py ERROR_TEXT keeps the same text).
+  connector_action_stale: "Mục trên Google đã thay đổi sau khi thẻ duyệt được tạo nên Aevra không ghi gì. Hãy yêu cầu lại để xem bản xem trước mới.",
+  connector_action_uncertain: "Yêu cầu đã được gửi tới Google nhưng không xác nhận được kết quả, nên thao tác có thể đã được thực hiện. Hãy kiểm tra trên Google trước khi yêu cầu lại.",
 });
 
 /**

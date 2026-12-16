@@ -59,6 +59,7 @@ export function connectorDecisionNote(answer) {
     if (outcome.status === "approved") lines.push(`- ${step.tool}: approved by the owner and done. Host result:`, outcome.result || "(no result text)");
     else if (outcome.status === "rejected") lines.push(`- ${step.tool}: rejected by the owner; nothing was done.`);
     else if (outcome.status === "failed") lines.push(`- ${step.tool}: approved by the owner but it failed (${outcome.code || "unknown"}).`);
+    else if (outcome.code === "connector_action_uncertain") lines.push(`- ${step.tool}: approved by the owner and sent to Google, but its outcome could not be confirmed; it may have run. Ask the owner to check Google before proposing it again.`);
     else lines.push(`- ${step.tool}: decided, but its result never reached the page; it may have run. Ask the owner to check Google before proposing it again.`);
   }
   return lines.length ? ["[Host: this turn stopped for the owner's approval of Google actions. Outcome:]", ...lines].join("\n") : "";

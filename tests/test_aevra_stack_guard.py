@@ -4614,6 +4614,34 @@ def test_actions_flag_is_rechecked_and_matches_the_app():
     assert f"# {guard.CONNECTOR_ACTIONS_KEY}=1" in template
 
 
+@pytest.mark.parametrize("value", ["", "true", "2", "on"])
+def test_preflight_refuses_a_destructive_flag_value_the_app_stops_on(
+    layout, caplog, value
+):
+    set_common(layout, f"ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED={value}")
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert (
+        "code=connector_destructive_flag_invalid "
+        "key=ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED"
+    ) in caplog.text
+
+
+def test_destructive_flag_is_rechecked_and_matches_the_app():
+    from apps.harness import connector_routes
+
+    assert guard.CONNECTOR_DESTRUCTIVE_KEY == connector_routes.DESTRUCTIVE_FLAG_ENV
+    refusals = guard.app_value_refusals({guard.CONNECTOR_DESTRUCTIVE_KEY: "yes"})
+    assert [r.line() for r in refusals] == [
+        "code=connector_destructive_flag_invalid "
+        "key=ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED"
+    ]
+    for value in ("0", "1"):
+        assert guard.app_value_refusals({guard.CONNECTOR_DESTRUCTIVE_KEY: value}) == []
+    template = (ROOT / "stacks/common.env.example").read_text()
+    assert f"# {guard.CONNECTOR_DESTRUCTIVE_KEY}=1" in template
+
+
 def test_connector_guard_constants_match_the_app():
     from src.infrastructure.google_connectors import oauth
 

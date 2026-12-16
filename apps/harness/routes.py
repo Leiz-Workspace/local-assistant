@@ -60,6 +60,9 @@ from src.application.services.context_stubs import (
 from src.application.services import capabilities, capability_router, tool_registry
 from src.application.services.connector_actions import ConnectorActionError
 from src.application.services.connectors import (
+    ACTION_EFFECTS as CONNECTOR_ACTION_EFFECTS,
+)
+from src.application.services.connectors import (
     ConnectorError,
     approvable,
     checked_turn,
@@ -2140,24 +2143,40 @@ def turn_read_outside(registry):
         return True
 
 
-def propose_connector_action(request, service, owner, body, tool, args, *, tainted):
-    """Record a stopped connector A call for the owner's approval card (ADR-213 §18).
+# A card-time read whose target is missing or whose arguments do not fit it is the model's
+# call to fix, like a strict-model refusal; other failures mean no card could be made.
+CARD_ARGUMENT_CODES = frozenset({"connector_arguments_invalid", "google_not_found"})
+
+
+async def propose_connector_action(
+    request, service, owner, body, tool, args, *, tainted
+):
+    """Record a stopped connector A/W/X call for the owner's approval card (ADR-213 §18, §19).
 
     Host-side only: the arguments are validated by the tool's strict model, stored as
     canonical JSON with a host-rendered plain-text preview, and only the owner's approve
-    route can run them. Returns the card's host fields; failures are finite AgentErrors.
+    route can run them. A W/X card is built from one read of its target (prepare_action)
+    and stores the guard digest of what it shows. Returns the card's host fields; failures
+    are finite AgentErrors.
     """
     runtime = getattr(service, "connector_runtime", None)
     if not connector_actions_ready(request, runtime):
         return None
     store = request.app.state.connector_actions
+    guard = None
     try:
-        validated, preview = runtime.action_preview(tool, args)
+        prepare = getattr(runtime, "prepare_action", None)
+        if callable(prepare):
+            validated, preview, guard = await prepare(owner, tool, args)
+        else:
+            validated, preview = runtime.action_preview(tool, args)
     except ConnectorError as error:
         LOGGER.warning("product_connector_action_refused code=%s", error.code)
-        if error.code == "connector_arguments_invalid":
+        if error.code in CARD_ARGUMENT_CODES:
             raise AgentError("invalid_tool_args", 422) from None
         raise AgentError("approval_unavailable", 503) from None
+    except asyncio.CancelledError:
+        raise
     except Exception:
         LOGGER.warning("product_connector_action_refused code=connector_unavailable")
         raise AgentError("approval_unavailable", 503) from None
@@ -2172,6 +2191,7 @@ def propose_connector_action(request, service, owner, body, tool, args, *, taint
             validated,
             preview,
             tainted=tainted,
+            guard=guard,
         )
     except ConnectorActionError as error:
         LOGGER.warning("product_connector_action_refused code=%s", error.code)
@@ -2672,8 +2692,8 @@ async def run_agent(
                     runtime.manifest, latest, MAX_CONNECTOR_TOOLS - len(mcp_names)
                 )
             if connector_names and not connector_actions_ready(request, runtime):
-                # ADR-213 §18: an A tool is offered only with the approval path composed;
-                # without it a stop could show no card the owner can approve.
+                # ADR-213 §18: an A/W/X tool is offered only with the approval path
+                # composed; without it a stop could show no card the owner can approve.
                 connector_names = tuple(
                     name
                     for name in connector_names
@@ -2901,10 +2921,10 @@ async def run_agent_registry(
     # answer path, so any answer variant means "no tool", and a decision call that did not
     # finish falls back to that answer path with the results gathered so far.
     async def request_approval(tool, args):
-        """Create the pending record of a stopped memory.remember or connector A call.
+        """Create the pending record of a stopped memory.remember or connector A/W/X call.
 
         Other tools: none. A connector call records the validated arguments with the turn's
-        network taint at this point (ADR-213 §18).
+        network taint at this point (ADR-213 §18, §19).
         """
         if tool == "memory.remember":
             return propose_memory(request, owner, body, args)
@@ -2913,8 +2933,8 @@ async def run_agent_registry(
             if connector_turn is not None and tool in connector_names
             else None
         )
-        if getattr(binding, "effect", None) == "A":
-            return propose_connector_action(
+        if getattr(binding, "effect", None) in CONNECTOR_ACTION_EFFECTS:
+            return await propose_connector_action(
                 request,
                 service,
                 owner,

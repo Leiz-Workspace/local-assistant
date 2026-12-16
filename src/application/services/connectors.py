@@ -2,12 +2,13 @@
 
 ADR-213 §3: a native connector (Google first, P8 8.4) is described by a closed manifest the
 host writes: pinned base URLs, pinned scopes and a closed tool list (dotted lowercase name
-``<connector>.<service>.<operation>``, effect R or A, host-written description, a strict
-Pydantic input model bound to its SHA-256 schema digest). Remote metadata is never
+``<connector>.<service>.<operation>``, effect R, A, W or X, host-written description, a
+strict Pydantic input model bound to its SHA-256 schema digest). Remote metadata is never
 authority. A runtime builds one turn instance per signaled chat turn and the host closes
-it in ``finally``. W and X are refused at construction (the ADR's X class stays off; the
-two deferred W tools are not part of this batch). Nothing real is wired by this module:
-without an injected runtime the product behaves exactly as before.
+it in ``finally``. A, W and X tools never run inside a chat turn: the loop stops for the
+owner's approval card (ADR-213 §18, §19) and only the approve route runs the stored call.
+Nothing real is wired by this module: without an injected runtime the product behaves
+exactly as before.
 """
 
 from __future__ import annotations
@@ -29,9 +30,12 @@ from src.application.services.signal_terms import fold, mentions, terms
 
 logger = logging.getLogger(__name__)
 
-EFFECTS = frozenset({"R", "A"})
+EFFECTS = frozenset({"R", "A", "W", "X"})
+# Effects that change something on the remote side: each call needs an approval card.
+ACTION_EFFECTS = frozenset({"A", "W", "X"})
 MAX_DESCRIPTION = 512
-MAX_MANIFEST_TOOLS = 16
+# The Google connector has 23 tools with every opt-in on (ADR-213 §19).
+MAX_MANIFEST_TOOLS = 32
 # The Google connector pins five API hosts (ADR-213 §17).
 MAX_BASE_URLS = 8
 MAX_SCOPES = 8
@@ -91,6 +95,10 @@ ERROR_CODES = frozenset(
         "google_rate_limited",
         "google_media_unsupported",
         "google_body_limit",
+        # A W/X target changed after its approval card was made (ADR-213 §19).
+        "connector_action_stale",
+        # A W/X write left for Google but its outcome is unknown: it may have happened.
+        "connector_action_uncertain",
     }
 )
 
@@ -248,6 +256,8 @@ def approvable(runtime):
 
     Such a runtime offers ``action_preview(name, arguments)`` (validated arguments and a
     host-rendered plain-text preview) and ``execute_approved(owner, name, arguments)``.
+    A runtime with W/X tools also offers ``async prepare_action(owner, name, arguments)``
+    returning (arguments, preview, guard) and takes ``guard=`` in ``execute_approved``.
     """
     try:
         return runtime is not None and all(
@@ -309,8 +319,9 @@ def signaled(manifest, text, limit):
     A tool whose ``<service> <operation>`` or own keyword is named comes first; then the
     tools of the editor a docs.google.com link names (``/document``, ``/spreadsheets``,
     ``/presentation``); then the tools of a service named as ``<connector> <service>`` or
-    linked by a Google URL, in manifest order. No signal returns () and the turn's catalog
-    stays byte-identical.
+    linked by a Google URL, in manifest order. A W or X tool (ADR-213 §19) is offered only
+    when it is named itself, never for a service mention or a link. No signal returns ()
+    and the turn's catalog stays byte-identical.
     """
     if (
         type(manifest) is not ConnectorManifest
@@ -336,6 +347,9 @@ def signaled(manifest, text, limit):
         )
         if mentions(folded, tool_terms):
             own.append(tool.name)
+        elif tool.effect in ("W", "X"):
+            # Changing or sending something is never inferred from a link or service name.
+            continue
         elif tool.service in editors:
             by_editor.append(tool.name)
         elif tool.service in linked or mentions(
@@ -345,9 +359,10 @@ def signaled(manifest, text, limit):
     # ADR-213 §18: an A tool is named only by its own create phrase ("tạo google doc"),
     # which also holds a read tool's shorter keyword ("google doc"); it leads the named
     # tools so a request that reads and then creates keeps its create tool in the slots.
-    # A manifest without A tools keeps the order above.
-    own = [name for name in own if manifest.get(name).effect == "A"] + [
-        name for name in own if manifest.get(name).effect != "A"
+    # The W and X phrases (§19) work the same way. A manifest without them keeps the
+    # order above.
+    own = [name for name in own if manifest.get(name).effect in ACTION_EFFECTS] + [
+        name for name in own if manifest.get(name).effect not in ACTION_EFFECTS
     ]
     return tuple(own + by_editor + by_service)[:limit]
 

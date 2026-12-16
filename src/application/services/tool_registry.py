@@ -437,10 +437,11 @@ def _mcp_executor(registry, owner, name):
 
 
 def _connector_executor(turn, owner, tool):
-    """Bind one connector call: validate host-side, refuse A, frame the text as untrusted.
+    """Bind one connector call: validate host-side, refuse A/W/X, frame the text as untrusted.
 
-    An A tool runs under the W gate (the loop stops for approval first); without an
-    approval card (ADR-213 rollout 8.5) a direct call is refused here as well.
+    An A tool runs under the W gate and a W or X tool under its own effect, so the loop
+    stops for approval before any of them; a direct call is refused here as well. Only the
+    owner's approve route runs an action (ADR-213 §18, §19).
     """
 
     async def execute_connector(args):
@@ -1348,6 +1349,7 @@ class ToolRegistry:
                     tool.description,
                     _connector_executor(self.connectors, self.owner, tool),
                     self._connector_schema(tool),
+                    # A stops like a write; W and X stop under their own effect.
                     host_effect="W" if tool.effect == "A" else None,
                     slot="connector",
                 )
