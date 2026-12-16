@@ -205,7 +205,7 @@ class GoogleConnector:
             record = await self.store.load(owner)
         except ConnectorCredentialError as error:
             if error.code == "connector_not_connected":
-                self.provider(owner).invalidate()
+                self.provider(owner).invalidate(missing=True)
                 return False
             if error.code != "connector_record_invalid":
                 raise
@@ -214,6 +214,7 @@ class GoogleConnector:
         if record is not None:
             await oauth.revoke(record.refresh_token, transport=self._transport)
         await self.store.delete(owner)
-        self.provider(owner).invalidate()
+        # No grant is stored now: the chat tools hide until the owner connects again.
+        self.provider(owner).invalidate(missing=True)
         logger.info("connector_google_disconnected owner_id=%s", owner)
         return True
