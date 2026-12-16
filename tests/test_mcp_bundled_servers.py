@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import pathlib
 import re
 import stat
@@ -17,6 +18,12 @@ from src.application.services.mcp_adapter import McpError
 from src.application.services.mcp_runtime import build_registry, load_server_specs
 
 SERVERS = Path("src/infrastructure/mcp_servers")
+
+# serve() forks one child per call. The real server is single-threaded; pytest's
+# worker is not, which only makes Python warn about fork in the tests.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:This process .* is multi-threaded:DeprecationWarning"
+)
 
 
 def load(name):
@@ -775,19 +782,53 @@ def test_find_text_stops_at_the_cpu_ceiling(folder, monkeypatch):
     assert found.startswith("...[search time limit] stopped in .")
 
 
-@pytest.mark.parametrize("server", [git_server, fs_server])
-def test_both_servers_retire_before_the_sandbox_cpu_limit(server, monkeypatch, capsys):
-    monkeypatch.setattr(server, "CPU_CEILING", -1.0)
+def serve_lines(server, monkeypatch, capsys, requests):
     meta = {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
     }
-    line = json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}}
-    )
-    monkeypatch.setattr("sys.stdin", io.StringIO(line + "\n" + line + "\n"))
+    lines = [
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": index,
+                "method": method,
+                "params": {"_meta": meta, **params},
+            }
+        )
+        for index, (method, params) in enumerate(requests, start=1)
+    ]
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n".join(lines) + "\n"))
     server.serve("/nonexistent")
-    assert len(capsys.readouterr().out.splitlines()) == 1
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+@pytest.mark.parametrize("server", [git_server, fs_server])
+def test_each_call_runs_in_a_fresh_child_process(server, monkeypatch, capsys):
+    """CPU never adds up across calls, so the server never retires mid-turn."""
+    monkeypatch.setattr(server, "answer", lambda *_: str(os.getpid()))
+    monkeypatch.setattr(server, "CPU_CEILING", -1.0)
+    call = ("tools/call", {"name": "x", "arguments": {}})
+    replies = serve_lines(server, monkeypatch, capsys, [call, ("tools/list", {}), call])
+    assert len(replies) == 3
+    pids = [reply["result"]["content"][0]["text"] for reply in (replies[0], replies[2])]
+    assert len(set(pids)) == 2 and str(os.getpid()) not in pids
+
+
+@pytest.mark.parametrize("server", [git_server, fs_server])
+def test_a_call_whose_child_dies_answers_server_error(server, monkeypatch, capsys):
+    calls = []
+
+    def dying(*_):
+        calls.append(1)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    monkeypatch.setattr(server, "answer", dying)
+    call = ("tools/call", {"name": "x", "arguments": {}})
+    replies = serve_lines(server, monkeypatch, capsys, [call, ("tools/list", {})])
+    assert replies[0]["result"]["isError"] is True
+    assert replies[0]["result"]["content"][0]["text"] == "server_error"
+    assert "tools" in replies[1]["result"] and calls == []
 
 
 def test_only_names_the_folder_itself_lists_are_accepted(folder):
@@ -802,7 +843,7 @@ def test_only_names_the_folder_itself_lists_are_accepted(folder):
         assert str(refused.value) == "path_refused"
 
 
-def test_huge_folders_of_hidden_names_stop_at_the_entry_limit(folder, monkeypatch):
+def test_hidden_names_never_count_toward_the_entry_limit(folder, monkeypatch):
     monkeypatch.setattr(fs_server, "MAX_VISITED", 40)
     crowd = folder / "crowd"
     crowd.mkdir()
@@ -810,9 +851,22 @@ def test_huge_folders_of_hidden_names_stop_at_the_entry_limit(folder, monkeypatc
         (crowd / f"x{index:03d}.pem").write_text("doanh\n")
     root = os.path.realpath(folder)
     found = fs_server.answer(root, "find_text", {"term": "doanh", "path": "crowd"})
-    assert found.startswith("...[entry limit] stopped in crowd")
-    listed = fs_server.answer(root, "list_dir", {"path": "crowd"})
-    assert listed == "...[entry limit] (listing incomplete)"
+    assert found == "no_match"
+    assert fs_server.answer(root, "list_dir", {"path": "crowd"}) == "empty_folder"
+    # The totals of a capped listing are the same with or without hidden names.
+    plain, mixed = folder / "plain", folder / "mixed"
+    for target, secrets in ((plain, ()), (mixed, (".env", "id_rsa", "x.pem"))):
+        target.mkdir()
+        for index in range(45):
+            (target / f"f{index:02d}.txt").write_text("")
+        for name in secrets:
+            (target / name).write_text("SECRET\n")
+    listings = [
+        fs_server.answer(root, "list_dir", {"path": name}).splitlines()
+        for name in ("plain", "mixed")
+    ]
+    assert [len(rows) for rows in listings] == [41, 41]
+    assert {rows[-1] for rows in listings} == {"...[entry limit] (listing incomplete)"}
 
 
 def test_the_time_budget_is_checked_while_skipping_hidden_names(folder, monkeypatch):
@@ -1146,7 +1200,7 @@ def test_non_utf8_names_are_still_reached_by_their_escaped_spelling(folder):
     assert read.startswith("1: latin")
 
 
-def test_links_that_leave_and_reenter_the_root_resolve(folder):
+def test_links_never_climb_above_the_root_even_to_come_back(folder):
     root = os.path.realpath(folder)
     name = os.path.basename(root)
     (folder / "inner").mkdir()
@@ -1155,24 +1209,79 @@ def test_links_that_leave_and_reenter_the_root_resolve(folder):
     (folder / "around").symlink_to(
         f"../../{os.path.basename(os.path.dirname(root))}/{name}/inner"
     )
-    (folder / "elsewhere").symlink_to(f"../{name}-other/inner")
-    for path in ("reenter/q.txt", "around/q.txt"):
-        assert fs_server.answer(root, "read_text", {"path": path}).startswith("1: q")
+    (folder / "up").symlink_to("..")
     for path in (
-        "elsewhere/q.txt",
-        "elsewhere",
+        "reenter/q.txt",
+        "around/q.txt",
+        "up",
         f"../{name}/inner/q.txt",
         "inner/../../x",
     ):
         with pytest.raises(fs_server.Refused):
             fs_server.answer(root, "read_text", {"path": path})
-    (folder / "up").symlink_to("..")
-    for path in ("up", f"up/{name}/inner/q.txt", f"up/../{name}"):
-        with pytest.raises(fs_server.Refused):
-            fs_server.answer(root, "list_dir", {"path": path})
     listing = fs_server.answer(root, "list_dir", {"path": "."}).splitlines()
-    assert "reenter/@" in listing
-    assert "elsewhere@" not in listing and not any(r.startswith("up") for r in listing)
+    assert "inner/" in listing
+    assert not any(row.startswith(("reenter", "around", "up")) for row in listing)
+
+
+def test_a_time_stopped_listing_is_never_paged(folder, monkeypatch):
+    many = folder / "many"
+    many.mkdir()
+    for index in range(30):
+        (many / f"n{index:02d}").write_text("")
+
+    class Hurried(fs_server.Budget):
+        def late(self):
+            return fs_server.TIME_LIMIT if self.visited >= 10 else None
+
+    monkeypatch.setattr(fs_server, "Budget", Hurried)
+    root = os.path.realpath(folder)
+    rows = fs_server.answer(root, "list_dir", {"path": "many"}).splitlines()
+    assert rows[-1] == "...[search time limit] (partial listing; not paged)"
+    assert not any("next offset" in row for row in rows) and len(rows) == 10
+    with pytest.raises(fs_server.Refused) as refused:
+        fs_server.answer(root, "list_dir", {"path": "many", "offset": 10})
+    assert str(refused.value) == "listing_timeout"
+
+
+def test_nfc_paths_open_names_stored_in_another_normal_form(folder):
+    import unicodedata
+
+    stored = unicodedata.normalize("NFD", "Hợp đồng thuê nhà.txt")
+    (folder / stored).write_text("hợp đồng\n")
+    nfd_dir = unicodedata.normalize("NFD", "Ảnh kỷ niệm")
+    (folder / nfd_dir).mkdir()
+    (folder / nfd_dir / "a.txt").write_text("a\n")
+    root = os.path.realpath(folder)
+    typed = unicodedata.normalize("NFC", "Hợp đồng thuê nhà.txt")
+    assert fs_server.answer(root, "read_text", {"path": typed}).startswith(
+        "1: hợp đồng"
+    )
+    listing = fs_server.answer(
+        root, "list_dir", {"path": unicodedata.normalize("NFC", nfd_dir)}
+    )
+    assert listing.splitlines()[0] == "a.txt\t2"
+    # Two spellings of one name: only the exact one is chosen, never a guess.
+    (folder / typed).write_text("nfc\n")
+    assert fs_server.answer(root, "read_text", {"path": typed}).startswith("1: nfc")
+    assert fs_server.answer(root, "read_text", {"path": stored}).startswith(
+        "1: hợp đồng"
+    )
+    # Two other spellings and no exact one: ambiguous, refused rather than guessed.
+    (folder / "l\u0065\u0323\u0302.txt").write_text("one\n")
+    (folder / "l\u0065\u0302\u0323.txt").write_text("two\n")
+    with pytest.raises(fs_server.Refused):
+        fs_server.answer(root, "read_text", {"path": "l\u1ec7.txt"})
+
+
+def test_names_that_are_not_utf8_are_marked_unopenable(folder):
+    root = os.path.realpath(folder)
+    with open(os.path.join(os.fsencode(root), b"caf\xe9.txt"), "wb") as handle:
+        handle.write(b"latin\n")
+    os.mkdir(os.path.join(os.fsencode(root), b"d\xe9p\xf4t"))
+    rows = fs_server.answer(root, "list_dir", {"path": "."}).splitlines()
+    assert "caf\udce9.txt\t(name is not UTF-8; cannot be opened)" in rows
+    assert "d\udce9p\udcf4t\t(name is not UTF-8; cannot be opened)" in rows
 
 
 def test_a_symlink_checked_too_late_starts_the_next_page(folder, monkeypatch):

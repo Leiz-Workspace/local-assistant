@@ -139,8 +139,8 @@ SECRET_PATHSPECS = tuple(
     for name in HIDDEN + tuple(sorted(SKIPPED_DIRS))
     for tail in ("", "/**")
 ) + (":(exclude,attr:filter=lfs)",)
-# The sandbox kills this long-lived process at 10 CPU seconds over its whole life; the
-# server answers and exits before that so the host starts a fresh one next turn.
+# The sandbox kills a process at 10 CPU seconds (prlimit --cpu=10). Each call runs in a
+# fresh forked child, and its reads stop well before that.
 CPU_CEILING = 7.0
 # C0/C1 controls (NEL included), Unicode line/paragraph separators and bidi controls:
 # any of them could make text render as extra rows or reorder what the model reads.
@@ -626,6 +626,55 @@ def frame(identifier, payload):
     return line
 
 
+def call_payload(repository, params):
+    """The result payload of one tools/call request; never raises."""
+    try:
+        text = answer(repository, params.get("name"), params.get("arguments", {}))
+        return {"content": text_parts(text)}
+    except Refused as refused:
+        return {"content": [{"type": "text", "text": str(refused)}], "isError": True}
+    except Exception:
+        # Never die on one call: the host would lose the whole server.
+        return {"content": [{"type": "text", "text": "server_error"}], "isError": True}
+
+
+def isolated(work):
+    """Run one tool call in a forked child and return its payload.
+
+    The sandbox limits CPU per process (prlimit --cpu=10). A child starts at zero, so
+    calls never add up to that limit and the server never retires in the middle of a
+    turn; a child that dies takes only its own call with it.
+    """
+    failed = {"content": [{"type": "text", "text": "server_error"}], "isError": True}
+    read_end, write_end = os.pipe()
+    try:
+        pid = os.fork()
+    except OSError:
+        os.close(read_end)
+        os.close(write_end)
+        return failed
+    if pid == 0:
+        status = 1
+        try:
+            os.close(read_end)
+            view = memoryview(json.dumps(work(), ensure_ascii=False).encode("utf-8"))
+            while view:
+                view = view[os.write(write_end, view) :]
+            status = 0
+        finally:
+            os._exit(status)
+    os.close(write_end)
+    with os.fdopen(read_end, "rb") as reader:
+        data = reader.read()
+    _, status = os.waitpid(pid, 0)
+    if status == 0 and data:
+        try:
+            return json.loads(data)
+        except ValueError:
+            pass
+    return failed
+
+
 def serve(repository):
     """Answer pinned discovery, list and call requests; anything else is refused."""
     for line in sys.stdin:
@@ -661,35 +710,17 @@ def serve(repository):
         elif method == "tools/list":
             payload = {"tools": TOOLS}
         elif method == "tools/call":
-            try:
-                text = answer(
-                    repository, params.get("name"), params.get("arguments", {})
-                )
-                payload = {"content": text_parts(text)}
-            except Refused as refused:
-                payload = {
-                    "content": [{"type": "text", "text": str(refused)}],
-                    "isError": True,
-                }
-            except Exception:
-                # Never die on one call: the host would lose the whole server.
-                payload = {
-                    "content": [{"type": "text", "text": "server_error"}],
-                    "isError": True,
-                }
+            payload = isolated(lambda: call_payload(repository, params))
         else:
             payload = {
                 "content": [{"type": "text", "text": "unsupported"}],
                 "isError": True,
             }
         print(frame(identifier, payload), flush=True)
-        if cpu_seconds() > CPU_CEILING:
-            # Retire before the sandbox's lifetime CPU limit kills this process mid-call.
-            return
 
 
 def cpu_seconds():
-    """CPU this server process has used over its whole life (git children excluded)."""
+    """CPU this process (one call's child) has used; git children excluded."""
     usage = resource.getrusage(resource.RUSAGE_SELF)
     return usage.ru_utime + usage.ru_stime
 

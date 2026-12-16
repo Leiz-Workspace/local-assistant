@@ -55,9 +55,8 @@ FIND_SKIPPED = {
 }
 # Well under the host's 5-second request timeout, which would close the whole adapter.
 SEARCH_SECONDS = 1.5
-# The sandbox kills this long-lived process at 10 CPU seconds over its whole life
-# (prlimit --cpu=10). Searches stop before CPU_CEILING, and once it is passed the
-# server answers and exits cleanly so the host starts a fresh one on the next turn.
+# The sandbox kills a process at 10 CPU seconds (prlimit --cpu=10). Each call runs in a
+# fresh forked child, and its scans stop before CPU_CEILING.
 CPU_CEILING = 7.0
 # Matched case-insensitively, so a case-folding filesystem cannot reveal ``.ENV``.
 HIDDEN = (
@@ -242,33 +241,45 @@ def unsafe(name):
     return CONTROL.search(name) is not None or any(mark in name for mark in "\n\t\r")
 
 
+def unopenable(name):
+    """A name that is not UTF-8: shown, but no request can spell it back."""
+    return any("\udc80" <= character <= "\udcff" for character in name)
+
+
 def over(deadline):
     """Whether this call ran out of wall time or the process is near its CPU limit."""
     return time.monotonic() > deadline or cpu_seconds() > CPU_CEILING
 
 
 def on_disk(parent, name, deadline):
-    """Whether ``parent`` holds an entry spelled exactly ``name``.
+    """The folder's own spelling of ``name``, or None.
 
     vfat and other folding filesystems also open ``.env.``, ``ENV~1`` or ``.ENV``; only a
     name the folder itself lists is accepted, so ``hidden`` always sees the real name.
-    Scanned as bytes (no per-entry path decoding) within the call's deadline.
+    A non-ASCII name typed in NFC also finds the one entry stored in another normal
+    form (NFD from macOS copies). Scanned as bytes within the call's deadline.
     """
     if over(deadline):
         raise Refused("path_timeout")
     wanted = os.fsencode(name)
+    composed = None if name.isascii() else unicodedata.normalize("NFC", name)
+    equivalent = []
     try:
         with os.scandir(os.fsencode(parent)) as entries:
             for count, entry in enumerate(entries, start=1):
                 if entry.name == wanted:
-                    return True
+                    return name
+                if composed is not None and not entry.name.isascii():
+                    spelled = os.fsdecode(entry.name)
+                    if unicodedata.normalize("NFC", spelled) == composed:
+                        equivalent.append(spelled)
                 if count >= MAX_NAME_SCAN:
                     raise Refused("folder_too_large")
                 if count % 256 == 0 and over(deadline):
                     raise Refused("path_timeout")
     except OSError:
-        return False
-    return False
+        return None
+    return equivalent[0] if len(equivalent) == 1 else None
 
 
 def absolute_parts(root, target):
@@ -306,38 +317,33 @@ def inside(root, value, deadline=None):
     if deadline is None:
         deadline = time.monotonic() + SEARCH_SECONDS
     pending = list(reversed(value.split("/")))
-    # ``above`` counts levels climbed above the root by "..": the only way on from
-    # there is back down the root's own path ("../proj/sub" from inside "proj").
-    ancestors = [part for part in root.split("/") if part]
-    current, hops, steps, directory, above = [], 0, 0, True, 0
-    pending = [(part, False) for part in pending]
+    current, hops, steps, directory = [], 0, 0, True
     while pending:
         steps += 1
         if steps > MAX_STEPS or hops > MAX_HOPS:
             raise Refused("path_refused")
         if steps % 64 == 0 and over(deadline):
             raise Refused("path_timeout")
-        part, from_link = pending.pop()
+        part = pending.pop()
         if part in ("", "."):
             continue
         if not directory:
             # "file.txt/x" or "file.txt/..": the kernel answers ENOTDIR.
             raise Refused("path_refused")
         if part == "..":
-            if current:
-                current.pop()
-            elif above < len(ancestors):
-                above += 1
-            continue
-        if above:
-            # Only a link target may name the folders above the root; the caller's
-            # own path never can, so it learns nothing about where the root lives.
-            if not from_link or part != ancestors[len(ancestors) - above]:
+            # Never above the root, not even to come back down its own path: that
+            # would let a planted link confirm, part by part, where the root lives.
+            if not current:
                 raise Refused("path_refused")
-            above -= 1
+            current.pop()
             continue
         parent = os.path.join(root, *current)
-        if hidden(part) or unsafe(part) or not on_disk(parent, part, deadline):
+        if hidden(part) or unsafe(part):
+            raise Refused("path_refused")
+        # The folder's own spelling; an NFC-equivalent one folds to the same NFKC
+        # name, so the checks above hold for it too.
+        part = on_disk(parent, part, deadline)
+        if part is None:
             raise Refused("path_refused")
         candidate = os.path.join(parent, part)
         try:
@@ -357,13 +363,15 @@ def inside(root, value, deadline=None):
             below = absolute_parts(root, target)
             if below is None:
                 raise Refused("path_refused")
-            current, above, pending_parts = [], 0, below
+            current, pending_parts = [], below
         else:
             pending_parts = target.split("/")
-        pending.extend((piece, True) for piece in reversed(pending_parts))
-    if above:
-        raise Refused("path_refused")
+        pending.extend(reversed(pending_parts))
     return os.path.join(root, *current)
+
+
+ENTRY_LIMIT = "...[entry limit]"
+TIME_LIMIT = "...[search time limit]"
 
 
 class Budget:
@@ -376,9 +384,12 @@ class Budget:
     def spent(self):
         self.visited += 1
         if self.visited > MAX_VISITED:
-            return "...[entry limit]"
+            return ENTRY_LIMIT
+        return self.late()
+
+    def late(self):
         if time.monotonic() > self.deadline or cpu_seconds() > CPU_CEILING:
-            return "...[search time limit]"
+            return TIME_LIMIT
         return None
 
 
@@ -388,11 +399,16 @@ def visible_entries(folder, budget):
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
-                note = budget.spent()
+                # Only visible entries count toward the entry limit, so the totals a
+                # listing reports never tell how many hidden names a folder holds.
+                note = budget.late()
                 if note is not None:
                     break
                 if hidden(entry.name) or unsafe(entry.name):
                     continue
+                note = budget.spent()
+                if note is not None:
+                    break
                 chosen.append(entry)
     except OSError:
         raise Refused("folder_unavailable") from None
@@ -439,7 +455,7 @@ def read_lines(path):
 
 
 def cpu_seconds():
-    """CPU this server process has used over its whole life."""
+    """CPU this process (one call's child) has used."""
     usage = resource.getrusage(resource.RUSAGE_SELF)
     return usage.ru_utime + usage.ru_stime
 
@@ -454,11 +470,17 @@ def answer(root, name, arguments):
         budget = Budget(SEARCH_SECONDS)
         entries, note = visible_entries(folder, budget)
         offset, rows, size, links, late = values["offset"], [], 0, 0, 0
+        if note == TIME_LIMIT and offset:
+            # A partial scan sorts differently from the full one: a later page cut
+            # from it would skip names. Retry from offset 0 or narrow the path.
+            raise Refused("listing_timeout")
         if entries and offset >= len(entries):
             return f"...[{len(entries)} entries; offset {offset} is past the end]"
         for entry in entries[offset:]:
             try:
-                if entry.is_symlink():
+                if unopenable(entry.name):
+                    row = entry.name + "\t(name is not UTF-8; cannot be opened)"
+                elif entry.is_symlink():
                     # Shown only when it resolves to a visible place inside the root,
                     # checked within this call's deadline and a per-page cap.
                     links += 1
@@ -468,7 +490,7 @@ def answer(root, name, arguments):
                         root, os.path.relpath(entry.path, root), budget.deadline
                     )
                     row = entry.name + ("/@" if os.path.isdir(target) else "@")
-                elif entry.is_dir(follow_symlinks=False):
+                elif not unopenable(entry.name) and entry.is_dir(follow_symlinks=False):
                     row = entry.name + "/"
                 elif entry.is_file(follow_symlinks=False):
                     row = f"{entry.name}\t{entry.stat(follow_symlinks=False).st_size}"
@@ -491,7 +513,10 @@ def answer(root, name, arguments):
             size += cost
         shown = len(rows)
         rows = [row for row in rows if row is not None]
-        if offset + shown < len(entries):
+        if note == TIME_LIMIT:
+            rows.append(f"{TIME_LIMIT} (partial listing; not paged)")
+            note = None
+        elif offset + shown < len(entries):
             rows.append(
                 f"...[{len(entries)} entries; shown {offset}-{offset + shown - 1};"
                 f" next offset={offset + shown}]"
@@ -641,6 +666,55 @@ def frame(identifier, payload):
     return line
 
 
+def call_payload(root, params):
+    """The result payload of one tools/call request; never raises."""
+    try:
+        text = answer(root, params.get("name"), params.get("arguments", {}))
+        return {"content": text_parts(text)}
+    except Refused as refused:
+        return {"content": [{"type": "text", "text": str(refused)}], "isError": True}
+    except Exception:
+        # Never die on one call: the host would lose the whole server.
+        return {"content": [{"type": "text", "text": "server_error"}], "isError": True}
+
+
+def isolated(work):
+    """Run one tool call in a forked child and return its payload.
+
+    The sandbox limits CPU per process (prlimit --cpu=10). A child starts at zero, so
+    calls never add up to that limit and the server never retires in the middle of a
+    turn; a child that dies takes only its own call with it.
+    """
+    failed = {"content": [{"type": "text", "text": "server_error"}], "isError": True}
+    read_end, write_end = os.pipe()
+    try:
+        pid = os.fork()
+    except OSError:
+        os.close(read_end)
+        os.close(write_end)
+        return failed
+    if pid == 0:
+        status = 1
+        try:
+            os.close(read_end)
+            view = memoryview(json.dumps(work(), ensure_ascii=False).encode("utf-8"))
+            while view:
+                view = view[os.write(write_end, view) :]
+            status = 0
+        finally:
+            os._exit(status)
+    os.close(write_end)
+    with os.fdopen(read_end, "rb") as reader:
+        data = reader.read()
+    _, status = os.waitpid(pid, 0)
+    if status == 0 and data:
+        try:
+            return json.loads(data)
+        except ValueError:
+            pass
+    return failed
+
+
 def serve(root):
     """Answer pinned discovery, list and call requests; anything else is refused."""
     for line in sys.stdin:
@@ -676,29 +750,13 @@ def serve(root):
         elif method == "tools/list":
             payload = {"tools": TOOLS}
         elif method == "tools/call":
-            try:
-                text = answer(root, params.get("name"), params.get("arguments", {}))
-                payload = {"content": text_parts(text)}
-            except Refused as refused:
-                payload = {
-                    "content": [{"type": "text", "text": str(refused)}],
-                    "isError": True,
-                }
-            except Exception:
-                # Never die on one call: the host would lose the whole server.
-                payload = {
-                    "content": [{"type": "text", "text": "server_error"}],
-                    "isError": True,
-                }
+            payload = isolated(lambda: call_payload(root, params))
         else:
             payload = {
                 "content": [{"type": "text", "text": "unsupported"}],
                 "isError": True,
             }
         print(frame(identifier, payload), flush=True)
-        if cpu_seconds() > CPU_CEILING:
-            # Retire before the sandbox's lifetime CPU limit kills this process mid-call.
-            return
 
 
 if __name__ == "__main__":
