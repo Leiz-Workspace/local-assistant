@@ -535,7 +535,7 @@ def test_answer_without_a_load_keeps_the_options():
 
 
 @pytest.mark.asyncio
-async def test_composer_puts_the_loaded_skills_in_the_policy_in_order():
+async def test_composer_puts_the_loaded_skills_in_the_policy_in_order(monkeypatch):
     from src.application.services import context_composer
 
     async def count(rows):
@@ -546,7 +546,7 @@ async def test_composer_puts_the_loaded_skills_in_the_policy_in_order():
         library.get(None, None, "user", "mine"),
         library.get(None, None, "workspace", "cloned"),
     )
-    context_composer.require_current_binding = lambda: None
+    monkeypatch.setattr(context_composer, "require_current_binding", lambda: None)
     fitted, report = await context_composer.compose_context(
         [{"role": "user", "content": "Viết thư"}],
         count_tokens=count,
