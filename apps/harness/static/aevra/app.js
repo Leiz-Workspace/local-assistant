@@ -1,4 +1,5 @@
-import { agentStepView, failedApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, skipMemoryApproval } from "./agent.js";
+import { agentStepView, approveConnectorAction, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
+import { isConnectorAction } from "./connector_tools.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
 import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
@@ -126,6 +127,7 @@ const chatView = createChatView({
   onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
   onMemoryApproval: (id, callId, choice) => decideMemoryApproval(id, callId, choice),
+  onConnectorApproval: (id, callId, choice) => decideConnectorApproval(id, callId, choice),
   onMemoryUndo: (id, changeId) => undoMemory(id, changeId),
   onMemoryProposal: (id, proposalId, choice) => decideMemoryProposal(id, proposalId, choice),
   // "Tóm tắt thay vì bỏ" under a fallback notice (ADR-208 §6.4).
@@ -804,6 +806,9 @@ async function generate(active, assistantId) {
         const record = normalizeAgentEvent(event, payload);
         if (!record) return;
         assistant.agentSteps = mergeAgentStep(assistant.agentSteps, record);
+        // A connector approval card lives only in this page (never stored): keep it with the page's card
+        // states so a view reopened from the device after a panel or another conversation still shows it.
+        if (record.approval?.kind === "connector_action") state.outcomes.set(JSON.stringify([conversation.id, assistant.id, record.call_id]), { ...record.approval });
         delete assistant.waiting;
         redraw();
         const step = assistant.agentSteps.find((item) => item.call_id === record.call_id && item.tool === record.tool);
@@ -1092,12 +1097,74 @@ async function decideMemoryApproval(id, callId, choice) {
   redraw();
 }
 
-/** Put the memory-card outcomes decided on this page onto a conversation's freshly loaded nodes. */
+/**
+ * Duyệt / Từ chối on a connector approval card (ADR-213 §18). The pending id and preview live only in this
+ * page; the server runs exactly the call it stored, once. The stored message keeps only the outcome and
+ * the result text (agent.js storableStep), so a reload never replays the approval.
+ */
+async function decideConnectorApproval(id, callId, choice) {
+  const active = state.active;
+  const message = active?.nodes.get(id);
+  const twinIn = (message) => Array.isArray(message?.agentSteps) ? message.agentSteps.find((item) => item?.call_id === callId && isConnectorAction(item.tool)) : null;
+  const step = twinIn(message);
+  const approval = step?.approval;
+  const view = connectorApprovalView(step);
+  if (!approval || !view?.buttons || view.busy) return;
+  const card = { request_id: approval.request_id, kind: "connector_action", preview: approval.preview, tainted: approval.tainted === true, ...(approval.sent === true ? { sent: true } : {}) };
+  const conversationId = active.conversation.id;
+  const shown = () => state.active?.conversation.id === conversationId;
+  const redraw = () => { if (shown() && !state.panel) renderChat(); };
+  const key = JSON.stringify([conversationId, id, callId]);
+  const publish = (value) => {
+    state.outcomes.set(key, value);
+    for (const view of [state.active, state.streams.get(conversationId)?.active]) {
+      const twin = twinIn(view?.nodes.get(id));
+      if (twin && twin !== step) twin.approval = { ...value };
+    }
+  };
+  step.approval = { ...card, status: "busy" };
+  publish(step.approval);
+  redraw();
+  try {
+    const outcome = choice === "approve" ? await approveConnectorAction(approvalClient, card, conversationId) : await rejectConnectorAction(approvalClient, card, conversationId);
+    step.approval = { ...card, ...outcome };
+    if (shown()) announce(outcome.status === "approved" ? "Đã duyệt và thực hiện xong." : outcome.status === "rejected" ? "Đã từ chối, không có gì được thực hiện." : "Thao tác đã duyệt nhưng không thành công.");
+  } catch (error) {
+    if (error?.code === "session_required") {
+      step.approval = { ...card, status: "pending" };
+      publish(step.approval);
+      redraw();
+      return;
+    }
+    step.approval = failedConnectorApproval(card, error, (failure) => memoryApprovalErrorText(failure, describe), { approving: choice === "approve" });
+    if (shown()) announce(connectorApprovalView(step).line);
+  }
+  // Every state, the error ones included, reaches the page's card map: a view reopened later shows the same card.
+  state.outcomes.set(key, { ...step.approval });
+  if (state.deleted.has(conversationId)) return;
+  const views = () => [shown() ? state.active : null, state.streams.get(conversationId)?.active].filter(Boolean);
+  let live = views().map((view) => view.nodes.get(id)).find(Boolean) || null;
+  if (!live) {
+    const stored = await loadConversation(conversationId).catch(() => null);
+    live = views().map((view) => view.nodes.get(id)).find(Boolean) || stored?.messages.find((item) => item.id === id) || null;
+  }
+  if (!live || !twinIn(live) || state.deleted.has(conversationId)) return;
+  const outcome = { ...step.approval };
+  state.outcomes.set(key, outcome);
+  for (const copy of new Set([live, ...views().map((view) => view.nodes.get(id)).filter(Boolean)])) {
+    const twin = twinIn(copy);
+    if (twin && twin !== step) twin.approval = { ...outcome };
+  }
+  await saveMessages([live]).catch(() => toast("Không lưu được kết quả duyệt trên thiết bị này.", "error"));
+  redraw();
+}
+
+/** Put the memory- and connector-card outcomes decided on this page onto a conversation's freshly loaded nodes. */
 function applyOutcomes(conversationId, nodes) {
   for (const [key, outcome] of state.outcomes) {
     const [owner, id, callId] = JSON.parse(key);
     if (owner !== conversationId) continue;
-    const step = nodes.get(id)?.agentSteps?.find?.((item) => item?.call_id === callId && item.tool === "memory.remember");
+    const step = nodes.get(id)?.agentSteps?.find?.((item) => item?.call_id === callId && (item.tool === "memory.remember" || isConnectorAction(item.tool)));
     if (step) step.approval = { ...outcome };
   }
 }

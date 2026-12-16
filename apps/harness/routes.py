@@ -58,8 +58,10 @@ from src.application.services.context_stubs import (
     filter_rows,
 )
 from src.application.services import capabilities, capability_router, tool_registry
+from src.application.services.connector_actions import ConnectorActionError
 from src.application.services.connectors import (
     ConnectorError,
+    approvable,
     checked_turn,
     close_turn,
     connector_code,
@@ -2112,6 +2114,72 @@ def schedule_memory(request, service, owner, body, call, agent=None):
         LOGGER.exception("product_memory_schedule_failed owner_id=%s", owner)
 
 
+def connector_actions_ready(request, runtime):
+    """True when the approval path of connector A tools is composed (ADR-213 §18)."""
+    app = getattr(request, "app", None) if request is not None else None
+    store = getattr(getattr(app, "state", None), "connector_actions", None)
+    return store is not None and approvable(runtime)
+
+
+def turn_read_outside(registry):
+    """Whether the card's taint warning shows (ADR-213 §18): any outside read this turn.
+
+    Not only a network read (registry.network_tainted, Google tools): a fetched web page, a
+    search result, an MCP or skill read, an attachment or retrieved evidence can steer the
+    call as well, so the memory taint gate's definition (registry.tainted(), ADR-207 §3.3)
+    is used. An unreadable registry warns.
+    """
+    if getattr(registry, "network_tainted", False) is True:
+        return True
+    if getattr(registry, "external_read", False) is True:
+        return True
+    check = getattr(registry, "tainted", None)
+    try:
+        return not callable(check) or check() is not False
+    except Exception:
+        return True
+
+
+def propose_connector_action(request, service, owner, body, tool, args, *, tainted):
+    """Record a stopped connector A call for the owner's approval card (ADR-213 §18).
+
+    Host-side only: the arguments are validated by the tool's strict model, stored as
+    canonical JSON with a host-rendered plain-text preview, and only the owner's approve
+    route can run them. Returns the card's host fields; failures are finite AgentErrors.
+    """
+    runtime = getattr(service, "connector_runtime", None)
+    if not connector_actions_ready(request, runtime):
+        return None
+    store = request.app.state.connector_actions
+    try:
+        validated, preview = runtime.action_preview(tool, args)
+    except ConnectorError as error:
+        LOGGER.warning("product_connector_action_refused code=%s", error.code)
+        if error.code == "connector_arguments_invalid":
+            raise AgentError("invalid_tool_args", 422) from None
+        raise AgentError("approval_unavailable", 503) from None
+    except Exception:
+        LOGGER.warning("product_connector_action_refused code=connector_unavailable")
+        raise AgentError("approval_unavailable", 503) from None
+    if type(preview) is not str or not isinstance(validated, dict):
+        raise AgentError("approval_unavailable", 503)
+    try:
+        action = store.record(
+            owner,
+            body.conversation_id,
+            body.turn_id,
+            tool,
+            validated,
+            preview,
+            tainted=tainted,
+        )
+    except ConnectorActionError as error:
+        LOGGER.warning("product_connector_action_refused code=%s", error.code)
+        raise AgentError("approval_unavailable", 503) from None
+    LOGGER.info("product_connector_action_pending tool=%s tainted=%s", tool, tainted)
+    return action.card()
+
+
 def agent_approval_reply(error, stored=None):
     """Build the 409-style body of a turn stopped for approval, with its steps (ADR-203 §16)."""
     detail = {"code": error.code, "agent_steps": list(error.agent_steps)}
@@ -2603,6 +2671,14 @@ async def run_agent(
                 connector_names = connector_signaled(
                     runtime.manifest, latest, MAX_CONNECTOR_TOOLS - len(mcp_names)
                 )
+            if connector_names and not connector_actions_ready(request, runtime):
+                # ADR-213 §18: an A tool is offered only with the approval path composed;
+                # without it a stop could show no card the owner can approve.
+                connector_names = tuple(
+                    name
+                    for name in connector_names
+                    if getattr(runtime.manifest.get(name), "effect", None) == "R"
+                )
             if connector_names:
                 # The manifest is one owner's (ADR-213 §3); like McpAdapter owner
                 # admission, another principal never reaches it.
@@ -2825,10 +2901,29 @@ async def run_agent_registry(
     # answer path, so any answer variant means "no tool", and a decision call that did not
     # finish falls back to that answer path with the results gathered so far.
     async def request_approval(tool, args):
-        """Create the pending memory proposal for a stopped memory.remember; other tools: none."""
-        if tool != "memory.remember":
-            return None
-        return propose_memory(request, owner, body, args)
+        """Create the pending record of a stopped memory.remember or connector A call.
+
+        Other tools: none. A connector call records the validated arguments with the turn's
+        network taint at this point (ADR-213 §18).
+        """
+        if tool == "memory.remember":
+            return propose_memory(request, owner, body, args)
+        binding = (
+            connector_turn.bindings.get(tool)
+            if connector_turn is not None and tool in connector_names
+            else None
+        )
+        if getattr(binding, "effect", None) == "A":
+            return propose_connector_action(
+                request,
+                service,
+                owner,
+                body,
+                tool,
+                args,
+                tainted=turn_read_outside(registry),
+            )
+        return None
 
     loop = AgentLoop(
         service.inference,
