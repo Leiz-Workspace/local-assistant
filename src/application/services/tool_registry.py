@@ -128,9 +128,13 @@ def _text(maximum):
 # The longest calc expression the host evaluates (apps.harness.chat_tools.CALC_INPUT_CHARS).
 CALC_EXPRESSION_CHARS = 1024
 UUID_TEXT: dict[str, Any] = {"type": "string", "format": "uuid"}
-# The measured O2 read catalog (MCP tools first, then the built-in tools in order) keeps its
-# historical cap of 8; enabled creation tools are appended after it, at most MAX_CREATE_ITEMS.
+# The measured O2 read catalog (the built-in tools in order) keeps its historical cap of 8;
+# enabled creation tools are appended after it, at most MAX_CREATE_ITEMS.
 MAX_ITEMS = 8
+# ADR-213 §3: connector/MCP tools take their own slots beyond the measured cap, at most
+# these three per turn, and only after host discovery. Without discovery the catalog
+# stays byte-identical to a no-connector turn.
+MAX_CONNECTOR_TOOLS = 3
 # Read entries that may take a place beyond the cap for one turn (ADR-203 §16): skill.load when
 # the user selected an installed skill, memory.remember when the user's own message asks to
 # remember something. They never displace a measured tool.
@@ -416,6 +420,17 @@ def _mcp_scalar(value):
     return result
 
 
+def _mcp_executor(registry, owner, name):
+    """Bind one MCP execute call so the spec handler stays a plain callable."""
+
+    async def execute_mcp(args):
+        if not isinstance(args, dict):
+            raise ValueError("invalid_tool_args")
+        return await registry.execute(owner, name, args)
+
+    return execute_mcp
+
+
 def mcp_args_schema(declared):
     """Accept a declared MCP input schema only as a plain bounded object of scalar fields."""
     open_args = copy.deepcopy(OPEN_ARGS)
@@ -615,6 +630,7 @@ class ToolRegistry:
         forced=None,
         max_items=MAX_ITEMS,
         mcp=None,
+        mcp_names=None,
         skill_registry=None,
         installed_skill=None,
         workspace=None,
@@ -725,6 +741,9 @@ class ToolRegistry:
         # Set by the agent loop after a step that read outside content (taint gate, §3.3).
         self.external_read = False
         self.mcp = mcp if isinstance(mcp, McpRegistry) else None
+        # ADR-213 §3: the binding names this turn's signal selected, best first; None keeps
+        # every discovered binding in registry order (a caller without signal terms).
+        self.mcp_names = None if mcp_names is None else tuple(mcp_names)
         self.skill_registry = skill_registry
         self.installed_skill = installed_skill
         self.workspace = workspace
@@ -839,11 +858,13 @@ class ToolRegistry:
             # Before the first per-turn extra or promoted entry placed on this turn; without
             # promoted entries this is the measured rule (ADR-209 §7.4).
             promoted = self._promoted_names()
+            # Connector tools (ADR-213 §3) are beyond-cap slots too: time.now stays before them.
+            connectors = self.mcp.bindings if self.mcp is not None else {}
             at = next(
                 (
                     i
                     for i, name in enumerate(names)
-                    if name in EXTRA_ITEMS or name in promoted
+                    if name in EXTRA_ITEMS or name in promoted or name in connectors
                 ),
                 len(names),
             )
@@ -1188,39 +1209,53 @@ class ToolRegistry:
         """Build the MCP and built-in catalog under ``max_items`` exactly as measured.
 
         An entry of ``_extra_names()`` that the cap would cut takes one place beyond it and
-        does not count toward the cap, so no measured tool is dropped for it. Without such
-        entries the catalog is exactly the measured one.
+        does not count toward the cap, so no measured tool is dropped for it. MCP bindings
+        (ADR-213 §3) are the same kind of beyond-cap slot, at most MAX_CONNECTOR_TOOLS of
+        them, and only after host discovery: without a completed begin_turn the registry
+        exposes no names and the catalog is byte-identical to the no-connector turn.
+        Without such extras the catalog is exactly the measured one.
         """
-        names = (
+        discovered = (
             tuple(item["name"] for item in self.mcp.catalog())
             if self.mcp is not None
             else ()
-        ) + capabilities.READ_ORDER
+        )
+        mcp_names = (
+            discovered
+            if self.mcp_names is None
+            else tuple(name for name in self.mcp_names if name in discovered)
+        )
+        names = capabilities.READ_ORDER + mcp_names
         specs = {}
         extras = self._extra_names()
         beyond = set()
+        mcp_count = 0
 
         def full():
             return len(specs) - len(beyond) >= self.max_items
 
         for name in names:
             if self.mcp is not None and name in self.mcp.bindings:
-                if full():
+                # Beyond the cap: every measured read is placed first, then at most
+                # MAX_CONNECTOR_TOOLS connector tools join (ADR-213 §3), only after host
+                # discovery; without it this branch is never reached.
+                if mcp_count >= MAX_CONNECTOR_TOOLS:
                     continue
                 binding = self.mcp.bindings[name]
-
-                async def execute_mcp(args, _name=name):
-                    if not isinstance(args, dict):
-                        raise ValueError("invalid_tool_args")
-                    return await self.mcp.execute(self.owner, _name, args)
-
-                specs[name] = ToolSpec(
+                # A connector action (ADR-213 §3) keeps its catalog effect A but runs under
+                # the W gate: the loop stops for owner approval exactly like a write, with
+                # the same args_summary preview.
+                spec = ToolSpec(
                     name,
                     binding.effect,
                     binding.description,
-                    execute_mcp,
+                    _mcp_executor(self.mcp, self.owner, name),
                     self._mcp_schema(binding),
+                    host_effect="W" if binding.effect == "A" else None,
                 )
+                specs[name] = spec
+                beyond.add(name)
+                mcp_count += 1
                 continue
             if name in PROMOTED_ITEMS and name != "file.search":
                 # Listed only when promoted on this turn, always beyond the cap, so it never
@@ -1465,26 +1500,6 @@ class ToolRegistry:
                 execute,
                 args_schema(name),
             )
-        if self.mcp is not None:
-            # MCP is opt-in and must have completed host-side discovery before admission.
-            if not self.mcp.catalog():
-                return specs
-            for binding in self.mcp.bindings.values():
-                if full():
-                    break
-
-                async def execute_mcp(args, _name=binding.name):
-                    if not isinstance(args, dict):
-                        raise ValueError("invalid_tool_args")
-                    return await self.mcp.execute(self.owner, _name, args)
-
-                specs[binding.name] = ToolSpec(
-                    binding.name,
-                    binding.effect,
-                    binding.description,
-                    execute_mcp,
-                    self._mcp_schema(binding),
-                )
         return specs
 
     def _creation_handler(self, name):

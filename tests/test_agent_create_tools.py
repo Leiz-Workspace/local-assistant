@@ -245,14 +245,16 @@ def test_without_file_tools_the_historical_cap_still_decides():
 
 @pytest.mark.asyncio
 async def test_mcp_tools_fill_the_read_cap_first_and_creation_tools_follow():
-    """MCP tools keep their place and the cap; creation tools never displace them."""
+    """Up to three MCP tools take their own slots beyond the cap (ADR-213 §3); creation tools follow the measured reads."""
     from test_mcp_adapter import EchoArguments, Peer
     from src.application.services.mcp_adapter import schema_digest
+    from src.application.services.tool_registry import MAX_CONNECTOR_TOOLS
 
     owner = uuid4()
+    count = 8
     tools = tuple(
         McpTool(f"echo{number}", EchoArguments, schema_digest(EchoArguments), True)
-        for number in range(8)
+        for number in range(count)
     )
     peer = Peer()
 
@@ -261,7 +263,7 @@ async def test_mcp_tools_fill_the_read_cap_first_and_creation_tools_follow():
         if method == "tools/list":
             response["result"]["tools"] = [
                 {"name": f"echo{number}", "inputSchema": peer.schema}
-                for number in range(8)
+                for number in range(count)
             ]
         return response
 
@@ -275,7 +277,7 @@ async def test_mcp_tools_fill_the_read_cap_first_and_creation_tools_follow():
             McpBinding(
                 f"mcp.fixture.echo{number}", "fixture", f"echo{number}", "R", "x"
             )
-            for number in range(8)
+            for number in range(count)
         ),
     )
     try:
@@ -291,8 +293,22 @@ async def test_mcp_tools_fill_the_read_cap_first_and_creation_tools_follow():
         ]
     finally:
         await mcp.close()
-    assert names[:MAX_ITEMS] == plain == [f"mcp.fixture.echo{n}" for n in range(8)]
-    assert names[MAX_ITEMS:] == MEASURED_CREATE
+    # The measured reads keep their cap and order; the first MAX_CONNECTOR_TOOLS MCP tools
+    # take their own slots beyond it (listed after the reads, before the creation tools)
+    # and the rest stay out of the catalog.
+    connector = [f"mcp.fixture.echo{n}" for n in range(MAX_CONNECTOR_TOOLS)]
+    reads = [item["name"] for item in ToolRegistry(FakeReads(), owner).catalog()]
+    assert len(reads) <= MAX_ITEMS
+    assert plain == reads + connector
+    measured = [
+        item["name"]
+        for item in ToolRegistry(
+            ReadyTools(CREATE_TOOLS.values()), owner, creation=ALL_ON
+        ).catalog()
+    ]
+    assert measured[-len(MEASURED_CREATE) :] == MEASURED_CREATE
+    baseline = measured[: -len(MEASURED_CREATE)]
+    assert names == baseline + connector + MEASURED_CREATE
 
 
 class FakeReads:
