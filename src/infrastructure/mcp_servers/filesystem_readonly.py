@@ -757,6 +757,10 @@ def serve(root):
                 "isError": True,
             }
         print(frame(identifier, payload), flush=True)
+        if cpu_seconds() > CPU_CEILING:
+            # This parent's own CPU (forks, framing) still adds up over its life under
+            # prlimit --cpu=10; leave after a reply so the host starts a fresh one.
+            return
 
 
 if __name__ == "__main__":

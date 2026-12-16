@@ -807,12 +807,22 @@ def serve_lines(server, monkeypatch, capsys, requests):
 def test_each_call_runs_in_a_fresh_child_process(server, monkeypatch, capsys):
     """CPU never adds up across calls, so the server never retires mid-turn."""
     monkeypatch.setattr(server, "answer", lambda *_: str(os.getpid()))
-    monkeypatch.setattr(server, "CPU_CEILING", -1.0)
     call = ("tools/call", {"name": "x", "arguments": {}})
     replies = serve_lines(server, monkeypatch, capsys, [call, ("tools/list", {}), call])
     assert len(replies) == 3
     pids = [reply["result"]["content"][0]["text"] for reply in (replies[0], replies[2])]
     assert len(set(pids)) == 2 and str(os.getpid()) not in pids
+
+
+@pytest.mark.parametrize("server", [git_server, fs_server])
+def test_the_parent_leaves_after_a_reply_once_its_own_cpu_is_spent(
+    server, monkeypatch, capsys
+):
+    monkeypatch.setattr(server, "CPU_CEILING", -1.0)
+    replies = serve_lines(
+        server, monkeypatch, capsys, [("tools/list", {}), ("tools/list", {})]
+    )
+    assert len(replies) == 1 and "tools" in replies[0]["result"]
 
 
 @pytest.mark.parametrize("server", [git_server, fs_server])
