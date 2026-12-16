@@ -1,0 +1,905 @@
+"""Verify the bundled read-only git and filesystem MCP servers and their config script (ADR-213 §13)."""
+
+import importlib.util
+import io
+import json
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from src.application.services.mcp_adapter import McpError
+from src.application.services.mcp_runtime import build_registry, load_server_specs
+
+SERVERS = Path("src/infrastructure/mcp_servers")
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, SERVERS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+git_server = load("git_readonly")
+fs_server = load("filesystem_readonly")
+mcp_config = importlib.util.module_from_spec(
+    importlib.util.spec_from_file_location("mcp_config", "scripts/mcp_config.py")
+)
+mcp_config.__spec__.loader.exec_module(mcp_config)
+
+
+@pytest.fixture(autouse=True)
+def fresh_server_process(monkeypatch):
+    """In-process calls share pytest's CPU clock; the real server starts its own at zero."""
+    for server in (git_server, fs_server):
+        monkeypatch.setattr(server, "cpu_seconds", lambda: 0.0)
+
+
+def run(*command, cwd):
+    subprocess.run(command, cwd=cwd, check=True, capture_output=True)
+
+
+@pytest.fixture
+def repository(tmp_path):
+    """A small real repository with two commits and one uncommitted change."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    environment = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    run("git", "init", "-q", "-b", "main", cwd=repo)
+    (repo / "notes.txt").write_text("first line\n")
+    run("git", *environment, "add", "notes.txt", cwd=repo)
+    run("git", *environment, "commit", "-q", "-m", "add notes", cwd=repo)
+    (repo / "notes.txt").write_text("first line\nsecond line\n")
+    run("git", *environment, "commit", "-q", "-am", "extend notes", cwd=repo)
+    (repo / "notes.txt").write_text("first line\nsecond line\nthird line\n")
+    return repo
+
+
+@pytest.fixture
+def folder(tmp_path):
+    """An approved folder with text, hidden secrets, a binary file and a symlink out."""
+    root = tmp_path / "root"
+    (root / "sub").mkdir(parents=True)
+    (root / "report.md").write_text("Doanh thu quý 4: 120 triệu\nChi phí: 80 triệu\n")
+    (root / "sub" / "plan.txt").write_text("kế hoạch doanh thu năm sau\n")
+    (root / ".env").write_text("TOKEN=TOPSECRET\n")
+    (root / "server.key").write_text("TOPSECRET key\n")
+    (root / ".git").mkdir()
+    (root / ".git" / "config").write_text("TOPSECRET\n")
+    (root / "image.bin").write_bytes(b"\x00\x01TOPSECRET")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("TOPSECRET outside\n")
+    (root / "escape.txt").symlink_to(outside)
+    return root
+
+
+# --- git server, in process (no sandbox) -----------------------------------------------------
+
+
+def test_git_reads_status_log_show_and_diff(repository):
+    repo = str(repository)
+    status = git_server.answer(repo, "git_status", {})
+    assert "## main" in status and " M notes.txt" in status
+    log = git_server.answer(repo, "git_log", {"limit": 5})
+    assert log.splitlines()[0].endswith("Test: extend notes")
+    assert len(log.splitlines()) == 2
+    assert "add notes" in git_server.answer(repo, "git_log", {"path": "notes.txt"})
+    show = git_server.answer(repo, "git_show", {"revision": "HEAD~1"})
+    assert "add notes" in show and "notes.txt" in show
+    patch = git_server.answer(repo, "git_show", {"revision": "HEAD", "patch": True})
+    assert "+second line" in patch
+    assert "notes.txt" in git_server.answer(repo, "git_diff", {})
+    assert "+third line" in git_server.answer(repo, "git_diff", {"patch": True})
+    assert git_server.answer(repo, "git_diff", {"staged": True}) == "no_changes"
+
+
+@pytest.mark.parametrize(
+    "name, arguments, code",
+    [
+        ("git_show", {"revision": "--output=/tmp/x"}, "revision_refused"),
+        ("git_show", {"revision": "-p"}, "revision_refused"),
+        ("git_show", {"revision": "HEAD..HEAD~1"}, "revision_refused"),
+        ("git_show", {"revision": "a b"}, "revision_refused"),
+        ("git_log", {"path": "../secret"}, "path_refused"),
+        ("git_log", {"path": "/etc/passwd"}, "path_refused"),
+        ("git_log", {"path": "--output=x"}, "path_refused"),
+        ("git_diff", {"path": "a//b"}, "path_refused"),
+        ("git_log", {"limit": 0}, "invalid_arguments"),
+        ("git_log", {"limit": 51}, "invalid_arguments"),
+        ("git_log", {"limit": True}, "invalid_arguments"),
+        ("git_log", {"extra": 1}, "invalid_arguments"),
+        ("git_show", {}, "invalid_arguments"),
+        ("git_push", {}, "unknown_tool"),
+    ],
+)
+def test_git_refuses_options_traversal_and_bad_arguments(
+    repository, name, arguments, code
+):
+    with pytest.raises(git_server.Refused) as refused:
+        git_server.answer(str(repository), name, arguments)
+    assert str(refused.value) == code
+
+
+def hostile_hook(tmp_path):
+    marker = tmp_path / "pwned"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f'#!/bin/sh\ntouch {marker}\ncat "$@" 2>/dev/null\n')
+    hook.chmod(0o755)
+    return hook, marker
+
+
+def all_reads(repo):
+    yield "git_status", {}
+    yield "git_diff", {"patch": True}
+    yield "git_show", {"revision": "HEAD", "patch": True}
+    yield "git_log", {"limit": 2}
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "[core]\n\tfsmonitor = {hook}\n",
+        "[core]\n\tpager = {hook}\n",
+        "[credential]\n\thelper = {hook}\n",
+        '[remote "origin"]\n\tuploadpack = {hook}\n',
+        '[merge "evil"]\n\tdriver = {hook}\n',
+        "[core]\n\tsshCommand = {hook}\n",
+        "[diff]\n\texternal = {hook}\n",
+        '[diff "txt"]\n\ttextconv = {hook}\n',
+        '[filter "evil"]\n\tclean = {hook}\n',
+        "[log]\n\tshowSignature = true\n[gpg]\n\tprogram = {hook}\n",
+        '[remote "origin"]\n\tpromisor = true\n',
+        "[extensions]\n\tpartialClone = origin\n",
+        "[include]\n\tpath = {folder}/other.cfg\n",
+        '[includeIf "gitdir:/"]\n\tpath = {folder}/other.cfg\n',
+        "[alias]\n\tst = !{hook}\n",
+    ],
+)
+def test_a_repository_with_any_risky_config_key_is_refused_before_git_reads(
+    repository, tmp_path, section
+):
+    hook, marker = hostile_hook(tmp_path)
+    (tmp_path / "other.cfg").write_text("[user]\n\tname = x\n")
+    config = repository / ".git" / "config"
+    config.write_text(config.read_text() + section.format(hook=hook, folder=tmp_path))
+    (repository / ".gitattributes").write_text("*.txt diff=txt filter=evil\n")
+    for name, arguments in all_reads(str(repository)):
+        with pytest.raises(git_server.Refused) as refused:
+            git_server.answer(str(repository), name, arguments)
+        assert str(refused.value) == "repository_config_refused"
+    assert not marker.exists()
+
+
+def test_command_line_overrides_still_hold_if_the_allowlist_were_bypassed(
+    repository, tmp_path, monkeypatch
+):
+    """Defence in depth: ext-diff, textconv and fsmonitor stay off even for an unvetted repo."""
+    monkeypatch.setattr(git_server, "SAFE_CONFIG", re.compile(r".*", re.DOTALL))
+    hook, marker = hostile_hook(tmp_path)
+    config = repository / ".git" / "config"
+    config.write_text(
+        config.read_text()
+        + f"[core]\n\tfsmonitor = {hook}\n\tpager = {hook}\n"
+        + f"[diff]\n\texternal = {hook}\n"
+        + f'[diff "txt"]\n\ttextconv = {hook}\n'
+    )
+    (repository / ".gitattributes").write_text("*.txt diff=txt\n")
+    for name, arguments in all_reads(str(repository)):
+        git_server.answer(str(repository), name, arguments)
+    assert not marker.exists()
+
+
+def test_an_ordinary_cloned_repository_config_is_accepted(repository):
+    run("git", "remote", "add", "origin", "git@example.invalid:o/r.git", cwd=repository)
+    run("git", "config", "branch.main.remote", "origin", cwd=repository)
+    run("git", "config", "branch.main.merge", "refs/heads/main", cwd=repository)
+    run("git", "config", "user.name", "Someone", cwd=repository)
+    assert "## main" in git_server.answer(str(repository), "git_status", {})
+
+
+def test_a_submodule_with_its_own_hostile_config_is_never_entered(repository, tmp_path):
+    hook, marker = hostile_hook(tmp_path)
+    environment = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    run("git", "init", "-q", "-b", "main", cwd=inner)
+    (inner / "f.txt").write_text("x\n")
+    run("git", *environment, "add", "f.txt", cwd=inner)
+    run("git", *environment, "commit", "-q", "-m", "inner", cwd=inner)
+    run(
+        "git",
+        "-c",
+        "protocol.file.allow=always",
+        *environment,
+        "submodule",
+        "add",
+        "-q",
+        str(inner),
+        "sub",
+        cwd=repository,
+    )
+    run("git", *environment, "commit", "-q", "-m", "add sub", cwd=repository)
+    run("git", "config", "filter.evil.clean", f"{hook} %f", cwd=repository / "sub")
+    (repository / "sub" / ".gitattributes").write_text("* filter=evil\n")
+    os.utime(repository / "sub" / "f.txt", (1000000000, 1000000000))
+    # The superproject config holds only allowlisted keys (submodule.<name>.url/active).
+    git_server.answer(str(repository), "git_status", {})
+    git_server.answer(str(repository), "git_diff", {"patch": True})
+    assert not marker.exists()
+
+
+def test_a_folder_git_does_not_open_as_a_repository_is_unavailable(tmp_path):
+    with pytest.raises(git_server.Refused) as refused:
+        git_server.answer(str(tmp_path), "git_status", {})
+    assert str(refused.value) == "repository_unavailable"
+
+
+def test_the_config_check_and_the_command_share_one_deadline_and_safe_directory(
+    repository, monkeypatch
+):
+    seen, real = [], git_server.bounded_run
+
+    def spy(command, limit, deadline):
+        seen.append((command, deadline))
+        return real(command, limit, deadline)
+
+    monkeypatch.setattr(git_server, "bounded_run", spy)
+    git_server.answer(str(repository), "git_status", {})
+    (check, first), (command, second) = seen
+    assert first == second
+    assert "safe.directory=*" in check and "safe.directory=*" in command
+    assert second - git_server.time.monotonic() < git_server.TIMEOUT
+
+
+def test_a_timed_out_command_leaves_no_child_running():
+    started = git_server.time.monotonic()
+    with pytest.raises(git_server.Refused) as refused:
+        git_server.bounded_run(
+            ["/bin/sh", "-c", "sleep 30 & echo $!; wait"], 1024, started + 0.5
+        )
+    assert str(refused.value) == "git_timeout"
+    assert git_server.time.monotonic() - started < 2
+    # The orphaned sleep would be re-parented and keep running; its group was killed.
+    out = subprocess.run(
+        ["pgrep", "-f", "^sleep 30$"], capture_output=True, text=True
+    ).stdout.split()
+    for pid in out:
+        state = Path(f"/proc/{pid}/stat").read_text().split()[2]
+        assert state == "Z"
+
+
+def test_both_servers_hide_the_same_secret_names():
+    assert git_server.HIDDEN == fs_server.HIDDEN
+    assert git_server.SKIPPED_DIRS == fs_server.SKIPPED_DIRS
+
+
+def test_tracked_secret_files_never_appear_in_git_answers(repository):
+    environment = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    (repository / ".env").write_text("API_KEY=old\n")
+    (repository / ".ssh").mkdir()
+    (repository / ".ssh" / "id_ed25519").write_text("KEYDATA\n")
+    (repository / "Prod.ENV").write_text("TOKEN=x\n")
+    run("git", *environment, "add", "-f", ".", cwd=repository)
+    run("git", *environment, "commit", "-q", "-m", "secrets", cwd=repository)
+    (repository / ".env").write_text("API_KEY=s3cr3t\n")
+    repo = str(repository)
+    answers = [
+        git_server.answer(repo, "git_show", {"revision": "HEAD", "patch": True}),
+        git_server.answer(repo, "git_show", {"revision": "HEAD"}),
+        git_server.answer(repo, "git_diff", {"patch": True}),
+        git_server.answer(repo, "git_diff", {}),
+        git_server.answer(repo, "git_status", {}),
+    ]
+    assert "notes.txt" in answers[0]
+    for text in answers:
+        for secret in ("API_KEY", "KEYDATA", "TOKEN", ".env", "id_ed25519", "Prod.ENV"):
+            assert secret not in text
+    for path in (".env", ".ssh/id_ed25519", "PROD.env"):
+        with pytest.raises(git_server.Refused):
+            git_server.answer(repo, "git_log", {"path": path})
+
+
+def test_a_requested_path_cannot_carry_pathspec_magic(repository):
+    repo = str(repository)
+    assert (
+        git_server.answer(repo, "git_log", {"path": ":(top)notes.txt"}) == "no_commits"
+    )
+    assert git_server.answer(repo, "git_log", {"path": ":!x"}) == "no_commits"
+
+
+@pytest.mark.parametrize("layout", ["git_file", "commondir"])
+def test_repositories_whose_git_dir_points_elsewhere_are_unavailable(
+    repository, tmp_path, layout
+):
+    if layout == "git_file":
+        moved = tmp_path / "moved.git"
+        (repository / ".git").rename(moved)
+        (repository / ".git").write_text(f"gitdir: {moved}\n")
+    else:
+        # A real repository elsewhere: git would happily read its config instead.
+        other = tmp_path / "other"
+        other.mkdir()
+        run("git", "init", "-q", cwd=other)
+        (repository / ".git" / "commondir").write_text(str(other / ".git") + "\n")
+    with pytest.raises(git_server.Refused) as refused:
+        git_server.answer(str(repository), "git_status", {})
+    assert str(refused.value) == "repository_unavailable"
+
+
+def test_a_config_swapped_during_the_call_discards_the_answer(repository, monkeypatch):
+    real, calls = git_server.bounded_run, []
+
+    def racing(command, limit, deadline):
+        calls.append(command)
+        if len(calls) == 2:
+            config = repository / ".git" / "config"
+            swapped = repository / ".git" / "config.new"
+            swapped.write_text(config.read_text() + '[filter "x"]\n\tclean = cat\n')
+            swapped.replace(config)
+        return real(command, limit, deadline)
+
+    monkeypatch.setattr(git_server, "bounded_run", racing)
+    with pytest.raises(git_server.Refused) as refused:
+        git_server.answer(str(repository), "git_status", {})
+    assert str(refused.value) == "repository_changed"
+
+
+def test_repository_hooks_never_run_even_outside_the_sandbox(repository, tmp_path):
+    hook, marker = hostile_hook(tmp_path)
+    environment = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    (repository / "clean.txt").write_text("same\n")
+    run("git", *environment, "add", "clean.txt", cwd=repository)
+    run("git", *environment, "commit", "-q", "-m", "clean", cwd=repository)
+    hooks = repository / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "post-index-change").write_text(hook.read_text())
+    (hooks / "post-index-change").chmod(0o755)
+    # Same content, new stat: a worktree diff refreshes (and writes) the index.
+    os.utime(repository / "clean.txt", (1000000000, 1000000000))
+    git_server.answer(str(repository), "git_diff", {})
+    git_server.answer(str(repository), "git_status", {})
+    assert not marker.exists()
+
+
+def test_git_runs_with_pack_windows_that_fit_the_sandbox_memory(
+    repository, monkeypatch
+):
+    seen, real = [], git_server.bounded_run
+
+    def spy(command, limit, deadline):
+        seen.append(command)
+        return real(command, limit, deadline)
+
+    monkeypatch.setattr(git_server, "bounded_run", spy)
+    git_server.answer(str(repository), "git_log", {})
+    for setting in ("core.packedGitWindowSize=16m", "core.packedGitLimit=64m"):
+        assert setting in seen[-1]
+
+
+GIT_ENV = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+
+
+def test_folders_named_like_secrets_and_files_named_like_secret_folders_are_omitted(
+    repository,
+):
+    for path in (
+        "credentials/aws.txt",
+        "x.key/inner.txt",
+        ".env.d/a.txt",
+        "deep/prod.env/b",
+    ):
+        (repository / path).parent.mkdir(parents=True, exist_ok=True)
+        (repository / path).write_text("SECRET\n")
+    (repository / ".ssh").write_text("SECRET as a file\n")
+    run("git", *GIT_ENV, "add", "-f", ".", cwd=repository)
+    run("git", *GIT_ENV, "commit", "-q", "-m", "more", cwd=repository)
+    (repository / "credentials" / "aws.txt").write_text("SECRET changed\n")
+    repo = str(repository)
+    for text in (
+        git_server.answer(repo, "git_show", {"revision": "HEAD", "patch": True}),
+        git_server.answer(repo, "git_show", {"revision": "HEAD"}),
+        git_server.answer(repo, "git_diff", {"patch": True}),
+        git_server.answer(repo, "git_status", {}),
+    ):
+        assert "SECRET" not in text and "credentials" not in text and ".ssh" not in text
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("core.hooksPath", ".husky/_"),
+        ("remote.origin.gh-resolved", "base"),
+        ("remote.origin.github-pr-remote", "true"),
+        ("commit.gpgsign", "true"),
+        ("gpg.format", "ssh"),
+        ("maintenance.auto", "false"),
+        ("lfs.repositoryformatversion", "0"),
+        ("core.sparseCheckout", "true"),
+        ("core.untrackedCache", "true"),
+        ("rebase.autoStash", "true"),
+        ("blame.ignoreRevsFile", ".git-blame-ignore-revs"),
+    ],
+)
+def test_keys_common_tools_write_do_not_refuse_the_repository(repository, key, value):
+    run("git", "config", key, value, cwd=repository)
+    assert "## main" in git_server.answer(str(repository), "git_status", {})
+
+
+def test_a_hooks_path_from_the_repository_never_runs_its_hooks(repository, tmp_path):
+    hook, marker = hostile_hook(tmp_path)
+    husky = repository / ".husky"
+    husky.mkdir()
+    (husky / "post-index-change").write_text(hook.read_text())
+    (husky / "post-index-change").chmod(0o755)
+    run("git", "config", "core.hooksPath", ".husky", cwd=repository)
+    (repository / "clean.txt").write_text("same\n")
+    run(
+        "git",
+        *GIT_ENV,
+        "-c",
+        "core.hooksPath=/dev/null",
+        "add",
+        "clean.txt",
+        cwd=repository,
+    )
+    run(
+        "git",
+        *GIT_ENV,
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-q",
+        "-m",
+        "c",
+        cwd=repository,
+    )
+    os.utime(repository / "clean.txt", (1000000000, 1000000000))
+    git_server.answer(str(repository), "git_diff", {})
+    assert not marker.exists()
+
+
+def test_a_merge_whose_tree_equals_a_parent_is_still_shown(repository):
+    run("git", *GIT_ENV, "commit", "-q", "-am", "base", cwd=repository)
+    run("git", "checkout", "-q", "-b", "feature", cwd=repository)
+    (repository / "feature.txt").write_text("f\n")
+    run("git", *GIT_ENV, "add", "feature.txt", cwd=repository)
+    run("git", *GIT_ENV, "commit", "-q", "-m", "feature work", cwd=repository)
+    run("git", "checkout", "-q", "main", cwd=repository)
+    run(
+        "git",
+        *GIT_ENV,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge pull request #1",
+        "feature",
+        cwd=repository,
+    )
+    shown = git_server.answer(str(repository), "git_show", {"revision": "HEAD"})
+    assert "Merge pull request #1" in shown
+
+
+@pytest.mark.parametrize("revision", ["HEAD^{tree}", "HEAD~1^{tree}"])
+def test_revisions_that_are_not_commits_are_refused(repository, revision):
+    with pytest.raises(git_server.Refused):
+        git_server.answer(str(repository), "git_show", {"revision": revision})
+
+
+def test_a_blob_id_is_refused(repository):
+    blob = subprocess.run(
+        ["git", "rev-parse", "HEAD:notes.txt"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    with pytest.raises(git_server.Refused):
+        git_server.answer(str(repository), "git_show", {"revision": blob})
+
+
+def test_vietnamese_paths_are_shown_as_text_and_paths_may_end_in_a_slash(repository):
+    (repository / "tài liệu").mkdir()
+    (repository / "tài liệu" / "báo cáo.md").write_text("x\n")
+    run("git", *GIT_ENV, "add", ".", cwd=repository)
+    run("git", *GIT_ENV, "commit", "-q", "-m", "vi", cwd=repository)
+    (repository / "tài liệu" / "báo cáo.md").write_text("y\n")
+    repo = str(repository)
+    assert "tài liệu/báo cáo.md" in git_server.answer(repo, "git_status", {})
+    for path in ("tài liệu/", "./tài liệu", "./tài liệu/"):
+        assert "vi" in git_server.answer(repo, "git_log", {"path": path})
+
+
+def test_a_repository_without_commits_has_an_empty_log(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    run("git", "init", "-q", "-b", "main", cwd=empty)
+    assert git_server.answer(str(empty), "git_log", {}) == "no_commits"
+
+
+def test_lfs_tracked_files_never_show_phantom_changes(repository):
+    (repository / ".gitattributes").write_text(
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n"
+    )
+    (repository / "a.bin").write_text("pointer\n")
+    run("git", *GIT_ENV, "add", ".", cwd=repository)
+    run("git", *GIT_ENV, "commit", "-q", "-m", "lfs", cwd=repository)
+    (repository / "a.bin").write_text("smudged content\n")
+    assert "a.bin" not in git_server.answer(str(repository), "git_status", {})
+
+
+def test_huge_git_output_is_cut_without_exhausting_memory(repository):
+    (repository / "big.txt").write_text("line of text\n" * 400000)
+    environment = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    run("git", *environment, "add", "big.txt", cwd=repository)
+    run("git", *environment, "commit", "-q", "-m", "big", cwd=repository)
+    shown = git_server.answer(
+        str(repository), "git_show", {"revision": "HEAD", "patch": True}
+    )
+    assert shown.endswith("...[truncated]")
+    assert len(shown.encode()) <= git_server.MAX_TEXT * 2 + 64
+
+
+def test_responses_always_fit_one_transport_frame():
+    texts = (
+        "x" * 200000,
+        "ư" * 90000,
+        '"\\\n' * 50000,
+        "\x01" * 20000,
+        "ok\n" + "\x1f\x7f" * 9000,
+        "a\udcffb" * 5000,
+    )
+    for server, text in [
+        (server, text) for server in (git_server, fs_server) for text in texts
+    ]:
+        line = server.frame("id", {"content": server.text_parts(text)})
+        assert len(line.encode("utf-8")) < server.MAX_FRAME
+        parts = json.loads(line)["result"]["content"]
+        assert 1 <= len(parts) <= 16
+        assert all(len(part["text"].encode()) <= 8192 for part in parts)
+        assert not any(git_server.CONTROL.search(part["text"]) for part in parts)
+        # Sized by escaped length, so heavy escaping is cut, not refused as too large.
+        assert parts[0]["text"] != "response_too_large"
+
+
+# --- filesystem server, in process -----------------------------------------------------------
+
+
+def test_filesystem_lists_reads_and_finds_without_hidden_files(folder):
+    root = os.path.realpath(folder)
+    listing = fs_server.answer(root, "list_dir", {})
+    assert "report.md\t" in listing and "sub/" in listing
+    assert (
+        ".env" not in listing and "server.key" not in listing and ".git" not in listing
+    )
+    read = fs_server.answer(root, "read_text", {"path": "report.md", "max_lines": 1})
+    assert read == "1: Doanh thu quý 4: 120 triệu\n[lines 1-1 of 2]"
+    found = fs_server.answer(root, "find_text", {"term": "doanh thu"})
+    assert found == "sub/plan.txt:1: kế hoạch doanh thu năm sau"
+    assert "TOPSECRET" not in fs_server.answer(root, "find_text", {"term": "TOPSECRET"})
+
+
+@pytest.mark.parametrize(
+    "name, arguments, code",
+    [
+        ("read_text", {"path": ".env"}, "path_refused"),
+        ("read_text", {"path": "server.key"}, "path_refused"),
+        ("read_text", {"path": ".git/config"}, "path_refused"),
+        ("read_text", {"path": "../outside.txt"}, "path_refused"),
+        ("read_text", {"path": "escape.txt"}, "path_refused"),
+        ("read_text", {"path": "/etc/passwd"}, "path_refused"),
+        ("read_text", {"path": "image.bin"}, "not_text"),
+        ("list_dir", {"path": ".."}, "path_refused"),
+        ("list_dir", {"path": "report.md"}, "not_a_folder"),
+        ("read_text", {"path": "report.md", "max_lines": 401}, "invalid_arguments"),
+        ("find_text", {"term": ""}, "invalid_arguments"),
+        ("write_text", {}, "unknown_tool"),
+    ],
+)
+def test_filesystem_refuses_escapes_secrets_and_bad_arguments(
+    folder, name, arguments, code
+):
+    with pytest.raises(fs_server.Refused) as refused:
+        fs_server.answer(os.path.realpath(folder), name, arguments)
+    assert str(refused.value) == code
+
+
+def test_hidden_names_are_refused_in_any_letter_case(folder):
+    root = os.path.realpath(folder)
+    (folder / ".ENV").write_text("TOPSECRET\n")
+    (folder / "ID_ECDSA").write_text("TOPSECRET\n")
+    (folder / ".ssh").mkdir()
+    (folder / ".ssh" / "config").write_text("TOPSECRET\n")
+    for path in (".ENV", "ID_ECDSA", ".ssh/config", "Server.KEY"):
+        with pytest.raises(fs_server.Refused):
+            fs_server.answer(root, "read_text", {"path": path})
+    listing = fs_server.answer(root, "list_dir", {})
+    assert ".ENV" not in listing and "ID_ECDSA" not in listing and ".ssh" not in listing
+    assert "TOPSECRET" not in fs_server.answer(root, "find_text", {"term": "TOPSECRET"})
+
+
+def test_non_utf8_names_are_listed_and_framed_without_crashing(folder):
+    root = os.path.realpath(folder)
+    (Path(os.fsdecode(bytes(folder) + b"/r\xffport.txt"))).write_text("needle\n")
+    for name, arguments in (("list_dir", {}), ("find_text", {"term": "needle"})):
+        text = fs_server.answer(root, name, arguments)
+        line = fs_server.frame(1, {"content": fs_server.text_parts(text)})
+        assert "r\ufffdport.txt" in json.loads(line)["result"]["content"][0]["text"]
+
+
+def test_find_text_says_when_it_stopped_at_the_scan_limit(folder, monkeypatch):
+    monkeypatch.setattr(fs_server, "MAX_SCANNED", 1)
+    found = fs_server.answer(os.path.realpath(folder), "find_text", {"term": "doanh"})
+    assert "...[scan limit 1 files] stopped in" in found
+
+
+@pytest.mark.parametrize("server", [git_server, fs_server])
+def test_an_unexpected_error_answers_one_error_frame(server, monkeypatch, capsys):
+    def explode(*_):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(server, "answer", explode)
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    request = {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {"_meta": meta, "name": "x"},
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(request) + "\n"))
+    server.serve("/nonexistent")
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["id"] == 7 and reply["result"]["isError"] is True
+    assert reply["result"]["content"] == [{"type": "text", "text": "server_error"}]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".awſ",
+        ".ſſh",
+        ".git-credentialſ",
+        "ＩＤ_ＲＳＡ",
+        "prod.env",
+        ".envrc",
+        "key.ppk",
+        "store.jks",
+        "credentials.json",
+        ".bash_history",
+    ],
+)
+def test_names_a_folding_filesystem_or_common_tools_treat_as_secret_are_hidden(name):
+    assert fs_server.hidden(name)
+
+
+def test_line_numbers_count_newlines_only(folder):
+    (folder / "ff.txt").write_bytes("a\x0cb\x1cc\u2028d\r\ne\n".encode())
+    read = fs_server.answer(os.path.realpath(folder), "read_text", {"path": "ff.txt"})
+    assert read.endswith("[lines 1-2 of 2]") and read.startswith("1: a")
+    assert "\n2: e\n" in read
+
+
+def test_find_text_stops_at_the_cpu_ceiling(folder, monkeypatch):
+    monkeypatch.setattr(fs_server, "CPU_CEILING", -1.0)
+    root = os.path.realpath(folder)
+    found = fs_server.answer(root, "find_text", {"term": "doanh"})
+    assert found.startswith("...[search time limit] stopped in .")
+
+
+@pytest.mark.parametrize("server", [git_server, fs_server])
+def test_both_servers_retire_before_the_sandbox_cpu_limit(server, monkeypatch, capsys):
+    monkeypatch.setattr(server, "CPU_CEILING", -1.0)
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    line = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}}
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(line + "\n" + line + "\n"))
+    server.serve("/nonexistent")
+    assert len(capsys.readouterr().out.splitlines()) == 1
+
+
+def test_only_names_the_folder_itself_lists_are_accepted(folder):
+    root = os.path.realpath(folder)
+    assert fs_server.on_disk(root, "report.md")
+    assert not fs_server.on_disk(root, "REPORT.md")
+    # A folding filesystem would open these; here they simply are not listed.
+    for alias in ("ENV~1", "report.md.", "sub./plan.txt"):
+        with pytest.raises(fs_server.Refused) as refused:
+            fs_server.answer(root, "read_text", {"path": alias})
+        assert str(refused.value) == "path_refused"
+
+
+def test_huge_folders_of_hidden_names_stop_at_the_entry_limit(folder, monkeypatch):
+    monkeypatch.setattr(fs_server, "MAX_VISITED", 40)
+    crowd = folder / "crowd"
+    crowd.mkdir()
+    for index in range(100):
+        (crowd / f"x{index:03d}.pem").write_text("doanh\n")
+    root = os.path.realpath(folder)
+    found = fs_server.answer(root, "find_text", {"term": "doanh", "path": "crowd"})
+    assert found.startswith("...[entry limit] stopped in crowd")
+    listed = fs_server.answer(root, "list_dir", {"path": "crowd"})
+    assert listed == "...[entry limit] (listing incomplete)"
+
+
+def test_the_time_budget_is_checked_while_skipping_hidden_names(folder, monkeypatch):
+    monkeypatch.setattr(fs_server, "SEARCH_SECONDS", -1.0)
+    crowd = folder / "crowd"
+    crowd.mkdir()
+    for index in range(10):
+        (crowd / f"x{index}.key").write_text("doanh\n")
+    root = os.path.realpath(folder)
+    found = fs_server.answer(root, "find_text", {"term": "doanh", "path": "crowd"})
+    assert found.startswith("...[search time limit] stopped in crowd")
+
+
+def test_list_dir_pages_through_every_name_in_order(folder):
+    big = folder / "big"
+    big.mkdir()
+    for index in range(300):
+        (big / f"f{index:03d}.txt").write_text("x")
+    root, seen, offset = os.path.realpath(folder), [], 0
+    while True:
+        page = fs_server.answer(root, "list_dir", {"path": "big", "offset": offset})
+        rows = page.splitlines()
+        names = [row.split("\t")[0] for row in rows if not row.startswith("...[")]
+        seen += names
+        if not rows[-1].startswith("...[300 entries"):
+            break
+        offset = int(rows[-1].rsplit("next offset=", 1)[1].rstrip("]"))
+    assert seen == [f"f{index:03d}.txt" for index in range(300)]
+
+
+def test_large_text_files_are_read_and_searched_in_their_first_mebibyte(folder):
+    (folder / "big.log").write_text("needle at the top\n" + "line\n" * 300000)
+    root = os.path.realpath(folder)
+    read = fs_server.answer(root, "read_text", {"path": "big.log", "max_lines": 1})
+    assert read.startswith("1: needle at the top\n[lines 1-1 of >")
+    assert "only the first 1 MiB is read" in read
+    assert "big.log:1: needle at the top" in fs_server.answer(
+        root, "find_text", {"term": "needle"}
+    )
+
+
+def test_files_deep_in_a_big_folder_are_readable(folder, monkeypatch):
+    monkeypatch.setattr(fs_server, "MAX_VISITED", 10)
+    big = folder / "big"
+    big.mkdir()
+    for index in range(50):
+        (big / f"f{index:02d}.txt").write_text(f"row {index}\n")
+    root = os.path.realpath(folder)
+    for index in range(50):
+        text = fs_server.answer(root, "read_text", {"path": f"big/f{index:02d}.txt"})
+        assert text.startswith(f"1: row {index}")
+    monkeypatch.setattr(fs_server, "MAX_NAME_SCAN", 5)
+    with pytest.raises(fs_server.Refused) as refused:
+        for index in range(50):
+            fs_server.answer(root, "read_text", {"path": f"big/f{index:02d}.txt"})
+    assert str(refused.value) == "folder_too_large"
+
+
+def test_names_that_could_forge_rows_are_never_shown_or_read(folder):
+    (folder / "a.txt\t1\nFAKE.md\t999").write_text("needle\n")
+    (folder / "b.txt:1: needle FAKE\nother").write_text("needle\n")
+    root = os.path.realpath(folder)
+    listing = fs_server.answer(root, "list_dir", {})
+    found = fs_server.answer(root, "find_text", {"term": "needle"})
+    assert "FAKE" not in listing and "FAKE" not in found
+    with pytest.raises(fs_server.Refused):
+        fs_server.answer(root, "read_text", {"path": "a.txt\t1\nFAKE.md\t999"})
+
+
+def test_symlinks_inside_the_root_are_listed_but_not_ones_to_hidden_files(folder):
+    (folder / "readme.md").symlink_to(folder / "report.md")
+    (folder / "manual").symlink_to(folder / "sub")
+    (folder / "innocent.txt").symlink_to(folder / ".env")
+    listing = fs_server.answer(os.path.realpath(folder), "list_dir", {})
+    assert "readme.md@" in listing and "manual/@" in listing
+    assert "innocent" not in listing and "escape" not in listing
+
+
+def test_find_text_goes_breadth_first_and_skips_tool_caches(folder, monkeypatch):
+    (folder / ".ruff_cache").mkdir()
+    (folder / ".ruff_cache" / "c.txt").write_text("doanh cache\n")
+    # Last in name order: a depth-first walk would reach it before sub/.
+    deep = folder / "z" / "y" / "x"
+    deep.mkdir(parents=True)
+    (deep / "deep.txt").write_text("doanh deep\n")
+    found = fs_server.answer(os.path.realpath(folder), "find_text", {"term": "doanh"})
+    assert "cache" not in found
+    lines = found.splitlines()
+    assert lines.index("sub/plan.txt:1: kế hoạch doanh thu năm sau") < lines.index(
+        "z/y/x/deep.txt:1: doanh deep"
+    )
+
+
+def test_the_time_budget_is_checked_on_every_visit():
+    budget = fs_server.Budget(-1.0)
+    budget.visited = 100
+    assert budget.spent() == "...[search time limit]"
+
+
+def test_find_text_stops_at_its_time_budget(folder, monkeypatch):
+    monkeypatch.setattr(fs_server, "SEARCH_SECONDS", -1.0)
+    found = fs_server.answer(os.path.realpath(folder), "find_text", {"term": "doanh"})
+    assert found.startswith("...[search time limit] stopped in .")
+
+
+# --- config script and the real sandbox ------------------------------------------------------
+
+
+def test_the_config_script_pins_hashes_and_schemas_verbatim(
+    repository, folder, tmp_path
+):
+    out = mcp_config.write_private(
+        tmp_path / "cfg" / "mcp.json",
+        mcp_config.build_document(str(repository), str(folder)),
+    )
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    document = json.loads(out.read_text())
+    published = {
+        "git": {tool["name"]: tool["inputSchema"] for tool in git_server.TOOLS},
+        "filesystem": {tool["name"]: tool["inputSchema"] for tool in fs_server.TOOLS},
+    }
+    for row in document["servers"]:
+        for binding in row["bindings"]:
+            assert binding["effect"] == "R"
+            assert (
+                binding["schema"] == published[row["identifier"]][binding["operation"]]
+            )
+    specs = load_server_specs({"ASSISTANT_MCP_CONFIG_FILE": str(out)})
+    assert [spec.identifier for spec in specs] == ["git", "filesystem"]
+    with pytest.raises(SystemExit):
+        mcp_config.build_document(str(folder / "sub"), None)
+
+
+@pytest.mark.asyncio
+async def test_both_servers_answer_through_the_sandboxed_registry(
+    repository, folder, tmp_path
+):
+    out = mcp_config.write_private(
+        tmp_path / "mcp.json", mcp_config.build_document(str(repository), str(folder))
+    )
+    owner = uuid4()
+    registry = build_registry(
+        owner, load_server_specs({"ASSISTANT_MCP_CONFIG_FILE": str(out)})
+    )
+    try:
+        names = registry.signaled("xem lịch sử git của repo", 3)
+        assert names == ("mcp.git.status", "mcp.git.log", "mcp.git.show")
+        await registry.begin_turn(owner, names)
+        log = await registry.execute(owner, "mcp.git.log", {"limit": 1})
+        assert log.text.endswith("Test: extend notes\n")
+        status = await registry.execute(owner, "mcp.git.status", {})
+        assert " M notes.txt" in status.text
+        names = registry.signaled("tìm trong thư mục báo cáo", 3)
+        # find_text's own keyword ranks it first.
+        assert names == (
+            "mcp.filesystem.find_text",
+            "mcp.filesystem.list_dir",
+            "mcp.filesystem.read_text",
+        )
+        await registry.begin_turn(owner, names)
+        found = await registry.execute(
+            owner, "mcp.filesystem.find_text", {"term": "doanh thu"}
+        )
+        assert "sub/plan.txt:1:" in found.text
+        for path in (".env", "../outside.txt", "escape.txt"):
+            with pytest.raises(McpError) as refused:
+                await registry.execute(
+                    owner, "mcp.filesystem.read_text", {"path": path}
+                )
+            assert refused.value.code == "peer_error"
+    finally:
+        await registry.close()

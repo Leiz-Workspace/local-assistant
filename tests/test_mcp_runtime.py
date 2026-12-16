@@ -803,6 +803,43 @@ async def test_a_closed_adapter_is_rebuilt_on_the_next_signaled_turn(tmp_path):
         await registry.close()
 
 
+@pytest.mark.asyncio
+async def test_a_crashed_server_transport_is_rebuilt_on_the_next_signaled_turn(
+    tmp_path,
+):
+    """A server that died or sent a bad frame closes only its transport, not the adapter."""
+    document = {"version": 1, "servers": [librarian_row(tmp_path, "data-root")]}
+    owner = uuid4()
+    registry = registry_over(tmp_path, document, owner)
+    try:
+        names = ("mcp.data-root.csv_rows",)
+        await registry.begin_turn(owner, names)
+        first = registry.adapter
+        await first.servers["data-root"].transport.close()
+        assert not first.closed
+        await registry.begin_turn(owner, names)
+        assert registry.adapter is not first
+        result = await registry.execute(owner, names[0], {"file": "t.csv"})
+        assert "1" in result.text
+    finally:
+        await registry.close()
+
+
+@pytest.mark.asyncio
+async def test_a_registry_closed_by_the_host_never_respawns_servers(tmp_path):
+    document = {"version": 1, "servers": [librarian_row(tmp_path, "data-root")]}
+    owner = uuid4()
+    registry = registry_over(tmp_path, document, owner)
+    names = ("mcp.data-root.csv_rows",)
+    await registry.begin_turn(owner, names)
+    first = registry.adapter
+    await registry.close()
+    with pytest.raises(McpError) as refused:
+        await registry.begin_turn(owner, names)
+    assert refused.value.code == "closed"
+    assert registry.adapter is first and registry.catalog() == ()
+
+
 def test_one_letter_identifiers_and_operations_are_not_signals(tmp_path):
     row = config_row(
         identifier="a",

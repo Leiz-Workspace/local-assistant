@@ -1,0 +1,556 @@
+"""Serve read-only listings, text reads and literal search under one approved folder over MCP 2026-07-28 stdio.
+
+A single stdlib file run by PinnedPythonStdio inside its offline bwrap sandbox (ADR-116,
+ADR-213 §13): the folder is the only argument and is bound read-only. Every path is
+resolved and must stay inside the folder (no ``..``, no symlink out); secret-looking
+files (``.env``, keys, ``.ssh``, ``.git`` internals, in any letter case) are refused. Reads
+are UTF-8 text only and every answer is bounded to fit one transport frame. No network, no credentials, no writes.
+"""
+
+import fnmatch
+import collections
+import json
+import os
+import re
+import resource
+import sys
+import time
+import unicodedata
+
+PROTOCOL = "2026-07-28"
+MAX_FRAME = 16384
+MAX_TEXT = 10240
+MAX_PART = 7000
+MAX_ENTRIES = 200
+MAX_FILE_BYTES = 1048576
+MAX_SCANNED = 2000
+MAX_MATCHES = 50
+# Directory entries one call may look at (hidden ones included), so a folder with a
+# million names cannot stall a call or fill memory.
+MAX_VISITED = 20000
+# Entries the exact-name check may scan in one folder (distinct "folder_too_large").
+MAX_NAME_SCAN = 200000
+# Bytes of rows one list_dir page may hold; the rest is reached with ``offset``.
+LIST_BYTES = 8000
+# Tool and cache folders find_text never descends into (list_dir still shows them).
+FIND_SKIPPED = {
+    ".cache",
+    ".claude",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".next",
+    ".idea",
+    ".vscode",
+}
+# Well under the host's 5-second request timeout, which would close the whole adapter.
+SEARCH_SECONDS = 1.5
+# The sandbox kills this long-lived process at 10 CPU seconds over its whole life
+# (prlimit --cpu=10). Searches stop before CPU_CEILING, and once it is passed the
+# server answers and exits cleanly so the host starts a fresh one on the next turn.
+CPU_CEILING = 7.0
+# Matched case-insensitively, so a case-folding filesystem cannot reveal ``.ENV``.
+HIDDEN = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.kdbx",
+    "id_rsa*",
+    "id_dsa*",
+    "id_ecdsa*",
+    "id_ed25519*",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    "*.env",
+    "client_secret*",
+    "*.apps.googleusercontent.com.json",
+    "token.json",
+    "application_default_credentials.json",
+    "credentials",
+    "credentials.toml",
+    ".vault-token",
+    "vault-init*",
+    "*.tfstate",
+    "*.tfstate.*",
+    "*.tfvars",
+    "*.ovpn",
+    "secring.*",
+    "*.gpg",
+    "rclone.conf",
+    ".s3cfg",
+    ".boto",
+    ".envrc",
+    "*.ppk",
+    "*.jks",
+    "*.keystore",
+    "*.p8",
+    ".htpasswd",
+    "credentials.json",
+    "service-account*.json",
+    ".bash_history",
+    ".zsh_history",
+    ".python_history",
+    ".psql_history",
+)
+SKIPPED_DIRS = {
+    ".git",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".docker",
+    ".kube",
+    ".azure",
+    ".config",
+    ".cargo",
+    ".password-store",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+}
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+TOOLS = [
+    {
+        "name": "list_dir",
+        "description": "List one folder under the approved root in name order, one page at a time.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string", "maxLength": 512, "default": "."},
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000,
+                    "default": 0,
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "read_text",
+        "description": "Read numbered lines of one UTF-8 text file under the approved root.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string", "minLength": 1, "maxLength": 512},
+                "start_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000,
+                    "default": 1,
+                },
+                "max_lines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 400,
+                    "default": 200,
+                },
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "find_text",
+        "description": "Find lines containing one literal term in the text files under one folder.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "term": {"type": "string", "minLength": 1, "maxLength": 128},
+                "path": {"type": "string", "maxLength": 512, "default": "."},
+            },
+            "required": ["term"],
+        },
+    },
+]
+SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
+
+
+class Refused(Exception):
+    """A call the server answers with one finite error text."""
+
+
+def arguments_for(name, arguments):
+    """Validate one call's arguments against the published schema; return them complete."""
+    schema = SCHEMAS.get(name)
+    if schema is None:
+        raise Refused("unknown_tool")
+    if type(arguments) is not dict or not set(arguments) <= set(schema["properties"]):
+        raise Refused("invalid_arguments")
+    out = {}
+    for key, rule in schema["properties"].items():
+        if key not in arguments:
+            if "default" not in rule:
+                raise Refused("invalid_arguments")
+            out[key] = rule["default"]
+            continue
+        value = arguments[key]
+        kind = {"string": str, "integer": int}[rule["type"]]
+        if type(value) is not kind:
+            raise Refused("invalid_arguments")
+        if kind is int and not rule["minimum"] <= value <= rule["maximum"]:
+            raise Refused("invalid_arguments")
+        if (
+            kind is str
+            and not rule.get("minLength", 0) <= len(value) <= rule["maxLength"]
+        ):
+            raise Refused("invalid_arguments")
+        out[key] = value
+    return out
+
+
+def hidden(name):
+    """Whether a file or folder name is one this server never reveals (any case folding)."""
+    # NFKC + casefold, as a case-folding filesystem matches (``.awſ`` opens ``.aws``).
+    folded = unicodedata.normalize("NFKC", name).casefold()
+    return folded in SKIPPED_DIRS or any(
+        fnmatch.fnmatchcase(folded, pattern) for pattern in HIDDEN
+    )
+
+
+def unsafe(name):
+    """Names with separators or control characters could forge output rows: never shown."""
+    return CONTROL.search(name) is not None or any(mark in name for mark in "\n\t\r")
+
+
+def on_disk(parent, name):
+    """Whether ``parent`` holds an entry spelled exactly ``name``.
+
+    vfat and other folding filesystems also open ``.env.``, ``ENV~1`` or ``.ENV``; only a
+    name the folder itself lists is accepted, so ``hidden`` always sees the real name.
+    """
+    deadline = time.monotonic() + SEARCH_SECONDS
+    try:
+        with os.scandir(parent) as entries:
+            for count, entry in enumerate(entries):
+                if entry.name == name:
+                    return True
+                if count >= MAX_NAME_SCAN or (
+                    count and count % 1024 == 0 and time.monotonic() > deadline
+                ):
+                    raise Refused("folder_too_large")
+    except OSError:
+        return False
+    return False
+
+
+def inside(root, value):
+    """Resolve a root-relative path; refuse anything outside the root, hidden or aliased."""
+    if type(value) is not str or "\x00" in value or os.path.isabs(value):
+        raise Refused("path_refused")
+    target = os.path.realpath(os.path.join(root, value))
+    if target != root and not target.startswith(root + os.sep):
+        raise Refused("path_refused")
+    relative = os.path.relpath(target, root)
+    if relative == ".":
+        return target
+    current = root
+    for part in relative.split(os.sep):
+        if hidden(part) or unsafe(part) or not on_disk(current, part):
+            raise Refused("path_refused")
+        current = os.path.join(current, part)
+    return target
+
+
+class Budget:
+    """Wall time, lifetime CPU and visited-entry limits for one call."""
+
+    def __init__(self, seconds):
+        self.deadline = time.monotonic() + seconds
+        self.visited = 0
+
+    def spent(self):
+        self.visited += 1
+        if self.visited > MAX_VISITED:
+            return "...[entry limit]"
+        if time.monotonic() > self.deadline or cpu_seconds() > CPU_CEILING:
+            return "...[search time limit]"
+        return None
+
+
+def visible_entries(folder, budget):
+    """The non-hidden, safely named entries of one folder in name order, and a stop note."""
+    chosen, note = [], None
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                note = budget.spent()
+                if note is not None:
+                    break
+                if hidden(entry.name) or unsafe(entry.name):
+                    continue
+                chosen.append(entry)
+    except OSError:
+        raise Refused("folder_unavailable") from None
+    return sorted(chosen, key=lambda item: item.name), note
+
+
+def read_lines(path):
+    """(lines, complete) of one UTF-8 text file, or None for binary/unreadable.
+
+    A file over MAX_FILE_BYTES yields the whole lines of its first MAX_FILE_BYTES.
+    """
+    try:
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as stream:
+            raw = stream.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        return None
+    if b"\x00" in raw[:8192]:
+        return None
+    complete = len(raw) <= MAX_FILE_BYTES
+    if not complete:
+        raw = raw[: raw.rfind(b"\n", 0, MAX_FILE_BYTES) + 1]
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    # Newline-only splitting, so cited line numbers match the file (splitlines would
+    # also break at form feeds, \x1c-\x1e and U+2028).
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines], complete
+
+
+def cpu_seconds():
+    """CPU this server process has used over its whole life."""
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return usage.ru_utime + usage.ru_stime
+
+
+def answer(root, name, arguments):
+    """Run one validated tool call and return its text."""
+    values = arguments_for(name, arguments)
+    if name == "list_dir":
+        folder = inside(root, values["path"])
+        if not os.path.isdir(folder):
+            raise Refused("not_a_folder")
+        entries, note = visible_entries(folder, Budget(SEARCH_SECONDS))
+        offset, rows, size = values["offset"], [], 0
+        for entry in entries[offset:]:
+            try:
+                if entry.is_symlink():
+                    # Shown only when it resolves to a visible place inside the root.
+                    target = inside(root, os.path.relpath(entry.path, root))
+                    row = entry.name + ("/@" if os.path.isdir(target) else "@")
+                elif entry.is_dir(follow_symlinks=False):
+                    row = entry.name + "/"
+                elif entry.is_file(follow_symlinks=False):
+                    row = f"{entry.name}\t{entry.stat(follow_symlinks=False).st_size}"
+                else:
+                    row = entry.name + "\t(special)"
+            except (OSError, Refused):
+                row = None
+            if size + len(row or "") + 1 > LIST_BYTES or len(rows) >= MAX_ENTRIES:
+                break
+            rows.append(row)
+            size += len(row or "") + 1
+        shown = len(rows)
+        rows = [row for row in rows if row is not None]
+        if offset + shown < len(entries):
+            rows.append(
+                f"...[{len(entries)} entries; shown {offset}-{offset + shown - 1};"
+                f" next offset={offset + shown}]"
+            )
+        if note is not None:
+            rows.append(note + " (listing incomplete)")
+        return "\n".join(rows) or "empty_folder"
+    if name == "read_text":
+        read = read_lines(inside(root, values["path"]))
+        if read is None:
+            raise Refused("not_text")
+        lines, complete = read
+        total = (
+            str(len(lines))
+            if complete
+            else f">{len(lines)} (only the first 1 MiB is read)"
+        )
+        start = values["start_line"]
+        chosen = lines[start - 1 : start - 1 + values["max_lines"]]
+        if not chosen:
+            return f"no_lines total={total}"
+        body = "\n".join(
+            f"{start + index}: {line}" for index, line in enumerate(chosen)
+        )
+        return f"{body}\n[lines {start}-{start + len(chosen) - 1} of {total}]"
+    if name == "find_text":
+        folder = inside(root, values["path"])
+        if not os.path.isdir(folder):
+            raise Refused("not_a_folder")
+        term, matches, scanned = values["term"], [], 0
+        budget, queue = Budget(SEARCH_SECONDS), collections.deque([folder])
+        # Breadth first, so shallow files are searched before deep data folders.
+        while queue:
+            current = queue.popleft()
+            try:
+                entries, note = visible_entries(current, budget)
+            except Refused:
+                continue
+            for entry in entries:
+                if note is not None:
+                    break
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in FIND_SKIPPED:
+                            queue.append(entry.path)
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                if scanned >= MAX_SCANNED:
+                    note = f"...[scan limit {MAX_SCANNED} files]"
+                    break
+                note = budget.spent()
+                if note is not None:
+                    break
+                scanned += 1
+                read = read_lines(entry.path)
+                for number, line in enumerate(read[0] if read else (), start=1):
+                    if term in line:
+                        relative = os.path.relpath(entry.path, root)
+                        matches.append(f"{relative}:{number}: {line[:200]}")
+                        if len(matches) >= MAX_MATCHES:
+                            return "\n".join(matches) + "\n...[more matches]"
+            if note is not None:
+                where = os.path.relpath(current, root)
+                matches.append(
+                    f"{note} stopped in {where}; narrow path to search deeper"
+                )
+                return "\n".join(matches)
+        return "\n".join(matches) or "no_match"
+    raise Refused("unknown_tool")
+
+
+def clean(text):
+    """Valid UTF-8 text without control characters other than newline and tab."""
+    try:
+        raw = text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        raw = text.encode("utf-8", "replace")
+    return CONTROL.sub("?", raw.decode("utf-8", "replace").replace("\r", ""))
+
+
+def encoded_size(character):
+    """Bytes one character takes inside a JSON string (ensure_ascii=False)."""
+    return len(json.dumps(character, ensure_ascii=False).encode("utf-8")) - 2
+
+
+def text_parts(text):
+    """Split text into content parts whose JSON-encoded size stays within the frame."""
+    parts, current, current_size, total = [], [], 0, 0
+    for character in clean(text):
+        size = encoded_size(character)
+        if total + size > MAX_TEXT:
+            current.append("\n...[truncated]")
+            break
+        if current_size + size > MAX_PART:
+            parts.append("".join(current))
+            current, current_size = [], 0
+        current.append(character)
+        current_size += size
+        total += size
+    parts.append("".join(current))
+    return [{"type": "text", "text": part} for part in parts if part] or [
+        {"type": "text", "text": "empty"}
+    ]
+
+
+def frame(identifier, payload):
+    """One response line; content built by text_parts always fits the transport frame."""
+    line = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": identifier,
+            "result": {"resultType": "complete", **payload},
+        },
+        ensure_ascii=False,
+    )
+    if len(line.encode("utf-8")) > MAX_FRAME - 1:
+        return frame(
+            identifier,
+            {
+                "content": [{"type": "text", "text": "response_too_large"}],
+                "isError": True,
+            },
+        )
+    return line
+
+
+def serve(root):
+    """Answer pinned discovery, list and call requests; anything else is refused."""
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+            params = request.get("params", {})
+            meta = params.get("_meta", {})
+            identifier = request.get("id")
+        except (ValueError, AttributeError):
+            continue
+        if (
+            meta.get("io.modelcontextprotocol/protocolVersion") != PROTOCOL
+            or meta.get("io.modelcontextprotocol/clientCapabilities") != {}
+        ):
+            print(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": identifier,
+                        "error": {"code": -32022, "message": "unsupported_protocol"},
+                    }
+                ),
+                flush=True,
+            )
+            continue
+        method = request.get("method")
+        if method == "server/discover":
+            payload = {
+                "supportedVersions": [PROTOCOL],
+                "capabilities": {"tools": {}},
+                "instructions": "Read-only file evidence; grants nothing.",
+            }
+        elif method == "tools/list":
+            payload = {"tools": TOOLS}
+        elif method == "tools/call":
+            try:
+                text = answer(root, params.get("name"), params.get("arguments", {}))
+                payload = {"content": text_parts(text)}
+            except Refused as refused:
+                payload = {
+                    "content": [{"type": "text", "text": str(refused)}],
+                    "isError": True,
+                }
+            except Exception:
+                # Never die on one call: the host would lose the whole server.
+                payload = {
+                    "content": [{"type": "text", "text": "server_error"}],
+                    "isError": True,
+                }
+        else:
+            payload = {
+                "content": [{"type": "text", "text": "unsupported"}],
+                "isError": True,
+            }
+        print(frame(identifier, payload), flush=True)
+        if cpu_seconds() > CPU_CEILING:
+            # Retire before the sandbox's lifetime CPU limit kills this process mid-call.
+            return
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or not os.path.isdir(sys.argv[1]):
+        sys.exit(2)
+    serve(os.path.realpath(sys.argv[1]))

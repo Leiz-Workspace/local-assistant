@@ -103,6 +103,7 @@ class ConfiguredMcpRegistry(McpRegistry):
         self.signals = tuple(signals)
         self.rebuild = rebuild
         self.turn_names = frozenset()
+        self.shut_down = False
 
     def signaled(self, text, limit):
         """Return at most ``limit`` binding names the user's own text signals, best first.
@@ -135,7 +136,16 @@ class ConfiguredMcpRegistry(McpRegistry):
     async def begin_turn(self, owner, names=None):
         """Restart the turn budgets and discover only the servers of ``names`` (all if None)."""
         self._ready, self.turn_names = False, frozenset()
-        if self.adapter.closed and self.rebuild is not None:
+        if self.shut_down:
+            # Closed by the host on purpose: never respawn servers nobody will reap.
+            raise McpError("closed")
+        # A timed-out adapter, or one whose server crashed or sent a bad frame (its
+        # transport closes on its own), would refuse every later turn: start fresh.
+        broken = self.adapter.closed or any(
+            getattr(row.transport, "closed", False) is True
+            for row in self.adapter.servers.values()
+        )
+        if broken and self.rebuild is not None:
             closed, self.adapter = self.adapter, self.rebuild()
             await closed.close()
             logger.info("mcp_adapter_rebuilt")
@@ -152,6 +162,10 @@ class ConfiguredMcpRegistry(McpRegistry):
         self.turn_names = frozenset(chosen)
         self._ready = True
         return chosen
+
+    async def close(self):
+        self.shut_down, self._ready, self.turn_names = True, False, frozenset()
+        await super().close()
 
     def catalog(self):
         return tuple(
@@ -499,7 +513,7 @@ def _input_model(name, schema):
         or schema.get("type") != "object"
         or schema.get("additionalProperties", False) is not False
         or type(schema.get("properties")) is not dict
-        or not 1 <= len(schema["properties"]) <= MAX_PROPERTIES
+        or len(schema["properties"]) > MAX_PROPERTIES
         or ("title" in schema and not _text(schema["title"]))
         or ("description" in schema and not _text(schema["description"]))
     ):
