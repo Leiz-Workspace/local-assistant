@@ -2165,3 +2165,49 @@ def test_status_reports_bounded_rag_readiness(product_client):
         assert rag["reasons"] == [f"r{index}" for index in range(16)]
     finally:
         client.app.state.rag_readiness = previous
+
+
+def test_status_names_a_missing_ingestion_config_without_reading_vault(
+    auth_settings, tmp_path, monkeypatch, caplog
+):
+    """A provisioned RAG without its config file shows ingestion_config_missing in /status."""
+    import sys
+
+    from src.infrastructure import rag_deployment
+    from tests import rag_vault_guard as rag_tests
+
+    for name in rag_tests.ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    monkeypatch.setattr(rag_deployment, "model_artifacts_present", lambda s: True)
+    history = tmp_path / "history"
+    history.mkdir(mode=0o700)
+    owner = uuid4()
+    rag_tests.private(
+        rag_deployment.namespace_record_path(history),
+        rag_deployment.namespace_record(rag_deployment.approved_selection(), owner),
+    )
+    rag_tests.plant_vault(monkeypatch, tmp_path / "vault")
+    caplog.set_level(logging.INFO, logger="apps.harness.main")
+    app = compose(
+        FastAPI(),
+        inference=FixtureInference(),
+        asset_root=fixture_assets(tmp_path),
+        history_dir=str(history),
+    )
+    path_before = list(sys.path)
+    with rag_tests.vault_watch() as seen:
+        with TestClient(
+            app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+        ) as client:
+            status = client.get(PREFIX + "/status", headers=bearer(auth_settings))
+    assert status.status_code == 200
+    rag = status.json()["rag"]
+    assert rag["ready"] is False and rag["search"] is False
+    assert rag["reasons"] == ["ingestion_config_missing"]
+    assert (
+        "harness_rag_readiness ready=False reasons=ingestion_config_missing"
+        in caplog.messages
+    )
+    assert seen == [] and sys.path == path_before
+    assert rag_tests.VAULT_HELPER not in sys.modules
