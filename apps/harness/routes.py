@@ -58,7 +58,14 @@ from src.application.services.context_stubs import (
     filter_rows,
 )
 from src.application.services import capabilities, capability_router, tool_registry
+from src.application.services.mcp_adapter import McpError
+from src.application.services.mcp_runtime import (
+    ConfiguredMcpRegistry,
+    begin_signaled_turn,
+    turn_bindings,
+)
 from src.application.services.tool_registry import (
+    MAX_CONNECTOR_TOOLS,
     MEMORY_DEFERRED_TEXT,
     MEMORY_DUPLICATE_TEXT,
     MEMORY_NOT_GROUNDED_TEXT,
@@ -703,12 +710,15 @@ def service_capabilities(app, tools_authorized=False):
     report["mcp"] = dict(enabled=False, chat=False, reason="adr_pending")
     mcp = getattr(app.state, "mcp_registry", None)
     if mcp is not None:
+        # A configured registry offers its tools on every signaled turn (ADR-213 §3),
+        # discovered per turn; an injected one only after its own discovery.
+        chat = tools_authorized and (
+            isinstance(mcp, ConfiguredMcpRegistry) or bool(mcp.catalog())
+        )
         report["mcp"] = dict(
             enabled=True,
-            chat=tools_authorized and bool(mcp.catalog()),
-            reason="explicit_tool"
-            if tools_authorized and bool(mcp.catalog())
-            else "not_wired",
+            chat=chat,
+            reason="explicit_tool" if chat else "not_wired",
             servers=len(tuple(mcp.adapter.servers)),
             tools=len(mcp.bindings),
         )
@@ -2533,12 +2543,23 @@ async def run_agent(
     jobs = (
         getattr(request.app.state, "memory_jobs", None) if request is not None else None
     )
-    mcp = getattr(service, "mcp_registry", None)
-    if mcp is not None:
-        # P7 7.4: this turn owns a fresh 60-second / request budget; discovery is part of it.
-        await mcp.begin_turn(owner)
     messages = [message.model_dump() for message in body.messages]
     latest = latest_user_text(messages)
+    mcp_names = ()
+    mcp = getattr(service, "mcp_registry", None)
+    if mcp is not None:
+        # ADR-213 §3: connector tools only on a turn whose user text names a server or a
+        # keyword; without a signal nothing is spawned and the catalog is unchanged.
+        mcp_names = turn_bindings(mcp, latest, MAX_CONNECTOR_TOOLS)
+    if mcp_names:
+        try:
+            # P7 7.4: this turn owns a fresh 60-second / request budget; discovery is
+            # part of it.
+            await begin_signaled_turn(mcp, owner, mcp_names)
+        except McpError as error:
+            # A failed discovery costs the turn its MCP tools, never the turn itself.
+            LOGGER.warning("agent_mcp_unavailable code=%s", error.code)
+            mcp_names = ()
     workspace_run = workspace_tools_for(request, service, owner, body, latest)
     try:
         return await run_agent_registry(
@@ -2557,6 +2578,7 @@ async def run_agent(
             messages=messages,
             latest=latest,
             workspace_run=workspace_run,
+            mcp_names=mcp_names,
         )
     finally:
         if workspace_run is not None:
@@ -2581,6 +2603,7 @@ async def run_agent_registry(
     messages,
     latest,
     workspace_run,
+    mcp_names=(),
 ):
     """Build the turn's registry and run the loop (the body of ``run_agent``)."""
     inputs = turn_code_inputs(request, owner, body)
@@ -2639,7 +2662,9 @@ async def run_agent_registry(
         retrieval=retrieval,
         store=artifact_store,
         memory=memory_store,
-        mcp=getattr(service, "mcp_registry", None),
+        # Only the signaled, discovered bindings of this turn (ADR-213 §3).
+        mcp=getattr(service, "mcp_registry", None) if mcp_names else None,
+        mcp_names=mcp_names,
         # ADR-210 §6.1: chat skills come from the SKILL.md library, never the legacy
         # installation registry (skill_registry=, installed_skill= are /runs-era inputs).
         skill_view=skill_view,

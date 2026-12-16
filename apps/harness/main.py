@@ -52,6 +52,8 @@ from src.application.services.harness_index import (
     HarnessRetrievalService,
 )
 from src.application.services.approvals import ApprovalStore
+from src.application.services.mcp_adapter import McpError
+from src.application.services.mcp_runtime import build_registry, load_server_specs
 from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
 from src.infrastructure.image_generation import create_image_backend
@@ -231,6 +233,8 @@ def compose(
             artifacts = skills = tools = None
             plan_store = None
             plan_managers = {}
+            # A registry built here from the MCP config file; an injected one stays the caller's.
+            owned_mcp = None
             app.state.plan_managers = {}
             app.state.planning_reason = "not_wired"
             app.state.rag_deployment = None
@@ -253,6 +257,32 @@ def compose(
                 )
                 # Phase 5 is explicitly opt-in and remains disabled when either trusted prerequisite is absent.
                 workspace = getattr(app.state, "workspace_service", None)
+                # Pinned MCP servers (P8 8.2, ADR-213 §7): built once from the private config
+                # file unless the caller injected a registry. An A binding stops the chat
+                # loop for approval (host_effect W) and, with no approval callback here,
+                # never runs until the approval card lands (ADR-213 rollout 8.5).
+                active_mcp = mcp_registry
+                if active_mcp is None:
+                    try:
+                        mcp_specs = load_server_specs()
+                        owners = (
+                            tuple(workspace.catalog.specifications)
+                            if workspace is not None
+                            else ()
+                        )
+                        if mcp_specs and owners:
+                            # The servers bind to the single owner of this local product.
+                            owned_mcp = build_registry(
+                                owners[0].owner_id,
+                                mcp_specs,
+                                approval=None,
+                            )
+                        elif mcp_specs:
+                            LOGGER.error("product_mcp_disabled code=no_workspace_owner")
+                    except McpError as error:
+                        LOGGER.error("product_mcp_disabled code=%s", error.code)
+                        owned_mcp = None
+                    active_mcp = owned_mcp
                 planning_enabled = (
                     os.environ.get("ASSISTANT_PLANNING_ENABLED", "0") == "1"
                 )
@@ -345,7 +375,7 @@ def compose(
                         app.state.index_service.query_encoder().prewarm()
                     )
                 tools = app.state.chat_tools = ChatTools(app)
-                app.state.mcp_registry = mcp_registry
+                app.state.mcp_registry = active_mcp
                 config_root, claude_root = skill_roots or (None, None)
                 workspace_service = getattr(app.state, "workspace_service", None)
                 product = ProductHarness(
@@ -357,7 +387,7 @@ def compose(
                     model_status=deployment["status"],
                     agent_loop=agent_mode(),
                     agent_engine=agent_engine(),
-                    mcp_registry=mcp_registry,
+                    mcp_registry=active_mcp,
                     # SKILL.md skills (ADR-210 §5.8): no state of its own, read per request.
                     skill_library=SkillLibrary(
                         config_root=config_root,
@@ -452,6 +482,9 @@ def compose(
                             plan_store.close()
                         app.state.plan_managers = {}
                         app.state.planning_reason = "not_wired"
+                        if owned_mcp is not None:
+                            await owned_mcp.close()
+                        app.state.mcp_registry = None
                         app.state.chat_tools = None
                         app.state.artifact_store = None
                         app.state.memory_store = None
