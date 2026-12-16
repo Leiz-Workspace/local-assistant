@@ -21,8 +21,12 @@ from src.infrastructure.readonly_workspace import WorkspaceCatalog
 
 
 @pytest.fixture
-def job_store(tmp_path):
-    """Admit explicit disjoint temporary workspace/check/checkpoint roots and existing pinned local tools only."""
+def job_store(tmp_path, check_runtime_seed):
+    """Admit explicit disjoint temporary workspace/check/checkpoint roots and existing pinned local tools only.
+
+    The check root starts with a copy of the run-wide template runtime, which the store verifies through
+    the production reopen path instead of rebuilding it under the production capture budget.
+    """
     paths = [tmp_path / name for name in ("workspace", "checks", "checkpoints")]
     for path in paths:
         path.mkdir(mode=0o700)
@@ -49,6 +53,7 @@ def job_store(tmp_path):
         str(ruff),
         sha,
     )
+    check_runtime_seed(spec, paths[1])
     checkpoint = os.open(paths[2], os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     store = CheckJobStore(str(paths[1]), catalog, spec, checkpoint)
     sources = NativeCheckSources(
