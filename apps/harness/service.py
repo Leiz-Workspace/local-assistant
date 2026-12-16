@@ -152,6 +152,7 @@ class ProductHarness:
         model_status="approved",
         agent_loop="off",
         agent_engine="o2",
+        agent_text_with_calls="answer",
         mcp_registry=None,
         skill_library=None,
         connector_runtime=None,
@@ -161,6 +162,7 @@ class ProductHarness:
         self.profile, self.model_status = profile, model_status
         self.agent_loop = agent_loop
         self.agent_engine = agent_engine
+        self.agent_text_with_calls = agent_text_with_calls
         self.mcp_registry = mcp_registry
         # Native connectors (P8 8.2b, ADR-213 §3): None unless the caller injects one.
         self.connector_runtime = connector_runtime

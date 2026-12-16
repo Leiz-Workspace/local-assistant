@@ -66,6 +66,7 @@ DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_ht
 VOICE_ENV = "ASSISTANT_VOICE_ENABLED"
 AGENT_ENV = "ASSISTANT_AGENT_LOOP"
 ENGINE_ENV = "ASSISTANT_AGENT_ENGINE"
+TEXT_WITH_CALLS_ENV = "ASSISTANT_O3_TEXT_WITH_CALLS"
 API_DOCS_ENV = "ASSISTANT_API_DOCS"
 
 
@@ -81,6 +82,14 @@ def agent_engine():
     value = os.environ.get(ENGINE_ENV, "o2")
     if value not in {"o2", "o3"}:
         raise RuntimeError("agent_engine_flag_invalid")
+    return value
+
+
+def agent_text_with_calls():
+    """Read how O3 treats text beside calls (ADR-212 Amendment 1): answer unless set."""
+    value = os.environ.get(TEXT_WITH_CALLS_ENV, "answer")
+    if value not in {"answer", "continue"}:
+        raise RuntimeError("o3_text_with_calls_flag_invalid")
     return value
 
 
@@ -390,6 +399,7 @@ def compose(
                     model_status=deployment["status"],
                     agent_loop=agent_mode(),
                     agent_engine=agent_engine(),
+                    agent_text_with_calls=agent_text_with_calls(),
                     mcp_registry=active_mcp,
                     connector_runtime=connector_runtime,
                     # SKILL.md skills (ADR-210 §5.8): no state of its own, read per request.

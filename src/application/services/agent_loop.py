@@ -1088,6 +1088,7 @@ class AgentLoop:
         incomplete=(),
         approval=None,
         engine="o2",
+        text_with_calls="answer",
     ):
         """``decision_only`` marks a caller that writes the reply itself afterwards.
 
@@ -1105,11 +1106,18 @@ class AgentLoop:
 
         ``engine="o3"`` runs the native tool-calling loop of ADR-212 §5; ``"o2"`` (the
         default) is the measured ADR-203 loop, byte-identical.
+
+        ``text_with_calls`` decides an O3 reply that carries both text and calls
+        (ADR-212 Amendment 1): ``"answer"`` (default, the measured §5.1 step 6) runs the
+        calls and returns the text as the answer; ``"continue"`` runs the calls, drops the
+        text (written before any result, so it is a preamble) and goes on to the next step.
         """
         if approval is not None and not callable(approval):
             raise ValueError("invalid_approval_callback")
         if engine not in {"o2", "o3"}:
             raise ValueError("invalid_engine")
+        if text_with_calls not in {"answer", "continue"}:
+            raise ValueError("invalid_text_with_calls")
         ceiling = MAX_STEPS_O3 if engine == "o3" else MAX_STEPS
         default_steps = DEFAULT_STEPS_O3 if engine == "o3" else DEFAULT_STEPS
         if max_steps is None:
@@ -1131,6 +1139,7 @@ class AgentLoop:
         self.decision_only, self.incomplete = decision_only is True, incomplete
         self.approval = approval
         self.engine = engine
+        self.text_with_calls = text_with_calls
 
     async def request_approval(self, tool, args):
         """Ask the host callback once for a stopped step; return (code, status, host fields)."""
@@ -1311,6 +1320,45 @@ class AgentLoop:
                     else "incomplete",
                 )
             text, calls, _report = raw
+            had_calls = bool(calls)
+            if text.strip() and calls and self.text_with_calls == "continue":
+                # Text beside calls was written before any of their results: a preamble,
+                # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a
+                # reply without calls ends the run. On the last step the budget exit
+                # answers from the results when one completed. The text still stands as
+                # the answer when no call ran (no new evidence), when the last step has
+                # no completed result to answer from, or past the deadline.
+                ran = await self._run_o3_calls(
+                    calls,
+                    index,
+                    deadline,
+                    observations,
+                    steps,
+                    artifacts,
+                    action_history,
+                    seen,
+                    offered,
+                    previous,
+                    forced,
+                    on_event,
+                    trusted_urls,
+                    options,
+                    conversation,
+                )
+                last = index == self.max_steps - 1
+                late = deadline - asyncio.get_running_loop().time() <= 0
+                answerable = not last or any(
+                    item.get("state") == "completed" for item in action_history
+                )
+                if ran and answerable and not late:
+                    logger.info(
+                        "agent_call_preamble engine=o3 step=%d chars=%d",
+                        index,
+                        len(text),
+                    )
+                    continue
+                # The calls ran once above; the stop below must not run them again.
+                calls = []
             if text.strip():
                 # A stop step: the answer is written; pending calls still run first.
                 if calls:
@@ -1331,7 +1379,11 @@ class AgentLoop:
                         options,
                         conversation,
                     )
-                logger.info("agent_call_answer engine=o3 step=%d", index)
+                logger.info(
+                    "agent_call_answer engine=o3 step=%d with_calls=%d",
+                    index,
+                    1 if had_calls else 0,
+                )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
                 return AgentResult(
