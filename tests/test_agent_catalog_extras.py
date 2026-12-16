@@ -21,6 +21,7 @@ from src.application.services.tool_registry import (
     ARGS_SCHEMAS,
     CREATE_TOOLS,
     EXTRA_ITEMS,
+    MAX_CONNECTOR_TOOLS,
     MAX_ITEMS,
     CreationFlags,
     ToolRegistry,
@@ -209,8 +210,8 @@ def test_extra_places_never_widen_a_smaller_explicit_cap_beyond_themselves():
 
 
 @pytest.mark.asyncio
-async def test_mcp_tools_filling_the_cap_keep_their_places_with_extras():
-    """Eight MCP tools fill the cap; a selected skill is appended, no MCP tool is dropped."""
+async def test_mcp_tools_take_their_own_slots_after_the_reads_and_extras():
+    """Eight MCP tools offered: three join beyond the cap (ADR-213 §3) after the reads and extras."""
     from test_mcp_adapter import EchoArguments, Peer
     from src.application.services.mcp_adapter import schema_digest
 
@@ -258,8 +259,23 @@ async def test_mcp_tools_filling_the_cap_keep_their_places_with_extras():
         )
     finally:
         await mcp.close()
-    assert plain == [f"mcp.fixture.echo{n}" for n in range(8)]
-    assert extra == plain + list(EXTRA_ITEMS)
+    connector = [f"mcp.fixture.echo{n}" for n in range(MAX_CONNECTOR_TOOLS)]
+    reads = names(ToolRegistry(ReadyTools(), owner).catalog())
+    with_extras = names(
+        ToolRegistry(
+            ReadyTools(),
+            owner,
+            memory=SimpleNamespace(),
+            memory_requested=True,
+            skill_registry=SimpleNamespace(),
+            installed_skill=SKILL,
+        ).catalog()
+    )
+    # No measured read is displaced and the per-turn extras keep their places: the
+    # connector slots come after both, and the five other MCP tools stay out.
+    assert plain == reads + connector
+    assert with_extras == reads + list(EXTRA_ITEMS)
+    assert extra == with_extras + connector
 
 
 # --- memory.remember keeps its catalog entry and saves with host effect M (ADR-207) --------
