@@ -2,10 +2,12 @@
 
 import asyncio
 import hashlib
+import pathlib
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from pydantic import BaseModel, ConfigDict
 from test_mcp_adapter import EchoArguments
 
 from src.application.services.mcp_adapter import (
@@ -16,6 +18,33 @@ from src.application.services.mcp_adapter import (
     schema_digest,
 )
 from src.infrastructure.mcp_stdio import PinnedPythonStdio
+
+
+class CsvArguments(BaseModel):
+    """Validate the pinned csv_rows call arguments."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    file: str
+    limit: int = 10
+
+
+class JsonArguments(BaseModel):
+    """Validate the pinned json_lookup call arguments."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    file: str
+    key: str | None = None
+
+
+class SearchArguments(BaseModel):
+    """Validate the pinned text_search call arguments."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    file: str
+    term: str
 
 
 @pytest.mark.asyncio
@@ -156,3 +185,49 @@ async def test_actual_blocked_child_is_joined_after_repeated_cancellation(tmp_pa
         await operation
     assert transport.reaped and transport.process.returncode is not None
     assert not snapshot.exists() and transport.stderr_task.done()
+
+
+@pytest.mark.asyncio
+async def test_real_data_librarian_reads_csv_json_and_text_from_one_approved_root(tmp_path, caplog):
+    """Exercise the pinned protocol against a useful local evidence server (P7 7.4 / P8 MCP)."""
+    caplog.set_level("INFO")
+    root = tmp_path / "data"
+    root.mkdir()
+    (root / "q4.csv").write_text("month,revenue,note\n10,1200,ok\n11,1350,growth\n12,980,slowdown\n", encoding="utf-8")
+    (root / "office.json").write_text('{"invoices": 12, "status": "reviewed", "owner": "finance"}', encoding="utf-8")
+    (root / "notes.txt").write_text("quarterly close at 1200\nQ4 slowdown watch\n", encoding="utf-8")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOPSECRET", encoding="utf-8")
+    source = pathlib.Path("tests/fixtures/mcp/data_librarian_server.py").read_bytes()
+    script = tmp_path / "data_librarian_server.py"
+    script.write_bytes(source)
+    transport = PinnedPythonStdio(
+        script, hashlib.sha256(source).hexdigest(), pinned_args=(str(root),)
+    )
+    tool_specs = (
+        McpTool("csv_rows", CsvArguments, schema_digest(CsvArguments), True),
+        McpTool("json_lookup", JsonArguments, schema_digest(JsonArguments), True),
+        McpTool("text_search", SearchArguments, schema_digest(SearchArguments), True),
+    )
+    owner = uuid4()
+    server = McpServer("data-root", owner, transport, tool_specs)
+    adapter = McpAdapter(owner, (server,), profile="core")
+    try:
+        await adapter.discover(owner, "data-root")
+        rows = await adapter.call(owner, "data-root", "csv_rows", {"file": "q4.csv", "limit": 3})
+        assert "1200" in "\n".join(rows.content) and rows.content_trust == "untrusted"
+        document = await adapter.call(owner, "data-root", "json_lookup", {"file": "office.json", "key": "status"})
+        assert "reviewed" in "\n".join(document.content)
+        found = await adapter.call(owner, "data-root", "text_search", {"file": "notes.txt", "term": "slowdown"})
+        assert "slowdown" in "\n".join(found.content)
+        # Path traversal and secret reads fail closed: the local model refuses the
+        # arguments and the server never reads outside the pinned root (either refusal is fine).
+        with pytest.raises(McpError, match="not_allowed|peer_error"):
+            await adapter.call(owner, "data-root", "csv_rows", {"file": "../../secret.txt"})
+        with pytest.raises(McpError, match="not_allowed|peer_error"):
+            await adapter.call(owner, "data-root", "text_search", {"file": "../secret.txt", "term": "TOPSECRET"})
+        # The secret never reached the log or any result.
+        assert "TOPSECRET" not in caplog.text
+    finally:
+        await adapter.close()
+    assert transport.process.returncode == 0
