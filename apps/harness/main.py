@@ -203,6 +203,7 @@ def compose(
     voice_runtime=None,
     mcp_registry=None,
     skill_roots=None,
+    connector_runtime=None,
 ):
     """Own an opt-in coordinator and browser boundary around the unchanged base lifespan and routes.
 
@@ -385,6 +386,8 @@ def compose(
                     )
                 tools = app.state.chat_tools = ChatTools(app)
                 app.state.mcp_registry = active_mcp
+                # P8 8.2b: no real connector is wired yet; only a caller may inject one.
+                app.state.connector_runtime = connector_runtime
                 config_root, claude_root = skill_roots or (None, None)
                 workspace_service = getattr(app.state, "workspace_service", None)
                 product = ProductHarness(
@@ -398,6 +401,7 @@ def compose(
                     agent_engine=agent_engine(),
                     agent_text_with_calls=agent_text_with_calls(),
                     mcp_registry=active_mcp,
+                    connector_runtime=connector_runtime,
                     # SKILL.md skills (ADR-210 §5.8): no state of its own, read per request.
                     skill_library=SkillLibrary(
                         config_root=config_root,
@@ -495,6 +499,7 @@ def compose(
                         if owned_mcp is not None:
                             await owned_mcp.close()
                         app.state.mcp_registry = None
+                        app.state.connector_runtime = None
                         app.state.chat_tools = None
                         app.state.artifact_store = None
                         app.state.memory_store = None
