@@ -1,5 +1,6 @@
 """Verify the pinned MCP configuration loader and registry builder (P8 8.2, ADR-213 §7)."""
 
+import asyncio
 import hashlib
 import json
 from uuid import uuid4
@@ -838,6 +839,44 @@ async def test_a_registry_closed_by_the_host_never_respawns_servers(tmp_path):
         await registry.begin_turn(owner, names)
     assert refused.value.code == "closed"
     assert registry.adapter is first and registry.catalog() == ()
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_exited_on_its_own_is_rebuilt_on_the_next_turn(tmp_path):
+    """A CPU-ceiling retirement ends the process without closing the transport."""
+    document = {"version": 1, "servers": [librarian_row(tmp_path, "data-root")]}
+    owner = uuid4()
+    registry = registry_over(tmp_path, document, owner)
+    try:
+        names = ("mcp.data-root.csv_rows",)
+        await registry.begin_turn(owner, names)
+        first = registry.adapter
+        transport = first.servers["data-root"].transport
+        transport.process.kill()
+        await transport.process.wait()
+        assert transport.closed is False
+        await registry.begin_turn(owner, names)
+        assert registry.adapter is not first
+        result = await registry.execute(owner, names[0], {"file": "t.csv"})
+        assert "1" in result.text
+    finally:
+        await registry.close()
+
+
+@pytest.mark.asyncio
+async def test_reads_a_step_runs_together_are_served_one_after_another(tmp_path):
+    document = {"version": 1, "servers": [librarian_row(tmp_path, "data-root")]}
+    owner = uuid4()
+    registry = registry_over(tmp_path, document, owner)
+    try:
+        names = ("mcp.data-root.csv_rows",)
+        await registry.begin_turn(owner, names)
+        results = await asyncio.gather(
+            *(registry.execute(owner, names[0], {"file": "t.csv"}) for _ in range(3))
+        )
+        assert all("1" in result.text for result in results)
+    finally:
+        await registry.close()
 
 
 def test_one_letter_identifiers_and_operations_are_not_signals(tmp_path):

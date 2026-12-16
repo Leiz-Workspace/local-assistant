@@ -30,7 +30,8 @@ MAX_TEXT = 10240
 MAX_PART = 7000
 # One deadline for the whole tool call (config check + command), under the 5 s RPC limit.
 TIMEOUT = 4
-MAX_READ = 65536
+# The config key listing (hundreds of tracked branches are ordinary).
+MAX_READ = 1048576
 # Inert repository config keys (lower case; <name> segments are free). Anything else, for
 # example filter.*, diff.<driver>.*, gpg.*, core.sshcommand, core.hookspath, include.*,
 # includeif.*, remote.<name>.promisor or extensions.partialclone, refuses the repository.
@@ -106,10 +107,13 @@ HIDDEN = (
     ".htpasswd",
     "credentials.json",
     "service-account*.json",
-    ".bash_history",
-    ".zsh_history",
-    ".python_history",
-    ".psql_history",
+    "*_history",
+    ".credentials.json",
+    "auth.json",
+    ".my.cnf",
+    "credentials.tfrc.json",
+    ".terraformrc",
+    ".yarnrc.yml",
 )
 SKIPPED_DIRS = {
     ".git",
@@ -122,6 +126,7 @@ SKIPPED_DIRS = {
     ".config",
     ".cargo",
     ".password-store",
+    ".codex",
     "node_modules",
     "__pycache__",
     ".venv",
@@ -137,7 +142,12 @@ SECRET_PATHSPECS = tuple(
 # The sandbox kills this long-lived process at 10 CPU seconds over its whole life; the
 # server answers and exits before that so the host starts a fresh one next turn.
 CPU_CEILING = 7.0
-CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# C0/C1 controls (NEL included), Unicode line/paragraph separators and bidi controls:
+# any of them could make text render as extra rows or reorder what the model reads.
+CONTROL = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f"
+    r"\u202a-\u202e\u2066-\u2069]"
+)
 REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^@{}-]{0,63}")
 GIT = "/usr/bin/git"
 
@@ -405,9 +415,13 @@ def check_config(repository, deadline):
             raise Refused("repository_config_refused")
 
 
-def git(repository, *arguments):
-    """Run one read-only git command on a vetted repository and return bounded text."""
-    deadline = time.monotonic() + TIMEOUT
+def git(repository, *arguments, deadline=None):
+    """Run one read-only git command on a vetted repository and return bounded text.
+
+    ``deadline`` lets several git runs of one tool call share the call's single budget.
+    """
+    if deadline is None:
+        deadline = time.monotonic() + TIMEOUT
     before = fingerprint(repository)
     check_config(repository, deadline)
     command = base_command(repository) + [
@@ -441,6 +455,18 @@ def git(repository, *arguments):
         "protocol.allow=never",
         "-c",
         "color.ui=false",
+        "-c",
+        "color.diff=false",
+        "-c",
+        "color.status=false",
+        "-c",
+        "color.branch=false",
+        # Threads under prlimit --as=256MiB fail to start on many-CPU hosts and git
+        # aborts ("unable to create threaded lstat"): read the index single-threaded.
+        "-c",
+        "core.preloadIndex=false",
+        "-c",
+        "index.threads=1",
         "-c",
         "core.quotePath=false",
         *arguments,
@@ -487,14 +513,22 @@ def answer(repository, name, arguments):
         path = relative_path(values["path"])
         if path is not None:
             command.append(path)
+        deadline = time.monotonic() + TIMEOUT
         try:
-            return git(repository, *command) or "no_commits"
+            return git(repository, *command, deadline=deadline) or "no_commits"
         except Refused as refused:
             # ``git log HEAD`` fails on an unborn branch; tell that apart from real errors.
             if str(refused) != "git_refused":
                 raise
             try:
-                git(repository, "rev-parse", "--verify", "--quiet", "HEAD")
+                git(
+                    repository,
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "HEAD",
+                    deadline=deadline,
+                )
             except Refused as missing:
                 if str(missing) == "git_refused":
                     return "no_commits"

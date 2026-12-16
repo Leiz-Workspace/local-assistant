@@ -260,13 +260,16 @@ def test_a_timed_out_command_leaves_no_child_running():
     started = git_server.time.monotonic()
     with pytest.raises(git_server.Refused) as refused:
         git_server.bounded_run(
-            ["/bin/sh", "-c", "sleep 30 & echo $!; wait"], 1024, started + 0.5
+            ["/bin/sh", "-c", "sleep 30.4171 & echo $!; wait"], 1024, started + 0.5
         )
     assert str(refused.value) == "git_timeout"
     assert git_server.time.monotonic() - started < 2
     # The orphaned sleep would be re-parented and keep running; its group was killed.
     out = subprocess.run(
-        ["pgrep", "-f", "^sleep 30$"], capture_output=True, text=True
+        # A duration no other job uses, so a runner's own sleeps never match.
+        ["pgrep", "-f", "^sleep 30.4171$"],
+        capture_output=True,
+        text=True,
     ).stdout.split()
     for pid in out:
         state = Path(f"/proc/{pid}/stat").read_text().split()[2]
@@ -531,6 +534,83 @@ def test_lfs_tracked_files_never_show_phantom_changes(repository):
     run("git", *GIT_ENV, "commit", "-q", "-m", "lfs", cwd=repository)
     (repository / "a.bin").write_text("smudged content\n")
     assert "a.bin" not in git_server.answer(str(repository), "git_status", {})
+
+
+def test_git_reads_the_index_single_threaded_and_without_repository_colors(
+    repository, monkeypatch
+):
+    run("git", "config", "color.diff", "always", cwd=repository)
+    run("git", "config", "color.status", "always", cwd=repository)
+    seen, real = [], git_server.bounded_run
+
+    def spy(command, limit, deadline):
+        seen.append(command)
+        return real(command, limit, deadline)
+
+    monkeypatch.setattr(git_server, "bounded_run", spy)
+    repo = str(repository)
+    texts = [
+        git_server.answer(repo, "git_show", {"revision": "HEAD"}),
+        git_server.answer(repo, "git_diff", {"patch": True}),
+        git_server.answer(repo, "git_status", {}),
+    ]
+    assert not any("\x1b" in text or "?[" in text for text in texts)
+    for setting in ("core.preloadIndex=false", "index.threads=1"):
+        assert setting in seen[-1]
+
+
+def test_the_unborn_log_fallback_stays_inside_one_deadline(tmp_path, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    run("git", "init", "-q", "-b", "main", cwd=empty)
+    deadlines, real = [], git_server.bounded_run
+
+    def spy(command, limit, deadline):
+        deadlines.append(deadline)
+        return real(command, limit, deadline)
+
+    monkeypatch.setattr(git_server, "bounded_run", spy)
+    assert git_server.answer(str(empty), "git_log", {}) == "no_commits"
+    assert len(deadlines) == 4 and len(set(deadlines)) == 1
+
+
+def test_hundreds_of_tracked_branches_do_not_refuse_the_repository(repository):
+    config = repository / ".git" / "config"
+    sections = "".join(
+        f'[branch "feature/JIRA-{index:05d}-some-work"]\n\tremote = origin\n'
+        f"\tmerge = refs/heads/feature/JIRA-{index:05d}-some-work\n"
+        for index in range(800)
+    )
+    config.write_text(config.read_text() + sections)
+    assert "## main" in git_server.answer(str(repository), "git_status", {})
+
+
+@pytest.mark.asyncio
+async def test_status_of_thousands_of_files_works_inside_the_sandbox(tmp_path):
+    """Threaded index preload cannot start under the sandbox's address-space limit."""
+    repo = tmp_path / "many"
+    repo.mkdir()
+    run("git", "init", "-q", "-b", "main", cwd=repo)
+    for folder in range(12):
+        (repo / f"d{folder:02d}").mkdir()
+        for index in range(500):
+            (repo / f"d{folder:02d}" / f"f{index:03d}.txt").write_text("x")
+    run("git", *GIT_ENV, "add", ".", cwd=repo)
+    run("git", *GIT_ENV, "commit", "-q", "-m", "many", cwd=repo)
+    (repo / "d00" / "f000.txt").write_text("changed")
+    out = mcp_config.write_private(
+        tmp_path / "mcp.json", mcp_config.build_document(str(repo), None)
+    )
+    owner = uuid4()
+    registry = build_registry(
+        owner, load_server_specs({"ASSISTANT_MCP_CONFIG_FILE": str(out)})
+    )
+    try:
+        await registry.begin_turn(owner, ("mcp.git.status",))
+        status = await registry.execute(owner, "mcp.git.status", {})
+        assert " M d00/f000.txt" in status.text
+    finally:
+        await registry.close()
 
 
 def test_huge_git_output_is_cut_without_exhausting_memory(repository):
@@ -830,6 +910,84 @@ def test_the_time_budget_is_checked_on_every_visit():
     assert budget.spent() == "...[search time limit]"
 
 
+def test_a_large_file_without_newlines_is_still_read_and_searched(folder):
+    (folder / "data.min.json").write_text('{"item": "ư"}, ' * 200000)
+    root = os.path.realpath(folder)
+    read = fs_server.answer(root, "read_text", {"path": "data.min.json"})
+    assert read.startswith('1: {"item": "ư"}') and "...[line cut]" in read
+    assert "[lines 1-1 of >1 (only the first 1 MiB is read)]" in read
+    found = fs_server.answer(root, "find_text", {"term": '"item"'})
+    assert found.startswith("data.min.json:1:")
+
+
+def test_pages_of_wide_names_keep_their_footer(folder):
+    wide = folder / "jp"
+    wide.mkdir()
+    for index in range(300):
+        (wide / f"{index:03d}_売上報告書第四四半期の資料.txt").write_text("x")
+    root, seen, offset = os.path.realpath(folder), 0, 0
+    while True:
+        page = fs_server.answer(root, "list_dir", {"path": "jp", "offset": offset})
+        sent = fs_server.frame(1, {"content": fs_server.text_parts(page)})
+        text = "".join(part["text"] for part in json.loads(sent)["result"]["content"])
+        assert "...[truncated]" not in text
+        rows = text.splitlines()
+        seen += sum(1 for row in rows if not row.startswith("...["))
+        if not rows[-1].startswith("...[300 entries"):
+            break
+        offset = int(rows[-1].rsplit("next offset=", 1)[1].rstrip("]"))
+    assert seen == 300
+    past = fs_server.answer(root, "list_dir", {"path": "jp", "offset": 999})
+    assert past == "...[300 entries; offset 999 is past the end]"
+
+
+def test_read_text_keeps_its_footer_for_long_lines(folder):
+    (folder / "wide.txt").write_text(("ư" * 500 + "\n") * 300)
+    read = fs_server.answer(os.path.realpath(folder), "read_text", {"path": "wide.txt"})
+    sent = fs_server.frame(1, {"content": fs_server.text_parts(read)})
+    text = "".join(part["text"] for part in json.loads(sent)["result"]["content"])
+    assert "...[truncated]" not in text
+    assert text.splitlines()[-1].startswith("[lines 1-") and text.endswith(" of 300]")
+
+
+def test_one_page_resolves_a_bounded_number_of_symlinks(folder):
+    links = folder / "links"
+    links.mkdir()
+    for index in range(40):
+        (links / f"l{index:02d}").symlink_to(folder / "report.md")
+    listing = fs_server.answer(os.path.realpath(folder), "list_dir", {"path": "links"})
+    assert listing.count("@") == fs_server.MAX_LINKS
+    assert "only the first 32 symlinks" in listing
+
+
+@pytest.mark.parametrize("mark", ["\x85", "\u2028", "\u2029", "\u202e", "\x9b"])
+def test_unicode_separators_and_bidi_controls_cannot_forge_rows(folder, mark):
+    (folder / f"a{mark}FAKE.txt").write_text("needle\n")
+    (folder / "body.txt").write_text(f"needle{mark}FORGED\n")
+    root = os.path.realpath(folder)
+    assert "FAKE" not in fs_server.answer(root, "list_dir", {})
+    found = fs_server.answer(root, "find_text", {"term": "needle"})
+    assert "FAKE" not in found
+    sent = fs_server.frame(1, {"content": fs_server.text_parts(found)})
+    assert mark not in json.loads(sent)["result"]["content"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".credentials.json",
+        "auth.json",
+        ".my.cnf",
+        ".mysql_history",
+        ".terraformrc",
+        ".yarnrc.yml",
+        ".codex",
+    ],
+)
+def test_more_credential_files_are_hidden(name):
+    assert fs_server.hidden(name) and git_server.hidden(name)
+
+
 def test_find_text_stops_at_its_time_budget(folder, monkeypatch):
     monkeypatch.setattr(fs_server, "SEARCH_SECONDS", -1.0)
     found = fs_server.answer(os.path.realpath(folder), "find_text", {"term": "doanh"})
@@ -884,6 +1042,8 @@ async def test_both_servers_answer_through_the_sandboxed_registry(
         status = await registry.execute(owner, "mcp.git.status", {})
         assert " M notes.txt" in status.text
         names = registry.signaled("tìm trong thư mục báo cáo", 3)
+        assert registry.signaled("tóm tắt tệp PDF tôi vừa tải lên", 3) == ()
+        assert registry.signaled("đọc file hợp đồng tôi đã gửi", 3) == ()
         # find_text's own keyword ranks it first.
         assert names == (
             "mcp.filesystem.find_text",

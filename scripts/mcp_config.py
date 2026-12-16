@@ -54,40 +54,23 @@ CATALOG = {
     ),
     "filesystem": (
         "filesystem_readonly.py",
-        ["thư mục", "folder", "tệp", "tập tin", "tệp tin", "hệ thống tệp"],
+        # Specific words only: plain "tệp"/"file" are how users talk about uploaded
+        # attachments, which must not pull in the local root.
+        ["thư mục", "folder", "hệ thống tệp"],
         {
             "list_dir": (
                 "list_dir",
-                [
-                    "liệt kê thư mục",
-                    "liệt kê tệp",
-                    "liệt kê các tệp",
-                    "liệt kê các file",
-                ],
+                ["liệt kê thư mục"],
                 "List one folder under the approved local root, a page at a time (use offset for the next page); secret-looking names are hidden.",
             ),
             "read_text": (
                 "read_text",
-                [
-                    "đọc tệp",
-                    "đọc file",
-                    "đọc tập tin",
-                    "mở tệp",
-                    "mở file",
-                    "nội dung tệp",
-                    "nội dung file",
-                ],
+                ["tệp trên máy", "file trên máy", "tệp cục bộ", "file cục bộ"],
                 "Read numbered lines of one text file under the approved local root (first 1 MiB of large files).",
             ),
             "find_text": (
                 "find_text",
-                [
-                    "tìm trong thư mục",
-                    "tìm trong tệp",
-                    "tìm trong file",
-                    "tìm chữ",
-                    "tìm từ khóa",
-                ],
+                ["tìm trong thư mục"],
                 "Find lines containing a literal term in text files under the approved local root.",
             ),
         },

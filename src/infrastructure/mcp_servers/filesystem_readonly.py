@@ -32,6 +32,10 @@ MAX_VISITED = 20000
 MAX_NAME_SCAN = 200000
 # Bytes of rows one list_dir page may hold; the rest is reached with ``offset``.
 LIST_BYTES = 8000
+# Symlink rows one list_dir page resolves (each may scan folders to check names).
+MAX_LINKS = 32
+# Characters of one line read_text returns (a minified file is one huge line).
+LINE_CHARS = 2000
 # Tool and cache folders find_text never descends into (list_dir still shows them).
 FIND_SKIPPED = {
     ".cache",
@@ -94,10 +98,13 @@ HIDDEN = (
     ".htpasswd",
     "credentials.json",
     "service-account*.json",
-    ".bash_history",
-    ".zsh_history",
-    ".python_history",
-    ".psql_history",
+    "*_history",
+    ".credentials.json",
+    "auth.json",
+    ".my.cnf",
+    "credentials.tfrc.json",
+    ".terraformrc",
+    ".yarnrc.yml",
 )
 SKIPPED_DIRS = {
     ".git",
@@ -110,12 +117,18 @@ SKIPPED_DIRS = {
     ".config",
     ".cargo",
     ".password-store",
+    ".codex",
     "node_modules",
     "__pycache__",
     ".venv",
     "venv",
 }
-CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# C0/C1 controls (NEL included), Unicode line/paragraph separators and bidi controls:
+# any of them could make text render as extra rows or reorder what the model reads.
+CONTROL = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f"
+    r"\u202a-\u202e\u2066-\u2069]"
+)
 
 TOOLS = [
     {
@@ -224,20 +237,23 @@ def unsafe(name):
     return CONTROL.search(name) is not None or any(mark in name for mark in "\n\t\r")
 
 
-def on_disk(parent, name):
+def on_disk(parent, name, deadline=None):
     """Whether ``parent`` holds an entry spelled exactly ``name``.
 
     vfat and other folding filesystems also open ``.env.``, ``ENV~1`` or ``.ENV``; only a
     name the folder itself lists is accepted, so ``hidden`` always sees the real name.
     """
-    deadline = time.monotonic() + SEARCH_SECONDS
+    if deadline is None:
+        deadline = time.monotonic() + SEARCH_SECONDS
     try:
         with os.scandir(parent) as entries:
             for count, entry in enumerate(entries):
                 if entry.name == name:
                     return True
                 if count >= MAX_NAME_SCAN or (
-                    count and count % 1024 == 0 and time.monotonic() > deadline
+                    count
+                    and count % 1024 == 0
+                    and (time.monotonic() > deadline or cpu_seconds() > CPU_CEILING)
                 ):
                     raise Refused("folder_too_large")
     except OSError:
@@ -245,7 +261,7 @@ def on_disk(parent, name):
     return False
 
 
-def inside(root, value):
+def inside(root, value, deadline=None):
     """Resolve a root-relative path; refuse anything outside the root, hidden or aliased."""
     if type(value) is not str or "\x00" in value or os.path.isabs(value):
         raise Refused("path_refused")
@@ -257,7 +273,7 @@ def inside(root, value):
         return target
     current = root
     for part in relative.split(os.sep):
-        if hidden(part) or unsafe(part) or not on_disk(current, part):
+        if hidden(part) or unsafe(part) or not on_disk(current, part, deadline):
             raise Refused("path_refused")
         current = os.path.join(current, part)
     return target
@@ -312,10 +328,18 @@ def read_lines(path):
         return None
     complete = len(raw) <= MAX_FILE_BYTES
     if not complete:
-        raw = raw[: raw.rfind(b"\n", 0, MAX_FILE_BYTES) + 1]
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
+        cut = raw.rfind(b"\n", 0, MAX_FILE_BYTES)
+        # No newline in the first MiB (minified JSON, CR-only CSV): keep the prefix.
+        raw = raw[: cut + 1] if cut >= 0 else raw[:MAX_FILE_BYTES]
+    text = None
+    # A prefix may end inside a multibyte character: drop at most its 3 lead bytes.
+    for trim in range(1 if complete else 4):
+        try:
+            text = raw[: len(raw) - trim].decode("utf-8")
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
         return None
     # Newline-only splitting, so cited line numbers match the file (splitlines would
     # also break at form feeds, \x1c-\x1e and U+2028).
@@ -338,13 +362,22 @@ def answer(root, name, arguments):
         folder = inside(root, values["path"])
         if not os.path.isdir(folder):
             raise Refused("not_a_folder")
-        entries, note = visible_entries(folder, Budget(SEARCH_SECONDS))
-        offset, rows, size = values["offset"], [], 0
+        budget = Budget(SEARCH_SECONDS)
+        entries, note = visible_entries(folder, budget)
+        offset, rows, size, links = values["offset"], [], 0, 0
+        if entries and offset >= len(entries):
+            return f"...[{len(entries)} entries; offset {offset} is past the end]"
         for entry in entries[offset:]:
             try:
                 if entry.is_symlink():
-                    # Shown only when it resolves to a visible place inside the root.
-                    target = inside(root, os.path.relpath(entry.path, root))
+                    # Shown only when it resolves to a visible place inside the root,
+                    # checked within this call's deadline and a per-page cap.
+                    links += 1
+                    if links > MAX_LINKS:
+                        raise Refused("link_limit")
+                    target = inside(
+                        root, os.path.relpath(entry.path, root), budget.deadline
+                    )
                     row = entry.name + ("/@" if os.path.isdir(target) else "@")
                 elif entry.is_dir(follow_symlinks=False):
                     row = entry.name + "/"
@@ -354,10 +387,12 @@ def answer(root, name, arguments):
                     row = entry.name + "\t(special)"
             except (OSError, Refused):
                 row = None
-            if size + len(row or "") + 1 > LIST_BYTES or len(rows) >= MAX_ENTRIES:
+            # Measured as it will be sent (JSON-escaped UTF-8), so the footer survives.
+            cost = sent_size(row or "") + 2
+            if size + cost > LIST_BYTES or len(rows) >= MAX_ENTRIES:
                 break
             rows.append(row)
-            size += len(row or "") + 1
+            size += cost
         shown = len(rows)
         rows = [row for row in rows if row is not None]
         if offset + shown < len(entries):
@@ -365,6 +400,8 @@ def answer(root, name, arguments):
                 f"...[{len(entries)} entries; shown {offset}-{offset + shown - 1};"
                 f" next offset={offset + shown}]"
             )
+        if links > MAX_LINKS:
+            rows.append(f"...[only the first {MAX_LINKS} symlinks of a page are shown]")
         if note is not None:
             rows.append(note + " (listing incomplete)")
         return "\n".join(rows) or "empty_folder"
@@ -382,10 +419,19 @@ def answer(root, name, arguments):
         chosen = lines[start - 1 : start - 1 + values["max_lines"]]
         if not chosen:
             return f"no_lines total={total}"
-        body = "\n".join(
-            f"{start + index}: {line}" for index, line in enumerate(chosen)
-        )
-        return f"{body}\n[lines {start}-{start + len(chosen) - 1} of {total}]"
+        rows, size = [], 0
+        for index, line in enumerate(chosen):
+            row = f"{start + index}: {line}"
+            if len(row) > LINE_CHARS:
+                row = row[:LINE_CHARS] + " ...[line cut]"
+            cost = sent_size(row) + 2
+            # Keep the footer: stop before the reply would be cut by the frame limit.
+            if rows and size + cost > LIST_BYTES:
+                break
+            rows.append(row)
+            size += cost
+        last = start + len(rows) - 1
+        return "\n".join(rows) + f"\n[lines {start}-{last} of {total}]"
     if name == "find_text":
         folder = inside(root, values["path"])
         if not os.path.isdir(folder):
@@ -442,6 +488,11 @@ def clean(text):
     except UnicodeEncodeError:
         raw = text.encode("utf-8", "replace")
     return CONTROL.sub("?", raw.decode("utf-8", "replace").replace("\r", ""))
+
+
+def sent_size(text):
+    """Bytes ``text`` takes once cleaned and JSON-encoded, as the reply will carry it."""
+    return len(json.dumps(clean(text), ensure_ascii=False).encode("utf-8")) - 2
 
 
 def encoded_size(character):
