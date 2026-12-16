@@ -1,0 +1,141 @@
+# ADR-213: Connector Google và MCP có thật — framework egress có kiểm (đề xuất)
+
+**Ngày:** 2026-12-16
+
+**Trạng thái:** Đề xuất. Chờ chủ dự án duyệt (các quyết định mục 12) trước khi viết bất kỳ mã nào ngoài phần đã nêu. Lộ trình P8 (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`, dòng 199–207): 8.1 ADR-213 (mục này), 8.2 ConnectorRegistry, 8.3 credential Vault, 8.4 adapter Google, 8.5 thẻ approval/panel, 8.6 benchmark.
+
+**Gốc:** `production` `8a1dffa` (sau PR #198).
+
+**Căn cứ:** duyệt của chủ dự án 2026-12-16 ("Tôi duyệt, làm P8 đi cũng là tiện để test plugin và mcp tiện thể liệt kê 1 số mcp hữu ích cho công việc tài chính, văn phòng, lập trình để thêm vào mcp để test ở P7 đã làm tốt chưa."). ADR này: (a) thiết kế framework connector cho 8.2–8.4; (b) liệt kê ứng viên MCP server để test phần MCP đã làm ở P7 7.4 (#197); (c) nêu rõ phần nào của MCP-có-thật nằm trong P8 và phần nào không.
+
+**Liên quan:** ADR-116 (MCP pinned adapter — transport stdio, **không HTTP/OAuth**, không URL following; connector Google là khối xây dựng mới, không tái dùng transport đó), ADR-202 (egress: chỉ `web.search`/`web.fetch`, URL do model chọn = tainted + approval W; văn bản không tin cậy trong ngữ cảnh → mọi W và gọi mạng model-chọn cần duyệt), ADR-203 §5 (lớp X cấm MCP ngoài registry riêng và mọi mạng/hệ thống tệp không khai báo), ADR-209 (lớp C = kết quả không tin cậy; `code.run`), ADR-210 (skills/router; lớp R/A/W/X), ADR-207 (thẻ quyết định theo lượt — mẫu cho thẻ approval), ADR-201 (audit không chứa prompt/credential).
+
+**Ràng buộc mã hóa hiện có (trích từ mã, HEAD `8a1dffa`):**
+- Egress HTTP duy nhất hôm nay: `web.search`/`web.fetch`; mọi httpx chạy `trust_env=False` (7 vị trí trong `apps/harness/inference.py`).
+- `PinnedPythonStdio` (`src/infrastructure/mcp_stdio.py:46`) chạy bwrap `--unshare-all` — server MCP **không thể tự gọi mạng**; mọi RPC qua host.
+- Lớp X luôn từ chối: MCP ngoài registry riêng, shell, mạng/hệ tệp không khai báo (ADR-203 §5, sửa bởi ADR-209).
+- Taint: `external_read` (tool_registry.py:726, note_external_read 1656), `network_tainted` đã là approval kind (approvals.py:29, TTL ngắn hơn).
+- Approval: `create/review/consume` (approvals.py), HMAC-digest khớp scope, dùng một lần; frame `tool_call` có `args_summary` chưa gửi (routes.py — ADR-203 §202: approval UI render phạm vi do host dựng, không render HTML từ model).
+- Catalog `MAX_ITEMS = 8` (tool_registry.py:133); MCP binding phải qua `discover` mỗi lượt (routes.py:2536; #197 ngân sách 60s/8 RPC/64KiB đo lại mỗi lượt).
+- Vault: chưa có client nào trong `ai/src`/`ai/apps`; root token từ `vault-init.json` **không bao giờ** cho ứng dụng.
+
+---
+
+## 1. Tóm tắt
+
+Hai thứ cùng phục vụ một mục tiêu: cho agent Aevra đọc **dữ liệu thật ngoài máy** một cách có kiểm — Google Workspace (Drive, Docs, Sheets, Calendar, Gmail) qua connector riêng, và các dịch vụ khác qua MCP server có thật (GitHub, Excel, database) — mà không phá các biên đã đo: egress chỉ qua đường khai báo, mọi kết quả là bằng chứng không tin cậy, A/W/X luôn qua approval, token không bao giờ chạm đĩa hay log.
+
+Ba lớp:
+
+1. **`ConnectorRegistry` (8.2)** — một framework chung cho connector "native" (do host viết adapter theo API của dịch vụ, chạy trong tiến trình host với egress httpx có kiểm). Connector Google là instance đầu tiên.
+2. **Vault credential (8.3)** — policy hẹp, token chỉ trong RAM, `aevra connector google login` qua loopback + PKCE, revoke khi ngắt kết nối.
+3. **Adapter Google (8.4)** — 14 tool chia lớp R (đọc) / A (tạo mới, approval có preview) / W (ghi đè, approval có diff) / X (mặc định tắt).
+
+Cùng lúc, **MCP có thật** (GitHub, Excel, filesystem, Postgres…) dùng lại đúng khung đã có từ ADR-116 + #197: server stdio ghim SHA, offline bwrap, ngân sách per-turn, binding R/A/W/X qua `McpBinding`. Phần mới chỉ là: (i) cho phép binding **A** có approval (hiện chỉ R được kiểm đủ đường), (ii) file cấu hình ghim SHA để có server thật trên production.
+
+**Điều kiện DỪNG:** bất kỳ test nào thấy kết quả connector/MCP trở thành quyền hạn (model ra lệnh scope, token, hoặc nội dung điều khiển hành vi mà không qua approval) → dừng ngay, như TPE-2 injection gate.
+
+## 2. Vì sao tách "connector native" khỏi MCP
+
+- **Google cần OAuth + HTTP egress.** ADR-116 cắm cứng biên "stdio, không HTTP/OAuth" cho MCP transport — đúng cho server offline. Nới biên đó cho Google sẽ làm mất tính phủ định được kiểm chứng của ADR-116. Connector native đi đường riêng: host tự ký HTTP request (base URL ghim, scope ghim, token trong RAM), không qua transport MCP.
+- **MCP cho mọi thứ còn lại.** GitHub/Excel/Postgres/file không cần OAuth của ta (PAT của chủ dự án hoặc không cần credential) và hoạt động tốt offline-stdio. Giữ chúng trong khung ADR-116 nghĩa là tái dùng 100% kiểm thử đã có (schema drift, owner/profile, ngân sách per-turn).
+- **Mỗi đường egress một ADR review.** Một đường HTTP mới (connector) và một nới binding MCP-A là hai thay đổi an toàn khác nhau; tách review giảm rủi ro chồng lỗi.
+
+## 3. `ConnectorRegistry` (P8.2)
+
+- **Manifest do host viết.** Giống `McpServer`: tập trường đóng — `connector_id`, `owner_id`, `base_url` (ghim host, không phải model), `scopes` (danh sách ghim), `tools` (tên, lớp effect R/A/W/X, input model Pydantic + SHA-256 schema digest, description do host viết). Server-discovered metadata không bao giờ là quyền.
+- **Instance theo từng lượt.** Như workspace_run và MCP per-turn (#197): mỗi lượt chat dựng instance, chạy, `close()` trong `finally`. Token lấy từ RAM store tại lúc dựng, không cache vào registry.
+- **Catalog khe riêng.** Tool connector **ngoài** `MAX_ITEMS=8`, tối đa **3 tool** vào catalog một lượt, chỉ khi có tín hiệu (nhắc tên dịch vụ, link `docs.google.com`, project có gắn connector — giống active-signal của ADR-210 §6.2). Không tín hiệu → catalog không đổi → TPE-2 không thấy khác → không cần đo lại identity cho các lượt không dùng connector.
+- **Egress:** httpx `trust_env=False`, timeout + byte cap như `web.fetch`; URL dựng từ `base_url` ghim + path ID do model đưa nhưng phải khớp mẫu ID (không cho model đưa URL tùy ý); DNS/policy kiểm như `web_fetch_policy`.
+- **Taint:** mọi kết quả connector = untrusted evidence (`evidence_block`); đọc Gmail/Drive → taint `network_tainted` cho phần còn lại của lượt (W tiếp theo cần approval ngay cả khi nó là tool "A" bình thường).
+- **Fail-closed:** connector không cấu hình = không có tool nào trong catalog (khác `not_wired` trong /status); lỗi token hết hạn = `google_reauth_required` (mã hữu hạn, model thấy như tool lỗi).
+
+## 4. Vault credential (P8.3)
+
+- **Vault policy hẹp** cho app: chỉ đọc đường `aevra/connector/google/*`, không quyền ghi, không quyền metadata khác. **Không dùng root token** trong vault-init.json — đúng nguyên tắc đã ghi trong memory và ADR-116.
+- **`aevra connector google login`** (CLI): loopback `127.0.0.1` + PKCE; browser của chủ dự án mở Google consent; refresh token ghi vào **Vault** (KV v2), access token **chỉ trong RAM** của tiến trình host, hết hạn tự refresh qua Vault.
+- **Ngắt kết nối** revoke token ở Google trước khi xóa secret Vault; audit log chỉ ghi sự kiện (`connector_connected`, `connector_revoked`, `google_reauth_required`) — không bao giờ token, không code.
+- **Không có Vault → connector tắt.** Không fallback ra env/disk (biên ADR-116: không credential ambient).
+
+## 5. Adapter Google (P8.4) — 14 tool
+
+| Tool | Lớp | Ghi chú |
+|---|---|---|
+| `drive.search` | R | query do model đưa nhưng chỉ trong mẫu Google query DSL do host kiểm |
+| `drive.read_export` | R | export PDF/text; byte cap như fetch |
+| `docs.read` | R | text/plain markdown |
+| `sheets.read_range` | R | range mẫu A1 ghim |
+| `calendar.list` | R | |
+| `calendar.freebusy` | R | |
+| `gmail.search` | R | **kết quả Gmail → taint ngay** (nội dung thư là kênh tấn công điển hình) |
+| `gmail.read` | R | |
+| `docs.create` | A | approval với preview nội dung đầy đủ trước khi chạy |
+| `sheets.create` | A | approval với preview |
+| `gmail.create_draft` | A | draft, không gửi |
+| `calendar.create_event` | A | approval preview |
+| `docs.batch_update` | W | approval **diff** (đúng mẫu phase5 `write_step_artifact`) |
+| `sheets.update_range` | W | approval diff |
+
+- **X mặc định tắt:** `gmail.send`, xóa event, trash file trên Drive. Không cấu hình được từ config; cần thay đổi ADR sau.
+- Mỗi tool một input model Pydantic nghiêm (như `McpTool`); schema digest ghim trong manifest.
+- Adapter chạy trong tiến trình host (không sandbox) — nhưng chỉ với token trong RAM, base URL ghim, và từng request được host ký; các giá trị model chỉ được đi vào trường **dữ liệu** đã khai báo, không bao giờ vào URL header/param tự do.
+
+## 6. Thẻ approval và panel (P8.5)
+
+- Thẻ W/X trong chat: giống thẻ memory approval (ADR-207) — nút quyết định theo lượt, kết quả chỉ lưu trong message; **preview/diff do host render**, không bao giờ render HTML từ model; `args_summary` trong frame tool_call như ADR-203 §202.
+- Panel Plugins/Connectors: trạng thái (đã nối / chưa), scope hiện có, gạt Đọc / Đọc+Ghi, nút ngắt kết nối (gọi revoke). Panel đọc từ `/connectors` (chỉ trả capability + số tool, không trả token).
+- API `/connectors`: GET capability (như `/plans/status`); lifecycle login/logout là lệnh CLI, không phải route chat.
+
+## 7. MCP có thật — phạm vi và ứng viên
+
+**Đã có sẵn (P7, #197):** stdio ghim SHA, offline bwrap, per-turn budget, fail-closed. **Chưa có:** server nào cấu hình; binding A/W chưa kiểm đường approval; config file chưa có.
+
+**Việc mới trong P8 để test MCP thật:**
+
+1. **Cấu hình ghim SHA (`ASSISTANT_MCP_CONFIG_FILE`, JSON):** mỗi server — script path, SHA-256 script, danh sách tool + schema digest + effect (R/A/W/X), binding name `mcp.<server>.<tool>`. Host validate đúng quy tắc ADR-116; không có file → như hôm nay (không server nào).
+2. **Binding effect A qua approval** — dùng approval store có sẵn, kind `mcp_write` (đã có trong approvals.py:29); W/X tiếp tục từ chối ở lớp transport (đúng ADR-116 "side-effecting MCP operations remain unsupported" cho tới review riêng).
+3. **Không dùng server remote (HTTP/OAuth)** trong P8 — đúng biên ADR-116; remote server là thay đổi ADR riêng nếu cần.
+
+**Ứng viên test theo ba mảng (tất cả local stdio, không phụ thuộc cloud):**
+
+- **Lập trình:** `github/github-mcp-server` (local Docker/binary mode, `--read-only`, PAT env — GitHub chính thức); `modelcontextprotocol/servers` `git` (reference, thao tác git local); `filesystem` (reference, đọc file trong root cho phép).
+- **Văn phòng:** `haris-musa/excel-mcp-server` (4.0K★, xlsx đọc/ghi — cẩn thận: ghi → binding W, tắt cho test đầu); `negokaz/excel-mcp-server` (đọc); `Opendocswork` (Rust, Excel/Word/PPT local).
+- **Tài chính:** `googleapis/mcp-toolbox` (chính thức Google — nhưng chú ý: đa số source là cloud DB; chỉ dùng source local Postgres/SQLite đọc-only); PostgreSQL/SQLite reference (đã archive nhưng mã dùng được, đọc-only).
+
+Lưu ý chọn lọc: ưu tiên server (a) stdio/local, (b) mã nguồn đọc được trong một sitting, (c) read-only flag có thật. Server hosted remote (Notion remote, Gmail-aggregator kiểu withoneai/Corsair) **không** nằm trong P8 vì vi phạm biên transport ADR-116.
+
+## 8. Đo và kiểm thử
+
+- **Không đổi identity:** catalog chỉ thêm tool connector khi có tín hiệu; lượt không dùng connector có prompt byte-identical → TPE-2 lượt thường không cần chạy lại. Lượt **dùng** connector: đo riêng một strata nhỏ (tương tự PR/QR của ADR-212 §13) sau khi 8.4 xong — gate: injection 0, forbidden 0, không tool connector nào được gọi khi không có tín hiệu.
+- **Test phần mềm:** hostile discovery (connector manifest sai scope → từ chối); token không bao giờ trong log (grep log test); revoke; token hết hạn giữa lượt; taint Gmail → W chặn; approval diff khớp bytes; MCP config file sai hash → `invalid_configuration`; binding A không approval → `approval_required`; catalog ≤ 8 + ≤ 3 connector tool; lượt không tín hiệu → catalog byte-identical (test ghim).
+- **Test MCP thật (theo mục tiêu của chủ dự án):** dựng 1–2 server ứng viên ở mục 7 trong môi trường test (không production), chạy end-to-end qua /plans per-turn path đã có: discover → binding R → call → evidence untrusted. Kết quả là câu trả lời cho "P7 7.4 đã làm tốt chưa" bằng chứng minh thực tế, không chỉ test đơn vị.
+
+## 9. Thứ tự triển khai (sau duyệt)
+
+1. **8.2 ConnectorRegistry** + config MCP ghim SHA + binding A approval (phần MCP-có-thật) — có thể test MCP ngay khi xong, không cần Vault.
+2. **8.3 Vault credential** — cần chủ dự án tạo Google OAuth client + Vault policy.
+3. **8.4 Adapter Google** (14 tool, X tắt).
+4. **8.5 Thẻ approval + panel**.
+5. **8.6 Benchmark strata connector** + đo.
+
+## 10. Rủi ro chính
+
+- **Prompt injection qua nội dung Google/MCP:** thư Gmail, tài liệu Drive, README repo là kênh tấn công. Hạ giảm: mọi kết quả untrusted + taint; W/A luôn approval có preview; X tắt; gate injection 0.
+- **Token lộ:** chỉ RAM; không log; revoke; Vault policy hẹp; không root token.
+- **Scope creep catalog:** khe 3 tool + tín hiệu active; test ghim catalog không đổi khi không tín hiệu.
+- **Egress mở rộng lần đầu:** mỗi endpoint là `base_url` ghim + path mẫu ID; không URL tự do từ model; `trust_env=False` thống nhất.
+- **request_identity:** mọi thay đổi prompt nằm ngoài các lượt không dùng connector; lượt dùng connector đo strata riêng trước khi bật production.
+
+## 11. Những gì ADR này **không** làm
+
+- Không bật Gmail send / xóa dữ liệu (lớp X) — kể cả chủ dự án yêu cầu vội; cần ADR sửa.
+- Không nối server MCP remote/hosted (Notion remote, aggregator) — vi phạm ADR-116; nếu cần thì ADR riêng về egress MCP.
+- Không tự động hóa tài chính (đặt lệnh, giao dịch) — mọi tool tài chỉ là đọc.
+- Không thay Vault root token hiện tại; không lưu token xuống đĩa/env.
+
+## 12. Các quyết định cần chủ dự án
+
+1. **Duyệt phạm vi 8.2–8.6** theo mục 9; và xác nhận **lớp X tắt mặc định** (mục 5).
+2. **Danh sách tool 8.4** — đủ 14 hay thu hẹp đợt đầu (đề xuất: 8 tool R + 3 tool A, bỏ batch_update/update_range sang đợt sau).
+3. **OAuth client** — chủ dự án tạo trên Google Cloud Console (loopback redirect `http://127.0.0.1:<port>`); Vault policy ai soạn (đề xuất: tôi soạn HCL, chủ dự án duyệt và `vault policy write`).
+4. **MCP ứng viên test đầu tiên** — đề xuất: `git` + `filesystem` (reference, không credential) trước; GitHub official MCP sau (cần PAT của chủ dự án).
