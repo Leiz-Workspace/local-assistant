@@ -209,6 +209,15 @@ P5_FLAGS = {
     "ASSISTANT_DECISION_LAYER": "decision_layer_flag_invalid",
 }
 P5_FLAG_VALUES = frozenset({"", "0", "1"})
+# ADR-220 tailnet browser access, off unless exactly "1". The app stops at start on an invalid
+# flag, or with the flag on and a missing or malformed origin or login list
+# (apps/harness/tailnet.py); these rules mirror it so a preflight refuses the same values.
+TAILNET_ACCESS_KEY = "ASSISTANT_TAILNET_ACCESS"
+TAILNET_ORIGINS_KEY = "ASSISTANT_PUBLIC_ORIGINS"
+TAILNET_LOGINS_KEY = "ASSISTANT_TAILNET_LOGINS"
+TAILNET_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+TAILNET_ORIGIN = re.compile(rf"https://((?:{TAILNET_LABEL}\.){{2,}}ts\.net)")
+TAILNET_LOGIN = re.compile(r"[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
 SEARXNG_PORT = 8889
 QDRANT_PORT = 6333
 DATABASE_SCHEME = "postgresql+psycopg://"
@@ -559,6 +568,38 @@ def app_value_refusals(common):
         value = common.get(key)
         if value is not None and value not in P5_FLAG_VALUES:
             refusals.append(Refusal(code, {"key": key}))
+    refusals.extend(tailnet_refusals(common))
+    return refusals
+
+
+def tailnet_list_valid(value, pattern, limit, *, host=False):
+    """A comma-separated list of 1..limit distinct entries, each matching pattern exactly."""
+    items = value.split(",") if value else []
+    if not 1 <= len(items) <= limit or len(set(items)) != len(items):
+        return False
+    for item in items:
+        match = pattern.fullmatch(item)
+        if match is None or (host and len(match.group(1)) > 253):
+            return False
+    return True
+
+
+def tailnet_refusals(common):
+    """Refuse ADR-220 values the app stops at start on; the refusal names the key, never the value."""
+    value = common.get(TAILNET_ACCESS_KEY)
+    if value is not None and value not in P5_FLAG_VALUES:
+        return [Refusal("tailnet_access_flag_invalid", {"key": TAILNET_ACCESS_KEY})]
+    if value != "1":
+        return []
+    refusals = []
+    origins = common.get(TAILNET_ORIGINS_KEY, "")
+    if not tailnet_list_valid(origins, TAILNET_ORIGIN, 4, host=True):
+        refusals.append(
+            Refusal("tailnet_origins_invalid", {"key": TAILNET_ORIGINS_KEY})
+        )
+    logins = common.get(TAILNET_LOGINS_KEY, "")
+    if not tailnet_list_valid(logins, TAILNET_LOGIN, 8):
+        refusals.append(Refusal("tailnet_logins_invalid", {"key": TAILNET_LOGINS_KEY}))
     return refusals
 
 

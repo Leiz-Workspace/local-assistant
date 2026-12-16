@@ -28,6 +28,7 @@ from apps.api.core.model_config import ModelConfigError
 from apps.api.runtime.presets import CONTEXT_SIZE
 from apps.api.voice_identity import Actor
 from apps.api.voice_routes import local_browser
+from apps.harness import tailnet
 from apps.harness.assets import ASSETS, PIN, VERSION
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.routes import ClosingStreamingResponse
@@ -268,16 +269,73 @@ async def proxy_core(request, path):
     )
 
 
+def set_session_cookie(response, token, *, secure=False):
+    """Set the HttpOnly strict session cookie; Secure when the browser reached Aevra over tailnet https."""
+    response.set_cookie(
+        COOKIE,
+        token,
+        httponly=True,
+        samesite="strict",
+        max_age=1800,
+        path="/",
+        secure=secure,
+    )
+
+
 def register_browser(app, *, asset_root=ASSETS):
     """Register explicit browser endpoints and assets without proxying native tools or model administration."""
     sessions = BrowserSessions()
     shell = product_assets()
+    # ADR-220: None unless ASSISTANT_TAILNET_ACCESS=1; an invalid value stops the app here.
+    remote_access = tailnet.load()
     # The bearer-authenticated pairing route lives in the harness API router.
     app.state.browser_sessions = sessions
+
+    async def tailnet_boundary(request, call_next):
+        """Admit a proxied tailnet browser to the product UI only; every other path stays loopback-only."""
+        kind = None
+        try:
+            kind = tailnet.admit(request, remote_access, shell)
+            origin = "https://" + request.headers["host"]
+            if kind != "callback" and request.method not in {"GET", "HEAD"}:
+                if (
+                    request.headers.get("origin") != origin
+                    or request.headers.get("x-harness-ui") != "1"
+                ):
+                    raise HTTPException(403, detail={"code": "ui_csrf_required"})
+            if kind == "api":
+                # Browser calls only: a bearer never crosses the tailnet proxy.
+                if (
+                    "authorization" in request.headers
+                    or request.headers.get("x-harness-ui") != "1"
+                ):
+                    raise HTTPException(403, detail={"code": "ui_csrf_required"})
+                actor = sessions.actor(request)
+                request.state.ui_actor = actor
+                request.state.ui_owner = actor.principal
+            request.state.tailnet_origin = origin
+            response = await call_next(request)
+        except HTTPException as error:
+            response = JSONResponse(
+                {"detail": error.detail}, status_code=error.status_code
+            )
+        if kind not in {"api", "callback"}:
+            response.headers.update(SECURITY)
+            if "content-security-policy" not in response.headers:
+                response.headers["Content-Security-Policy"] = content_policy()
+        LOGGER.info(
+            "harness_tailnet_request kind=%s status=%d principal_id=%s",
+            kind or "denied",
+            response.status_code,
+            getattr(request.state, "ui_owner", None),
+        )
+        return response
 
     @app.middleware("http")
     async def browser_boundary(request, call_next):
         """Keep browser policy separate from existing bearer routes and add restrictive response headers."""
+        if remote_access is not None and tailnet.proxied(request):
+            return await tailnet_boundary(request, call_next)
         api_request = request.url.path.startswith("/api/v1/harness")
         if (
             request.url.path.startswith("/api/") and not api_request
@@ -473,7 +531,9 @@ def register_browser(app, *, asset_root=ASSETS):
         """Create a browser session for the local web container without exposing a bearer token."""
         if os.environ.get("ASSISTANT_WEB_AUTO_SESSION") != "1":
             raise HTTPException(403, detail={"code": "auto_session_disabled"})
-        local_browser(request)
+        remote = getattr(request.state, "tailnet_origin", None) is not None
+        if not remote:
+            local_browser(request)
         try:
             principals = load_principals(Path(os.environ["ASSISTANT_AUTH_FILE"]))
         except (OSError, ValueError, KeyError, TypeError):
@@ -484,9 +544,7 @@ def register_browser(app, *, asset_root=ASSETS):
         sessions.revoke(request)
         token = sessions.create_session(owner, digest)
         response = JSONResponse({"authenticated": True})
-        response.set_cookie(
-            COOKIE, token, httponly=True, samesite="strict", max_age=1800, path="/"
-        )
+        set_session_cookie(response, token, secure=remote)
         return response
 
     @app.post("/ui/pairings")
@@ -497,8 +555,10 @@ def register_browser(app, *, asset_root=ASSETS):
             raise HTTPException(422, detail={"code": "invalid_pairing"})
         token = sessions.exchange(body["code"])
         response = JSONResponse({"paired": True})
-        response.set_cookie(
-            COOKIE, token, httponly=True, samesite="strict", max_age=1800, path="/"
+        set_session_cookie(
+            response,
+            token,
+            secure=getattr(request.state, "tailnet_origin", None) is not None,
         )
         return response
 
@@ -507,7 +567,12 @@ def register_browser(app, *, asset_root=ASSETS):
         """Revoke the current UI session without altering shared API credentials."""
         sessions.revoke(request)
         response = JSONResponse({"revoked": True})
-        response.delete_cookie(COOKIE)
+        if getattr(request.state, "tailnet_origin", None) is None:
+            response.delete_cookie(COOKIE)
+        else:
+            response.delete_cookie(
+                COOKIE, secure=True, httponly=True, samesite="strict"
+            )
         return response
 
     @app.api_route(

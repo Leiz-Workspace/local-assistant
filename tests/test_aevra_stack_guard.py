@@ -4253,6 +4253,91 @@ def test_preflight_accepts_the_api_docs_values(layout, caplog, value):
     assert "api_docs_flag_invalid" not in caplog.text
 
 
+TAILNET_ORIGIN = "https://aevra.tail1234.ts.net"
+
+
+@pytest.mark.parametrize(
+    ("lines", "code", "key"),
+    [
+        (
+            ["ASSISTANT_TAILNET_ACCESS=yes"],
+            "tailnet_access_flag_invalid",
+            "ASSISTANT_TAILNET_ACCESS",
+        ),
+        (
+            ["ASSISTANT_TAILNET_ACCESS=1", "ASSISTANT_TAILNET_LOGINS=owner@github"],
+            "tailnet_origins_invalid",
+            "ASSISTANT_PUBLIC_ORIGINS",
+        ),
+        (
+            [
+                "ASSISTANT_TAILNET_ACCESS=1",
+                "ASSISTANT_PUBLIC_ORIGINS=http://aevra.tail1234.ts.net",
+                "ASSISTANT_TAILNET_LOGINS=owner@github",
+            ],
+            "tailnet_origins_invalid",
+            "ASSISTANT_PUBLIC_ORIGINS",
+        ),
+        (
+            [
+                "ASSISTANT_TAILNET_ACCESS=1",
+                "ASSISTANT_PUBLIC_ORIGINS=https://aevra.example.com",
+                "ASSISTANT_TAILNET_LOGINS=owner@github",
+            ],
+            "tailnet_origins_invalid",
+            "ASSISTANT_PUBLIC_ORIGINS",
+        ),
+        (
+            [
+                "ASSISTANT_TAILNET_ACCESS=1",
+                f"ASSISTANT_PUBLIC_ORIGINS={TAILNET_ORIGIN}",
+            ],
+            "tailnet_logins_invalid",
+            "ASSISTANT_TAILNET_LOGINS",
+        ),
+        (
+            [
+                "ASSISTANT_TAILNET_ACCESS=1",
+                f"ASSISTANT_PUBLIC_ORIGINS={TAILNET_ORIGIN}",
+                "ASSISTANT_TAILNET_LOGINS=Owner",
+            ],
+            "tailnet_logins_invalid",
+            "ASSISTANT_TAILNET_LOGINS",
+        ),
+    ],
+)
+def test_preflight_refuses_tailnet_values_the_app_stops_on(
+    layout, caplog, lines, code, key
+):
+    """ADR-220: the flag on needs an https *.ts.net origin and a login list; the log names the key only."""
+    set_common(layout, *lines)
+    result, _ = run(layout, "preflight", "core")
+    assert result == guard.EXIT_REFUSED
+    assert f"code={code} key={key}" in caplog.text
+    assert "aevra.example.com" not in caplog.text and "Owner" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [],
+        ["ASSISTANT_TAILNET_ACCESS=0"],
+        ["ASSISTANT_TAILNET_ACCESS="],
+        ["ASSISTANT_TAILNET_ACCESS=0", "ASSISTANT_PUBLIC_ORIGINS=junk"],
+        [
+            "ASSISTANT_TAILNET_ACCESS=1",
+            f"ASSISTANT_PUBLIC_ORIGINS={TAILNET_ORIGIN}",
+            "ASSISTANT_TAILNET_LOGINS=owner@github",
+        ],
+    ],
+)
+def test_preflight_accepts_tailnet_values(layout, caplog, lines):
+    set_common(layout, *lines)
+    result, _ = run(layout, "preflight", "core")
+    assert result == guard.EXIT_OK
+    assert "tailnet_" not in caplog.text
+
+
 def test_api_docs_edited_during_the_llama_wait_fails_before_the_app(layout, caplog):
     host = FakeHost()
     host.on_manifest = lambda: layout["common"].write_text("ASSISTANT_API_DOCS=yes\n")
