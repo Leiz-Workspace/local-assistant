@@ -4390,6 +4390,8 @@ def parse_args(argv=None):
         help="the a0 run's .jsonl rows for the ADR-211 §13.4.5 paired latency gate",
     )
     args = parser.parse_args(argv)
+    if args.o3_text_with_calls != "answer" and args.engine != "o3":
+        parser.error("--o3-text-with-calls continue needs --engine o3")
     if args.decision != "off" and args.router == "on":
         parser.error("--router on is the ADR-210 arm; use it only with --decision off")
     if args.decision != "off" and args.historical_catalog:

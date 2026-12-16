@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 
 import httpx
 import pytest
@@ -198,7 +199,8 @@ async def test_continue_runs_a_preamble_step_and_answers_from_the_results(core):
 
 
 @pytest.mark.asyncio
-async def test_continue_keeps_the_text_when_every_call_was_rejected(core):
+async def test_continue_keeps_the_text_when_every_call_was_rejected(core, caplog):
+    caplog.set_level(logging.INFO)
     """No call ran, so there is no new evidence: the text stands as the answer."""
     core["replies"].append(preamble_reply(1, name="file.unknown"))
     registry = Registry(core["executed"])
@@ -208,6 +210,9 @@ async def test_continue_keeps_the_text_when_every_call_was_rejected(core):
     assert result.answer == "Tôi sẽ tìm trong hai tệp."
     assert result.final_text is True
     assert core["executed"] == [] and len(core["bodies"]) == 1
+    # The rejection is recorded once: the stop does not run the calls a second time.
+    assert len(result.steps) == 1
+    assert "agent_call_answer engine=o3 step=0 with_calls=1" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -508,3 +513,57 @@ async def test_an_unknown_tool_is_rejected_and_the_model_gets_the_rejection(core
     result = await o3_loop(core["inference"], registry).run(MESSAGES)
     assert len(core["executed"]) == 0
     assert result.observations[0].code == "agent_unknown_tool"
+
+
+class Failing(Registry):
+    async def execute(self, name, args):
+        self.executed.append((name, args))
+        raise RuntimeError("boom")
+
+
+@pytest.mark.asyncio
+async def test_continue_on_the_last_step_keeps_the_text_when_the_calls_fail(core):
+    """No next step can answer from the results, so the text stands (no budget error)."""
+    core["replies"].append(preamble_reply(1, content="Hạn là 30/6."))
+    registry = Failing(core["executed"])
+    result = await o3_loop(
+        core["inference"], registry, text_with_calls="continue", max_steps=1
+    ).run(MESSAGES)
+    assert result.answer == "Hạn là 30/6." and result.final_text is True
+    assert len(core["executed"]) == 1 and len(core["bodies"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_continue_past_the_deadline_keeps_the_text(core):
+    """Calls that use up the deadline leave no next step: the text stands, no 504."""
+    core["replies"].append(preamble_reply(1, content="Hạn là 30/6."))
+    registry = Registry(core["executed"], delay=0.2)
+    result = await o3_loop(
+        core["inference"], registry, text_with_calls="continue", timeout=0.1
+    ).run(MESSAGES)
+    assert result.answer == "Hạn là 30/6." and result.final_text is True
+    assert len(core["executed"]) == 1 and len(core["bodies"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_continue_treats_blank_text_beside_calls_as_a_calls_step(core, caplog):
+    caplog.set_level(logging.INFO)
+    core["replies"] += [preamble_reply(1, content="  \n"), answer_reply("Xong.")]
+    registry = Registry(core["executed"])
+    result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
+        MESSAGES
+    )
+    assert result.answer == "Xong." and len(core["bodies"]) == 2
+    assert "agent_call_preamble" not in caplog.text
+    assert "agent_call_answer engine=o3 step=1 with_calls=0" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_continue_logs_the_preamble_length_only(core, caplog):
+    caplog.set_level(logging.INFO)
+    core["replies"] += [preamble_reply(1), answer_reply("Hạn là 30/6.")]
+    registry = Registry(core["executed"])
+    await o3_loop(core["inference"], registry, text_with_calls="continue").run(MESSAGES)
+    chars = len("Tôi sẽ tìm trong hai tệp.")
+    assert f"agent_call_preamble engine=o3 step=0 chars={chars}" in caplog.text
+    assert "Tôi sẽ tìm" not in caplog.text

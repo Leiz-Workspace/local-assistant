@@ -1306,11 +1306,14 @@ class AgentLoop:
                     else "incomplete",
                 )
             text, calls, _report = raw
+            had_calls = bool(calls)
             if text.strip() and calls and self.text_with_calls == "continue":
                 # Text beside calls was written before any of their results: a preamble,
-                # not an answer (ADR-212 Amendment 1). Run the calls and go on; only a
-                # reply without calls ends the run. If every call was rejected there is
-                # no new evidence, and the text stands as the answer below.
+                # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a
+                # reply without calls ends the run. On the last step the budget exit
+                # answers from the results when one completed. The text still stands as
+                # the answer when no call ran (no new evidence), when the last step has
+                # no completed result to answer from, or past the deadline.
                 ran = await self._run_o3_calls(
                     calls,
                     index,
@@ -1328,13 +1331,19 @@ class AgentLoop:
                     options,
                     conversation,
                 )
-                if ran:
+                last = index == self.max_steps - 1
+                late = deadline - asyncio.get_running_loop().time() <= 0
+                answerable = not last or any(
+                    item.get("state") == "completed" for item in action_history
+                )
+                if ran and answerable and not late:
                     logger.info(
                         "agent_call_preamble engine=o3 step=%d chars=%d",
                         index,
                         len(text),
                     )
                     continue
+                # The calls ran once above; the stop below must not run them again.
                 calls = []
             if text.strip():
                 # A stop step: the answer is written; pending calls still run first.
@@ -1359,7 +1368,7 @@ class AgentLoop:
                 logger.info(
                     "agent_call_answer engine=o3 step=%d with_calls=%d",
                     index,
-                    1 if calls else 0,
+                    1 if had_calls else 0,
                 )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
