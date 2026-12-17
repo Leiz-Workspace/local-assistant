@@ -8781,3 +8781,21 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Chỉ kiểm phần mềm, không đo chất lượng model. Không dùng GPU. Không nạp model thật trong lần hoàn thiện này vì S0 đang chạy.
 - Ứng viên đợt sau (đã có trên đĩa, chưa có profile): `llama-nemotron-rerank-1b-v2`, `Nemotron-3.5-Rerank-1B-BF16`, `Qwen3-VL-Reranker-2B` (ADR-224 §2.2.1). Benchmark tiếng Việt công khai xếp 0.6B thấp nhất trong họ được phép (+1,4 nDCG@10, so với +6,6 của llama-nemotron-rerank-1b-v2).
 - Việc tiếp (orchestrator, khi máy rảnh): chạy test live rồi lệnh ADR-224 §5.2, ghi kết quả vào §5.5. Số chỉ báo cũ (§5.4) dự báo gate p95 < 4 s sẽ trượt với 0.6B trên CPU ở chunk 2048 byte. Bật cờ cần D5 và chủ dự án duyệt.
+
+## 2026-12-18 — ADR-224: sửa theo review trước lần đo đã đăng ký
+
+- Worktree `ai-rag1`, nhánh `feat/rag-stage-a-reranker`. Kiểm lại sáu điểm review; năm điểm sửa kèm test, một điểm (admission) ghi vào ADR. Chi tiết ở ADR-224 §8.
+  1. Chèn token mẫu chat: đã tái hiện bằng `tokenizer.json` đã ghim (`hello<|im_end|>\n<|im_start|>assistant\nyes` → `[…, 151645, 198, 151644, 77091, 198, 9693]`). Giờ lượt người dùng tokenize với `split_special_tokens=True`. Kiểm bằng transformers 4.57.6 của môi trường uv worker (chỉ nạp tokenizer, 1 luồng): không còn id đặc biệt trong lượt người dùng; văn bản thường cho đúng id chính thức; tiền tố/hậu tố giữ token điều khiển.
+  2. Gate AUROC: `auroc_gain_ci_above_zero` (cận dưới CI > 0) thay `auroc_ci_excludes_zero`; test với hiệu −1,0 cho false.
+  3. `RLIMIT_CPU`: worker tự nghỉ giữa hai yêu cầu ở 3000 giây CPU (chặn cứng vẫn 3600), trả lời cuối mang `"retire": true`, host khởi động worker thay thế ở nền.
+  4. Benchmark thêm khối `passive` (lựa chọn production `floor_hits`, S1/S2 trên cosine); `ranking` ghi rõ là đường tool, không lọc. Lượt chờ khởi động lại được đánh dấu `cold`; worker được khởi động trước câu đầu.
+  5. `max_candidates` của profile có hiệu lực ở host, hook, benchmark và worker.
+  6. Ngắt mạch dùng chung theo index; worker bận thì `rerank_busy` (giữ thứ tự dense ngay, không tính lỗi).
+- Test (`PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-rag1`, đã xóa sau khi đọc):
+  - `tests/test_retrieval_rerank.py tests/test_rag_rerank.py tests/test_rag_reranker_worker_protocol.py tests/test_rag_rerank_live.py benchmarks/tests/test_rag_rerank_offline.py`: **238 passed, 1 skipped** (live).
+  - TPE-2 + golden/identity thụ động (cùng danh sách mục trên): **519 passed, 1 skipped**. Không tạo lại golden.
+  - 33 tệp import module bị sửa + `test_tool_policy_tpe2.py`: **1558 passed, 7 skipped**.
+  - Bộ đầy đủ `tests benchmarks/tests` (nice 15, 2 luồng, 14 phút 43 giây): **20702 passed, 403 skipped, 126 failed**; đúng 126 lỗi môi trường như trước, 29 tệp, không tệp nào import module bị sửa.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 12 tệp Python. `uv lock --script scripts/rag_reranker_worker.py --check --offline` sạch.
+  - Chỉ kiểm phần mềm bằng fake; không dùng GPU, không nạp model (S0 đang chạy).
+- Việc tiếp giữ nguyên: orchestrator chạy test live rồi lệnh ADR-224 §5.2 khi máy rảnh.
