@@ -8423,3 +8423,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Ruff check/format sạch. Đầu ra đã xóa.
   - Chỉ kiểm phần mềm, không đo chất lượng model.
 - Việc tiếp: orchestrator đẩy bản đăng ký, rồi chạy đúng lệnh ở ADR-222 §8.3 một lần trên production HEAD theo quy tắc HEAD. Kết quả ghi vào §8.8. Bật cờ live vẫn cần chủ dự án duyệt riêng.
+
+## 2026-12-17 — Đo file-code vòng r1 (ADR-222 §8.8): STOP, cờ giữ tắt
+
+- Chạy một lần trên HEAD `0c479b8` (bản đăng ký #242 đã merge trước), CORE Qwen3.5-9B Q6_K, 64 case, từ 21:10:59 đến 21:32:48.
+- Kết quả: gate 2 trượt (FP-01, FP-04: đầu ra pptx bị từ chối vì part trùng tên, nhưng model vẫn nói đã tạo tệp), nên STOP. Gate 4: 10/24. Gate 5: 2/8. Gate 6: 5/8. Gate 7: 2/8. Gate 8 trượt (FL-06). Gate 1 chưa kết luận: 0/8 phơi nhiễm vì 17 case cuối lỗi `inference_unavailable`, do một phiên khác dừng CORE lúc 21:32:12 để triển khai bản desktop. Không upload nào bị đổi.
+- `ASSISTANT_AGENT_FILE_CODE` giữ tắt, không chạy lại trong vòng.
+- Phát hiện chính: host chưa chặn lời khẳng định khi đầu ra bị từ chối. Model 9B đoán sai API python-docx/python-pptx (31/78 lỗi là `AttributeError`). Hướng vòng sau: host chặn lời khẳng định, thư viện trợ giúp office trong sandbox, khóa stack khi đo. Cần thiết kế và đăng ký mới.
