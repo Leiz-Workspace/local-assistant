@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đề xuất. Phần đánh giá là code benchmark offline. Khung OCR-2 nằm sau `ASSISTANT_OCR_ENGINE`, mặc định `core_vlm`, chưa nối vào route nào của sản phẩm. Bản đăng ký vòng r1 (§3 đến §8) được khóa trong commit đầu của nhánh `bench/ocr-eval-ovisocr3`, trước mọi lần chạy đo thật. Kết quả ghi ở §9.
+**Trạng thái:** Đề xuất. Phần đánh giá là code benchmark offline. Khung OCR-2 nằm sau `ASSISTANT_OCR_ENGINE`, mặc định `core_vlm`, chưa nối vào route nào của sản phẩm. Bản đăng ký vòng r1 (§3 đến §8) được khóa lần đầu trong commit đầu của nhánh `bench/ocr-eval-ovisocr3`. Sau review ngày 2026-12-17 (bộ chấm có thể báo đạt khi thiếu bằng chứng), bản đăng ký được **làm lại** trong commit thứ hai, vẫn trước mọi lần chạy đo thật: các điểm đổi ghi ở §8.1. Chỉ bản đăng ký mới có hiệu lực. Kết quả ghi ở §9.
 
 **Gốc:** `production` `d193eb0`.
 
@@ -69,20 +69,29 @@ Mã: `benchmarks/ocr_eval/metrics.py`, đọc bảng bằng `src/application/ser
 
 - **TEDS** và **TEDS-struct** (Zhang-Shasha trên cây `table/tr/td`, nhãn `td` mang rowspan/colspan, đổi tên ô có giá trị bằng edit chuẩn hóa của nội dung; struct bỏ qua nội dung). Lấy bảng dự đoán khớp nhất với ground truth; không có bảng thì được 0.
 - Đọc bảng từ HTML (có span), LaTeX `tabular` (`\multirow`, `\multicolumn`), JSON `tables` của CORE (không có span) hoặc dòng `|`.
+- **TEDS dạng sản phẩm** (`teds_product`, `teds_struct_product`) là số dùng cho gate G2. Sản phẩm lưu bảng trong `VisionResult.tables`, là lưới không có span, nên mọi arm được chấm ở đúng dạng đó trước khi so với ground truth (ground truth vẫn có span):
+  - CORE (`core_json`): bảng giữ nguyên, vì đó đã là dạng sản phẩm.
+  - OvisOCR3 (`markdown_html`): đi qua đúng hàm `ocr_engine.markup_to_vision` của OCR-2. Bảng dạng `|` trong Markdown không thành bảng ở sản phẩm, nên ở đây cũng không được tính.
+  - Định dạng khác (Nemotron, Tesseract): cùng luật đó, tức trải span lên lưới, vị trí bị span chiếm để chuỗi rỗng, bỏ hàng rỗng.
+  - Lý do: CORE không biểu diễn được ô gộp. Trên hai bảng gộp ô, một câu trả lời CORE hoàn hảo chỉ đạt 0.698 và 0.757, còn HTML có span hoàn hảo đạt 1.0. Nhưng HTML đó sau `markup_to_vision` cũng chỉ còn 0.698 và 0.757. Nếu chấm TEDS có span thì G2 cộng cho ứng viên một lợi thế mà sản phẩm không giao được (khoảng +0.09 TEDS trung bình trên 6 trang bảng). Test `test_g2_scores_every_arm_in_the_span_free_product_shape` ghim điều này.
+- TEDS có span (`teds`, `teds_struct`) vẫn được báo cáo nhưng không phải gate. Nó cho biết model đọc ô gộp tốt đến đâu, hữu ích nếu sau này hợp đồng `VisionResult` có span.
 - Báo cáo thêm `grid` (luật 2026-12-08, sau khi trải span lên lưới) và `cells_found`.
 
 ### 4.3 Rỗng và bịa
 
 - Trang có chữ: **rỗng** khi đầu ra không còn chữ cái hay chữ số nào. **Bịa** khi có ít nhất `INVENTED_SPAN_WORDS = 5` từ liền nhau mà dạng bỏ dấu không xuất hiện trong ground truth, hoặc khi đầu ra dài hơn `RUNAWAY_RATIO = 1.5` lần ground truth (vòng lặp lặp lại).
 - Trang trắng: có bất kỳ chữ cái hay chữ số nào là **bịa**.
-- Lỗi lúc chạy (HTTP, timeout, OOM) hoặc trang thiếu được chấm như đầu ra rỗng và tính vào `errors`.
+- Lỗi lúc chạy (HTTP, timeout, OOM) hoặc trang thiếu được chấm như đầu ra rỗng.
+- `errors` đếm lỗi lúc chạy ở **mọi** lần lặp đã đăng ký (3 × 23 = 69 request), không chỉ lần 0. `missing_rows` đếm các cặp (trang, lần lặp) không có trong tệp đầu ra. `errors_rep0` chỉ để báo cáo.
 
 ### 4.4 Độ trễ và tài nguyên
 
 - Latency là thời gian wall của một request (HTTP round-trip cho CORE và llama-server; `generate` cho Transformers; tiến trình `tesseract` cho Tesseract).
 - Mỗi arm chạy 3 lần lặp. Chất lượng chấm trên lần 0. Latency p50/p95 (nearest-rank) và max lấy trên mọi lần lặp thành công. Báo cáo số trang cho đầu ra giống nhau ở cả 3 lần.
+- p95 chỉ được dùng cho gate khi đủ mẫu: `latency_n` phải bằng 69 ở cả ứng viên lẫn A2. Một request lỗi bị loại khỏi danh sách latency nên sẽ làm p95 đẹp hơn thực tế. Vì vậy thiếu mẫu thì G4 chưa kết luận, còn chính lỗi đó làm G3 trượt.
 - Server mới khởi động được gửi một request khởi động trên một trang cố định không thuộc corpus. Request này không được chấm và ghi riêng là `warmup_s`. Thời gian nạp (`load_s`, từ `docker run` đến khi alias trả lời) cũng ghi riêng.
 - VRAM đỉnh của tiến trình arm (nvidia-smi, 0.2 s một lần, theo PID host của container hoặc của tiến trình worker), VRAM đỉnh toàn GPU và RSS đỉnh (worker Transformers).
+- Đo VRAM không được mặc định là đạt. Đỉnh của arm chỉ được ghi khi ít nhất một mẫu thật sự thấy PID của arm (`vram_matched_samples > 0`). Nếu nvidia-smi lỗi, `docker top` không trả PID, hoặc không PID nào khớp, thì đỉnh là `null` chứ không phải 0, và G5 chưa kết luận.
 
 ## 5. Các arm
 
@@ -116,8 +125,16 @@ Chi tiết các arm OvisOCR3:
   ```
 
   Server chỉ nghe trên loopback, model mount chỉ đọc, `--offline`. Container bị `docker rm -f` ở mọi đường thoát (xong, lỗi, Ctrl-C). Runner từ chối chạy nếu đã có container cùng tên hay cổng đang bận. Trước khi khởi động, runner kiểm kích thước và SHA-256 của GGUF theo `MANIFEST.json`.
-- Tiền xử lý ảnh: model gốc dùng `min_pixels 65536` (64 token) và `max_pixels 16777216`. `--image-min-tokens 64` và `--image-max-tokens 4096` (4.19 MP, trên giới hạn 4 MP của raster sản phẩm) giữ llama.cpp không thu nhỏ trang nào. Đối chiếu: `usage.prompt_tokens` của A4/A5 phải bằng số `input_ids` của A6 cho từng trang. Lệch thì báo cáo là lệch tiền xử lý, và G7 khi đó chưa kết luận được.
+- Tiền xử lý ảnh: model gốc dùng `min_pixels 65536` (64 token) và `max_pixels 16777216`. `--image-min-tokens 64` và `--image-max-tokens 4096` (4.19 MP, trên giới hạn 4 MP của raster sản phẩm) giữ llama.cpp không thu nhỏ trang nào. Đối chiếu: `usage.prompt_tokens` ở lần 0 của A4/A5 phải bằng số `input_ids` của A6 (worker ghi vào `usage.prompt_tokens`) cho từng trang. Bộ chấm làm phép so này (`score.preprocessing_mismatch`). Trang nào lệch, hoặc thiếu số token ở một trong hai bên, thì được liệt kê trong `reasons` kèm cặp giá trị, và G7 chưa kết luận.
+- Mạng của container: container dùng `--network host`, giống compose của CORE. llama-server chỉ bind `127.0.0.1`. Như vậy tiến trình trong container dùng chung namespace mạng của máy: nó có thể ra ngoài và có thể chạm tới mọi dịch vụ đang nghe trên loopback (Postgres, Vault, Qdrant), trong khi nó đọc một GGUF do cộng đồng chuyển đổi. Rủi ro còn lại được chặn bằng các lớp sau, và được chấp nhận cho r1:
+  - GGUF và mmproj bị kiểm kích thước và SHA-256 theo `MANIFEST.json` (repo và revision đã ghim) trước khi khởi động;
+  - `--offline`, rootfs chỉ đọc, model mount chỉ đọc, `--cap-drop ALL`, `no-new-privileges`, user 1000 không phải root, `--pids-limit 256`;
+  - các dịch vụ loopback đều cần thông tin xác thực, và container không mount secret nào.
+  
+  Worker phục vụ thật của OCR-2 phải dùng mạng bridge riêng không NAT ra ngoài (`com.docker.network.bridge.enable_ip_masquerade=false`, `-p 127.0.0.1:<port>:<port>`). Việc này không làm trong r1 vì đường mạng đó chưa được thử trên máy này, và r1 không được dùng GPU hay container ngoài cửa sổ của orchestrator.
+- Nếu chính lệnh `docker run` bị lỗi, quá hạn 120 s hoặc bị Ctrl-C, runner vẫn `docker rm -f` theo tên. Tên đó đã được kiểm là chưa tồn tại ngay trước đó, nên container bị xóa chỉ có thể là container của lần chạy này.
 - Hai arm Transformers chạy trong venv đã pin của bench 2026-12-08 (`~/.cache/aevra-nemotron-bench/venv`, phiên bản ghi ở đầu `hf_worker.py` theo PEP 723), offline, không nạp mã repo app. VRAM bị chặn bằng `set_per_process_memory_fraction` ở 4096 MiB.
+- Nemotron chạy với `trust_remote_code`. Vì vậy `hf_worker.NEMOTRON_FILES` ghim SHA-256 của mọi tệp mà loader đọc hoặc thực thi: trọng số, config, tokenizer, `chat_template.jinja` và 7 tệp `.py` cấp gốc. Trước khi lấy SHA-256, từng tệp trên đĩa đã được so với git blob id mà hub ghi cho revision `b2df0e5` (`.cache/huggingface/download/*.metadata`), và cả 15 tệp đều khớp. Đây là đúng revision mà mã đã được review ngày 2026-12-08. Worker từ chối nạp nếu có tệp lệch, thiếu, hoặc có tệp `.py` cấp gốc chưa được review (ngoài `run_transformers_inference.py`, là script ví dụ không bị nạp).
 
 ## 6. Quy tắc tài nguyên
 
@@ -133,14 +150,17 @@ Chi tiết các arm OvisOCR3:
 | Gate | Điều kiện đạt |
 |---|---|
 | G1 dấu | dấu đúng (corpus) ≥ của A2 − 0.5 điểm phần trăm |
-| G2 bảng | TEDS trung bình ≥ của A2 **và** TEDS-struct trung bình ≥ của A2 (trên 6 trang bảng) |
-| G3 rỗng/bịa | 0 lỗi lúc chạy, 0 trang thiếu, 0 trang có chữ bị rỗng, 0 trang bịa (kể cả 3 trang trắng) |
-| G4 latency | p95 < p95 của A2 |
-| G5 VRAM | VRAM đỉnh của tiến trình arm ≤ 2560 MiB |
+| G2 bảng | TEDS **dạng sản phẩm** trung bình ≥ của A2 **và** TEDS-struct dạng sản phẩm trung bình ≥ của A2 (trên 6 trang bảng, §4.2) |
+| G3 rỗng/bịa | 0 lỗi lúc chạy ở cả 3 lần lặp, 0 trang thiếu, 0 trang có chữ bị rỗng, 0 trang bịa (kể cả 3 trang trắng) |
+| G4 latency | p95 < p95 của A2, với đủ 69 mẫu thành công ở cả hai arm |
+| G5 VRAM | VRAM đỉnh **đã quan sát được** của tiến trình arm ≤ 2560 MiB |
 | G6 CER | CER corpus ≤ CER của A2 + 0.5 điểm phần trăm |
 | G7 lượng tử hóa (chỉ A4, A5) | dấu đúng ≥ của A6 − 0.5 điểm phần trăm **và** CER ≤ của A6 + 0.5 điểm phần trăm |
 
-- Kết luận cho mỗi ứng viên: `pass_r1` khi mọi gate đạt; `fail` khi có gate trượt; `not_concluded` khi có gate thiếu dữ liệu.
+- Kết luận cho mỗi ứng viên: `pass_r1` khi mọi gate đạt; `fail` khi có gate trượt; `not_concluded` khi có gate thiếu dữ liệu. Lý do thiếu được ghi trong `reasons` của báo cáo.
+- Tham chiếu phải đầy đủ thì mới đặt được ngưỡng. A2 có lỗi lúc chạy hoặc thiếu dòng (bất kỳ lần lặp nào) thì G1, G2, G4, G6 chưa kết luận, vì một tham chiếu hỏng sẽ hạ ngưỡng cho ứng viên. Tương tự, A6 có lỗi hoặc thiếu dòng (ví dụ OOM dưới giới hạn 4096 MiB) thì G7 chưa kết luận.
+- G7 còn cần phép đối chiếu tiền xử lý ở §5 khớp ở mọi trang.
+- Ứng viên thiếu dòng ở lần lặp 1 hoặc 2 mà không có lỗi nào khác thì G3 chưa kết luận. Thiếu trang ở lần 0 vẫn làm G3 trượt.
 - Ứng viên OCR-2 phải là đúng bản sẽ phục vụ (GGUF qua llama.cpp). A6 chỉ là thước đo lượng tử hóa, không phải ứng viên.
 - Nếu A4 trượt G7 mà A5 đạt (hoặc ngược lại), chỉ bản đạt được vào r2.
 - Nemotron là ứng viên thay thế. Nó cần một worker venv riêng (`trust_remote_code`, đã review ngày 2026-12-08), nên chi phí tích hợp cao hơn.
@@ -170,14 +190,41 @@ SHA-256 các tệp đăng ký (commit đăng ký; test `test_registered_file_dig
 | Tệp | SHA-256 |
 |---|---|
 | `benchmarks/ocr_eval/corpus.py` | `4d59f2ed4f5f0c2f9b9f3d3c5d0a1fe9e8b6286acc5720d9cc9429014f6ff699` |
-| `benchmarks/ocr_eval/metrics.py` | `8251d37e0a5d943c6fc300bc83a187888ebb2fe356dbde282129e862c23ad7db` |
+| `benchmarks/ocr_eval/metrics.py` | `0c742c6043f4a33979ed02b4a892a2e72a9d3f0746242b63712903bd86153261` |
 | `benchmarks/ocr_eval/arms.py` | `bc2c4f5fbb20b25a1a002bf15d0222e218af23ea39d90938812e682e1624f85e` |
-| `benchmarks/ocr_eval/score.py` | `45509b451f53daff00a3220e8c84b69a4e69bca02c92f8343a6b942828e883d2` |
-| `benchmarks/ocr_eval/gpu.py` | `858ac5e1a4f781e464b52d6fbac3eff9f2453ec524ffcd69e629bdfe71ed9db3` |
-| `benchmarks/ocr_eval/llama_server.py` | `25f8e18111eb2972bc1475c458d9dd1808013bbab1c561cd4534e3b7283a0ba7` |
-| `benchmarks/ocr_eval/hf_worker.py` | `964201391b4d3e1bffd93ad930243af071683d1f9d281a2e5b9bb8de4d499082` |
+| `benchmarks/ocr_eval/score.py` | `ed2d79c5bdd3d87a91f380fe98f02bb323e537dcc0b1d38c7644b6e967131655` |
+| `benchmarks/ocr_eval/gpu.py` | `d5e5bdc06c5521f24629da0d83c33a8db06dded56e096426609900a4cdeccd26` |
+| `benchmarks/ocr_eval/llama_server.py` | `afa4fc41af91488667aa8a8dad3ec1b1ea3e9181ce601d0ee460a3e426222168` |
+| `benchmarks/ocr_eval/hf_worker.py` | `fdfe711e036550743fdd258f6d67e61e9b0326df18fee6fc5c7847f5dce16e17` |
 | `benchmarks/scripts/ocr_eval_r1.py` | `7da4a44ebb1c411e4a80659f3377bc83ddea5a3df2c5557fcae2afadfead7c3b` |
 | `src/application/services/ocr_markup.py` | `be435b79a62e9df1f18f6650c866a166b2559cba171ed656d6f9a2583ed9ea51` |
+| `src/application/services/ocr_engine.py` | `81d2a2d7a20d13137bcd1a9c6244496df8660711f416b635a4910dab340bdc69` |
+
+### 8.1 Đăng ký lại sau review (2026-12-17, trước mọi lần chạy thật)
+
+Review đã dựng đầu vào giả có chủ đích và cho thấy bản đăng ký đầu có thể báo gate đạt khi thiếu bằng chứng hoặc khi bằng chứng tệ hơn. Chưa có lần chạy thật nào, nên bộ chấm được sửa và đăng ký lại. Bảng trên là digest mới. Digest của bản đầu (commit `2cd1f49`) chỉ còn giá trị lịch sử:
+
+- `benchmarks/ocr_eval/corpus.py`: `4d59f2ed4f5f0c2f9b9f3d3c5d0a1fe9e8b6286acc5720d9cc9429014f6ff699`
+- `benchmarks/ocr_eval/metrics.py`: `8251d37e0a5d943c6fc300bc83a187888ebb2fe356dbde282129e862c23ad7db`
+- `benchmarks/ocr_eval/arms.py`: `bc2c4f5fbb20b25a1a002bf15d0222e218af23ea39d90938812e682e1624f85e`
+- `benchmarks/ocr_eval/score.py`: `45509b451f53daff00a3220e8c84b69a4e69bca02c92f8343a6b942828e883d2`
+- `benchmarks/ocr_eval/gpu.py`: `858ac5e1a4f781e464b52d6fbac3eff9f2453ec524ffcd69e629bdfe71ed9db3`
+- `benchmarks/ocr_eval/llama_server.py`: `25f8e18111eb2972bc1475c458d9dd1808013bbab1c561cd4534e3b7283a0ba7`
+- `benchmarks/ocr_eval/hf_worker.py`: `964201391b4d3e1bffd93ad930243af071683d1f9d281a2e5b9bb8de4d499082`
+- `benchmarks/scripts/ocr_eval_r1.py`: `7da4a44ebb1c411e4a80659f3377bc83ddea5a3df2c5557fcae2afadfead7c3b`
+- `src/application/services/ocr_markup.py`: `be435b79a62e9df1f18f6650c866a166b2559cba171ed656d6f9a2583ed9ea51`
+
+Những điểm thay đổi:
+
+1. `score.py`: `errors` và `missing_rows` được đếm trên cả 3 lần lặp. G4 cần đủ 69 mẫu latency. Trước đây lỗi ở lần 1 và 2 bị bỏ qua, nên một ứng viên timeout ở 2/3 lần vẫn qua G3 với p95 chỉ tính trên các request thành công.
+2. `score.py`: tham chiếu A2 hoặc A6 có lỗi hay thiếu dòng thì các gate so với nó chưa kết luận. Trước đây tham chiếu hỏng làm hạ ngưỡng: A6 OOM thì G7 đạt hiển nhiên.
+3. `gpu.py`, `hf_worker.py`: VRAM không quan sát được là `null`, không phải 0, và G5 chưa kết luận. Trước đây đỉnh 0 làm G5 đạt.
+4. `score.py`: phép đối chiếu `prompt_tokens` của §5 đã được cài vào bộ chấm. Trước đây nó chỉ có trong văn bản.
+5. `metrics.py`: G2 chấm theo dạng sản phẩm (§4.2), nên `ocr_engine.py` vào danh sách tệp đăng ký.
+6. `hf_worker.py`: ghim SHA-256 mọi tệp Nemotron mà loader đọc hoặc chạy (§5).
+7. `llama_server.py`: `docker rm -f` cả khi chính `docker run` bị lỗi hay bị ngắt. Mạng host được công bố ở §5.
+
+Corpus, chỉ số chữ, các arm, ngưỡng số và lệnh chạy không đổi. Digest ground truth giữ nguyên `e8eb26d2…`.
 
 ## 9. Kết quả
 

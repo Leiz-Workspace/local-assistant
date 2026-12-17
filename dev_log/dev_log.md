@@ -8727,3 +8727,30 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - TPE-2 request identity (p4/p5/p51/passive, `test_tpe2_*.py`, `test_tool_policy_tpe2.py`), `test_passive_decision_identity.py`, `test_main_voice_identity.py`, `test_harness_attachments.py`, `test_harness_office_attachments.py`, `test_cli_voice_attachments.py`: **512 passed**, không tạo lại golden nào. Khi cờ tắt, byte request gửi model không đổi.
   - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 15 tệp Python mới hoặc đã sửa.
 - Chỉ kiểm phần mềm, chưa đo chất lượng model.
+
+## 2026-12-17 — ADR-225: đăng ký lại bộ chấm OCR r1 sau review (vẫn chưa chạy thật)
+
+- Review dựng đầu vào giả có chủ đích và tìm ra 4 cách bộ chấm báo gate đạt khi thiếu bằng chứng:
+  - lỗi ở lần lặp 1 và 2 bị bỏ qua (G3), và p95 chỉ tính trên request thành công (G4);
+  - A2 hoặc A6 hỏng thì ngưỡng bị hạ, và G7 đạt hiển nhiên khi BF16 OOM;
+  - VRAM không đo được thành 0 MiB, nên G5 đạt;
+  - phép đối chiếu `prompt_tokens` của §5 chưa được cài.
+- Review cũng thấy G2 nghiêng về ứng viên, vì CORE JSON không biểu diễn được ô gộp.
+- Đã sửa cả năm điểm. Bảng digest ở ADR-225 §8 là bản đăng ký mới; §8.1 ghi digest cũ và danh sách thay đổi.
+- Thay đổi chính:
+  - `score.py`: đếm `errors` và `missing_rows` trên 3 × 23 request. G4 cần đủ 69 mẫu ở cả hai arm. Tham chiếu có lỗi hoặc thiếu dòng thì G1, G2, G4, G6 (với A2) hoặc G7 (với A6) chưa kết luận. G7 cần `prompt_tokens` lần 0 khớp từng trang. Lý do được ghi vào `reasons`.
+  - `metrics.py`: G2 dùng TEDS dạng sản phẩm. OvisOCR3 đi qua `markup_to_vision`, các arm khác được trải span lên lưới. TEDS có span vẫn báo cáo nhưng không làm gate. `ocr_engine.py` vào danh sách tệp đăng ký.
+  - `gpu.py`, `hf_worker.py`: VRAM không thấy PID của arm thì là `null`, và G5 chưa kết luận.
+  - `hf_worker.py`: ghim SHA-256 của 15 tệp Nemotron, đã so với git blob id của revision `b2df0e5` mà hub ghi lại (15/15 khớp). Worker từ chối nạp nếu có tệp `.py` cấp gốc chưa được review.
+  - `llama_server.py`: `docker rm -f` cả khi `docker run` bị timeout, Ctrl-C hoặc `OSError`.
+- Mạng host của container OCR được công bố ở ADR §5 và chấp nhận cho r1. Worker phục vụ thật của OCR-2 phải dùng bridge không NAT. Lý do chưa đổi: đường mạng đó chưa được thử trên máy này, và lúc này không được dùng container hay GPU.
+- Chạy lại các script đối kháng của review trên mã mới:
+  - `hostile.py` cho G3 = False, G4/G5/G7 = None, kết luận `fail`;
+  - `hostile2.py` cho G1/G2/G4/G6/G7 = None, kết luận `not_concluded`;
+  - `span.py`: CORE hoàn hảo và OvisOCR3 qua `markup_to_vision` cùng đạt 0.698 và 0.757, nên G2 ngang nhau.
+- Test, chạy từ worktree `ai-ocr1` với `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-ocr1` (đã xóa sau khi đọc):
+  - `benchmarks/tests/test_ocr_eval_r1.py`, `tests/test_document_ocr_engine.py`, `tests/test_ocr_markup.py`: **125 passed**, 0 skipped (trước là 101).
+  - `tests/test_vision_ocr.py`, `tests/test_context_baseline_golden.py`, `tests/test_passive_guard_golden.py`: **32 passed**.
+  - TPE-2 request identity p4/p5/p51/passive, `test_passive_decision_identity.py`, `test_main_voice_identity.py`, `test_harness_attachments.py`, `test_page_ocr.py`, `test_ocr_languages.py`: **259 passed**. Commit này không sửa mã sản phẩm nào.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 6 tệp Python đã sửa.
+- Không dùng GPU, container hay stack live. Benchmark S0 đang chạy không bị đụng tới. Chỉ kiểm phần mềm, chưa đo chất lượng model. Các lệnh chạy thật vẫn là lệnh ở ADR-225 §8, để cho cửa sổ của orchestrator.

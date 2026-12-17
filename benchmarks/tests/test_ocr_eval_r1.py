@@ -196,8 +196,63 @@ def test_table_page_rows_carry_teds_grid_and_cells():
         "markdown_html",
     )
     assert row["teds"] == row["teds_struct"] == row["grid"] == row["cells_found"] == 1.0
+    assert row["teds_product"] == row["teds_struct_product"] == 1.0
     none = metrics.score_page(case, "A B C D", "plain")
     assert none["teds"] == 0.0 and none["grid"] is None and none["cells_found"] == 1.0
+    assert none["teds_product"] == 0.0
+
+
+def _span_html(rows):
+    out = []
+    for row in rows:
+        cells = []
+        for cell in row:
+            if isinstance(cell, str):
+                cells.append(f"<td>{cell}</td>")
+            else:
+                cells.append(
+                    f'<td rowspan="{cell[1]}" colspan="{cell[2]}">{cell[0]}</td>'
+                )
+        out.append("<tr>" + "".join(cells) + "</tr>")
+    return "<table>" + "".join(out) + "</table>"
+
+
+@pytest.mark.parametrize("name", ["MERGED_A", "MERGED_B"])
+def test_g2_scores_every_arm_in_the_span_free_product_shape(name):
+    """A perfect span-aware HTML answer and a perfect CORE grid reach the same G2 score,
+    because the product (markup_to_vision -> VisionResult) cannot carry spans either."""
+    from src.application.services.ocr_markup import expand_grid
+
+    rows = getattr(corpus, name)
+    case = {
+        "text": " ".join(c if isinstance(c, str) else c[0] for r in rows for c in r)
+    }
+    case["table"] = rows
+    html = metrics.score_page(case, _span_html(rows), "markdown_html")
+    grid = expand_grid(metrics.gt_table(rows))
+    core_raw = json.dumps(
+        {"text": "", "tables": [{"rows": grid}], "uncertain_regions": []},
+        ensure_ascii=False,
+    )
+    core = metrics.score_page(case, core_raw, "core_json")
+    assert html["teds"] == html["teds_struct"] == 1.0
+    assert core["teds"] < 0.8
+    assert html["teds_product"] == core["teds_product"] == core["teds"]
+    assert html["teds_struct_product"] == core["teds_struct_product"]
+    latex = "\\begin{tabular}{ll}A & B \\\\ C & D \\\\ \\end{tabular}"
+    flat = {"text": "A B C D", "table": [["A", "B"], ["C", "D"]]}
+    assert metrics.score_page(flat, latex, "nemotron")["teds_product"] == 1.0
+
+
+def test_product_tables_drop_empty_rows_and_ignore_pipe_tables_in_markup():
+    assert (
+        metrics.product_tables("| A | B |\n|---|---|\n| 1 | 2 |", "markdown_html") == []
+    )
+    pipes = metrics.product_tables("| A | B |\n|---|---|\n| 1 | 2 |", "plain")
+    assert [[c.text for c in row] for row in pipes[0].rows] == [["A", "B"], ["1", "2"]]
+    html = "<table><tr><td></td><td></td></tr><tr><td>x</td><td>y</td></tr></table>"
+    (table,) = metrics.product_tables(html, "markdown_html")
+    assert [[c.text for c in row] for row in table.rows] == [["x", "y"]]
 
 
 # ---------------------------------------------------------------- corpus
@@ -578,7 +633,32 @@ def test_server_refuses_an_existing_container_a_busy_port_or_a_failed_run(
         llama_server.OcrServer(
             _spec(tmp_path), run=docker, client=_client()
         ).__enter__()
-    assert "rm" not in docker.verbs()
+    # A failed `docker run` may still have created the container: remove it by name.
+    assert docker.verbs() == ["ps", "run", "rm"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        subprocess.TimeoutExpired(["docker", "run"], 120),
+        KeyboardInterrupt(),
+        OSError("docker missing"),
+    ],
+)
+def test_server_is_removed_when_docker_run_itself_raises(tmp_path, monkeypatch, error):
+    monkeypatch.setattr(llama_server, "port_busy", lambda port: False)
+    docker = FakeDocker()
+
+    def run(command, **kwargs):
+        if command[1] == "run":
+            docker.calls.append(command)
+            raise error
+        return docker(command, **kwargs)
+
+    server = llama_server.OcrServer(_spec(tmp_path), run=run, client=_client())
+    with pytest.raises(type(error)):
+        server.__enter__()
+    assert docker.verbs() == ["ps", "run", "rm"] and server.started is False
 
 
 # ---------------------------------------------------------------- GPU
@@ -614,8 +694,45 @@ def test_preflight_refuses_when_nvidia_smi_fails():
 def test_vram_poller_counts_only_the_arm_processes():
     poller = gpu.VramPoller(lambda: [4242], run=fake_smi())
     poller.sample()
-    assert poller.stop()["peak_process_vram_mib"] == 1500
-    assert poller.peak_total_mib == 9366
+    result = poller.stop()
+    assert result["peak_process_vram_mib"] == 1500
+    assert result["vram_matched_samples"] == 2 and poller.peak_total_mib == 9366
+
+
+def test_vram_poller_fails_closed_without_evidence():
+    def broken(command, **kwargs):
+        return subprocess.CompletedProcess(command, 9, stdout="", stderr="")
+
+    failed = gpu.VramPoller(lambda: [4242], run=broken).stop()
+    assert failed == {
+        "peak_process_vram_mib": None,
+        "peak_gpu_total_used_mib": None,
+        "vram_samples": 0,
+        "vram_matched_samples": 0,
+    }
+    # nvidia-smi works but the container reported no pid, or a pid that never used the GPU.
+    for pids in ([], [77]):
+        unseen = gpu.VramPoller(lambda pids=pids: pids, run=fake_smi()).stop()
+        assert unseen["peak_process_vram_mib"] is None
+        assert unseen["vram_samples"] == 1 and unseen["peak_gpu_total_used_mib"] == 9366
+
+    def no_pids():
+        raise OSError("docker top failed")
+
+    assert (
+        gpu.VramPoller(no_pids, run=fake_smi()).stop()["peak_process_vram_mib"] is None
+    )
+    for resources in (
+        failed,
+        {"peak_process_vram_mib": 0, "vram_samples": 1},
+        {"peak_process_vram_mib": 1500, "vram_matched_samples": 0},
+    ):
+        cand = _summary("ovisocr3_q8", latency_p95_s=1.0, resources=resources)
+        result = score.gates(
+            cand, _summary("core_vlm_product"), _summary("ovisocr3_bf16")
+        )
+        assert result["G5_vram"] is None and result["verdict"] == "not_concluded"
+        assert "vram_not_observed" in result["reasons"]
 
 
 # ---------------------------------------------------------------- gates
@@ -628,13 +745,19 @@ def _summary(arm, **kw):
         "cer": 0.002,
         "teds_mean": 0.9,
         "teds_struct_mean": 0.95,
+        "teds_product_mean": 0.9,
+        "teds_struct_product_mean": 0.95,
         "latency_p95_s": 2.0,
+        "latency_n": 69,
+        "expected_rows": 69,
         "missing": 0,
+        "missing_rows": 0,
         "errors": 0,
         "empty_nonblank": 0,
         "invented_nonblank": 0,
         "invented_blank": 0,
-        "resources": {"peak_process_vram_mib": 2000},
+        "prompt_tokens_rep0": {"01": 900, "02": 1200},
+        "resources": {"peak_process_vram_mib": 2000, "vram_matched_samples": 40},
     }
     base.update(kw)
     return base
@@ -658,11 +781,12 @@ def test_gates_pass_at_every_registered_boundary():
     "change,gate",
     [
         ({"dia_acc": 0.9849}, "G1_diacritics"),
-        ({"teds_mean": 0.8999}, "G2_tables"),
-        ({"teds_struct_mean": 0.94}, "G2_tables"),
+        ({"teds_product_mean": 0.8999}, "G2_tables"),
+        ({"teds_struct_product_mean": 0.94}, "G2_tables"),
         ({"invented_blank": 1}, "G3_no_empty_or_invented"),
         ({"empty_nonblank": 1}, "G3_no_empty_or_invented"),
         ({"errors": 1}, "G3_no_empty_or_invented"),
+        ({"missing": 1, "missing_rows": 1}, "G3_no_empty_or_invented"),
         ({"latency_p95_s": 2.0}, "G4_latency_p95"),
         ({"resources": {"peak_process_vram_mib": 2561}}, "G5_vram"),
         ({"cer": 0.0071}, "G6_cer"),
@@ -687,6 +811,67 @@ def test_missing_measurements_are_not_concluded_and_g7_applies_only_to_gguf_arms
         _summary("nemotron_full", latency_p95_s=1.0), _summary("core_vlm_product")
     )
     assert "G7_quantization" not in nemotron and nemotron["verdict"] == "pass_r1"
+
+
+def test_span_aware_teds_is_reported_but_does_not_gate():
+    cand = _summary(
+        "ovisocr3_q8", latency_p95_s=1.0, teds_mean=1.0, teds_struct_mean=1.0
+    )
+    ref = _summary("core_vlm_product", teds_mean=0.7, teds_struct_mean=0.7)
+    assert score.gates(cand, ref, _summary("ovisocr3_bf16"))["verdict"] == "pass_r1"
+    low = _summary("ovisocr3_q8", latency_p95_s=1.0, teds_mean=0.1)
+    assert score.gates(low, ref, _summary("ovisocr3_bf16"))["G2_tables"] is True
+
+
+@pytest.mark.parametrize(
+    "gap", [{"errors": 1}, {"missing": 1, "missing_rows": 1}, {"missing_rows": 2}]
+)
+def test_an_incomplete_reference_arm_cannot_set_the_bar(gap):
+    cand = _summary("ovisocr3_q8", latency_p95_s=1.0)
+    ref = _summary("core_vlm_product", **gap)
+    result = score.gates(cand, ref, _summary("ovisocr3_bf16"))
+    for gate in ("G1_diacritics", "G2_tables", "G4_latency_p95", "G6_cer"):
+        assert result[gate] is None, gate
+    assert result["G3_no_empty_or_invented"] is True and result["G5_vram"] is True
+    assert result["G7_quantization"] is True
+    assert result["verdict"] == "not_concluded"
+    assert result["reasons"][0].startswith("core_vlm_product_incomplete")
+
+
+@pytest.mark.parametrize(
+    "gap", [{"errors": 23}, {"missing": 23, "missing_rows": 69}, {"missing_rows": 1}]
+)
+def test_an_incomplete_bf16_arm_leaves_g7_not_concluded(gap):
+    cand = _summary("ovisocr3_q8", latency_p95_s=1.0)
+    bf16 = _summary("ovisocr3_bf16", dia_acc=0.0, cer=1.0, **gap)
+    result = score.gates(cand, _summary("core_vlm_product"), bf16)
+    assert result["G7_quantization"] is None and result["verdict"] == "not_concluded"
+    assert result["reasons"][-1].startswith("ovisocr3_bf16_incomplete")
+
+
+def test_preprocessing_mismatch_leaves_g7_not_concluded():
+    ref = _summary("core_vlm_product")
+    bf16 = _summary("ovisocr3_bf16")
+    for tokens in (
+        {"01": 900, "02": 1201},
+        {"01": 900, "02": None},
+        {"01": 900},
+    ):
+        cand = _summary("ovisocr3_q8", latency_p95_s=1.0, prompt_tokens_rep0=tokens)
+        result = score.gates(cand, ref, bf16)
+        assert result["G7_quantization"] is None, tokens
+        assert result["reasons"][-1].startswith("preprocessing_mismatch")
+        assert '"02"' in result["reasons"][-1]
+    assert score.preprocessing_mismatch(_summary("ovisocr3_q8"), bf16) == {}
+
+
+def test_incomplete_latency_samples_leave_g4_not_concluded():
+    ref = _summary("core_vlm_product")
+    for arm_gap, ref_gap in (({"latency_n": 68}, {}), ({}, {"latency_n": 67})):
+        cand = _summary("ovisocr3_q8", latency_p95_s=1.0, **arm_gap)
+        result = score.gates(cand, {**ref, **ref_gap}, _summary("ovisocr3_bf16"))
+        assert result["G4_latency_p95"] is None
+        assert "latency_samples_incomplete" in result["reasons"]
 
 
 def test_quantization_gate_compares_against_bf16():
@@ -761,6 +946,105 @@ def test_evaluate_scores_rep_zero_and_counts_missing_pages_as_empty():
     assert report["gates"]["nemotron_full"]["verdict"] == "fail"
     assert report["summaries"]["core_vlm_product"]["teds_mean"] == 1.0
     assert "| nemotron_full |" in score.markdown(report)
+
+
+def _arm(name, raws, *, latency=1.0, error_rows=(), usage=None, vram=1000):
+    """A complete 3-repetition arm file over _cases(); error_rows lists failed (id, rep)."""
+    rows = []
+    for rep in range(score.REGISTERED_REPS):
+        for case in _cases():
+            row = {"id": case["id"], "rep": rep, "fmt": "plain"}
+            if (case["id"], rep) in error_rows:
+                row.update(raw="", error="ReadTimeout:", latency_s=300.0)
+            else:
+                row.update(
+                    raw=raws[case["id"]], latency_s=latency, finish_reason="stop"
+                )
+                if usage is not None:
+                    row["usage"] = {"prompt_tokens": usage[case["id"]]}
+            rows.append(row)
+    resources = {"peak_process_vram_mib": vram, "vram_matched_samples": 5}
+    return {"arm": name, "resources": resources, "results": rows}
+
+
+GOOD = {"a": "Điều một", "t": "| A | B |", "b": ""}
+TOKENS = {"a": 300, "t": 310, "b": 290}
+
+
+def test_errors_in_later_repetitions_fail_g3_and_drop_g4_samples():
+    ref = _arm("core_vlm_product", GOOD, latency=5.0)
+    bf16 = _arm("ovisocr3_bf16", GOOD, usage=TOKENS)
+    cand = _arm(
+        "ovisocr3_q8",
+        GOOD,
+        usage=TOKENS,
+        error_rows={(c["id"], rep) for c in _cases() for rep in (1, 2)},
+    )
+    report = score.evaluate([ref, cand, bf16], _cases())
+    s = report["summaries"]["ovisocr3_q8"]
+    assert s["errors"] == 6 and s["errors_rep0"] == 0 and s["latency_n"] == 3
+    gate = report["gates"]["ovisocr3_q8"]
+    assert gate["G3_no_empty_or_invented"] is False
+    assert gate["G4_latency_p95"] is None and gate["verdict"] == "fail"
+    clean = score.evaluate(
+        [ref, _arm("ovisocr3_q8", GOOD, usage=TOKENS), bf16], _cases()
+    )["gates"]["ovisocr3_q8"]
+    assert clean["verdict"] == "pass_r1", clean
+    assert clean["G4_latency_p95"] is True and clean["reasons"] == []
+
+
+def test_missing_later_repetitions_leave_g3_and_g4_not_concluded():
+    ref = _arm("core_vlm_product", GOOD, latency=5.0)
+    cand = _arm("nemotron_full", GOOD)
+    cand["results"] = [row for row in cand["results"] if row["rep"] == 0]
+    report = score.evaluate([ref, cand], _cases())
+    s = report["summaries"]["nemotron_full"]
+    assert s["missing"] == 0 and s["missing_rows"] == 6 and s["expected_rows"] == 9
+    gate = report["gates"]["nemotron_full"]
+    assert gate["G3_no_empty_or_invented"] is None
+    assert gate["G4_latency_p95"] is None and gate["verdict"] == "not_concluded"
+
+
+def test_failed_reference_and_bf16_arms_do_not_lower_the_bar():
+    """The reviewer's case: the reference errs on page a, BF16 OOMs everywhere, and the
+    candidate strips every diacritic of page a."""
+    ref = _arm("core_vlm_product", GOOD, latency=5.0, error_rows={("a", 0)})
+    bf16 = _arm(
+        "ovisocr3_bf16",
+        GOOD,
+        error_rows={(c["id"], rep) for c in _cases() for rep in range(3)},
+    )
+    cand = _arm("ovisocr3_q8", {**GOOD, "a": "Dieu mot"}, usage=TOKENS)
+    report = score.evaluate([ref, cand, bf16], _cases())
+    gate = report["gates"]["ovisocr3_q8"]
+    for name in ("G1_diacritics", "G2_tables", "G4_latency_p95", "G6_cer"):
+        assert gate[name] is None, name
+    assert gate["G7_quantization"] is None and gate["verdict"] == "not_concluded"
+    assert any("core_vlm_product_incomplete" in r for r in gate["reasons"])
+    assert any("ovisocr3_bf16_incomplete" in r for r in gate["reasons"])
+    assert "- ovisocr3_q8: core_vlm_product_incomplete" in score.markdown(report)
+    # With complete reference arms the same candidate is judged and fails G1.
+    fair = score.evaluate(
+        [
+            _arm("core_vlm_product", GOOD, latency=5.0),
+            cand,
+            _arm("ovisocr3_bf16", GOOD, usage=TOKENS),
+        ],
+        _cases(),
+    )["gates"]["ovisocr3_q8"]
+    assert fair["G1_diacritics"] is False and fair["G7_quantization"] is False
+
+
+def test_g7_needs_equal_prompt_tokens_from_the_scored_runs():
+    ref = _arm("core_vlm_product", GOOD, latency=5.0)
+    cand = _arm("ovisocr3_q8", GOOD, usage={**TOKENS, "t": 999})
+    bf16 = _arm("ovisocr3_bf16", GOOD, usage=TOKENS)
+    gate = score.evaluate([ref, cand, bf16], _cases())["gates"]["ovisocr3_q8"]
+    assert gate["G7_quantization"] is None and gate["verdict"] == "not_concluded"
+    assert gate["reasons"] == ['preprocessing_mismatch {"t": [999, 310]}']
+    no_usage = _arm("ovisocr3_q6", GOOD)
+    gate = score.evaluate([ref, no_usage, bf16], _cases())["gates"]["ovisocr3_q6"]
+    assert gate["G7_quantization"] is None
 
 
 def test_candidates_without_the_reference_arm_are_not_concluded():
@@ -918,6 +1202,80 @@ def test_hf_worker_imports_without_torch_and_refuses_an_existing_output(tmp_path
     assert hf_worker.NEMOTRON_SHA256.startswith("81dd7609")
 
 
+def test_hf_worker_refuses_unpinned_or_unreviewed_nemotron_files(tmp_path, monkeypatch):
+    import hashlib
+
+    from benchmarks.ocr_eval import hf_worker
+
+    files = {"model.safetensors": b"w", "config.json": b"{}", "hf_a.py": b"x = 1\n"}
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    (tmp_path / "run_transformers_inference.py").write_bytes(b"pass\n")
+    pins = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    monkeypatch.setattr(hf_worker, "NEMOTRON_FILES", pins)
+    hf_worker.verify_nemotron(tmp_path)
+    (tmp_path / "hf_a.py").write_bytes(b"x = 2\n")
+    with pytest.raises(SystemExit, match="hf_a.py"):
+        hf_worker.verify_nemotron(tmp_path)
+    (tmp_path / "hf_a.py").write_bytes(b"x = 1\n")
+    (tmp_path / "hf_new.py").write_bytes(b"import os\n")
+    with pytest.raises(SystemExit, match="unreviewed modules: hf_new.py"):
+        hf_worker.verify_nemotron(tmp_path)
+    (tmp_path / "hf_new.py").unlink()
+    (tmp_path / "config.json").unlink()
+    with pytest.raises(SystemExit, match="config.json"):
+        hf_worker.verify_nemotron(tmp_path)
+
+
+def test_hf_worker_pins_every_loaded_nemotron_file():
+    from benchmarks.ocr_eval import hf_worker
+
+    pinned = set(hf_worker.NEMOTRON_FILES)
+    assert {
+        "model.safetensors",
+        "config.json",
+        "tokenizer.json",
+        "hf_nemotron_parse_modeling.py",
+        "hf_nemotron_parse_processor.py",
+        "hf_nemotron_parse_config.py",
+        "hf_prefix_geometry.py",
+        "hf_logits_processor.py",
+    } <= pinned
+    assert all(len(v) == 64 for v in hf_worker.NEMOTRON_FILES.values())
+
+
+def test_hf_worker_poller_fails_closed(monkeypatch):
+    from benchmarks.ocr_eval import hf_worker
+
+    def smi(apps):
+        def run(command, **kwargs):
+            if "--query-compute-apps=pid,used_memory" in command:
+                return subprocess.CompletedProcess(command, 0, stdout=apps, stderr="")
+            return subprocess.CompletedProcess(command, 0, stdout="9000\n", stderr="")
+
+        return run
+
+    def broken(command, **kwargs):
+        return subprocess.CompletedProcess(command, 9, stdout="", stderr="")
+
+    seen = hf_worker.Poller(run=smi("1, 50\n"))
+    seen.pid = "4242"
+    seen.sample()
+    assert seen.stop()["peak_process_vram_mib"] is None
+    mine = hf_worker.Poller(run=smi("4242, 1800\n1, 50\n"))
+    mine.pid = "4242"
+    mine.sample()
+    assert mine.stop() == {
+        "peak_process_vram_mib": 1800,
+        "peak_gpu_total_used_mib": 9000,
+        "vram_samples": 1,
+        "vram_matched_samples": 1,
+    }
+    failed = hf_worker.Poller(run=broken)
+    failed.sample()
+    assert failed.stop()["peak_process_vram_mib"] is None and failed.samples == 0
+
+
 def test_warmup_uses_a_fixed_non_corpus_page_and_tolerates_failures():
     bodies = []
 
@@ -952,6 +1310,7 @@ REGISTERED_FILES = (
     "benchmarks/ocr_eval/hf_worker.py",
     "benchmarks/scripts/ocr_eval_r1.py",
     "src/application/services/ocr_markup.py",
+    "src/application/services/ocr_engine.py",
 )
 
 

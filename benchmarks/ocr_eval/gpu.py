@@ -61,7 +61,12 @@ def preflight(min_free_mib: int = MIN_FREE_MIB, run=subprocess.run) -> dict:
 
 
 class VramPoller(threading.Thread):
-    """Poll nvidia-smi every interval; track the peak MiB of the given pids and of the whole GPU."""
+    """Poll nvidia-smi every interval; track the peak MiB of the given pids and of the whole GPU.
+
+    Fails closed: a peak is reported only when a sample actually saw one of the arm's
+    pids. If nvidia-smi failed or no arm pid ever appeared, the peak is None (not 0), so
+    gate G5 stays not concluded instead of passing on missing evidence.
+    """
 
     def __init__(self, pids, interval: float = 0.2, run=subprocess.run):
         super().__init__(daemon=True)
@@ -70,6 +75,7 @@ class VramPoller(threading.Thread):
         self.peak_process_mib = 0
         self.peak_total_mib = 0
         self.samples = 0
+        self.matched_samples = 0
         self._halt = threading.Event()
 
     def run(self):
@@ -81,12 +87,13 @@ class VramPoller(threading.Thread):
         try:
             wanted = set(self.pids())
             apps = compute_apps(self.run_cmd)
-            mine = sum(mib for pid, mib in apps.items() if pid in wanted)
-            self.peak_process_mib = max(self.peak_process_mib, mine)
-            self.peak_total_mib = max(
-                self.peak_total_mib, memory(self.run_cmd)["used_mib"]
-            )
+            total = memory(self.run_cmd)["used_mib"]
+            matched = [mib for pid, mib in apps.items() if pid in wanted]
+            self.peak_total_mib = max(self.peak_total_mib, total)
             self.samples += 1
+            if matched:
+                self.peak_process_mib = max(self.peak_process_mib, sum(matched))
+                self.matched_samples += 1
         except (GpuUnavailable, OSError, ValueError, subprocess.SubprocessError):
             pass
 
@@ -96,7 +103,10 @@ class VramPoller(threading.Thread):
             self.join(timeout=5)
         self.sample()
         return {
-            "peak_process_vram_mib": self.peak_process_mib,
-            "peak_gpu_total_used_mib": self.peak_total_mib,
+            "peak_process_vram_mib": (
+                self.peak_process_mib if self.matched_samples else None
+            ),
+            "peak_gpu_total_used_mib": self.peak_total_mib if self.samples else None,
             "vram_samples": self.samples,
+            "vram_matched_samples": self.matched_samples,
         }

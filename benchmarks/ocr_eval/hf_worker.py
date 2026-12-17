@@ -39,6 +39,30 @@ from pathlib import Path
 
 NEMOTRON_SHA256 = "81dd7609c589f3694ce75520c25af5010953231358de6aec4d03e8c6aac787e9"
 NEMOTRON_REVISION = "b2df0e5fcedd292f502e92255d5d3db5b8070685"
+# Every file trust_remote_code executes or the loaders read, pinned to the revision whose
+# code was reviewed on 2026-12-08 (docs/NEMOTRON_PARSE_OCR_BENCH_2026-12-08.md §2). The
+# files on disk were matched against the git blob ids the hub recorded for that revision
+# (.cache/huggingface/download/*.metadata) before these sha256 values were taken.
+NEMOTRON_FILES = {
+    "model.safetensors": NEMOTRON_SHA256,
+    "config.json": "bff3460ae530573ad2e276627be86cab1b6859754b76e8b196410f17e7f0b7d5",
+    "generation_config.json": "0ec0669b5d3df6c4f2fcbf41334c3d64f44fdee1d1e5f158a33b112edf1646c3",
+    "preprocessor_config.json": "16d54d73fc265b31f3771caf39770dc85213cae7594823ba7a6ac3f085315ada",
+    "processor_config.json": "b3e2ff2cc94f3d9412f179acf06d8bc5543305ec27966617977b3bd47fee9e5e",
+    "special_tokens_map.json": "7073bb56328d2b66724495a7cf53841fccdcc9efcafb1e1b7cc916baa80e3c8c",
+    "tokenizer_config.json": "701dad9bcc5f964a6fa020e7d5018c71efc93aad79d471cfca541b9bb4f6d012",
+    "tokenizer.json": "34f566e728995769d971fc2707596bfb92c83298d357bc6ec29a7a1d3d12a74a",
+    "chat_template.jinja": "86e90f392a2779c96c96b5848248981a05750e7a11e0380b092a8c35e2c3e32f",
+    "hf_logits_processor.py": "37bb9612db8840eeda67f3bc9a2d8837aeebc3b206315229671d6d56c570704c",
+    "hf_nemotron_parse_config.py": "5f4d2530457e41dc100df1fa614485aec8c94715f25cd69ba6e6ebdaf4611899",
+    "hf_nemotron_parse_modeling.py": "ec43d337be2797e2ad137326a68578af67694763eac304fd85b604b6775b93cc",
+    "hf_nemotron_parse_processor.py": "983fa8aeb0d872da01296035b30d60c84fd857879a37c939c5c7203bad3c8b81",
+    "hf_prefix_geometry.py": "41406f33399fd39bd0601fd2acd320f87fec5f9865f13fbcb4e4577d94b97048",
+    "latex2html.py": "d3efc436b39344d3d9443b92a099c67ba9492b23fb13045638d7aaf331e49ec6",
+    "postprocessing.py": "cef5a7379720d479f7fd6fe47fb0e83097ff47bc053f751e747134c882d5a3fe",
+}
+# Top-level example script of the repo: reviewed, never imported by the loaders.
+NEMOTRON_UNLOADED = frozenset({"run_transformers_inference.py"})
 NEMOTRON_PROMPT = (
     "</s><s><predict_bbox><predict_classes><output_markdown><predict_text_in_pic>"
 )
@@ -54,51 +78,96 @@ def sha256(path: Path) -> str:
 
 
 class Poller(threading.Thread):
-    """Peak VRAM of this process and of the whole GPU through nvidia-smi."""
+    """Peak VRAM of this process and of the whole GPU through nvidia-smi.
 
-    def __init__(self):
+    Fails closed: the process peak is None unless a sample actually listed this pid.
+    """
+
+    def __init__(self, run=subprocess.run):
         super().__init__(daemon=True)
         self.pid, self.peak, self.peak_total = str(os.getpid()), 0, 0
+        self.samples, self.matched = 0, 0
+        self.run_cmd = run
         self.halt = threading.Event()
+
+    def sample(self):
+        try:
+            apps = self.run_cmd(
+                [
+                    "nvidia-smi",
+                    "--query-compute-apps=pid,used_memory",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            total = self.run_cmd(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=memory.used",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if apps.returncode or total.returncode:
+                return
+            mine = []
+            for line in apps.stdout.splitlines():
+                if not line.strip():
+                    continue
+                pid, mem = (x.strip() for x in line.split(","))
+                if pid == self.pid:
+                    mine.append(int(mem))
+            self.peak_total = max(self.peak_total, int(total.stdout.split()[0]))
+            self.samples += 1
+            if mine:
+                self.peak = max(self.peak, sum(mine))
+                self.matched += 1
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            pass
 
     def run(self):
         while not self.halt.is_set():
-            try:
-                apps = subprocess.run(
-                    [
-                        "nvidia-smi",
-                        "--query-compute-apps=pid,used_memory",
-                        "--format=csv,noheader,nounits",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                ).stdout
-                for line in apps.splitlines():
-                    pid, mem = (x.strip() for x in line.split(","))
-                    if pid == self.pid:
-                        self.peak = max(self.peak, int(mem))
-                total = subprocess.run(
-                    [
-                        "nvidia-smi",
-                        "--query-gpu=memory.used",
-                        "--format=csv,noheader,nounits",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                ).stdout
-                self.peak_total = max(self.peak_total, int(total.split()[0]))
-            except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-                pass
+            self.sample()
             self.halt.wait(0.2)
+
+    def stop(self) -> dict:
+        self.halt.set()
+        if self.is_alive():
+            self.join(timeout=5)
+        return {
+            "peak_process_vram_mib": self.peak if self.matched else None,
+            "peak_gpu_total_used_mib": self.peak_total if self.samples else None,
+            "vram_samples": self.samples,
+            "vram_matched_samples": self.matched,
+        }
+
+
+def verify_nemotron(model_dir: Path) -> None:
+    """Refuse unless every pinned file matches and no unreviewed top-level module is present."""
+    model_dir = Path(model_dir)
+    for name, digest in NEMOTRON_FILES.items():
+        path = model_dir / name
+        if not path.is_file() or sha256(path) != digest:
+            raise SystemExit(f"nemotron file does not match its pinned sha256: {name}")
+    extra = sorted(
+        path.name
+        for path in model_dir.glob("*.py")
+        if path.name not in NEMOTRON_FILES and path.name not in NEMOTRON_UNLOADED
+    )
+    if extra:
+        raise SystemExit(
+            "nemotron directory has unreviewed modules: " + ",".join(extra)
+        )
 
 
 def load_nemotron(model_dir: Path, device: str, torch):
     from transformers import AutoModel, AutoProcessor, GenerationConfig
 
-    if sha256(model_dir / "model.safetensors") != NEMOTRON_SHA256:
-        raise SystemExit("nemotron weights do not match the pinned sha256")
+    verify_nemotron(model_dir)
     dtype = torch.bfloat16 if device == "cuda" else torch.float32
     model = AutoModel.from_pretrained(
         model_dir, trust_remote_code=True, dtype=dtype, local_files_only=True
@@ -131,6 +200,7 @@ def load_nemotron(model_dir: Path, device: str, torch):
     meta = {
         "revision": NEMOTRON_REVISION,
         "weights_sha256": NEMOTRON_SHA256,
+        "files_sha256": NEMOTRON_FILES,
         "prompt": NEMOTRON_PROMPT,
     }
     return infer, meta
@@ -143,7 +213,7 @@ def load_ovis(model_dir: Path, device: str, torch, prompt_file: str):
     for entry in manifest["files"]:
         path = model_dir / entry["file"]
         if (
-            path.suffix in (".safetensors", ".json", ".txt")
+            path.suffix in (".safetensors", ".json", ".txt", ".jinja")
             and sha256(path) != entry["sha256"]
         ):
             raise SystemExit(
@@ -288,12 +358,8 @@ def main(argv=None):
     }
     if poller:
         time.sleep(0.5)
-        poller.halt.set()
-        resources.update(
-            peak_process_vram_mib=poller.peak,
-            peak_gpu_total_used_mib=poller.peak_total,
-            peak_torch_reserved_mib=torch.cuda.max_memory_reserved() / 2**20,
-        )
+        resources.update(poller.stop())
+        resources["peak_torch_reserved_mib"] = torch.cuda.max_memory_reserved() / 2**20
     import transformers
 
     meta.update(

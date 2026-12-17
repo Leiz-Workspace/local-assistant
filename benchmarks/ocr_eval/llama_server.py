@@ -183,13 +183,16 @@ class OcrServer:
         if port_busy(self.spec.port):
             raise ServerError(f"port_busy {self.spec.port}")
         started_at = time.perf_counter()
-        result = self.run(
-            docker_command(self.spec), capture_output=True, text=True, timeout=120
-        )
-        if result.returncode:
-            raise ServerError("docker_run_failed")
+        # The container may exist as soon as `docker run` is called (a timeout or Ctrl-C
+        # can land after creation), and the name was checked free above, so every failure
+        # from here on removes it.
         self.started = True
         try:
+            result = self.run(
+                docker_command(self.spec), capture_output=True, text=True, timeout=120
+            )
+            if result.returncode:
+                raise ServerError("docker_run_failed")
             self._wait_ready()
         except BaseException:
             self.stop()

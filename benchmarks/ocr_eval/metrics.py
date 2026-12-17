@@ -16,7 +16,9 @@ import re
 import unicodedata
 from collections import Counter
 
+from src.application.services.ocr_engine import markup_to_vision
 from src.application.services.ocr_markup import (
+    MAX_ROWS,
     Cell,
     Table,
     expand_grid,
@@ -275,6 +277,27 @@ def prediction_tables(raw: str, fmt: str) -> list[Table]:
     return found
 
 
+def product_tables(raw: str, fmt: str) -> list[Table]:
+    """Tables in the span-free shape the product's VisionResult carries (ADR-225 §4.2, gate G2).
+
+    CORE JSON is already that shape. OvisOCR3 Markdown/HTML goes through the OCR-2 mapping
+    (ocr_engine.markup_to_vision), exactly as the product would store it. Other formats have
+    no product path; they get the same rule: spans laid out on a grid with "" in the
+    spanned positions, all-empty rows dropped.
+    """
+    if fmt == "core_json":
+        return prediction_tables(raw, fmt)
+    if fmt == "markdown_html":
+        grids = [table["rows"] for table in markup_to_vision(raw)["tables"]]
+    else:
+        grids = []
+        for table in prediction_tables(raw, fmt):
+            rows = [row for row in expand_grid(table) if any(c.strip() for c in row)]
+            if rows:
+                grids.append(rows[:MAX_ROWS])
+    return [Table(rows=[[Cell(text=c) for c in row] for row in rows]) for rows in grids]
+
+
 def strip_nemotron_tokens(raw: str) -> str:
     """Drop only Nemotron control and coordinate tokens, keeping table pipes."""
     raw = re.sub(r"<x_[0-9.]+><y_[0-9.]+>", "\n", raw)
@@ -469,6 +492,9 @@ def score_page(case: dict, raw: str, fmt: str) -> dict:
         truth = gt_table(case["table"])
         preds = prediction_tables(raw, fmt)
         row["teds"], row["teds_struct"] = best_teds(preds, truth)
+        row["teds_product"], row["teds_struct_product"] = best_teds(
+            product_tables(raw, fmt), truth
+        )
         row["grid"] = legacy_grid_acc(preds, truth)
         flat = [norm(cell) for r in expand_grid(truth) for cell in r if cell.strip()]
         row["cells_found"] = sum(1 for cell in flat if cell in pred) / max(1, len(flat))
