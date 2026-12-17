@@ -419,3 +419,74 @@ def test_a_detailed_12_mp_photo_is_prepared_for_vision():
     assert len(png) <= MAX_IMAGE_BYTES
     assert page["width"] * page["height"] <= 4_000_000
     assert page["width"] / page["height"] == pytest.approx(4 / 3, rel=0.02)
+
+
+# --- detailed scanned PDF pages render as JPEG when the PNG is too large ----------------------
+
+
+def noise_pdf(path, width=2000, height=2000):
+    """One PDF page holding a deterministic noise photo (the worst case for the PNG render)."""
+    import random
+
+    rng = random.Random(5)
+    image = Image.frombytes(
+        "RGB",
+        (width, height),
+        bytes(rng.getrandbits(8) for _ in range(width * height * 3)),
+    )
+    image.save(path, "PDF", resolution=150)
+
+
+def test_a_detailed_scanned_pdf_page_is_prepared_for_vision(tmp_path):
+    """The PNG render of this page passes 8 MiB and used to end in 503 ocr_processing_unavailable."""
+    from src.application.services.ocr_contract import MAX_IMAGE_BYTES
+
+    path = tmp_path / "scan.pdf"
+    noise_pdf(path)
+    with path.open("rb") as source:
+        page = prepare_page(source, "pdf", 1, "vlm", max_file_bytes=50 * 1024 * 1024)
+    png = base64.b64decode(page["image_base64"])
+    assert len(png) <= MAX_IMAGE_BYTES
+    assert page["width"] * page["height"] <= 4_000_000
+
+
+def test_render_falls_back_to_jpeg_only_for_size_failures(monkeypatch):
+    from src.infrastructure import ocr_worker
+
+    calls = []
+
+    def output(command, **kwargs):
+        calls.append(command[-2] if command[-2] != "quality=92" else "-jpeg")
+        if "-png" in command:
+            raise StoragePolicyError("ocr_processing_unavailable", 503)
+        return b"jpeg"
+
+    monkeypatch.setattr(ocr_worker, "child_output", output)
+    assert ocr_worker.render_pdf_page(io.BytesIO(b""), 1) == b"jpeg"
+    assert calls == ["-png", "-jpeg"]
+
+    def timeout(command, **kwargs):
+        raise StoragePolicyError("ocr_processing_timeout", 413)
+
+    monkeypatch.setattr(ocr_worker, "child_output", timeout)
+    with pytest.raises(StoragePolicyError, match="ocr_processing_timeout"):
+        ocr_worker.render_pdf_page(io.BytesIO(b""), 1)
+
+
+def test_an_ordinary_scanned_pdf_keeps_its_png_render(monkeypatch):
+    from src.infrastructure import ocr_worker
+
+    commands = []
+    real = ocr_worker.child_output
+
+    def spy(command, **kwargs):
+        commands.append(command)
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(ocr_worker, "child_output", spy)
+    with tempfile.TemporaryFile() as source:
+        source.write((ROOT / "scanned.pdf").read_bytes())
+        source.seek(0)
+        ocr_worker.process(source, "pdf", 1, "vlm")
+    renders = [command for command in commands if command[0] == "/usr/bin/pdftoppm"]
+    assert len(renders) == 1 and "-png" in renders[0]
