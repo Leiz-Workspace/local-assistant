@@ -2018,6 +2018,10 @@ def file_notice(agent, answer):
     )
     if not files.ran:
         return None
+    if not files.rejected and not assistant_flags.agent_file_code():
+        # Flag off (live code.run for data and charts): only a turn whose output the host
+        # refused can carry a notice, so a correct computation answer is never changed.
+        return None
     notice = file_claim_notice(answer, files)
     if notice is not None:
         LOGGER.warning(

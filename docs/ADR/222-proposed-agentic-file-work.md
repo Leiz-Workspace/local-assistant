@@ -357,6 +357,7 @@ Mỗi thay đổi dưới đây trả lời một phát hiện của §8.8: (1) 
 ### 10.1 Host chặn lời khẳng định sai về tệp
 
 - Module thuần `src/application/services/file_claim_guard.py`, không gọi model. Áp dụng ở **mọi** lượt có chạy `code.run`, dù cờ bật hay tắt (layout dữ liệu cũng vậy), ở O2 và O3, trên cả `/chat/stream` lẫn `/chat`. Lượt không chạy `code.run` thì không bao giờ bị đụng tới.
+- **Phạm vi khi cờ tắt (production, sau review vòng 2):** hai vòng review đều tìm ra trường hợp báo nhầm trên câu trả lời tính toán bình thường. Vì `code.run` đang bật live cho dữ liệu và biểu đồ, khi `ASSISTANT_AGENT_FILE_CODE` tắt host chỉ xét lượt có **ít nhất một đầu ra bị từ chối** (`routes.file_notice`). Lượt không ghi tệp nào thì câu trả lời không bao giờ bị đổi, kể cả khi model khẳng định đã tạo tệp. Đây là lựa chọn ưu tiên độ chính xác: lời khẳng định sai trên lượt không có đầu ra sẽ bị bỏ sót khi cờ tắt. Khi cờ bật, đủ ba luật dưới đây đều áp dụng.
 - Đầu vào: câu trả lời cuối, bản ghi tệp của mọi `code.run` trong lượt (`display.files`: stored hoặc rejected kèm mã và lý do) và artifact đã lưu.
 - Ba luật, chỉ khi lượt có `code.run`. Bộ chặn chỉ đọc phần văn xuôi của câu trả lời: khối code (```` ``` ````), code nội dòng (trừ khi nó chỉ chứa một tên tệp) và dòng bảng markdown bị bỏ qua.
   - `claim_without_file`: không lưu được tệp nào, và

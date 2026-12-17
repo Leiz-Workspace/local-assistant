@@ -948,8 +948,10 @@ def test_flag_off_data_layout_computation_answers_get_no_notice(
     assert answer_text(response.text) == text
 
 
-def flag_off_turn(auth_settings, tmp_path, monkeypatch, text, runner, **body):
-    """One flag-off O2 /chat/stream turn whose code.run step runs ``runner``."""
+def flag_off_turn(
+    auth_settings, tmp_path, monkeypatch, text, runner, flag_on=False, **body
+):
+    """One O2 /chat/stream turn (flag off unless ``flag_on``) whose code.run runs ``runner``."""
     monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
     client, inference = agent_client(
         tmp_path,
@@ -962,6 +964,9 @@ def flag_off_turn(auth_settings, tmp_path, monkeypatch, text, runner, **body):
     body.setdefault(
         "messages", [{"role": "user", "content": "Chạy code tính tổng 1+2+3+4"}]
     )
+    if flag_on:
+        # Set after the client is built so the data layout is still chosen for this turn.
+        monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
     with client:
         client.app.state.code_runner = runner
         response = client.post(
@@ -1017,7 +1022,27 @@ def test_flag_off_a_name_the_conversation_holds_is_no_new_file(
     assert answer_text(response.text) == text
 
 
-def test_flag_off_an_unknown_made_name_still_gets_the_notice(
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Đã xuất bao_cao.docx sang bảng: tổng 9.",
+        "Đã tạo tệp bao_cao_moi.xlsx cho bạn.",
+        "Hoàn tất! Tệp đã sẵn sàng để tải về.",
+    ],
+)
+def test_flag_off_no_refused_output_never_gets_a_notice(
+    auth_settings, tmp_path, monkeypatch, text
+):
+    # Flag off (production): only a turn with a refused output can carry a notice, so even
+    # a strong claim on a turn that wrote nothing leaves the answer untouched.
+    response = flag_off_turn(
+        auth_settings, tmp_path, monkeypatch, text, FakeRunner(done())
+    )
+    assert notices(response.text) == []
+    assert answer_text(response.text) == text
+
+
+def test_flag_on_an_unknown_made_name_still_gets_the_notice(
     auth_settings, tmp_path, monkeypatch
 ):
     response = flag_off_turn(
@@ -1026,6 +1051,7 @@ def test_flag_off_an_unknown_made_name_still_gets_the_notice(
         monkeypatch,
         "Đã xuất bao_cao.docx sang bảng: tổng 9.",
         FakeRunner(done()),
+        flag_on=True,
     )
     (event,) = notices(response.text)
     assert event["rule"] == "claim_without_file"
