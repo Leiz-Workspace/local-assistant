@@ -4290,6 +4290,24 @@ TAILNET_ORIGIN = "https://aevra.tail1234.ts.net"
         (
             [
                 "ASSISTANT_TAILNET_ACCESS=1",
+                f"ASSISTANT_PUBLIC_ORIGINS={TAILNET_ORIGIN}:443",
+                "ASSISTANT_TAILNET_LOGINS=owner@github",
+            ],
+            "tailnet_origins_invalid",
+            "ASSISTANT_PUBLIC_ORIGINS",
+        ),
+        (
+            [
+                "ASSISTANT_TAILNET_ACCESS=1",
+                f"ASSISTANT_PUBLIC_ORIGINS={TAILNET_ORIGIN}:70000",
+                "ASSISTANT_TAILNET_LOGINS=owner@github",
+            ],
+            "tailnet_origins_invalid",
+            "ASSISTANT_PUBLIC_ORIGINS",
+        ),
+        (
+            [
+                "ASSISTANT_TAILNET_ACCESS=1",
                 f"ASSISTANT_PUBLIC_ORIGINS={TAILNET_ORIGIN}",
             ],
             "tailnet_logins_invalid",
@@ -4327,6 +4345,11 @@ def test_preflight_refuses_tailnet_values_the_app_stops_on(
         [
             "ASSISTANT_TAILNET_ACCESS=1",
             f"ASSISTANT_PUBLIC_ORIGINS={TAILNET_ORIGIN}",
+            "ASSISTANT_TAILNET_LOGINS=owner@github",
+        ],
+        [
+            "ASSISTANT_TAILNET_ACCESS=1",
+            f"ASSISTANT_PUBLIC_ORIGINS={TAILNET_ORIGIN}:7443",
             "ASSISTANT_TAILNET_LOGINS=owner@github",
         ],
     ],
