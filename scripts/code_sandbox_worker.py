@@ -67,11 +67,23 @@ def read_regular(name):
         os.close(descriptor)
 
 
+def host_input(name, device):
+    """True for an entry of OUT on another device: a host input bound there read-only (ADR-222)."""
+    try:
+        return os.lstat(os.path.join(OUT, name)).st_dev != device
+    except OSError:
+        return False
+
+
 def collect(results):
-    """Frame at most MAX_OUTPUT_FILES regular files of OUT onto the results descriptor."""
+    """Frame at most MAX_OUTPUT_FILES regular files of OUT onto the results descriptor.
+
+    Host inputs bound read-only into OUT (the files layout) are not outputs and not counted.
+    """
     skipped = 0
     try:
-        names = sorted(os.listdir(OUT))
+        device = os.lstat(OUT).st_dev
+        names = sorted(name for name in os.listdir(OUT) if not host_input(name, device))
     except OSError:
         names = []
     if len(names) > MAX_OUT_ENTRIES:

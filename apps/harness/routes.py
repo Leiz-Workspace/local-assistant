@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -92,7 +93,7 @@ from src.application.services.creation_intent import (
     memory_intent,
 )
 from src.application.services.arithmetic_intent import arithmetic_expression
-from src.application.services.code_intent import code_inputs, code_intent
+from src.application.services.code_intent import code_inputs, code_intent, file_suffix
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_instructions import (
     InstructionsError,
@@ -121,6 +122,7 @@ from src.application.services.special_literals import (
 )
 from src.application.ports.inference import InferenceFailure
 from src.infrastructure.summary_cache import BoundSummaryCache
+from src.infrastructure.artifact_store import canonical_uuid
 from src.application.services.review_output_contract import (
     NAME as REVIEW_NAME,
     validate_target,
@@ -612,6 +614,10 @@ class ChatInput(Contract):
     # P6.4: the kept files of the turn's project, searched with the same owner and active
     # checks as rag_file_ids; an empty list changes nothing.
     project_file_ids: list[UUID] = Field(default_factory=list, max_length=32)
+    # ADR-222: kept uploads of earlier user turns on the active branch, newest first. Only
+    # read with ASSISTANT_AGENT_FILE_CODE=1 (owner-checked, deduplicated); an empty list
+    # changes nothing.
+    conversation_file_ids: list[UUID] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -906,6 +912,53 @@ def turn_code_inputs(request, owner, body):
             inline,
         )
     return inputs
+
+
+def turn_file_code_inputs(request, owner, body):
+    """Return the files layout's code.run inputs of this turn (ADR-222), or ().
+
+    Only with ASSISTANT_AGENT_FILE_CODE=1: this turn's attachments first, then the ids a
+    routed edit command named, then ``conversation_file_ids`` (newest first). Each kept file
+    must be the owner's kept upload in the artifact store; unknown and foreign ids are
+    dropped and counted. The audit line carries counts only, never names or ids.
+    """
+    from src.application.services.code_intent import file_code_inputs
+
+    if not assistant_flags.agent_file_code():
+        return ()
+    routed = getattr(getattr(request, "state", None), "file_code_inputs", None)
+    if routed is not None:
+        # A routed edit command resolved them before admission (file_edit_command).
+        return routed
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+    named = getattr(getattr(request, "state", None), "file_edit_ids", ()) or ()
+    conversation = [*named, *(getattr(body, "conversation_file_ids", ()) or ())]
+    attachments = getattr(body, "attachments", ()) or ()
+    if not attachments and not conversation:
+        return ()
+
+    def kept(file_id):
+        if store is None:
+            return None
+        try:
+            row = store.get(owner, file_id, "files")
+        except Exception:
+            return None
+        return row["name"], row["size"]
+
+    found = file_code_inputs(attachments, conversation, kept)
+    if found.inputs or found.refused or found.skipped:
+        LOGGER.info(
+            "file_code_inputs_listed owner_id=%s turn=%d conversation=%d refused=%d "
+            "skipped=%d",
+            owner,
+            found.turn,
+            found.conversation,
+            found.refused,
+            found.skipped,
+        )
+    return found.inputs
 
 
 def turn_transform_sources(request, owner, body):
@@ -1964,7 +2017,11 @@ def agent_seconds(service):
         AGENT_SECONDS
         + creation_seconds(tools, creation_flags())
         + (
-            tool_registry.CODE_RUN_SECONDS
+            (
+                tool_registry.FILE_CODE_RUN_SECONDS
+                if assistant_flags.agent_file_code()
+                else tool_registry.CODE_RUN_SECONDS
+            )
             if getattr(runner, "ready", False) is True
             else 0
         )
@@ -2812,7 +2869,11 @@ async def run_agent_registry(
     connector_names=(),
 ):
     """Build the turn's registry and run the loop (the body of ``run_agent``)."""
-    inputs = turn_code_inputs(request, owner, body)
+    # ADR-222: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files on the
+    # turn or earlier in the conversation, code.run works on those files; otherwise (the
+    # flag off, or no file) the measured data inputs are built exactly as before.
+    file_inputs = turn_file_code_inputs(request, owner, body)
+    inputs = file_inputs or turn_code_inputs(request, owner, body)
     # ADR-210 §6.1 (B): the turn's skill catalog, only with ASSISTANT_SKILL_CATALOG=1 and a
     # visible skill; §9.1: the transform sources, only with ASSISTANT_AGENT_TRANSFORM_TOOLS=1
     # and a ready tool. With both flags off neither exists and no request changes.
@@ -2932,6 +2993,8 @@ async def run_agent_registry(
         rag_scope=rag_scope(request, owner, body),
         # The data files code.run may read: "files" admits only their ids (ADR-209 §7.1).
         code_inputs=inputs,
+        # ADR-222: the user's files mounted read-only in code.run's working directory.
+        file_code=bool(file_inputs),
         workspace_tools=workspace_run,
         route=route,
         # ADR-211 §6.1: creation tools withheld under a source edit/overwrite/convert.
@@ -3232,12 +3295,155 @@ def agent_answer_options(turn, agent):
     return turn
 
 
-def tool_turn(body, request, service):
+# ADR-222: the edit commands that run the agentic file flow when ASSISTANT_AGENT_FILE_CODE=1.
+FILE_EDIT_COMMANDS = frozenset({"edit", "edit-docx", "edit-xlsx", "edit-pptx"})
+FILE_EDIT_LINE = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]+(.*))?")
+# The file an edit command names first: a quoted name, a file id, or a leading name with a
+# suffix the files layout mounts (the shapes /edit-docx reads, widened to those suffixes).
+FILE_EDIT_QUOTED = re.compile(r'"([^"]{1,255})"(?:\s.*)?', re.DOTALL)
+FILE_EDIT_ID = re.compile(r"([0-9A-Fa-f-]{36})(?:\s.*)?", re.DOTALL)
+FILE_EDIT_NAMED = re.compile(
+    r"(.+?\.(?:docx|pptx|xlsx|csv|tsv|json|md|txt|pdf))(?:\s.*)?",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def file_edit_reference(argument):
+    """Return (reference, kind) of the file an edit command names first, or (None, None).
+
+    ``kind`` is "id" for a file id, "explicit" for a quoted name with a mounted suffix and
+    "soft" for a quoted phrase without one or an unquoted leading name, which may instead be
+    the start of the request (as /edit-docx reads it).
+    """
+    text = (argument or "").strip()
+    match = FILE_EDIT_QUOTED.fullmatch(text)
+    if match is not None:
+        name = match[1]
+        return name, ("explicit" if file_suffix(name) else "soft")
+    match = FILE_EDIT_ID.fullmatch(text)
+    if match is not None and canonical_uuid(match[1].lower()) is not None:
+        return match[1], "id"
+    match = FILE_EDIT_NAMED.fullmatch(text)
+    if match is not None:
+        return match[1], "soft"
+    return None, None
+
+
+def file_edit_source(request, owner, body, reference, kind):
+    """Return the owner's kept upload id an edit command names, or None when none matches.
+
+    A name of this turn's attachment needs no id (the attachment is mounted already) and
+    returns "attached". Otherwise only the owner's kept uploads count, never another
+    owner's file or a tool-made artifact: an id through ``store.get``, a name exactly and
+    then case-insensitively, newest first.
+    """
+    wanted = unicodedata.normalize("NFC", reference)
+    if kind != "id":
+        for item in getattr(body, "attachments", ()) or ():
+            name = getattr(item, "name", None)
+            if (
+                isinstance(name, str)
+                and unicodedata.normalize("NFC", name).casefold() == wanted.casefold()
+            ):
+                return "attached"
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+    if store is None or owner is None:
+        return None
+    if kind == "id":
+        try:
+            return UUID(str(store.get(owner, UUID(reference), "files")["id"]))
+        except Exception:
+            return None
+    try:
+        rows = store.list(owner, "files")
+    except Exception:
+        return None
+    for matcher in (
+        lambda value: value == wanted,
+        lambda value: value.casefold() == wanted.casefold(),
+    ):
+        for row in rows:
+            if isinstance(row.get("name"), str) and matcher(row["name"]):
+                return UUID(str(row["id"]))
+    return None
+
+
+def file_edit_command(body, request, service, owner=None):
+    """True when an edit command turn runs the agentic file flow instead of /edit-docx.
+
+    Only with ASSISTANT_AGENT_FILE_CODE=1, the agent loop on and a ready code runner: then
+    /edit, /edit-docx, /edit-xlsx and /edit-pptx are one way of editing, the loop with
+    code.run on the turn's and the conversation's files. A leading file id or name of the
+    owner's kept upload joins those files. Otherwise the command keeps its old behaviour.
+
+    A routed turn always reaches the loop with at least one mounted file. When it cannot,
+    /edit-docx keeps the old engine (which gives its own finite refusal) and the other
+    commands are refused: four attachments leave no evidence slot (tool_evidence_full),
+    a named file that is not the owner's kept upload is edit_file_not_found (an unquoted
+    name only when no other file is mounted, as it may start the request), and no file at
+    all is edit_source_required. None of them silently becomes a plain answer.
+    """
+    messages = getattr(body, "messages", None) or ()
+    if not messages or messages[-1].role != "user":
+        return False
+    line = messages[-1].content.split("\n", 1)[0].rstrip("\r")
+    match = FILE_EDIT_LINE.fullmatch(line)
+    if match is None or match[1] not in FILE_EDIT_COMMANDS:
+        return False
+    if not assistant_flags.agent_file_code() or agent_mode(service) == "off":
+        return False
+    runner = code_runner_of(getattr(request, "app", None))
+    if getattr(runner, "ready", False) is not True:
+        return False
+    old_engine = match[1] in chat_tools.TOOLS
+
+    def refuse(code, status):
+        # Audit: the command name and a finite code only.
+        LOGGER.warning("file_edit_command_refused command=%s code=%s", match[1], code)
+        if old_engine:
+            return False
+        raise HarnessError(code, status)
+
+    if len(getattr(body, "attachments", ()) or ()) >= EVIDENCE_SLOTS:
+        return refuse("tool_evidence_full", 409)
+    reference, kind = file_edit_reference(match[2])
+    named, missing = (), False
+    if reference is not None:
+        found = file_edit_source(request, owner, body, reference, kind)
+        if isinstance(found, UUID):
+            named = (found,)
+        elif found is None:
+            if kind != "soft":
+                return refuse("edit_file_not_found", 404)
+            # An unmatched unquoted name may be the start of the request.
+            missing = True
+    request.state.file_edit_ids = named
+    request.state.file_code_inputs = None
+    inputs = turn_file_code_inputs(request, owner, body)
+    if not inputs:
+        if missing:
+            return refuse("edit_file_not_found", 404)
+        return refuse("edit_source_required", 422)
+    request.state.file_code_inputs = inputs
+    # Audit: the command name and counts only.
+    LOGGER.info(
+        "file_edit_command_routed command=%s named=%d inputs=%d",
+        match[1],
+        len(named),
+        len(inputs),
+    )
+    return True
+
+
+def tool_turn(body, request, service, owner=None):
     """Parse an explicit /tool turn and check before admission that it may run (ADR-202 D8).
 
     Returns (None, None) for an ordinary turn. The tool takes one of the composer's four
     evidence slots, so a turn that already carries four attachments is refused.
     """
+    if file_edit_command(body, request, service, owner):
+        return None, None
     try:
         call = chat_tools.parse_command(body.messages)
     except chat_tools.ToolFailure as error:
@@ -3300,7 +3506,7 @@ async def chat(body: ChatInput, request: Request):
     owner, service = await owner_service(request)
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)
-    call, tools = tool_turn(body, request, service)
+    call, tools = tool_turn(body, request, service, owner)
     # A tool turn keeps the answer's 120 s and adds the tool's own bound; an O2 turn gets the
     # loop's own budget (with the longest enabled creation bound) plus a small slack.
     if call is not None:
@@ -3778,7 +3984,7 @@ async def chat_stream(body: ChatInput, request: Request):
     owner, service = await owner_service(request)
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)
-    call, tools = tool_turn(body, request, service)
+    call, tools = tool_turn(body, request, service, owner)
     messages = [message.model_dump() for message in body.messages]
     policy = body.history_policy is not None
 

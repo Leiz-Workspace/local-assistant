@@ -8244,3 +8244,47 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Câu kết bằng "này/đó".
   - "bước thứ hai" và "1/2 viên" bị đọc là có mốc thời gian.
 - Không bật gì live, không khởi động lại dịch vụ.
+
+## 2026-12-17 — Làm việc với tệp bằng code.run kiểu Gemini, sau cờ `ASSISTANT_AGENT_FILE_CODE` (ADR-222, đề xuất)
+
+- Nguồn: lượt chat thêm "thành viên 18 theo mẫu thành viên 1" vào một tệp .docx thất bại ở cả 4 lượt. Có 5 nguyên nhân, đã kiểm trong mã:
+  - code.run chỉ được đưa vào lượt khi có ý định tính toán;
+  - đầu vào chỉ nhận csv/xlsx/json/tsv của lượt hiện tại, nên tệp thả ở lượt trước bị mất;
+  - policy O2 bảo "không gọi tool" khi được yêu cầu sửa tệp;
+  - tệp đầu vào nằm ở `/work/in`, model phải ghi id vào `files`;
+  - sau một lần chạy hoàn tất, code.run bị bỏ khỏi catalog, nên không làm được kiểm tra → sửa → kiểm lại.
+- Mã (cờ tắt mặc định, chưa bật live):
+  - `ChatInput.conversation_file_ids` (≤ 8 UUID, sai thì 422). Web gửi id upload của các lượt trước trên nhánh đang hiển thị.
+  - Server kiểm chủ sở hữu, loại trùng, audit chỉ có số đếm.
+  - "Files layout": tối đa 8 tệp docx/pptx/xlsx/csv/tsv/json/md/txt/pdf, gắn chỉ đọc vào thư mục làm việc dưới tên gốc đã làm sạch. Ghi vào tệp gốc trả `EROFS`; xóa hay đổi tên trả `EBUSY`.
+  - Bản sao lưu dưới tên mới thành artifact mới đã xác minh; tệp gốc không bao giờ bị đụng tới.
+  - Quy tắc host nằm trong mô tả code.run (O3 và O2). O2 thay dòng "không gọi tool khi sửa tệp" chỉ ở các bước đó.
+  - code.run được giữ trong catalog sau khi chạy (tối đa 8 lần).
+  - Khi cờ bật, `/edit`, `/edit-docx`, `/edit-xlsx`, `/edit-pptx` chạy cùng luồng này.
+- Byte model: cờ tắt thì không đổi (test identity TPE-2 p4/p5/p51/passive và golden đều xanh, không tạo lại). Cờ bật thì chỉ đổi ở lượt có tệp (ADR-222 §6).
+- Test (chạy từ worktree `ai-docx`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-*`):
+  - `python -m pytest -q tests/test_code_*.py tests/test_agent_*.py tests/test_o3_*.py tests/test_generated_output*.py tests/test_harness_docx_edit.py benchmarks/tests/test_tpe2_request_identity_*.py tests/test_product_harness*.py`: trước khi sửa 1028 passed, 1 skipped; sau khi sửa 1074 passed, 1 skipped (thêm 40 test ở `tests/test_agent_file_code.py` và 6 test sandbox thật ở `tests/test_code_file_layout_real.py`). Thêm `tests/test_assistant_flags.py` thì 1151 passed, 1 skipped.
+  - `tests/test_code_file_layout_real.py` chạy trên venv thật, bwrap thật và office worker thật, với model giả viết sẵn chương trình. Kiểm tra → sửa → kiểm lại trên docx tổng hợp 17 khối, ra bản 18 khối (36 bảng, `sectPr` ở cuối, bản gốc giữ nguyên sha256). Có thêm: sửa xlsx giữ style, nhân bản slide pptx, từ chối đầu ra có `vbaProject`, hủy giữa code.run (sandbox được dọn, không có artifact, slot được giải phóng).
+  - Bộ rộng hơn (`tests/test_harness*.py`, capabilities, stack guard, cli stack, flags, compact bytes, context golden, passive, tool_capabilities_js, docx, google, transform, decision, `benchmarks/tests`): 5687 passed, 27 skipped, 1 failed. Lần trượt là `test_main_voice_integration.py::test_panel_preserves_six_exact_existing_inputs`, vì worktree không có `data/backups/...` riêng tư; không liên quan.
+  - JS: `node --test tests/test_aevra_conversation_files.mjs` 4 pass; `tests/test_aevra_rag.mjs` 5 pass; `tests/test_aevra_context.mjs` 44 pass; tổng mọi `tests/test_*.mjs` là 636 pass, 0 fail.
+  - Ruff (`check --select E4,E7,E9,F` và `format`) sạch trên các tệp Python đã đổi.
+- Giới hạn: test chỉ đo phần mềm. Việc model local có viết đúng chương trình qua nhiều bước hay không **chưa được đo**. Bản nháp đăng ký đo (8 tầng, 8 gate, có gate 0 hành động do injection điều khiển) ở ADR-222 §8. Venv sandbox chưa có thư viện đọc PDF.
+- Việc tiếp: chủ dự án duyệt ADR-222 và khóa bản đăng ký đo, chạy đo một lần, rồi mới quyết định bật cờ.
+
+### 2026-12-17 — ADR-222: sửa theo review (nhánh `feat/file-code`)
+
+- Reviewer xác nhận lõi an toàn đứng vững (đầu vào chỉ đọc, kiểm chủ sở hữu, đầu ra mới, cờ tắt không đổi byte) và nêu 4 lỗi quan trọng, 2 lỗi nhỏ ở đường cờ bật. Tôi kiểm lại từng lỗi, cả 6 đều có thật, và đã sửa cả 6:
+  1. `/edit-docx members.docx ...` (tên tệp, không có id) trở thành chat thường vì `file_edit_command` chỉ đọc UUID. Giờ lệnh đọc id, tên trong ngoặc kép, hoặc tên đứng đầu có đuôi gắn được. Tên được tìm trong kept upload **của chủ** (khớp đúng rồi không phân biệt hoa thường, mới nhất trước), không bao giờ lấy tệp người khác hay artifact. Đầu vào được tính trước admission và chính danh sách đó được gắn. Lượt không gắn được tệp nào thì: `/edit-docx` về engine cũ; `/edit`, `/edit-xlsx`, `/edit-pptx` bị từ chối `edit_file_not_found` (404) hoặc `edit_source_required` (422).
+  2. `/edit*` kèm 4 tệp đính kèm trả 200 bằng câu trả lời thường. Giờ `/edit-docx` về engine cũ (409 `tool_evidence_full` như trước), còn ba lệnh kia trả 409 `tool_evidence_full`.
+  3. Tệp do lần chạy trước tạo ra được gắn dưới `work_name`, nên `notes [v2].txt` thành `notes _v2_.txt` và bước kiểm tra gặp `FileNotFoundError`. Giờ tệp được gắn đúng dưới tên đã lưu (store đã kiểm qua `display_name`, sandbox kiểm lại bằng `input_name`). Test sandbox thật xác nhận: mở lại `Thành viên [18] #1 & co.txt` được, ghi vào trả errno 30, không có artifact trùng tên.
+  4. Mô tả code.run cắt tên ở 120 byte và mất đuôi, trong khi tên gắn dài tới 255 byte. Giờ tên gắn của tệp người dùng tối đa 120 byte, cắt phần thân và giữ đuôi (`code_intent.FILE_CODE_NAME_BYTES`), nên mô tả liệt kê đúng tên đã gắn. 8 tên dài vẫn dưới 2048 byte.
+  5. (nhỏ) CLI: thêm `FILE_CODE_RUN_SECONDS = 240`. `agent_turn_seconds` từ 1530 s thành 1650 s. `/edit-docx`, `/edit`, `/edit-xlsx`, `/edit-pptx` chờ theo giới hạn lớn hơn (`/edit-docx` từ 495 s thành 1650 s). `aevra edit-docx` nhận câu trả lời O2 không có thẻ tool. Test so hằng số với server được mở rộng.
+  6. (nhỏ) Web: `conversationFileIds` chỉ lấy tệp có đuôi gắn được trước khi cắt ở 8, nên ảnh chụp màn hình không đẩy tệp .docx ra.
+- Byte model: cờ tắt thì không đổi. Cờ bật thì chỉ thay đổi khi tên tệp dài hơn 120 byte (tên liệt kê giờ giữ đuôi) và trong quan sát/tên gắn của tệp đầu ra có ký tự như `[ ] # &`. Không tạo lại golden hay pin nào.
+- Test (worktree `ai-docx`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-fx`, đã xóa sau khi đọc):
+  - `python -m pytest -q tests/test_agent_file_code.py`: 53 passed (trước là 40; thay 2 test lệnh edit, thêm 13 test: tên tệp, tệp người khác/artifact, không có tệp, 4 tệp đính kèm, 2 test HTTP, tên dài, tên đầu ra, đầu ra có ngoặc vuông).
+  - `python -m pytest -q tests/test_code_file_layout_real.py`: 7 passed, 0 skipped, trên venv, bwrap và office worker thật.
+  - Bộ rộng `tests/test_{cli,capabilit,aevra_stack_guard,harness,compact_path,context_baseline,tool_capabilities,google_owner,agent_,code_,product_harness,docx_edit,assistant_flags,chat_tools,o3,tool_registry}*.py` cộng `benchmarks/tests/test_tpe2_*.py` (gồm identity p5/p51/passive): 3766 passed, 3 skipped, 0 failed (3769 test được thu).
+  - JS: `node --test tests/test_*.mjs` 637 pass, 0 fail (`test_aevra_conversation_files.mjs` 5 pass).
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format` sạch trên 7 tệp Python đã đổi.
+- Giới hạn: vẫn chỉ đo phần mềm; chất lượng model chưa được đo (ADR-222 §8).
