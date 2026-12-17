@@ -23,6 +23,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -118,6 +119,10 @@ LOCKED_PREFIXES = (
     "UV_",
 )
 VOICE_OFF_REASONS = ("vram_low", "operator_disabled", "gpu_unknown")
+# ADR-222 section 8.8: a benchmark runner holds <state>/<stack dir>/measurement.lock while it measures;
+# up, down and switch refuse while any stack's lock names a live process.
+MEASUREMENT_LOCK = "measurement.lock"
+MEASUREMENT_LOCK_MAX_BYTES = 4096
 
 
 @dataclass(frozen=True)
@@ -1364,6 +1369,103 @@ def stack_lock(runtime_dir):
         os.close(descriptor)
 
 
+def proc_start_ticks(pid):
+    """Return a process's start time in clock ticks since boot from /proc, or None."""
+    try:
+        data = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+        # The command name may hold spaces or parentheses; the fields after the last ')' do not.
+        return int(data.rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def pid_alive(pid, start=None):
+    """Report whether pid runs and, when start is known, is still the process that took the lock."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    except OSError:
+        return False
+    if type(start) is int:
+        current = proc_start_ticks(pid)
+        if current is not None and current != start:
+            return False
+    return True
+
+
+def read_measurement_lock(path):
+    """Classify one measurement lock as ("absent"|"live"|"stale"|"invalid", record or None).
+
+    A lock that is not a small regular JSON object of ours is invalid, never ignored: the guard
+    cannot tell whether a measurement still runs, so it refuses until the owner removes the file.
+    """
+    try:
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        )
+    except FileNotFoundError:
+        return "absent", None
+    except OSError:
+        return "invalid", None
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_size > MEASUREMENT_LOCK_MAX_BYTES
+        ):
+            return "invalid", None
+        data = os.read(descriptor, MEASUREMENT_LOCK_MAX_BYTES + 1)
+    except OSError:
+        return "invalid", None
+    finally:
+        os.close(descriptor)
+    record = json_object(data)
+    if record is None or type(record.get("pid")) is not int:
+        return "invalid", None
+    return (
+        "live" if pid_alive(record["pid"], record.get("pid_start")) else "stale"
+    ), record
+
+
+def lock_text(value, limit):
+    """Render an operator label from a lock as one quoted, control-free audit value."""
+    if not isinstance(value, str) or not value:
+        return "unknown"
+    text = "".join(char if char.isprintable() else "?" for char in value[:limit])
+    return json.dumps(text, ensure_ascii=False)
+
+
+def lock_overdue(record, now):
+    """Return "1" when expected_end has passed, "0" when not, "unknown" when it is unreadable."""
+    try:
+        end = datetime.fromisoformat(str(record.get("expected_end")))
+    except ValueError:
+        return "unknown"
+    if end.tzinfo is None:
+        return "unknown"
+    return "1" if end.timestamp() < now else "0"
+
+
+def lock_details(stack, record, now):
+    """Name who holds a measurement lock and until when; labels only, never measurement data."""
+    pid = record.get("pid")
+    return dict(
+        stack=STACKS[stack],
+        owner=lock_text(record.get("owner"), 64),
+        purpose=lock_text(record.get("purpose"), 160),
+        pid=pid if type(pid) is int else "unknown",
+        started_at=lock_text(record.get("started_at"), 40),
+        until=lock_text(record.get("expected_end"), 40),
+        overdue=lock_overdue(record, now),
+    )
+
+
 class Guard:
     """Apply the ADR-201 refusals and the start/stop order to one stack at a time."""
 
@@ -1378,6 +1480,52 @@ class Guard:
         """Return the per-stack harness, voice and upload spool directories."""
         root = self.settings.state_dir / STACKS[stack]
         return root / "harness", root / "voice", root / "attachment-spool"
+
+    def measurement_lock_path(self, stack):
+        """Return the stack's measurement lock file, which a benchmark runner creates."""
+        return self.settings.state_dir / STACKS[stack] / MEASUREMENT_LOCK
+
+    def check_measurement_locks(self, command, *, override=False, now=None):
+        """Refuse a state change while any stack's measurement lock names a live process.
+
+        Every stack is checked: both share the GPU and the container names, so changing either
+        disturbs a running measurement. A stale lock (its process is gone) is reported and ignored,
+        never removed: the runner that takes the next lock cleans it up. ``override`` (owner only)
+        logs each live or invalid lock and goes on.
+        """
+        now = time.time() if now is None else now
+        refusals = []
+        for stack in sorted(STACKS):
+            state, record = read_measurement_lock(self.measurement_lock_path(stack))
+            if state == "absent":
+                continue
+            if state == "stale":
+                details = lock_details(stack, record, now)
+                LOGGER.warning(
+                    "aevra_stack_measurement_lock_stale command=%s stack=%s owner=%s pid=%s "
+                    "effect=ignored",
+                    command,
+                    details["stack"],
+                    details["owner"],
+                    details["pid"],
+                )
+                continue
+            if state == "live":
+                refusal = Refusal(
+                    "measurement_lock_held", lock_details(stack, record, now)
+                )
+            else:
+                refusal = Refusal("measurement_lock_invalid", {"stack": STACKS[stack]})
+            if override:
+                LOGGER.warning(
+                    "aevra_stack_measurement_lock_overridden command=%s %s",
+                    command,
+                    refusal.line(),
+                )
+                continue
+            refusals.append(refusal)
+        if refusals:
+            raise StackRefused(refusals)
 
     def profile(self, stack):
         """Return the configs/models.yaml entry for the profile."""
@@ -2401,6 +2549,12 @@ def parser():
         ("config", "validate the merged compose file quietly"),
     ):
         sub.add_parser(name, help=text).add_argument("stack", choices=sorted(STACKS))
+    for command in (up, switch, sub.choices["down"]):
+        command.add_argument(
+            "--override-measurement-lock",
+            action="store_true",
+            help="owner only: go on although a live benchmark measurement holds the lock",
+        )
     for command in (up, switch, sub.choices["preflight"]):
         command.add_argument(
             "--features",
@@ -2450,6 +2604,10 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
             guard.config(args.stack)
             return EXIT_OK
         with stack_lock(environ.get("XDG_RUNTIME_DIR")):
+            # Checked under the flock a runner also takes to create its lock, so no race is left.
+            guard.check_measurement_locks(
+                args.command, override=args.override_measurement_lock
+            )
             if args.command == "up":
                 guard.up(args.stack, voice=not args.no_voice, features=args.features)
             elif args.command == "switch":

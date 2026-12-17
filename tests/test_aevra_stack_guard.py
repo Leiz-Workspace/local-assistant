@@ -4869,3 +4869,220 @@ def test_preflight_refuses_a_vault_port_out_of_range(layout, tmp_path, caplog):
         "code=connector_vault_addr_invalid key=ASSISTANT_CONNECTOR_VAULT_ADDR"
         in caplog.text
     )
+
+
+def state_dir(layout, stack):
+    """Create the private state root and one stack directory the way the guard does."""
+    layout["state"].mkdir(mode=0o700, exist_ok=True)
+    layout["state"].chmod(0o700)
+    directory = layout["state"] / guard.STACKS[stack]
+    directory.mkdir(mode=0o700, exist_ok=True)
+    return directory
+
+
+def measurement_lock(layout, stack="core", **record):
+    """Write a measurement lock the way a benchmark runner does; return its path."""
+    directory = state_dir(layout, stack)
+    path = directory / guard.MEASUREMENT_LOCK
+    values = dict(
+        owner="bench-r2",
+        purpose="ADR-222 §8 r2",
+        pid=os.getpid(),
+        started_at="2026-12-17T10:00:00+00:00",
+        expected_end="2999-01-01T00:00:00+00:00",
+    )
+    values.update(record)
+    path.write_text(json.dumps(values, ensure_ascii=False))
+    path.chmod(0o600)
+    return path
+
+
+def exited_pid():
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait()
+    return process.pid
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("down", "core"),
+        ("down", "unrestricted"),
+        ("up", "core"),
+        ("up", "unrestricted", "--no-voice"),
+        ("switch", "unrestricted"),
+        ("switch", "core"),
+    ],
+)
+def test_a_live_measurement_lock_refuses_every_state_change(layout, caplog, argv):
+    """ADR-222 8.8: up, down and switch of either stack refuse before any host command."""
+    path = measurement_lock(layout)
+    code, host = run(layout, *argv, host=running(FakeHost()))
+    assert code == guard.EXIT_REFUSED
+    assert host.calls == []
+    assert "code=measurement_lock_held" in caplog.text
+    assert 'owner="bench-r2"' in caplog.text
+    assert 'purpose="ADR-222 §8 r2"' in caplog.text
+    assert f"pid={os.getpid()}" in caplog.text
+    assert 'until="2999-01-01T00:00:00+00:00"' in caplog.text
+    assert "overdue=0" in caplog.text
+    assert "stack=aevra-core-stack" in caplog.text
+    assert path.exists()
+
+
+def test_a_measurement_lock_on_the_other_stack_also_refuses(layout, caplog):
+    measurement_lock(layout, "unrestricted")
+    code, host = run(layout, "down", "core", host=running(FakeHost()))
+    assert code == guard.EXIT_REFUSED
+    assert host.calls == []
+    assert "stack=aevra-unrestricted-stack" in caplog.text
+
+
+def test_an_overdue_live_lock_still_refuses_and_says_so(layout, caplog):
+    measurement_lock(layout, expected_end="2026-01-01T00:00:00+00:00")
+    assert run(layout, "down", "core")[0] == guard.EXIT_REFUSED
+    assert "overdue=1" in caplog.text
+
+
+@pytest.mark.parametrize("end", ["soon", "2026-12-17T10:00:00", None])
+def test_an_unreadable_expected_end_reads_unknown(layout, caplog, end):
+    measurement_lock(layout, expected_end=end)
+    assert run(layout, "down", "core")[0] == guard.EXIT_REFUSED
+    assert "overdue=unknown" in caplog.text
+
+
+def test_a_stale_measurement_lock_is_reported_and_ignored(layout, caplog):
+    path = measurement_lock(layout, pid=exited_pid())
+    code, host = run(layout, "down", "core", host=running(FakeHost()))
+    assert code == guard.EXIT_OK
+    assert composes(host) == [("stop", "aevra-llama"), ("down", "30")]
+    assert "aevra_stack_measurement_lock_stale command=down" in caplog.text
+    assert "effect=ignored" in caplog.text
+    assert "measurement_lock_held" not in caplog.text
+    assert path.exists()
+
+
+def test_a_lock_of_a_reused_pid_is_stale(layout, caplog):
+    start = guard.proc_start_ticks(os.getpid())
+    measurement_lock(layout, pid_start=start + 7)
+    assert run(layout, "down", "core")[0] == guard.EXIT_OK
+    assert "measurement_lock_stale" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "content", ["", "{", "[]", '{"pid": "1"}', '{"pid": 1, "pid": 1}', "x" * 5000]
+)
+def test_an_invalid_measurement_lock_refuses(layout, caplog, content):
+    path = measurement_lock(layout)
+    path.write_text(content)
+    code, host = run(layout, "down", "core")
+    assert code == guard.EXIT_REFUSED
+    assert host.calls == []
+    assert "code=measurement_lock_invalid stack=aevra-core-stack" in caplog.text
+
+
+def test_a_symlinked_measurement_lock_is_invalid(layout, caplog, tmp_path):
+    path = measurement_lock(layout)
+    target = tmp_path / "planted.json"
+    path.rename(target)
+    path.symlink_to(target)
+    assert run(layout, "down", "core")[0] == guard.EXIT_REFUSED
+    assert "code=measurement_lock_invalid" in caplog.text
+
+
+@pytest.mark.parametrize("content", [None, "{"])
+def test_the_owner_override_goes_on_and_keeps_the_lock(layout, caplog, content):
+    path = measurement_lock(layout)
+    if content is not None:
+        path.write_text(content)
+    code, host = run(
+        layout,
+        "down",
+        "core",
+        "--override-measurement-lock",
+        host=running(FakeHost()),
+    )
+    assert code == guard.EXIT_OK
+    assert composes(host) == [("stop", "aevra-llama"), ("down", "30")]
+    assert "aevra_stack_measurement_lock_overridden command=down" in caplog.text
+    assert "aevra_stack_refused" not in caplog.text
+    assert path.exists()
+
+
+@pytest.mark.parametrize("command", ["up", "switch"])
+def test_up_and_switch_accept_the_override(layout, caplog, command):
+    measurement_lock(layout)
+    code, _ = run(layout, command, "core", "--no-voice", "--override-measurement-lock")
+    assert code == guard.EXIT_OK
+    assert f"aevra_stack_measurement_lock_overridden command={command}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "argv", [("status",), ("preflight", "core"), ("config", "core")]
+)
+def test_the_override_flag_exists_only_on_state_changes(layout, argv):
+    assert run(layout, *argv, "--override-measurement-lock")[0] == guard.EXIT_USAGE
+
+
+def test_read_only_commands_ignore_a_live_lock(layout, caplog):
+    measurement_lock(layout)
+    assert run(layout, "status")[0] == guard.EXIT_OK
+    assert run(layout, "preflight", "core")[0] == guard.EXIT_OK
+    assert "measurement_lock" not in caplog.text
+
+
+def test_no_lock_and_no_state_dir_change_nothing(layout, caplog):
+    assert not layout["state"].exists()
+    assert run(layout, "up", "core", "--no-voice")[0] == guard.EXIT_OK
+    assert run(layout, "down", "core")[0] == guard.EXIT_OK
+    assert "measurement_lock" not in caplog.text
+
+
+def test_a_lock_label_with_control_characters_is_escaped(layout, caplog):
+    measurement_lock(layout, owner="a\nb c", purpose="x\x1b[31m")
+    assert run(layout, "down", "core")[0] == guard.EXIT_REFUSED
+    assert 'owner="a?b c"' in caplog.text
+    assert 'purpose="x?[31m"' in caplog.text
+
+
+def test_a_runner_lock_refuses_down_until_it_is_released(layout, caplog):
+    """The benchmark helper and the guard agree on the path, the format and the flock."""
+    from benchmarks.measurement_lock import MeasurementLock
+
+    state_dir(layout, "core")
+    lock = MeasurementLock(
+        "core",
+        owner="bench-r2",
+        purpose="r2",
+        expected_seconds=600,
+        state_root=layout["state"],
+        runtime_dir=str(layout["runtime"]),
+        environ={},
+    )
+    with lock:
+        code, host = run(layout, "down", "core", host=running(FakeHost()))
+        assert code == guard.EXIT_REFUSED
+        assert host.calls == []
+        assert "code=measurement_lock_held" in caplog.text
+    code, host = run(layout, "down", "core", host=running(FakeHost()))
+    assert code == guard.EXIT_OK
+    assert composes(host) == [("stop", "aevra-llama"), ("down", "30")]
+
+
+def test_a_runner_cannot_take_the_lock_while_a_guard_command_runs(layout):
+    from benchmarks.measurement_lock import MeasurementLock, MeasurementLockRefused
+
+    state_dir(layout, "core")
+    lock = MeasurementLock(
+        "core",
+        owner="bench-r2",
+        purpose="r2",
+        expected_seconds=600,
+        state_root=layout["state"],
+        runtime_dir=str(layout["runtime"]),
+        environ={},
+    )
+    with guard.stack_lock(str(layout["runtime"])):
+        with pytest.raises(MeasurementLockRefused) as error:
+            lock.acquire()
+    assert error.value.code == "stack_operation_in_progress"
