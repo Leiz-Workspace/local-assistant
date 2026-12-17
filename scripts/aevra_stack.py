@@ -24,6 +24,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -218,6 +219,29 @@ TAILNET_LOGINS_KEY = "ASSISTANT_TAILNET_LOGINS"
 TAILNET_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 TAILNET_ORIGIN = re.compile(rf"https://((?:{TAILNET_LABEL}\.){{2,}}ts\.net)")
 TAILNET_LOGIN = re.compile(r"[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
+# The Google connector (ADR-213 section 16): only 0, 1 or unset; anything else, empty included,
+# stops the app at start (apps/harness/connector_routes.py), so every preflight refuses it. When it
+# is 1, the app reads these private files at start and leaves the connector off (503) if one is
+# unusable, so preflight names the key of each missing or unsafe file. Values are never logged.
+CONNECTOR_GOOGLE_KEY = "ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
+CONNECTOR_GOOGLE_VALUES = frozenset({"0", "1"})
+GOOGLE_CLIENT_KEY = "ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
+CONNECTOR_APPROLE_KEY = "ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE"
+CONNECTOR_VAULT_ADDR_KEY = "ASSISTANT_CONNECTOR_VAULT_ADDR"
+CONNECTOR_VAULT_CA_KEY = "ASSISTANT_CONNECTOR_VAULT_CA_FILE"
+GOOGLE_CLIENT_BYTES = 8192
+CONNECTOR_APPROLE_BYTES = 2048
+GOOGLE_AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
+GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+# The same limits parse_client_document applies (src/infrastructure/google_connectors/oauth.py).
+GOOGLE_CALLBACK_PATH = "/api/v1/harness/connectors/google/callback"
+GOOGLE_CLIENT_FIELD_CHARS = 512
+GOOGLE_REDIRECT_CHARS = 512
+GOOGLE_REDIRECT_URIS = 16
+GOOGLE_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+VAULT_ADDR_CHARS = 256
+# Relative to the checkout, like the app's default (../infras/vault-server/tls/ca.crt).
+CONNECTOR_VAULT_CA = "../infras/vault-server/tls/ca.crt"
 SEARXNG_PORT = 8889
 QDRANT_PORT = 6333
 DATABASE_SCHEME = "postgresql+psycopg://"
@@ -568,6 +592,11 @@ def app_value_refusals(common):
         value = common.get(key)
         if value is not None and value not in P5_FLAG_VALUES:
             refusals.append(Refusal(code, {"key": key}))
+    value = common.get(CONNECTOR_GOOGLE_KEY)
+    if value is not None and value not in CONNECTOR_GOOGLE_VALUES:
+        refusals.append(
+            Refusal("connector_google_flag_invalid", {"key": CONNECTOR_GOOGLE_KEY})
+        )
     refusals.extend(tailnet_refusals(common))
     return refusals
 
@@ -690,6 +719,165 @@ def config_refusals(common, enabled):
         )
         if refusal is not None:
             refusals.append(refusal)
+    return refusals
+
+
+def json_object(data):
+    """Decode a JSON object with unique keys, or None; the bytes may be secret and are never logged."""
+
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate_key")
+            value[key] = item
+        return value
+
+    try:
+        value = json.loads(data, object_pairs_hook=unique)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def printable_field(value, limit):
+    """Printable ASCII without whitespace, 1 to limit characters, like the app's client fields."""
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= limit
+        and all(33 <= ord(char) <= 126 for char in value)
+    )
+
+
+def google_redirect_usable(uri):
+    """Whether the app would use this redirect: the exact callback path, https or loopback http."""
+    if (
+        not isinstance(uri, str)
+        or not 1 <= len(uri) <= GOOGLE_REDIRECT_CHARS
+        or not uri.isascii()
+        or any(char.isspace() for char in uri)
+        or "?" in uri
+        or "#" in uri
+    ):
+        return False
+    try:
+        parts = urlsplit(uri)
+        parts.port
+    except ValueError:
+        return False
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if (
+        scheme not in {"http", "https"}
+        or not host
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path != GOOGLE_CALLBACK_PATH
+    ):
+        return False
+    return scheme == "https" or host in GOOGLE_LOOPBACK_HOSTS
+
+
+def google_client_valid(data):
+    """Check the "web" OAuth client the way the app parses it, so preflight and start agree."""
+    value = json_object(data)
+    if value is None or set(value) != {"web"} or not isinstance(value["web"], dict):
+        return False
+    web = value["web"]
+    uris = web.get("redirect_uris")
+    return (
+        all(
+            printable_field(web.get(key), GOOGLE_CLIENT_FIELD_CHARS)
+            for key in ("client_id", "client_secret")
+        )
+        and web.get("auth_uri") == GOOGLE_AUTH_URI
+        and web.get("token_uri") == GOOGLE_TOKEN_URI
+        and isinstance(uris, list)
+        and 1 <= len(uris) <= GOOGLE_REDIRECT_URIS
+        and all(isinstance(uri, str) for uri in uris)
+        and any(google_redirect_usable(uri) for uri in uris)
+    )
+
+
+def vault_addr_valid(address):
+    """Accept only an https://host[:port][/] origin the app's Vault client would take."""
+    if (
+        not isinstance(address, str)
+        or len(address) > VAULT_ADDR_CHARS
+        or any(char.isspace() for char in address)
+    ):
+        return False
+    try:
+        parts = urlsplit(address)
+        parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+        and parts.path in ("", "/")
+        and not parts.query
+        and not parts.fragment
+    )
+
+
+def approle_valid(data):
+    """Check the AppRole file holds exactly two non-empty strings, role_id and secret_id."""
+    value = json_object(data)
+    return (
+        value is not None
+        and set(value) == {"role_id", "secret_id"}
+        and all(isinstance(item, str) and item for item in value.values())
+    )
+
+
+def connector_refusals(common, project=PROJECT):
+    """Refusals for the Google connector's files when ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1.
+
+    Every refusal names the key only, never a path or a value.
+    """
+    if common.get(CONNECTOR_GOOGLE_KEY) != "1":
+        return []
+    refusals = []
+    for key, code, limit, valid in (
+        (
+            GOOGLE_CLIENT_KEY,
+            "google_oauth_client",
+            GOOGLE_CLIENT_BYTES,
+            google_client_valid,
+        ),
+        (
+            CONNECTOR_APPROLE_KEY,
+            "connector_approle",
+            CONNECTOR_APPROLE_BYTES,
+            approle_valid,
+        ),
+    ):
+        data, refusal = private_config(
+            common.get(key), code, max_bytes=limit, exact_mode=True
+        )
+        if refusal is not None:
+            refusals.append(Refusal(refusal.code, {"key": key}))
+        elif len(data) > limit or not valid(data):
+            refusals.append(Refusal(code + "_invalid", {"key": key}))
+    address = common.get(CONNECTOR_VAULT_ADDR_KEY)
+    if address and not vault_addr_valid(address):
+        refusals.append(
+            Refusal("connector_vault_addr_invalid", {"key": CONNECTOR_VAULT_ADDR_KEY})
+        )
+    ca_file = common.get(CONNECTOR_VAULT_CA_KEY)
+    if ca_file and not Path(ca_file).is_absolute():
+        refusals.append(
+            Refusal("connector_vault_ca_relative", {"key": CONNECTOR_VAULT_CA_KEY})
+        )
+    else:
+        path = Path(ca_file) if ca_file else Path(project) / CONNECTOR_VAULT_CA
+        if not path.is_file():
+            refusals.append(
+                Refusal("connector_vault_ca_missing", {"key": CONNECTOR_VAULT_CA_KEY})
+            )
     return refusals
 
 
@@ -1256,7 +1444,9 @@ class Guard:
         collect(owner_only_file, common, "common_env", mode_mask=0o077)
         if len(refusals) == before:
             try:
-                refusals.extend(app_value_refusals(read_common_env(common)))
+                values = read_common_env(common)
+                refusals.extend(app_value_refusals(values))
+                refusals.extend(connector_refusals(values, self.project))
             except StackRefused as error:
                 refusals.extend(error.refusals)
         collect(

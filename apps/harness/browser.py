@@ -53,6 +53,10 @@ def product_assets(root=STATIC / "aevra"):
 
 
 COOKIE = "assistant_harness_session"
+# API paths that authenticate themselves with a one-time server-side state (ADR-213 section 16):
+# Google's redirect back is a cross-site top-level navigation that carries no SameSite=Strict
+# cookie and may come through the tailnet gate, so the session and CSRF checks below do not apply.
+SELF_AUTHENTICATED_GETS = frozenset({"/api/v1/harness/connectors/google/callback"})
 BODY_SECONDS = 10
 MICROPHONE_DENIED = "microphone=(), camera=(), geolocation=()"
 MICROPHONE_SELF = "microphone=(self), camera=(), geolocation=()"
@@ -347,8 +351,14 @@ def register_browser(app, *, asset_root=ASSETS):
                     request.headers.get("x-harness-ui") == "1"
                     and "authorization" not in request.headers
                 )
+                self_authenticated = (
+                    request.method == "GET"
+                    and request.url.path in SELF_AUTHENTICATED_GETS
+                )
                 # Browser calls without a cookie get 401 so the UI can re-establish its session.
-                if request.cookies.get(COOKIE) or browser_call:
+                if not self_authenticated and (
+                    request.cookies.get(COOKIE) or browser_call
+                ):
                     local_browser(Request({**request.scope, "query_string": b""}))
                     if request.method not in {"GET", "HEAD"} and (
                         request.headers.get("origin")
