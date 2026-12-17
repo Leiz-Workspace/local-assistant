@@ -4,7 +4,7 @@
  * output are model-written and untrusted: they are only ever set through textContent.
  */
 import { normalizeCodeRun } from "../agent.js";
-import { agentStepMessage } from "../codes.js";
+import { OUTPUT_REASONS, agentStepMessage } from "../codes.js";
 import { formatBytes, h, icon } from "./dom.js";
 
 /** Status line of each finite sandbox status. */
@@ -45,7 +45,8 @@ export function codeRunModel(record, messageFor = () => "") {
       return { name: file.name, stored: true, artifact_id: file.artifact_id, media_type: file.media_type, size: file.size, text: `Đã lưu thành artifact${size}` };
     }
     const reason = agentStepMessage(file.code, messageFor) || file.code;
-    return { name: file.name, stored: false, artifact_id: null, media_type: null, size: null, text: `Không giữ: ${reason}` };
+    const detail = file.reason ? ` (${OUTPUT_REASONS[file.reason] || file.reason})` : "";
+    return { name: file.name, stored: false, artifact_id: null, media_type: null, size: null, text: `Không giữ: ${reason}${detail}` };
   });
   return {
     title: "Chạy mã Python",

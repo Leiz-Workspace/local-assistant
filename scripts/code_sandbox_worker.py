@@ -14,6 +14,8 @@ import sys
 import traceback
 
 MAIN = "/work/main.py"
+# ADR-222 §10: the host binds the office helper library here in the files layout only.
+LIB = "/opt/aevra/lib"
 OUT = "/work/out"
 MAX_OUT_ENTRIES = 64
 MAX_OUTPUT_FILES = 4
@@ -124,6 +126,8 @@ def main(argv):
         sys.stdout.reconfigure(line_buffering=True)
     except (AttributeError, ValueError):
         pass
+    if os.path.isdir(LIB):
+        sys.path.append(LIB)
     status = 0
     try:
         try:
