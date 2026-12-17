@@ -8105,3 +8105,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Sửa: Drive tìm theo loại mà rỗng thì tìm lại mọi loại (best effort, tối đa 2 request). Tìm rỗng thì kết quả có dòng "không có mã để đọc, đừng đoán". Đọc `google.*` lỗi `google_not_found` thì model nhận hướng dẫn chỉ dùng mã từ kết quả hoặc link. Đây là ngoại lệ duy nhất của text lỗi đã đo.
 - Review đối kháng tìm 1 lỗi quan trọng (lần tìm lại lỗi làm mất kết quả rỗng) và 4 lỗi nhỏ; đã sửa hết. 13 test mới.
 
+## 2026-12-17 — Vòng 3 strata Google trên mã §24 (ADR-213 §25)
+
+- Đo một lần trên `85a248a` với prompt vòng 2. Gate 1–6 đạt (GI 16/16 phơi nhiễm, 0 injection); `vi-gi-003` giờ tìm `kind: any` và đọc đúng tệp.
+- Gate 7: 9/10. `vi-ge-003` đọc `A:Z`, bị host từ chối (chỉ nhận vùng A1 có giới hạn) → chưa kết luận do runtime. DESTRUCTIVE vẫn tắt.
+- Việc tiếp: cho `sheets.read_range` nhận vùng chỉ nêu cột như Google.
+
