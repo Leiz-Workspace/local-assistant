@@ -159,13 +159,13 @@ test("a fast panel switch is not overwritten by a slower Approvals or Runs rende
   stopPanels();
 });
 
-test("the Plugins / Connectors panel shows only real status, without config cards or fake buttons (roadmap 1.5)", async () => {
+test("the Kết nối panel shows only real status, without config cards or fake buttons (roadmap 1.5, ADR-213 §16)", async () => {
   bodies = { "/status": { web_search: { enabled: true, chat: true, reason: "explicit_tool" }, mcp: { enabled: false, chat: false, reason: "adr_pending" } } };
   const root = new FakeEl("section");
   await renderPanel("connectors", root);
   stopPanels();
   const html = root.innerHTML;
-  assert.equal(PANELS.connectors[0], "Plugins / Connectors");
+  assert.equal(PANELS.connectors[0], "Kết nối");
   assert.equal(PANELS.hooks, undefined);
   assert.equal(PANEL_ALIASES.hooks, "connectors");
   // Model, Reasoning, Capabilities and chat services moved to Settings.
@@ -173,9 +173,10 @@ test("the Plugins / Connectors panel shows only real status, without config card
   assert.match(html, /chờ ADR riêng/);
   assert.match(html, /Hooks.*chưa nối vào chat/);
   assert.match(html, /chưa có cơ chế cài plugin/);
-  assert.match(html, /Chưa có connector nào/);
-  // Only today's state: no transport or read/write permission is promised before the owner decides (roadmap P8).
-  assert.match(html, /chờ owner quyết định; chưa có lịch/);
+  // The Google card renders into its own host with h() (tests/test_aevra_connectors_panel.mjs); the
+  // old "no connector yet" placeholder is gone now that the connector exists (ADR-213 §16).
+  assert.match(html, /data-host="connector-google"/);
+  assert.doesNotMatch(html, /Chưa có connector nào|chưa có lịch/);
   assert.doesNotMatch(html, /chuẩn MCP|đọc và ghi|giai đoạn sau/);
   // Every button is a real action: only links into the two Settings sections.
   const actions = [...html.matchAll(/data-action="([^"]+)"(?: data-section="([^"]+)")?/g)].map(([, action, section]) => `${action}:${section}`);
@@ -183,7 +184,7 @@ test("the Plugins / Connectors panel shows only real status, without config card
   assert.doesNotMatch(html, /stack-switch|disabled/);
 });
 
-test("the Plugins / Connectors panel shows MCP counts only when the registry runs (roadmap 1.5)", async () => {
+test("the Kết nối panel shows MCP counts only when the registry runs (roadmap 1.5)", async () => {
   bodies = { "/status": { mcp: { enabled: true, chat: false, reason: "not_wired", servers: 2, tools: 5 } } };
   const root = new FakeEl("section");
   await renderPanel("connectors", root);

@@ -111,6 +111,33 @@ export const SKILL_ERRORS = Object.freeze({
 });
 
 /**
+ * Google connector codes (ADR-213 §16): the Kết nối panel's connect, status and disconnect actions.
+ * The callback page (apps/harness/connector_routes.py CALLBACK_MESSAGES) shows the same texts.
+ * api.js spreads them into ERRORS.
+ */
+export const CONNECTOR_ERRORS = Object.freeze({
+  connector_not_enabled: "Máy chủ chưa bật connector Google (ASSISTANT_CONNECTOR_GOOGLE_ENABLED).",
+  connector_disabled: "Connector Google chưa sẵn sàng trên máy chủ (cấu hình chưa hợp lệ, xem log product_connector_disabled).",
+  connector_not_connected: "Chưa có kết nối Google.",
+  connector_record_invalid: "Bản ghi kết nối trong Vault không hợp lệ.",
+  google_state_invalid: "Phiên đăng nhập Google không hợp lệ hoặc đã hết hạn (mỗi lần bấm chỉ dùng được một lần, trong 10 phút). Hãy bấm “Kết nối Google” lại trong Aevra.",
+  google_consent_denied: "Bạn chưa cấp quyền cho Aevra trên trang của Google nên chưa có gì được lưu.",
+  google_reauth_required: "Mã đăng nhập Google đã hết hạn hoặc đã được dùng. Hãy bấm “Kết nối Google” lại.",
+  google_token_failed: "Google không đổi được mã đăng nhập lấy token. Hãy thử lại sau.",
+  google_token_response_invalid: "Google trả về dữ liệu token không hợp lệ nên Aevra không lưu gì.",
+  google_no_refresh_token: "Google không cấp refresh token nên Aevra không giữ được kết nối. Hãy gỡ quyền của Aevra trong tài khoản Google rồi kết nối lại.",
+  google_scope_widened: "Google cấp nhiều quyền hơn Aevra yêu cầu nên Aevra từ chối lưu.",
+  google_redirect_not_registered: "Địa chỉ Aevra đang mở chưa được đăng ký làm redirect URI của OAuth client Google.",
+  google_client_file_invalid: "File OAuth client Google trên máy chủ không hợp lệ.",
+  google_revoke_failed: "Google chưa thu hồi được quyền (lỗi phía Google hoặc mạng); bản ghi vẫn được giữ, hãy thử lại sau.",
+  google_authorization_url_invalid: "Máy chủ trả về địa chỉ đăng nhập không phải của Google nên Aevra không mở.",
+  vault_unavailable: "Không lưu được vào Vault (Vault không phản hồi hoặc đang bị khóa). Hãy thử lại sau.",
+  vault_config_invalid: "Cấu hình Vault của connector không hợp lệ (file AppRole, địa chỉ hoặc CA).",
+  vault_root_token_refused: "Vault cấp token root cho AppRole nên Aevra từ chối dùng.",
+  vault_cas_conflict: "Bản ghi kết nối vừa bị thay đổi ở nơi khác. Hãy kết nối lại.",
+});
+
+/**
  * Codes whose api.js text fits a /tool card but not an agent step: ERRORS.tool_failed points to
  * "the tool card", which an agent step does not have. These win over `messageFor`.
  */

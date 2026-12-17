@@ -4405,3 +4405,304 @@ def test_runbook_and_template_document_the_app_only_keys_and_image_numbers():
     assert "4 096 MiB" not in runbook and "2 GiB free" not in template
     assert "loginctl enable-linger <user>" in runbook
     assert "--rebind-stale" in runbook and "--rebind-stale" in template
+
+
+# --- Google connector (ADR-213 section 16, P8 8.3b) -------------------------------------------
+
+GOOGLE_SECRET = "SECRET-GOOGLE-CLIENT-SECRET-77"
+APPROLE_SECRET = "SECRET-APPROLE-SECRET-ID-78"
+
+
+def google_client_json(**web):
+    value = {
+        "client_id": "SECRET-CLIENT-ID-79.apps.googleusercontent.com",
+        "client_secret": GOOGLE_SECRET,
+        "auth_uri": guard.GOOGLE_AUTH_URI,
+        "token_uri": guard.GOOGLE_TOKEN_URI,
+        "redirect_uris": [
+            "http://127.0.0.1:7090/api/v1/harness/connectors/google/callback"
+        ],
+    }
+    value.update(web)
+    return json.dumps({"web": value})
+
+
+def connector_files(layout, tmp_path, *, client=None, approle=None):
+    """Plant the client, AppRole and CA files and return the common.env lines that name them."""
+    client_path = private_file(
+        tmp_path / "google-oauth-client.json", client or google_client_json()
+    )
+    approle_path = private_file(
+        tmp_path / "vault-approle.json",
+        approle or json.dumps({"role_id": "role-1", "secret_id": APPROLE_SECRET}),
+    )
+    ca = private_file(tmp_path / "ca.crt", "-----BEGIN CERTIFICATE-----\n", 0o644)
+    return [
+        "ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1",
+        f"ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE={client_path}",
+        f"ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE={approle_path}",
+        f"ASSISTANT_CONNECTOR_VAULT_CA_FILE={ca}",
+    ]
+
+
+@pytest.mark.parametrize("value", ["", "true", "yes", "2", "1 # on", "on"])
+def test_preflight_refuses_a_connector_flag_value_the_app_stops_on(
+    layout, caplog, value
+):
+    set_common(layout, f"ASSISTANT_CONNECTOR_GOOGLE_ENABLED={value}")
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert (
+        "code=connector_google_flag_invalid key=ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
+        in caplog.text
+    )
+
+
+@pytest.mark.parametrize("value", [None, "0"])
+def test_connector_off_needs_no_file(layout, caplog, value):
+    set_common(
+        layout, *([f"ASSISTANT_CONNECTOR_GOOGLE_ENABLED={value}"] if value else [])
+    )
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_OK
+    assert "connector" not in caplog.text and "google_oauth" not in caplog.text
+
+
+def test_connector_on_with_valid_files_passes_and_logs_no_value(
+    layout, tmp_path, caplog
+):
+    lines = connector_files(layout, tmp_path)
+    set_common(layout, *lines)
+    code, host = run(layout, "preflight", "core")
+    assert code == guard.EXIT_OK, caplog.text
+    assert GOOGLE_SECRET not in caplog.text and APPROLE_SECRET not in caplog.text
+    # The keys reach the app unchanged on up.
+    set_common(layout, *lines)
+    code, host = run(layout, "up", "core")
+    assert code == guard.EXIT_OK
+    assert app_env(host)["ASSISTANT_CONNECTOR_GOOGLE_ENABLED"] == "1"
+
+
+def test_connector_on_without_files_names_each_key(layout, caplog):
+    set_common(layout, "ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1")
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert (
+        "code=google_oauth_client_missing key=ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
+        in caplog.text
+    )
+    assert (
+        "code=connector_approle_missing key=ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE"
+        in caplog.text
+    )
+    # The default CA beside the fake checkout does not exist.
+    assert (
+        "code=connector_vault_ca_missing key=ASSISTANT_CONNECTOR_VAULT_CA_FILE"
+        in caplog.text
+    )
+
+
+def test_connector_default_ca_is_beside_the_checkout(layout, tmp_path):
+    lines = [
+        line
+        for line in connector_files(layout, tmp_path)
+        if not line.startswith("ASSISTANT_CONNECTOR_VAULT_CA_FILE")
+    ]
+    common = guard.parse_env("\n".join(lines), "x")
+    project = layout["project"]
+    assert guard.connector_refusals(common, project) == [
+        guard.Refusal(
+            "connector_vault_ca_missing", {"key": "ASSISTANT_CONNECTOR_VAULT_CA_FILE"}
+        )
+    ]
+    ca = project.parent / "infras/vault-server/tls/ca.crt"
+    ca.parent.mkdir(parents=True)
+    ca.write_text("ca")
+    assert guard.connector_refusals(common, project) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("mode", "google_oauth_client_permissions"),
+        ("symlink", "google_oauth_client_permissions"),
+        ("relative", "google_oauth_client_relative"),
+        ("token_uri", "google_oauth_client_invalid"),
+        ("installed", "google_oauth_client_invalid"),
+        ("large", "google_oauth_client_permissions"),
+        ("approle_shape", "connector_approle_invalid"),
+        ("approle_mode", "connector_approle_permissions"),
+        ("addr", "connector_vault_addr_invalid"),
+        ("ca_relative", "connector_vault_ca_relative"),
+    ],
+)
+def test_connector_unsafe_files_are_refused_by_key(
+    layout, tmp_path, caplog, change, expected
+):
+    client = approle = None
+    if change == "token_uri":
+        client = google_client_json(token_uri="https://evil.example/token")
+    elif change == "installed":
+        client = json.dumps({"installed": json.loads(google_client_json())["web"]})
+    elif change == "large":
+        client = google_client_json(project_id="x" * 8192)
+    elif change == "approle_shape":
+        approle = json.dumps({"role_id": "r", "secret_id": APPROLE_SECRET, "x": 1})
+    lines = connector_files(layout, tmp_path, client=client, approle=approle)
+    client_path = Path(lines[1].split("=", 1)[1])
+    approle_path = Path(lines[2].split("=", 1)[1])
+    if change == "mode":
+        client_path.chmod(0o640)
+    elif change == "approle_mode":
+        approle_path.chmod(0o400)
+    elif change == "symlink":
+        link = tmp_path / "client-link.json"
+        link.symlink_to(client_path)
+        lines[1] = f"ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE={link}"
+    elif change == "relative":
+        lines[1] = "ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE=google-oauth-client.json"
+    elif change == "addr":
+        lines.append("ASSISTANT_CONNECTOR_VAULT_ADDR=http://127.0.0.1:8200")
+    elif change == "ca_relative":
+        lines[3] = "ASSISTANT_CONNECTOR_VAULT_CA_FILE=tls/ca.crt"
+    set_common(layout, *lines)
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert f"code={expected} key=" in caplog.text
+    assert GOOGLE_SECRET not in caplog.text and APPROLE_SECRET not in caplog.text
+    assert str(tmp_path) not in "\n".join(
+        line for line in caplog.text.splitlines() if "code=" in line
+    )
+
+
+def test_connector_flag_is_rechecked_right_before_the_app_starts():
+    refusals = guard.app_value_refusals({"ASSISTANT_CONNECTOR_GOOGLE_ENABLED": "yes"})
+    assert [r.line() for r in refusals] == [
+        "code=connector_google_flag_invalid key=ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
+    ]
+    for value in ("0", "1"):
+        assert (
+            guard.app_value_refusals({"ASSISTANT_CONNECTOR_GOOGLE_ENABLED": value})
+            == []
+        )
+
+
+def test_connector_guard_constants_match_the_app():
+    from src.infrastructure.google_connectors import oauth
+
+    assert guard.GOOGLE_AUTH_URI == oauth.AUTH_URI
+    assert guard.GOOGLE_TOKEN_URI == oauth.TOKEN_URI
+    assert guard.GOOGLE_CLIENT_BYTES == oauth.MAX_CLIENT_FILE_BYTES
+    template = (ROOT / "stacks/common.env.example").read_text()
+    for key in (
+        guard.CONNECTOR_GOOGLE_KEY,
+        guard.GOOGLE_CLIENT_KEY,
+        guard.CONNECTOR_APPROLE_KEY,
+        guard.CONNECTOR_VAULT_ADDR_KEY,
+        guard.CONNECTOR_VAULT_CA_KEY,
+    ):
+        assert f"# {key}=" in template, key
+
+
+CALLBACK = "/api/v1/harness/connectors/google/callback"
+
+
+@pytest.mark.parametrize(
+    "web",
+    [
+        {},
+        {"redirect_uris": ["http://127.0.0.1:7090/"]},
+        {"redirect_uris": ["http://127.0.0.1:7090/api/v1/harness/connectors/google"]},
+        {"redirect_uris": [f"http://127.0.0.1:7090{CALLBACK}?x=1"]},
+        {"redirect_uris": [f"http://127.0.0.1:7090{CALLBACK}#top"]},
+        {"redirect_uris": [f"http://aevra.example{CALLBACK}"]},
+        {"redirect_uris": [f"https://aevra.example{CALLBACK}"]},
+        {"redirect_uris": [f"http://localhost:7090{CALLBACK}"]},
+        {"redirect_uris": [f"http://[::1]:7090{CALLBACK}"]},
+        {"redirect_uris": [f"https://user@aevra.example{CALLBACK}"]},
+        {"redirect_uris": [f"http://127.0.0.1:99999{CALLBACK}"]},
+        {"redirect_uris": [f"ftp://127.0.0.1{CALLBACK}"]},
+        {"redirect_uris": [f"https://aevra.example{CALLBACK}" + "x" * 512]},
+        {"redirect_uris": ["http://127.0.0.1:7090/", f"https://a.example{CALLBACK}"]},
+        {"redirect_uris": [f"https://a.example{CALLBACK}"] * 17},
+        {"redirect_uris": []},
+        {"redirect_uris": [f"https://a.example{CALLBACK}", 7]},
+        {"client_id": "x" * 513},
+        {"client_id": "x" * 512},
+        {"client_id": "has space"},
+        {"client_secret": "bí-mật"},
+        {"client_secret": ""},
+        {"client_secret": 7},
+    ],
+)
+def test_preflight_client_check_agrees_with_the_app(web):
+    """Whatever the app refuses at start, preflight refuses too, and the other way round."""
+    from src.infrastructure.google_connectors import oauth
+
+    document = google_client_json(**web).encode()
+    try:
+        oauth.parse_client_document(document)
+        app_accepts = True
+    except oauth.GoogleAuthError:
+        app_accepts = False
+    assert guard.google_client_valid(document) is app_accepts
+    assert guard.GOOGLE_CALLBACK_PATH == oauth.CALLBACK_PATH
+    assert guard.GOOGLE_LOOPBACK_HOSTS == oauth.LOOPBACK_HOSTS
+    assert guard.GOOGLE_CLIENT_FIELD_CHARS == oauth.MAX_CLIENT_FIELD_CHARS
+    assert guard.GOOGLE_REDIRECT_CHARS == oauth.MAX_REDIRECT_CHARS
+    assert guard.GOOGLE_REDIRECT_URIS == oauth.MAX_REDIRECT_URIS
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://127.0.0.1:8200",
+        "https://127.0.0.1:8200/",
+        "https://vault.example",
+        "https://[::1]:8200",
+        "https://127.0.0.1:82000",
+        "https://127.0.0.1:99999",
+        "https://127.0.0.1:0x20",
+        "http://127.0.0.1:8200",
+        "https://user@127.0.0.1:8200",
+        "https://127.0.0.1:8200/v1",
+        "https://127.0.0.1:8200?x=1",
+        "https://127.0.0.1:8200#x",
+        "https://",
+        "https://127.0.0.1 :8200",
+        "https://" + "a" * 260,
+    ],
+)
+def test_preflight_vault_address_check_agrees_with_the_app(address):
+    from src.application.ports.connector_credentials import ConnectorCredentialError
+    from src.infrastructure.vault_kv import VaultKv
+
+    try:
+        VaultKv(address, "/nonexistent/ca.crt")
+        app_accepts = True
+    except ConnectorCredentialError:
+        app_accepts = False
+    assert guard.vault_addr_valid(address) is app_accepts
+
+
+def test_preflight_refuses_a_client_without_a_usable_callback(layout, tmp_path, caplog):
+    client = google_client_json(redirect_uris=["http://127.0.0.1:7090/"])
+    set_common(layout, *connector_files(layout, tmp_path, client=client))
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert (
+        "code=google_oauth_client_invalid key=ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
+        in caplog.text
+    )
+
+
+def test_preflight_refuses_a_vault_port_out_of_range(layout, tmp_path, caplog):
+    lines = connector_files(layout, tmp_path)
+    lines.append("ASSISTANT_CONNECTOR_VAULT_ADDR=https://127.0.0.1:82000")
+    set_common(layout, *lines)
+    code, _ = run(layout, "preflight", "core")
+    assert code == guard.EXIT_REFUSED
+    assert (
+        "code=connector_vault_addr_invalid key=ASSISTANT_CONNECTOR_VAULT_ADDR"
+        in caplog.text
+    )
