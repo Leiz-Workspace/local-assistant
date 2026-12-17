@@ -199,6 +199,9 @@ def runtime_for(google, provider=None, *, allow_actions=False, owner=None):
 
 
 async def run(runtime, name, args):
+    if name in A_TOOLS and runtime.allow_actions:
+        # A tools run only as an owner-approved call (ADR-213 §18), never from a turn.
+        return await runtime.execute_approved(runtime.owner, name, args)
     turn = runtime.turn(runtime.owner)
     try:
         return await turn.execute(runtime.owner, name, args)

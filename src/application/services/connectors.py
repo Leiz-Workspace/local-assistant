@@ -243,6 +243,21 @@ class ConnectorRuntime(Protocol):
     def turn(self, owner: Any) -> ConnectorTurn: ...
 
 
+def approvable(runtime):
+    """True when a runtime can preview and run an owner-approved A call (ADR-213 §18).
+
+    Such a runtime offers ``action_preview(name, arguments)`` (validated arguments and a
+    host-rendered plain-text preview) and ``execute_approved(owner, name, arguments)``.
+    """
+    try:
+        return runtime is not None and all(
+            callable(getattr(runtime, member, None))
+            for member in ("action_preview", "execute_approved")
+        )
+    except Exception:
+        return False
+
+
 def connector_code(error):
     """The finite code of any connector failure: unknown exceptions read as unavailable."""
     if isinstance(error, ConnectorError):
@@ -327,6 +342,13 @@ def signaled(manifest, text, limit):
             folded, terms(f"{manifest.connector_id} {tool.service}")
         ):
             by_service.append(tool.name)
+    # ADR-213 §18: an A tool is named only by its own create phrase ("tạo google doc"),
+    # which also holds a read tool's shorter keyword ("google doc"); it leads the named
+    # tools so a request that reads and then creates keeps its create tool in the slots.
+    # A manifest without A tools keeps the order above.
+    own = [name for name in own if manifest.get(name).effect == "A"] + [
+        name for name in own if manifest.get(name).effect != "A"
+    ]
     return tuple(own + by_editor + by_service)[:limit]
 
 

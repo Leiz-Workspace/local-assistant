@@ -216,6 +216,8 @@ P5_FLAG_VALUES = frozenset({"", "0", "1"})
 # unusable, so preflight names the key of each missing or unsafe file. Values are never logged.
 CONNECTOR_GOOGLE_KEY = "ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
 CONNECTOR_GOOGLE_VALUES = frozenset({"0", "1"})
+# Approval cards of the connector's create tools (ADR-213 section 18): same values and rule.
+CONNECTOR_ACTIONS_KEY = "ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
 GOOGLE_CLIENT_KEY = "ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
 CONNECTOR_APPROLE_KEY = "ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE"
 CONNECTOR_VAULT_ADDR_KEY = "ASSISTANT_CONNECTOR_VAULT_ADDR"
@@ -587,6 +589,11 @@ def app_value_refusals(common):
     if value is not None and value not in CONNECTOR_GOOGLE_VALUES:
         refusals.append(
             Refusal("connector_google_flag_invalid", {"key": CONNECTOR_GOOGLE_KEY})
+        )
+    value = common.get(CONNECTOR_ACTIONS_KEY)
+    if value is not None and value not in CONNECTOR_GOOGLE_VALUES:
+        refusals.append(
+            Refusal("connector_actions_flag_invalid", {"key": CONNECTOR_ACTIONS_KEY})
         )
     return refusals
 

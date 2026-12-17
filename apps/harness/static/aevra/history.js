@@ -1,4 +1,7 @@
 /** Bound chat history to the server's request limits without breaking user/assistant pairs. */
+import { connectorOutcome } from "./agent.js";
+import { isConnectorAction } from "./connector_tools.js";
+
 export const MAX_MESSAGES = 256;
 export const MAX_BYTES = 240000;
 
@@ -40,9 +43,37 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Agent "completed" and tool "done" are both done; a running or awaiting record is never sent.
 const STUB_STATES = Object.freeze({ completed: "done", done: "done", failed: "failed", rejected: "rejected", cancelled: "cancelled" });
 
-/** Whether an answer completes its question as history: done or stopped, with text. */
+/**
+ * The host note sent as the answer of a turn that stopped at connector approval cards (ADR-213 §18), or "".
+ * It tells the next turn's model what the owner decided and, for an approved call, the host result (the new
+ * file's id and link), so a follow-up such as "tiếp tục" does not propose the same creation again. Cards not
+ * decided yet are left out; with none decided the turn is not history, as before.
+ */
+export function connectorDecisionNote(answer) {
+  if (answer?.role !== "assistant" || answer.status !== "error" || answer.error !== "approval_required") return "";
+  const lines = [];
+  for (const step of Array.isArray(answer.agentSteps) ? answer.agentSteps : []) {
+    if (!isConnectorAction(step?.tool)) continue;
+    const outcome = connectorOutcome(step);
+    if (!outcome) continue;
+    if (outcome.status === "approved") lines.push(`- ${step.tool}: approved by the owner and done. Host result:`, outcome.result || "(no result text)");
+    else if (outcome.status === "rejected") lines.push(`- ${step.tool}: rejected by the owner; nothing was done.`);
+    else if (outcome.status === "failed") lines.push(`- ${step.tool}: approved by the owner but it failed (${outcome.code || "unknown"}).`);
+    else lines.push(`- ${step.tool}: decided, but its result never reached the page; it may have run. Ask the owner to check Google before proposing it again.`);
+  }
+  return lines.length ? ["[Host: this turn stopped for the owner's approval of Google actions. Outcome:]", ...lines].join("\n") : "";
+}
+
+/** The text an answer contributes as history: its own text when done or stopped, else a connector decision note. */
+export function answerContent(answer) {
+  if (answer?.role !== "assistant") return "";
+  if ((answer.status === "done" || answer.status === "stopped") && answer.content?.trim()) return answer.content;
+  return connectorDecisionNote(answer);
+}
+
+/** Whether an answer completes its question as history: done or stopped with text, or decided connector cards. */
 function sendableAnswer(answer) {
-  return answer?.role === "assistant" && Boolean(answer.content?.trim()) && (answer.status === "done" || answer.status === "stopped");
+  return Boolean(answerContent(answer));
 }
 
 /**
@@ -103,7 +134,7 @@ export function buildRequest(path, system, maxBytes, { compact = null, compactPa
     if (sendableAnswer(answer)) {
       const calls = tools ? turnToolCalls(answer) : [];
       if (calls.length) stubs.push({ turn: turns.length, calls });
-      turns.push({ role: "user", content: message.content }, { role: "assistant", content: answer.content });
+      turns.push({ role: "user", content: message.content }, { role: "assistant", content: answerContent(answer) });
     }
   });
   const summary = compact && boundary >= 0 ? compact.summary ?? null : null;
@@ -145,7 +176,7 @@ export function compactRequest(path, record, { keepRecent = "auto", mode = "manu
   const turnTools = [];
   for (const pair of all) {
     if (pairs.length >= MAX_COMPACT_PAIRS) break;
-    const rows = [{ role: "user", content: pair.user.content }, { role: "assistant", content: pair.assistant.content }];
+    const rows = [{ role: "user", content: pair.user.content }, { role: "assistant", content: answerContent(pair.assistant) }];
     const calls = tools ? turnToolCalls(pair.assistant) : [];
     const stub = calls.length ? { message: messages.length, calls } : null;
     const size = byteSize(rows) + (stub ? byteSize(stub) : 0);
