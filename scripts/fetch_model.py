@@ -440,6 +440,32 @@ def present_revision(item, target):
         raise Refused("target_revision_mismatch", item=item.name)
 
 
+def tree_files(root):
+    """Return every non-directory entry under root as a relative POSIX path, never following links.
+
+    A symlink to a directory is listed as an entry (and not entered), so it cannot hide files.
+    """
+    root = Path(root)
+    found = set()
+    for current, directories, files in os.walk(root, followlinks=False):
+        base = Path(current)
+        for name in files:
+            found.add((base / name).relative_to(root).as_posix())
+        for name in directories:
+            if (base / name).is_symlink():
+                found.add((base / name).relative_to(root).as_posix())
+    return found
+
+
+def refuse_unlisted(item, root, listed, code):
+    """Refuse any entry under root that is not a listed file or MANIFEST.json; pickles always refuse."""
+    for filename in sorted(tree_files(root) - {"MANIFEST.json"}):
+        if is_pickle(filename) and filename not in item.convert_once_files:
+            raise Refused("pickle_refused", item=item.name, file=filename)
+        if filename not in listed:
+            raise Refused(code, item=item.name, file=filename)
+
+
 def fetch(
     item,
     models_root,
@@ -499,6 +525,13 @@ def fetch(
                 raise Refused("sha256_mismatch", item=item.name, file=filename)
             written.append(dict(file=filename, bytes=expected, sha256=digest))
         shutil.rmtree(staging / ".cache", ignore_errors=True)
+        # A reused .partial may hold leftovers of an earlier run; only the files just checked move.
+        refuse_unlisted(
+            item,
+            staging,
+            {entry["file"] for entry in written},
+            "staging_unexpected_file",
+        )
         card = getattr(info, "card_data", None)
         license_ = (
             card.get("license")
@@ -529,7 +562,11 @@ def fetch(
 
 
 def verify(item, models_root):
-    """Re-hash a fetched target against its MANIFEST.json and the item's pins; returns file count."""
+    """Re-hash a fetched target against its MANIFEST.json and the item's pins; returns file count.
+
+    Every entry in the target must be a listed file or MANIFEST.json: a leftover or planted extra
+    file (a pickle above all) refuses, since a loader reading the directory would pick it up.
+    """
     target = Path(models_root) / item.target
     try:
         record = json.loads((target / "MANIFEST.json").read_text(encoding="utf-8"))
@@ -540,10 +577,20 @@ def verify(item, models_root):
     ).startswith(item.revision):
         raise Refused("verify_revision", item=item.name)
     files = record.get("files")
-    if not isinstance(files, list) or not files:
+    if (
+        not isinstance(files, list)
+        or not files
+        or not all(isinstance(entry, dict) for entry in files)
+    ):
         raise Refused("verify_manifest_missing", item=item.name)
+    listed = {
+        relative_path(entry.get("file"), "verify_path", item.name) for entry in files
+    }
+    refuse_unlisted(item, target, listed, "unexpected_file")
     for entry in files:
         filename = relative_path(entry.get("file"), "verify_path", item.name)
+        if is_pickle(filename) and filename not in item.convert_once_files:
+            raise Refused("pickle_refused", item=item.name, file=filename)
         path = target / filename
         if path.is_symlink() or not path.is_file():
             raise Refused("verify_missing_file", item=item.name, file=filename)

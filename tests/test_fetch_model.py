@@ -463,6 +463,97 @@ def test_a_short_download_fails_the_size_check(root):
         )
 
 
+@pytest.mark.parametrize(
+    "extra, code",
+    [
+        ("pytorch_model.bin", "pickle_refused"),
+        ("sub/weights.PT", "pickle_refused"),
+        ("notes.txt", "unexpected_file"),
+        (".cache/huggingface/download/x.metadata", "unexpected_file"),
+    ],
+)
+def test_verify_refuses_an_extra_file_in_the_target(root, extra, code):
+    item = item_of()
+    fetch(item, root, api=FakeApi(), download=FakeDownload(), disk_usage=plenty)
+    path = root / item.target / extra
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"left over")
+    with pytest.raises(Refused, match=code):
+        verify(item, root)
+    path.unlink()
+    assert verify(item, root) == 3
+
+
+def test_verify_refuses_an_extra_symlink_and_does_not_follow_it(root, tmp_path):
+    item = item_of()
+    fetch(item, root, api=FakeApi(), download=FakeDownload(), disk_usage=plenty)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "model.bin").write_bytes(b"pickle")
+    link = root / item.target / "linked"
+    link.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(Refused, match="unexpected_file") as error:
+        verify(item, root)
+    assert error.value.details["file"] == "linked"
+    link.unlink()
+    assert verify(item, root) == 3
+
+
+def test_verify_refuses_a_listed_pickle_in_an_unpinned_target(root):
+    item = item_of(unpinned())
+    fetch(
+        item,
+        root,
+        api=FakeApi(),
+        download=FakeDownload(),
+        disk_usage=plenty,
+        allow_short=True,
+    )
+    target = root / item.target
+    record = json.loads((target / "MANIFEST.json").read_text())
+    (target / "model.bin").write_bytes(b"x")
+    record["files"].append(dict(file="model.bin", bytes=1, sha256=digest(b"x")))
+    (target / "MANIFEST.json").write_text(json.dumps(record))
+    with pytest.raises(Refused, match="pickle_refused"):
+        verify(item, root)
+
+
+def test_verify_refuses_a_manifest_whose_files_are_not_objects(root):
+    item = item_of()
+    fetch(item, root, api=FakeApi(), download=FakeDownload(), disk_usage=plenty)
+    path = root / item.target / "MANIFEST.json"
+    record = json.loads(path.read_text())
+    record["files"].append("config.json")
+    path.write_text(json.dumps(record))
+    with pytest.raises(Refused, match="verify_manifest_missing"):
+        verify(item, root)
+
+
+@pytest.mark.parametrize(
+    "extra, code",
+    [
+        ("pytorch_model.bin", "pickle_refused"),
+        ("old-revision/model.safetensors", "staging_unexpected_file"),
+    ],
+)
+def test_a_leftover_in_a_reused_partial_dir_is_refused_and_kept(root, extra, code):
+    item = item_of()
+    staging = root / "candidates/rag/example-model.partial"
+    (staging / extra).parent.mkdir(parents=True, exist_ok=True)
+    (staging / extra).write_bytes(b"left over")
+    with pytest.raises(Refused, match=code):
+        fetch(item, root, api=FakeApi(), download=FakeDownload(), disk_usage=plenty)
+    assert not (root / item.target).exists()
+    assert not (staging / "MANIFEST.json").exists()
+    assert (staging / extra).read_bytes() == b"left over"
+    assert not (root / ".dl-cache/hub").exists()
+    (staging / extra).unlink()
+    result = fetch(
+        item, root, api=FakeApi(), download=FakeDownload(), disk_usage=plenty
+    )
+    assert result["status"] == "fetched" and verify(item, root) == 3
+
+
 def test_an_interrupted_download_keeps_the_partial_dir_and_resumes(root):
     item = item_of()
     with pytest.raises(KeyboardInterrupt):
