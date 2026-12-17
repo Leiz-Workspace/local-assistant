@@ -138,6 +138,13 @@ SURFACE = {
     "google_arguments_invalid": "connector_arguments_invalid",
     "google_request_invalid": "connector_arguments_invalid",
 }
+# The line an empty search ends with: there is no id to read, so none may be guessed.
+NO_MATCH = {
+    "drive": "No file matched, so there is no file_id to read. Do not guess or invent a "
+    "file_id; try other words or kind any, or tell the user that nothing was found.",
+    "gmail": "No message matched, so there is no message_id to read. Do not guess or "
+    "invent a message_id; try other words, or tell the user that nothing was found.",
+}
 # Step code -> (Vietnamese, English) user-safe text. The Vietnamese text is the one the web
 # UI shows (codes.js CONNECTOR_ERRORS or AGENT_STEP_ERRORS; a test keeps them equal).
 ERROR_TEXT = {
@@ -1816,13 +1823,14 @@ class GoogleConnectorTurn:
 
     # --- R tools ---------------------------------------------------------------------
 
-    async def drive_search(self, args):
+    async def drive_files(self, args, kind):
+        """One Drive files.list for the search words and one kind ("any": every kind)."""
         terms = ["trashed = false"]
         if args.query:
             literal = args.query.replace("\\", "\\\\").replace("'", "\\'")
             terms.insert(0, f"fullText contains '{literal}'")
-        if args.kind != "any":
-            terms.append(f"mimeType = '{KIND_MIME[args.kind]}'")
+        if kind != "any":
+            terms.append(f"mimeType = '{KIND_MIME[kind]}'")
         params = {
             "q": " and ".join(terms),
             "pageSize": args.max_results,
@@ -1839,8 +1847,22 @@ class GoogleConnectorTurn:
             query=params,
             max_bytes=MAX_RESPONSE_BYTES,
         )
-        files = rows_of(reply, "files")[: args.max_results]
+        return rows_of(reply, "files")[: args.max_results]
+
+    async def drive_search(self, args):
+        files = await self.drive_files(args, args.kind)
         lines = [header("Drive"), f"{len(files)} file(s) matched."]
+        if not files and args.kind != "any" and args.query:
+            # Live TPE-2 round 2 (2026-12-17): a "document" filter missed a .txt note and the
+            # model then guessed file ids. The same words over every kind, labelled as such.
+            files = await self.drive_files(args, "any")
+            lines[1] = f"0 file(s) of kind {args.kind} matched."
+            if files:
+                lines.append(
+                    f"{len(files)} file(s) of other kinds match the same words:"
+                )
+        if not files:
+            lines.append(NO_MATCH["drive"])
         for item in files:
             mime = text_of(item.get("mimeType"))
             lines.append(
@@ -1991,6 +2013,8 @@ class GoogleConnectorTurn:
         ]
         ids = [item for item in ids if SLOT_PATTERNS["message_id"].fullmatch(item)]
         lines = [header("Gmail"), f"{len(ids)} message(s) matched."]
+        if not ids:
+            lines.append(NO_MATCH["gmail"])
         for message_id in ids:
             reply = await self.client().request(
                 "GET",
