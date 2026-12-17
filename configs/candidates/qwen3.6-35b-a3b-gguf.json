@@ -4,8 +4,8 @@
   "download_id": "D5",
   "subsystem": "llm",
   "repository": "unsloth/Qwen3.6-35B-A3B-GGUF",
-  "revision": "a483e9e6cbd5",
-  "revision_note": "short sha from the 2026-12-17 plan; no MANIFEST.json under models/candidates/llm/qwen3.6-35b-a3b-gguf yet, so the full sha is resolved at fetch time (--allow-short-revision) and must start with this prefix",
+  "revision": "a483e9e6cbd595906af30beda3187c2663a1118c",
+  "revision_note": null,
   "license": "apache-2.0",
   "gated": false,
   "include": [
@@ -13,9 +13,19 @@
     "mmproj-F16.gguf"
   ],
   "target": "candidates/llm/qwen3.6-35b-a3b-gguf",
-  "expected_bytes": null,
-  "approx_gb": 23.26,
+  "expected_bytes": 23259739840,
   "convert_once": false,
   "convert_once_files": [],
-  "files": []
+  "files": [
+    {
+      "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+      "bytes": 22360456160,
+      "sha256": "707a55a8a4397ecde44de0c499d3e68c1ad1d240d1da65826b4949d1043f4450"
+    },
+    {
+      "file": "mmproj-F16.gguf",
+      "bytes": 899283680,
+      "sha256": "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+    }
+  ]
 }

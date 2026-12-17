@@ -4,8 +4,8 @@
   "download_id": "D6",
   "subsystem": "llm",
   "repository": "unsloth/gemma-4-12b-it-GGUF",
-  "revision": "fc034cfff751",
-  "revision_note": "short sha from the 2026-12-17 plan; no MANIFEST.json under models/candidates/llm/gemma-4-12b-it-gguf yet, so the full sha is resolved at fetch time (--allow-short-revision) and must start with this prefix",
+  "revision": "fc034cfff751157913579611efad8462ac1be606",
+  "revision_note": null,
   "license": "apache-2.0",
   "gated": false,
   "include": [
@@ -13,9 +13,19 @@
     "mmproj-F16.gguf"
   ],
   "target": "candidates/llm/gemma-4-12b-it-gguf",
-  "expected_bytes": null,
-  "approx_gb": 9.96,
+  "expected_bytes": 9961138560,
   "convert_once": false,
   "convert_once_files": [],
-  "files": []
+  "files": [
+    {
+      "file": "gemma-4-12b-it-Q6_K.gguf",
+      "bytes": 9786022720,
+      "sha256": "6f394336500bb5409bd68c31aa9d75097b5e6104f6cf30c82a09a7b64df41faf"
+    },
+    {
+      "file": "mmproj-F16.gguf",
+      "bytes": 175115840,
+      "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e"
+    }
+  ]
 }

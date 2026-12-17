@@ -160,11 +160,17 @@ def test_shipped_manifests_pin_full_revisions_where_a_download_exists():
         "bge-reranker-v2-m3",
         "f2llm-v2-0.6b",
         "flux2-klein-4b",
+        "gemma-4-12b-it-gguf",
         "harrier-oss-v1-0.6b",
         "ovisocr3",
         "ovisocr3-gguf",
         "qwen3-asr-1.7b",
+        "qwen3.6-35b-a3b-gguf",
     }
+    for name in pinned:
+        raw = json.loads((MANIFEST_DIR / f"{name}.json").read_text())
+        assert raw["revision_note"] is None and raw["files"]
+        assert raw["expected_bytes"] == sum(pin["bytes"] for pin in raw["files"])
     for name in set(allowlist()) - pinned:
         raw = json.loads((MANIFEST_DIR / f"{name}.json").read_text())
         assert raw["revision_note"] and len(raw["revision"]) == 12
@@ -486,6 +492,115 @@ def test_a_target_without_manifest_is_never_overwritten(root):
         fetch(item, root, api=FakeApi(), download=download, disk_usage=plenty)
     assert download.calls == []
     assert (root / item.target / "model.safetensors").read_bytes() == b"orchestrator"
+
+
+@pytest.mark.parametrize(
+    "change, code",
+    [
+        (dict(revision="f" * 40), "target_revision_mismatch"),
+        (dict(revision=SHA[:12]), "target_revision_mismatch"),
+        (dict(revision=None), "target_revision_mismatch"),
+        (dict(repository="other-org/example-model"), "target_revision_mismatch"),
+        (None, "target_manifest_invalid"),
+    ],
+)
+def test_a_present_target_at_another_revision_is_refused_and_kept(root, change, code):
+    item = item_of()
+    fetch(item, root, api=FakeApi(), download=FakeDownload(), disk_usage=plenty)
+    path = root / item.target / "MANIFEST.json"
+    record = json.loads(path.read_text())
+    if change is None:
+        path.write_text("[1, 2")
+    else:
+        record.update(change)
+        path.write_text(json.dumps(record))
+    before = path.read_bytes()
+    api, download = FakeApi(), FakeDownload()
+    with pytest.raises(Refused) as error:
+        fetch(item, root, api=api, download=download, disk_usage=plenty)
+    assert error.value.code == code
+    assert api.calls == [] and download.calls == []
+    assert path.read_bytes() == before
+    assert (root / item.target / "model.safetensors").read_bytes() == FILES[
+        "model.safetensors"
+    ]
+
+
+def test_a_present_target_matches_a_short_revision_by_prefix(root):
+    fetch(item_of(), root, api=FakeApi(), download=FakeDownload(), disk_usage=plenty)
+    api = FakeApi()
+    result = fetch(
+        item_of(unpinned()), root, api=api, download=FakeDownload(), disk_usage=plenty
+    )
+    assert result["status"] == "present" and api.calls == []
+
+
+def fetch_args(root, manifests, *names):
+    return ["--models-root", str(root), "--manifests", str(manifests), "fetch", *names]
+
+
+@pytest.fixture
+def manifests(tmp_path):
+    directory = tmp_path / "manifests"
+    directory.mkdir()
+    (directory / "example-model.json").write_text(json.dumps(manifest()))
+    return directory
+
+
+def test_a_second_fetch_run_is_refused_while_one_holds_the_lock(
+    root, manifests, caplog
+):
+    (root / ".dl-cache" / "xet" / "chunk").write_bytes(b"in use")
+    opened = []
+    caplog.set_level(logging.INFO, logger="fetch_model")
+    with fetch_model.fetch_lock(root):
+        code = main(
+            fetch_args(root, manifests, "example-model"),
+            environ={},
+            clients=lambda: opened.append(1) or (FakeApi(), FakeDownload()),
+        )
+    assert code == 2 and opened == []
+    assert "code=fetch_busy" in caplog.text
+    assert (root / ".dl-cache" / "xet" / "chunk").read_bytes() == b"in use"
+    assert not (root / "candidates/rag/example-model").exists()
+
+
+def test_the_fetch_lock_is_released_after_a_run_and_after_a_failure(root, manifests):
+    failing = FakeDownload(fail_on="model.safetensors")
+    assert (
+        main(
+            fetch_args(root, manifests, "example-model"),
+            environ={},
+            clients=lambda: (FakeApi(), failing),
+        )
+        == 2
+    )
+    for _ in range(2):
+        assert (
+            main(
+                fetch_args(root, manifests, "example-model"),
+                environ={},
+                clients=lambda: (FakeApi(), FakeDownload()),
+            )
+            == 0
+        )
+    verify_args = ["--models-root", str(root), "--manifests", str(manifests)]
+    with fetch_model.fetch_lock(root):
+        # verify and check never take the lock, so they run beside a fetch.
+        assert main([*verify_args, "verify", "example-model"], environ={}) == 0
+
+
+def test_a_symlinked_fetch_lock_is_refused(root, manifests, tmp_path, caplog):
+    elsewhere = tmp_path / "elsewhere.lock"
+    elsewhere.write_text("")
+    (root / ".dl-cache" / "fetch.lock").symlink_to(elsewhere)
+    caplog.set_level(logging.INFO, logger="fetch_model")
+    code = main(
+        fetch_args(root, manifests, "example-model"),
+        environ={},
+        clients=lambda: (FakeApi(), FakeDownload()),
+    )
+    assert code == 2 and "code=fetch_lock_unavailable" in caplog.text
 
 
 def test_a_missing_models_root_is_refused(tmp_path):

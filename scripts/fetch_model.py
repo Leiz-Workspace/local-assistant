@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -53,6 +54,7 @@ SUBSYSTEMS = frozenset({"rag", "ocr", "asr", "image", "llm", "video", "tts"})
 SHA256 = re.compile(r"[0-9a-f]{64}")
 TMPFS_ROOTS = (Path("/tmp"), Path("/dev/shm"), Path("/run"))
 CACHE_NAME = ".dl-cache"
+LOCK_NAME = "fetch.lock"
 REQUIRED_KEYS = frozenset(
     {
         "schema",
@@ -310,6 +312,33 @@ def purge_cache(models_root):
         (cache / "tmp").mkdir(parents=True, exist_ok=True, mode=0o700)
 
 
+@contextlib.contextmanager
+def fetch_lock(models_root):
+    """Hold <models root>/.dl-cache/fetch.lock for a whole fetch run, else refuse ``fetch_busy``.
+
+    purge_cache() empties the shared hub, xet and temp caches and two runs of one item would share
+    <target>.partial, so only one fetch run may work on a models root at a time. The lock is a
+    non-blocking flock released by the kernel when the process exits, so a crash leaves no stale
+    lock behind.
+    """
+    cache = Path(models_root) / CACHE_NAME
+    try:
+        cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor = os.open(
+            cache / LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+        )
+    except OSError:
+        raise Refused("fetch_lock_unavailable") from None
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("fetch_busy") from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def sha256_file(path):
     """Hash one file in 4 MiB chunks."""
     digest = hashlib.sha256()
@@ -390,6 +419,27 @@ def check_disk(item, models_root, size, disk_usage=shutil.disk_usage):
     return free
 
 
+def present_revision(item, target):
+    """Refuse when a fetched target holds another repository or revision than the manifest pins.
+
+    The target is never overwritten: the operator moves it aside, then fetches again.
+    """
+    try:
+        record = json.loads((target / "MANIFEST.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise Refused("target_manifest_invalid", item=item.name) from None
+    if not isinstance(record, dict):
+        raise Refused("target_manifest_invalid", item=item.name)
+    revision = record.get("revision")
+    if (
+        record.get("repository") != item.repository
+        or not isinstance(revision, str)
+        or not FULL_REVISION.fullmatch(revision)
+        or not revision.startswith(item.revision)
+    ):
+        raise Refused("target_revision_mismatch", item=item.name)
+
+
 def fetch(
     item,
     models_root,
@@ -411,6 +461,7 @@ def fetch(
     target = models_root / item.target
     staging = target.with_name(target.name + ".partial")
     if (target / "MANIFEST.json").is_file():
+        present_revision(item, target)
         LOGGER.info("fetch_model_present item=%s", item.name)
         return dict(status="present", item=item.name)
     if target.exists():
@@ -555,7 +606,6 @@ def main(argv=None, *, environ=os.environ, clients=hub_clients):
     args = parser().parse_args(argv)
     models_root = args.models_root or default_models_root()
     names = getattr(args, "names", None) or allowlist(args.manifests)
-    failed = 0
     api = download = None
     if args.command == "fetch":
         try:
@@ -565,7 +615,23 @@ def main(argv=None, *, environ=os.environ, clients=hub_clients):
         except Refused as error:
             LOGGER.error("fetch_model_refused %s", error)
             return 2
-        api, download = clients()
+    try:
+        with (
+            fetch_lock(models_root)
+            if args.command == "fetch"
+            else contextlib.nullcontext()
+        ):
+            if args.command == "fetch":
+                api, download = clients()
+            return run_items(args, names, models_root, api, download)
+    except Refused as error:
+        LOGGER.error("fetch_model_refused %s", error)
+        return 2
+
+
+def run_items(args, names, models_root, api, download):
+    """Run one command over every named item; returns the exit code."""
+    failed = 0
     for name in names:
         try:
             item = load_item(name, args.manifests)
