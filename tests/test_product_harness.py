@@ -1926,12 +1926,15 @@ def test_capabilities_panel_uses_the_status_reasons():
     """Settings, Plugins / Connectors and Memory render service reasons instead of a fixed off text."""
     panels = Path("apps/harness/static/aevra/ui/panels.js").read_text()
     views = Path("apps/harness/static/aevra/ui/status_views.js").read_text()
+    # The Kết nối rows of MCP servers (2026-12-17) live in their own module.
+    mcp_rows = Path("apps/harness/static/aevra/ui/mcp_connections.js").read_text()
     assert 'from "../capabilities.js"' in panels
     assert 'from "../capabilities.js"' in views
+    assert 'from "../capabilities.js"' in mcp_rows
     assert "serviceRows(status)" in views
-    assert 'serviceReason("mcp", mcp)' in panels
+    assert 'serviceReason("mcp", mcp)' in mcp_rows
     assert 'serviceReason("memory", status.memory)' in panels
-    for source in (panels, views):
+    for source in (panels, views, mcp_rows):
         assert 'capability("MCP", false' not in source
         assert 'capabilityRow("MCP", false' not in source
 

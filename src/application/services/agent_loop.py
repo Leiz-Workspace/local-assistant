@@ -43,6 +43,11 @@ MAX_STEPS_O3 = 20
 DEFAULT_STEPS_O3 = 12
 # At most this many calls in one O3 step; the A/W/X rule then keeps only one (§5.1).
 MAX_CALLS_PER_STEP = 3
+# The call id of the host's own memory.remember before the first O3 step (ADR-212
+# Amendment 2). It has the "<step>.<n>" form the seal (TOOL_CALL_ID) and the web client
+# (agent.js CALL_ID) accept, and n = 9 is above any position a step can use
+# (MAX_CALLS_PER_STEP), so it never collides with a model call's id.
+HOST_CALL_ID = "0.9"
 # The call steps keep the measured fast plan; only the stop step thinks (§5.3).
 AGENT_TOOLS_SPEC = "{type: function, function: {name, description, parameters}}"
 OBSERVATION_BYTES = 16384
@@ -1283,6 +1288,135 @@ class AgentLoop:
         if callable(note):
             note(tool)
 
+    async def _o3_presave_memory(
+        self,
+        deadline,
+        observations,
+        steps,
+        artifacts,
+        action_history,
+        seen,
+        on_event,
+        cancel,
+        options,
+        trusted_urls,
+        conversation,
+        forced=None,
+    ):
+        """Run the host's memory.remember before the first O3 agent call; True when it ran.
+
+        Owner decision 2026-12-17 (ADR-212 Amendment 2): when the user's own message is only
+        a request to remember (ToolRegistry.memory_fact) and memory.remember is offered, the
+        host saves the fact first, so the model writes its answer after the save and the
+        answer matches the memory card. The step runs like the model's own call and like
+        the O2 memory_fallback: saved at once with Undo, a proposal in a tainted turn, and a
+        stop for approval in propose mode. The model then reads it as a completed call of
+        its own turn (an assistant call row and a role `tool` result with HOST_CALL_ID).
+        A turn whose first step is forced keeps its forced step; the answer exits then run
+        the O2 fallback instead (_o3_memory_exit).
+        """
+        if forced is not None:
+            return False
+        fallback = self.memory_fallback(set(), set(), 0)
+        if fallback is None:
+            return False
+        if cancel is not None and cancel.is_set():
+            raise AgentError("agent_cancelled", 499)
+        spec = self.registry.get(fallback.tool)
+        if spec is None:
+            raise AgentError("agent_unknown_tool")
+        logger.info("agent_memory_host_presave engine=o3")
+        if self.mode == "propose" or effective_effect(spec) in {"W", "X"}:
+            await self.stop_for_approval(
+                HOST_CALL_ID, spec, fallback.args, observations, steps, on_event
+            )
+        seen[
+            (
+                spec.name,
+                json.dumps(
+                    fallback.args,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                ),
+            )
+        ] = 1
+        conversation.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": HOST_CALL_ID,
+                        "type": "function",
+                        "function": {
+                            "name": spec.name,
+                            "arguments": json.dumps(fallback.args, ensure_ascii=False),
+                        },
+                    }
+                ],
+            }
+        )
+        await self._run_o3_one(
+            0,
+            0,
+            spec,
+            fallback.args,
+            deadline,
+            observations,
+            steps,
+            artifacts,
+            action_history,
+            on_event,
+            options,
+            trusted_urls,
+            conversation,
+            call_id=HOST_CALL_ID,
+        )
+        return True
+
+    async def _o3_memory_exit(
+        self,
+        index,
+        deadline,
+        observations,
+        steps,
+        action_history,
+        on_event,
+        host_history=(),
+    ):
+        """The O2 memory_fallback on an O3 answer exit, when no save was tried this turn.
+
+        The pre-save normally runs first, and then memory.remember is in the history and
+        this does nothing; so does a turn where the model called memory.remember itself.
+        It only acts when memory.remember became offered after the first catalog, and it
+        never saves twice.
+        """
+        fallback = self.memory_fallback(
+            set(),
+            {item["tool"] for item in (*host_history, *action_history)},
+            index,
+        )
+        if fallback is None:
+            return
+        spec = self.registry.get(fallback.tool)
+        if spec is None:
+            raise AgentError("agent_unknown_tool")
+        if self.mode == "propose" or effective_effect(spec) in {"W", "X"}:
+            await self.stop_for_approval(
+                index, spec, fallback.args, observations, steps, on_event
+            )
+        await self.run_host_step(
+            index,
+            spec,
+            fallback.args,
+            deadline,
+            observations,
+            steps,
+            action_history,
+            on_event,
+        )
+
     async def run_o3(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
     ):
@@ -1298,6 +1432,9 @@ class AgentLoop:
         steps: list[dict[str, Any]] = []
         artifacts: list[dict[str, Any]] = []
         action_history: list[dict[str, Any]] = []
+        # The host's own pre-save step: kept out of action_history, so the catalog
+        # narrowing, the repeat guard and the budget exit read the model's steps only.
+        host_history: list[dict[str, Any]] = []
         seen: dict[tuple[str, str], int] = {}
         trusted_urls = owner_targets(owner_text(messages))
         owner_urls = latest_owner_urls(messages)
@@ -1307,6 +1444,23 @@ class AgentLoop:
         # The conversation grows by one assistant (call) turn and one role `tool` result
         # per executed call; the model reads its own history this way (ADR-212 §5.1).
         conversation = list(messages)
+        # An explicit request to remember is saved by the host before the first agent call
+        # (ADR-212 Amendment 2), so the model answers after the save. A turn without
+        # ToolRegistry.memory_fact skips this and keeps every request byte.
+        presaved = await self._o3_presave_memory(
+            deadline,
+            observations,
+            steps,
+            artifacts,
+            host_history,
+            seen,
+            on_event,
+            cancel,
+            options,
+            trusted_urls,
+            conversation,
+            forced=forced,
+        )
         for index in range(self.max_steps):
             if cancel is not None and cancel.is_set():
                 raise AgentError("agent_cancelled", 499)
@@ -1334,6 +1488,12 @@ class AgentLoop:
                     ),
                     action_history,
                     getattr(self.registry, "repeatable_tools", frozenset()),
+                )
+            if presaved:
+                # The host already ran memory.remember for this turn: the model is never
+                # offered a second save, whatever the host step's outcome.
+                catalog = tuple(
+                    item for item in catalog if item["name"] != "memory.remember"
                 )
             offered = {item["name"] for item in catalog}
             logger.info(
@@ -1365,6 +1525,17 @@ class AgentLoop:
                     index,
                     status if isinstance(status, str) and len(status) <= 32 else "-",
                 )
+                answered = is_answer_prefix(getattr(error, "partial", None))
+                if answered:
+                    await self._o3_memory_exit(
+                        index,
+                        deadline,
+                        observations,
+                        steps,
+                        action_history,
+                        on_event,
+                        host_history,
+                    )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
                 return AgentResult(
@@ -1372,9 +1543,7 @@ class AgentLoop:
                     steps,
                     observations,
                     artifacts,
-                    "answer"
-                    if is_answer_prefix(getattr(error, "partial", None))
-                    else "incomplete",
+                    "answer" if answered else "incomplete",
                 )
             text, calls, _report = raw
             had_calls = bool(calls)
@@ -1441,6 +1610,15 @@ class AgentLoop:
                     index,
                     1 if had_calls else 0,
                 )
+                await self._o3_memory_exit(
+                    index,
+                    deadline,
+                    observations,
+                    steps,
+                    action_history,
+                    on_event,
+                    host_history,
+                )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
                 return AgentResult(
@@ -1486,6 +1664,15 @@ class AgentLoop:
         if action_history and any(
             item.get("state") == "completed" for item in action_history
         ):
+            await self._o3_memory_exit(
+                self.max_steps,
+                deadline,
+                observations,
+                steps,
+                action_history,
+                on_event,
+                host_history,
+            )
             logger.info("agent_budget_answer engine=o3 steps=%d", len(action_history))
             note_unmade(observations, action_history, requested, alternatives)
             note_unread(observations, action_history, owner_urls)
@@ -1688,6 +1875,7 @@ class AgentLoop:
         options,
         trusted_urls=None,
         conversation=None,
+        call_id=None,
     ):
         """Execute one validated call and append its observation; never raises for tool failure.
 
@@ -1698,7 +1886,7 @@ class AgentLoop:
         shared set: a completed web.search adds its validated hit URLs in place,
         like the O2 loop does (fetch_provenance).
         """
-        call_id = f"{index}.{position}"
+        call_id = call_id or f"{index}.{position}"
         if on_event:
             await on_event(
                 "tool_call",

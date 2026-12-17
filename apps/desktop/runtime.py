@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import time
 from urllib.parse import urlsplit
 
 from apps.desktop.identity import APPLICATION_ID
@@ -76,6 +77,95 @@ def private_profile(scope):
             raise ValueError("unsafe_desktop_profile")
     LOGGER.info("aevra_desktop_profile_ready")
     return root / "desktop" / scope
+
+
+# A key held this long without a release is treated as stuck; a real hold this long is rare
+# in a chat box, and pressing the key again ends the drop at once.
+RUNAWAY_SECONDS = 2.0
+# Longer than GNOME's slowest key repeat interval; a bigger gap starts a new run.
+REPEAT_GAP_SECONDS = 1.0
+
+
+class KeyGuard:
+    """Bound a key repeat whose release never reached the window.
+
+    The owner saw an endless space, letter or Backspace in the chat box after Alt+Tab on GNOME
+    Wayland with the IBus Bamboo engine. GTK3 repeats a held key on its own timer until the
+    release arrives; the likely cause is a key press injected around the focus change (the
+    input method goes through the compositor) whose release is lost. Whatever the cause, two
+    rules bound it: while the window is not active every press is dropped, and a run of presses
+    of one key with no release lasting longer than RUNAWAY_SECONDS is cut off until that key is
+    really released. Typing, holds shorter than the limit and keys after a focus change are
+    unchanged.
+    """
+
+    def __init__(self, clock=time.monotonic, limit=RUNAWAY_SECONDS):
+        self.clock = clock
+        self.limit = limit
+        self.runs = {}
+        self.stuck = set()
+        self.active = True
+
+    def press(self, keycode):
+        """Return True when this press must not reach the page."""
+        if not self.active or keycode in self.stuck:
+            return True
+        now = self.clock()
+        started, last = self.runs.get(keycode, (now, now))
+        # A pause longer than any repeat interval means a new press whose earlier release was
+        # lost (for example to a dialog), not a repeat: start a new run.
+        if now - last > REPEAT_GAP_SECONDS:
+            started = now
+        if now - started > self.limit:
+            self.stuck.add(keycode)
+            self.runs.pop(keycode, None)
+            LOGGER.warning("aevra_desktop_runaway_key_stopped")
+            return True
+        self.runs[keycode] = (started, now)
+        return False
+
+    def release(self, keycode):
+        """A real release ends the run of this key, including a stopped one."""
+        self.runs.pop(keycode, None)
+        self.stuck.discard(keycode)
+
+    def focus_out(self):
+        """Drop presses while another window has the keyboard; GTK stops its own repeat here."""
+        self.active = False
+        self.runs.clear()
+
+    def focus_in(self):
+        """Accept presses again; a run cut off before keeps waiting for its release."""
+        self.active = True
+
+
+def guard_keys(window, guard=None):
+    """Connect a KeyGuard to a GTK window before the web view sees any key event."""
+    guard = guard or KeyGuard()
+
+    def pressed(widget, event):
+        if guard.press(event.hardware_keycode):
+            LOGGER.debug("aevra_desktop_stale_key_dropped")
+            return True
+        return False
+
+    def released(widget, event):
+        guard.release(event.hardware_keycode)
+        return False
+
+    def left(widget, event):
+        guard.focus_out()
+        return False
+
+    def entered(widget, event):
+        guard.focus_in()
+        return False
+
+    window.connect("key-press-event", pressed)
+    window.connect("key-release-event", released)
+    window.connect("focus-out-event", left)
+    window.connect("focus-in-event", entered)
+    return guard
 
 
 def dependencies():
@@ -216,6 +306,7 @@ def run(bootstrap):
         view.connect("permission-request", deny_permission)
         view.connect("load-failed", load_failed)
         window.add(view)
+        guard_keys(window)
         state.update(window=window, view=view)
         view.load_uri(value["url"] + "/pair/#" + value["code"])
         window.show_all()

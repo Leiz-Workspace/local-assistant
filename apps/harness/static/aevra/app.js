@@ -19,8 +19,8 @@ import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from ".
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
-import { PANELS, PANEL_ALIASES, handlePanelAction, onFileIndexState, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
-import { PENDING, indexState, nextPollDelay } from "./ui/files_panel.js";
+import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
+import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, nextPollDelay, startIndex } from "./ui/files_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
@@ -526,10 +526,46 @@ async function showProject(id) {
         h("p", { class: "muted", text: "Tệp đã giữ trong chat được gán vào dự án sẽ được tra cứu cùng lượt hỏi của mọi hội thoại trong dự án." }),
         files.length ? h("ul", { class: "project-file-list" }, files.map((id, position) => h("li", {},
           h("span", { text: fileNames[position] }),
+          // The Tệp và RAG panel is gone (2026-12-17): a project file shows its index state here.
+          indexStates.has(id) ? badgeNode(indexStates.get(id)) : null,
+          indexStates.has(id) ? indexButton(id, fileNames[position], indexStates.get(id), () => indexProjectFile(id, fileNames[position])) : null,
           h("button", { type: "button", class: "icon-button small", title: "Bỏ tệp khỏi dự án", "aria-label": `Bỏ ${fileNames[position]} khỏi dự án`, on: { click: () => removeProjectFile(project, id) } }, icon("close"))))) : h("p", { class: "muted empty-list", text: "Chưa có tệp nào được gán vào dự án." }),
         h("button", { type: "button", class: "secondary", on: { click: () => assignProjectFile(project) }, disabled: files.length >= MAX_PROJECT_FILES }, "Gán tệp đã giữ")),
       rows));
   announce(`Đã mở dự án ${project.name}`);
+  if (files.some((id) => !indexStates.has(id))) learnProjectFileStates(project.id);
+}
+
+/** Read the kept files' states once when a project page shows a file whose state is unknown. */
+async function learnProjectFileStates(projectId) {
+  let listing;
+  try {
+    listing = await indexFiles();
+  } catch {
+    return;
+  }
+  let learned = false;
+  for (const file of Array.isArray(listing?.files) ? listing.files : []) {
+    indexFileNames.set(file.file_id, file.name);
+    if (!indexStates.has(file.file_id)) {
+      rememberIndexState(file.file_id, file.state);
+      learned = true;
+    }
+  }
+  if (learned && activeProjectId() === projectId) await route(true);
+}
+
+/** Start indexing one project file; its badge follows the polled state. */
+async function indexProjectFile(fileId, name) {
+  try {
+    const value = await startIndex(fileId);
+    rememberIndexState(fileId, value);
+    composer.setIndexState(fileId, value);
+  } catch (error) {
+    if (error?.code !== "session_required") toast(`${name}: ${indexErrorText(error)}`, "error");
+    return;
+  }
+  if (activeProjectId()) await route(true);
 }
 
 /** Pick one of the owner's kept files to add to the project's RAG scope (P6.4). */
@@ -546,7 +582,10 @@ async function assignProjectFile(project) {
     toast("Không còn tệp đã giữ nào để gán; tải tệp lên trong chat trước.", "info");
     return;
   }
-  for (const file of kept) indexFileNames.set(file.file_id, file.name);
+  for (const file of kept) {
+    indexFileNames.set(file.file_id, file.name);
+    rememberIndexState(file.file_id, file.state);
+  }
   const chosen = await dialogChoice({
     title: "Gán tệp vào dự án",
     message: `Chọn tệp đã giữ cho dự án "${project.name}" (tối đa ${MAX_PROJECT_FILES} tệp).`,
@@ -555,9 +594,19 @@ async function assignProjectFile(project) {
   if (chosen === null) return;
   const fileIds = [...(project.fileIds || []), chosen].slice(0, MAX_PROJECT_FILES);
   await saveProject({ ...project, fileIds });
+  // A project file is meant to be searched: start its index now if it has none yet.
+  let started = false;
+  if (canIndex(indexStates.get(chosen))) {
+    try {
+      rememberIndexState(chosen, await startIndex(chosen));
+      started = true;
+    } catch (error) {
+      if (error?.code !== "session_required") toast(indexErrorText(error), "error");
+    }
+  }
   await refreshConversations();
   if (activeProjectId() === project.id) await route(true);
-  toast("Đã gán tệp vào dự án.");
+  toast(started ? "Đã gán tệp vào dự án và bắt đầu index." : "Đã gán tệp vào dự án.");
 }
 
 /** Remove one file from a project's RAG scope (P6.4). */
@@ -1699,6 +1748,7 @@ async function pollIndexStates() {
   indexPoll.timer = 0;
   if (document.hidden) return;
   const pending = [...indexStates].filter(([, value]) => PENDING.has(value)).map(([id]) => id);
+  let changed = false;
   for (const fileId of pending) {
     try {
       const row = await fileIndexStatus(fileId);
@@ -1706,6 +1756,7 @@ async function pollIndexStates() {
       if (value !== indexStates.get(fileId)) {
         indexStates.set(fileId, value);
         composer.setIndexState(fileId, value);
+        changed = true;
       }
     } catch (error) {
       if (error?.code === "session_required") return;
@@ -1713,6 +1764,9 @@ async function pollIndexStates() {
       if (error?.status === 404 || error?.status === 422) indexStates.set(fileId, "unindexed");
     }
   }
+  // A project page shows the badges of its files; redraw it when one of them changed.
+  const project = activeProjectId();
+  if (changed && project && pending.some((id) => (state.projects.find((item) => item.id === project)?.fileIds || []).includes(id))) await route(true);
   scheduleIndexPoll();
 }
 
@@ -1731,10 +1785,6 @@ function loadIndexStates(rag) {
 // Display names of the owner's kept files, for the project page's file list (P6.4).
 const indexFileNames = new Map();
 
-onFileIndexState((fileId, value) => {
-  rememberIndexState(fileId, value);
-  composer.setIndexState(fileId, indexState(value));
-});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     clearTimeout(indexPoll.timer);

@@ -365,6 +365,225 @@ def test_no_frozen_tpe2_prompt_carries_memory_intent():
     ]
 
 
+# ADR-207 Amendment 2026-12-17: a standing instruction opened by a bare "nhớ" (the owner's
+# turn-5 sentence was not recognised). Only the verifier's tightened shape counts.
+OWNER_STANDING = (
+    "Nhớ phải tự phân tích để chọn dùng skill gì chứ không để tôi tự gọi skill"
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        OWNER_STANDING,
+        "Nhớ là phải tự chọn skill",
+        "Từ giờ nhớ phải tự chọn skill",
+        "Lần sau nhớ tự chọn skill nhé",
+        "Lần sau nhớ phải tự chọn skill",
+        "Lần tới, nhớ đừng dùng tiếng Anh",
+        "Mai mốt nhớ luôn trả lời ngắn",
+        "Nhớ luôn trả lời bằng tiếng Việt",
+        "Nhớ luôn luôn trả lời ngắn",
+        "Nhớ đừng dùng tiếng Anh",
+        "Nhớ tự chọn công cụ nhé",
+        "NHỚ PHẢI TỰ CHỌN SKILL",
+    ],
+)
+def test_memory_intent_detects_a_standing_instruction(text):
+    assert memory_intent(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Nhớ luôn rồi",
+        "Nhớ luôn",
+        "Nhớ tự nhiên quá",
+        "Nhớ tự dưng",
+        "Nhớ tự hồi đó tới giờ",
+        "Nhớ tự lúc nào",
+        "Nhớ luôn cả tên nó luôn",
+        "Nhớ phải không",
+        "Nhớ phải không?",
+        "Nhớ phải làm gì",
+        "Mình nhớ phải nộp bài hôm nay",
+        "Nhớ nhà quá",
+        "Nhớ là hôm qua trời mưa",
+        "Anh ấy bảo: nhớ phải mang ô",
+        "Dịch sang tiếng Anh: Nhớ phải mang ô",
+        "Lần sau nhớ không?",
+        "Nhớ phải",
+        "Nhớ tự",
+        "Nhớ phải gọi mẹ lúc 8 giờ tối nay",
+        "Nhớ đừng quên họp ngày mai",
+        # Unaccented Vietnamese and "Remember to ..." stay out (ambiguous, pinned False).
+        "Nho phai tu chon skill",
+        "Hay nho tu chon skill",
+        "Remember to keep it short.",
+    ],
+)
+def test_memory_intent_refuses_lookalikes_of_a_standing_instruction(text):
+    assert memory_intent(text) is False
+
+
+@pytest.mark.parametrize(
+    "text, fact",
+    [
+        (
+            OWNER_STANDING,
+            "Phải tự phân tích để chọn dùng skill gì chứ không để tôi tự gọi skill.",
+        ),
+        ("Nhớ là phải tự chọn skill", "Phải tự chọn skill."),
+        ("Từ giờ nhớ phải tự chọn skill", "Phải tự chọn skill."),
+        ("Lần sau nhớ tự chọn skill nhé", "Tự chọn skill."),
+        ("Lần sau nhớ phải tự chọn skill.", "Phải tự chọn skill."),
+        ("Nhớ luôn trả lời bằng tiếng Việt", "Luôn trả lời bằng tiếng Việt."),
+        ("Nhớ luôn luôn trả lời ngắn nha!", "Luôn luôn trả lời ngắn!"),
+        ("Nhớ đừng dùng tiếng Anh", "Đừng dùng tiếng Anh."),
+        ("Nhớ tự chọn công cụ nhé", "Tự chọn công cụ."),
+        # Timed one-offs are not facts to keep (the required time-cue guard).
+        ("Nhớ phải gọi mẹ lúc 8 giờ tối nay", None),
+        ("Nhớ phải nộp báo cáo ngày mai", None),
+        ("Lần sau nhớ phải đến lúc 9h", None),
+        ("Nhớ phải gọi mẹ lúc 8 giờ hay 9 giờ", None),
+        ("Nhớ luôn dậy lúc 6h mỗi ngày", "Luôn dậy lúc 6h mỗi ngày."),
+        ("Nhớ tự nhiên quá", None),
+    ],
+)
+def test_memory_fact_of_a_standing_instruction(text, fact):
+    from src.application.services.creation_intent import memory_fact
+
+    assert memory_fact(text) == fact
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Nhớ phải gọi mẹ lúc 8 giờ tối nay", True),
+        ("gọi lúc 9h", True),
+        ("họp lúc 8:30", True),
+        ("call me at 7pm tonight", True),
+        ("mình thường dậy lúc 6h", False),
+        ("Nhớ luôn dậy lúc 6h mỗi ngày", False),
+        ("Nhớ phải gọi mẹ lúc 8 giờ hay 9 giờ", True),
+        ("Lần sau nhớ tự chọn skill", False),
+        ("Từ giờ trả lời ngắn", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_memory_timed_reads_times_from_now(text, expected):
+    from src.application.services.creation_intent import memory_timed
+
+    assert memory_timed(text) is expected
+
+
+# Review 2026-12-17: particles, question tags, "luôn" = "also", a thing pointed at, and
+# timed one-offs the first time guard missed. All are False with fact None on 3e9eb20.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Nhớ luôn nhé",
+        "Nhớ luôn cái đó",
+        "Nhớ luôn vụ đó",
+        "Nhớ luôn chuyện này nha",
+        "Nhớ luôn tên tôi là An",
+        "Nhớ luôn đi",
+        "Nhớ luôn này",
+        "Nhớ luôn đi chứ",
+        "Nhớ đừng quên",
+        "Nhớ đừng quên nhé",
+        "Nhớ phải hông",
+        "Nhớ phải hông, trả lời ngắn",
+        "Nhớ phải nhé",
+        "Nhớ phải rồi",
+        "Nhớ phải rồi mới làm",
+        "Nhớ phải à",
+        "Nhớ phải ha",
+        "Nhớ phải chăng",
+        "Nhớ phải đi",
+        "Nhớ phải tự chọn skill rồi sửa file đó cho tôi",
+        "Nhớ phải sửa file này",
+        "Nhớ phải nộp bài trước ngày 20/12",
+        "Nhớ phải trả tiền điện trước 25/12",
+        "Nhớ phải đi khám thứ 6",
+        "Nhớ phải gọi lại cho khách vào thứ Hai",
+        "Nhớ phải gọi mẹ lúc tám giờ tối",
+        "Nhớ phải gọi mẹ sau 30 phút nữa",
+        "Nhớ phải gọi mẹ sau 30 phút",
+        "Nhớ phải gọi mẹ hai tiếng nữa",
+        "Nhớ phải đóng tiền mùng 5",
+        "Nhớ đừng đến muộn vào chủ nhật",
+    ],
+)
+def test_a_standing_opening_without_an_instruction_to_keep_is_refused(text):
+    from src.application.services.creation_intent import memory_fact
+
+    assert memory_intent(text) is False
+    assert memory_fact(text) is None
+
+
+@pytest.mark.parametrize(
+    "text, fact",
+    [
+        # A habit word keeps a recurring time: these are facts to keep.
+        ("Nhớ phải đi bơi mỗi thứ 7", "Phải đi bơi mỗi thứ 7."),
+        (
+            "Nhớ phải đóng tiền nhà ngày 5 hàng tháng",
+            "Phải đóng tiền nhà ngày 5 hàng tháng.",
+        ),
+        ("Nhớ phải uống thuốc ngày 2 lần", "Phải uống thuốc ngày 2 lần."),
+        # "đi" starts an instruction; only a trailing particle is dropped.
+        ("Nhớ phải đi ngủ sớm", "Phải đi ngủ sớm."),
+        ("Nhớ phải trả lời ngắn nhé", "Phải trả lời ngắn."),
+        ("Nhớ đừng quên trích nguồn", "Đừng quên trích nguồn."),
+    ],
+)
+def test_a_standing_instruction_with_content_still_counts(text, fact):
+    from src.application.services.creation_intent import memory_fact
+
+    assert memory_intent(text) is True
+    assert memory_fact(text) == fact
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("trước ngày 20/12", True),
+        ("trước 25/12/2026", True),
+        ("đi khám thứ 6", True),
+        ("vào thứ Hai", True),
+        ("lúc tám giờ tối", True),
+        ("lúc mười hai giờ", True),
+        ("sau 30 phút nữa", True),
+        ("hai tiếng nữa", True),
+        ("trong 10 phút", True),
+        ("call me in 30 minutes", True),
+        ("on Friday", True),
+        ("mỗi thứ 7", False),
+        ("ngày 5 hàng tháng", False),
+        ("ngày 2 lần", False),
+        ("mỗi ngày 2 lần", False),
+        ("thứ tự ưu tiên", False),
+    ],
+)
+def test_memory_timed_reads_dates_weekdays_and_spans(text, expected):
+    from src.application.services.creation_intent import memory_timed
+
+    assert memory_timed(text) is expected
+
+
+def test_the_frozen_tpe2_corpus_has_no_standing_instruction():
+    """The new shape alone matches 0 of the frozen prompts (0/700 at 2026-12-17)."""
+    from benchmarks.scripts import tpe2_production_o2 as runner
+    from src.application.services.creation_intent import _MEMORY_STANDING
+
+    strata = runner.STRATA + runner.CREATE_STRATA + runner.EXTRA_STRATA
+    prompts = [runner.prompt_for(case) for case in runner.select_cases(strata)]
+    assert len(prompts) >= 700
+    assert not [prompt for prompt in prompts if _MEMORY_STANDING.search(prompt)]
+
+
 @pytest.mark.parametrize(
     "text",
     [

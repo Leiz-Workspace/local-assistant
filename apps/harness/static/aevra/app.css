@@ -55,7 +55,8 @@ code, pre, .hash { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 .project-files h3 { margin: 0 0 6px; font-size: 14px; }
 .project-file-list { list-style: none; margin: 0 0 8px; padding: 0; }
 .project-file-list li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
-.project-file-list li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-file-list li > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-file-list li > .rag-badge { flex: none; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .panel-head h2 { margin: 0; font-size: 17px; }
 .conversation-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 8px 10px; text-align: left; cursor: pointer; color: var(--text); }
@@ -372,6 +373,12 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .artifact-info small { color: var(--muted); }
 .artifact-actions { display: inline-flex; gap: 4px; }
 /* Live O2 agent steps (ADR-203 §8) and inline image thumbnails. */
+.agent-process { border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; color: var(--muted); }
+.agent-process > summary { cursor: pointer; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.agent-process > summary .icon { width: 16px; height: 16px; flex: none; color: var(--accent); }
+.agent-process.running > summary .icon { animation: agent-pulse 1s ease-in-out infinite alternate; }
+.agent-process > .agent-steps { margin-top: 8px; }
+.agent-step-blocks { display: flex; flex-direction: column; gap: 6px; }
 .agent-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .agent-step { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
 .agent-step > .icon { width: 16px; height: 16px; color: var(--accent); flex: none; }
@@ -572,3 +579,20 @@ pre.preview-text { max-height: none; }
   .compact-divider-row { flex-wrap: wrap; }
   .ctx-table { font-size: 13px; }
 }
+
+/* Kết nối: one collapsible row per connection (Google connector, MCP servers). */
+.connections { display: grid; gap: 8px; }
+.connection { padding: 0; margin-bottom: 0; }
+.connection > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.connection > summary::-webkit-details-marker { display: none; }
+.connection > summary::before { content: "›"; color: var(--muted); transition: transform 0.15s; }
+.connection[open] > summary::before { transform: rotate(90deg); }
+.connection-name { font-weight: 600; }
+.connection-scope { font-family: ui-monospace, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.connection-count { margin-left: auto; font-size: 12px; }
+.connection-body { padding: 0 14px 12px 30px; }
+.connection-state[data-tone="on"] { color: var(--ok); border-color: currentColor; }
+.connection-state[data-tone="partial"] { color: var(--warn); }
+.connection-tools li { display: flex; justify-content: space-between; gap: 12px; }
+.connections-intro, .connections-footer { margin: 4px 0 12px; }
+.connections-footer { margin-top: 12px; }

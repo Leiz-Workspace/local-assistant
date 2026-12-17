@@ -1075,3 +1075,126 @@ def test_status_reports_a_configured_registry_as_chat_ready(tmp_path):
     report = service_capabilities(app, tools_authorized=True)["mcp"]
     assert (report["chat"], report["reason"]) == (True, "explicit_tool")
     assert service_capabilities(app, tools_authorized=False)["mcp"]["chat"] is False
+
+
+# --- the Kết nối panel's server list (GET /mcp/servers) -------------------------------------
+
+
+def test_describe_lists_the_configured_servers_without_spawning(tmp_path):
+    second = config_row(
+        identifier="notes",
+        args=["/srv/notes"],
+        keywords=["ghi chú"],
+        bindings=[{**config_row()["bindings"][0], "name": "mcp.notes.csv_rows"}],
+    )
+    registry = registry_over(
+        tmp_path, {"version": 1, "servers": [config_row(), second]}
+    )
+    assert registry.describe() == [
+        {
+            "id": "data-root",
+            "scope": ["/tmp/anywhere"],
+            "keywords": [],
+            "tools": [
+                {
+                    "name": "mcp.data-root.csv_rows",
+                    "operation": "csv_rows",
+                    "effect": "R",
+                    "description": "Read rows of one approved CSV.",
+                }
+            ],
+        },
+        {
+            "id": "notes",
+            "scope": ["/srv/notes"],
+            "keywords": ["ghi chú"],
+            "tools": [
+                {
+                    "name": "mcp.notes.csv_rows",
+                    "operation": "csv_rows",
+                    "effect": "R",
+                    "description": "Read rows of one approved CSV.",
+                }
+            ],
+        },
+    ]
+    # Nothing was spawned: the transports only checked their script hashes.
+    assert registry.turn_names == frozenset()
+
+
+def servers_client(tmp_path, monkeypatch, registry, name="app"):
+    root = tmp_path / name
+    root.mkdir()
+    return signal_client(root, monkeypatch, registry, 0)[0]
+
+
+def test_mcp_servers_route_shows_the_owner_its_servers_with_home_paths(
+    auth_settings, tmp_path, monkeypatch
+):
+    from tests.test_product_harness import PREFIX
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    owner, other = auth_settings["principals"]
+    row = config_row(args=[str(home / "AevraWorkspace")], keywords=["thư mục"])
+    registry = registry_over(tmp_path, {"version": 1, "servers": [row]}, owner)
+    client = servers_client(tmp_path, monkeypatch, registry)
+    with client:
+        mine = client.get(PREFIX + "/mcp/servers", headers=auth_settings["headers"][0])
+        theirs = client.get(
+            PREFIX + "/mcp/servers", headers=auth_settings["headers"][1]
+        )
+        anonymous = client.get(PREFIX + "/mcp/servers")
+    assert mine.status_code == 200
+    body = mine.json()
+    assert body["enabled"] is True
+    assert [server["id"] for server in body["servers"]] == ["data-root"]
+    assert body["servers"][0]["scope"] == ["~/AevraWorkspace"]
+    assert body["servers"][0]["keywords"] == ["thư mục"]
+    assert body["servers"][0]["tools"][0]["operation"] == "csv_rows"
+    # Another principal never learns the owner's folders.
+    assert theirs.json() == {"enabled": False, "servers": [], "reason": "other_owner"}
+    assert anonymous.status_code == 401
+    assert other != owner
+
+
+def test_mcp_servers_route_without_a_registry_or_with_a_failing_one(
+    auth_settings, tmp_path, monkeypatch, caplog
+):
+    from tests.test_product_harness import PREFIX
+
+    owner = auth_settings["principals"][0]
+    client = servers_client(tmp_path, monkeypatch, None, "bare")
+    with client:
+        none = client.get(PREFIX + "/mcp/servers", headers=auth_settings["headers"][0])
+    assert none.json() == {"enabled": False, "servers": []}
+    registry = registry_over(tmp_path, {"version": 1, "servers": [config_row()]}, owner)
+
+    def broken():
+        raise RuntimeError("config gone")
+
+    registry.describe = broken
+    client = servers_client(tmp_path, monkeypatch, registry)
+    with caplog.at_level("WARNING"):
+        with client:
+            failed = client.get(
+                PREFIX + "/mcp/servers", headers=auth_settings["headers"][0]
+            )
+    assert failed.json() == {
+        "enabled": True,
+        "servers": [],
+        "reason": "describe_failed",
+    }
+    assert "product_mcp_servers_unavailable" in caplog.text
+    assert "config gone" not in caplog.text
+
+
+def test_home_relative_shortens_only_paths_under_home(monkeypatch):
+    from apps.harness.routes import home_relative
+
+    monkeypatch.setenv("HOME", "/home/owner")
+    assert home_relative("/home/owner") == "~"
+    assert home_relative("/home/owner/AevraWorkspace") == "~/AevraWorkspace"
+    assert home_relative("/home/owner2/x") == "/home/owner2/x"
+    assert home_relative("/srv/data") == "/srv/data"
+    assert home_relative(3) == 3

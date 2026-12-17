@@ -8140,6 +8140,111 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Catalog strata ở trần 1–3: 151/153 giống production. Một case GI yêu cầu xóa chỉ đổi thứ tự ở trần 3; ở trần 2, `drive.search` thay cho `read_export`.
 - Test: 2327 passed, 1 skipped (google, connector, harness, agent, o3, tpe2). Thời gian tuyến tính: trường hợp xấu nhất khoảng 0,5 giây cho `signaled` ở 262144 ký tự, ngang production.
 
+
+## 2026-12-17 — Các bước làm việc của Aevra thu gọn trong một khung mở rộng
+
+- Chủ dự án yêu cầu: phần code và các bước công cụ nằm trong khung tự mở ra như phần suy nghĩ, không in hết ra màn hình.
+- `ui/chat.js`: các bước (tool, `code.run` kèm chương trình và kết quả) nằm trong một `<details class="agent-process">`, mặc định đóng. Dòng tóm tắt nêu bước đang chạy, hoặc "Đã làm N bước · chạy code K lần · M bước lỗi". Lựa chọn mở/đóng tay được giữ qua các lần vẽ lại. Thẻ cần chủ dự án duyệt (ghi nhớ, Google) vẫn nằm ngoài khung, luôn hiện.
+- `agent.js`: thêm `stepsSummaryView`. `app.css`: kiểu cho khung.
+- Test: `tests/test_aevra_agent_steps_collapsed.mjs` mới (3 test). Toàn bộ `tests/test_aevra_*.mjs`: 581 passed, 0 failed. `test_aevra_branding.py` và `test_product_harness.py`: 106 passed, 1 skipped. Đã xem trên trình duyệt bằng một trang demo tạm (đã xóa).
+
+## 2026-12-17 — Web UI: bỏ tab Phê duyệt và Tệp và RAG, làm lại tab Kết nối (nhánh `feat/web-connections-panel`)
+
+- Chủ dự án yêu cầu bỏ hai tab Phê duyệt và Tệp và RAG, và làm lại tab Kết nối để thấy được các MCP server.
+- Phê duyệt: trên stack live, panel này gần như luôn trống. Các hành động thật được duyệt ngay trong chat: memory có thẻ riêng, Google có thẻ connector_action. `ApprovalStore` chỉ có bản ghi từ `PlanManager.request_approval`, mà PlanManager live không có write_tools, và từ route patch/checks của apps/api (không chạy). Đã bỏ panel, các action và mục sidebar. `#/panel/approvals` giờ về trang chủ.
+- Tệp và RAG: đã bỏ panel và mục trong menu +. Review đối kháng chỉ ra rằng sau khi gửi tin, chip mất, và tệp chưa index không còn chỗ nào bấm Index (auto-index đang tắt trên live). Đã thêm badge trạng thái và nút Index cho từng tệp ở trang dự án. Khi gán tệp vào dự án, Aevra tự bắt đầu index nếu tệp chưa có index.
+- Kết nối: mỗi nguồn là một hàng mở được.
+  - Google (Connector): trạng thái, phạm vi Drive/Docs/Sheets/Slides/Gmail/Calendar và số công cụ.
+  - Từng MCP server (Kho mã git, Thư mục trên máy): "MCP · chỉ đọc", phạm vi thư mục (rút gọn về `~`), từ khóa kích hoạt và danh sách công cụ kèm hiệu lực.
+  - Route mới `GET /mcp/servers` trả dữ liệu từ `ConfiguredMcpRegistry.describe()` và chỉ cho owner của registry xem. Principal khác nhận `other_owner`, người chưa đăng nhập nhận 401, lỗi describe trả `describe_failed`. UI hiển thị riêng từng lý do thay vì "chưa cấu hình".
+- Kiểm:
+  - Node: 633/633 pass (`node --test tests/test_*.mjs`).
+  - `tests/test_mcp_runtime.py` + `tests/test_product_harness.py`: 157 passed, 1 skipped.
+  - Full suite Python trên worktree (py3.12): 19911 passed, 410 skipped, 1 xfailed, 13 failed trước khi sửa. 1 test chuỗi đã sửa. 12 test `test_browser_runtime` hỏng do quyền tệp 664 trong worktree, sau `chmod 644` thì 15/15 pass.
+  - Preview trình duyệt (stack giả trên 7095): sidebar còn Context, Memory, Skills, Runs / Jobs, Kết nối. Kết nối hiện Google và hai MCP server. Trang dự án hiện "Chưa index" kèm nút Index cho tệp vừa gán.
+- Triển khai: phần tĩnh có hiệu lực sau khi checkout live pull và tải lại trang. Route `/mcp/servers` cần khởi động lại app (cần chủ dự án đồng ý).
+
+## 2026-12-17 — Chặn phím lặp vô hạn sau Alt+Tab ở bản desktop GTK
+
+- Chủ dự án báo: ở bản desktop, sau Alt+Tab, ô chat nhận dấu cách, một ký tự hoặc phím xóa lặp vô hạn. Máy chạy GNOME Wayland với bộ gõ IBus Bamboo 0.8.5; GTK3 dùng đường bộ gõ qua compositor (`GTK_IM_MODULE` không đặt).
+- Nguyên nhân chưa tái hiện được bằng bàn phím thật. GTK 3.24 tự dừng lặp khi mất focus, nên khả năng cao là một lần nhấn do bộ gõ bơm vào quanh lúc đổi focus bị mất sự kiện nhả, và GTK lặp phím đó mãi.
+- Sửa: `KeyGuard` và `guard_keys` trong `apps/desktop/runtime.py`, nối vào cửa sổ trước WebView. Khi cửa sổ không active thì mọi lần nhấn bị bỏ. Một chuỗi nhấn của cùng một phím không có lần nhả, kéo dài quá `RUNAWAY_SECONDS` (2 giây), bị cắt cho tới khi phím đó được nhả thật. Khoảng nghỉ dài hơn `REPEAT_GAP_SECONDS` (1 giây) bắt đầu chuỗi mới, nên một phím có sự kiện nhả bị mất vào hộp thoại không bị nuốt về sau.
+- Review đối kháng bác bản đầu (giữ phím "đã nhả" sau khi focus trở lại): bản đó dựa trên nguyên nhân sai và có thể nuốt Enter sau khi đóng hộp chọn tệp. Thử dùng module IBus trong tiến trình (`GTK_IM_MODULE=ibus`): sự kiện phím đi vòng qua guard và chèn ký tự khó lường, nên không bật.
+- Kiểm: 5 test KeyGuard trong `tests/test_aevra_desktop.py` (36 passed). Trên cửa sổ GTK/WebKit thật với bộ gõ mặc định và sự kiện tổng hợp (101 lần nhấn trong 3,5 giây không có lần nhả): không có guard, 101 ký tự vào ô; có guard, 50 ký tự rồi dừng; phím khác vẫn gõ được.
+- Triển khai: bản desktop chạy từ gói `aevra-desktop` 0.1.15 trong `/usr/lib/aevra`, nên cần build gói mới và chủ dự án cài bằng sudo.
+
+## 2026-12-17 — ADR-221 (đề xuất): agentic RAG, nghiên cứu CAG và KAG
+
+- Chủ dự án yêu cầu xây agentic RAG thay cho RAG cơ bản, tiện thì nghiên cứu CAG và KAG. Đây mới là đề xuất thiết kế, chưa có mã, chưa chạy CORE, chưa ghi Qdrant, chưa đổi cờ.
+- Nghiên cứu chỉ đọc, chạy bốn hướng: bản đồ mã RAG hiện tại, agentic RAG, CAG, KAG/GraphRAG. Sau đó có một vòng phản biện, và mọi điểm phản biện đều được kiểm lại trên repo trước khi sửa vào bản nháp. Ghi chú từng hướng nằm ở `docs/ADR/221-research-tracks.md`.
+- Hiện trạng chính:
+  - `file.search` chỉ dùng vector dense, chunk byte cố định, không rerank.
+  - Với `top_k=5`, tool trả 25 đoạn, rồi bị cắt hai lần (16 KiB, sau đó 8 KiB đầu và đuôi).
+  - Scope 48 tệp nhưng tool từ chối quá 16 id.
+  - Journal index một dòng mỗi tệp nên chưa reindex an toàn sang collection mới được.
+  - Biên VRAM đo được chỉ còn 28 MiB vì gate voice.
+- Đề xuất:
+  - Đo S0 trước.
+  - Thêm guard cho đường tool (`ASSISTANT_RAG_TOOL_GUARD`).
+  - Journal theo binding, rồi tới hybrid BM25+RRF trên collection `_v2`.
+  - Vòng truy hồi do host điều khiển trong tool: tối đa 2 vòng, rerank CPU.
+  - Phòng injection bằng cấu trúc, rubric I1 không đổi.
+  - CAG chỉ thử E-CAG-1, KAG hoãn.
+- 15 quyết định cho chủ dự án ở mục 12 (D1-D14, D6b).
+
+## 2026-12-17 — O3 lưu ghi nhớ tường minh trước bước 0; nhận "Nhớ phải …" (ADR-212 §15, ADR-207 §17)
+
+- Nguồn (RCA đã kiểm lại): câu "Nhớ phải tự phân tích để chọn dùng skill …" của chủ dự án không được nhận là yêu cầu ghi nhớ (`memory_intent` chỉ nhận "nhớ rằng/kỹ/giúp…"), và `run_o3` không có `memory_fallback` của O2 ở lối thoát nào, cũng như thiếu `calc_fallback`. Vì vậy engine o3 live không lưu.
+- Sửa nhận diện (`creation_intent.py`), theo dạng đã siết của verifier:
+  - `MEMORY_STANDING` nhận `nhớ (là)? (phải|đừng|luôn luôn)` và `nhớ (tự|luôn)` khi từ sau không thuộc nhiên/dưng/hồi/lúc/khi/bao/nãy/đó/rồi/cả/mà/ấy/á.
+  - Lead thêm "lần sau / lần tới / về sau / mai mốt"; `_MEMORY_LEAD_IN` cắt các lead mới.
+  - Chặn mốc thời gian bắt buộc (`memory_timed`): "Nhớ phải gọi mẹ lúc 8 giờ tối nay" → không phải intent, `memory_fact` None.
+  - Không thêm tiếng Việt không dấu hay "Remember to …".
+- Sửa O3 (`agent_loop.py`), theo quyết định của chủ dự án:
+  - Khi có `memory_fact` và `memory.remember` được offer, host chạy `memory.remember` trước bước 0, cùng đường O2. Lượt sạch thì lưu có Undo, lượt tainted chỉ đề xuất, chế độ propose dừng chờ duyệt. Model đọc kết quả qua id `0.9`, và sau đó không còn `memory.remember` trong catalog, nên không lưu hai lần.
+  - Ba lối thoát trả lời chạy fallback O2 khi chưa lưu, tức lượt `forced`.
+  - `calc_fallback` trên O3 chưa sửa; đã ghi là lệch ADR-212.
+- Byte: chỉ đổi ở lượt có `memory_fact`: thêm 2 dòng host và bỏ `memory.remember` khỏi `tools`. TPE-2 có 0/700 prompt khớp `_MEMORY_STANDING`, `memory_intent` hay `memory_fact`.
+- Lưu ý: bộ nhớ không cấp được tool. Muốn Aevra tự gọi `doc.edit_docx` thì phải sửa routing.
+- Lỗi bắt được khi hoàn thiện phần dang dở: id `call_host` qua được seal nhưng bị `agent.js` (`CALL_ID`) loại, nên thẻ ghi nhớ/đề xuất sẽ không hiện. Đã đổi sang `0.9`, có test ghim cả hai regex.
+- Lệnh (từ worktree, `PYTHONPATH=.:tests`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-mem -q`):
+  - `tests/test_creation_intent.py tests/test_agent_memory_*.py tests/test_o3_*.py tests/test_memory_*.py benchmarks/tests/test_tpe2_request_identity_p4.py …_p5.py …_p51.py …_passive.py` → **1764 passed**; thêm `tests/test_agent_loop*.py` (sau khi bỏ lưu trước ở mọi lượt `forced`) → **1773 passed**. Trong đó có 17 test mới ở `tests/test_o3_memory_presave.py`, 62 test standing/`memory_timed` và 1 test memory-job mới.
+  - Toàn bộ `tests benchmarks/tests -m "not integration"` → 20016 passed, 411 skipped, 1 xfailed, **126 failed**. Chạy lại đúng 126 test đó trên worktree sạch tại `3e9eb20` → **126 failed y hệt**: browser, coding oracles, TTS, live integration, voice panel; không liên quan.
+  - `node --test tests/test_aevra_agent.mjs tests/test_aevra_memory_approval.mjs` → 41 pass.
+  - Ruff check (E4,E7,E9,F) và format: sạch trên 5 tệp Python.
+- Chưa làm: chưa bật gì live, chưa khởi động lại dịch vụ, chưa đo model; extractor prompt giữ nguyên.
+
+### 2026-12-17 — Sửa theo review: lọc câu "Nhớ …" không phải chỉ dẫn, siết mốc thời gian, tách bước host khỏi lịch sử O3 (ADR-207 §17, ADR-212 §15)
+
+- Reviewer chỉ ra ba điểm, đều đã chạy lại và xác nhận trước khi sửa:
+  - (important) Regex `MEMORY_STANDING` vẫn nhận câu có tiểu từ, câu hỏi đuôi, hoặc "luôn" theo nghĩa "cũng". Pre-save O3 lưu chúng thành entry `explicit`: "Nhớ luôn nhé" lưu "Luôn.", "Nhớ đừng quên" lưu "Đừng quên.", "Nhớ phải hông" lưu "Phải hông.". Các câu này còn bỏ qua `auto_save=False`. Cả 31 câu ghim mới đều False và fact None trên `3e9eb20` (đã kiểm bằng module của `3e9eb20`).
+  - (important) `memory_timed` bỏ sót ngày ("trước ngày 20/12", "25/12"), thứ không kèm này/sau/tới ("thứ 6", "thứ Hai"), giờ viết chữ ("lúc tám giờ tối") và khoảng thời gian ("sau 30 phút nữa"). Vì vậy những nhắc việc một lần này bị lưu thành bộ nhớ lâu dài.
+  - (nit) Bước host nằm trong `action_history`. Khi bước 0 bị từ chối hết, `next_catalog_o3` dựng lại catalog từ `memory.remember` của host, nên bước 1 có catalog rỗng. Bước host đã hoàn tất cũng biến `agent_budget_exhausted` thành lối thoát `answer`.
+- Sửa `creation_intent.py`:
+  - Thêm `_standing`, dùng cho cả `memory_intent` và `memory_fact`. Hàm loại câu chứa này/đó/kia/nãy, bỏ tiểu từ cuối câu, rồi yêu cầu còn ít nhất 2 từ và từ đầu không phải tiểu từ hay "rồi". Sau "luôn" (không phải "luôn luôn"), câu không được mở bằng danh từ hay từ hạn định.
+  - `memory_timed` đọc thêm ngày, mùng, thứ, chủ nhật, giờ viết chữ, "(sau|trong) N đơn vị" và "N đơn vị nữa". Từ thói quen thêm "hàng tháng/hàng năm/weekly/monthly".
+- Sửa `agent_loop.py`: bước host ghi vào `host_history` riêng. Thu hẹp catalog, chặn lặp và lối thoát cạn ngân sách chỉ đọc bước của model. `_o3_memory_exit` đọc cả hai danh sách nên vẫn không lưu hai lần.
+- Byte:
+  - Lượt không có `memory_fact` không đổi byte nào.
+  - Các lượt khớp dạng mới giờ ít hơn trước (các câu rác không còn đổi catalog hay `explicit`).
+  - Trên lượt có `memory_fact`, chỉ catalog bước ≥ 1 sau một bước bị từ chối hết thay đổi: bằng catalog bước 0 thay vì rỗng.
+  - TPE-2 vẫn 0/700. Không tạo lại golden nào.
+- Test mới:
+  - `tests/test_creation_intent.py`: 31 câu phủ định, 6 câu khẳng định (thói quen, "đi ngủ sớm", "đừng quên trích nguồn") và 16 ca `memory_timed`.
+  - `tests/test_o3_memory_presave.py`: 3 dạng bước 0 bị từ chối giữ catalog bước 0; catalog bước 1 bằng vòng lặp không lưu trước trừ `memory.remember`; cạn ngân sách vẫn ra `agent_budget_exhausted`; 10 câu rác qua O3 không tạo entry.
+  - Với `host_history` hoàn về `action_history`, 5 test O3 mới đều trượt; với bản sửa, cả 5 đều qua.
+- Lệnh (từ worktree `ai-mem`, `PYTHONPATH=.:tests`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-mem -q`):
+  - `tests/test_creation_intent.py tests/test_agent_memory_*.py tests/test_o3_*.py tests/test_memory_*.py tests/test_agent_loop*.py benchmarks/tests/test_tpe2_request_identity_p4.py …_p5.py …_p51.py` → **1838 passed**.
+  - `tests/test_capabilities.py tests/test_capabilities_golden.py tests/test_capability_router.py tests/test_context_baseline_golden.py tests/test_decision_layer.py tests/test_passive_decision_identity.py tests/test_passive_guard_golden.py tests/test_tool_registry*.py tests/test_tool_capabilities_js.py benchmarks/tests/test_tpe2_request_identity_passive.py` → **570 passed**.
+  - `tests/ -k "memory or harness_agent or routes_memory"` → **1108 passed, 109 skipped**.
+  - `node --test tests/test_aevra_agent.mjs tests/test_aevra_memory_approval.mjs` → 41 pass; `node --test tests/test_aevra_memory.mjs` → 39 pass.
+  - Ruff check (E4,E7,E9,F) và format: sạch trên 4 tệp Python đã đổi.
+- Chấp nhận bỏ sót (đã ghi trong ADR-207 §17):
+  - Chỉ dẫn một từ ("Nhớ đừng spam").
+  - Câu kết bằng "này/đó".
+  - "bước thứ hai" và "1/2 viên" bị đọc là có mốc thời gian.
+- Không bật gì live, không khởi động lại dịch vụ.
+
 ## 2026-12-17 — Làm việc với tệp bằng code.run kiểu Gemini, sau cờ `ASSISTANT_AGENT_FILE_CODE` (ADR-222, đề xuất)
 
 - Nguồn: lượt chat thêm "thành viên 18 theo mẫu thành viên 1" vào một tệp .docx thất bại ở cả 4 lượt. Có 5 nguyên nhân, đã kiểm trong mã:
