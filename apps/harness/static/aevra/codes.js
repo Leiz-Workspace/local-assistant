@@ -144,6 +144,13 @@ export const CONNECTOR_ERRORS = Object.freeze({
   vault_config_invalid: "Cấu hình Vault của connector không hợp lệ (file AppRole, địa chỉ hoặc CA).",
   vault_root_token_refused: "Vault cấp token root cho AppRole nên Aevra từ chối dùng.",
   vault_cas_conflict: "Bản ghi kết nối vừa bị thay đổi ở nơi khác. Hãy kết nối lại.",
+  // Approval cards of connector create tools (ADR-213 §18).
+  connector_actions_not_enabled: "Máy chủ chưa bật thẻ duyệt thao tác Google (ASSISTANT_CONNECTOR_ACTIONS_ENABLED).",
+  connector_action_not_found: "Không còn yêu cầu duyệt này trên máy chủ (đã hết hạn, máy chủ đã khởi động lại hoặc thuộc phiên khác).",
+  connector_action_expired: "Thẻ duyệt đã hết hạn (15 phút) nên thao tác không được thực hiện.",
+  connector_action_used: "Thẻ duyệt này đã được quyết định rồi; mỗi thẻ chỉ dùng được một lần.",
+  connector_action_conversation_mismatch: "Thẻ duyệt không thuộc cuộc trò chuyện đang mở.",
+  connector_action_unavailable: "Máy chủ chưa tạo được yêu cầu duyệt thao tác Google.",
 });
 
 /**

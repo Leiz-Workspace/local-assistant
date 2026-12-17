@@ -9,6 +9,7 @@
  * browser instead of starting a login that could never complete.
  */
 import { ApiError, api, describe, post } from "../api.js";
+import { connectorToolGroups } from "../connector_tools.js";
 import { desktopBridge } from "../desktop.js";
 import { confirmDialog, h } from "./dom.js";
 
@@ -104,6 +105,7 @@ export async function renderGoogleConnector(host, current = () => true, { confir
   }
   if (!current()) return;
   const view = googleView(status, failure);
+  const tools = connectorToolGroups(status?.tools);
   const result = h("p", { class: "result", role: "status" });
   const again = () => renderGoogleConnector(host, current, { confirm, navigate, desktop });
   const buttons = [];
@@ -158,6 +160,22 @@ export async function renderGoogleConnector(host, current = () => true, { confir
     view.granted.length ? h("p", { text: "Quyền đã cấp:" }) : null,
     view.granted.length ? h("ul", { class: "facts" }, view.granted.map((label) => h("li", { text: label }))) : null,
     view.granted.length && view.missing.length ? h("p", { class: "muted", text: `Google chưa cấp: ${view.missing.join(", ")}.` }) : null,
+    toolList(tools),
     buttons.length ? h("div", { class: "button-row" }, buttons) : null,
     result));
+}
+
+/**
+ * The read-only list of the tools the chat can use (ADR-213 §18), grouped Đọc / Tạo with their counts;
+ * no toggles yet. Every Tạo call waits for an approval card in the chat. Null when the host sent none.
+ */
+export function toolList(tools) {
+  if (!tools.read.length && !tools.create.length) return null;
+  const group = (kind, title, items, note) => items.length ? h("section", { class: "connector-tools", dataset: { tools: kind } },
+    h("h3", { text: `${title} (${items.length})` }),
+    note ? h("p", { class: "muted", text: note }) : null,
+    h("ul", { class: "facts" }, items.map((item) => h("li", { text: item.label })))) : null;
+  return h("div", { class: "connector-tool-groups" },
+    group("read", "Đọc", tools.read, ""),
+    group("create", "Tạo", tools.create, "Mỗi lần tạo đều cần bạn bấm Duyệt trên thẻ trong cuộc trò chuyện."));
 }
