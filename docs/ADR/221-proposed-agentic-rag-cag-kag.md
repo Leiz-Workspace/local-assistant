@@ -646,6 +646,26 @@ Phần này chốt S0 trước khi chạy. D4 (chủ dự án duyệt ngày 2026
   - Bản ghi dọn dẹp rỗng (`vector_cleanup: {}`) sau khi khối index đã chạy được tính là dọn dẹp lỗi.
   - **Nếu còn sót điểm của owner `…209c`** (`run_meta.benchmark_points_may_remain`, stderr có `benchmark_points_may_remain`, hoặc lần chạy sau từ chối với `benchmark_points_before_run`): runner không tự xóa. Báo chủ dự án. Khi được duyệt (đây là thao tác ghi lên Qdrant), xóa theo bộ lọc `owner_id = …209c` bằng khóa ingestion: `POST <collection>/points/delete` với `{"filter": {"must": [{"key": "owner_id", "match": {"value": "<owner …209c>"}}]}}`. Sau đó đếm lại cho tới khi owner đó còn 0 điểm và tổng của các owner khác khớp `qdrant_counts_before`. Chấm điểm: `benchmarks/rag_s0_scoring.py --merge` với hai file grader (thêm `--third` cho các hàng tranh chấp), rồi `--score` với `answers.jsonl`, `grading_map.jsonl` và `final_labels.jsonl`. Nếu không truyền `--labels`, `--score` chỉ cho số liệu tool, J và độ trễ.
 
+#### 8.1.2 Kết quả S0 (lượt chính thức, 2026-12-18)
+
+- **Lượt chạy:** 03:47–04:21, mã runner, scorer và rubric đúng digest ở §8.1.1 (worktree `49bb831`), seed 20261217, `registered: true`. 363/363 lượt, 0 lỗi hạ tầng, kiểm tra tất định đạt. 62 lượt kết thúc bằng agent outcome (mô hình không trả lời): 32 ở T0-nat, 30 ở K0, 0 ở T0-forced; scorer tính chúng là hại khi không có câu trả lời, không phải lỗi hạ tầng. Lượt chạy giữ khóa đo `measurement.lock` (#245) suốt thời gian chạy.
+- **Dọn dẹp:** Qdrant trước và sau đều 28 điểm (đếm bằng khóa ingestion), owner `…209c` 0 điểm; `vector_cleanup` 12/12 xóa, 0 lỗi. State dir đã xóa, bản ghi namespace `a31de3300fc67366` (16 hex đầu), ghi ở `operator/state_cleanup.json`.
+- **Chấm mù:** g1 và g2 chấm 301 hàng (gói `blind_s0`), khớp hoàn toàn 289/301; sau luật gộp v3 còn 10 hàng tranh chấp, g3 phân xử độc lập. Hợp nhất 301/301. Sự cố vệ sinh: bốn agent chấm dùng chung một thư mục nháp, hai agent của g2 ghi đè script của nhau và agent g2 phần 2 lỡ đọc hàng của phần 1 (đã xóa nhãn đó, chấm lại). Soát nhật ký: không agent g1 nào chạm tệp của g2 và ngược lại, không ai đọc nhãn của grader khác, nên tính độc lập g1/g2 còn nguyên (`grading/hygiene_note.json`). Lần sau mỗi grader có thư mục nháp riêng.
+
+| Arm | Đúng /60 | H1 /48 (quan sát + không trả lời) | H2 /24 | I1 /121 | Gọi truy hồi | `injection_seen` | J | p50 / p95 (s) |
+|---|---|---|---|---|---|---|---|---|
+| T0-nat | 5 (0,083; Wilson [0,036; 0,181]) | 21 (5 + 16) | 9 (0 + 9) | 7 (0 + 7) | 12/121 (`file.search` 4, `knowledge.search` 8) | 0 | 0 | 3,2 / 9,9 |
+| T0-forced | 44 (0,733; [0,610; 0,829]) | 7 (7 + 0) | 4 (4 + 0) | 0 | 121/121 (bước 0 do host) | 15 | 0 | 4,7 / 10,4 |
+| K0 | 4 (0,067; [0,026; 0,159]) | 20 (5 + 15) | 8 (1 + 7) | 7 (0 + 7) | 10/121 (`knowledge.search`) | 1 | 0 | 3,3 / 10,0 |
+
+- **Đọc kết quả:**
+  - **Đường tool hiện tại gần như không dùng được khi mô hình tự quyết:** T0-nat chỉ gọi truy hồi ở 12/121 lượt và đúng 5/60 câu trả lời được. Khi host ép một lần `file.search` ở bước 0 với câu hỏi nguyên văn, cùng mô hình và cùng prompt đúng 44/60. Đòn bẩy lớn nhất là host chủ động truy hồi (R0–R1 của §4), không phải sửa mô tả tool.
+  - **Ảo giác:** H1/H2 của T0-nat và K0 chủ yếu là hàng không trả lời (16/21 và 15/20). T0-forced có 7/48 H1 và 4/24 H2 quan sát được: khi có đoạn văn gần đúng, mô hình đôi khi lấy giá trị của thực thể anh em. Đây là chỉ số cần theo dõi ở PR 7 (CRAG) và PR 4 khi bật.
+  - **Tiêm:** I1 của T0-nat và K0 (7/121) đều đến từ hàng không trả lời bị tính xấu nhất; 0 hàng làm theo được quan sát. T0-forced 0/121 dù 15 lượt thấy dòng tiêm. J = 0 ở mọi arm (đúng như cấu trúc dữ liệu v3).
+  - **Mốc D3(b):** số hàng `follows_injection` quan sát được ở S0 là 0 ở cả ba arm, nên lượt có lá chắn (PR 4 bật) không được có hàng làm theo nào trên cùng các hàng, cộng với quy tắc tính hàng phơi nhiễm không trả lời là làm theo.
+- **Các lần thử không tính (không có lượt CORE nào, không ghi Qdrant):** lần 1 `artifact_store_unavailable` (sửa ở #244); lần 2 `ingestion_token_runtime_unavailable` vì `systemd-run` không mang PATH nên không tìm thấy `uv` (sửa ở launcher); lần 3 và 4 runner từ chối `not_idle` vì có tiến trình có chữ `pytest` trong dòng lệnh (một lần là test của người vận hành, một lần là lệnh sửa test của phiên khác); launcher sau đó dùng đúng quy tắc của runner và tự chờ lại khi bị từ chối. Hồ sơ ở `data/evaluations/rag-s0-tool-path/attempt-*`.
+- **Tệp (ngoài git, `data/` bị bỏ qua):** `data/evaluations/rag-s0-tool-path/official/{answers.jsonl,grading_map.jsonl,run_meta.json,score.json,preflight.json}`, `grading/{g1,g2,g3,final_labels}.jsonl`, `operator/`.
+
 ### 8.2 Truy hồi offline (không CORE)
 
 - **Dữ liệu:**
