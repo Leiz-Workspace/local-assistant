@@ -129,7 +129,7 @@ from src.application.services.review_output_contract import (
     QUOTE_FIRST_NAME,
 )
 from src.application.ports.media_generation import GenerationRequest
-from src.application.services import passive_retrieval
+from src.application.services import passive_retrieval, tool_retrieval_guard
 from src.application.services.workspace_intent import workspace_intent
 from apps.api.services.workspace_tools import WorkspaceToolRun
 from src.application.services.workspace_tool_contracts import (
@@ -1284,14 +1284,29 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
     )
     try:
         async with asyncio.timeout(passive_retrieval.SEARCH_SECONDS):
-            async with retrieval.operation(
-                owner,
-                passive_retrieval.query_text(latest),
-                top_k=passive_retrieval.TOP_K,
-                file_ids=list(scope),
-                **extra,
-            ) as (payload, _):
-                selection = passive_retrieval.floor_hits(payload.get("hits"))
+            if tool_retrieval_guard.tool_guard_enabled():
+                # ADR-221 PR 4: the admission is waited for within this same timeout, and
+                # only a scope over 16 ids changes (batches merged by score); the hits of
+                # a smaller scope reach floor_hits exactly as with the switch off.
+                hits = await tool_retrieval_guard.passive_hits(
+                    retrieval,
+                    owner,
+                    passive_retrieval.query_text(latest),
+                    top_k=passive_retrieval.TOP_K,
+                    file_ids=list(scope),
+                    wait=passive_retrieval.SEARCH_SECONDS,
+                    extra=extra,
+                )
+                selection = passive_retrieval.floor_hits(hits)
+            else:
+                async with retrieval.operation(
+                    owner,
+                    passive_retrieval.query_text(latest),
+                    top_k=passive_retrieval.TOP_K,
+                    file_ids=list(scope),
+                    **extra,
+                ) as (payload, _):
+                    selection = passive_retrieval.floor_hits(payload.get("hits"))
     except TimeoutError:
         LOGGER.info("rag_passive_skipped owner_id=%s code=timeout", owner)
         return options
