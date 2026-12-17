@@ -59,9 +59,9 @@ def test_committed_profile_is_pinned_and_bounded():
     names = [artifact["local"] for artifact in profile["artifacts"]]
     assert "model.safetensors" in names
     assert not any(name.endswith((".bin", ".pt", ".pth", ".pkl")) for name in names)
-    sha, tokens, threads, kind = module.profile_identity()
+    sha, tokens, threads, kind, candidates = module.profile_identity()
     assert len(sha) == 64 and tokens == 1536 and threads == profile["threads"]
-    assert kind == "qwen3_yes_no" and threads <= 4
+    assert kind == "qwen3_yes_no" and threads <= 4 and candidates == 12
 
 
 def test_committed_profile_matches_the_d27_pins():
@@ -121,6 +121,9 @@ def test_idle_setting(value, seconds):
         {"kind": "Bad Kind"},
         {"threads": 0},
         {"threads": True},
+        {"max_candidates": 0},
+        {"max_candidates": 13},
+        {"max_candidates": "6"},
     ],
 )
 def test_profile_identity_refuses_out_of_range_fields(tmp_path, change):
@@ -177,6 +180,117 @@ async def test_boundary_twelve_documents_is_accepted(tmp_path):
     worker = make_worker(tmp_path)
     scores = await worker.score("a", ["a"] * 12)
     assert len(scores) == 12
+    await worker.close()
+
+
+@pytest.mark.asyncio
+async def test_profile_candidate_cap_is_enforced_by_the_host(tmp_path):
+    profile = json.loads(module.PROFILE.read_text())
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps({**profile, "max_candidates": 6}))
+    sha = module.profile_identity(path)[0]
+    worker = RerankWorker(
+        argv=[sys.executable, str(FAKE), "ok", sha, str(tmp_path)],
+        profile=path,
+        memory=lambda: 64 * 1024**3,
+        idle_seconds=0,
+    )
+    assert worker.max_candidates == 6
+    with pytest.raises(StoragePolicyError) as error:
+        await worker.score("a", ["a"] * 7)
+    assert error.value.code == "rerank_input_invalid"
+    assert worker_pids(tmp_path) == []
+    assert len(await worker.score("a", ["a"] * 6)) == 6
+    await worker.close()
+
+
+async def wait_for(predicate, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+@pytest.mark.asyncio
+async def test_retiring_worker_is_replaced_between_requests(tmp_path):
+    worker = make_worker(tmp_path, "retire_once")
+    scores = await worker.score("alpha beta", DOCS)
+    # The retiring reply's scores are used; the old worker is reaped at once.
+    assert scores == [pytest.approx(2 / 3), 0.0, pytest.approx(2 / 3)]
+    [first] = worker_pids(tmp_path)
+    assert worker.retirements == 1 and gone(first)
+    # The replacement starts in the background, without any request waiting for it.
+    assert await wait_for(lambda: worker.starts == 2 and worker.pid is not None)
+    assert not worker.busy
+    second = worker.pid
+    assert second != first and len(worker_pids(tmp_path)) == 2
+    assert len(await worker.score("alpha", DOCS)) == 3
+    assert worker.pid == second and worker.starts == 2
+    await worker.close()
+    assert gone(second)
+
+
+@pytest.mark.asyncio
+async def test_retirement_during_close_starts_no_replacement(tmp_path):
+    worker = make_worker(tmp_path, "retire_once")
+    worker.closed = True
+    await worker._retire(None)
+    assert worker._starting is None and worker.starts == 0
+    await worker.close()
+
+
+@pytest.mark.asyncio
+async def test_request_during_background_restart_waits_for_it(tmp_path):
+    worker = make_worker(tmp_path, "retire_once")
+    await worker.score("alpha", DOCS)
+    # The caller does not wait for the restart, but a request right after it does (the
+    # retrieval hook skips it instead through ``busy``).
+    assert worker.busy is True
+    assert len(await worker.score("alpha", DOCS)) == 3
+    assert worker.starts == 2 and not worker.busy
+    await worker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["bad_retire", "retire_false"])
+async def test_malformed_retire_flag_is_an_invalid_reply(tmp_path, mode):
+    worker = make_worker(tmp_path, mode)
+    with pytest.raises(StoragePolicyError) as error:
+        await worker.score("alpha", DOCS)
+    assert error.value.code == "rerank_reply_invalid"
+    assert worker.pid is None and worker.retirements == 0
+    await worker.close()
+
+
+def test_parse_reply_retire_flag():
+    good = json.dumps(dict(id=3, scores=[0.5], tokens=[4])).encode() + b"\n"
+    assert module.parse_reply(good, 3, 1, 10) == ([0.5], [4], False)
+    retiring = (
+        json.dumps(dict(id=3, scores=[0.5], tokens=[4], retire=True)).encode() + b"\n"
+    )
+    assert module.parse_reply(retiring, 3, 1, 10) == ([0.5], [4], True)
+    for value in (False, 1, "true", None):
+        bad = (
+            json.dumps(dict(id=3, scores=[0.5], tokens=[4], retire=value)).encode()
+            + b"\n"
+        )
+        with pytest.raises(ValueError):
+            module.parse_reply(bad, 3, 1, 10)
+    refusal = json.dumps(dict(id=3, error="rerank_token_limit", retire=True)).encode()
+    with pytest.raises(ValueError):
+        module.parse_reply(refusal + b"\n", 3, 1, 10)
+
+
+@pytest.mark.asyncio
+async def test_busy_while_a_batch_runs(tmp_path):
+    worker = make_worker(tmp_path, "slow")
+    assert worker.busy is False
+    task = asyncio.create_task(worker.score("alpha", DOCS))
+    assert await wait_for(lambda: worker.busy)
+    await task
+    assert worker.busy is False
     await worker.close()
 
 

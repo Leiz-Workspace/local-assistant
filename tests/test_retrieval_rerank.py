@@ -242,6 +242,67 @@ async def test_service_breaker_skips_the_worker_after_repeated_timeouts(
     assert len(scorer.calls) == rr.BREAKER_FAULTS
 
 
+@pytest.mark.asyncio
+async def test_busy_scorer_keeps_dense_order_at_once_and_is_not_a_fault():
+    breaker = rr.RerankBreaker(faults=1, seconds=60.0, clock=Clock())
+    scorer = Scorer([0.1, 0.9])
+    scorer.busy = True
+    hits = hits_of(0.9, 0.8)
+    for _ in range(3):
+        ranked, outcome = await rr.rerank_hits(scorer, "q", hits, breaker=breaker)
+        assert outcome == "rerank_busy" and ranked == hits
+    assert scorer.calls == [] and breaker.count == 0 and not breaker.open()
+    scorer.busy = False
+    assert (await rr.rerank_hits(scorer, "q", hits, breaker=breaker))[1] == "reranked"
+
+
+def test_breaker_neutral_codes_neither_count_nor_reset():
+    breaker = rr.RerankBreaker(faults=3, seconds=60.0, clock=Clock())
+    breaker.record("rerank_timeout")
+    for code in ("skipped", "rerank_busy", "rerank_breaker_open"):
+        breaker.record(code)
+    assert breaker.count == 1
+    breaker.record("reranked")
+    assert breaker.count == 0
+
+
+@pytest.mark.parametrize(
+    ("cap", "limit"),
+    [(None, 12), (6, 6), (1, 1), (12, 12), (16, 12), (0, 12), (True, 12), ("6", 12)],
+)
+def test_candidate_limit_follows_a_valid_scorer_cap(cap, limit):
+    scorer = SimpleNamespace() if cap is None else SimpleNamespace(max_candidates=cap)
+    assert rr.candidate_limit(scorer) == limit
+
+
+@pytest.mark.asyncio
+async def test_scorer_cap_limits_the_batch_and_keeps_the_tail():
+    scorer = Scorer(lambda texts: [0.1 * (i + 1) for i in range(len(texts))])
+    scorer.max_candidates = 3
+    hits = hits_of(*[0.9 - i / 100 for i in range(8)])
+    ranked, outcome = await rr.rerank_hits(scorer, "q", hits)
+    assert outcome == "reranked" and len(scorer.calls[0][1]) == 3
+    assert [h["chunk_id"] for h in ranked] == ["c2", "c1", "c0"] + [
+        f"c{i}" for i in range(3, 8)
+    ]
+    assert all("rerank_score" not in h for h in ranked[3:])
+
+
+@pytest.mark.asyncio
+async def test_retrieval_views_share_one_breaker(tmp_path, monkeypatch):
+    monkeypatch.setenv(rr.RERANK_ENV, "1")
+    index, candidates = await indexed(tmp_path, TEXTS)
+    scorer = Scorer(error=StoragePolicyError("rerank_timeout", 503))
+    monkeypatch.setattr(index, "reranker", lambda: scorer)
+    passive, tool = retrieval_over(index, candidates), retrieval_over(index, candidates)
+    assert passive.rerank_breaker is tool.rerank_breaker
+    for number in range(rr.BREAKER_FAULTS + 2):
+        view = passive if number % 2 else tool
+        async with view.operation(OWNER, "q") as (payload, _):
+            assert payload["reranked"] is False
+    assert len(scorer.calls) == rr.BREAKER_FAULTS
+
+
 def test_margin_report_only_helper():
     assert rr.margin([0.2, 0.9, 0.5]) == pytest.approx(0.4)
     assert rr.margin([0.9]) is None and rr.margin(None) is None

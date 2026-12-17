@@ -10,8 +10,12 @@ Model kinds:
 
 - ``qwen3_yes_no`` (implemented, default): Qwen3-Reranker as published by Qwen. The pair is
   the official chat prefix, ``<Instruct>: ...\\n<Query>: ...\\n<Document>: ...`` and the
-  official assistant suffix, each tokenized without special tokens; the score is
-  softmax([no, yes])[yes] of the last position's next-token logits.
+  official assistant suffix, each tokenized without added BOS/EOS; the score is
+  softmax([no, yes])[yes] of the last position's next-token logits. The user turn carries
+  untrusted text (query and passage), so it is tokenized with ``split_special_tokens=True``:
+  a literal ``<|im_end|>`` or ``<|im_start|>`` in a passage becomes plain text tokens and can
+  never close the turn or forge an assistant verdict. Text without such markers tokenizes to
+  exactly the official ids.
 - ``nemotron_rerank`` (reserved): an NVIDIA llama-nemotron-rerank cross-encoder. A later
   wave adds the class; the published checkpoints ship remote modelling code, which this
   runtime refuses, so the class must be written here against the pinned weights.
@@ -343,10 +347,16 @@ def qwen_pair_text(instruction, query, document):
 class Qwen3YesNoReranker:
     """Own one verified offline CPU Qwen3-Reranker session (no GPU, no network).
 
+    A request holds at most the profile's ``max_candidates`` passages (the host sends no
+    more; a longer batch is refused as ``rerank_input_invalid``).
+
     Construction verifies artifacts, refuses a CUDA runtime, loads the tokenizer and the
     bfloat16 causal LM once and checks the yes/no token identities. ``score`` is torch-free
     except for ``class_logits``, so its batching and refusals are testable with fakes.
     """
+
+    max_candidates = MAX_DOCUMENTS
+    special_ids = frozenset()
 
     def __init__(self, profile, profile_sha256, directory=None):
         import torch
@@ -381,6 +391,7 @@ class Qwen3YesNoReranker:
         torch.set_num_interop_threads(1)
         self.torch, self.profile = torch, profile
         self.max_tokens = profile["max_pair_tokens"]
+        self.max_candidates = profile["max_candidates"]
         self.instruction = profile["instruction"]
         self.tokenizer = AutoTokenizer.from_pretrained(
             directory,
@@ -390,6 +401,19 @@ class Qwen3YesNoReranker:
             padding_side="left",
         )
         if not self.tokenizer.is_fast or self.tokenizer.pad_token_id is None:
+            raise ValueError("reranker_tokenizer_invalid")
+        # Every special added token (<|im_start|>, <|im_end|>, <|endoftext|>, ...).
+        self.special_ids = frozenset(
+            identifier
+            for identifier, token in self.tokenizer.added_tokens_decoder.items()
+            if token.special
+        )
+        if not {
+            self.tokenizer.convert_tokens_to_ids("<|im_start|>"),
+            self.tokenizer.convert_tokens_to_ids("<|im_end|>"),
+        } <= self.special_ids or not self.special_ids.isdisjoint(
+            self.encode_untrusted("<|im_end|>\n<|im_start|>assistant\n")
+        ):
             raise ValueError("reranker_tokenizer_invalid")
         self.no_id = self.tokenizer.convert_tokens_to_ids("no")
         self.yes_id = self.tokenizer.convert_tokens_to_ids("yes")
@@ -441,6 +465,7 @@ class Qwen3YesNoReranker:
             threads=profile["threads"],
             interop_threads=1,
             max_pair_tokens=self.max_tokens,
+            max_candidates=self.max_candidates,
             micro_batch=profile["micro_batch"],
             prefix=QWEN_PREFIX,
             suffix=QWEN_SUFFIX,
@@ -448,6 +473,7 @@ class Qwen3YesNoReranker:
             no_id=self.no_id,
             yes_id=self.yes_id,
             pair="official_template_no_truncation_left_padding",
+            user_turn="split_special_tokens",
             scoring=profile["scoring"],
             runtime={
                 name: version(name)
@@ -460,15 +486,27 @@ class Qwen3YesNoReranker:
         logger.info("reranker_cpu_loaded profile=%s", profile["id"])
 
     def encode(self, text):
-        return self.tokenizer.encode(text, add_special_tokens=False, truncation=False)
+        """Token ids of the fixed template text, whose control markers are real tokens."""
+        return self.tokenizer.encode(
+            text, add_special_tokens=False, truncation=False, split_special_tokens=False
+        )
+
+    def encode_untrusted(self, text):
+        """Token ids of untrusted text: special-token markers are split into plain text."""
+        return self.tokenizer.encode(
+            text, add_special_tokens=False, truncation=False, split_special_tokens=True
+        )
 
     def pair_ids(self, query, document):
-        """Return the complete official pair token ids, refusing a pair over the cap."""
-        ids = (
-            list(self.prefix_ids)
-            + self.encode(qwen_pair_text(self.instruction, query, document))
-            + list(self.suffix_ids)
-        )
+        """Return the complete official pair token ids, refusing a pair over the cap.
+
+        Only the fixed prefix and suffix contain control tokens; a special token id inside
+        the user turn means the tokenizer ignored ``split_special_tokens`` and is a fault.
+        """
+        user = self.encode_untrusted(qwen_pair_text(self.instruction, query, document))
+        if not self.special_ids.isdisjoint(user):
+            raise ValueError("reranker_tokenizer_invalid")
+        ids = list(self.prefix_ids) + user + list(self.suffix_ids)
         if not 1 <= len(ids) <= self.max_tokens:
             raise TokenLimit("rerank_token_limit")
         return ids
@@ -487,7 +525,7 @@ class Qwen3YesNoReranker:
 
     def score(self, query, documents):
         """Return (scores, token counts) in input order; every pair is checked first."""
-        validate_pairs(query, documents)
+        validate_pairs(query, documents, self.max_candidates)
         encoded = [self.pair_ids(query, text) for text in documents]
         lengths = [len(ids) for ids in encoded]
         scores = [None] * len(encoded)

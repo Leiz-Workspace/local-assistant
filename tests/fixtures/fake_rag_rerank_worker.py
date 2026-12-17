@@ -115,6 +115,13 @@ def main():
             reply = dict(id=identifier, error="something_else")
         elif mode == "extra_key":
             reply["query"] = query
+        elif mode == "bad_retire":
+            reply["retire"] = "yes"
+        elif mode == "retire_false":
+            reply["retire"] = False
+        retire = mode == "retire_once" and first_time(state, "retired")
+        if retire:
+            reply["retire"] = True
         if mode == "non_json":
             out.write(b"not json\n")
         elif mode == "no_newline":
@@ -124,6 +131,9 @@ def main():
         else:
             out.write(json.dumps(reply, allow_nan=True).encode() + b"\n")
         out.flush()
+        if retire:
+            # Like the real worker: exit cleanly after the retiring reply.
+            return 0
     return 0
 
 

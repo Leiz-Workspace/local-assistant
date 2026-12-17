@@ -690,7 +690,12 @@ class HarnessRetrievalService:
         # ADR-224: None unless ASSISTANT_RAG_RERANK=1 when the service is built.
         reranker = getattr(index, "reranker", None)
         self.reranker = reranker() if rerank_enabled() and callable(reranker) else None
-        self.rerank_breaker = RerankBreaker()
+        # One breaker per worker: the passive and the tool retrieval views share it.
+        shared = getattr(index, "rerank_breaker", None)
+        shared = shared() if callable(shared) else None
+        self.rerank_breaker = (
+            shared if isinstance(shared, RerankBreaker) else RerankBreaker()
+        )
         self.closing = False
         self._admission = asyncio.Lock()
 
@@ -828,7 +833,11 @@ class HarnessRetrievalService:
                 yield {"hits": hits, "content_trust": "untrusted"}, ()
             else:
                 # After every hit passed the owner, digest and generation fences above; a
-                # failed rerank keeps this order (retrieval_rerank.rerank_hits).
+                # failed rerank keeps this order (retrieval_rerank.rerank_hits). This runs
+                # inside the admission, as the encode and search do: a concurrent search on
+                # this view is refused (retrieval_busy, 429; the passive path then skips its
+                # block) for up to RERANK_SECONDS longer. A view whose rerank would queue
+                # behind the other view's batch keeps the dense order (rerank_busy) instead.
                 hits, outcome = await rerank_hits(
                     reranker,
                     query,
@@ -1091,6 +1100,12 @@ class HarnessIndexService:
                 self.selection["collection"]["model_fingerprint"]
             )
         return self._query_encoder
+
+    def rerank_breaker(self):
+        """Return the one RerankBreaker that every retrieval view of this index shares."""
+        if getattr(self, "_rerank_breaker", None) is None:
+            self._rerank_breaker = RerankBreaker()
+        return self._rerank_breaker
 
     def reranker(self):
         """Return the shared rerank worker owner when ASSISTANT_RAG_RERANK=1, else None.

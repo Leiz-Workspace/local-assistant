@@ -31,8 +31,16 @@ MAX_REQUEST_BYTES = 256 * 1024
 # 1536-token pairs, so it gets 5 GiB.  The host admits a start only with this cap plus 512 MiB
 # free (src/infrastructure/rag_rerank.py WORKER_MEMORY_BYTES); keep the two equal.
 MEMORY_BYTES = 5 * 1024**3
-# Cumulative CPU over the worker's resident life; the host restarts it if exceeded.
+# RLIMIT_CPU counts the CPU time of every thread over the whole process life. A 12-pair batch
+# costs about 35 CPU seconds (ADR-224 §5.4: 16.5 s with 2 threads, 8.9 s with 4) and loading
+# about 20-40, so a lifetime cap alone would kill the worker in the middle of a request after
+# roughly 100 batches. The worker therefore retires itself between requests: once its CPU
+# time reaches RETIRE_CPU_SECONDS it marks the reply it is sending ("retire": true) and exits
+# cleanly, and the host starts a replacement outside any request. CPU_SECONDS stays as the
+# hard backstop; the gap of 600 CPU seconds is over 15 typical batches (and more than a
+# 10 s request can use at the profile's maximum of 16 threads).
 CPU_SECONDS = 3600
+RETIRE_CPU_SECONDS = 3000
 REFUSALS = ("rerank_input_invalid", "rerank_token_limit")
 
 
@@ -51,12 +59,20 @@ def parse_request(line):
     return request["id"], request["query"], request["documents"]
 
 
+def cpu_seconds():
+    """User plus system CPU time of this process, all threads, so far."""
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return usage.ru_utime + usage.ru_stime
+
+
 def handle(model, identifier, query, documents):
     """Score one request; a bad input or an over-long pair is a refusal, not a fault."""
-    from scripts.rag_reranker_runtime import TokenLimit, validate_pairs
+    from scripts.rag_reranker_runtime import MAX_DOCUMENTS, TokenLimit, validate_pairs
 
     try:
-        validate_pairs(query, documents)
+        validate_pairs(
+            query, documents, getattr(model, "max_candidates", MAX_DOCUMENTS)
+        )
         scores, counts = model.score(query, documents)
     except TokenLimit:
         return dict(id=identifier, error="rerank_token_limit")
@@ -80,8 +96,12 @@ def send(out, message):
     out.write(json.dumps(message, allow_nan=False).encode() + b"\n")
 
 
-def serve(out, source, model):
-    """Answer requests until the host closes stdin; end on bad framing or an internal fault."""
+def serve(out, source, model, clock=cpu_seconds, retire_at=RETIRE_CPU_SECONDS):
+    """Answer requests until the host closes stdin; end on bad framing or an internal fault.
+
+    After a scored reply that brings the CPU time to ``retire_at``, the reply carries
+    ``"retire": true`` and the worker exits 0 without reading another request.
+    """
     while True:
         line = source.readline(MAX_REQUEST_BYTES + 1)
         if not line:
@@ -92,12 +112,20 @@ def serve(out, source, model):
             logger.warning("rag_rerank_request_rejected")
             send(out, dict(error="rerank_request_invalid"))
             return 1
+        retire = False
         try:
-            send(out, handle(model, identifier, query, documents))
+            reply = handle(model, identifier, query, documents)
+            retire = "scores" in reply and clock() >= retire_at
+            if retire:
+                reply["retire"] = True
+            send(out, reply)
         except Exception:
             logger.warning("rag_rerank_scoring_failed")
             send(out, dict(id=identifier, error="rerank_failed"))
             return 1
+        if retire:
+            logger.info("rag_rerank_worker_retired cpu_seconds=%.0f", clock())
+            return 0
 
 
 def main():

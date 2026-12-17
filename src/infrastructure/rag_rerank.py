@@ -13,6 +13,12 @@ asyncio lock, the process group killed and reaped on timeout, cancellation, an i
 idle expiry and shutdown, a failed start not retried for RETRY_SECONDS, and a start admitted
 only with the worker's address-space cap plus a margin of available memory. The worker is
 forced onto the CPU (CUDA_VISIBLE_DEVICES empty) and watches this process through a pidfd.
+
+A worker whose lifetime CPU time nears its RLIMIT_CPU retires itself between requests: its
+last reply carries ``"retire": true`` and it exits. The host returns that reply's scores,
+reaps the worker and starts a replacement in the background, outside any request. While a
+batch or a (re)start is in progress ``busy`` is true, so the retrieval hook can keep the
+dense order at once instead of queueing behind it (retrieval_rerank ``rerank_busy``).
 """
 
 import asyncio
@@ -75,13 +81,13 @@ def idle_seconds_setting(environ=None):
 
 
 def profile_identity(path=PROFILE):
-    """Return (SHA-256 of the profile bytes, its token cap, its thread count, its kind)."""
+    """Return (SHA-256 of the profile bytes, token cap, thread count, kind, candidate cap)."""
     raw = Path(path).read_bytes()
     profile = json.loads(raw)
     if not isinstance(profile, dict):
         raise ValueError("reranker_profile_invalid")
     tokens, threads = profile.get("max_pair_tokens"), profile.get("threads")
-    kind = profile.get("kind")
+    kind, candidates = profile.get("kind"), profile.get("max_candidates")
     if (
         not isinstance(kind, str)
         or not KIND.fullmatch(kind)
@@ -89,9 +95,11 @@ def profile_identity(path=PROFILE):
         or not 8 <= tokens <= 8192
         or type(threads) is not int
         or not 1 <= threads <= 16
+        or type(candidates) is not int
+        or not 1 <= candidates <= MAX_DOCUMENTS
     ):
         raise ValueError("reranker_profile_invalid")
-    return hashlib.sha256(raw).hexdigest(), tokens, threads, kind
+    return hashlib.sha256(raw).hexdigest(), tokens, threads, kind, candidates
 
 
 def worker_environment(threads, *, profile=None, model_dir=None):
@@ -133,7 +141,11 @@ class _Refused(Exception):
 
 
 def parse_reply(line, identifier, count, max_tokens):
-    """Return (scores, token counts) for one reply; raise _Refused or ValueError otherwise."""
+    """Return (scores, token counts, retire) for one reply; raise _Refused or ValueError.
+
+    ``retire`` is True only when a scored reply carries ``"retire": true`` (the worker exits
+    after it); any other value of that key is invalid.
+    """
     if len(line) > MAX_REPLY_BYTES or not line.endswith(b"\n"):
         raise ValueError("rerank_reply_size")
     reply = json.loads(line)
@@ -144,8 +156,11 @@ def parse_reply(line, identifier, count, max_tokens):
             if reply["error"] in REFUSALS:
                 raise _Refused(reply["error"])
         raise ValueError("rerank_reply_error")
+    retire = reply.get("retire", False)
     if (
-        set(reply) != {"id", "scores", "tokens"}
+        set(reply) - {"retire"} != {"id", "scores", "tokens"}
+        or retire is not True
+        and "retire" in reply
         or type(reply["id"]) is not int
         or reply["id"] != identifier
         or not isinstance(reply["scores"], list)
@@ -165,7 +180,11 @@ def parse_reply(line, identifier, count, max_tokens):
         )
     ):
         raise ValueError("rerank_reply_identity")
-    return [float(value) for value in reply["scores"]], list(reply["tokens"])
+    return (
+        [float(value) for value in reply["scores"]],
+        list(reply["tokens"]),
+        retire is True,
+    )
 
 
 class RerankWorker:
@@ -186,9 +205,13 @@ class RerankWorker:
     ):
         """Pin the profile bytes now; nothing is started until the first use."""
         self.profile = None if profile is None else Path(profile)
-        self.profile_sha256, self.max_tokens, self.threads, self.kind = (
-            profile_identity(PROFILE if profile is None else profile)
-        )
+        (
+            self.profile_sha256,
+            self.max_tokens,
+            self.threads,
+            self.kind,
+            self.max_candidates,
+        ) = profile_identity(PROFILE if profile is None else profile)
         self.model_dir = model_dir
         self.argv = argv
         self.request_seconds = request_seconds
@@ -204,6 +227,7 @@ class RerankWorker:
         self.ready = False
         self.closed = False
         self.starts = 0
+        self.retirements = 0
         self.fingerprint = None
         self._starting = None
         self._idle = None
@@ -211,6 +235,12 @@ class RerankWorker:
         self._sequence = 0
         self._last_used = 0.0
         self._signalled = weakref.WeakSet()
+
+    @property
+    def busy(self):
+        """Whether a batch or a worker (re)start is in progress (a new batch would queue)."""
+        starting = self._starting
+        return self.lock.locked() or (starting is not None and not starting.done())
 
     @property
     def pid(self):
@@ -227,7 +257,7 @@ class RerankWorker:
         if (
             not isinstance(query, str)
             or not isinstance(documents, (list, tuple))
-            or not 1 <= len(documents) <= MAX_DOCUMENTS
+            or not 1 <= len(documents) <= self.max_candidates
         ):
             raise StoragePolicyError("rerank_input_invalid", 422)
         if self.closed:
@@ -426,7 +456,7 @@ class RerankWorker:
             await self._kill(child, "exited")
             raise StoragePolicyError("rerank_failed", 503)
         try:
-            scores, tokens = parse_reply(
+            scores, tokens, retire = parse_reply(
                 reply, identifier, len(documents), self.max_tokens
             )
         except _Refused as refusal:
@@ -437,7 +467,23 @@ class RerankWorker:
             await self._kill(child, "invalid_reply")
             raise StoragePolicyError("rerank_reply_invalid", 503) from None
         self._last_used = loop.time()
+        if retire:
+            await self._retire(child)
         return scores, tokens
+
+    async def _retire(self, child):
+        """Reap a worker that retired after its reply and start its replacement in the background.
+
+        The replacement start is a task outside the request lock, so the caller gets its scores
+        now; the next batch waits for the start (or, through ``busy``, skips the rerank).
+        """
+        self.retirements += 1
+        logger.info("rag_rerank_worker_retired retirements=%d", self.retirements)
+        await self._kill(child, "retired")
+        if self.closed or (self._starting is not None and not self._starting.done()):
+            return
+        starting = self._starting = asyncio.create_task(self._start())
+        starting.add_done_callback(_retrieve)
 
     async def _idle_watch(self, child):
         """Stop the worker once no request has used it for the idle period."""

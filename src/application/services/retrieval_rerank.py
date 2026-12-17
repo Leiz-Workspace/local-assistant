@@ -8,6 +8,11 @@ cap, a malformed reply) keeps the original order and is logged with a finite cod
 rerank never removes a hit and never fails the search. No query or passage text is logged.
 
 The cosine ``score`` of a hit is never changed; a reranked hit gains ``rerank_score``.
+
+A scorer may cap its batch (``max_candidates``, from its pinned profile) below
+MAX_CANDIDATES, and may report ``busy`` (a batch or a worker start in progress): then the hook
+keeps the dense order at once (``rerank_busy``) instead of queueing behind the other batch
+and timing out, and the breaker does not count it as a fault.
 """
 
 from __future__ import annotations
@@ -32,6 +37,8 @@ MIN_CANDIDATES = 2
 BREAKER_FAULTS = 3
 BREAKER_SECONDS = 300.0
 REFUSAL_CODES = frozenset({"rerank_token_limit", "rerank_input_invalid"})
+# Outcomes that say nothing about the worker's health: neither a fault nor a success.
+NEUTRAL_CODES = frozenset({"skipped", "rerank_busy", "rerank_breaker_open"})
 LOGGER = logging.getLogger(__name__)
 
 
@@ -57,7 +64,7 @@ class RerankBreaker:
         """Feed one rerank outcome code."""
         if outcome == "reranked":
             self.count = 0
-        elif outcome != "skipped" and outcome not in REFUSAL_CODES:
+        elif outcome not in NEUTRAL_CODES and outcome not in REFUSAL_CODES:
             self.count += 1
             if self.count >= self.faults and self.until is None:
                 self.until = self.clock() + self.seconds
@@ -87,6 +94,14 @@ def valid_scores(scores, count) -> bool:
             for value in scores
         )
     )
+
+
+def candidate_limit(scorer, limit=MAX_CANDIDATES) -> int:
+    """``limit``, lowered to the scorer's own ``max_candidates`` when it declares a valid one."""
+    cap = getattr(scorer, "max_candidates", None)
+    if type(cap) is int and 1 <= cap < limit:
+        return cap
+    return limit
 
 
 def rank_order(scores):
@@ -126,13 +141,16 @@ async def rerank_hits(
 
     ``scorer.score(query, texts)`` returns one probability per text. ``outcome`` is a short
     code: "reranked", "skipped" (fewer than MIN_CANDIDATES hits), "rerank_breaker_open"
-    (``breaker`` open: the scorer is not called) or the failure code. A cancelled caller
-    is cancelled; nothing else escapes.
+    (``breaker`` open: the scorer is not called), "rerank_busy" (the scorer reports
+    ``busy``: not called) or the failure code. At most ``candidate_limit(scorer, limit)``
+    hits are scored. A cancelled caller is cancelled; nothing else escapes.
     """
     if breaker is not None and breaker.open():
         LOGGER.info("rag_rerank_skipped code=rerank_breaker_open")
         return list(hits or ()), "rerank_breaker_open"
-    result = await _rerank_hits(scorer, query, hits, limit, seconds)
+    result = await _rerank_hits(
+        scorer, query, hits, candidate_limit(scorer, limit), seconds
+    )
     if breaker is not None:
         breaker.record(result[1])
     return result
@@ -146,6 +164,9 @@ async def _rerank_hits(scorer, query, hits, limit, seconds):
         for hit in head
     ):
         return hits, "skipped"
+    if getattr(scorer, "busy", False) is True:
+        LOGGER.info("rag_rerank_skipped code=rerank_busy candidates=%d", len(head))
+        return hits, "rerank_busy"
     started = time.monotonic()
     try:
         async with asyncio.timeout(seconds):
