@@ -17,6 +17,7 @@ from src.infrastructure.google_connectors.policy import (
     GoogleApiError,
     accepted_media,
     build_target,
+    check_write_body,
     error_reasons,
     invalid,
     parse_json_object,
@@ -191,9 +192,15 @@ class GoogleApiClient:
         *,
         max_bytes,
         media=None,
+        operation=None,
     ):
-        """Send one request, retrying once after a 401 with a refreshed token, within 15 seconds overall."""
-        target = build_target(method, host, path_template, path_slots, query)
+        """Send one request, retrying once after a 401 with a refreshed token, within 15 seconds overall.
+
+        ``operation`` names the W/X tool whose write rule admits this call (policy.WRITE_RULES):
+        the target and the body shape must match that rule, or nothing is sent.
+        """
+        target = build_target(method, host, path_template, path_slots, query, operation)
+        check_write_body(target.rule, json_body, content)
         body, kind = request_body(json_body, content, content_type)
         accepted = accepted_media(media)
         if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_RESPONSE_BYTES:

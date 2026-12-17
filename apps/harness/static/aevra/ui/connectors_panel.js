@@ -166,16 +166,21 @@ export async function renderGoogleConnector(host, current = () => true, { confir
 }
 
 /**
- * The read-only list of the tools the chat can use (ADR-213 §18), grouped Đọc / Tạo with their counts;
- * no toggles yet. Every Tạo call waits for an approval card in the chat. Null when the host sent none.
+ * The read-only list of the tools the chat can use (ADR-213 §18, §19), grouped Đọc / Tạo / Ghi / Gửi-Xóa
+ * with their counts; no toggles yet. Every Tạo, Ghi and Gửi-Xóa call waits for an approval card in the
+ * chat. Null when the host sent none.
  */
 export function toolList(tools) {
-  if (!tools.read.length && !tools.create.length) return null;
+  const write = tools.write || [];
+  const destructive = tools.destructive || [];
+  if (!tools.read.length && !tools.create.length && !write.length && !destructive.length) return null;
   const group = (kind, title, items, note) => items.length ? h("section", { class: "connector-tools", dataset: { tools: kind } },
     h("h3", { text: `${title} (${items.length})` }),
     note ? h("p", { class: "muted", text: note }) : null,
     h("ul", { class: "facts" }, items.map((item) => h("li", { text: item.label })))) : null;
   return h("div", { class: "connector-tool-groups" },
     group("read", "Đọc", tools.read, ""),
-    group("create", "Tạo", tools.create, "Mỗi lần tạo đều cần bạn bấm Duyệt trên thẻ trong cuộc trò chuyện."));
+    group("create", "Tạo", tools.create, "Mỗi lần tạo đều cần bạn bấm Duyệt trên thẻ trong cuộc trò chuyện."),
+    group("write", "Ghi", write, "Sửa dữ liệu đang có: thẻ duyệt hiện phần khác biệt, và Aevra đọc lại trước khi ghi."),
+    group("destructive", "Gửi-Xóa", destructive, "Không hoàn tác được (gửi thư, xóa sự kiện) hoặc chuyển vào thùng rác: mỗi lần đều cần bạn bấm Duyệt."));
 }

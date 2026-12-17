@@ -41,9 +41,10 @@ QUERY_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,63}")
 REFUSED_QUERY_KEYS = frozenset(
     {"access_token", "oauth_token", "key", "callback", "$.xgafv"}
 )
-# Methods each service may use. DELETE is never allowed, and PATCH or PUT only where a planned
-# tool needs it: a Drive PATCH with {"trashed": true} trashes a file and a Calendar PATCH with
-# status "cancelled" deletes an event, so neither service accepts an update method.
+# Methods each service may use without a write rule. DELETE is never allowed here, and PATCH or
+# PUT only where a tool needs it: a Drive PATCH with {"trashed": true} trashes a file and a
+# Calendar PATCH with status "cancelled" deletes an event, so neither service accepts an update
+# method on its own. The few W/X calls that need one go through WRITE_RULES below.
 SERVICE_METHODS = {
     "drive": frozenset({"GET", "POST"}),
     "drive_upload": frozenset({"POST"}),
@@ -78,6 +79,83 @@ REFUSED_OPERATIONS = frozenset(
     }
 )
 PATH_TOKEN = re.compile(r"[/:]")
+CALENDAR_EVENT = "/calendar/v3/calendars/{calendar_id}/events/{event_id}"
+EVENT_FIELDS = frozenset({"summary", "description", "location", "start", "end"})
+EVENT_TIME_FIELDS = frozenset({"dateTime", "timeZone"})
+
+
+@dataclass(frozen=True, slots=True)
+class WriteRule:
+    """One method + host + path template a single W/X tool may use (ADR-213 section 19).
+
+    ``tokens`` are refused operation names the template itself spells at a fixed position
+    (``send``) that this tool alone may carry; a slot value can never supply one. ``query``
+    is the closed set of query keys, ``fixed`` the values some of them must have, and
+    ``body`` names the body shape check_write_body enforces.
+    """
+
+    method: str
+    host: str
+    template: str
+    body: str
+    tokens: frozenset = frozenset()
+    query: frozenset = frozenset()
+    fixed: tuple = ()
+
+
+# Per-tool allowlist of the calls a method or operation refused above would otherwise block.
+# Everything else stays refused: permanent delete (Drive files.delete, emptyTrash), sharing
+# (permissions, acl), Gmail settings, filters and forwarding, batchDelete, message trash or
+# modify, PATCH or DELETE on any other resource, and these targets under another tool's name.
+WRITE_RULES = {
+    "google.calendar.update_event": (
+        WriteRule(
+            "PATCH",
+            "www.googleapis.com",
+            CALENDAR_EVENT,
+            "event_patch",
+            query=frozenset({"sendUpdates"}),
+            fixed=(("sendUpdates", "none"),),
+        ),
+    ),
+    "google.calendar.delete_event": (
+        WriteRule(
+            "DELETE",
+            "www.googleapis.com",
+            CALENDAR_EVENT,
+            "none",
+            query=frozenset({"sendUpdates"}),
+            fixed=(("sendUpdates", "none"),),
+        ),
+    ),
+    "google.gmail.send_draft": (
+        WriteRule(
+            "POST",
+            "gmail.googleapis.com",
+            "/gmail/v1/users/me/drafts/send",
+            "draft_send",
+            tokens=frozenset({"send"}),
+        ),
+    ),
+    "google.gmail.send": (
+        WriteRule(
+            "POST",
+            "gmail.googleapis.com",
+            "/gmail/v1/users/me/messages/send",
+            "raw_message",
+            tokens=frozenset({"send"}),
+        ),
+    ),
+    "google.drive.trash": (
+        WriteRule(
+            "PATCH",
+            "www.googleapis.com",
+            "/drive/v3/files/{file_id}",
+            "trashed",
+            query=frozenset({"supportsAllDrives", "fields"}),
+        ),
+    ),
+}
 CONTENT_TYPE = re.compile(
     r"[a-z]+/[a-z0-9.+-]{1,64}(?:; ?[a-z]+=[A-Za-z0-9._-]{1,70})?"
 )
@@ -173,6 +251,7 @@ class GoogleTarget:
     path: str
     url: str
     raw_target: bytes
+    rule: WriteRule | None = None
 
 
 def invalid():
@@ -274,28 +353,130 @@ def build_query(query):
     return "&".join(pairs)
 
 
-def build_target(method, host, path_template, path_slots, query):
-    """Build a URL only from the pinned table and validated slots, rejecting everything else before I/O."""
-    if type(method) is not str or method not in METHODS:
+def write_rule(operation, method, host, path_template):
+    """The WRITE_RULES entry of this tool for exactly this method, host and template, or fail."""
+    rules = WRITE_RULES.get(operation) if type(operation) is str else None
+    for rule in rules or ():
+        if (rule.method, rule.host, rule.template) == (method, host, path_template):
+            return rule
+    raise invalid()
+
+
+def refused_for_rule(rule, template, path):
+    """Whether a filled path holds a refused operation the rule's own template does not spell.
+
+    Placeholders fill whole tokens and slot values hold no "/" or ":", so the template and
+    path tokens align one to one; a refused token is allowed only where the template has the
+    same literal and the rule names it.
+    """
+    template_tokens = PATH_TOKEN.split(template)
+    path_tokens = PATH_TOKEN.split(path)
+    if len(template_tokens) != len(path_tokens):
+        return True
+    return any(
+        token in REFUSED_OPERATIONS and not (token == literal and token in rule.tokens)
+        for literal, token in zip(template_tokens, path_tokens)
+    )
+
+
+def check_rule_query(rule, query):
+    """A write rule's query: only its keys, with its fixed values."""
+    query = {} if query is None else query
+    if type(query) is not dict or not set(query) <= rule.query:
         raise invalid()
+    for key, value in rule.fixed:
+        if query.get(key) != value:
+            raise invalid()
+
+
+def build_target(method, host, path_template, path_slots, query, operation=None):
+    """Build a URL only from the pinned table and validated slots, rejecting everything else before I/O.
+
+    ``operation`` names a W/X tool: its call must match that tool's WRITE_RULES entry exactly
+    (method, host, template, query keys); nothing else is opened by it.
+    """
     if type(host) is not str or host not in PINNED_HOSTS:
         raise invalid()
     if type(path_template) is not str or endpoint_service(host, path_template) is None:
         raise invalid()
+    rule = None
+    if operation is None:
+        if type(method) is not str or method not in METHODS:
+            raise invalid()
+    else:
+        rule = write_rule(operation, method, host, path_template)
+        check_rule_query(rule, query)
     path = build_path(path_template, path_slots)
     service = endpoint_service(host, path)
-    if (
-        service is None
-        or method not in SERVICE_METHODS[service]
-        or refused_operation(path)
-    ):
+    if service is None:
+        raise invalid()
+    if rule is None:
+        if method not in SERVICE_METHODS[service] or refused_operation(path):
+            raise invalid()
+    elif refused_for_rule(rule, path_template, path):
         raise invalid()
     encoded = build_query(query)
     target = path + ("?" + encoded if encoded else "")
     url = "https://" + host + target
     if len(url) > MAX_URL_CHARS:
         raise invalid()
-    return GoogleTarget(method, service, host, path, url, target.encode("ascii"))
+    return GoogleTarget(method, service, host, path, url, target.encode("ascii"), rule)
+
+
+def event_time(value):
+    """A Calendar start/end object of a patch: dateTime and timeZone strings only."""
+    return (
+        type(value) is dict
+        and bool(value)
+        and set(value) <= EVENT_TIME_FIELDS
+        and all(type(item) is str and item for item in value.values())
+    )
+
+
+def check_write_body(rule, json_body, content):
+    """Enforce the body shape of a write rule; a rule call never sends raw content."""
+    if rule is None:
+        return
+    if content is not None:
+        raise invalid()
+    shape = rule.body
+    if shape == "none":
+        valid = json_body is None
+    elif shape == "trashed":
+        # Exactly {"trashed": true}: no rename, move, untrash or any other file field.
+        valid = (
+            type(json_body) is dict
+            and set(json_body) == {"trashed"}
+            and json_body["trashed"] is True
+        )
+    elif shape == "event_patch":
+        valid = (
+            type(json_body) is dict
+            and bool(json_body)
+            and set(json_body) <= EVENT_FIELDS
+            and all(
+                event_time(value) if key in ("start", "end") else type(value) is str
+                for key, value in json_body.items()
+            )
+        )
+    elif shape == "draft_send":
+        valid = (
+            type(json_body) is dict
+            and set(json_body) == {"id"}
+            and type(json_body["id"]) is str
+            and SLOT_PATTERNS["draft_id"].fullmatch(json_body["id"]) is not None
+        )
+    elif shape == "raw_message":
+        valid = (
+            type(json_body) is dict
+            and set(json_body) == {"raw"}
+            and type(json_body["raw"]) is str
+            and bool(json_body["raw"])
+        )
+    else:
+        valid = False
+    if not valid:
+        raise invalid()
 
 
 def request_body(json_body, content, content_type):

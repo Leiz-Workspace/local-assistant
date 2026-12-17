@@ -1,6 +1,6 @@
 /** Live O2 agent steps in the web UI: event validation, step merging, Vietnamese labels and image thumbnails (no DOM, unit-tested in Node). */
 import { agentStepMessage } from "./codes.js";
-import { CONNECTOR_ACTION_LABELS, isConnectorAction } from "./connector_tools.js";
+import { CONNECTOR_APPROVAL_LABELS, CONNECTOR_CLASS_LABELS, CONNECTOR_DANGER_TEXT, CONNECTOR_TOOL_BADGES, connectorActionClass, isConnectorAction } from "./connector_tools.js";
 import { storableMemory } from "./memory.js";
 import { AGENT_TOOLS } from "./tool_capabilities.js";
 
@@ -399,6 +399,8 @@ export async function approveConnectorAction(client, approval, conversationId) {
   const reply = await client.post(actionPath(approval, "approve"), decisionBody(conversationId));
   if (plainObject(reply) && reply.request_id === approval.request_id) {
     if (reply.state === "completed" && boundedString(reply.result, MAX_CONNECTOR_RESULT)) return { status: "approved", result: reply.result };
+    // connector_action_uncertain: the write left for Google and may have happened (ADR-213 §19).
+    if (reply.state === "failed" && reply.code === "connector_action_uncertain") return { status: "uncertain", code: reply.code };
     if (reply.state === "failed" && typeof reply.code === "string" && CODE.test(reply.code)) return { status: "failed", code: reply.code };
   }
   throw Object.assign(new Error("approval_unavailable"), { code: "approval_unavailable" });
@@ -435,9 +437,11 @@ export function failedConnectorApproval(approval, error, describeError, { approv
 }
 
 /**
- * What a connector approval card shows: the Vietnamese tool label, the host preview (plain text for
- * textContent), the taint warning, a status line, the result after approval and whether Duyệt / Từ chối
- * are offered. Null for a step with neither a live card nor a stored outcome.
+ * What a connector approval card shows: the Vietnamese tool label, its class (`kind` create / write /
+ * destructive and the `badge` Tạo / Ghi / Không hoàn tác được, ADR-213 §19), the red `danger` line of a
+ * send/delete/trash card while it can still be decided, the host preview (plain text for textContent, a
+ * diff for write tools), the taint warning, a status line, the result after approval and whether Duyệt /
+ * Từ chối are offered. Null for a step with neither a live card nor a stored outcome.
  */
 export function connectorApprovalView(step, messageFor = () => "") {
   if (!plainObject(step) || !isConnectorAction(step.tool)) return null;
@@ -445,19 +449,25 @@ export function connectorApprovalView(step, messageFor = () => "") {
   const outcome = connectorOutcome(step);
   const status = live ? live.status : outcome?.status;
   if (!status) return null;
+  const kind = connectorActionClass(step.tool);
   const base = {
-    title: CONNECTOR_ACTION_LABELS[step.tool],
+    title: CONNECTOR_APPROVAL_LABELS[step.tool],
+    kind,
+    badge: Object.hasOwn(CONNECTOR_TOOL_BADGES, step.tool) ? CONNECTOR_TOOL_BADGES[step.tool] : CONNECTOR_CLASS_LABELS[kind],
+    danger: "",
     preview: live && typeof live.preview === "string" ? live.preview : "",
     warning: live?.tainted === true ? CONNECTOR_TAINT_WARNING : "",
     result: "",
     buttons: false,
     busy: false,
   };
+  // The red warning stays while the owner can still press Duyệt.
+  const danger = Object.hasOwn(CONNECTOR_DANGER_TEXT, step.tool) ? CONNECTOR_DANGER_TEXT[step.tool] : "";
   switch (status) {
     case "pending":
-      return { ...base, line: "Aevra chỉ thực hiện thao tác này trên Google sau khi bạn bấm Duyệt (thẻ hết hạn sau 15 phút).", tone: "running", buttons: true };
+      return { ...base, danger, line: "Aevra chỉ thực hiện thao tác này trên Google sau khi bạn bấm Duyệt (thẻ hết hạn sau 15 phút).", tone: "running", buttons: true };
     case "busy":
-      return { ...base, line: "Đang xử lý…", tone: "running", buttons: true, busy: true };
+      return { ...base, danger, line: "Đang xử lý…", tone: "running", buttons: true, busy: true };
     case "approved":
       return { ...base, line: "Đã duyệt và thực hiện xong.", tone: "ok", result: outcome?.result || "" };
     case "rejected":
@@ -467,10 +477,12 @@ export function connectorApprovalView(step, messageFor = () => "") {
       return { ...base, line: `Đã duyệt nhưng thao tác không thành công${reason ? `: ${reason}` : "."}`, tone: "error" };
     }
     case "uncertain":
-      return { ...base, line: CONNECTOR_UNCERTAIN_LINE, tone: "error" };
+      // The server's own "may have been done" answer has its own text; otherwise the page lost the reply.
+      return { ...base, line: outcome?.code === "connector_action_uncertain" ? agentStepMessage(outcome.code, messageFor) || CONNECTOR_UNCERTAIN_LINE : CONNECTOR_UNCERTAIN_LINE, tone: "error" };
     default: {
       const line = live?.message || "Không gửi được quyết định duyệt.";
-      return { ...base, line: live?.sent === true ? `${line} ${CONNECTOR_SENT_NOTE}` : line, tone: "error", buttons: live?.final !== true };
+      const buttons = live?.final !== true;
+      return { ...base, danger: buttons ? danger : "", line: live?.sent === true ? `${line} ${CONNECTOR_SENT_NOTE}` : line, tone: "error", buttons };
     }
   }
 }
@@ -484,7 +496,7 @@ const CONNECTOR_NOTES = Object.freeze({
   approved: "Lượt trả lời dừng ở thẻ duyệt; thao tác đã được thực hiện sau khi bạn duyệt.",
   rejected: "Lượt trả lời dừng ở thẻ duyệt; bạn đã từ chối nên không có gì được thực hiện.",
   failed: "Lượt trả lời dừng ở thẻ duyệt; thao tác đã duyệt nhưng không thành công.",
-  uncertain: "Lượt trả lời dừng ở thẻ duyệt; thao tác có thể đã được thực hiện dù trang không nhận được kết quả. Hãy kiểm tra trên Google trước khi yêu cầu lại.",
+  uncertain: "Lượt trả lời dừng ở thẻ duyệt; thao tác có thể đã được thực hiện dù chưa xác nhận được kết quả. Hãy kiểm tra trên Google trước khi yêu cầu lại.",
   final: "Lượt trả lời dừng ở thẻ duyệt và thẻ này không còn dùng được, nên không có gì được thực hiện. Thử lại để Aevra đề xuất lần nữa.",
   unknown: "Lượt trả lời dừng ở thẻ duyệt thao tác Google. Thẻ chỉ dùng được trong trang đã mở nó và trong 15 phút; thử lại nếu vẫn cần.",
 });

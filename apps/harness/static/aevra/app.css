@@ -449,6 +449,11 @@ pre.preview-text { max-height: none; }
 .connector-approval-body { display: grid; gap: 8px; padding: 6px 0; }
 .connector-approval-preview, .connector-approval-result { margin: 0; max-height: 14em; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
 .connector-approval-warning { margin: 0; padding: 6px 8px; border-left: 3px solid var(--warn); color: var(--warn); font-size: 13px; }
+.connector-approval.connector-destructive { border-color: var(--danger); }
+.connector-approval-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.connector-approval-class[data-action-class="write"] { color: var(--warn); border-color: var(--warn); }
+.connector-approval-class[data-action-class="destructive"] { color: var(--danger); border-color: var(--danger); }
+.connector-approval-danger { margin: 0; padding: 6px 8px; border-left: 3px solid var(--danger); color: var(--danger); font-size: 13px; font-weight: 600; }
 .memory-approval-body { display: grid; gap: 8px; padding: 6px 0; }
 .memory-approval-text { margin: 0; max-height: 12em; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
 .memory-approval-content summary { cursor: pointer; color: var(--muted); }

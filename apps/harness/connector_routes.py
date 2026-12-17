@@ -35,6 +35,8 @@ PREFIX = "/api/v1/harness"
 FLAG_ENV = "ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
 # P8 8.5 (ADR-213 §18): the approval cards of connector A tools; only with the Google flag.
 ACTIONS_FLAG_ENV = "ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
+# ADR-213 §19: the X tools (send mail, delete an event, trash a file); only with both flags.
+DESTRUCTIVE_FLAG_ENV = "ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED"
 CLIENT_FILE_ENV = "ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
 APPROLE_FILE_ENV = "ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE"
 VAULT_ADDR_ENV = "ASSISTANT_CONNECTOR_VAULT_ADDR"
@@ -133,6 +135,15 @@ def connector_actions_requested(environ=None):
     return value == "1"
 
 
+def connector_destructive_requested(environ=None):
+    """Read the X-tool opt-in: unset or 0 is off, 1 is on, anything else stops startup."""
+    source = os.environ if environ is None else environ
+    value = source.get(DESTRUCTIVE_FLAG_ENV, "0")
+    if value not in {"0", "1"}:
+        raise RuntimeError("connector_destructive_flag_invalid")
+    return value == "1"
+
+
 def build_google_connector(environ=None, *, transport=None, vault_transport=None):
     """Return (connector, None) or (None, code) from the environment; reads local files only.
 
@@ -217,7 +228,7 @@ async def google_status(request: Request):
 
 
 def tool_groups(runtime):
-    """The runtime's tool names grouped by effect (read / create), or None without one."""
+    """The runtime's tool names grouped by effect (read / create / write / destructive), or None."""
     if runtime is None:
         return None
     try:
@@ -227,6 +238,8 @@ def tool_groups(runtime):
     return {
         "read": [item.name for item in tools if item.effect == "R"],
         "create": [item.name for item in tools if item.effect == "A"],
+        "write": [item.name for item in tools if item.effect == "W"],
+        "destructive": [item.name for item in tools if item.effect == "X"],
     }
 
 
@@ -325,15 +338,18 @@ async def approve_connector_action(
 
     The record is consumed before the call starts, so a second click, a retry after a
     failure or a cancelled request can never run it again; a new card needs a new turn.
+    A W/X call carries the guard of its card: a changed target answers the failed frame
+    connector_action_stale and nothing is written (ADR-213 §19).
     """
     owner = ui_owner(request)
     store, runtime = actions_of(request)
     action = decided(store.take, owner, action_id, body.conversation_id)
     frame = {"request_id": action.id, "tool": action.tool}
     outcome = "ok"
+    guarded = {} if action.guard is None else {"guard": action.guard}
     try:
         result = await runtime.execute_approved(
-            owner, action.tool, action.call_arguments()
+            owner, action.tool, action.call_arguments(), **guarded
         )
         text = getattr(result, "text", None)
         if type(text) is not str:

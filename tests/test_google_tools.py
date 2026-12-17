@@ -75,6 +75,19 @@ A_TOOLS = (
     "google.gmail.create_draft",
     "google.calendar.create_event",
 )
+W_TOOLS = (
+    "google.docs.append_text",
+    "google.docs.replace_text",
+    "google.sheets.update_range",
+    "google.slides.append_slide",
+    "google.calendar.update_event",
+)
+X_TOOLS = (
+    "google.gmail.send_draft",
+    "google.gmail.send",
+    "google.calendar.delete_event",
+    "google.drive.trash",
+)
 
 
 # --- fakes --------------------------------------------------------------------------------
@@ -187,7 +200,9 @@ def failure(status, reason=None, message="SECRET-GOOGLE-MESSAGE about " + FILE_I
     )
 
 
-def runtime_for(google, provider=None, *, allow_actions=False, owner=None):
+def runtime_for(
+    google, provider=None, *, allow_actions=False, owner=None, allow_destructive=False
+):
     provider = provider if provider is not None else FakeProvider()
     return GoogleConnectorRuntime(
         FakeConnector(provider),
@@ -195,6 +210,7 @@ def runtime_for(google, provider=None, *, allow_actions=False, owner=None):
         transport_factory=google.transport,
         now=lambda: NOW,
         allow_actions=allow_actions,
+        allow_destructive=allow_destructive,
     )
 
 
@@ -236,12 +252,29 @@ def test_the_manifest_is_the_closed_tool_list_of_adr_213():
     assert (
         tuple(item.name for item in runtime_for(FakeGoogle()).manifest.tools) == R_TOOLS
     )
-    runtime = runtime_for(FakeGoogle(), allow_actions=True)
+    # With the approval path: R, A and W (ADR-213 §19); X needs the destructive opt-in.
+    assert tuple(
+        item.name
+        for item in runtime_for(FakeGoogle(), allow_actions=True).manifest.tools
+    ) == (R_TOOLS + A_TOOLS + W_TOOLS)
+    # The destructive opt-in alone adds nothing.
+    assert (
+        tuple(
+            item.name
+            for item in runtime_for(FakeGoogle(), allow_destructive=True).manifest.tools
+        )
+        == R_TOOLS
+    )
+    runtime = runtime_for(FakeGoogle(), allow_actions=True, allow_destructive=True)
     manifest = runtime.manifest
     assert isinstance(runtime, ConnectorRuntime)
-    assert tuple(item.name for item in manifest.tools) == R_TOOLS + A_TOOLS
+    assert tuple(item.name for item in manifest.tools) == (
+        R_TOOLS + A_TOOLS + W_TOOLS + X_TOOLS
+    )
     assert {item.name for item in manifest.tools if item.effect == "R"} == set(R_TOOLS)
     assert {item.name for item in manifest.tools if item.effect == "A"} == set(A_TOOLS)
+    assert {item.name for item in manifest.tools if item.effect == "W"} == set(W_TOOLS)
+    assert {item.name for item in manifest.tools if item.effect == "X"} == set(X_TOOLS)
     assert manifest.connector_id == "google" and manifest.owner_id == runtime.owner
     assert manifest.scopes == SCOPES
     assert {url.removeprefix("https://") for url in manifest.base_urls} == set(
@@ -260,8 +293,10 @@ def test_the_turn_satisfies_the_host_checks():
     runtime = runtime_for(FakeGoogle(), allow_actions=True)
     turn = runtime.turn(runtime.owner)
     assert isinstance(turn, ConnectorTurn) and checked_turn(turn) is turn
-    assert [item["name"] for item in turn.catalog()] == list(R_TOOLS + A_TOOLS)
-    assert set(turn.bindings) == set(R_TOOLS + A_TOOLS)
+    assert [item["name"] for item in turn.catalog()] == list(
+        R_TOOLS + A_TOOLS + W_TOOLS
+    )
+    assert set(turn.bindings) == set(R_TOOLS + A_TOOLS + W_TOOLS)
 
 
 def test_action_tools_are_never_offered_while_they_cannot_run():
@@ -709,6 +744,7 @@ async def test_calendar_list_and_freebusy_use_the_server_time_zone_window():
                 {
                     "items": [
                         {
+                            "id": "evt0123abc",
                             "summary": "Họp nhóm",
                             "start": {"dateTime": "2026-12-18T09:00:00+07:00"},
                             "end": {"dateTime": "2026-12-18T10:00:00+07:00"},
@@ -781,10 +817,22 @@ async def test_calendar_list_and_freebusy_use_the_server_time_zone_window():
         "timeZone": "Asia/Ho_Chi_Minh",
         "items": [{"id": "primary"}],
     }
+    # A read-only manifest has no tool that takes an event id: none is asked for or shown.
     assert listed.text.splitlines()[2:] == [
         "- 2026-12-18T09:00:00+07:00 -> 2026-12-18T10:00:00+07:00 | Họp nhóm | at Phòng 2",
         "- 2026-12-24 -> 2026-12-25 | Nghỉ lễ",
     ]
+    # With update_event / delete_event in the manifest, each row carries its event_id.
+    with_ids = runtime_for(google, allow_actions=True)
+    listed = await run(with_ids, "google.calendar.list", {})
+    assert target(google.requests[-1])[3][-1] == (
+        "fields",
+        "items(id,summary,start,end,location,status)",
+    )
+    assert listed.text.splitlines()[2] == (
+        "- 2026-12-18T09:00:00+07:00 -> 2026-12-18T10:00:00+07:00 | Họp nhóm | at Phòng 2"
+        " | event_id: evt0123abc"
+    )
     assert dated.text.startswith("Google Calendar content")
     assert busy.text.splitlines()[2] == (
         "- busy 2026-12-20T02:00:00Z -> 2026-12-20T03:00:00Z"
@@ -1381,6 +1429,8 @@ def test_every_step_code_has_fixed_text_matching_the_web_ui():
         "connector_not_connected",
         "connector_unavailable",
         "connector_not_allowed",
+        "connector_action_stale",
+        "connector_action_uncertain",
     }
     assert codes == set(ERROR_TEXT)
     for code, (vietnamese, english) in ERROR_TEXT.items():

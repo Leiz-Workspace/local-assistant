@@ -250,21 +250,25 @@ export function createChatView(handlers) {
   }
 
   /**
-   * A connector create call stopped for approval (ADR-213 §18): the tool's Vietnamese label, the host's
-   * plain-text preview (textContent only), the outside-content warning, Duyệt / Từ chối while the call
-   * can still be decided, then the outcome and the result of an approved call.
+   * A connector call stopped for approval (ADR-213 §18, §19): the tool's Vietnamese label and class badge
+   * (Tạo / Ghi / Không hoàn tác được), the red warning of a send/delete/trash card, the host's plain-text
+   * preview or diff (textContent only), the outside-content warning, Duyệt / Từ chối while the call can
+   * still be decided, then the outcome and the result of an approved call.
    */
   function connectorCard(message, step, view) {
     const choose = (choice) => () => handlers.onConnectorApproval?.(message.id, step.call_id, choice);
-    return h("li", { class: `tool-card agent-step connector-approval tool-${view.tone}`, dataset: { step: step.call_id, approval: "connector" } },
+    return h("li", { class: `tool-card agent-step connector-approval connector-${view.kind} tool-${view.tone}`, dataset: { step: step.call_id, approval: "connector", actionClass: view.kind } },
       h("div", { class: "connector-approval-body" },
-        h("strong", { text: view.title }),
+        h("div", { class: "connector-approval-head" },
+          h("strong", { text: view.title }),
+          view.badge ? h("span", { class: "badge connector-approval-class", dataset: { actionClass: view.kind }, text: view.badge }) : null),
+        view.danger ? h("p", { class: "connector-approval-danger", role: "alert", text: view.danger }) : null,
         view.warning ? h("p", { class: "connector-approval-warning", role: "note", text: view.warning }) : null,
         view.preview ? h("pre", { class: "raw connector-approval-preview", text: view.preview }) : null,
         h("p", { class: view.tone === "error" ? "tool-error-text" : "muted", role: "status", text: view.line }),
         view.result ? h("pre", { class: "raw connector-approval-result", text: view.result }) : null,
         view.buttons ? h("div", { class: "button-row" },
-          h("button", { type: "button", class: "primary", dataset: { act: "connector-approve" }, disabled: view.busy, on: { click: choose("approve") }, text: "Duyệt" }),
+          h("button", { type: "button", class: view.kind === "destructive" ? "danger" : "primary", dataset: { act: "connector-approve" }, disabled: view.busy, on: { click: choose("approve") }, text: "Duyệt" }),
           h("button", { type: "button", class: "secondary", dataset: { act: "connector-reject" }, disabled: view.busy, on: { click: choose("reject") }, text: "Từ chối" })) : null));
   }
 

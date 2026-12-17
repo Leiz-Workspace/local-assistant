@@ -148,8 +148,10 @@ def names(registry):
 @pytest.mark.parametrize(
     "build",
     [
-        lambda: tool("google.drive.write", QueryArgs, effect="W"),
-        lambda: tool("google.gmail.send", QueryArgs, effect="X"),
+        # ADR-213 §19: W and X are effects a tool may have; anything else is refused.
+        lambda: tool("google.drive.write", QueryArgs, effect="M"),
+        lambda: tool("google.gmail.send", QueryArgs, effect="C"),
+        lambda: tool("google.gmail.send", QueryArgs, effect="w"),
         lambda: tool("Google.drive.search", QueryArgs),
         lambda: tool("google.drive", QueryArgs),
         lambda: tool("mcp.drive.search.more", QueryArgs),
@@ -198,7 +200,7 @@ def test_a_512_byte_description_is_accepted():
     [
         dict(tools=(TOOLS[0], TOOLS[0])),
         dict(tools=()),
-        dict(tools=tuple(tool(f"google.drive.op{n}", QueryArgs) for n in range(17))),
+        dict(tools=tuple(tool(f"google.drive.op{n}", QueryArgs) for n in range(33))),
         dict(connector_id="Google"),
         dict(connector_id="mcp"),
         dict(connector_id="microsoft"),
@@ -234,6 +236,17 @@ def test_the_shape_limits_accept_their_boundaries():
         scopes=("x" * 256,) + tuple(f"s{n}" for n in range(7)),
     )
     assert len(plan.base_urls) == 8 and len(plan.scopes) == 8
+    # 32 tools: the Google connector has 23 with every opt-in on (ADR-213 §19).
+    assert (
+        len(
+            manifest(
+                tools=tuple(tool(f"google.drive.op{n}", QueryArgs) for n in range(32))
+            ).tools
+        )
+        == 32
+    )
+    for effect in ("W", "X"):
+        assert tool("google.drive.change", QueryArgs, effect=effect).effect == effect
     assert tool(
         "google.drive.search", QueryArgs, keywords=tuple(f"k{n}" for n in range(8))
     )

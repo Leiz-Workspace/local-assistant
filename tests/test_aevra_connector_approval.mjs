@@ -75,7 +75,7 @@ test("every Google create tool has a Vietnamese label and only those are actions
   assert.deepEqual(Object.keys(CONNECTOR_ACTION_LABELS), ["google.docs.create", "google.sheets.create", "google.slides.create", "google.gmail.create_draft", "google.calendar.create_event"]);
   assert.equal(Object.keys(CONNECTOR_READ_LABELS).length, 9);
   for (const name of Object.keys(CONNECTOR_ACTION_LABELS)) assert.ok(isConnectorAction(name));
-  for (const name of ["google.gmail.read", "google.gmail.send", "memory.remember", "__proto__", "constructor", 5, null]) assert.equal(isConnectorAction(name), false, String(name));
+  for (const name of ["google.gmail.read", "google.gmail.delete", "google.drive.delete", "memory.remember", "__proto__", "constructor", 5, null]) assert.equal(isConnectorAction(name), false, String(name));
 });
 
 test("a stopped connector call keeps the host card with exactly the closed fields", () => {
@@ -87,7 +87,7 @@ test("a stopped connector call keeps the host card with exactly the closed field
 test("the card is dropped unless every part is exactly what the host sends", () => {
   const cases = [
     frame({ tool: "google.gmail.read" }, { tool: "google.gmail.read" }),
-    frame({ tool: "google.gmail.send" }, { tool: "google.gmail.send" }),
+    frame({ tool: "google.drive.delete" }, { tool: "google.drive.delete" }),
     frame({ state: "completed" }),
     frame({ code: "approval_unavailable" }),
     frame({}, { tool: "google.sheets.create" }),
@@ -368,8 +368,8 @@ test("after a decision the card keeps its state in the message and shows the res
 
 test("the panel lists the tools grouped Đọc / Tạo with counts, known names only", () => {
   const groups = connectorToolGroups({ read: ["google.gmail.read", "google.gmail.read", "evil.<b>", 5], create: ["google.docs.create", "google.gmail.read"] });
-  assert.deepEqual(groups, { read: [{ name: "google.gmail.read", label: "Đọc thư Gmail" }], create: [{ name: "google.docs.create", label: "Tạo tài liệu Google Docs" }] });
-  assert.deepEqual(connectorToolGroups(null), { read: [], create: [] });
+  assert.deepEqual(groups, { read: [{ name: "google.gmail.read", label: "Đọc thư Gmail" }], create: [{ name: "google.docs.create", label: "Tạo tài liệu Google Docs" }], write: [], destructive: [] });
+  assert.deepEqual(connectorToolGroups(null), { read: [], create: [], write: [], destructive: [] });
   assert.equal(toolList(connectorToolGroups(undefined)), null);
   const node = toolList(connectorToolGroups({ read: Object.keys(CONNECTOR_READ_LABELS), create: Object.keys(CONNECTOR_ACTION_LABELS) }));
   const headings = byTag(node, "h3").map((item) => item.textContent);
