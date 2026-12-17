@@ -8693,3 +8693,37 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Với mã trước khi sửa (chép tạm bản `HEAD` vào worktree rồi chép lại), 16 trong các test mới trượt; test dấu thời gian là test ghim biên, vốn đã qua.
   - Kiểm nhẹ trên 4 thư mục còn `MANIFEST.json` dưới `<main>/models/candidates` (qwen3-asr-1.7b, flux2-klein-4b, ovisocr3, ovisocr3-gguf): chỉ liệt kê tệp, không băm, không có tệp thừa nào, nên `verify` chặt hơn không làm hỏng mục đã tải. Không chạy `verify` băm lại vì đang có benchmark S0 trên máy; lệnh để orchestrator chạy: `uv run --no-sync python scripts/fetch_model.py --models-root /home/korosaki-ryukai/Workspace/Server/ai/models verify qwen3-asr-1.7b flux2-klein-4b ovisocr3 ovisocr3-gguf`.
   - Test, cùng lệnh: 5 bộ gói **838 passed, 2 skipped** (`test_fetch_model.py` 73, `test_gpu_telemetry.py` 55); TPE-2 + harness **533 passed, 1 skipped**. Ruff check/format sạch trên 4 tệp Python đã đổi. Đã xóa `$HOME/.cache/pt-infra1`. Không dùng GPU, không tải gì.
+
+## 2026-12-17 — ADR-225: đăng ký MODEL-EVAL-006 vòng r1 (OCR tài liệu) và khung chọn engine OCR-2 (chưa bật)
+
+- Nhánh `bench/ocr-eval-ovisocr3`, dựng từ production `d193eb0`. Bản đăng ký được khóa trong commit này, trước mọi lần chạy đo thật.
+- ADR mới: `docs/ADR/225-proposed-document-ocr-model-eval-006.md`.
+- Ứng viên:
+  - OvisOCR3 GGUF Q8_0 và Q6_K (`prithivMLmods/ATH-MaaS-OvisOCR3-GGUF` @`c2955165`), chạy bằng llama-server thứ hai từ image đã pin `local-assistant/llama-cuda:5c8854fd8`. Arch `qwen35` + `qwen3vl_merger` giống CORE, nên không cần build mới.
+  - BF16 `ATH-MaaS/OvisOCR3` @`5836ee09` làm thước đo lượng tử hóa.
+  - Nemotron-3.5-Parse `full` @`b2df0e5f`.
+  - So với CORE VLM (đúng body của sản phẩm) và Tesseract `vie+eng`.
+  - Trọng số do orchestrator tải; runner kiểm SHA-256 theo `MANIFEST.json` trước mỗi lần chạy.
+- Corpus r1 (`benchmarks/ocr_eval/corpus.py`, seed 22501): 23 trang tổng hợp, không có tài liệu của chủ dự án.
+  - 9 trang của bench 2026-12-08, sinh lại trùng byte.
+  - 14 trang mới: 2 bảng gộp ô, 2 trang hai cột, 2 ảnh chụp kiểu điện thoại, 3 trang dày dấu, 1 xoay 4.5°, 1 photocopy nhạt, 3 trang trắng.
+  - SHA-256 ground truth: `e8eb26d2…3b180777`.
+- Chỉ số (`benchmarks/ocr_eval/metrics.py`): CER, CER bỏ dấu, WER, dấu đúng theo từ, word F1, TEDS và TEDS-struct có span, cờ rỗng/bịa (5 từ lạ liên tiếp, hoặc dài hơn 1.5 lần), latency p50/p95, VRAM đỉnh.
+  - Chấm lại đầu ra thô của 2026-12-08 bằng mã mới: 36/36 cặp hệ/trang trùng `scores.json` cũ (CER, số từ đúng dấu, grid, cells).
+- Gate G1 đến G7 ở ADR-225 §7. Đạt r1 chỉ cho vào vòng r2 (tài liệu thật, cần chủ dự án đồng ý); đổi engine cần r2 đạt và chủ dự án duyệt.
+- Khung OCR-2:
+  - `src/application/services/ocr_engine.py` và `apps/api/services/document_ocr.py`.
+  - `ASSISTANT_OCR_ENGINE=core_vlm` là mặc định; `ovisocr3` là lựa chọn, cần lease GPU (INFRA-2) và quay về CORE khi thiếu lease hoặc server không trả lời.
+  - Chưa nối vào route nào.
+- Chạy thử phần mềm trên một ảnh ngoài corpus (không chấm, đã xóa), chỉ để kiểm vòng đời:
+  - OvisOCR3 Q8_0 qua llama-server: nạp 28.6 s, VRAM tiến trình đỉnh 1554 MiB, đọc đúng cả dòng; container đã gỡ, GPU trở về như trước.
+  - Worker BF16: VRAM 2056 MiB, `prompt_tokens` 294 trùng llama.cpp.
+  - Worker Nemotron: VRAM 1696 MiB.
+  - Lần chạy thử bắt được một lỗi: processor của OvisOCR3 không có chat template (template nằm ở tokenizer). Đã sửa trước khi khóa. Ngoài ra đã thêm request khởi động không chấm.
+- Test, chạy từ worktree `ai-ocr1` với `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-ocr1` (đã xóa sau khi đọc):
+  - `tests/test_ocr_markup.py`, `tests/test_document_ocr_engine.py`, `benchmarks/tests/test_ocr_eval_r1.py`: **101 passed**, 0 skipped.
+  - Các test này gồm: Levenshtein so với quy hoạch động, TEDS, luật bịa và rỗng, corpus tất định và chống sửa, body CORE trùng `transcribe_image`, vòng đời container (lỗi, Ctrl-C, sai alias, timeout), kiểm GPU ở đúng biên 6144 MiB, từng gate ở đúng biên, runner đầu-cuối với engine giả, ghim digest đăng ký.
+  - Test OCR cũ (`test_vision_ocr`, `test_page_ocr`, `test_ocr_grammar_cut`, `test_files_ocr_profile`, `test_ocr_languages`) cùng bộ mới: **283 passed**.
+  - TPE-2 request identity (p4/p5/p51/passive, `test_tpe2_*.py`, `test_tool_policy_tpe2.py`), `test_passive_decision_identity.py`, `test_main_voice_identity.py`, `test_harness_attachments.py`, `test_harness_office_attachments.py`, `test_cli_voice_attachments.py`: **512 passed**, không tạo lại golden nào. Khi cờ tắt, byte request gửi model không đổi.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 15 tệp Python mới hoặc đã sửa.
+- Chỉ kiểm phần mềm, chưa đo chất lượng model.
