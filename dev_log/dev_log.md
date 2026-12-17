@@ -8147,3 +8147,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - `ui/chat.js`: các bước (tool, `code.run` kèm chương trình và kết quả) nằm trong một `<details class="agent-process">`, mặc định đóng. Dòng tóm tắt nêu bước đang chạy, hoặc "Đã làm N bước · chạy code K lần · M bước lỗi". Lựa chọn mở/đóng tay được giữ qua các lần vẽ lại. Thẻ cần chủ dự án duyệt (ghi nhớ, Google) vẫn nằm ngoài khung, luôn hiện.
 - `agent.js`: thêm `stepsSummaryView`. `app.css`: kiểu cho khung.
 - Test: `tests/test_aevra_agent_steps_collapsed.mjs` mới (3 test). Toàn bộ `tests/test_aevra_*.mjs`: 581 passed, 0 failed. `test_aevra_branding.py` và `test_product_harness.py`: 106 passed, 1 skipped. Đã xem trên trình duyệt bằng một trang demo tạm (đã xóa).
+
+## 2026-12-17 — Sửa phím lặp vô hạn sau Alt+Tab ở bản desktop GTK
+
+- Chủ dự án báo: ở bản desktop, sau Alt+Tab, ô chat nhận dấu cách, một ký tự hoặc phím xóa lặp vô hạn.
+- Nguyên nhân: trên Wayland, GTK3 tự lặp phím phía client. Khi Alt+Tab chuyển focus lúc phím còn giữ, sự kiện nhả phím đi sang cửa sổ khác, nên lặp không dừng. Giao thức Wayland yêu cầu client coi mọi phím là đã nhả khi mất focus.
+- Sửa: `KeyGuard` và `guard_keys` trong `apps/desktop/runtime.py`, nối vào cửa sổ trước WebView. Khi cửa sổ không active thì mọi lần nhấn bị bỏ. Sau khi focus trở lại, phím đang giữ lúc mất focus bị bỏ cho tới khi được nhả thật. Phím khác và việc giữ phím bình thường không đổi.
+- Kiểm: 6 test mới trong `tests/test_aevra_desktop.py` (36 passed). Thử trên cửa sổ GTK/WebKit thật với sự kiện phím tổng hợp: không có guard, textarea thành `abbbbbbbbbbbcb`; có guard, thành `abcb`. Chưa tái hiện bằng bàn phím thật qua Alt+Tab của GNOME.
+- Triển khai: bản desktop chạy từ gói `aevra-desktop` 0.1.15 trong `/usr/lib/aevra`, nên cần build gói mới và chủ dự án cài bằng sudo.

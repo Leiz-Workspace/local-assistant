@@ -395,3 +395,84 @@ def test_native_icon_path_is_the_verified_512_colored_png(tmp_path, monkeypatch)
     monkeypatch.setattr(runtime, "ROOT", tmp_path)
     with pytest.raises(ValueError, match="brand_resource_changed"):
         runtime.icon_path()
+
+
+class FakeWindow:
+    """Record GTK signal handlers so tests can feed key and focus events without a display."""
+
+    def __init__(self):
+        self.handlers = {}
+
+    def connect(self, event, callback):
+        self.handlers[event] = callback
+
+    def emit(self, event, keycode=None):
+        return self.handlers[event](self, SimpleNamespace(hardware_keycode=keycode))
+
+
+SPACE, LETTER, BACKSPACE, ALT = 65, 38, 22, 64
+
+
+def test_key_guard_passes_ordinary_typing_and_holding():
+    window = FakeWindow()
+    runtime.guard_keys(window)
+    assert window.emit("key-press-event", LETTER) is False
+    assert window.emit("key-release-event", LETTER) is False
+    # Holding Backspace while focused repeats normally.
+    assert [window.emit("key-press-event", BACKSPACE) for _ in range(5)] == [False] * 5
+    window.emit("key-release-event", BACKSPACE)
+    assert window.emit("key-press-event", BACKSPACE) is False
+
+
+@pytest.mark.parametrize("key", [SPACE, LETTER, BACKSPACE])
+def test_key_guard_stops_endless_repeat_after_alt_tab(key):
+    window = FakeWindow()
+    runtime.guard_keys(window)
+    assert window.emit("key-press-event", key) is False
+    window.emit("key-press-event", ALT)
+    window.emit("focus-out-event")
+    # The release went to another window; GTK keeps repeating the key.
+    assert [window.emit("key-press-event", key) for _ in range(50)] == [True] * 50
+    window.emit("focus-in-event")
+    assert [window.emit("key-press-event", key) for _ in range(50)] == [True] * 50
+    # Other keys work at once after focus returns.
+    assert window.emit("key-press-event", SPACE if key != SPACE else LETTER) is False
+    # A real release of the stuck key ends the drop; the next press types again.
+    window.emit("key-release-event", key)
+    assert window.emit("key-press-event", key) is False
+
+
+def test_key_guard_drops_every_press_while_the_window_is_inactive():
+    window = FakeWindow()
+    guard = runtime.guard_keys(window)
+    window.emit("focus-out-event")
+    assert window.emit("key-press-event", LETTER) is True
+    assert guard.down == set()
+    window.emit("focus-in-event")
+    assert window.emit("key-press-event", LETTER) is False
+
+
+def test_key_guard_release_after_return_and_repeated_focus_changes():
+    guard = runtime.KeyGuard()
+    assert guard.press(SPACE) is False
+    guard.focus_out()
+    guard.focus_in()
+    guard.focus_out()
+    guard.focus_in()
+    assert guard.press(SPACE) is True
+    guard.release(SPACE)
+    assert guard.lifted == set() and guard.down == set()
+    assert guard.press(SPACE) is False
+    # A key that was released before focus left is not lifted.
+    guard.release(SPACE)
+    guard.focus_out()
+    guard.focus_in()
+    assert guard.press(SPACE) is False
+
+
+def test_key_guard_handlers_never_stop_release_or_focus_events():
+    window = FakeWindow()
+    runtime.guard_keys(window)
+    assert window.emit("key-release-event", LETTER) is False
+    assert window.emit("focus-out-event") is False
+    assert window.emit("focus-in-event") is False

@@ -78,6 +78,74 @@ def private_profile(scope):
     return root / "desktop" / scope
 
 
+class KeyGuard:
+    """Drop key presses that GTK's client-side Wayland repeat keeps sending after focus left.
+
+    Under Wayland, GTK3 repeats a held key itself. When Alt+Tab moves focus while a key is down,
+    its release can go to another surface, and the repeat then never stops: an endless space,
+    letter or Backspace reaches the chat box. The Wayland protocol says a client must treat every
+    key as released when it loses focus, so this guard does exactly that: while the window is not
+    active every press is dropped, and after focus returns a key that was down when focus left is
+    dropped until the owner presses and releases it again.
+    """
+
+    def __init__(self):
+        self.down = set()
+        self.lifted = set()
+        self.active = True
+
+    def press(self, keycode):
+        """Return True when this press must not reach the page."""
+        if not self.active or keycode in self.lifted:
+            return True
+        self.down.add(keycode)
+        return False
+
+    def release(self, keycode):
+        """A real release ends any hold of this key, including one that focus loss lifted."""
+        self.down.discard(keycode)
+        self.lifted.discard(keycode)
+
+    def focus_out(self):
+        """Treat every held key as released, as the protocol requires on keyboard leave."""
+        self.active = False
+        self.lifted |= self.down
+        self.down.clear()
+
+    def focus_in(self):
+        """Accept presses again; keys lifted by the last focus loss stay dropped until released."""
+        self.active = True
+
+
+def guard_keys(window, guard=None):
+    """Connect a KeyGuard to a GTK window before the web view sees any key event."""
+    guard = guard or KeyGuard()
+
+    def pressed(widget, event):
+        if guard.press(event.hardware_keycode):
+            LOGGER.debug("aevra_desktop_stale_key_dropped")
+            return True
+        return False
+
+    def released(widget, event):
+        guard.release(event.hardware_keycode)
+        return False
+
+    def left(widget, event):
+        guard.focus_out()
+        return False
+
+    def entered(widget, event):
+        guard.focus_in()
+        return False
+
+    window.connect("key-press-event", pressed)
+    window.connect("key-release-event", released)
+    window.connect("focus-out-event", left)
+    window.connect("focus-in-event", entered)
+    return guard
+
+
 def dependencies():
     """Load only the operating system's supported GTK3/WebKit2 4.1 bindings when the native desktop is requested."""
     import gi
@@ -216,6 +284,7 @@ def run(bootstrap):
         view.connect("permission-request", deny_permission)
         view.connect("load-failed", load_failed)
         window.add(view)
+        guard_keys(window)
         state.update(window=window, view=view)
         view.load_uri(value["url"] + "/pair/#" + value["code"])
         window.show_all()
