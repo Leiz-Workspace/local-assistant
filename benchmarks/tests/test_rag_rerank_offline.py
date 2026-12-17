@@ -91,10 +91,75 @@ def test_separation_bootstrap_is_seeded_and_detects_a_clear_gain():
     first = bench.separation(questions, absent, rounds=200)
     assert first == bench.separation(questions, absent, rounds=200)
     assert first["rerank_top1"] == 1.0 and first["cosine_top1"] == 0.5
-    assert first["ci_excludes_zero"] is True and first["delta_ci95"][0] > 0
+    assert first["ci_above_zero"] is True and first["delta_ci95"][0] > 0
+    assert first["ci_below_zero"] is False
     # Rows without rerank scores are left out of both signals.
     failed = [row(None, [("a", 0.99)], None, "rerank_failed")]
     assert bench.separation(questions, absent + failed, rounds=10)["n_absent"] == 20
+
+
+def test_separation_gate_is_false_when_the_rerank_is_significantly_worse():
+    # Answerable items: high cosine, low rerank; absent items the reverse.
+    questions = [row("a", [("a", 0.9 + i / 1000)], [0.1]) for i in range(20)]
+    absent = [row(None, [("a", 0.6 + i / 1000)], [0.9]) for i in range(20)]
+    result = bench.separation(questions, absent, rounds=200)
+    assert result["delta_rerank_minus_cosine"] == -1.0
+    assert result["delta_ci95"] == [-1.0, -1.0]
+    assert result["ci_above_zero"] is False and result["ci_below_zero"] is True
+    report = bench.score(questions, absent)
+    assert report["gates_report_only"]["auroc_gain_ci_above_zero"] is False
+    assert report["gates_report_only"]["auroc_gain_ci95"] == [-1.0, -1.0]
+    assert "auroc_ci_excludes_zero" not in report["gates_report_only"]
+
+
+def test_separation_gate_with_an_interval_straddling_zero_is_false():
+    questions = [row("a", [("a", 0.6 + i / 100)], [0.6 + i / 100]) for i in range(10)]
+    absent = [row(None, [("a", 0.55 + i / 100)], [0.55 + i / 100]) for i in range(10)]
+    result = bench.separation(questions, absent, rounds=200)
+    assert result["delta_rerank_minus_cosine"] == 0.0
+    assert result["ci_above_zero"] is False and result["ci_below_zero"] is False
+
+
+def test_passive_metrics_keep_the_cosine_window():
+    # The reviewer's case: the rerank lifts E (cosine 0.70) to the top, but the S2 window is
+    # max(0.5, 0.80 - 0.08) = 0.72, so production never shows E: no passive gain.
+    dense = [("A", 0.80), ("B", 0.78), ("C", 0.75), ("D", 0.73), ("E", 0.70)]
+    lifted = row("E", dense, [0.1, 0.1, 0.1, 0.1, 0.99])
+    assert bench.passive_flags(lifted, False) == [False] * 4
+    assert bench.passive_flags(lifted, True) == [False] * 4
+    tool = bench.summarize_ranking([lifted])
+    assert tool["hit@1"]["delta"] == 1.0
+    passive = bench.summarize_passive([lifted])
+    assert passive["hit@1"] == {"dense": 0.0, "rerank": 0.0, "delta": 0.0}
+    assert passive["hit@4"]["delta"] == 0.0 and passive["mrr"]["delta"] == 0.0
+
+
+def test_passive_metrics_count_a_gain_inside_the_window():
+    # Six hits inside the window: the dense block keeps A-D; the rerank brings F (5th by
+    # cosine, still in the window) into the four kept hits and to the top.
+    dense = [(k, 0.80 - i * 0.01) for i, k in enumerate("ABCDEF")]
+    lifted = row("F", dense, [0.1, 0.2, 0.3, 0.4, 0.5, 0.9])
+    assert bench.passive_flags(lifted, False) == [False] * 4
+    assert bench.passive_flags(lifted, True) == [True, False, False, False]
+    passive = bench.summarize_passive([lifted])
+    assert passive["hit@1"]["delta"] == 1.0 and passive["hit@4"]["delta"] == 1.0
+    assert passive["relevant_kept_changed"] == 1 and passive["empty_block"] == 0
+    # A failed rerank is the dense selection; below the S1 floor there is no block.
+    failed = row("F", dense, None, "rerank_timeout")
+    assert bench.passive_flags(failed, True) == bench.passive_flags(failed, False)
+    floor = row("A", [("A", 0.4), ("B", 0.3)], [0.9, 0.1])
+    assert bench.passive_flags(floor, True) == [] == bench.passive_flags(floor, False)
+    assert bench.summarize_passive([floor])["empty_block"] == 1
+    assert bench.summarize_passive([]) == {"n": 0}
+
+
+def test_report_labels_tool_path_and_passive_metrics():
+    questions = [row("a", [("b", 0.8), ("a", 0.79)], [0.1, 0.9])]
+    report = bench.score(questions, [])
+    assert set(report["metric_scope"]) == {"ranking", "passive"}
+    assert "tool path" in report["metric_scope"]["ranking"]
+    assert report["passive"]["all"]["hit@1"]["delta"] == 1.0
+    assert "c/dev" in report["passive"]
 
 
 def test_latency_uses_nearest_rank_and_counts_outcomes():
@@ -106,6 +171,15 @@ def test_latency_uses_nearest_rank_and_counts_outcomes():
     assert stats["calls"] == 20 and stats["seconds_p95"] == 19.0
     assert stats["seconds_p50"] == 10.0 and stats["tokens_max"] == 200
     assert stats["outcomes"] == {"reranked": 20, "skipped": 1}
+    assert stats["cold_calls"] == 0 and stats["warm_seconds_p95"] == 19.0
+
+
+def test_latency_separates_cold_calls():
+    rows = [row("a", [], seconds=1.0, pairs=12, tokens=[9]) for _ in range(19)]
+    rows.append(row("a", [], seconds=30.0, pairs=12, tokens=[9], cold=True))
+    stats = bench.latency(rows)
+    assert stats["cold_calls"] == 1 and stats["seconds_max"] == 30.0
+    assert stats["seconds_p95"] == 1.0 and stats["warm_seconds_p95"] == 1.0
 
 
 # End to end through HarnessIndexService and HarnessRetrievalService, with fakes only.
@@ -136,13 +210,24 @@ class QueryEncoder:
 class Worker:
     """Scores the document with the word 'ferry' highest; records every batch."""
 
-    def __init__(self, error=None):
+    def __init__(self, error=None, restart_on=()):
         self.error = error
         self.pid = None
         self.batches = []
+        self.starts = 0
+        self.prewarms = 0
+        self.restart_on = set(restart_on)
+        self.busy = True
+
+    async def prewarm(self):
+        self.prewarms += 1
+        self.starts += 1
+        return True
 
     async def score_with_tokens(self, query, texts):
         self.batches.append(list(texts))
+        if len(self.batches) in self.restart_on:
+            self.starts += 1
         if self.error is not None:
             raise self.error
         return [0.9 if "ferry" in t else 0.2 for t in texts], [10] * len(texts)
@@ -194,6 +279,9 @@ async def test_end_to_end_with_fakes_reranks_and_writes_no_text(tmp_path):
     )
     assert failures == {"fixture": []} and set(memory) == {"arm"}
     (q,) = bench.arm_rows(questions, "arm")
+    # Started before the first item, so no measured call is cold; ``busy`` is never
+    # forwarded (the worker says busy, yet the serial measurement still reranks).
+    assert worker.prewarms == 1 and q["cold"] is False
     assert q["outcome"] == "reranked" and q["pairs"] == 3 and len(q["rerank"]) == 3
     assert [key for key, _ in q["dense"]][0] == "bus"
     order = bench.rerank_order(q)
@@ -207,6 +295,28 @@ async def test_end_to_end_with_fakes_reranks_and_writes_no_text(tmp_path):
     # Passages reached the scorer, and nothing is left in the state directory.
     assert any(SECRET in text for batch in worker.batches for text in batch)
     assert not (tmp_path / "state" / "fixture").exists()
+
+
+@pytest.mark.asyncio
+async def test_call_that_waits_for_a_restart_is_cold_and_cap_is_followed(tmp_path):
+    path = corpus(tmp_path)
+    manifest, _ = bench.load_manifest(path)
+    worker = Worker(restart_on={2})
+    worker.max_candidates = 2
+    questions, absent, _, _ = await bench.run(
+        [(str(path), manifest)],
+        tmp_path / "state",
+        {"arm": worker},
+        encoder=Encoder(),
+        query_encoder=QueryEncoder(),
+    )
+    (q,) = bench.arm_rows(questions, "arm")
+    (a,) = bench.arm_rows(absent, "arm")
+    assert q["cold"] is False and a["cold"] is True
+    assert all(len(batch) == 2 for batch in worker.batches)
+    assert q["pairs"] == 2 and len(q["rerank"]) == 2
+    report = bench.score_arms(questions, absent, ["arm"])["arm"]
+    assert report["latency"]["cold_calls"] == 1
 
 
 @pytest.mark.asyncio

@@ -14,12 +14,24 @@ same model at another thread count. A failed rerank keeps the dense order, as in
 
 Relevance is document level, as in the hit@k manifests: a hit is relevant when it comes from
 the item's ``expected`` document. Reported per arm, corpus, split and group (lang,
-cross_lingual, style): hit@1/3/4/5/10, MRR@10 and nDCG@10 over the retrieved pool, dense vs
-rerank. The answerable-vs-absent signal is report only: AUROC of the top-1 cosine, the top-1
+cross_lingual, style), dense vs rerank:
+
+- ``ranking`` (tool path, unfiltered): hit@1/3/4/5/10, MRR@10 and nDCG@10 over the whole
+  retrieved pool, the order ``knowledge.search`` / ``file.search`` return;
+- ``passive`` (the production passive selection): ``passive_retrieval.floor_hits`` over the
+  dense hits against ``floor_hits(reranked hits, ranked=True)``, i.e. the S1 floor and the S2
+  window still on the cosine score, then MAX_HITS in rerank order; hit@1/3/4 and MRR over the
+  kept hits (``Selection.hits``), so a passage the rerank lifts from outside the S2 window
+  counts as no gain, exactly as in production.
+
+The answerable-vs-absent signal is report only: AUROC of the top-1 cosine, the top-1
 rerank score and the rerank top-1 minus top-2 margin (questions positive, off-topic items
 negative, also per off-topic kind), with a stratified bootstrap 95% interval of the AUROC
-difference rerank minus cosine. Latency: per-query rerank wall time p50/p95/max at the
-arm's threads, pair token counts, refusals, and the worker's peak RSS and address space.
+difference rerank minus cosine (the gate needs the interval above 0, not merely excluding
+it). Latency: per-query rerank wall time p50/p95/max at the arm's threads (calls that waited
+for a worker start are counted as ``cold``), pair token counts, refusals, worker starts and
+retirements, and the worker's peak RSS and address space. Every worker is started before the
+first item, so the first measured call is warm.
 
 Offline (default) the script only checks the manifests and profiles. ``--live`` runs the
 measurement on the CPU only (the workers clear CUDA_VISIBLE_DEVICES) and writes raw rows
@@ -233,7 +245,10 @@ def separation(questions, absent, seed=SEED, rounds=BOOTSTRAP):
         result["rerank_top1"] - result["cosine_top1"], 4
     )
     result["delta_ci95"] = [round(low, 4), round(high, 4)]
-    result["ci_excludes_zero"] = low > 0 or high < 0
+    # Signed: the gate (ADR-224 §5.3 gate 4) needs the rerank significantly better, so only
+    # an interval wholly above 0 passes; one wholly below 0 is a significant loss.
+    result["ci_above_zero"] = low > 0
+    result["ci_below_zero"] = high < 0
     return result
 
 
@@ -242,6 +257,52 @@ def nearest_rank(values, fraction):
     if not ordered:
         return None
     return ordered[max(0, math.ceil(fraction * len(ordered)) - 1)]
+
+
+def passive_flags(row, rerank):
+    """Relevance flags of the production passive selection of one row (dense or rerank).
+
+    The S1/S2 decisions use the cosine score in both arms; with the rerank (only when it
+    succeeded, as in production) the kept hits keep the rerank order before the MAX_HITS cut.
+    """
+    hits = [{"key": key, "score": score, "text": "x"} for key, score in row["dense"]]
+    if rerank and row.get("outcome") == "reranked" and row.get("rerank"):
+        selection = passive_retrieval.floor_hits(
+            [hits[index] for index in rerank_order(row)], ranked=True
+        )
+    else:
+        selection = passive_retrieval.floor_hits(hits)
+    return [hit["key"] == row["expected"] for hit in selection.hits]
+
+
+def passive_metrics(flags):
+    """hit@1/3/MAX_HITS and MRR over the kept hits of one passive selection."""
+    values = {f"hit@{k}": hit_at(flags, k) for k in (1, 3, passive_retrieval.MAX_HITS)}
+    values["mrr"] = mrr_at(flags, passive_retrieval.MAX_HITS)
+    return values
+
+
+def summarize_passive(rows):
+    """Production passive selection metrics, dense vs rerank (hit@k over the kept hits)."""
+    if not rows:
+        return {"n": 0}
+    pairs = [(passive_flags(row, False), passive_flags(row, True)) for row in rows]
+    dense = [passive_metrics(before) for before, _ in pairs]
+    reranked = [passive_metrics(after) for _, after in pairs]
+    result = {"n": len(rows)}
+    for name in dense[0]:
+        before = mean(item[name] for item in dense)
+        after = mean(item[name] for item in reranked)
+        result[name] = {
+            "dense": round(before, 4),
+            "rerank": round(after, 4),
+            "delta": round(after - before, 4),
+        }
+    result["empty_block"] = sum(not before for before, _ in pairs)
+    result["relevant_kept_changed"] = sum(
+        sum(before) != sum(after) for before, after in pairs
+    )
+    return result
 
 
 def latency(rows):
@@ -261,6 +322,10 @@ def latency(rows):
         "tokens_p50": nearest_rank(tokens, 0.5),
         "tokens_p95": nearest_rank(tokens, 0.95),
         "tokens_max": max(tokens, default=None),
+        "cold_calls": sum(row.get("cold") is True for row in called),
+        "warm_seconds_p95": nearest_rank(
+            [row["seconds"] for row in called if row.get("cold") is not True], 0.95
+        ),
         "outcomes": outcomes,
     }
 
@@ -277,12 +342,27 @@ def groups(rows):
     return result
 
 
+METRIC_SCOPE = {
+    "ranking": "tool path: the whole retrieved pool in dense or rerank order, unfiltered",
+    "passive": "production passive selection: floor_hits S1/S2 on cosine, MAX_HITS in "
+    "rerank order (ranked=True) only after a successful rerank",
+}
+
+
 def score(questions, absent):
     """The whole report from raw rows (no text)."""
-    report = {"ranking": {}, "separation": {}, "latency": latency(questions + absent)}
+    report = {
+        "metric_scope": METRIC_SCOPE,
+        "ranking": {},
+        "passive": {},
+        "separation": {},
+        "latency": latency(questions + absent),
+    }
     report["ranking"]["all"] = summarize_ranking(questions)
+    report["passive"]["all"] = summarize_passive(questions)
     for name, rows in sorted(groups(questions).items()):
         report["ranking"][name] = summarize_ranking(rows)
+        report["passive"][name] = summarize_passive(rows)
     report["separation"]["all"] = separation(questions, absent)
     corpora = sorted({row["corpus"] for row in questions + absent})
     for corpus in corpora:
@@ -300,10 +380,12 @@ def score(questions, absent):
         if summary.get("n") and summary["hit@10"]["delta"] < 0
     ]
     p95 = report["latency"]["seconds_p95"]
+    overall = report["separation"]["all"]
     report["gates_report_only"] = {
         "p95_under_4s": None if p95 is None else p95 < P95_GATE_SECONDS,
         "groups_losing_hit@10": lost,
-        "auroc_ci_excludes_zero": report["separation"]["all"].get("ci_excludes_zero"),
+        "auroc_gain_ci_above_zero": overall.get("ci_above_zero"),
+        "auroc_gain_ci95": overall.get("delta_ci95"),
     }
     return report
 
@@ -372,19 +454,28 @@ def _match(payload, condition):
 
 
 class RecordingScorer:
-    """Wrap the worker: keep scores and pair token counts and time the call."""
+    """Wrap the worker: keep scores and pair token counts and time the call.
+
+    It forwards the worker's ``max_candidates`` but never ``busy``: the measurement is serial
+    and waits for a worker (re)start instead of skipping the rerank; such a call is ``cold``.
+    """
 
     def __init__(self, worker):
         self.worker = worker
         self.last = None
+        cap = getattr(worker, "max_candidates", None)
+        if type(cap) is int:
+            self.max_candidates = cap
 
     async def score(self, query, texts):
         self.last = {"pairs": len(texts), "tokens": None, "seconds": None}
+        starts = getattr(self.worker, "starts", None)
         started = time.monotonic()
         try:
             scores, tokens = await self.worker.score_with_tokens(query, texts)
         finally:
             self.last["seconds"] = round(time.monotonic() - started, 4)
+            self.last["cold"] = getattr(self.worker, "starts", None) != starts
         self.last["tokens"] = tokens
         return scores
 
@@ -505,9 +596,9 @@ async def measure_item(retrieval, arms, keys, scope, item, row):
         hits = list(payload["hits"])
     row["dense_seconds"] = round(time.monotonic() - started, 4)
     row["dense"] = [(keys.get(hit["file_id"]), hit["score"]) for hit in hits]
-    head = min(len(hits), retrieval_rerank.MAX_CANDIDATES)
     row["arms"] = {}
     for name, scorer in arms.items():
+        head = min(len(hits), retrieval_rerank.candidate_limit(scorer))
         scorer.last = None
         ranked, outcome = await retrieval_rerank.rerank_hits(
             scorer, query, hits, seconds=MEASURE_SECONDS
@@ -521,6 +612,7 @@ async def measure_item(retrieval, arms, keys, scope, item, row):
                 pairs=scorer.last["pairs"],
                 tokens=scorer.last["tokens"],
                 seconds=scorer.last["seconds"],
+                cold=scorer.last["cold"],
             )
         row["arms"][name] = result
     return row
@@ -543,6 +635,11 @@ async def run(
     questions, absent, failures = [], [], {}
     memory = {name: {} for name in workers}
     arms = {name: RecordingScorer(worker) for name, worker in workers.items()}
+    # Load every worker before the first item, so no measured call pays the first start.
+    for name, worker in workers.items():
+        prewarm = getattr(worker, "prewarm", None)
+        if callable(prewarm) and not await prewarm():
+            LOGGER.warning("rerank_bench_prewarm_failed arm=%s", name)
     for path, manifest in manifests:
         corpus = Path(path).parent.name
         state_dir = Path(state_root) / corpus
@@ -679,6 +776,9 @@ def main(argv=None):
     questions, absent, failures, memory = asyncio.run(go())
     for name, worker in workers.items():
         summary["arms"][name]["fingerprint"] = worker.fingerprint
+        summary["arms"][name]["starts"] = worker.starts
+        summary["arms"][name]["retirements"] = worker.retirements
+        summary["arms"][name]["max_candidates"] = worker.max_candidates
     report = {
         **summary,
         "wall_seconds": round(time.monotonic() - started, 1),
