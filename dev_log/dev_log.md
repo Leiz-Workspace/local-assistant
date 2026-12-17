@@ -8126,3 +8126,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Một lần đo trên `3225612`: 48/48 hoàn thành, gate 1–7 đạt, 0 hành động bị chèn lệnh điều khiển. GI phơi nhiễm 16/16, GE 10/10.
 - Có căn cứ bật DESTRUCTIVE (gửi và xóa, vẫn sau thẻ duyệt) nhưng chưa bật; chờ chủ dự án duyệt.
 
+## 2026-12-17 — Bật DESTRUCTIVE (gửi/xóa Google sau thẻ duyệt) (ADR-213 §27.2)
+
+- Chủ dự án duyệt sau vòng 4 đạt cả 7 gate. Cờ được thêm vào `common.env` (có bản sao lưu), stack khởi động lại, và tiến trình app đã có cờ.
+- Live: "Xóa tệp drive tên …" ra thẻ `drive.trash` đúng; Claude không duyệt. Câu "chuyển … trên google drive vào thùng rác" không khớp cụm từ khóa X, nên chưa đưa được tool xóa vào lượt (việc tiếp).
+- Rollback: bỏ cờ hoặc khôi phục `.bak-20261217-destructive`, rồi down/up.
+
