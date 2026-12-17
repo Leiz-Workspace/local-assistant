@@ -73,6 +73,32 @@ EVENT_QUERY = [
 DOC_PATH = f"/v1/documents/{FILE_ID}"
 SHEET_PATH = f"/v4/spreadsheets/{FILE_ID}/values/Sheet1%21A1%3AB2"
 SLIDES_PATH = f"/v1/presentations/{FILE_ID}"
+SLIDES_FIELDS = (
+    "title,revisionId,slides(objectId,slideProperties(layoutObjectId)),"
+    "layouts(objectId,layoutProperties(name,masterObjectId),"
+    "pageElements(shape(placeholder(type,index))))"
+)
+
+
+def layout(layout_id, name, *holders, master="m1"):
+    """One layout row with its placeholder (type, index) pairs."""
+    return {
+        "objectId": layout_id,
+        "layoutProperties": {"name": name, "masterObjectId": master},
+        "pageElements": [
+            {"shape": {"placeholder": {"type": kind, "index": index}}}
+            for kind, index in holders
+        ],
+    }
+
+
+# A deck made in Google Slides: TITLE_AND_BODY exists.
+LAYOUTS = {
+    "layouts": [
+        layout("l_title", "TITLE", ("CENTERED_TITLE", 0), ("SUBTITLE", 0)),
+        layout("l_body", "TITLE_AND_BODY", ("TITLE", 0), ("BODY", 0)),
+    ]
+}
 DRAFT_PATH = f"/gmail/v1/users/me/drafts/{DRAFT_ID}"
 FILE_PATH = f"/drive/v3/files/{FILE_ID}"
 NO_CONTENT = (204, {}, b"")
@@ -862,7 +888,7 @@ async def test_an_append_without_usable_indices_falls_back_to_the_end_of_the_bod
             "google.slides.append_slide",
             {"presentation_id": FILE_ID, "title": "T"},
             SLIDES_PATH,
-            {"title": "D", "revisionId": "rev-1", "slides": []},
+            {"title": "D", "revisionId": "rev-1", "slides": [], **LAYOUTS},
             {"revisionId": "rev-2"},
         ),
     ],
@@ -1107,6 +1133,52 @@ async def test_a_numeric_column_is_sent_as_json_numbers_under_raw():
     assert target(write)[3] == [("valueInputOption", "RAW")]
     assert body_json(write)["values"] == [["Tháng", "Doanh thu"], [12, 1500000]]
     assert "Ô ghi thành số: 2; các ô khác ghi thành chữ." in preview
+    assert "Mọi ô được ghi thành số." not in preview
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cell, path",
+    [
+        ("B2", "B2%3AB2"),
+        ("Sheet1!B2", "Sheet1%21B2%3AB2"),
+    ],
+)
+async def test_one_cell_range_reads_as_that_cell(cell, path, caplog):
+    """Regression (live 2026-12-17): "đặt ô B2 thành 10" came as range "B2" and was refused."""
+    full = f"/v4/spreadsheets/{FILE_ID}/values/{path}"
+    google = (
+        FakeGoogle()
+        .on("GET", full, ok({"range": "Sheet1!B2", "values": [["4"]]}))
+        .on("PUT", full, ok({"updatedCells": 1}))
+    )
+    runtime = full_runtime(google)
+    args = {"spreadsheet_id": FILE_ID, "range": cell, "values_csv": "10"}
+    preview, _, _ = await approve(runtime, "google.sheets.update_range", args)
+    assert body_json(google.requests[-1])["values"] == [[10]]
+    assert "(1 dòng × 1 cột)" in preview and "Mọi ô được ghi thành số." in preview
+
+
+@pytest.mark.asyncio
+async def test_a_refused_card_logs_field_kinds_only(caplog):
+    runtime = full_runtime(FakeGoogle())
+    args = {
+        "spreadsheet_id": FILE_ID,
+        "range": "B2",
+        "values_csv": "1,2",
+        "x": "secret",
+    }
+    with caplog.at_level(logging.INFO), pytest.raises(ConnectorError):
+        await runtime.prepare_action(runtime.owner, "google.sheets.update_range", args)
+    line = next(
+        r.getMessage()
+        for r in caplog.records
+        if "arguments_invalid tool=" in r.getMessage()
+    )
+    assert line.startswith(
+        "connector_google_arguments_invalid tool=google.sheets.update_range fields="
+    )
+    assert "extra:extra_forbidden" in line and "secret" not in line
 
 
 @pytest.mark.parametrize(
@@ -1115,7 +1187,8 @@ async def test_a_numeric_column_is_sent_as_json_numbers_under_raw():
         {"range": "A1:B2", "values_csv": "1,2\n3"},
         {"range": "A1:B2", "values_csv": "1,2\n3,4\n5,6"},
         {"range": "A1:B2", "values_csv": "1,2,3\n4,5,6"},
-        {"range": "A1", "values_csv": "1"},
+        {"range": "A1", "values_csv": "1,2"},
+        {"range": "A", "values_csv": "1"},
         {"range": "A1:A21", "values_csv": "\n".join("1" for _ in range(21))},
         {"range": "A1:K1", "values_csv": ",".join("1" for _ in range(11))},
         {"range": "B2:A1", "values_csv": "1"},
@@ -1151,6 +1224,7 @@ async def test_slides_append_slide_creates_one_slide_at_the_end_with_its_text():
                     "title": "Kế hoạch",
                     "revisionId": "r9",
                     "slides": [{"objectId": "p1"}, {"objectId": "p2"}],
+                    **LAYOUTS,
                 }
             ),
         )
@@ -1168,7 +1242,7 @@ async def test_slides_append_slide_creates_one_slide_at_the_end_with_its_text():
         "GET",
         "slides.googleapis.com",
         SLIDES_PATH,
-        [("fields", "title,revisionId,slides(objectId)")],
+        [("fields", SLIDES_FIELDS)],
     )
     sent = body_json(write)
     create, title, body = sent["requests"]
@@ -1177,7 +1251,7 @@ async def test_slides_append_slide_creates_one_slide_at_the_end_with_its_text():
     assert create == {
         "createSlide": {
             "objectId": slide_id,
-            "slideLayoutReference": {"predefinedLayout": "TITLE_AND_BODY"},
+            "slideLayoutReference": {"layoutId": "l_body"},
             "placeholderIdMappings": [
                 {
                     "layoutPlaceholder": {"type": "TITLE", "index": 0},
@@ -1209,6 +1283,87 @@ async def test_slides_append_slide_creates_one_slide_at_the_end_with_its_text():
     assert "Hiện có 2 trang chiếu; thêm trang thứ 3 ở cuối" in preview
     assert "> + Tiêu đề: Tổng kết\nNội dung (2 dòng):\n> + Ý một\n> + Ý hai" in preview
     assert result.text.startswith("Appended one slide")
+
+
+def deck(*layouts, last=None):
+    slides = [{"objectId": "s1"}]
+    if last:
+        slides[0]["slideProperties"] = {"layoutObjectId": last}
+    return {
+        "title": "Deck",
+        "revisionId": "r1",
+        "slides": slides,
+        "layouts": list(layouts),
+    }
+
+
+async def chosen_layout(reply):
+    google = (
+        FakeGoogle()
+        .on("GET", SLIDES_PATH, ok(reply))
+        .on("POST", f"{SLIDES_PATH}:batchUpdate", ok({"replies": []}))
+    )
+    runtime = full_runtime(google)
+    args = {"presentation_id": FILE_ID, "title": "T", "body": "- x"}
+    await approve(runtime, "google.slides.append_slide", args)
+    write = google.requests[-1]
+    return body_json(write)["requests"][0]["createSlide"]["slideLayoutReference"]
+
+
+@pytest.mark.asyncio
+async def test_append_slide_uses_the_title_and_content_layout_of_a_powerpoint_import():
+    """Regression (live 2026-12-17): a deck from google.slides.create (a PPTX import) has
+    no TITLE_AND_BODY layout, and Google refused predefinedLayout with 400."""
+    reply = deck(
+        layout("p5", "TITLE", ("CENTERED_TITLE", 0), ("SUBTITLE", 0)),
+        layout("p6", "OBJECT", ("TITLE", 0), ("BODY", 0), ("FOOTER", 0)),
+        layout("p7", "SECTION_HEADER", ("TITLE", 0), ("BODY", 0)),
+        layout("p10", "TITLE_ONLY", ("TITLE", 0)),
+        last="p5",
+    )
+    assert await chosen_layout(reply) == {"layoutId": "p6"}
+
+
+@pytest.mark.asyncio
+async def test_append_slide_prefers_the_last_slides_master_then_its_layout():
+    reply = deck(
+        layout("a_body", "TITLE_AND_BODY", ("TITLE", 0), ("BODY", 0), master="m_a"),
+        layout("b_custom", "CUSTOM", ("TITLE", 0), ("BODY", 0), master="m_b"),
+        layout("b_title", "TITLE", ("CENTERED_TITLE", 0), master="m_b"),
+        last="b_title",
+    )
+    assert await chosen_layout(reply) == {"layoutId": "b_custom"}
+    reply = deck(
+        layout("c1", "CUSTOM", ("TITLE", 0), ("BODY", 0)),
+        layout("c2", "CUSTOM", ("TITLE", 0), ("BODY", 0)),
+        last="c2",
+    )
+    assert await chosen_layout(reply) == {"layoutId": "c2"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "layouts",
+    [
+        [],
+        [layout("t", "TITLE_ONLY", ("TITLE", 0))],
+        [layout("bad id!", "TITLE_AND_BODY", ("TITLE", 0), ("BODY", 0))],
+        [layout("x", "TITLE_AND_BODY", ("TITLE", 0), ("BODY", 1))],
+    ],
+)
+async def test_append_slide_without_a_title_and_body_layout_is_refused_at_the_card(
+    layouts,
+):
+    google = FakeGoogle().on("GET", SLIDES_PATH, ok(deck(*layouts)))
+    runtime = full_runtime(google)
+    with pytest.raises(ConnectorError) as error:
+        await runtime.prepare_action(
+            runtime.owner,
+            "google.slides.append_slide",
+            {"presentation_id": FILE_ID, "title": "T"},
+        )
+    assert error.value.code == "connector_arguments_invalid"
+    assert [request.method for request in google.requests] == ["GET"]
 
 
 @pytest.mark.asyncio
@@ -1646,8 +1801,12 @@ STALE_CASES = [
         "google.slides.append_slide",
         {"presentation_id": FILE_ID, "title": "T"},
         ("GET", SLIDES_PATH),
-        {"title": "Deck", "slides": [{"objectId": "p1"}]},
-        {"title": "Deck", "slides": [{"objectId": "p1"}, {"objectId": "p2"}]},
+        {"title": "Deck", "slides": [{"objectId": "p1"}], **LAYOUTS},
+        {
+            "title": "Deck",
+            "slides": [{"objectId": "p1"}, {"objectId": "p2"}],
+            **LAYOUTS,
+        },
     ),
     (
         "google.calendar.update_event",
@@ -2057,7 +2216,11 @@ async def test_a_w_or_x_card_too_long_to_show_in_full_is_refused(name, args, cap
     google = (
         FakeGoogle()
         .on("GET", DOC_PATH, ok(doc_end((1, 5))))
-        .on("GET", SLIDES_PATH, ok({"title": "D", "revisionId": "r", "slides": []}))
+        .on(
+            "GET",
+            SLIDES_PATH,
+            ok({"title": "D", "revisionId": "r", "slides": [], **LAYOUTS}),
+        )
     )
     runtime = full_runtime(google)
     with caplog.at_level(logging.INFO), pytest.raises(ConnectorError) as error:

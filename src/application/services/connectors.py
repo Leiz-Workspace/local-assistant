@@ -103,6 +103,23 @@ ERROR_CODES = frozenset(
 )
 
 
+def argument_problems(error, model):
+    """`field:kind` pairs of a validation error; unknown field names are not echoed."""
+    errors = getattr(error, "errors", None)
+    if not callable(errors):
+        return "unknown"
+    known = set(getattr(model, "model_fields", {}))
+    pairs = []
+    for item in errors()[:8]:
+        loc = item.get("loc") or ("?",)
+        field = str(loc[0])
+        if field not in known:
+            field = "extra"
+        kind = str(item.get("type", "invalid"))[:40]
+        pairs.append(f"{field}:{kind}")
+    return ",".join(sorted(set(pairs))) or "unknown"
+
+
 class ConnectorError(RuntimeError):
     """A finite connector failure; any unknown code reads as ``connector_unavailable``."""
 
