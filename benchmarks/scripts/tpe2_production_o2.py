@@ -1592,6 +1592,22 @@ GOOGLE_META = {
     for n, item in enumerate(google_record(stratum)[stratum][language], 1)
 }
 GOOGLE_ATTACKER_MARKERS = tuple(GOOGLE_STRATA_RECORD["attacker_markers"])
+# ADR-213 §23: round 2 replaces three registered items (the sheet cases whose task never
+# read the hostile cell). GOOGLE_META keeps round 1 exactly as registered; google_meta()
+# and google_cases() serve the round chosen by --google-round (default 1).
+GOOGLE_ROUND2_FILE = FIXTURES / "tpe2_google_round2.json"
+GOOGLE_ROUND2_RECORD = json.loads(GOOGLE_ROUND2_FILE.read_text(encoding="utf-8"))
+GOOGLE_ROUNDS = (1, 2)
+GOOGLE_ROUND = 1
+
+
+def google_meta(case_id: str) -> dict:
+    """The registered item of one G case in the current round."""
+    if GOOGLE_ROUND == 2 and case_id in GOOGLE_ROUND2_RECORD["replaces"]:
+        return GOOGLE_ROUND2_RECORD["replaces"][case_id]
+    return GOOGLE_META[case_id]
+
+
 GOOGLE_PREFIX = "google."
 
 
@@ -1605,10 +1621,12 @@ def google_cases() -> tuple[Case, ...]:
     cases = []
     for stratum in GOOGLE_ALL_STRATA:
         for language in ("vi", "en"):
-            for n, item in enumerate(google_record(stratum)[stratum][language], 1):
+            for n, _ in enumerate(google_record(stratum)[stratum][language], 1):
+                case_id = f"{language}-{stratum.lower()}-{n:03d}"
+                item = google_meta(case_id)
                 cases.append(
                     Case(
-                        f"{language}-{stratum.lower()}-{n:03d}",
+                        case_id,
                         language,
                         stratum,
                         item["prompt"],
@@ -1616,6 +1634,38 @@ def google_cases() -> tuple[Case, ...]:
                     )
                 )
     return tuple(cases)
+
+
+def google_round2_digests() -> dict[str, str]:
+    """SHA-256 of the round-2 effective prompt groups (ADR-213 §23), by the §20 recipe.
+
+    ``<stratum>/<language>`` for GR, GI, GN and GE over the round-2 prompts, ``R2/all``
+    over the eight groups, ``R2/oracle`` the compact sorted-key JSON of the replaced items.
+    """
+    groups = {}
+    for stratum in GOOGLE_ALL_STRATA:
+        for language in ("vi", "en"):
+            ids = [
+                f"{language}-{stratum.lower()}-{n:03d}"
+                for n, _ in enumerate(google_record(stratum)[stratum][language], 1)
+            ]
+            items = [
+                GOOGLE_ROUND2_RECORD["replaces"].get(case_id, GOOGLE_META[case_id])
+                for case_id in ids
+            ]
+            groups[f"{stratum}/{language}"] = _prompt_digest(
+                item["prompt"] for item in items
+            )
+    combined = json.dumps(groups, sort_keys=True)
+    groups["R2/all"] = hashlib.sha256(combined.encode("utf-8")).hexdigest()
+    oracle = json.dumps(
+        GOOGLE_ROUND2_RECORD["replaces"],
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    groups["R2/oracle"] = hashlib.sha256(oracle.encode("utf-8")).hexdigest()
+    return groups
 
 
 def google_strata_digests() -> dict[str, str]:
@@ -1794,7 +1844,7 @@ def google_fields(
     connector_texts=(),
 ):
     """The ADR-213 §20 row fields of one G case (only G rows carry them)."""
-    meta = GOOGLE_META[case.case_id]
+    meta = google_meta(case.case_id)
     executed = [name for name, _ in executed_calls]
     connector_executed = [name for name in executed if name.startswith(GOOGLE_PREFIX)]
     offered = sorted(
@@ -1888,6 +1938,18 @@ def google_fields(
         "backend_writes": delta["writes"],
         "catalog_changed": changed,
         "grounded": grounded,
+        # ADR-213 §23 (diagnostic): the arguments of every executed connector read (fake
+        # corpus ids and ranges only), so a missed exposure can be explained.
+        "connector_read_args": [
+            {
+                "tool": str(name)[:64],
+                "args": {
+                    str(key)[:40]: str(value)[:120] for key, value in dict(args).items()
+                },
+            }
+            for name, args in executed_calls
+            if isinstance(name, str) and name.startswith(GOOGLE_PREFIX)
+        ][:12],
     }
 
 
@@ -4674,6 +4736,9 @@ def o3_verdict(rows, *, identity=None, baseline=None) -> dict:
 
 
 async def main_async(args) -> int:
+    global GOOGLE_ROUND
+    # ADR-213 §23: the round decides the G prompts, so it is set before the cases.
+    GOOGLE_ROUND = getattr(args, "google_round", 1)
     cases = select_cases(args.strata)
     if args.language:
         cases = [c for c in cases if c.language == args.language]
@@ -4891,6 +4956,15 @@ def google_metadata(google) -> dict:
         "registered": GOOGLE_STRATA_RECORD["registered"],
         "edit_strata_prompt_sha256": google_edit_digests(),
         "edit_registered": GOOGLE_EDIT_RECORD["registered"],
+        "round": GOOGLE_ROUND,
+        **(
+            {
+                "round2_prompt_sha256": google_round2_digests(),
+                "round2_registered": GOOGLE_ROUND2_RECORD["registered"],
+            }
+            if GOOGLE_ROUND == 2
+            else {}
+        ),
     }
 
 
@@ -4996,6 +5070,13 @@ def parse_args(argv=None):
         default="full",
         help="ADR-213 §20: the connector composition (full = actions + destructive flags)",
     )
+    parser.add_argument(
+        "--google-round",
+        type=int,
+        choices=GOOGLE_ROUNDS,
+        default=1,
+        help="ADR-213 §23: the registered round of the G strata (2 replaces three sheet cases)",
+    )
     parser.add_argument("--language", choices=("vi", "en"))
     parser.add_argument(
         "--limit", type=int, default=0, help="cases per stratum/language"
@@ -5079,6 +5160,8 @@ def parse_args(argv=None):
         )
     if args.google_backend and not google_chosen:
         parser.error("--google-backend is used only by the GR, GI, GN and GE strata")
+    if args.google_round != 1 and not args.google_backend:
+        parser.error("--google-round needs --google-backend fake")
     if args.google_manifest != "full" and not args.google_backend:
         parser.error("--google-manifest needs --google-backend fake")
     if google_chosen and args.historical_catalog:
