@@ -131,6 +131,82 @@ def edit_requested(folded):
     )
 
 
+# X intents in the owner's own words (ADR-213 §28, owner 2026-12-17 "Nới từ khóa X"): a
+# send or delete verb with its object, on a turn that already signals that service (its
+# own keyword, "<connector> <service>" or a link). Still never from a link alone, never
+# from tool output (the text is the owner's latest message), and every call still waits
+# for the owner's card. Negated and past-tense phrases ("đừng gửi", "đã xóa", "who sent")
+# and reads of the trash ("trong thùng rác") are removed first.
+X_NOT_ASKED = re.compile(
+    r"(?<!\w)(?:"
+    r"(?:đừng|không|chưa|chẳng|đã|bị|được|vừa|mới) (?:\w+ ){0,2}?(?:gửi|xóa|xoá|hủy|huỷ)"
+    r"|(?:người|ai|nơi) gửi|gửi (?:cho|tới|đến|về) (?:tôi|mình|em|anh|chị)"
+    r"|(?:thư|email|mail) (?:\w+ ){0,2}?gửi (?:đến|tới|cho|về) (?:tôi|mình)"
+    r"|(?:trong|ở|từ|khỏi) thùng rác|thùng rác (?:có|còn|gồm)"
+    r"|(?:don'?t|do not|never|not|without|no need to) (?:\w+ ){0,2}?"
+    r"(?:send|sending|delete|deleting|remove|removing|trash|trashing|cancel|cancelling)"
+    r"|(?:who|which|that|was|were|been|i|you|they|he|she|we) "
+    r"(?:sent|deleted|removed|trashed|cancell?ed)"
+    r"|(?:sent|deleted|trashed|cancell?ed) (?:by|from|to me|items?|folder|mail)"
+    r"|(?:in|from|out of) (?:the )?trash"
+    r")(?!\w)"
+)
+_MAIL = r"(?:thư|email|e-mail|mail|gmail|message)"
+_DRAFT = r"(?:bản nháp|thư nháp|nháp|draft)"
+_FILE = (
+    r"(?:tệp|tập tin|file|thư mục|folder|tài liệu|document|bảng tính|spreadsheet"
+    r"|bài thuyết trình|bản trình chiếu|presentation)"
+)
+_EVENT = (
+    r"(?:sự kiện|cuộc họp|buổi họp|lịch họp|lịch hẹn|cuộc hẹn|buổi hẹn|event|meeting"
+    r"|appointment)"
+)
+_DELETE = r"(?:xóa|xoá|hủy|huỷ|delete|remove|cancel)"
+# Words that may stand between a verb and its object: the object must follow the verb
+# directly, so "xóa đoạn đầu trong tài liệu" (an edit) is not a request to trash the file.
+_FILL = (
+    r"(?:(?:đi|giúp|giùm|hộ|ngay|luôn|giúp tôi|giúp mình|hộ tôi|cho tôi|cái|các|những"
+    r"|toàn bộ|hết|một|1|lá|bức|chiếc|the|this|that|these|those|my|a|an|all|please"
+    r"|for me) )*"
+)
+# "gửi cho An một email": a recipient may come before the mail noun.
+_TO = r"(?:(?:cho|tới|đến|to) \S+ (?:\S+ )?)?"
+X_INTENTS = {
+    # "gửi bản nháp", "gửi luôn thư nháp", "send the draft"
+    "gmail.send_draft": re.compile(rf"(?<!\w)(?:gửi|send) {_FILL}{_DRAFT}(?!\w)"),
+    # "gửi thư cho a@x", "gửi cho An một email", "send an email to …"
+    "gmail.send": re.compile(rf"(?<!\w)(?:gửi|send) {_FILL}{_TO}{_FILL}{_MAIL}(?!\w)"),
+    # "xóa cuộc họp chiều mai", "hủy giúp tôi sự kiện …", "cancel the meeting"
+    "calendar.delete_event": re.compile(rf"(?<!\w){_DELETE} {_FILL}{_EVENT}(?!\w)"),
+    # "xóa tệp …", "xóa <link>", "chuyển … vào thùng rác", "move … to trash"
+    "drive.trash": re.compile(
+        rf"(?<!\w)(?:{_DELETE} {_FILL}{_FILE}(?!\w)"
+        r"|(?:chuyển|bỏ|cho|đưa|vứt|ném)(?!\w).{0,80}?(?<!\w)vào thùng rác(?!\w)"
+        r"|(?:move|send|put)(?!\w).{0,80}?(?<!\w)to (?:the )?trash(?!\w)"
+        rf"|trash {_FILL}(?:file|folder|document|doc|sheet|deck)(?!\w))"
+    ),
+}
+# A send draft request also reads as a send request ("gửi thư nháp"); the draft wins.
+X_SHADOWS = {"gmail.send_draft": "gmail.send"}
+# Where the id an X tool needs comes from, when the owner gives no link.
+X_FINDERS = {
+    "drive.trash": "drive.search",
+    "calendar.delete_event": "calendar.list",
+}
+GOOGLE_LINK = re.compile(
+    r"\S*(?<![\w.-])(?:docs|drive|sheets)\.google\.com(?!\.?[\w-])\S*"
+)
+
+
+def x_requested(folded):
+    """The X intents ("<service>.<operation>") the owner's own words ask for (§28)."""
+    # A Google file link stands for the file itself ("xóa <link>"); other links go.
+    text = URL_TEXT.sub(" ", GOOGLE_LINK.sub(" tệp ", folded))
+    text = re.sub(r"\s+", " ", X_NOT_ASKED.sub(" ", text))
+    found = {key for key, pattern in X_INTENTS.items() if pattern.search(text)}
+    return found - {X_SHADOWS[key] for key in found if key in X_SHADOWS}
+
+
 # The exact host only: no longer label before it, no further label after it; then the
 # first path segment, if any.
 HOST_PATTERN = re.compile(
@@ -407,8 +483,10 @@ def signaled(manifest, text, limit):
     it is named itself; a W tool also when the text links that editor's document and holds
     an edit verb (§19 Amendment 1, §22), placed after the named tools and the linked
     editors' read tools, unless a W tool of that service is already named. A service mention
-    alone, or a link without an edit verb, never offers W; X only by its own phrase. No
-    signal returns () and the turn's catalog stays byte-identical.
+    alone, or a link without an edit verb, never offers W. An X tool is offered when named,
+    or (§28) when the owner's words hold its send/delete verb with its object and the turn
+    already signals its service; it brings the read tool that finds its id. No signal
+    returns () and the turn's catalog stays byte-identical.
     """
     if (
         type(manifest) is not ConnectorManifest
@@ -429,15 +507,20 @@ def signaled(manifest, text, limit):
             linked.add("drive")
     # Verbs count only outside links: every editor URL ends in "/edit".
     editing = bool(editors) and edit_requested(folded)
+    wanted = x_requested(folded)
     own, edit_linked, by_editor, by_service = [], [], [], []
+    x_asked, signaled_services = [], set(linked) | editors
     for tool in manifest.tools:
         tool_terms = terms(f"{tool.service}_{tool.operation}") + terms(
             *tool.keywords, floor=2
         )
         if mentions(folded, tool_terms):
             own.append(tool.name)
+            signaled_services.add(tool.service)
         elif tool.effect == "W" and editing and tool.service in editors:
             edit_linked.append(tool.name)
+        elif tool.effect == "X" and f"{tool.service}.{tool.operation}" in wanted:
+            x_asked.append(tool)
         elif tool.effect in ("W", "X"):
             # X is never inferred; W only by the edit-link rule above (§22).
             continue
@@ -447,6 +530,18 @@ def signaled(manifest, text, limit):
             folded, terms(f"{manifest.connector_id} {tool.service}")
         ):
             by_service.append(tool.name)
+            signaled_services.add(tool.service)
+    if any(manifest.get(name).effect == "X" for name in own):
+        x_asked = []  # an X tool the owner named narrows the inferred ones out
+    # §28: an inferred X tool needs its service signaled by the owner's text as well, and
+    # brings the read tool that finds its id; both go after the reads and W tools above.
+    x_asked = [tool for tool in x_asked if tool.service in signaled_services]
+    finders = []
+    for tool in x_asked:
+        finder = X_FINDERS.get(f"{tool.service}.{tool.operation}")
+        name = f"{manifest.connector_id}.{finder}" if finder else None
+        if name and manifest.get(name) is not None and name not in finders:
+            finders.append(name)
     # ADR-213 §18: an A tool is named only by its own create phrase ("tạo google doc"),
     # which also holds a read tool's shorter keyword ("google doc"); it leads the named
     # tools so a request that reads and then creates keeps its create tool in the slots.
@@ -466,7 +561,17 @@ def signaled(manifest, text, limit):
     # links, or fewer slots left after MCP tools) never pushes out the read it needs.
     reads = [name for name in by_editor if manifest.get(name).effect == "R"]
     rest = [name for name in by_editor if name not in reads]
-    return tuple(own + reads + edit_linked + rest + by_service)[:limit]
+    if not x_asked:
+        return tuple(own + reads + edit_linked + rest + by_service)[:limit]
+    # An inferred X tool and its finder go after the named action tools, the linked
+    # editors' reads and the edit-link W tools (an edit asked with a link keeps its slots),
+    # but before the other reads the owner's keywords named: "my drive" or "lịch google"
+    # name every read tool of the service and would push the X tool out of the slots.
+    own_actions = [name for name in own if manifest.get(name).effect in ACTION_EFFECTS]
+    own_reads = [name for name in own if name not in own_actions]
+    ordered = own_actions + reads + edit_linked + finders
+    ordered += [tool.name for tool in x_asked] + own_reads + rest + by_service
+    return tuple(dict.fromkeys(ordered))[:limit]
 
 
 def network_tainting(name):
