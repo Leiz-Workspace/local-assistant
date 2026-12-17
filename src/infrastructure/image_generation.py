@@ -42,6 +42,11 @@ MODEL_DIR = ROOT / "models/image/stable-diffusion-v1-5"
 MODEL_ID = "stable-diffusion-v1-5"
 MODEL_REVISION = "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"
 FLAG = "ASSISTANT_IMAGE_GENERATION_ENABLED"
+# Which local image model serves jobs (ADR-226): unset or empty means "sd15", the ADR-204
+# backend, built exactly as before. Any other value leaves image generation unavailable.
+MODEL_KEY = "ASSISTANT_IMAGE_MODEL"
+DEFAULT_MODEL = "sd15"
+IMAGE_MODELS = ("sd15", "flux2-klein-4b")
 MIB = 1024 * 1024
 MANIFEST = ROOT / "configs/image-model-selected.json"
 MANIFEST_BYTES = 64 * 1024
@@ -100,17 +105,22 @@ WORKER_CODES = frozenset(
         "image_worker_failed",
     }
 )
-# Every code this adapter raises.
+# Every code the image adapters raise (image_exclusive_required only from FLUX, ADR-226).
 CODES = WORKER_CODES | {
     "image_timeout",
     "image_output_invalid",
     "image_unavailable",
     "image_busy",
     "image_memory_insufficient",
+    "image_exclusive_required",
 }
 READINESS_REASONS = (
     "image_generation_disabled",
+    "image_model_invalid",
+    "image_envelope_invalid",
+    "image_envelope_unmeasured",
     "image_weights_missing",
+    "image_safety_weights_missing",
     "image_worker_missing",
     "uv_missing",
 )
@@ -139,14 +149,33 @@ def flag_enabled(environ=None):
     return source.get(FLAG, "0") == "1"
 
 
+def selected_model(environ=None):
+    """Return the configured image model key, "sd15" when unset or empty, None when unknown."""
+    source = os.environ if environ is None else environ
+    value = source.get(MODEL_KEY, "")
+    if value == "":
+        return DEFAULT_MODEL
+    return value if value in IMAGE_MODELS else None
+
+
 def regular_file(path, low, high):
     """Report whether path is a regular non-symlink file whose size lies in [low, high]."""
     info = os.lstat(path)
     return stat.S_ISREG(info.st_mode) and low <= info.st_size <= high
 
 
-def load_manifest(path):
-    """Read the pinned snapshot manifest; None when it is absent, oversized or malformed."""
+def load_manifest(
+    path,
+    model_id=MODEL_ID,
+    revision=MODEL_REVISION,
+    required=REQUIRED_FILES,
+    suffixes=None,
+):
+    """Read the pinned snapshot manifest; None when it is absent, oversized or malformed.
+
+    ``suffixes``, when given, is the only file endings the manifest may list (for example
+    safetensors and JSON, so no pickle checkpoint can ever be pinned).
+    """
     try:
         if not regular_file(path, 2, MANIFEST_BYTES):
             return None
@@ -156,10 +185,10 @@ def load_manifest(path):
         return None
     if (
         not isinstance(value, dict)
-        or value.get("model_id") != MODEL_ID
-        or value.get("revision") != MODEL_REVISION
+        or value.get("model_id") != model_id
+        or value.get("revision") != revision
         or not isinstance(value.get("files"), dict)
-        or not set(REQUIRED_FILES) <= set(value["files"])
+        or not set(required) <= set(value["files"])
     ):
         return None
     files = {}
@@ -169,6 +198,7 @@ def load_manifest(path):
             not parts
             or relative.startswith("/")
             or any(part in ("", ".", "..") for part in parts)
+            or (suffixes is not None and not relative.endswith(tuple(suffixes)))
             or not isinstance(entry, dict)
             or type(entry.get("bytes")) is not int
             or entry["bytes"] <= 0
@@ -193,14 +223,15 @@ def file_matches(path, size, digest):
     return len(data) == size and hashlib.sha256(data).hexdigest() == digest
 
 
-def weights_present(model_dir, manifest=MANIFEST):
+def weights_present(model_dir, manifest=MANIFEST, **pins):
     """Check the snapshot against the pinned manifest (configs/image-model-selected.json).
 
     Every listed file must be a regular file reached without symlinks with exactly the pinned
     size; model_index.json, configs and tokenizer files must also match their pinned SHA-256.
     The large safetensors are size-checked only, so this stays cheap enough to run per job.
+    ``pins`` (model_id, revision, required, suffixes) select another model's manifest rules.
     """
-    files = load_manifest(manifest)
+    files = load_manifest(manifest, **pins)
     if files is None:
         return False
     model_dir = Path(model_dir)
@@ -430,6 +461,11 @@ class LocalImageBackend:
     # The whole-job bound (longest worker bound plus probe and verify slack); the job manager
     # and the /image chat tool use it as their outer bound.
     timeout_seconds = TOTAL_SECONDS
+    model_id = MODEL_ID
+    model_revision = MODEL_REVISION
+    # Shown in the /image evidence. "english": SD 1.5's CLIP needs the English rewrite.
+    model_label = "Stable Diffusion 1.5"
+    prompt_language = "english"
 
     def __init__(
         self,
@@ -608,6 +644,14 @@ class LocalImageBackend:
             seed=seed,
         )
 
+    def worker_seconds(self, plan):
+        """Return the worker bound of the chosen device."""
+        return DEVICE_TIMEOUTS[plan.device]
+
+    def memory_floor_mib(self, plan):
+        """Return the MemAvailable floor of the chosen device."""
+        return MIN_AVAILABLE_MIB[plan.device]
+
     async def run_worker(self, command, plan, output, body, workdir):
         """Run one worker under its device bound; kill and reap its process group on any exit."""
         child = work = None
@@ -631,7 +675,7 @@ class LocalImageBackend:
             work = asyncio.ensure_future(exchange(child, body))
             try:
                 stdout = await asyncio.wait_for(
-                    asyncio.shield(work), DEVICE_TIMEOUTS[plan.device]
+                    asyncio.shield(work), self.worker_seconds(plan)
                 )
             except (TimeoutError, asyncio.TimeoutError):
                 raise GenerationError("image_timeout") from None
@@ -647,7 +691,7 @@ class LocalImageBackend:
     async def run_job(self, command, request, plan, gpu_denied):
         """Check RAM for the chosen device, run the worker and verify its PNG; return its parts."""
         available = self.memory_probe()
-        if available is None or available < MIN_AVAILABLE_MIB[plan.device]:
+        if available is None or available < self.memory_floor_mib(plan):
             LOGGER.warning(
                 "image_generation_refused reason=%s device=%s available_mib=%s",
                 "gpu_busy" if gpu_denied else "memory",
@@ -742,8 +786,28 @@ class LocalImageBackend:
 
 
 def create_image_backend(environ=None, **options):
-    """Build the backend only when its readiness passes; otherwise return None and the reason."""
-    backend = LocalImageBackend(environ=environ, **options)
+    """Build the backend only when its readiness passes; otherwise return None and the reason.
+
+    ASSISTANT_IMAGE_MODEL picks the backend (ADR-226). Unset, empty or "sd15" builds the
+    ADR-204 SD 1.5 backend exactly as before; "flux2-klein-4b" builds the FLUX backend; any
+    other value, with the generation flag on, leaves image generation unavailable.
+    """
+    source = os.environ if environ is None else environ
+    model = selected_model(source)
+    if model is None and flag_enabled(source):
+        readiness = ImageReadiness(False, "image_model_invalid")
+        LOGGER.info(
+            "image_generation_readiness ready=%s reason=%s",
+            readiness.ready,
+            readiness.reason,
+        )
+        return None, readiness
+    if model == "flux2-klein-4b":
+        from src.infrastructure.image_generation_flux import FluxImageBackend
+
+        backend = FluxImageBackend(environ=environ, **options)
+    else:
+        backend = LocalImageBackend(environ=environ, **options)
     readiness = backend.readiness()
     LOGGER.info(
         "image_generation_readiness ready=%s reason=%s",

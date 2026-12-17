@@ -1,0 +1,434 @@
+"""Run FLUX.2 [klein] 4B image jobs in their own locked uv worker, one process per job (ADR-226).
+
+This backend is chosen only with ASSISTANT_IMAGE_MODEL=flux2-klein-4b; the default stays the
+ADR-204 SD 1.5 backend. It reuses that backend's process handling (offline minimal environment,
+process-group kill and reap, bounded receipt, PNG verification) and changes four things:
+
+- the snapshot is pinned by configs/image-model-flux2-klein-4b.json (safetensors and JSON only);
+- every output is post-filtered in the worker by two pinned filters: the SD 1.5 safety checker
+  (files verified against configs/image-model-selected.json) and the NSFW classifier of BFL's
+  FLUX.2 reference code (configs/image-filter-falconsai-nsfw.json); without both nothing runs;
+- the device modes, their VRAM and RAM floors, size bounds and worker bounds come from the
+  measured envelope configs/image-envelope-flux2-klein-4b.json. Until a measurement fills it
+  (status "measured"), readiness refuses with image_envelope_unmeasured;
+- there is no CPU fallback. A mode marked "exclusive" (CORE must leave the GPU) runs only when
+  an exclusive broker grants the GPU; without one the job is refused with
+  image_exclusive_required, and the live stack is never paused from here.
+"""
+
+import asyncio
+import json
+import logging
+import math
+from pathlib import Path
+
+from src.application.ports.media_generation import (
+    GeneratedMedia,
+    GenerationError,
+    GenerationRequest,
+)
+from src.infrastructure.image_generation import (
+    MANIFEST as SAFETY_MANIFEST,
+    MODEL_DIR as SAFETY_DIR,
+    ROOT,
+    DevicePlan,
+    ImageReadiness,
+    LocalImageBackend,
+    TOTAL_SECONDS,
+    flag_enabled,
+    join_task,
+    regular_file,
+    weights_present,
+    worker_present,
+)
+
+LOGGER = logging.getLogger(__name__)
+MODEL_KEY_VALUE = "flux2-klein-4b"
+MODEL_ID = "flux2-klein-4b"
+MODEL_REPOSITORY = "black-forest-labs/FLUX.2-klein-4B"
+MODEL_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
+MODEL_DIR = ROOT / "models/image/flux2-klein-4b"
+MANIFEST = ROOT / "configs/image-model-flux2-klein-4b.json"
+ENVELOPE = ROOT / "configs/image-envelope-flux2-klein-4b.json"
+WORKER = ROOT / "scripts/image_generation_worker_flux.py"
+WORKER_LOCK = ROOT / "scripts/image_generation_worker_flux.py.lock"
+# Every file the bf16 pipeline loads; the pinned manifest must list each one.
+REQUIRED_FILES = (
+    "model_index.json",
+    "scheduler/scheduler_config.json",
+    "text_encoder/config.json",
+    "text_encoder/generation_config.json",
+    "text_encoder/model.safetensors.index.json",
+    "text_encoder/model-00001-of-00002.safetensors",
+    "text_encoder/model-00002-of-00002.safetensors",
+    "tokenizer/added_tokens.json",
+    "tokenizer/chat_template.jinja",
+    "tokenizer/merges.txt",
+    "tokenizer/special_tokens_map.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer_config.json",
+    "tokenizer/vocab.json",
+    "transformer/config.json",
+    "transformer/diffusion_pytorch_model.safetensors",
+    "vae/config.json",
+    "vae/diffusion_pytorch_model.safetensors",
+)
+# BFL's FLUX.2 reference NSFW classifier, the second post-filter (refuses above 0.85).
+NSFW_ID = "falconsai-nsfw-image-detection"
+NSFW_REVISION = "96cb0d0342c7afb80cab76ecc58b265fa44da256"
+NSFW_DIR = ROOT / "models/image/falconsai-nsfw-image-detection"
+NSFW_MANIFEST = ROOT / "configs/image-filter-falconsai-nsfw.json"
+NSFW_FILES = ("config.json", "preprocessor_config.json", "model.safetensors")
+# No pickle checkpoint (.bin, .pt, .ckpt) can ever be pinned.
+ALLOWED_SUFFIXES = (".json", ".safetensors", ".txt", ".jinja")
+# The step-distilled model is trained for 4 steps; guidance is ignored when distilled.
+STEPS = 4
+GUIDANCE = 1.0
+# Host-offered device modes in preference order: faster first. The worker also has "cpu",
+# used only by the benchmark smoke; the host never offers it for FLUX.
+DEVICES = ("cuda-offload", "cuda-sequential")
+RESIDENCIES = ("shared", "exclusive")
+ENVELOPE_BYTES = 16 * 1024
+MODE_KEYS = frozenset(
+    {"residency", "max_pixels", "min_free_mib", "min_available_mib", "timeout_seconds"}
+)
+MIN_PIXELS = 256 * 256
+MAX_PIXELS = 1024 * 1024
+# ADR-226: MemAvailable must never fall below 5 GiB, so no floor may be set under it.
+MIN_AVAILABLE_FLOOR_MIB = 5120
+MAX_WORKER_SECONDS = 900
+SIZE_STEP = 64
+
+
+def bounded_int(value, low, high):
+    """Report whether value is a plain int (not bool) within [low, high]."""
+    return type(value) is int and low <= value <= high
+
+
+def parse_mode(entry):
+    """Validate one envelope mode entry; None when anything is missing or out of range."""
+    if not isinstance(entry, dict) or set(entry) != MODE_KEYS:
+        return None
+    if (
+        entry["residency"] not in RESIDENCIES
+        or not bounded_int(entry["max_pixels"], MIN_PIXELS, MAX_PIXELS)
+        or not bounded_int(entry["min_free_mib"], 512, 65536)
+        or not bounded_int(entry["min_available_mib"], MIN_AVAILABLE_FLOOR_MIB, 65536)
+        or not bounded_int(entry["timeout_seconds"], 30, MAX_WORKER_SECONDS)
+    ):
+        return None
+    return dict(entry)
+
+
+def load_envelope(path, model_id=MODEL_ID, revision=MODEL_REVISION):
+    """Read the measured resource envelope; None when absent, oversized or malformed.
+
+    Returns {"status": "unmeasured"} or {"status": "measured", "evidence": str, "modes": {...}}.
+    A measured envelope must name its evidence file and at least one valid device mode.
+    """
+    try:
+        if not regular_file(path, 2, ENVELOPE_BYTES):
+            return None
+        with open(path, "rb") as stream:
+            value = json.loads(stream.read(ENVELOPE_BYTES + 1))
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(value, dict)
+        or value.get("model_id") != model_id
+        or value.get("revision") != revision
+        or value.get("status") not in ("unmeasured", "measured")
+    ):
+        return None
+    if value["status"] == "unmeasured":
+        return {"status": "unmeasured"}
+    evidence, modes = value.get("evidence"), value.get("modes")
+    if (
+        not isinstance(evidence, str)
+        or not evidence
+        or evidence.startswith("/")
+        or ".." in evidence.split("/")
+        or not isinstance(modes, dict)
+        or not modes
+        or not set(modes) <= set(DEVICES)
+    ):
+        return None
+    parsed = {}
+    for device, entry in modes.items():
+        mode = parse_mode(entry)
+        if mode is None:
+            return None
+        parsed[device] = mode
+    return {"status": "measured", "evidence": evidence, "modes": parsed}
+
+
+def nsfw_present(nsfw_dir, manifest=NSFW_MANIFEST):
+    """Check the reference NSFW classifier snapshot against its pinned manifest."""
+    return weights_present(
+        nsfw_dir,
+        manifest,
+        model_id=NSFW_ID,
+        revision=NSFW_REVISION,
+        required=NSFW_FILES,
+        suffixes=ALLOWED_SUFFIXES,
+    )
+
+
+def choose_mode(gpus, modes, pixels, exclusive):
+    """Pick the first mode (fastest first) that fits the size, the residency and free VRAM.
+
+    Shared modes run beside CORE; exclusive modes only while an exclusive grant is held.
+    Returns a DevicePlan or None.
+    """
+    if not gpus:
+        return None
+    index, free = max(gpus, key=lambda item: (item[1], -item[0]))
+    for device in DEVICES:
+        mode = modes.get(device)
+        if mode is None or pixels > mode["max_pixels"]:
+            continue
+        if mode["residency"] == "exclusive" and not exclusive:
+            continue
+        if free >= mode["min_free_mib"]:
+            return DevicePlan(device, index, free)
+    return None
+
+
+def square_side(pixels):
+    """Return the largest square side (a multiple of 64, at most 1024) within pixels."""
+    side = int(math.isqrt(pixels)) // SIZE_STEP * SIZE_STEP
+    return max(256, min(1024, side))
+
+
+class FluxImageBackend(LocalImageBackend):
+    """Generate one PNG per job with the pinned FLUX.2 [klein] 4B snapshot in an isolated uv worker."""
+
+    timeout_seconds = TOTAL_SECONDS
+    model_id = MODEL_ID
+    model_revision = MODEL_REVISION
+    model_label = "FLUX.2 [klein] 4B"
+    # The Qwen3 text encoder is multilingual, so the description is sent as written.
+    prompt_language = "any"
+
+    def __init__(
+        self,
+        *,
+        model_dir=MODEL_DIR,
+        manifest=MANIFEST,
+        envelope=ENVELOPE,
+        safety_dir=SAFETY_DIR,
+        safety_manifest=SAFETY_MANIFEST,
+        nsfw_dir=NSFW_DIR,
+        nsfw_manifest=NSFW_MANIFEST,
+        worker=WORKER,
+        lock=WORKER_LOCK,
+        exclusive_broker=None,
+        **options,
+    ):
+        """Bind host-fixed paths; ``exclusive_broker`` is the future INFRA-4 seam (None today).
+
+        A broker offers ``async acquire(job_kind)`` returning a grant or None (CORE paused and
+        the GPU handed over) and ``async release(grant)``. Without one, exclusive modes are
+        refused with image_exclusive_required.
+        """
+        super().__init__(
+            model_dir=model_dir, manifest=manifest, worker=worker, lock=lock, **options
+        )
+        self.envelope_path = Path(envelope)
+        self.safety_dir = Path(safety_dir)
+        self.safety_manifest = Path(safety_manifest)
+        self.nsfw_dir = Path(nsfw_dir)
+        self.nsfw_manifest = Path(nsfw_manifest)
+        self.exclusive_broker = exclusive_broker
+        self.modes = {}
+
+    def readiness(self):
+        """Report the first unmet prerequisite as a finite reason, or "configured"."""
+        envelope = None
+        if not flag_enabled(self.environ):
+            reason = "image_generation_disabled"
+        elif (envelope := load_envelope(self.envelope_path)) is None:
+            reason = "image_envelope_invalid"
+        elif envelope["status"] != "measured":
+            reason = "image_envelope_unmeasured"
+        elif not weights_present(
+            self.model_dir,
+            self.manifest,
+            model_id=MODEL_ID,
+            revision=MODEL_REVISION,
+            required=REQUIRED_FILES,
+            suffixes=ALLOWED_SUFFIXES,
+        ):
+            reason = "image_weights_missing"
+        elif not weights_present(
+            self.safety_dir, self.safety_manifest
+        ) or not nsfw_present(self.nsfw_dir, self.nsfw_manifest):
+            reason = "image_safety_weights_missing"
+        elif not worker_present(self.worker, self.lock_file):
+            reason = "image_worker_missing"
+        elif not self.uv():
+            reason = "uv_missing"
+        else:
+            self.modes = envelope["modes"]
+            return ImageReadiness(True, "configured")
+        self.modes = {}
+        return ImageReadiness(False, reason)
+
+    def max_pixels(self, exclusive=None):
+        """Return the largest measured size in pixels; by default over the modes usable now."""
+        if exclusive is None:
+            exclusive = self.exclusive_broker is not None
+        sizes = [
+            mode["max_pixels"]
+            for mode in self.modes.values()
+            if exclusive or mode["residency"] == "shared"
+        ]
+        return max(sizes, default=0)
+
+    def request_size(self):
+        """Return the square size /image asks for: the largest measured one usable now."""
+        pixels = self.max_pixels()
+        if pixels < MIN_PIXELS:
+            return None
+        side = square_side(pixels)
+        return side, side
+
+    def worker_seconds(self, plan):
+        """Return the measured worker bound of the chosen mode."""
+        return self.modes[plan.device]["timeout_seconds"]
+
+    def memory_floor_mib(self, plan):
+        """Return the measured MemAvailable floor of the chosen mode."""
+        return self.modes[plan.device]["min_available_mib"]
+
+    def argv(self, command, plan, output):
+        """Return the fixed worker command line; only host-chosen values appear in it."""
+        return (
+            command,
+            "run",
+            "--offline",
+            "--frozen",
+            "--script",
+            str(self.worker),
+            "--model-dir",
+            str(self.model_dir),
+            "--safety-dir",
+            str(self.safety_dir),
+            "--nsfw-dir",
+            str(self.nsfw_dir),
+            "--output",
+            str(output),
+            "--device",
+            plan.device,
+        )
+
+    def request_body(self, request, plan, seed):
+        """Build the exact worker request; steps and guidance are fixed for the distilled model."""
+        return dict(
+            prompt=request.prompt,
+            width=request.width,
+            height=request.height,
+            steps=STEPS,
+            guidance=GUIDANCE,
+            seed=seed,
+        )
+
+    async def release_grant(self, grant):
+        """Return an exclusive grant to the broker; a broker failure is logged, not raised."""
+        if grant is None:
+            return
+        try:
+            await self.exclusive_broker.release(grant)
+            LOGGER.info("image_gpu_exclusive_released")
+        except Exception:
+            LOGGER.error("image_gpu_exclusive_release_failed")
+
+    async def plan_flux(self, pixels):
+        """Choose a GPU mode, holding the voice lease and, if needed, an exclusive grant.
+
+        Returns (plan, lease, grant). Raises image_busy (voice holds the GPU),
+        image_exclusive_required (only an exclusive mode fits and no grant is available) or
+        image_vram_insufficient (no GPU or too little free VRAM). Anything held is returned
+        before a refusal leaves this method.
+        """
+        lease = grant = None
+        if self.gpu_coordinator is not None:
+            lease = self.gpu_coordinator.try_image_lease()
+            if lease is None:
+                LOGGER.info("image_gpu_lease_unavailable model=%s", MODEL_ID)
+                raise GenerationError("image_busy")
+        try:
+            plan = choose_mode(await self.gpu_probe(), self.modes, pixels, False)
+            if plan is not None:
+                return plan, lease, None
+            exclusive_fits = any(
+                mode["residency"] == "exclusive" and pixels <= mode["max_pixels"]
+                for mode in self.modes.values()
+            )
+            if not exclusive_fits:
+                raise GenerationError("image_vram_insufficient")
+            if self.exclusive_broker is None:
+                raise GenerationError("image_exclusive_required")
+            grant = await self.exclusive_broker.acquire("image")
+            if grant is None:
+                raise GenerationError("image_exclusive_required")
+            LOGGER.info("image_gpu_exclusive_granted")
+            plan = choose_mode(await self.gpu_probe(), self.modes, pixels, True)
+            if plan is None:
+                raise GenerationError("image_vram_insufficient")
+            return plan, lease, grant
+        except BaseException:
+            # Shielded release so a cancellation here cannot leave the GPU held.
+            await self.join_release(grant)
+            self.release_lease(lease)
+            raise
+
+    async def join_release(self, grant):
+        """Release a grant even while the caller is being cancelled."""
+        if grant is not None:
+            await join_task(asyncio.ensure_future(self.release_grant(grant)))
+
+    async def generate(self, request: GenerationRequest) -> GeneratedMedia:
+        """Generate one verified PNG or raise a finite GenerationError; cancellation kills the worker."""
+        if (
+            not isinstance(request, GenerationRequest)
+            or request.kind != "image"
+            or request.width * request.height > MAX_PIXELS
+        ):
+            raise GenerationError("image_request_invalid")
+        if self.admission.locked():
+            raise GenerationError("image_busy")
+        async with self.admission:
+            readiness = self.readiness()
+            if not readiness.ready:
+                LOGGER.warning("image_generation_refused reason=%s", readiness.reason)
+                raise GenerationError("image_unavailable")
+            pixels = request.width * request.height
+            if pixels > self.max_pixels(exclusive=True):
+                # Larger than any measured size: refused before any probe or launch.
+                raise GenerationError("image_request_invalid")
+            command = self.uv()
+            plan, lease, grant = await self.plan_flux(pixels)
+            try:
+                content, body, seed, receipt = await self.run_job(
+                    command, request, plan, False
+                )
+            finally:
+                # After run_job returns or raises the worker group is already killed and reaped.
+                await self.join_release(grant)
+                self.release_lease(lease)
+        return GeneratedMedia(
+            content,
+            "image/png",
+            MODEL_ID,
+            MODEL_REVISION,
+            details=dict(
+                width=request.width,
+                height=request.height,
+                steps=body["steps"],
+                guidance=GUIDANCE,
+                seed=seed,
+                device=plan.device,
+                seconds=round(float(receipt["seconds"]), 3),
+            ),
+        )

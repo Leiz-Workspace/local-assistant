@@ -206,6 +206,8 @@ APP_FLAGS = {
     "ASSISTANT_RAG_DEPLOYMENT_ENABLED": frozenset({"", "0", "1"}),
     "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
+    # ADR-226: the image model; unset or empty is sd15, any other value leaves images off.
+    "ASSISTANT_IMAGE_MODEL": frozenset({"", "sd15", "flux2-klein-4b"}),
 }
 # ADR-210 (P5) and ADR-211 (P5.1) switches, each off unless exactly "1". The app stops at start on any other
 # value (apps/harness/assistant_flags.py), so every preflight checks them, with the app's code.
