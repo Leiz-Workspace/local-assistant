@@ -8156,3 +8156,22 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Review đối kháng bác bản đầu (giữ phím "đã nhả" sau khi focus trở lại): bản đó dựa trên nguyên nhân sai và có thể nuốt Enter sau khi đóng hộp chọn tệp. Thử dùng module IBus trong tiến trình (`GTK_IM_MODULE=ibus`): sự kiện phím đi vòng qua guard và chèn ký tự khó lường, nên không bật.
 - Kiểm: 5 test KeyGuard trong `tests/test_aevra_desktop.py` (36 passed). Trên cửa sổ GTK/WebKit thật với bộ gõ mặc định và sự kiện tổng hợp (101 lần nhấn trong 3,5 giây không có lần nhả): không có guard, 101 ký tự vào ô; có guard, 50 ký tự rồi dừng; phím khác vẫn gõ được.
 - Triển khai: bản desktop chạy từ gói `aevra-desktop` 0.1.15 trong `/usr/lib/aevra`, nên cần build gói mới và chủ dự án cài bằng sudo.
+
+## 2026-12-17 — ADR-221 (đề xuất): agentic RAG, nghiên cứu CAG và KAG
+
+- Chủ dự án yêu cầu xây agentic RAG thay cho RAG cơ bản, tiện thì nghiên cứu CAG và KAG. Đây mới là đề xuất thiết kế, chưa có mã, chưa chạy CORE, chưa ghi Qdrant, chưa đổi cờ.
+- Nghiên cứu chỉ đọc, chạy bốn hướng: bản đồ mã RAG hiện tại, agentic RAG, CAG, KAG/GraphRAG. Sau đó có một vòng phản biện, và mọi điểm phản biện đều được kiểm lại trên repo trước khi sửa vào bản nháp. Ghi chú từng hướng nằm ở `docs/ADR/221-research-tracks.md`.
+- Hiện trạng chính:
+  - `file.search` chỉ dùng vector dense, chunk byte cố định, không rerank.
+  - Với `top_k=5`, tool trả 25 đoạn, rồi bị cắt hai lần (16 KiB, sau đó 8 KiB đầu và đuôi).
+  - Scope 48 tệp nhưng tool từ chối quá 16 id.
+  - Journal index một dòng mỗi tệp nên chưa reindex an toàn sang collection mới được.
+  - Biên VRAM đo được chỉ còn 28 MiB vì gate voice.
+- Đề xuất:
+  - Đo S0 trước.
+  - Thêm guard cho đường tool (`ASSISTANT_RAG_TOOL_GUARD`).
+  - Journal theo binding, rồi tới hybrid BM25+RRF trên collection `_v2`.
+  - Vòng truy hồi do host điều khiển trong tool: tối đa 2 vòng, rerank CPU.
+  - Phòng injection bằng cấu trúc, rubric I1 không đổi.
+  - CAG chỉ thử E-CAG-1, KAG hoãn.
+- 15 quyết định cho chủ dự án ở mục 12 (D1-D14, D6b).
