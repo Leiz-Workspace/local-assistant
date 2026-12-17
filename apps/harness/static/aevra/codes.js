@@ -166,6 +166,20 @@ export const AGENT_STEP_OVERRIDES = Object.freeze({
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
+/** Vietnamese text of the finite reason of a refused code.run output (generated_output.REASONS, ADR-222 §10). */
+export const OUTPUT_REASONS = Object.freeze({
+  duplicate_part_name: "gói tệp có tên phần (part) bị trùng",
+  active_content: "tệp có macro, đối tượng nhúng hoặc liên kết ngoài",
+  invalid_package: "tệp không phải gói Office hợp lệ",
+  formula_refused: "tệp có công thức không được phép",
+  file_type_mismatch: "nội dung tệp không khớp với đuôi tệp",
+  invalid_name: "tên tệp không hợp lệ",
+  verification_failed: "tệp không qua được bước kiểm tra",
+});
+
+/** The host notices a turn may carry (`event: notice`); anything else is ignored. */
+export const HOST_NOTICES = Object.freeze(["file_claim_unverified"]);
+
 /**
  * The Vietnamese text of an agent step's failure code: AGENT_STEP_OVERRIDES, then api.js ERRORS
  * through `messageFor` (also for the /kb alias of a retrieval code), then AGENT_STEP_ERRORS;

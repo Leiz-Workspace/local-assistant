@@ -1,7 +1,7 @@
 import { agentStepView, approveConnectorAction, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
 import { isConnectorAction } from "./connector_tools.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
-import { memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
+import { HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
 import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
 import { chatBody, contextController, conversationFileIds, droppedPairs, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
@@ -872,6 +872,12 @@ async function generate(active, assistantId) {
         delete assistant.waiting;
         redraw();
         if (state.active === active) announce(planCardView(assistant.plan)?.text || "");
+      },
+      onNotice: (payload) => {
+        // ADR-222 §10: the notice text itself arrives as answer text; this marks the message.
+        if (!HOST_NOTICES.includes(payload?.code)) return;
+        assistant.hostNotice = payload.code;
+        redraw();
       },
       onMemory: (payload) => {
         const event = normalizeMemoryEvent(payload);

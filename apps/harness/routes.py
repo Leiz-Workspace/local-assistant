@@ -94,6 +94,12 @@ from src.application.services.creation_intent import (
 )
 from src.application.services.arithmetic_intent import arithmetic_expression
 from src.application.services.code_intent import code_inputs, code_intent, file_suffix
+from src.application.services.file_claim_guard import (
+    append_notice,
+    file_claim_notice,
+    known_names,
+    turn_files,
+)
 from src.application.services.harness_index import INDEX_TYPES, HarnessIndexError
 from src.application.services.harness_instructions import (
     InstructionsError,
@@ -2010,6 +2016,105 @@ def loop_wrote_answer(agent):
     return bool(agent.final_text and agent.answer.strip())
 
 
+FILE_KNOWN_IDS = 8
+
+
+def turn_known_files(request, owner, body):
+    """File names the conversation already holds, for the file-claim guard (ADR-222 §10).
+
+    Every attachment name of this turn (any suffix), the owner's kept uploads named by
+    ``conversation_file_ids`` and the file names written in earlier messages (not the
+    current request). Naming one of them is never a claim of a new file.
+    """
+    names = [
+        item.name
+        for item in (getattr(body, "attachments", ()) or ())
+        if isinstance(getattr(item, "name", None), str)
+    ]
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+    if store is not None:
+        for file_id in list(getattr(body, "conversation_file_ids", ()) or ())[
+            :FILE_KNOWN_IDS
+        ]:
+            try:
+                row = store.get(owner, file_id, "files")
+            except Exception:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("name"), str):
+                names.append(row["name"])
+    messages = list(getattr(body, "messages", ()) or ())
+    last_user = max(
+        (
+            index
+            for index, item in enumerate(messages)
+            if getattr(item, "role", None) == "user"
+        ),
+        default=len(messages),
+    )
+    earlier = [
+        getattr(item, "content", None)
+        for item in messages[:last_user]
+        if isinstance(getattr(item, "content", None), str)
+    ]
+    return (*names, *known_names(earlier))
+
+
+def file_notice(agent, answer):
+    """The host notice for an answer that claims a file this turn never stored (ADR-222 §10).
+
+    None on every turn that did not run code.run, so other turns never change. Audit: the
+    rule and counts only, never the answer or a file name.
+    """
+    files = turn_files(
+        getattr(agent, "observations", ()),
+        getattr(agent, "artifacts", ()),
+        getattr(agent, "file_inputs", ()),
+        getattr(agent, "file_known", ()),
+    )
+    if not files.ran:
+        return None
+    if not files.rejected and not assistant_flags.agent_file_code():
+        # Flag off (live code.run for data and charts): only a turn whose output the host
+        # refused can carry a notice, so a correct computation answer is never changed.
+        return None
+    notice = file_claim_notice(answer, files)
+    if notice is not None:
+        LOGGER.warning(
+            "file_claim_guard_fired rule=%s rejected=%d stored=%d",
+            notice.rule,
+            len(files.rejected),
+            len(files.stored),
+        )
+    return notice
+
+
+def notice_frames(notice):
+    """The notice as an answer delta (kept in the history) and an ``event: notice`` frame."""
+    return [
+        chat_tools.sse({"choices": [{"delta": {"content": "\n\n> " + notice.text}}]}),
+        chat_tools.sse(notice.event(), event="notice"),
+    ]
+
+
+def stream_delta_text(chunk):
+    """The answer text a product stream chunk carries (empty for any other frame)."""
+    if not isinstance(chunk, (bytes, bytearray)):
+        return ""
+    text = []
+    for record in bytes(chunk).split(b"\n\n"):
+        if not record.startswith(b"data: ") or record == b"data: [DONE]":
+            continue
+        try:
+            payload = json.loads(record[6:])
+            content = payload["choices"][0]["delta"].get("content")
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            continue
+        if isinstance(content, str):
+            text.append(content)
+    return "".join(text)
+
+
 def loop_completion(agent):
     """Build the /chat result of an O3 answer in the OpenAI shape the readers already use."""
     return {
@@ -3179,6 +3284,16 @@ async def run_agent_registry(
         result.loaded_skills = tuple(getattr(registry, "loaded_skills", ()) or ())
         # The registry's outside-read taint, for the post-turn memory extractor.
         result.external_read = getattr(registry, "external_read", False) is True
+        # ADR-222 §10: the mounted names, so the file-claim guard knows the user's inputs.
+        result.file_inputs = tuple(item.name for item in inputs)
+        # Attachments, earlier uploads and earlier-message names: never a new-file claim.
+        # Read only on a turn that ran code.run (the only turns the guard reads).
+        result.file_known = ()
+        if turn_files(getattr(result, "observations", ())).ran:
+            try:
+                result.file_known = turn_known_files(request, owner, body)
+            except Exception:
+                LOGGER.warning("file_claim_known_failed")
         return result
     except AgentError as error:
         failure = HarnessError(error.code, error.status)
@@ -3654,6 +3769,9 @@ async def answer_chat(
                             [message.model_dump() for message in body.messages],
                             **final,
                         )
+                    notice = file_notice(agent, completion_text(result))
+                    if notice is not None:
+                        result = with_completion_notice(result, notice)
                     authorize_skill(service, owner, body, installed)
                     LOGGER.info(
                         "product_cli_chat_completed owner_id=%s attachments=%d skill=%s agent_steps=%d agent_decision=%s",
@@ -3674,6 +3792,8 @@ async def answer_chat(
                     )
                     if agent.artifacts:
                         reply["artifacts"] = list(agent.artifacts)
+                    if notice is not None:
+                        reply["host_notice"] = notice.event()
                     events = memory_events_of(agent)
                     if events:
                         reply["memory_events"] = events
@@ -3737,6 +3857,27 @@ async def answer_chat(
         if outcome.artifacts:
             reply["artifacts"] = outcome.artifacts
     return reply
+
+
+def completion_text(result):
+    """The answer text of an OpenAI-shaped /chat completion, or ""."""
+    try:
+        content = result["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    return content if isinstance(content, str) else ""
+
+
+def with_completion_notice(result, notice):
+    """A copy of the completion whose answer ends with the host notice (ADR-222 §10)."""
+    try:
+        choice = dict(result["choices"][0])
+        message = dict(choice["message"])
+    except (KeyError, IndexError, TypeError):
+        return result
+    message["content"] = append_notice(completion_text(result), notice)
+    choice["message"] = message
+    return {**result, "choices": [choice, *result["choices"][1:]]}
 
 
 UNVERIFIED_COMPLETION = re.compile(
@@ -3978,6 +4119,10 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             # ADR-212 section 6: the loop wrote the answer. Stream it in the product frame
             # shapes (text, then finish), with no second answer call.
             yield chat_tools.sse({"choices": [{"delta": {"content": agent.answer}}]})
+            notice = file_notice(agent, agent.answer)
+            if notice is not None:
+                for frame in notice_frames(notice):
+                    yield frame
             yield chat_tools.sse({"choices": [{"finish_reason": "stop"}]})
             authorize_skill(service, owner, body, installed)
             LOGGER.info(
@@ -4000,6 +4145,10 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             )
         )
         authorize_skill(service, owner, body, installed)
+        # ADR-222 §10: on a turn that ran code.run the streamed answer is kept, so the
+        # file-claim guard can append its notice before [DONE].
+        guarded = turn_files(getattr(agent, "observations", ())).ran
+        written = []
         async with contextlib.aclosing(
             service.inference.stream(
                 [message.model_dump() for message in body.messages],
@@ -4008,6 +4157,13 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             )
         ) as chunks:
             async for chunk in chunks:
+                if guarded and chunk == b"data: [DONE]\n\n":
+                    notice = file_notice(agent, "".join(written))
+                    if notice is not None:
+                        for frame in notice_frames(notice):
+                            yield frame
+                elif guarded:
+                    written.append(stream_delta_text(chunk))
                 chunk = with_usage_decision(chunk, meter.get("decision"))
                 chunk = with_usage_router(chunk, meter.get("router"))
                 if agent.decision != "answer":

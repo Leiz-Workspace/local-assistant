@@ -3,6 +3,7 @@ import { DEFAULT_PRESET, validAutoCompact } from "./preferences.js";
 import { compactDigests } from "./history.js";
 import { keptFileId } from "./limits.js";
 import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
+import { HOST_NOTICES } from "./codes.js";
 
 const PLAN_STATES = new Set(["running", "completed", "failed", "paused", "cancelled"]);
 import { storableMemory } from "./memory.js";
@@ -423,6 +424,7 @@ function validMessage(message, convId) {
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
     && (message.duplicates === undefined || (Number.isInteger(message.duplicates) && message.duplicates >= 0 && message.duplicates <= 4))
     && (message.undecided === undefined || typeof message.undecided === "boolean")
+    && (message.hostNotice === undefined || HOST_NOTICES.includes(message.hostNotice))
     && (message.memory === undefined || message.memory === null || (typeof message.memory === "object" && !Array.isArray(message.memory)))
     && numbers(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"])
     && numbers(message.timing, ["totalMs", "firstTokenMs", "generationMs"])
@@ -669,6 +671,7 @@ export async function importConversations(data) {
       ...(message.omitted ? { omitted: message.omitted } : {}),
       ...(message.duplicates ? { duplicates: message.duplicates } : {}),
       ...(message.undecided ? { undecided: true } : {}),
+      ...(message.hostNotice ? { hostNotice: message.hostNotice } : {}),
       // Tool records and artifact rows are re-validated field by field; malformed entries are dropped.
       ...(message.role === "assistant" && message.tools?.length ? { tools: message.tools.map((record) => normalizeTool(record?.state === "running" ? { ...record, state: "failed", code: "tool_cancelled" } : record)).filter(Boolean) } : {}),
       ...(message.role === "assistant" && message.artifacts?.length ? { artifacts: message.artifacts.map(normalizeArtifact).filter(Boolean) } : {}),

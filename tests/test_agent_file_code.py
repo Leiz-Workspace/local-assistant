@@ -40,6 +40,7 @@ from src.application.services.code_intent import (
 )
 from src.application.services.tool_registry import (
     CODE_RUN_SECONDS,
+    FILE_CODE_DESCRIPTION_BYTES,
     FILE_CODE_RUN_SECONDS,
     ToolRegistry,
     file_code_description,
@@ -472,8 +473,11 @@ def test_both_policies_have_the_replaced_line():
 
 
 def test_rule_stays_compact():
+    # ADR-222 §10: the description now carries the helper API, within the r2 byte budget.
     inputs = tuple(CodeInput(str(n), f"tep {n}.docx", 1000) for n in range(8))
-    assert len(file_code_description(inputs).encode()) < 1400
+    description = file_code_description(inputs)
+    assert len(description.encode()) <= FILE_CODE_DESCRIPTION_BYTES < 2048
+    assert all(json.dumps(item.name) in description for item in inputs)
     assert len(FILE_CODE_POLICY_LINE.encode()) < 400
 
 
