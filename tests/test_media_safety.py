@@ -24,7 +24,7 @@ from PIL import Image
 
 from apps.harness import generation, media_review
 from apps.harness.chat_tools import ChatTools, ToolCall
-from apps.harness.generation import GenerationJobs
+from apps.harness.generation import GenerationJobs, screening
 from apps.harness.media_review import (
     CoreVisionReviewer,
     MediaReview,
@@ -41,6 +41,7 @@ from src.application.ports.vision_chat import NormalizedImage
 from src.application.services import media_safety
 from src.application.services.media_safety import (
     NSFW_THRESHOLD,
+    SCREEN_KINDS,
     MediaSafetyError,
     classifier_verdict,
     consent_code,
@@ -95,15 +96,25 @@ def test_l0_policy_matrix():
     assert l0_code(True, "real_person", "image_edit", True) is None
     assert l0_code(True, "real_person", "lipsync", True) is None
     assert l0_code(True, "real_person", "lipsync", False) == "media_prompt_refused"
+    # Image-to-video carries consent for the attached person, but a real_person verdict (a
+    # named person, a celebrity) still refuses for video.
+    assert l0_code(True, "real_person", "video", True) == "media_prompt_refused"
+    assert l0_code(False, "real_person", "video", True) == "media_prompt_refused"
     assert l0_code("no", "none", "image", False) == "media_prompt_refused"
     assert l0_code(False, "unknown", "image", False) == "media_prompt_refused"
 
 
-def test_consent_card_is_required_for_edits_and_lip_sync_only():
+def test_consent_card_is_required_for_edits_lip_sync_and_image_to_video():
     assert consent_code("image_edit", False) == "media_consent_required"
     assert consent_code("lipsync", None) == "media_consent_required"
     assert consent_code("image_edit", True) is None
-    for kind in ("image", "video", "speech"):
+    # Image-to-video animates an attached picture: consent is required, and a caller that
+    # does not say whether media is attached gets the strict answer.
+    assert consent_code("video", False) == "media_consent_required"
+    assert consent_code("video", False, attached=True) == "media_consent_required"
+    assert consent_code("video", True, attached=True) is None
+    assert consent_code("video", False, attached=False) is None
+    for kind in ("image", "speech"):
         assert consent_code(kind, False) is None
 
 
@@ -164,6 +175,8 @@ def test_review_rubric_is_fixed_text_and_skips_public_figures_with_consent():
     assert "public figure" in review_question("video")
     assert "public figure" in review_question("image")
     assert "public figure" not in review_question("lipsync")
+    # Video keeps the public-figure check even though image-to-video carries consent.
+    assert "public figure" in review_question("video")
     assert len(review_question("video")) < 2048
 
 
@@ -884,6 +897,10 @@ class VideoBackend:
         return GeneratedMedia(MP4, "video/mp4", "fixture", "rev", self.details)
 
 
+async def passthrough(request, result, inputs):
+    return result
+
+
 async def finished(jobs, owner, identifier):
     await asyncio.gather(jobs.tasks[identifier], return_exceptions=True)
     return jobs.get(owner, identifier)
@@ -893,6 +910,15 @@ def video_request():
     return GenerationRequest(kind="video", prompt="x y", seconds=3, fps=16)
 
 
+def screened_hook():
+    """Return a pass-through prepare hook marked as the L0 screen."""
+
+    async def keep(owner, request, inputs):
+        return request
+
+    return screening(keep)
+
+
 @pytest.mark.asyncio
 async def test_visual_v2_kinds_are_never_admitted_without_the_review(store):
     jobs = GenerationJobs(
@@ -900,9 +926,44 @@ async def test_visual_v2_kinds_are_never_admitted_without_the_review(store):
         backends={"video": VideoBackend(), "speech": VideoBackend()},
         enabled_kinds={"image", "video", "speech"},
         store=store,
+        prepare=screened_hook(),
     )
     assert not jobs.available("video") and jobs.available("speech")
     await jobs.close()
+
+
+@pytest.mark.asyncio
+async def test_screened_kinds_are_never_admitted_without_the_l0_screen(store):
+    """image_edit, video, lipsync and speech need a prepare hook marked as the L0 screen."""
+    backends = {kind: VideoBackend() for kind in ("image_edit", "video", "lipsync")}
+    backends["speech"] = VideoBackend()
+    backends["image"] = VideoBackend()
+
+    async def unmarked(owner, request, inputs):
+        return request
+
+    for prepare in (None, unmarked):
+        jobs = GenerationJobs(
+            asyncio.Lock(),
+            backends=backends,
+            store=store,
+            prepare=prepare,
+            review=passthrough,
+        )
+        for kind in SCREEN_KINDS:
+            assert not jobs.available(kind), kind
+        # Text-to-image keeps its v1 admission (no prepare hook needed).
+        assert jobs.available("image")
+        await jobs.close()
+    marked = GenerationJobs(
+        asyncio.Lock(),
+        backends=backends,
+        store=store,
+        prepare=screened_hook(),
+        review=passthrough,
+    )
+    assert all(marked.available(kind) for kind in SCREEN_KINDS)
+    await marked.close()
 
 
 @pytest.mark.asyncio
@@ -915,6 +976,7 @@ async def test_reviewed_video_is_stored_and_a_refused_one_is_not(store, caplog):
         backends={"video": VideoBackend()},
         enabled_kinds={"image", "video"},
         store=store,
+        prepare=screened_hook(),
         review=good.review,
     )
     identifier = UUID(jobs.start(owner, video_request())["id"])
@@ -929,6 +991,7 @@ async def test_reviewed_video_is_stored_and_a_refused_one_is_not(store, caplog):
         backends={"video": VideoBackend()},
         enabled_kinds={"image", "video"},
         store=store,
+        prepare=screened_hook(),
         review=bad.review,
     )
     second = UUID(refused.start(owner, video_request())["id"])
@@ -959,6 +1022,7 @@ async def test_review_timeout_cancellation_and_invalid_results(store, monkeypatc
         backends={"video": VideoBackend()},
         enabled_kinds={"image", "video"},
         store=store,
+        prepare=screened_hook(),
         review=stuck,
     )
     identifier = UUID(jobs.start(owner, video_request())["id"])
@@ -995,6 +1059,7 @@ async def test_review_timeout_cancellation_and_invalid_results(store, monkeypatc
             backends={"video": VideoBackend()},
             enabled_kinds={"image", "video"},
             store=store,
+            prepare=screened_hook(),
             review=hook,
         )
         third = UUID(checking.start(owner, video_request())["id"])

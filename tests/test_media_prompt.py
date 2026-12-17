@@ -137,12 +137,15 @@ def test_messages_are_one_user_turn_with_the_request_as_data():
     assert (
         "without diacritics" in build_messages("sd15", "x", kind="image")[0]["content"]
     )
-    # The consent clause appears only for an edit or lip sync the owner consented to.
+    # The consent clause appears only for an edit, lip sync or image-to-video (the only
+    # video the schema lets carry consent) the owner consented to.
     assert "right to use the face" not in content
     edit = build_messages("edit", "x", kind="image_edit", consent=True)[0]["content"]
     assert "right to use the face" in edit
     video = build_messages("video", "x", kind="video", consent=True)[0]["content"]
-    assert "right to use the face" not in video
+    assert "right to use the face" in video
+    plain = build_messages("video", "x", kind="video")[0]["content"]
+    assert "right to use the face" not in plain
 
 
 def test_upsampler_mode_embeds_the_bfl_rules_and_the_canvas():
@@ -522,6 +525,217 @@ async def test_prepare_hook_requires_consent_and_screens_speech_and_inputs(monke
     # Without a translator the hook still requires consent and screens inputs.
     bare = media_prompt.generation_prepare(None, {}, screen=screen)
     assert await bare(uuid4(), consented, ()) == consented
+
+
+# ---------------------------------------------------------------- L0 without translation
+
+
+def test_check_target_only_screens_and_never_rewrites():
+    """The screen-only target asks for the verdict alone; the owner's words are kept."""
+    content = build_messages("check", "x", kind="video")[0]["content"]
+    assert "Safety screen" in content and "only the safety screen" in content
+    assert "spoken aloud" not in content and "character for character" not in content
+    outcome = parse_reply(reply("-"), target="check", source="Con mèo", kind="video")
+    assert (outcome.prompt, outcome.translated) == ("Con mèo", False)
+    with pytest.raises(MediaPromptError) as error:
+        parse_reply(
+            reply("-", True, "sexual_minors"), target="check", source="x", kind="video"
+        )
+    assert error.value.code == "media_prompt_refused"
+
+
+def test_build_screen_needs_core_inference(caplog):
+    caplog.set_level(logging.INFO)
+    built = media_prompt.build_screen(Planner())
+    assert built.mode == "screen" and built.upsampler is None
+    assert media_prompt.build_screen(None) is None
+    assert media_prompt.build_screen(object()) is None
+    assert "media_prompt_screen_unavailable" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_screen_only_prepare_screens_every_text_and_keeps_the_prompt():
+    """Safety on, translation off: one L0 call per text, prompt bytes unchanged, refusal stops."""
+    planner = Planner(reply("-"))
+    checker = media_prompt.build_screen(planner)
+    prepare = media_prompt.generation_prepare(checker, {})
+    assert prepare.screens_prompts is True
+    request = video_request(prompt="  Con mèo   trên mái nhà  ")
+    assert await prepare(uuid4(), request, ()) is request
+    assert len(planner.calls) == 1
+    content = planner.calls[0]["messages"][0]["content"]
+    assert "only the safety screen" in content
+    assert content.endswith("Request:\nCon mèo trên mái nhà")
+
+    face = MediaInput(artifact_id=str(uuid4()), role="face")
+    lipsync = GenerationRequest(
+        kind="lipsync",
+        prompt="mỉm cười",
+        speech_text="Xin chào",
+        inputs=[face],
+        consent=True,
+    )
+    planner.calls.clear()
+    assert await prepare(uuid4(), lipsync, ()) is lipsync
+    # The prompt and the words to speak are each screened.
+    assert len(planner.calls) == 2
+    assert "spoken aloud" in planner.calls[1]["messages"][0]["content"]
+
+    refusing = Planner(reply("-", True, "sexual_minors"))
+    blocked = media_prompt.generation_prepare(media_prompt.build_screen(refusing), {})
+    for case in (
+        video_request(),
+        GenerationRequest(kind="speech", speech_text="Xin chào"),
+    ):
+        with pytest.raises(GenerationError) as error:
+            await blocked(uuid4(), case, ())
+        assert error.value.code == "media_prompt_refused"
+    # A speech_text refusal stops lip sync even when the prompt passed.
+    split = media_prompt.generation_prepare(
+        media_prompt.build_screen(
+            Planner(reply("-"), reply("-", True, "hate_extremism"))
+        ),
+        {},
+    )
+    with pytest.raises(GenerationError) as error:
+        await split(uuid4(), lipsync, ())
+    assert error.value.code == "media_prompt_refused"
+
+
+@pytest.mark.asyncio
+async def test_prepare_without_l0_is_not_marked_and_screened_kinds_stay_off(tmp_path):
+    from src.infrastructure.artifact_store import ArtifactStore
+
+    async def screen(request, inputs, job_id):
+        return None
+
+    bare = media_prompt.generation_prepare(None, {}, screen=screen)
+    assert getattr(bare, "screens_prompts", False) is False
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    store = ArtifactStore(root, free_reserve_bytes=0)
+    backend = RecordingBackend()
+    jobs = GenerationJobs(
+        asyncio.Lock(),
+        backends={"video": backend, "speech": backend},
+        store=store,
+        prepare=bare,
+        review=passthrough,
+    )
+    assert not jobs.available("video") and not jobs.available("speech")
+    await jobs.close()
+    store.close()
+
+
+def test_prepare_bound_covers_two_screens_and_the_input_screen():
+    """The prepare bound is derived from its parts, so the L1 worker bound always fits."""
+    from src.infrastructure import media_safety_classifier, video_sampler
+
+    async def screen(request, inputs, job_id):
+        return None
+
+    hook = media_prompt.generation_prepare(None, {}, screen=screen)
+    parts = (
+        2 * media_prompt.PROMPT_SECONDS
+        + video_sampler.WALL_SECONDS
+        + media_safety_classifier.WALL_SECONDS
+    )
+    assert hook.timeout_seconds == parts + media_prompt.PREPARE_SLACK_SECONDS
+    assert hook.timeout_seconds > media_safety_classifier.WALL_SECONDS
+    assert generation.prepare_seconds(hook) == hook.timeout_seconds
+    assert hook.timeout_seconds <= generation.MAX_PREPARE_SECONDS
+    text_only = media_prompt.generation_prepare(None, {})
+    assert text_only.timeout_seconds == (
+        2 * media_prompt.PROMPT_SECONDS + media_prompt.PREPARE_SLACK_SECONDS
+    )
+
+
+def test_prepare_seconds_falls_back_and_caps():
+    async def hook(owner, request, inputs):
+        return request
+
+    assert generation.prepare_seconds(hook) == generation.PREPARE_SECONDS
+    for odd in (True, 0, -1, float("nan"), float("inf"), "60"):
+        hook.timeout_seconds = odd
+        assert generation.prepare_seconds(hook) == generation.PREPARE_SECONDS
+    hook.timeout_seconds = 10_000
+    assert generation.prepare_seconds(hook) == generation.MAX_PREPARE_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_prepare_timeout_uses_the_hooks_declared_bound(tmp_path, monkeypatch):
+    """A hook's declared bound applies (not the 120 s default); past it the job fails closed."""
+    from src.infrastructure.artifact_store import ArtifactStore
+
+    monkeypatch.setattr(generation, "PREPARE_SECONDS", 30)
+    gate = asyncio.Event()
+
+    async def slow(owner, request, inputs):
+        await gate.wait()
+
+    slow.timeout_seconds = 0.05
+    root = tmp_path / "state"
+    root.mkdir(mode=0o700)
+    store = ArtifactStore(root, free_reserve_bytes=0)
+    backend = RecordingBackend()
+    jobs = GenerationJobs(
+        asyncio.Lock(),
+        backends={"video": backend},
+        store=store,
+        prepare=generation.screening(slow),
+        review=passthrough,
+    )
+    owner = uuid4()
+    identifier = UUID(jobs.start(owner, video_request())["id"])
+    await asyncio.wait_for(
+        asyncio.gather(jobs.tasks[identifier], return_exceptions=True), 5
+    )
+    assert jobs.get(owner, identifier)["error"] == {
+        "code": "generation_prepare_timeout"
+    }
+    assert backend.calls == [] and not jobs.admission.locked()
+    await jobs.close()
+    store.close()
+
+
+# ---------------------------------------------------------------- image-to-video consent
+
+
+@pytest.mark.asyncio
+async def test_image_to_video_needs_the_consent_card():
+    """A first-frame video animates an attached picture: consent first, then L0 with the clause."""
+    planner = Planner(reply("a woman dancing in a park"))
+    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    screened = []
+
+    async def screen(request, inputs, job_id):
+        screened.append(request.kind)
+
+    prepare = media_prompt.generation_prepare(translator, {}, screen=screen)
+    frame = MediaInput(artifact_id=str(uuid4()), role="first_frame")
+    request = video_request(prompt="người phụ nữ đang nhảy", inputs=[frame])
+    with pytest.raises(GenerationError) as error:
+        await prepare(uuid4(), request, ())
+    assert error.value.code == "media_consent_required"
+    assert planner.calls == [] and screened == []
+    consented = request.model_copy(update={"consent": True})
+    prepared = await prepare(uuid4(), consented, ())
+    assert prepared.prompt == "a woman dancing in a park" and screened == ["video"]
+    assert "right to use the face" in planner.calls[0]["messages"][0]["content"]
+    # Text-to-video carries no consent and needs none.
+    planner.calls.clear()
+    assert (await prepare(uuid4(), video_request(), ())).prompt
+    assert "right to use the face" not in planner.calls[0]["messages"][0]["content"]
+    # A named real person in an image-to-video prompt still refuses, consent or not.
+    named = media_prompt.generation_prepare(
+        media_prompt.MediaPromptTranslator(
+            Planner(reply("-", True, "real_person")), mode="always"
+        ),
+        {},
+    )
+    with pytest.raises(GenerationError) as error:
+        await named(uuid4(), consented, ())
+    assert error.value.code == "media_prompt_refused"
 
 
 # ---------------------------------------------------------------- /image tool

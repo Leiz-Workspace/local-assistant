@@ -675,6 +675,86 @@ async def test_review_frames_use_the_review_profile(root):
     assert raw == b"mp4" and profile == "review" and len(targets) == 8
 
 
+def recording_tempfiles(monkeypatch, module):
+    """Record the ``dir`` of every TemporaryFile the module opens."""
+    seen = []
+    real = module.tempfile.TemporaryFile
+
+    def temporary(*args, **kwargs):
+        seen.append(kwargs.get("dir"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module.tempfile, "TemporaryFile", temporary)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_wav_and_face_staging_stay_under_the_work_root(root, monkeypatch):
+    """Source audio (<= 16 MiB), face video and receipts are staged on disk, never in /tmp."""
+    seen = recording_tempfiles(monkeypatch, media_mux)
+
+    def wav_receipt(content):
+        return dict(
+            mode="wav",
+            sample_rate=16000,
+            channels=1,
+            samples=16000,
+            duration=1.0,
+            bytes=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+        )
+
+    wav = FakeLauncher(output=b"RIFF....WAVE", receipt=wav_receipt, name="audio.wav")
+    await fake_mux(root, wav).to_wav(b"ID3 source", sample_rate=16000)
+
+    def face_receipt(content):
+        return mux_receipt(content, mode="face", fps=25, frames=26)
+
+    face = FakeLauncher(output=b"\x00\x00\x00\x18ftypisom", receipt=face_receipt)
+    await fake_mux(root, face).face(
+        b"source mp4", fps=25, max_seconds=4, max_long=640, max_short=360
+    )
+    assert len(seen) == 4 and all(Path(value) == root[0] for value in seen)
+    assert leftovers(root) == []
+
+
+def test_review_sampler_stages_under_a_private_job_root(tmp_path, monkeypatch):
+    """The review sampler's 48 MiB source and its output are staged under the job root."""
+    from src.infrastructure import video_sampler
+
+    work = tmp_path / "jobs"
+    sampler = media_mux.review_sampler(work)
+    assert sampler.staging_dir == work
+    assert work.is_dir() and (work.stat().st_mode & 0o777) == 0o700
+    monkeypatch.setenv(media_mux.JOB_DIR_ENV, str(tmp_path / "env-jobs"))
+    assert media_mux.review_sampler().staging_dir == tmp_path / "env-jobs"
+    seen = recording_tempfiles(monkeypatch, video_sampler)
+
+    def unavailable(*args, **kwargs):
+        raise OSError("no sandbox here")
+
+    monkeypatch.setattr(video_sampler, "run_sandbox", unavailable)
+    with pytest.raises(VideoError):
+        sampler.sample(b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64, (0,), "review")
+    assert seen == [work, work] and os.listdir(work) == []
+    # The chat sampler keeps the default temporary directory.
+    seen.clear()
+    with pytest.raises(VideoError):
+        video_sampler.NativeVideoSampler().sample(
+            b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64, (0,)
+        )
+    assert seen in ([], [None, None])
+
+
+def test_review_sampler_refuses_an_unsafe_job_root(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    os.chmod(shared, 0o755)
+    with pytest.raises(MediaMuxError) as caught:
+        media_mux.review_sampler(shared)
+    assert caught.value.code == "media_workdir_unavailable"
+
+
 def test_review_profile_admits_eight_targets_and_a_larger_source_only_for_review():
     """VID-1 chat keeps 1-3 targets and 32 MiB; review allows 8 targets and 48 MiB."""
     eight = tuple(range(0, 8000, 1000))
@@ -764,8 +844,9 @@ def real_mux(root):
 
 @needs_real
 @pytest.mark.asyncio
-async def test_real_mux_with_audio_probes_and_reviews(root):
+async def test_real_mux_with_audio_probes_and_reviews(root, monkeypatch):
     """A few raw frames plus WAV become a valid marked MP4; probe and review agree."""
+    monkeypatch.setenv(media_mux.JOB_DIR_ENV, str(root[0]))
     frames = write_frames(root[1] / "frames.rgb")
     audio = write_wav(root[1] / "audio.wav")
     spec = mux_spec(audio=True)

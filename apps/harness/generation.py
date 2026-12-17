@@ -28,7 +28,7 @@ from src.application.ports.media_generation import (
     media_duration,
 )
 from src.application.services.media_names import media_artifact_name
-from src.application.services.media_safety import REVIEW_KINDS
+from src.application.services.media_safety import REVIEW_KINDS, SCREEN_KINDS
 from src.infrastructure.artifact_store import ArtifactStoreError
 
 LOGGER = logging.getLogger(__name__)
@@ -38,8 +38,11 @@ DEFAULT_JOB_SECONDS = 120
 MAX_JOB_SECONDS = KIND_LIMITS["image"].max_job_seconds
 # A queued job waits at most this long for the shared CORE admission before it fails as busy.
 ADMISSION_SECONDS = 120
-# The injected prepare hook (prompt translation, screening) runs under its own bound.
+# The injected prepare hook (prompt translation, screening) runs under its own bound: the
+# hook's ``timeout_seconds`` when it declares one (media_prompt.generation_prepare derives it
+# from its parts), else this default. A declared bound is capped at MAX_PREPARE_SECONDS.
 PREPARE_SECONDS = 120
+MAX_PREPARE_SECONDS = 900
 # The injected review hook (L1 classifiers, L2 CORE vision review, AI label) runs under its own bound.
 REVIEW_SECONDS = 420
 # The job a prepare or review hook is running for (audit lines only; set per job task).
@@ -81,6 +84,29 @@ def job_seconds(backend, kind="image"):
     ):
         return DEFAULT_JOB_SECONDS
     return min(value, KIND_LIMITS[kind].max_job_seconds)
+
+
+def screening(hook):
+    """Mark a prepare hook as one that runs the L0 screen on every prompt and speech text.
+
+    Kinds in SCREEN_KINDS are admitted only with such a hook (ADR-227 WP12): the reviewed
+    kinds and speech never reach a backend unscreened, whatever the translation flag says.
+    """
+    hook.screens_prompts = True
+    return hook
+
+
+def prepare_seconds(hook):
+    """Return the prepare hook's declared bound, capped, or the module default for odd values."""
+    value = getattr(hook, "timeout_seconds", None)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        return PREPARE_SECONDS
+    return min(value, MAX_PREPARE_SECONDS)
 
 
 def public_details(details):
@@ -185,7 +211,8 @@ class GenerationJobs:
         with a rewritten prompt and nothing else changed. ``review(request, result, inputs)`` is
         the output safety substitute (ADR-227 WP12): it returns the result to keep (possibly
         relabelled) or raises GenerationError; image_edit, video and lipsync are never admitted
-        without it.
+        without it. Those kinds and speech also need a prepare hook marked by ``screening``
+        (consent card plus the L0 screen of every prompt and speech text).
         """
         self.admission, self.backends = admission, dict(backends or {})
         if set(self.backends) - set(KIND_LIMITS):
@@ -206,6 +233,10 @@ class GenerationJobs:
             and kind in self.enabled
             and (not KIND_LIMITS[kind].persist or self.store is not None)
             and (kind not in REVIEW_KINDS or self.review is not None)
+            and (
+                kind not in SCREEN_KINDS
+                or getattr(self.prepare, "screens_prompts", False) is True
+            )
         )
 
     def get(self, owner, identifier):
@@ -319,7 +350,7 @@ class GenerationJobs:
         if self.prepare is None:
             return request
         try:
-            async with asyncio.timeout(PREPARE_SECONDS):
+            async with asyncio.timeout(prepare_seconds(self.prepare)):
                 result = await self.prepare(owner, request, inputs)
         except TimeoutError:
             raise GenerationError("generation_prepare_timeout") from None

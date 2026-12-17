@@ -585,6 +585,14 @@ def compose(
                 media_safety = build_media_review()
                 app.state.media_prompt = media_translator
                 app.state.media_review = media_safety
+                # With the safety substitute on and translation off, generation jobs still
+                # get the L0 screen (verdict only, prompt unchanged); /image is unaffected.
+                # Without any L0, image_edit, video, lipsync and speech stay unavailable.
+                media_checker = (
+                    media_translator
+                    if media_translator is not None or media_safety is None
+                    else media_prompt.build_screen(product.inference)
+                )
                 media_backends = (
                     {} if image_backend is None else {"image": image_backend}
                 )
@@ -624,7 +632,7 @@ def compose(
                     prepare=None
                     if media_translator is None and media_safety is None
                     else media_prompt.generation_prepare(
-                        media_translator,
+                        media_checker,
                         media_backends,
                         screen=None
                         if media_safety is None

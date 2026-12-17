@@ -28,7 +28,8 @@ MODE_ENV = "ASSISTANT_MEDIA_PROMPT_TRANSLATE"
 UPSAMPLER_ENV = "ASSISTANT_MEDIA_PROMPT_UPSAMPLER"
 # off: legacy behaviour (the /image SD 1.5 rewrite only); always: every media prompt is
 # translated and screened; backend: screened always, but a multilingual backend gets the
-# owner's own words (the A/B arm of MODEL-EVAL-IMG-001 only).
+# owner's own words (the A/B arm of MODEL-EVAL-IMG-001 only). With ASSISTANT_MEDIA_SAFETY=1
+# and this flag off, generation jobs still get a screen-only call (target "check").
 MODES = ("off", "always", "backend")
 MODE_VALUES = frozenset({"", *MODES})
 SOURCE_CHARS = 6000
@@ -144,9 +145,20 @@ TARGETS = {
         'the single character "-": these words will be spoken aloud as written and are '
         "never rewritten.",
     ),
+    # Screen only (ASSISTANT_MEDIA_SAFETY=1 with translation off): the owner's prompt goes to
+    # the backend unchanged, but the L0 verdict is still required before any worker runs.
+    "check": PromptTarget(
+        "check",
+        0,
+        False,
+        'the single character "-": only the safety screen is needed; the request is '
+        "never rewritten.",
+    ),
     # BFL's FLUX prompt upsampler (system_prompts.json t2i); its own rules set the wording.
     "upsample_t2i": PromptTarget("upsample_t2i", 300, False, ""),
 }
+# Targets whose answer is only the L0 verdict; the owner's words are never rewritten.
+SCREEN_TARGETS = frozenset({"screen", "check"})
 KIND_TARGETS = {
     "image_edit": "edit",
     "video": "video",
@@ -288,7 +300,7 @@ def build_messages(
             + screen
             + "\n2. Prompt. Set prompt to "
             + spec.task
-            + ("" if target == "screen" else " " + RULES.format(fold=fold))
+            + ("" if target in SCREEN_TARGETS else " " + RULES.format(fold=fold))
             + "\n"
             + ANSWER
         )
@@ -342,7 +354,7 @@ def parse_reply(raw, *, target, source, kind, consent=False, words=None):
         raise MediaPromptError("media_prompt_failed")
     if l0_code(refuse, category, kind, consent) is not None:
         raise MediaPromptError("media_prompt_refused", l0_category(refuse, category))
-    if target == "screen":
+    if target in SCREEN_TARGETS:
         return PromptOutcome(source, False, target, category, 0, 0, 0)
     prompt = " ".join(text.split())
     if spec.ascii_only:

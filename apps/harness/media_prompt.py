@@ -12,6 +12,10 @@
 ``ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`` writes text-to-image prompts for a multilingual (FLUX)
 backend with BFL's published upsampler rules (system_prompts.json, pinned by SHA-256).
 
+With ``ASSISTANT_MEDIA_SAFETY=1`` and translation off, generation jobs still get the L0 screen:
+``build_screen`` returns a screen-only translator (target ``check``) whose call returns only the
+verdict, and the owner's prompt goes to the backend unchanged. /image is not affected.
+
 The call runs under the CORE admission the caller already holds (a chat turn or a job), so it
 always happens while CORE is up, before any exclusive GPU window. Audit lines carry counts and
 codes only, never the request or the English prompt.
@@ -26,7 +30,8 @@ import stat
 import time
 from pathlib import Path
 
-from apps.harness.generation import CURRENT_JOB
+from apps.harness.generation import CURRENT_JOB, screening
+from apps.harness.media_review import INPUT_SCREEN_SECONDS
 from src.application.ports.media_generation import GenerationError
 from src.application.services.media_prompt import (
     MODE_ENV,
@@ -45,6 +50,9 @@ from src.application.services.media_safety import consent_code
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 PROMPT_SECONDS = 60
+# The prepare hook screens at most two texts (prompt and lip-sync speech text), then runs the
+# L1 input screen under its own bound; this slack covers consent and input bookkeeping.
+PREPARE_SLACK_SECONDS = 20
 # BFL's FLUX prompt upsampler rules (black-forest-labs/flux-3-image-klein-pup, Apache-2.0).
 UPSAMPLER_REVISION = "a57899549f8f6f64c6c4d88db30827d496ff76d0"
 UPSAMPLER_SHA256 = "b5da3ed8bc04ab59dbdb747930f7dbff847e868903fed8028f85ee1a4ac82fb4"
@@ -118,8 +126,11 @@ class MediaPromptTranslator:
     """Own one CORE call per media request: English prompt plus L0 verdict, counts-only audit."""
 
     def __init__(self, inference, *, mode="always", upsampler=None, clock=None):
-        """Bind the product inference (``plan``), the mode and the optional upsampler rules."""
-        if mode not in ("always", "backend"):
+        """Bind the product inference (``plan``), the mode and the optional upsampler rules.
+
+        ``mode="screen"`` asks only for the L0 verdict (target ``check``) and never rewrites.
+        """
+        if mode not in ("always", "backend", "screen"):
             raise ValueError("media_prompt_mode")
         self.inference, self.mode, self.upsampler = inference, mode, upsampler
         self.clock = clock
@@ -146,6 +157,8 @@ class MediaPromptTranslator:
             target = target_for(
                 kind, prompt_language=language, upsampler=self.upsampler is not None
             )
+            if self.mode == "screen" and target != "screen":
+                target = "check"
             words = backend_words(backend)
             messages = build_messages(
                 target,
@@ -234,17 +247,45 @@ def build_translator(inference, environ=None, *, upsampler_paths=UPSAMPLER_PATHS
     return MediaPromptTranslator(inference, mode=mode, upsampler=upsampler)
 
 
+def build_screen(inference):
+    """Return a screen-only translator (L0 verdict, no rewrite) when CORE inference exists, else None.
+
+    main.py wires it only with ASSISTANT_MEDIA_SAFETY=1 and translation off, so the L0 screen is
+    never skipped for generation jobs; without it the screened kinds stay unavailable.
+    """
+    if inference is None or not hasattr(inference, "plan"):
+        LOGGER.warning("media_prompt_screen_unavailable")
+        return None
+    LOGGER.info("media_prompt_screen enabled=yes")
+    return MediaPromptTranslator(inference, mode="screen")
+
+
+def prepare_seconds(screen):
+    """Return the prepare hook's bound: two CORE screens, the L1 input screen, and slack."""
+    return (
+        2 * PROMPT_SECONDS
+        + (INPUT_SCREEN_SECONDS if screen is not None else 0)
+        + PREPARE_SLACK_SECONDS
+    )
+
+
 def generation_prepare(translator, backends, *, screen=None):
     """Return the GenerationJobs prepare hook: consent, L0 translate/screen, then L1 input screen.
 
-    ``screen(request, inputs, job_id)`` is the optional L1 input check (media_review). The hook
-    returns the request with only its prompt replaced; every failure is a GenerationError.
+    ``translator`` is a MediaPromptTranslator (``always``/``backend`` rewrite the prompt,
+    ``screen`` only checks it) or None. ``screen(request, inputs, job_id)`` is the optional L1
+    input check (media_review). The hook returns the request with only its prompt replaced;
+    every failure is a GenerationError. A hook with a translator is marked ``screening`` so the
+    job manager admits the screened kinds; its ``timeout_seconds`` is derived from its parts.
     """
+    rewrite = translator is not None and translator.mode != "screen"
 
     async def prepare(owner, request, inputs):
         """Run the pre-generation checks while CORE is still up."""
         job_id = CURRENT_JOB.get()
-        code = consent_code(request.kind, request.consent)
+        code = consent_code(
+            request.kind, request.consent, attached=bool(request.inputs)
+        )
         if code is not None:
             LOGGER.info(
                 "media_safety_verdict job_id=%s kind=%s layer=consent sampled=0 "
@@ -267,7 +308,8 @@ def generation_prepare(translator, backends, *, screen=None):
                     height=request.height,
                     job_id=job_id,
                 )
-                result = request.model_copy(update={"prompt": outcome.prompt})
+                if rewrite:
+                    result = request.model_copy(update={"prompt": outcome.prompt})
             if translator is not None and request.speech_text is not None:
                 await translator.prepare_text(
                     request.speech_text,
@@ -281,4 +323,5 @@ def generation_prepare(translator, backends, *, screen=None):
             await screen(request, inputs, job_id)
         return result
 
-    return prepare
+    prepare.timeout_seconds = prepare_seconds(screen)
+    return prepare if translator is None else screening(prepare)

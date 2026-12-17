@@ -19,7 +19,12 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from apps.harness import generation, media_flags
-from apps.harness.generation import GenerationJobs, job_seconds, request_options
+from apps.harness.generation import (
+    GenerationJobs,
+    job_seconds,
+    request_options,
+    screening,
+)
 from apps.harness.main import compose
 from apps.harness.service import HarnessError
 from src.application.ports import media_generation as port
@@ -33,6 +38,7 @@ from src.application.ports.media_generation import (
     ResolvedInput,
 )
 from src.application.services.media_names import media_artifact_name, slug
+from src.application.services.media_safety import SCREEN_KINDS
 from src.infrastructure.artifact_store import ArtifactStore
 from tests.test_product_harness import FixtureInference, PREFIX, bearer, fixture_assets
 
@@ -137,9 +143,20 @@ async def passthrough(request, result, inputs):
     return result
 
 
+async def screened(owner, request, inputs):
+    """Stand in for the ADR-227 L0 prepare hook: keep the request unchanged."""
+    return request
+
+
 def jobs_for(kind, backend, store=None, **options):
-    """Build a job manager with one kind wired and switched on (and a pass-through review)."""
+    """Build a job manager with one kind wired and switched on.
+
+    Screened kinds get a pass-through review and a pass-through prepare hook marked as the L0
+    screen (a given prepare hook is marked too), as the product wiring requires.
+    """
     options.setdefault("review", passthrough)
+    if kind in SCREEN_KINDS:
+        options["prepare"] = screening(options.get("prepare") or screened)
     return GenerationJobs(
         asyncio.Lock(),
         backends={kind: backend},
@@ -241,6 +258,21 @@ def test_video_refuses_sizes_durations_and_inputs_outside_the_envelope(override)
     values = {key: value for key, value in values.items() if value is not None}
     with pytest.raises(ValidationError):
         GenerationRequest.model_validate(values)
+
+
+def test_image_to_video_may_carry_the_consent_card_text_to_video_may_not():
+    """consent=true is accepted on video only with a first frame (the picture it animates)."""
+    frame = [{"artifact_id": str(uuid4()), "role": "first_frame"}]
+    values = {"kind": "video", "prompt": "x", "seconds": 2, "fps": 16}
+    request = GenerationRequest.model_validate({**values, "inputs": frame})
+    assert request.consent is False
+    consented = GenerationRequest.model_validate(
+        {**values, "inputs": frame, "consent": True}
+    )
+    assert consented.consent is True
+    assert request_options(consented)["consent"] is True
+    with pytest.raises(ValidationError, match="unexpected_consent"):
+        GenerationRequest.model_validate({**values, "consent": True})
 
 
 @pytest.mark.parametrize(
@@ -688,6 +720,7 @@ async def test_lipsync_and_speech_results_are_kept_with_their_names(store, caplo
         backends={"lipsync": lipsync, "speech": V2Backend(WAV, "audio/wav")},
         enabled_kinds={"image", "lipsync", "speech"},
         store=store,
+        prepare=screening(screened),
         review=passthrough,
     )
     request = GenerationRequest(
@@ -1100,6 +1133,87 @@ def test_api_refuses_v2_kinds_without_a_wired_backend(
         assert client.get(PREFIX + "/generations", headers=headers).json() == []
 
 
+def test_compose_safety_on_translation_off_still_runs_the_l0_screen(
+    auth_settings, tmp_path, monkeypatch
+):
+    """ASSISTANT_MEDIA_SAFETY=1 with translation at its default off: video still gets L0.
+
+    /image keeps its legacy path (no translator in app.state), but generation jobs get a
+    screen-only CORE call; a refused prompt never reaches the backend.
+    """
+    monkeypatch.setenv("ASSISTANT_MEDIA_SAFETY", "1")
+    monkeypatch.delenv("ASSISTANT_MEDIA_PROMPT_TRANSLATE", raising=False)
+    monkeypatch.setenv(media_flags.KIND_FLAGS["video"], "1")
+    calls = []
+
+    class PlanningInference(FixtureInference):
+        """Fixture CORE with the structured call; every screen answer refuses."""
+
+        async def plan(self, messages, *, schema, evidence=(), now=None, **options):
+            calls.append(messages)
+            return (
+                '{"prompt": "-", "refuse": true, "category": "sexual_minors"}',
+                {},
+            )
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    app = compose(
+        FastAPI(),
+        inference=PlanningInference(),
+        asset_root=fixture_assets(tmp_path),
+        history_dir=state_dir,
+    )
+    with TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    ) as client:
+        state = client.app.state
+        jobs = state.generation_jobs
+        assert state.media_prompt is None and state.media_review is not None
+        assert jobs.prepare.screens_prompts is True
+        backend = V2Backend()
+        jobs.backends["video"] = backend
+        jobs.review = passthrough
+        headers = bearer(auth_settings)
+        created = client.post(
+            PREFIX + "/generations",
+            headers=headers,
+            json={"kind": "video", "prompt": PROMPT, "seconds": 2, "fps": 16},
+        )
+        assert created.status_code == 200, created.text
+        identifier = created.json()["id"]
+        deadline = time.monotonic() + 10
+        while True:
+            row = client.get(
+                PREFIX + f"/generations/{identifier}", headers=headers
+            ).json()
+            if row["state"] in ("succeeded", "failed", "cancelled"):
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert row["state"] == "failed" and row["error"] == {
+            "code": "media_prompt_refused"
+        }
+        assert backend.calls == [] and len(calls) == 1
+        assert "only the safety screen" in calls[0][0]["content"]
+
+
+def test_compose_safety_on_without_core_screen_keeps_screened_kinds_off(
+    tmp_path, monkeypatch
+):
+    """Without a CORE structured call there is no L0, so video and speech stay unavailable."""
+    monkeypatch.setenv("ASSISTANT_MEDIA_SAFETY", "1")
+    monkeypatch.delenv("ASSISTANT_MEDIA_PROMPT_TRANSLATE", raising=False)
+    for kind in ("video", "speech"):
+        monkeypatch.setenv(media_flags.KIND_FLAGS[kind], "1")
+    app = harness_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)):
+        jobs = app.state.generation_jobs
+        jobs.backends.update(video=V2Backend(), speech=V2Backend(WAV, "audio/wav"))
+        assert getattr(jobs.prepare, "screens_prompts", False) is False
+        assert not jobs.available("video") and not jobs.available("speech")
+
+
 def test_api_downloads_a_stored_video_only_for_its_owner(auth_settings, tmp_path):
     """GET /generations/{id}/artifact streams the kept MP4 to its owner, 404 to anyone else."""
     app = harness_app(tmp_path)
@@ -1112,6 +1226,7 @@ def test_api_downloads_a_stored_video_only_for_its_owner(auth_settings, tmp_path
             backends={"video": V2Backend()},
             enabled_kinds={"image", "video"},
             store=state.artifact_store,
+            prepare=screening(screened),
             review=passthrough,
         )
         headers = bearer(auth_settings)

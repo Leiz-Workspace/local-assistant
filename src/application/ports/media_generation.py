@@ -141,7 +141,8 @@ class GenerationRequest(BaseModel):
     speech_text: str | None = Field(
         default=None, min_length=1, max_length=SPEECH_TEXT_CHARS
     )
-    # The owner's statement that they may use this face and voice (lipsync, image_edit).
+    # The owner's statement that they may use this face and voice (lipsync, image_edit, and
+    # video with a first_frame input); the host refuses those requests without it.
     consent: bool = False
 
     @model_validator(mode="after")
@@ -164,7 +165,9 @@ class GenerationRequest(BaseModel):
             self.check_lipsync(roles)
         else:
             self.check_speech(roles)
-        if self.consent and kind not in ("lipsync", "image_edit"):
+        if self.consent and not (
+            kind in ("lipsync", "image_edit") or (kind == "video" and roles)
+        ):
             raise ValueError("unexpected_consent")
         return self
 

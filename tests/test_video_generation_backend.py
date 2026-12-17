@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 import pytest
 from PIL import Image
 
-from apps.harness.generation import GenerationJobs
+from apps.harness.generation import GenerationJobs, screening
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -59,6 +59,11 @@ REVISIONS = {
     "experts": "2" * 40,
     "loras": "3" * 40,
 }
+
+
+async def keep_request(owner, request, inputs):
+    """Stand in for the L0 prepare hook (marked with ``screening``): keep the request."""
+    return request
 
 
 def png_bytes(width=64, height=48, color=(12, 34, 56)):
@@ -1422,6 +1427,7 @@ async def test_the_job_manager_stores_the_labelled_mp4(layout, tmp_path):
             backends={"video": backend},
             enabled_kinds={"image", "video"},
             store=store,
+            prepare=screening(keep_request),
             review=review,
         )
         request = video(

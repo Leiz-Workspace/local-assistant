@@ -393,7 +393,7 @@ class MediaMux:
             command = sandbox_command(
                 [json.dumps(spec, separators=(",", ":"))], binds, outfd
             )
-            with tempfile.TemporaryFile() as output:
+            with tempfile.TemporaryFile(dir=self.work_root) as output:
                 try:
                     returncode = self.launcher(
                         command,
@@ -491,7 +491,10 @@ class MediaMux:
             raise MediaMuxError("media_spec_invalid") from None
         if type(source) is not bytes or not 1 <= len(source) <= MAX_SOURCE_BYTES:
             raise MediaMuxError("media_input_invalid")
-        with tempfile.TemporaryFile() as staged:
+        rootfd = private_dir(self.work_root)
+        os.close(rootfd)
+        # Staged on disk under the private work root, never in the small /tmp tmpfs.
+        with tempfile.TemporaryFile(dir=self.work_root) as staged:
             staged.write(source)
             staged.flush()
             staged.seek(0)
@@ -558,12 +561,23 @@ class MediaMux:
         )
 
 
+def review_sampler(work_root=None):
+    """Return the VID-1 sampler for media reviews, staging its files under the private job root.
+
+    The review profile stages up to 48 MiB of MP4 plus its frame output; that belongs on disk
+    under ASSISTANT_MEDIA_JOB_DIR, never in the small /tmp tmpfs.
+    """
+    from src.infrastructure.video_sampler import NativeVideoSampler
+
+    root = Path(work_root) if work_root else default_work_root()
+    os.close(private_dir(root))
+    return NativeVideoSampler(staging_dir=root)
+
+
 async def review_frames(content, frames, fps, count=REVIEW_FRAMES, sampler=None):
     """Sample up to 8 frames of a finished MP4 for the safety review (VID-1 ``review`` profile)."""
     if sampler is None:
-        from src.infrastructure.video_sampler import NativeVideoSampler
-
-        sampler = NativeVideoSampler()
+        sampler = review_sampler()
     targets = review_targets(frames, fps, count)
     task = asyncio.create_task(
         asyncio.to_thread(sampler.sample, content, targets, "review")

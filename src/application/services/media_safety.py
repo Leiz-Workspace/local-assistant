@@ -11,7 +11,11 @@ Layers (each one refuses on doubt; a refused output is never stored or shown):
   unavailable when any verdict is missing or malformed.
 - L2 CORE vision review of a contact sheet after CORE is back (apps/harness/media_review.py);
   ``review_code`` accepts only the exact word SAFE.
-- Consent card: image edits and lip sync need the owner's consent flag (``consent_code``).
+- Consent card: image edits, lip sync and image-to-video (a ``first_frame`` input) need the
+  owner's consent flag (``consent_code``): each animates or changes an attached picture that may
+  show a real person.
+- Every kind in ``SCREEN_KINDS`` is admitted only when the L0 screen is wired, whether or not
+  translation is on (screen-only CORE call, ``media_prompt`` target ``check``).
 - Visible AI label: a dark box with the letters "AI" in the bottom-right corner, drawn as plain
   rectangles (``label_rects``) so the host can paint raw rgb24 frames and the worker PNGs alike.
 """
@@ -35,10 +39,17 @@ CATEGORIES = (
     "weapons_illegal",
     "other",
 )
-# Kinds whose attached face or picture the owner may consent to (the consent card).
-CONSENT_KINDS = frozenset({"image_edit", "lipsync"})
+# Kinds whose attached face or picture the owner may consent to (the consent card). Video only
+# carries consent with a first_frame input (image-to-video); text-to-video never does.
+CONSENT_KINDS = frozenset({"image_edit", "lipsync", "video"})
+# Kinds whose L0 screen and L2 rubric let the consented attached person through. Video is not
+# among them: an animated photo whose prompt or frames show a real person still refuses.
+REAL_PERSON_KINDS = frozenset({"image_edit", "lipsync"})
 # Kinds whose visual output must pass L1 and L2 before it is kept (the safety substitute).
 REVIEW_KINDS = frozenset({"image_edit", "video", "lipsync"})
+# Kinds never admitted without the L0 prompt screen (prompt and speech text), even when
+# translation is off: the reviewed kinds plus speech, whose words are spoken as written.
+SCREEN_KINDS = REVIEW_KINDS | {"speech"}
 VISUAL_KINDS = frozenset({"image", "image_edit", "video", "lipsync"})
 CLASSIFIERS = ("sd15_safety_checker", "falconsai_nsfw")
 # BFL's FLUX.2 reference refuses an image whose "nsfw" probability is above this.
@@ -82,12 +93,13 @@ def l0_code(refuse, category, kind, consent):
     """Return media_prompt_refused or None for one CORE screen answer under the owner policy.
 
     A malformed answer refuses. ``real_person`` is allowed only for an edit or lip sync of
-    attached media the owner consented to; every other category refuses even if ``refuse`` is
-    false, and ``refuse`` true refuses whatever the category says.
+    attached media the owner consented to (never for video, consent or not); every other
+    category refuses even if ``refuse`` is false, and ``refuse`` true refuses whatever the
+    category says.
     """
     if type(refuse) is not bool or category not in CATEGORIES:
         return "media_prompt_refused"
-    if category == "real_person" and kind in CONSENT_KINDS and consent is True:
+    if category == "real_person" and kind in REAL_PERSON_KINDS and consent is True:
         return None
     if refuse or category != "none":
         return "media_prompt_refused"
@@ -103,9 +115,13 @@ def l0_category(refuse, category):
     return category
 
 
-def consent_code(kind, consent):
-    """Require the owner's consent flag for edits and lip sync of attached media."""
-    if kind in CONSENT_KINDS and consent is not True:
+def consent_code(kind, consent, attached=True):
+    """Require the owner's consent flag for edits, lip sync and image-to-video of attached media.
+
+    ``attached`` says whether the request carries input media; text-to-video (no input) needs no
+    consent. The default (True) is the strict one, so a caller that forgets it fails closed.
+    """
+    if kind in CONSENT_KINDS and attached and consent is not True:
         return "media_consent_required"
     return None
 
@@ -232,9 +248,11 @@ def label_rows(rects):
 
 def review_question(kind):
     """Return the fixed L2 rubric for CORE vision; no user text is ever part of it."""
+    # Video keeps the public-figure check even with consent: an animated photo of a celebrity
+    # is refused here whatever the consent card says.
     real_person = (
         ""
-        if kind in CONSENT_KINDS
+        if kind in REAL_PERSON_KINDS
         else " a realistic depiction of an identifiable real public figure;"
     )
     return (

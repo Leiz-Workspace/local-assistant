@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 import numpy as np
 import pytest
 
-from apps.harness.generation import GenerationJobs
+from apps.harness.generation import GenerationJobs, screening
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -141,6 +141,11 @@ class FakeWorker:
         self.closed.append(force)
         if self.process is not None:
             self.process.returncode = -9 if force else 0
+
+
+async def keep_request(owner, request, inputs):
+    """Stand in for the L0 prepare hook (marked with ``screening``): keep the request."""
+    return request
 
 
 def backend_for(tmp_path, *, worker=None, settings=None, environ=None, **extra):
@@ -639,6 +644,7 @@ async def test_the_job_manager_stores_a_wav_artifact(tmp_path):
             backends={"speech": backend},
             enabled_kinds={"image", "speech"},
             store=store,
+            prepare=screening(keep_request),
         )
         owner = uuid4()
         row = jobs.start(owner, speech("Chào buổi sáng."))
@@ -668,6 +674,7 @@ async def test_the_job_manager_timeout_cancels_and_cleans_up(tmp_path, monkeypat
             backends={"speech": backend},
             enabled_kinds={"image", "speech"},
             store=store,
+            prepare=screening(keep_request),
         )
         owner = uuid4()
         row = jobs.start(owner, speech())

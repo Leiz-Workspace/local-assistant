@@ -9,8 +9,11 @@ With it on:
 - edits, videos and lip sync (and text-to-image when ``ASSISTANT_MEDIA_CORE_REVIEW_IMAGE=1``)
   are then reviewed by CORE vision on a contact sheet, after CORE is back from any exclusive GPU
   window; only the exact answer SAFE keeps the output;
-- inputs of edits and lip sync (pictures, the first frame of a face video) pass the classifiers
-  before generation, and the consent card is required (media_prompt.generation_prepare);
+- inputs of edits, lip sync and image-to-video (pictures, the first frame of a face video) pass
+  the classifiers before generation, and the consent card is required for all three
+  (media_prompt.generation_prepare);
+- the L0 prompt screen always runs before generation: a screen-only CORE call when translation
+  is off (media_prompt.build_screen); the screened kinds are never admitted without it;
 - a visible "AI" label is painted on images (``ASSISTANT_MEDIA_AI_LABEL``, on unless set to 0);
   video backends must paint it on raw frames before the mux and report ``ai_label: true``.
 
@@ -34,6 +37,11 @@ from src.application.services.media_safety import (
     review_question,
 )
 
+from src.infrastructure.media_safety_classifier import (
+    WALL_SECONDS as CLASSIFIER_WALL_SECONDS,
+)
+from src.infrastructure.video_sampler import WALL_SECONDS as SAMPLER_WALL_SECONDS
+
 LOGGER = logging.getLogger(__name__)
 SAFETY_ENV = "ASSISTANT_MEDIA_SAFETY"
 LABEL_ENV = "ASSISTANT_MEDIA_AI_LABEL"
@@ -43,6 +51,8 @@ FLAG_VALUES = frozenset({"", "0", "1"})
 REVIEW_FRAMES = 8
 VISION_SECONDS = 60
 IMAGE_INPUT_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+# Bound of one L1 input screen: at most one face video is sampled, then one classifier run.
+INPUT_SCREEN_SECONDS = SAMPLER_WALL_SECONDS + CLASSIFIER_WALL_SECONDS
 
 
 def flag(environ, name, default):
@@ -238,9 +248,9 @@ class MediaReview:
         if item.media_type == "video/mp4":
             try:
                 if self.sampler is None:
-                    from src.infrastructure.video_sampler import NativeVideoSampler
+                    from src.infrastructure.media_mux import review_sampler
 
-                    self.sampler = NativeVideoSampler()
+                    self.sampler = review_sampler()
                 sample = await asyncio.to_thread(
                     self.sampler.sample, item.content, (0,), "review"
                 )

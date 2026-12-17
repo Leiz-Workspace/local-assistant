@@ -25,6 +25,10 @@ WALL_SECONDS = 40
 class NativeVideoSampler:
     """Provide a synchronous local explicit-byte video capability without file lookup, URLs, model inference or persistence."""
 
+    def __init__(self, staging_dir=None):
+        """Keep the directory for the anonymous staging files; None uses the default temp dir (chat)."""
+        self.staging_dir = staging_dir
+
     def sample(self, raw, targets=(0,), profile="chat"):
         """Keep all descriptors private and join the namespace before validating a complete timestamped frame response.
 
@@ -41,7 +45,10 @@ class NativeVideoSampler:
         if profile != "chat":
             arguments.append(profile)
         try:
-            with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as output:
+            with (
+                tempfile.TemporaryFile(dir=self.staging_dir) as source,
+                tempfile.TemporaryFile(dir=self.staging_dir) as output,
+            ):
                 source.write(raw)
                 source.flush()
                 rewind_native_input(source)

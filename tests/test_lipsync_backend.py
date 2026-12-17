@@ -27,7 +27,7 @@ from uuid import UUID, uuid4
 import pytest
 from PIL import Image
 
-from apps.harness.generation import GenerationJobs
+from apps.harness.generation import GenerationJobs, screening
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -74,6 +74,11 @@ REAL = all(
     )
 )
 needs_real = pytest.mark.skipif(not REAL, reason="bwrap, ffmpeg or prlimit missing")
+
+
+async def keep_request(owner, request, inputs):
+    """Stand in for the L0 prepare hook (marked with ``screening``): keep the request."""
+    return request
 
 
 def wav_of(seconds, rate=16000):
@@ -1377,6 +1382,7 @@ async def test_the_job_manager_stores_the_reviewed_mp4(layout, tmp_path):
             backends={"lipsync": backend},
             enabled_kinds={"image", "lipsync"},
             store=store,
+            prepare=screening(keep_request),
             review=review,
         )
         request = GenerationRequest(
@@ -1420,6 +1426,7 @@ async def test_the_job_manager_timeout_cancels_and_cleans_up(layout, tmp_path):
             backends={"lipsync": backend},
             enabled_kinds={"image", "lipsync"},
             store=store,
+            prepare=screening(keep_request),
             review=review,
         )
         request = GenerationRequest(
