@@ -56,6 +56,7 @@ Môi trường giống lần chạy truy hồi v3 (`docs/RAG_PASSIVE_HIT5_V3_RES
 
 - `ASSISTANT_RAG_DEPLOYMENT_ENABLED=1`. Bỏ đặt `ASSISTANT_INGESTION_CONFIG_FILE`, `ASSISTANT_HARNESS_NAMESPACE_ID`, `ASSISTANT_RAG_OWNER_ID` và `ASSISTANT_RAG_PASSIVE`. Khóa Qdrant được đọc từ Vault trong bộ nhớ tiến trình, không in ra.
 - `PYTHONPATH=<thư mục Server>/infras/scripts`.
+- *Ghi chú bổ sung 2026-12-17 (không đổi kết quả ở đây):* nhánh dự phòng Vault của `rag_deployment.qdrant_key` đã bị gỡ (xem `dev_log/dev_log.md`, mục 2026-12-17). Muốn chạy lại thì đặt `ASSISTANT_INGESTION_CONFIG_FILE` trỏ tới file ingestion riêng của installation (owner phải trùng bản ghi namespace đã sao chép) và bỏ `PYTHONPATH`; không có file này lần chạy dừng với `rag_not_ready reasons=ingestion_config_missing`.
 - Thư mục trạng thái riêng mới `~/.cache/aevra-rag-answers-v3.SoH2VY`, tạo bằng `mktemp -d`, mode 700, có `index/` mode 700. Thư mục này chứa bản sao mode 600 của bản ghi namespace của app live. 16 ký tự hex đầu SHA-256 của bản sao khớp bản gốc (`a31de3300fc67366`); bản gốc chỉ được đọc. Vector benchmark mang owner benchmark `00000000-0000-4000-8000-00000000209c`.
 - Trọng số embedding đọc từ `models/` của checkout chính, qua một symlink `models` tạm trong worktree. Symlink này đã bị xóa sau khi chạy.
 - Gói chấm mù nằm ở `~/.cache/aevra-rag-answers-v3-grading` (mode 700), ngoài repo và ngoài thư mục output, như runner yêu cầu (`grading_dir_not_isolated`).
