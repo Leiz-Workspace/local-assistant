@@ -21,6 +21,14 @@ from src.infrastructure.qdrant_ingestion import (
 )
 
 
+@pytest.fixture(autouse=True)
+def admitted_memory(monkeypatch):
+    """Keep encoder tests independent of host MemAvailable; preflight tests override this."""
+    monkeypatch.setattr(
+        encoder, "available_memory_bytes", lambda: encoder.MIN_AVAILABLE_MEMORY_BYTES
+    )
+
+
 def encoded(plan):
     """Provide independent exact unit-axis vectors with complete bounded token counts."""
     return encoder.EncodedBatch(
@@ -378,7 +386,7 @@ async def test_cancellation_kills_and_joins_child_before_releasing_admission(
     monkeypatch.setattr(encoder.os, "killpg", kill)
     adapter = encoder.QwenEmbedding()
     work = asyncio.create_task(adapter.encode(plan))
-    await started.wait()
+    await asyncio.wait_for(started.wait(), 30)
     with pytest.raises(StoragePolicyError, match="encoder_busy"):
         await adapter.encode(plan)
     work.cancel()
@@ -563,7 +571,7 @@ async def test_cancellation_during_launch_still_joins_owned_child(monkeypatch):
     monkeypatch.setattr(encoder.os, "killpg", kill)
     adapter = encoder.QwenEmbedding()
     work = asyncio.create_task(adapter.encode(plan))
-    await launching.wait()
+    await asyncio.wait_for(launching.wait(), 30)
     work.cancel()
     await asyncio.sleep(0)
     assert adapter.admission.locked()
@@ -644,3 +652,15 @@ async def test_encoder_timeout_kills_and_joins_before_safe_error(monkeypatch):
     with pytest.raises(StoragePolicyError, match="encoding_failed"):
         await adapter.encode(plan)
     assert events == ["killed", "joined"] and not adapter.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_encoder_tests_do_not_depend_on_host_memory(monkeypatch):
+    """A host below the worker budget must not stop launch-path tests before the launcher."""
+    monkeypatch.setattr(encoder, "available_memory_bytes", lambda: 1)
+    with pytest.raises(StoragePolicyError, match="ingestion_memory_unavailable"):
+        encoder.check_memory_preflight()
+    monkeypatch.setattr(
+        encoder, "available_memory_bytes", lambda: encoder.MIN_AVAILABLE_MEMORY_BYTES
+    )
+    assert encoder.check_memory_preflight() == encoder.MIN_AVAILABLE_MEMORY_BYTES
