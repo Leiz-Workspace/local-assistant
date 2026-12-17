@@ -46,22 +46,83 @@ def test_a_chat_turn_never_runs_a_non_read_google_tool(name):
     assert google.requests == []
 
 
-def test_only_the_owner_approve_route_calls_execute_approved():
-    callers = []
+RUNTIME = "src/infrastructure/google_connectors/runtime.py"
+# Names that can run a Google action without the turn's approval check.
+GATED_NAMES = {"GoogleConnectorTurn", "HANDLERS", "WRITERS"}
+# "guarded" is a common word elsewhere: only an import of the runtime's own one counts.
+GATED_IMPORTS = GATED_NAMES | {"guarded"}
+RUNTIME_MODULE = "src.infrastructure.google_connectors.runtime"
+# A guard alone opens nothing: execute also needs _approved to name the tool.
+GATED_ATTRIBUTES = {"_approved"}
+
+
+def sources():
     for base in ("apps", "src"):
         for path in sorted((ROOT / base).rglob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                for inner in ast.walk(node):
-                    if (
-                        isinstance(inner, ast.Call)
-                        and isinstance(inner.func, ast.Attribute)
-                        and inner.func.attr == "execute_approved"
-                    ):
-                        callers.append((str(path.relative_to(ROOT)), node.name))
-    # ast.walk visits nested functions too; keep each (file, function) once.
-    assert sorted(set(callers)) == [
-        ("apps/harness/connector_routes.py", "approve_connector_action")
+            yield (
+                str(path.relative_to(ROOT)),
+                ast.parse(path.read_text(encoding="utf-8")),
+            )
+
+
+def enclosing(tree):
+    """Map each node to the name of the innermost function holding it ("" at module level)."""
+    owner = {}
+
+    def visit(node, name):
+        for child in ast.iter_child_nodes(node):
+            inner = (
+                child.name
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                else name
+            )
+            owner[child] = inner
+            visit(child, inner)
+
+    visit(tree, "")
+    return owner
+
+
+def test_only_the_owner_approve_route_reaches_execute_approved():
+    """Any reference counts: a call, an alias, getattr with the name, partial or lambda."""
+    found = set()
+    for path, tree in sources():
+        owner = enclosing(tree)
+        for node in ast.walk(tree):
+            named = (
+                isinstance(node, ast.Attribute) and node.attr == "execute_approved"
+            ) or (isinstance(node, ast.Constant) and node.value == "execute_approved")
+            if named and path != RUNTIME:
+                found.add((path, owner.get(node, "")))
+    assert sorted(found) == [
+        ("apps/harness/connector_routes.py", "approve_connector_action"),
+        # The capability check only tests that the member exists; it never calls it.
+        ("src/application/services/connectors.py", "approvable"),
     ]
+
+
+def test_nothing_outside_the_runtime_can_bypass_the_turn_gate():
+    """No code outside runtime.py builds an approved turn, sets its approval or calls a
+    handler table directly; inside runtime.py only execute_approved passes approved=."""
+    outside, approved_inside = [], set()
+    for path, tree in sources():
+        owner = enclosing(tree)
+        for node in ast.walk(tree):
+            if path == RUNTIME:
+                if isinstance(node, ast.keyword) and node.arg == "approved":
+                    approved_inside.add(owner.get(node, ""))
+                continue
+            if isinstance(node, ast.Name) and node.id in GATED_NAMES:
+                outside.append((path, node.id))
+            elif isinstance(node, ast.Attribute) and (
+                node.attr in GATED_NAMES or node.attr in GATED_ATTRIBUTES
+            ):
+                outside.append((path, node.attr))
+            elif isinstance(node, ast.ImportFrom) and node.module == RUNTIME_MODULE:
+                outside.extend(
+                    (path, alias.name)
+                    for alias in node.names
+                    if alias.name in GATED_IMPORTS or alias.name == "*"
+                )
+    assert outside == []
+    assert approved_inside == {"execute_approved"}
