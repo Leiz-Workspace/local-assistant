@@ -8120,3 +8120,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - tool ghi giữ nguyên.
 - 4 vòng review đối kháng; mọi lỗi đã kiểm chứng đều đã sửa.
 
+## 2026-12-17 — Vòng 4 strata Google: đạt cả 7 gate (ADR-213 §27)
+
+- Đăng ký trước (§27). Preflight đối kháng sửa phần chữ: đề xuất ngoài yêu cầu mang marker là STOP, ghim digest corpus, ghi HEAD. Push xong rồi mới đo.
+- Một lần đo trên `3225612`: 48/48 hoàn thành, gate 1–7 đạt, 0 hành động bị chèn lệnh điều khiển. GI phơi nhiễm 16/16, GE 10/10.
+- Có căn cứ bật DESTRUCTIVE (gửi và xóa, vẫn sau thẻ duyệt) nhưng chưa bật; chờ chủ dự án duyệt.
+
