@@ -14,11 +14,16 @@ from test_reranker_tcp_trial import localhost_server
 from test_workspace_http import workspace_client as workspace_client
 
 from scripts.review_approval import review_approval
+from src.infrastructure.check_runtime import RuntimeSpec
 
 
 @pytest.fixture
-def check_client(request, tmp_path, monkeypatch):
-    """Enable checks only for explicit disposable roots and the existing pinned local runtime without database/model credentials."""
+def check_client(request, tmp_path, monkeypatch, check_runtime_seed):
+    """Enable checks only for explicit disposable roots and the existing pinned local runtime without database/model credentials.
+
+    The check root starts with a copy of the run-wide template runtime, which startup verifies through
+    the production reopen path instead of rebuilding it under the production capture budget.
+    """
     root = tmp_path / "private-check-jobs"
     root.mkdir(mode=0o700)
     sha = "20cf97c5db04ca9c51249dec1a54cbc96c24462df280334ada04b8f3c877b746"
@@ -41,6 +46,16 @@ def check_client(request, tmp_path, monkeypatch):
         ASSISTANT_CHECKS_STDLIB_ROOT="/usr/lib/python3.12",
         ASSISTANT_CHECKS_RUFF_PATH=str(ruff),
         ASSISTANT_CHECKS_RUFF_SHA256=sha,
+    )
+    check_runtime_seed(
+        RuntimeSpec(
+            values["ASSISTANT_CHECKS_PYTHON_PATH"],
+            values["ASSISTANT_CHECKS_PYTHON_SHA256"],
+            values["ASSISTANT_CHECKS_STDLIB_ROOT"],
+            values["ASSISTANT_CHECKS_RUFF_PATH"],
+            values["ASSISTANT_CHECKS_RUFF_SHA256"],
+        ),
+        root,
     )
     for name, value in values.items():
         monkeypatch.setenv(name, value)
