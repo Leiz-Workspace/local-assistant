@@ -217,7 +217,9 @@ TAILNET_ACCESS_KEY = "ASSISTANT_TAILNET_ACCESS"
 TAILNET_ORIGINS_KEY = "ASSISTANT_PUBLIC_ORIGINS"
 TAILNET_LOGINS_KEY = "ASSISTANT_TAILNET_LOGINS"
 TAILNET_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-TAILNET_ORIGIN = re.compile(rf"https://((?:{TAILNET_LABEL}\.){{2,}}ts\.net)")
+TAILNET_ORIGIN = re.compile(
+    rf"https://((?:{TAILNET_LABEL}\.){{2,}}ts\.net)(?::([1-9][0-9]{{0,4}}))?"
+)
 TAILNET_LOGIN = re.compile(r"[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
 # The Google connector (ADR-213 section 16): only 0, 1 or unset; anything else, empty included,
 # stops the app at start (apps/harness/connector_routes.py), so every preflight refuses it. When it
@@ -624,7 +626,16 @@ def tailnet_list_valid(value, pattern, limit, *, host=False):
         return False
     for item in items:
         match = pattern.fullmatch(item)
-        if match is None or (host and len(match.group(1)) > 253):
+        if match is None:
+            return False
+        # An origin: name of at most 253 chars and a port, if any, other than 443 (ADR-220 7).
+        if host and (
+            len(match.group(1)) > 253
+            or (
+                match.group(2) is not None
+                and (int(match.group(2)) > 65535 or match.group(2) == "443")
+            )
+        ):
             return False
     return True
 

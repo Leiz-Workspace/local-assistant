@@ -28,8 +28,8 @@ Chủ dự án muốn mở web UI từ điện thoại/laptop trong tailnet mà 
 
 ### 2.1 Phơi bày: chỉ `tailscale serve`, không bao giờ Funnel
 
-- Lệnh duy nhất được phép: `tailscale serve --bg --https=443 http://127.0.0.1:7090`. Serve chỉ nghe trên địa chỉ tailnet; TLS do tailscaled kết thúc bằng chứng chỉ `*.ts.net`.
-- **Không Funnel** cho cổng 443/7090. Funnel 10000 (webhook CI) giữ nguyên, không sửa, không thêm path.
+- Lệnh duy nhất được phép: `tailscale serve --bg --https=<cổng> http://127.0.0.1:7090`, trên máy chủ này là cổng **7443** (Phụ lục 1: cổng 443 của IP tailnet đã thuộc Forgejo). Serve chỉ nghe trên địa chỉ tailnet; TLS do tailscaled kết thúc bằng chứng chỉ `*.ts.net`.
+- **Không Funnel** cho cổng của Aevra hay 7090. Funnel 10000 (webhook CI) giữ nguyên, không sửa, không thêm path.
 - App vẫn bind `127.0.0.1`; không đổi `host`, không bật `proxy_headers` của uvicorn. Vì vậy `request.client` luôn là peer TCP thật (tailscaled ở loopback) và scheme luôn `http`; app không bao giờ tin `X-Forwarded-*` để suy ra địa chỉ hay scheme.
 
 ### 2.2 Allowlist origin từ cấu hình, không tin Host
@@ -39,7 +39,7 @@ Ba khóa `common.env` (không bị `aevra-stack` khóa, nên đi thẳng vào un
 | Khóa | Giá trị | Ghi chú |
 |---|---|---|
 | `ASSISTANT_TAILNET_ACCESS` | `1` bật; unset, rỗng, `0` tắt | giá trị khác → app dừng lúc start, preflight từ chối `tailnet_access_flag_invalid` |
-| `ASSISTANT_PUBLIC_ORIGINS` | 1–4 origin, phân cách bằng dấu phẩy, ví dụ `https://<máy>.<tailnet>.ts.net` | bắt buộc khi cờ bật; mỗi origin phải đúng `https://<nhãn>.<nhãn>...ts.net`, chữ thường, không cổng, không path, không user-info, không dấu chấm cuối, không trùng; sai → `tailnet_origins_invalid` |
+| `ASSISTANT_PUBLIC_ORIGINS` | 1–4 origin, phân cách bằng dấu phẩy, ví dụ `https://<máy>.<tailnet>.ts.net` | bắt buộc khi cờ bật; mỗi origin phải đúng `https://<nhãn>.<nhãn>...ts.net[:cổng]`, chữ thường, cổng (nếu có) 1–65535 khác 443 và không có số 0 đầu (Phụ lục 1), không path, không user-info, không dấu chấm cuối, không trùng; sai → `tailnet_origins_invalid` |
 | `ASSISTANT_TAILNET_LOGINS` | 1–8 login Tailscale, chữ thường, ví dụ `owner@github` | bắt buộc khi cờ bật; sai → `tailnet_logins_invalid` |
 
 Fail-closed: cờ bật mà thiếu/sai một danh sách thì `register_browser` ném `RuntimeError` và app không start; `scripts/aevra_stack.py` (`tailnet_refusals`, gọi trong `app_value_refusals`) từ chối cùng giá trị ở mọi preflight và kiểm lại ngay trước khi start app. Lời từ chối chỉ nêu tên khóa, không nêu giá trị. Guard không import được mã app (chạy `-I`), nên quy tắc được chép lại và một test chéo (`test_preflight_mirrors_the_app_rules`) bắt hai bản lệch nhau.
@@ -56,7 +56,7 @@ Khi cờ tắt, nhánh mới không bao giờ chạy.
 
 Tất cả phải đúng, nếu không trả 403 với mã hữu hạn và không chạy route nào:
 
-1. Đúng một `Host`, và Host nằm trong tập host suy ra từ `ASSISTANT_PUBLIC_ORIGINS` (so khớp chính xác; có cổng, chữ hoa, tên lạ → `tailnet_origin_denied`).
+1. Đúng một `Host`, và Host nằm trong tập host suy ra từ `ASSISTANT_PUBLIC_ORIGINS` (so khớp chính xác, kể cả cổng; sai cổng, chữ hoa, tên lạ → `tailnet_origin_denied`).
 2. Peer TCP là loopback (tailscaled chạy cục bộ). Peer tailnet đi thẳng tới cổng → `tailnet_proxy_required` (trên thực tế app chỉ bind loopback nên điều này là phòng thủ chiều sâu).
 3. Đúng một `X-Forwarded-For`, là một địa chỉ trong `100.64.0.0/10` hoặc `fd7a:115c:a1e0::/48`; đúng một `X-Forwarded-Proto` bằng `https`; đúng một `X-Forwarded-Host` bằng Host; không có `Forwarded`, `X-Real-IP` → nếu sai: `tailnet_proxy_required`.
 4. Không có `Tailscale-Funnel-Request` → nếu có: `tailnet_funnel_denied`.
@@ -112,7 +112,7 @@ Cookie đặt qua proxy có thêm `Secure` (trang được phục vụ qua https
 
 | Rủi ro | Giảm thiểu / chấp nhận |
 |---|---|
-| Thiết bị của chủ dự án trong tailnet bị chiếm → toàn quyền UI như chủ dự án | Chấp nhận (cùng mức với máy chủ); thu hồi bằng gỡ thiết bị khỏi tailnet hoặc bỏ login khỏi allowlist rồi restart; ACL Tailscale nên giới hạn ai tới được máy chủ cổng 443 |
+| Thiết bị của chủ dự án trong tailnet bị chiếm → toàn quyền UI như chủ dự án | Chấp nhận (cùng mức với máy chủ); thu hồi bằng gỡ thiết bị khỏi tailnet hoặc bỏ login khỏi allowlist rồi restart; ACL Tailscale nên giới hạn ai tới được cổng serve của máy chủ |
 | Tiến trình cục bộ giả header Tailscale | Không thêm quyền so với auto-session loopback hiện có (mục 2.5) |
 | Hành vi serve khác mô tả (phiên bản tailscaled đổi) | Mục 7 bắt kiểm thực tế trước khi dùng: request giả `Tailscale-User-Login` từ thiết bị khác phải bị 403; cổng còn yêu cầu peer loopback + dạng XFF tailnet + https nên một sai lệch đơn lẻ không mở cửa |
 | Ai đó lỡ bật Funnel cho 443 | Funnel request mang `Tailscale-Funnel-Request` và không có login → 403 ở mọi path; vẫn là cấu hình sai phải gỡ ngay |
@@ -140,11 +140,25 @@ Cookie đặt qua proxy có thêm `Secure` (trang được phục vụ qua https
 ## 7. Bật (chủ dự án làm, sau khi duyệt)
 
 1. `common.env` (0600): thêm
-   `ASSISTANT_TAILNET_ACCESS=1`, `ASSISTANT_PUBLIC_ORIGINS=https://<máy>.<tailnet>.ts.net` (đúng tên trong `tailscale status --json` → `Self.DNSName`, bỏ dấu chấm cuối), `ASSISTANT_TAILNET_LOGINS=<login>` (`tailscale whois <IP thiết bị>` → `UserProfile.LoginName`, viết thường).
+   `ASSISTANT_TAILNET_ACCESS=1`, `ASSISTANT_PUBLIC_ORIGINS=https://<máy>.<tailnet>.ts.net:7443` (cổng của bước 4; đúng tên trong `tailscale status --json` → `Self.DNSName`, bỏ dấu chấm cuối), `ASSISTANT_TAILNET_LOGINS=<login>` (`tailscale whois <IP thiết bị>` → `UserProfile.LoginName`, viết thường).
 2. `stacks/bin/aevra-stack preflight core` → không có `tailnet_*`.
 3. `aevra-stack down core` rồi `up core` (theo quy trình đổi `common.env` của runbook).
-4. `tailscale serve --bg --https=443 http://127.0.0.1:7090`; `tailscale serve status` phải chỉ có `https://<máy>...:443 (tailnet only)` → `http://127.0.0.1:7090`, và `tailscale funnel status` vẫn chỉ có cổng 10000 như trước.
-5. Kiểm từ điện thoại: mở `https://<máy>.<tailnet>.ts.net/` → UI vào thẳng, chat được.
-6. Kiểm âm: từ thiết bị khác (hoặc thiết bị gắn tag) `curl -H 'Tailscale-User-Login: <login của chủ dự án>' https://<máy>.<tailnet>.ts.net/` → 403 khi thiết bị đó không phải của login trong allowlist; `curl https://<máy>.<tailnet>.ts.net/docs` từ thiết bị của chủ dự án → 403 `tailnet_path_loopback_only`.
+4. `tailscale serve --bg --https=7443 http://127.0.0.1:7090`; `tailscale serve status` phải có thêm đúng `https://<máy>...:7443 (tailnet only)` → `http://127.0.0.1:7090`, và `tailscale funnel status` vẫn chỉ có cổng 10000 như trước.
+5. Kiểm từ điện thoại: mở `https://<máy>.<tailnet>.ts.net:7443/` → UI vào thẳng, chat được.
+6. Kiểm âm: từ thiết bị khác (hoặc thiết bị gắn tag) `curl -H 'Tailscale-User-Login: <login của chủ dự án>' https://<máy>.<tailnet>.ts.net:7443/` → 403 khi thiết bị đó không phải của login trong allowlist; `curl https://<máy>.<tailnet>.ts.net:7443/docs` từ thiết bị khác của chủ dự án → 403 `tailnet_path_loopback_only`.
 
-**Rollback:** `tailscale serve --https=443 off`; đặt `ASSISTANT_TAILNET_ACCESS=0` (hoặc xóa ba dòng) và restart stack. Không có dữ liệu nào được lưu.
+Các bước 5–6 phải chạy từ **thiết bị khác**: trên chính máy chủ, request tới tên tailnet đi vào socket của kernel (ở đây là Caddy của Forgejo trên 443), không qua serve, nên không kiểm được gì.
+
+**Rollback:** `tailscale serve --https=7443 off`; đặt `ASSISTANT_TAILNET_ACCESS=0` (hoặc xóa ba dòng) và restart stack. Không có dữ liệu nào được lưu.
+
+---
+
+## Phụ lục 1 (2026-12-17): cổng serve riêng 7443
+
+**Phát hiện khi bật:** sau khi merge (#205) và bật cờ, `tailscale serve --bg --https=443` đã chạy được vài phút rồi bị tắt lại. Container `software-distribution-caddy-1` (Forgejo, dự án `self-software-distribution-platform`) đã publish `100.82.103.124:443` (và 8443–8445, 2222). Serve trên 443 có thể giành cổng đó với các peer tailnet và làm mất Forgejo (git remote, registry, release). Mục 7 ban đầu giả định 443 còn trống: sai.
+
+**Quyết định (chủ dự án, 2026-12-17: "mở cổng riêng"):** giữ Forgejo trên 443; Aevra dùng `tailscale serve --bg --https=7443 http://127.0.0.1:7090`. Cổng 7443 không có socket nào trên IP tailnet.
+
+**Đổi mã:** origin trong allowlist được có `:cổng` (1–65535, không số 0 đầu, khác 443 vì trình duyệt bỏ cổng mặc định khỏi `Origin`/`Host` nên `:443` sẽ không bao giờ khớp). Host, `X-Forwarded-Host` và `Origin` vẫn phải khớp chính xác origin trong allowlist, kể cả cổng. Không có quy tắc nào khác thay đổi. `scripts/aevra_stack.py` sao chép cùng quy tắc; test parity đã có bổ sung ca có cổng.
+
+**Ảnh hưởng còn lại:** redirect URI Google (ADR-213) qua tailnet, nếu có, sẽ là `https://<máy>.<tailnet>.ts.net:7443/api/v1/harness/connectors/google/callback`.
