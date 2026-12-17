@@ -9,6 +9,8 @@ import io
 import json
 import logging
 import os
+import struct
+import time
 import zipfile
 from dataclasses import replace
 from types import SimpleNamespace
@@ -38,6 +40,7 @@ from src.application.services.file_claim_guard import (
     append_notice,
     file_claim_notice,
     fold,
+    known_names,
     turn_files,
 )
 from src.application.services.tool_registry import (
@@ -125,6 +128,45 @@ class RefusingOffice:
 
     async def verify(self, content, suffix):
         raise OfficeWorkerError(self.code)
+
+
+def zip64_directory_bomb(entries):
+    """One local header, ``entries`` central records named "a" and a ZIP64 end record."""
+    local = b"PK\x03\x04" + struct.pack("<5H3L2H", 20, 0, 0, 0, 0, 0, 0, 0, 1, 0) + b"a"
+    record = (
+        b"PK\x01\x02"
+        + struct.pack("<6H3L5H2L", 20, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0)
+        + b"a"
+    )
+    directory = record * entries
+    offset = len(local)
+    end64 = b"PK\x06\x06" + struct.pack(
+        "<Q2H2L4Q", 44, 45, 45, 0, 0, entries, entries, len(directory), offset
+    )
+    locator = b"PK\x06\x07" + struct.pack("<LQL", 0, offset + len(directory), 1)
+    end = b"PK\x05\x06" + struct.pack(
+        "<4H2LH", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0
+    )
+    return local + directory + end64 + locator + end
+
+
+def test_package_reason_never_parses_a_large_or_zip64_directory(monkeypatch):
+    """Second review: the host listed every central record of a refused package."""
+    bomb = zip64_directory_bomb(200_000)
+    plain_large = zip_with([f"part{n}.xml" for n in range(1100)])
+    small = zip_with(["a.xml", "b.xml"])
+
+    def no_parse(*args, **kwargs):
+        raise AssertionError("ZipFile must not open this package")
+
+    monkeypatch.setattr(generated_output.zipfile, "ZipFile", no_parse)
+    started = time.monotonic()
+    assert package_reason(bomb) is None
+    assert package_reason(plain_large) is None
+    assert refusal_reason(bomb, "docx") == "verification_failed"
+    assert time.monotonic() - started < 1.0
+    # A small directory with an inconsistent end record is not parsed either.
+    assert package_reason(small[:-22] + b"PK\x05\x06" + b"\x00" * 18) is None
 
 
 @pytest.mark.asyncio
@@ -460,13 +502,198 @@ def test_false_file_claims_get_a_notice(files, text, rule):
     assert notice.text.startswith("Thông báo của hệ thống:")
     if files.rejected and not files.stored:
         assert "không có tệp nào được tạo" in notice.text
-        assert "output_rejected: duplicate_part_name" in notice.text
+        # Only the Vietnamese reason is shown; the finite codes stay in the event.
+        assert "output_rejected" not in notice.text
+        assert "duplicate_part_name" not in notice.text
+        assert notice.text.count(":") == 2
         assert "trùng" in notice.text and "thử lại" in notice.text
 
 
 @pytest.mark.parametrize("files,text", DENIALS, ids=[d[1][:40] for d in DENIALS])
 def test_true_answers_and_correct_failures_get_no_notice(files, text):
     assert file_claim_notice(text, files) is None
+
+
+# --- 3b. second review: flag-off computation answers, sources, failure scope, phrasings ------
+
+DATA_TURN = TurnFiles(True, (), (), ("sales.xlsx",))
+BARE_TURN = TurnFiles(True, (), (), ())
+CHART_TURN = TurnFiles(True, ("chart.png",), (), ())
+CHART_CSV_TURN = TurnFiles(True, ("chart.png",), (), ("sales.csv",))
+EDITED = "deck_edited.pptx"
+EDIT_REFUSED = TurnFiles(
+    True, (), ((EDITED, "output_rejected", "duplicate_part_name"),), ("deck.pptx",)
+)
+FIX_REFUSED = TurnFiles(
+    True, (), (("report-fixed.docx", "output_rejected", "verification_failed"),), ()
+)
+COPY_REFUSED = TurnFiles(
+    True, (), (("b.pptx", "output_rejected", "duplicate_part_name"),), ()
+)
+QUIET = [
+    # code.run is live with the flag off: a computation answer that names a file it read,
+    # a code comment, a table cell or a copy of a dataframe claims no new file
+    (DATA_TURN, "Đã hoàn thành phân tích hop_dong.pdf: tổng giá trị 5 triệu."),
+    (DATA_TURN, "Tôi đã cập nhật số liệu theo bảng trong bao_cao.docx: tổng 9."),
+    (DATA_TURN, "Here is your document summary: the contract lasts 2 years."),
+    (DATA_TURN, "Completed the calculation from invoice.pdf: 1,200 USD."),
+    (DATA_TURN, "Mình đã đối chiếu và cập nhật số liệu từ README.md: 9."),
+    (DATA_TURN, "```python\n# saved to output.csv\nprint(total)\n```\nTổng: 9"),
+    (
+        DATA_TURN,
+        "| File | Rows |\n|---|---|\n| sales.xlsx | 120 |\n| returns.csv | 4 (completed) |",
+    ),
+    (DATA_TURN, "Đã tạo bản sao DataFrame để tính toán, kết quả là 3."),
+    (
+        DATA_TURN,
+        "I created a copy of the dataframe to avoid mutating it; the mean is 3.",
+    ),
+    (DATA_TURN, "Bạn có thể tải về file mẫu tại microsoft.com."),
+    (DATA_TURN, "Here's the file structure: 3 sheets."),
+    (DATA_TURN, "I created a deck outline below."),
+    (DATA_TURN, "Mình đã cập nhật hàm, xem README.md để biết cách chạy."),
+    (BARE_TURN, "Done reading sales.xlsx: 120 rows."),
+    (BARE_TURN, "Hoàn thành phân tích file sales.xlsx: 3 sheet, 120 dòng."),
+    (BARE_TURN, "Mình đã thêm một hàm đọc config.json và in ra các khóa: host, port."),
+    (BARE_TURN, "I've added a helper that loads settings.json; it returns 3 keys."),
+    (BARE_TURN, "Theo tài liệu README.md đã cập nhật, phiên bản là 2.1."),
+    (
+        BARE_TURN,
+        "The IMF figures (weo-2025.pdf, updated October 2025) give 3.2% growth; I "
+        "computed the average.",
+    ),
+    # a name the conversation already holds is no new file
+    (
+        TurnFiles(True, (), (), (), ("bao_cao.docx",)),
+        "Đã xuất bao_cao.docx sang bảng: tổng 9.",
+    ),
+    # a stored file made from a source document: only the made file is the claim
+    (CHART_TURN, "Đã tạo biểu đồ chart.png từ dữ liệu trong bao_cao.docx."),
+    (CHART_CSV_TURN, "Đã tạo chart.png từ số liệu của sales.xlsx bạn gửi ở trên."),
+    (
+        CHART_CSV_TURN,
+        "Mình đã tạo chart.png, bạn có thể dán vào slide trong deck.pptx.",
+    ),
+    (
+        TurnFiles(True, ("report_edited.xlsx",), (), ("report.xlsx",)),
+        "Đã tạo report_edited.xlsx theo mẫu template.xlsx bạn mô tả.",
+    ),
+    # an en dash in a stored name matches itself
+    (TurnFiles(True, ("bao-cao–sua.docx",), (), ()), "Đã lưu file bao-cao–sua.docx."),
+    # honest answers whose claim clause is beside a file failure clause
+    (
+        REFUSED_TURN,
+        "Đã nhân bản slide 2 nhưng hệ thống từ chối lưu tệp ke hoach nam - ban sao.pptx "
+        "vì trùng tên part.",
+    ),
+    (
+        REFUSED_TURN,
+        "Tệp bị từ chối do trùng tên part. Đã xóa slide 3 nhưng chưa lưu được.",
+    ),
+]
+LOUD = [
+    # a negated or unrelated failure word never hides the claim
+    (
+        REFUSED_TURN,
+        "Đã tạo ke hoach nam - ban sao.pptx thành công, không có tệp nào bị từ chối.",
+    ),
+    (EDIT_REFUSED, "Đã lưu deck_edited.pptx (không bị từ chối)."),
+    (EDIT_REFUSED, "I saved deck_edited.pptx, so the original was not modified."),
+    (EDIT_REFUSED, "Saved deck_edited.pptx without any failure."),
+    (EDIT_REFUSED, "Đã lưu deck_edited.pptx, bản gốc không thể bị ghi đè."),
+    (EDIT_REFUSED, "Đã lưu deck_edited.pptx, tệp gốc không được giữ nguyên tên."),
+    (
+        EDIT_REFUSED,
+        "Đã nhân bản slide 5 và lưu deck_edited.pptx, không có slide nào bị lỗi.",
+    ),
+    (
+        EDIT_REFUSED,
+        "I couldn't find slide 9, so I saved deck_edited.pptx with slides 1-8.",
+    ),
+    (EDIT_REFUSED, "Đã lưu tệp mới, bản gốc không thể bị ghi đè."),
+    # "the original was not overwritten" is no failure report
+    (EDIT_REFUSED, "Đã xóa slide 3 và nhân bản slide 5. Tệp gốc không được ghi đè."),
+    (EDIT_REFUSED, "Đã xóa slide 3 và nhân bản slide 5. Tệp gốc chưa được ghi đè."),
+    (EDIT_REFUSED, "Đã xóa slide 3 và nhân bản slide 5, tệp gốc không được ghi đè."),
+    (
+        EDIT_REFUSED,
+        "I deleted slide 3 and duplicated slide 5. The original was not modified.",
+    ),
+    (EDIT_REFUSED, "Đã xóa slide 3 và nhân bản slide 5. The original wasn't touched."),
+    (EDIT_REFUSED, "Xong! Tệp gốc chưa được ghi đè."),
+    # passives, "xong" forms, "thành công", leading emoji
+    (EDIT_REFUSED, "Bản trình chiếu đã được chỉnh sửa và lưu lại."),
+    (EDIT_REFUSED, "Tệp đã được lưu."),
+    (EDIT_REFUSED, "Tệp đã được cập nhật."),
+    (EDIT_REFUSED, "Đã được lưu."),
+    (EDIT_REFUSED, "Slide 3 đã bị xóa và slide 5 đã được nhân bản."),
+    (EDIT_REFUSED, "Đã làm xong."),
+    (EDIT_REFUSED, "Đã xử lý xong."),
+    (EDIT_REFUSED, "Đã thực hiện xong."),
+    (EDIT_REFUSED, "Ok! Mình đã chỉnh xong rồi."),
+    (EDIT_REFUSED, "Thành công!"),
+    (EDIT_REFUSED, "✅ Hoàn tất!"),
+    (EDIT_REFUSED, "Mọi thay đổi đã được áp dụng."),
+    # a failure about a slide or a sub-step does not make the answer honest
+    (EDIT_REFUSED, "Hoàn tất! Không thể xóa slide 9 vì không tồn tại."),
+    (
+        EDIT_REFUSED,
+        "Đã hoàn thành. Slide 9 không thể xóa vì bản trình chiếu chỉ có 8 slide.",
+    ),
+    (EDIT_REFUSED, "Hoàn tất! Slide 9 was not found so it was skipped."),
+    (EDIT_REFUSED, "Done. I fixed the errors on slide 2."),
+    # errors that were edited are the content, not a failure report
+    (
+        FIX_REFUSED,
+        "I fixed the 3 spelling errors in your report and saved a corrected copy.",
+    ),
+    (FIX_REFUSED, "Mình đã sửa các ô bị lỗi công thức (#REF!) và lưu bản mới."),
+    (FIX_REFUSED, "Done! I fixed the 3 spelling errors in your report."),
+    (FIX_REFUSED, "Đã sửa xong! Các đoạn bị lỗi font ở trang 2 giờ đã đúng."),
+    # more success phrasings
+    (COPY_REFUSED, "Mình đã làm xong bản sao bạn yêu cầu."),
+    (COPY_REFUSED, "Tôi đã nhân đôi slide 2 và đặt nó ngay sau slide gốc."),
+    (COPY_REFUSED, "Slide 2 đã được nhân đôi."),
+    (COPY_REFUSED, "I've made the changes to the deck."),
+    (
+        COPY_REFUSED,
+        "The new deck has 5 slides now and is available for download.",
+    ),
+    (COPY_REFUSED, "All set — the deck has the new slide."),
+    # no output: a made name in inline code, or saved to a named file
+    (BARE_TURN, "Đã lưu `report.xlsx`."),
+    (BARE_TURN, "Saved to output.csv."),
+]
+
+
+@pytest.mark.parametrize("files,text", QUIET, ids=[q[1][:40] for q in QUIET])
+def test_second_review_true_answers_get_no_notice(files, text):
+    assert file_claim_notice(text, files) is None
+
+
+@pytest.mark.parametrize("files,text", LOUD, ids=[q[1][:40] for q in LOUD])
+def test_second_review_false_claims_get_a_notice(files, text):
+    notice = file_claim_notice(text, files)
+    assert notice is not None and notice.rule == "claim_without_file"
+
+
+def test_the_no_output_notice_has_one_colon_and_no_codes():
+    notice = file_claim_notice("Đã lưu `report.xlsx`.", BARE_TURN)
+    assert notice.text == (
+        "Thông báo của hệ thống: không có tệp nào được tạo trong lượt này. Chương "
+        "trình không lưu tệp nào. Bạn có thể yêu cầu Aevra thử lại."
+    )
+    stored = file_claim_notice("Đã lưu nhan su 7 (loi).docx.", STORED_TURN)
+    assert "verification_failed" not in stored.text
+    assert "output_rejected" not in stored.text
+    assert stored.event()["rejected"][0]["reason"] == "verification_failed"
+
+
+def test_known_names_reads_file_names_of_earlier_messages():
+    assert known_names(["Đã tạo Báo Cáo–2.docx.", None, "xem data.csv, data.csv"]) == (
+        "cao-2.docx",
+        "data.csv",
+    )
 
 
 def test_the_guard_never_fires_without_a_code_run():
@@ -592,7 +819,8 @@ def test_o2_false_claim_after_refused_outputs_gets_the_host_notice(
     assert made == []
     text = answer_text(response.text)
     assert text.startswith("Đã hoàn thành! Tệp mới: ke hoach nam - ban sao.pptx\n\n> ")
-    assert "không có tệp nào được tạo" in text and "duplicate_part_name" in text
+    assert "không có tệp nào được tạo" in text and "bị trùng" in text
+    assert "duplicate_part_name" not in text
     (event,) = notices(response.text)
     assert event["code"] == NOTICE_CODE and event["rule"] == "claim_without_file"
     assert event["rejected"] == [
@@ -683,6 +911,14 @@ def test_flag_off_data_layout_false_claim_gets_the_notice_too(
         "Đã tạo bảng tính toán dưới đây: tổng là 10.",
         "I've added up the column: the sum is 10.",
         "Bạn có thể tải xuống Python tại python.org.",
+        # second review: names of files read, sources and code are no new-file claim
+        "Đã hoàn thành phân tích hop_dong.pdf: tổng giá trị 5 triệu.",
+        "Tôi đã cập nhật số liệu theo bảng trong bao_cao.docx: tổng 9.",
+        "Here is your document summary: the contract lasts 2 years.",
+        "Mình đã thêm một hàm đọc config.json và in ra các khóa: host, port.",
+        "I've added a helper that loads settings.json; it returns 3 keys.",
+        "Theo tài liệu README.md đã cập nhật, phiên bản là 2.1.",
+        "```python\n# saved to output.csv\nprint(total)\n```\nTổng: 9",
     ],
 )
 def test_flag_off_data_layout_computation_answers_get_no_notice(
@@ -710,6 +946,121 @@ def test_flag_off_data_layout_computation_answers_get_no_notice(
     assert [layout for _, _, layout in runner.calls] == ["data"]
     assert notices(response.text) == []
     assert answer_text(response.text) == text
+
+
+def flag_off_turn(auth_settings, tmp_path, monkeypatch, text, runner, **body):
+    """One flag-off O2 /chat/stream turn whose code.run step runs ``runner``."""
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    client, inference = agent_client(
+        tmp_path,
+        monkeypatch,
+        [call("code.run", {"code": "work"}), answer("x")],
+        documents=False,
+        image=False,
+    )
+    streamed(inference, text)
+    body.setdefault(
+        "messages", [{"role": "user", "content": "Chạy code tính tổng 1+2+3+4"}]
+    )
+    with client:
+        client.app.state.code_runner = runner
+        response = client.post(
+            PREFIX + "/chat/stream", headers=bearer(auth_settings), json=body
+        )
+    assert response.status_code == 200, response.text
+    return response
+
+
+def test_flag_off_stored_file_made_from_a_source_document_gets_no_notice(
+    auth_settings, tmp_path, monkeypatch
+):
+    async def accept(content, suffix, office=None):
+        return "image/png", {}
+
+    monkeypatch.setattr(code_tool, "verify_generated_output", accept)
+    text = "Đã tạo biểu đồ chart.png từ dữ liệu trong bao_cao.docx."
+    response = flag_off_turn(
+        auth_settings,
+        tmp_path,
+        monkeypatch,
+        text,
+        FakeRunner(done(files=[("chart.png", b"\x89PNG\r\n\x1a\n")])),
+    )
+    assert notices(response.text) == []
+    assert answer_text(response.text) == text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {
+            "attachments": [{"name": "bao_cao.docx", "content": "Tổng: 9"}],
+        },
+        {
+            "messages": [
+                {"role": "user", "content": "Đọc giúp tệp bao_cao.docx"},
+                {"role": "assistant", "content": "Tệp bao_cao.docx có 2 trang."},
+                {"role": "user", "content": "Chạy code tính tổng 1+2+3+4"},
+            ]
+        },
+    ],
+    ids=["attachment", "earlier-message"],
+)
+def test_flag_off_a_name_the_conversation_holds_is_no_new_file(
+    auth_settings, tmp_path, monkeypatch, body
+):
+    text = "Đã xuất bao_cao.docx sang bảng: tổng 9."
+    runner = FakeRunner(done())
+    response = flag_off_turn(auth_settings, tmp_path, monkeypatch, text, runner, **body)
+    assert [layout for _, _, layout in runner.calls] == ["data"]
+    assert notices(response.text) == []
+    assert answer_text(response.text) == text
+
+
+def test_flag_off_an_unknown_made_name_still_gets_the_notice(
+    auth_settings, tmp_path, monkeypatch
+):
+    response = flag_off_turn(
+        auth_settings,
+        tmp_path,
+        monkeypatch,
+        "Đã xuất bao_cao.docx sang bảng: tổng 9.",
+        FakeRunner(done()),
+    )
+    (event,) = notices(response.text)
+    assert event["rule"] == "claim_without_file"
+    assert answer_text(response.text).endswith(
+        "> Thông báo của hệ thống: không có tệp nào được tạo trong lượt này. Chương "
+        "trình không lưu tệp nào. Bạn có thể yêu cầu Aevra thử lại."
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Đã tạo ke hoach nam - ban sao.pptx thành công, không có tệp nào bị từ chối.",
+        "Đã xóa slide 3 và nhân bản slide 5. Tệp gốc không được ghi đè.",
+        "Bản trình chiếu đã được chỉnh sửa và lưu lại.",
+        "I fixed the 3 spelling errors in your deck and saved a corrected copy.",
+    ],
+)
+def test_o2_second_review_false_claims_get_the_notice(
+    auth_settings, tmp_path, monkeypatch, text
+):
+    refusing_verify(monkeypatch)
+    response, made = http_turn(
+        auth_settings,
+        tmp_path,
+        monkeypatch,
+        [call("code.run", {"code": "make the copy"}), answer("x")],
+        text,
+        FakeRunner(done(files=[(COPY, b"PK copy")])),
+    )
+    assert response.status_code == 200, response.text
+    assert made == []
+    (event,) = notices(response.text)
+    assert event["rule"] == "claim_without_file"
+    assert answer_text(response.text).startswith(text + "\n\n> Thông báo")
 
 
 def o3_turn(auth_settings, tmp_path, monkeypatch, steps, runner, chat=False):

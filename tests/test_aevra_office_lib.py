@@ -11,6 +11,7 @@ import copy
 import importlib.util
 import io
 import os
+import warnings
 import zipfile
 from uuid import UUID, uuid4
 
@@ -274,6 +275,37 @@ def test_replace_text_keeps_the_format_of_the_run_where_a_match_starts():
         ao.replace_text(place, "", "x")
 
 
+def test_replace_text_keeps_an_inline_picture_in_the_same_run(tmp_path):
+    """Second review: Run.text dropped a w:drawing that shared the run with the match."""
+    doc = Document()
+    run = doc.add_paragraph().add_run("Logo công ty: ")
+    run.add_picture(io.BytesIO(png()), width=Inches(0.5))
+    body = doc.element.body
+    assert len(body.xpath(".//w:drawing")) == 1
+    assert ao.replace_text(doc, "công ty", "doanh nghiệp") == 1
+    assert doc.paragraphs[0].text == "Logo doanh nghiệp: "
+    assert len(body.xpath(".//w:drawing")) == 1
+    path = tmp_path / "logo.docx"
+    ao.save(doc, str(path))
+    assert len(Document(path).inline_shapes) == 1
+
+
+def test_replace_text_refuses_a_run_with_several_text_pieces_and_a_picture():
+    from docx.oxml import OxmlElement
+
+    doc = Document()
+    run = doc.add_paragraph().add_run("Trước ")
+    run.add_picture(io.BytesIO(png()), width=Inches(0.5))
+    tail = OxmlElement("w:t")
+    tail.text = "sau ảnh"
+    run._r.append(tail)
+    before = doc.paragraphs[0].text
+    with pytest.raises(ValueError, match="picture"):
+        ao.replace_text(doc, "Trước", "Đầu")
+    assert doc.paragraphs[0].text == before
+    assert len(doc.element.body.xpath(".//w:drawing")) == 1
+
+
 def test_replace_text_spans_three_runs_and_reaches_headers():
     doc = Document()
     paragraph = doc.add_paragraph()
@@ -479,6 +511,46 @@ def test_insert_inside_the_data_and_extend_false_keep_excel_semantics():
     assert sheet["A5"].value == "=SUM(A1:B3)"
 
 
+def test_insert_row_like_shifts_list_sources_rule_formulas_and_the_print_area(tmp_path):
+    """Second review: validation formulas, conditional-format rules and the print area
+    follow the insert like cell formulas."""
+    from openpyxl.formatting.rule import FormulaRule
+
+    book = Workbook()
+    ws = book.active
+    ws.title = "Kho"
+    for row, unit in zip(range(10, 13), ("Cái", "Hộp", "Thùng")):
+        ws[f"H{row}"] = unit
+    units = DataValidation(type="list", formula1="=$H$10:$H$12")
+    units.add("B2:B5")
+    ws.add_data_validation(units)
+    other = book.create_sheet("Khac")
+    remote = DataValidation(type="list", formula1="Kho!$H$10:$H$12")
+    remote.add("A1")
+    other.add_data_validation(remote)
+    ws.conditional_formatting.add("C2:C5", FormulaRule(formula=["$C2>$C$6"]))
+    for row in range(2, 6):
+        ws[f"C{row}"] = row
+    ws["C6"] = "=MAX(C2:C5)"
+    ws.print_area = "A1:E6"
+    ws.print_title_rows = "1:1"
+    titles = ws.print_title_rows
+    ao.insert_row_like(ws, 5)
+    assert ws["C7"].value == "=MAX(C2:C6)"
+    assert units.formula1 == "=$H$11:$H$13"
+    assert remote.formula1 == "Kho!$H$11:$H$13"
+    (formatting,) = list(ws.conditional_formatting)
+    assert [rule.formula for rule in formatting.rules] == [["$C2>$C$7"]]
+    assert ws.print_area == "'Kho'!$A$1:$E$7"
+    assert ws.print_title_rows == titles
+    path = tmp_path / "kho moi.xlsx"
+    ao.save(book, str(path))
+    again = load_workbook(path)
+    stored = again["Kho"].data_validations.dataValidation[0].formula1
+    assert stored.lstrip("=") == "$H$11:$H$13"
+    assert [cell.value for cell in again["Kho"]["H"][10:13]] == ["Cái", "Hộp", "Thùng"]
+
+
 def test_insert_row_like_follows_tables_and_refuses_bad_rows():
     book = Workbook()
     sheet = book.active
@@ -658,6 +730,68 @@ def test_duplicate_slide_renames_its_part_after_a_raw_list_removal():
         for part in deck.part.package.iter_parts()
         if str(part.partname).startswith("/ppt/slides/slide")
     ]
+    assert len(names) == len(set(names)) == 3
+
+
+def slide_part_names(deck):
+    return [
+        str(part.partname)
+        for part in deck.part.package.iter_parts()
+        if str(part.partname).startswith("/ppt/slides/slide")
+    ]
+
+
+@needs_sandbox
+def test_deleting_a_slide_another_slide_links_to_keeps_part_names_unique(tmp_path):
+    """Second review: a jump link to the deleted slide kept its part reachable, and the
+    renumbering then gave a kept slide the same name (duplicate_part_name)."""
+    deck = deck_with_picture()
+    link = deck.slides[0].shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    link.text = "Đi tới phần 2"
+    link.click_action.target_slide = deck.slides[1]
+    assert ao.delete_slide(deck, 1) == 2
+    names = slide_part_names(deck)
+    assert len(names) == len(set(names)) == 2
+    # The link to the deleted slide is gone; its text stays.
+    first = deck.slides[0]
+    assert first.shapes[-1].text_frame.text == "Đi tới phần 2"
+    assert first.shapes[-1].click_action.target_slide is None
+    path = tmp_path / "bo slide - bot slide.pptx"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ao.save(deck, str(path))
+    ao.check_package(str(path))
+    again = Presentation(path)
+    assert slide_titles(again) == ["Phần 1", "Phần 3"]
+    media, _ = verify(str(path))
+    assert media.endswith("presentationml.presentation")
+
+
+def test_deleting_a_slide_keeps_links_between_kept_slides():
+    deck = deck_with_picture()
+    away = deck.slides[0].shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    away.click_action.target_slide = deck.slides[1]
+    back = deck.slides[2].shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+    back.text = "Về phần 1"
+    back.click_action.target_slide = deck.slides[0]
+    ao.delete_slide(deck, 1)
+    names = slide_part_names(deck)
+    assert len(names) == len(set(names)) == 2
+    first, last = deck.slides[0], deck.slides[1]
+    assert last.shapes[-1].click_action.target_slide.slide_id == first.slide_id
+
+
+def test_deleting_a_slide_still_held_by_another_part_renames_only_that_part():
+    """A removed slide another part still reaches keeps the numbering, with a unique name."""
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    deck = deck_with_picture()
+    held = deck.slides[1].part
+    # A notes part of slide 0 that points at slide 1 (not a link inside a kept slide).
+    notes = deck.slides[0].notes_slide.part
+    notes.relate_to(held, RT.SLIDE)
+    ao.delete_slide(deck, 1)
+    names = slide_part_names(deck)
     assert len(names) == len(set(names)) == 3
 
 

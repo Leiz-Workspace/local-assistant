@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import struct
 import tempfile
 import zipfile
 
@@ -100,15 +101,64 @@ class GeneratedOutputError(Exception):
         super().__init__(self.code)
 
 
+# The end-of-archive record and the largest central directory package_reason reads: about
+# MAX_PARTS entries with names of a few hundred bytes. A bigger, ZIP64 or inconsistent
+# directory gets no reason (verification_failed), so the host never allocates its entries.
+EOCD = b"PK\x05\x06"
+EOCD_SIZE = 22
+EOCD_SCAN = EOCD_SIZE + 65535
+MAX_DIRECTORY_BYTES = MAX_PARTS * 512
+
+
+def directory_bounded(content):
+    """True when the ZIP's end record declares a small, consistent, non-ZIP64 directory.
+
+    The same shape check as file_content_verifier.archive_preflight, before ZipFile reads
+    any entry: one disk, at most MAX_PARTS entries, no ZIP64 marker or locator, and the
+    directory ends right where the end record starts.
+    """
+    tail = content[-EOCD_SCAN:]
+    marker = tail.rfind(EOCD)
+    if marker < 0 or len(tail) - marker < EOCD_SIZE:
+        return False
+    (
+        _,
+        disk,
+        directory_disk,
+        on_disk,
+        total,
+        directory_size,
+        directory_offset,
+        comment,
+    ) = struct.unpack_from("<4s4H2LH", tail, marker)
+    start = len(content) - len(tail) + marker
+    return not (
+        disk
+        or directory_disk
+        or on_disk != total
+        or total == 0xFFFF
+        or total > MAX_PARTS
+        or directory_size == 0xFFFFFFFF
+        or directory_offset == 0xFFFFFFFF
+        or directory_size > MAX_DIRECTORY_BYTES
+        or marker + EOCD_SIZE + comment != len(tail)
+        or directory_offset + directory_size != start
+        or b"PK\x06\x07" in content[max(0, start - 20) : start]
+    )
+
+
 def package_reason(content):
     """Name why an already refused OOXML package fails, from its member names only, or None.
 
-    Reads the ZIP central directory (no member is decompressed or parsed). Duplicate member
-    names (a slide part copied by hand, zipfile's "Duplicate name") come first, then
-    macro/OLE/external members; a byte string that is no ZIP is an invalid package.
+    Reads the ZIP central directory (no member is decompressed or parsed), and only after
+    ``directory_bounded`` accepted its end record. Duplicate member names (a slide part
+    copied by hand, zipfile's "Duplicate name") come first, then macro/OLE/external
+    members; a byte string that is no ZIP is an invalid package.
     """
-    if not content.startswith(b"PK"):
+    if not content.startswith(b"PK") or content.rfind(EOCD) < 0:
         return "invalid_package"
+    if not directory_bounded(content):
+        return None
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as package:
             entries = package.infolist()

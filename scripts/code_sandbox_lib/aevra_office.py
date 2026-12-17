@@ -382,8 +382,29 @@ def _docx_runs(p):
     return p.xpath("./w:r|./w:hyperlink/w:r|./w:ins/w:r|./w:smartTag/w:r")
 
 
+# Children of a w:r that hold only text (python-docx's Run.text rewrites exactly these).
+_PLAIN_RUN_CHILDREN = frozenset(
+    _w(name)
+    for name in (
+        "rPr",
+        "t",
+        "tab",
+        "br",
+        "cr",
+        "noBreakHyphen",
+        "softHyphen",
+        "lastRenderedPageBreak",
+    )
+)
+
+
 class _DocxRun:
-    """A minimal text accessor over one w:r element."""
+    """A minimal text accessor over one w:r element.
+
+    Writing keeps any non-text child (an inline picture, a field mark, a note reference):
+    a run with such a child and exactly one w:t gets only that w:t rewritten; any other
+    mixed run is refused before anything is written (``check``).
+    """
 
     def __init__(self, r):
         from docx.text.run import Run
@@ -394,9 +415,32 @@ class _DocxRun:
     def text(self):
         return self.run.text
 
+    def _mixed(self):
+        r = self.run._r
+        if all(child.tag in _PLAIN_RUN_CHILDREN for child in r):
+            return None
+        texts = [child for child in r if child.tag in _PLAIN_RUN_CHILDREN]
+        texts = [child for child in texts if child.tag != _w("rPr")]
+        if len(texts) == 1 and texts[0].tag == _w("t"):
+            return texts[0]
+        return False
+
+    def check(self):
+        if self._mixed() is False:
+            raise ValueError(
+                "replace_text cannot rewrite a run that mixes several text pieces with a "
+                "picture, field or note mark; edit that paragraph's w:t elements directly"
+            )
+
     @text.setter
     def text(self, value):
-        self.run.text = value
+        node = self._mixed()
+        if node is None:
+            self.run.text = value
+            return
+        self.check()
+        node.text = value
+        node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
 
 
 def _replace_in_runs(runs, old, new, limit=None):
@@ -434,6 +478,9 @@ def _replace_in_runs(runs, old, new, limit=None):
             for index in range(first + 1, last):
                 updated[index] = ""
             updated[last] = updated[last][tail:]
+    for run, before, after in zip(runs, texts, updated):
+        if before != after and hasattr(run, "check"):
+            run.check()
     for run, before, after in zip(runs, texts, updated):
         if before != after:
             run.text = after
@@ -500,8 +547,8 @@ def replace_text(target, old, new, count=None):
 
     ``target``: a Word Document, Paragraph, Table, row or cell; a Workbook, Worksheet or Cell
     (string values, formulas untouched); a Presentation, slide, shape or table cell. A match
-    may span runs: the run where it starts keeps its formatting and receives ``new``.
-    ``count`` caps the replacements.
+    may span runs: the run where it starts keeps its formatting and receives ``new``. A
+    picture or field mark in a Word run is kept. ``count`` caps the replacements.
     """
     kind = _kind(target)
     done = 0
@@ -830,7 +877,7 @@ def _shift_formula(formula, at, amount, sheet, home, extend=False, row=None):
 
 
 def _shift_workbook(ws, at, amount, extend=False):
-    """Rebase every formula, merge, table, filter, validation, format and name after an insert.
+    """Rebase every formula, merge, table, filter, validation, format, name and print area.
 
     With ``extend``, ranges of several rows that end right above ``at`` grow to take the new
     rows (merged cells never grow).
@@ -870,6 +917,38 @@ def _shift_workbook(ws, at, amount, extend=False):
         validation.sqref = MultiCellRange(
             _shift_ranges(validation.sqref, at, amount, extend)
         )
+    # A list source or a rule formula of this workbook (on any sheet) that points below
+    # the insert follows it, like a cell formula.
+    for sheet in book.worksheets:
+        for validation in sheet.data_validations.dataValidation:
+            for attribute in ("formula1", "formula2"):
+                text = getattr(validation, attribute, None)
+                if isinstance(text, str) and text:
+                    body = text[1:] if text.startswith("=") else text
+                    shifted = _shift_formula(
+                        "=" + body, at, amount, title, sheet.title, extend
+                    )[1:]
+                    if shifted != body:
+                        setattr(
+                            validation,
+                            attribute,
+                            text[: len(text) - len(body)] + shifted,
+                        )
+        for formatting in sheet.conditional_formatting:
+            for rule in formatting.rules:
+                rule.formula = [
+                    _shift_formula(
+                        "=" + str(text).lstrip("="),
+                        at,
+                        amount,
+                        title,
+                        sheet.title,
+                        extend,
+                    )[1:]
+                    if text is not None
+                    else text
+                    for text in (rule.formula or [])
+                ]
     if ws.conditional_formatting:
         from openpyxl.formatting.formatting import ConditionalFormattingList
 
@@ -879,6 +958,14 @@ def _shift_workbook(ws, at, amount, extend=False):
             for rule in formatting.rules:
                 rebuilt.add(area, rule)
         ws.conditional_formatting = rebuilt
+    if ws.print_area:
+        areas = []
+        for area in ws.print_area.split(","):
+            prefix, _, cells = area.rpartition("!")
+            areas.append(prefix + "!" + _shift_area(cells, at, amount, extend))
+        ws.print_area = ",".join(areas)
+    if ws.print_title_rows:
+        ws.print_title_rows = _shift_area(ws.print_title_rows, at, amount)
     names = list(book.defined_names.values()) + list(ws.defined_names.values())
     for name in names:
         text = name.attr_text or ""
@@ -922,7 +1009,8 @@ def insert_row_like(ws, src_row, at=None, formulas=True, extend=None):
     """Insert an empty row at ``at`` (default: right below ``src_row``) styled like ``src_row``.
 
     Rows below shift down: every formula of the workbook, merged cells, tables, filters,
-    validations, conditional formats, defined names and row heights follow. With
+    validations (cells and list sources), conditional formats (areas and rule formulas),
+    defined names, the print area and row heights follow. With
     ``extend`` (default: when the row goes right below ``src_row``), ranges of several rows
     that end at ``src_row`` grow to take the new row, so a row added below the last row of
     a table stays inside its SUM totals, table, validation and names. With ``formulas`` the
@@ -1102,14 +1190,50 @@ def move_slide(prs, old, new):
     return prs.slides[new]
 
 
+def _unlink_slide(prs, removed):
+    """Drop every link from a kept slide to the ``removed`` slide part (jump links, actions).
+
+    The hyperlink elements that use such a relationship are removed (their text stays), then
+    the relationship itself, so the removed part is no longer reachable from the package.
+    """
+    for slide in prs.slides:
+        part = slide.part
+        dropped = [
+            rId
+            for rId, rel in list(part.rels.items())
+            if not rel.is_external and rel.target_part is removed
+        ]
+        for rId in dropped:
+            for node in list(part._element.iter()):
+                if any(
+                    key.startswith(f"{{{R_NS}}}") and value == rId
+                    for key, value in node.attrib.items()
+                ):
+                    parent = node.getparent()
+                    if parent is not None:
+                        parent.remove(node)
+            part.rels.pop(rId)
+
+
 def delete_slide(prs, index):
-    """Delete slide ``index`` and its relationship, so the saved package no longer holds it."""
+    """Delete slide ``index`` and its relationship, so the saved package no longer holds it.
+
+    Links from kept slides to the deleted slide (a jump link or click action) are removed
+    first; their text stays.
+    """
     order = prs.slides._sldIdLst
     items = list(order)
     element = items[_index(index, len(items), "index")]
     rId = element.rId
+    removed = prs.part.related_part(rId)
     order.remove(element)
     prs.part.drop_rel(rId)
+    _unlink_slide(prs, removed)
+    if any(part is removed for part in prs.part.package.iter_parts()):
+        # Still reachable from another part: keep the numbering and only make sure the
+        # removed part's name is unique.
+        _unique_slide_name(removed)
+        return len(order)
     # Number the kept slides 1..n again, so a later add_slide (it names its part
     # slide{n + 1}.xml) never takes a name a kept slide still holds.
     prs.part.rename_slide_parts([item.rId for item in order])

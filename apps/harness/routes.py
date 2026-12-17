@@ -97,6 +97,7 @@ from src.application.services.code_intent import code_inputs, code_intent, file_
 from src.application.services.file_claim_guard import (
     append_notice,
     file_claim_notice,
+    known_names,
     turn_files,
 )
 from src.application.services.harness_index import HarnessIndexError
@@ -1959,6 +1960,50 @@ def loop_wrote_answer(agent):
     return bool(agent.final_text and agent.answer.strip())
 
 
+FILE_KNOWN_IDS = 8
+
+
+def turn_known_files(request, owner, body):
+    """File names the conversation already holds, for the file-claim guard (ADR-222 §10).
+
+    Every attachment name of this turn (any suffix), the owner's kept uploads named by
+    ``conversation_file_ids`` and the file names written in earlier messages (not the
+    current request). Naming one of them is never a claim of a new file.
+    """
+    names = [
+        item.name
+        for item in (getattr(body, "attachments", ()) or ())
+        if isinstance(getattr(item, "name", None), str)
+    ]
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+    if store is not None:
+        for file_id in list(getattr(body, "conversation_file_ids", ()) or ())[
+            :FILE_KNOWN_IDS
+        ]:
+            try:
+                row = store.get(owner, file_id, "files")
+            except Exception:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("name"), str):
+                names.append(row["name"])
+    messages = list(getattr(body, "messages", ()) or ())
+    last_user = max(
+        (
+            index
+            for index, item in enumerate(messages)
+            if getattr(item, "role", None) == "user"
+        ),
+        default=len(messages),
+    )
+    earlier = [
+        getattr(item, "content", None)
+        for item in messages[:last_user]
+        if isinstance(getattr(item, "content", None), str)
+    ]
+    return (*names, *known_names(earlier))
+
+
 def file_notice(agent, answer):
     """The host notice for an answer that claims a file this turn never stored (ADR-222 §10).
 
@@ -1969,6 +2014,7 @@ def file_notice(agent, answer):
         getattr(agent, "observations", ()),
         getattr(agent, "artifacts", ()),
         getattr(agent, "file_inputs", ()),
+        getattr(agent, "file_known", ()),
     )
     if not files.ran:
         return None
@@ -3180,6 +3226,14 @@ async def run_agent_registry(
         result.external_read = getattr(registry, "external_read", False) is True
         # ADR-222 §10: the mounted names, so the file-claim guard knows the user's inputs.
         result.file_inputs = tuple(item.name for item in inputs)
+        # Attachments, earlier uploads and earlier-message names: never a new-file claim.
+        # Read only on a turn that ran code.run (the only turns the guard reads).
+        result.file_known = ()
+        if turn_files(getattr(result, "observations", ())).ran:
+            try:
+                result.file_known = turn_known_files(request, owner, body)
+            except Exception:
+                LOGGER.warning("file_claim_known_failed")
         return result
     except AgentError as error:
         failure = HarnessError(error.code, error.status)
