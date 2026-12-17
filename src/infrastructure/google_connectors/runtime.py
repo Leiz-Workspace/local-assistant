@@ -2114,9 +2114,10 @@ class GoogleConnectorTurn:
         if not rows and not sheet and not asked[3]:
             # Review 4: "Q1", "T12" or "Jan2026" read as a cell; it may be a sheet name.
             cell = f"{asked[1]}{asked[2]}"
+            # The cell is upper-cased by now; the model quotes the name as it wrote it.
             notes.append(
-                f"[Host: cell {cell} is empty; if {cell} is a sheet name, quote it: "
-                f"'{cell}'!A:Z]"
+                f"[Host: cell {cell} is empty; if that was a sheet name, quote it as "
+                "written, for example 'T12'!A:Z]"
             )
         lines = [
             header("Sheets"),

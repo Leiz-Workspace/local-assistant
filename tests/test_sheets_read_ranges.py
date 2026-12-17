@@ -368,7 +368,12 @@ async def test_an_empty_cell_shaped_read_says_it_may_be_a_sheet(written):
     """Review 4: a sheet named T12 read as cell T12 looked like an empty sheet."""
     cell = written.upper()
     result = await read(written, cell, [])
-    assert f"if {cell} is a sheet name, quote it: '{cell}'!A:Z]" in result.text
+    assert (
+        f"[Host: cell {cell} is empty; if that was a sheet name, quote it as written"
+        in (result.text)
+    )
+    # Review 5: the note never names the tab in its upper-cased form.
+    assert "'JAN2026'" not in result.text
     quoted = await read(f"'{written}'", f"'{written}'!A1:Z{M}", rows_of(2))
     assert "is a sheet name" not in quoted.text
 

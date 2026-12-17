@@ -764,6 +764,7 @@ Lần đo chạy trên `production` `85a248a`, CORE live, máy rảnh (GPU 3 %),
 - **Vòng 4:**
   - khoảng dự phòng 640 byte cố định không đủ khi tên sheet dài toàn CJK hoặc emoji. Giờ khoảng dự phòng tính theo độ dài thật của header, dòng Range và hai lần tên sheet, cộng 560 byte text cố định;
   - tên sheet giống ô (`Q1`, `T12`) bị đọc thành ô. Mô tả tool giờ dặn đặt các tên này trong dấu nháy; đọc một ô rỗng không kèm tên sheet thì có dòng gợi ý `'T12'!A:Z`.
+- **Vòng 5:** chỉ còn một lỗi nhỏ: dòng gợi ý viết hoa tên sheet (`Jan2026` → `JAN2026`). Câu gợi ý giờ bảo model đặt tên trong dấu nháy đúng như đã viết. Sau vòng này không còn lỗi quan trọng nào.
 
 Tất cả đã được sửa và có test.
 
