@@ -296,3 +296,136 @@ def test_without_the_approval_path_only_read_tools_take_the_slots():
     text = "Chuyển tệp báo cáo trên google drive vào thùng rác."
     names = signaled(manifest, text, 3, effects=frozenset({"R"}))
     assert names and all(manifest.get(name).effect == "R" for name in names)
+
+
+# Review round 2 (ADR-213 §28.2): an instruction is a clause that opens with its verb.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "xóa lịch sử chat của mình đi",
+        "hủy lịch khám răng ở nha khoa giúp mình soạn tin nhắn",
+        "email của sếp trong gmail nói gì",
+        "email mới nhất trong gmail là của ai",
+        "Email cho An qua gmail đã gửi xong. Giờ tìm thư của Bình.",
+        "viết nháp trả lời email của sếp trong gmail",
+        "tóm tắt và trả lời email của anh Nam trong gmail, soạn nháp thôi",
+        "help me reply to this email in gmail, just draft it first",
+        "phản hồi email của khách trong gmail nên viết thế nào",
+        "email nào trong gmail tôi chưa trả lời",
+        "Bạn gửi email cho An qua gmail chưa",
+        "bạn xóa tệp báo cáo trên google drive chưa",
+        "gửi email cho An trong gmail xong chưa",
+        "aevra gửi email qua gmail dc ko",
+        "Bạn gửi email qua gmail được không, hay chỉ soạn nháp được thôi?",
+        "Can you delete files on google drive?",
+        "Kiểm tra lịch google xem cuộc họp nào có thể hủy",
+        "Hôm qua mình gửi email cho An trong gmail, tìm lại giúp",
+        "mình hủy cuộc họp trên lịch google rồi nhé",
+        "Hôm qua bạn xóa tệp báo cáo trên google drive. Giờ nó ở đâu?",
+        "Tôi muốn gửi email cho An qua gmail nhưng chưa biết viết gì, gợi ý giúp",
+        "Gửi email cho An qua gmail. À mà thôi, đừng gửi.",
+        "xóa file trên drive D giúp tôi",
+        "đưa ra danh sách tệp vào thùng rác trên google drive tháng này",
+        "tìm báo cáo trên google drive, bỏ qua những tệp đã vào thùng rác",
+        "send me a list of the files in the trash on google drive",
+        "Trash trên google drive có gì",
+        "xóa 3 ảnh cuối trong tài liệu trên google drive",
+        "xóa ảnh khỏi tài liệu báo cáo trên google drive",
+        "remove the images from the doc on google drive",
+        "xóa mô tả của sự kiện trên google calendar",
+        "xóa link meet khỏi cuộc họp trên lịch google",
+        "hủy lặp lại cho sự kiện họp tuần trên google calendar",
+        "Dịch email này sang tiếng Anh rồi lưu nháp trong gmail: Chào anh, em đã nhận "
+        "báo giá. Anh gửi email xác nhận cho em trước thứ sáu nhé.",
+    ],
+)
+def test_reports_questions_plans_and_parts_offer_no_x_tool(text):
+    names = offered(text)
+    assert not set(names) & set(X_TOOLS), (text, names)
+
+
+@pytest.mark.parametrize(
+    "text, x_tool",
+    [
+        ("gửi email báo lỗi cho An qua gmail", "google.gmail.send"),
+        ("gửi email xin lỗi khách qua gmail", "google.gmail.send"),
+        (
+            "gửi email cho chị Lan qua gmail nói là server đang bảo trì",
+            "google.gmail.send",
+        ),
+        (
+            "gửi email cho An qua gmail nói nếu mai mưa thì hoãn họp",
+            "google.gmail.send",
+        ),
+        (
+            "send an email to Alex via gmail saying the server is down",
+            "google.gmail.send",
+        ),
+        ("gửi email cho An qua gmail hỏi mai mấy giờ họp?", "google.gmail.send"),
+        ("bạn có thể gửi email cho An qua gmail không?", "google.gmail.send"),
+        (
+            "use gmail to send Alex an email saying the repo is ready",
+            "google.gmail.send",
+        ),
+        (
+            "gửi file này cho An qua gmail https://drive.google.com/file/d/1abc/view",
+            "google.gmail.send",
+        ),
+        ("soạn email cảm ơn khách rồi gửi luôn qua gmail", "google.gmail.send"),
+        ("xóa tệp log server trên google drive", "google.drive.trash"),
+        ("xóa file lỗi trên google drive", "google.drive.trash"),
+        ("xóa giúp em file báo cáo trên google drive", "google.drive.trash"),
+        ("xóa mấy tệp cũ trên google drive", "google.drive.trash"),
+        ("xóa báo cáo Q3 trên google drive", "google.drive.trash"),
+        ("delete the old budget from google drive", "google.drive.trash"),
+        ("could you trash the old report on google drive?", "google.drive.trash"),
+        ("tìm file báo cáo Q3 trên google drive rồi xóa đi", "google.drive.trash"),
+        (
+            "find the old budget file on google drive and delete it",
+            "google.drive.trash",
+        ),
+        (
+            "xóa file https://drive.google.com/file/d/1abc/view dùm mình",
+            "google.drive.trash",
+        ),
+        ("https://drive.google.com/file/d/1abc/view xóa đi", "google.drive.trash"),
+        (
+            "hủy cuộc họp zoom chiều mai trên lịch google",
+            "google.calendar.delete_event",
+        ),
+        (
+            "cancel the lunch with Alex on google calendar",
+            "google.calendar.delete_event",
+        ),
+        ("hủy họp chiều mai trên lịch google", "google.calendar.delete_event"),
+        (
+            "cuộc họp 3h chiều mai trên lịch google, hủy giúp tôi",
+            "google.calendar.delete_event",
+        ),
+        (
+            "tìm cuộc họp với An trên lịch google rồi hủy nó",
+            "google.calendar.delete_event",
+        ),
+        (
+            "bạn có thể hủy cuộc họp chiều mai trên google calendar không?",
+            "google.calendar.delete_event",
+        ),
+    ],
+)
+def test_requests_with_body_words_fillers_and_pronouns_fit_in_two_slots(text, x_tool):
+    names = offered(text, 2)
+    assert x_tool in names, (text, names)
+
+
+def test_two_x_requests_keep_each_finder_with_its_x_tool():
+    text = "hủy cuộc họp chiều mai trên lịch google rồi gửi email báo An qua gmail"
+    assert offered(text, 2) == ("google.calendar.list", "google.calendar.delete_event")
+
+
+def test_a_link_read_elsewhere_still_needs_the_finder_for_the_trashed_file():
+    text = f"Tóm tắt {DOC} rồi xóa file báo cáo cũ trên google drive"
+    assert offered(text, 3) == (
+        "google.docs.read",
+        "google.drive.search",
+        "google.drive.trash",
+    )
