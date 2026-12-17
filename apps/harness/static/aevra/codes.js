@@ -78,6 +78,23 @@ export const PANEL_ERRORS = Object.freeze({
   generation_input_unsupported: "Tệp đầu vào không đúng loại cho vai trò này (ảnh PNG, JPG, WEBP, video MP4 hoặc âm thanh WAV).",
   generation_input_too_large: "Tệp đầu vào vượt giới hạn dung lượng cho phép.",
   generation_artifact_stored: "Kết quả này đã được lưu thành artifact; hãy mở nó từ danh sách tệp.",
+  // Video generation (ADR-227 WP15): codes a video job row can end with.
+  video_unavailable: "Máy chủ chưa bật tạo video (cần ASSISTANT_VIDEO_GENERATION_ENABLED=1, đủ trọng số Wan2.2 đã ghim, worker và sandbox FFmpeg).",
+  video_busy: "GPU đang bận (đang tạo video hoặc ảnh khác, hoặc giọng nói đang dùng GPU); hãy thử lại sau.",
+  video_request_invalid: "Yêu cầu video nằm ngoài khung đã đo (chỉ 832×480 hoặc 480×832, 16 khung/giây, tối đa 5 giây, tối đa 1 ảnh khung đầu).",
+  video_exclusive_required: "Tạo video cần gần trọn GPU: CORE vẫn đang chiếm VRAM nên chưa chạy; cần một cửa sổ GPU độc quyền.",
+  video_memory_insufficient: "Máy chủ không đủ RAM trống để tạo video lúc này.",
+  video_disk_insufficient: "Ổ đĩa còn quá ít chỗ trống (dưới mức sàn 42 GiB cộng dung lượng khung hình) nên không tạo video.",
+  video_workdir_unavailable: "Thư mục làm việc của job media không an toàn hoặc không tạo được (ASSISTANT_MEDIA_JOB_DIR) nên không tạo video.",
+  video_vram_insufficient: "GPU hết bộ nhớ trong lúc tạo video nên đã dừng.",
+  video_first_frame_unavailable: "Chưa có mô hình ảnh phù hợp để vẽ khung đầu cho video từ mô tả; hãy đính kèm một ảnh khung đầu.",
+  video_first_frame_failed: "Không vẽ được khung đầu cho video từ mô tả này.",
+  video_first_frame_invalid: "Ảnh khung đầu không đọc được hoặc quá lớn.",
+  video_worker_paths_invalid: "Worker tạo video không dùng được thư mục mô hình hoặc tệp đầu ra.",
+  video_worker_failed: "Worker tạo video gặp lỗi và đã dừng; không có gì được lưu.",
+  video_timeout: "Tạo video quá thời gian cho phép nên đã dừng; không có gì được lưu.",
+  video_output_invalid: "Worker tạo video trả về kết quả không hợp lệ nên không lưu.",
+  video_mux_failed: "Không đóng gói được khung hình thành MP4 hợp lệ nên không lưu.",
 });
 
 /**

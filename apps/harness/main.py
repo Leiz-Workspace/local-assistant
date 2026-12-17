@@ -39,7 +39,7 @@ from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
 from apps.harness import assistant_flags, media_flags, media_prompt
-from apps.harness.media_review import build_media_review
+from apps.harness.media_review import build_media_review, media_label_enabled
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
@@ -75,6 +75,7 @@ from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
 from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
+from src.infrastructure.video_generation import create_video_backend
 from src.infrastructure.rag_deployment import create_harness_rag
 from src.infrastructure.qwen_query_worker import prewarm_enabled
 from src.infrastructure.qwen_token_preflight import preflight_plan_async
@@ -307,6 +308,7 @@ def compose(
             app.state.image_readiness = None
             app.state.gpu_admission = None
             app.state.gpu_jobs = None
+            app.state.video_readiness = None
             app.state.media_prompt = None
             app.state.media_review = None
             app.state.code_runner = None
@@ -562,6 +564,16 @@ def compose(
                 media_backends = (
                     {} if image_backend is None else {"image": image_backend}
                 )
+                # Video (ADR-227 WP15) stays off unless ASSISTANT_VIDEO_GENERATION_ENABLED=1
+                # and the pinned Wan2.2 files, worker lock, uv and the FFmpeg sandbox are all
+                # present; with the flag off only the flag is read and nothing is wired.
+                video_backend, app.state.video_readiness = create_video_backend(
+                    image_backend=image_backend,
+                    gpu_coordinator=None if voice is None else voice.admission,
+                    label=media_label_enabled(),
+                )
+                if video_backend is not None:
+                    media_backends["video"] = video_backend
                 jobs = GenerationJobs(
                     product.admission,
                     backends=media_backends or None,

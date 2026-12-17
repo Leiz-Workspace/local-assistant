@@ -282,6 +282,11 @@ class MediaReview:
             raise GenerationError("media_input_refused")
 
 
+def media_label_enabled(environ=None):
+    """Return whether the visible AI label is painted (ASSISTANT_MEDIA_AI_LABEL, on unless 0)."""
+    return flag(os.environ if environ is None else environ, LABEL_ENV, True)
+
+
 def build_media_review(environ=None, *, classifier=None, vision=None, sampler=None):
     """Return a MediaReview when ASSISTANT_MEDIA_SAFETY=1, else None (nothing changes)."""
     source = os.environ if environ is None else environ

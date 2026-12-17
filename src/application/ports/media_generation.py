@@ -33,6 +33,7 @@ MAX_INPUT_TOTAL_BYTES = 64 * MIB
 # Progress phases a backend may report; anything else is ignored.
 PROGRESS_PHASES = frozenset(
     {
+        "first_frame",
         "loading",
         "encoding_prompt",
         "denoising",
