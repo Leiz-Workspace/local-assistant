@@ -99,8 +99,11 @@ class ConfiguredMcpRegistry(McpRegistry):
     the next signaled turn (the script hash is checked again).
     """
 
-    def __init__(self, adapter, bindings, *, approval=None, signals=(), rebuild=None):
+    def __init__(
+        self, adapter, bindings, *, approval=None, signals=(), rebuild=None, specs=()
+    ):
         super().__init__(adapter, bindings, approval=approval)
+        self.specs = tuple(specs)
         # (binding name, server id, own terms, server terms) in config order.
         self.signals = tuple(signals)
         self.rebuild = rebuild
@@ -178,6 +181,30 @@ class ConfiguredMcpRegistry(McpRegistry):
     async def close(self):
         self.shut_down, self._ready, self.turn_names = True, False, frozenset()
         await super().close()
+
+    def describe(self):
+        """The configured servers for the Connections panel: id, launch scope and tools.
+
+        Built from the host's own config only (never from a server's reply), so it needs no
+        spawn and shows what the owner configured, in config order.
+        """
+        return [
+            {
+                "id": spec.identifier,
+                "scope": list(spec.pinned_args),
+                "keywords": list(spec.keywords),
+                "tools": [
+                    {
+                        "name": row["name"],
+                        "operation": row["operation"],
+                        "effect": row["effect"],
+                        "description": row["description"],
+                    }
+                    for row in spec.bindings
+                ],
+            }
+            for spec in self.specs
+        ]
 
     def catalog(self):
         return tuple(
@@ -475,6 +502,7 @@ def _build(owner, specs, approval):
         approval=approval,
         signals=signals,
         rebuild=lambda: _adapter(owner, specs),
+        specs=specs,
     )
     logger.info(
         "mcp_registry_built servers=%d bindings=%d actions=%d",

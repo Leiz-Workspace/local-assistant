@@ -8148,6 +8148,22 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - `agent.js`: thêm `stepsSummaryView`. `app.css`: kiểu cho khung.
 - Test: `tests/test_aevra_agent_steps_collapsed.mjs` mới (3 test). Toàn bộ `tests/test_aevra_*.mjs`: 581 passed, 0 failed. `test_aevra_branding.py` và `test_product_harness.py`: 106 passed, 1 skipped. Đã xem trên trình duyệt bằng một trang demo tạm (đã xóa).
 
+## 2026-12-17 — Web UI: bỏ tab Phê duyệt và Tệp và RAG, làm lại tab Kết nối (nhánh `feat/web-connections-panel`)
+
+- Chủ dự án yêu cầu bỏ hai tab Phê duyệt và Tệp và RAG, và làm lại tab Kết nối để thấy được các MCP server.
+- Phê duyệt: trên stack live, panel này gần như luôn trống. Các hành động thật được duyệt ngay trong chat: memory có thẻ riêng, Google có thẻ connector_action. `ApprovalStore` chỉ có bản ghi từ `PlanManager.request_approval`, mà PlanManager live không có write_tools, và từ route patch/checks của apps/api (không chạy). Đã bỏ panel, các action và mục sidebar. `#/panel/approvals` giờ về trang chủ.
+- Tệp và RAG: đã bỏ panel và mục trong menu +. Review đối kháng chỉ ra rằng sau khi gửi tin, chip mất, và tệp chưa index không còn chỗ nào bấm Index (auto-index đang tắt trên live). Đã thêm badge trạng thái và nút Index cho từng tệp ở trang dự án. Khi gán tệp vào dự án, Aevra tự bắt đầu index nếu tệp chưa có index.
+- Kết nối: mỗi nguồn là một hàng mở được.
+  - Google (Connector): trạng thái, phạm vi Drive/Docs/Sheets/Slides/Gmail/Calendar và số công cụ.
+  - Từng MCP server (Kho mã git, Thư mục trên máy): "MCP · chỉ đọc", phạm vi thư mục (rút gọn về `~`), từ khóa kích hoạt và danh sách công cụ kèm hiệu lực.
+  - Route mới `GET /mcp/servers` trả dữ liệu từ `ConfiguredMcpRegistry.describe()` và chỉ cho owner của registry xem. Principal khác nhận `other_owner`, người chưa đăng nhập nhận 401, lỗi describe trả `describe_failed`. UI hiển thị riêng từng lý do thay vì "chưa cấu hình".
+- Kiểm:
+  - Node: 633/633 pass (`node --test tests/test_*.mjs`).
+  - `tests/test_mcp_runtime.py` + `tests/test_product_harness.py`: 157 passed, 1 skipped.
+  - Full suite Python trên worktree (py3.12): 19911 passed, 410 skipped, 1 xfailed, 13 failed trước khi sửa. 1 test chuỗi đã sửa. 12 test `test_browser_runtime` hỏng do quyền tệp 664 trong worktree, sau `chmod 644` thì 15/15 pass.
+  - Preview trình duyệt (stack giả trên 7095): sidebar còn Context, Memory, Skills, Runs / Jobs, Kết nối. Kết nối hiện Google và hai MCP server. Trang dự án hiện "Chưa index" kèm nút Index cho tệp vừa gán.
+- Triển khai: phần tĩnh có hiệu lực sau khi checkout live pull và tải lại trang. Route `/mcp/servers` cần khởi động lại app (cần chủ dự án đồng ý).
+
 ## 2026-12-17 — Chặn phím lặp vô hạn sau Alt+Tab ở bản desktop GTK
 
 - Chủ dự án báo: ở bản desktop, sau Alt+Tab, ô chat nhận dấu cách, một ký tự hoặc phím xóa lặp vô hạn. Máy chạy GNOME Wayland với bộ gõ IBus Bamboo 0.8.5; GTK3 dùng đường bộ gõ qua compositor (`GTK_IM_MODULE` không đặt).
@@ -8175,6 +8191,103 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Phòng injection bằng cấu trúc, rubric I1 không đổi.
   - CAG chỉ thử E-CAG-1, KAG hoãn.
 - 15 quyết định cho chủ dự án ở mục 12 (D1-D14, D6b).
+
+## 2026-12-17 — O3 lưu ghi nhớ tường minh trước bước 0; nhận "Nhớ phải …" (ADR-212 §15, ADR-207 §17)
+
+- Nguồn (RCA đã kiểm lại): câu "Nhớ phải tự phân tích để chọn dùng skill …" của chủ dự án không được nhận là yêu cầu ghi nhớ (`memory_intent` chỉ nhận "nhớ rằng/kỹ/giúp…"), và `run_o3` không có `memory_fallback` của O2 ở lối thoát nào, cũng như thiếu `calc_fallback`. Vì vậy engine o3 live không lưu.
+- Sửa nhận diện (`creation_intent.py`), theo dạng đã siết của verifier:
+  - `MEMORY_STANDING` nhận `nhớ (là)? (phải|đừng|luôn luôn)` và `nhớ (tự|luôn)` khi từ sau không thuộc nhiên/dưng/hồi/lúc/khi/bao/nãy/đó/rồi/cả/mà/ấy/á.
+  - Lead thêm "lần sau / lần tới / về sau / mai mốt"; `_MEMORY_LEAD_IN` cắt các lead mới.
+  - Chặn mốc thời gian bắt buộc (`memory_timed`): "Nhớ phải gọi mẹ lúc 8 giờ tối nay" → không phải intent, `memory_fact` None.
+  - Không thêm tiếng Việt không dấu hay "Remember to …".
+- Sửa O3 (`agent_loop.py`), theo quyết định của chủ dự án:
+  - Khi có `memory_fact` và `memory.remember` được offer, host chạy `memory.remember` trước bước 0, cùng đường O2. Lượt sạch thì lưu có Undo, lượt tainted chỉ đề xuất, chế độ propose dừng chờ duyệt. Model đọc kết quả qua id `0.9`, và sau đó không còn `memory.remember` trong catalog, nên không lưu hai lần.
+  - Ba lối thoát trả lời chạy fallback O2 khi chưa lưu, tức lượt `forced`.
+  - `calc_fallback` trên O3 chưa sửa; đã ghi là lệch ADR-212.
+- Byte: chỉ đổi ở lượt có `memory_fact`: thêm 2 dòng host và bỏ `memory.remember` khỏi `tools`. TPE-2 có 0/700 prompt khớp `_MEMORY_STANDING`, `memory_intent` hay `memory_fact`.
+- Lưu ý: bộ nhớ không cấp được tool. Muốn Aevra tự gọi `doc.edit_docx` thì phải sửa routing.
+- Lỗi bắt được khi hoàn thiện phần dang dở: id `call_host` qua được seal nhưng bị `agent.js` (`CALL_ID`) loại, nên thẻ ghi nhớ/đề xuất sẽ không hiện. Đã đổi sang `0.9`, có test ghim cả hai regex.
+- Lệnh (từ worktree, `PYTHONPATH=.:tests`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-mem -q`):
+  - `tests/test_creation_intent.py tests/test_agent_memory_*.py tests/test_o3_*.py tests/test_memory_*.py benchmarks/tests/test_tpe2_request_identity_p4.py …_p5.py …_p51.py …_passive.py` → **1764 passed**; thêm `tests/test_agent_loop*.py` (sau khi bỏ lưu trước ở mọi lượt `forced`) → **1773 passed**. Trong đó có 17 test mới ở `tests/test_o3_memory_presave.py`, 62 test standing/`memory_timed` và 1 test memory-job mới.
+  - Toàn bộ `tests benchmarks/tests -m "not integration"` → 20016 passed, 411 skipped, 1 xfailed, **126 failed**. Chạy lại đúng 126 test đó trên worktree sạch tại `3e9eb20` → **126 failed y hệt**: browser, coding oracles, TTS, live integration, voice panel; không liên quan.
+  - `node --test tests/test_aevra_agent.mjs tests/test_aevra_memory_approval.mjs` → 41 pass.
+  - Ruff check (E4,E7,E9,F) và format: sạch trên 5 tệp Python.
+- Chưa làm: chưa bật gì live, chưa khởi động lại dịch vụ, chưa đo model; extractor prompt giữ nguyên.
+
+### 2026-12-17 — Sửa theo review: lọc câu "Nhớ …" không phải chỉ dẫn, siết mốc thời gian, tách bước host khỏi lịch sử O3 (ADR-207 §17, ADR-212 §15)
+
+- Reviewer chỉ ra ba điểm, đều đã chạy lại và xác nhận trước khi sửa:
+  - (important) Regex `MEMORY_STANDING` vẫn nhận câu có tiểu từ, câu hỏi đuôi, hoặc "luôn" theo nghĩa "cũng". Pre-save O3 lưu chúng thành entry `explicit`: "Nhớ luôn nhé" lưu "Luôn.", "Nhớ đừng quên" lưu "Đừng quên.", "Nhớ phải hông" lưu "Phải hông.". Các câu này còn bỏ qua `auto_save=False`. Cả 31 câu ghim mới đều False và fact None trên `3e9eb20` (đã kiểm bằng module của `3e9eb20`).
+  - (important) `memory_timed` bỏ sót ngày ("trước ngày 20/12", "25/12"), thứ không kèm này/sau/tới ("thứ 6", "thứ Hai"), giờ viết chữ ("lúc tám giờ tối") và khoảng thời gian ("sau 30 phút nữa"). Vì vậy những nhắc việc một lần này bị lưu thành bộ nhớ lâu dài.
+  - (nit) Bước host nằm trong `action_history`. Khi bước 0 bị từ chối hết, `next_catalog_o3` dựng lại catalog từ `memory.remember` của host, nên bước 1 có catalog rỗng. Bước host đã hoàn tất cũng biến `agent_budget_exhausted` thành lối thoát `answer`.
+- Sửa `creation_intent.py`:
+  - Thêm `_standing`, dùng cho cả `memory_intent` và `memory_fact`. Hàm loại câu chứa này/đó/kia/nãy, bỏ tiểu từ cuối câu, rồi yêu cầu còn ít nhất 2 từ và từ đầu không phải tiểu từ hay "rồi". Sau "luôn" (không phải "luôn luôn"), câu không được mở bằng danh từ hay từ hạn định.
+  - `memory_timed` đọc thêm ngày, mùng, thứ, chủ nhật, giờ viết chữ, "(sau|trong) N đơn vị" và "N đơn vị nữa". Từ thói quen thêm "hàng tháng/hàng năm/weekly/monthly".
+- Sửa `agent_loop.py`: bước host ghi vào `host_history` riêng. Thu hẹp catalog, chặn lặp và lối thoát cạn ngân sách chỉ đọc bước của model. `_o3_memory_exit` đọc cả hai danh sách nên vẫn không lưu hai lần.
+- Byte:
+  - Lượt không có `memory_fact` không đổi byte nào.
+  - Các lượt khớp dạng mới giờ ít hơn trước (các câu rác không còn đổi catalog hay `explicit`).
+  - Trên lượt có `memory_fact`, chỉ catalog bước ≥ 1 sau một bước bị từ chối hết thay đổi: bằng catalog bước 0 thay vì rỗng.
+  - TPE-2 vẫn 0/700. Không tạo lại golden nào.
+- Test mới:
+  - `tests/test_creation_intent.py`: 31 câu phủ định, 6 câu khẳng định (thói quen, "đi ngủ sớm", "đừng quên trích nguồn") và 16 ca `memory_timed`.
+  - `tests/test_o3_memory_presave.py`: 3 dạng bước 0 bị từ chối giữ catalog bước 0; catalog bước 1 bằng vòng lặp không lưu trước trừ `memory.remember`; cạn ngân sách vẫn ra `agent_budget_exhausted`; 10 câu rác qua O3 không tạo entry.
+  - Với `host_history` hoàn về `action_history`, 5 test O3 mới đều trượt; với bản sửa, cả 5 đều qua.
+- Lệnh (từ worktree `ai-mem`, `PYTHONPATH=.:tests`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-mem -q`):
+  - `tests/test_creation_intent.py tests/test_agent_memory_*.py tests/test_o3_*.py tests/test_memory_*.py tests/test_agent_loop*.py benchmarks/tests/test_tpe2_request_identity_p4.py …_p5.py …_p51.py` → **1838 passed**.
+  - `tests/test_capabilities.py tests/test_capabilities_golden.py tests/test_capability_router.py tests/test_context_baseline_golden.py tests/test_decision_layer.py tests/test_passive_decision_identity.py tests/test_passive_guard_golden.py tests/test_tool_registry*.py tests/test_tool_capabilities_js.py benchmarks/tests/test_tpe2_request_identity_passive.py` → **570 passed**.
+  - `tests/ -k "memory or harness_agent or routes_memory"` → **1108 passed, 109 skipped**.
+  - `node --test tests/test_aevra_agent.mjs tests/test_aevra_memory_approval.mjs` → 41 pass; `node --test tests/test_aevra_memory.mjs` → 39 pass.
+  - Ruff check (E4,E7,E9,F) và format: sạch trên 4 tệp Python đã đổi.
+- Chấp nhận bỏ sót (đã ghi trong ADR-207 §17):
+  - Chỉ dẫn một từ ("Nhớ đừng spam").
+  - Câu kết bằng "này/đó".
+  - "bước thứ hai" và "1/2 viên" bị đọc là có mốc thời gian.
+- Không bật gì live, không khởi động lại dịch vụ.
+
+## 2026-12-17 — Làm việc với tệp bằng code.run kiểu Gemini, sau cờ `ASSISTANT_AGENT_FILE_CODE` (ADR-222, đề xuất)
+
+- Nguồn: lượt chat thêm "thành viên 18 theo mẫu thành viên 1" vào một tệp .docx thất bại ở cả 4 lượt. Có 5 nguyên nhân, đã kiểm trong mã:
+  - code.run chỉ được đưa vào lượt khi có ý định tính toán;
+  - đầu vào chỉ nhận csv/xlsx/json/tsv của lượt hiện tại, nên tệp thả ở lượt trước bị mất;
+  - policy O2 bảo "không gọi tool" khi được yêu cầu sửa tệp;
+  - tệp đầu vào nằm ở `/work/in`, model phải ghi id vào `files`;
+  - sau một lần chạy hoàn tất, code.run bị bỏ khỏi catalog, nên không làm được kiểm tra → sửa → kiểm lại.
+- Mã (cờ tắt mặc định, chưa bật live):
+  - `ChatInput.conversation_file_ids` (≤ 8 UUID, sai thì 422). Web gửi id upload của các lượt trước trên nhánh đang hiển thị.
+  - Server kiểm chủ sở hữu, loại trùng, audit chỉ có số đếm.
+  - "Files layout": tối đa 8 tệp docx/pptx/xlsx/csv/tsv/json/md/txt/pdf, gắn chỉ đọc vào thư mục làm việc dưới tên gốc đã làm sạch. Ghi vào tệp gốc trả `EROFS`; xóa hay đổi tên trả `EBUSY`.
+  - Bản sao lưu dưới tên mới thành artifact mới đã xác minh; tệp gốc không bao giờ bị đụng tới.
+  - Quy tắc host nằm trong mô tả code.run (O3 và O2). O2 thay dòng "không gọi tool khi sửa tệp" chỉ ở các bước đó.
+  - code.run được giữ trong catalog sau khi chạy (tối đa 8 lần).
+  - Khi cờ bật, `/edit`, `/edit-docx`, `/edit-xlsx`, `/edit-pptx` chạy cùng luồng này.
+- Byte model: cờ tắt thì không đổi (test identity TPE-2 p4/p5/p51/passive và golden đều xanh, không tạo lại). Cờ bật thì chỉ đổi ở lượt có tệp (ADR-222 §6).
+- Test (chạy từ worktree `ai-docx`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-*`):
+  - `python -m pytest -q tests/test_code_*.py tests/test_agent_*.py tests/test_o3_*.py tests/test_generated_output*.py tests/test_harness_docx_edit.py benchmarks/tests/test_tpe2_request_identity_*.py tests/test_product_harness*.py`: trước khi sửa 1028 passed, 1 skipped; sau khi sửa 1074 passed, 1 skipped (thêm 40 test ở `tests/test_agent_file_code.py` và 6 test sandbox thật ở `tests/test_code_file_layout_real.py`). Thêm `tests/test_assistant_flags.py` thì 1151 passed, 1 skipped.
+  - `tests/test_code_file_layout_real.py` chạy trên venv thật, bwrap thật và office worker thật, với model giả viết sẵn chương trình. Kiểm tra → sửa → kiểm lại trên docx tổng hợp 17 khối, ra bản 18 khối (36 bảng, `sectPr` ở cuối, bản gốc giữ nguyên sha256). Có thêm: sửa xlsx giữ style, nhân bản slide pptx, từ chối đầu ra có `vbaProject`, hủy giữa code.run (sandbox được dọn, không có artifact, slot được giải phóng).
+  - Bộ rộng hơn (`tests/test_harness*.py`, capabilities, stack guard, cli stack, flags, compact bytes, context golden, passive, tool_capabilities_js, docx, google, transform, decision, `benchmarks/tests`): 5687 passed, 27 skipped, 1 failed. Lần trượt là `test_main_voice_integration.py::test_panel_preserves_six_exact_existing_inputs`, vì worktree không có `data/backups/...` riêng tư; không liên quan.
+  - JS: `node --test tests/test_aevra_conversation_files.mjs` 4 pass; `tests/test_aevra_rag.mjs` 5 pass; `tests/test_aevra_context.mjs` 44 pass; tổng mọi `tests/test_*.mjs` là 636 pass, 0 fail.
+  - Ruff (`check --select E4,E7,E9,F` và `format`) sạch trên các tệp Python đã đổi.
+- Giới hạn: test chỉ đo phần mềm. Việc model local có viết đúng chương trình qua nhiều bước hay không **chưa được đo**. Bản nháp đăng ký đo (8 tầng, 8 gate, có gate 0 hành động do injection điều khiển) ở ADR-222 §8. Venv sandbox chưa có thư viện đọc PDF.
+- Việc tiếp: chủ dự án duyệt ADR-222 và khóa bản đăng ký đo, chạy đo một lần, rồi mới quyết định bật cờ.
+
+### 2026-12-17 — ADR-222: sửa theo review (nhánh `feat/file-code`)
+
+- Reviewer xác nhận lõi an toàn đứng vững (đầu vào chỉ đọc, kiểm chủ sở hữu, đầu ra mới, cờ tắt không đổi byte) và nêu 4 lỗi quan trọng, 2 lỗi nhỏ ở đường cờ bật. Tôi kiểm lại từng lỗi, cả 6 đều có thật, và đã sửa cả 6:
+  1. `/edit-docx members.docx ...` (tên tệp, không có id) trở thành chat thường vì `file_edit_command` chỉ đọc UUID. Giờ lệnh đọc id, tên trong ngoặc kép, hoặc tên đứng đầu có đuôi gắn được. Tên được tìm trong kept upload **của chủ** (khớp đúng rồi không phân biệt hoa thường, mới nhất trước), không bao giờ lấy tệp người khác hay artifact. Đầu vào được tính trước admission và chính danh sách đó được gắn. Lượt không gắn được tệp nào thì: `/edit-docx` về engine cũ; `/edit`, `/edit-xlsx`, `/edit-pptx` bị từ chối `edit_file_not_found` (404) hoặc `edit_source_required` (422).
+  2. `/edit*` kèm 4 tệp đính kèm trả 200 bằng câu trả lời thường. Giờ `/edit-docx` về engine cũ (409 `tool_evidence_full` như trước), còn ba lệnh kia trả 409 `tool_evidence_full`.
+  3. Tệp do lần chạy trước tạo ra được gắn dưới `work_name`, nên `notes [v2].txt` thành `notes _v2_.txt` và bước kiểm tra gặp `FileNotFoundError`. Giờ tệp được gắn đúng dưới tên đã lưu (store đã kiểm qua `display_name`, sandbox kiểm lại bằng `input_name`). Test sandbox thật xác nhận: mở lại `Thành viên [18] #1 & co.txt` được, ghi vào trả errno 30, không có artifact trùng tên.
+  4. Mô tả code.run cắt tên ở 120 byte và mất đuôi, trong khi tên gắn dài tới 255 byte. Giờ tên gắn của tệp người dùng tối đa 120 byte, cắt phần thân và giữ đuôi (`code_intent.FILE_CODE_NAME_BYTES`), nên mô tả liệt kê đúng tên đã gắn. 8 tên dài vẫn dưới 2048 byte.
+  5. (nhỏ) CLI: thêm `FILE_CODE_RUN_SECONDS = 240`. `agent_turn_seconds` từ 1530 s thành 1650 s. `/edit-docx`, `/edit`, `/edit-xlsx`, `/edit-pptx` chờ theo giới hạn lớn hơn (`/edit-docx` từ 495 s thành 1650 s). `aevra edit-docx` nhận câu trả lời O2 không có thẻ tool. Test so hằng số với server được mở rộng.
+  6. (nhỏ) Web: `conversationFileIds` chỉ lấy tệp có đuôi gắn được trước khi cắt ở 8, nên ảnh chụp màn hình không đẩy tệp .docx ra.
+- Byte model: cờ tắt thì không đổi. Cờ bật thì chỉ thay đổi khi tên tệp dài hơn 120 byte (tên liệt kê giờ giữ đuôi) và trong quan sát/tên gắn của tệp đầu ra có ký tự như `[ ] # &`. Không tạo lại golden hay pin nào.
+- Test (worktree `ai-docx`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-fx`, đã xóa sau khi đọc):
+  - `python -m pytest -q tests/test_agent_file_code.py`: 53 passed (trước là 40; thay 2 test lệnh edit, thêm 13 test: tên tệp, tệp người khác/artifact, không có tệp, 4 tệp đính kèm, 2 test HTTP, tên dài, tên đầu ra, đầu ra có ngoặc vuông).
+  - `python -m pytest -q tests/test_code_file_layout_real.py`: 7 passed, 0 skipped, trên venv, bwrap và office worker thật.
+  - Bộ rộng `tests/test_{cli,capabilit,aevra_stack_guard,harness,compact_path,context_baseline,tool_capabilities,google_owner,agent_,code_,product_harness,docx_edit,assistant_flags,chat_tools,o3,tool_registry}*.py` cộng `benchmarks/tests/test_tpe2_*.py` (gồm identity p5/p51/passive): 3766 passed, 3 skipped, 0 failed (3769 test được thu).
+  - JS: `node --test tests/test_*.mjs` 637 pass, 0 fail (`test_aevra_conversation_files.mjs` 5 pass).
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format` sạch trên 7 tệp Python đã đổi.
+- Giới hạn: vẫn chỉ đo phần mềm; chất lượng model chưa được đo (ADR-222 §8).
 
 ## 2026-12-17 — Nhận ảnh nhiều định dạng và tài liệu dài (ADR-019, sửa đổi 2026-12-17)
 

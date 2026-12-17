@@ -39,8 +39,14 @@ AGENT_SLACK_SECONDS = 15
 CREATION_TOOLS = tuple(
     capabilities.BY_ID[name].command for name in capabilities.CREATE_ORDER
 )
-# A ready code.run sandbox adds its bound (src/application/services/tool_registry.CODE_RUN_SECONDS).
+# A ready code.run sandbox adds its bound (src/application/services/tool_registry.CODE_RUN_SECONDS),
+# or FILE_CODE_RUN_SECONDS when code.run works on the user's files (ADR-222). The client cannot
+# see the server's ASSISTANT_AGENT_FILE_CODE flag, so it waits for the larger one.
 CODE_RUN_SECONDS = 120
+FILE_CODE_RUN_SECONDS = 240
+# With ASSISTANT_AGENT_FILE_CODE=1 the server runs these as an O2 turn (ADR-222 §2.5); without
+# it /edit-docx is a tool turn. The client waits for the larger of the two bounds.
+FILE_EDIT_COMMANDS = frozenset({"edit", "edit-docx", "edit-xlsx", "edit-pptx"})
 ARGUMENT_CHARS = 2048
 QUESTION_BYTES = 65536
 # The tool result takes one of the composer's four evidence slots.
@@ -82,7 +88,7 @@ def agent_turn_seconds():
         ADMISSION_SECONDS
         + AGENT_SECONDS
         + max(CHAT_TOOL_SECONDS[name] for name in CREATION_TOOLS)
-        + CODE_RUN_SECONDS
+        + max(CODE_RUN_SECONDS, FILE_CODE_RUN_SECONDS)
         + AGENT_SLACK_SECONDS
         + SLACK_SECONDS
     )
@@ -93,6 +99,8 @@ def chat_seconds(text):
     match = COMMAND.match(text.split("\n", 1)[0])
     if match is None or match[1] not in CHAT_TOOL_SECONDS:
         return agent_turn_seconds()
+    if match[1] in FILE_EDIT_COMMANDS:
+        return max(request_seconds(match[1]), agent_turn_seconds())
     return request_seconds(match[1])
 
 
@@ -107,10 +115,19 @@ def run_tool(client, name, words, *, question=None, attachments=(), preset="fast
     )
     if attachments:
         body["attachments"] = list(attachments)
+    edit = name in FILE_EDIT_COMMANDS
+    seconds = request_seconds(name)
     reply = client.request(
-        "POST", PREFIX + "/chat", body, timeout=request_seconds(name)
+        "POST",
+        PREFIX + "/chat",
+        body,
+        timeout=max(seconds, agent_turn_seconds()) if edit else seconds,
     )
-    if not isinstance(reply, dict) or not isinstance(reply.get("tools"), list):
+    # A routed edit command (ADR-222 §2.5) answers as an O2 turn, without a tool card.
+    tools = (
+        reply.get("tools", [] if edit else None) if isinstance(reply, dict) else None
+    )
+    if not isinstance(tools, list):
         raise ClientError("invalid_server_response", 6)
     LOGGER.info(
         "cli_chat_tool_completed tool=%s artifacts=%d",

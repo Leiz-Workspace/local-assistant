@@ -1,4 +1,4 @@
-/* RAG index badges and the "Tệp và RAG" panel (ADR-209 §10.2); styles are added by agent C. */
+/* RAG index badges of the composer chips (ADR-209 §10.2). */
 .rag-badge.chip-badge-ok { color: var(--ok); border-color: var(--ok); }
 .rag-badge.chip-badge-error { color: var(--danger); border-color: var(--danger-line); }
 .rag-badge.chip-badge-pending { color: var(--accent); border-color: var(--line); }

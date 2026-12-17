@@ -1,25 +1,23 @@
-/** Workspace panels: context archives, memory, skills, runs/jobs, plugins/connectors and approvals. */
+/** Workspace panels: context, memory, skills, runs/jobs and connections. */
 import { API, ApiError, api, describe, post, remove } from "../api.js";
 import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { PRESETS, isUuid, settings, updateSettings } from "../settings.js";
 import { renderGoogleConnector } from "./connectors_panel.js";
+import { renderMcpConnections } from "./mcp_connections.js";
 import { closeContextPanel, contextPanelChanged, renderContextPanel } from "./context_panel.js";
 import { confirmDialog, h, toast } from "./dom.js";
 import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
-import { closeFilesPanel, renderFilesPanel } from "./files_panel.js";
 import { closeSkillsPanel, renderSkillsPanel } from "./skills_panel.js";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 export const PANELS = {
   context: ["Context", "Context của hội thoại đang mở: token theo từng loại và tự động tóm tắt"],
   memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
-  files: ["Tệp và RAG", "Tệp đã giữ và trạng thái index để tra cứu"],
   skills: ["Skills", "Skill SKILL.md của bạn, của workspace và (nếu bật) ~/.claude/skills; gọi bằng /tên-skill"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
-  connectors: ["Kết nối", "Kết nối Google, MCP server, hooks và plugin: trạng thái thật"],
-  approvals: ["Phê duyệt", "Phê duyệt hành động ghi và MCP"],
+  connectors: ["Kết nối", "Các dịch vụ và nguồn dữ liệu Aevra dùng được trong chat"],
 };
 /** Old panel names that still open their current panel (a saved #/panel/hooks link). */
 export const PANEL_ALIASES = { hooks: "connectors" };
@@ -75,32 +73,6 @@ function payloadHtml(payload) {
   const messages = turns || (Array.isArray(payload) ? payload : Array.isArray(payload?.messages) ? payload.messages : null);
   if (!messages) return `<pre class="raw">${esc(JSON.stringify(payload, null, 2))}</pre>`;
   return `<ol class="transcript">${messages.map((message) => `<li><span class="chip">${esc(message?.role ?? "?")}</span><div>${esc(typeof message?.content === "string" ? message.content : JSON.stringify(message?.content))}</div></li>`).join("")}</ol>`;
-}
-
-async function renderApprovals() {
-  const result = await api("/approvals");
-  const rows = result?.approvals || [];
-  if (!rows.length) return empty("Không có yêu cầu đang chờ phê duyệt.");
-  return `<ul class="rows">${rows.map((row) => `<li class="row approval-card" data-approval="${esc(row.request_id)}"><div class="row-main"><strong>${esc(row.kind)}</strong>${badge(row.state)}<span class="muted">hết hạn sau ${duration(row.remaining_seconds)} · ${short(row.request_id)}</span></div><div class="actions"><button class="primary" type="button" data-action="approval-review" data-id="${esc(row.request_id)}">Xem</button></div><div class="detail" data-detail="${esc(row.request_id)}" hidden></div></li>`).join("")}</ul>`;
-}
-
-async function approvalDetail(root, id) {
-  const review = await api(`/approvals/${encodeURIComponent(id)}`);
-  const target = root.querySelector(`[data-detail="${CSS.escape(id)}"]`);
-  if (!target) return;
-  // Memory proposals are decided in the chat card or the Memory panel (ADR-207), not here.
-  const approveButton = `<button class="primary" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="approve">Duyệt</button>`;
-  const rejectButton = `<button class="danger" type="button" data-action="approval-decide" data-id="${esc(id)}" data-decision="reject">Từ chối</button>`;
-  target.innerHTML = `<pre class="raw">${esc(review.artifact)}</pre><p class="muted">${duration(review.remaining_seconds)} còn lại</p><div class="button-row">${approveButton}${rejectButton}</div>`;
-  target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.digest = review.scope_digest);
-  target.querySelectorAll("[data-action='approval-decide']").forEach((button) => button.dataset.nonce = review.review_nonce || "");
-  target.hidden = false;
-}
-
-async function renderApprovalPanel(root, current) {
-  const list = await renderApprovals();
-  if (!current()) return;
-  root.innerHTML = card("Phê duyệt", `<div data-host="approvals">${list}</div><p class="muted">Ghi đè, MCP và mạng sau nhiễm chỉ chạy sau một phê duyệt một lần của owner. Đề xuất ghi nhớ nằm trong mục Memory.</p>`);
 }
 
 // The HAR-009 experiment group stays where the owner left it (open or closed) across re-renders.
@@ -249,38 +221,26 @@ async function refreshRuns(root) {
   if ([...runs, ...generations].some((item) => !TERMINAL.has(item.state))) scheduleRuns(root, 2000);
 }
 
-/** One /status service row whose text says why chat can or cannot use it (QW4). */
-function serviceRow({ label, tone, text }) {
-  return `<li class="status-row"><span class="dot ${tone}" aria-hidden="true"></span><span>${esc(label)}</span><span class="muted">${esc(text)}</span></li>`;
-}
-
-/** Only what exists today: the Google connector card, the MCP registry state, and hooks/plugins not wired to chat. */
+/**
+ * One list of connections: each Google connector and MCP server is a collapsible row with its status,
+ * scope and tools (built with h() in connectors_panel.js and mcp_connections.js). Plugins and hooks
+ * get rows once they exist; the model and server capabilities live in Settings.
+ */
 async function renderConnectors(root, current) {
   const status = await api("/status");
   if (!current()) return;
-  const mcp = status.mcp;
-  const counts = mcp?.enabled ? `<li class="muted">${esc(mcp.servers ?? 0)} server · ${esc(mcp.tools ?? 0)} tool</li>` : "";
-  // The Google card is built with h() into its host (ADR-213 §16); no server text becomes HTML.
-  root.innerHTML = `<div data-host="connector-google"><p class="muted" role="status">Đang tải…</p></div>`
-    + card("MCP server", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", mcp) })}${counts}</ul><p class="muted">MCP chỉ dùng server Python đã ghim SHA-256, chạy offline và do host đăng ký; mô tả từ server không được đưa vào policy.</p>`)
-    + card("Hooks và plugin", `<ul class="statuses">${serviceRow({ label: "Hooks", tone: "off", text: "chưa nối vào chat" })}${serviceRow({ label: "Plugin", tone: "off", text: "chưa có cơ chế cài plugin" })}</ul>`)
-    + card("Model và năng lực máy chủ", `<p>Model đang chạy, chuyển stack, mức reasoning và các dịch vụ cho chat nằm trong Cài đặt.</p><p><button class="secondary" type="button" data-action="open-settings" data-section="model">Mở Model và context</button> <button class="secondary" type="button" data-action="open-settings" data-section="server">Mở Năng lực máy chủ</button></p>`);
-  const host = root.querySelector("[data-host='connector-google']");
-  if (host) await renderGoogleConnector(host, current);
+  root.innerHTML = `<p class="muted connections-intro">Dịch vụ và nguồn dữ liệu Aevra dùng được trong chat. Mở từng mục để xem phạm vi và công cụ.</p>`
+    + `<div class="connections"><div data-host="connector-google"><p class="muted" role="status">Đang tải…</p></div><div data-host="connector-mcp"><p class="muted" role="status">Đang tải…</p></div></div>`
+    + `<p class="muted connections-footer">Model, chuyển stack và các dịch vụ khác nằm trong Cài đặt. <button class="chip-action" type="button" data-action="open-settings" data-section="model">Model và context</button> <button class="chip-action" type="button" data-action="open-settings" data-section="server">Năng lực máy chủ</button></p>`;
+  const google = root.querySelector("[data-host='connector-google']");
+  const mcp = root.querySelector("[data-host='connector-mcp']");
+  await Promise.all([
+    google ? renderGoogleConnector(google, current) : null,
+    mcp ? renderMcpConnections(mcp, status.mcp, current) : null,
+  ]);
 }
 
-/** Kept files and their index state (ADR-209 §10.2); index states also reach the composer chips. */
-let filesStateListener = null;
-
-export function onFileIndexState(listener) {
-  filesStateListener = typeof listener === "function" ? listener : null;
-}
-
-async function renderFiles(root, current) {
-  await renderFilesPanel(root, current, { onState: (fileId, state) => filesStateListener?.(fileId, state) });
-}
-
-const RENDERERS = { context: renderContext, memory: renderMemory, files: renderFiles, skills: renderSkills, runs: renderRuns, connectors: renderConnectors, approvals: renderApprovalPanel };
+const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, connectors: renderConnectors };
 
 /** Update the parts of an open panel that show settings, in place so focus and other content stay put. */
 export function refreshSettingsViews(name) {
@@ -292,7 +252,6 @@ export function stopPanels() {
   active = null;
   closeMemoryPanel();
   closeContextPanel();
-  closeFilesPanel();
   closeSkillsPanel();
   ticket += 1;
   clearTimeout(refreshTimer);
@@ -301,7 +260,6 @@ export function stopPanels() {
 export async function renderPanel(name, root) {
   active = name;
   if (name !== "context") closeContextPanel();
-  if (name !== "files") closeFilesPanel();
   if (name !== "skills") closeSkillsPanel();
   const mine = ++ticket;
   const current = () => mine === ticket;
@@ -356,15 +314,6 @@ async function confirmThen(title, message, label, run) {
 export async function handlePanelAction(button, root, { openSettings }) {
   const id = button.dataset.id;
   switch (button.dataset.action) {
-    case "approval-review":
-      return approvalDetail(root, id);
-    case "approval-decide": {
-      return act(post(`/approvals/${encodeURIComponent(id)}/decision`, {
-        decision: button.dataset.decision,
-        scope_digest: button.dataset.digest,
-        review_nonce: button.dataset.nonce,
-      }), () => renderPanel("approvals", root), { refreshOnError: true });
-    }
     case "reload": return renderPanel(active, root);
     case "open-settings": return openSettings(button.dataset.section);
     case "archive-view":

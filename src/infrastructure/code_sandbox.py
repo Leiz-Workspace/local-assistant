@@ -43,6 +43,14 @@ PRLIMIT = "/usr/bin/prlimit"
 VENV_MOUNT = "/opt/venv"
 WORKER_MOUNT = "/opt/aevra/worker.py"
 FRAME_SLACK = 65536
+# Input layouts (ADR-222): "data" is the measured /work/in layout; "files" puts the inputs,
+# read-only, in the program's working directory /work/out, where its outputs are collected.
+DATA_LAYOUT = "data"
+FILES_LAYOUT = "files"
+LAYOUTS = frozenset({DATA_LAYOUT, FILES_LAYOUT})
+# The files layout lists the turn's and the conversation's files: at most this many, within
+# the same per-file and total byte caps as the data layout.
+FILES_LAYOUT_INPUTS = 8
 READ_CHUNK = 65536
 # Finite readiness reasons (ADR-209 §5.6); "probe_pending" until the first probe finished
 # and "cleanup_uncertain" after a run whose namespace could not be confirmed gone.
@@ -165,10 +173,30 @@ def font_cache(venv):
 
 
 def sandbox_command(
-    policy, venv, *, code_fd, worker_fd, filter_fd, results_fd, inputs=()
+    policy,
+    venv,
+    *,
+    code_fd,
+    worker_fd,
+    filter_fd,
+    results_fd,
+    inputs=(),
+    layout=DATA_LAYOUT,
 ):
-    """Build the exact bwrap argv; ``inputs`` are (descriptor, file name) pairs."""
+    """Build the exact bwrap argv; ``inputs`` are (descriptor, file name) pairs.
+
+    The data layout binds each input read-only at /work/in/<name> and starts in /work. The
+    files layout (ADR-222) binds them read-only in /work/out and starts there, so a program
+    opens the user's files by name and saves its edited copies next to them.
+    """
+    if layout not in LAYOUTS:
+        raise ValueError("invalid_layout")
     venv = os.path.realpath(venv)
+    folder, start = (
+        ("/work/out/", "/work/out")
+        if layout == FILES_LAYOUT
+        else ("/work/in/", "/work")
+    )
     command = [
         BWRAP,
         "--unshare-all",
@@ -245,12 +273,12 @@ def sandbox_command(
         ]
     command += ["--ro-bind-data", str(code_fd), "/work/main.py"]
     for descriptor, name in inputs:
-        command += ["--ro-bind-data", str(descriptor), "/work/in/" + name]
+        command += ["--ro-bind-data", str(descriptor), folder + name]
     command += [
         "--remount-ro",
         "/",
         "--chdir",
-        "/work",
+        start,
         "--setenv",
         "PATH",
         VENV_MOUNT + "/bin:/usr/bin",
@@ -450,14 +478,30 @@ def exit_status(returncode):
 
 
 def run_code(
-    policy, venv, code, inputs, stop, *, command=sandbox_command, worker=WORKER
+    policy,
+    venv,
+    code,
+    inputs,
+    stop,
+    *,
+    command=sandbox_command,
+    worker=WORKER,
+    layout=DATA_LAYOUT,
 ):
     """Run one program and return a CodeRunResult only after its namespace is gone.
 
-    Raises CodeRunError for infrastructure failures (unavailable, cleanup uncertain).
+    Raises CodeRunError for infrastructure failures (unavailable, cleanup uncertain). The
+    files layout admits FILES_LAYOUT_INPUTS inputs; every other limit is the policy's.
     """
+    if layout not in LAYOUTS:
+        raise CodeRunError("code_input_invalid")
     raw_code = check_code(policy, code)
-    inputs = check_inputs(policy, inputs)
+    inputs = check_inputs(
+        replace(policy, max_input_files=FILES_LAYOUT_INPUTS)
+        if layout == FILES_LAYOUT
+        else policy,
+        inputs,
+    )
     started = time.monotonic()
     deadline = started + policy.wall_seconds
     descriptors = []
@@ -486,6 +530,8 @@ def run_code(
             raise CodeRunError("code_run_unavailable") from None
         try:
             with code_filter() as filter_fd:
+                # The data layout keeps the measured call, so a custom command still fits.
+                extra = {"layout": layout} if layout != DATA_LAYOUT else {}
                 argv = command(
                     policy,
                     venv,
@@ -494,6 +540,7 @@ def run_code(
                     filter_fd=filter_fd,
                     results_fd=results_w,
                     inputs=input_fds,
+                    **extra,
                 )
                 sandbox = Sandbox(
                     argv,
@@ -723,9 +770,10 @@ class CodeRunner:
         )
         return ready
 
-    async def execute(self, code, inputs, policy=None):
+    async def execute(self, code, inputs, policy=None, layout=DATA_LAYOUT):
         """Run one program in a thread; a cancelled caller stops and joins it first."""
         stop = threading.Event()
+        extra = {"layout": layout} if layout != DATA_LAYOUT else {}
         task = spawn_owned(
             asyncio.to_thread(
                 run_code,
@@ -735,6 +783,7 @@ class CodeRunner:
                 inputs,
                 stop,
                 command=self.command,
+                **extra,
             )
         )
         try:
@@ -747,10 +796,12 @@ class CodeRunner:
                 pass
             raise
 
-    async def run(self, code, inputs=()):
+    async def run(self, code, inputs=(), layout=DATA_LAYOUT):
         """Run one program under the single slot; raises CodeRunError for infrastructure failures."""
         if self.closed or not self.ready:
             raise CodeRunError("code_run_unavailable")
+        if layout not in LAYOUTS:
+            raise CodeRunError("code_input_invalid")
         try:
             async with asyncio.timeout(max(self.policy.slot_wait_seconds, 0.001)):
                 await self.slot.acquire()
@@ -765,7 +816,10 @@ class CodeRunner:
                 len(tuple(inputs)),
             )
             try:
-                result = await self.execute(code, inputs)
+                if layout == DATA_LAYOUT:
+                    result = await self.execute(code, inputs)
+                else:
+                    result = await self.execute(code, inputs, layout=layout)
             except CodeRunError as error:
                 if error.code == "code_cleanup_uncertain":
                     self.ready, self.reason = False, "cleanup_uncertain"

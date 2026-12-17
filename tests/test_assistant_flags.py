@@ -4,6 +4,7 @@ import pytest
 
 from apps.harness import assistant_flags
 from apps.harness.assistant_flags import (
+    AGENT_FILE_CODE_ENV,
     AGENT_ROUTER_ENV,
     DECISION_LAYER_ENV,
     FLAGS,
@@ -23,6 +24,7 @@ def test_flag_names_follow_the_adr_table():
         ("transform_tools", TRANSFORM_TOOLS_ENV),
         ("agent_router", AGENT_ROUTER_ENV),
         ("decision_layer", DECISION_LAYER_ENV),
+        ("agent_file_code", AGENT_FILE_CODE_ENV),
     )
     assert [variable for _, variable in FLAGS] == [
         "ASSISTANT_SKILLS_CLAUDE_DIR",
@@ -30,6 +32,7 @@ def test_flag_names_follow_the_adr_table():
         "ASSISTANT_AGENT_TRANSFORM_TOOLS",
         "ASSISTANT_AGENT_ROUTER",
         "ASSISTANT_DECISION_LAYER",
+        "ASSISTANT_AGENT_FILE_CODE",
     ]
 
 
@@ -73,6 +76,7 @@ def test_read_all_defaults_off_and_reports_each_flag():
         "transform_tools": False,
         "agent_router": False,
         "decision_layer": False,
+        "agent_file_code": False,
     }
     assert read_all({SKILL_CATALOG_ENV: "1", AGENT_ROUTER_ENV: "0"}) == {
         "skills_claude_dir": False,
@@ -80,6 +84,7 @@ def test_read_all_defaults_off_and_reports_each_flag():
         "transform_tools": False,
         "agent_router": False,
         "decision_layer": False,
+        "agent_file_code": False,
     }
     assert read_all({DECISION_LAYER_ENV: "1"})["decision_layer"] is True
     with pytest.raises(RuntimeError, match="^decision_layer_flag_invalid$"):
