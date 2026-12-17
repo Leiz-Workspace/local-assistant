@@ -820,6 +820,99 @@ async def test_a_failing_grant_release_is_logged_not_raised(layout, killed, capl
     assert "PRIVATE" not in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_a_hanging_grant_release_is_bounded(layout, killed, monkeypatch, caplog):
+    """A broker whose release never returns cannot hold the admission past the bound."""
+    monkeypatch.setattr(flux, "RELEASE_SECONDS", 0.05)
+    broker = FakeBroker()
+    never = asyncio.Event()
+
+    async def hanging(grant):
+        broker.events.append(("release", grant is broker.held))
+        await never.wait()
+
+    broker.release = hanging
+    spawn = FakeSpawner(success(width=1024, height=1024, device="cuda-offload"))
+    backend = flux_for(
+        layout, spawn, probes=[((0, 6500),), ((0, 15800),)], exclusive_broker=broker
+    )
+    media = await asyncio.wait_for(backend.generate(request(1024)), 2)
+    assert media.details["device"] == "cuda-offload"
+    assert not backend.admission.locked()
+    assert broker.events == [("acquire", "image"), ("release", True)]
+    assert "image_gpu_exclusive_release_failed reason=timeout" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_job_still_settles_a_hanging_release(
+    layout, killed, monkeypatch
+):
+    """Cancelling while the release hangs ends within the bound and frees the admission."""
+    groups, registry = killed
+    monkeypatch.setattr(flux, "RELEASE_SECONDS", 0.05)
+    broker = FakeBroker()
+    never = asyncio.Event()
+
+    async def hanging(grant):
+        await never.wait()
+
+    broker.release = hanging
+    spawn = FakeSpawner(hang(registry))
+    backend = flux_for(
+        layout, spawn, probes=[((0, 6500),), ((0, 15800),)], exclusive_broker=broker
+    )
+    task = asyncio.ensure_future(backend.generate(request(1024)))
+    while not spawn.children:
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert not backend.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_grant_that_arrives_after_cancellation_is_released(layout):
+    """The broker grants after the caller gave up: the grant is returned, not lost."""
+    coordinator = FakeCoordinator()
+    gate = asyncio.Event()
+    broker = FakeBroker(block=gate)
+    spawn = FakeSpawner(success())
+    backend = flux_for(
+        layout, spawn, gpu_coordinator=coordinator, exclusive_broker=broker
+    )
+    task = asyncio.ensure_future(backend.generate(request(1024)))
+    while not broker.events:
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert coordinator.lease is None and not backend.admission.locked()
+    gate.set()
+    for _ in range(50):
+        if len(broker.events) == 2 and not backend.late_releases:
+            break
+        await asyncio.sleep(0)
+    assert broker.events == [("acquire", "image"), ("release", True)]
+    assert broker.held is None and not spawn.calls and not backend.late_releases
+
+
+@pytest.mark.asyncio
+async def test_a_refused_late_acquire_releases_nothing(layout):
+    gate = asyncio.Event()
+    broker = FakeBroker(grant=False, block=gate)
+    backend = flux_for(layout, FakeSpawner(success()), exclusive_broker=broker)
+    task = asyncio.ensure_future(backend.generate(request(1024)))
+    while not broker.events:
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    gate.set()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert broker.events == [("acquire", "image")]
+
+
 # --- worker (pure, no torch) ----------------------------------------------------------------
 
 

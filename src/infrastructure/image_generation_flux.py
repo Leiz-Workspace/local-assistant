@@ -97,6 +97,8 @@ MAX_PIXELS = 1024 * 1024
 # ADR-226: MemAvailable must never fall below 5 GiB, so no floor may be set under it.
 MIN_AVAILABLE_FLOOR_MIB = 5120
 MAX_WORKER_SECONDS = 900
+# Bound on returning an exclusive grant; a broker that hangs must not hold the image admission.
+RELEASE_SECONDS = 30
 SIZE_STEP = 64
 
 
@@ -229,7 +231,9 @@ class FluxImageBackend(LocalImageBackend):
 
         A broker offers ``async acquire(job_kind)`` returning a grant or None (CORE paused and
         the GPU handed over) and ``async release(grant)``. Without one, exclusive modes are
-        refused with image_exclusive_required.
+        refused with image_exclusive_required. ``acquire`` runs as its own task: a caller
+        cancelled while it waits does not cancel it, and a grant it returns afterwards is
+        released at once. ``release`` is bounded by RELEASE_SECONDS.
         """
         super().__init__(
             model_dir=model_dir, manifest=manifest, worker=worker, lock=lock, **options
@@ -241,6 +245,7 @@ class FluxImageBackend(LocalImageBackend):
         self.nsfw_manifest = Path(nsfw_manifest)
         self.exclusive_broker = exclusive_broker
         self.modes = {}
+        self.late_releases = set()
 
     def readiness(self):
         """Report the first unmet prerequisite as a finite reason, or "configured"."""
@@ -338,10 +343,36 @@ class FluxImageBackend(LocalImageBackend):
         if grant is None:
             return
         try:
-            await self.exclusive_broker.release(grant)
+            await asyncio.wait_for(
+                self.exclusive_broker.release(grant), RELEASE_SECONDS
+            )
             LOGGER.info("image_gpu_exclusive_released")
+        except TimeoutError:
+            LOGGER.error("image_gpu_exclusive_release_failed reason=timeout")
         except Exception:
             LOGGER.error("image_gpu_exclusive_release_failed")
+
+    async def acquire_grant(self):
+        """Ask the broker for a grant without ever losing one to a cancellation.
+
+        The broker call runs as its own task. If the caller is cancelled while it waits, the
+        task is left to finish and any grant it then returns is released straight away.
+        """
+        task = asyncio.ensure_future(self.exclusive_broker.acquire("image"))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(self.release_late_grant)
+            raise
+
+    def release_late_grant(self, task):
+        """Release a grant that arrived after its caller was cancelled."""
+        if task.cancelled() or task.exception() is not None or task.result() is None:
+            return
+        LOGGER.info("image_gpu_exclusive_late_grant_released")
+        late = asyncio.ensure_future(self.release_grant(task.result()))
+        self.late_releases.add(late)
+        late.add_done_callback(self.late_releases.discard)
 
     async def plan_flux(self, pixels):
         """Choose a GPU mode, holding the voice lease and, if needed, an exclusive grant.
@@ -369,7 +400,7 @@ class FluxImageBackend(LocalImageBackend):
                 raise GenerationError("image_vram_insufficient")
             if self.exclusive_broker is None:
                 raise GenerationError("image_exclusive_required")
-            grant = await self.exclusive_broker.acquire("image")
+            grant = await self.acquire_grant()
             if grant is None:
                 raise GenerationError("image_exclusive_required")
             LOGGER.info("image_gpu_exclusive_granted")
