@@ -574,6 +574,74 @@ def recipient_list(value):
     return items
 
 
+SLIDES_OBSERVE_FIELDS = (
+    "title,revisionId,slides(objectId,slideProperties(layoutObjectId)),"
+    "layouts(objectId,layoutProperties(name,masterObjectId),"
+    "pageElements(shape(placeholder(type,index))))"
+)
+# Google's object ids: 1-50 characters, first a letter, digit or underscore.
+OBJECT_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_:-]{0,49}")
+# Preferred layouts by name: Google's own, then the one a PowerPoint import gets.
+LAYOUT_RANK = {"TITLE_AND_BODY": 0, "OBJECT": 1}
+
+
+def title_body_layout(reply):
+    """The id of a layout with TITLE and BODY placeholders (index 0), or None.
+
+    A deck made in Google Slides has TITLE_AND_BODY; one imported from PowerPoint (also
+    google.slides.create) has OBJECT ("Title and Content") instead. Layouts of the last
+    slide's master come first, then the last slide's own layout, then any other.
+    """
+    layouts = {}
+    for row in rows_of(reply, "layouts"):
+        layout_id = text_of(row.get("objectId"))
+        if not OBJECT_ID.fullmatch(layout_id):
+            continue
+        props = row.get("layoutProperties")
+        props = props if type(props) is dict else {}
+        holders = set()
+        for element in rows_of(row, "pageElements"):
+            shape = element.get("shape")
+            holder = shape.get("placeholder") if type(shape) is dict else None
+            if type(holder) is dict:
+                index = holder.get("index", 0)
+                holders.add(
+                    (text_of(holder.get("type")), index if type(index) is int else -1)
+                )
+        if ("TITLE", 0) in holders and ("BODY", 0) in holders:
+            layouts[layout_id] = (
+                text_of(props.get("name")),
+                text_of(props.get("masterObjectId")),
+            )
+    if not layouts:
+        return None
+    slides = rows_of(reply, "slides")
+    last = None
+    if slides:
+        props = slides[-1].get("slideProperties")
+        last = text_of(props.get("layoutObjectId")) if type(props) is dict else None
+    master = layouts[last][1] if last in layouts else None
+    if master is None and slides:
+        # The last slide's own layout may lack a body (a title slide); its master still counts.
+        for row in rows_of(reply, "layouts"):
+            if text_of(row.get("objectId")) == last:
+                props = row.get("layoutProperties")
+                master = (
+                    text_of(props.get("masterObjectId"))
+                    if type(props) is dict
+                    else None
+                )
+
+    def rank(item):
+        layout_id, (name, owner) = item
+        return (
+            0 if master and owner == master else 1,
+            LAYOUT_RANK.get(name, 2 if layout_id == last else 3),
+        )
+
+    return min(layouts.items(), key=rank)[0]
+
+
 def slide_lines(text):
     """The body lines of an appended slide: stripped, bullet markers removed, blanks dropped."""
     lines = [line.strip().lstrip("-*• ").strip() for line in text.split("\n")]
@@ -1543,7 +1611,11 @@ def sheet_diff(shown_range, before, after, first_column, first_row):
     lines = [
         f"Vùng: {shown_range} ({height} dòng × {width} cột), ghi dạng giá trị thô "
         "(không chạy công thức)",
-        f"Ô ghi thành số: {numbers}; các ô khác ghi thành chữ."
+        (
+            "Mọi ô được ghi thành số."
+            if numbers == height * width
+            else f"Ô ghi thành số: {numbers}; các ô khác ghi thành chữ."
+        )
         if numbers
         else "Mọi ô được ghi thành chữ (không có ô nào là số thuần).",
         f"Ô thay đổi: {len(changed)}/{height * width}"
@@ -2240,10 +2312,14 @@ class GoogleConnectorTurn:
         )
         if type(reply.get("id")) is not str:
             raise GoogleApiError("google_response_invalid")
-        return (
+        text = (
             f"Created calendar event: {one_line(args.summary)}, "
             f"{args.start} -> {args.end} ({HOST_TIMEZONE})"
         )
+        if SLOT_PATTERNS["event_id"].fullmatch(reply["id"]):
+            # For a follow-up calendar.update_event in the same conversation.
+            text += f"\nevent_id: {reply['id']}"
+        return text
 
     # --- W and X tools (ADR-213 §19): observe, compare with the card, then write ---------
 
@@ -2523,11 +2599,15 @@ class GoogleConnectorTurn:
             SLIDES_HOST,
             "/v1/presentations/{file_id}",
             {"file_id": args.presentation_id},
-            query={"fields": "title,revisionId,slides(objectId)"},
+            query={"fields": SLIDES_OBSERVE_FIELDS},
             max_bytes=MAX_RESPONSE_BYTES,
         )
         title = text_of(reply.get("title"))
         count = len(rows_of(reply, "slides"))
+        layout = title_body_layout(reply)
+        if layout is None:
+            # No layout with a title and a body placeholder: nothing to place the text in.
+            raise ConnectorError("connector_arguments_invalid")
         lines = slide_lines(args.body)
         preview = [
             f"Bản trình bày: {one_line(title) or '(không tên)'}",
@@ -2540,8 +2620,8 @@ class GoogleConnectorTurn:
             preview.append(diff_body("+", "\n".join(lines)))
         else:
             preview.append("Nội dung: (trống)")
-        state = {"title": title, "slides": count}
-        context = {"revision": text_of(reply.get("revisionId"))}
+        state = {"title": title, "slides": count, "layout": layout}
+        context = {"revision": text_of(reply.get("revisionId")), "layout": layout}
         return Observed(state, "\n".join(preview), context)
 
     async def write_slide(self, args, observed):
@@ -2561,7 +2641,7 @@ class GoogleConnectorTurn:
             {
                 "createSlide": {
                     "objectId": slide_id,
-                    "slideLayoutReference": {"predefinedLayout": "TITLE_AND_BODY"},
+                    "slideLayoutReference": {"layoutId": observed.context["layout"]},
                     "placeholderIdMappings": mappings,
                 }
             },

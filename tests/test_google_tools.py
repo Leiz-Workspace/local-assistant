@@ -1357,7 +1357,7 @@ async def test_calendar_create_event_invites_nobody():
     google = FakeGoogle().on(
         "POST", "/calendar/v3/calendars/primary/events", ok({"id": "evt12345"})
     )
-    await run(
+    result = await run(
         runtime_for(google, allow_actions=True),
         "google.calendar.create_event",
         {
@@ -1367,6 +1367,8 @@ async def test_calendar_create_event_invites_nobody():
             "location": "Phòng 2",
         },
     )
+    # Regression (live 2026-12-17): the id lets a follow-up update_event name the event.
+    assert result.text.splitlines()[-1] == "event_id: evt12345"
     (request,) = google.requests
     assert target(request) == (
         "POST",
