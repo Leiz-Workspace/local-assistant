@@ -31,7 +31,11 @@ from src.infrastructure.media_mux import (
     run_cancellable,
     sandbox_command,
 )
-from src.infrastructure.media_mux_worker import check_mux_spec, check_wav_spec
+from src.infrastructure.media_mux_worker import (
+    check_face_spec,
+    check_mux_spec,
+    check_wav_spec,
+)
 
 REAL = all(
     shutil.which(tool)
@@ -183,6 +187,54 @@ def test_wav_spec_refuses_values_outside_the_contract(override):
     spec.update(override)
     with pytest.raises(ValueError):
         check_wav_spec(spec)
+
+
+FACE_SPEC = dict(
+    mode="face",
+    fps=25,
+    max_seconds=30,
+    max_long=1280,
+    max_short=720,
+    crf=18,
+    threads=1,
+    max_bytes=48 * 1024 * 1024,
+)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"fps": 0},
+        {"fps": 61},
+        {"fps": 25.0},
+        {"max_seconds": 31},
+        {"max_long": 1281},
+        {"max_short": 721, "max_long": 720},
+        {"max_long": 1920, "max_short": 1088},
+        {"max_short": 63},
+        {"crf": 52},
+        {"threads": 9},
+        {"mode": "mux"},
+        {"extra": 1},
+    ],
+)
+def test_face_spec_refuses_values_outside_the_contract(override):
+    """Face references are even-sided, fit 1920x1080 and last at most 30 s."""
+    assert check_face_spec(dict(FACE_SPEC))
+    spec = dict(FACE_SPEC, **override)
+    with pytest.raises(ValueError):
+        check_face_spec(spec)
+    with pytest.raises(ValueError):
+        check_face_spec([FACE_SPEC])
+
+
+def test_face_scale_never_upscales_and_keeps_even_sides():
+    """The filter picks the long/short bound by orientation and only shrinks."""
+    text = media_mux_worker.face_scale(FACE_SPEC)
+    assert text.startswith("fps=25,scale=")
+    assert "min(1280\\,iw)" in text and "min(720\\,iw)" in text
+    assert "force_original_aspect_ratio=decrease" in text
+    assert "force_divisible_by=2" in text and text.endswith("format=yuv420p")
 
 
 def test_wav_output_cap_covers_the_pcm_payload():
@@ -566,6 +618,49 @@ async def test_probe_and_wav_modes_use_their_own_specs(root):
 
 
 @pytest.mark.asyncio
+async def test_face_mode_stages_the_source_and_reads_the_reference(root):
+    """face stages bytes as read-only data, sends the fixed spec and refuses bad requests."""
+
+    def face_receipt(content):
+        return mux_receipt(content, mode="face", fps=25, frames=26)
+
+    launcher = FakeLauncher(output=b"\x00\x00\x00\x18ftypisom", receipt=face_receipt)
+    result = await fake_mux(root, launcher).face(
+        b"source mp4", fps=25, max_seconds=4, max_long=640, max_short=360
+    )
+    assert result.receipt["mode"] == "face" and result.receipt["frames"] == 26
+    command, timeout, _ = launcher.calls[0]
+    assert timeout == media_mux.FACE_WALL_SECONDS
+    assert "--ro-bind-data" in command and "/in/source" in command
+    assert json.loads(command[-1]) == dict(
+        mode="face",
+        fps=25,
+        max_seconds=4,
+        max_long=640,
+        max_short=360,
+        crf=18,
+        threads=1,
+        max_bytes=media_mux.MAX_MP4_BYTES,
+    )
+    for source, options, code in (
+        (b"", {}, "media_input_invalid"),
+        (
+            b"x" * (media_mux_worker.MAX_FACE_SOURCE_BYTES + 1),
+            {},
+            "media_input_invalid",
+        ),
+        ("text", {}, "media_input_invalid"),
+        (b"x", {"max_seconds": 31}, "media_spec_invalid"),
+        (b"x", {"max_long": 641}, "media_spec_invalid"),
+    ):
+        with pytest.raises(MediaMuxError) as caught:
+            await fake_mux(root, launcher).face(source, **options)
+        assert caught.value.code == code
+    assert len(launcher.calls) == 1
+    assert leftovers(root) == []
+
+
+@pytest.mark.asyncio
 async def test_review_frames_use_the_review_profile(root):
     """Review sampling asks the VID-1 sampler for <= 8 targets with the review profile."""
     calls = []
@@ -746,6 +841,41 @@ async def test_real_wav_transcode_and_refusals(root):
     ):
         with pytest.raises(MediaMuxError) as caught:
             await mux.to_wav(content, **options)
+        assert caught.value.code == "media_input_invalid"
+    assert leftovers(root) == []
+
+
+@needs_real
+@pytest.mark.asyncio
+async def test_real_face_reference_trims_rescales_and_refuses(root):
+    """A muxed clip becomes a silent 25 fps reference within the bounds; bad sources are refused."""
+    frames = write_frames(root[1] / "frames.rgb", frames=16, width=160, height=128)
+    audio = write_wav(root[1] / "audio.wav", seconds=2.0)
+    mux = real_mux(root)
+    clip = await mux.mux(
+        frames, audio, mux_spec(width=160, height=128, frames=16, audio=True)
+    )
+    result = await mux.face(
+        clip.content, fps=25, max_seconds=1, max_long=128, max_short=120
+    )
+    receipt = result.receipt
+    assert result.content[4:8] == b"ftyp" and receipt["audio"] is None
+    assert (receipt["width"], receipt["height"], receipt["fps"]) == (128, 102, 25)
+    assert receipt["frames"] == 25
+    assert media_mux_worker.FACE_COMMENT.encode() in result.content
+    # No upscaling: a reference already inside the bounds keeps its size.
+    kept = await mux.face(clip.content, fps=25, max_seconds=4)
+    assert (kept.receipt["width"], kept.receipt["height"]) == (160, 128)
+    assert kept.receipt["frames"] == 50
+    tiny = write_frames(root[1] / "tiny.rgb", frames=8, width=48, height=32)
+    small = await mux.mux(tiny, None, mux_spec(width=48, height=32, frames=8))
+    for content in (
+        small.content,
+        audio.read_bytes(),
+        b"plain text, not video" * 20,
+    ):
+        with pytest.raises(MediaMuxError) as caught:
+            await mux.face(content, fps=25, max_seconds=2)
         assert caught.value.code == "media_input_invalid"
     assert leftovers(root) == []
 

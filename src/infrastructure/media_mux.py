@@ -23,9 +23,11 @@ from pathlib import Path
 
 from src.infrastructure.media_mux_worker import (
     ERRORS as WORKER_ERRORS,
+    MAX_FACE_SOURCE_BYTES,
     MAX_MP4_BYTES,
     MAX_SOURCE_BYTES,
     OUTPUTS,
+    check_face_spec,
     check_mux_spec,
     check_wav_spec,
     wav_bytes,
@@ -39,6 +41,7 @@ DISK_FLOOR_BYTES = 42 * 1024**3
 MUX_WALL_SECONDS = 600
 PROBE_WALL_SECONDS = 180
 WAV_WALL_SECONDS = 180
+FACE_WALL_SECONDS = 600
 POLL_SECONDS = 0.2
 MAX_RECEIPT_BYTES = 64 * 1024
 MAX_AUDIO_INPUT_BYTES = 64 * 1024**2
@@ -357,12 +360,15 @@ class MediaMux:
         mux_seconds=MUX_WALL_SECONDS,
         probe_seconds=PROBE_WALL_SECONDS,
         wav_seconds=WAV_WALL_SECONDS,
+        face_seconds=FACE_WALL_SECONDS,
         launcher=run_cancellable,
     ):
         """Bind configuration only; nothing is created or started until a job runs."""
         self.work_root = Path(work_root) if work_root else default_work_root()
         self.threads, self.min_free = threads, min_free_bytes
-        self.seconds = dict(mux=mux_seconds, probe=probe_seconds, wav=wav_seconds)
+        self.seconds = dict(
+            mux=mux_seconds, probe=probe_seconds, wav=wav_seconds, face=face_seconds
+        )
         self.launcher = launcher
 
     def check_disk(self, rootfd):
@@ -497,6 +503,40 @@ class MediaMux:
             )
         return MuxResult(content, receipt)
 
+    def face_sync(self, source, fps, max_seconds, max_long, max_short, cancel):
+        """Transcode one bounded MP4 to the silent lip-sync reference video (ADR-227 WP17)."""
+        try:
+            worker = check_face_spec(
+                dict(
+                    mode="face",
+                    fps=fps,
+                    max_seconds=max_seconds,
+                    max_long=max_long,
+                    max_short=max_short,
+                    crf=18,
+                    threads=self.threads,
+                    max_bytes=MAX_MP4_BYTES,
+                )
+            )
+        except ValueError:
+            raise MediaMuxError("media_spec_invalid") from None
+        if type(source) is not bytes or not 1 <= len(source) <= MAX_FACE_SOURCE_BYTES:
+            raise MediaMuxError("media_input_invalid")
+        rootfd = private_dir(self.work_root)
+        os.close(rootfd)
+        # Staged on disk under the private work root, never in the small /tmp tmpfs.
+        with tempfile.TemporaryFile(dir=self.work_root) as staged:
+            staged.write(source)
+            staged.flush()
+            staged.seek(0)
+            receipt, content = self.run_job(
+                worker,
+                [("--ro-bind-data", staged.fileno(), "source")],
+                MAX_MP4_BYTES,
+                cancel,
+            )
+        return MuxResult(content, receipt)
+
     async def mux(self, frames_path, audio_path, spec):
         """Encode frames (and audio) into a validated MP4; cancellation retires the sandbox first."""
         return await joined(self.mux_sync, frames_path, audio_path, spec)
@@ -508,6 +548,14 @@ class MediaMux:
     async def to_wav(self, source, *, sample_rate=48000, channels=1, max_seconds=30):
         """Transcode one audio source to WAV in the sandbox."""
         return await joined(self.wav_sync, source, sample_rate, channels, max_seconds)
+
+    async def face(
+        self, source, *, fps=25, max_seconds=30, max_long=1280, max_short=720
+    ):
+        """Transcode one face video to the silent fixed-rate lip-sync reference in the sandbox."""
+        return await joined(
+            self.face_sync, source, fps, max_seconds, max_long, max_short
+        )
 
 
 async def review_frames(content, frames, fps, count=REVIEW_FRAMES, sampler=None):

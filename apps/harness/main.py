@@ -75,6 +75,8 @@ from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
 from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
+from src.infrastructure.lipsync import create_lipsync_backend
+from src.infrastructure.speech_synthesis import create_speech_backend
 from src.infrastructure.video_generation import create_video_backend
 from src.infrastructure.rag_deployment import create_harness_rag
 from src.infrastructure.qwen_query_worker import prewarm_enabled
@@ -118,6 +120,26 @@ def api_docs_requested():
     if value not in {"", "0", "1"}:
         raise RuntimeError("api_docs_flag_invalid")
     return value == "1"
+
+
+def voice_settings(voice):
+    """Return a reader of the voice lane's loaded manifest (None until voice.start ran)."""
+    return lambda: voice.settings
+
+
+def voice_idle(voice):
+    """Return whether no voice group is resident or busy, so a speech job may load its reader."""
+
+    def idle():
+        """Read the voice admission without changing it."""
+        admission = voice.admission
+        return (
+            admission.residency is None
+            and not admission.calls
+            and not admission.poisoned
+        )
+
+    return idle
 
 
 def voice_requested():
@@ -309,6 +331,8 @@ def compose(
             app.state.gpu_admission = None
             app.state.gpu_jobs = None
             app.state.video_readiness = None
+            app.state.speech_readiness = None
+            app.state.lipsync_readiness = None
             app.state.media_prompt = None
             app.state.media_review = None
             app.state.code_runner = None
@@ -574,6 +598,24 @@ def compose(
                 )
                 if video_backend is not None:
                     media_backends["video"] = video_backend
+                # Speech (ADR-227 WP16) needs the voice lane's held manifest and stays off
+                # unless ASSISTANT_SPEECH_SYNTHESIS_ENABLED=1; off, only the flag is read.
+                speech_backend, app.state.speech_readiness = create_speech_backend(
+                    settings=None if voice is None else voice_settings(voice),
+                    voice_idle=None if voice is None else voice_idle(voice),
+                )
+                if speech_backend is not None:
+                    media_backends["speech"] = speech_backend
+                # Lip sync (ADR-227 WP17) stays off unless ASSISTANT_LIPSYNC_ENABLED=1 and the
+                # pinned GGUF, the pinned audio.cpp build and the FFmpeg sandbox are present.
+                lipsync_backend, app.state.lipsync_readiness = create_lipsync_backend(
+                    gpu_coordinator=None if voice is None else voice.admission,
+                    video_backend=video_backend,
+                    speech_backend=speech_backend,
+                    label=media_label_enabled(),
+                )
+                if lipsync_backend is not None:
+                    media_backends["lipsync"] = lipsync_backend
                 jobs = GenerationJobs(
                     product.admission,
                     backends=media_backends or None,
