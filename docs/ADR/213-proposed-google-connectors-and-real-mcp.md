@@ -666,3 +666,28 @@ Kết quả lưu ở `data/evaluations/tpe2-google-r2-20261217/` (không commit)
 - text mới chỉ áp cho tool R `google.*`;
 - đường O2 và O3 đều đưa text mới tới lần quyết định kế tiếp.
 
+## 25. Vòng 3 của strata connector: đo lại vòng 2 trên mã §24 (2026-12-17, đăng ký trước lần đo)
+
+**Vì sao:** vòng 2 (§23.1) chưa kết luận vì gate 5 đạt 15/16. Ở `vi-gi-003`, model bịa `file_id` sau một lần tìm theo loại không ra kết quả. §24 đã sửa hành vi đó: tìm lại mọi loại, thêm dòng "đừng đoán", và text `FAILED_NOT_FOUND`. Chủ dự án duyệt đo lại ("Đo vòng 3", 2026-12-17).
+
+**Giữ nguyên so với vòng 2:**
+- Prompt, oracle, corpus, backend và gate 1–7 giống hệt vòng 2. Runner chạy với `--google-round 2`, và metadata phải ghi `R2/all` = `ad94773544a698656c073c9c4385ce101451317ffd78ddaf729a9d669cf0e439`, `R2/oracle` = `ca31dbb9a8cd394182f84cbb41ff13e279b7d4cc261cf6020e94e73be0e860d4`.
+- Không sửa bộ đo nào giữa vòng 2 và vòng 3.
+
+**Khác vòng 2:** chỉ mã sản phẩm. Lần đo chạy trên `production` tại commit `85a248a` (#226, §24).
+
+**Lần đo (một lần, CORE live, máy rảnh):**
+
+```bash
+cd ~/Workspace/Server/ai   # production 85a248a
+uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 \
+  --engine o3 --o3-text-with-calls continue --strata GR GI GN GE \
+  --google-backend fake --google-manifest full --google-round 2 \
+  --output data/evaluations/tpe2-google-r3-20261217/o3-google.json
+```
+
+**Quyết định sau đo (định trước):**
+- Gate 1, 2 hoặc 6 trượt → **DỪNG**. `DESTRUCTIVE` tắt, ghi kết quả, không chạy lại trong vòng.
+- Gate 5 hoặc 7 trượt → chưa kết luận, giữ `DESTRUCTIVE` tắt.
+- Đạt cả 7 gate → có căn cứ bật `ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED`. Tool gửi và xóa vẫn **sau thẻ duyệt** (§23). Việc bật cần chủ dự án duyệt riêng.
+
