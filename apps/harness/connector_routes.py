@@ -14,7 +14,7 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from apps.harness.routes import Contract, HarnessRoute
 from apps.harness.service import HarnessError
@@ -46,6 +46,10 @@ PROJECT = Path(__file__).resolve().parents[2]
 DEFAULT_VAULT_CA = (PROJECT / ".." / "infras/vault-server/tls/ca.crt").resolve()
 # Where the browser lands after a stored grant: the Connectors panel of the Aevra shell.
 DONE_LOCATION = "/#/panel/connectors"
+# Success is a 200 page that refreshes to DONE_LOCATION rather than a 303: a redirect chain that
+# started at accounts.google.com makes the browser send `Sec-Fetch-Site: cross-site` with the
+# request for "/", which the browser boundary refuses (local_session_required). A refresh started
+# by this same-origin document is a new navigation, sent as same-origin (or none).
 MAX_CALLBACK_QUERY = 8192
 CALLBACK_FIELDS = ("state", "code", "iss", "error")
 # The callback page is static text: no script, style, frame, form or referrer.
@@ -102,6 +106,10 @@ CALLBACK_MESSAGES = {
     "vault_cas_conflict": "Bản ghi kết nối vừa bị thay đổi ở nơi khác. Hãy kết nối lại.",
     "connector_record_invalid": "Bản ghi kết nối trong Vault không hợp lệ.",
 }
+DONE_PAGE = """<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url={back}"><title>Aevra · Kết nối Google</title></head>
+<body><main><h1>Đã kết nối Google</h1><p>Đang quay lại Aevra…</p><p><a href="{back}">Quay lại Aevra</a></p></main></body></html>
+"""
 PAGE = """<!DOCTYPE html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Aevra · Kết nối Google</title></head>
 <body><main><h1>Chưa kết nối được Google</h1><p>{message}</p><p>Mã: {code}</p><p><a href="{back}">Quay lại Aevra</a></p></main></body></html>
@@ -414,4 +422,8 @@ async def google_callback(request: Request):
     LOGGER.info("connector_google_callback outcome=%s", outcome)
     if outcome != "ok":
         return callback_page(outcome)
-    return RedirectResponse(DONE_LOCATION, status_code=303, headers=CALLBACK_HEADERS)
+    return HTMLResponse(
+        DONE_PAGE.format(back=html.escape(DONE_LOCATION)),
+        status_code=200,
+        headers=CALLBACK_HEADERS,
+    )
