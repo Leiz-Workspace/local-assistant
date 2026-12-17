@@ -1570,6 +1570,44 @@ def skills_capability(service, owner):
     )
 
 
+def home_relative(value):
+    """Show a path under the home folder as ~/..., so the panel does not repeat the account name."""
+    home = os.path.expanduser("~").rstrip("/")
+    if (
+        isinstance(value, str)
+        and home
+        and (value == home or value.startswith(home + "/"))
+    ):
+        return "~" + value[len(home) :]
+    return value
+
+
+@router.get("/mcp/servers")
+async def mcp_servers(request: Request):
+    """List the configured MCP servers, their folder or repository and tools; nothing is spawned."""
+    owner, _ = await owner_service(request)
+    LOGGER.info("product_mcp_servers_read owner_id=%s", owner)
+    registry = getattr(request.app.state, "mcp_registry", None)
+    describe = getattr(registry, "describe", None)
+    if registry is None or not callable(describe):
+        return {"enabled": False, "servers": []}
+    # The registry is bound to the owner it was built for; others never learn its folders.
+    if getattr(getattr(registry, "adapter", None), "owner", None) != owner:
+        return {"enabled": False, "servers": [], "reason": "other_owner"}
+    try:
+        servers = describe()
+    except Exception:
+        LOGGER.warning("product_mcp_servers_unavailable")
+        return {"enabled": True, "servers": [], "reason": "describe_failed"}
+    return {
+        "enabled": True,
+        "servers": [
+            {**server, "scope": [home_relative(item) for item in server["scope"]]}
+            for server in servers
+        ],
+    }
+
+
 @router.get("/status")
 async def status(request: Request):
     """Publish actual implemented capabilities without claiming model or quality readiness."""

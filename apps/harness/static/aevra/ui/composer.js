@@ -908,7 +908,6 @@ export function createComposer(handlers) {
     documentItem(),
     { label: "Dùng skill", description: "Skill SKILL.md của bạn hoặc của workspace", icon: "skills", onSelect: () => chooseSkill() },
     { label: "System message", description: "Chỉ dẫn hệ thống cho hội thoại này", icon: "system", onSelect: () => editSystemPrompt() },
-    { label: "Tệp và RAG", description: "Tệp đã giữ và trạng thái index", icon: "file", onSelect: () => handlers.openPanel("files") },
   ]));
   reasoningButton.addEventListener("click", () => menu(reasoningButton, PRESETS.map(([value, label, description]) => ({
     label,

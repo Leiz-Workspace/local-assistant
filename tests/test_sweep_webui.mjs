@@ -81,12 +81,14 @@ function sidebarButtons() {
   return found;
 }
 
-test("every workspace panel, Approvals included, has a sidebar button (sweep 24)", () => {
+test("every workspace panel has a sidebar button; Phê duyệt and Tệp và RAG are gone (sweep 24, 2026-12-17)", () => {
   const buttons = sidebarButtons();
   assert.deepEqual([...buttons.keys()].sort(), Object.keys(PANELS).sort());
-  // The button names the panel the way the header and the chat notes do.
-  assert.equal(buttons.get("approvals"), "Phê duyệt");
-  assert.equal(PANELS.approvals[0], "Phê duyệt");
+  // The owner removed both tabs: approvals are decided on chat cards, files from their chip.
+  for (const gone of ["approvals", "files"]) {
+    assert.equal(PANELS[gone], undefined, gone);
+    assert.equal(buttons.has(gone), false, gone);
+  }
   const note = memoryApprovalNotice({ status: "error", error: "approval_required", agentSteps: [{ call_id: "0", tool: "memory.remember", state: "rejected", code: "approval_required" }] });
   // Memory proposals are decided in the Memory panel (ADR-207), which the note names.
   assert.match(note.text, /mục Memory/);
@@ -135,15 +137,14 @@ test("a heading keeps a '#' that belongs to a word, and drops only a spaced clos
   assert.equal(renderMarkdown("#hashtag"), "<p>#hashtag</p>");
 });
 
-test("a fast panel switch is not overwritten by a slower Approvals or Runs render (sweep 26)", async () => {
+test("a fast panel switch is not overwritten by a slower Runs render (sweep 26)", async () => {
   bodies = {
-    "/approvals": { approvals: [{ request_id: "11111111-1111-4111-8111-111111111111", kind: "memory_remember", state: "pending", remaining_seconds: 200 }] },
     "/context/archives": [],
     "/status": {},
     "/runs": [],
     "/generations": [],
   };
-  for (const slow of [{ name: "approvals", path: "/approvals", marker: "<h2>Phê duyệt</h2>" }, { name: "runs", path: "/status", marker: "data-form=\"run\"" }]) {
+  for (const slow of [{ name: "runs", path: "/status", marker: "data-form=\"run\"" }]) {
     delays = { [slow.path]: 40 };
     const root = new FakeEl("section");
     await Promise.all([renderPanel(slow.name, root), renderPanel("context", root)]);
@@ -159,8 +160,8 @@ test("a fast panel switch is not overwritten by a slower Approvals or Runs rende
   stopPanels();
 });
 
-test("the Kết nối panel shows only real status, without config cards or fake buttons (roadmap 1.5, ADR-213 §16)", async () => {
-  bodies = { "/status": { web_search: { enabled: true, chat: true, reason: "explicit_tool" }, mcp: { enabled: false, chat: false, reason: "adr_pending" } } };
+test("the Kết nối panel is one list of connection rows, without placeholder cards (2026-12-17)", async () => {
+  bodies = { "/status": { web_search: { enabled: true, chat: true, reason: "explicit_tool" }, mcp: { enabled: true, chat: true, reason: "explicit_tool", servers: 2, tools: 7 } } };
   const root = new FakeEl("section");
   await renderPanel("connectors", root);
   stopPanels();
@@ -168,36 +169,16 @@ test("the Kết nối panel shows only real status, without config cards or fake
   assert.equal(PANELS.connectors[0], "Kết nối");
   assert.equal(PANELS.hooks, undefined);
   assert.equal(PANEL_ALIASES.hooks, "connectors");
-  // Model, Reasoning, Capabilities and chat services moved to Settings.
-  for (const moved of ["<h2>Model</h2>", "<h2>Reasoning</h2>", "<h2>Capabilities</h2>", "Dịch vụ cho chat", "common.env"]) assert.ok(!html.includes(moved), moved);
-  assert.match(html, /chờ ADR riêng/);
-  assert.match(html, /Hooks.*chưa nối vào chat/);
-  assert.match(html, /chưa có cơ chế cài plugin/);
-  // The Google card renders into its own host with h() (tests/test_aevra_connectors_panel.mjs); the
-  // old "no connector yet" placeholder is gone now that the connector exists (ADR-213 §16).
+  // Google and the MCP servers render into their own hosts with h() (tests/test_aevra_connectors_panel.mjs,
+  // tests/test_aevra_mcp_connections.mjs).
   assert.match(html, /data-host="connector-google"/);
-  assert.doesNotMatch(html, /Chưa có connector nào|chưa có lịch/);
-  assert.doesNotMatch(html, /chuẩn MCP|đọc và ghi|giai đoạn sau/);
+  assert.match(html, /data-host="connector-mcp"/);
+  // The old cards are gone: no counts-only MCP card, no "not yet" hooks/plugin rows.
+  for (const gone of ["MCP server</h2>", "server · ", "Hooks", "chưa có cơ chế cài plugin", "<h2>Model</h2>", "common.env"]) assert.ok(!html.includes(gone), gone);
   // Every button is a real action: only links into the two Settings sections.
   const actions = [...html.matchAll(/data-action="([^"]+)"(?: data-section="([^"]+)")?/g)].map(([, action, section]) => `${action}:${section}`);
   assert.deepEqual(actions, ["open-settings:model", "open-settings:server"]);
   assert.doesNotMatch(html, /stack-switch|disabled/);
-});
-
-test("the Kết nối panel shows MCP counts only when the registry runs (roadmap 1.5)", async () => {
-  bodies = { "/status": { mcp: { enabled: true, chat: false, reason: "not_wired", servers: 2, tools: 5 } } };
-  const root = new FakeEl("section");
-  await renderPanel("connectors", root);
-  stopPanels();
-  assert.match(root.innerHTML, /2 server · 5 tool/);
-  assert.match(root.innerHTML, /dịch vụ đang chạy · chat chưa được nối tới/);
-  // Boundary: a /status without an mcp entry is unknown, not "off for a reason".
-  bodies = { "/status": {} };
-  const bare = new FakeEl("section");
-  await renderPanel("connectors", bare);
-  stopPanels();
-  assert.match(bare.innerHTML, /máy chủ không báo trạng thái/);
-  assert.doesNotMatch(bare.innerHTML, / server · /);
 });
 
 test("a refused untrusted web.fetch step reads as Vietnamese, not its code (sweep 28)", () => {

@@ -8147,3 +8147,19 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - `ui/chat.js`: các bước (tool, `code.run` kèm chương trình và kết quả) nằm trong một `<details class="agent-process">`, mặc định đóng. Dòng tóm tắt nêu bước đang chạy, hoặc "Đã làm N bước · chạy code K lần · M bước lỗi". Lựa chọn mở/đóng tay được giữ qua các lần vẽ lại. Thẻ cần chủ dự án duyệt (ghi nhớ, Google) vẫn nằm ngoài khung, luôn hiện.
 - `agent.js`: thêm `stepsSummaryView`. `app.css`: kiểu cho khung.
 - Test: `tests/test_aevra_agent_steps_collapsed.mjs` mới (3 test). Toàn bộ `tests/test_aevra_*.mjs`: 581 passed, 0 failed. `test_aevra_branding.py` và `test_product_harness.py`: 106 passed, 1 skipped. Đã xem trên trình duyệt bằng một trang demo tạm (đã xóa).
+
+## 2026-12-17 — Web UI: bỏ tab Phê duyệt và Tệp và RAG, làm lại tab Kết nối (nhánh `feat/web-connections-panel`)
+
+- Chủ dự án yêu cầu bỏ hai tab Phê duyệt và Tệp và RAG, và làm lại tab Kết nối để thấy được các MCP server.
+- Phê duyệt: trên stack live, panel này gần như luôn trống. Các hành động thật được duyệt ngay trong chat: memory có thẻ riêng, Google có thẻ connector_action. `ApprovalStore` chỉ có bản ghi từ `PlanManager.request_approval`, mà PlanManager live không có write_tools, và từ route patch/checks của apps/api (không chạy). Đã bỏ panel, các action và mục sidebar. `#/panel/approvals` giờ về trang chủ.
+- Tệp và RAG: đã bỏ panel và mục trong menu +. Review đối kháng chỉ ra rằng sau khi gửi tin, chip mất, và tệp chưa index không còn chỗ nào bấm Index (auto-index đang tắt trên live). Đã thêm badge trạng thái và nút Index cho từng tệp ở trang dự án. Khi gán tệp vào dự án, Aevra tự bắt đầu index nếu tệp chưa có index.
+- Kết nối: mỗi nguồn là một hàng mở được.
+  - Google (Connector): trạng thái, phạm vi Drive/Docs/Sheets/Slides/Gmail/Calendar và số công cụ.
+  - Từng MCP server (Kho mã git, Thư mục trên máy): "MCP · chỉ đọc", phạm vi thư mục (rút gọn về `~`), từ khóa kích hoạt và danh sách công cụ kèm hiệu lực.
+  - Route mới `GET /mcp/servers` trả dữ liệu từ `ConfiguredMcpRegistry.describe()` và chỉ cho owner của registry xem. Principal khác nhận `other_owner`, người chưa đăng nhập nhận 401, lỗi describe trả `describe_failed`. UI hiển thị riêng từng lý do thay vì "chưa cấu hình".
+- Kiểm:
+  - Node: 633/633 pass (`node --test tests/test_*.mjs`).
+  - `tests/test_mcp_runtime.py` + `tests/test_product_harness.py`: 157 passed, 1 skipped.
+  - Full suite Python trên worktree (py3.12): 19911 passed, 410 skipped, 1 xfailed, 13 failed trước khi sửa. 1 test chuỗi đã sửa. 12 test `test_browser_runtime` hỏng do quyền tệp 664 trong worktree, sau `chmod 644` thì 15/15 pass.
+  - Preview trình duyệt (stack giả trên 7095): sidebar còn Context, Memory, Skills, Runs / Jobs, Kết nối. Kết nối hiện Google và hai MCP server. Trang dự án hiện "Chưa index" kèm nút Index cho tệp vừa gán.
+- Triển khai: phần tĩnh có hiệu lực sau khi checkout live pull và tải lại trang. Route `/mcp/servers` cần khởi động lại app (cần chủ dự án đồng ý).

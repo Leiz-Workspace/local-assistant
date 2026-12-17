@@ -65,7 +65,7 @@ export const PANEL_ERRORS = Object.freeze({
   approval_not_found: "Không còn yêu cầu phê duyệt này (đã hết hạn hoặc đã bị xoá).",
   approval_decision_invalid: "Quyết định phê duyệt không hợp lệ.",
   approval_unavailable: "Máy chủ chưa bật luồng phê duyệt.",
-  approval_capacity: "Đang có quá nhiều yêu cầu phê duyệt chờ; hãy quyết định bớt rồi thử lại.",
+  approval_capacity: "Đang có quá nhiều yêu cầu phê duyệt chờ; hãy chờ vài phút cho các yêu cầu cũ hết hạn rồi thử lại.",
   approval_scope_invalid: "Phạm vi của yêu cầu phê duyệt không hợp lệ.",
   approval_artifact_invalid: "Nội dung cần duyệt trống hoặc không đọc được.",
   approval_workspace_not_found: "Không tìm thấy workspace của yêu cầu phê duyệt.",
