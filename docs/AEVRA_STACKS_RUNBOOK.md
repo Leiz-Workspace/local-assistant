@@ -192,6 +192,9 @@ The unit state is what `systemctl --user is-active` reports (`active`, `activati
 | `stack_uid_root` | the guard runs as root, or `AEVRA_UID`/`AEVRA_GID` is 0 | run as the owner and set the owner's uid and gid (section 2) |
 | `stack_lock_busy` | another `aevra-stack up`/`down` is running | wait |
 | `runtime_dir_missing` | no absolute `XDG_RUNTIME_DIR` for the lock | run from a login session |
+| `measurement_lock_held stack=… owner=… purpose=… pid=… until=… overdue=…` | `up`, `down` or `switch` while a live benchmark run holds a measurement lock (section 8.1) | wait for the run, or ask the session named in `owner`; only the owner may pass `--override-measurement-lock` |
+| `measurement_lock_foreign stack=… owner=… pid=…` | the lock was taken in another pid namespace (a runner under `bwrap --unshare-pid` or in a container), or the guard itself runs in one; its pid cannot be checked (section 8.1) | ask the session named in `owner`; once sure no runner is alive, remove the file |
+| `measurement_lock_invalid stack=…` | a `measurement.lock` that cannot be read as a lock (section 8.1) | check no runner is alive, then remove the file |
 | `voice_manifest_failed reason=voice_*` | the writer refused (drifted artifact or source, protected or shared output directory) | fix the cause, or start with `--no-voice` |
 | `context_size_invalid` | `CONTEXT_SIZE` in `apps/api/runtime/presets.py` is not a plain integer literal assigned once, or is not a key of `CONTEXT_LADDER` | restore the file from git (section 15) |
 | `agent_loop_flag_invalid key=ASSISTANT_AGENT_LOOP` | `ASSISTANT_AGENT_LOOP` in `common.env` is not `off`, `propose` or `auto` (for example `0`, `1`, empty or with a trailing comment); the app would stop at start. Also checked again right before the app starts | write `off`, `propose` or `auto` alone on the line, or remove it (section 2.1) |
@@ -313,6 +316,37 @@ Chat history is per stack. A conversation from the other profile returns 409 `pr
 
 Stopping a stack that is not running is a no-op. If `systemctl --user` cannot answer, `down` still stops llama and exits 4 with `aevra_stack_app_unit_unknown`.
 
+### 8.1 Measurement lock (ADR-222 section 8.8)
+
+On 2026-12-17 the pre-registered file-code r1 run lost its last 17 cases because another session ran `aevra-stack down core` in the middle of it. A live benchmark run now holds a per-stack lock file, and the guard refuses to change any stack while it is held.
+
+- File: `<AEVRA_STATE_DIR>/<stack dir>/measurement.lock` (for example `~/.local/state/aevra-stacks/aevra-core-stack/measurement.lock`), mode 0600, one JSON object: `owner` (short label: session or runner name), `purpose` (free text, up to 160 characters), `pid`, `pid_ns` (the runner's pid namespace, `pid:[inode]` from `/proc/self/ns/pid`), `pid_start` (the process start time from `/proc`, so a reused pid is not taken for the runner), `started_at`, `expected_end` (ISO-8601 UTC), `stack` and a random `token`.
+- `up`, `down` and `switch` of **either** stack check both lock files under the guard's flock, before any host command. Both stacks share the GPU and the container names, so changing either disturbs a measurement. This covers every path that ends in the guard: `aevra stack switch|stop`, `aevra-shell switch`, and the web/desktop profile panel through `aevra-switch.service`. The guard has no `restart`; a restart is a `down` plus an `up`, and both refuse. `status`, `preflight` and `config` change nothing and ignore the lock.
+- Live lock (the pid runs and is still the same process): exit 3, nothing changed, and one line names the holder and the end time:
+  `aevra_stack_refused command=down code=measurement_lock_held overdue=0 owner="bench-r2" pid=12345 purpose="ADR-222 §8 r2" stack=aevra-core-stack started_at="…" until="2026-12-18T02:00:00+00:00"`.
+  `overdue=1` means `expected_end` has passed while the runner still lives; it still refuses. Ask the session named in `owner` before doing anything.
+- Stale lock (the pid is gone or now belongs to another process): logged as `aevra_stack_measurement_lock_stale … effect=ignored` and the command goes on. The guard never deletes the file; the next runner that takes the lock removes it.
+- Foreign lock (`pid_ns` differs from the guard's own pid namespace, or the guard cannot read its own, for example under `bwrap --unshare-pid`): a pid only names a process inside one namespace, so the guard cannot tell whether the runner lives. It refuses with `measurement_lock_foreign` (same holder labels, exit 3) and never calls such a lock stale, even after the runner died; remove the file by hand once you are sure.
+- Invalid lock (not a small regular JSON object of yours with a pid between 1 and 4194304 and a `pid_ns` label, or a symlink): `measurement_lock_invalid stack=…`, exit 3. Nobody can tell whether a measurement still runs, so check `ps` and remove the file by hand once you are sure.
+- `--override-measurement-lock` (on `up`, `down`, `switch` only) is **for the owner only**: it goes on despite a live, foreign or invalid lock, logs `aevra_stack_measurement_lock_overridden command=… code=… owner=… pid=…` and leaves the file in place. The measurement is then broken; record that in its ADR. Agents and other sessions never pass this flag.
+
+Runners take the lock with `benchmarks/measurement_lock.py`:
+
+```python
+from benchmarks.measurement_lock import MeasurementLock, MeasurementLockRefused, probe_app, probe_core
+
+with MeasurementLock("core", owner="file-code-r2", purpose="ADR-222 §8 r2", expected_seconds=3 * 3600) as lock:
+    for case in cases:
+        health = probe_core().as_record()  # GET 127.0.0.1:8080/health, about 1 ms
+        ...                                # run the case; store health next to its result
+        if not lock.held():                # the owner overrode or removed the lock
+            ...
+```
+
+- `MeasurementLock` holds the guard's flock (`$XDG_RUNTIME_DIR/aevra-stack.lock`) while it checks the old lock and creates the new one with `O_EXCL`, so a guard command either finishes before the lock exists or sees it. It refuses (`MeasurementLockRefused`, finite `code`) with `measurement_lock_held` (holder labels in `details`), `measurement_lock_foreign` (a lock from another pid namespace; it is never removed as stale), `measurement_lock_invalid`, `pid_namespace_unknown` (the runner's own `/proc` is not its own, so the guard could not check its pid), `stack_operation_in_progress` (an `up`/`down`/`switch` is running), `runtime_dir_missing`, `state_root_unknown` (no `AEVRA_STATE_DIR` in stack.env and none passed), `stack_state_missing`/`stack_state_permissions`, or an argument code (`owner_invalid`, `purpose_invalid`, `expected_seconds_invalid` above 7 days, `stack_unknown`). A stale lock is removed and logged as `measurement_lock_stale_removed`.
+- Leaving the `with` block, also on an exception or Ctrl-C, removes the file only if it still carries this runner's token. A SIGKILL leaves a stale lock, which the guard ignores.
+- `probe_core()` and `probe_app()` (`127.0.0.1:7090/healthz`) never raise for network errors; they return `ok`, `status`, `reason` (`ok`, `http_<status>`, `connection_refused`, `timeout`, `unreachable`), `latency_ms` and `checked_at`, and accept loopback `http` URLs only. llama answers 503 while it loads the model.
+
 ## 9. Logs and troubleshooting
 
 **App logs** go to the user journal:
@@ -402,12 +436,13 @@ All guard lines start with `aevra_stack_`:
 - `gpu_attribution_unavailable target=… effect=gpu_checked_after_downs` (a warning from a `switch` whose GPU use could not be attributed to Aevra before the downs)
 - `restore_refused stack=… code=…` and `restore_failed stack=… code=…` (the restore of the previous stack after a failed switch)
 - `app_unit_unknown`
+- `measurement_lock_stale command=… stack=… owner=… pid=… effect=ignored` and `measurement_lock_overridden command=… code=…` (warnings, section 8.1)
 - `down … voice=…`
 - `switch from=<stack|none> to=<stack> state=done|already_active|failed code=… restored=yes|no|n/a` (`code` is the first refusal or failure code, or `interrupted`; `restored=n/a` when nothing of the previous stack was stopped or the stack that ran before was the target itself; `restored=no` when the previous stack was stopped and not started again: a down failed, the restore failed, or the switch was interrupted after the downs began)
 - `status … app_unit=…:<state> app_port=7090` (`containers=unknown` without docker)
 - `host active=… native_core=… port_8080=… port_7090=… gpu_free_mib=… mem_available_mib=…` (plus `docker=unavailable` without docker)
 
-They carry codes, counts, ports, unit names, key names and voice-root names only. They never contain values, paths from `common.env` or log text.
+They carry codes, counts, ports, unit names, key names and voice-root names only, plus the `owner`, `purpose` and time labels a runner wrote into a measurement lock (quoted, control characters replaced). They never contain values, paths from `common.env` or log text.
 
 ## 14. Not yet measured (S8)
 
