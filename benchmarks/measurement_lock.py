@@ -31,6 +31,9 @@ STACK_DIRS = {"core": "aevra-core-stack", "unrestricted": "aevra-unrestricted-st
 LOCK_NAME = "measurement.lock"
 STACK_FLOCK_NAME = "aevra-stack.lock"
 MAX_LOCK_BYTES = 4096
+# Must equal scripts/aevra_stack.py PID_MAX_LIMIT and PID_NS_PATTERN; a test pins them together.
+PID_MAX_LIMIT = 4194304
+PID_NS_PATTERN = re.compile(r"pid:\[[0-9]{1,20}\]")
 MAX_EXPECTED_SECONDS = 7 * 24 * 3600
 OWNER_PATTERN = re.compile(r"[A-Za-z0-9._:@+-]{1,64}")
 MAX_PURPOSE_CHARS = 160
@@ -64,9 +67,24 @@ def proc_start_ticks(pid):
         return None
 
 
+def pid_namespace():
+    """Return this process's pid namespace label ("pid:[inode]"), or None when it cannot be trusted.
+
+    None also when /proc is not this process's own (``/proc/self`` names another pid), because the
+    pid and start time written into a lock would then name another process.
+    """
+    try:
+        if os.readlink("/proc/self") != str(os.getpid()):
+            return None
+        label = os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+    return label if PID_NS_PATTERN.fullmatch(label) else None
+
+
 def pid_alive(pid, start=None):
     """Report whether pid runs and, when start is known, is the same process that took the lock."""
-    if type(pid) is not int or pid <= 0:
+    if type(pid) is not int or not 0 < pid <= PID_MAX_LIMIT:
         return False
     try:
         os.kill(pid, 0)
@@ -74,7 +92,7 @@ def pid_alive(pid, start=None):
         return False
     except PermissionError:
         pass
-    except OSError:
+    except (OSError, OverflowError):
         return False
     if type(start) is int:
         current = proc_start_ticks(pid)
@@ -84,10 +102,12 @@ def pid_alive(pid, start=None):
 
 
 def read_lock(path):
-    """Classify a lock file as ("absent"|"live"|"stale"|"invalid", record or None).
+    """Classify a lock file as ("absent"|"live"|"stale"|"foreign"|"invalid", record or None).
 
-    Same rules as the guard: anything but a small regular JSON object owned by this uid with an
-    integer pid is invalid and blocks, because nobody can tell whether its measurement still runs.
+    Same rules as the guard: anything but a small regular JSON object owned by this uid with a pid
+    in range and a pid namespace label is invalid and blocks, because nobody can tell whether its
+    measurement still runs. A lock from another pid namespace, or read where this process's own
+    namespace is unknown, is "foreign" and blocks too: its pid cannot be checked from here.
     """
     try:
         descriptor = os.open(
@@ -120,11 +140,19 @@ def read_lock(path):
         record = json.loads(data, object_pairs_hook=unique)
     except (ValueError, RecursionError):
         return "invalid", None
-    if not isinstance(record, dict) or type(record.get("pid")) is not int:
+    if not isinstance(record, dict):
         return "invalid", None
-    return (
-        "live" if pid_alive(record["pid"], record.get("pid_start")) else "stale"
-    ), record
+    pid, namespace = record.get("pid"), record.get("pid_ns")
+    if (
+        type(pid) is not int
+        or not 0 < pid <= PID_MAX_LIMIT
+        or not isinstance(namespace, str)
+        or not PID_NS_PATTERN.fullmatch(namespace)
+    ):
+        return "invalid", None
+    if namespace != pid_namespace():
+        return "foreign", record
+    return ("live" if pid_alive(pid, record.get("pid_start")) else "stale"), record
 
 
 def read_state_root(environ=None):
@@ -277,12 +305,17 @@ class MeasurementLock:
         if self.record is not None:
             raise MeasurementLockRefused("already_held")
         self.check_directory()
+        namespace = pid_namespace()
+        if namespace is None:
+            # The guard could not check this pid; a lock it cannot check is no lock.
+            raise MeasurementLockRefused("pid_namespace_unknown")
         now = self.clock()
         pid = os.getpid()
         record = dict(
             owner=self.owner,
             purpose=self.purpose,
             pid=pid,
+            pid_ns=namespace,
             pid_start=proc_start_ticks(pid),
             started_at=iso_utc(now),
             expected_end=iso_utc(now + self.expected_seconds),
@@ -292,9 +325,12 @@ class MeasurementLock:
         data = json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8")
         with stack_flock(self.runtime_dir):
             state, existing = read_lock(self.path)
-            if state == "live":
+            if state in ("live", "foreign"):
                 raise MeasurementLockRefused(
-                    "measurement_lock_held", **holder_details(existing, self.stack)
+                    "measurement_lock_held"
+                    if state == "live"
+                    else "measurement_lock_foreign",
+                    **holder_details(existing, self.stack),
                 )
             if state == "invalid":
                 raise MeasurementLockRefused(
@@ -336,7 +372,7 @@ class MeasurementLock:
             return False
         token, self.record = self.record["token"], None
         state, existing = read_lock(self.path)
-        if state in ("live", "stale") and existing.get("token") == token:
+        if state in ("live", "stale", "foreign") and existing.get("token") == token:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(self.path)
             LOGGER.info("measurement_lock_released stack=%s", STACK_DIRS[self.stack])

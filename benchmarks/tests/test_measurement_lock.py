@@ -9,6 +9,7 @@ import http.server
 import json
 import multiprocessing
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -58,13 +59,186 @@ def dead_pid():
 
 
 def write_lock(path, **record):
+    record.setdefault("pid_ns", ml.pid_namespace())
     path.write_text(json.dumps(record))
     path.chmod(0o600)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BWRAP_PID = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid"]
+
+
+def bwrap_pid_namespace_available():
+    """Report whether bwrap can start a process in a new pid namespace on this host."""
+    if shutil.which("bwrap") is None:
+        return False
+    try:
+        result = subprocess.run(
+            ["bwrap", *BWRAP_PID, "true"], capture_output=True, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+needs_bwrap = pytest.mark.skipif(
+    not bwrap_pid_namespace_available(),
+    reason="bwrap cannot create a pid namespace here",
+)
+
+
+def in_pid_namespace(tmp_path, script, *args, **kwargs):
+    """Start ``python -c script`` in a new pid namespace with tmp_path writable."""
+    return subprocess.Popen(
+        [
+            "bwrap",
+            *BWRAP_PID,
+            "--bind",
+            str(tmp_path),
+            str(tmp_path),
+            "--chdir",
+            str(ROOT),
+            sys.executable,
+            "-c",
+            script,
+            *args,
+        ],
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        text=True,
+        **kwargs,
+    )
+
+
+SANDBOXED_RUNNER = (
+    "import json, sys\n"
+    "from benchmarks import measurement_lock as ml\n"
+    "lock = ml.MeasurementLock('core', owner='sandboxed', purpose='p', expected_seconds=600,"
+    " state_root=sys.argv[1], runtime_dir=sys.argv[2], environ={})\n"
+    "with lock:\n"
+    "    print(json.dumps(dict(lock.record, held=lock.held())), flush=True)\n"
+    "    sys.stdin.readline()\n"
+)
 
 
 def test_stack_dirs_match_the_guard():
     assert ml.STACK_DIRS == aevra_stack.STACKS
     assert ml.LOCK_NAME == aevra_stack.MEASUREMENT_LOCK
+    assert ml.PID_MAX_LIMIT == aevra_stack.PID_MAX_LIMIT
+    assert ml.PID_NS_PATTERN.pattern == aevra_stack.PID_NS_PATTERN.pattern
+    assert ml.pid_namespace() == aevra_stack.pid_namespace()
+    assert ml.PID_NS_PATTERN.fullmatch(ml.pid_namespace())
+
+
+@needs_bwrap
+def test_a_runner_in_another_pid_namespace_is_foreign_never_stale(dirs, tmp_path):
+    """Review finding: a namespaced pid must not read as a dead host pid and let CORE stop."""
+    runner = in_pid_namespace(
+        tmp_path,
+        SANDBOXED_RUNNER,
+        str(dirs["state"]),
+        str(dirs["runtime"]),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        record = json.loads(runner.stdout.readline())
+        assert record["held"] is True
+        assert record["pid_ns"] != ml.pid_namespace()
+        assert ml.read_lock(lock_path(dirs))[0] == "foreign"
+        assert aevra_stack.read_measurement_lock(lock_path(dirs))[0] == "foreign"
+        with pytest.raises(ml.MeasurementLockRefused) as error:
+            make(dirs).acquire()
+        assert error.value.code == "measurement_lock_foreign"
+        assert error.value.details["owner"] == "sandboxed"
+        assert lock_path(dirs).exists()
+    finally:
+        runner.communicate("\n", timeout=30)
+    assert runner.returncode == 0
+    # The runner removed its own lock: the token matched inside its namespace.
+    assert not lock_path(dirs).exists()
+
+
+@needs_bwrap
+def test_a_dead_runner_from_another_pid_namespace_still_blocks(dirs, tmp_path):
+    script = (
+        "import os, sys\n"
+        "from benchmarks import measurement_lock as ml\n"
+        "ml.MeasurementLock('core', owner='gone', purpose='p', expected_seconds=5,"
+        " state_root=sys.argv[1], runtime_dir=sys.argv[2], environ={}).acquire()\n"
+        "os._exit(9)\n"
+    )
+    runner = in_pid_namespace(
+        tmp_path, script, str(dirs["state"]), str(dirs["runtime"])
+    )
+    assert runner.wait(30) == 9
+    # Its pid cannot be checked from here, so it is never called stale or removed.
+    assert ml.read_lock(lock_path(dirs))[0] == "foreign"
+    with pytest.raises(ml.MeasurementLockRefused) as error:
+        make(dirs).acquire()
+    assert error.value.code == "measurement_lock_foreign"
+    assert lock_path(dirs).exists()
+
+
+@needs_bwrap
+def test_a_reader_in_another_pid_namespace_sees_a_host_lock_as_foreign(dirs, tmp_path):
+    script = (
+        "import sys\n"
+        "from benchmarks import measurement_lock as ml\n"
+        "from scripts import aevra_stack\n"
+        "print(ml.read_lock(sys.argv[1])[0], aevra_stack.read_measurement_lock(sys.argv[1])[0])\n"
+    )
+    with make(dirs):
+        reader = in_pid_namespace(
+            tmp_path, script, str(lock_path(dirs)), stdout=subprocess.PIPE
+        )
+        output, _ = reader.communicate(timeout=30)
+    assert reader.returncode == 0
+    assert output.split() == ["foreign", "foreign"]
+
+
+def test_a_lock_naming_another_pid_namespace_is_foreign(dirs):
+    write_lock(lock_path(dirs), owner="elsewhere", pid=dead_pid(), pid_ns="pid:[1]")
+    assert ml.read_lock(lock_path(dirs))[0] == "foreign"
+    with pytest.raises(ml.MeasurementLockRefused) as error:
+        make(dirs).acquire()
+    assert error.value.code == "measurement_lock_foreign"
+    assert error.value.details["owner"] == "elsewhere"
+
+
+def test_an_unknown_own_namespace_makes_every_lock_foreign(dirs, monkeypatch):
+    write_lock(lock_path(dirs), pid=dead_pid())
+    assert ml.read_lock(lock_path(dirs))[0] == "stale"
+    monkeypatch.setattr(ml, "pid_namespace", lambda: None)
+    assert ml.read_lock(lock_path(dirs))[0] == "foreign"
+
+
+def test_a_runner_whose_namespace_is_unknown_refuses_to_take_the_lock(
+    dirs, monkeypatch
+):
+    monkeypatch.setattr(ml, "pid_namespace", lambda: None)
+    with pytest.raises(ml.MeasurementLockRefused) as error:
+        make(dirs).acquire()
+    assert error.value.code == "pid_namespace_unknown"
+    assert not lock_path(dirs).exists()
+
+
+@pytest.mark.parametrize("module", [ml, aevra_stack])
+def test_pid_namespace_is_unknown_when_proc_is_not_our_own(module, monkeypatch):
+    real = os.readlink
+
+    def foreign_proc(path, *args, **kwargs):
+        if str(path) == "/proc/self":
+            return "1" if os.getpid() != 1 else "2"
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(module.os, "readlink", foreign_proc)
+    assert module.pid_namespace() is None
+
+
+@pytest.mark.parametrize("module", [ml, aevra_stack])
+@pytest.mark.parametrize("pid", [0, -1, 2**22 + 1, 2**31, 2**63, 10**30, "1", True])
+def test_pid_alive_rejects_pids_out_of_range_without_raising(module, pid):
+    assert module.pid_alive(pid) is False
 
 
 def test_acquire_writes_the_record_and_release_removes_it(dirs):
@@ -76,6 +250,7 @@ def test_acquire_writes_the_record_and_release_removes_it(dirs):
         assert record["purpose"] == "ADR-222 §8 r2 đo file-code"
         assert record["pid"] == os.getpid()
         assert record["pid_start"] == ml.proc_start_ticks(os.getpid())
+        assert record["pid_ns"] == ml.pid_namespace()
         assert record["started_at"] == "2027-01-15T08:00:00+00:00"
         assert record["expected_end"] == "2027-01-15T09:00:00+00:00"
         assert oct(path.stat().st_mode & 0o777) == "0o600"
@@ -136,6 +311,18 @@ def test_a_reused_pid_with_another_start_time_is_stale(dirs):
         b'{"pid": "1"}',
         b'{"pid": 1, "pid": 2}',
         b'{"pid": 1}' + b" " * ml.MAX_LOCK_BYTES,
+        # A pid but no namespace label: nobody can tell where that pid lives.
+        b'{"pid": 1}',
+        b'{"pid": 1, "pid_ns": null}',
+        b'{"pid": 1, "pid_ns": 4026531836}',
+        b'{"pid": 1, "pid_ns": "net:[4026531840]"}',
+        b'{"pid": 1, "pid_ns": "pid:[]"}',
+        # Pids no kernel hands out; os.kill would raise OverflowError on the larger ones.
+        *(
+            json.dumps({"pid": pid, "pid_ns": "pid:[4026531836]"}).encode()
+            for pid in (0, -1, 2**22 + 1, 2**31, 2**63, 10**30)
+        ),
+        b'{"pid": true, "pid_ns": "pid:[4026531836]"}',
     ],
 )
 def test_an_invalid_lock_refuses_and_is_kept(dirs, content):

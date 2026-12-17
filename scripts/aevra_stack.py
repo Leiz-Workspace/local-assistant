@@ -123,6 +123,9 @@ VOICE_OFF_REASONS = ("vram_low", "operator_disabled", "gpu_unknown")
 # up, down and switch refuse while any stack's lock names a live process.
 MEASUREMENT_LOCK = "measurement.lock"
 MEASUREMENT_LOCK_MAX_BYTES = 4096
+# Linux PID_MAX_LIMIT (64-bit); a larger pid in a lock is not a pid of any process.
+PID_MAX_LIMIT = 4194304
+PID_NS_PATTERN = re.compile(r"pid:\[[0-9]{1,20}\]")
 
 
 @dataclass(frozen=True)
@@ -1379,9 +1382,25 @@ def proc_start_ticks(pid):
         return None
 
 
+def pid_namespace():
+    """Return this process's pid namespace label ("pid:[inode]"), or None when it cannot be trusted.
+
+    A pid only names a process inside one pid namespace. The label is None when /proc is not this
+    process's own (``/proc/self`` names another pid), because start times read there would be of
+    another process.
+    """
+    try:
+        if os.readlink("/proc/self") != str(os.getpid()):
+            return None
+        label = os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+    return label if PID_NS_PATTERN.fullmatch(label) else None
+
+
 def pid_alive(pid, start=None):
     """Report whether pid runs and, when start is known, is still the process that took the lock."""
-    if type(pid) is not int or pid <= 0:
+    if type(pid) is not int or not 0 < pid <= PID_MAX_LIMIT:
         return False
     try:
         os.kill(pid, 0)
@@ -1389,7 +1408,7 @@ def pid_alive(pid, start=None):
         return False
     except PermissionError:
         pass
-    except OSError:
+    except (OSError, OverflowError):
         return False
     if type(start) is int:
         current = proc_start_ticks(pid)
@@ -1399,10 +1418,13 @@ def pid_alive(pid, start=None):
 
 
 def read_measurement_lock(path):
-    """Classify one measurement lock as ("absent"|"live"|"stale"|"invalid", record or None).
+    """Classify one measurement lock as ("absent"|"live"|"stale"|"foreign"|"invalid", record).
 
-    A lock that is not a small regular JSON object of ours is invalid, never ignored: the guard
-    cannot tell whether a measurement still runs, so it refuses until the owner removes the file.
+    A lock that is not a small regular JSON object of ours with a pid in range and a pid namespace
+    label is invalid, never ignored: the guard cannot tell whether a measurement still runs, so it
+    refuses until the owner removes the file. A lock taken in another pid namespace (bwrap
+    --unshare-pid, a container), or read where this process's own namespace is unknown, is
+    "foreign": its pid cannot be checked here, so it refuses too and is never called stale.
     """
     try:
         descriptor = os.open(
@@ -1426,11 +1448,19 @@ def read_measurement_lock(path):
     finally:
         os.close(descriptor)
     record = json_object(data)
-    if record is None or type(record.get("pid")) is not int:
+    if record is None:
         return "invalid", None
-    return (
-        "live" if pid_alive(record["pid"], record.get("pid_start")) else "stale"
-    ), record
+    pid, namespace = record.get("pid"), record.get("pid_ns")
+    if (
+        type(pid) is not int
+        or not 0 < pid <= PID_MAX_LIMIT
+        or not isinstance(namespace, str)
+        or not PID_NS_PATTERN.fullmatch(namespace)
+    ):
+        return "invalid", None
+    if namespace != pid_namespace():
+        return "foreign", record
+    return ("live" if pid_alive(pid, record.get("pid_start")) else "stale"), record
 
 
 def lock_text(value, limit):
@@ -1490,8 +1520,9 @@ class Guard:
 
         Every stack is checked: both share the GPU and the container names, so changing either
         disturbs a running measurement. A stale lock (its process is gone) is reported and ignored,
-        never removed: the runner that takes the next lock cleans it up. ``override`` (owner only)
-        logs each live or invalid lock and goes on.
+        never removed: the runner that takes the next lock cleans it up. A lock from another pid
+        namespace refuses like a live one. ``override`` (owner only) logs each live, foreign or
+        invalid lock and goes on.
         """
         now = time.time() if now is None else now
         refusals = []
@@ -1510,10 +1541,13 @@ class Guard:
                     details["pid"],
                 )
                 continue
-            if state == "live":
-                refusal = Refusal(
-                    "measurement_lock_held", lock_details(stack, record, now)
+            if state in ("live", "foreign"):
+                code = (
+                    "measurement_lock_held"
+                    if state == "live"
+                    else "measurement_lock_foreign"
                 )
+                refusal = Refusal(code, lock_details(stack, record, now))
             else:
                 refusal = Refusal("measurement_lock_invalid", {"stack": STACKS[stack]})
             if override:

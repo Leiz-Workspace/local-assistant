@@ -4888,6 +4888,7 @@ def measurement_lock(layout, stack="core", **record):
         owner="bench-r2",
         purpose="ADR-222 §8 r2",
         pid=os.getpid(),
+        pid_ns=guard.pid_namespace(),
         started_at="2026-12-17T10:00:00+00:00",
         expected_end="2999-01-01T00:00:00+00:00",
     )
@@ -4969,9 +4970,23 @@ def test_a_lock_of_a_reused_pid_is_stale(layout, caplog):
     assert "measurement_lock_stale" in caplog.text
 
 
-@pytest.mark.parametrize(
-    "content", ["", "{", "[]", '{"pid": "1"}', '{"pid": 1, "pid": 1}', "x" * 5000]
-)
+INVALID_LOCKS = [
+    "",
+    "{",
+    "[]",
+    '{"pid": "1"}',
+    '{"pid": 1, "pid": 1}',
+    "x" * 5000,
+    '{"pid": 1}',
+    '{"pid": 1, "pid_ns": "pid:[x]"}',
+    *(
+        json.dumps({"pid": pid, "pid_ns": "pid:[4026531836]"})
+        for pid in (0, -5, 2**22 + 1, 2**31, 2**63, 10**30)
+    ),
+]
+
+
+@pytest.mark.parametrize("content", INVALID_LOCKS)
 def test_an_invalid_measurement_lock_refuses(layout, caplog, content):
     path = measurement_lock(layout)
     path.write_text(content)
@@ -4990,10 +5005,99 @@ def test_a_symlinked_measurement_lock_is_invalid(layout, caplog, tmp_path):
     assert "code=measurement_lock_invalid" in caplog.text
 
 
-@pytest.mark.parametrize("content", [None, "{"])
+def test_a_lock_from_another_pid_namespace_refuses_and_is_never_stale(layout, caplog):
+    """Review finding: a runner in bwrap --unshare-pid writes a pid the host cannot check."""
+    path = measurement_lock(layout, pid=exited_pid(), pid_ns="pid:[1]")
+    code, host = run(layout, "down", "core", host=running(FakeHost()))
+    assert code == guard.EXIT_REFUSED
+    assert host.calls == []
+    assert "code=measurement_lock_foreign" in caplog.text
+    assert 'owner="bench-r2"' in caplog.text
+    assert "measurement_lock_stale" not in caplog.text
+    assert path.exists()
+
+
+def test_a_guard_that_cannot_name_its_own_pid_namespace_refuses(
+    layout, caplog, monkeypatch
+):
+    measurement_lock(layout, pid=exited_pid())
+    monkeypatch.setattr(guard, "pid_namespace", lambda: None)
+    assert run(layout, "down", "core")[0] == guard.EXIT_REFUSED
+    assert "code=measurement_lock_foreign" in caplog.text
+
+
+def bwrap_pid_namespace_available():
+    if shutil.which("bwrap") is None:
+        return False
+    try:
+        probe = subprocess.run(
+            ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+            + ["--unshare-pid", "true"],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
+@pytest.mark.skipif(
+    not bwrap_pid_namespace_available(),
+    reason="bwrap cannot create a pid namespace here",
+)
+def test_down_refuses_while_a_runner_in_a_pid_namespace_holds_the_lock(
+    layout, caplog, tmp_path
+):
+    """End to end: the helper under bwrap --unshare-pid, the guard on the host."""
+    state_dir(layout, "core")
+    script = (
+        "import sys\n"
+        "from benchmarks.measurement_lock import MeasurementLock\n"
+        "with MeasurementLock('core', owner='sandboxed', purpose='r2', expected_seconds=600,"
+        " state_root=sys.argv[1], runtime_dir=sys.argv[2], environ={}):\n"
+        "    print('held', flush=True)\n"
+        "    sys.stdin.readline()\n"
+    )
+    runner = subprocess.Popen(
+        ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+        + ["--unshare-pid", "--bind", str(tmp_path), str(tmp_path)]
+        + ["--chdir", str(ROOT), sys.executable, "-c", script]
+        + [str(layout["state"]), str(layout["runtime"])],
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert runner.stdout.readline().strip() == "held"
+        code, host = run(layout, "down", "core", host=running(FakeHost()))
+        assert code == guard.EXIT_REFUSED
+        assert host.calls == []
+        assert "code=measurement_lock_foreign" in caplog.text
+        assert 'owner="sandboxed"' in caplog.text
+        assert "measurement_lock_stale" not in caplog.text
+    finally:
+        runner.communicate("\n", timeout=30)
+    assert runner.returncode == 0
+    code, host = run(layout, "down", "core", host=running(FakeHost()))
+    assert code == guard.EXIT_OK
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "{",
+        json.dumps({"pid": 2**31, "pid_ns": "pid:[4026531836]"}),
+        json.dumps({"pid": 10**30, "pid_ns": "pid:[4026531836]"}),
+        "foreign",
+    ],
+)
 def test_the_owner_override_goes_on_and_keeps_the_lock(layout, caplog, content):
     path = measurement_lock(layout)
-    if content is not None:
+    if content == "foreign":
+        measurement_lock(layout, pid=exited_pid(), pid_ns="pid:[1]")
+    elif content is not None:
         path.write_text(content)
     code, host = run(
         layout,
