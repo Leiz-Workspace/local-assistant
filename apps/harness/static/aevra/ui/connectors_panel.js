@@ -1,5 +1,5 @@
 /**
- * The Google card of the Kết nối panel (ADR-213 §16): the host's status, "Kết nối Google" (start a
+ * The Google row of the Kết nối panel (ADR-213 §16): the host's status, "Kết nối Google" (start a
  * login, then open Google's consent page in this tab) and "Ngắt kết nối" after a confirm. Built with
  * h() and textContent only: no server text becomes HTML, and granted scopes show as fixed
  * Vietnamese labels.
@@ -23,6 +23,10 @@ export const SCOPE_LABELS = Object.freeze({
   "https://www.googleapis.com/auth/calendar": "Google Calendar: xem, tạo, sửa và xóa sự kiện",
   "https://mail.google.com/": "Gmail: đọc, soạn, gửi và xóa thư",
 });
+/** The services one Google connection covers, shown on its collapsed row. */
+export const GOOGLE_SCOPE = "Drive, Docs, Sheets, Slides, Gmail, Calendar";
+/** Status dot tone of each card state in the connections list. */
+export const STATE_TONES = Object.freeze({ connected: "on", reauth: "partial", disconnected: "partial", disabled: "off", off: "off", error: "off" });
 export const DESKTOP_CONNECT_TEXT = "Cửa sổ Aevra desktop không mở được trang đăng nhập của Google (Google chặn đăng nhập trong ứng dụng nhúng). Hãy mở Aevra trong trình duyệt, bấm “Kết nối Google” ở đó, rồi bấm “Thử lại” ở đây để cập nhật trạng thái.";
 export const STATE_LABELS = Object.freeze({
   off: "Chưa bật",
@@ -152,17 +156,24 @@ export async function renderGoogleConnector(host, current = () => true, { confir
     button.addEventListener("click", () => again());
     buttons.push(button);
   }
-  host.replaceChildren(h("article", { class: "card connector-google", dataset: { state: view.state } },
-    h("h2", { text: "Google" }),
-    h("p", {}, h("span", { class: "badge", dataset: { state: view.state }, text: view.label })),
-    view.text ? h("p", { class: "muted", text: view.text }) : null,
-    desktopShell ? h("p", { class: "muted", dataset: { google: "desktop" }, text: DESKTOP_CONNECT_TEXT }) : null,
-    view.granted.length ? h("p", { text: "Quyền đã cấp:" }) : null,
-    view.granted.length ? h("ul", { class: "facts" }, view.granted.map((label) => h("li", { text: label }))) : null,
-    view.granted.length && view.missing.length ? h("p", { class: "muted", text: `Google chưa cấp: ${view.missing.join(", ")}.` }) : null,
-    toolList(tools),
-    buttons.length ? h("div", { class: "button-row" }, buttons) : null,
-    result));
+  const count = tools.read.length + tools.create.length + (tools.write || []).length + (tools.destructive || []).length;
+  // One collapsible row of the connections list; it opens by itself when it needs the owner.
+  host.replaceChildren(h("details", { class: "card connection connector-google", dataset: { state: view.state, tone: STATE_TONES[view.state] || "off" }, open: Boolean(view.canConnect || view.retry || desktopShell) },
+    h("summary", { class: "connection-summary" },
+      h("span", { class: "connection-name", text: "Google" }),
+      h("span", { class: "chip connection-kind", text: "Connector" }),
+      h("span", { class: "badge connection-state", dataset: { state: view.state, tone: STATE_TONES[view.state] || "off" }, text: view.label }),
+      h("span", { class: "muted connection-scope", text: GOOGLE_SCOPE }),
+      count ? h("span", { class: "muted connection-count", text: `${count} công cụ` }) : null),
+    h("div", { class: "connection-body" },
+      view.text ? h("p", { class: "muted", text: view.text }) : null,
+      desktopShell ? h("p", { class: "muted", dataset: { google: "desktop" }, text: DESKTOP_CONNECT_TEXT }) : null,
+      view.granted.length ? h("p", { text: "Quyền đã cấp:" }) : null,
+      view.granted.length ? h("ul", { class: "facts" }, view.granted.map((label) => h("li", { text: label }))) : null,
+      view.granted.length && view.missing.length ? h("p", { class: "muted", text: `Google chưa cấp: ${view.missing.join(", ")}.` }) : null,
+      toolList(tools),
+      buttons.length ? h("div", { class: "button-row" }, buttons) : null,
+      result)));
 }
 
 /**
