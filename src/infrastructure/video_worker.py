@@ -53,7 +53,7 @@ def probe(entries, *, frames=False):
     return strict_json(native(command, 256 * 1024), 256 * 1024)
 
 
-def process(targets):
+def process(targets, profile="chat"):
     """Choose first decoded PTS at or after each relative target and emit source-bound metadata-free RGB frame pixels."""
     from PIL import Image
 
@@ -66,7 +66,7 @@ def process(targets):
         schedule,
     )
 
-    schedule(targets)
+    schedule(targets, profile)
     metadata = probe(
         "stream=index,codec_type,codec_name,width,height,time_base,start_pts,sample_rate,channels:stream_disposition=attached_pic:format=duration,format_name"
     )
@@ -212,25 +212,34 @@ def process(targets):
                 png_sha256=hashlib.sha256(png).hexdigest(),
             )
         )
-    resolve_video(result, source_sha.hexdigest(), targets)
+    resolve_video(result, source_sha.hexdigest(), targets, profile)
     return result
 
 
 def main():
     """Set native resource limits before decoder imports and emit only a complete bounded result or finite error."""
+    # The optional second argument names a sampling profile; only "review" changes the limits.
+    profile = sys.argv[2] if len(sys.argv) > 2 else "chat"
+    output_bytes = 16 * 1024**2 if profile == "review" else 8 * 1024**2
     resource.setrlimit(resource.RLIMIT_AS, (512 * 1024**2, 512 * 1024**2))
     resource.setrlimit(resource.RLIMIT_CPU, (8, 9))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (8 * 1024**2, 8 * 1024**2))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (output_bytes, output_bytes))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
-    from src.application.services.video_contract import MAX_SOURCE, VideoError
+    from src.application.services.video_contract import VideoError, profile_limits
 
     try:
-        if not 1 <= os.stat("/payload").st_size <= MAX_SOURCE:
+        source_limit = profile_limits(profile)["source"]
+        if not 1 <= os.stat("/payload").st_size <= source_limit:
             raise VideoError("video_limits_exceeded")
         targets = json.loads(sys.argv[1])
-        result = process(tuple(targets))
+        # The chat profile keeps the VID-1 call exactly; only review passes its profile.
+        result = (
+            process(tuple(targets))
+            if profile == "chat"
+            else process(tuple(targets), profile)
+        )
     except VideoError as error:
         result = {"error": error.code}
     except MemoryError:
