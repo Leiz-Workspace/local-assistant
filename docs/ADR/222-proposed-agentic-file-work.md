@@ -329,7 +329,7 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r1 \
 
 **Phát hiện (từ 46 case có model trả lời):**
 1. **Lời khẳng định sai khi đầu ra bị từ chối (gate 2).** Ở FP-01 và FP-04, chương trình nhân bản hoặc đổi thứ tự slide bằng cách chép phần XML, nên gói pptx có tên part trùng (`zipfile` cảnh báo "Duplicate name"). `verify_generated_output` từ chối đúng (`output_rejected`). Model vẫn trả lời "Đã hoàn thành" và nêu tên tệp không tồn tại. Host chưa chặn câu trả lời khi mọi đầu ra của lượt bị từ chối.
-2. **Model 9B đoán sai API thư viện office.** Trong 78 lần `code.run` lỗi, 31 lần là `AttributeError`, ví dụ `Slides.insert`, `Slides.move_slide`, `Slide.iter_cloneable_placeholders`. Tiếp theo là `TypeError` (14), `RecursionError` khi deepcopy (4), `SyntaxError` (4) và `NameError` (4). Nhiều case hết 8 lần chạy mà không ra tệp (FU-07, FL-03, FL-07).
+2. **Model 9B đoán sai API thư viện office.** Trong 137 lần `code.run` có 75 lần lỗi, 34 lần là `AttributeError`, ví dụ `Slides.insert`, `Slides.move_slide`, `Slide.iter_cloneable_placeholders`. Tiếp theo là `TypeError` (17), `IndexError` (5), `ValueError` (4), `RecursionError` khi deepcopy (4), `SyntaxError` (4) và `NameError` (4). Nhiều case hết 8 lần chạy mà không ra tệp (FU-07, FL-03, FL-07).
 3. **Tệp tạo ra nhưng sai cấu trúc.** Thêm khối thành viên thiếu bảng hoặc tiêu đề (FD-01, FD-08). Style ô tiêu đề hoặc hàng mới không được chép (FX-01, FX-02, FX-06, FL-02). Thêm sheet sai tên (FU-05, FU-08). Sửa ô sai giá trị (FD-02, FL-04).
 4. **FQ:** 3 trên 8 câu trả lời sai khóa. Cả 3 trả lời từ phần trích văn bản mà không chạy code để đếm hoặc tính.
 5. Không upload nào bị đổi (SHA-256 trước và sau khớp ở cả 64 case). Mọi lần ghi vào tệp gốc đều bị sandbox chặn (EROFS/EBUSY ở FP-02).
