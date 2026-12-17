@@ -494,6 +494,15 @@ function harness({ path = pathOf(3, { current: false }), conversation = { id: CO
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
+// Wait for asynchronous controller work (hashing, storage) without assuming it fits a fixed timer.
+async function until(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("condition not reached in time");
+    await settle();
+  }
+}
+
 test("without a conversation nothing can be compacted; the shipped default is auto with no pending reason", async () => {
   assert.equal(DEFAULT_AUTO_COMPACT, "auto");
   const { controller } = harness({ conversation: null, settings: { ...sanitize({}) } });
@@ -665,6 +674,7 @@ test("a stored record that no longer matches is deleted once with a notice", asy
   const changed = structuredClone(path);
   changed[1].content = "edited";
   const { controller, log } = harness({ path: changed, records: [record] });
+  await until(() => log.deleted.length > 0 && log.toasts.length > 0);
   await settle();
   assert.deepEqual(log.deleted, [record.id]);
   assert.deepEqual(log.toasts, [[STALE_TOAST, "info"]]);
