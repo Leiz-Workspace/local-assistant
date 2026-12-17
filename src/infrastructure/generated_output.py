@@ -75,6 +75,15 @@ REASONS = frozenset(
     }
 )
 ZIP_SUFFIXES = frozenset({"docx", "xlsx", "pptx"})
+# The media sniff's own refusal codes: only a real type mismatch is file_type_mismatch; a
+# refused content (invalid_file_content, e.g. an external hyperlink) is verification_failed.
+SNIFF_REASONS = {
+    "file_type_mismatch": "file_type_mismatch",
+    "image_format_unsupported": "file_type_mismatch",
+}
+SNIFF_TOO_LARGE = frozenset(
+    {"image_too_large", "document_too_large", "verification_limits_exceeded"}
+)
 
 
 class GeneratedOutputError(Exception):
@@ -214,7 +223,10 @@ async def verify_generated_output(content, suffix, *, office=None):
             raise GeneratedOutputError("output_verify_timeout") from None
         if error.code.endswith("_unavailable"):
             raise GeneratedOutputError("output_verify_unavailable") from None
-        reason = await owned(refusal_reason, content, suffix, "file_type_mismatch")
+        if error.code in SNIFF_TOO_LARGE:
+            raise GeneratedOutputError("output_too_large") from None
+        fallback = SNIFF_REASONS.get(error.code, "verification_failed")
+        reason = await owned(refusal_reason, content, suffix, fallback)
         raise GeneratedOutputError("output_rejected", reason) from None
     except OutputRejected as error:
         if getattr(error, "code", "") == "output_limits_exceeded":

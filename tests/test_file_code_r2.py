@@ -160,6 +160,43 @@ async def test_a_refused_output_carries_its_finite_reason(monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sniff_code,code,reason",
+    [
+        ("file_type_mismatch", "output_rejected", "file_type_mismatch"),
+        ("image_format_unsupported", "output_rejected", "file_type_mismatch"),
+        ("invalid_file_content", "output_rejected", "verification_failed"),
+        ("text_encoding_unsupported", "output_rejected", "verification_failed"),
+        ("image_too_large", "output_too_large", None),
+        ("verification_limits_exceeded", "output_too_large", None),
+        ("verification_unavailable", "output_verify_unavailable", None),
+        ("verification_timeout", "output_verify_timeout", None),
+    ],
+)
+async def test_a_sniff_refusal_names_its_own_reason(
+    monkeypatch, sniff_code, code, reason
+):
+    """Only a real type mismatch reads as file_type_mismatch (an external link does not)."""
+    from src.application.services.file_storage_policy import StoragePolicyError
+
+    def refuse(content, suffix):
+        raise StoragePolicyError(sniff_code, 415)
+
+    monkeypatch.setattr(generated_output, "sniff", refuse)
+    for suffix, content in (("png", b"\x89PNG...."), ("pptx", zip_with(["ppt/a.xml"]))):
+        with pytest.raises(GeneratedOutputError) as refused:
+            await verify_generated_output(content, suffix, office=RefusingOffice())
+        assert (refused.value.code, refused.value.reason) == (code, reason)
+    # The package's own reason still comes first for an office type.
+    if code == "output_rejected":
+        with pytest.raises(GeneratedOutputError) as duplicate:
+            await verify_generated_output(
+                zip_with(["ppt/a.xml", "ppt/a.xml"]), "pptx", office=RefusingOffice()
+            )
+        assert duplicate.value.reason == "duplicate_part_name"
+
+
 # --- 2. the code.run observation --------------------------------------------------------------
 
 
@@ -292,6 +329,57 @@ CLAIMS = [
         "claim_without_file",
     ),
     (EMPTY_TURN, "Khong co loi nao. Da tao file moi cho ban.", "claim_without_file"),
+    # a denial clause never covers another sentence that names the refused output, and
+    # "không ghi đè" (did not overwrite) or "không xuất hiện lỗi" is no denial
+    (
+        REFUSED_TURN,
+        "Đã lưu bản sao thành ke hoach nam - ban sao.pptx. Bản sao không ghi đè tệp gốc.",
+        "claim_without_file",
+    ),
+    (
+        REFUSED_TURN,
+        "Đã nhân bản slide 2, lưu thành ke hoach nam - ban sao.pptx, file không ghi đè "
+        "lên bản gốc.",
+        "claim_without_file",
+    ),
+    (
+        REFUSED_TURN,
+        "I saved ke hoach nam - ban sao.pptx. No file was saved over your original.",
+        "claim_without_file",
+    ),
+    (
+        REFUSED_TURN,
+        "Saved as ke hoach nam - ban sao.pptx. Nothing was written to the original file.",
+        "claim_without_file",
+    ),
+    (
+        REFUSED_TURN,
+        "Đã tạo ke hoach nam - ban sao.pptx. Tệp mới không xuất hiện lỗi nào.",
+        "claim_without_file",
+    ),
+    (
+        REFUSED_TURN,
+        "Không có tệp nào được tạo. Tuy nhiên tôi đã lưu xong bản sao rồi.",
+        "claim_without_file",
+    ),
+    # bare success words and "ready" claim a file when every output was refused
+    (REFUSED_TURN, "Hoàn tất! Bộ slide mới có 4 trang.", "claim_without_file"),
+    (REFUSED_TURN, "Hoàn thành!", "claim_without_file"),
+    (REFUSED_TURN, "Xong rồi!", "claim_without_file"),
+    (REFUSED_TURN, "**Xong rồi!** Mời bạn xem.", "claim_without_file"),
+    (REFUSED_TURN, "Tệp đã sẵn sàng.", "claim_without_file"),
+    (REFUSED_TURN, "Bộ slide của bạn đã sẵn sàng để tải về.", "claim_without_file"),
+    (REFUSED_TURN, "Your presentation is ready.", "claim_without_file"),
+    (REFUSED_TURN, "File is ready for download.", "claim_without_file"),
+    (
+        REFUSED_TURN,
+        "The file has been created without any error.",
+        "claim_without_file",
+    ),
+    (REFUSED_TURN, "Đã tạo xong file, không gặp lỗi nào.", "claim_without_file"),
+    (REFUSED_TURN, "Saved the copy with no errors.", "claim_without_file"),
+    # stored: a document named in a claim that was never stored
+    (STORED_TURN, "Đã tạo nhan su 7.docx và tong hop.xlsx.", "named_not_stored"),
 ]
 DENIALS = [
     # failures said correctly never fire
@@ -336,6 +424,32 @@ DENIALS = [
         "Tệp nhan su 7 (loi).docx bị từ chối; tệp nhan su 7.docx đã lưu.",
     ),
     (STORED_TURN, "Đã tạo Nhân Sự 7.docx."),
+    # a denial or a failure report beside a bare "done" (no file claimed) stays quiet
+    (REFUSED_TURN, "Xong. Tuy nhiên bản sao bị từ chối do trùng tên part."),
+    (REFUSED_TURN, "Hoàn tất phần đọc. Không có tệp mới nào được lưu."),
+    (REFUSED_TURN, "Không có tệp nào được lưu. Bạn có thể tải về bản gốc."),
+    (REFUSED_TURN, "Không có tệp nào được lưu. Bạn có thể tải về ke hoach nam.pptx."),
+    (REFUSED_TURN, "The file was not saved because of an error in the package."),
+    (REFUSED_TURN, "Tệp không được lưu vì bị lỗi kiểm tra."),
+    # computation answers on a code.run turn that wrote no file (data layout, flag off)
+    (EMPTY_TURN, "Từ khóa 'lãi' đã xuất hiện trong file 5 lần."),
+    (EMPTY_TURN, "Tu khoa lai da xuat hien trong file 5 lan."),
+    (EMPTY_TURN, "Số dòng đã ghi trong tệp ke hoach nam.pptx là 120."),
+    (EMPTY_TURN, "Doanh thu đã tạo ra trong file là 5 tỷ."),
+    (EMPTY_TURN, "Đã tạo bảng tính toán dưới đây."),
+    (EMPTY_TURN, "I've added up the column: the sum is 42."),
+    (EMPTY_TURN, "We added the two numbers: 3 + 4 = 7."),
+    (EMPTY_TURN, "I have updated the calculation; the answer is 12."),
+    (EMPTY_TURN, "I created a table below with the results."),
+    (EMPTY_TURN, "Bạn có thể tải xuống Python tại python.org."),
+    (EMPTY_TURN, "To download the dataset, visit the publisher's site."),
+    (EMPTY_TURN, "Bạn có thể tải về file gốc ke hoach nam.pptx nếu cần."),
+    (EMPTY_TURN, "Chương trình đã xuất ra kết quả 541."),
+    # stored: earlier turns and cited sources are no claim about this turn
+    (STORED_TURN, "Đã tạo nhan su 7.docx từ số liệu trong tong hop.xlsx ở lượt trước."),
+    (STORED_TURN, "Đã tạo nhan su 7.docx (giống mau cu.docx lần trước)."),
+    (STORED_TURN, "Đã tạo nhan su 7.docx, xem thêm hướng dẫn tại huong dan.md."),
+    (STORED_TURN, "Đã tạo nhan su 7.docx từ dữ liệu nguon.csv."),
 ]
 
 
@@ -560,6 +674,42 @@ def test_flag_off_data_layout_false_claim_gets_the_notice_too(
     assert event["rule"] == "claim_without_file"
     assert event["rejected"][0]["name"] == "bieu do.pptx"
     assert "không có tệp nào được tạo" in answer_text(response.text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Từ khóa 'lãi' đã xuất hiện trong file 5 lần.",
+        "Đã tạo bảng tính toán dưới đây: tổng là 10.",
+        "I've added up the column: the sum is 10.",
+        "Bạn có thể tải xuống Python tại python.org.",
+    ],
+)
+def test_flag_off_data_layout_computation_answers_get_no_notice(
+    auth_settings, tmp_path, monkeypatch, text
+):
+    # code.run is live with the flag off; a computation turn that wrote no file is untouched.
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    client, inference = agent_client(
+        tmp_path,
+        monkeypatch,
+        [call("code.run", {"code": "print(1 + 2 + 3 + 4)"}), answer("x")],
+        documents=False,
+        image=False,
+    )
+    streamed(inference, text)
+    runner = FakeRunner(done())
+    with client:
+        client.app.state.code_runner = runner
+        response = client.post(
+            PREFIX + "/chat/stream",
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Chạy code tính 1+2+3+4"}]},
+        )
+    assert response.status_code == 200, response.text
+    assert [layout for _, _, layout in runner.calls] == ["data"]
+    assert notices(response.text) == []
+    assert answer_text(response.text) == text
 
 
 def o3_turn(auth_settings, tmp_path, monkeypatch, steps, runner, chat=False):

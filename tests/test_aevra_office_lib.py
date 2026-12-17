@@ -392,8 +392,9 @@ def test_set_cell_text_keeps_one_formatted_run_and_uses_the_paragraph_mark():
 def test_insert_row_like_shifts_formulas_merges_heights_and_copies_styles(tmp_path):
     book = stock_book()
     sheet = book["Kho"]
-    assert ao.insert_row_like(sheet, 4) == 5
+    assert ao.insert_row_like(sheet, 4, extend=False) == 5
     assert sheet["A6"].value == "" and sheet["B6"].value == "Tổng"
+    # extend=False keeps Excel's own insert: ranges ending above the new row stay.
     assert sheet["C6"].value == "=SUM(C2:C4)" and sheet["E6"].value == "=SUM(E2:E4)"
     assert sheet["E5"].value == "=C5*D5" and sheet["A5"].value is None
     assert (
@@ -408,7 +409,7 @@ def test_insert_row_like_shifts_formulas_merges_heights_and_copies_styles(tmp_pa
         summary["B1"].value == "='Kho'!E6" and summary["B2"].value == "=SUM(Kho!E2:E4)"
     )
     # Inside the data the ranges grow.
-    assert ao.insert_row_like(sheet, 2, at=3) == 3
+    assert ao.insert_row_like(sheet, 2, at=3, extend=False) == 3
     assert sheet["E7"].value == "=SUM(E2:E5)" and sheet["E4"].value == "=C4*D4"
     assert sheet["E3"].value == "=C3*D3"
     assert book["Tóm tắt"]["B2"].value == "=SUM(Kho!E2:E5)"
@@ -418,6 +419,64 @@ def test_insert_row_like_shifts_formulas_merges_heights_and_copies_styles(tmp_pa
     ao.save(book, str(tmp_path / "kho moi.xlsx"))
     again = load_workbook(tmp_path / "kho moi.xlsx")
     assert again["Kho"]["E7"].value == "=SUM(E2:E5)" and again["Kho"].max_row == 8
+
+
+def test_a_row_added_below_the_last_row_joins_totals_tables_and_names(tmp_path):
+    """The default insert right below the last data row grows every range ending there."""
+    book = stock_book()
+    sheet = book["Kho"]
+    sheet.add_table(Table(displayName="Hang_hoa", ref="A1:E4"))
+    sheet["G2"] = "=SUM(C$2:C2)"
+    sheet["G3"] = "=SUM(C$2:C3)"
+    sheet["G4"] = "=SUM(C$2:C4)"
+    sheet["H4"] = "=C4*2"
+    sheet["H1"] = "=SUM(C3:C4)"
+    assert ao.insert_row_like(sheet, 4) == 5
+    for column in "CDE":
+        sheet[f"{column}5"].value = sheet[f"{column}5"].value or 1
+    assert sheet["C6"].value == "=SUM(C2:C5)" and sheet["E6"].value == "=SUM(E2:E5)"
+    assert book["Tóm tắt"]["B2"].value == "=SUM(Kho!E2:E5)"
+    assert book["Tóm tắt"]["B1"].value == "='Kho'!E6"
+    assert sheet.tables["Hang_hoa"].ref == "A1:E5"
+    assert str(sheet.data_validations.dataValidation[0].sqref) == "C2:C5"
+    assert book.defined_names["Hang"].attr_text == "Kho!$A$2:$E$5"
+    # A running total in its own range stays; the new row gets the next one.
+    assert sheet["G4"].value == "=SUM(C$2:C4)" and sheet["G5"].value == "=SUM(C$2:C5)"
+    # Single cells and ranges that do not end at the source row only shift.
+    assert sheet["H5"].value == "=C5*2" and sheet["H1"].value == "=SUM(C3:C5)"
+    # A merge never grows.
+    assert [str(item) for item in sheet.merged_cells.ranges] == ["A7:B7"]
+    path = tmp_path / "kho them dong.xlsx"
+    ao.save(book, str(path))
+    again = load_workbook(path)
+    assert again["Kho"]["E6"].value == "=SUM(E2:E5)"
+    assert again["Kho"].tables["Hang_hoa"].ref == "A1:E5"
+
+
+def test_insert_inside_the_data_and_extend_false_keep_excel_semantics():
+    book = stock_book()
+    sheet = book["Kho"]
+    # at != src_row + 1: no range grows, the rows at/after ``at`` shift.
+    assert ao.insert_row_like(sheet, 4, at=4) == 4
+    assert sheet["E6"].value == "=SUM(E2:E5)"
+    book = stock_book()
+    sheet = book["Kho"]
+    ao.insert_row_like(sheet, 3, at=4)
+    assert sheet["E6"].value == "=SUM(E2:E5)"
+    book = stock_book()
+    sheet = book["Kho"]
+    ao.insert_row_like(sheet, 4, extend=False)
+    assert sheet["E6"].value == "=SUM(E2:E4)"
+    assert str(sheet.data_validations.dataValidation[0].sqref) == "C2:C4"
+    # A one-row range on the source row never grows into a two-row one.
+    book = Workbook()
+    sheet = book.active
+    sheet.append([1, 2, "=SUM(A1:B1)"])
+    sheet.append([3, 4, "=SUM(A2:B2)"])
+    sheet["A4"] = "=SUM(A1:B2)"
+    ao.insert_row_like(sheet, 2)
+    assert sheet["C3"].value == "=SUM(A3:B3)" and sheet["C2"].value == "=SUM(A2:B2)"
+    assert sheet["A5"].value == "=SUM(A1:B3)"
 
 
 def test_insert_row_like_follows_tables_and_refuses_bad_rows():
@@ -543,6 +602,65 @@ def test_move_and_delete_slide_keep_a_valid_order(tmp_path):
     assert len(slides) == 2
 
 
+def test_a_slide_added_after_a_delete_never_reuses_a_kept_part_name(tmp_path):
+    """delete_slide renumbers the kept slides; duplicate/add_slide then take a free name."""
+    source = deck_with_picture()
+    for number, slide in enumerate(source.slides, start=1):
+        slide.notes_slide.notes_text_frame.text = f"ghi chú {number}"
+    deck_path = tmp_path / "bo slide.pptx"
+    source.save(deck_path)
+    plans = {
+        "xoa dau nhan ban": lambda d: (ao.delete_slide(d, 0), ao.duplicate_slide(d, 0)),
+        "xoa giua nhan ban cuoi": lambda d: (
+            ao.delete_slide(d, 1),
+            ao.duplicate_slide(d, -1),
+        ),
+        "xoa roi them": lambda d: (
+            ao.delete_slide(d, 0),
+            d.slides.add_slide(d.slide_layouts[5]),
+        ),
+        "xoa hai lan": lambda d: (
+            ao.delete_slide(d, 0),
+            ao.delete_slide(d, 0),
+            ao.duplicate_slide(d, 0),
+            ao.duplicate_slide(d, 0, at=0),
+        ),
+    }
+    for name, plan in plans.items():
+        deck = ao.load(str(deck_path))
+        plan(deck)
+        names = [
+            str(part.partname)
+            for part in deck.part.package.iter_parts()
+            if str(part.partname).startswith("/ppt/slides/slide")
+        ]
+        assert len(names) == len(set(names)) == len(deck.slides), name
+        path = tmp_path / f"{name}.pptx"
+        ao.save(deck, str(path))
+        ao.check_package(str(path))
+    again = Presentation(tmp_path / "xoa dau nhan ban.pptx")
+    assert slide_titles(again) == ["Phần 2", "Phần 2", "Phần 3"]
+    assert again.slides[0].notes_slide.notes_text_frame.text == "ghi chú 2"
+    again = Presentation(tmp_path / "xoa giua nhan ban cuoi.pptx")
+    assert slide_titles(again) == ["Phần 1", "Phần 3", "Phần 3"]
+
+
+def test_duplicate_slide_renames_its_part_after_a_raw_list_removal():
+    """A program that removed a slide id by hand (no drop_rel) still gets a unique name."""
+    deck = deck_with_picture()
+    order = deck.slides._sldIdLst
+    first = list(order)[0]
+    order.remove(first)
+    deck.part.drop_rel(first.rId)
+    ao.duplicate_slide(deck, 0)
+    names = [
+        str(part.partname)
+        for part in deck.part.package.iter_parts()
+        if str(part.partname).startswith("/ppt/slides/slide")
+    ]
+    assert len(names) == len(set(names)) == 3
+
+
 def test_replace_text_and_find_in_a_presentation_keep_run_format():
     deck = deck_with_picture()
     assert ao.find(deck, "phần 3") == [2]
@@ -590,6 +708,7 @@ def test_every_helper_output_passes_the_host_verifier(tmp_path):
     ao.duplicate_slide(deck, 1)
     ao.move_slide(deck, 0, 3)
     ao.delete_slide(deck, 2)
+    ao.duplicate_slide(deck, 0)
     ao.replace_text(deck, "Phần", "Mục")
     for obj, name in ((doc, "ra.docx"), (book, "ra.xlsx"), (deck, "ra.pptx")):
         path = str(tmp_path / name)
@@ -645,6 +764,8 @@ ao.save(wb, 'kho - them.xlsx')
 p = ao.load('trinh bay.pptx')
 ao.duplicate_slide(p, 1)
 ao.move_slide(p, 2, 0)
+ao.delete_slide(p, 0)
+ao.duplicate_slide(p, 0)
 ao.save(p, 'trinh bay - them.pptx')
 print('blocks', new, len(ao.load('bien ban - them.docx').tables))
 print('E6', ao.load('kho - them.xlsx')['Kho']['E6'].value)
@@ -709,7 +830,7 @@ async def test_the_library_runs_in_the_code_venv_and_its_outputs_are_kept(
         out = result.display["stdout"]
         assert out.startswith("docx: 6 blocks")
         assert (
-            "blocks [6, 7] 2" in out and "E6 =SUM(E2:E4)" in out and "slides 4" in out
+            "blocks [6, 7] 2" in out and "E6 =SUM(E2:E5)" in out and "slides 4" in out
         )
         assert sorted(row["name"] for row in result.artifacts) == [
             "bien ban - them.docx",

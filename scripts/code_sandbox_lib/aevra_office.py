@@ -751,24 +751,43 @@ def insert_table_row_like(table, src_row, at=None, clear=True):
 _END = re.compile(r"^(\$?[A-Za-z]{1,3})?(\$?)(\d+)$")
 
 
-def _shift_endpoint(text, at, amount):
+def _row_of(text):
+    match = _END.match(text)
+    return int(match.group(3)) if match else None
+
+
+def _shift_endpoint(text, at, amount, extend=False):
     match = _END.match(text)
     if not match:
         return text
     column, dollar, row = match.group(1) or "", match.group(2), int(match.group(3))
-    if row >= at:
+    if row >= at or (extend and row == at - 1):
         row += amount
     return f"{column}{dollar}{row}"
 
 
-def _shift_area(area, at, amount):
-    """Shift the row numbers of one A1 area (``A1``, ``A1:B5``, ``3:5``) at/after ``at``."""
-    return ":".join(_shift_endpoint(part, at, amount) for part in area.split(":"))
+def _shift_area(area, at, amount, extend=False, row=None):
+    """Shift the row numbers of one A1 area (``A1``, ``A1:B5``, ``3:5``) at/after ``at``.
+
+    With ``extend``, an area of several rows that ends right above ``at`` grows to take
+    the inserted rows (a total or table over the rows a new last row was added below),
+    unless the formula sits in ``row`` inside that area (a running total stays as it is).
+    """
+    parts = area.split(":")
+    grow = False
+    if extend and len(parts) == 2:
+        first, last = _row_of(parts[0]), _row_of(parts[1])
+        grow = first is not None and last is not None and first < last == at - 1
+        grow = grow and not (row is not None and first <= row <= last)
+    return ":".join(
+        _shift_endpoint(part, at, amount, grow and index == 1)
+        for index, part in enumerate(parts)
+    )
 
 
-def _shift_ranges(text, at, amount):
+def _shift_ranges(text, at, amount, extend=False):
     """Shift a space-separated list of areas."""
-    return " ".join(_shift_area(part, at, amount) for part in str(text).split())
+    return " ".join(_shift_area(part, at, amount, extend) for part in str(text).split())
 
 
 def _sheet_of(prefix):
@@ -778,8 +797,12 @@ def _sheet_of(prefix):
     return prefix
 
 
-def _shift_formula(formula, at, amount, sheet, home):
-    """Shift references to rows >= ``at`` of ``sheet`` in one formula written on ``home``."""
+def _shift_formula(formula, at, amount, sheet, home, extend=False, row=None):
+    """Shift references to rows >= ``at`` of ``sheet`` in one formula written on ``home``.
+
+    ``row`` is the formula's own row on ``home`` (``_shift_area``).
+    """
+    row = row if home == sheet else None
     from openpyxl.formula.tokenizer import Token, Tokenizer
 
     try:
@@ -795,19 +818,23 @@ def _shift_formula(formula, at, amount, sheet, home):
             prefix, area = value.rsplit("!", 1)
             if _sheet_of(prefix) != sheet:
                 continue
-            shifted = prefix + "!" + _shift_area(area, at, amount)
+            shifted = prefix + "!" + _shift_area(area, at, amount, extend, row)
         else:
             if home != sheet:
                 continue
-            shifted = _shift_area(value, at, amount)
+            shifted = _shift_area(value, at, amount, extend, row)
         if shifted != value:
             token.value = shifted
             changed = True
     return tokens.render() if changed else formula
 
 
-def _shift_workbook(ws, at, amount):
-    """Rebase every formula, merge, table, filter, validation, format and name after an insert."""
+def _shift_workbook(ws, at, amount, extend=False):
+    """Rebase every formula, merge, table, filter, validation, format and name after an insert.
+
+    With ``extend``, ranges of several rows that end right above ``at`` grow to take the new
+    rows (merged cells never grow).
+    """
     from openpyxl.worksheet.formula import ArrayFormula
 
     book = ws.parent
@@ -817,10 +844,12 @@ def _shift_workbook(ws, at, amount):
             for cell in row:
                 value = cell.value
                 if isinstance(value, str) and value.startswith("="):
-                    cell.value = _shift_formula(value, at, amount, title, sheet.title)
+                    cell.value = _shift_formula(
+                        value, at, amount, title, sheet.title, extend, cell.row
+                    )
                 elif isinstance(value, ArrayFormula):
                     value.text = _shift_formula(
-                        value.text, at, amount, title, sheet.title
+                        value.text, at, amount, title, sheet.title, extend, cell.row
                     )
                     if sheet is ws and value.ref:
                         value.ref = _shift_area(value.ref, at, amount)
@@ -830,21 +859,23 @@ def _shift_workbook(ws, at, amount):
         elif merged.max_row >= at:
             merged.expand(down=amount)
     for table in ws.tables.values():
-        table.ref = _shift_area(table.ref, at, amount)
+        table.ref = _shift_area(table.ref, at, amount, extend)
         if table.autoFilter is not None and table.autoFilter.ref:
-            table.autoFilter.ref = _shift_area(table.autoFilter.ref, at, amount)
+            table.autoFilter.ref = _shift_area(table.autoFilter.ref, at, amount, extend)
     if ws.auto_filter.ref:
-        ws.auto_filter.ref = _shift_area(ws.auto_filter.ref, at, amount)
+        ws.auto_filter.ref = _shift_area(ws.auto_filter.ref, at, amount, extend)
     for validation in ws.data_validations.dataValidation:
         from openpyxl.worksheet.cell_range import MultiCellRange
 
-        validation.sqref = MultiCellRange(_shift_ranges(validation.sqref, at, amount))
+        validation.sqref = MultiCellRange(
+            _shift_ranges(validation.sqref, at, amount, extend)
+        )
     if ws.conditional_formatting:
         from openpyxl.formatting.formatting import ConditionalFormattingList
 
         rebuilt = ConditionalFormattingList()
         for formatting in ws.conditional_formatting:
-            area = _shift_ranges(formatting.sqref, at, amount)
+            area = _shift_ranges(formatting.sqref, at, amount, extend)
             for rule in formatting.rules:
                 rebuilt.add(area, rule)
         ws.conditional_formatting = rebuilt
@@ -852,7 +883,7 @@ def _shift_workbook(ws, at, amount):
     for name in names:
         text = name.attr_text or ""
         if "!" in text:
-            shifted = _shift_formula("=" + text, at, amount, title, None)
+            shifted = _shift_formula("=" + text, at, amount, title, None, extend)
             name.attr_text = shifted[1:]
     for key in sorted((k for k in ws.row_dimensions if k >= at), reverse=True):
         dimension = copy.copy(ws.row_dimensions[key])
@@ -887,21 +918,25 @@ def _copy_formulas(ws, src_row, dst_row, columns=None):
             )
 
 
-def insert_row_like(ws, src_row, at=None, formulas=True):
+def insert_row_like(ws, src_row, at=None, formulas=True, extend=None):
     """Insert an empty row at ``at`` (default: right below ``src_row``) styled like ``src_row``.
 
     Rows below shift down: every formula of the workbook, merged cells, tables, filters,
     validations, conditional formats, defined names and row heights follow. With
-    ``formulas`` the source row's formulas are copied, adjusted to the new row. Returns the
-    new row number.
+    ``extend`` (default: when the row goes right below ``src_row``), ranges of several rows
+    that end at ``src_row`` grow to take the new row, so a row added below the last row of
+    a table stays inside its SUM totals, table, validation and names. With ``formulas`` the
+    source row's formulas are copied, adjusted to the new row. Returns the new row number.
     """
     if not isinstance(src_row, int) or src_row < 1:
         raise ValueError("src_row is a 1-based row number")
     at = src_row + 1 if at is None else at
     if not isinstance(at, int) or at < 1:
         raise ValueError("at is a 1-based row number")
+    if extend is None:
+        extend = at == src_row + 1
     ws.insert_rows(at, 1)
-    _shift_workbook(ws, at, 1)
+    _shift_workbook(ws, at, 1, bool(extend))
     source = src_row + 1 if src_row >= at else src_row
     copy_row_style(ws, source, at)
     if formulas:
@@ -988,6 +1023,22 @@ def _remap(element, mapping):
                 node.set(key, mapping[value])
 
 
+def _unique_slide_name(part):
+    """Rename a new slide part whose name another part already holds.
+
+    python-pptx names a new slide ``slide{count + 1}.xml``; after a slide was removed from
+    the list that name can still belong to a kept slide, and the package would hold it twice.
+    """
+    from pptx.opc.packuri import PackURI
+
+    package = part.package
+    if any(
+        other is not part and other.partname == part.partname
+        for other in package.iter_parts()
+    ):
+        part.partname = PackURI(package.next_partname("/ppt/slides/slide%d.xml"))
+
+
 def duplicate_slide(prs, index, at=None):
     """Duplicate slide ``index`` (shapes, pictures, tables, background) and place the copy at ``at``.
 
@@ -999,6 +1050,7 @@ def duplicate_slide(prs, index, at=None):
     index = _index(index, len(slides), "index")
     source = slides[index]
     slide = slides.add_slide(source.slide_layout)
+    _unique_slide_name(slide.part)
     tree = slide.shapes._spTree
     for shape in list(slide.shapes):
         tree.remove(shape._element)
@@ -1058,4 +1110,7 @@ def delete_slide(prs, index):
     rId = element.rId
     order.remove(element)
     prs.part.drop_rel(rId)
+    # Number the kept slides 1..n again, so a later add_slide (it names its part
+    # slide{n + 1}.xml) never takes a name a kept slide still holds.
+    prs.part.rename_slide_parts([item.rId for item in order])
     return len(order)
