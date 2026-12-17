@@ -302,6 +302,18 @@ def assert_callback_headers(response):
     assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
 
 
+def assert_done_page(response):
+    """Success is a same-origin refresh page to the Connectors panel, never a redirect."""
+    assert "location" not in response.headers
+    assert response.headers["content-type"].startswith("text/html")
+    assert (
+        '<meta http-equiv="refresh" content="0;url=/#/panel/connectors">'
+        in response.text
+    )
+    assert '<a href="/#/panel/connectors">' in response.text
+    assert "Đã kết nối Google" in response.text
+
+
 def google_calls(h):
     return [event for event in h.events if event[0] in {"google", "revoke"}]
 
@@ -1083,13 +1095,37 @@ def test_start_matches_the_localhost_origin_too(auth_settings, tmp_path):
 # --- routes: callback ---------------------------------------------------------------------------
 
 
+def test_callback_lands_through_a_same_origin_refresh_not_a_cross_site_redirect(
+    harness,
+):
+    """Regression (live 2026-12-17): a 303 to "/" ended in 403 local_session_required.
+
+    After Google's redirect chain the browser sends `Sec-Fetch-Site: cross-site` with the request
+    for "/", which the browser boundary refuses; the refresh page starts a new same-origin
+    navigation instead, which it serves.
+    """
+    query = start(harness)
+    response = callback(harness, state=query["state"][0], code=CODE, iss=ISSUER)
+    assert response.status_code == 200
+    assert_done_page(response)
+    after_redirect = harness.client.get(
+        "/", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+    )
+    assert after_redirect.status_code == 403
+    assert code(after_redirect) == "local_session_required"
+    after_refresh = harness.client.get(
+        "/", headers={"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate"}
+    )
+    assert after_refresh.status_code == 200
+
+
 def test_callback_without_cookie_stores_the_grant_with_the_stored_verifier(harness):
     query = start(harness)
     response = callback(
         harness, state=query["state"][0], code=CODE, iss=ISSUER, scope=" ".join(SCOPES)
     )
-    assert response.status_code == 303
-    assert response.headers["location"] == "/#/panel/connectors"
+    assert response.status_code == 200
+    assert_done_page(response)
     assert_callback_headers(response)
     assert "set-cookie" not in response.headers
     ((url, form, _),) = harness.google.requests
@@ -1112,7 +1148,7 @@ def test_callback_without_cookie_stores_the_grant_with_the_stored_verifier(harne
 def test_callback_is_one_time(harness):
     query = start(harness)
     state = query["state"][0]
-    assert callback(harness, state=state, code=CODE).status_code == 303
+    assert callback(harness, state=state, code=CODE).status_code == 200
     replay = callback(harness, state=state, code=CODE)
     assert_page(replay, 400, "google_state_invalid")
     assert len(harness.google.requests) == 1
@@ -1145,7 +1181,7 @@ def test_callback_query_over_8_kib_is_refused_without_consuming_the_state(harnes
     assert google_calls(harness) == [] and harness.store.record is None
     assert state not in response.text
     # The refusal happened before the state lookup, so the real callback still completes.
-    assert callback(harness, state=state, code=CODE).status_code == 303
+    assert callback(harness, state=state, code=CODE).status_code == 200
 
 
 def test_callback_after_ten_minutes_is_refused(harness):
@@ -1205,7 +1241,7 @@ def test_callback_keeps_fewer_granted_scopes(harness):
     granted = " ".join(SCOPES[:2])
     harness.google.token_replies = [token_reply(scope=granted)]
     query = start(harness)
-    assert callback(harness, state=query["state"][0], code=CODE).status_code == 303
+    assert callback(harness, state=query["state"][0], code=CODE).status_code == 200
     assert harness.store.record.granted_scopes == SCOPES[:2]
     status = harness.client.get(STATUS, headers=UI).json()
     assert status == {
@@ -1221,7 +1257,7 @@ def test_callback_ignores_a_stale_session_cookie(harness):
     stale = TestClient(harness.app, base_url=BASE, client=("127.0.0.1", 49003))
     stale.cookies.set("assistant_harness_session", "stale-or-forged")
     response = callback(harness, stale, state=query["state"][0], code=CODE)
-    assert response.status_code == 303
+    assert response.status_code == 200
 
 
 OTHER_CLIENT = "SECRET-OTHER-CLIENT-1007.apps.googleusercontent.com"
@@ -1233,7 +1269,7 @@ def test_callback_replacing_a_grant_of_another_client_revokes_it_only_after_savi
     harness.store.record = credentials(client_id=OTHER_CLIENT)
     harness.store.version = 2
     query = start(harness)
-    assert callback(harness, state=query["state"][0], code=CODE).status_code == 303
+    assert callback(harness, state=query["state"][0], code=CODE).status_code == 200
     assert harness.events == [
         ("google", "authorization_code"),
         ("store", "status"),
@@ -1255,7 +1291,7 @@ def test_callback_replacing_a_grant_of_the_same_client_never_revokes_it(
     harness.store.version = 2
     query = start(harness)
     with caplog.at_level(logging.INFO):
-        assert callback(harness, state=query["state"][0], code=CODE).status_code == 303
+        assert callback(harness, state=query["state"][0], code=CODE).status_code == 200
     assert harness.events == [
         ("google", "authorization_code"),
         ("store", "status"),
@@ -1284,7 +1320,7 @@ def test_reconnect_clears_a_reauth_verdict(harness):
     provider._state = "reauth_required"
     url = harness.client.post(START, headers=UI, json={}).json()["authorization_url"]
     state = parse_qs(urlsplit(url).query)["state"][0]
-    assert callback(harness, state=state, code=CODE).status_code == 303
+    assert callback(harness, state=state, code=CODE).status_code == 200
     assert provider.state() == "unknown"
     assert harness.client.get(STATUS, headers=UI).json() == {
         "enabled": True,
@@ -1300,7 +1336,7 @@ def test_callback_replace_with_a_failed_old_revoke_keeps_the_new_grant(harness, 
     harness.google.revoke_replies = [httpx.Response(503)]
     query = start(harness)
     with caplog.at_level(logging.INFO):
-        assert callback(harness, state=query["state"][0], code=CODE).status_code == 303
+        assert callback(harness, state=query["state"][0], code=CODE).status_code == 200
     assert harness.store.record.refresh_token == REFRESH
     assert "connector_google_replace_revoke outcome=google_revoke_failed" in caplog.text
 
