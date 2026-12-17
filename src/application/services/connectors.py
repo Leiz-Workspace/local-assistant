@@ -157,9 +157,12 @@ _V_MOVE = (
     r"(?:chuyển|chuyen|bỏ(?! qua)|cho|đưa(?! ra)|vứt|ném|quăng|move|send(?! me| us)"
     r"|put(?! together)|throw|drag)"
 )
-_V_REPLY = r"(?:trả lời|tra loi|reply(?: to)?|phản hồi|respond(?: to)?)"
+_V_REPLY = (
+    r"(?:gửi trả lời|gửi phản hồi|trả lời(?! của)|tra loi|reply(?: to)?|phản hồi(?! của)"
+    r"|respond(?: to)?)"
+)
 _V_ANY = rf"(?:{_V_SEND}|{_V_DELETE}|{_V_MOVE}|{_V_REPLY}|trash|email|mail)"
-_MAIL = r"(?:thư|email|e-mail|mail|gmail|message|tin nhắn)"
+_MAIL = r"(?:thư|email|e-mail|mail|gmail|message)"
 _DRAFT = r"(?:bản nháp|ban nhap|thư nháp|email nháp|mail nháp|nháp|drafts?)"
 _FILE = (
     r"(?:tệp tin|tệp|tep|tập tin|file|files|thư mục|thu muc|folder|folders|tài liệu|tai lieu"
@@ -197,21 +200,22 @@ _SETTING = (
     r"|lịch sử|version|versions|history|sharing|access|permissions?|mô tả|ghi chú|nhắc nhở"
     r"|nhắc|thông báo|lặp lại|địa điểm|khách mời|người tham dự|tiêu đề|phòng|màu|đồng bộ"
     r"|reminders?|notifications?|description|recurrence|attendees?|guests?|location|title"
-    r"|sync|color|colour|danh sách|nhãn|dấu sao|star|label|holiday)"
+    r"|sync|color|colour|danh sách|nhãn|dấu sao|star|label|holiday|nội dung|dữ liệu|chữ"
+    r"|text|content|data|tài liệu tham khảo|references?)"
 )
 X_SETTING = re.compile(rf"^{_V_DELETE}(?: \S+){{0,4}}? {_SETTING}(?!\w)")
 X_INTENTS = {
     "gmail.send_draft": re.compile(rf"^{_V_SEND}(?!\w)(?: \S+){{0,4}}? {_DRAFT}(?!\w)"),
     "gmail.send": re.compile(
         rf"^{_V_SEND}(?!\w)(?: \S+){{0,6}}? (?<!about )(?<!về ){_MAIL}(?!\w)"
-        rf"|^{_V_SEND}(?!\w)(?: \S+){{0,10}}? (?:qua|bằng|via|through|using|by|with)"
+        rf"|^{_V_SEND}(?!\w)(?: (?!qua|bằng|từ|trong|via)\S+){{1,10}}? (?:qua|bằng|via|through|using|by|with)"
         r" (?:google )?(?:gmail|e-?mail|mail)(?!\w)"
         r"|^(?:email|mail) (?:cho |to )?\S*@\S+"
         r"|^(?:email|mail) (?:cho|to) \S+(?: \S+){0,3}? (?:nói|báo|rằng|là|that|saying|about)(?!\w)"
         rf"|^{_V_REPLY}(?: \S+){{0,3}}? {_MAIL}(?!\w)"
     ),
     "calendar.delete_event": re.compile(
-        rf"^{_V_DELETE} {_FILL}(?:{_EVENT}|{QUOTE_MARK})(?!\w)"
+        rf"^(?:{_V_DELETE}|bỏ) {_FILL}(?:{_EVENT}|{QUOTE_MARK})(?!\w)"
         rf"|^{_V_DELETE}(?!\w)(?: (?!trong|của|khỏi|ở|from|in|of|on|inside){_FILE}?\S+){{0,3}}?"
         rf" {_EVENT}(?!\w)"
         rf"|^{_V_DELETE}(?!\w)(?: \S+){{0,8}}? {_AT} (?:my |the )?{_CAL_AT}(?!\w)"
@@ -228,8 +232,9 @@ X_INTENTS = {
 # With a link in the clause, a delete trashes the file only when the file is the whole
 # object ("xóa tài liệu này <link>"), not a part of it ("xóa tài liệu tham khảo cuối").
 _END = (
-    rf"(?: (?:này|nay|đó|kia|ấy|this|that|it|tệp|{_DRIVE_AT}|trên|khỏi|from|on|in|my))*"
-    rf"{_TAIL}$"
+    rf"(?: (?:này|nay|đó|kia|ấy|this|that|it|tệp|{_DRIVE_AT}|trên|khỏi|from|on|in|my"
+    r"|đi|luôn|ngay|giúp|giùm|dùm|hộ|tôi|mình|em|anh|chị|nhé|nha|với|please|for me"
+    r"|cho tôi|cho mình|cho em|hết|được không|được ko|dc ko|đc ko|đc không|dc không))*$"
 )
 # With a link, a picture or a video is part of the linked document, not the file.
 _WHOLE_FILE = (
@@ -249,22 +254,24 @@ _NOT_ORDER = (
     r"(?<!sắp )(?<!sẽ )(?<!không )(?<!chưa )(?<!chẳng )(?<!thể )(?<!muốn )(?<!định )"
     r"(?<!xuất )(?<!động )(?<!cần )(?<!nên )(?<!phải )"
 )
+_OF_TAIL = rf"(?: (?:này|đó|kia|ấy|tệp))*{_TAIL}"
 X_OBJECT_FIRST = {
     "gmail.send_draft": re.compile(
-        rf"(?:^|\s){_DRAFT}(?: \S+){{0,5}}? {_NOT_ORDER}{_V_SEND}{_TAIL}$"
+        rf"(?:^|\s){_DRAFT}(?: \S+){{0,5}}? {_NOT_ORDER}{_V_SEND}{_OF_TAIL}$"
     ),
     "calendar.delete_event": re.compile(
-        rf"(?:^|\s){_EVENT}(?: \S+){{0,6}}? {_NOT_ORDER}{_V_DELETE}{_TAIL}$"
+        rf"(?:^|\s){_EVENT}(?: \S+){{0,6}}? {_NOT_ORDER}{_V_DELETE}{_OF_TAIL}$"
     ),
     "drive.trash": re.compile(
-        rf"(?:^|\s){_FILE}(?: \S+){{0,6}}? {_NOT_ORDER}{_V_DELETE}{_TAIL}$"
+        rf"(?:^|\s){_FILE}(?: \S+){{0,6}}? {_NOT_ORDER}{_V_DELETE}{_OF_TAIL}$"
     ),
 }
 # A verb with no object ("tìm … rồi xóa đi", "find it and delete it", "xóa hết") takes the
 # object the rest of the message names. "gửi tôi" (show it to me) is not a send.
 _SELF = r"(?:tôi|mình|em|me|cho tôi|cho mình|cho em|lại cho tôi|lại cho mình)"
 X_BARE = re.compile(
-    rf"^(?:(?P<send>{_V_SEND})(?! {_SELF}(?!\w))|(?P<delete>{_V_DELETE})|(?P<reply>{_V_REPLY}))"
+    rf"^(?:(?P<reply>{_V_REPLY})(?: (?!là|rằng)\S+){{0,3}}?(?= (?:là|rằng|that|saying) )"
+    rf"|(?P<reply_bare>{_V_REPLY})|(?P<send>{_V_SEND})(?! {_SELF}(?!\w))|(?P<delete>{_V_DELETE}))"
     r"(?: (?:nó|chúng|cái đó|cái này|đó|này|it|them|that|this|those|all|luôn|hết|tất cả"
     r"|toàn bộ|all of them))*"
     r"(?: (?:là|rằng|that|saying)(?: .*)?)?"
@@ -283,6 +290,18 @@ _OPENERS = sorted(
         "bạn",
         "ban",
         "em ơi",
+        "anh ơi",
+        "chị ơi",
+        "mai",
+        "sáng mai",
+        "chiều mai",
+        "tối mai",
+        "ngày mai",
+        "chiều nay",
+        "tối nay",
+        "tuần sau",
+        "lát nữa",
+        "lát",
         "em",
         "hey",
         "ok vậy",
@@ -392,7 +411,10 @@ X_OPENER = re.compile(
     + "|".join(re.escape(word) for word in _OPENERS)
     + r"|(?:use|dùng|sử dụng|vào|mở|trên|trong|qua|bằng) (?:google )?(?:gmail|drive"
     r"|calendar|lịch google|google drive|google calendar)(?: (?:to|để|và|rồi))?"
-    r"|nếu (?:có|thấy|tìm thấy|còn)(?: \S+){0,4}? thì) )*"
+    r"|nếu (?:có|thấy|tìm thấy|còn)(?: \S+){0,4}? thì"
+    r"|thứ (?:\d|hai|ba|tư|năm|sáu|bảy) (?:này|tới)"
+    r"|(?:hôm nay|sáng nay)(?=.*(?<!\w)(?:giúp|giùm|dùm|hộ|nhé|nha|nhớ|làm ơn|please)(?!\w))"
+    r") )*"
 )
 X_POLITE = re.compile(
     r"(?<!\w)(?:giúp|giùm|dùm|hộ|nhé|nha|làm ơn|nhờ|vui lòng|cho tôi|cho mình|cho em"
@@ -413,8 +435,10 @@ X_HOWTO = re.compile(
 )
 # The body of the mail after a colon or a "saying" word is not part of the instruction.
 X_BODY = re.compile(
-    r":|(?<!thông)(?<!có)(?<!thể) (?:nói|báo(?! cáo)|hỏi|nhắc|rằng|that|saying|asking"
-    r"|telling|with the (?:subject|body|text))(?!\w)"
+    r":|(?<!thông)(?<!có)(?<!thể) (?:nói|báo(?! cáo)|bảo|hỏi|nhắc|rằng|that|saying|asking"
+    r"|telling|with the (?:subject|body|text)|kèm|xin lỗi|xác nhận|thông báo|cảm ơn"
+    r"|chúc mừng|về việc|vì|phàn nàn|khiếu nại|because|about|attaching|thanking)(?!\w)"
+    r"|^(?:nói|bảo|hỏi|nhắn|rằng|là)(?!\w)"
 )
 # A clause about another place than the signaled Google service, unless it names that too.
 X_ELSEWHERE = re.compile(
@@ -435,9 +459,12 @@ X_REPORT = re.compile(
 )
 # A mistake or a failure is a report even when a time word names the object.
 X_REPORT_ALWAYS = re.compile(
-    r"(?<!\w)(?:nhầm|lỡ|by mistake|accidentally|mà (?:chưa|vẫn|không|sao)"
-    r"|(?<!file )(?<!tệp )(?:bị|gặp) lỗi|lỗi \d{3}|lỗi (?:quá|hoài|mãi|rồi)|mãi không"
-    r"|vẫn không|không (?:gửi|xóa|xoá|hủy|huỷ) được|failed|fails|bounced|error \d{3})(?!\w)"
+    r"(?<!\w)(?:(?:gửi|gui|xóa|xoá|hủy|huỷ|chuyển) nhầm|lỡ (?:tay )?(?:gửi|xóa|xoá|hủy|huỷ"
+    r"|chuyển)|^lỡ|(?:sent|deleted|cancell?ed|trashed)(?: \w+){0,3} (?:by mistake|accidentally)"
+    r"|accidentally (?:sent|deleted|cancell?ed|trashed)|mà (?:chưa|vẫn|sao)"
+    r"|mà không(?! còn| cần| ai)|(?<!file )(?<!tệp )(?:bị|gặp) lỗi$|lỗi \d{3}"
+    r"|lỗi (?:quá|hoài|mãi|rồi)|mãi không|(?<!nó )vẫn không|không (?:gửi|xóa|xoá|hủy|huỷ)"
+    r" được|failed|fails|bounced|error \d{3})(?!\w)"
 )
 # "Hủy cuộc họp hôm qua" deletes yesterday's event: a time word right after an event or
 # file object names it, so the report check skips a delete whose object comes first.
@@ -452,7 +479,7 @@ X_TECH = re.compile(
 # "rồi" ends a report ("tôi gửi rồi", "rồi nhé") unless a verb follows ("… rồi xóa nó").
 X_THEN = re.compile(
     r",|;| (?:rồi|roi)(?= (?!nhé|nha|mà|đó|ạ|nhưng|chứ|à|hả|chưa)\S)| (?:sau đó"
-    r"|then|and then|và sau đó|and|và|thì) "
+    r"|then|and then|và sau đó|and|và|thì|nhưng|but) "
 )
 X_PAST_END = re.compile(
     r"(?<!\w)(?:rồi|roi)(?: (?:nhé|nha|mà|đó|ạ|nhưng|chứ|à|hả|chưa))*$"
@@ -474,9 +501,12 @@ X_EVENT_PART = re.compile(
 X_EVENT_WHOLE = re.compile(rf"^{_V_DELETE} {_FILL}(?:{_EVENT}|{QUOTE_MARK})(?!\w)")
 X_FILE_WHOLE = re.compile(rf"^{_V_DELETE} {_FILL}{_FILE}(?!\w)")
 X_DOC_PART = re.compile(
-    r" (?:trong|khỏi|của|from|in|inside|of|on|trên) (?:the |this |that |my )?"
+    r" (?:trong|khỏi|của|from|in|inside|of|on|trên|ở|o) (?:the |this |that |my )?"
     r"(?:tài liệu|bảng tính|bài thuyết trình|bản trình chiếu|báo cáo|slide|slides|document"
-    r"|doc|sheet|sheets|spreadsheet|presentation|deck|trang|page|danh sách|list)(?!\w)"
+    r"|doc|sheet|sheets|spreadsheet|presentation|deck|trang|page|danh sách|list|file|tệp"
+    r"|tập tin)(?!\w)"
+    r"|(?<!\w)(?:slide|trang|page|tab) (?:\d+|cuối|đầu|last|first)(?!\w)"
+    r"|(?<!\w)(?:tài liệu tham khảo|references?|nội dung|content)(?!\w)"
 )
 # "Can you delete files on google drive?": a bare plural object asks about ability.
 X_CAPABILITY = re.compile(
@@ -488,20 +518,6 @@ X_CAPABILITY = re.compile(
 X_HEDGE = re.compile(
     r"(?<!\w)(?:chưa biết|không biết|not sure|but i don'?t know)(?!\w)"
 )
-# A later retraction ("à mà thôi, đừng gửi", "don't send it") drops that kind of intent.
-X_RETRACT = {
-    "send": re.compile(
-        r"(?<!\w)(?:(?:đừng|khỏi|không cần) gửi(?! (?:cho|tới|đến) )|thôi đừng gửi"
-        r"|don'?t send|do not send|never mind|à mà thôi|thôi khỏi|thôi bỏ đi|à không"
-        r"|à thôi|khoan|chờ tôi|để sau|hold on|wait|actually no)(?!\w)"
-    ),
-    "delete": re.compile(
-        r"(?<!\w)(?:(?:đừng|khỏi|không cần) (?:xóa|xoá|hủy|huỷ)|thôi đừng (?:xóa|xoá|hủy|huỷ)"
-        r"|don'?t (?:delete|remove|cancel|trash)|do not (?:delete|remove|cancel|trash)"
-        r"|never mind|à mà thôi|thôi khỏi|thôi bỏ đi|à không|à thôi|khoan|chờ tôi"
-        r"|để sau|hold on|wait|actually no)(?!\w)"
-    ),
-}
 X_KIND = {
     "gmail.send": "send",
     "gmail.send_draft": "send",
@@ -574,22 +590,46 @@ def google_link_words(text):
     )
 
 
+# "Làm giúp tôi việc này: xóa …", "Aevra: …" hand over the instruction after the colon.
+X_ANNOUNCER = re.compile(
+    r"(?:^|\s)(?:(?:các )?việc (?:này|sau)|nhiệm vụ (?:này|sau)|yêu cầu (?:này|sau)"
+    r"|(?:these|the following) tasks?|aevra|aevra ơi|bạn ơi|em ơi"
+    r"|làm (?:giúp|hộ|giùm) (?:tôi|mình|em)(?: \S+){0,2})$"
+)
+
+
+X_WHO_WHY = re.compile(
+    r"(?<!\w)(?:là ai|ai làm|sao không|tại sao|vì sao|là quyết định|là do|why|who did)"
+    r"(?!\w)"
+)
+
+
 def x_clauses(text):
     """Yield (clause, asked) for each clause; asked is False for a question or a report."""
     for match in X_CLAUSES.finditer(text):
         sentence, end = match.group(1), match.group(2)
-        howto = X_HOWTO.search(sentence) is not None
+        # Question and hedge words count only outside the mail body ("hỏi … hay …").
+        heads = " ".join(
+            X_BODY.split(part.strip(), maxsplit=1)[0] for part in X_THEN.split(sentence)
+        )
+        howto = X_HOWTO.search(heads) is not None
         # "… hay …" weighs two options; "xóa … thì có báo không?" asks what happens.
-        howto = howto or re.search(r"\S hay \S", sentence) is not None
+        howto = howto or re.search(r"\S hay \S", heads) is not None
         if " thì " in sentence and (
             end == "?" or X_QUESTION_TAIL.search(sentence.strip())
         ):
+            howto = True
+        hedged = X_HEDGE.search(heads) is not None
+        asks = end == "?" or X_QUESTION_TAIL.search(sentence.strip()) is not None
+        if asks and re.search(r"(?<!\w)có (?!thể)\S", heads):
+            howto = True  # "hủy cuộc họp … có gửi thông báo … được không?"
+        if X_WHO_WHY.search(heads):
             howto = True
         parts = []
         for part in X_THEN.split(sentence):
             # An announcer ("làm giúp tôi việc này: xóa …") introduces the instruction.
             before, colon, after = part.partition(":")
-            if colon and not re.match(_V_ANY, x_opener_strip(before)):
+            if colon and X_ANNOUNCER.search(before.strip()):
                 parts += [before, after]
             else:
                 parts.append(part)
@@ -605,7 +645,7 @@ def x_clauses(text):
                 asked = False
             if X_TECH.search(head):
                 asked = False  # "gửi email qua gmail bằng API" asks about code
-            asked = asked and X_HEDGE.search(sentence) is None
+            asked = asked and not hedged
             if (
                 asked
                 and X_REPORT.search(head)
@@ -614,7 +654,7 @@ def x_clauses(text):
                 asked = False
             if X_REPORT_ALWAYS.search(head):
                 asked = False
-            can_i = X_CAN_I.search(head) is not None
+            can_i = X_CAN_I.search(head) is not None and " có " not in f" {head} "
             if asked and X_QUESTION_TAIL.search(head) and not (polite or can_i):
                 asked = False
             if asked and end == "?" and not body and not (polite or can_i):
@@ -624,9 +664,13 @@ def x_clauses(text):
 
 # Parts of a document or an event: a bare "xóa nó đi" after one deletes that part.
 X_PART_NOUN = re.compile(
-    r"(?<!\w)(?:đoạn|câu|dòng|hàng|cột|ô|slide|trang|phần|mục|bảng|paragraph|line|row"
-    r"|column|cell|section|sentence|mô tả|ghi chú|bình luận|comment|ảnh|hình|image|photo)"
-    r"(?!\w)"
+    r"(?<!\w)(?:đoạn|câu|dòng|hàng|cột|ô|slide|trang|phần|(?<!thư )mục|bảng(?! tính)"
+    r"|paragraph|line|row|column|cell|section|sentence|mô tả|ghi chú|bình luận|comment"
+    r"|chỗ|link|liên kết|khách mời|nội dung)(?!\w)"
+)
+X_OBJECT_NOUN = re.compile(
+    rf"(?<!\w)(?:{_FILE}|{_EVENT_NOUN})(?!\w)|{re.escape(LINK_MARK)}|{re.escape(QUOTE_MARK)}"
+    rf"|{X_SERVICE_WORDS['drive'].pattern}|{X_SERVICE_WORDS['calendar'].pattern}"
 )
 _LAST_OBJECT = (
     ("mail", re.compile(rf"(?<!\w)(?:{_MAIL}|hộp thư|inbox)(?!\w)")),
@@ -643,11 +687,14 @@ _LAST_OBJECT = (
 )
 
 
-def bare_object(bare, context, text):
+def bare_object(bare, context, text, previous=()):
     """The X intent a verb with no object refers to: the last object named before it."""
     verb = next(
-        name for name in ("send", "delete", "reply") if bare.groupdict().get(name)
+        name
+        for name in ("send", "delete", "reply", "reply_bare")
+        if bare.groupdict().get(name)
     )
+    verb = "reply" if verb == "reply_bare" else verb
     if verb != "delete":
         for key, pattern in _BARE_OBJECTS[verb]:
             if pattern.search(text):
@@ -658,17 +705,99 @@ def bare_object(bare, context, text):
     if not context.strip():
         return []  # "xóa đi" with nothing named before it
     last = context
-    clauses = [
+    clauses = [part for part in previous if not X_CONDITION.match(part.strip())] or [
         part for part in re.split(r",|;|\.| rồi | và | thì ", last) if part.strip()
     ]
     if clauses and X_PART_NOUN.search(clauses[-1]):
         return []  # "đoạn cuối thừa, xóa nó đi" deletes the paragraph
+    if clauses and not X_OBJECT_NOUN.search(clauses[-1]):
+        return []  # "mấy chỗ trùng lặp thì xóa đi": the topic is not a file or an event
     best, at = None, -1
     for key, pattern in _LAST_OBJECT:
         for match in pattern.finditer(last):
             if match.start() >= at:
                 best, at = key, match.start()
     return [] if best in (None, "mail") else [best]
+
+
+X_COMPOSED = re.compile(r"(?<!\w)(?:viết|soạn|write|compose|draft)(?!\w)")
+X_CONDITION = re.compile(
+    r"^(?:nếu (?:có|thấy|còn|tìm thấy|được)|if (?:so|any|found|there is one|it exists))$"
+)
+X_READ_FIRST = re.compile(
+    r"^(?:tìm|xem|kiểm tra|liệt kê|mở|đọc|nếu|find|show|list|check|open|read|if|search)(?!\w)"
+)
+_ORDER_TAIL = {
+    "đi",
+    "giúp",
+    "giùm",
+    "dùm",
+    "hộ",
+    "nhé",
+    "nha",
+    "luôn",
+    "ngay",
+    "với",
+    "please",
+}
+_BEFORE_VERB = {
+    "này",
+    "đó",
+    "kia",
+    "ấy",
+    "nay",
+    "mai",
+    "mốt",
+    "tới",
+    "sau",
+    "cũ",
+    "thì",
+    "tệp",
+    "file",
+    "họp",
+    "kiện",
+    "hẹn",
+    "nháp",
+    "liệu",
+    "mục",
+    "tính",
+    "chiều",
+    "sáng",
+    "tối",
+    "giờ",
+    "h",
+}
+_DESTRUCTIVE_VERBS = {
+    "xóa",
+    "xoá",
+    "xoa",
+    "hủy",
+    "huỷ",
+    "huy",
+    "gửi",
+    "gui",
+    "delete",
+    "remove",
+    "cancel",
+    "send",
+}
+
+
+def object_first_order(clause):
+    """Whether "<object> … <verb>" reads as an order, not a third party's report.
+
+    The verb has an order word after it ("đi", "giúp", "nhé"), or the word before it
+    belongs to the object ("tệp này xóa", "cuộc họp 3h hủy"); "cuộc họp sếp hủy" reports.
+    """
+    words = clause.split()
+    verbs = [index for index, word in enumerate(words) if word in _DESTRUCTIVE_VERBS]
+    if not verbs or verbs[-1] == 0:
+        return False
+    index = verbs[-1]
+    if any(word in _ORDER_TAIL for word in words[index + 1 :]):
+        return True
+    before = words[index - 1]
+    return before in _BEFORE_VERB or any(char.isdigit() for char in before)
 
 
 def x_opener_strip(clause):
@@ -696,19 +825,40 @@ def x_intents(folded):
     text = X_FILE_NAME.sub(" tệp ", text)
     text = X_ADDRESS.sub(" @addr ", text)  # an address names a recipient, not a link
     text = URL_TEXT.sub(" ", text)
-    colon = text.find(":")
-    if colon >= 0 and X_COMPOSE.search(text[:colon]):
-        text = text[:colon]  # the rest is the text to compose or translate
+    colon_at = re.search(r"(?<!\d):(?!\d)", text)  # not "9:30" or "1:1"
+    colon = colon_at.start() if colon_at else -1
+    if colon >= 0 and not X_ANNOUNCER.search(text[:colon].strip()):
+        # The rest of that line is the text to send, compose, note or translate.
+        line_end = text.find("\n", colon)
+        text = text[:colon] + (text[line_end:] if line_end >= 0 else "")
     found = {}
     before = ""
+    seen = []
     for clause, asked in x_clauses(text):
         context, before = before, f"{before} {clause}"
+        previous = list(seen)
+        seen.append(clause)
+        x_retracted(clause, found)
         if not asked:
             continue
         before_clause = context
         linked = LINK_MARK in clause
         clause = re.sub(r"\s+", " ", clause.replace(LINK_MARK, " ")).strip()
         instruction = x_opener_strip(clause)
+        if (
+            linked
+            and instruction.startswith("tệp ")
+            and re.match(rf"tệp (?:{_V_DELETE}|trash)(?!\w)", instruction)
+        ):
+            instruction = instruction[4:]  # "<link> xóa file này đi"
+        composed = any(X_COMPOSED.search(part) for part in previous)
+        if composed and re.match(
+            r"gửi (?:luôn |đi )?(?:qua|bằng|via) (?:google )?(?:gmail|e-?mail|mail)(?!\w)",
+            instruction,
+        ):
+            instruction = "gửi email qua gmail"  # "viết email cho An rồi gửi qua gmail"
+        elif re.match(r"gửi (?:trong|từ|lúc|vào|ngày|hôm|qua|bằng)(?!\w)", instruction):
+            instruction = ""  # "…, gửi trong tháng 11 qua gmail" describes the mail
         keys = [
             key
             for key, pattern in X_INTENTS.items()
@@ -760,7 +910,12 @@ def x_intents(folded):
             and (X_QUESTION_TAIL.search(clause) or X_POLITE.search(clause))
         ):
             keys = []  # "can you delete files on google drive?" asks about ability
-        if not re.match(_V_ANY, instruction) and not X_WHICH.search(clause):
+        if (
+            not re.match(_V_ANY, instruction)
+            and not X_WHICH.search(clause)
+            and not X_READ_FIRST.match(instruction)
+            and object_first_order(clause)
+        ):
             keys += [
                 key for key, pattern in X_OBJECT_FIRST.items() if pattern.search(clause)
             ]
@@ -771,16 +926,38 @@ def x_intents(folded):
             and re.match(rf"^{_V_DELETE} {_FILL}{QUOTE_MARK}", instruction)
         ):
             bare = re.match(rf"^(?P<delete>{_V_DELETE})", instruction)
-        if bare is not None:
-            keys += bare_object(bare, before_clause, text)
+        if bare is not None and linked and bare.group("delete"):
+            keys.append("drive.trash")  # "<link> xóa đi": the link is the object
+        elif bare is not None:
+            keys += bare_object(bare, before_clause, text, previous)
         for key in keys:
             found[key] = found.get(key, True) and linked
-    for key in list(found):
-        if X_RETRACT[X_KIND[key]].search(text):
-            found.pop(key)
     for key in [X_SHADOWS[key] for key in found if key in X_SHADOWS]:
         found.pop(key, None)
     return found
+
+
+X_RETRACTION = re.compile(
+    r"^(?:thôi |nhưng |mà )?(?:à mà thôi|à thôi|à không|thôi khỏi|thôi bỏ đi|thôi đừng"
+    r"|khoan(?: đã)?|chờ (?:tôi|chút|đã)|để sau(?: (?:đi|nhé|đã|nha))*$|never mind|hold on|wait|actually(?:,)? no"
+    r"|(?:đừng|khỏi|không cần) (?P<kind>gửi|xóa|xoá|hủy|huỷ)(?: (?:nữa|nhé|nha|đi|đó|nó))*$"
+    r"|(?:don'?t|do not) (?P<en>send|delete|remove|cancel|trash)(?: (?:it|that|them))?$)"
+    r"(?!\w)"
+)
+
+
+def x_retracted(clause, found):
+    """Drop the intents a later clause takes back ("à mà thôi", "đừng gửi nữa")."""
+    match = X_RETRACTION.match(clause.strip())
+    if match is None:
+        return
+    verb = match.group("kind") or match.group("en")
+    kind = None
+    if verb:
+        kind = "send" if verb in ("gửi", "send") else "delete"
+    for key in list(found):
+        if kind is None or X_KIND[key] == kind:
+            found.pop(key)
 
 
 def x_requested(folded):

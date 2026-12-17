@@ -521,3 +521,118 @@ def test_round_three_requests_fit_in_two_slots(text, x_tool):
 def test_one_object_offers_one_destructive_tool():
     names = offered("xóa file ghi âm cuộc họp trên google drive")
     assert "google.drive.trash" in names and "google.calendar.delete_event" not in names
+
+
+# Review round 4 (ADR-213 §28.4): mail bodies, third parties, parts, colons, time openers.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Cuộc họp chiều nay sếp hủy, giờ tôi rảnh lúc mấy giờ trên lịch google",
+        "Sự kiện đó Google tự hủy, kiểm tra lịch google xem",
+        "File kế hoạch trên drive ai xóa",
+        "Tìm file trên drive mà Hùng xóa",
+        "Nếu file đó chị Lan xóa thì khôi phục lại giúp tôi trên drive",
+        "Mở tài liệu kế hoạch trên drive, mấy chỗ trùng lặp thì xóa đi",
+        "Mở cuộc họp thứ 6 trên lịch google, link zoom cũ thì xóa đi",
+        "Mở bài thuyết trình Q4 trên drive, xóa ảnh ở slide 2",
+        "Xóa ảnh trong file báo cáo trên drive",
+        "Xóa sheet tháng 1 trong file chi tiêu trên drive",
+        "Mở file luận văn trên drive, xóa tài liệu tham khảo số 5",
+        "Xóa hết nội dung tài liệu kế hoạch trên drive, tôi muốn viết lại từ đầu",
+        "Thêm việc cần làm vào tài liệu trên drive: xóa file cũ trên drive",
+        "Ghi vào bảng tính công việc trên drive: xóa file cũ, gửi báo cáo qua gmail",
+        "Thêm vào lịch google thứ 6 việc: xóa ảnh cũ trên drive",
+        "Hủy cuộc họp trên lịch google có gửi thông báo cho khách được không?",
+        "xóa sự kiện trên google calendar có báo cho khách mời không",
+        "Xóa file tuần trước trên drive là ai làm vậy",
+        "Phản hồi của khách trong email mới nhất, tóm tắt giúp tôi",
+        "Tìm các email từ khách hàng ABC, gửi trong tháng 11 qua gmail",
+        "Trong gmail tìm thư của chị Lan, gửi qua email công ty",
+    ],
+)
+def test_round_four_reports_and_edits_offer_no_x_tool(text):
+    names = offered(text)
+    assert not set(names) & set(X_TOOLS), (text, names)
+
+
+@pytest.mark.parametrize(
+    "text, x_tool",
+    [
+        ("gửi email qua gmail cho mẹ nói chờ tôi về ăn cơm", "google.gmail.send"),
+        ("Gửi email qua gmail cho anh Hải bảo đừng gửi hàng nữa", "google.gmail.send"),
+        (
+            "Please send an email with gmail to Anna: wait until Monday",
+            "google.gmail.send",
+        ),
+        ("Xóa thư mục Tạm trên drive, để sau này đỡ rối", "google.drive.trash"),
+        ("Tìm thư mục Tạm trên drive rồi xóa đi", "google.drive.trash"),
+        ("Tìm bảng tính Chi phí 2023 trên drive rồi xóa đi", "google.drive.trash"),
+        (
+            "Xóa file này đi https://docs.google.com/spreadsheets/d/abc/edit",
+            "google.drive.trash",
+        ),
+        (
+            "https://drive.google.com/file/d/xyz/view xóa file này đi",
+            "google.drive.trash",
+        ),
+        ("Xóa sự kiện tạo nhầm trên lịch google", "google.calendar.delete_event"),
+        ("Xóa file tôi tải lên nhầm trên drive", "google.drive.trash"),
+        (
+            "Gửi email qua gmail cho anh Minh hỏi thứ 6 hay thứ 7 họp",
+            "google.gmail.send",
+        ),
+        ("Gửi email qua gmail cho chị Lan hỏi làm sao để đăng ký", "google.gmail.send"),
+        (
+            "Gửi email qua gmail cho anh Đạt nói tôi không biết mật khẩu wifi",
+            "google.gmail.send",
+        ),
+        (
+            "Gửi email qua gmail cho anh Minh kèm file báo cáo tuần trước",
+            "google.gmail.send",
+        ),
+        (
+            "Gửi email qua gmail cho anh Khang xác nhận cuộc gọi lúc nãy",
+            "google.gmail.send",
+        ),
+        ("Xóa file thông tin mà không còn dùng trên drive", "google.drive.trash"),
+        (
+            "Hủy cuộc họp trên lịch google vì anh Minh vẫn không về kịp",
+            "google.calendar.delete_event",
+        ),
+        (
+            "Gửi email cho support qua gmail khiếu nại đơn hàng bị lỗi",
+            "google.gmail.send",
+        ),
+        (
+            "Chiều nay hủy cuộc họp 4h trên lịch google giúp tôi",
+            "google.calendar.delete_event",
+        ),
+        ("Mai gửi email qua gmail cho anh Thắng nhé", "google.gmail.send"),
+        ("Hôm nay xóa giúp tôi file nháp trên drive", "google.drive.trash"),
+        ("Mở gmail, trả lời anh Minh là ok", "google.gmail.send"),
+        ("Bỏ cuộc họp chiều nay trên lịch google đi", "google.calendar.delete_event"),
+        (
+            "Anh ơi hủy cuộc họp chiều nay trên lịch google",
+            "google.calendar.delete_event",
+        ),
+        ("viết email cho An rồi gửi qua gmail", "google.gmail.send"),
+        ("cancel the 1:1 with Alex on google calendar", "google.calendar.delete_event"),
+        ("tìm file test trên google drive, nếu có thì xóa đi", "google.drive.trash"),
+        (
+            "cuộc họp 3h chiều mai trên lịch google hủy giúp tôi",
+            "google.calendar.delete_event",
+        ),
+    ],
+)
+def test_round_four_requests_fit_in_two_slots(text, x_tool):
+    names = offered(text, 2)
+    assert x_tool in names, (text, names)
+
+
+def test_a_retraction_counts_only_as_its_own_later_clause():
+    assert not set(offered("Gửi email cho An qua gmail. À mà thôi, đừng gửi.")) & set(
+        X_TOOLS
+    )
+    assert "google.gmail.send" in offered(
+        "Gửi email qua gmail cho An nói khoan hãy chuyển tiền"
+    )

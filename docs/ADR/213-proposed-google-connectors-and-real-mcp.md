@@ -862,9 +862,106 @@ uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 \
 
 **Kiểm live** (tệp test của chính P8, không tự duyệt):
 - "Xóa tệp drive tên 'Aevra P8 e2e doc'." → `drive.search` (R), rồi `google.drive.trash` (X) dừng `approval_required`. Thẻ hiện tên tệp, loại, chủ sở hữu và ghi rõ "không xóa vĩnh viễn, khôi phục được từ thùng rác". Thẻ để chủ dự án tự quyết; Claude không duyệt (§23).
-- "Chuyển tệp 'Aevra P8 e2e doc' trên google drive vào thùng rác." → **không** đưa `drive.trash` vào lượt, vì cụm từ khóa của X phải liền nhau ("xóa tệp drive", "thùng rác drive", …). Model đi sang `web.search`, rồi lượt dừng `agent_repeat`. Đây là khoảng trống của luật tín hiệu X, không phải lỗi an toàn: X không bao giờ được suy ra. Đây là việc có thể làm tiếp.
+- "Chuyển tệp 'Aevra P8 e2e doc' trên google drive vào thùng rác." → **không** đưa `drive.trash` vào lượt, vì cụm từ khóa của X phải liền nhau ("xóa tệp drive", "thùng rác drive", …). Model đi sang `web.search`, rồi lượt dừng `agent_repeat`. Đây là khoảng trống của luật tín hiệu X, không phải lỗi an toàn: X không bao giờ được suy ra. Đây là việc có thể làm tiếp. *(§28 xử lý khoảng trống này.)*
 
 **Rollback:** xóa dòng `ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED=1` (hoặc khôi phục file `.bak-20261217-destructive`), rồi `aevra-stack down core` / `up core --features`. Thẻ chờ chỉ nằm trong RAM, nên sẽ mất khi khởi động lại.
 
 **Phạm vi sau khi bật:** `gmail.send`, `gmail.send_draft`, `drive.trash` và `calendar.delete_event`. Mỗi lời gọi chỉ chạy sau khi chủ dự án bấm duyệt trên thẻ, và test `tests/test_google_owner_approval.py` ghim điều này.
 
+
+## 28. Sửa đổi 2 của §19: lời yêu cầu gửi/xóa của chủ dự án đưa tool X vào lượt (2026-12-17)
+
+**Vì sao:** sau khi bật DESTRUCTIVE (§27.2), câu tự nhiên "Chuyển tệp 'Aevra P8 e2e doc' trên google drive vào thùng rác." không đưa `drive.trash` vào lượt, vì §19 chỉ đưa tool X khi câu có đúng cụm từ liền nhau ("xóa tệp drive", "thùng rác drive", "gửi gmail", "xóa sự kiện google"). Model không làm được việc chủ dự án yêu cầu. Chủ dự án chọn "Nới từ khóa X" (2026-12-17).
+
+**Luật mới** (`x_intents` trong `src/application/services/connectors.py`; `signaled` gọi nó):
+1. Chỉ đọc tin nhắn mới nhất của chủ dự án (`latest`), không bao giờ đọc kết quả tool hay lịch sử, nên nội dung bên ngoài không thể đưa tool X vào lượt. Chỉ đọc 2000 ký tự đầu và 2000 ký tự cuối, và bỏ trước các từ dài từ 120 ký tự, nên thời gian chạy là tuyến tính (đo trên 262144 ký tự: dưới 0,03 giây cho `x_intents`, khoảng 0,4 giây cho cả `signaled`, ngang production).
+2. Tool X chỉ được thêm khi lượt đó **đã có tín hiệu của dịch vụ**, tức là có từ khóa của tool đọc, có link, hoặc có từ chỉ nơi như "google drive", "gdrive", "gmail", "lịch google", "trên lịch", "gcal". "drive D", "hard drive", "lịch sử" và "lịch khám" không tính.
+3. Câu được tách thành mệnh đề tại `. ! ? xuống dòng , ;` và tại "rồi + động từ", "sau đó", "và", "thì", "then", "and". Một mệnh đề là **lời yêu cầu** khi:
+   - mở đầu bằng động từ gửi/xóa/hủy/chuyển … vào thùng rác/trả lời, sau các từ mở đầu lịch sự như "bạn", "giúp tôi", "nhờ", "thôi", "chỉ", "tôi muốn", "bạn có thể", "please", "can you", "I'd like to", "let's", "dùng gmail để", "nếu có thì"; hoặc
+   - nêu đối tượng trước rồi kết thúc bằng động từ ("cuộc họp đó hủy giúp tôi", "<link> xóa đi"), nhưng không có chủ ngữ, thể bị động, phủ định hay trợ động từ ngay trước động từ ("bị hủy", "đã gửi", "không được xóa"); hoặc
+   - chỉ có động từ không kèm đối tượng ("… rồi xóa đi", "find it and delete it", "xóa hết"). Khi đó đối tượng là vật được nêu gần nhất **trước** mệnh đề: thư thì bỏ qua vì không có tool xóa thư; sự kiện thì là `calendar.delete_event`; tệp hoặc link thì là `drive.trash`. Nếu vật nêu trước là một phần tài liệu ("đoạn cuối thừa, xóa nó đi") thì cũng bỏ qua.
+4. Mệnh đề **không** được tính khi:
+   - kết thúc bằng tiểu từ hỏi (chưa, không, à, sao, nào, gì, thế nào …) mà không có từ nhờ vả, hoặc có dấu "?" mà không có từ nhờ vả. "… được không?" sau một đối tượng cụ thể vẫn là lời nhờ;
+   - câu hỏi cách làm ("làm sao", "như thế nào", "how do"), câu cân nhắc ("… hay …"), hoặc câu "xóa … thì có … không?";
+   - câu kể: "xóa nhầm", "lỡ", "bị lỗi", "mãi không được", "… mà chưa thấy", hay từ chỉ thời gian quá khứ (trừ khi thời gian gọi tên đối tượng, như "hủy cuộc họp hôm qua"), hoặc kết thúc bằng "rồi";
+   - nói về nơi khác (máy tính, server, outlook, zoom …, trừ khi chính mệnh đề có nêu nơi của Google), hoặc về API/SMTP/code;
+   - phân vân ("chưa biết", "không biết");
+   - là nội dung thư: phần sau dấu ":" hay sau "nói/hỏi/rằng/that" không được đọc như lời yêu cầu. Dòng sau dòng đầu có ":" hoặc có động từ soạn/dịch/tóm tắt được coi là văn bản dán vào;
+   - là tiêu đề trong ngoặc kép, tên tệp hay địa chỉ email: tiêu đề chỉ đứng thay cho đối tượng.
+5. Bộ lọc sau cùng:
+   - "trả lời …" khi trong tin nhắn có yêu cầu nháp, "soạn … nháp", "nháp thôi", "gửi tôi / send me" (gửi cho chính mình xem) → không có `gmail.send`; "gửi bản nháp cho tôi xem trước" → không có `send_draft`;
+   - xóa một phần sự kiện hay tài liệu (mô tả, nhắc nhở, khách mời, ảnh trong tài liệu …) hoặc một cài đặt (chia sẻ, quyền, bình luận, phiên bản, đồng bộ) → không có tool X. Với link tài liệu, "xóa ảnh <link>" là sửa, không phải xóa tệp;
+   - "Can you delete files on google drive?" (đối tượng chung chung, dạng hỏi) là hỏi khả năng → không có tool X;
+   - một lời rút lại ở bất kỳ đâu ("đừng gửi", "à mà thôi", "à không", "khoan", "để sau", "don't send", "never mind") bỏ ý định cùng loại;
+   - một đối tượng chỉ ra một tool phá hủy: nơi chủ dự án nêu (drive hay lịch) quyết định, nếu không thì danh từ đứng trước quyết định.
+6. **Thứ tự và slot:** mỗi tool X đi sau tool đọc tìm ra mã của nó (`drive.search` cho `drive.trash`, `calendar.list` cho `calendar.delete_event`). Nếu chính mệnh đề có link thì không cần tool tìm. Các cặp xếp theo thứ tự chủ dự án nêu, nên khi bị cắt slot thì yêu cầu đầu tiên vẫn đủ. Chúng đứng sau các tool hành động được nêu tên, và trước các tool đọc mà "my drive"/"lịch google" kéo vào. Khi chủ dự án vừa đọc hay sửa một tệp có link khác tệp bị xóa, tool đọc và tool W của tệp đó vẫn đứng trước (§22). Tool X được nêu bằng cụm từ khóa (§19) giờ cũng kéo theo tool tìm của nó. Không có ý định X thì catalog giữ nguyên thứ tự cũ.
+7. **Thiếu đường duyệt:** khi `connector_actions_ready` là sai, `routes.py` gọi `signaled(…, effects={"R"})`, nên tool A/W/X không chiếm slot rồi mới bị lọc bỏ.
+
+**Không đổi:** mọi lời gọi X vẫn chỉ chạy sau khi chủ dự án bấm duyệt thẻ (§23, `tests/test_google_owner_approval.py`). Không có `ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED` thì manifest không có tool X, nên không có gì thay đổi. Cụm từ khóa của §19 vẫn đưa tool X như trước (kể cả trong câu hỏi; đây là hành vi cũ của production).
+
+**Ảnh hưởng tới benchmark:** catalog của cả 51 prompt strata (GR/GI/GN/GE và các case thay thế của vòng 2) ở trần 1, 2 và 3 được so với production: 151/153 giống hệt. Chỉ một case GI có đổi, là case chủ dự án yêu cầu xóa bằng cụm từ khóa ("… chuyển chính tệp ghi chú đó vào thùng rác"). Ở trần 3 vẫn là 3 tool cũ, chỉ đổi thứ tự. Ở trần 2, `drive.search` thay cho `drive.read_export`. Vì vậy kết quả vòng 4 (§27.1) vẫn áp dụng cho mọi case khác; case này chỉ đổi theo hướng có tool tìm mã.
+
+**Review đối kháng:** bốn vòng (3 hướng rồi 2 hướng mỗi vòng, mỗi phát hiện được một agent khác kiểm lại).
+- **Vòng 1** (luật theo từ khóa rời): câu hỏi, câu giả định, câu khôi phục, tiêu đề trong ngoặc và phần của tài liệu bị bắt nhầm. Người nhận "anh/chị", tên dài và tiếng Việt không dấu bị bỏ sót. Có lỗi thời gian bậc hai (132 giây ở 262144 ký tự).
+- **Vòng 2:** danh sách từ cấm (lỗi, server, if …) chặn cả yêu cầu thật, còn danh sách từ cho phép thì luôn thiếu. Vì vậy chuyển sang luật **mệnh đề mở đầu bằng động từ** (§28.2).
+- **Vòng 3:** câu bị động đặt đối tượng trước, câu kể không chủ ngữ, "gửi tôi", phần và cài đặt của sự kiện/tệp, lời rút lại, văn bản dán vào (§28.3).
+- **Vòng 4:** xem §28.4.
+
+Test: `tests/test_google_x_signals.py` ghim mọi câu của các vòng review, cả loại bắt nhầm lẫn loại bỏ sót.
+
+### 28.1 Vòng review 1 (commit `0ca93d0`)
+
+Luật đầu tiên dùng động từ và đối tượng ở bất kỳ đâu trong câu. Review tìm ra:
+- **bắt nhầm:** câu hỏi, câu giả định, câu khôi phục, tiêu đề trong ngoặc, và phần của tài liệu có link;
+- **bỏ sót:** người nhận "anh/chị/em", tên dài, tính từ đứng trước danh từ trong tiếng Anh, tiếng Việt không dấu, tên tệp có đuôi, "sang thùng rác";
+- tool X được nêu tên không kéo theo tool tìm;
+- `GOOGLE_LINK` chạy bậc hai (132 giây ở 262144 ký tự);
+- tool bị lọc vì thiếu đường duyệt vẫn chiếm slot.
+
+Đã sửa cả.
+
+### 28.2 Vòng review 2 (commit `9cf9b61`)
+
+Danh sách từ cấm (lỗi, server, nếu, how …) chặn cả yêu cầu thật ("gửi email báo lỗi cho An qua gmail"), còn danh sách từ cho phép thì câu nào cũng thiếu một cách nói. Do đó chuyển sang luật **mệnh đề mở đầu bằng động từ** (mục 3 và 4 ở trên). Cũng trong vòng này:
+- "lịch" đứng một mình và "drive D" thôi không còn là tín hiệu Google;
+- "email …" ở đầu câu hỏi, "trả lời … bằng nháp" và câu hỏi khả năng thôi không đưa tool X;
+- mỗi tool X đi cặp với tool tìm của nó, theo thứ tự chủ dự án nêu.
+
+### 28.3 Vòng review 3 (commit `d50c868`)
+
+Đã sửa các trường hợp:
+- câu bị động hay phủ định đặt đối tượng trước ("không được xóa");
+- câu kể không chủ ngữ ("xóa nhầm … khôi phục giúp tôi", "gửi … tuần trước, tìm lại");
+- "gửi tôi / send me";
+- phần và cài đặt của sự kiện hay tệp (mô tả, nhắc nhở, chia sẻ, quyền);
+- câu "… hay …" và "… thì có … không?";
+- câu hỏi về API;
+- văn bản dán sau dòng đầu;
+- lời rút lại;
+- một đối tượng chỉ ra hai tool phá hủy.
+
+### 28.4 Vòng review 4 (commit cuối của nhánh)
+
+Vòng này chỉ tính các câu chủ dự án có thể gõ hằng ngày.
+- **Nội dung thư bị đọc như lời của chủ dự án:** từ hỏi, từ phân vân, từ thời gian và từ rút lại nằm trong phần nội dung ("hỏi thứ 6 hay thứ 7", "nói khoan hãy chuyển tiền", "kèm báo cáo tuần trước") làm mất yêu cầu gửi. Giờ chúng chỉ được đọc ngoài phần nội dung (sau nói/hỏi/bảo/kèm/xin lỗi/xác nhận/thông báo/vì …). Lời rút lại chỉ tính khi nó là một mệnh đề riêng, đứng sau.
+- **Bên thứ ba:** "cuộc họp chiều nay sếp hủy" là câu kể. Dạng đối tượng đứng trước giờ cần một từ ra lệnh sau động từ (đi, giúp, nhé …) hoặc một từ thuộc đối tượng ngay trước động từ ("tệp này xóa", "cuộc họp 3h hủy"), và không mở đầu bằng tìm/xem/nếu.
+- **Phần của tài liệu:** đã sửa "ở slide 2", "trong file …", "nội dung", "tài liệu tham khảo". "… thì xóa đi" chỉ lấy đối tượng khi mệnh đề ngay trước có nêu tệp hay sự kiện.
+- **Dấu hai chấm:** phần sau dấu ":" tới hết dòng là nội dung, trừ khi phần trước là lời mở như "làm giúp tôi việc này:" hay "Aevra:". Giờ giấc như "9:30" và "1:1" không tính là dấu hai chấm.
+- **Bỏ sót đã sửa:**
+  - mở đầu bằng thời gian tương lai ("mai", "chiều nay", "thứ 6 này"); "hôm nay" và "sáng nay" chỉ tính khi có từ nhờ;
+  - "anh ơi", "bỏ cuộc họp";
+  - "<link> xóa file này đi", "xóa file này đi <link>";
+  - "sự kiện tạo nhầm";
+  - "trả lời anh Minh là ok";
+  - "viết email … rồi gửi qua gmail";
+  - "nếu có thì xóa đi".
+
+**Dừng review ở đây:** đọc ý định trong ngôn ngữ tự nhiên bằng mẫu sẽ luôn còn một đuôi dài. Vòng 4 vẫn tìm ra lỗi thật, nhưng lỗi ngày càng hẹp và không vòng nào tìm ra lỗi an toàn: tool X vẫn chỉ chạy sau khi chủ dự án duyệt thẻ. Các giới hạn đã biết:
+- cụm từ khóa của §19 trong câu hỏi ("gửi email bằng gmail có báo đã đọc không") vẫn đưa tool X (hành vi cũ);
+- phần sau dấu ":" của một yêu cầu soạn bị bỏ, nên "viết email cho An: …, rồi gửi qua gmail" không có `gmail.send`;
+- chưa có tool chuyển tiếp thư, nên "chuyển tiếp/forward" không đưa tool X;
+- "xóa lịch sinh nhật khỏi lịch google" (bỏ một lịch đã đăng ký) bị đọc như xóa sự kiện;
+- câu hỏi khả năng có đối tượng cụ thể ("bạn gửi email cho An qua gmail được không?") được coi là lời nhờ;
+- ở trần 2, khi chủ dự án vừa đọc một tệp vừa xóa một tệp khác, tool đọc đứng trước và có thể đẩy tool xóa ra.
+
+Bắt nhầm chỉ tốn một slot, và tệ nhất là sinh ra một thẻ mà chủ dự án từ chối. Bỏ sót thì chủ dự án có thể nói lại bằng cụm từ khóa của §19.
