@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import time
 from urllib.parse import urlsplit
 
 from apps.desktop.identity import APPLICATION_ID
@@ -78,42 +79,63 @@ def private_profile(scope):
     return root / "desktop" / scope
 
 
-class KeyGuard:
-    """Drop key presses that GTK's client-side Wayland repeat keeps sending after focus left.
+# A key held this long without a release is treated as stuck; a real hold this long is rare
+# in a chat box, and pressing the key again ends the drop at once.
+RUNAWAY_SECONDS = 2.0
+# Longer than GNOME's slowest key repeat interval; a bigger gap starts a new run.
+REPEAT_GAP_SECONDS = 1.0
 
-    Under Wayland, GTK3 repeats a held key itself. When Alt+Tab moves focus while a key is down,
-    its release can go to another surface, and the repeat then never stops: an endless space,
-    letter or Backspace reaches the chat box. The Wayland protocol says a client must treat every
-    key as released when it loses focus, so this guard does exactly that: while the window is not
-    active every press is dropped, and after focus returns a key that was down when focus left is
-    dropped until the owner presses and releases it again.
+
+class KeyGuard:
+    """Bound a key repeat whose release never reached the window.
+
+    The owner saw an endless space, letter or Backspace in the chat box after Alt+Tab on GNOME
+    Wayland with the IBus Bamboo engine. GTK3 repeats a held key on its own timer until the
+    release arrives; the likely cause is a key press injected around the focus change (the
+    input method goes through the compositor) whose release is lost. Whatever the cause, two
+    rules bound it: while the window is not active every press is dropped, and a run of presses
+    of one key with no release lasting longer than RUNAWAY_SECONDS is cut off until that key is
+    really released. Typing, holds shorter than the limit and keys after a focus change are
+    unchanged.
     """
 
-    def __init__(self):
-        self.down = set()
-        self.lifted = set()
+    def __init__(self, clock=time.monotonic, limit=RUNAWAY_SECONDS):
+        self.clock = clock
+        self.limit = limit
+        self.runs = {}
+        self.stuck = set()
         self.active = True
 
     def press(self, keycode):
         """Return True when this press must not reach the page."""
-        if not self.active or keycode in self.lifted:
+        if not self.active or keycode in self.stuck:
             return True
-        self.down.add(keycode)
+        now = self.clock()
+        started, last = self.runs.get(keycode, (now, now))
+        # A pause longer than any repeat interval means a new press whose earlier release was
+        # lost (for example to a dialog), not a repeat: start a new run.
+        if now - last > REPEAT_GAP_SECONDS:
+            started = now
+        if now - started > self.limit:
+            self.stuck.add(keycode)
+            self.runs.pop(keycode, None)
+            LOGGER.warning("aevra_desktop_runaway_key_stopped")
+            return True
+        self.runs[keycode] = (started, now)
         return False
 
     def release(self, keycode):
-        """A real release ends any hold of this key, including one that focus loss lifted."""
-        self.down.discard(keycode)
-        self.lifted.discard(keycode)
+        """A real release ends the run of this key, including a stopped one."""
+        self.runs.pop(keycode, None)
+        self.stuck.discard(keycode)
 
     def focus_out(self):
-        """Treat every held key as released, as the protocol requires on keyboard leave."""
+        """Drop presses while another window has the keyboard; GTK stops its own repeat here."""
         self.active = False
-        self.lifted |= self.down
-        self.down.clear()
+        self.runs.clear()
 
     def focus_in(self):
-        """Accept presses again; keys lifted by the last focus loss stay dropped until released."""
+        """Accept presses again; a run cut off before keeps waiting for its release."""
         self.active = True
 
 
