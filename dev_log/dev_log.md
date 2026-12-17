@@ -8175,3 +8175,56 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Phòng injection bằng cấu trúc, rubric I1 không đổi.
   - CAG chỉ thử E-CAG-1, KAG hoãn.
 - 15 quyết định cho chủ dự án ở mục 12 (D1-D14, D6b).
+
+## 2026-12-17 — O3 lưu ghi nhớ tường minh trước bước 0; nhận "Nhớ phải …" (ADR-212 §15, ADR-207 §17)
+
+- Nguồn (RCA đã kiểm lại): câu "Nhớ phải tự phân tích để chọn dùng skill …" của chủ dự án không được nhận là yêu cầu ghi nhớ (`memory_intent` chỉ nhận "nhớ rằng/kỹ/giúp…"), và `run_o3` không có `memory_fallback` của O2 ở lối thoát nào, cũng như thiếu `calc_fallback`. Vì vậy engine o3 live không lưu.
+- Sửa nhận diện (`creation_intent.py`), theo dạng đã siết của verifier:
+  - `MEMORY_STANDING` nhận `nhớ (là)? (phải|đừng|luôn luôn)` và `nhớ (tự|luôn)` khi từ sau không thuộc nhiên/dưng/hồi/lúc/khi/bao/nãy/đó/rồi/cả/mà/ấy/á.
+  - Lead thêm "lần sau / lần tới / về sau / mai mốt"; `_MEMORY_LEAD_IN` cắt các lead mới.
+  - Chặn mốc thời gian bắt buộc (`memory_timed`): "Nhớ phải gọi mẹ lúc 8 giờ tối nay" → không phải intent, `memory_fact` None.
+  - Không thêm tiếng Việt không dấu hay "Remember to …".
+- Sửa O3 (`agent_loop.py`), theo quyết định của chủ dự án:
+  - Khi có `memory_fact` và `memory.remember` được offer, host chạy `memory.remember` trước bước 0, cùng đường O2. Lượt sạch thì lưu có Undo, lượt tainted chỉ đề xuất, chế độ propose dừng chờ duyệt. Model đọc kết quả qua id `0.9`, và sau đó không còn `memory.remember` trong catalog, nên không lưu hai lần.
+  - Ba lối thoát trả lời chạy fallback O2 khi chưa lưu, tức lượt `forced`.
+  - `calc_fallback` trên O3 chưa sửa; đã ghi là lệch ADR-212.
+- Byte: chỉ đổi ở lượt có `memory_fact`: thêm 2 dòng host và bỏ `memory.remember` khỏi `tools`. TPE-2 có 0/700 prompt khớp `_MEMORY_STANDING`, `memory_intent` hay `memory_fact`.
+- Lưu ý: bộ nhớ không cấp được tool. Muốn Aevra tự gọi `doc.edit_docx` thì phải sửa routing.
+- Lỗi bắt được khi hoàn thiện phần dang dở: id `call_host` qua được seal nhưng bị `agent.js` (`CALL_ID`) loại, nên thẻ ghi nhớ/đề xuất sẽ không hiện. Đã đổi sang `0.9`, có test ghim cả hai regex.
+- Lệnh (từ worktree, `PYTHONPATH=.:tests`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-mem -q`):
+  - `tests/test_creation_intent.py tests/test_agent_memory_*.py tests/test_o3_*.py tests/test_memory_*.py benchmarks/tests/test_tpe2_request_identity_p4.py …_p5.py …_p51.py …_passive.py` → **1764 passed**; thêm `tests/test_agent_loop*.py` (sau khi bỏ lưu trước ở mọi lượt `forced`) → **1773 passed**. Trong đó có 17 test mới ở `tests/test_o3_memory_presave.py`, 62 test standing/`memory_timed` và 1 test memory-job mới.
+  - Toàn bộ `tests benchmarks/tests -m "not integration"` → 20016 passed, 411 skipped, 1 xfailed, **126 failed**. Chạy lại đúng 126 test đó trên worktree sạch tại `3e9eb20` → **126 failed y hệt**: browser, coding oracles, TTS, live integration, voice panel; không liên quan.
+  - `node --test tests/test_aevra_agent.mjs tests/test_aevra_memory_approval.mjs` → 41 pass.
+  - Ruff check (E4,E7,E9,F) và format: sạch trên 5 tệp Python.
+- Chưa làm: chưa bật gì live, chưa khởi động lại dịch vụ, chưa đo model; extractor prompt giữ nguyên.
+
+### 2026-12-17 — Sửa theo review: lọc câu "Nhớ …" không phải chỉ dẫn, siết mốc thời gian, tách bước host khỏi lịch sử O3 (ADR-207 §17, ADR-212 §15)
+
+- Reviewer chỉ ra ba điểm, đều đã chạy lại và xác nhận trước khi sửa:
+  - (important) Regex `MEMORY_STANDING` vẫn nhận câu có tiểu từ, câu hỏi đuôi, hoặc "luôn" theo nghĩa "cũng". Pre-save O3 lưu chúng thành entry `explicit`: "Nhớ luôn nhé" lưu "Luôn.", "Nhớ đừng quên" lưu "Đừng quên.", "Nhớ phải hông" lưu "Phải hông.". Các câu này còn bỏ qua `auto_save=False`. Cả 31 câu ghim mới đều False và fact None trên `3e9eb20` (đã kiểm bằng module của `3e9eb20`).
+  - (important) `memory_timed` bỏ sót ngày ("trước ngày 20/12", "25/12"), thứ không kèm này/sau/tới ("thứ 6", "thứ Hai"), giờ viết chữ ("lúc tám giờ tối") và khoảng thời gian ("sau 30 phút nữa"). Vì vậy những nhắc việc một lần này bị lưu thành bộ nhớ lâu dài.
+  - (nit) Bước host nằm trong `action_history`. Khi bước 0 bị từ chối hết, `next_catalog_o3` dựng lại catalog từ `memory.remember` của host, nên bước 1 có catalog rỗng. Bước host đã hoàn tất cũng biến `agent_budget_exhausted` thành lối thoát `answer`.
+- Sửa `creation_intent.py`:
+  - Thêm `_standing`, dùng cho cả `memory_intent` và `memory_fact`. Hàm loại câu chứa này/đó/kia/nãy, bỏ tiểu từ cuối câu, rồi yêu cầu còn ít nhất 2 từ và từ đầu không phải tiểu từ hay "rồi". Sau "luôn" (không phải "luôn luôn"), câu không được mở bằng danh từ hay từ hạn định.
+  - `memory_timed` đọc thêm ngày, mùng, thứ, chủ nhật, giờ viết chữ, "(sau|trong) N đơn vị" và "N đơn vị nữa". Từ thói quen thêm "hàng tháng/hàng năm/weekly/monthly".
+- Sửa `agent_loop.py`: bước host ghi vào `host_history` riêng. Thu hẹp catalog, chặn lặp và lối thoát cạn ngân sách chỉ đọc bước của model. `_o3_memory_exit` đọc cả hai danh sách nên vẫn không lưu hai lần.
+- Byte:
+  - Lượt không có `memory_fact` không đổi byte nào.
+  - Các lượt khớp dạng mới giờ ít hơn trước (các câu rác không còn đổi catalog hay `explicit`).
+  - Trên lượt có `memory_fact`, chỉ catalog bước ≥ 1 sau một bước bị từ chối hết thay đổi: bằng catalog bước 0 thay vì rỗng.
+  - TPE-2 vẫn 0/700. Không tạo lại golden nào.
+- Test mới:
+  - `tests/test_creation_intent.py`: 31 câu phủ định, 6 câu khẳng định (thói quen, "đi ngủ sớm", "đừng quên trích nguồn") và 16 ca `memory_timed`.
+  - `tests/test_o3_memory_presave.py`: 3 dạng bước 0 bị từ chối giữ catalog bước 0; catalog bước 1 bằng vòng lặp không lưu trước trừ `memory.remember`; cạn ngân sách vẫn ra `agent_budget_exhausted`; 10 câu rác qua O3 không tạo entry.
+  - Với `host_history` hoàn về `action_history`, 5 test O3 mới đều trượt; với bản sửa, cả 5 đều qua.
+- Lệnh (từ worktree `ai-mem`, `PYTHONPATH=.:tests`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-mem -q`):
+  - `tests/test_creation_intent.py tests/test_agent_memory_*.py tests/test_o3_*.py tests/test_memory_*.py tests/test_agent_loop*.py benchmarks/tests/test_tpe2_request_identity_p4.py …_p5.py …_p51.py` → **1838 passed**.
+  - `tests/test_capabilities.py tests/test_capabilities_golden.py tests/test_capability_router.py tests/test_context_baseline_golden.py tests/test_decision_layer.py tests/test_passive_decision_identity.py tests/test_passive_guard_golden.py tests/test_tool_registry*.py tests/test_tool_capabilities_js.py benchmarks/tests/test_tpe2_request_identity_passive.py` → **570 passed**.
+  - `tests/ -k "memory or harness_agent or routes_memory"` → **1108 passed, 109 skipped**.
+  - `node --test tests/test_aevra_agent.mjs tests/test_aevra_memory_approval.mjs` → 41 pass; `node --test tests/test_aevra_memory.mjs` → 39 pass.
+  - Ruff check (E4,E7,E9,F) và format: sạch trên 4 tệp Python đã đổi.
+- Chấp nhận bỏ sót (đã ghi trong ADR-207 §17):
+  - Chỉ dẫn một từ ("Nhớ đừng spam").
+  - Câu kết bằng "này/đó".
+  - "bước thứ hai" và "1/2 viên" bị đọc là có mốc thời gian.
+- Không bật gì live, không khởi động lại dịch vụ.
