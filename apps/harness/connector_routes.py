@@ -6,17 +6,21 @@ may carry no session cookie, so it authenticates itself only by the one-time ser
 the PKCE verifier stored with it, and it never echoes a query value.
 """
 
+import asyncio
 import html
 import logging
 import os
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from apps.harness.routes import HarnessRoute
+from apps.harness.routes import Contract, HarnessRoute
 from apps.harness.service import HarnessError
 from src.application.ports.connector_credentials import ConnectorCredentialError
+from src.application.services.connector_actions import ConnectorActionError
+from src.application.services.connectors import approvable, connector_code
 from src.infrastructure.connector_credentials import VaultConnectorCredentialStore
 from src.infrastructure.google_connectors.connector import GoogleConnector
 from src.infrastructure.google_connectors.oauth import (
@@ -29,6 +33,8 @@ from src.infrastructure.vault_kv import VaultKv, read_approle_file
 LOGGER = logging.getLogger(__name__)
 PREFIX = "/api/v1/harness"
 FLAG_ENV = "ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
+# P8 8.5 (ADR-213 §18): the approval cards of connector A tools; only with the Google flag.
+ACTIONS_FLAG_ENV = "ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
 CLIENT_FILE_ENV = "ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
 APPROLE_FILE_ENV = "ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE"
 VAULT_ADDR_ENV = "ASSISTANT_CONNECTOR_VAULT_ADDR"
@@ -118,6 +124,15 @@ def connector_google_requested(environ=None):
     return value == "1"
 
 
+def connector_actions_requested(environ=None):
+    """Read the approval-card opt-in: unset or 0 is off, 1 is on, anything else stops startup."""
+    source = os.environ if environ is None else environ
+    value = source.get(ACTIONS_FLAG_ENV, "0")
+    if value not in {"0", "1"}:
+        raise RuntimeError("connector_actions_flag_invalid")
+    return value == "1"
+
+
 def build_google_connector(environ=None, *, transport=None, vault_transport=None):
     """Return (connector, None) or (None, code) from the environment; reads local files only.
 
@@ -193,7 +208,26 @@ async def google_status(request: Request):
     """Report enabled, connected, granted scopes and a finite reason; never a token."""
     owner = ui_owner(request)
     connector = connector_of(request)
-    return await connector.status(owner)
+    status = await connector.status(owner)
+    tools = tool_groups(getattr(request.app.state, "connector_runtime", None))
+    if tools is not None:
+        # The read-only tool list of the Kết nối panel (ADR-213 §18): names only.
+        status = {**status, "tools": tools}
+    return status
+
+
+def tool_groups(runtime):
+    """The runtime's tool names grouped by effect (read / create), or None without one."""
+    if runtime is None:
+        return None
+    try:
+        tools = tuple(runtime.manifest.tools)
+    except Exception:
+        return None
+    return {
+        "read": [item.name for item in tools if item.effect == "R"],
+        "create": [item.name for item in tools if item.effect == "A"],
+    }
 
 
 @router.post("/connectors/google/disconnect")
@@ -246,6 +280,101 @@ async def connector_not_enabled(path: str):
     """The Google connector is not part of this process (ASSISTANT_CONNECTOR_GOOGLE_ENABLED)."""
     return JSONResponse(
         {"detail": {"code": "connector_not_enabled"}},
+        status_code=404,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+# --- approval cards of connector A tools (P8 8.5, ADR-213 §18) ----------------------------
+
+actions_router = APIRouter(prefix=PREFIX, route_class=HarnessRoute)
+# With the actions flag off (Google on), the two decision paths answer one finite 404 outside
+# the OpenAPI schema, so the published route set is unchanged.
+actions_off_router = APIRouter(prefix=PREFIX)
+
+
+class ConnectorActionDecision(Contract):
+    """The conversation the card is shown in; it must be the one the call was recorded for."""
+
+    conversation_id: UUID | None = None
+
+
+def actions_of(request):
+    """The pending-action table and an approvable runtime, else 503 connector_disabled."""
+    store = getattr(request.app.state, "connector_actions", None)
+    runtime = getattr(request.app.state, "connector_runtime", None)
+    if store is None or not approvable(runtime):
+        raise HarnessError("connector_disabled", 503)
+    return store, runtime
+
+
+def decided(store_call, owner, action_id, conversation_id):
+    """Run one table call; a finite ConnectorActionError becomes the API error."""
+    try:
+        return store_call(owner, action_id, conversation_id)
+    except ConnectorActionError as error:
+        LOGGER.info("connector_action_refused code=%s", error.code)
+        raise HarnessError(error.code, error.status) from None
+
+
+@actions_router.post("/connectors/actions/{action_id}/approve")
+async def approve_connector_action(
+    action_id: UUID, body: ConnectorActionDecision, request: Request
+):
+    """Run exactly the stored call once and return its result as a tool result frame.
+
+    The record is consumed before the call starts, so a second click, a retry after a
+    failure or a cancelled request can never run it again; a new card needs a new turn.
+    """
+    owner = ui_owner(request)
+    store, runtime = actions_of(request)
+    action = decided(store.take, owner, action_id, body.conversation_id)
+    frame = {"request_id": action.id, "tool": action.tool}
+    outcome = "ok"
+    try:
+        result = await runtime.execute_approved(
+            owner, action.tool, action.call_arguments()
+        )
+        text = getattr(result, "text", None)
+        if type(text) is not str:
+            raise HarnessError("connector_unavailable", 502)
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    except Exception as error:
+        outcome = connector_code(error)
+        return {**frame, "state": "failed", "code": outcome}
+    finally:
+        LOGGER.info(
+            "connector_action_approved tool=%s tainted=%s outcome=%s",
+            action.tool,
+            action.tainted,
+            outcome,
+        )
+    return {**frame, "state": "completed", "code": None, "result": text}
+
+
+@actions_router.post("/connectors/actions/{action_id}/reject")
+async def reject_connector_action(
+    action_id: UUID, body: ConnectorActionDecision, request: Request
+):
+    """Discard the stored call; it never runs."""
+    owner = ui_owner(request)
+    store, _ = actions_of(request)
+    action = decided(store.discard, owner, action_id, body.conversation_id)
+    LOGGER.info("connector_action_rejected tool=%s", action.tool)
+    return {"request_id": action.id, "tool": action.tool, "state": "rejected"}
+
+
+@actions_off_router.api_route(
+    "/connectors/actions/{path:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"],
+    include_in_schema=False,
+)
+async def connector_actions_not_enabled(path: str):
+    """The approval cards are not part of this process (ASSISTANT_CONNECTOR_ACTIONS_ENABLED)."""
+    return JSONResponse(
+        {"detail": {"code": "connector_actions_not_enabled"}},
         status_code=404,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )

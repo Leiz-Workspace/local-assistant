@@ -166,7 +166,8 @@ ERROR_TEXT = {
 CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩﻿]")
 # Invisible characters that can carry text a reader never sees in untrusted content: zero
 # width space/joiners, invisible operators and the Unicode tag block ("ASCII smuggling").
-# Stripped from content only; input validation keeps CONTROL so emoji joiners still pass.
+# Stripped from content; R tool input passes them (emoji joiners in a query), A tool text
+# refuses them (_visible) so what is written equals the approval preview.
 INVISIBLE = re.compile("[\u200b-\u200d\u2060-\u2064\U000e0000-\U000e007f]")
 BLANK_RUN = re.compile(r"\n{3,}")
 EMAIL = re.compile(
@@ -230,6 +231,33 @@ def _body_text(value):
     if CONTROL.search(value.replace("\r", "")):
         raise ValueError("control_characters")
     return value
+
+
+# A zero width joiner between two emoji (a family or profession sequence), the only invisible
+# character an A tool may write.
+EMOJI_JOINER = re.compile(
+    "(?<=[\u2600-\u27bf\ufe0f\U0001f000-\U0001faff])\u200d"
+    "(?=[\u2600-\u27bf\U0001f000-\U0001faff])"
+)
+
+
+def _visible(value):
+    """Refuse invisible characters in A tool text (ADR-213 §18).
+
+    The approval preview drops them (clean()), so text holding them would be written to
+    Google differently from what the owner approved; refusing them keeps both the same.
+    """
+    if INVISIBLE.search(EMOJI_JOINER.sub("", value)):
+        raise ValueError("invisible_characters")
+    return value
+
+
+def _action_line(value):
+    return _visible(_single_line(value))
+
+
+def _action_body(value):
+    return _visible(_body_text(value))
 
 
 def _shape(slot, value):
@@ -362,20 +390,20 @@ class DocsCreateArgs(StrictArgs):
     title: str = Field(min_length=1, max_length=200)
     content: str = Field(default="", max_length=20000)
 
-    check_title = field_validator("title")(_single_line)
-    check_content = field_validator("content")(_body_text)
+    check_title = field_validator("title")(_action_line)
+    check_content = field_validator("content")(_action_body)
 
 
 class SheetsCreateArgs(StrictArgs):
     title: str = Field(min_length=1, max_length=200)
     rows_csv: str = Field(default="", max_length=20000)
 
-    check_title = field_validator("title")(_single_line)
+    check_title = field_validator("title")(_action_line)
 
     @field_validator("rows_csv")
     @classmethod
     def check_rows(cls, value):
-        _body_text(value)
+        _action_body(value)
         sheet_rows(value)
         return value
 
@@ -384,12 +412,12 @@ class SlidesCreateArgs(StrictArgs):
     title: str = Field(min_length=1, max_length=200)
     outline: str = Field(default="", max_length=12000)
 
-    check_title = field_validator("title")(_single_line)
+    check_title = field_validator("title")(_action_line)
 
     @field_validator("outline")
     @classmethod
     def check_outline(cls, value):
-        _body_text(value)
+        _action_body(value)
         outline_slides(value)
         return value
 
@@ -409,9 +437,9 @@ class GmailDraftArgs(StrictArgs):
     @field_validator("subject")
     @classmethod
     def check_subject(cls, value):
-        return value if value == "" else _single_line(value)
+        return value if value == "" else _action_line(value)
 
-    check_body = field_validator("body")(_body_text)
+    check_body = field_validator("body")(_action_body)
 
 
 class CalendarCreateArgs(StrictArgs):
@@ -421,13 +449,13 @@ class CalendarCreateArgs(StrictArgs):
     description: str = Field(default="", max_length=2000)
     location: str = Field(default="", max_length=200)
 
-    check_summary = field_validator("summary")(_single_line)
-    check_description = field_validator("description")(_body_text)
+    check_summary = field_validator("summary")(_action_line)
+    check_description = field_validator("description")(_action_body)
 
     @field_validator("location")
     @classmethod
     def check_location(cls, value):
-        return value if value == "" else _single_line(value)
+        return value if value == "" else _action_line(value)
 
     @field_validator("start", "end")
     @classmethod
@@ -681,6 +709,17 @@ def surface_code(error):
     if isinstance(error, GoogleNotConnected):
         return "connector_not_connected"
     return SURFACE.get(getattr(error, "code", None), "connector_unavailable")
+
+
+def partial_note(name, error, state):
+    """The result line of a create whose file exists but whose content write failed.
+
+    The file is reported with its id and link, never as a failure, so a retry does not
+    create a second one (ADR-213 §18).
+    """
+    code = surface_code(error)
+    logger.info("connector_google_tool tool=%s outcome=partial code=%s", name, code)
+    return f"\nThe content could not be written ({code}); {state}."
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -956,13 +995,16 @@ def column_name(count):
 class GoogleConnectorTurn:
     """One chat turn's Google tools; the host closes it in finally."""
 
-    def __init__(self, runtime):
+    def __init__(self, runtime, *, approved=None):
         self._runtime = runtime
         self.bindings = MappingProxyType(
             {item.name: item for item in runtime.manifest.tools}
         )
         self._client = None
         self._closed = False
+        # The one A tool name this turn may run: set only by execute_approved for the
+        # owner's approved call (ADR-213 §18). A chat turn never runs an A tool.
+        self._approved = approved
 
     def catalog(self):
         return tuple(
@@ -989,8 +1031,11 @@ class GoogleConnectorTurn:
         if owner_uuid(owner) != self._runtime.owner or tool is None:
             logger.info("connector_google_tool outcome=connector_not_allowed")
             raise ConnectorError("connector_not_allowed")
-        if tool.effect != "R" and not self._runtime.allow_actions:
-            # A tools run only after the owner's approval card (ADR-213 rollout 8.5).
+        if tool.effect != "R" and (
+            not self._runtime.allow_actions or self._approved != name
+        ):
+            # A tools run only through execute_approved, after the owner's approval card
+            # (ADR-213 §18): never from a chat turn, and only the approved tool.
             logger.info(
                 "connector_google_tool tool=%s outcome=connector_not_allowed", name
             )
@@ -1366,23 +1411,34 @@ class GoogleConnectorTurn:
             max_bytes=MAX_RESPONSE_BYTES,
         )
         document_id = self.created_id(reply, "documentId")
+        note = ""
         if args.content:
-            await self.client().request(
-                "POST",
-                DOCS_HOST,
-                "/v1/documents/{file_id}:batchUpdate",
-                {"file_id": document_id},
-                json_body={
-                    "requests": [
-                        {"insertText": {"location": {"index": 1}, "text": args.content}}
-                    ]
-                },
-                max_bytes=MAX_RESPONSE_BYTES,
-            )
+            try:
+                await self.client().request(
+                    "POST",
+                    DOCS_HOST,
+                    "/v1/documents/{file_id}:batchUpdate",
+                    {"file_id": document_id},
+                    json_body={
+                        "requests": [
+                            {
+                                "insertText": {
+                                    "location": {"index": 1},
+                                    "text": args.content,
+                                }
+                            }
+                        ]
+                    },
+                    max_bytes=MAX_RESPONSE_BYTES,
+                )
+            except GoogleApiError as error:
+                note = partial_note(
+                    "google.docs.create", error, "the document is empty"
+                )
         return (
             f"Created Google Docs document: {one_line(args.title)}\n"
             f"document_id: {document_id}\n"
-            f"link: https://docs.google.com/document/d/{document_id}/edit"
+            f"link: https://docs.google.com/document/d/{document_id}/edit{note}"
         )
 
     async def sheets_create(self, args):
@@ -1395,23 +1451,34 @@ class GoogleConnectorTurn:
             max_bytes=MAX_RESPONSE_BYTES,
         )
         spreadsheet_id = self.created_id(reply, "spreadsheetId")
+        written, note = len(rows), ""
         if rows:
             width = max(1, max(len(row) for row in rows))
             target = f"A1:{column_name(width)}{len(rows)}"
-            await self.client().request(
-                "PUT",
-                SHEETS_HOST,
-                "/v4/spreadsheets/{file_id}/values/{a1_range}",
-                {"file_id": spreadsheet_id, "a1_range": target},
-                query={"valueInputOption": "RAW"},
-                json_body={"range": target, "majorDimension": "ROWS", "values": rows},
-                max_bytes=MAX_RESPONSE_BYTES,
-            )
+            try:
+                await self.client().request(
+                    "PUT",
+                    SHEETS_HOST,
+                    "/v4/spreadsheets/{file_id}/values/{a1_range}",
+                    {"file_id": spreadsheet_id, "a1_range": target},
+                    query={"valueInputOption": "RAW"},
+                    json_body={
+                        "range": target,
+                        "majorDimension": "ROWS",
+                        "values": rows,
+                    },
+                    max_bytes=MAX_RESPONSE_BYTES,
+                )
+            except GoogleApiError as error:
+                written = 0
+                note = partial_note(
+                    "google.sheets.create", error, "the spreadsheet is empty"
+                )
         return (
             f"Created Google Sheets spreadsheet: {one_line(args.title)} "
-            f"({len(rows)} row(s) written)\n"
+            f"({written} row(s) written)\n"
             f"spreadsheet_id: {spreadsheet_id}\n"
-            f"link: https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit"
+            f"link: https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit{note}"
         )
 
     async def slides_create(self, args):
@@ -1497,6 +1564,122 @@ class GoogleConnectorTurn:
         )
 
 
+# --- approval previews (host-rendered plain text, ADR-213 §18) ---------------------------
+
+PREVIEW_BODY_CHARS = 600
+PREVIEW_ROWS = 5
+PREVIEW_CELL_CHARS = 40
+
+
+PREVIEW_BULLETS = 3
+PREVIEW_BULLET_CHARS = 80
+# Bullets of a slide outline are shown only while the preview stays under this size.
+PREVIEW_OUTLINE_CHARS = 1800
+
+
+def quoted(text):
+    """Model-written preview lines, each behind "> ", so none can pass for a host line."""
+    return "\n".join("> " + line for line in text.split("\n"))
+
+
+def preview_body(value, limit=PREVIEW_BODY_CHARS):
+    """The first ``limit`` characters of a cleaned body, quoted, with how much is left out."""
+    text = clean(value).strip()
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return quoted(text)
+    return quoted(text[:limit].rstrip()) + f"\n… (còn {len(text) - limit} ký tự nữa)"
+
+
+def preview_time(value):
+    return value.replace("T", " ")
+
+
+def docs_create_preview(args):
+    lines = [f"Tiêu đề: {one_line(args.title)}"]
+    body = preview_body(args.content)
+    if body:
+        lines += [f"Nội dung ({len(args.content)} ký tự):", body]
+    else:
+        lines.append("Nội dung: (trống)")
+    return "\n".join(lines)
+
+
+def sheets_create_preview(args):
+    rows = sheet_rows(args.rows_csv)
+    lines = [f"Tiêu đề: {one_line(args.title)}"]
+    if not rows:
+        lines.append("Dữ liệu: (trống)")
+        return "\n".join(lines)
+    width = max(len(row) for row in rows)
+    lines.append(
+        f"Dữ liệu: {len(rows)} dòng × {width} cột, ghi dạng giá trị thô "
+        "(không chạy công thức)"
+    )
+    for row in rows[:PREVIEW_ROWS]:
+        lines.append(
+            "> " + " | ".join(one_line(cell, PREVIEW_CELL_CHARS) for cell in row)
+        )
+    if len(rows) > PREVIEW_ROWS:
+        lines.append(f"… còn {len(rows) - PREVIEW_ROWS} dòng nữa")
+    return "\n".join(lines)
+
+
+def slides_create_preview(args):
+    slides = outline_slides(args.outline)
+    lines = [
+        f"Tiêu đề: {one_line(args.title)}",
+        f"Số trang chiếu sau trang tiêu đề: {len(slides)}",
+    ]
+    hidden = 0
+    for position, (title, bullets) in enumerate(slides[:MAX_SLIDES], start=1):
+        lines.append(f"{position}. {one_line(title)} ({len(bullets)} ý)")
+        shown = bullets[:PREVIEW_BULLETS]
+        if sum(len(line) + 1 for line in lines) > PREVIEW_OUTLINE_CHARS:
+            shown = []
+        lines += [f">   - {one_line(item, PREVIEW_BULLET_CHARS)}" for item in shown]
+        hidden += len(bullets) - len(shown)
+    if hidden:
+        lines.append(f"… {hidden} ý không hiện ở đây")
+    return "\n".join(lines)
+
+
+def gmail_draft_preview(args):
+    lines = [
+        f"Người nhận: {args.to}",
+        f"Tiêu đề thư: {one_line(args.subject) or '(không có)'}",
+        "Chỉ tạo thư nháp trong Gmail, không gửi.",
+        f"Nội dung ({len(args.body)} ký tự):",
+        preview_body(args.body) or "(trống)",
+    ]
+    return "\n".join(lines)
+
+
+def calendar_event_preview(args):
+    lines = [
+        f"Sự kiện: {one_line(args.summary)}",
+        f"Bắt đầu: {preview_time(args.start)}",
+        f"Kết thúc: {preview_time(args.end)}",
+        f"Múi giờ: {HOST_TIMEZONE}",
+    ]
+    if args.location:
+        lines.append(f"Địa điểm: {one_line(args.location)}")
+    if args.description:
+        lines += ["Mô tả:", preview_body(args.description, 300) or "(trống)"]
+    lines.append("Lịch chính, không mời khách, không gửi thông báo.")
+    return "\n".join(lines)
+
+
+PREVIEWS = {
+    "google.docs.create": docs_create_preview,
+    "google.sheets.create": sheets_create_preview,
+    "google.slides.create": slides_create_preview,
+    "google.gmail.create_draft": gmail_draft_preview,
+    "google.calendar.create_event": calendar_event_preview,
+}
+
+
 TOOL_BY_NAME = MappingProxyType({item.name: item for item in TOOLS})
 HANDLERS = {
     "google.drive.read_export": GoogleConnectorTurn.drive_read_export,
@@ -1521,9 +1704,10 @@ class GoogleConnectorRuntime:
 
     ``available()`` reads the token provider's cached state only (no I/O): false after an
     invalid grant (reauth_required), after a disconnect, or when the last load found no
-    stored grant, until a reconnect resets the provider. ``allow_actions`` stays False until
-    the approval card (8.5): the manifest then holds the R tools only, and A tools are
-    refused here as well as by the registry.
+    stored grant, until a reconnect resets the provider. ``allow_actions`` is True only when
+    the host composed the approval path (ADR-213 §18): the manifest then also offers the A
+    tools, which still never run from a chat turn; only ``execute_approved`` runs one, for
+    the owner's approved call. Without it the manifest holds the R tools only.
     """
 
     def __init__(
@@ -1563,6 +1747,47 @@ class GoogleConnectorRuntime:
 
     def forget(self, turn):
         self._turns.discard(turn)
+
+    def action_tool(self, name):
+        """The A tool of this name when actions can run, else connector_not_allowed."""
+        tool = TOOL_BY_NAME.get(name) if type(name) is str else None
+        if tool is None or tool.effect != "A" or not self.allow_actions:
+            raise ConnectorError("connector_not_allowed")
+        return tool
+
+    def action_preview(self, name, arguments):
+        """Validate one A call; return (validated arguments, host-rendered plain-text preview).
+
+        The preview is built from the validated fields only (title, the first characters of
+        a body, event times, the draft's recipient and subject), never from model markup.
+        """
+        tool = self.action_tool(name)
+        if not isinstance(arguments, Mapping):
+            raise ConnectorError("connector_arguments_invalid")
+        try:
+            args = tool.input_model.model_validate(dict(arguments))
+            preview = PREVIEWS[name](args)
+        except Exception:
+            raise ConnectorError("connector_arguments_invalid") from None
+        return args.model_dump(), preview
+
+    async def execute_approved(self, owner, name, arguments):
+        """Run exactly one approved A call in its own turn, closed afterwards (ADR-213 §18).
+
+        The caller (the owner's approve route) passes the arguments it stored when the turn
+        stopped; they are validated again here. Cancellation closes the turn and propagates.
+        """
+        if self._closed:
+            raise ConnectorError("connector_disabled")
+        if owner_uuid(owner) != self.owner:
+            raise ConnectorError("connector_not_allowed")
+        self.action_tool(name)
+        turn = GoogleConnectorTurn(self, approved=name)
+        self._turns.add(turn)
+        try:
+            return await turn.execute(owner, name, arguments)
+        finally:
+            await turn.close()
 
     async def aclose(self):
         """Refuse new turns and close any turn still open (shutdown)."""

@@ -1,5 +1,6 @@
 /** Live O2 agent steps in the web UI: event validation, step merging, Vietnamese labels and image thumbnails (no DOM, unit-tested in Node). */
 import { agentStepMessage } from "./codes.js";
+import { CONNECTOR_ACTION_LABELS, isConnectorAction } from "./connector_tools.js";
 import { storableMemory } from "./memory.js";
 import { AGENT_TOOLS } from "./tool_capabilities.js";
 
@@ -27,6 +28,15 @@ export const MAX_MEMORY_BYTES = 32 * 1024;
 // What happened to a memory approval card; only these outcomes are ever stored (never the request).
 export const MEMORY_OUTCOMES = Object.freeze(["saved", "skipped"]);
 const CARD_STATES = new Set(["pending", "busy", "saved", "skipped", "error"]);
+// A connector create call stopped for the owner's approval card (ADR-213 §18): the host preview is
+// plain text of at most 2400 characters; the result text of an approved call is host text too.
+export const MAX_CONNECTOR_PREVIEW = 2400;
+export const MAX_CONNECTOR_RESULT = 8192;
+// What happened to a connector approval card; only these outcomes are ever stored (never the request).
+// "uncertain": the card was decided but its result never reached this page, so the action may have run.
+export const CONNECTOR_OUTCOMES = Object.freeze(["approved", "rejected", "failed", "uncertain"]);
+const CONNECTOR_CARD_STATES = new Set(["pending", "busy", "approved", "rejected", "failed", "uncertain", "error"]);
+export const CONNECTOR_TAINT_WARNING = "Nội dung bên ngoài đã được đọc trong lượt này. Hãy kiểm tra kỹ nội dung dưới đây trước khi duyệt: nó có thể do thư, tệp hoặc trang của người khác dẫn dắt.";
 
 // Host tool name -> icon, short title and running label, generated from the capability registry.
 export { AGENT_TOOLS };
@@ -119,6 +129,21 @@ export function normalizeMemoryApproval(payload) {
 }
 
 /**
+ * The host field of a connector create call stopped for approval (ADR-213 §18): the id of the pending
+ * record the server keeps, its plain-text preview and whether the turn read outside content first, or
+ * null. Only a live stream frame carries it; it is never stored.
+ */
+export function normalizeConnectorApproval(payload) {
+  if (!plainObject(payload) || !isConnectorAction(payload.tool) || payload.state !== "rejected" || payload.code !== "approval_required") return null;
+  const approval = payload.approval;
+  if (!plainObject(approval) || approval.kind !== "connector_action" || approval.tool !== payload.tool) return null;
+  if (typeof approval.request_id !== "string" || !UUID.test(approval.request_id)) return null;
+  if (!boundedString(approval.preview, MAX_CONNECTOR_PREVIEW) || !approval.preview.trim()) return null;
+  if (typeof approval.tainted !== "boolean") return null;
+  return { request_id: approval.request_id, kind: "connector_action", preview: approval.preview, tainted: approval.tainted, status: "pending" };
+}
+
+/**
  * Validate one O2 frame (`tool_call` or `tool_result`) into a step record, or null when it is malformed.
  * Only closed fields are kept; anything else in the frame is dropped.
  */
@@ -139,7 +164,7 @@ export function normalizeAgentEvent(event, payload) {
   }
   if (event === "tool_result") {
     if (!RESULT_STATES.has(payload.state)) return null;
-    const approval = normalizeMemoryApproval(payload);
+    const approval = normalizeMemoryApproval(payload) || normalizeConnectorApproval(payload);
     const codeRun = payload.tool === "code.run" ? normalizeCodeRun(payload.code_run) : null;
     return {
       call_id: callId,
@@ -181,7 +206,34 @@ export function normalizeStoredStep(step) {
   if (!base) return null;
   if (base.state === "running" || base.state === "awaiting") return { ...base, state: "cancelled", code: "tool_cancelled" };
   const outcome = memoryOutcome(step);
-  return { ...base, effect: EFFECTS.has(step.effect) ? step.effect : "R", ...(outcome ? { approval_outcome: outcome } : {}) };
+  const action = connectorOutcome(step);
+  return { ...base, effect: EFFECTS.has(step.effect) ? step.effect : "R", ...(outcome ? { approval_outcome: outcome } : {}), ...(action ? storedConnectorOutcome(action) : {}) };
+}
+
+/**
+ * The final outcome of a step's connector approval card, or null: `{ status }` plus the host result
+ * text of an approved call or the finite code of a failed one.
+ */
+export function connectorOutcome(step) {
+  if (!plainObject(step) || !isConnectorAction(step.tool)) return null;
+  const live = plainObject(step.approval) && step.approval.kind === "connector_action" ? step.approval : null;
+  const status = live ? live.status : step.approval_outcome;
+  if (!CONNECTOR_OUTCOMES.includes(status)) return null;
+  const result = live ? live.result : step.approval_result;
+  const code = live ? live.code : step.approval_code;
+  return {
+    status,
+    ...(status === "approved" && boundedString(result, MAX_CONNECTOR_RESULT) ? { result } : {}),
+    ...((status === "failed" || status === "uncertain") && typeof code === "string" && CODE.test(code) ? { code } : {}),
+  };
+}
+
+function storedConnectorOutcome(outcome) {
+  return {
+    approval_outcome: outcome.status,
+    ...(outcome.result ? { approval_result: outcome.result } : {}),
+    ...(outcome.code ? { approval_code: outcome.code } : {}),
+  };
 }
 
 /** The final outcome of a step's memory approval card ("saved" or "skipped"), or null. */
@@ -206,6 +258,8 @@ export function storableStep(step) {
   }
   if (!("approval" in copy)) return copy;
   const { approval: _approval, ...rest } = copy;
+  const action = connectorOutcome(step);
+  if (action) return { ...rest, ...storedConnectorOutcome(action) };
   const outcome = memoryOutcome(step);
   return outcome ? { ...rest, approval_outcome: outcome } : rest;
 }
@@ -315,6 +369,147 @@ export function memoryApprovalNotice(message) {
   // A reloaded or imported step: the live card is gone, the request may still be pending in the panel.
   const stopped = steps.some((step) => step.state === "rejected" && step.code === "approval_required");
   return stopped ? { kind: "unknown", text: MEMORY_NOTES.unknown, retry: true } : null;
+}
+
+// --- connector approval cards (ADR-213 §18) ---------------------------------------------------------
+
+// Codes after which the same pending call can never be decided from this card: no buttons any more.
+const FINAL_CONNECTOR_CODES = new Set(["connector_action_not_found", "connector_action_expired", "connector_action_used", "connector_action_conversation_mismatch", "connector_actions_not_enabled"]);
+// Approve failures the server answers before it consumes the record: the call certainly did not run.
+// Any other approve failure (no reply, a 5xx, a malformed reply) may come after the call reached Google.
+const NOT_RUN_CODES = new Set(["connector_action_not_found", "connector_action_expired", "connector_action_conversation_mismatch", "connector_actions_not_enabled", "connector_disabled", "session_required", "ui_session_required"]);
+
+function actionPath(approval, action) {
+  if (!plainObject(approval) || typeof approval.request_id !== "string" || !UUID.test(approval.request_id)) {
+    throw Object.assign(new Error("connector_action_not_found"), { code: "connector_action_not_found" });
+  }
+  return `/connectors/actions/${encodeURIComponent(approval.request_id)}/${action}`;
+}
+
+function decisionBody(conversationId) {
+  return { conversation_id: typeof conversationId === "string" && UUID.test(conversationId) ? conversationId : null };
+}
+
+/**
+ * Duyệt: POST /connectors/actions/{id}/approve. The server runs exactly the call it stored when the turn
+ * stopped, once, and answers a result frame: `{ status: "approved", result }` (host text) or
+ * `{ status: "failed", code }`. Any other reply is refused as approval_unavailable.
+ */
+export async function approveConnectorAction(client, approval, conversationId) {
+  const reply = await client.post(actionPath(approval, "approve"), decisionBody(conversationId));
+  if (plainObject(reply) && reply.request_id === approval.request_id) {
+    if (reply.state === "completed" && boundedString(reply.result, MAX_CONNECTOR_RESULT)) return { status: "approved", result: reply.result };
+    if (reply.state === "failed" && typeof reply.code === "string" && CODE.test(reply.code)) return { status: "failed", code: reply.code };
+  }
+  throw Object.assign(new Error("approval_unavailable"), { code: "approval_unavailable" });
+}
+
+/**
+ * Từ chối: POST /connectors/actions/{id}/reject. A call already gone or expired never ran, so it counts as
+ * rejected, unless an earlier Duyệt from this card got no answer (`sent`): then it may have run.
+ */
+export async function rejectConnectorAction(client, approval, conversationId) {
+  try {
+    await client.post(actionPath(approval, "reject"), decisionBody(conversationId));
+  } catch (error) {
+    if (approval?.sent === true || (error?.code !== "connector_action_not_found" && error?.code !== "connector_action_expired")) throw error;
+  }
+  return { status: "rejected" };
+}
+
+/**
+ * The card state after a failed decision request. `approving` is true for a failed Duyệt: unless the server
+ * refused it before consuming the record, the call may have reached Google, and the card remembers that
+ * (`sent`). A card that was decided elsewhere (connector_action_used), or that is gone after such a Duyệt,
+ * ends as "uncertain": the action may have run, so no retry is offered. Otherwise the Vietnamese error, with
+ * buttons only while a retry can still work.
+ */
+export function failedConnectorApproval(approval, error, describeError, { approving = false } = {}) {
+  const code = typeof error?.code === "string" && CODE.test(error.code) ? error.code : "approval_unavailable";
+  const sent = approval?.sent === true || (approving && !NOT_RUN_CODES.has(code) && !FINAL_CONNECTOR_CODES.has(code));
+  if (code === "connector_action_used" || (sent && FINAL_CONNECTOR_CODES.has(code))) {
+    const { sent: _sent, message: _message, final: _final, ...card } = approval || {};
+    return { ...card, status: "uncertain", code };
+  }
+  return { ...approval, status: "error", code, message: describeError(error), final: FINAL_CONNECTOR_CODES.has(code), ...(sent ? { sent: true } : {}) };
+}
+
+/**
+ * What a connector approval card shows: the Vietnamese tool label, the host preview (plain text for
+ * textContent), the taint warning, a status line, the result after approval and whether Duyệt / Từ chối
+ * are offered. Null for a step with neither a live card nor a stored outcome.
+ */
+export function connectorApprovalView(step, messageFor = () => "") {
+  if (!plainObject(step) || !isConnectorAction(step.tool)) return null;
+  const live = plainObject(step.approval) && step.approval.kind === "connector_action" && CONNECTOR_CARD_STATES.has(step.approval.status) ? step.approval : null;
+  const outcome = connectorOutcome(step);
+  const status = live ? live.status : outcome?.status;
+  if (!status) return null;
+  const base = {
+    title: CONNECTOR_ACTION_LABELS[step.tool],
+    preview: live && typeof live.preview === "string" ? live.preview : "",
+    warning: live?.tainted === true ? CONNECTOR_TAINT_WARNING : "",
+    result: "",
+    buttons: false,
+    busy: false,
+  };
+  switch (status) {
+    case "pending":
+      return { ...base, line: "Aevra chỉ thực hiện thao tác này trên Google sau khi bạn bấm Duyệt (thẻ hết hạn sau 15 phút).", tone: "running", buttons: true };
+    case "busy":
+      return { ...base, line: "Đang xử lý…", tone: "running", buttons: true, busy: true };
+    case "approved":
+      return { ...base, line: "Đã duyệt và thực hiện xong.", tone: "ok", result: outcome?.result || "" };
+    case "rejected":
+      return { ...base, line: "Đã từ chối, không có gì được thực hiện trên Google.", tone: "muted" };
+    case "failed": {
+      const reason = agentStepMessage(outcome?.code, messageFor) || outcome?.code || "";
+      return { ...base, line: `Đã duyệt nhưng thao tác không thành công${reason ? `: ${reason}` : "."}`, tone: "error" };
+    }
+    case "uncertain":
+      return { ...base, line: CONNECTOR_UNCERTAIN_LINE, tone: "error" };
+    default: {
+      const line = live?.message || "Không gửi được quyết định duyệt.";
+      return { ...base, line: live?.sent === true ? `${line} ${CONNECTOR_SENT_NOTE}` : line, tone: "error", buttons: live?.final !== true };
+    }
+  }
+}
+
+const CONNECTOR_UNCERTAIN_LINE = "Thẻ đã được quyết định nhưng kết quả không về tới trang này, nên thao tác có thể đã được thực hiện. Hãy kiểm tra trên Google trước khi yêu cầu lại.";
+const CONNECTOR_SENT_NOTE = "Yêu cầu Duyệt có thể đã tới máy chủ; máy chủ không bao giờ chạy một thẻ hai lần.";
+
+const CONNECTOR_NOTES = Object.freeze({
+  pending: "Aevra chưa thực hiện gì trên Google: hãy xem nội dung bên trên rồi chọn Duyệt hoặc Từ chối.",
+  sent: "Yêu cầu Duyệt chưa nhận được kết quả nên thao tác có thể đã được thực hiện; bấm Duyệt lần nữa để hỏi lại máy chủ (máy chủ không chạy lại).",
+  approved: "Lượt trả lời dừng ở thẻ duyệt; thao tác đã được thực hiện sau khi bạn duyệt.",
+  rejected: "Lượt trả lời dừng ở thẻ duyệt; bạn đã từ chối nên không có gì được thực hiện.",
+  failed: "Lượt trả lời dừng ở thẻ duyệt; thao tác đã duyệt nhưng không thành công.",
+  uncertain: "Lượt trả lời dừng ở thẻ duyệt; thao tác có thể đã được thực hiện dù trang không nhận được kết quả. Hãy kiểm tra trên Google trước khi yêu cầu lại.",
+  final: "Lượt trả lời dừng ở thẻ duyệt và thẻ này không còn dùng được, nên không có gì được thực hiện. Thử lại để Aevra đề xuất lần nữa.",
+  unknown: "Lượt trả lời dừng ở thẻ duyệt thao tác Google. Thẻ chỉ dùng được trong trang đã mở nó và trong 15 phút; thử lại nếu vẫn cần.",
+});
+
+/**
+ * The note under an answer whose turn stopped at a connector approval card (approval_required), or null.
+ * Retry is offered only when the card can no longer be decided and nothing ran: a retry makes the model
+ * propose again and the host records a second call.
+ */
+export function connectorApprovalNotice(message, messageFor = () => "") {
+  if (!plainObject(message) || message.status !== "error" || message.error !== "approval_required") return null;
+  const steps = (Array.isArray(message.agentSteps) ? message.agentSteps : []).filter((step) => plainObject(step) && isConnectorAction(step.tool));
+  if (!steps.length) return null;
+  const views = steps.map((step) => connectorApprovalView(step, messageFor)).filter(Boolean);
+  if (views.some((view) => view.buttons)) {
+    const sent = steps.some((step) => step.approval?.kind === "connector_action" && step.approval.sent === true);
+    return sent ? { kind: "sent", text: CONNECTOR_NOTES.sent, retry: false } : { kind: "pending", text: CONNECTOR_NOTES.pending, retry: false };
+  }
+  const outcomes = steps.map((step) => connectorOutcome(step)?.status);
+  for (const kind of ["approved", "uncertain", "failed", "rejected"]) {
+    if (outcomes.includes(kind)) return { kind, text: CONNECTOR_NOTES[kind], retry: false };
+  }
+  if (views.length) return { kind: "final", text: CONNECTOR_NOTES.final, retry: true };
+  const stopped = steps.some((step) => step.state === "rejected" && step.code === "approval_required");
+  return stopped ? { kind: "unknown", text: CONNECTOR_NOTES.unknown, retry: true } : null;
 }
 
 /**

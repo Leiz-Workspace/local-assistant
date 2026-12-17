@@ -1,5 +1,5 @@
 /** Conversation view: messages, tool cards, live agent steps, artifact chips and thumbnails, reasoning, statistics, actions and version navigation. */
-import { agentStepView, artifactContentUrl, memoryApprovalNotice, memoryApprovalView, planCardView, thumbnailArtifacts } from "../agent.js";
+import { agentStepView, artifactContentUrl, connectorApprovalNotice, connectorApprovalView, memoryApprovalNotice, memoryApprovalView, planCardView, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
 import { droppedPairs, fallbackText } from "../context.js";
 import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
@@ -250,6 +250,25 @@ export function createChatView(handlers) {
   }
 
   /**
+   * A connector create call stopped for approval (ADR-213 §18): the tool's Vietnamese label, the host's
+   * plain-text preview (textContent only), the outside-content warning, Duyệt / Từ chối while the call
+   * can still be decided, then the outcome and the result of an approved call.
+   */
+  function connectorCard(message, step, view) {
+    const choose = (choice) => () => handlers.onConnectorApproval?.(message.id, step.call_id, choice);
+    return h("li", { class: `tool-card agent-step connector-approval tool-${view.tone}`, dataset: { step: step.call_id, approval: "connector" } },
+      h("div", { class: "connector-approval-body" },
+        h("strong", { text: view.title }),
+        view.warning ? h("p", { class: "connector-approval-warning", role: "note", text: view.warning }) : null,
+        view.preview ? h("pre", { class: "raw connector-approval-preview", text: view.preview }) : null,
+        h("p", { class: view.tone === "error" ? "tool-error-text" : "muted", role: "status", text: view.line }),
+        view.result ? h("pre", { class: "raw connector-approval-result", text: view.result }) : null,
+        view.buttons ? h("div", { class: "button-row" },
+          h("button", { type: "button", class: "primary", dataset: { act: "connector-approve" }, disabled: view.busy, on: { click: choose("approve") }, text: "Duyệt" }),
+          h("button", { type: "button", class: "secondary", dataset: { act: "connector-reject" }, disabled: view.busy, on: { click: choose("reject") }, text: "Từ chối" })) : null));
+  }
+
+  /**
    * What Aevra changed in memory for this answer (ADR-207): the chip "Đã cập nhật bộ nhớ" with the
    * operations and Hoàn tác, or the card "Aevra muốn ghi nhớ" with Lưu / Bỏ qua for a turn that read
    * outside content. A proposal already shown as a propose-mode step card is not shown twice.
@@ -292,6 +311,8 @@ export function createChatView(handlers) {
     return h("ol", { class: "agent-steps", "aria-label": "Các bước Aevra đã làm" }, steps.map((step) => {
       const card = memoryApprovalView(step);
       if (card) return memoryCard(message, step, card);
+      const action = connectorApprovalView(step, (code) => ERRORS[code]);
+      if (action) return connectorCard(message, step, action);
       const view = agentStepView(step, (code) => ERRORS[code]);
       // A code.run step also shows its program, output and files (ADR-209 §8.5).
       const run = step.tool === "code.run" && step.code_run
@@ -402,9 +423,13 @@ export function createChatView(handlers) {
     if (message.duplicates) notices.push(h("p", { class: "note muted", text: `${message.duplicates} tệp đính kèm trùng nội dung với tệp khác nên chỉ gửi cho model một lần.` }));
     if (!streaming) notices.push(fallbackNotice(message, busy, latest));
     const memoryNote = memoryApprovalNotice(message);
+    const actionNote = memoryNote ? null : connectorApprovalNotice(message, (code) => ERRORS[code]);
     if (memoryNote) {
       // The turn stopped at a memory proposal: the card above shows its state, so no generic approval error.
       notices.push(h("div", { class: "message-note", dataset: { memoryNote: memoryNote.kind } }, h("p", { class: "note", text: memoryNote.text }), memoryNote.retry ? retryButton(message, busy) : null));
+    } else if (actionNote) {
+      // The turn stopped at a connector approval card (ADR-213 §18): same rule as the memory card.
+      notices.push(h("div", { class: "message-note", dataset: { connectorNote: actionNote.kind } }, h("p", { class: "note", text: actionNote.text }), actionNote.retry ? retryButton(message, busy) : null));
     } else if (message.status === "error") notices.push(h("div", { class: "message-error" }, h("p", { text: describe({ code: message.error }) }), retryButton(message, busy)));
     const info = settings.showStats && !streaming && message.status === "done" ? stats(message) : "";
     const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}${compacted ? " compacted" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },

@@ -19,8 +19,11 @@ from apps.harness.artifacts import router as artifact_router
 from apps.harness.attachments import router as attachment_router
 from apps.harness.attachments import upload_slot
 from apps.harness.connector_routes import (
+    actions_off_router as connector_actions_off_router,
+    actions_router as connector_actions_router,
     build_google_connector,
     callback_router as connector_callback_router,
+    connector_actions_requested,
     connector_google_requested,
     off_router as connector_off_router,
     router as connector_router,
@@ -42,6 +45,7 @@ from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from src.infrastructure.google_connectors.runtime import GoogleConnectorRuntime
+from src.application.services.connector_actions import ConnectorActions
 from src.infrastructure.harness_history import HarnessHistoryStore
 from src.infrastructure.skill_library import (
     SkillLibrary,
@@ -228,6 +232,9 @@ def compose(
     # A bad flag value stops startup like ASSISTANT_VOICE_ENABLED; off, only a hidden 404 route
     # (outside the OpenAPI schema) answers the connector paths.
     google_enabled = connector_google_requested() or google_connector is not None
+    # P8 8.5 (ADR-213 §18): the approval cards of connector A tools, only with the Google
+    # connector; a bad value stops startup even while the connector is off.
+    actions_enabled = connector_actions_requested() and google_enabled
 
     @asynccontextmanager
     async def lifespan(app):
@@ -269,6 +276,7 @@ def compose(
             app.state.image_readiness = None
             app.state.code_runner = None
             app.state.google_connector = None
+            app.state.connector_actions = None
             try:
                 if google_enabled:
                     # Google connector (ADR-213 section 16): local files only, no Vault or Google
@@ -428,8 +436,11 @@ def compose(
                         else ()
                     )
                     if owners:
+                        # A tools are offered only with the approval path (ADR-213 §18).
                         owned_connectors = GoogleConnectorRuntime(
-                            app.state.google_connector, owners[0].owner_id
+                            app.state.google_connector,
+                            owners[0].owner_id,
+                            allow_actions=actions_enabled,
                         )
                         active_connectors = owned_connectors
                         LOGGER.info(
@@ -441,6 +452,9 @@ def compose(
                             "product_connector_tools_disabled code=no_workspace_owner"
                         )
                 app.state.connector_runtime = active_connectors
+                if actions_enabled:
+                    # Pending approval cards live in this process only (15 minutes each).
+                    app.state.connector_actions = ConnectorActions()
                 config_root, claude_root = skill_roots or (None, None)
                 workspace_service = getattr(app.state, "workspace_service", None)
                 product = ProductHarness(
@@ -553,6 +567,9 @@ def compose(
                             await owned_mcp.close()
                         app.state.mcp_registry = None
                         app.state.connector_runtime = None
+                        if app.state.connector_actions is not None:
+                            app.state.connector_actions.clear()
+                        app.state.connector_actions = None
                         if owned_connectors is not None:
                             await owned_connectors.aclose()
                         app.state.google_connector = None
@@ -607,6 +624,10 @@ def compose(
     if google_enabled:
         app.include_router(connector_router)
         app.include_router(connector_callback_router)
+        if actions_enabled:
+            app.include_router(connector_actions_router)
+        else:
+            app.include_router(connector_actions_off_router)
     else:
         app.include_router(connector_off_router)
     if voice_requested():
