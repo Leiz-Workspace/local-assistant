@@ -48,6 +48,7 @@ from src.application.services.connectors import (
     ConnectorError,
     ConnectorManifest,
     ConnectorTool,
+    argument_problems,
 )
 from src.application.services.host_clock import HOST_TIMEZONE, host_now
 from src.application.services.mcp_adapter import schema_digest
@@ -509,6 +510,7 @@ class CalendarCreateArgs(StrictArgs):
 
 # --- W and X inputs (ADR-213 §19) ---------------------------------------------------------
 
+SINGLE_CELL = re.compile(r"(?:[A-Za-z0-9_]{1,64}!)?([A-Z]{1,3}[0-9]{1,7})")
 BOUNDED_RANGE = re.compile(
     r"(?:[A-Za-z0-9_]{1,64}!)?([A-Z]{1,3})([0-9]{1,7}):([A-Z]{1,3})([0-9]{1,7})"
 )
@@ -709,7 +711,8 @@ class DocsReplaceArgs(StrictArgs):
 
 class SheetsUpdateArgs(StrictArgs):
     spreadsheet_id: str = Field(min_length=10, max_length=128)
-    range: str = Field(min_length=5, max_length=80)
+    # "B2" or "Sheet1!B2" (one cell) reads as "B2:B2".
+    range: str = Field(min_length=2, max_length=80)
     values_csv: str = Field(min_length=1, max_length=20000)
 
     @field_validator("spreadsheet_id")
@@ -720,6 +723,9 @@ class SheetsUpdateArgs(StrictArgs):
     @field_validator("range")
     @classmethod
     def check_range(cls, value):
+        cell = SINGLE_CELL.fullmatch(value)
+        if cell is not None:
+            value = f"{value}:{cell[1]}"
         _shape("a1_range", value)
         range_box(value)
         return value
@@ -3240,7 +3246,13 @@ class GoogleConnectorRuntime:
             raise ConnectorError("connector_arguments_invalid")
         try:
             return tool.input_model.model_validate(dict(arguments))
-        except Exception:
+        except Exception as error:
+            # Field names and error kinds only, never the values the model sent.
+            logger.info(
+                "connector_google_arguments_invalid tool=%s fields=%s",
+                tool.name,
+                argument_problems(error, tool.input_model),
+            )
             raise ConnectorError("connector_arguments_invalid") from None
 
     def action_preview(self, name, arguments):

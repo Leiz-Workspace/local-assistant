@@ -1136,13 +1136,59 @@ async def test_a_numeric_column_is_sent_as_json_numbers_under_raw():
     assert "Mọi ô được ghi thành số." not in preview
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cell, path",
+    [
+        ("B2", "B2%3AB2"),
+        ("Sheet1!B2", "Sheet1%21B2%3AB2"),
+    ],
+)
+async def test_one_cell_range_reads_as_that_cell(cell, path, caplog):
+    """Regression (live 2026-12-17): "đặt ô B2 thành 10" came as range "B2" and was refused."""
+    full = f"/v4/spreadsheets/{FILE_ID}/values/{path}"
+    google = (
+        FakeGoogle()
+        .on("GET", full, ok({"range": "Sheet1!B2", "values": [["4"]]}))
+        .on("PUT", full, ok({"updatedCells": 1}))
+    )
+    runtime = full_runtime(google)
+    args = {"spreadsheet_id": FILE_ID, "range": cell, "values_csv": "10"}
+    preview, _, _ = await approve(runtime, "google.sheets.update_range", args)
+    assert body_json(google.requests[-1])["values"] == [[10]]
+    assert "(1 dòng × 1 cột)" in preview and "Mọi ô được ghi thành số." in preview
+
+
+@pytest.mark.asyncio
+async def test_a_refused_card_logs_field_kinds_only(caplog):
+    runtime = full_runtime(FakeGoogle())
+    args = {
+        "spreadsheet_id": FILE_ID,
+        "range": "B2",
+        "values_csv": "1,2",
+        "x": "secret",
+    }
+    with caplog.at_level(logging.INFO), pytest.raises(ConnectorError):
+        await runtime.prepare_action(runtime.owner, "google.sheets.update_range", args)
+    line = next(
+        r.getMessage()
+        for r in caplog.records
+        if "arguments_invalid tool=" in r.getMessage()
+    )
+    assert line.startswith(
+        "connector_google_arguments_invalid tool=google.sheets.update_range fields="
+    )
+    assert "extra:extra_forbidden" in line and "secret" not in line
+
+
 @pytest.mark.parametrize(
     "args",
     [
         {"range": "A1:B2", "values_csv": "1,2\n3"},
         {"range": "A1:B2", "values_csv": "1,2\n3,4\n5,6"},
         {"range": "A1:B2", "values_csv": "1,2,3\n4,5,6"},
-        {"range": "A1", "values_csv": "1"},
+        {"range": "A1", "values_csv": "1,2"},
+        {"range": "A", "values_csv": "1"},
         {"range": "A1:A21", "values_csv": "\n".join("1" for _ in range(21))},
         {"range": "A1:K1", "values_csv": ",".join("1" for _ in range(11))},
         {"range": "B2:A1", "values_csv": "1"},

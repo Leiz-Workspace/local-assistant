@@ -25,6 +25,7 @@ from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services.connectors import (
     ConnectorError,
+    argument_problems,
     checked_turn,
     network_tainting,
 )
@@ -434,23 +435,6 @@ def _mcp_executor(registry, owner, name):
         return await registry.execute(owner, name, args)
 
     return execute_mcp
-
-
-def argument_problems(error, model):
-    """`field:kind` pairs of a validation error; unknown field names are not echoed."""
-    errors = getattr(error, "errors", None)
-    if not callable(errors):
-        return "unknown"
-    known = set(getattr(model, "model_fields", {}))
-    pairs = []
-    for item in errors()[:8]:
-        loc = item.get("loc") or ("?",)
-        field = str(loc[0])
-        if field not in known:
-            field = "extra"
-        kind = str(item.get("type", "invalid"))[:40]
-        pairs.append(f"{field}:{kind}")
-    return ",".join(sorted(set(pairs))) or "unknown"
 
 
 def _connector_executor(turn, owner, tool):
