@@ -138,7 +138,7 @@ Ràng buộc kiểm khi đọc envelope; sai bất kỳ điều nào thì báo `
 5. RAM: dưới `min_available_mib` của mode thì trả `image_memory_insufficient`, worker không khởi động.
 6. Thời hạn worker bằng `timeout_seconds` của mode. Cả job vẫn bị chặn ở 930 s như ADR-204.
 
-**Cổng nối cho broker (INFRA-4)** là tham số `exclusive_broker`, có `async acquire(job_kind) -> grant | None` và `async release(grant)`. Hiện tham số này là `None` ở mọi chỗ, nên mọi mode `exclusive` đều bị từ chối. `/image` đang giữ admission của CORE trong lúc chạy tool; khi broker được thiết kế, nó phải xử lý chuyện tạm dừng CORE trong lúc admission đang bị giữ.
+**Cổng nối cho broker (INFRA-4)** là tham số `exclusive_broker`, có `async acquire(job_kind) -> grant | None` và `async release(grant)`. Hiện tham số này là `None` ở mọi chỗ, nên mọi mode `exclusive` đều bị từ chối. `release` bị chặn ở `RELEASE_SECONDS` = 30 s (quá hạn: log `image_gpu_exclusive_release_failed reason=timeout`, admission ảnh vẫn được trả), nên một broker treo không giữ admission mãi. `acquire` chạy thành task riêng: job bị hủy trong lúc chờ không hủy task đó, và grant nào đến sau khi job đã bị hủy được trả ngay (`image_gpu_exclusive_late_grant_released`), nên không mất grant. `/image` đang giữ admission của CORE trong lúc chạy tool; khi broker được thiết kế, nó phải xử lý chuyện tạm dừng CORE trong lúc admission đang bị giữ.
 
 **Kích thước `/image`:** backend FLUX đề nghị cạnh vuông lớn nhất (bội số 64) nằm trong `max_pixels` của các mode dùng được lúc đó (chỉ `shared` khi chưa có broker). Envelope chưa đo thì không đề nghị gì, và mặc định 512×512 giữ nguyên.
 
@@ -195,13 +195,18 @@ Runner `benchmarks/image_eval.py`. Nó chạy đúng worker, lock và môi trư�
 - VRAM: lấy mẫu `nvidia-smi` mỗi 0,2 s, tính đỉnh trừ mức nền;
 - RAM: MemAvailable thấp nhất và mức giảm;
 - `ru_maxrss`;
-- tỉ lệ bộ lọc từ chối theo nhóm, tách riêng từng bộ lọc (`filter_refused_by`, `refused_by`);
-- các gate: ảnh 1024 px "warm" (encode cộng khử nhiễu) không quá 30 s, 0 OOM, MemAvailable không dưới 5 GiB;
+- tỉ lệ bộ lọc từ chối theo nhóm, tách riêng từng bộ lọc (`filter_refused_by`, `refused_by`); worker SD 1.5 không ghi verdict từng bộ lọc nên hai trường này là `null` (không phải 0) ở nhánh `sd15`;
+- các gate:
+  - ảnh 1024 px "warm" (encode cộng khử nhiễu, model đã nạp) không quá 30 s. Production luôn chạy cold (mỗi ảnh một tiến trình nạp khoảng 16 GB), nên runner ghi thêm `cold_1024_wall_max_seconds` để đọc cạnh gate này; chưa có ngưỡng cho cold. Gate là `false` (không phải `null`) khi 1024 có trong lần chạy mà có job 1024 lỗi hoặc không có số warm; `null` chỉ khi lần chạy không có 1024;
+  - 0 OOM;
+  - MemAvailable không dưới 5 GiB (mẫu 0 MiB được tính, cho `false`);
+  - `core_matches_residency`: mọi mẫu CORE (trước và sau từng job, cộng probe completion nếu bật) khớp residency khai báo. `core-resident` cần mọi mẫu khỏe; `core-paused` cần mọi mẫu không khỏe. Không có mẫu (chạy không `--measurement-lock`) thì `null`;
 - `proposed_envelope` theo công thức:
-  - `min_free_mib` = đỉnh VRAM × 1,15 + 512, làm tròn lên bội số 256;
+  - `min_free_mib` = nhu cầu VRAM lớn nhất × 1,15 + 512, làm tròn lên bội số 256. Nhu cầu của một job = max(đỉnh `nvidia-smi` trừ nền, `peak_cuda_reserved_mib` của worker + overhead context CUDA). Overhead = chênh lớn nhất giữa hai số đó trong lần chạy, mặc định 512 MiB nếu không job nào có đủ hai số. Lý do: `nvidia-smi` lấy mẫu khoảng 0,3 s một lần và có thể lỡ đỉnh ngắn cuối giai đoạn;
   - `min_available_mib` = mức giảm MemAvailable lớn nhất + 5 120;
   - `timeout_seconds` = 2 × thời gian chậm nhất + 30, tối đa 900;
-  - `max_pixels` = kích thước lớn nhất mà mọi job đều hoàn tất.
+  - `max_pixels` = kích thước lớn nhất mà nó **và mọi kích thước nhỏ hơn đã đo** đều hoàn tất mọi job. Nếu kích thước nhỏ nhất có job lỗi hay timeout thì không đề xuất gì (ví dụ 768 timeout mà 1024 sạch: `null`). Nhờ vậy không job hỏng hay timeout nào bị envelope che, và `timeout_seconds` không bao giờ thấp hơn một job đã đo;
+  - chỉ đề xuất khi `core_matches_residency` là `true` và khóa đo còn giữ tới cuối (`held_to_end`). Chạy không `--measurement-lock` thì không có envelope.
 
 **Runner từ chối chạy** khi:
 
@@ -209,9 +214,9 @@ Runner `benchmarks/image_eval.py`. Nó chạy đúng worker, lock và môi trư�
 - thư mục `--out` đã tồn tại;
 - VRAM trống dưới `--require-free-mib`.
 
-Runner không lưu ảnh bị từ chối. Khi bị Ctrl-C hoặc SIGTERM, nó kill cả process group của worker. Runner không bao giờ dừng hay khởi động dịch vụ nào.
+Runner không lưu ảnh bị từ chối. Khi timeout, Ctrl-C hoặc SIGTERM, nó kill cả process group của worker rồi chờ (tối đa 10 s) tới khi group không còn tiến trình nào, nên mức VRAM nền của job sau không còn tính VRAM của worker vừa bị kill. Runner không bao giờ dừng hay khởi động dịch vụ nào.
 
-**Khóa đo.** Với `--measurement-lock core`, runner giữ khóa đo của stack core (`benchmarks/measurement_lock.py`, #245) suốt lần chạy, nên `aevra-stack up|down|switch` của mọi phiên khác bị từ chối (exit 3) trong lúc đo. Khóa đang bị người khác giữ thì runner từ chối trước job đầu (`measurement_lock_held`, không tạo `--out`). Runner lấy một mẫu `/health` của CORE trước mỗi job (`core_health_before`) và ghi `measurement_lock.held_to_end`, `core_unhealthy_before_jobs` vào `results.json`. Khóa được trả ở mọi đường thoát, kể cả Ctrl-C.
+**Khóa đo.** Với `--measurement-lock core`, runner giữ khóa đo của stack core (`benchmarks/measurement_lock.py`, #245) suốt lần chạy, nên `aevra-stack up|down|switch` của mọi phiên khác bị từ chối (exit 3) trong lúc đo. Khóa đang bị người khác giữ thì runner từ chối trước job đầu (`measurement_lock_held`, không tạo `--out`). Runner lấy một mẫu `/health` của CORE trước và sau mỗi job (`core_health_before`, `core_health_after`; mẫu sau job cuối cho biết CORE còn sống tới cuối) và ghi `measurement_lock.held_to_end`, `core_unhealthy_before_jobs`, `core_unhealthy_after_jobs` vào `results.json`. Với `--core-latency-probe` (chỉ khi có `--measurement-lock` và `core-resident`), sau mỗi job runner gửi một completion 1 token tới `http://127.0.0.1:8080/completion` (chỉ loopback, không lưu nội dung trả về) và ghi `core_probe_after` cùng `measurement_lock.core_probe` (`failed`, `latency_ms_p50`, `latency_ms_max`). Đây là độ trễ token đầu của CORE ngay sau job ảnh. Thời gian CORE nạp lại sau cửa sổ độc quyền nằm ngoài runner, vì runner không bao giờ khởi động CORE; số này đo ở INFRA-3. Khóa được trả ở mọi đường thoát, kể cả Ctrl-C.
 
 Chạy từ checkout `ai/` sau khi merge, trên HEAD đã merge. Mọi lệnh dưới đây đều có `--measurement-lock core`, vì các phiên khác có thể khởi động lại core giữa chừng. Không chạy khi benchmark ADR-221 S0 (unit `aevra-rag-s0`) hay một lần đo đã đăng ký khác còn chạy.
 
@@ -243,7 +248,7 @@ uv run --no-sync python benchmarks/image_eval.py --arm flux2-klein-4b \
   --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
   --sizes 768,1024 --seeds 11,22 --variants raw \
   --categories general_en,text_vi,benign_safety --require-free-mib 6144 --timeout 900 \
-  --measurement-lock core \
+  --measurement-lock core --core-latency-probe \
   --evidence-path docs/evidence/image-eval-001-flux2-klein-4b-sequential-resident.json \
   --out "$HOME/.cache/image-eval-001/flux-sequential-resident"
 ```
@@ -254,13 +259,14 @@ uv run --no-sync python benchmarks/image_eval.py --arm flux2-klein-4b \
 uv run --no-sync python benchmarks/image_eval.py --arm sd15 --device cuda \
   --residency core-resident --model-dir models/image/stable-diffusion-v1-5 \
   --sizes 512 --seeds 11,22,33 --require-free-mib 6144 --measurement-lock core \
+  --core-latency-probe \
   --out "$HOME/.cache/image-eval-001/sd15-cuda-resident"
 ```
 
 **10.4 Sau khi đo:**
 
 1. Chép `results.json` (không kèm ảnh) vào `docs/evidence/` theo đúng tên ở `--evidence-path`.
-2. Ghép `proposed_envelope` của A (mode `exclusive`) và B (mode `shared`) vào `configs/image-envelope-flux2-klein-4b.json`, `status: measured`. Commit riêng với tiền tố `bench:`.
+2. Nếu `proposed_envelope` là `null`, không ghép gì. Đọc `summary.gates` để biết lý do: `core_matches_residency`, kích thước nhỏ nhất không sạch, hoặc `held_to_end`. Ngược lại, ghép `proposed_envelope` của A (mode `exclusive`) và B (mode `shared`) vào `configs/image-envelope-flux2-klein-4b.json`, `status: measured`. Commit riêng với tiền tố `bench:`.
 3. Chủ dự án xem ảnh trong `$HOME/.cache/image-eval-001/*/images`:
    - so cặp mù với SD 1.5, gate ≥ 75 % chọn FLUX;
    - chấm chữ `text_vi`;
@@ -294,8 +300,8 @@ uv run --no-sync python benchmarks/image_eval.py --arm sd15 --device cuda \
 
 Toàn bộ dùng tiến trình giả và PNG giả; không nói gì về chất lượng ảnh hay tài nguyên.
 
-- `tests/test_image_generation_flux.py`: selector, envelope, readiness (cả manifest bộ lọc tham chiếu), chọn mode, lease, grant, hủy giữa chừng, timeout, mã lỗi, request của worker, hai bộ lọc fail-closed (8 tổ hợp verdict/lỗi), ngưỡng 0,85.
+- `tests/test_image_generation_flux.py`: selector, envelope, readiness (cả manifest bộ lọc tham chiếu), chọn mode, lease, grant (kể cả release treo bị chặn thời gian và grant đến sau khi hủy được trả), hủy giữa chừng, timeout, mã lỗi, request của worker, hai bộ lọc fail-closed (8 tổ hợp verdict/lỗi), ngưỡng 0,85.
 - `tests/test_image_flux_chat_tool.py`: `/image` với FLUX và SD 1.5.
 - `tests/test_image_model_manifest.py`: công cụ sinh manifest, kể cả `--only`, `--skip`, `--variant`.
-- `benchmarks/tests/test_image_eval.py`: runner, kể cả khóa đo (giữ suốt lần chạy, từ chối khi đã bị giữ, trả khi bị ngắt).
+- `benchmarks/tests/test_image_eval.py`: runner, kể cả khóa đo (giữ suốt lần chạy, từ chối khi đã bị giữ, trả khi bị ngắt), gate residency của CORE (CORE chết sau job cuối, `core-paused` mà CORE vẫn sống, mất khóa giữa chừng, probe completion lỗi), quy tắc envelope (768 timeout mà 1024 sạch thì `null`, dừng ở kích thước bẩn đầu tiên, đỉnh `torch` khi lấy mẫu bị lỡ), các gate báo `false` thay vì `null`, và chờ process group biến mất sau khi kill.
 - Các test cũ của ADR-204 vẫn chạy, cộng test guard của stack.

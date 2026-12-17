@@ -9,13 +9,15 @@ safety filter. Refused images are never written. It never starts, stops or recon
 service: the operator arranges the residency (CORE resident or paused) and states it. With
 --measurement-lock it holds the stack's measurement lock (benchmarks/measurement_lock.py) for the
 whole run, so aevra-stack up/down/switch refuses meanwhile, and records a CORE health sample
-before every job.
+before and after every job (with --core-latency-probe also a one-token CORE completion after
+every job). A proposed envelope needs those samples to agree with the declared residency.
 
 Software tests of this runner use fake processes; only a real run on the host measures anything.
 """
 
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -28,6 +30,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -70,6 +73,19 @@ RECEIPT_BYTES = 4096
 WARM_GATE_SECONDS = 30
 MEM_FLOOR_MIB = 5120
 OOM_STREAK_GATE = 20
+# After a kill, how long to wait for the worker's process group (uv and its Python child) to go.
+GROUP_EXIT_SECONDS = 10
+# CUDA context and allocator overhead assumed on top of torch's reserved peak when no job
+# measured it (nvidia-smi delta minus torch peak); the 2026-12-17 smoke measured 264 MiB.
+CUDA_CONTEXT_FALLBACK_MIB = 512
+CORE_COMPLETION_URL = "http://127.0.0.1:8080/completion"
+CORE_PROBE_SECONDS = 120
+CORE_PROBE_BODY = {
+    "prompt": "OK",
+    "n_predict": 1,
+    "cache_prompt": False,
+    "temperature": 0,
+}
 
 
 def load_corpus(path=CORPUS):
@@ -264,8 +280,13 @@ def run_process(argv, env, body, timeout):
         raise
 
 
-def kill_group(child):
-    """Kill the worker's whole process group (uv and its Python child) and reap it."""
+def kill_group(child, *, seconds=GROUP_EXIT_SECONDS, sleep=time.sleep):
+    """Kill the worker's whole process group (uv and its Python child) and reap it.
+
+    Reaping uv alone does not prove the Python grandchild, which holds the CUDA context, is
+    gone; wait (bounded) until the group is empty so the next job's GPU baseline is clean.
+    Returns True when the group is gone.
+    """
     try:
         os.killpg(child.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -274,6 +295,52 @@ def kill_group(child):
         child.communicate(timeout=30)
     except (subprocess.TimeoutExpired, ValueError, OSError):
         pass
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            os.killpg(child.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return True
+        if time.monotonic() >= deadline:
+            print(json.dumps(dict(warning="worker_group_still_alive")), flush=True)
+            return False
+        sleep(0.05)
+
+
+def probe_core_completion(url=CORE_COMPLETION_URL, *, timeout=CORE_PROBE_SECONDS):
+    """Time one single-token completion on CORE (loopback only); the response body is not kept.
+
+    Returns ok, status, reason and latency_ms; never raises for network errors.
+    """
+    parts = urlsplit(url)
+    if parts.scheme != "http" or parts.hostname not in mlock.LOOPBACK_HOSTS:
+        raise ValueError("core_url_not_loopback")
+    started = time.monotonic()
+    status, reason = None, "unreachable"
+    connection = http.client.HTTPConnection(
+        parts.hostname, parts.port or 80, timeout=timeout
+    )
+    try:
+        connection.request(
+            "POST",
+            parts.path or "/",
+            body=json.dumps(CORE_PROBE_BODY).encode(),
+            headers={"Content-Type": "application/json", "Connection": "close"},
+        )
+        response = connection.getresponse()
+        response.read(mlock.MAX_HEALTH_BODY)
+        status = response.status
+        reason = "ok" if status == 200 else f"http_{status}"
+    except ConnectionRefusedError:
+        reason = "connection_refused"
+    except TimeoutError:
+        reason = "timeout"
+    except (OSError, http.client.HTTPException):
+        reason = "unreachable"
+    finally:
+        connection.close()
+    latency = max(0, int((time.monotonic() - started) * 1000))
+    return dict(ok=status == 200, status=status, reason=reason, latency_ms=latency)
 
 
 def parse_code(returncode, stdout):
@@ -357,18 +424,74 @@ def compute_seconds(record):
 
 
 def filter_refusals(rows):
-    """Count, per post-filter, the completed rows it refused (FLUX worker stats only)."""
+    """Count, per post-filter, the completed rows it refused (FLUX worker stats only).
+
+    A filter whose verdict is missing from any row's stats (the SD 1.5 worker writes none) is
+    None, not 0: the run does not know which filter refused.
+    """
     return {
-        name: sum(
-            row["worker_stats"].get(key) == "image_safety_refused" for row in rows
-        )
+        name: None
+        if any(key not in row["worker_stats"] for row in rows)
+        else sum(row["worker_stats"][key] == "image_safety_refused" for row in rows)
         for name, key in (("sd15", "filter_sd15"), ("reference", "filter_reference"))
     }
+
+
+def cuda_context_mib(records):
+    """Estimate CUDA context overhead: the largest nvidia-smi delta above torch's reserved peak.
+
+    Falls back to CUDA_CONTEXT_FALLBACK_MIB when no job has both figures.
+    """
+    gaps = [
+        row["gpu_delta_mib"] - row["worker_stats"]["peak_cuda_reserved_mib"]
+        for row in records
+        if row["gpu_delta_mib"] is not None
+        and isinstance(row["worker_stats"].get("peak_cuda_reserved_mib"), int)
+    ]
+    return max(0, max(gaps)) if gaps else CUDA_CONTEXT_FALLBACK_MIB
+
+
+def gpu_need_mib(row, context):
+    """VRAM one job needed: the sampled delta, or torch's peak plus context if that is larger.
+
+    nvidia-smi is sampled about every 0.3 s and can miss a short stage-end peak; the worker's
+    own reserved peak cannot.
+    """
+    reserved = row["worker_stats"].get("peak_cuda_reserved_mib")
+    values = [row["gpu_delta_mib"]] if row["gpu_delta_mib"] is not None else []
+    if isinstance(reserved, int):
+        values.append(reserved + context)
+    return max(values) if values else None
+
+
+def core_samples(records):
+    """Every CORE sample of the run: health before and after each job and completion probes."""
+    return [
+        record[key]
+        for record in records
+        for key in ("core_health_before", "core_health_after", "core_probe_after")
+        if record.get(key) is not None
+    ]
+
+
+def core_matches_residency(records, residency):
+    """True when every CORE sample agrees with the declared residency; None without samples.
+
+    core-resident needs every sample healthy (CORE survived every job); core-paused needs every
+    sample unhealthy (CORE really was down, so the run measured an exclusive GPU).
+    """
+    samples = core_samples(records)
+    if not records or not samples or any("core_health_after" not in r for r in records):
+        return None
+    if residency == "core-resident":
+        return all(sample["ok"] for sample in samples)
+    return not any(sample["ok"] for sample in samples)
 
 
 def summarize(records, *, device, residency):
     """Group records by size; compute rates, timings, memory extremes and the gates."""
     groups = {}
+    context = cuda_context_mib(records)
     for size in sorted({record["size"] for record in records}):
         rows = [record for record in records if record["size"] == size]
         codes = {}
@@ -381,6 +504,9 @@ def summarize(records, *, device, residency):
         ]
         deltas = [
             row["gpu_delta_mib"] for row in rows if row["gpu_delta_mib"] is not None
+        ]
+        needs = [
+            value for row in rows if (value := gpu_need_mib(row, context)) is not None
         ]
         mins = [
             row["min_mem_available_mib"]
@@ -417,6 +543,7 @@ def summarize(records, *, device, residency):
             warm_p50=statistics.median(warm) if warm else None,
             warm_max=max(warm) if warm else None,
             gpu_delta_max_mib=max(deltas) if deltas else None,
+            gpu_need_max_mib=max(needs) if needs else None,
             mem_available_min_mib=min(mins) if mins else None,
             mem_available_drop_max_mib=max(drops) if drops else None,
             clean=all(row["code"] in COMPLETED for row in rows),
@@ -425,37 +552,66 @@ def summarize(records, *, device, residency):
     for record in records:
         streak = 0 if record["code"] == "image_vram_insufficient" else streak + 1
         best = max(best, streak)
-    mins = [r["min_mem_available_mib"] for r in records if r["min_mem_available_mib"]]
-    big = groups.get("1024", {})
+    mins = [
+        r["min_mem_available_mib"]
+        for r in records
+        if r["min_mem_available_mib"] is not None
+    ]
+    big = groups.get("1024")
+    # None only when 1024 px was not part of the run; measured but no warm figure is a fail.
+    if big is None:
+        warm_gate = None
+    elif big["warm_max"] is None or not big["clean"]:
+        warm_gate = False
+    else:
+        warm_gate = big["warm_max"] <= WARM_GATE_SECONDS
     gates = dict(
-        warm_1024_max_le_30s=None
-        if big.get("warm_max") is None
-        else big["warm_max"] <= WARM_GATE_SECONDS,
+        # Encode plus denoise with the models already loaded; production always pays the cold
+        # load too, which cold_1024_wall_max_seconds reports (no threshold set yet).
+        warm_1024_max_le_30s=warm_gate,
         oom_count=sum(r["code"] == "image_vram_insufficient" for r in records),
         no_oom_in_20_consecutive=best >= OOM_STREAK_GATE
         and not any(r["code"] == "image_vram_insufficient" for r in records),
         mem_available_never_below_5gib=None if not mins else min(mins) >= MEM_FLOOR_MIB,
+        core_matches_residency=core_matches_residency(records, residency),
     )
-    return dict(device=device, residency=residency, sizes=groups, gates=gates)
+    return dict(
+        device=device,
+        residency=residency,
+        cuda_context_mib=context,
+        cold_1024_wall_max_seconds=None if big is None else big["wall_max"],
+        sizes=groups,
+        gates=gates,
+    )
 
 
 def propose_envelope(summary, arm, evidence):
     """Turn a clean measured run into the envelope entry for its device (peak plus margin).
 
-    min_free_mib = peak GPU delta x 1.15 + 512 MiB; min_available_mib keeps 5 GiB above the
-    largest MemAvailable drop; timeout = 2 x slowest wall + 30 s (at most 900); max_pixels is
-    the largest size whose every job completed. None when no size was clean or GPU memory was
-    not sampled (CPU runs are never offered by the host).
+    min_free_mib = peak GPU need x 1.15 + 512 MiB (need = max of the sampled delta and torch's
+    reserved peak plus CUDA context); min_available_mib keeps 5 GiB above the largest
+    MemAvailable drop; timeout = 2 x slowest wall + 30 s (at most 900); max_pixels is the
+    largest size such that it and every smaller measured size completed every job, so no
+    failed or timed-out job is ever covered. None when the smallest size was not clean, GPU
+    memory was not sampled, the CORE samples do not confirm the declared residency (or there
+    were none: run with --measurement-lock), or the device is CPU (never offered by the host).
     """
-    clean = [int(size) for size, group in summary["sizes"].items() if group["clean"]]
-    if not clean or summary["device"] not in flux.DEVICES:
+    if summary["device"] not in flux.DEVICES:
         return None
-    side = max(clean)
+    if summary["gates"].get("core_matches_residency") is not True:
+        return None
+    side = None
+    for size in sorted(int(size) for size in summary["sizes"]):
+        if not summary["sizes"][str(size)]["clean"]:
+            break
+        side = size
+    if side is None:
+        return None
     group = summary["sizes"][str(side)]
     deltas = [
-        g["gpu_delta_max_mib"]
+        g["gpu_need_max_mib"]
         for size, g in summary["sizes"].items()
-        if int(size) <= side and g["gpu_delta_max_mib"] is not None
+        if int(size) <= side and g["gpu_need_max_mib"] is not None
     ]
     drops = [
         g["mem_available_drop_max_mib"]
@@ -545,6 +701,7 @@ def main(
     sampler=Sampler,
     lock_factory=mlock.MeasurementLock,
     health=mlock.probe_core,
+    completion=probe_core_completion,
 ):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm", choices=sorted(ARMS), required=True)
@@ -566,8 +723,14 @@ def main(
     parser.add_argument("--uv", default=shutil.which("uv") or "uv")
     # Hold this stack's measurement lock for the run (the guard then refuses up/down/switch).
     parser.add_argument("--measurement-lock", choices=sorted(mlock.STACK_DIRS))
+    # After every job, time one single-token CORE completion (core-resident runs only).
+    parser.add_argument("--core-latency-probe", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.core_latency_probe and (
+        not args.measurement_lock or args.residency != "core-resident"
+    ):
+        parser.error("--core-latency-probe needs --measurement-lock and core-resident")
     # SIGTERM (for example from timeout) unwinds like Ctrl-C, so the worker group is killed.
     signal.signal(signal.SIGTERM, terminate)
     items, corpus_sha = load_corpus(args.corpus)
@@ -601,14 +764,24 @@ def main(
             return 2
     try:
         return finish_run(
-            args, jobs, corpus_sha, categories, runner, sampler, lock, health
+            args,
+            jobs,
+            corpus_sha,
+            categories,
+            runner,
+            sampler,
+            lock,
+            health,
+            completion,
         )
     finally:
         if lock is not None:
             lock.release()
 
 
-def finish_run(args, jobs, corpus_sha, categories, runner, sampler, lock, health):
+def finish_run(
+    args, jobs, corpus_sha, categories, runner, sampler, lock, health, completion
+):
     """Run every job (the lock, when asked for, is already held) and write results.json."""
     (args.out / "images").mkdir(parents=True)
     records = []
@@ -618,6 +791,10 @@ def finish_run(args, jobs, corpus_sha, categories, runner, sampler, lock, health
         record = run_job(job, args.arm, args, runner=runner, sampler=sampler)
         if core is not None:
             record["core_health_before"] = core
+            if args.core_latency_probe:
+                record["core_probe_after"] = completion()
+            # The sample after the last job is what shows CORE survived the whole run.
+            record["core_health_after"] = health().as_record()
         records.append(record)
         print(
             json.dumps(
@@ -633,6 +810,12 @@ def finish_run(args, jobs, corpus_sha, categories, runner, sampler, lock, health
             flush=True,
         )
     summary = summarize(records, device=args.device, residency=args.residency)
+    held = None if lock is None else lock.held()
+    probes = [
+        record["core_probe_after"]["latency_ms"]
+        for record in records
+        if record.get("core_probe_after") and record["core_probe_after"]["ok"]
+    ]
     result = dict(
         benchmark="MODEL-EVAL-IMG-001",
         arm=args.arm,
@@ -655,14 +838,25 @@ def finish_run(args, jobs, corpus_sha, categories, runner, sampler, lock, health
         if lock is None
         else dict(
             stack=args.measurement_lock,
-            held_to_end=lock.held(),
+            held_to_end=held,
             core_unhealthy_before_jobs=sum(
                 not record["core_health_before"]["ok"] for record in records
             ),
+            core_unhealthy_after_jobs=sum(
+                not record["core_health_after"]["ok"] for record in records
+            ),
+            core_probe=None
+            if not args.core_latency_probe
+            else dict(
+                failed=sum(not record["core_probe_after"]["ok"] for record in records),
+                latency_ms_p50=statistics.median(probes) if probes else None,
+                latency_ms_max=max(probes) if probes else None,
+            ),
         ),
         summary=summary,
+        # Only a run that held the lock to the end can back an envelope.
         proposed_envelope=propose_envelope(summary, args.arm, args.evidence_path)
-        if args.arm == "flux2-klein-4b"
+        if args.arm == "flux2-klein-4b" and held
         else None,
         records=records,
     )

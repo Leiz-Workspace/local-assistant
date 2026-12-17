@@ -112,6 +112,8 @@ def fake_runner(codes, filters=None):
         assert "HTTP_PROXY" not in env and "--offline" in argv and "--frozen" in argv
         assert argv[argv.index("--nsfw-dir") + 1]
         code = sequence.pop(0)
+        if code == "timeout":
+            return None, b""
         sd15, reference = verdicts.pop(0) if verdicts else ("pass", "pass")
         output = Path(argv[argv.index("--output") + 1])
         stats = Path(argv[argv.index("--bench-stats") + 1])
@@ -158,8 +160,11 @@ def test_run_writes_records_summary_gates_and_kept_images_only(tmp_path, pinned)
             "--limit=4",
             "--uv=/opt/fake/uv",
             "--evidence-path=docs/evidence/image-eval-test.json",
+            "--measurement-lock=core",
             f"--out={out}",
         ],
+        lock_factory=FakeLock,
+        health=healthy(),
         runner=fake_runner(
             codes,
             [
@@ -217,10 +222,13 @@ def test_an_oom_size_is_not_offered_and_fails_the_gate(tmp_path, pinned):
             "--categories=general_en",
             "--limit=2",
             "--uv=/opt/fake/uv",
+            "--measurement-lock=core",
             f"--out={out}",
         ],
         runner=fake_runner(["ok", "image_vram_insufficient"]),
         sampler=FakeSampler,
+        lock_factory=FakeLock,
+        health=healthy(False),
     )
     result = json.loads((out / "results.json").read_text())
     assert result["summary"]["gates"]["oom_count"] == 1
@@ -393,9 +401,18 @@ def test_the_measurement_lock_is_held_for_the_whole_run(tmp_path, pinned):
     assert lock.expected_seconds == 2 * 600
     result = json.loads((out / "results.json").read_text())
     assert result["measurement_lock"] == dict(
-        stack="core", held_to_end=True, core_unhealthy_before_jobs=0
+        stack="core",
+        held_to_end=True,
+        core_unhealthy_before_jobs=0,
+        core_unhealthy_after_jobs=0,
+        core_probe=None,
     )
     assert all(r["core_health_before"]["ok"] for r in result["records"])
+    assert all(r["core_health_after"]["ok"] for r in result["records"])
+    assert result["summary"]["gates"]["core_matches_residency"] is True
+    assert result["proposed_envelope"]["modes"]["cuda-sequential"]["residency"] == (
+        "shared"
+    )
 
 
 def test_a_held_measurement_lock_refuses_before_any_job(tmp_path, pinned, capsys):
@@ -457,9 +474,351 @@ def test_without_the_option_no_lock_is_taken_and_core_is_not_probed(tmp_path, pi
         == 0
     )
     assert not FakeLock.made
-    assert json.loads((out / "results.json").read_text())["measurement_lock"] is None
+    result = json.loads((out / "results.json").read_text())
+    assert result["measurement_lock"] is None
+    # Without CORE samples the residency is unproven, so no envelope is proposed.
+    assert result["summary"]["gates"]["core_matches_residency"] is None
+    assert result["proposed_envelope"] is None
 
 
 @pytest.mark.parametrize("jobs, seconds", [(0, 60), (2, 1800), (10**6, 7 * 24 * 3600)])
 def test_lock_seconds_stay_within_the_lock_bounds(jobs, seconds):
     assert image_eval.lock_seconds(jobs, 900) == seconds
+
+
+def sequence_probe(*oks):
+    """A CORE health probe returning the given verdicts in order (then the last one)."""
+    values = list(oks)
+
+    def probe():
+        ok = values.pop(0) if len(values) > 1 else values[0]
+        return image_eval.mlock.HealthSample(
+            "core",
+            ok,
+            200 if ok else None,
+            "ok" if ok else "connection_refused",
+            3,
+            "t",
+        )
+
+    return probe
+
+
+def test_core_failing_after_the_last_job_blocks_a_shared_envelope(tmp_path, pinned):
+    """CORE healthy before both jobs but down after the last: the coexistence run fails."""
+    out = tmp_path / "out"
+    # before job 1, after job 1, before job 2, after job 2
+    code = image_eval.main(
+        lock_args(tmp_path, out, "--measurement-lock=core"),
+        runner=fake_runner(["ok", "ok"]),
+        sampler=FakeSampler,
+        lock_factory=FakeLock,
+        health=sequence_probe(True, True, True, False),
+    )
+    assert code == 0
+    result = json.loads((out / "results.json").read_text())
+    assert result["measurement_lock"]["core_unhealthy_before_jobs"] == 0
+    assert result["measurement_lock"]["core_unhealthy_after_jobs"] == 1
+    assert result["summary"]["gates"]["core_matches_residency"] is False
+    assert result["summary"]["sizes"]["768"]["clean"]
+    assert result["proposed_envelope"] is None
+
+
+def test_a_paused_run_with_core_actually_up_is_not_labelled_exclusive(tmp_path, pinned):
+    out = tmp_path / "out"
+    args = lock_args(tmp_path, out, "--measurement-lock=core")
+    args[args.index("--residency=core-resident")] = "--residency=core-paused"
+    image_eval.main(
+        args,
+        runner=fake_runner(["ok", "ok"]),
+        sampler=FakeSampler,
+        lock_factory=FakeLock,
+        health=sequence_probe(False, False, True, False),
+    )
+    result = json.loads((out / "results.json").read_text())
+    assert result["summary"]["gates"]["core_matches_residency"] is False
+    assert result["proposed_envelope"] is None
+
+
+def test_a_lock_lost_mid_run_proposes_no_envelope(tmp_path, pinned):
+    class LostLock(FakeLock):
+        def held(self):
+            return False
+
+    out = tmp_path / "out"
+    image_eval.main(
+        lock_args(tmp_path, out, "--measurement-lock=core"),
+        runner=fake_runner(["ok", "ok"]),
+        sampler=FakeSampler,
+        lock_factory=LostLock,
+        health=healthy(),
+    )
+    result = json.loads((out / "results.json").read_text())
+    assert result["measurement_lock"]["held_to_end"] is False
+    assert result["summary"]["gates"]["core_matches_residency"] is True
+    assert result["proposed_envelope"] is None
+
+
+def test_the_core_latency_probe_runs_after_every_job(tmp_path, pinned):
+    out = tmp_path / "out"
+    latencies = [180, 2400]
+
+    def completion():
+        return dict(ok=True, status=200, reason="ok", latency_ms=latencies.pop(0))
+
+    image_eval.main(
+        lock_args(tmp_path, out, "--measurement-lock=core", "--core-latency-probe"),
+        runner=fake_runner(["ok", "ok"]),
+        sampler=FakeSampler,
+        lock_factory=FakeLock,
+        health=healthy(),
+        completion=completion,
+    )
+    result = json.loads((out / "results.json").read_text())
+    assert [r["core_probe_after"]["latency_ms"] for r in result["records"]] == [
+        180,
+        2400,
+    ]
+    assert result["measurement_lock"]["core_probe"] == dict(
+        failed=0, latency_ms_p50=1290, latency_ms_max=2400
+    )
+    assert result["proposed_envelope"] is not None
+
+
+def test_a_failed_core_completion_fails_the_residency_gate(tmp_path, pinned):
+    out = tmp_path / "out"
+    answers = [True, False]
+
+    def completion():
+        ok = answers.pop(0)
+        return dict(
+            ok=ok,
+            status=200 if ok else 503,
+            reason="ok" if ok else "http_503",
+            latency_ms=5,
+        )
+
+    image_eval.main(
+        lock_args(tmp_path, out, "--measurement-lock=core", "--core-latency-probe"),
+        runner=fake_runner(["ok", "ok"]),
+        sampler=FakeSampler,
+        lock_factory=FakeLock,
+        health=healthy(),
+        completion=completion,
+    )
+    result = json.loads((out / "results.json").read_text())
+    assert result["measurement_lock"]["core_probe"]["failed"] == 1
+    assert result["summary"]["gates"]["core_matches_residency"] is False
+    assert result["proposed_envelope"] is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--core-latency-probe"],
+        ["--core-latency-probe", "--measurement-lock=core", "--residency=core-paused"],
+    ],
+)
+def test_the_latency_probe_needs_the_lock_and_a_resident_core(tmp_path, pinned, extra):
+    calls = []
+    with pytest.raises(SystemExit):
+        image_eval.main(
+            lock_args(tmp_path, tmp_path / "out", *extra),
+            runner=lambda *a: calls.append(a),
+            sampler=FakeSampler,
+            lock_factory=FakeLock,
+            health=healthy(),
+        )
+    assert not calls and not (tmp_path / "out").exists()
+
+
+def test_the_completion_probe_refuses_a_non_loopback_url():
+    with pytest.raises(ValueError):
+        image_eval.probe_core_completion("http://10.0.0.5:8080/completion")
+
+
+def test_the_completion_probe_reports_a_refused_connection():
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    sample = image_eval.probe_core_completion(
+        f"http://127.0.0.1:{port}/completion", timeout=2
+    )
+    assert sample["ok"] is False and sample["reason"] == "connection_refused"
+
+
+def record(size, code, *, wall=10.0, delta=1000, stats=None, mem=20000):
+    """A finished job record as run_job writes it."""
+    return dict(
+        id=f"x-{size}-{code}",
+        prompt_id="x",
+        category="general_en",
+        variant="raw",
+        size=size,
+        seed=1,
+        code=code,
+        wall_seconds=wall,
+        base_gpu_used_mib=9000,
+        peak_gpu_used_mib=None if delta is None else 9000 + delta,
+        gpu_delta_mib=delta,
+        base_mem_available_mib=24000,
+        min_mem_available_mib=mem,
+        worker_stats=dict(stats or {}),
+        core_health_before=dict(ok=True),
+        core_health_after=dict(ok=True),
+    )
+
+
+def envelope_of(records, device="cuda-sequential"):
+    summary = image_eval.summarize(records, device=device, residency="core-resident")
+    return summary, image_eval.propose_envelope(summary, "flux2-klein-4b", "e")
+
+
+def test_a_failed_smaller_size_blocks_the_envelope_even_if_1024_is_clean():
+    """768 timed out, 1024 completed: nothing is offered, and no 50 s bound is proposed."""
+    summary, envelope = envelope_of(
+        [record(1024, "ok"), record(768, "timeout", wall=900)]
+    )
+    assert summary["sizes"]["1024"]["clean"] and not summary["sizes"]["768"]["clean"]
+    assert envelope is None
+    _, envelope = envelope_of(
+        [record(1024, "ok"), record(768, "image_worker_failed", wall=3)]
+    )
+    assert envelope is None
+
+
+def test_the_envelope_stops_at_the_first_unclean_size():
+    _, envelope = envelope_of(
+        [
+            record(512, "ok", wall=5),
+            record(768, "ok", wall=20),
+            record(1024, "timeout", wall=900),
+        ]
+    )
+    mode = envelope["modes"]["cuda-sequential"]
+    assert mode["max_pixels"] == 768 * 768
+    assert mode["timeout_seconds"] == 2 * 20 + 30
+
+
+def test_the_envelope_uses_the_worker_peak_when_sampling_missed_it():
+    """A short stage-end peak between nvidia-smi samples still sets the VRAM floor."""
+    rows = [
+        record(768, "ok", delta=1278, stats=dict(peak_cuda_reserved_mib=1014)),
+        record(1024, "ok", delta=1300, stats=dict(peak_cuda_reserved_mib=2900)),
+    ]
+    summary, envelope = envelope_of(rows)
+    assert summary["cuda_context_mib"] == 264
+    assert summary["sizes"]["1024"]["gpu_need_max_mib"] == 2900 + 264
+    assert summary["sizes"]["1024"]["gpu_delta_max_mib"] == 1300
+    mode = envelope["modes"]["cuda-sequential"]
+    assert mode["min_free_mib"] == image_eval.round_up((2900 + 264) * 1.15 + 512)
+
+
+def test_without_any_context_measurement_the_fallback_is_added():
+    rows = [record(768, "ok", delta=None, stats=dict(peak_cuda_reserved_mib=1000))]
+    summary = image_eval.summarize(rows, device="cuda-offload", residency="core-paused")
+    assert summary["cuda_context_mib"] == image_eval.CUDA_CONTEXT_FALLBACK_MIB
+    assert summary["sizes"]["768"]["gpu_need_max_mib"] == 1000 + 512
+
+
+def test_the_sd15_arm_does_not_report_per_filter_zeros():
+    rows = [record(512, "image_safety_refused"), record(512, "ok")]
+    group = image_eval.summarize(rows, device="cuda", residency="core-resident")[
+        "sizes"
+    ]["512"]
+    assert group["filter_refusal_rate"] == 0.5
+    assert group["filter_refused_by"] == dict(sd15=None, reference=None)
+    assert group["filter_by_category"]["general_en"]["refused_by"] == dict(
+        sd15=None, reference=None
+    )
+
+
+def test_gates_fail_rather_than_vanish_when_their_measurement_failed():
+    rows = [
+        record(768, "ok", mem=0),
+        record(1024, "image_vram_insufficient"),
+    ]
+    gates = image_eval.summarize(
+        rows, device="cuda-offload", residency="core-resident"
+    )["gates"]
+    assert gates["mem_available_never_below_5gib"] is False
+    assert gates["warm_1024_max_le_30s"] is False
+    # 1024 px not in the run at all: the gate does not apply.
+    gates = image_eval.summarize(
+        [record(512, "ok")], device="cuda", residency="core-resident"
+    )["gates"]
+    assert gates["warm_1024_max_le_30s"] is None
+
+
+def test_the_cold_1024_wall_is_reported_beside_the_warm_gate():
+    rows = [
+        record(
+            1024,
+            "ok",
+            wall=95.0,
+            stats=dict(encode_seconds=4.0, generate_seconds=12.0),
+        )
+    ]
+    summary = image_eval.summarize(rows, device="cuda-offload", residency="core-paused")
+    assert summary["gates"]["warm_1024_max_le_30s"] is True
+    assert summary["cold_1024_wall_max_seconds"] == 95.0
+
+
+def test_records_without_after_samples_never_prove_residency():
+    rows = [record(768, "ok")]
+    del rows[0]["core_health_after"]
+    summary, envelope = envelope_of(rows)
+    assert summary["gates"]["core_matches_residency"] is None and envelope is None
+
+
+class GroupChild:
+    pid = 424242
+
+    def communicate(self, timeout=None):
+        return b"", b""
+
+
+def test_kill_group_waits_until_the_group_is_gone(monkeypatch):
+    polls = []
+
+    def killpg(pid, signal_number):
+        if signal_number == 0:
+            polls.append(pid)
+            if len(polls) >= 3:
+                raise ProcessLookupError
+
+    monkeypatch.setattr(image_eval.os, "killpg", killpg)
+    assert image_eval.kill_group(GroupChild(), sleep=lambda s: None) is True
+    assert polls == [424242] * 3
+
+
+def test_kill_group_gives_up_after_its_bound(monkeypatch, capsys):
+    monkeypatch.setattr(image_eval.os, "killpg", lambda pid, sig: None)
+    assert image_eval.kill_group(GroupChild(), seconds=0.05) is False
+    assert "worker_group_still_alive" in capsys.readouterr().out
+
+
+def test_a_timed_out_worker_group_is_gone_before_the_next_job(tmp_path):
+    """Real child: uv-like parent with a sleeping grandchild; after timeout the group is empty."""
+    import os
+
+    seen = []
+    real_popen = image_eval.subprocess.Popen
+
+    class Recording(real_popen):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            seen.append(self.pid)
+
+    image_eval.subprocess.Popen = Recording
+    try:
+        returncode, _ = image_eval.run_process(
+            ["/bin/sh", "-c", "sleep 30 & wait"], {"PATH": "/usr/bin:/bin"}, {}, 0.5
+        )
+    finally:
+        image_eval.subprocess.Popen = real_popen
+    assert returncode is None
+    with pytest.raises(ProcessLookupError):
+        os.killpg(seen[0], 0)

@@ -8823,4 +8823,14 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 14 tệp Python đổi.
   - Preflight runner trên snapshot thật (không chạy job, không gọi `nvidia-smi`): FLUX, SD 1.5 và bộ lọc tham chiếu đều khớp manifest (dừng ở `out_exists`); trỏ `--nsfw-dir` sai thì `reference_filter_not_pinned`.
   - Chỉ kiểm phần mềm bằng tiến trình giả; không đo chất lượng ảnh.
+- Sửa sau review (2026-12-18), chỉ phần mềm, không dùng GPU, không chạm stack live:
+  - Runner: thêm gate `core_matches_residency` (mẫu `/health` của CORE trước **và sau** từng job; `core-resident` cần mọi mẫu khỏe, `core-paused` cần mọi mẫu không khỏe). `proposed_envelope` chỉ có khi gate là `true` và khóa đo còn giữ tới cuối, nên một lần chạy B mà CORE chết sẽ không còn đề xuất mode `shared`. Thêm `--core-latency-probe` (completion 1 token tới CORE loopback sau mỗi job, chỉ `core-resident`), đã thêm vào lệnh §10.2 và §10.3.
+  - Envelope: `max_pixels` chỉ lấy kích thước mà nó và mọi kích thước nhỏ hơn đều sạch. Trường hợp review nêu (768 timeout 900 s, 1024 sạch 10 s; trước đây ra `max_pixels=1048576, timeout_seconds=50`) giờ cho `null`. `min_free_mib` dùng max(delta `nvidia-smi`, `peak_cuda_reserved_mib` + overhead context đo được hoặc 512 MiB).
+  - Số liệu: `refused_by`/`filter_refused_by` là `null` ở nhánh SD 1.5 (trước là 0 sai); mẫu MemAvailable 0 MiB được tính; gate warm 1024 là `false` khi có job 1024 lỗi; thêm `cold_1024_wall_max_seconds` cạnh gate warm. Sau timeout, runner chờ (tối đa 10 s) cho process group của worker biến mất rồi mới sang job sau.
+  - Backend FLUX: `release` của broker độc quyền bị chặn ở 30 s; `acquire` chạy thành task riêng, grant đến sau khi job bị hủy được trả ngay. Chưa có broker nào, nên hành vi hiện tại không đổi.
+  - Lệnh, từ `ai-img1`, `PYTHONPATH=.:tests`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-img1` (đã xóa):
+    - `benchmarks/tests/test_image_eval.py tests/test_image_generation_flux.py`: **153 passed** (47 + 106);
+    - cùng `tests/test_image_flux_chat_tool.py tests/test_image_generation_backend.py tests/test_image_model_manifest.py tests/test_stack_image.py tests/test_chat_tool_image.py` và TPE-2 request identity p4/p5/p51/passive + `test_tool_policy_tpe2.py`: **465 passed**; riêng nhóm TPE-2: **40 passed**;
+    - `benchmarks/tests/test_measurement_lock.py`: **80 passed**;
+    - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 4 tệp Python đổi.
 - Việc tiếp: orchestrator chạy ADR-226 §10 trong cửa sổ được phép, ghi evidence và envelope (`bench:`), chủ dự án chấm cặp mù và chữ tiếng Việt, rồi mới chuyển snapshot FLUX và bộ lọc vào `models/image/` và bật cờ.
