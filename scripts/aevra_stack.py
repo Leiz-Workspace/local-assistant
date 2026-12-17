@@ -218,6 +218,8 @@ P5_FLAGS = {
     "ASSISTANT_DECISION_LAYER": "decision_layer_flag_invalid",
     # ADR-222: code.run on the user's files in the agent loop.
     "ASSISTANT_AGENT_FILE_CODE": "agent_file_code_flag_invalid",
+    # ADR-223: the read-only GPU telemetry block on /status.
+    "ASSISTANT_GPU_TELEMETRY": "gpu_telemetry_flag_invalid",
 }
 P5_FLAG_VALUES = frozenset({"", "0", "1"})
 # ADR-220 tailnet browser access, off unless exactly "1". The app stops at start on an invalid

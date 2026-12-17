@@ -1732,6 +1732,12 @@ async def status(request: Request):
     LOGGER.info("product_status_read owner_id=%s", owner)
     generation = request.app.state.generation_jobs
     tools, busy = tool_capabilities(request.app, service)
+    extra = {}
+    if assistant_flags.gpu_telemetry():
+        # ADR-223: read-only NVML block; with the flag off /status keeps its exact bytes.
+        from apps.harness.gpu_telemetry import telemetry_for
+
+        extra["gpu"] = await telemetry_for(request.app).report()
     return dict(
         schema_version=1,
         product="Aevra",
@@ -1776,6 +1782,7 @@ async def status(request: Request):
         ),
         **service_capabilities(request.app, service.tools_authorized),
         memory=memory_capability(request.app, service, owner),
+        **extra,
     )
 
 
