@@ -8424,6 +8424,13 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Chỉ kiểm phần mềm, không đo chất lượng model.
 - Việc tiếp: orchestrator đẩy bản đăng ký, rồi chạy đúng lệnh ở ADR-222 §8.3 một lần trên production HEAD theo quy tắc HEAD. Kết quả ghi vào §8.8. Bật cờ live vẫn cần chủ dự án duyệt riêng.
 
+## 2026-12-17 — ADR-221 S0: lần thử live 1 dừng trước khi index, sửa khóa artifact store
+
+- Lần chạy live đầu tiên của S0 (21:35, chạy qua `systemd-run`, sau khi máy rảnh 3 lần kiểm liên tiếp) dừng sau 2 giây với `artifact_store_unavailable`. `ingestion_counts` mở `ArtifactStore(state_dir/artifacts)` mà không đóng, và khóa độc quyền (flock) của store đó chặn store của `benchmark_index`.
+- Không có lượt CORE nào và không có điểm nào được ghi. Đếm lại bằng khóa ingestion (chỉ đọc): tổng 28 điểm, owner `…209c` 0 điểm. Khóa ingestion đếm được điểm, nên không cần helper Vault.
+- Sửa: `ingestion_counts` dùng store riêng `state_dir/counts-artifacts` và đóng nó ở mọi đường thoát. Test hồi quy `test_ingestion_counts_release_the_store_so_the_benchmark_index_can_open` đỏ trước khi sửa, xanh sau khi sửa. `pytest benchmarks/tests/test_rag_s0_tool_path.py benchmarks/tests/test_rag_s0_scoring.py`: 72 passed.
+- Digest runner trong ADR-221 §8.1.1 cập nhật, kèm ghi chú lần thử 1. Seed và mọi quy tắc đăng ký giữ nguyên.
+
 ## 2026-12-17 — Đo file-code vòng r1 (ADR-222 §8.8): STOP, cờ giữ tắt
 
 - Chạy một lần trên HEAD `0c479b8` (bản đăng ký #242 đã merge trước), CORE Qwen3.5-9B Q6_K, 64 case, từ 21:10:59 đến 21:32:48.

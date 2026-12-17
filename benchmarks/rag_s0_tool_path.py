@@ -1009,9 +1009,16 @@ async def ingestion_counts(state_dir):
     from src.infrastructure.artifact_store import ArtifactStore
     from src.infrastructure.rag_deployment import create_harness_rag
 
-    store = ArtifactStore(Path(state_dir) / "artifacts")
-    deployment, readiness = create_harness_rag(store, str(state_dir))
+    # A private store of its own, closed after counting: the artifact store takes an exclusive
+    # lock on its directory, so sharing state_dir/artifacts would block the benchmark index.
+    store = ArtifactStore(Path(state_dir) / "counts-artifacts")
+    try:
+        deployment, readiness = create_harness_rag(store, str(state_dir))
+    except BaseException:
+        store.close()
+        raise
     if deployment is None or not readiness.ready:
+        store.close()
         raise Refused("qdrant_counts_unavailable")
     vectors = deployment.vectors
     try:
@@ -1038,7 +1045,10 @@ async def ingestion_counts(state_dir):
     except Exception:
         raise Refused("qdrant_counts_unavailable") from None
     finally:
-        await deployment.shutdown()
+        try:
+            await deployment.shutdown()
+        finally:
+            store.close()
 
 
 def helper_counts(path):
