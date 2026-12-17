@@ -275,6 +275,9 @@ class CodeInput:
     size: int
     file_id: UUID | None = None
     content: bytes | None = field(default=None, repr=False)
+    # The artifact store kind of a kept input: an upload ("files") or, in the files layout,
+    # a file an earlier code.run of the same turn produced ("artifacts", ADR-221).
+    kind: str = "files"
 
     @property
     def inline(self):
@@ -399,3 +402,133 @@ def code_inputs(attachments, kept=None):
         taken.add(label)
         inputs.append(CodeInput(identifier, label, int(size), file_id, data))
     return tuple(inputs)
+
+
+# ADR-221: files a program may open when the user's files are its working directory. A
+# PDF is listed too, although the sandbox venv has no PDF parser yet.
+FILE_CODE_SUFFIXES = frozenset(
+    {"docx", "pptx", "xlsx", "csv", "tsv", "json", "md", "txt", "pdf"}
+)
+# Text attachments sent inline (no kept file) that the files layout can still mount.
+FILE_INLINE_SUFFIXES = frozenset({"csv", "json", "tsv", "md", "txt"})
+# code_sandbox.FILES_LAYOUT_INPUTS and the CodePolicy byte caps, read without the sandbox.
+MAX_FILE_CODE_INPUTS = 8
+MAX_FILE_CODE_FILE_BYTES = 20 * 1024 * 1024
+MAX_FILE_CODE_BYTES = 50 * 1024 * 1024
+
+
+def file_suffix(name):
+    """Return the lower-case suffix of a file the files layout mounts, else None."""
+    if type(name) is not str or "." not in name:
+        return None
+    suffix = name.rsplit(".", 1)[1].lower()
+    return suffix if suffix in FILE_CODE_SUFFIXES else None
+
+
+@dataclass(frozen=True)
+class FileCodeInputs:
+    """The files layout's inputs of one turn and the counts its audit line reports."""
+
+    inputs: tuple = ()
+    turn: int = 0
+    conversation: int = 0
+    refused: int = 0
+    skipped: int = 0
+
+
+def file_code_inputs(attachments, conversation_ids=(), kept=None):
+    """Build the files layout's inputs: this turn's attachments, then conversation files.
+
+    ``conversation_ids`` are kept file ids from earlier turns, newest first. ``kept`` maps a
+    file id to the store's ``(name, size)`` of the owner's kept file, or None when it is not
+    the owner's (unknown, foreign or deleted): such an id is refused and counted. Without
+    ``kept`` no kept file is listed. Duplicates, unsupported suffixes and files over the
+    per-file cap are skipped; a file that would pass the total byte cap is skipped and a
+    smaller later one may still fit. At most MAX_FILE_CODE_INPUTS are listed, under names
+    unique in the list.
+    """
+    inputs, seen, taken = [], set(), set()
+    inline = turn = conversation = refused = skipped = total = 0
+    candidates = [(item, True) for item in attachments or ()]
+    candidates += [(identifier, False) for identifier in conversation_ids or ()]
+    for item, current in candidates:
+        if len(inputs) >= MAX_FILE_CODE_INPUTS:
+            skipped += 1
+            continue
+        if current:
+            name = getattr(item, "name", None)
+            file_id = getattr(item, "file_id", None)
+            content = getattr(item, "content", None)
+        else:
+            name, file_id, content = None, item, None
+        data = None
+        if file_id is not None:
+            if not isinstance(file_id, UUID):
+                try:
+                    file_id = UUID(str(file_id))
+                except ValueError:
+                    refused += 1
+                    continue
+            if file_id in seen:
+                continue
+            seen.add(file_id)
+            found = kept(file_id) if kept is not None else None
+            if found is None:
+                refused += 1
+                continue
+            name, size = found
+            suffix = file_suffix(name)
+            if suffix is None or type(size) is not int or size <= 0:
+                skipped += 1
+                continue
+            identifier = str(file_id)
+        else:
+            suffix = file_suffix(name)
+            if (
+                suffix is None
+                or suffix not in FILE_INLINE_SUFFIXES
+                or type(content) is not str
+            ):
+                skipped += 1
+                continue
+            try:
+                data = content.encode("utf-8")
+            except UnicodeEncodeError:
+                skipped += 1
+                continue
+            if not data:
+                skipped += 1
+                continue
+            inline += 1
+            identifier, size = f"{INLINE_PREFIX}{inline}", len(data)
+        if size > MAX_FILE_CODE_FILE_BYTES or total + size > MAX_FILE_CODE_BYTES:
+            skipped += 1
+            continue
+        total += size
+        label = unique_work_name(work_name(name, suffix, len(inputs) + 1), taken)
+        taken.add(label)
+        inputs.append(CodeInput(identifier, label, int(size), file_id, data))
+        if current:
+            turn += 1
+        else:
+            conversation += 1
+    return FileCodeInputs(tuple(inputs), turn, conversation, refused, skipped)
+
+
+def produced_input(row, taken):
+    """Return a files-layout input for an artifact an earlier code.run stored, or None.
+
+    ``row`` is the store's manifest of that artifact and ``taken`` the names already listed;
+    only suffixes the files layout mounts qualify.
+    """
+    name = row.get("name") if isinstance(row, dict) else None
+    suffix = file_suffix(name)
+    size = row.get("size") if isinstance(row, dict) else None
+    if suffix is None or type(size) is not int or size <= 0:
+        return None
+    try:
+        file_id = UUID(str(row.get("id")))
+    except ValueError:
+        return None
+    label = unique_work_name(work_name(name, suffix, len(taken) + 1), set(taken))
+    return CodeInput(str(file_id), label, size, file_id, None, "artifacts")

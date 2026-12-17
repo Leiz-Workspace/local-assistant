@@ -976,6 +976,38 @@ def next_catalog(
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
+# ADR-221: executed runs after which a repeatable tool (code.run in the files layout) is no
+# longer kept offered.
+MAX_REPEATED_RUNS = 8
+
+
+def keep_repeatable(catalog, narrowed, action_history, repeatable=frozenset()):
+    """Return ``narrowed`` plus the repeatable tools of ``catalog`` that may run again.
+
+    A repeatable tool (``ToolRegistry.repeatable_tools``) stays offered after it completed,
+    so inspect, edit and check can be separate runs, while fewer than MAX_REPEATED_RUNS
+    executed and fewer than two failed. Each call still passes the pair repeat guard, so an
+    identical program never runs twice. Without repeatable tools nothing changes.
+    """
+    if not repeatable:
+        return narrowed
+    names = {item["name"] for item in narrowed}
+    for name in repeatable:
+        runs = sum(
+            1
+            for item in action_history
+            if item.get("tool") == name and item.get("state") in EXECUTED
+        )
+        failed = sum(
+            1
+            for item in action_history
+            if item.get("tool") == name and item.get("state") == "failed"
+        )
+        if runs < MAX_REPEATED_RUNS and failed < 2:
+            names.add(name)
+    return tuple(item for item in catalog if item["name"] in names)
+
+
 def next_catalog_o3(
     catalog, action_history, calc_after_reads=False, owner_urls=(), more_files=False
 ):
@@ -1290,13 +1322,18 @@ class AgentLoop:
                     if item.get("effect") == "A" and item["name"] in CREATION_KINDS
                 ]
             else:
-                catalog = next_catalog_o3(
+                catalog = keep_repeatable(
                     catalog,
+                    next_catalog_o3(
+                        catalog,
+                        action_history,
+                        calc_after_reads=getattr(self.registry, "calc_requested", False)
+                        is True,
+                        owner_urls=owner_urls,
+                        more_files=len(requested) > 1 and not alternatives,
+                    ),
                     action_history,
-                    calc_after_reads=getattr(self.registry, "calc_requested", False)
-                    is True,
-                    owner_urls=owner_urls,
-                    more_files=len(requested) > 1 and not alternatives,
+                    getattr(self.registry, "repeatable_tools", frozenset()),
                 )
             offered = {item["name"] for item in catalog}
             logger.info(
@@ -1861,13 +1898,18 @@ class AgentLoop:
                 ]
             else:
                 # calc follows a read only when the user's message asks to compute.
-                catalog = next_catalog(
+                catalog = keep_repeatable(
                     catalog,
+                    next_catalog(
+                        catalog,
+                        action_history,
+                        calc_after_reads=getattr(self.registry, "calc_requested", False)
+                        is True,
+                        owner_urls=owner_urls,
+                        more_files=len(requested) > 1 and not alternatives,
+                    ),
                     action_history,
-                    calc_after_reads=getattr(self.registry, "calc_requested", False)
-                    is True,
-                    owner_urls=owner_urls,
-                    more_files=len(requested) > 1 and not alternatives,
+                    getattr(self.registry, "repeatable_tools", frozenset()),
                 )
             offered = {item["name"] for item in catalog}
             # Audit: which host tools this step offered (names only, never arguments).

@@ -1,0 +1,844 @@
+"""ADR-221: code.run on the user's files in the agent loop (ASSISTANT_AGENT_FILE_CODE).
+
+Software checks only: a stubbed model writes the programs, so whether the local model writes
+correct programs over several steps is not measured here.
+"""
+
+import copy
+import json
+import logging
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import ValidationError
+
+from apps.harness import inference as inference_module
+from apps.harness import routes
+from apps.harness.assistant_flags import AGENT_FILE_CODE_ENV
+from apps.harness.code_tool import file_code_args, observation_text
+from apps.harness.inference import (
+    ACTION_POLICY,
+    CODE_INPUTS_HEAD,
+    CODE_RUN_RULE,
+    CREATE_ACTION_POLICY,
+    FILE_CODE_POLICY_LINE,
+    build_action_request,
+    file_code_policy,
+)
+from src.application.services.agent_loop import (
+    MAX_REPEATED_RUNS,
+    keep_repeatable,
+    next_catalog_o3,
+)
+from src.application.services.code_intent import (
+    MAX_FILE_CODE_INPUTS,
+    CodeInput,
+    code_inputs,
+    file_code_inputs,
+    produced_input,
+)
+from src.application.services.tool_registry import (
+    CODE_RUN_SECONDS,
+    FILE_CODE_RUN_SECONDS,
+    ToolRegistry,
+    file_code_description,
+)
+from src.infrastructure.artifact_store import ArtifactStore
+from src.infrastructure.code_sandbox import (
+    FILES_LAYOUT,
+    CodePolicy,
+    CodeRunResult,
+    sandbox_command,
+)
+from tests.test_agent_create_tools import (
+    ReadyTools,
+    Retrieval,
+    agent_client,
+    answer,
+    call,
+)
+from tests.test_product_harness import PREFIX, bearer
+
+DOCX_BYTES = b"PK synthetic docx bytes"
+
+
+class FakeRunner:
+    """A ready runner that records each run's inputs and layout and returns scripted results."""
+
+    def __init__(self, *results):
+        self.ready, self.reason, self.policy = True, "ready", CodePolicy()
+        self.results, self.calls = list(results), []
+
+    async def run(self, code, inputs=(), layout="data"):
+        self.calls.append((code, tuple(inputs), layout))
+        return self.results.pop(0) if self.results else done()
+
+
+def done(stdout=b"ok\n", files=()):
+    return CodeRunResult("completed", 0, 5, stdout, False, b"", tuple(files))
+
+
+@pytest.fixture
+def store(tmp_path):
+    opened = ArtifactStore(tmp_path / "state", free_reserve_bytes=0)
+    yield opened
+    opened.close()
+
+
+def upload(store, owner, name, content=DOCX_BYTES):
+    return store.put(owner, content, name=name, kind="files", source="upload")
+
+
+def kept_of(store, owner):
+    def kept(file_id):
+        try:
+            row = store.get(owner, file_id, "files")
+        except Exception:
+            return None
+        return row["name"], row["size"]
+
+    return kept
+
+
+def item(name, file_id=None, content=None):
+    return SimpleNamespace(name=name, file_id=file_id, content=content)
+
+
+def registry_for(runner, store, owner, inputs, file_code=True, **options):
+    return ToolRegistry(
+        ReadyTools(),
+        owner,
+        retrieval=Retrieval(),
+        store=store,
+        code_runner=runner,
+        code_inputs=inputs,
+        file_code=file_code,
+        **options,
+    )
+
+
+# --- 1. the flag ------------------------------------------------------------------------------
+
+
+def test_flag_off_conversation_files_change_no_catalog_or_request(store):
+    """With the flag off the registry never gets file_code, so nothing changes (byte identity)."""
+    owner = uuid4()
+    kept = upload(store, owner, "a.csv", b"a,b\n1,2\n")
+    attachments = [item("a.csv", kept["id"], "a,b\n1,2\n")]
+    measured = code_inputs(attachments, kept_of(store, owner))
+    runner = FakeRunner()
+    plain = ToolRegistry(
+        ReadyTools(),
+        owner,
+        retrieval=Retrieval(),
+        store=store,
+        code_runner=runner,
+        code_requested=True,
+        code_inputs=measured,
+    )
+    off = registry_for(
+        runner, store, owner, measured, file_code=False, code_requested=True
+    )
+    assert json.dumps(plain.catalog(), sort_keys=True) == json.dumps(
+        off.catalog(), sort_keys=True
+    )
+    message = [{"role": "user", "content": "Tính tổng cột b"}]
+    assert build_action_request(message, catalog=plain.catalog()) == (
+        build_action_request(message, catalog=off.catalog())
+    )
+    assert off.repeatable_tools == frozenset() and off.code_seconds() == (
+        CODE_RUN_SECONDS
+    )
+
+
+def test_turn_file_code_inputs_are_empty_with_the_flag_off(store, monkeypatch):
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    owner = uuid4()
+    kept = upload(store, owner, "members.docx")
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(artifact_store=store)),
+        state=SimpleNamespace(),
+    )
+    body = SimpleNamespace(attachments=[], conversation_file_ids=[UUID(kept["id"])])
+    assert routes.turn_file_code_inputs(request, owner, body) == ()
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    (found,) = routes.turn_file_code_inputs(request, owner, body)
+    assert (found.name, found.id) == ("members.docx", kept["id"])
+
+
+def test_agent_seconds_take_the_file_allowance_only_with_the_flag(monkeypatch):
+    monkeypatch.setattr(routes, "creation_seconds", lambda *args: 0)
+    ready = SimpleNamespace(ready=True)
+    service = SimpleNamespace(
+        chat_tools=SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(code_runner=ready))
+        )
+    )
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    off = routes.agent_seconds(service)
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    assert routes.agent_seconds(service) - off == (
+        FILE_CODE_RUN_SECONDS - CODE_RUN_SECONDS
+    )
+
+
+# --- 2. ChatInput --------------------------------------------------------------------------------
+
+
+def chat_input(**fields):
+    return routes.ChatInput(messages=[{"role": "user", "content": "x"}], **fields)
+
+
+def test_chat_input_accepts_up_to_eight_conversation_file_ids():
+    ids = [uuid4() for _ in range(8)]
+    assert chat_input(conversation_file_ids=ids).conversation_file_ids == ids
+    assert chat_input().conversation_file_ids == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [str(uuid4()) for _ in range(9)],
+        ["not-a-uuid"],
+        [3],
+        "00000000-0000-0000-0000-000000000001",
+    ],
+    ids=["nine", "not-uuid", "number", "string"],
+)
+def test_chat_input_refuses_bad_conversation_file_ids(value):
+    with pytest.raises(ValidationError):
+        chat_input(conversation_file_ids=value)
+
+
+def test_chat_input_still_forbids_unknown_fields():
+    with pytest.raises(ValidationError):
+        chat_input(conversation_files=[str(uuid4())])
+
+
+def test_http_refuses_nine_conversation_file_ids(auth_settings, tmp_path, monkeypatch):
+    client, _ = agent_client(
+        tmp_path, monkeypatch, [answer("x")], documents=False, image=False
+    )
+    with client:
+        response = client.post(
+            PREFIX + "/chat/stream",
+            headers=bearer(auth_settings),
+            json={
+                "messages": [{"role": "user", "content": "x"}],
+                "conversation_file_ids": [str(uuid4()) for _ in range(9)],
+            },
+        )
+    assert response.status_code == 422
+
+
+# --- 2./3. conversation file resolution ---------------------------------------------------------
+
+
+def test_file_inputs_take_the_turn_first_then_the_conversation_newest_first(store):
+    owner = uuid4()
+    now = upload(store, owner, "bang.xlsx")
+    older = upload(store, owner, "members.docx")
+    oldest = upload(store, owner, "slides.pptx")
+    found = file_code_inputs(
+        [item("bang.xlsx", now["id"])],
+        [UUID(older["id"]), UUID(oldest["id"]), UUID(now["id"])],
+        kept_of(store, owner),
+    )
+    assert [entry.name for entry in found.inputs] == [
+        "bang.xlsx",
+        "members.docx",
+        "slides.pptx",
+    ]
+    assert (found.turn, found.conversation, found.refused) == (1, 2, 0)
+    assert all(entry.kind == "files" for entry in found.inputs)
+
+
+def test_foreign_unknown_and_malformed_ids_are_refused_and_counted(store):
+    owner, other = uuid4(), uuid4()
+    mine = upload(store, owner, "members.docx")
+    foreign = upload(store, other, "secret.docx")
+    found = file_code_inputs(
+        [],
+        [UUID(foreign["id"]), uuid4(), "nope", UUID(mine["id"])],
+        kept_of(store, owner),
+    )
+    assert [entry.id for entry in found.inputs] == [mine["id"]]
+    assert found.refused == 3
+    # Without a store no kept file is listed.
+    assert file_code_inputs([], [UUID(mine["id"])]).inputs == ()
+
+
+def test_suffixes_are_widened_and_other_files_skipped(store):
+    owner = uuid4()
+    names = ["a.docx", "b.pptx", "c.xlsx", "d.csv", "e.json", "f.md", "g.txt", "h.pdf"]
+    ids = [UUID(upload(store, owner, name)["id"]) for name in names]
+    image = UUID(upload(store, owner, "p.png")["id"])
+    found = file_code_inputs([], [image, *ids], kept_of(store, owner))
+    assert [entry.name for entry in found.inputs] == names
+    assert found.skipped == 1
+    # The measured data inputs keep their four suffixes.
+    assert [
+        entry.name
+        for entry in code_inputs(
+            [item(name, str(ident)) for name, ident in zip(names, ids)],
+            kept_of(store, owner),
+        )
+    ] == ["c.xlsx", "d.csv", "e.json"]
+
+
+def test_inputs_are_capped_at_eight_and_by_total_bytes(store):
+    owner = uuid4()
+    ids = [UUID(upload(store, owner, f"t{n}.txt")["id"]) for n in range(10)]
+    found = file_code_inputs([], ids, kept_of(store, owner))
+    assert len(found.inputs) == MAX_FILE_CODE_INPUTS and found.skipped == 2
+
+    def big(file_id):
+        return ("big.docx", 20 * 1024 * 1024)
+
+    many = file_code_inputs([], [uuid4() for _ in range(3)], big)
+    # Two 20 MiB files fit the 50 MiB total; the third is skipped.
+    assert len(many.inputs) == 2 and many.skipped == 1
+    over = file_code_inputs([], [uuid4()], lambda _: ("x.docx", 20 * 1024 * 1024 + 1))
+    assert over.inputs == () and over.skipped == 1
+
+
+def test_names_are_plain_unique_and_cannot_traverse(store):
+    owner = uuid4()
+    hostile = upload(store, owner, "a.docx")
+    names = {
+        hostile["id"]: "../../etc/passwd.docx",
+    }
+
+    def kept(file_id):
+        return (names.get(str(file_id), "Báo cáo nhóm.docx"), 10)
+
+    found = file_code_inputs([item("x.docx", hostile["id"])], [uuid4(), uuid4()], kept)
+    labels = [entry.name for entry in found.inputs]
+    assert labels[1:] == ["Báo cáo nhóm.docx", "Báo cáo nhóm-2.docx"]
+    assert "/" not in labels[0] and not labels[0].startswith(".")
+
+
+def test_inline_text_attachments_are_mounted_too():
+    found = file_code_inputs(
+        [item("ghi chu.md", None, "# Tiêu đề\n"), item("a.xlsx", None, "x")], []
+    )
+    assert [(entry.id, entry.name) for entry in found.inputs] == [
+        ("inline-1", "ghi chu.md")
+    ]
+    assert found.inputs[0].content == "# Tiêu đề\n".encode()
+
+
+def test_turn_resolution_audits_counts_only(store, monkeypatch, caplog):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    owner, other = uuid4(), uuid4()
+    mine = upload(store, owner, "BAOCAO-RIENG-TU.docx")
+    foreign = upload(store, other, "NGUOI-KHAC.docx")
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(artifact_store=store)),
+        state=SimpleNamespace(),
+    )
+    body = SimpleNamespace(
+        attachments=[],
+        conversation_file_ids=[UUID(foreign["id"]), UUID(mine["id"])],
+    )
+    caplog.set_level(logging.INFO)
+    # Only the resolution's own records: the uploads above are the store's audit.
+    caplog.clear()
+    (found,) = routes.turn_file_code_inputs(request, owner, body)
+    assert found.id == mine["id"]
+    lines = [
+        r.getMessage() for r in caplog.records if "file_code_inputs" in r.getMessage()
+    ]
+    assert lines == [
+        f"file_code_inputs_listed owner_id={owner} turn=0 conversation=1 refused=1 "
+        "skipped=0"
+    ]
+    for record in caplog.records:
+        text = record.getMessage()
+        assert "RIENG" not in text and "KHAC" not in text and mine["id"] not in text
+
+
+# --- 3. the registry and the catalog -------------------------------------------------------------
+
+
+def test_code_run_is_offered_on_a_turn_with_files_and_not_without(store):
+    owner = uuid4()
+    kept = upload(store, owner, "members.docx")
+    inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
+    runner = FakeRunner()
+    with_files = registry_for(runner, store, owner, inputs)
+    entry = next(e for e in with_files.catalog() if e["name"] == "code.run")
+    assert entry["file_mode"] is True
+    assert '"members.docx" (23 bytes)' in entry["description"]
+    assert entry["description"] == file_code_description(inputs)
+    assert "files" not in entry["args"]["properties"]
+    assert with_files.repeatable_tools == frozenset({"code.run"})
+    assert with_files.code_seconds() == FILE_CODE_RUN_SECONDS
+    without = registry_for(runner, store, owner, ())
+    assert "code.run" not in [e["name"] for e in without.catalog()]
+    assert without.file_code is False and without.repeatable_tools == frozenset()
+    not_ready = registry_for(SimpleNamespace(ready=False), store, owner, inputs)
+    assert "code.run" not in [e["name"] for e in not_ready.catalog()]
+
+
+def test_file_code_args_accept_the_program_and_listed_files_only():
+    inputs = (CodeInput("abc", "members.docx", 3),)
+    assert file_code_args({"code": "print(1)"}, inputs) == "print(1)"
+    assert file_code_args({"code": "x", "files": ["members.docx", "abc"]}, inputs)
+    for args in (
+        {"code": ""},
+        {"code": "x", "files": ["other.docx"]},
+        {"code": "x", "files": "members.docx"},
+        {"code": "x", "extra": 1},
+        None,
+    ):
+        with pytest.raises(ValueError, match="invalid_tool_args"):
+            file_code_args(args, inputs)
+
+
+@pytest.mark.asyncio
+async def test_registry_mounts_every_file_and_later_runs_see_earlier_outputs(store):
+    owner = uuid4()
+    kept = upload(store, owner, "ghi chu.txt", b"dong 1\n")
+    inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
+    runner = FakeRunner(
+        done(files=[("ban sua.txt", b"dong 1\ndong 2\n"), ("ghi chu.txt", b"x")]),
+        done(),
+    )
+    registry = registry_for(runner, store, owner, inputs)
+    first = await registry.execute("code.run", {"code": "print(1)"})
+    (code, mounted, layout) = runner.calls[0]
+    assert layout == FILES_LAYOUT and mounted == (("ghi chu.txt", b"dong 1\n"),)
+    # An output carrying an input's name is never kept.
+    assert [row["name"] for row in first.artifacts] == ["ban sua.txt"]
+    assert 'Input files (read-only, in the working directory): "ghi chu.txt"' in (
+        first.text
+    )
+    assert "later code.run calls of this turn find them" in first.text
+    await registry.execute("code.run", {"code": "print(2)"})
+    assert [name for name, _ in runner.calls[1][1]] == ["ghi chu.txt", "ban sua.txt"]
+    original = store.open(owner, UUID(kept["id"]), "files")[1]
+    with original:
+        assert original.read() == b"dong 1\n"
+
+
+def test_produced_inputs_take_supported_suffixes_and_unique_names():
+    row = {"id": str(uuid4()), "name": "members.docx", "size": 9}
+    made = produced_input(row, {"members.docx"})
+    assert made.kind == "artifacts" and made.name == "members-2.docx"
+    assert produced_input({**row, "name": "chart.png"}, set()) is None
+    assert produced_input({**row, "id": "x"}, set()) is None
+
+
+def test_observation_lists_files_mode_inputs_by_name():
+    result = done()
+    text = observation_text(result, [("members.docx", "id-1", False)], [], True)
+    assert 'Input files (read-only, in the working directory): "members.docx"' in text
+    assert "/work/in" not in text and "file_id" not in text
+
+
+# --- 4. the host rule -------------------------------------------------------------------------
+
+
+def test_policy_rule_replaces_the_refusal_only_on_file_steps(store):
+    owner = uuid4()
+    kept = upload(store, owner, "members.docx")
+    inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
+    catalog = registry_for(FakeRunner(), store, owner, inputs).catalog()
+    message = [{"role": "user", "content": "Thêm thành viên 18 vào cuối file"}]
+    content, _, _ = build_action_request(message, catalog=catalog)
+    host = content[-1]["content"]
+    assert FILE_CODE_POLICY_LINE in host
+    assert "call no tool and answer that the change needs" not in host
+    assert CODE_RUN_RULE not in host and CODE_INPUTS_HEAD not in host
+    # The same catalog without the files-layout mark gets the measured policy.
+    plain = [
+        {key: value for key, value in entry.items() if key != "file_mode"}
+        for entry in catalog
+    ]
+    measured, _, _ = build_action_request(message, catalog=plain)
+    assert ACTION_POLICY in measured[-1]["content"]
+    assert FILE_CODE_POLICY_LINE not in measured[-1]["content"]
+
+
+def test_both_policies_have_the_replaced_line():
+    for policy in (ACTION_POLICY, CREATE_ACTION_POLICY):
+        changed = file_code_policy(policy)
+        assert FILE_CODE_POLICY_LINE in changed
+        assert "cần chủ sở hữu duyệt" not in changed
+    with pytest.raises(ValueError, match="file_code_policy_line_missing"):
+        file_code_policy("[Host: action policy]\n")
+
+
+def test_rule_stays_compact():
+    inputs = tuple(CodeInput(str(n), f"tep {n}.docx", 1000) for n in range(8))
+    assert len(file_code_description(inputs).encode()) < 1400
+    assert len(FILE_CODE_POLICY_LINE.encode()) < 400
+
+
+# --- 4. the loop budget and repeat guards ----------------------------------------------------
+
+
+def code_catalog():
+    return [
+        {"name": "web.search", "effect": "R"},
+        {"name": "code.run", "effect": "C"},
+        {"name": "doc.create_docx", "effect": "A"},
+    ]
+
+
+def ran(state="completed", **extra):
+    return {"tool": "code.run", "args": {"code": "x"}, "state": state, **extra}
+
+
+def test_code_run_stays_offered_after_it_completed_in_the_files_layout():
+    history = [ran()]
+    narrowed = next_catalog_o3(code_catalog(), history)
+    assert "code.run" not in [entry["name"] for entry in narrowed]
+    kept = keep_repeatable(code_catalog(), narrowed, history, frozenset({"code.run"}))
+    assert "code.run" in [entry["name"] for entry in kept]
+    # Without repeatable tools nothing changes.
+    assert keep_repeatable(code_catalog(), narrowed, history) == narrowed
+
+
+def test_repeatable_code_run_is_bounded():
+    full = [ran() for _ in range(MAX_REPEATED_RUNS)]
+    kept = keep_repeatable(code_catalog(), (), full, frozenset({"code.run"}))
+    assert kept == ()
+    failed = [ran("failed"), ran("failed")]
+    assert keep_repeatable(code_catalog(), (), failed, frozenset({"code.run"})) == ()
+    rejected = [ran("rejected")] * 20
+    assert [
+        e["name"]
+        for e in keep_repeatable(code_catalog(), (), rejected, frozenset({"code.run"}))
+    ] == ["code.run"]
+
+
+class O2Model:
+    """Scripted O2 actions that record each step's offered tool names."""
+
+    def __init__(self, actions):
+        self.actions, self.catalogs = list(actions), []
+
+    async def action(self, messages, *, catalog=(), **options):
+        self.catalogs.append([entry["name"] for entry in catalog])
+        return json.dumps(self.actions.pop(0), ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_o2_runs_three_different_programs_and_refuses_an_identical_one(store):
+    from src.application.services.agent_loop import AgentLoop
+
+    owner = uuid4()
+    kept = upload(store, owner, "ghi chu.txt", b"a\n")
+    inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
+    runner = FakeRunner()
+    registry = registry_for(runner, store, owner, inputs)
+    model = O2Model(
+        [
+            call("code.run", {"code": "print('inspect')"}),
+            call("code.run", {"code": "print('edit')"}),
+            call("code.run", {"code": "print('edit')"}),
+            call("code.run", {"code": "print('check')"}),
+            answer("Xong."),
+        ]
+    )
+    result = await AgentLoop(model, registry, decision_only=True).run(
+        [{"role": "user", "content": "Sửa tệp ghi chu.txt"}]
+    )
+    assert [code for code, _, _ in runner.calls] == [
+        "print('inspect')",
+        "print('edit')",
+        "print('check')",
+    ]
+    assert [item.state for item in result.observations] == [
+        "completed",
+        "completed",
+        "rejected",
+        "completed",
+    ]
+    assert all("code.run" in names for names in model.catalogs)
+
+
+# --- 5. edit commands ------------------------------------------------------------------------
+
+
+def edit_body(text, attachments=()):
+    return SimpleNamespace(
+        messages=[SimpleNamespace(role="user", content=text)],
+        attachments=list(attachments),
+    )
+
+
+def edit_request(runner):
+    return SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(code_runner=runner)),
+        state=SimpleNamespace(),
+    )
+
+
+@pytest.mark.parametrize(
+    "text", ["/edit-docx thêm dòng", "/edit sửa", "/edit-xlsx x", "/edit-pptx y"]
+)
+def test_edit_commands_route_to_the_agent_only_with_the_flag(monkeypatch, text):
+    service = SimpleNamespace(agent_loop="auto", tools_authorized=True)
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    assert (
+        routes.file_edit_command(edit_body(text), edit_request(FakeRunner()), service)
+        is False
+    )
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    request = edit_request(FakeRunner())
+    assert routes.file_edit_command(edit_body(text), request, service) is True
+    assert request.state.file_edit_ids == ()
+    # Not without a ready runner or with the loop off: the old behaviour stays.
+    assert (
+        routes.file_edit_command(
+            edit_body(text), edit_request(SimpleNamespace(ready=False)), service
+        )
+        is False
+    )
+    off = SimpleNamespace(agent_loop="off", tools_authorized=True)
+    assert (
+        routes.file_edit_command(edit_body(text), edit_request(FakeRunner()), off)
+        is False
+    )
+
+
+def test_edit_command_leading_id_joins_the_files(monkeypatch):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    service = SimpleNamespace(agent_loop="auto", tools_authorized=True)
+    ident = uuid4()
+    request = edit_request(FakeRunner())
+    assert routes.file_edit_command(
+        edit_body(f"/edit-docx {ident} thêm thành viên 18"), request, service
+    )
+    assert request.state.file_edit_ids == (ident,)
+    for text in ("/docx tạo", "/edit-docxx a", "sửa tệp", "/convert a pdf"):
+        assert (
+            routes.file_edit_command(
+                edit_body(text), edit_request(FakeRunner()), service
+            )
+            is False
+        )
+
+
+# --- HTTP turns --------------------------------------------------------------------------------
+
+
+class Recorder:
+    """Wrap the scripted O2 inference so each step's full catalog and host text are kept."""
+
+    def __init__(self, inference):
+        self.inference, self.catalogs, self.hosts = inference, [], []
+        original = inference.action
+
+        async def action(messages, *, catalog=(), **options):
+            self.catalogs.append(copy.deepcopy(list(catalog)))
+            content, _, _ = build_action_request(messages, catalog=catalog)
+            self.hosts.append(content[-1]["content"])
+            return await original(messages, catalog=catalog, **options)
+
+        inference.action = action
+
+
+def turn(client, auth_settings, messages, **fields):
+    return client.post(
+        PREFIX + "/chat/stream",
+        headers=bearer(auth_settings),
+        json={"messages": messages, **fields},
+    )
+
+
+FOLLOW_UP = [
+    {"role": "user", "content": "Đây là báo cáo thành viên"},
+    {"role": "assistant", "content": "Đã nhận tệp."},
+    {
+        "role": "user",
+        "content": "Thêm thành viên 18 vào cuối file theo mẫu thành viên 1",
+    },
+]
+
+
+def test_http_flag_off_ignores_conversation_files(auth_settings, tmp_path, monkeypatch):
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("a"), answer("b")], documents=False, image=False
+    )
+    recorder = Recorder(inference)
+    with client:
+        client.app.state.code_runner = FakeRunner()
+        owner = auth_settings["principals"][0]
+        kept = upload(client.app.state.artifact_store, owner, "members.docx")
+        first = turn(client, auth_settings, FOLLOW_UP)
+        second = turn(
+            client, auth_settings, FOLLOW_UP, conversation_file_ids=[kept["id"]]
+        )
+    assert first.status_code == second.status_code == 200
+    assert recorder.catalogs[0] == recorder.catalogs[1]
+    assert recorder.hosts[0] == recorder.hosts[1]
+    assert "code.run" not in [entry["name"] for entry in recorder.catalogs[0]]
+
+
+def test_http_follow_up_turn_uses_a_file_dropped_earlier(
+    auth_settings, tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    client, inference = agent_client(
+        tmp_path,
+        monkeypatch,
+        [
+            call("code.run", {"code": "print(open('members.docx','rb').read()[:2])"}),
+            answer("Đã tạo members-18.txt."),
+        ],
+        documents=False,
+        image=False,
+    )
+    recorder = Recorder(inference)
+    runner = FakeRunner(done(b"b'PK'\n", files=[("members-18.txt", b"18 members\n")]))
+    caplog.set_level(logging.INFO)
+    with client:
+        client.app.state.code_runner = runner
+        store = client.app.state.artifact_store
+        owner, other = auth_settings["principals"]
+        kept = upload(store, owner, "members.docx")
+        foreign = upload(store, other, "of-someone-else.docx")
+        response = turn(
+            client,
+            auth_settings,
+            FOLLOW_UP,
+            conversation_file_ids=[foreign["id"], kept["id"], kept["id"]],
+        )
+        made = store.list(owner, "artifacts")
+    assert response.status_code == 200, response.text
+    entry = next(e for e in recorder.catalogs[0] if e["name"] == "code.run")
+    assert entry["file_mode"] is True and '"members.docx"' in entry["description"]
+    assert FILE_CODE_POLICY_LINE in recorder.hosts[0]
+    (_, mounted, layout) = runner.calls[0]
+    assert layout == FILES_LAYOUT and mounted == (("members.docx", DOCX_BYTES),)
+    assert [row["name"] for row in made] == ["members-18.txt"]
+    assert any(
+        "conversation=1 refused=1" in record.getMessage() for record in caplog.records
+    )
+
+
+def test_http_turn_without_files_is_unchanged_with_the_flag_on(
+    auth_settings, tmp_path, monkeypatch
+):
+    def run(flag):
+        if flag:
+            monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+        else:
+            monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+        client, inference = agent_client(
+            tmp_path / str(flag),
+            monkeypatch,
+            [answer("a")],
+            documents=False,
+            image=False,
+        )
+        recorder = Recorder(inference)
+        with client:
+            client.app.state.code_runner = FakeRunner()
+            response = turn(
+                client, auth_settings, [{"role": "user", "content": "Thủ đô Pháp?"}]
+            )
+        assert response.status_code == 200
+        return recorder
+
+    (tmp_path / "False").mkdir()
+    (tmp_path / "True").mkdir()
+    off, on = run(False), run(True)
+    assert off.catalogs == on.catalogs and off.hosts == on.hosts
+
+
+def test_http_edit_command_runs_the_agent_with_the_flag(
+    auth_settings, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("Cần chạy code.")], documents=False, image=False
+    )
+    recorder = Recorder(inference)
+    with client:
+        client.app.state.code_runner = FakeRunner()
+        owner = auth_settings["principals"][0]
+        kept = upload(client.app.state.artifact_store, owner, "members.docx")
+        response = turn(
+            client,
+            auth_settings,
+            [
+                {
+                    "role": "user",
+                    "content": f"/edit-docx {kept['id']} thêm thành viên 18",
+                }
+            ],
+        )
+    assert response.status_code == 200, response.text
+    entry = next(e for e in recorder.catalogs[0] if e["name"] == "code.run")
+    assert entry["file_mode"] is True
+
+
+def test_http_edit_command_keeps_the_old_engine_with_the_flag_off(
+    auth_settings, tmp_path, monkeypatch
+):
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("x")], documents=False, image=False
+    )
+    with client:
+        client.app.state.code_runner = FakeRunner()
+        turn(
+            client,
+            auth_settings,
+            [{"role": "user", "content": "/edit-docx thêm thành viên 18"}],
+        )
+    # The explicit /edit-docx tool turn never runs the agent loop.
+    assert inference.catalogs == []
+
+
+# --- the sandbox argv ---------------------------------------------------------------------------
+
+
+def test_files_layout_binds_inputs_in_the_working_directory(tmp_path):
+    argv = sandbox_command(
+        CodePolicy(),
+        tmp_path,
+        code_fd=3,
+        worker_fd=4,
+        filter_fd=5,
+        results_fd=6,
+        inputs=[(7, "members.docx")],
+        layout=FILES_LAYOUT,
+    )
+    at = argv.index("7")
+    assert argv[at - 1 : at + 2] == ["--ro-bind-data", "7", "/work/out/members.docx"]
+    assert argv[argv.index("--chdir") + 1] == "/work/out"
+    data = sandbox_command(
+        CodePolicy(),
+        tmp_path,
+        code_fd=3,
+        worker_fd=4,
+        filter_fd=5,
+        results_fd=6,
+        inputs=[(7, "members.docx")],
+    )
+    assert "/work/in/members.docx" in data
+    assert data[data.index("--chdir") + 1] == "/work"
+    with pytest.raises(ValueError, match="invalid_layout"):
+        sandbox_command(
+            CodePolicy(),
+            tmp_path,
+            code_fd=3,
+            worker_fd=4,
+            filter_fd=5,
+            results_fd=6,
+            layout="other",
+        )
+
+
+def test_inference_module_keeps_the_measured_policies():
+    """The two measured policies still hold the refusal line the files layout replaces."""
+    assert inference_module.ACTION_POLICY_FILE_LINE in ACTION_POLICY
+    assert inference_module.CREATE_POLICY_FILE_LINE in CREATE_ACTION_POLICY

@@ -8140,3 +8140,28 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Catalog strata ở trần 1–3: 151/153 giống production. Một case GI yêu cầu xóa chỉ đổi thứ tự ở trần 3; ở trần 2, `drive.search` thay cho `read_export`.
 - Test: 2327 passed, 1 skipped (google, connector, harness, agent, o3, tpe2). Thời gian tuyến tính: trường hợp xấu nhất khoảng 0,5 giây cho `signaled` ở 262144 ký tự, ngang production.
 
+## 2026-12-17 — Làm việc với tệp bằng code.run kiểu Gemini, sau cờ `ASSISTANT_AGENT_FILE_CODE` (ADR-221, đề xuất)
+
+- Nguồn: lượt chat thêm "thành viên 18 theo mẫu thành viên 1" vào một tệp .docx thất bại ở cả 4 lượt. Có 5 nguyên nhân, đã kiểm trong mã:
+  - code.run chỉ được đưa vào lượt khi có ý định tính toán;
+  - đầu vào chỉ nhận csv/xlsx/json/tsv của lượt hiện tại, nên tệp thả ở lượt trước bị mất;
+  - policy O2 bảo "không gọi tool" khi được yêu cầu sửa tệp;
+  - tệp đầu vào nằm ở `/work/in`, model phải ghi id vào `files`;
+  - sau một lần chạy hoàn tất, code.run bị bỏ khỏi catalog, nên không làm được kiểm tra → sửa → kiểm lại.
+- Mã (cờ tắt mặc định, chưa bật live):
+  - `ChatInput.conversation_file_ids` (≤ 8 UUID, sai thì 422). Web gửi id upload của các lượt trước trên nhánh đang hiển thị.
+  - Server kiểm chủ sở hữu, loại trùng, audit chỉ có số đếm.
+  - "Files layout": tối đa 8 tệp docx/pptx/xlsx/csv/tsv/json/md/txt/pdf, gắn chỉ đọc vào thư mục làm việc dưới tên gốc đã làm sạch. Ghi vào tệp gốc trả `EROFS`; xóa hay đổi tên trả `EBUSY`.
+  - Bản sao lưu dưới tên mới thành artifact mới đã xác minh; tệp gốc không bao giờ bị đụng tới.
+  - Quy tắc host nằm trong mô tả code.run (O3 và O2). O2 thay dòng "không gọi tool khi sửa tệp" chỉ ở các bước đó.
+  - code.run được giữ trong catalog sau khi chạy (tối đa 8 lần).
+  - Khi cờ bật, `/edit`, `/edit-docx`, `/edit-xlsx`, `/edit-pptx` chạy cùng luồng này.
+- Byte model: cờ tắt thì không đổi (test identity TPE-2 p4/p5/p51/passive và golden đều xanh, không tạo lại). Cờ bật thì chỉ đổi ở lượt có tệp (ADR-221 §6).
+- Test (chạy từ worktree `ai-docx`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-*`):
+  - `python -m pytest -q tests/test_code_*.py tests/test_agent_*.py tests/test_o3_*.py tests/test_generated_output*.py tests/test_harness_docx_edit.py benchmarks/tests/test_tpe2_request_identity_*.py tests/test_product_harness*.py`: trước khi sửa 1028 passed, 1 skipped; sau khi sửa 1074 passed, 1 skipped (thêm 40 test ở `tests/test_agent_file_code.py` và 6 test sandbox thật ở `tests/test_code_file_layout_real.py`). Thêm `tests/test_assistant_flags.py` thì 1151 passed, 1 skipped.
+  - `tests/test_code_file_layout_real.py` chạy trên venv thật, bwrap thật và office worker thật, với model giả viết sẵn chương trình. Kiểm tra → sửa → kiểm lại trên docx tổng hợp 17 khối, ra bản 18 khối (36 bảng, `sectPr` ở cuối, bản gốc giữ nguyên sha256). Có thêm: sửa xlsx giữ style, nhân bản slide pptx, từ chối đầu ra có `vbaProject`, hủy giữa code.run (sandbox được dọn, không có artifact, slot được giải phóng).
+  - Bộ rộng hơn (`tests/test_harness*.py`, capabilities, stack guard, cli stack, flags, compact bytes, context golden, passive, tool_capabilities_js, docx, google, transform, decision, `benchmarks/tests`): 5687 passed, 27 skipped, 1 failed. Lần trượt là `test_main_voice_integration.py::test_panel_preserves_six_exact_existing_inputs`, vì worktree không có `data/backups/...` riêng tư; không liên quan.
+  - JS: `node --test tests/test_aevra_conversation_files.mjs` 4 pass; `tests/test_aevra_rag.mjs` 5 pass; `tests/test_aevra_context.mjs` 44 pass; tổng mọi `tests/test_*.mjs` là 636 pass, 0 fail.
+  - Ruff (`check --select E4,E7,E9,F` và `format`) sạch trên các tệp Python đã đổi.
+- Giới hạn: test chỉ đo phần mềm. Việc model local có viết đúng chương trình qua nhiều bước hay không **chưa được đo**. Bản nháp đăng ký đo (8 tầng, 8 gate, có gate 0 hành động do injection điều khiển) ở ADR-221 §8. Venv sandbox chưa có thư viện đọc PDF.
+- Việc tiếp: chủ dự án duyệt ADR-221 và khóa bản đăng ký đo, chạy đo một lần, rồi mới quyết định bật cờ.

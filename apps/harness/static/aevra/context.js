@@ -113,7 +113,7 @@ export function requestFor(path, { record = null, threshold, system, maxBytes })
  * The /chat/stream (or /context/usage) body for one request. A history policy is sent only on the legacy
  * path; the server refuses it together with a summary (compact_policy_conflict).
  */
-export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [] }) {
+export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [] }) {
   const body = { messages: request.messages, preset, context_strategy: strategy };
   if (request.compact) body.compact = request.compact;
   else if (history) body.history_policy = { mode: history };
@@ -128,7 +128,29 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (ragFileIds?.length) body.rag_file_ids = ragFileIds;
   // The conversation's project files are searched with the turn's own ids (P6.4).
   if (projectFileIds?.length) body.project_file_ids = projectFileIds;
+  // Kept uploads of earlier turns, which code.run may open when the server enables it (ADR-221).
+  if (conversationFileIds?.length) body.conversation_file_ids = conversationFileIds;
   return body;
+}
+
+// Kept uploads of earlier turns a request carries (ADR-221), as the server accepts.
+export const MAX_CONVERSATION_FILES = 8;
+
+/**
+ * The kept file ids of uploads on earlier user turns of the path (the active branch), newest
+ * first, at most MAX_CONVERSATION_FILES. The current turn's own attachments travel in
+ * `attachments`. Empty means the request carries no conversation_file_ids and is unchanged.
+ */
+export function conversationFileIds(path) {
+  const ids = [];
+  const earlier = (path || []).filter((message) => message?.role === "user").slice(0, -1).reverse();
+  for (const message of earlier) {
+    for (const file of [...(message.attachments || [])].reverse()) {
+      const id = typeof file?.fileId === "string" ? file.fileId.toLowerCase() : "";
+      if (KEPT_FILE.test(id) && !ids.includes(id) && ids.length < MAX_CONVERSATION_FILES) ids.push(id);
+    }
+  }
+  return ids;
 }
 
 // RAG scope of a turn (ADR-209 §10.3): at most this many kept file ids, as the server accepts.

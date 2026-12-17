@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import "./aevra_ui_fake_dom.mjs";
+
+const AEVRA = "../apps/harness/static/aevra";
+const { MAX_CONVERSATION_FILES, chatBody, conversationFileIds } = await import(`${AEVRA}/context.js`);
+
+const A = "00000000-0000-4000-8000-0000000000a1";
+const B = "00000000-0000-4000-8000-0000000000b1";
+const C = "00000000-0000-4000-8000-0000000000c1";
+const user = (attachments) => ({ role: "user", content: "x", attachments });
+const assistant = { role: "assistant", content: "y" };
+
+test("earlier uploads on the path are sent newest first; the current turn's are not", () => {
+  const path = [user([{ name: "a.docx", fileId: A }, { name: "b.xlsx", fileId: B }]), assistant, user([{ name: "c.pptx", fileId: C }])];
+  // C belongs to the current turn and travels in `attachments`.
+  assert.deepEqual(conversationFileIds(path), [B, A]);
+  assert.deepEqual(conversationFileIds([...path, assistant, user([])]), [C, B, A]);
+});
+
+test("inline attachments, bad ids and duplicates are left out; the list is capped", () => {
+  const path = [user([{ name: "x.md" }, { name: "y", fileId: "nope" }, { fileId: A.toUpperCase() }, { fileId: A }]), user([])];
+  assert.deepEqual(conversationFileIds(path), [A]);
+  const many = Array.from({ length: 12 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+  const turns = [...many.map((fileId) => user([{ fileId }])), user([])];
+  const ids = conversationFileIds(turns);
+  assert.equal(ids.length, MAX_CONVERSATION_FILES);
+  assert.deepEqual(ids, many.slice(-MAX_CONVERSATION_FILES).reverse());
+  assert.deepEqual(conversationFileIds(null), []);
+  assert.deepEqual(conversationFileIds([user([{ fileId: A }])]), []);
+});
+
+test("only the active branch path counts: the caller passes that path", () => {
+  // A sibling branch's upload is not on the path, so it is never sent.
+  const path = [user([{ fileId: A }]), assistant, user([])];
+  assert.deepEqual(conversationFileIds(path), [A]);
+});
+
+test("chatBody sends conversation_file_ids only when non-empty", () => {
+  const request = { messages: [{ role: "user", content: "x" }] };
+  const plain = chatBody(request, { preset: "balanced", strategy: "evidence-first" });
+  assert.equal("conversation_file_ids" in plain, false);
+  assert.deepEqual(chatBody(request, { preset: "balanced", strategy: "evidence-first", conversationFileIds: [] }), plain);
+  assert.deepEqual(chatBody(request, { preset: "balanced", strategy: "evidence-first", conversationFileIds: [A, B] }).conversation_file_ids, [A, B]);
+});

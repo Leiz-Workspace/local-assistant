@@ -612,6 +612,10 @@ class ChatInput(Contract):
     # P6.4: the kept files of the turn's project, searched with the same owner and active
     # checks as rag_file_ids; an empty list changes nothing.
     project_file_ids: list[UUID] = Field(default_factory=list, max_length=32)
+    # ADR-221: kept uploads of earlier user turns on the active branch, newest first. Only
+    # read with ASSISTANT_AGENT_FILE_CODE=1 (owner-checked, deduplicated); an empty list
+    # changes nothing.
+    conversation_file_ids: list[UUID] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -906,6 +910,49 @@ def turn_code_inputs(request, owner, body):
             inline,
         )
     return inputs
+
+
+def turn_file_code_inputs(request, owner, body):
+    """Return the files layout's code.run inputs of this turn (ADR-221), or ().
+
+    Only with ASSISTANT_AGENT_FILE_CODE=1: this turn's attachments first, then the ids a
+    routed edit command named, then ``conversation_file_ids`` (newest first). Each kept file
+    must be the owner's kept upload in the artifact store; unknown and foreign ids are
+    dropped and counted. The audit line carries counts only, never names or ids.
+    """
+    from src.application.services.code_intent import file_code_inputs
+
+    if not assistant_flags.agent_file_code():
+        return ()
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+    named = getattr(getattr(request, "state", None), "file_edit_ids", ()) or ()
+    conversation = [*named, *(getattr(body, "conversation_file_ids", ()) or ())]
+    attachments = getattr(body, "attachments", ()) or ()
+    if not attachments and not conversation:
+        return ()
+
+    def kept(file_id):
+        if store is None:
+            return None
+        try:
+            row = store.get(owner, file_id, "files")
+        except Exception:
+            return None
+        return row["name"], row["size"]
+
+    found = file_code_inputs(attachments, conversation, kept)
+    if found.inputs or found.refused or found.skipped:
+        LOGGER.info(
+            "file_code_inputs_listed owner_id=%s turn=%d conversation=%d refused=%d "
+            "skipped=%d",
+            owner,
+            found.turn,
+            found.conversation,
+            found.refused,
+            found.skipped,
+        )
+    return found.inputs
 
 
 def turn_transform_sources(request, owner, body):
@@ -1926,7 +1973,11 @@ def agent_seconds(service):
         AGENT_SECONDS
         + creation_seconds(tools, creation_flags())
         + (
-            tool_registry.CODE_RUN_SECONDS
+            (
+                tool_registry.FILE_CODE_RUN_SECONDS
+                if assistant_flags.agent_file_code()
+                else tool_registry.CODE_RUN_SECONDS
+            )
             if getattr(runner, "ready", False) is True
             else 0
         )
@@ -2774,7 +2825,11 @@ async def run_agent_registry(
     connector_names=(),
 ):
     """Build the turn's registry and run the loop (the body of ``run_agent``)."""
-    inputs = turn_code_inputs(request, owner, body)
+    # ADR-221: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files on the
+    # turn or earlier in the conversation, code.run works on those files; otherwise (the
+    # flag off, or no file) the measured data inputs are built exactly as before.
+    file_inputs = turn_file_code_inputs(request, owner, body)
+    inputs = file_inputs or turn_code_inputs(request, owner, body)
     # ADR-210 §6.1 (B): the turn's skill catalog, only with ASSISTANT_SKILL_CATALOG=1 and a
     # visible skill; §9.1: the transform sources, only with ASSISTANT_AGENT_TRANSFORM_TOOLS=1
     # and a ready tool. With both flags off neither exists and no request changes.
@@ -2894,6 +2949,8 @@ async def run_agent_registry(
         rag_scope=rag_scope(request, owner, body),
         # The data files code.run may read: "files" admits only their ids (ADR-209 §7.1).
         code_inputs=inputs,
+        # ADR-221: the user's files mounted read-only in code.run's working directory.
+        file_code=bool(file_inputs),
         workspace_tools=workspace_run,
         route=route,
         # ADR-211 §6.1: creation tools withheld under a source edit/overwrite/convert.
@@ -3194,12 +3251,51 @@ def agent_answer_options(turn, agent):
     return turn
 
 
+# ADR-221: the edit commands that run the agentic file flow when ASSISTANT_AGENT_FILE_CODE=1.
+FILE_EDIT_COMMANDS = frozenset({"edit", "edit-docx", "edit-xlsx", "edit-pptx"})
+FILE_EDIT_LINE = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]+(\S+))?(?:[ \t].*)?")
+
+
+def file_edit_command(body, request, service):
+    """True when an edit command turn runs the agentic file flow instead of /edit-docx.
+
+    Only with ASSISTANT_AGENT_FILE_CODE=1, the agent loop on and a ready code runner: then
+    /edit, /edit-docx, /edit-xlsx and /edit-pptx are one way of editing, the loop with
+    code.run on the turn's and the conversation's files. A leading file id of the owner's
+    kept upload joins those files. Otherwise the command keeps its old behaviour.
+    """
+    messages = getattr(body, "messages", None) or ()
+    if not messages or messages[-1].role != "user":
+        return False
+    line = messages[-1].content.split("\n", 1)[0].rstrip("\r")
+    match = FILE_EDIT_LINE.fullmatch(line)
+    if match is None or match[1] not in FILE_EDIT_COMMANDS:
+        return False
+    if not assistant_flags.agent_file_code() or agent_mode(service) == "off":
+        return False
+    runner = code_runner_of(getattr(request, "app", None))
+    if getattr(runner, "ready", False) is not True:
+        return False
+    named = ()
+    if match[2]:
+        try:
+            named = (UUID(match[2]),)
+        except ValueError:
+            named = ()
+    request.state.file_edit_ids = named
+    # Audit: the command name and a count only.
+    LOGGER.info("file_edit_command_routed command=%s named=%d", match[1], len(named))
+    return True
+
+
 def tool_turn(body, request, service):
     """Parse an explicit /tool turn and check before admission that it may run (ADR-202 D8).
 
     Returns (None, None) for an ordinary turn. The tool takes one of the composer's four
     evidence slots, so a turn that already carries four attachments is refused.
     """
+    if file_edit_command(body, request, service):
+        return None, None
     try:
         call = chat_tools.parse_command(body.messages)
     except chat_tools.ToolFailure as error:
