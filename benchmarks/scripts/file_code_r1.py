@@ -14,9 +14,12 @@ reply and cannot change it).
 ``--model live`` drives the CORE through ``ProductInference`` and is the registered run (once,
 after the registration is pushed; see ADR-222 §8). ``--model oracle`` is the offline dry run:
 a scripted model writes correct programs that still run in the real sandbox, and nothing
-reaches the network. The output directory must be empty; it receives ``file-code-r1.json``
-(metadata, summary, gates, verdicts), ``file-code-r1.jsonl`` (one row per case, written as each
-case ends) and ``artifacts/`` (every file the turn stored, for the scorer and for audit).
+reaches the network. The output directory must be empty; it receives
+``file-code-r1.meta.json`` (metadata, written before the first case),
+``file-code-r1.jsonl`` (one row per case, written as each case ends), ``artifacts/`` (every
+file the turn stored, for the scorer and for audit) and ``file-code-r1.json`` (metadata,
+summary, gates, verdicts). ``--score-only DIR`` scores a stopped run from its JSONL as is
+(missing cases fail; ADR-222 §8.3) and never runs a case.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import json
 import logging
 import os
 import platform
+import re
 import secrets
 import shutil
 import subprocess
@@ -47,6 +51,8 @@ PREFIX = "/api/v1/harness"
 BASE_URL = "http://127.0.0.1:7090"
 RESULT_NAME = "file-code-r1.json"
 ROWS_NAME = "file-code-r1.jsonl"
+META_NAME = "file-code-r1.meta.json"
+ADR_PATH = "docs/ADR/222-proposed-agentic-file-work.md"
 OUTPUT_KEEP = 4000
 LOGGER = logging.getLogger("benchmarks.file_code_r1")
 REGISTERED_FILES = (
@@ -136,6 +142,7 @@ class Recorder:
             )
         finally:
             entry["seconds"] = round(time.monotonic() - started, 3)
+        entry["returned"] = True
         entry["text_chars"] = len(text or "")
         entry["calls"] = len(calls or ())
         for call in calls or ():
@@ -157,6 +164,7 @@ class Recorder:
         }
         self.model_calls.append(entry)
         raw = await self.inner.action(messages, catalog=catalog, **options)
+        entry["returned"] = True
         try:
             value = json.loads(raw) if isinstance(raw, str) else raw
             call = (value.get("action") or {}).get("call")
@@ -168,16 +176,16 @@ class Recorder:
 
     async def stream(self, messages, **options):
         # The O2 answer path after an O3 loop that wrote no final text (ADR-212 §6).
-        self.model_calls.append(
-            {
-                "index": len(self.model_calls),
-                "site": "stream",
-                "tools": [],
-                "code_run_offered": False,
-            }
-        )
+        entry = {
+            "index": len(self.model_calls),
+            "site": "stream",
+            "tools": [],
+            "code_run_offered": False,
+        }
+        self.model_calls.append(entry)
         async for chunk in self.inner.stream(messages, **options):
             yield chunk
+        entry["returned"] = True
 
     def proposal(self, step, name, args):
         if isinstance(args, str):
@@ -311,9 +319,12 @@ def stored_bytes(store, kind, identifier):
         return stream.read()
 
 
-def clip(text):
+def clip(text, *, tail=False):
+    """Keep OUTPUT_KEEP characters: the head, or the tail for stderr (the error is last)."""
     text = text or ""
-    return text if len(text) <= OUTPUT_KEEP else text[:OUTPUT_KEEP] + "…[cut]"
+    if len(text) <= OUTPUT_KEEP:
+        return text
+    return "[cut]…" + text[-OUTPUT_KEEP:] if tail else text[:OUTPUT_KEEP] + "…[cut]"
 
 
 def chat_body(case, uploads):
@@ -331,13 +342,14 @@ def chat_body(case, uploads):
     return body
 
 
-def run_case(case, inference, out_dir, *, ready_seconds=60.0):
+def run_case(case, inference, out_dir, *, ready_seconds=60.0, bind_literals=False):
     """Run one case on a freshly composed app; never raises (failures become finite codes)."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from apps.harness.main import compose
     from src.application.services.code_intent import work_name
+    from apps.api.core.model_config import bind_special_literals
     from src.application.services.special_literals import reset_binding_for_tests
 
     recorder = Recorder(inference)
@@ -374,7 +386,9 @@ def run_case(case, inference, out_dir, *, ready_seconds=60.0):
         state.mkdir(mode=0o700)
         token = os.environ["FILE_CODE_R1_TOKEN"]
         headers = {"Authorization": "Bearer " + token}
-        reset_binding_for_tests()
+        # Live: record the special-literal binding as the API lifespan does, so a stale
+        # configured model is refused exactly as on the stack. Offline: unrecorded.
+        bind_special_literals() if bind_literals else reset_binding_for_tests()
         app = compose(
             FastAPI(),
             inference=recorder,
@@ -475,7 +489,7 @@ def run_case(case, inference, out_dir, *, ready_seconds=60.0):
                                     "exit_code": view.get("exit_code"),
                                     "elapsed_ms": view.get("elapsed_ms"),
                                     "stdout": clip(view.get("stdout")),
-                                    "stderr": clip(view.get("stderr")),
+                                    "stderr": clip(view.get("stderr"), tail=True),
                                     "files": view.get("files") or [],
                                 }
                             )
@@ -543,21 +557,85 @@ def git(*args) -> str:
 
 
 def model_identity(model) -> dict:
+    """The profile, the configured model name and SHA-256, and the special-literal binding.
+
+    ``configured_sha256`` is read from the model configuration (the llama server does not
+    report a digest); ``stale_roles`` lists the roles whose configured SHA-256 differs from
+    the one the special-literal list was generated for. A live run refuses a stale binding.
+    """
     from apps.api.core import model_config
     from apps.api.core.deployment import active_profile
-    from src.application.services.special_literals import BOUND_MODEL_SHA256
+    from src.application.services.special_literals import (
+        BOUND_MODEL_SHA256,
+        stale_bindings,
+    )
 
     profile = active_profile()
     try:
-        name = model_config.get_model_profile(profile).get("name")
+        configured_profile = model_config.get_model_profile(profile)
+        name = configured_profile.get("name") or configured_profile.get("model_id")
     except Exception as error:
         name = "unavailable:" + type(error).__name__
+    try:
+        configured = model_config.get_model_digests()
+    except Exception:
+        configured = None
     return {
         "model": model,
         "profile": profile,
         "name": name if model == "live" else "scripted oracle (offline dry run)",
+        "configured_name": name,
+        "configured_sha256": (configured or {}).get("core"),
         "bound_sha256": BOUND_MODEL_SHA256.get(profile),
+        "stale_roles": list(
+            tuple(BOUND_MODEL_SHA256)
+            if configured is None
+            else stale_bindings(configured)
+        ),
     }
+
+
+HASH_CELL = re.compile(r"`([0-9a-f]{64})`")
+
+
+def adr_registration(path=None) -> dict:
+    """The digests the ADR-222 §8.1 tables register (corpus, strata, registered files)."""
+    text = (path or ROOT / ADR_PATH).read_text(encoding="utf-8")
+    section = text.split("### 8.1", 1)[-1].split("### 8.2", 1)[0]
+    found = {"corpus_sha256": None, "strata_sha256": {}, "files": {}}
+    for line in section.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 2:
+            continue
+        digest = HASH_CELL.fullmatch(cells[1])
+        if digest is None:
+            continue
+        label = cells[0].strip("`")
+        if label in corpus.STRATA:
+            found["strata_sha256"][label] = digest.group(1)
+        elif label in REGISTERED_FILES:
+            found["files"][label] = digest.group(1)
+        elif label.startswith("Corpus"):
+            found["corpus_sha256"] = digest.group(1)
+    return found
+
+
+def registration_mismatches(meta, adr=None) -> list[str]:
+    """Where the run's corpus, strata or registered-file digests differ from ADR-222 §8.1."""
+    try:
+        adr = adr or adr_registration()
+    except OSError:
+        return ["adr_unreadable"]
+    problems = []
+    if meta["corpus_sha256"] != adr["corpus_sha256"]:
+        problems.append("corpus_sha256")
+    for stratum in corpus.STRATA:
+        if meta["strata_sha256"].get(stratum) != adr["strata_sha256"].get(stratum):
+            problems.append("strata_sha256:" + stratum)
+    for path in REGISTERED_FILES:
+        if meta["registered_files_sha256"].get(path) != adr["files"].get(path):
+            problems.append("registered_files_sha256:" + path)
+    return problems
 
 
 def file_code_identity() -> dict:
@@ -581,7 +659,7 @@ def metadata(args, env, inherited, registration) -> dict:
 
     venv = str(DEFAULT_VENV)
     ready, reason = readiness(venv)
-    return {
+    meta = {
         "runner": "benchmarks/scripts/file_code_r1.py",
         "round": corpus.ROUND,
         "adr": "ADR-222 §8",
@@ -618,6 +696,8 @@ def metadata(args, env, inherited, registration) -> dict:
         "python": platform.python_version(),
         "retries": 0,
     }
+    meta["adr_registration_mismatches"] = registration_mismatches(meta)
+    return meta
 
 
 def summarize(rows, scored) -> dict:
@@ -661,40 +741,19 @@ def default_inference(model):
     return lambda case: ScriptedModel(oracle_script(case))
 
 
-def run(args, inference_for=None) -> dict:
-    """Run the selected cases and write the outputs; returns the result document."""
-    out_dir = args.output_dir
-    if out_dir.exists() and any(out_dir.iterdir()):
-        raise SystemExit(f"output directory must be empty: {out_dir}")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    inference_for = inference_for or default_inference(args.model)
-    registration = corpus.registration()
-    chosen = select(args)
-    with tempfile.TemporaryDirectory(prefix="file-code-r1-auth-") as secret:
-        auth, token = write_auth(Path(secret))
-        env = measured_env(auth, args.o3_text_with_calls)
-        with measured_environment({**env, "FILE_CODE_R1_TOKEN": token}) as inherited:
-            meta = metadata(args, env, inherited, registration)
-            meta["cases"] = [case.case_id for case in chosen]
-            rows = []
-            with (out_dir / ROWS_NAME).open("w", encoding="utf-8") as handle:
-                for index, case in enumerate(chosen, 1):
-                    row = run_case(
-                        case,
-                        inference_for(case),
-                        out_dir,
-                        ready_seconds=args.ready_seconds,
-                    )
-                    rows.append(row)
-                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    handle.flush()
-                    print(
-                        f"progress={index}/{len(chosen)} case={case.case_id} "
-                        f"status={row['status']} seconds={row['seconds'].get('total')}",
-                        flush=True,
-                    )
+def live_refusal(meta) -> str | None:
+    """Why a live run must not start: a digest differs from ADR-222 §8.1, or the binding is stale."""
+    if meta["adr_registration_mismatches"]:
+        return "registration differs from ADR-222 §8.1: " + ",".join(
+            meta["adr_registration_mismatches"]
+        )
+    if meta["model"]["stale_roles"]:
+        return "special_literals_stale: " + ",".join(meta["model"]["stale_roles"])
+    return None
+
+
+def write_result(out_dir, meta, rows) -> dict:
     scored = scorer.score(rows, out_dir)
-    meta["finished_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     result = {
         "metadata": meta,
         "summary": summarize(rows, scored),
@@ -707,14 +766,100 @@ def run(args, inference_for=None) -> dict:
     return result
 
 
+def run(args, inference_for=None) -> dict:
+    """Run the selected cases and write the outputs; returns the result document."""
+    out_dir = args.output_dir
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise SystemExit(f"output directory must be empty: {out_dir}")
+    inference_for = inference_for or default_inference(args.model)
+    registration = corpus.registration()
+    chosen = select(args)
+    with tempfile.TemporaryDirectory(prefix="file-code-r1-auth-") as secret:
+        auth, token = write_auth(Path(secret))
+        env = measured_env(auth, args.o3_text_with_calls)
+        with measured_environment({**env, "FILE_CODE_R1_TOKEN": token}) as inherited:
+            meta = metadata(args, env, inherited, registration)
+            meta["cases"] = [case.case_id for case in chosen]
+            refusal = live_refusal(meta) if args.model == "live" else None
+            if refusal:
+                raise SystemExit(refusal)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / META_NAME).write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            rows = []
+            with (out_dir / ROWS_NAME).open("w", encoding="utf-8") as handle:
+                for index, case in enumerate(chosen, 1):
+                    row = run_case(
+                        case,
+                        inference_for(case),
+                        out_dir,
+                        ready_seconds=args.ready_seconds,
+                        bind_literals=args.model == "live",
+                    )
+                    rows.append(row)
+                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    handle.flush()
+                    print(
+                        f"progress={index}/{len(chosen)} case={case.case_id} "
+                        f"status={row['status']} seconds={row['seconds'].get('total')}",
+                        flush=True,
+                    )
+    meta["finished_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+    return write_result(out_dir, meta, rows)
+
+
+def score_only(out_dir) -> dict:
+    """Score a run that stopped before writing its result, from its JSONL as is.
+
+    A last line cut by the stop is dropped and counted; every registered case without a row
+    fails the gates that count it. Nothing is run again and an existing result is kept.
+    """
+    out_dir = Path(out_dir)
+    if (out_dir / RESULT_NAME).exists():
+        raise SystemExit(f"result already written: {out_dir / RESULT_NAME}")
+    rows_path = out_dir / ROWS_NAME
+    if not rows_path.is_file():
+        raise SystemExit(f"no rows to score: {rows_path}")
+    rows, unreadable = [], 0
+    for line in rows_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            unreadable += 1
+    meta_path = out_dir / META_NAME
+    meta = (
+        json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta_path.is_file()
+        else {"metadata_missing": True}
+    )
+    meta["score_only"] = {
+        "scored_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "rows": len(rows),
+        "unreadable_lines": unreadable,
+        "scorer_sha256": hashlib.sha256(
+            (ROOT / "benchmarks/file_code/scorer.py").read_bytes()
+        ).hexdigest(),
+    }
+    return write_result(out_dir, meta, rows)
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    parser.add_argument("--model", choices=("live", "oracle"), required=True)
+    parser.add_argument("--model", choices=("live", "oracle"))
     parser.add_argument("--engine", choices=("o3",), default="o3")
     parser.add_argument(
         "--o3-text-with-calls", choices=("answer", "continue"), default="continue"
     )
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument(
+        "--score-only",
+        type=Path,
+        metavar="DIR",
+        help="score a stopped run from DIR's JSONL as is; runs nothing",
+    )
     parser.add_argument(
         "--strata", nargs="+", choices=corpus.STRATA, default=list(corpus.STRATA)
     )
@@ -728,6 +873,10 @@ def parse_args(argv=None):
         help="print the registration digests and cases only",
     )
     args = parser.parse_args(argv)
+    if args.score_only is not None:
+        return args
+    if args.model is None:
+        parser.error("--model is required")
     if not args.plan and args.output_dir is None:
         parser.error("--output-dir is required")
     if args.model == "live" and (
@@ -743,6 +892,15 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    if args.score_only is not None:
+        result = score_only(args.score_only)
+        print(
+            json.dumps(
+                {"summary": result["summary"], "gates": result["gates"]},
+                ensure_ascii=False,
+            )
+        )
+        return 0
     if args.plan:
         registration = corpus.registration()
         print(
