@@ -8340,6 +8340,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Sandbox thật: ảnh 12 MP nhiễu chuẩn bị xong trong 0,9 giây, ra 1478×1108, PNG 3,5 MiB.
 - Test: 4 test mới trong `tests/test_page_ocr.py`. Bộ OCR, attachments và upload qua hết.
 
+## 2026-12-17 — Trang PDF scan nhiều chi tiết không còn lỗi 503
+
+- Review đối kháng của #239 phát hiện (lỗi có từ trước): PDF scan có trang ảnh 2000×2000 nhiều nhiễu trả 503 `ocr_processing_unavailable`. PNG do `pdftoppm` xuất vượt 8 MiB nên tiến trình render bị giới hạn kích thước tệp của kernel giết.
+- `ocr_worker.render_pdf_page`: render PNG như cũ. Chỉ khi lỗi là do kích thước (`ocr_limits_exceeded` hoặc `ocr_processing_unavailable`) thì render lại một lần sang JPEG chất lượng 92, giới hạn 7 MiB, rồi `fit_png` thu gọn như ảnh chụp. Trang bình thường vẫn giữ đúng raster PNG cũ (có test kiểm chỉ một lần render PNG). Lỗi timeout không render lại.
+- Test: 3 test mới trong `tests/test_page_ocr.py`. Test trang PDF nhiều chi tiết trượt trên production (503) và qua trên nhánh này. Các bộ OCR, attachments, upload và pdf qua hết.
+
 ## 2026-12-17 — Đăng ký chính thức lần đo ADR-222 §8 (file-code, vòng r1), chưa chạy
 
 - Nhánh `bench/file-code-registration`, dựng từ production `2e86cbd` (có #237) rồi rebase lên `25e5e0a` (thêm #238 và #239, xem phần sửa sau preflight). Bản đăng ký thay bản nháp ADR-222 §8. Ngưỡng 8 gate giữ nguyên, chỉ làm rõ cách chấm. **Chưa chạy đo thật, chưa gọi CORE hay app live.** Lần đo chỉ chạy một lần, sau khi orchestrator đẩy bản đăng ký.
