@@ -96,6 +96,7 @@ Log audit của app (1.038 dòng) không chứa code, stdout, dữ liệu tệp 
 **Không đo được trong bước này.** `benchmarks/rag_passive_hit_at_k.py` đã có, nhưng một lần chạy `--live` cần:
 
 - bản ghi namespace đã provision trong state của chủ dự án và khóa Qdrant (qua `ASSISTANT_INGESTION_CONFIG_FILE` hoặc Vault). Nhiệm vụ này cấm đọc cả hai;
+  *Ghi chú bổ sung 2026-12-17 (không đổi kết quả ở đây):* nhánh Vault đã bị gỡ khỏi `rag_deployment.qdrant_key` (xem `dev_log/dev_log.md`, mục 2026-12-17). Khóa Qdrant giờ chỉ lấy từ file `ASSISTANT_INGESTION_CONFIG_FILE` (owner phải trùng bản ghi namespace); không có file thì app báo `ingestion_config_missing`.
 - ADR-209 §10.4 yêu cầu chủ dự án cho phép riêng, vì lần chạy ghi vào Qdrant dùng chung;
 - một manifest 40 câu (20 dev / 20 held-out) trên 5 tài liệu công khai, được commit cùng SHA-256 trước lần chạy. Manifest này chưa tồn tại;
 - trọng số embedding Qwen trong `models/embedding/…`. Worktree không có thư mục này.

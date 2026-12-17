@@ -35,6 +35,7 @@ Môi trường cho đúng một tiến trình (không ghi khóa ra tệp):
 
 - `ASSISTANT_RAG_DEPLOYMENT_ENABLED=1`; bỏ đặt `ASSISTANT_INGESTION_CONFIG_FILE`, `ASSISTANT_HARNESS_NAMESPACE_ID`, `ASSISTANT_RAG_OWNER_ID` và `ASSISTANT_RAG_PASSIVE`. Khóa Qdrant đọc từ Vault trong bộ nhớ tiến trình, không in ra. Vault đang mở sẵn nên không cần unseal.
 - `PYTHONPATH=<thư mục Server>/infras/scripts`, vì trong worktree `rag_deployment.INFRAS_SCRIPTS` trỏ sai chỗ (giống v1, §3 của `docs/RAG_PASSIVE_HIT5_RESULT.md`).
+- *Ghi chú bổ sung 2026-12-17 (không đổi kết quả ở đây):* nhánh dự phòng Vault của `rag_deployment.qdrant_key` đã bị gỡ (xem `dev_log/dev_log.md`, mục 2026-12-17). Muốn chạy lại thì đặt `ASSISTANT_INGESTION_CONFIG_FILE` trỏ tới file ingestion riêng của installation (owner phải trùng bản ghi namespace đã sao chép) và bỏ `PYTHONPATH`; không có file này lần chạy dừng với `rag_not_ready reasons=ingestion_config_missing`.
 - Thư mục trạng thái riêng mới dưới `~/.cache` (mode 700), chứa bản sao mode 600 của bản ghi namespace mà app live dùng (`index/rag_namespace.json`); 16 ký tự đầu SHA-256 của bản sao khớp bản gốc. Bản ghi này chỉ được đọc và sao chép, không bị sửa. Vector benchmark mang `owner_id` = owner benchmark.
 - Trọng số embedding lấy từ `models/` của checkout chính qua một symlink `models` tạm trong worktree. `.gitignore` ghi `/models/`, chỉ khớp thư mục chứ không khớp symlink, nên trong lúc chạy symlink hiện là untracked; nó không được commit và đã bị xóa sau khi chạy.
 

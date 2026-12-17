@@ -6,15 +6,21 @@ the owner from the private ingestion configuration file, never from model or req
 Environment pins (``ASSISTANT_HARNESS_NAMESPACE_ID``, ``ASSISTANT_RAG_OWNER_ID``) are optional
 and may only confirm that record; the aevra stack locks every ``ASSISTANT_HARNESS_*`` key, so
 the record is the only owner source that works there.
+
+The Qdrant key comes only from the private ingestion configuration file named by
+``ASSISTANT_INGESTION_CONFIG_FILE``, after its owner is checked against the record.  There is no
+Vault fallback: the app never imports the infrastructure Vault helper and never reads a Vault
+token, so it cannot reach the root token kept by the Vault bootstrap file.  Without the file the
+deployment refuses with ``ingestion_config_missing``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import stat
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +31,6 @@ from src.infrastructure.qdrant_ingestion import QdrantIngestion
 from src.infrastructure.qwen_embedding import QwenEmbedding, model_artifacts_present
 
 ROOT = Path(__file__).resolve().parents[2]
-INFRAS_SCRIPTS = ROOT.parent / "infras" / "scripts"
 ENABLED_FLAG = "ASSISTANT_RAG_DEPLOYMENT_ENABLED"
 NAMESPACE_RECORD = Path("index") / "rag_namespace.json"
 RECORD_VERSION = 1
@@ -33,7 +38,9 @@ RECORD_KEYS = frozenset(
     {"version", "owner_id", "namespace_id", "collection_name", "model_fingerprint"}
 )
 MAX_PRIVATE_BYTES = 16384
-DEFAULT_VAULT_SECRET_PATH = "server/qdrant/admin"
+# Removed with the Vault fallback; only named in a log line so old setups learn it is ignored.
+REMOVED_VAULT_PATH_ENV = "ASSISTANT_RAG_VAULT_SECRET_PATH"
+logger = logging.getLogger(__name__)
 
 
 class RagConfigurationError(ValueError):
@@ -171,17 +178,6 @@ def load_namespace_record(state_dir, selection=None) -> UUID:
     return owner
 
 
-def _vault_secret(secret_path: str):
-    """Read a Qdrant credential through Vault without returning it to logs or environment."""
-    if str(INFRAS_SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(INFRAS_SCRIPTS))
-    from vault_static_secret import load_vault_connection, read_static_secret
-
-    secret = read_static_secret(load_vault_connection(), "secret", secret_path)
-    key = secret.get("api_key") if secret is not None else None
-    return key if isinstance(key, str) and key.strip() else None
-
-
 def approved_selection():
     """Load the repository-pinned selection only after verifying its owner approval hash.
 
@@ -229,21 +225,19 @@ def _env_uuid(name: str, code: str, reasons: list[str]) -> UUID | None:
 
 
 def qdrant_key(owner: UUID) -> str:
-    """Return the Qdrant key from the ingestion config (owner-checked) or the Vault fallback."""
+    """Return the Qdrant key from the owner-checked ingestion config; there is no other source."""
     path = os.environ.get("ASSISTANT_INGESTION_CONFIG_FILE", "")
-    if path:
-        config_owner, key = read_ingestion_credentials(path)
-        if config_owner != owner:
-            raise RagConfigurationError("namespace_owner_mismatch")
-        return key
-    try:
-        key = _vault_secret(
-            os.environ.get("ASSISTANT_RAG_VAULT_SECRET_PATH", DEFAULT_VAULT_SECRET_PATH)
-        )
-    except Exception:
-        raise RagConfigurationError("vault_unavailable") from None
-    if key is None:
-        raise RagConfigurationError("qdrant_api_key_missing")
+    if not path:
+        if os.environ.get(REMOVED_VAULT_PATH_ENV):
+            # The value is never logged; the line only names the variable that is now ignored.
+            logger.warning(
+                "harness_rag_removed_setting_ignored name=%s use=ASSISTANT_INGESTION_CONFIG_FILE",
+                REMOVED_VAULT_PATH_ENV,
+            )
+        raise RagConfigurationError("ingestion_config_missing")
+    config_owner, key = read_ingestion_credentials(path)
+    if config_owner != owner:
+        raise RagConfigurationError("namespace_owner_mismatch")
     return key
 
 
@@ -358,5 +352,5 @@ def assess_rag_readiness(ingestion, artifacts, history_dir) -> RagReadiness:
         except RagConfigurationError as error:
             reasons.append(error.code)
         except Exception:
-            reasons.append("vault_unavailable")
+            reasons.append("rag_configuration_unavailable")
     return RagReadiness(not reasons, tuple(dict.fromkeys(reasons)), owner)

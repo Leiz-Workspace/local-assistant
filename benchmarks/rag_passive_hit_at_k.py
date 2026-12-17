@@ -33,8 +33,11 @@ through the same retrieval path as passive retrieval (top_k 4, file scope = all 
 chooses τ on the dev split only, scores the held-out split at that τ, deletes the benchmark
 vectors and writes raw results outside git. A document that fails to index is recorded in
 ``index_failures`` and its questions count as misses; the run goes on with the other documents.
-A live run writes to the shared Qdrant and needs owner authorization. No question text or
-passage text is logged or written.
+A live run writes to the shared Qdrant and needs owner authorization. It reads the Qdrant key
+only from ``ASSISTANT_INGESTION_CONFIG_FILE`` (the installation's private ingestion config, whose
+owner must match the namespace record in the state directory); there is no Vault fallback, and
+without the file the run stops with ``rag_not_ready reasons=ingestion_config_missing``. No
+question text or passage text is logged or written.
 """
 
 from __future__ import annotations
