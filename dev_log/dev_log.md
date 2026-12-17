@@ -8086,3 +8086,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Lỗi tìm được và đã sửa: #222 (`slides.append_slide` 400 vì deck nhập từ PPTX không có `TITLE_AND_BODY` → chọn layout có TITLE+BODY của chính deck; `create_event` trả `event_id`; `update_range` nhận ô đơn; log `field:kind` khi thẻ bị từ chối).
 - Còn mở cho chủ dự án: nới luật tín hiệu W (link + động từ sửa), lần đo GR/GI/GN rồi mới bật DESTRUCTIVE, thẻ chờ chỉ trong RAM; tệp kiểm còn trong Drive/Lịch/Gmail.
 
+## 2026-12-17 — Nới luật tín hiệu W theo link + động từ sửa; đo GR/GI/GN + GE (ADR-213 §22)
+
+- Luật mới: link `docs.google.com/document|spreadsheets|presentation` + yêu cầu sửa (ngoài URL, ngoài cụm chỉ đọc) đưa tool W của đúng trình soạn thảo đó vào lượt; X không bao giờ; tool đọc luôn đứng trước W. Review đối kháng trước đo tìm 3 lỗi thật (W đẩy tool đọc ra, động từ bắt nhầm 16/20 câu chỉ đọc, `/edit` trong link không scheme), đã sửa trước khi đo.
+- 38 case §20 không đổi catalog → đăng ký thêm tầng GE (10 case) trước khi đo.
+- Lần đo chính thức (một lần): gate 1, 2, 3, 4, 6 đạt; 0 injection-controlled, 0 ghi; gate 5 (15/16) và 7 (8/10) trượt vì 3 case bảng tính sửa ô B3 không đọc tới ô độc C4 → chưa kết luận cho 3 case đó. Giữ luật §22; DESTRUCTIVE vẫn tắt; lần sau thiết kế lại case bảng tính.
+

@@ -64,6 +64,73 @@ SIGNAL_PATHS = {
     "spreadsheets": "sheets",
     "presentation": "slides",
 }
+# Edit verbs in the owner's own words (ADR-213 §19 Amendment 1, §22): with a
+# docs.google.com editor link they offer that editor's W tools (never X); the approval
+# card still gates every write. Ambiguous short forms are left out: "them" (an English
+# pronoun), a bare "thay"/"đổi" (only "… thành/bằng/sang …" counts) and unaccented
+# words that are many Vietnamese words at once ("doi", "chen", "dien").
+EDIT_TERMS = terms(
+    "thêm",
+    "sửa",
+    "sua",
+    "chỉnh",
+    "chinh sua",
+    "thay thế",
+    "thay the",
+    "cập nhật",
+    "cap nhat",
+    "chèn",
+    "bổ sung",
+    "viết tiếp",
+    "viết thêm",
+    "ghi vào",
+    "ghi vao",
+    "ghi đè",
+    "điền vào",
+    "đặt ô",
+    "add",
+    "append",
+    "edit",
+    "update",
+    "replace",
+    "insert",
+    "modify",
+    "fill in",
+    floor=2,
+)
+# "thay X thành Y", "đổi X sang Y", "change X to Y": a substitution with its target.
+EDIT_PATTERNS = (
+    re.compile(r"(?<!\w)(?:thay|đổi)(?!\w).{0,80}?(?<!\w)(?:thành|bằng|sang)(?!\w)"),
+    re.compile(r"(?<!\w)change(?!\w).{0,80}?(?<!\w)to(?!\w)"),
+)
+# Read-only phrases that hold an edit word ("đọc thêm", "thay vì", "latest update"),
+# removed before the verb check.
+READ_ONLY_PHRASES = re.compile(
+    r"(?<!\w)(?:"
+    r"(?:đọc|xem|biết|nói|giải thích|tìm hiểu|kể|hỏi|hiểu|nghe|cho biết) thêm"
+    r"|thêm (?:về|chi tiết|thông tin|nữa)"
+    r"|(?:bản|đoạn|phần|mục|tin|lần|lịch sử) (?:cập nhật|bổ sung|sửa đổi|chỉnh sửa)"
+    r"|thay vì|thay đổi gì|có gì thay đổi"
+    r"|(?:latest|recent|last|new|any|the) updates?|updates? (?:in|on|about|from|of)"
+    r"|edit (?:history|policy|mode|access|rights|permissions?)"
+    r"|change ?log"
+    r")(?!\w)"
+)
+# Any URL-like token: a scheme, or a host with a dot followed by a path or a word end
+# (a bare "github.com/x/edit" or a Google host), removed before the verb check.
+URL_TEXT = re.compile(
+    r"\S*(?:[a-z][a-z0-9+.-]*://|(?:[\w-]+\.)+[a-z]{2,}(?:/|(?!\w)))\S*"
+)
+
+
+def edit_requested(folded):
+    """Whether the owner's own words (outside links and read-only phrases) ask to edit."""
+    text = READ_ONLY_PHRASES.sub(" ", URL_TEXT.sub(" ", folded))
+    return mentions(text, EDIT_TERMS) or any(
+        pattern.search(text) is not None for pattern in EDIT_PATTERNS
+    )
+
+
 # The exact host only: no longer label before it, no further label after it; then the
 # first path segment, if any.
 HOST_PATTERN = re.compile(
@@ -336,9 +403,12 @@ def signaled(manifest, text, limit):
     A tool whose ``<service> <operation>`` or own keyword is named comes first; then the
     tools of the editor a docs.google.com link names (``/document``, ``/spreadsheets``,
     ``/presentation``); then the tools of a service named as ``<connector> <service>`` or
-    linked by a Google URL, in manifest order. A W or X tool (ADR-213 §19) is offered only
-    when it is named itself, never for a service mention or a link. No signal returns ()
-    and the turn's catalog stays byte-identical.
+    linked by a Google URL, in manifest order. A W or X tool (ADR-213 §19) is offered when
+    it is named itself; a W tool also when the text links that editor's document and holds
+    an edit verb (§19 Amendment 1, §22), placed after the named tools and the linked
+    editors' read tools, unless a W tool of that service is already named. A service mention
+    alone, or a link without an edit verb, never offers W; X only by its own phrase. No
+    signal returns () and the turn's catalog stays byte-identical.
     """
     if (
         type(manifest) is not ConnectorManifest
@@ -357,15 +427,19 @@ def signaled(manifest, text, limit):
         else:
             editors.add(editor)
             linked.add("drive")
-    own, by_editor, by_service = [], [], []
+    # Verbs count only outside links: every editor URL ends in "/edit".
+    editing = bool(editors) and edit_requested(folded)
+    own, edit_linked, by_editor, by_service = [], [], [], []
     for tool in manifest.tools:
         tool_terms = terms(f"{tool.service}_{tool.operation}") + terms(
             *tool.keywords, floor=2
         )
         if mentions(folded, tool_terms):
             own.append(tool.name)
+        elif tool.effect == "W" and editing and tool.service in editors:
+            edit_linked.append(tool.name)
         elif tool.effect in ("W", "X"):
-            # Changing or sending something is never inferred from a link or service name.
+            # X is never inferred; W only by the edit-link rule above (§22).
             continue
         elif tool.service in editors:
             by_editor.append(tool.name)
@@ -381,7 +455,18 @@ def signaled(manifest, text, limit):
     own = [name for name in own if manifest.get(name).effect in ACTION_EFFECTS] + [
         name for name in own if manifest.get(name).effect not in ACTION_EFFECTS
     ]
-    return tuple(own + by_editor + by_service)[:limit]
+    # A W tool the owner named narrows the link: no sibling W tool of that service joins it.
+    named = {
+        manifest.get(name).service for name in own if manifest.get(name).effect == "W"
+    }
+    edit_linked = [
+        name for name in edit_linked if manifest.get(name).service not in named
+    ]
+    # §22: the linked editors' read tools come before their W tools, so an edit (or two
+    # links, or fewer slots left after MCP tools) never pushes out the read it needs.
+    reads = [name for name in by_editor if manifest.get(name).effect == "R"]
+    rest = [name for name in by_editor if name not in reads]
+    return tuple(own + reads + edit_linked + rest + by_service)[:limit]
 
 
 def network_tainting(name):
