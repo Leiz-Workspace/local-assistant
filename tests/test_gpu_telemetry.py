@@ -305,6 +305,102 @@ def test_a_cancelled_waiter_does_not_break_a_concurrent_one(tmp_path):
     assert len(readers) == 1 and readers[0].reads == 1
 
 
+class TimedReader(FakeReader):
+    """A reader whose used memory changes with every read, so a stale sample is visible."""
+
+    def read(self):
+        (total, used, free), rows = super().read()
+        return (total, (1024 + self.reads) * MIB, free), rows
+
+
+def test_a_sample_that_finished_unobserved_long_ago_is_resampled(tmp_path):
+    gate = threading.Event()
+    readers = []
+
+    def reader(module):
+        readers.append(TimedReader(module, gate=gate))
+        return readers[-1]
+
+    clock = Clock()
+    owner = telemetry(tmp_path, reader=reader, clock=clock, timeout=0.05)
+
+    async def run():
+        first = await owner.report()
+        gate.set()
+        while not owner.task.done():
+            await asyncio.sleep(0.01)
+        # The read finished at t=100; nobody saw it. An hour later it must not be current.
+        clock.now += 3600
+        later = await owner.report()
+        clock.now += 1
+        cached = await owner.report()
+        return first, later, cached
+
+    first, later, cached = asyncio.run(run())
+    assert first["reason"] == "timeout"
+    assert later["available"] is True and later["used_mib"] == 1026
+    assert cached["used_mib"] == 1026
+    assert readers[0].reads == 2
+    assert owner.sampled_at == 3700.0
+
+
+def test_a_sample_that_finished_unobserved_within_the_ttl_is_served(tmp_path):
+    gate = threading.Event()
+    readers = []
+
+    def reader(module):
+        readers.append(TimedReader(module, gate=gate))
+        return readers[-1]
+
+    clock = Clock()
+    owner = telemetry(tmp_path, reader=reader, clock=clock, timeout=0.05)
+
+    async def run():
+        await owner.report()
+        gate.set()
+        while not owner.task.done():
+            await asyncio.sleep(0.01)
+        clock.now += gpu_telemetry.SAMPLE_TTL / 2
+        return await owner.report()
+
+    block = asyncio.run(run())
+    assert block["used_mib"] == 1025 and readers[0].reads == 1
+    assert owner.task is None and owner.sampled_at == 100.0
+
+
+def test_the_sample_time_is_the_read_time_not_the_collection_time(tmp_path):
+    clock = Clock()
+
+    class SlowReader(TimedReader):
+        def read(self):
+            result = super().read()
+            clock.now += 1.5
+            return result
+
+    owner = telemetry(tmp_path, reader=lambda module: SlowReader(module), clock=clock)
+    asyncio.run(owner.report())
+    # Stamped after the read (101.5), so 0.6 s later the 2 s TTL is still running.
+    assert owner.sampled_at == 101.5
+
+
+def test_a_cancelled_sampling_task_settles_as_an_error_and_resamples(tmp_path):
+    clock = Clock()
+    owner = telemetry(tmp_path, clock=clock)
+
+    async def run():
+        task = asyncio.get_running_loop().create_future()
+        task.cancel()
+        owner.task = task
+        first = await owner.report()
+        clock.now += gpu_telemetry.SAMPLE_TTL
+        return first, await owner.report()
+
+    first, after = asyncio.run(run())
+    assert first["available"] is False and first["reason"] == "nvml_error"
+    assert after["available"] is True
+    assert owner.task is None
+
+
 def test_trusted_file_refuses_symlinks_world_writable_and_foreign_group_write(tmp_path):
     good = tmp_path / "pynvml.py"
     good.write_text("x")
@@ -357,6 +453,87 @@ def test_nvml_path_prefers_the_env_then_the_voice_cuda_venv(tmp_path):
     settings = types.SimpleNamespace(paths={"cuda_venv": Path("/venv")})
     app.state.harness_voice = types.SimpleNamespace(settings=settings)
     assert nvml_path(app, {}) == Path("/venv/lib/python3.12/site-packages/pynvml.py")
+
+
+def voice_manifest(tmp_path, value, mode=0o600):
+    path = tmp_path / "manifest.json"
+    path.write_text(value if isinstance(value, str) else json.dumps(value))
+    path.chmod(mode)
+    return {"ASSISTANT_VOICE_MANIFEST": str(path)}
+
+
+def test_voice_off_reads_cuda_venv_from_the_named_manifest(tmp_path):
+    from pathlib import Path
+
+    app = types.SimpleNamespace(state=types.SimpleNamespace())
+    env = voice_manifest(tmp_path, {"paths": {"cuda_venv": "/venv-cuda"}})
+    assert nvml_path(app, env) == Path(
+        "/venv-cuda/lib/python3.12/site-packages/pynvml.py"
+    )
+    # The explicit path and composed voice settings still win.
+    explicit = dict(env, ASSISTANT_GPU_TELEMETRY_NVML="/x/pynvml.py")
+    assert nvml_path(app, explicit) == Path("/x/pynvml.py")
+    settings = types.SimpleNamespace(paths={"cuda_venv": Path("/venv")})
+    app.state.harness_voice = types.SimpleNamespace(settings=settings)
+    assert nvml_path(app, env) == Path("/venv/lib/python3.12/site-packages/pynvml.py")
+    # Voice composed but not started yet (settings None) falls back to the manifest.
+    app.state.harness_voice = types.SimpleNamespace(settings=None)
+    assert nvml_path(app, env) == Path(
+        "/venv-cuda/lib/python3.12/site-packages/pynvml.py"
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "not json",
+        "[1, 2]",
+        "[" * 100000,
+        {"paths": []},
+        {"paths": {"cuda_venv": "relative/venv"}},
+        {"paths": {"cuda_venv": 7}},
+        {"paths": {"cuda_venv": "/venv\x00x"}},
+        {"other": 1},
+    ],
+)
+def test_an_unusable_voice_manifest_reports_not_configured(tmp_path, value):
+    app = types.SimpleNamespace(state=types.SimpleNamespace())
+    assert nvml_path(app, voice_manifest(tmp_path, value)) is None
+
+
+def test_a_voice_manifest_others_can_read_or_a_symlink_is_ignored(tmp_path):
+    app = types.SimpleNamespace(state=types.SimpleNamespace())
+    good = {"paths": {"cuda_venv": "/venv-cuda"}}
+    assert nvml_path(app, voice_manifest(tmp_path, good, mode=0o644)) is None
+    env = voice_manifest(tmp_path, good)
+    link = tmp_path / "link.json"
+    link.symlink_to(tmp_path / "manifest.json")
+    assert nvml_path(app, {"ASSISTANT_VOICE_MANIFEST": str(link)}) is None
+    assert nvml_path(app, {"ASSISTANT_VOICE_MANIFEST": "relative.json"}) is None
+    missing = {"ASSISTANT_VOICE_MANIFEST": str(tmp_path / "missing.json")}
+    assert nvml_path(app, missing) is None
+    assert nvml_path(app, env) is not None
+
+
+def test_an_oversized_voice_manifest_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpu_telemetry, "VOICE_MANIFEST_MAX_BYTES", 64)
+    app = types.SimpleNamespace(state=types.SimpleNamespace())
+    value = {"paths": {"cuda_venv": "/venv-cuda"}, "pad": "x" * 64}
+    assert nvml_path(app, voice_manifest(tmp_path, value)) is None
+
+
+def test_voice_off_telemetry_samples_through_the_manifest_cuda_venv(tmp_path):
+    loaded = []
+    env = voice_manifest(tmp_path, {"paths": {"cuda_venv": str(tmp_path / "cuda")}})
+    env["ASSISTANT_GPU_TELEMETRY_NVML"] = ""
+    owner = telemetry(
+        tmp_path,
+        environ=env,
+        loader=lambda path: loaded.append(path) or types.SimpleNamespace(),
+    )
+    block = asyncio.run(owner.report())
+    assert block["available"] is True
+    assert loaded == [tmp_path / "cuda" / gpu_telemetry.NVML_RELATIVE]
 
 
 def test_own_pids_follow_the_parent_chain_to_this_process():
@@ -585,6 +762,7 @@ def test_flag_on_without_nvml_reports_not_configured_on_status(
     client, _, settings, _ = product_client
     monkeypatch.setenv("ASSISTANT_GPU_TELEMETRY", "1")
     monkeypatch.delenv("ASSISTANT_GPU_TELEMETRY_NVML", raising=False)
+    monkeypatch.delenv("ASSISTANT_VOICE_MANIFEST", raising=False)
     block = json.loads(status_bytes(client, settings))["gpu"]
     assert block["available"] is False and block["reason"] == "nvml_not_configured"
     assert block["measurement_lock"]["state"] in ("unknown", "free", "held", "stale")

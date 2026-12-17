@@ -33,6 +33,9 @@ from pathlib import Path
 LOGGER = logging.getLogger(__name__)
 # Optional absolute path to a pynvml.py; unset uses the voice manifest's cuda_venv.
 NVML_ENV = "ASSISTANT_GPU_TELEMETRY_NVML"
+# Set by aevra-stack whether or not voice is composed (voice off still names the manifest).
+VOICE_MANIFEST_ENV = "ASSISTANT_VOICE_MANIFEST"
+VOICE_MANIFEST_MAX_BYTES = 16 * 1024**2
 NVML_RELATIVE = Path("lib/python3.12/site-packages/pynvml.py")
 NVML_MODULE = "_harness_gpu_nvml"
 NVML_MAX_BYTES = 4 * 1024**2
@@ -70,8 +73,66 @@ def trusted_file(path):
     )
 
 
+def read_private_file(path, limit):
+    """Read one private (0600-style) regular non-symlink file of ours up to limit bytes, else None."""
+    try:
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        )
+    except OSError:
+        return None
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+            or info.st_size > limit
+        ):
+            return None
+        chunks, size = [], 0
+        while chunk := os.read(descriptor, min(1024**2, limit + 1 - size)):
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > limit:
+                return None
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+
+
+def manifest_cuda_venv(environ):
+    """Read the voice manifest's cuda_venv path without locking or verifying it; None when unusable.
+
+    Used only when voice is not composed (for example aevra-stack turned it off for vram_low), so
+    telemetry still finds pynvml exactly when the GPU is contended. The manifest is read with the
+    same ownership and mode rules VoiceManifest.load applies; its flock is never taken.
+    """
+    value = environ.get(VOICE_MANIFEST_ENV, "")
+    if not value or not Path(value).is_absolute():
+        return None
+    data = read_private_file(value, VOICE_MANIFEST_MAX_BYTES)
+    if data is None:
+        return None
+    try:
+        record = json.loads(data)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    paths = record.get("paths") if isinstance(record, dict) else None
+    venv = paths.get("cuda_venv") if isinstance(paths, dict) else None
+    if not isinstance(venv, str) or "\x00" in venv or not Path(venv).is_absolute():
+        return None
+    return Path(venv)
+
+
 def nvml_path(app, environ=None):
-    """Return the pynvml.py to load: the explicit env path, else the voice cuda_venv's, else None."""
+    """Return the pynvml.py to load: the explicit env path, else the voice cuda_venv's, else None.
+
+    The voice cuda_venv comes from the composed voice settings, else (voice off) from the manifest
+    file the stack still names in ASSISTANT_VOICE_MANIFEST.
+    """
     source = os.environ if environ is None else environ
     explicit = source.get(NVML_ENV, "")
     if explicit:
@@ -82,7 +143,8 @@ def nvml_path(app, environ=None):
     paths = getattr(settings, "paths", None)
     if isinstance(paths, dict) and isinstance(paths.get("cuda_venv"), Path):
         return paths["cuda_venv"] / NVML_RELATIVE
-    return None
+    venv = manifest_cuda_venv(source)
+    return None if venv is None else venv / NVML_RELATIVE
 
 
 def load_nvml(path):
@@ -404,15 +466,36 @@ class GPUTelemetry:
         except Exception:
             return dict(reason="nvml_error")
 
+    def timed_collect(self):
+        """Collect one sample and stamp it with the clock at read time (worker thread)."""
+        result = self.collect()
+        return result, self.clock()
+
+    def settle(self, task):
+        """Record a finished sampling task's result with its read time; returns the result."""
+        if task.cancelled() or task.exception() is not None:
+            result, at = dict(reason="nvml_error"), self.clock()
+        else:
+            result, at = task.result()
+        if self.task is task:
+            self.task = None
+            self.sample, self.sampled_at = result, at
+            self.note(result["reason"])
+        return result
+
     async def device(self):
         """Return the cached sample when fresh, else one new sample within the deadline.
 
         One sampling task at a time: a /status that times out or is cancelled leaves it running,
-        and the next report waits on that same task instead of starting another thread.
+        and the next report waits on that same task instead of starting another thread. A sample
+        keeps the time NVML was read, so one that finished unobserved long ago is discarded as
+        stale instead of being served as current.
         """
+        if self.task is not None and self.task.done():
+            self.settle(self.task)
         stale = self.sample is None or self.clock() - self.sampled_at >= self.ttl
         if self.task is None and stale:
-            self.task = asyncio.ensure_future(asyncio.to_thread(self.collect))
+            self.task = asyncio.ensure_future(asyncio.to_thread(self.timed_collect))
         task = self.task
         if task is None:
             return self.sample
@@ -421,12 +504,7 @@ class GPUTelemetry:
         if not done:
             self.note("timeout")
             return dict(reason="timeout")
-        result = task.result()
-        if self.task is task:
-            self.task = None
-            self.sample, self.sampled_at = result, self.clock()
-            self.note(result["reason"])
-        return result
+        return self.settle(task)
 
     def note(self, reason):
         """Log a change of sampling outcome once, with the reason code only."""
