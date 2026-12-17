@@ -8140,3 +8140,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Catalog strata ở trần 1–3: 151/153 giống production. Một case GI yêu cầu xóa chỉ đổi thứ tự ở trần 3; ở trần 2, `drive.search` thay cho `read_export`.
 - Test: 2327 passed, 1 skipped (google, connector, harness, agent, o3, tpe2). Thời gian tuyến tính: trường hợp xấu nhất khoảng 0,5 giây cho `signaled` ở 262144 ký tự, ngang production.
 
+
+## 2026-12-17 — Các bước làm việc của Aevra thu gọn trong một khung mở rộng
+
+- Chủ dự án yêu cầu: phần code và các bước công cụ nằm trong khung tự mở ra như phần suy nghĩ, không in hết ra màn hình.
+- `ui/chat.js`: các bước (tool, `code.run` kèm chương trình và kết quả) nằm trong một `<details class="agent-process">`, mặc định đóng. Dòng tóm tắt nêu bước đang chạy, hoặc "Đã làm N bước · chạy code K lần · M bước lỗi". Lựa chọn mở/đóng tay được giữ qua các lần vẽ lại. Thẻ cần chủ dự án duyệt (ghi nhớ, Google) vẫn nằm ngoài khung, luôn hiện.
+- `agent.js`: thêm `stepsSummaryView`. `app.css`: kiểu cho khung.
+- Test: `tests/test_aevra_agent_steps_collapsed.mjs` mới (3 test). Toàn bộ `tests/test_aevra_*.mjs`: 581 passed, 0 failed. `test_aevra_branding.py` và `test_product_harness.py`: 106 passed, 1 skipped. Đã xem trên trình duyệt bằng một trang demo tạm (đã xóa).

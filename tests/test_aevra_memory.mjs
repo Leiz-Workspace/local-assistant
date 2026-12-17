@@ -911,7 +911,7 @@ test("the memory modules keep strict CSP: no inline handlers, styles or HTML str
     assert.doesNotMatch(source, /innerHTML|html:|style=|onclick|\.style\b|eval\(|new Function|<script/, file);
   }
   const chat = fs.readFileSync(new URL(`${AEVRA}/ui/chat.js`, import.meta.url), "utf8");
-  const chip = chat.slice(chat.indexOf("function memoryChanges"), chat.indexOf("/** One compact row per O2 step"));
+  const chip = chat.slice(chat.indexOf("function memoryChanges"), chat.indexOf("function agentSteps"));
   assert.ok(chip.length > 0);
   assert.doesNotMatch(chip, /innerHTML|html:|style=|onclick/);
 });

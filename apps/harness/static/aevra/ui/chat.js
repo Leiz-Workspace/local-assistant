@@ -1,5 +1,5 @@
 /** Conversation view: messages, tool cards, live agent steps, artifact chips and thumbnails, reasoning, statistics, actions and version navigation. */
-import { agentStepView, artifactContentUrl, connectorApprovalNotice, connectorApprovalView, memoryApprovalNotice, memoryApprovalView, planCardView, thumbnailArtifacts } from "../agent.js";
+import { agentStepView, stepsSummaryView, artifactContentUrl, connectorApprovalNotice, connectorApprovalView, memoryApprovalNotice, memoryApprovalView, planCardView, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
 import { droppedPairs, fallbackText } from "../context.js";
 import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
@@ -71,6 +71,8 @@ export function createChatView(handlers) {
   const rawViews = new Set();
   // Manual open/close choices on reasoning blocks, kept across re-renders for this page only.
   const reasoningOpen = createReasoningState();
+  // Manual open/close choices on the collapsed agent-steps block; closed unless the owner opens it.
+  const stepsOpen = createReasoningState();
   // Manual open/close choices on tool cards, by tool call id, kept across re-renders for this page only.
   const toolOpen = new Map();
   // Message id + artifact id -> thumbnail button; oldest entries are dropped first.
@@ -308,15 +310,39 @@ export function createChatView(handlers) {
     }));
   }
 
-  /** One compact row per O2 step: what Aevra is doing now, then Đã xong or the Vietnamese failure text. */
+  /**
+   * The agent's working steps (tool calls, code runs with their programs and output) sit in one block that
+   * stays collapsed until the owner opens it, like the reasoning; its summary names the running step. Cards
+   * that wait for the owner (memory and connector approvals) stay outside the block, always visible.
+   */
   function agentSteps(message) {
     const steps = Array.isArray(message.agentSteps) ? message.agentSteps.filter(Boolean) : [];
     if (!steps.length) return null;
-    return h("ol", { class: "agent-steps", "aria-label": "Các bước Aevra đã làm" }, steps.map((step) => {
+    const cards = [];
+    const work = [];
+    for (const step of steps) {
       const card = memoryApprovalView(step);
-      if (card) return memoryCard(message, step, card);
+      if (card) { cards.push(memoryCard(message, step, card)); continue; }
       const action = connectorApprovalView(step, (code) => ERRORS[code]);
-      if (action) return connectorCard(message, step, action);
+      if (action) { cards.push(connectorCard(message, step, action)); continue; }
+      work.push(step);
+    }
+    const blocks = [];
+    if (work.length) {
+      const summary = stepsSummaryView(work, (code) => ERRORS[code]);
+      const details = h("details", { class: `agent-process${summary.running ? " running" : ""}`, open: stepsOpen.isOpen(message.id, false) || null },
+        h("summary", { role: summary.running ? "status" : null }, icon(summary.running ? "refresh" : summary.failed ? "close" : "check"), h("span", { class: "agent-process-text", text: summary.text })),
+        h("ol", { class: "agent-steps", "aria-label": "Các bước Aevra đã làm" }, work.map(stepRow)));
+      details.addEventListener("toggle", () => stepsOpen.record(message.id, details.open, false));
+      blocks.push(details);
+    }
+    if (cards.length) blocks.push(h("ol", { class: "agent-steps agent-cards", "aria-label": "Việc cần bạn duyệt" }, cards));
+    return blocks.length === 1 ? blocks[0] : h("div", { class: "agent-step-blocks" }, blocks);
+  }
+
+  /** One compact row per O2 step: what Aevra is doing now, then Đã xong or the Vietnamese failure text. */
+  function stepRow(step) {
+    {
       const view = agentStepView(step, (code) => ERRORS[code]);
       // A code.run step also shows its program, output and files (ADR-209 §8.5).
       const run = step.tool === "code.run" && step.code_run
@@ -326,7 +352,7 @@ export function createChatView(handlers) {
         icon(view.icon),
         h("span", { class: "agent-step-text", text: view.text }),
         run);
-    }));
+    }
   }
 
   /** One plan progress row: the step counter of the turn's plan (ADR-212 §6.1), Vietnamese copy only. */
