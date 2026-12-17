@@ -142,6 +142,8 @@ SURFACE = {
 NO_MATCH = {
     "drive": "No file matched, so there is no file_id to read. Do not guess or invent a "
     "file_id; try other words or kind any, or tell the user that nothing was found.",
+    "drive_any": "No file matched in any kind, so there is no file_id to read. Do not "
+    "guess or invent a file_id; try other words, or tell the user that nothing was found.",
     "gmail": "No message matched, so there is no message_id to read. Do not guess or "
     "invent a message_id; try other words, or tell the user that nothing was found.",
 }
@@ -1852,17 +1854,31 @@ class GoogleConnectorTurn:
     async def drive_search(self, args):
         files = await self.drive_files(args, args.kind)
         lines = [header("Drive"), f"{len(files)} file(s) matched."]
+        widened = False
         if not files and args.kind != "any" and args.query:
             # Live TPE-2 round 2 (2026-12-17): a "document" filter missed a .txt note and the
             # model then guessed file ids. The same words over every kind, labelled as such.
-            files = await self.drive_files(args, "any")
+            # Best effort: if this second request fails, the empty first result stands.
             lines[1] = f"0 file(s) of kind {args.kind} matched."
+            try:
+                files = await self.drive_files(args, "any")
+                widened = True
+            except asyncio.CancelledError:
+                raise
+            except GoogleNotConnected:
+                raise
+            except GoogleApiError as error:
+                if error.code == "google_reauth_required":
+                    raise
+                files = []
             if files:
                 lines.append(
                     f"{len(files)} file(s) of other kinds match the same words:"
                 )
+            elif widened:
+                lines[1] += " 0 file(s) of any kind matched either."
         if not files:
-            lines.append(NO_MATCH["drive"])
+            lines.append(NO_MATCH["drive_any" if widened else "drive"])
         for item in files:
             mime = text_of(item.get("mimeType"))
             lines.append(

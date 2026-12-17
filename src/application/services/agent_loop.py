@@ -843,6 +843,7 @@ def failed_text(spec, code=None) -> str:
     if spec.effect != "A":
         if (
             code == "google_not_found"
+            and spec.effect == "R"
             and getattr(spec, "slot", None) == "connector"
             and str(getattr(spec, "name", "")).startswith("google.")
         ):
@@ -2120,7 +2121,8 @@ class AgentLoop:
                 found = None
                 memory = None
                 display = None
-                # The observation text is the measured one (TPE-2 2026-12-03). Identical
+                # The observation text is the measured one (TPE-2 2026-12-03), except a
+                # google.* read that failed google_not_found (ADR-213 §24). Identical
                 # failure blocks are left out by the composer as duplicates; the decision
                 # call accepts that while the first copy is in the context (prepare()).
                 text, state, code, truncated = (

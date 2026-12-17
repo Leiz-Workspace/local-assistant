@@ -6,6 +6,7 @@ filter finds nothing, an empty search says there is no id to read, and a read th
 Google cannot find tells the model not to guess.
 """
 
+import json
 from types import SimpleNamespace
 from urllib.parse import parse_qsl
 from uuid import uuid4
@@ -22,7 +23,9 @@ from src.application.services.tool_registry import ToolRegistry
 from src.infrastructure.google_connectors.runtime import NO_MATCH
 from tests.test_agent_create_tools import ReadyTools, Scripted, answer, call
 from tests.test_connector_registry import FakeTurn, manifest
-from tests.test_google_tools import FakeGoogle, ok, run, runtime_for
+from src.application.services.connectors import ConnectorError
+from tests.test_google_tools import FakeGoogle, failure, ok, run, runtime_for
+from tests.test_o3_loop import core  # noqa: F401  (pytest fixture)
 
 TEXT_NOTE = {
     "id": "1GhiChuHop_txt_0099ab",
@@ -64,8 +67,11 @@ async def test_an_empty_search_says_there_is_no_id_to_read():
         {"query": "không có", "kind": "document"},
     )
     assert len(google.requests) == 2
-    assert result.text.endswith(NO_MATCH["drive"])
-    assert "Do not guess or invent a file_id" in NO_MATCH["drive"]
+    assert "0 file(s) of kind document matched. 0 file(s) of any kind" in result.text
+    # The any-kind search already ran, so the line does not suggest it again.
+    assert result.text.endswith(NO_MATCH["drive_any"])
+    assert "kind any" not in NO_MATCH["drive_any"]
+    assert "Do not guess or invent a file_id" in NO_MATCH["drive_any"]
 
 
 @pytest.mark.asyncio
@@ -108,6 +114,9 @@ def test_only_a_google_read_not_found_changes_the_failed_text():
     )
     action = SimpleNamespace(effect="A", slot="connector", name="google.docs.create")
     assert failed_text(action, "google_not_found") == FAILED_ACTION
+    for effect in ("W", "X", "M"):
+        write = SimpleNamespace(effect=effect, slot="connector", name="google.docs.x")
+        assert failed_text(write, "google_not_found") == "Tool failed."
     assert "never guess" in FAILED_NOT_FOUND
 
 
@@ -127,3 +136,75 @@ async def test_the_model_reads_the_not_found_guidance_after_a_bad_id():
     observation = result.observations[-1]
     assert observation.state == "failed" and observation.code == "google_not_found"
     assert FAILED_NOT_FOUND in observation.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply", [failure(429, "rateLimitExceeded"), failure(500), failure(403)]
+)
+async def test_a_failed_wider_search_keeps_the_empty_result(reply):
+    """Review 2026-12-17: the best-effort second request must not turn 0 matches into a
+    failed step (the model would lose the "do not guess" line)."""
+    google = FakeGoogle().on("GET", "/drive/v3/files", ok({"files": []}), reply)
+    result = await run(
+        runtime_for(google),
+        "google.drive.search",
+        {"query": "ghi chú", "kind": "document"},
+    )
+    assert len(google.requests) == 2
+    assert "0 file(s) of kind document matched." in result.text
+    assert result.text.endswith(NO_MATCH["drive"])
+
+
+@pytest.mark.asyncio
+async def test_a_reauth_during_the_wider_search_still_surfaces():
+    google = FakeGoogle().on(
+        "GET", "/drive/v3/files", ok({"files": []}), failure(401, "authError")
+    )
+    with pytest.raises(ConnectorError) as raised:
+        await run(
+            runtime_for(google),
+            "google.drive.search",
+            {"query": "ghi chú", "kind": "document"},
+        )
+    assert raised.value.code == "google_reauth_required"
+
+
+@pytest.mark.asyncio
+async def test_o3_sends_the_not_found_guidance_to_the_next_decision(core):  # noqa: F811
+    """Review 2026-12-17: the production engine (O3) has its own failed-step call site."""
+    owner = uuid4()
+    turn = FakeTurn(manifest(owner), fail="google_not_found")
+    registry = ToolRegistry(
+        ReadyTools(), owner, connectors=turn, connector_names=("google.sheets.read",)
+    )
+    core["replies"].append(
+        {
+            "finish_reason": "tool_calls",
+            "message": {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "google.sheets.read",
+                            "arguments": json.dumps(
+                                {"file_id": "1A2B3C4D5E6F7G8H9I0J"}
+                            ),
+                        },
+                    }
+                ],
+            },
+        }
+    )
+    core["replies"].append(
+        {"finish_reason": "stop", "message": {"content": "Không tìm thấy tệp."}}
+    )
+    result = await AgentLoop(core["inference"], registry, mode="auto", engine="o3").run(
+        [{"role": "user", "content": "đọc google sheets"}]
+    )
+    failed = [o for o in result.observations if o.state == "failed"]
+    assert [o.code for o in failed] == ["google_not_found"]
+    assert FAILED_NOT_FOUND in failed[0].text
+    assert FAILED_NOT_FOUND in json.dumps(core["bodies"][1], ensure_ascii=False)
