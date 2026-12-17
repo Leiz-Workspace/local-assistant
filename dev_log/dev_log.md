@@ -8148,6 +8148,15 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - `agent.js`: thêm `stepsSummaryView`. `app.css`: kiểu cho khung.
 - Test: `tests/test_aevra_agent_steps_collapsed.mjs` mới (3 test). Toàn bộ `tests/test_aevra_*.mjs`: 581 passed, 0 failed. `test_aevra_branding.py` và `test_product_harness.py`: 106 passed, 1 skipped. Đã xem trên trình duyệt bằng một trang demo tạm (đã xóa).
 
+## 2026-12-17 — Chặn phím lặp vô hạn sau Alt+Tab ở bản desktop GTK
+
+- Chủ dự án báo: ở bản desktop, sau Alt+Tab, ô chat nhận dấu cách, một ký tự hoặc phím xóa lặp vô hạn. Máy chạy GNOME Wayland với bộ gõ IBus Bamboo 0.8.5; GTK3 dùng đường bộ gõ qua compositor (`GTK_IM_MODULE` không đặt).
+- Nguyên nhân chưa tái hiện được bằng bàn phím thật. GTK 3.24 tự dừng lặp khi mất focus, nên khả năng cao là một lần nhấn do bộ gõ bơm vào quanh lúc đổi focus bị mất sự kiện nhả, và GTK lặp phím đó mãi.
+- Sửa: `KeyGuard` và `guard_keys` trong `apps/desktop/runtime.py`, nối vào cửa sổ trước WebView. Khi cửa sổ không active thì mọi lần nhấn bị bỏ. Một chuỗi nhấn của cùng một phím không có lần nhả, kéo dài quá `RUNAWAY_SECONDS` (2 giây), bị cắt cho tới khi phím đó được nhả thật. Khoảng nghỉ dài hơn `REPEAT_GAP_SECONDS` (1 giây) bắt đầu chuỗi mới, nên một phím có sự kiện nhả bị mất vào hộp thoại không bị nuốt về sau.
+- Review đối kháng bác bản đầu (giữ phím "đã nhả" sau khi focus trở lại): bản đó dựa trên nguyên nhân sai và có thể nuốt Enter sau khi đóng hộp chọn tệp. Thử dùng module IBus trong tiến trình (`GTK_IM_MODULE=ibus`): sự kiện phím đi vòng qua guard và chèn ký tự khó lường, nên không bật.
+- Kiểm: 5 test KeyGuard trong `tests/test_aevra_desktop.py` (36 passed). Trên cửa sổ GTK/WebKit thật với bộ gõ mặc định và sự kiện tổng hợp (101 lần nhấn trong 3,5 giây không có lần nhả): không có guard, 101 ký tự vào ô; có guard, 50 ký tự rồi dừng; phím khác vẫn gõ được.
+- Triển khai: bản desktop chạy từ gói `aevra-desktop` 0.1.15 trong `/usr/lib/aevra`, nên cần build gói mới và chủ dự án cài bằng sudo.
+
 ## 2026-12-17 — ADR-221 (đề xuất): agentic RAG, nghiên cứu CAG và KAG
 
 - Chủ dự án yêu cầu xây agentic RAG thay cho RAG cơ bản, tiện thì nghiên cứu CAG và KAG. Đây mới là đề xuất thiết kế, chưa có mã, chưa chạy CORE, chưa ghi Qdrant, chưa đổi cờ.
