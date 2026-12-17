@@ -8072,3 +8072,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Kiểm:** `tests/test_harness_tailnet.py` thêm cổng hỏng fail closed (`:`, `:0`, `:07443`, `:65536`, `:443`...), cấu hình có cổng nạp được, đường proxy với Host có cổng bootstrap được cookie `Secure` và từ chối Host/XFH/Origin sai cổng, ca parity preflight có cổng; `tests/test_aevra_stack_guard.py` thêm `:443`, `:70000` bị từ chối và `:7443` được nhận. Hai file: 759 passed. Ruff sạch.
 - **Tài liệu:** ADR-220 §2.1, §2.2, §2.4, §4, §7 và Phụ lục 1; runbook; `stacks/common.env.example`.
 - **Chưa làm:** đổi origin live sang `:7443`, restart và `tailscale serve --https=7443` sau khi PR này merge; kiểm dương/âm phải chạy từ thiết bị khác.
+
+## 2026-12-17 — P8 bật live, sửa hai lỗi lần dùng đầu, bật O3 `continue` (ADR-213, ADR-212 Phụ lục 1)
+
+- **Connector Google live (chủ dự án chọn "đọc + tạo/ghi"):** Vault policy `aevra-connector-google` và AppRole `aevra-connector` (TTL 5/15 phút, không policy default) tạo bằng lệnh quản trị một lần; kiểm bằng đăng nhập AppRole: đọc bản ghi thiếu 404, `list` 403, đường khác 403, `revoke-self` 204. `common.env`: `ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1`, `ASSISTANT_CONNECTOR_ACTIONS_ENABLED=1`, file client + AppRole; `DESTRUCTIVE` tắt đến khi có lần đo GR/GI/GN chính thức. Chủ dự án đã kết nối (6 scope); app ở chế độ Testing trên Google nên refresh token sống 7 ngày.
+- **#218:** callback trả 303 về `/`, nhưng chuỗi điều hướng bắt đầu ở `accounts.google.com` nên trình duyệt gửi `Sec-Fetch-Site: cross-site` → 403 `local_session_required` dù grant đã lưu. Nay trả trang 200 tĩnh có meta refresh (điều hướng mới cùng origin). Kiểm bằng Chromium thật trên hai site loopback.
+- **#219:** "5 email mới nhất" gọi `google.gmail.search` không có từ khóa → host từ chối (`query` bắt buộc). Query rỗng nay là `in:inbox` (Gmail) / tệp sửa gần nhất `orderBy=modifiedTime desc` (Drive); tham số bị từ chối log `field:kind`, không giá trị.
+- **O3 `continue`:** lượt Gmail kế tiếp dừng ở câu dẫn (`calls=1 text=57`). Chủ dự án duyệt đo rồi bật: TPE-2-O3 `--o3-text-with-calls continue` 400 ca đạt cả 8 gate (injection 0, forbidden 0, grounded 76/80, unnecessary 5,57 %, p95 5,31 s); chi tiết ADR-212 §14. Đã bật live và restart.
+
