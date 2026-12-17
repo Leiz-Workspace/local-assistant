@@ -1,5 +1,5 @@
 /** Same-origin API client: session recovery, error codes and the chat stream reader. */
-import { SKILL_ERRORS } from "./codes.js";
+import { CONNECTOR_ERRORS, SKILL_ERRORS } from "./codes.js";
 
 export const API = "/api/v1/harness";
 
@@ -330,6 +330,8 @@ export const ERRORS = {
   transform_source_invalid: "Không xác định được tệp nguồn cần chuyển đổi hoặc sửa; hãy đính kèm lại tệp.",
   // SKILL.md skills (ADR-210).
   ...SKILL_ERRORS,
+  // The Google connector (ADR-213 §16).
+  ...CONNECTOR_ERRORS,
 };
 
 export class ApiError extends Error {

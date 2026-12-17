@@ -4,7 +4,7 @@ import { settings } from "../settings.js";
 import { MOD_KEY, h, icon, menu } from "./dom.js";
 
 const KEY = "aevra-sidebar";
-const TOOLS = [["context", "Context", "context"], ["memory", "Memory", "memory"], ["files", "Tệp và RAG", "file"], ["skills", "Skills", "skills"], ["runs", "Runs / Jobs", "runs"], ["connectors", "Plugins / Connectors", "plug"], ["approvals", "Phê duyệt", "check"]];
+const TOOLS = [["context", "Context", "context"], ["memory", "Memory", "memory"], ["files", "Tệp và RAG", "file"], ["skills", "Skills", "skills"], ["runs", "Runs / Jobs", "runs"], ["connectors", "Kết nối", "plug"], ["approvals", "Phê duyệt", "check"]];
 
 /** The sidebar marks the project whose page route is open. */
 const projectHash = (id) => `#/project/${id}`;

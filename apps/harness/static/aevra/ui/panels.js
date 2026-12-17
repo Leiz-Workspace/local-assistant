@@ -4,6 +4,7 @@ import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { PRESETS, isUuid, settings, updateSettings } from "../settings.js";
+import { renderGoogleConnector } from "./connectors_panel.js";
 import { closeContextPanel, contextPanelChanged, renderContextPanel } from "./context_panel.js";
 import { confirmDialog, h, toast } from "./dom.js";
 import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
@@ -17,7 +18,7 @@ export const PANELS = {
   files: ["Tệp và RAG", "Tệp đã giữ và trạng thái index để tra cứu"],
   skills: ["Skills", "Skill SKILL.md của bạn, của workspace và (nếu bật) ~/.claude/skills; gọi bằng /tên-skill"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
-  connectors: ["Plugins / Connectors", "Trạng thái thật của connector, MCP server, hooks và plugin"],
+  connectors: ["Kết nối", "Kết nối Google, MCP server, hooks và plugin: trạng thái thật"],
   approvals: ["Phê duyệt", "Phê duyệt hành động ghi và MCP"],
 };
 /** Old panel names that still open their current panel (a saved #/panel/hooks link). */
@@ -253,16 +254,19 @@ function serviceRow({ label, tone, text }) {
   return `<li class="status-row"><span class="dot ${tone}" aria-hidden="true"></span><span>${esc(label)}</span><span class="muted">${esc(text)}</span></li>`;
 }
 
-/** Only what exists today: no connector, the MCP registry state, and hooks/plugins not wired to chat. */
+/** Only what exists today: the Google connector card, the MCP registry state, and hooks/plugins not wired to chat. */
 async function renderConnectors(root, current) {
   const status = await api("/status");
   if (!current()) return;
   const mcp = status.mcp;
   const counts = mcp?.enabled ? `<li class="muted">${esc(mcp.servers ?? 0)} server · ${esc(mcp.tools ?? 0)} tool</li>` : "";
-  root.innerHTML = card("Connectors", empty("Chưa có connector nào. Connector Google đang trong kế hoạch và chờ owner quyết định; chưa có lịch."))
+  // The Google card is built with h() into its host (ADR-213 §16); no server text becomes HTML.
+  root.innerHTML = `<div data-host="connector-google"><p class="muted" role="status">Đang tải…</p></div>`
     + card("MCP server", `<ul class="statuses">${serviceRow({ label: "MCP", ...serviceReason("mcp", mcp) })}${counts}</ul><p class="muted">MCP chỉ dùng server Python đã ghim SHA-256, chạy offline và do host đăng ký; mô tả từ server không được đưa vào policy.</p>`)
     + card("Hooks và plugin", `<ul class="statuses">${serviceRow({ label: "Hooks", tone: "off", text: "chưa nối vào chat" })}${serviceRow({ label: "Plugin", tone: "off", text: "chưa có cơ chế cài plugin" })}</ul>`)
     + card("Model và năng lực máy chủ", `<p>Model đang chạy, chuyển stack, mức reasoning và các dịch vụ cho chat nằm trong Cài đặt.</p><p><button class="secondary" type="button" data-action="open-settings" data-section="model">Mở Model và context</button> <button class="secondary" type="button" data-action="open-settings" data-section="server">Mở Năng lực máy chủ</button></p>`);
+  const host = root.querySelector("[data-host='connector-google']");
+  if (host) await renderGoogleConnector(host, current);
 }
 
 /** Kept files and their index state (ADR-209 §10.2); index states also reach the composer chips. */

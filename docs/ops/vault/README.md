@@ -1,6 +1,6 @@
 # Vault cho connector Google của Aevra (ADR-213 §15, P8 8.3a)
 
-Thư mục này chứa **bản nháp** để chủ dự án tự áp dụng. Không có gì ở đây được chạy tự động, và mã ứng dụng (`src/infrastructure/vault_kv.py`, `src/infrastructure/connector_credentials.py`) chưa được nối vào lúc khởi động.
+Thư mục này chứa **bản nháp** để chủ dự án tự áp dụng. Không có gì ở đây được chạy tự động. Từ 8.3b app dùng `src/infrastructure/vault_kv.py` và `src/infrastructure/connector_credentials.py` chỉ khi `ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1` (mục "Bật connector Google trong app" bên dưới).
 
 - `aevra-connector-google.hcl`: policy hẹp. App chỉ có `create`/`update`/`read` trên `secret/data/aevra/connector/google/*`, `read`/`delete` trên `secret/metadata/aevra/connector/google/*`, cộng `auth/token/lookup-self`, `renew-self`, `revoke-self`. Không `list`, không mount khác, không `sys/*`.
 - Bản ghi mỗi chủ sở hữu: `secret/aevra/connector/google/<owner_uuid>` trên mount KV v2 `secret` có sẵn.
@@ -60,6 +60,35 @@ PY
 ```
 
 App từ chối file AppRole nếu: không phải file thường, là symlink, có hơn một hard link, không thuộc uid đang chạy app, mode khác đúng `0600` (cả `0400` và `0640` đều bị từ chối), lớn hơn 2 KiB, hoặc JSON không có đúng hai khóa chuỗi `role_id` và `secret_id` (mã lỗi `vault_config_invalid`).
+
+## Bật connector Google trong app (8.3b, ADR-213 §16) — chủ dự án làm
+
+Mặc định tắt; khi tắt app không đọc file nào dưới đây và không gọi Vault hay Google. Các bước, sau khi đã làm 4 bước ở trên:
+
+1. **OAuth client** (Google Cloud Console, loại *Web application*): đăng ký redirect URI `http://127.0.0.1:7090/api/v1/harness/connectors/google/callback`, `http://localhost:7090/api/v1/harness/connectors/google/callback` (và `https://<máy>.ts.net/api/v1/harness/connectors/google/callback` khi ADR-220 đã nối). Tải JSON về, đặt trong `$AEVRA_SECRETS_DIR` với `chmod 0600` (file thường, thuộc user chạy app, một hard link, ≤ 8 KiB; `auth_uri`/`token_uri` phải đúng URL Google mặc định). Không mở hay dán nội dung file vào chat, log hay git.
+2. **Khóa trong `<AEVRA_SECRETS_DIR>/common.env`** (giá trị viết trơn, một dòng mỗi khóa; xem `stacks/common.env.example`):
+
+   ```bash
+   ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1
+   ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE=<đường dẫn tuyệt đối tới file client 0600>
+   ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE=<đường dẫn tuyệt đối tới vault-approle-aevra-connector.json>
+   # Tùy chọn; mặc định https://127.0.0.1:8200 và ../infras/vault-server/tls/ca.crt cạnh repo ai
+   # ASSISTANT_CONNECTOR_VAULT_ADDR=https://127.0.0.1:8200
+   # ASSISTANT_CONNECTOR_VAULT_CA_FILE=<đường dẫn tuyệt đối tới CA của Vault>
+   ```
+
+   Cờ chỉ nhận `0`, `1` hoặc bỏ dòng; giá trị khác (kể cả rỗng) làm app dừng khi khởi động.
+3. **Kiểm rồi khởi động lại stack:**
+
+   ```bash
+   stacks/bin/aevra-stack preflight core     # từ chối theo tên khóa nếu file thiếu/sai quyền/sai hình dạng
+   stacks/bin/aevra-stack down core
+   stacks/bin/aevra-stack up core
+   ```
+
+   Nếu cấu hình bị app từ chối, app vẫn chạy, log có `product_connector_disabled code=…` và panel **Kết nối** hiện "Chưa sẵn sàng".
+4. **Kết nối:** mở Aevra trên `http://127.0.0.1:7090` (hoặc `localhost`), panel **Kết nối** → **Kết nối Google** → đồng ý trên trang Google → trình duyệt quay về panel với trạng thái "Đã kết nối" và danh sách quyền. App chỉ lưu refresh token (cùng `client_id`/`client_secret`) vào `secret/aevra/connector/google/<owner_uuid>`.
+5. **Tắt / rollback:** bấm **Ngắt kết nối** trước (revoke ở Google rồi xóa bản ghi Vault), sau đó đặt cờ `0` hoặc bỏ dòng và `down`/`up` lại.
 
 ## Xoay vòng / thu hồi
 
