@@ -165,6 +165,11 @@ COMPONENTS = {
 }
 
 
+# Roles of a value in the PDF walk: a /XObject resource dictionary, a stream used as a
+# raster image (its entry or an image's mask), or anything else.
+XOBJECTS, RASTER, OTHER = "xobjects", "raster", "other"
+
+
 def resolved(value):
     """Follow one indirect reference, if any."""
     return value.get_object() if hasattr(value, "get_object") else value
@@ -266,29 +271,45 @@ def verify_pdf(source: BinaryIO, policy: StoragePolicy) -> str:
                 decode(stream)
     # An explicit stack, not recursion: outline /Next chains and structure trees are long
     # linked lists in ordinary documents, so nesting depth is no measure of hostility.
+    # Each entry carries the role it was reached in: only a stream reached as an entry of a
+    # /XObject resource dictionary or as an image's /SMask or /Mask is used as a raster, so
+    # only there may /Subtype /Image skip decoding. The same stream reached through any
+    # other key (a font's /ToUnicode, say) is decoded and counted like page content.
     seen = set()
-    stack = [reader.trailer]
+    objects = set()
+    stack = [(reader.trailer, OTHER)]
     while stack:
-        value = resolved(stack.pop())
+        value, role = stack.pop()
+        value = resolved(value)
         if not isinstance(value, (dict, list, tuple)):
             continue
         identity = id(value)
-        if identity in seen:
+        if (identity, role) in seen:
             continue
-        seen.add(identity)
-        if len(seen) > MAX_PDF_OBJECTS:
+        seen.add((identity, role))
+        objects.add(identity)
+        if len(objects) > MAX_PDF_OBJECTS:
             raise document_too_large("objects")
         if isinstance(value, dict):
             if forbidden.intersection(value):
                 reject()
+            image = resolved(value.get("/Subtype")) == "/Image"
             if hasattr(value, "get_data"):
-                if resolved(value.get("/Subtype")) == "/Image":
+                if image and role == RASTER:
                     check_pdf_image(value)
                 else:
                     decode(value)
-            stack.extend(value.values())
+            for key, child in value.items():
+                if role == XOBJECTS or (
+                    image and role == RASTER and key in ("/SMask", "/Mask")
+                ):
+                    stack.append((child, RASTER))
+                elif key == "/XObject":
+                    stack.append((child, XOBJECTS))
+                else:
+                    stack.append((child, OTHER))
         else:
-            stack.extend(value)
+            stack.extend((child, OTHER) for child in value)
     return "application/pdf"
 
 
@@ -454,12 +475,13 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
             is_xml = name.lower().endswith((".xml", ".rels"))
             keep_tree = is_xml and tree_part(name)
             part_cap = MAX_XML_TREE_BYTES if keep_tree else MAX_XML_BYTES
+            part_reason = "xml_metadata" if keep_tree else "xml_part"
             # XML compresses far better than media; its absolute caps bound a bomb.
             ratio = MAX_XML_RATIO if is_xml else policy.max_archive_ratio
             entry_allowance = max(item.compress_size, 1) * ratio
             allowance += entry_allowance
             if is_xml and item.file_size > part_cap:
-                raise document_too_large("xml_part")
+                raise document_too_large(part_reason)
             if item.file_size > entry_allowance:
                 raise document_too_large("ratio")
             expansion_bounds(len(entries), expanded + item.file_size, allowance, policy)
@@ -481,7 +503,7 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
                     observed += len(chunk)
                     expanded += len(chunk)
                     if is_xml and observed > part_cap:
-                        raise document_too_large("xml_part")
+                        raise document_too_large(part_reason)
                     if observed > entry_allowance:
                         raise document_too_large("ratio")
                     expansion_bounds(len(entries), expanded, allowance, policy)

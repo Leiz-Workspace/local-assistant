@@ -149,7 +149,7 @@ test("explains which bound a long document crossed and what to do", async () => 
     assert.equal(describe(error), `${ERRORS.document_too_large} (document_too_large)`);
     return true;
   });
-  for (const reason of ["xml_part", "expanded", "entries", "ratio", "decoded_streams", "objects", "pages", "pdf_image", "reader"]) {
+  for (const reason of ["xml_part", "xml_metadata", "expanded", "entries", "ratio", "decoded_streams", "objects", "pages", "pdf_image", "reader"]) {
     assert.ok(DOCUMENT_REASONS[reason], reason);
   }
 });

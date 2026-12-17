@@ -52,6 +52,7 @@ CONVERTIBLE_IMAGE_MEDIA = MappingProxyType(
 DOCUMENT_REASONS = frozenset(
     {
         "xml_part",
+        "xml_metadata",
         "expanded",
         "entries",
         "ratio",

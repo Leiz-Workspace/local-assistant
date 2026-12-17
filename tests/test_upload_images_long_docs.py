@@ -11,6 +11,7 @@ import os
 import random
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 import zlib
@@ -798,6 +799,10 @@ def test_every_new_code_and_reason_has_vietnamese_text_naming_its_limit():
     assert set(reasons) == set(DOCUMENT_REASONS)
     assert f"{file_verifier.MAX_XML_BYTES // 1024**2} MB" in reasons["xml_part"]
     assert (
+        f"{file_verifier.MAX_XML_TREE_BYTES // 1024**2} MB" in reasons["xml_metadata"]
+    )
+    assert "32 MB" not in reasons["xml_metadata"]
+    assert (
         f"{DEFAULT_POLICY.max_archive_bytes // 1024**2} MB"
         in reasons["decoded_streams"]
     )
@@ -992,3 +997,309 @@ def test_a_pdf_of_scans_is_read_through_the_route(route):
     body = response.json()
     assert body["page_count"] == 6 and body["vlm_pages"] == [1, 2, 3, 4]
     assert body["omitted_pages"] == [5, 6]
+
+
+# --- reader limits after verification (review of the ADR-019 amendment) ---------------------------
+
+SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def big_xlsx(rows, columns=10):
+    """An openpyxl workbook whose only sheet is rows x columns numeric cells, as raw XML."""
+    from openpyxl import Workbook
+
+    base = io.BytesIO()
+    book = Workbook()
+    book.active["A1"] = 1
+    book.save(base)
+    letters = [chr(ord("A") + number) for number in range(columns)]
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        f'<worksheet xmlns="{SHEET_NS}"><sheetData>'
+        + "".join(
+            f'<row r="{row}">'
+            + "".join(
+                f'<c r="{letter}{row}"><v>{row * columns + index}</v></c>'
+                for index, letter in enumerate(letters)
+            )
+            + "</row>"
+            for row in range(1, rows + 1)
+        )
+        + "</sheetData></worksheet>"
+    ).encode()
+    output = io.BytesIO()
+    with zipfile.ZipFile(base) as source:
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
+            for info in source.infolist():
+                body = source.read(info.filename)
+                if info.filename == "xl/worksheets/sheet1.xml":
+                    body = xml
+                target.writestr(info.filename, body)
+    return output.getvalue(), len(xml)
+
+
+def test_genuine_syntax_errors_stay_syntax_errors():
+    """Only resource failures become a reader limit; malformed XML keeps its parser error."""
+    from lxml import etree
+
+    from src.infrastructure.ooxml_tree import parse_verified_xml
+
+    with pytest.raises(etree.XMLSyntaxError):
+        parse_verified_xml(b"<a><b></a>", "xlsx_limits_exceeded")
+    assert parse_verified_xml(b"<a><b/></a>", "xlsx_limits_exceeded").tag == "a"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        MemoryError(),
+        "no_memory",
+        "resource_limit",
+    ],
+)
+def test_resource_failures_while_building_a_tree_are_reader_limits(
+    monkeypatch, failure
+):
+    """libxml2 reports an exhausted budget as XMLSyntaxError code 2 ("unknown error")."""
+    from lxml import etree
+
+    from src.infrastructure import ooxml_tree
+
+    if failure == "no_memory":
+        failure = etree.XMLSyntaxError(
+            "unknown error", etree.ErrorTypes.ERR_NO_MEMORY, 0, 0
+        )
+    elif failure == "resource_limit":
+        failure = etree.XMLSyntaxError(
+            "limit", etree.ErrorTypes.ERR_RESOURCE_LIMIT, 0, 0
+        )
+
+    def fail(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(ooxml_tree.etree, "fromstring", fail)
+    with pytest.raises(StoragePolicyError) as error:
+        ooxml_tree.parse_verified_xml(b"<a/>", "docx_limits_exceeded")
+    assert (error.value.code, error.value.status_code) == ("docx_limits_exceeded", 413)
+
+
+@pytest.mark.parametrize("module", ["docx", "xlsx", "pptx"])
+def test_every_office_reader_maps_its_parser_limits_to_its_code(module):
+    """Nesting past libxml2's non-huge depth (256) is a reader limit for each reader."""
+    import importlib
+
+    content = importlib.import_module(f"src.infrastructure.{module}_content")
+    deep = b"<a>" * 300 + b"</a>" * 300
+    with pytest.raises(StoragePolicyError) as error:
+        content.parse_xml(deep)
+    assert error.value.code == f"{module}_limits_exceeded"
+    with pytest.raises(Exception) as error:
+        content.parse_xml(b"<a><b></a>")
+    assert not isinstance(error.value, StoragePolicyError)
+
+
+def test_a_real_out_of_memory_parse_under_the_worker_limit_is_a_reader_limit():
+    """The worker's 512 MiB address-space limit, applied for real: 15 MiB of empty elements."""
+    script = (
+        "import resource, sys\n"
+        "from src.application.services.file_storage_policy import StoragePolicyError\n"
+        "from src.infrastructure.file_verifier import VERIFIER_MEMORY_BYTES as limit\n"
+        "from src.infrastructure.ooxml_tree import parse_verified_xml\n"
+        "data = b'<a>' + b'<p/>' * 4_000_000 + b'</a>'\n"
+        "resource.setrlimit(resource.RLIMIT_AS, (limit, limit))\n"
+        "try:\n"
+        "    parse_verified_xml(data, 'xlsx_limits_exceeded')\n"
+        "    print('parsed')\n"
+        "except StoragePolicyError as error:\n"
+        "    print(error.code)\n"
+    )
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": root},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip() == "xlsx_limits_exceeded"
+
+
+@needs_bwrap
+def test_a_sheet_too_big_for_the_reader_tree_is_document_too_large_reader(route):
+    """A ~25 MiB sheet passes the 32 MiB streaming check but not the reader's tree budget."""
+    client, core, settings, store = route
+    data, xml = big_xlsx(80_000)
+    assert 22 * 1024**2 < xml < file_verifier.MAX_XML_BYTES
+    assert verify_bytes(data, "xlsx", SOURCE_POLICY) == XLSX
+    response = post(client, settings, data, "Bang lon.xlsx", XLSX)
+    assert response.status_code == 413, response.text
+    assert response.json()["detail"] == {
+        "code": "document_too_large",
+        "reason": "reader",
+    }
+    assert core.calls == []
+
+
+@needs_bwrap
+def test_metadata_past_the_tree_cap_has_its_own_reason():
+    """A relationships part over 2 MiB is refused as xml_metadata, not as a 32 MB body part."""
+    data, _ = word_docx(10)
+    output = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
+            for info in source.infolist():
+                body = source.read(info.filename)
+                if info.filename == "word/_rels/document.xml.rels":
+                    draw = random.Random(3)
+                    body = body.replace(
+                        b"</Relationships>",
+                        b"".join(
+                            b'<Relationship Id="rX%d" Type="http://schemas.openxmlformats.org/'
+                            b'officeDocument/2006/relationships/hyperlink" Target="https://'
+                            b'example.test/%08x" TargetMode="External"/>'
+                            % (number, draw.randrange(16**8))
+                            for number in range(20_000)
+                        )
+                        + b"</Relationships>",
+                    )
+                    assert len(body) > file_verifier.MAX_XML_TREE_BYTES
+                target.writestr(info.filename, body)
+    with pytest.raises(StoragePolicyError) as error:
+        verify_bytes(output.getvalue(), "docx")
+    assert (error.value.code, error.value.reason) == (
+        "document_too_large",
+        "xml_metadata",
+    )
+
+
+def font_with(to_unicode):
+    """A Type1 font dictionary whose /ToUnicode CMap is the given reference."""
+    return DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+            NameObject("/ToUnicode"): to_unicode,
+        }
+    )
+
+
+def disguised_cmap(size):
+    """A Flate stream labelled as a 1x1 gray image; its body is size bytes when inflated."""
+    return flate_stream(
+        b" " * size,
+        Subtype=NameObject("/Image"),
+        Width=NumberObject(1),
+        Height=NumberObject(1),
+        BitsPerComponent=NumberObject(8),
+        ColorSpace=NameObject("/DeviceGray"),
+    )
+
+
+@needs_bwrap
+def test_to_unicode_bombs_labelled_as_images_are_still_decoded():
+    """Font CMaps that claim /Subtype /Image count toward the 100 MiB decode budget."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 100)
+    fonts = {
+        NameObject(f"/F{number}"): font_with(
+            writer._add_object(disguised_cmap(60 * 1000 * 1000))
+        )
+        for number in range(2)
+    }
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject(fonts)}
+    )
+    with pytest.raises(StoragePolicyError) as error:
+        verify_bytes(pdf_bytes(writer), "pdf")
+    assert (error.value.code, error.value.reason) == (
+        "document_too_large",
+        "decoded_streams",
+    )
+
+
+@needs_bwrap
+def test_a_stream_used_both_as_an_image_and_as_a_cmap_is_decoded():
+    """Listing the bomb under /XObject too does not exempt its /ToUnicode use."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(100, 100)
+    references = [
+        writer._add_object(disguised_cmap(60 * 1000 * 1000)) for _ in range(2)
+    ]
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/XObject"): DictionaryObject(
+                {
+                    NameObject(f"/Im{number}"): reference
+                    for number, reference in enumerate(references)
+                }
+            ),
+            NameObject("/Font"): DictionaryObject(
+                {
+                    NameObject(f"/F{number}"): font_with(reference)
+                    for number, reference in enumerate(references)
+                }
+            ),
+        }
+    )
+    with pytest.raises(StoragePolicyError) as error:
+        verify_bytes(pdf_bytes(writer), "pdf")
+    assert error.value.reason == "decoded_streams"
+
+
+@needs_bwrap
+def test_image_soft_masks_and_form_images_are_bounded_by_declaration_only():
+    """A scan's /SMask and a scan inside a form XObject are rasters: never decoded here."""
+    width, height = 2480, 3508
+    writer = PdfWriter()
+    rasters = []
+    for _ in range(4):
+        mask = flate_stream(
+            b"\x00" * (width * height),
+            Subtype=NameObject("/Image"),
+            Width=NumberObject(width),
+            Height=NumberObject(height),
+            BitsPerComponent=NumberObject(8),
+            ColorSpace=NameObject("/DeviceGray"),
+        )
+        rasters.append(
+            writer._add_object(
+                flate_stream(
+                    b"\x00" * (width * height * 3),
+                    Subtype=NameObject("/Image"),
+                    Width=NumberObject(width),
+                    Height=NumberObject(height),
+                    BitsPerComponent=NumberObject(8),
+                    ColorSpace=NameObject("/DeviceRGB"),
+                    SMask=writer._add_object(mask),
+                )
+            )
+        )
+    form = flate_stream(
+        b"q 1 0 0 1 0 0 cm /Im0 Do Q",
+        Subtype=NameObject("/Form"),
+        BBox=ArrayObject([NumberObject(0)] * 2 + [NumberObject(100)] * 2),
+        Resources=DictionaryObject(
+            {
+                NameObject("/XObject"): DictionaryObject(
+                    {
+                        NameObject(f"/Im{number}"): reference
+                        for number, reference in enumerate(rasters)
+                    }
+                )
+            }
+        ),
+    )
+    page = writer.add_blank_page(100, 100)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/XObject"): DictionaryObject(
+                {NameObject("/Fm0"): writer._add_object(form)}
+            )
+        }
+    )
+    # About 140 MB of rasters and masks inflated: past the decode budget if they were decoded.
+    assert verify_bytes(pdf_bytes(writer), "pdf") == "application/pdf"

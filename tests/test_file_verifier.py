@@ -240,7 +240,7 @@ def test_hostile_ooxml_rejected(kind):
         ("ratio", "ratio"),
         ("entries", "entries"),
         ("xml", "xml_part"),
-        ("xml_tree", "xml_part"),
+        ("xml_tree", "xml_metadata"),
         ("actual_expansion", "expanded"),
     ],
 )

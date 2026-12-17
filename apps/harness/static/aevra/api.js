@@ -345,6 +345,7 @@ export const ERRORS = {
 /** Which bound a document_too_large refusal crossed, and what the owner can do about it. */
 export const DOCUMENT_REASONS = {
   xml_part: "Một phần nội dung Word, Excel hoặc PowerPoint khi giải nén vượt 32 MB (thường là tài liệu vài trăm trang hoặc bảng tính rất lớn). Hãy tách thành nhiều tệp nhỏ hơn.",
+  xml_metadata: "Phần mô tả cấu trúc của tệp Word, Excel hoặc PowerPoint (danh sách liên kết, tên vùng, trang tính) vượt 2 MB. Hãy mở và lưu lại bằng ứng dụng gốc, bớt liên kết hoặc tên vùng, hoặc tách tệp.",
   expanded: "Tổng dung lượng khi giải nén vượt 100 MB. Hãy tách tài liệu hoặc nén bớt ảnh bên trong.",
   entries: "Tệp có quá nhiều thành phần bên trong (tối đa 1000). Hãy tách tài liệu.",
   ratio: "Tỷ lệ nén bất thường, giống tệp nén độc hại. Hãy mở và lưu lại bằng Word, Excel hoặc PowerPoint rồi gửi lại.",
@@ -352,7 +353,7 @@ export const DOCUMENT_REASONS = {
   objects: "PDF có quá nhiều đối tượng bên trong (tối đa 200.000). Hãy in lại thành PDF mới hoặc tách tệp.",
   pages: "PDF dài hơn 1000 trang. Hãy tách PDF.",
   pdf_image: "PDF chứa ảnh khai báo kích thước bất thường (quá 400 megapixel). Hãy in lại thành PDF mới.",
-  reader: "Tài liệu vượt giới hạn của trình đọc (ví dụ Word tối đa 10.000 đoạn và 1 MB chữ). Hãy tách tài liệu hoặc chỉ gửi phần cần hỏi.",
+  reader: "Tài liệu vượt giới hạn của trình đọc (ví dụ Word tối đa 10.000 đoạn và 1 MB chữ, một trang tính Excel khoảng 20 MB khi giải nén). Hãy tách tài liệu hoặc chỉ gửi phần cần hỏi.",
 };
 
 export class ApiError extends Error {

@@ -8201,3 +8201,21 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - ruff check/format sạch trên 20 tệp Python đã đổi.
   - Toàn bộ `pytest -q tests benchmarks/tests --ignore=tests/integration` trong worktree: 19749 passed, 84 failed, 39 skipped. Cả 84 lỗi do môi trường worktree: thiếu thư mục `data/` (gitignore: oracle coding, TTS Voxtral/local review, voice panel) và `scripts/browser_readonly_worker.cjs` checkout với mode 664 (browser runtime). Các tệp đại diện chạy ở checkout chính: 105 passed. `tests/integration` không tính vì cùng lý do mode tệp.
 - Giới hạn còn lại: trình đọc DOCX vẫn trần 10.000 đoạn và 1 MiB chữ (`document_too_large`/`reader`). Chuyển đổi MPO/HEIC/PNG quá lớn là lossy. PSD, SVG, JPEG 2000, JPEG XL vẫn bị từ chối. Live cần `uv sync` để có `pillow-heif`; chưa khởi động lại dịch vụ nào.
+
+### 2026-12-17 — Sửa theo review nhánh `fix/upload-images-long-docs`
+
+- Review chấp thuận nhánh, nhưng còn một lỗi quan trọng và hai nit. Cả ba đều tái hiện được và đã sửa.
+- Lỗi quan trọng: trần 32 MiB của verifier cho qua những trang tính mà trình đọc XLSX không parse nổi. Trình đọc dựng cây lxml trong `RLIMIT_AS` 512 MiB. Khi hết bộ nhớ, libxml2 ném `XMLSyntaxError` mã `ERR_NO_MEMORY` ("unknown error") chứ không ném `MemoryError`. Worker vì thế trả `invalid_xlsx_content`, và route trả 415 `invalid_file_content`, đúng là mã chung chung chủ dự án đã phàn nàn.
+  - Đo lại: trang tính 10 ô số mỗi dòng, 18,8 MiB XML vẫn parse được, 21,9 MiB thì không. Thân Word 25 MiB vẫn parse được.
+  - Sửa: thêm `src/infrastructure/ooxml_tree.py`. Hàm `parse_verified_xml` đổi `ERR_NO_MEMORY`, `ERR_RESOURCE_LIMIT` (giới hạn độ sâu và độ dài text của libxml2) và `MemoryError` thành `docx/xlsx/pptx_limits_exceeded`, route trả ra `document_too_large`/`reader`. Lỗi cú pháp thật vẫn là `invalid_*_content`. `parse_xml` của cả ba trình đọc đều gọi hàm này.
+- Nit PDF: luồng nào khai `/Subtype /Image` đều được bỏ qua giải mã. Vì vậy một bom `/ToUnicode` của font giả làm ảnh 1x1 qua được verifier, trong khi bản production từ chối nó.
+  - Sửa: phép duyệt mang theo vai trò của từng giá trị. Chỉ luồng là mục của từ điển `/XObject`, hoặc là `/SMask`/`/Mask` của ảnh đó, mới chỉ kiểm theo kích thước khai báo. Đi tới qua khóa khác thì giải mã và tính vào ngân sách 100 MiB, kể cả khi cùng object đó cũng được liệt kê trong `/XObject`. Số object vẫn đếm theo object riêng biệt, tối đa 200.000.
+- Nit lý do lỗi: metadata gói vượt 2 MiB trước đây báo `xml_part` với câu "vượt 32 MB". Nay có lý do riêng `xml_metadata` (thêm vào `DOCUMENT_REASONS`), kèm lời tiếng Việt nêu trần 2 MB. Lời của `reader` có thêm ví dụ trang tính Excel khoảng 20 MB.
+- ADR-019, bản sửa đổi 2026-12-17: ghi trần thật của trình đọc, vai trò raster trong phép duyệt PDF, lý do `xml_metadata`, và các test mới. ADR-202 D7 không đổi (vẫn 64 KiB chữ mỗi tệp).
+- Kiểm (trong worktree, venv `uv sync --locked --dev` của worktree):
+  - `PYTHONPATH=.:tests .venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-upl -q tests/test_upload_images_long_docs.py`: 90 test (thêm 13).
+  - Bỏ phần sửa trong `src` thì 7 test mới fail, gồm route 25 MiB, ToUnicode, `xml_metadata` và ba trình đọc. 6 test của chính module mới thì vẫn pass.
+  - `upload_images_long_docs`, `file_verifier`, `file_content_verifier`, `harness_attachments`, `harness_office_attachments`, `product_harness`, `cli_assets_tools` và 25 tệp test docx/xlsx/pptx/pdf/ocr/office/artifact_store/file_storage/file_journal: 1713 passed, 1 skipped (`test_product_harness.py:1283`, thiếu asset llama-ui đã ghim).
+  - `node --test tests/test_aevra_*.mjs`: 583 passed, 0 failed.
+  - ruff check/format sạch trên 8 tệp Python đã đổi.
+- Giới hạn còn lại: trang tính hoặc `sharedStrings.xml` trên khoảng 20 MiB XML vẫn bị trình đọc từ chối, nhưng giờ báo đúng mã `document_too_large`/`reader`. Muốn đọc được thì phải chuyển trình đọc sang dạng luồng, việc này để sau. Chưa khởi động lại dịch vụ nào.
