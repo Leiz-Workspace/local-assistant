@@ -507,7 +507,7 @@ def test_each_tool_command_builds_the_web_command_line(run, argv, line):
     code, _, _ = run(server, *argv)
     assert code == 0
     assert json.loads(server.requests[0].content)["messages"][0]["content"] == line
-    # /edit-docx may run as an O2 turn on the server (ADR-221 §2.5): the larger bound.
+    # /edit-docx may run as an O2 turn on the server (ADR-222 §2.5): the larger bound.
     expected = 120 + 120 + cli_tools.TOOL_SECONDS[name] + 15
     if name == "edit-docx":
         expected = max(expected, cli_tools.agent_turn_seconds())
@@ -747,12 +747,12 @@ def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     assert cli_tools.chat_seconds("/convert a.docx pdf") == 120 + 120 + 100 + 15
     assert cli_tools.chat_seconds("/time") == 120 + 120 + 2 + 15
     # A plain turn may run the O2 loop with creation tools and code.run on the user's files
-    # (ADR-221: 240 s, the larger code.run bound): the server's bound plus slack.
+    # (ADR-222: 240 s, the larger code.run bound): the server's bound plus slack.
     agent = 120 + 300 + 960 + 240 + 15 + 15
     assert cli_tools.agent_turn_seconds() == agent
     for text in ("Chào", "/unknown x", " /md x", "/mdx", "x\n/md y"):
         assert cli_tools.chat_seconds(text) == agent, text
-    # An edit command may run as an O2 turn on the server (ADR-221 §2.5): the larger bound.
+    # An edit command may run as an O2 turn on the server (ADR-222 §2.5): the larger bound.
     for text in ("/edit-docx a.docx sửa", "/edit x", "/edit-xlsx y", "/edit-pptx z"):
         assert cli_tools.chat_seconds(text) == agent, text
     seen = []

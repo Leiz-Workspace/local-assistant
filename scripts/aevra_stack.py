@@ -208,7 +208,7 @@ P5_FLAGS = {
     "ASSISTANT_AGENT_ROUTER": "agent_router_flag_invalid",
     # ADR-211 (P5.1): the local decision layer.
     "ASSISTANT_DECISION_LAYER": "decision_layer_flag_invalid",
-    # ADR-221: code.run on the user's files in the agent loop.
+    # ADR-222: code.run on the user's files in the agent loop.
     "ASSISTANT_AGENT_FILE_CODE": "agent_file_code_flag_invalid",
 }
 P5_FLAG_VALUES = frozenset({"", "0", "1"})

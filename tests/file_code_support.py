@@ -1,4 +1,4 @@
-"""Synthetic office files and stub programs for the ADR-221 files-layout tests (no owner data)."""
+"""Synthetic office files and stub programs for the ADR-222 files-layout tests (no owner data)."""
 
 import io
 

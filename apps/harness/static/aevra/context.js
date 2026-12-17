@@ -128,12 +128,12 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (ragFileIds?.length) body.rag_file_ids = ragFileIds;
   // The conversation's project files are searched with the turn's own ids (P6.4).
   if (projectFileIds?.length) body.project_file_ids = projectFileIds;
-  // Kept uploads of earlier turns, which code.run may open when the server enables it (ADR-221).
+  // Kept uploads of earlier turns, which code.run may open when the server enables it (ADR-222).
   if (conversationFileIds?.length) body.conversation_file_ids = conversationFileIds;
   return body;
 }
 
-// Kept uploads of earlier turns a request carries (ADR-221), as the server accepts.
+// Kept uploads of earlier turns a request carries (ADR-222), as the server accepts.
 export const MAX_CONVERSATION_FILES = 8;
 // Suffixes code.run's files layout mounts (code_intent.FILE_CODE_SUFFIXES); the server's
 // check stays the authority, this only keeps images from taking the eight places.

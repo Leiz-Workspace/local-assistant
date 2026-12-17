@@ -976,7 +976,7 @@ def next_catalog(
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
-# ADR-221: executed runs after which a repeatable tool (code.run in the files layout) is no
+# ADR-222: executed runs after which a repeatable tool (code.run in the files layout) is no
 # longer kept offered.
 MAX_REPEATED_RUNS = 8
 

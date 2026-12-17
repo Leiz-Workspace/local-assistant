@@ -1,4 +1,4 @@
-"""ADR-221 on the real sandbox: the user's files read-only in the working directory.
+"""ADR-222 on the real sandbox: the user's files read-only in the working directory.
 
 The model is stubbed: these cases check the host path (mounting, verification, artifacts,
 loop budget, cancellation), not whether the local model writes such programs.

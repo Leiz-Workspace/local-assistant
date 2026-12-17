@@ -614,7 +614,7 @@ class ChatInput(Contract):
     # P6.4: the kept files of the turn's project, searched with the same owner and active
     # checks as rag_file_ids; an empty list changes nothing.
     project_file_ids: list[UUID] = Field(default_factory=list, max_length=32)
-    # ADR-221: kept uploads of earlier user turns on the active branch, newest first. Only
+    # ADR-222: kept uploads of earlier user turns on the active branch, newest first. Only
     # read with ASSISTANT_AGENT_FILE_CODE=1 (owner-checked, deduplicated); an empty list
     # changes nothing.
     conversation_file_ids: list[UUID] = Field(default_factory=list, max_length=8)
@@ -915,7 +915,7 @@ def turn_code_inputs(request, owner, body):
 
 
 def turn_file_code_inputs(request, owner, body):
-    """Return the files layout's code.run inputs of this turn (ADR-221), or ().
+    """Return the files layout's code.run inputs of this turn (ADR-222), or ().
 
     Only with ASSISTANT_AGENT_FILE_CODE=1: this turn's attachments first, then the ids a
     routed edit command named, then ``conversation_file_ids`` (newest first). Each kept file
@@ -2831,7 +2831,7 @@ async def run_agent_registry(
     connector_names=(),
 ):
     """Build the turn's registry and run the loop (the body of ``run_agent``)."""
-    # ADR-221: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files on the
+    # ADR-222: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files on the
     # turn or earlier in the conversation, code.run works on those files; otherwise (the
     # flag off, or no file) the measured data inputs are built exactly as before.
     file_inputs = turn_file_code_inputs(request, owner, body)
@@ -2955,7 +2955,7 @@ async def run_agent_registry(
         rag_scope=rag_scope(request, owner, body),
         # The data files code.run may read: "files" admits only their ids (ADR-209 §7.1).
         code_inputs=inputs,
-        # ADR-221: the user's files mounted read-only in code.run's working directory.
+        # ADR-222: the user's files mounted read-only in code.run's working directory.
         file_code=bool(file_inputs),
         workspace_tools=workspace_run,
         route=route,
@@ -3257,7 +3257,7 @@ def agent_answer_options(turn, agent):
     return turn
 
 
-# ADR-221: the edit commands that run the agentic file flow when ASSISTANT_AGENT_FILE_CODE=1.
+# ADR-222: the edit commands that run the agentic file flow when ASSISTANT_AGENT_FILE_CODE=1.
 FILE_EDIT_COMMANDS = frozenset({"edit", "edit-docx", "edit-xlsx", "edit-pptx"})
 FILE_EDIT_LINE = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]+(.*))?")
 # The file an edit command names first: a quoted name, a file id, or a leading name with a

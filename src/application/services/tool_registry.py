@@ -166,12 +166,12 @@ CODE_RUN_SECONDS = 120
 # The longest program code.run accepts, in UTF-16 units (code_sandbox.CodePolicy.code_chars).
 CODE_CHARS = 12000
 CODE_DESCRIPTION = capabilities.BY_ID["code.run"].description
-# ADR-221: the loop timeout allowance when code.run works on the user's files: inspect, edit
+# ADR-222: the loop timeout allowance when code.run works on the user's files: inspect, edit
 # and check take several runs, each bounded by the sandbox's own 30 s wall clock.
 FILE_CODE_RUN_SECONDS = 240
 # code_intent.FILE_CODE_NAME_BYTES: file_code_inputs mounts every user's file under a name
 # of at most that many UTF-8 bytes, so the description lists the exact mounted name.
-# The code.run description on a turn whose conversation holds the user's files (ADR-221):
+# The code.run description on a turn whose conversation holds the user's files (ADR-222):
 # the host rule rides in the description, so the O3 tools array and the O2 tools block both
 # carry it, and only on those turns. {files} is the JSON list of names and sizes.
 FILE_CODE_DESCRIPTION = (
@@ -701,7 +701,7 @@ class ToolSpec:
     # id, name and size only when there are some; the decision request shows them in one
     # host line (inference.code_inputs_line).
     inputs: tuple = field(default=(), compare=False)
-    # ADR-221: code.run in the files layout; catalog() then marks its entry "file_mode".
+    # ADR-222: code.run in the files layout; catalog() then marks its entry "file_mode".
     file_mode: bool = field(default=False, compare=False)
     # ADR-210 §9: "transform" for file.convert and doc.edit_docx (agent_loop skips the
     # after_failed_read note for them); their validated sources ({id, name, suffix}) are
@@ -785,13 +785,13 @@ class ToolRegistry:
         self.code_inputs = tuple(
             item for item in code_inputs or () if isinstance(item, CodeInput)
         )
-        # ADR-221: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files,
+        # ADR-222: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files,
         # code.run is offered on the turn and mounts every input in its working directory.
         self.file_code = file_code is True and bool(self.code_inputs)
         if self.file_code:
             self.code_requested = True
         # Files earlier code.run steps of this turn stored, newest first; later runs find
-        # them in the working directory too, read-only (ADR-221).
+        # them in the working directory too, read-only (ADR-222).
         self.file_outputs = []
         # Validated owner file ids of this turn's RAG scope (routes.rag_scope) and the
         # owner-scoped workspace run (routes.workspace_tools_for); both inert by default.
@@ -1829,7 +1829,7 @@ class ToolRegistry:
 
     @property
     def repeatable_tools(self):
-        """Tools the loop keeps offering after they ran (ADR-221): code.run in the files layout."""
+        """Tools the loop keeps offering after they ran (ADR-222): code.run in the files layout."""
         if self.file_code and "code.run" in self._specs:
             return frozenset({"code.run"})
         return frozenset()

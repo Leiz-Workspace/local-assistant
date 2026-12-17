@@ -43,7 +43,7 @@ PRLIMIT = "/usr/bin/prlimit"
 VENV_MOUNT = "/opt/venv"
 WORKER_MOUNT = "/opt/aevra/worker.py"
 FRAME_SLACK = 65536
-# Input layouts (ADR-221): "data" is the measured /work/in layout; "files" puts the inputs,
+# Input layouts (ADR-222): "data" is the measured /work/in layout; "files" puts the inputs,
 # read-only, in the program's working directory /work/out, where its outputs are collected.
 DATA_LAYOUT = "data"
 FILES_LAYOUT = "files"
@@ -186,7 +186,7 @@ def sandbox_command(
     """Build the exact bwrap argv; ``inputs`` are (descriptor, file name) pairs.
 
     The data layout binds each input read-only at /work/in/<name> and starts in /work. The
-    files layout (ADR-221) binds them read-only in /work/out and starts there, so a program
+    files layout (ADR-222) binds them read-only in /work/out and starts there, so a program
     opens the user's files by name and saves its edited copies next to them.
     """
     if layout not in LAYOUTS:

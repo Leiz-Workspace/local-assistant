@@ -432,7 +432,7 @@ CREATE_ACTION_POLICY = (
 )
 
 
-# ADR-221: on a step whose code.run works on the user's files (catalog entry "file_mode"),
+# ADR-222: on a step whose code.run works on the user's files (catalog entry "file_mode"),
 # the "cannot change files: call no tool" lines of the two measured policies are replaced;
 # every other step keeps ACTION_POLICY and CREATE_ACTION_POLICY byte-identical.
 FILE_CODE_POLICY_LINE = (
@@ -477,7 +477,7 @@ def file_code_policy(policy):
 
 
 def file_code_offered(catalog):
-    """True when this step offers code.run in the files layout (ADR-221)."""
+    """True when this step offers code.run in the files layout (ADR-222)."""
     return any(
         isinstance(item, Mapping)
         and item.get("name") in CODE_TOOL_NAMES
@@ -1385,7 +1385,7 @@ def append_host_blocks(
             rule.format(urls=", ".join(unread_urls(messages, action_history)))
         )
     elif files:
-        # ADR-221: the files-layout rule is code.run's own description; the /work/in rule
+        # ADR-222: the files-layout rule is code.run's own description; the /work/in rule
         # and its input line do not apply there.
         pass
     elif code_step(catalog, action_history):

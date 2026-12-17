@@ -783,7 +783,7 @@ async function generate(active, assistantId) {
       // then the conversation's project files (P6.4); the server validates ownership and state.
       ragFileIds: ragFileIds(pathTo(nodes, user.id), user.attachments || [], (id) => indexStates.get(id) || null),
       projectFileIds: projectFileIdsFor(conversation),
-      // Earlier kept uploads on this branch, for code.run's working directory (ADR-221).
+      // Earlier kept uploads on this branch, for code.run's working directory (ADR-222).
       conversationFileIds: conversationFileIds(pathTo(nodes, user.id)),
     });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.

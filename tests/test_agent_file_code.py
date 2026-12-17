@@ -1,4 +1,4 @@
-"""ADR-221: code.run on the user's files in the agent loop (ASSISTANT_AGENT_FILE_CODE).
+"""ADR-222: code.run on the user's files in the agent loop (ASSISTANT_AGENT_FILE_CODE).
 
 Software checks only: a stubbed model writes the programs, so whether the local model writes
 correct programs over several steps is not measured here.

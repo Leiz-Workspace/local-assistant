@@ -68,7 +68,7 @@ def read_regular(name):
 
 
 def host_input(name, device):
-    """True for an entry of OUT on another device: a host input bound there read-only (ADR-221)."""
+    """True for an entry of OUT on another device: a host input bound there read-only (ADR-222)."""
     try:
         return os.lstat(os.path.join(OUT, name)).st_dev != device
     except OSError:

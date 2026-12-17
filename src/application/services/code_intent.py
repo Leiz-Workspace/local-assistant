@@ -276,7 +276,7 @@ class CodeInput:
     file_id: UUID | None = None
     content: bytes | None = field(default=None, repr=False)
     # The artifact store kind of a kept input: an upload ("files") or, in the files layout,
-    # a file an earlier code.run of the same turn produced ("artifacts", ADR-221).
+    # a file an earlier code.run of the same turn produced ("artifacts", ADR-222).
     kind: str = "files"
 
     @property
@@ -404,7 +404,7 @@ def code_inputs(attachments, kept=None):
     return tuple(inputs)
 
 
-# ADR-221: files a program may open when the user's files are its working directory. A
+# ADR-222: files a program may open when the user's files are its working directory. A
 # PDF is listed too, although the sandbox venv has no PDF parser yet.
 FILE_CODE_SUFFIXES = frozenset(
     {"docx", "pptx", "xlsx", "csv", "tsv", "json", "md", "txt", "pdf"}

@@ -40,11 +40,11 @@ CREATION_TOOLS = tuple(
     capabilities.BY_ID[name].command for name in capabilities.CREATE_ORDER
 )
 # A ready code.run sandbox adds its bound (src/application/services/tool_registry.CODE_RUN_SECONDS),
-# or FILE_CODE_RUN_SECONDS when code.run works on the user's files (ADR-221). The client cannot
+# or FILE_CODE_RUN_SECONDS when code.run works on the user's files (ADR-222). The client cannot
 # see the server's ASSISTANT_AGENT_FILE_CODE flag, so it waits for the larger one.
 CODE_RUN_SECONDS = 120
 FILE_CODE_RUN_SECONDS = 240
-# With ASSISTANT_AGENT_FILE_CODE=1 the server runs these as an O2 turn (ADR-221 §2.5); without
+# With ASSISTANT_AGENT_FILE_CODE=1 the server runs these as an O2 turn (ADR-222 §2.5); without
 # it /edit-docx is a tool turn. The client waits for the larger of the two bounds.
 FILE_EDIT_COMMANDS = frozenset({"edit", "edit-docx", "edit-xlsx", "edit-pptx"})
 ARGUMENT_CHARS = 2048
@@ -123,7 +123,7 @@ def run_tool(client, name, words, *, question=None, attachments=(), preset="fast
         body,
         timeout=max(seconds, agent_turn_seconds()) if edit else seconds,
     )
-    # A routed edit command (ADR-221 §2.5) answers as an O2 turn, without a tool card.
+    # A routed edit command (ADR-222 §2.5) answers as an O2 turn, without a tool card.
     tools = (
         reply.get("tools", [] if edit else None) if isinstance(reply, dict) else None
     )
