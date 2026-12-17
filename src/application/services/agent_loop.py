@@ -825,9 +825,29 @@ def effective_effect(spec) -> str:
     return getattr(spec, "host_effect", None) or spec.effect
 
 
-def failed_text(spec) -> str:
-    """The observation of a failed step: the measured texts, FAILED_ACTION for connector A."""
+# A connector read whose id Google does not know (live TPE-2 round 2, 2026-12-17: the model
+# read two invented file ids after an empty search). Only this code changes the text.
+FAILED_NOT_FOUND = (
+    "Tool failed: Google has no item with that id, or no access to it. Use only an id "
+    "from a search result or a link the user gave; never guess one. If nothing was "
+    "found, tell the user."
+)
+
+
+def failed_text(spec, code=None) -> str:
+    """The observation of a failed step: the measured texts, FAILED_ACTION for connector A.
+
+    A connector read that failed with ``google_not_found`` says why (FAILED_NOT_FOUND);
+    every other failure keeps its measured text.
+    """
     if spec.effect != "A":
+        if (
+            code == "google_not_found"
+            and spec.effect == "R"
+            and getattr(spec, "slot", None) == "connector"
+            and str(getattr(spec, "name", "")).startswith("google.")
+        ):
+            return FAILED_NOT_FOUND
         return "Tool failed."
     if getattr(spec, "slot", None) == "connector":
         return FAILED_ACTION
@@ -1676,7 +1696,7 @@ class AgentLoop:
             raise
         except Exception as error:
             text, state, code, truncated = (
-                failed_text(spec),
+                failed_text(spec, failure_code(error)),
                 "failed",
                 failure_code(error),
                 False,
@@ -2101,11 +2121,12 @@ class AgentLoop:
                 found = None
                 memory = None
                 display = None
-                # The observation text is the measured one (TPE-2 2026-12-03). Identical
+                # The observation text is the measured one (TPE-2 2026-12-03), except a
+                # google.* read that failed google_not_found (ADR-213 §24). Identical
                 # failure blocks are left out by the composer as duplicates; the decision
                 # call accepts that while the first copy is in the context (prepare()).
                 text, state, code, truncated = (
-                    failed_text(spec),
+                    failed_text(spec, failure_code(error)),
                     "failed",
                     failure_code(error),
                     False,
