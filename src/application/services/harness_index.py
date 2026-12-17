@@ -225,13 +225,20 @@ class IngestionJournal:
                 pass
             raise HarnessIndexError("index_journal_unavailable", 503) from None
 
-    async def put(self, row, *, replace=False):
+    async def put(self, row, *, replace=False, job_id=None):
+        """Write one row; with ``job_id`` the write is skipped when another job owns the row."""
         async with self._lock:
             current = self._rows.get(row["key"])
             if (
                 not replace
                 and current is not None
                 and current.get("generation") != row.get("generation")
+            ):
+                return False
+            if (
+                job_id is not None
+                and current is not None
+                and current.get("job_id") != job_id
             ):
                 return False
             updated = dict(self._rows)
@@ -472,6 +479,9 @@ class HarnessIndexService:
         # then the chunk size never steps down the ladder.
         self._preflight = preflight
         self._tasks: dict[UUID, asyncio.Task] = {}
+        # The embedding task of each "owner:file" key while it runs: a second index() of the
+        # same file (a "Thử lại" while a background job embeds it) joins it (ADR-221 §4.3).
+        self._inflight: dict[str, asyncio.Task] = {}
         self._closing = False
         self._retrieval = None
         self._query_encoder = None
@@ -517,6 +527,28 @@ class HarnessIndexService:
             if self._effective(rows.get(f"{owner}:{file_id}") or {}).get("state")
             == "active"
         )
+
+    def retry_candidates(self):
+        """Return (owner, file_id, row) for every deferred or failed journal row, ids parsed.
+
+        The rows are copies with the state and error code only; the caller decides which
+        failures are worth a retry (ADR-221 §4.3).
+        """
+        found = []
+        for row in self.journal._rows.values():
+            if not isinstance(row, dict) or row.get("state") not in (
+                "deferred",
+                "failed",
+            ):
+                continue
+            try:
+                owner, file_id = UUID(row["owner_id"]), UUID(row["file_id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            found.append(
+                (owner, file_id, {"state": row["state"], "error": row.get("error")})
+            )
+        return found
 
     def status(self, owner):
         rows = [
@@ -747,7 +779,7 @@ class HarnessIndexService:
         )
 
     async def mark_deferred(self, owner, file_id):
-        """Record that background indexing gave up for now; the owner can press Index later."""
+        """Record that background indexing gave up for now (retried later, or "Thử lại")."""
         return await self._mark(
             owner, file_id, "deferred", {"indexing", "active", "failed"}
         )
@@ -763,7 +795,8 @@ class HarnessIndexService:
 
         The default path shields the embedding, so a cancelled caller still waits for it.
         With ``cancellable=True`` (background jobs) a cancellation cancels the running job,
-        waits until its journal row says ``cancelled`` and re-raises.
+        waits until its journal row says ``cancelled`` and re-raises. While an embedding of
+        the same file runs, a second call joins it instead of embedding again.
         """
         if self._closing:
             raise HarnessIndexError("index_unavailable", 503)
@@ -773,70 +806,17 @@ class HarnessIndexService:
             raise HarnessIndexError("index_not_ready", 503)
         async with self._lock:
             row = self._source(owner, file_id)
-            binding = self._binding()
-            existing = await self.journal.get(owner, file_id)
-            for size in self._ladder(existing, row, binding):
-                try:
-                    view, plan = await self._plan(owner, row, size)
-                except HarnessIndexError as error:
-                    # A smaller size can pass build_chunks' MAX_CHUNKS on a long document;
-                    # the larger sizes already did not fit, so the ladder ends here.
-                    if (
-                        error.code != "chunk_limits_exceeded"
-                        or size == DEFAULT_CHUNK_BYTES
-                    ):
-                        raise
-                    await self._refuse(
-                        owner, file_id, row, binding, "index_chunk_limit", 413
-                    )
-                # The generation digests the collection name, the model fingerprint and the
-                # chunk size, so an active row is reused only when its points were written to
-                # the current collection with these chunks; no preflight is needed then.
-                if (
-                    existing
-                    and existing.get("source_sha256") == row["actual_sha256"]
-                    and existing.get("state") == "active"
-                    and existing.get("generation") == plan.generation
-                ):
-                    if any(existing.get(key) != binding[key] for key in BINDING_KEYS):
-                        existing = {**existing, **binding}
-                        await self.journal.put(existing)
-                    return existing
-                if await self._fits(plan):
-                    break
-                LOGGER.info(
-                    "harness_index_chunk_size_too_large file_id=%s max_bytes=%d",
-                    file_id,
-                    size,
-                )
+            running = self._inflight.get(f"{owner}:{file_id}")
+            if running is not None and not running.done():
+                current = await self.journal.get(owner, file_id)
             else:
-                await self._refuse(
-                    owner, file_id, row, binding, "index_token_limit", 422
-                )
-            if size != DEFAULT_CHUNK_BYTES:
-                LOGGER.info(
-                    "harness_index_chunk_size file_id=%s max_bytes=%d", file_id, size
-                )
-            queued = {
-                "key": f"{owner}:{file_id}",
-                "owner_id": str(owner),
-                "file_id": str(file_id),
-                "namespace_id": str(self.namespace_id),
-                **binding,
-                "source_sha256": row["actual_sha256"],
-                "generation": plan.generation,
-                "job_id": str(plan.job_id),
-                "state": "queued",
-                "updated_at": _now(),
-                "chunks": len(plan.points),
-                "chunk_max_bytes": size,
-            }
-            if getattr(view, "truncated", False):
-                # The source text passed MAX_INDEX_TEXT_BYTES; only its start is searchable.
-                queued["text_truncated"] = True
-            await self.journal.put(queued, replace=True)
-            task = asyncio.create_task(self._run(plan, row, queued))
-            self._tasks[plan.job_id] = task
+                running = None
+                queued, task, plan = await self._start(owner, file_id, row)
+        if running is not None:
+            return current if not wait else await self._join(running, owner, file_id)
+        if task is None:
+            # An active row of the same generation was reused.
+            return queued
         if not wait:
             return queued
         if cancellable:
@@ -857,6 +837,96 @@ class HarnessIndexService:
             raise
         finally:
             self._tasks.pop(plan.job_id, None)
+
+    async def _join(self, task, owner, file_id):
+        """Wait for an embedding another call started, without owning or cancelling it.
+
+        A cancelled caller stops waiting and the embedding goes on. When the embedding
+        itself was cancelled (its background job was preempted), the current row is returned.
+        """
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            this = asyncio.current_task()
+            if task.cancelled() and (this is None or not this.cancelling()):
+                return await self.journal.get(owner, file_id)
+            raise
+
+    async def _start(self, owner, file_id, row):
+        """Plan one file under ``self._lock`` and start its embedding task.
+
+        Returns (row, None, None) when an active row of the same generation is reused, else
+        (queued row, task, plan).
+        """
+        binding = self._binding()
+        existing = await self.journal.get(owner, file_id)
+        for size in self._ladder(existing, row, binding):
+            try:
+                view, plan = await self._plan(owner, row, size)
+            except HarnessIndexError as error:
+                # A smaller size can pass build_chunks' MAX_CHUNKS on a long document;
+                # the larger sizes already did not fit, so the ladder ends here.
+                if error.code != "chunk_limits_exceeded" or size == DEFAULT_CHUNK_BYTES:
+                    raise
+                await self._refuse(
+                    owner, file_id, row, binding, "index_chunk_limit", 413
+                )
+            # The generation digests the collection name, the model fingerprint and the
+            # chunk size, so an active row is reused only when its points were written to
+            # the current collection with these chunks; no preflight is needed then.
+            if (
+                existing
+                and existing.get("source_sha256") == row["actual_sha256"]
+                and existing.get("state") == "active"
+                and existing.get("generation") == plan.generation
+            ):
+                if any(existing.get(key) != binding[key] for key in BINDING_KEYS):
+                    existing = {**existing, **binding}
+                    await self.journal.put(existing)
+                return existing, None, None
+            if await self._fits(plan):
+                break
+            LOGGER.info(
+                "harness_index_chunk_size_too_large file_id=%s max_bytes=%d",
+                file_id,
+                size,
+            )
+        else:
+            await self._refuse(owner, file_id, row, binding, "index_token_limit", 422)
+        if size != DEFAULT_CHUNK_BYTES:
+            LOGGER.info(
+                "harness_index_chunk_size file_id=%s max_bytes=%d", file_id, size
+            )
+        queued = {
+            "key": f"{owner}:{file_id}",
+            "owner_id": str(owner),
+            "file_id": str(file_id),
+            "namespace_id": str(self.namespace_id),
+            **binding,
+            "source_sha256": row["actual_sha256"],
+            "generation": plan.generation,
+            "job_id": str(plan.job_id),
+            "state": "queued",
+            "updated_at": _now(),
+            "chunks": len(plan.points),
+            "chunk_max_bytes": size,
+        }
+        if getattr(view, "truncated", False):
+            # The source text passed MAX_INDEX_TEXT_BYTES; only its start is searchable.
+            queued["text_truncated"] = True
+        await self.journal.put(queued, replace=True)
+        task = asyncio.create_task(self._run(plan, row, queued))
+        key = queued["key"]
+        self._inflight[key] = task
+        task.add_done_callback(
+            lambda done, key=key: (
+                self._inflight.pop(key, None)
+                if self._inflight.get(key) is done
+                else None
+            )
+        )
+        self._tasks[plan.job_id] = task
+        return queued, task, plan
 
     def _ladder(self, existing, row, binding):
         """Return the chunk sizes to try, starting at the size this source was indexed with.
@@ -933,8 +1003,11 @@ class HarnessIndexService:
         raise HarnessIndexError(code, status)
 
     async def _run(self, plan, row, record):
+        # The indexing, cancelled and failed writes carry this job's id, so a run that a
+        # later plan of the same file superseded never overwrites that plan's row.
+        job_id = record["job_id"]
         record = {**record, "state": "indexing", "updated_at": _now()}
-        await self.journal.put(record)
+        await self.journal.put(record, job_id=job_id)
         try:
             batch = await self.encoder.encode(plan)
             await self.vectors.upsert(plan, batch)
@@ -957,11 +1030,13 @@ class HarnessIndexService:
             return record
         except asyncio.CancelledError:
             await self.journal.put(
-                {**record, "state": "cancelled", "updated_at": _now()}
+                {**record, "state": "cancelled", "updated_at": _now()}, job_id=job_id
             )
             raise
         except HarnessIndexError:
-            await self.journal.put({**record, "state": "failed", "updated_at": _now()})
+            await self.journal.put(
+                {**record, "state": "failed", "updated_at": _now()}, job_id=job_id
+            )
             raise
         except Exception as error:
             await self.journal.put(
@@ -970,7 +1045,8 @@ class HarnessIndexService:
                     "state": "failed",
                     "error": "index_failed",
                     "updated_at": _now(),
-                }
+                },
+                job_id=job_id,
             )
             raise HarnessIndexError("index_failed", 503) from error
 

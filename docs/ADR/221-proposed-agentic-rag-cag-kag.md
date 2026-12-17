@@ -2,7 +2,23 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đề xuất, đã duyệt một phần. Ngày 2026-12-17 chủ dự án duyệt **D1** (hướng tổng thể) và **D4** (chạy S0 trên CORE live lúc máy rảnh, ghi Qdrant dưới một owner benchmark riêng rồi dọn dẹp có số đếm trước/sau; arm T0-nat, T0-forced và K0), nguyên văn: "Duyệt D1, D4". Các quyết định khác ở mục 12 vẫn chờ. Duyệt D1 không bật cờ nào: mọi cờ mới ở đây mặc định tắt, và mỗi lần bật vẫn cần gate và chủ dự án.
+**Trạng thái:** Đã duyệt theo đề xuất (chủ dự án, 2026-12-17). Ngày 2026-12-17 chủ dự án duyệt **D1** và **D4** ("Duyệt D1, D4"), rồi duyệt các quyết định còn lại theo đề xuất ở mục 12 ("Duyệt theo đề xuất, làm PR 2 và PR 4 luôn"):
+- D2: bật index tự động trên máy thật, **chỉ sau khi** lá chắn PR 4 (`ASSISTANT_RAG_TOOL_GUARD`) đã bật.
+- D3: phương án (b).
+- D5: đánh giá reranker trong pipeline (PR 6), chưa áp dụng production.
+- D6: collection `_v2` lai và chunker v2, journal theo binding trước.
+- D7: duyệt thiết kế và đo prompt R1/R5b, chưa duyệt bật.
+- D8: tìm nhiều bước bên trong tool trước.
+- D9: M2 chỉ trong scope của lượt.
+- D10: luật luồng dữ liệu web là luật cứng.
+- D11: chỉ E-CAG-1.
+- D12: hoãn KAG/GraphRAG.
+- D13: duyệt soạn bộ MH và v6-agentic; lần chạy duyệt riêng khi đăng ký.
+- D14: phương án (a).
+
+**D6b (chủ dự án chọn, 2026-12-17: "D6b chọn sparse tính phía app"):** sparse tính phía app với IDF theo owner. Văn bản chunk không được gửi tới Qdrant; bất biến `"source_text_in_payload": false` giữ nguyên, và không có IDF tính chung qua các tenant. Qdrant chỉ nhận vector sparse (túi từ đã băm) do app tính, nên vẫn là dữ liệu dẫn xuất từ tài liệu và phải bị xóa cùng tài liệu nguồn. PR 5c dùng phương án này.
+
+Duyệt không bật cờ nào: mọi cờ mới mặc định tắt, mỗi lần bật vẫn cần gate của nó và chủ dự án.
 
 **Cờ trên máy thật:** ngày 2026-12-17 đã đọc (chỉ tên khóa, không in giá trị) `~/.config/aevra/stacks/common.env` và `~/.config/aevra/stacks/stack.env`. Trong họ `ASSISTANT_RAG_*` chỉ có `ASSISTANT_RAG_DEPLOYMENT_ENABLED`; không có `ASSISTANT_RAG_AUTO_INDEX` và `ASSISTANT_RAG_PASSIVE`, nên hai cờ này nhận mặc định `"0"` (`apps/harness/index_jobs.py:25, 30-33`; `src/application/services/passive_retrieval.py:38, 142-145`). Chưa kiểm unit systemd hay môi trường của tiến trình đang chạy.
 

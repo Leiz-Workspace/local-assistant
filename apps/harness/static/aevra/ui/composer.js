@@ -158,7 +158,7 @@ export function createComposer(handlers) {
     if (attachment.pending) progressNodes.set(attachment.id, meta);
     const badges = (attachment.badges || []).map((badge) => h("span", { class: `chip-badge chip-badge-${badge.tone}`, text: badge.label }));
     const label = attachment.pending ? `Hủy tải tệp ${attachment.name}` : `Bỏ tệp ${attachment.name}`;
-    // The kept file's index state (ADR-209 §10.2), with an Index button when it can be (re)started.
+    // The kept file's index state (ADR-209 §10.2), with Index or "Thử lại" when it can be (re)started.
     const indexed = !attachment.pending && attachment.fileId && attachment.indexState ? [badgeNode(attachment.indexState), indexButton(attachment.fileId, attachment.name, attachment.indexState, () => indexAttachment(attachment))] : [];
     return h("span", { class: `chip-file${attachment.pending ? " chip-pending" : ""}`, "aria-busy": attachment.pending ? "true" : null },
       icon(attachment.kind === "image" ? "image" : "file"),
