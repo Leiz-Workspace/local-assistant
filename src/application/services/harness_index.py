@@ -1004,8 +1004,9 @@ class HarnessIndexService:
 
     async def _run(self, plan, row, record):
         # The indexing, cancelled and failed writes carry this job's id, so a run that a
-        # later plan of the same file superseded never overwrites that plan's row.
-        job_id = record["job_id"]
+        # later plan of the same file superseded never overwrites that plan's row. A record
+        # without a job id (older callers) writes unguarded, as before.
+        job_id = record.get("job_id")
         record = {**record, "state": "indexing", "updated_at": _now()}
         await self.journal.put(record, job_id=job_id)
         try:
