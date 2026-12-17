@@ -373,9 +373,46 @@ class DocsReadArgs(StrictArgs):
         return _shape("file_id", value)
 
 
+SHEET_NAME = r"(?:[A-Za-z0-9_]{1,64}|'(?:[^'\x00-\x1f\x7f]|''){1,64}')"
+READ_RANGE = re.compile(
+    rf"(?:(?P<sheet>{SHEET_NAME})!)?"
+    r"(?P<first>[A-Za-z]{1,3})(?P<first_row>[0-9]{0,7})"
+    r"(?::(?P<last>[A-Za-z]{1,3})(?P<last_row>[0-9]{0,7}))?"
+)
+BARE_SHEET = re.compile(SHEET_NAME)
+
+
+def read_range(value):
+    """Bound one read range the way Google reads it (live TPE-2 round 3, 2026-12-17).
+
+    Google takes whole columns ("A:Z", "Sheet1!A:C"), an open end ("A2:C"), lower-case
+    letters and a bare sheet name; the host path slot takes only a bounded A1 range. Open
+    rows end MAX_SHEET_ROWS after the first row (what a read shows anyway); a bare sheet
+    reads A1:Z of those rows. Anything else stays as written and meets the slot shape.
+    """
+    value = value.strip()
+    match = READ_RANGE.fullmatch(value)
+    if match is None:
+        if BARE_SHEET.fullmatch(value) and not SLOT_PATTERNS["a1_range"].fullmatch(
+            value
+        ):
+            return f"{value}!A1:Z{MAX_SHEET_ROWS}"
+        return value
+    sheet = f"{match['sheet']}!" if match["sheet"] else ""
+    first, last = match["first"].upper(), (match["last"] or "").upper()
+    first_row = int(match["first_row"]) if match["first_row"] else 1
+    if not last:
+        if match["first_row"]:
+            return f"{sheet}{first}{first_row}"
+        last = first
+    end = first_row + MAX_SHEET_ROWS - 1
+    last_row = int(match["last_row"]) if match["last_row"] else end
+    return f"{sheet}{first}{first_row}:{last}{last_row}"
+
+
 class SheetsReadArgs(StrictArgs):
     spreadsheet_id: str = Field(min_length=10, max_length=128)
-    range: str = Field(default="A1:Z100", min_length=2, max_length=80)
+    range: str = Field(default="A1:Z100", min_length=1, max_length=80)
 
     @field_validator("spreadsheet_id")
     @classmethod
@@ -385,7 +422,7 @@ class SheetsReadArgs(StrictArgs):
     @field_validator("range")
     @classmethod
     def check_range(cls, value):
-        return _shape("a1_range", value)
+        return _shape("a1_range", read_range(value))
 
 
 class SlidesReadArgs(StrictArgs):

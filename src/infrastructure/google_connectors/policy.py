@@ -31,8 +31,11 @@ SLOT_PATTERNS = {
     "label_id": re.compile(r"[A-Z][A-Z_]{1,31}|Label_[0-9]{1,20}"),
     "event_id": re.compile(r"[A-Za-z0-9_]{5,1024}"),
     "calendar_id": re.compile(r"primary"),
+    # A plain or quoted sheet name ('Trang tính1', '' escapes a quote), then a bounded
+    # A1 cell or range. The value is percent-encoded as one path segment (slot_value).
     "a1_range": re.compile(
-        r"(?:[A-Za-z0-9_]{1,64}!)?[A-Z]{1,3}[0-9]{1,7}(?::[A-Z]{1,3}[0-9]{1,7})?"
+        r"(?:(?:[A-Za-z0-9_]{1,64}|'(?:[^'\x00-\x1f\x7f]|''){1,64}')!)?"
+        r"[A-Z]{1,3}[0-9]{1,7}(?::[A-Z]{1,3}[0-9]{1,7})?"
     ),
 }
 TEMPLATE = re.compile(r"/[A-Za-z0-9/._:{}-]{0,255}")
