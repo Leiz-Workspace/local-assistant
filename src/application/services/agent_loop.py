@@ -1013,6 +1013,80 @@ def keep_repeatable(catalog, narrowed, action_history, repeatable=frozenset()):
     return tuple(item for item in catalog if item["name"] in names)
 
 
+# ADR-222 §10 (r1 FL-06): an identical repeat of a repeatable tool is not run again; the
+# model reads this host observation (with the earlier run's status and last error line) and
+# may fix the program or answer. The second fully rejected step in a row then ends the loop
+# on the answer path instead of failing the turn with agent_repeat.
+REPEAT_NOTE = (
+    "This exact program already ran in this turn and was not run again (earlier result: "
+    "{status}{error}). Change the program to fix it, or answer now with what you have; if "
+    "no file was kept, say so. Chương trình giống hệt đã chạy nên không chạy lại."
+)
+REPEAT_STATUS_CHARS = 120
+REPEAT_ERROR_CHARS = 200
+
+
+def earlier_run(action_history, tool, args):
+    """The latest executed step of ``tool`` with exactly ``args``, or None."""
+    for item in reversed(action_history):
+        if (
+            item.get("tool") == tool
+            and item.get("state") in EXECUTED
+            and item.get("args") == args
+        ):
+            return item
+    return None
+
+
+def repeat_note(action_history, tool, args):
+    """The host observation of a rejected identical repeat of a repeatable tool."""
+    earlier = earlier_run(action_history, tool, args) or {}
+    text = str(earlier.get("observation") or "")
+    lines = [
+        line
+        for line in text.splitlines()
+        if line not in {"[UNTRUSTED TOOL RESULT]", "[/UNTRUSTED TOOL RESULT]"}
+    ]
+    status = next(
+        (line for line in lines if line.startswith(f"{tool}:")),
+        str(earlier.get("state", "-")),
+    )[:REPEAT_STATUS_CHARS]
+    error = ""
+    if "stderr (last lines):" in lines:
+        tail = lines[lines.index("stderr (last lines):") + 1 :]
+        tail = [line for line in tail if line.strip()]
+        if tail and tail[-1].startswith("end of program output"):
+            tail = tail[:-1]
+        if tail:
+            error = "; last error line: " + json.dumps(
+                tail[-1].strip()[:REPEAT_ERROR_CHARS], ensure_ascii=False
+            )
+    return REPEAT_NOTE.format(status=status, error=error)
+
+
+def repeat_exit(action_history, repeatable):
+    """True when the trailing rejections are repeats of repeatable tools after a result.
+
+    The loop then answers from the results it has (the budget exit) instead of raising
+    agent_repeat. Without repeatable tools this is always False, so nothing changes.
+    """
+    if not repeatable:
+        return False
+    trailing = []
+    for item in reversed(action_history):
+        if item.get("state") != "rejected":
+            break
+        trailing.append(item)
+    return (
+        bool(trailing)
+        and all(
+            item.get("code") == "repeated_action" and item.get("tool") in repeatable
+            for item in trailing
+        )
+        and any(item.get("state") == "completed" for item in action_history)
+    )
+
+
 def next_catalog_o3(
     catalog, action_history, calc_after_reads=False, owner_urls=(), more_files=False
 ):
@@ -1257,6 +1331,11 @@ class AgentLoop:
         error = AgentError(code, status)
         error.steps = [*steps, stopped]
         raise error
+
+    def repeatable(self):
+        """The registry's repeatable tools (code.run in the files layout), else empty."""
+        names = getattr(self.registry, "repeatable_tools", frozenset())
+        return names if isinstance(names, (set, frozenset)) else frozenset()
 
     def memory_fallback(self, offered, previous, index):
         """The host's memory.remember proposal when the model answered without one.
@@ -1656,6 +1735,27 @@ class AgentLoop:
                     )
                     and len(action_history) >= 2
                 ):
+                    if repeat_exit(action_history, self.repeatable()):
+                        # ADR-222 §10: answer from the results instead of failing the turn.
+                        logger.info(
+                            "agent_repeat_answer engine=o3 step=%d steps=%d",
+                            index,
+                            len(action_history),
+                        )
+                        await self._o3_memory_exit(
+                            index,
+                            deadline,
+                            observations,
+                            steps,
+                            action_history,
+                            on_event,
+                            host_history,
+                        )
+                        note_unmade(
+                            observations, action_history, requested, alternatives
+                        )
+                        note_unread(observations, action_history, owner_urls)
+                        return AgentResult("", steps, observations, artifacts)
                     raise AgentError("agent_repeat", 422)
         if cancel is not None and cancel.is_set():
             raise AgentError("agent_cancelled", 499)
@@ -1706,6 +1806,8 @@ class AgentLoop:
         if len(calls) > MAX_CALLS_PER_STEP:
             calls = calls[:MAX_CALLS_PER_STEP]
         specs, rejected = [], []
+        # Rejected repeats of a repeatable tool: their call and note join the conversation.
+        shown = []
         for position, call in enumerate(calls):
             name = call.get("name")
             args = call.get("arguments")
@@ -1733,14 +1835,25 @@ class AgentLoop:
             )
             repeats = seen.get(canonical, 0)
             if repeats >= 1 or (spec.name not in offered and spec.name in previous):
-                observation = ToolObservation(
-                    f"{index}.{position}",
-                    spec.name,
-                    "rejected",
-                    "repeated_action",
-                    "Repeated action rejected; it was not executed. Answer with the "
-                    "evidence you already have or choose a different listed action.",
-                )
+                if spec.name in self.repeatable():
+                    # ADR-222 §10: the model sees why, in its own history (shown below).
+                    observation = ToolObservation(
+                        f"{index}.{position}",
+                        spec.name,
+                        "rejected",
+                        "repeated_action",
+                        repeat_note(action_history, spec.name, args),
+                    )
+                    shown.append((position, spec.name, args, observation))
+                else:
+                    observation = ToolObservation(
+                        f"{index}.{position}",
+                        spec.name,
+                        "rejected",
+                        "repeated_action",
+                        "Repeated action rejected; it was not executed. Answer with the "
+                        "evidence you already have or choose a different listed action.",
+                    )
                 rejected.append(observation)
                 continue
             if forced is not None and index == 0 and spec.name != forced:
@@ -1786,11 +1899,16 @@ class AgentLoop:
             )
             if on_event:
                 await on_event("tool_result", observation)
-        if not specs:
-            return False
-        if conversation is not None:
+        if conversation is not None and (specs or shown):
             # The assistant turn the model just produced: its native calls, in the order
-            # it named them, become the history the next step reads (ADR-212 §3.2).
+            # it named them, become the history the next step reads (ADR-212 §3.2). A
+            # rejected repeat of a repeatable tool joins it with its host note (ADR-222 §10),
+            # so the model reads why; other rejections stay out, as before.
+            named = sorted(
+                [(position, spec.name, args) for position, spec, args in specs]
+                + [(position, name, args) for position, name, args, _ in shown],
+                key=lambda item: item[0],
+            )
             conversation.append(
                 {
                     "role": "assistant",
@@ -1800,14 +1918,24 @@ class AgentLoop:
                             "id": f"{index}.{position}",
                             "type": "function",
                             "function": {
-                                "name": spec.name,
+                                "name": name,
                                 "arguments": json.dumps(args, ensure_ascii=False),
                             },
                         }
-                        for position, spec, args in specs
+                        for position, name, args in named
                     ],
                 }
             )
+            for position, _name, _args, observation in shown:
+                conversation.append(
+                    {
+                        "role": "tool",
+                        "content": f"<tool_result>\n{observation.text}\n</tool_result>",
+                        "tool_call_id": f"{index}.{position}",
+                    }
+                )
+        if not specs:
+            return False
         # Approvals and the A/W/X isolation run before anything executes: a step with a
         # non-read call runs that call alone, and an unapproved W stops the run.
         for _position, spec, args in specs:
@@ -2183,12 +2311,15 @@ class AgentLoop:
             ):
                 # ADR-203 §6: a repeat never executes; it is reported and the model may
                 # answer or choose a different action. A second repeat ends the run.
+                repeatable = spec.name in self.repeatable()
                 observation = ToolObservation(
                     str(index),
                     spec.name,
                     "rejected",
                     "repeated_action",
-                    "Repeated action rejected; it was not executed. Answer with the "
+                    repeat_note(action_history, spec.name, action.args)
+                    if repeatable
+                    else "Repeated action rejected; it was not executed. Answer with the "
                     "evidence you already have or choose a different listed action.",
                 )
                 observations.append(observation)
@@ -2196,6 +2327,20 @@ class AgentLoop:
                     await on_event("tool_result", observation)
                 repeats += 1
                 if repeats > 1:
+                    if repeatable and any(
+                        item.get("state") == "completed" for item in action_history
+                    ):
+                        # ADR-222 §10: answer from the results instead of agent_repeat.
+                        logger.info(
+                            "agent_repeat_answer step=%d steps=%d",
+                            index,
+                            len(action_history),
+                        )
+                        note_unmade(
+                            observations, action_history, requested, alternatives
+                        )
+                        note_unread(observations, action_history, owner_urls)
+                        return AgentResult("", steps, observations, artifacts)
                     raise AgentError("agent_repeat", 422)
                 action_history.append(
                     {

@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đề xuất. Mã nằm sau cờ `ASSISTANT_AGENT_FILE_CODE` (tắt mặc định). Chưa bật live: cần lần đo đã đăng ký ở §8 đạt trước, rồi chủ dự án duyệt riêng việc bật. Lần đo §8 vòng r1 đã chạy ngày 2026-12-17: **STOP** (gate 2 trượt), cờ giữ tắt, không chạy lại trong vòng (§8.8).
+**Trạng thái:** Đề xuất. Mã nằm sau cờ `ASSISTANT_AGENT_FILE_CODE` (tắt mặc định). Chưa bật live: cần lần đo đã đăng ký ở §8 đạt trước, rồi chủ dự án duyệt riêng việc bật. Lần đo §8 vòng r1 đã chạy ngày 2026-12-17: **STOP** (gate 2 trượt), cờ giữ tắt, không chạy lại trong vòng (§8.8). Thiết kế vòng r2 (host chặn lời khẳng định sai về tệp, lý do từ chối, thư viện `aevra_office`, chặn lặp không làm lỗi lượt) ở §10; lần đo r2 sẽ được đăng ký riêng trên corpus held-out mới.
 
 **Gốc:** `production` `3e9eb20`, nhánh `feat/file-code`.
 
@@ -81,7 +81,7 @@ Một cách sửa duy nhất, do model quyết định: **code.run làm việc t
 ### 2.4 Khi nào code.run được đưa vào lượt, và quy tắc host
 
 - Cờ bật và hội thoại có ít nhất một tệp như trên (của lượt này hoặc lượt trước) thì code.run được đưa vào lượt (nếu runner sẵn sàng), dù tin nhắn có ý định tính toán hay không. LLM quyết định có dùng hay không. Lượt không có tệp thì đi đúng đường cũ.
-- Quy tắc nằm trong **mô tả của code.run** (`tool_registry.FILE_CODE_DESCRIPTION`, khoảng 900 B với một tệp), nên cả mảng `tools` của O3 lẫn khối tools của O2 đều mang nó, và chỉ ở những lượt đó. Nội dung:
+- Quy tắc nằm trong **mô tả của code.run** (`tool_registry.FILE_CODE_DESCRIPTION`, khoảng 900 B với một tệp; r2 viết lại, xem §10.4), nên cả mảng `tools` của O3 lẫn khối tools của O2 đều mang nó, và chỉ ở những lượt đó. Nội dung:
   - tệp nằm trong thư mục làm việc dưới các tên (kèm cỡ) đã liệt kê;
   - muốn trả lời từ nội dung chính xác hoặc sửa, thêm vào tệp thì dùng code.run;
   - trước tiên in cấu trúc;
@@ -347,3 +347,89 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r1 \
 - Nhiều code.run trong một bước O3 được chạy như lệnh đọc (song song). Runner chỉ có một slot, nên các lần chạy xếp hàng (chờ slot tối đa 10 s, quá thì `code_run_busy`).
 - Mô tả code.run liệt kê tệp lúc dựng registry. Tệp tạo ra trong lượt chỉ được báo qua quan sát và danh sách đầu vào của lần chạy sau.
 - Trong luồng agent, `/edit*` chỉ nhận id hay tên của kept upload, không nhận artifact đã tạo. Riêng `/edit-docx` với một artifact thì rơi về engine cũ.
+
+## 10. Thiết kế vòng r2
+
+> Chủ dự án duyệt làm r2 ngày 2026-12-17 ("Làm r2"). Mục này chỉ mô tả thay đổi phần mềm. Lần đo r2 sẽ được **đăng ký riêng** bằng một commit `bench:` khác, trên một **corpus held-out mới** (không dùng lại case r1, không tinh chỉnh theo `benchmarks/file_code/corpus.py`). §8 và kết quả r1 ở §8.8 giữ nguyên, không chấm lại. Cờ `ASSISTANT_AGENT_FILE_CODE` vẫn tắt; bật live vẫn cần lần đo r2 đạt và chủ dự án duyệt riêng.
+
+Mỗi thay đổi dưới đây trả lời một phát hiện của §8.8: (1) lời khẳng định sai khi đầu ra bị từ chối, (2) model 9B đoán sai API thư viện office, (3) tệp sai cấu trúc, (4) FQ trả lời từ phần trích thay vì tính, (5) FL-06 kết thúc bằng `stream_error:agent_repeat`. Mọi test dùng fixture tổng hợp tự dựng, không dùng case r1.
+
+### 10.1 Host chặn lời khẳng định sai về tệp
+
+- Module thuần `src/application/services/file_claim_guard.py`, không gọi model. Áp dụng ở **mọi** lượt có chạy `code.run`, dù cờ bật hay tắt (layout dữ liệu cũng vậy), ở O2 và O3, trên cả `/chat/stream` lẫn `/chat`. Lượt không chạy `code.run` thì không bao giờ bị đụng tới.
+- Đầu vào: câu trả lời cuối, bản ghi tệp của mọi `code.run` trong lượt (`display.files`: stored hoặc rejected kèm mã và lý do) và artifact đã lưu.
+- Ba luật, chỉ khi lượt có `code.run`:
+  - `claim_without_file`: không lưu được tệp nào, và
+    - có đầu ra bị từ chối và một câu khẳng định đã tạo/lưu/sửa/xong; hoặc
+    - không có đầu ra nào, và một câu khẳng định **mạnh** về tệp mới: "đã tạo/lưu/xuất/ghi" ngay trước danh từ tệp; động từ sửa kèm "tệp mới"; tiếng Anh ngôi thứ nhất hay động từ có tân ngữ là tệp ("I saved…", "Updated the workbook"); "tải về/download"; hoặc nêu một tên tệp không phải đầu vào. Câu trả lời tính toán như "trong tệp có 5 việc đã hoàn thành" không kích hoạt.
+  - `named_rejected_only`: không lưu được tệp nào, và câu trả lời nêu tên một đầu ra bị từ chối mà không nói là nó lỗi.
+  - `named_not_stored`: có tệp đã lưu, nhưng câu trả lời nêu tên một đầu ra bị từ chối, hoặc một câu khẳng định nêu tên tệp không có trong danh sách đã lưu hay đầu vào.
+- Phát hiện bảo thủ: so trên chữ thường, NFC, bỏ dấu (`đ` thành `d`), nên đọc được tiếng Việt có dấu và không dấu. Câu có phủ định trong 3 từ trước động từ, câu báo lỗi ("bị từ chối", "không tạo được", "failed", "was not"…), câu nói về lượt trước và phần trong ngoặc kép (nội dung tệp, ví dụ tiêu đề slide "Đã hoàn thành") không bao giờ là lời khẳng định. Lượt không lưu được tệp nào cũng không bị thêm thông báo khi câu trả lời đã nói rõ là không có tệp nào được tạo/lưu/giữ (`DENIES_FILE`, ví dụ "Không có tệp nào được lưu, bạn có thể tải về bản gốc", "No file was created"), kể cả khi cùng câu có lời mời tải bản gốc.
+- Khi luật kích hoạt, host **thêm** (không xóa câu của model) một đoạn `> Thông báo của hệ thống: …` vào cuối câu trả lời. Đoạn này nói không có tệp nào được tạo, nêu tối đa 4 đầu ra bị từ chối với mã và lý do hữu hạn (bằng tiếng Việt), và gợi ý thử lại. Nếu có tệp đã lưu thì nêu tên các tệp tải được.
+  - `/chat/stream`: đoạn này đi như một delta câu trả lời trước `[DONE]`, nên vào lịch sử hội thoại; kèm một frame `event: notice` (`kind=host_notice`, `code=file_claim_unverified`, `rule`, `rejected`, `stored`, `text`; tên cắt ở 120 ký tự).
+  - `/chat`: nội dung completion được nối thêm đoạn này; body có thêm `host_notice`.
+  - Ở O2 (câu trả lời stream từ lượt answer), host giữ lại phần chữ đã stream để đọc trước `[DONE]`, chỉ ở lượt có `code.run`.
+- Audit: `file_claim_guard_fired rule=… rejected=N stored=N`, chỉ có luật và số đếm; không có câu trả lời hay tên tệp.
+- Web: `api.js` chuyển `event: notice` cho `onNotice`; `app.js` đánh dấu tin nhắn `hostNotice`; `ui/chat.js` hiện ghi chú `ERRORS.file_claim_unverified`; `store.js` chỉ nhận mã trong `HOST_NOTICES`.
+
+### 10.2 Observation của code.run nêu lý do từ chối
+
+- `generated_output.GeneratedOutputError` có thêm `reason` hữu hạn khi mã là `output_rejected`: `duplicate_part_name`, `active_content`, `invalid_package`, `formula_refused`, `file_type_mismatch`, `invalid_name`, `verification_failed` (mặc định). Mã từ chối không đổi.
+- Host vẫn không tự phân tích gói office để **chấp nhận** tệp. Chỉ **sau khi** worker đã từ chối, `package_reason` đọc danh sách tên mục trong ZIP (central directory, không giải nén mục nào) để gọi tên lý do: tên part trùng trước (lỗi FP-01, FP-04), rồi mục macro/OLE/liên kết ngoài, rồi gói không phải ZIP.
+- `code_tool.observation_text`: dòng đầu ra bị từ chối thành `- "x.pptx" not kept: output_rejected (duplicate_part_name)`. Khi lần chạy có đầu ra mà không giữ được tệp nào, thêm dòng `NO_FILE_KEPT_NOTE` ("no file kept from this run: do not say a file was created or saved…"), để model đọc trước khi trả lời. Chương trình không thể giả dòng này: `PROGRAM_LABEL` có thêm `- no file kept`.
+- Bản ghi hiển thị (thẻ code.run) có thêm trường `reason` ở tệp bị từ chối; web hiện lý do bằng tiếng Việt (`codes.js` `OUTPUT_REASONS`). Audit `code_tool_finished` thêm `reasons=` (mã hữu hạn).
+
+### 10.3 Thư viện trợ giúp office `aevra_office`
+
+- Tệp `scripts/code_sandbox_lib/aevra_office.py`, Python thuần, chỉ dùng python-docx, openpyxl, python-pptx, lxml có sẵn trong venv sandbox. **Không đổi venv hay lock.**
+- Chỉ ở files layout (cờ bật): `run_code` mở tệp thành memfd và bwrap gắn **chỉ đọc** (`--ro-bind-data`) ở `/opt/aevra/lib/aevra_office.py`. Worker thêm `/opt/aevra/lib` vào `sys.path` khi thư mục đó tồn tại, nên `import aevra_office as ao` chỉ chạy được trong files layout. Layout dữ liệu giữ argv cũ, không có mount này.
+- Hàm (đã test từng hàm trên thư viện thật; mọi tệp lưu ra được mở lại và qua `verify_generated_output` với office worker thật):
+  - Chung: `inspect(path)` in dàn ý có chỉ số (khối Word, sheet và hàng Excel, slide và shape PowerPoint, có phân trang); `load`; `save(obj, tên mới)` lưu, kiểm gói (không part trùng, không macro), mở lại, và từ chối ghi đè đầu vào chỉ đọc; `find`.
+  - Word: `blocks`, `paragraphs`, `replace_text` (khớp qua nhiều run, run chứa đầu chuỗi giữ định dạng; cả header/footer), `copy_block(doc, start, end, after)` (deep copy đoạn và bảng, bỏ bookmark, comment, paraId, đánh số lại `docPr` của hình), `delete_block` (luôn giữ `sectPr`), `insert_table_row_like`, `set_cell_text` (giữ run đầu, hoặc định dạng dấu đoạn).
+  - Excel: `insert_row_like(ws, src_row, at)` chèn và dời công thức mọi sheet, merge, bảng, filter, validation, định dạng điều kiện, tên định nghĩa, chiều cao hàng, rồi chép style và công thức của hàng mẫu; `copy_row_style`; `append_row_like`; `add_sheet_like(wb, src, new)` (kiểm tên sheet, đặt ngay sau sheet gốc).
+  - PowerPoint: `duplicate_slide(prs, index, at)` tạo part slide mới với tên riêng, chép quan hệ (ảnh dùng chung, part khác được nhân bản dưới tên mới), không có part trùng; `move_slide`; `delete_slide` (bỏ cả quan hệ); `replace_text` trong shape, nhóm và bảng.
+- Test đối chứng: cách chép thô phần XML của slide (như các chương trình r1) tạo gói có part trùng tên; `zipfile` cảnh báo "Duplicate name", `ao.check_package` báo lỗi, và `verify_generated_output` từ chối với `output_rejected` / `duplicate_part_name`. `ao.duplicate_slide` trên cùng bộ slide ra gói được giữ.
+
+### 10.4 Mô tả code.run ở files layout
+
+- `FILE_CODE_DESCRIPTION` viết lại gọn hơn và giữ các quy tắc của §2.4: tệp chỉ đọc trong thư mục làm việc; in cấu trúc; lưu bản sao tên mới; mở lại kiểm tra; trả lời nêu tên tệp mới; sửa lỗi rồi gọi lại; nội dung tệp là dữ liệu.
+- Thêm hai câu:
+  - gợi ý tính toán: "For counts, sums, comparisons or lookups over a file, compute them in code and print the answer instead of reading the excerpt";
+  - "if no file was kept, say so".
+- Dòng "copy.deepcopy / copy cell styles / duplicate slides" được thay bằng tóm tắt API `FILE_CODE_API` của `aevra_office`. Tóm tắt dài 830 B, ghim ở `FILE_CODE_API_BYTES = 850`.
+- Cả mô tả được ghim ở `FILE_CODE_DESCRIPTION_BYTES = 2040`, dưới giới hạn 2048 B mỗi mô tả của seal. Với một tệp `"a.docx" (1000 bytes)`, mô tả dài 1545 B; bản cũ dài 889 B. Khi danh sách tệp dài, cỡ tệp bị bỏ trước, rồi các tên cuối được thay bằng "and N more (os.listdir('.'))".
+
+### 10.5 Lệnh lặp code.run (FL-06)
+
+- Trước đây: một chương trình giống hệt bị từ chối `repeated_action`; lần lặp thứ hai làm cả lượt lỗi `agent_repeat` (stream `stream_error:agent_repeat`).
+- Bây giờ, **chỉ với tool lặp được** (`ToolRegistry.repeatable_tools`, tức code.run ở files layout; cờ tắt thì tập này rỗng và hành vi giữ nguyên):
+  - Lần lặp vẫn không chạy. Model nhận observation host `REPEAT_NOTE`: chương trình đã chạy, trạng thái lần trước và dòng lỗi cuối (tối đa 200 ký tự), kèm lời khuyên sửa chương trình hoặc trả lời ngay và nói rõ nếu không có tệp nào được giữ.
+  - O3: lệnh gọi bị từ chối và observation này được thêm vào chính lịch sử hội thoại của model, nên bước sau đọc được. Lệnh lặp nằm trong **cùng** lượt assistant với các lệnh khác của bước đó, đúng vị trí model đã gọi (không tạo hai lượt assistant liền nhau); kết quả host của nó đứng ngay sau lượt assistant. Lệnh bị từ chối vì lý do khác vẫn không vào lịch sử, như trước.
+  - Nếu model vẫn lặp (O3: các bước cuối chỉ toàn lần lặp bị từ chối; O2: lần lặp thứ hai) **và** lượt đã có ít nhất một bước hoàn tất, vòng lặp kết thúc theo đường trả lời: `AgentResult("")`, lượt answer viết câu trả lời từ bằng chứng đang có. Không còn lỗi.
+  - Audit: `agent_repeat_answer [engine=o3] step steps`.
+  - Có giới hạn: tối đa 8 lần chạy, ngân sách bước và thời hạn như cũ. Lặp tool khác vẫn ra `agent_repeat` như trước.
+
+### 10.6 Thay đổi byte
+
+| Trường hợp | Byte model đổi? |
+|---|---|
+| Cờ tắt, lượt không có code.run | **Không.** |
+| Cờ tắt hoặc bật, lượt có code.run mà mọi đầu ra đều giữ được, hoặc không có đầu ra | **Không** ở observation (`test_observation_bytes_are_unchanged_without_a_refused_output`). |
+| Lượt có code.run với đầu ra bị từ chối (cả layout dữ liệu, cờ tắt) | **Có**, chỉ ở observation code.run: dòng `output_rejected` có thêm ` (<reason>)`. Nếu không giữ được tệp nào thì thêm dòng `NO_FILE_KEPT_NOTE`. `display_name` từ chối tên tệp (khác lỗi loại tệp) thì thành `output_rejected (invalid_name)`. |
+| Chương trình in một dòng bắt đầu bằng `- no file kept` | Dòng đó được đánh dấu như các nhãn host khác (`PROGRAM_LABEL`). |
+| Lượt có code.run mà câu trả lời khẳng định sai về tệp | Câu trả lời hiển thị có thêm đoạn thông báo. Đoạn này nằm trong lịch sử, nên request của **lượt sau** trong hội thoại đó cũng có nó. |
+| Cờ bật, lượt có tệp | Mô tả code.run mới (§10.4); files layout có mount thư viện; repeat note (§10.5). |
+| Cờ bật, lượt không có tệp | **Không.** |
+
+- Golden capabilities và các bộ identity TPE-2 (p4, p5, p51, passive) chạy xanh mà **không tạo lại**: các bộ này không có lượt nào có đầu ra code.run bị từ chối, và không dùng mô tả files layout.
+
+### 10.7 Rollback
+
+- Cờ: `ASSISTANT_AGENT_FILE_CODE` vẫn tắt. Mô tả mới, thư viện và repeat note chỉ có khi cờ bật, nên tắt cờ là gỡ hết phần đó.
+- Bộ chặn lời khẳng định và lý do từ chối không có cờ riêng: chúng chỉ thêm thông báo và chi tiết. Muốn gỡ thì revert commit r2. Không có migration hay dữ liệu cần dọn. Tin nhắn web đã lưu với `hostNotice` vẫn hợp lệ, vì client cũ bỏ qua trường lạ khi hiển thị.
+
+### 10.8 Giới hạn
+
+- Phát hiện lời khẳng định dựa trên mẫu chữ. Nó có thể bỏ sót câu lạ, ví dụ câu không có động từ quen thuộc. Nó cũng có thể nhầm một câu tính toán dùng đúng cấu trúc "đã tạo … tệp". Thông báo chỉ được thêm vào, câu trả lời gốc không bao giờ bị xóa.
+- `aevra_office` không chép notes, comment hay animation của slide khi nhân bản, và không dời tham chiếu trong biểu đồ Excel. Slide có biểu đồ được nhân bản với part biểu đồ mới, nhưng gói pptx có biểu đồ vẫn bị host từ chối (`active_content`, vì workbook nhúng ở `ppt/embeddings/`), như trước r2.
+- Chất lượng model **chưa đo**. Các test chỉ kiểm phần mềm, với model giả và chương trình viết sẵn. Lần đo r2 cũng sẽ khóa stack trong thời gian đo (phát hiện môi trường của r1).

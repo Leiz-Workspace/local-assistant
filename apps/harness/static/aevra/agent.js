@@ -71,13 +71,17 @@ function codeRunFile(file) {
   const media = file.media_type ?? null;
   const size = file.size ?? null;
   const code = file.code ?? null;
+  const reason = file.reason ?? null;
+  if (reason !== null && (typeof reason !== "string" || !CODE.test(reason))) return null;
   if (id !== null && (typeof id !== "string" || !UUID.test(id))) return null;
   if (media !== null && (typeof media !== "string" || !MEDIA_TYPE.test(media))) return null;
   if (size !== null && !(Number.isInteger(size) && size >= 0 && size <= 1024 ** 3)) return null;
   if (code !== null && (typeof code !== "string" || !CODE.test(code))) return null;
   // A stored file always names its artifact; a refused one never does and carries its code.
   if (file.state === "stored" ? id === null : id !== null || code === null) return null;
-  return { name: file.name, state: file.state, artifact_id: id, media_type: media, size, code };
+  // A refusal may name its finite reason (ADR-222 §10); a stored file never does.
+  if (file.state === "stored" && reason !== null) return null;
+  return { name: file.name, state: file.state, artifact_id: id, media_type: media, size, code, ...(reason ? { reason } : {}) };
 }
 
 /**

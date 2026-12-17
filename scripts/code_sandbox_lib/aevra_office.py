@@ -1,0 +1,1061 @@
+"""Office editing helpers for code.run programs in the files layout (ADR-222 §10).
+
+A program imports this module as ``import aevra_office as ao``. The host mounts it read-only
+into the sandbox only in the files layout, next to the worker; it needs nothing but
+python-docx, openpyxl, python-pptx and lxml from the sandbox venv, and imports each lazily.
+
+Indexes: Word body blocks (paragraphs and tables), table rows and slides count from 0 and
+accept negative values like Python lists. Excel rows and columns count from 1, as in openpyxl.
+
+Every helper edits the loaded object in place and keeps the existing formatting: text is
+replaced inside the runs that hold it, copied blocks, rows and slides are deep copies of
+their source, and ``save`` writes a new file, re-opens it and checks the package.
+"""
+
+import copy
+import os
+import re
+import zipfile
+
+__all__ = [
+    "inspect",
+    "load",
+    "save",
+    "blocks",
+    "paragraphs",
+    "find",
+    "replace_text",
+    "set_cell_text",
+    "copy_block",
+    "delete_block",
+    "insert_table_row_like",
+    "insert_row_like",
+    "copy_row_style",
+    "append_row_like",
+    "add_sheet_like",
+    "duplicate_slide",
+    "move_slide",
+    "delete_slide",
+]
+
+SUFFIXES = ("docx", "xlsx", "pptx")
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
+WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+# Member names the host verifier refuses in an output (generated_output, office checks).
+ACTIVE_MEMBERS = (
+    "vbaproject",
+    "vbadata",
+    "macrosheet",
+    "activex",
+    "embeddings/",
+    "externallink",
+    "connections.xml",
+    "querytable",
+    "customui",
+    "attachedtoolbars",
+)
+TEXT_CHARS = 60
+SHEET_TITLE = re.compile(r"^[^\[\]:*?/\\]{1,31}$")
+
+
+def _w(name):
+    return f"{{{W_NS}}}{name}"
+
+
+def _suffix(path):
+    return str(path).rsplit(".", 1)[-1].lower() if "." in str(path) else ""
+
+
+def _kind(obj):
+    """Return "docx", "xlsx" or "pptx" for a loaded object, else None."""
+    module = type(obj).__module__
+    if module.startswith("docx"):
+        return "docx"
+    if module.startswith("openpyxl"):
+        return "xlsx"
+    if module.startswith("pptx"):
+        return "pptx"
+    return None
+
+
+def _short(text, limit=TEXT_CHARS):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _index(value, size, what="index"):
+    """Normalize a list index (negative allowed) or raise IndexError naming the bound."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{what} must be an int")
+    if value < 0:
+        value += size
+    if not 0 <= value < size:
+        raise IndexError(f"{what} out of range (0..{size - 1})")
+    return value
+
+
+# --- files ------------------------------------------------------------------------------------
+
+
+def load(path):
+    """Open a .docx, .xlsx or .pptx file and return the python-docx, openpyxl or python-pptx object."""
+    suffix = _suffix(path)
+    if suffix == "docx":
+        from docx import Document
+
+        return Document(path)
+    if suffix == "xlsx":
+        from openpyxl import load_workbook
+
+        return load_workbook(path)
+    if suffix == "pptx":
+        from pptx import Presentation
+
+        return Presentation(path)
+    raise ValueError(f"unsupported file type: .{suffix} (docx, xlsx, pptx)")
+
+
+def check_package(path):
+    """Raise ValueError when the saved package has duplicate part names or macro/active parts.
+
+    The host refuses such a file (output_rejected), so the program learns it in the same run.
+    """
+    with zipfile.ZipFile(path) as package:
+        names = [item.filename.casefold() for item in package.infolist()]
+    seen, duplicates = set(), []
+    for name in names:
+        if name in seen:
+            duplicates.append(name)
+        seen.add(name)
+    if duplicates:
+        raise ValueError(
+            "duplicate part names in the package: "
+            + ", ".join(sorted(set(duplicates))[:5])
+        )
+    active = [name for name in names if any(word in name for word in ACTIVE_MEMBERS)]
+    if active:
+        raise ValueError(
+            "macro or active parts in the package: " + ", ".join(active[:5])
+        )
+
+
+def save(obj, path):
+    """Save ``obj`` as a NEW file ``path``, re-open it, check the package and print a line.
+
+    The user's files are read-only inputs: saving over one fails, so pick a new name.
+    """
+    suffix = _suffix(path)
+    kind = _kind(obj)
+    if suffix not in SUFFIXES or kind != suffix:
+        raise ValueError(f"save a {kind} object under a .{kind} name")
+    if os.path.exists(path) and not os.access(path, os.W_OK):
+        raise PermissionError(f"{path} is a read-only input; save under a new name")
+    obj.save(path)
+    check_package(path)
+    load(path)
+    print(f"saved {path} ({os.path.getsize(path)} bytes)")
+    return path
+
+
+# --- inspect ----------------------------------------------------------------------------------
+
+
+def inspect(target, start=0, limit=80):
+    """Print a compact indexed outline of a docx/xlsx/pptx path or loaded object.
+
+    Word: one line per body block ``[i] P`` or ``[i] T rows x cols`` with style and text.
+    Excel: each sheet with its size, then its first and last rows. PowerPoint: one line per
+    slide with its layout and shapes. ``start`` and ``limit`` page through long outlines.
+    """
+    obj = load(target) if isinstance(target, (str, os.PathLike)) else target
+    kind = _kind(obj)
+    if kind == "docx":
+        lines = _docx_outline(obj)
+    elif kind == "xlsx":
+        lines = _xlsx_outline(obj)
+    elif kind == "pptx":
+        lines = _pptx_outline(obj)
+    else:
+        raise ValueError("inspect needs a docx, xlsx or pptx file")
+    head, body = lines[0], lines[1:]
+    print(head)
+    shown = body[start : start + limit]
+    for line in shown:
+        print(line)
+    rest = len(body) - start - len(shown)
+    if rest > 0:
+        print(f"... {rest} more lines (ao.inspect(..., start={start + len(shown)}))")
+
+
+def _table_text(table, rows=1):
+    cells = []
+    for row in table.rows[:rows]:
+        seen = set()
+        for cell in row.cells:
+            if id(cell._tc) in seen:
+                continue
+            seen.add(id(cell._tc))
+            cells.append(_short(cell.text, 18))
+    return " | ".join(cells)
+
+
+def _docx_outline(doc):
+    items = blocks(doc)
+    tables = sum(1 for item in items if _block_kind(item) == "T")
+    lines = [
+        f"docx: {len(items)} blocks ({len(items) - tables} paragraphs/other, {tables} tables), "
+        f"{len(doc.sections)} sections"
+    ]
+    for index, item in enumerate(items):
+        kind = _block_kind(item)
+        if kind == "P":
+            style = item.style.name if item.style is not None else ""
+            runs = len(_docx_runs(item._p))
+            lines.append(
+                f"[{index}] P style={style!r} runs={runs} {_short(item.text)!r}"
+            )
+        elif kind == "T":
+            lines.append(
+                f"[{index}] T {len(item.rows)}x{len(item.columns)} "
+                f"{_short(_table_text(item), TEXT_CHARS)!r}"
+            )
+        else:
+            text = "".join(item.itertext()) if hasattr(item, "itertext") else ""
+            lines.append(f"[{index}] {kind} {_short(text)!r}")
+    return lines
+
+
+def _xlsx_outline(book):
+    lines = [f"xlsx: sheets {book.sheetnames}"]
+    for sheet in book.worksheets:
+        lines.append(
+            f"sheet {sheet.title!r} {sheet.dimensions} rows={sheet.max_row} "
+            f"cols={sheet.max_column} merged={len(sheet.merged_cells.ranges)}"
+        )
+        last = sheet.max_row
+        rows = list(range(1, min(last, 6) + 1))
+        rows += [row for row in range(max(last - 2, 7), last + 1) if row not in rows]
+        for row in rows:
+            values = [
+                _short("" if cell.value is None else cell.value, 16)
+                for cell in sheet[row][:10]
+            ]
+            formats = {
+                cell.column_letter: cell.number_format
+                for cell in sheet[row][:10]
+                if cell.number_format != "General"
+            }
+            bold = any(
+                cell.font is not None and cell.font.b for cell in sheet[row][:10]
+            )
+            extra = (" bold" if bold else "") + (f" fmt={formats}" if formats else "")
+            lines.append(f"  row {row}: {values}{extra}")
+    return lines
+
+
+def _shape_label(shape):
+    """A short kind label of one shape: ph<idx>, table, picture, group or text."""
+    if shape.is_placeholder:
+        return f"ph{shape.placeholder_format.idx}"
+    if getattr(shape, "has_table", False) and shape.has_table:
+        return "table"
+    if hasattr(shape, "shapes"):
+        return "group"
+    if shape.__class__.__name__ == "Picture":
+        return "picture"
+    return "shape"
+
+
+def _pptx_outline(deck):
+    lines = [f"pptx: {len(deck.slides)} slides"]
+    for index, slide in enumerate(deck.slides):
+        shapes = []
+        for shape in slide.shapes:
+            label = _shape_label(shape)
+            text = ""
+            if shape.has_text_frame:
+                text = _short(shape.text_frame.text, 30)
+            elif getattr(shape, "has_table", False) and shape.has_table:
+                table = shape.table
+                text = f"table {len(table.rows)}x{len(table.columns)}"
+            shapes.append(f"{label}:{text!r}" if text else str(label))
+        lines.append(
+            f"[{index}] layout={slide.slide_layout.name!r} shapes: " + "; ".join(shapes)
+        )
+    return lines
+
+
+# --- Word -------------------------------------------------------------------------------------
+
+
+def _block_elements(doc):
+    body = doc.element.body
+    return [
+        child
+        for child in body.iterchildren()
+        if child.tag in (_w("p"), _w("tbl"), _w("sdt"))
+    ]
+
+
+def _wrap(doc, element):
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    if element.tag == _w("p"):
+        return Paragraph(element, doc._body)
+    if element.tag == _w("tbl"):
+        return Table(element, doc._body)
+    return element
+
+
+def _block_kind(item):
+    name = type(item).__name__
+    if name == "Paragraph":
+        return "P"
+    if name == "Table":
+        return "T"
+    return "SDT"
+
+
+def blocks(doc):
+    """Return the body blocks in order: Paragraph and Table objects (content controls as XML)."""
+    return [_wrap(doc, element) for element in _block_elements(doc)]
+
+
+def paragraphs(doc):
+    """Return (block index, Paragraph) for every top-level paragraph of the body."""
+    return [
+        (index, item)
+        for index, item in enumerate(blocks(doc))
+        if _block_kind(item) == "P"
+    ]
+
+
+def _block_text(item):
+    kind = _block_kind(item)
+    if kind == "P":
+        return item.text
+    if kind == "T":
+        return "\n".join("".join(node.itertext()) for node in item._tbl.iter(_w("p")))
+    return "".join(item.itertext())
+
+
+def find(target, text, case=False):
+    """Find ``text``: Word -> block indexes, Excel -> (sheet, cell) pairs, PowerPoint -> slide indexes."""
+    needle = text if case else text.casefold()
+
+    def has(value):
+        value = "" if value is None else str(value)
+        return needle in (value if case else value.casefold())
+
+    kind = _kind(target)
+    if kind == "docx" and hasattr(target, "element"):
+        return [
+            index for index, item in enumerate(blocks(target)) if has(_block_text(item))
+        ]
+    if kind == "xlsx":
+        sheets = target.worksheets if hasattr(target, "worksheets") else [target]
+        return [
+            (sheet.title, cell.coordinate)
+            for sheet in sheets
+            for row in sheet.iter_rows()
+            for cell in row
+            if cell.value is not None and has(cell.value)
+        ]
+    if kind == "pptx" and hasattr(target, "slides"):
+        found = []
+        for index, slide in enumerate(target.slides):
+            texts = [run.text for runs in _pptx_slide_runs(slide) for run in runs]
+            if has("".join(texts)) or any(has(value) for value in texts):
+                found.append(index)
+        return found
+    raise ValueError(
+        "find needs a loaded Document, Workbook, Worksheet or Presentation"
+    )
+
+
+def _docx_runs(p):
+    """The text runs of one w:p in document order, including runs inside links and insertions."""
+    return p.xpath("./w:r|./w:hyperlink/w:r|./w:ins/w:r|./w:smartTag/w:r")
+
+
+class _DocxRun:
+    """A minimal text accessor over one w:r element."""
+
+    def __init__(self, r):
+        from docx.text.run import Run
+
+        self.run = Run(r, None)
+
+    @property
+    def text(self):
+        return self.run.text
+
+    @text.setter
+    def text(self, value):
+        self.run.text = value
+
+
+def _replace_in_runs(runs, old, new, limit=None):
+    """Replace ``old`` across consecutive runs; the run holding a match's start keeps its format."""
+    if not old:
+        raise ValueError("old text must not be empty")
+    texts = [run.text or "" for run in runs]
+    full = "".join(texts)
+    positions, at = [], full.find(old)
+    while at != -1 and (limit is None or len(positions) < limit):
+        positions.append(at)
+        at = full.find(old, at + len(old))
+    if not positions:
+        return 0
+    starts, offset = [], 0
+    for text in texts:
+        starts.append(offset)
+        offset += len(text)
+
+    def owner(position):
+        for index, text in enumerate(texts):
+            if text and starts[index] <= position < starts[index] + len(text):
+                return index
+        raise ValueError("position outside the runs")
+
+    updated = list(texts)
+    for position in reversed(positions):
+        first, last = owner(position), owner(position + len(old) - 1)
+        head = position - starts[first]
+        tail = position + len(old) - starts[last]
+        if first == last:
+            updated[first] = updated[first][:head] + new + updated[first][tail:]
+        else:
+            updated[first] = updated[first][:head] + new
+            for index in range(first + 1, last):
+                updated[index] = ""
+            updated[last] = updated[last][tail:]
+    for run, before, after in zip(runs, texts, updated):
+        if before != after:
+            run.text = after
+    return len(positions)
+
+
+def _docx_paragraph_elements(target):
+    """Every w:p of a docx target: Document, Paragraph, Table, row or cell."""
+    name = type(target).__name__
+    if name == "Paragraph":
+        return [target._p]
+    if name == "Document":
+        elements = list(target.element.body.iter(_w("p")))
+        seen = set()
+        for section in target.sections:
+            for part in (
+                section.header,
+                section.footer,
+                section.first_page_header,
+                section.first_page_footer,
+                section.even_page_header,
+                section.even_page_footer,
+            ):
+                if part.is_linked_to_previous:
+                    continue
+                element = part._element
+                if id(element) in seen:
+                    continue
+                seen.add(id(element))
+                elements.extend(element.iter(_w("p")))
+        return elements
+    for attribute in ("_tc", "_tbl", "_tr"):
+        element = getattr(target, attribute, None)
+        if element is not None:
+            return list(element.iter(_w("p")))
+    raise ValueError(f"replace_text cannot edit a {name}")
+
+
+def _pptx_text_frame_runs(frame):
+    for paragraph in frame.paragraphs:
+        yield paragraph.runs
+
+
+def _pptx_shape_runs(shape):
+    if hasattr(shape, "shapes"):
+        for inner in shape.shapes:
+            yield from _pptx_shape_runs(inner)
+        return
+    if shape.has_text_frame:
+        yield from _pptx_text_frame_runs(shape.text_frame)
+    if getattr(shape, "has_table", False) and shape.has_table:
+        for row in shape.table.rows:
+            for cell in row.cells:
+                yield from _pptx_text_frame_runs(cell.text_frame)
+
+
+def _pptx_slide_runs(slide):
+    for shape in slide.shapes:
+        yield from _pptx_shape_runs(shape)
+
+
+def replace_text(target, old, new, count=None):
+    """Replace ``old`` with ``new`` keeping run formatting; return the number of replacements.
+
+    ``target``: a Word Document, Paragraph, Table, row or cell; a Workbook, Worksheet or Cell
+    (string values, formulas untouched); a Presentation, slide, shape or table cell. A match
+    may span runs: the run where it starts keeps its formatting and receives ``new``.
+    ``count`` caps the replacements.
+    """
+    kind = _kind(target)
+    done = 0
+
+    def left():
+        return None if count is None else count - done
+
+    if kind == "docx":
+        for p in _docx_paragraph_elements(target):
+            if count is not None and done >= count:
+                break
+            runs = [_DocxRun(r) for r in _docx_runs(p)]
+            done += _replace_in_runs(runs, old, new, left())
+        return done
+    if kind == "xlsx":
+        if hasattr(target, "worksheets"):
+            cells = (c for s in target.worksheets for row in s.iter_rows() for c in row)
+        elif hasattr(target, "iter_rows"):
+            cells = (c for row in target.iter_rows() for c in row)
+        else:
+            cells = [target]
+        for cell in cells:
+            value = cell.value
+            if not isinstance(value, str) or value.startswith("=") or old not in value:
+                continue
+            room = left()
+            if room is not None and room <= 0:
+                break
+            hits = value.count(old) if room is None else min(value.count(old), room)
+            cell.value = value.replace(old, new, hits)
+            done += hits
+        return done
+    if kind == "pptx":
+        if hasattr(target, "slides"):
+            groups = (
+                runs for slide in target.slides for runs in _pptx_slide_runs(slide)
+            )
+        elif hasattr(target, "shapes") and hasattr(target, "slide_layout"):
+            groups = _pptx_slide_runs(target)
+        elif hasattr(target, "text_frame") and not hasattr(target, "shape_type"):
+            groups = _pptx_text_frame_runs(target.text_frame)
+        else:
+            groups = _pptx_shape_runs(target)
+        for runs in groups:
+            if count is not None and done >= count:
+                break
+            done += _replace_in_runs(list(runs), old, new, left())
+        return done
+    raise ValueError("replace_text needs a docx, xlsx or pptx object")
+
+
+def _new_run_like(p, rpr_source):
+    """Append an empty w:r to ``p`` carrying a copy of ``rpr_source`` (a w:rPr) when given."""
+    from docx.oxml import OxmlElement
+
+    run = OxmlElement("w:r")
+    if rpr_source is not None:
+        run.append(copy.deepcopy(rpr_source))
+    p.append(run)
+    return run
+
+
+def _set_docx_paragraphs(container, text):
+    """Keep the first paragraph and its first run (format) with ``text``; drop the rest."""
+    ps = [child for child in container.iterchildren() if child.tag == _w("p")]
+    if not ps:
+        from docx.oxml import OxmlElement
+
+        p = OxmlElement("w:p")
+        container.append(p)
+        ps = [p]
+    first = ps[0]
+    for extra in ps[1:]:
+        container.remove(extra)
+    runs = _docx_runs(first)
+    if runs:
+        keep = runs[0]
+        for run in runs[1:]:
+            run.getparent().remove(run)
+    else:
+        mark = first.find(f"{_w('pPr')}/{_w('rPr')}")
+        rpr = None
+        if mark is not None:
+            rpr = copy.deepcopy(mark)
+            for change in list(rpr):
+                if change.tag in (_w("ins"), _w("del"), _w("rPrChange")):
+                    rpr.remove(change)
+        keep = _new_run_like(first, rpr)
+    _DocxRun(keep).text = text
+
+
+def _set_pptx_frame(frame, text):
+    paragraphs = list(frame.paragraphs)
+    first = paragraphs[0]
+    for extra in paragraphs[1:]:
+        extra._p.getparent().remove(extra._p)
+    runs = list(first.runs)
+    if runs:
+        runs[0].text = text
+        for run in runs[1:]:
+            run._r.getparent().remove(run._r)
+        return
+    end = first._p.find(f"{{{A_NS}}}endParaRPr")
+    run = first.add_run()
+    if end is not None:
+        rpr = copy.deepcopy(end)
+        rpr.tag = f"{{{A_NS}}}rPr"
+        old = run._r.find(f"{{{A_NS}}}rPr")
+        if old is not None:
+            run._r.remove(old)
+        run._r.insert(0, rpr)
+    run.text = text
+
+
+def set_cell_text(cell, text):
+    """Set a cell's text keeping its format: Word or PowerPoint table cell, shape, or Excel cell."""
+    text = "" if text is None else str(text)
+    if hasattr(cell, "_tc") and _kind(cell) == "docx":
+        _set_docx_paragraphs(cell._tc, text)
+        return cell
+    if _kind(cell) == "pptx" and hasattr(cell, "text_frame"):
+        _set_pptx_frame(cell.text_frame, text)
+        return cell
+    if _kind(cell) == "xlsx" and hasattr(cell, "coordinate"):
+        cell.value = text
+        return cell
+    raise ValueError(
+        "set_cell_text needs a Word/PowerPoint table cell, a shape or an Excel cell"
+    )
+
+
+def _fresh_copy(doc, element):
+    """Deep-copy a body element without ids Word requires unique (bookmarks, drawings, paraIds)."""
+    clone = copy.deepcopy(element)
+    for tag in ("bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd"):
+        for node in list(clone.iter(_w(tag))):
+            node.getparent().remove(node)
+    for node in list(clone.iter(_w("commentReference"))):
+        run = node.getparent()
+        run.remove(node)
+    for node in clone.iter():
+        for attribute in (f"{{{W14_NS}}}paraId", f"{{{W14_NS}}}textId"):
+            if attribute in node.attrib:
+                del node.attrib[attribute]
+    for node in list(clone.iter(_w("sdtPr"))):
+        for identifier in node.findall(_w("id")):
+            node.remove(identifier)
+    pictures = list(clone.iter(f"{{{WP_NS}}}docPr"))
+    if pictures:
+        used = [
+            int(value)
+            for value in doc.element.body.xpath(".//wp:docPr/@id")
+            if str(value).isdigit()
+        ]
+        next_id = max(used, default=0) + 1
+        for node in pictures:
+            node.set("id", str(next_id))
+            next_id += 1
+    return clone
+
+
+def copy_block(doc, start, end=None, after=None):
+    """Deep-copy body blocks start..end (inclusive) and insert them after block ``after``.
+
+    ``after=None`` appends them at the end of the body, before its section properties.
+    Returns the new blocks' indexes. Tables, runs, colors and borders are copied as they are.
+    """
+    elements = _block_elements(doc)
+    start = _index(start, len(elements), "start")
+    end = start if end is None else _index(end, len(elements), "end")
+    if end < start:
+        raise ValueError("end must not be before start")
+    copies = [_fresh_copy(doc, element) for element in elements[start : end + 1]]
+    body = doc.element.body
+    if after is None:
+        section = body.find(_w("sectPr"))
+        for clone in copies:
+            if section is not None:
+                section.addprevious(clone)
+            else:
+                body.append(clone)
+    else:
+        anchor = elements[_index(after, len(elements), "after")]
+        for clone in reversed(copies):
+            anchor.addnext(clone)
+    now = _block_elements(doc)
+    return [now.index(clone) for clone in copies]
+
+
+def delete_block(doc, start, end=None):
+    """Remove body blocks start..end (inclusive); the section properties always stay."""
+    elements = _block_elements(doc)
+    start = _index(start, len(elements), "start")
+    end = start if end is None else _index(end, len(elements), "end")
+    if end < start:
+        raise ValueError("end must not be before start")
+    body = doc.element.body
+    for element in elements[start : end + 1]:
+        body.remove(element)
+    if not _block_elements(doc):
+        from docx.oxml import OxmlElement
+
+        paragraph = OxmlElement("w:p")
+        section = body.find(_w("sectPr"))
+        if section is not None:
+            section.addprevious(paragraph)
+        else:
+            body.append(paragraph)
+    return end - start + 1
+
+
+def insert_table_row_like(table, src_row, at=None, clear=True):
+    """Insert a deep copy of row ``src_row`` so it becomes row ``at`` (default: right below).
+
+    With ``clear`` each cell keeps its first run's format with empty text; fill it with
+    set_cell_text. Returns the new row.
+    """
+    rows = table._tbl.tr_lst
+    source = rows[_index(src_row, len(rows), "src_row")]
+    position = (rows.index(source) + 1) if at is None else at
+    if not isinstance(position, int) or isinstance(position, bool):
+        raise TypeError("at must be an int")
+    if position < 0:
+        position += len(rows) + 1
+    if not 0 <= position <= len(rows):
+        raise IndexError(f"at out of range (0..{len(rows)})")
+    clone = copy.deepcopy(source)
+    for node in clone.iter():
+        for attribute in (f"{{{W14_NS}}}paraId", f"{{{W14_NS}}}textId"):
+            if attribute in node.attrib:
+                del node.attrib[attribute]
+    for tag in ("bookmarkStart", "bookmarkEnd"):
+        for node in list(clone.iter(_w(tag))):
+            node.getparent().remove(node)
+    if clear:
+        for tc in clone.iter(_w("tc")):
+            _set_docx_paragraphs(tc, "")
+    if position == len(rows):
+        rows[-1].addnext(clone)
+    else:
+        rows[position].addprevious(clone)
+    return table.rows[position]
+
+
+# --- Excel ------------------------------------------------------------------------------------
+
+_END = re.compile(r"^(\$?[A-Za-z]{1,3})?(\$?)(\d+)$")
+
+
+def _shift_endpoint(text, at, amount):
+    match = _END.match(text)
+    if not match:
+        return text
+    column, dollar, row = match.group(1) or "", match.group(2), int(match.group(3))
+    if row >= at:
+        row += amount
+    return f"{column}{dollar}{row}"
+
+
+def _shift_area(area, at, amount):
+    """Shift the row numbers of one A1 area (``A1``, ``A1:B5``, ``3:5``) at/after ``at``."""
+    return ":".join(_shift_endpoint(part, at, amount) for part in area.split(":"))
+
+
+def _shift_ranges(text, at, amount):
+    """Shift a space-separated list of areas."""
+    return " ".join(_shift_area(part, at, amount) for part in str(text).split())
+
+
+def _sheet_of(prefix):
+    prefix = prefix.strip()
+    if prefix.startswith("'") and prefix.endswith("'"):
+        prefix = prefix[1:-1].replace("''", "'")
+    return prefix
+
+
+def _shift_formula(formula, at, amount, sheet, home):
+    """Shift references to rows >= ``at`` of ``sheet`` in one formula written on ``home``."""
+    from openpyxl.formula.tokenizer import Token, Tokenizer
+
+    try:
+        tokens = Tokenizer(formula)
+    except Exception:
+        return formula
+    changed = False
+    for token in tokens.items:
+        if token.type != Token.OPERAND or token.subtype != Token.RANGE:
+            continue
+        value = token.value
+        if "!" in value:
+            prefix, area = value.rsplit("!", 1)
+            if _sheet_of(prefix) != sheet:
+                continue
+            shifted = prefix + "!" + _shift_area(area, at, amount)
+        else:
+            if home != sheet:
+                continue
+            shifted = _shift_area(value, at, amount)
+        if shifted != value:
+            token.value = shifted
+            changed = True
+    return tokens.render() if changed else formula
+
+
+def _shift_workbook(ws, at, amount):
+    """Rebase every formula, merge, table, filter, validation, format and name after an insert."""
+    from openpyxl.worksheet.formula import ArrayFormula
+
+    book = ws.parent
+    title = ws.title
+    for sheet in book.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                value = cell.value
+                if isinstance(value, str) and value.startswith("="):
+                    cell.value = _shift_formula(value, at, amount, title, sheet.title)
+                elif isinstance(value, ArrayFormula):
+                    value.text = _shift_formula(
+                        value.text, at, amount, title, sheet.title
+                    )
+                    if sheet is ws and value.ref:
+                        value.ref = _shift_area(value.ref, at, amount)
+    for merged in list(ws.merged_cells.ranges):
+        if merged.min_row >= at:
+            merged.shift(row_shift=amount)
+        elif merged.max_row >= at:
+            merged.expand(down=amount)
+    for table in ws.tables.values():
+        table.ref = _shift_area(table.ref, at, amount)
+        if table.autoFilter is not None and table.autoFilter.ref:
+            table.autoFilter.ref = _shift_area(table.autoFilter.ref, at, amount)
+    if ws.auto_filter.ref:
+        ws.auto_filter.ref = _shift_area(ws.auto_filter.ref, at, amount)
+    for validation in ws.data_validations.dataValidation:
+        from openpyxl.worksheet.cell_range import MultiCellRange
+
+        validation.sqref = MultiCellRange(_shift_ranges(validation.sqref, at, amount))
+    if ws.conditional_formatting:
+        from openpyxl.formatting.formatting import ConditionalFormattingList
+
+        rebuilt = ConditionalFormattingList()
+        for formatting in ws.conditional_formatting:
+            area = _shift_ranges(formatting.sqref, at, amount)
+            for rule in formatting.rules:
+                rebuilt.add(area, rule)
+        ws.conditional_formatting = rebuilt
+    names = list(book.defined_names.values()) + list(ws.defined_names.values())
+    for name in names:
+        text = name.attr_text or ""
+        if "!" in text:
+            shifted = _shift_formula("=" + text, at, amount, title, None)
+            name.attr_text = shifted[1:]
+    for key in sorted((k for k in ws.row_dimensions if k >= at), reverse=True):
+        dimension = copy.copy(ws.row_dimensions[key])
+        dimension.index = key + amount
+        ws.row_dimensions[key + amount] = dimension
+        del ws.row_dimensions[key]
+
+
+def copy_row_style(ws, src_row, dst_row):
+    """Copy cell styles (font, fill, border, number format, alignment) and height of a row."""
+    for (row, column), cell in list(ws._cells.items()):
+        if row != src_row or not cell.has_style:
+            continue
+        target = ws.cell(row=dst_row, column=column)
+        target._style = copy.copy(cell._style)
+    if src_row in ws.row_dimensions and ws.row_dimensions[src_row].height is not None:
+        ws.row_dimensions[dst_row].height = ws.row_dimensions[src_row].height
+    return dst_row
+
+
+def _copy_formulas(ws, src_row, dst_row, columns=None):
+    from openpyxl.formula.translate import Translator
+
+    for (row, column), cell in list(ws._cells.items()):
+        if row != src_row or (columns is not None and column not in columns):
+            continue
+        value = cell.value
+        if isinstance(value, str) and value.startswith("="):
+            target = ws.cell(row=dst_row, column=column)
+            target.value = Translator(value, origin=cell.coordinate).translate_formula(
+                target.coordinate
+            )
+
+
+def insert_row_like(ws, src_row, at=None, formulas=True):
+    """Insert an empty row at ``at`` (default: right below ``src_row``) styled like ``src_row``.
+
+    Rows below shift down: every formula of the workbook, merged cells, tables, filters,
+    validations, conditional formats, defined names and row heights follow. With
+    ``formulas`` the source row's formulas are copied, adjusted to the new row. Returns the
+    new row number.
+    """
+    if not isinstance(src_row, int) or src_row < 1:
+        raise ValueError("src_row is a 1-based row number")
+    at = src_row + 1 if at is None else at
+    if not isinstance(at, int) or at < 1:
+        raise ValueError("at is a 1-based row number")
+    ws.insert_rows(at, 1)
+    _shift_workbook(ws, at, 1)
+    source = src_row + 1 if src_row >= at else src_row
+    copy_row_style(ws, source, at)
+    if formulas:
+        _copy_formulas(ws, source, at)
+    return at
+
+
+def append_row_like(ws, src_row=None, values=None, formulas=True):
+    """Append a row below the last one, styled like ``src_row`` (default: the last row).
+
+    ``values`` fill the columns from A; a string starting with "=" is a formula. With
+    ``formulas`` the source row's formulas fill the columns ``values`` leaves empty.
+    Returns the new row number.
+    """
+    last = ws.max_row
+    source = last if src_row is None else src_row
+    row = last + 1
+    copy_row_style(ws, source, row)
+    given = set()
+    for offset, value in enumerate(values or (), start=1):
+        if value is None:
+            continue
+        ws.cell(row=row, column=offset).value = value
+        given.add(offset)
+    if formulas:
+        columns = {c for (r, c) in ws._cells if r == source} - given
+        _copy_formulas(ws, source, row, columns)
+    return row
+
+
+def add_sheet_like(wb, src_name, new_name, values=True):
+    """Copy sheet ``src_name`` (cells, styles, widths, merges) as ``new_name`` right after it.
+
+    With ``values=False`` the copy keeps the styles but has empty cells. Returns the sheet.
+    """
+    if src_name not in wb.sheetnames:
+        raise KeyError(f"no sheet {src_name!r}; sheets: {wb.sheetnames}")
+    if not isinstance(new_name, str) or not SHEET_TITLE.match(new_name):
+        raise ValueError("sheet names have 1-31 characters and none of []:*?/\\")
+    if new_name.casefold() in (name.casefold() for name in wb.sheetnames):
+        raise ValueError(f"sheet {new_name!r} already exists")
+    source = wb[src_name]
+    sheet = wb.copy_worksheet(source)
+    sheet.title = new_name
+    if not values:
+        for row in sheet.iter_rows():
+            for cell in row:
+                if type(cell).__name__ != "MergedCell":
+                    cell.value = None
+    wanted = wb.sheetnames.index(src_name) + 1
+    wb.move_sheet(sheet, offset=wanted - wb.sheetnames.index(new_name))
+    return sheet
+
+
+# --- PowerPoint -------------------------------------------------------------------------------
+
+# Relationships a duplicated slide never copies: its layout (set by add_slide), its notes
+# and comments (they belong to the source slide).
+SKIP_SLIDE_RELS = ("/slideLayout", "/notesSlide", "/comments")
+# Shared, not copied: media, and a link to another slide of the deck.
+SHARED_SLIDE_RELS = ("/image", "/media", "/video", "/audio", "/slide")
+
+
+def _clone_part(part):
+    """Copy one non-media part under a fresh part name, keeping its own relationship ids."""
+    from pptx.opc.package import Part, _Relationship
+
+    package = part.package
+    name = str(part.partname)
+    template = re.sub(r"\d*(\.\w+)$", r"%d\1", name)
+    clone = Part(package.next_partname(template), part.content_type, package, part.blob)
+    for rId, rel in part.rels.items():
+        target = rel.target_ref if rel.is_external else rel.target_part
+        clone.rels._rels[rId] = _Relationship(
+            clone.rels._base_uri, rId, rel.reltype, rel._target_mode, target
+        )
+    return clone
+
+
+def _remap(element, mapping):
+    for node in element.iter():
+        for key, value in list(node.attrib.items()):
+            if key.startswith(f"{{{R_NS}}}") and value in mapping:
+                node.set(key, mapping[value])
+
+
+def duplicate_slide(prs, index, at=None):
+    """Duplicate slide ``index`` (shapes, pictures, tables, background) and place the copy at ``at``.
+
+    The copy is a new slide part with its own name, so the saved package stays valid; images
+    are shared, other related parts are copied. Notes, comments and animations are not
+    copied. ``at`` defaults to right after the source. Returns the new slide.
+    """
+    slides = prs.slides
+    index = _index(index, len(slides), "index")
+    source = slides[index]
+    slide = slides.add_slide(source.slide_layout)
+    tree = slide.shapes._spTree
+    for shape in list(slide.shapes):
+        tree.remove(shape._element)
+    mapping = {}
+    for rId, rel in source.part.rels.items():
+        if any(rel.reltype.endswith(kind) for kind in SKIP_SLIDE_RELS):
+            continue
+        if rel.is_external:
+            mapping[rId] = slide.part.relate_to(
+                rel.target_ref, rel.reltype, is_external=True
+            )
+        elif any(rel.reltype.endswith(kind) for kind in SHARED_SLIDE_RELS):
+            mapping[rId] = slide.part.relate_to(rel.target_part, rel.reltype)
+        else:
+            mapping[rId] = slide.part.relate_to(
+                _clone_part(rel.target_part), rel.reltype
+            )
+    for element in source.shapes._spTree.iterchildren():
+        name = element.tag.rsplit("}", 1)[-1]
+        if name in ("nvGrpSpPr", "grpSpPr"):
+            continue
+        clone = copy.deepcopy(element)
+        _remap(clone, mapping)
+        tree.append(clone)
+    background = source._element.cSld.bg
+    if background is not None:
+        clone = copy.deepcopy(background)
+        _remap(clone, mapping)
+        existing = slide._element.cSld.bg
+        if existing is not None:
+            slide._element.cSld.remove(existing)
+        slide._element.cSld.insert(0, clone)
+    if source.name:
+        slide._element.cSld.set("name", source.name)
+    target = index + 1 if at is None else at
+    move_slide(prs, len(slides) - 1, target)
+    return slide
+
+
+def move_slide(prs, old, new):
+    """Move slide ``old`` so it becomes slide ``new`` (both 0-based; negatives allowed)."""
+    order = prs.slides._sldIdLst
+    items = list(order)
+    old = _index(old, len(items), "old")
+    new = _index(new, len(items), "new") if new != len(items) else len(items) - 1
+    element = items[old]
+    order.remove(element)
+    order.insert(new, element)
+    return prs.slides[new]
+
+
+def delete_slide(prs, index):
+    """Delete slide ``index`` and its relationship, so the saved package no longer holds it."""
+    order = prs.slides._sldIdLst
+    items = list(order)
+    element = items[_index(index, len(items), "index")]
+    rId = element.rId
+    order.remove(element)
+    prs.part.drop_rel(rId)
+    return len(order)

@@ -42,6 +42,10 @@ BWRAP = "/usr/bin/bwrap"
 PRLIMIT = "/usr/bin/prlimit"
 VENV_MOUNT = "/opt/venv"
 WORKER_MOUNT = "/opt/aevra/worker.py"
+# ADR-222 §10: the office helper library, bound read-only only in the files layout; the
+# worker puts its folder on sys.path when it exists, so ``import aevra_office`` works there.
+OFFICE_LIB = ROOT / "scripts" / "code_sandbox_lib" / "aevra_office.py"
+LIB_MOUNT = "/opt/aevra/lib/aevra_office.py"
 FRAME_SLACK = 65536
 # Input layouts (ADR-222): "data" is the measured /work/in layout; "files" puts the inputs,
 # read-only, in the program's working directory /work/out, where its outputs are collected.
@@ -182,12 +186,14 @@ def sandbox_command(
     results_fd,
     inputs=(),
     layout=DATA_LAYOUT,
+    lib_fd=None,
 ):
     """Build the exact bwrap argv; ``inputs`` are (descriptor, file name) pairs.
 
     The data layout binds each input read-only at /work/in/<name> and starts in /work. The
     files layout (ADR-222) binds them read-only in /work/out and starts there, so a program
-    opens the user's files by name and saves its edited copies next to them.
+    opens the user's files by name and saves its edited copies next to them; ``lib_fd``
+    (files layout only) binds the office helper library read-only at LIB_MOUNT.
     """
     if layout not in LAYOUTS:
         raise ValueError("invalid_layout")
@@ -236,6 +242,10 @@ def sandbox_command(
         "--ro-bind-data",
         str(worker_fd),
         WORKER_MOUNT,
+    ]
+    if layout == FILES_LAYOUT and lib_fd is not None:
+        command += ["--ro-bind-data", str(lib_fd), LIB_MOUNT]
+    command += [
         "--proc",
         "/proc",
         "--dev",
@@ -487,6 +497,7 @@ def run_code(
     command=sandbox_command,
     worker=WORKER,
     layout=DATA_LAYOUT,
+    library=OFFICE_LIB,
 ):
     """Run one program and return a CodeRunResult only after its namespace is gone.
 
@@ -520,6 +531,10 @@ def run_code(
             descriptors.append(code_fd)
             worker_fd = data_fd("code-run-worker", worker_bytes)
             descriptors.append(worker_fd)
+            lib_fd = None
+            if layout == FILES_LAYOUT:
+                lib_fd = data_fd("code-run-lib", Path(library).read_bytes())
+                descriptors.append(lib_fd)
             input_fds = []
             for name, content in inputs:
                 descriptor = data_fd("code-run-input", content)
@@ -531,7 +546,11 @@ def run_code(
         try:
             with code_filter() as filter_fd:
                 # The data layout keeps the measured call, so a custom command still fits.
-                extra = {"layout": layout} if layout != DATA_LAYOUT else {}
+                extra = (
+                    {"layout": layout, "lib_fd": lib_fd}
+                    if layout != DATA_LAYOUT
+                    else {}
+                )
                 argv = command(
                     policy,
                     venv,
@@ -553,6 +572,7 @@ def run_code(
                         filter_fd,
                         results_w,
                         *(descriptor for descriptor, _ in input_fds),
+                        *(() if lib_fd is None else (lib_fd,)),
                     ),
                     env={},
                     close_fds=True,
