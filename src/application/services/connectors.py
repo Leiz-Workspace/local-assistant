@@ -132,60 +132,75 @@ def edit_requested(folded):
 
 
 # X intents in the owner's own words (ADR-213 §28, owner 2026-12-17 "Nới từ khóa X"): a
-# send or delete verb with its object, on a turn that already signals that service (its
-# own keyword, "<connector> <service>" or a link). Still never from a link alone, never
-# from tool output (the text is the owner's latest message), and every call still waits
-# for the owner's card. Negated and past-tense phrases ("đừng gửi", "đã xóa", "who sent")
-# and reads of the trash ("trong thùng rác") are removed first.
-X_NOT_ASKED = re.compile(
-    r"(?<!\w)(?:"
-    r"(?:đừng|không|chưa|chẳng|đã|bị|được|vừa|mới) (?:\w+ ){0,2}?(?:gửi|xóa|xoá|hủy|huỷ)"
-    r"|(?:người|ai|nơi) gửi|gửi (?:cho|tới|đến|về) (?:tôi|mình|em|anh|chị)"
-    r"|(?:thư|email|mail) (?:\w+ ){0,2}?gửi (?:đến|tới|cho|về) (?:tôi|mình)"
-    r"|(?:trong|ở|từ|khỏi) thùng rác|thùng rác (?:có|còn|gồm)"
-    r"|(?:don'?t|do not|never|not|without|no need to) (?:\w+ ){0,2}?"
-    r"(?:send|sending|delete|deleting|remove|removing|trash|trashing|cancel|cancelling)"
-    r"|(?:who|which|that|was|were|been|i|you|they|he|she|we) "
-    r"(?:sent|deleted|removed|trashed|cancell?ed)"
-    r"|(?:sent|deleted|trashed|cancell?ed) (?:by|from|to me|items?|folder|mail)"
-    r"|(?:in|from|out of) (?:the )?trash"
-    r")(?!\w)"
-)
-_MAIL = r"(?:thư|email|e-mail|mail|gmail|message)"
-_DRAFT = r"(?:bản nháp|thư nháp|nháp|draft)"
+# send or delete verb with its object, in a clause that is an instruction, on a turn that
+# already signals that service. Never from a link alone, never from tool output (the text
+# is the owner's latest message), and every call still waits for the owner's card. The
+# text is read clause by clause; a clause that is a question, a hypothetical, advice, a
+# report of the past, a failure, the owner's own plan or about another place offers no X.
+# Only a bounded window of the message is read, so the patterns stay linear.
+X_WINDOW = 2000
+X_CLAUSE = 400
+_V_SEND = r"(?:gửi|gui|send|shoot)"
+_V_DELETE = r"(?:xóa|xoá|xoa|hủy|huỷ|huy|delete|remove|cancel)"
+_V_MOVE = r"(?:chuyển|chuyen|bỏ|cho|đưa|vứt|ném|move|send|put|throw|drag)"
+_MAIL = r"(?:thư|email|e-mail|mail|gmail|message|tin nhắn)"
+_DRAFT = r"(?:bản nháp|ban nhap|thư nháp|nháp|drafts?)"
 _FILE = (
-    r"(?:tệp|tập tin|file|thư mục|folder|tài liệu|document|bảng tính|spreadsheet"
-    r"|bài thuyết trình|bản trình chiếu|presentation)"
+    r"(?:tệp tin|tệp|tep|tập tin|file|files|thư mục|thu muc|folder|folders|tài liệu|tai lieu"
+    r"|documents?|docs?|bảng tính|bang tinh|spreadsheets?|bài thuyết trình|bản trình chiếu"
+    r"|presentations?|decks?|ảnh|hình ảnh|hình|photos?|images?|videos?|pdfs?)"
 )
 _EVENT = (
-    r"(?:sự kiện|cuộc họp|buổi họp|lịch họp|lịch hẹn|cuộc hẹn|buổi hẹn|event|meeting"
-    r"|appointment)"
+    r"(?:sự kiện|su kien|cuộc họp|cuoc hop|buổi họp|buoi hop|lịch họp|lich hop|lịch hẹn"
+    r"|lich hen|cuộc hẹn|cuoc hen|buổi hẹn|cuộc gọi|lịch|lich|hẹn|events?|meetings?"
+    r"|appointments?|stand-?ups?|syncs?|calls?|interviews?)"
 )
-_DELETE = r"(?:xóa|xoá|hủy|huỷ|delete|remove|cancel)"
-# Words that may stand between a verb and its object: the object must follow the verb
+# Words that may stand between a delete verb and its file: the file must follow the verb
 # directly, so "xóa đoạn đầu trong tài liệu" (an edit) is not a request to trash the file.
 _FILL = (
     r"(?:(?:đi|giúp|giùm|hộ|ngay|luôn|giúp tôi|giúp mình|hộ tôi|cho tôi|cái|các|những"
-    r"|toàn bộ|hết|một|1|lá|bức|chiếc|the|this|that|these|those|my|a|an|all|please"
-    r"|for me) )*"
+    r"|toàn bộ|hết|một|chiếc|vĩnh viễn|google|the|this|that|these|those|my|our|a|an|all"
+    r"|please|for me|old|cũ|\d{1,3}) )*"
 )
-# "gửi cho An một email": a recipient may come before the mail noun.
-_TO = r"(?:(?:cho|tới|đến|to) \S+ (?:\S+ )?)?"
+_TRASH = r"(?:thùng rác|thung rac|sọt rác|trash|bin|recycle bin)"
+_END = (
+    r"(?: (?:này|đó|kia|ấy|this|that|it|tệp|đi|giúp tôi|giúp mình|giúp|hộ|nhé|nha|luôn"
+    r"|please|for me|now|ngay|trên google drive|trên drive|khỏi google drive|khỏi drive"
+    r"|from my drive|from google drive|from drive))* ?$"
+)
 X_INTENTS = {
-    # "gửi bản nháp", "gửi luôn thư nháp", "send the draft"
-    "gmail.send_draft": re.compile(rf"(?<!\w)(?:gửi|send) {_FILL}{_DRAFT}(?!\w)"),
-    # "gửi thư cho a@x", "gửi cho An một email", "send an email to …"
-    "gmail.send": re.compile(rf"(?<!\w)(?:gửi|send) {_FILL}{_TO}{_FILL}{_MAIL}(?!\w)"),
-    # "xóa cuộc họp chiều mai", "hủy giúp tôi sự kiện …", "cancel the meeting"
-    "calendar.delete_event": re.compile(rf"(?<!\w){_DELETE} {_FILL}{_EVENT}(?!\w)"),
-    # "xóa tệp …", "xóa <link>", "chuyển … vào thùng rác", "move … to trash"
+    # "gửi bản nháp", "gửi email nháp", "bản nháp đó gửi luôn đi", "send my gmail draft"
+    "gmail.send_draft": re.compile(
+        rf"(?<!\w){_V_SEND}(?!\w)(?: \S+){{0,4}}? {_DRAFT}(?!\w)"
+        rf"|(?<!\w){_DRAFT}(?: \S+){{0,4}}? {_V_SEND} ?(?:đi|luôn|ngay|giúp|nhé|now)?$"
+    ),
+    # "gửi thư cho a@x", "gửi cho chị Nguyễn Thị Mai một email", "send Alex an email",
+    # "mail cho an@x …", "email bob@x …", "trả lời email của anh Nam", "reply to the mail"
+    "gmail.send": re.compile(
+        rf"(?<!\w){_V_SEND}(?!\w)(?: \S+){{0,6}}? {_MAIL}(?!\w)"
+        r"|^(?:(?:please|pls|can you|could you|làm ơn|nhờ) )?(?:email|mail) (?:cho |to )?\S"
+        rf"|(?<!\w)(?:trả lời|tra loi|reply(?: to)?|phản hồi)(?: \S+){{0,2}}? {_MAIL}(?!\w)"
+    ),
+    # "hủy cuộc họp chiều mai", "cancel the 3pm team meeting", "cuộc họp đó hủy giúp tôi"
+    "calendar.delete_event": re.compile(
+        rf"(?<!\w){_V_DELETE}(?!\w)(?: \S+){{0,3}}? {_EVENT}(?!\w)"
+        rf"|(?<!\w){_EVENT}(?: \S+){{0,5}}? {_V_DELETE} ?(?:đi|luôn|ngay|giúp(?: tôi)?|nhé|hộ)?$"
+    ),
+    # "xóa tệp …", "xóa <link>", "chuyển … vào thùng rác", "move … to the trash"
     "drive.trash": re.compile(
-        rf"(?<!\w)(?:{_DELETE} {_FILL}{_FILE}(?!\w)"
-        r"|(?:chuyển|bỏ|cho|đưa|vứt|ném)(?!\w).{0,80}?(?<!\w)vào thùng rác(?!\w)"
-        r"|(?:move|send|put)(?!\w).{0,80}?(?<!\w)to (?:the )?trash(?!\w)"
-        rf"|trash {_FILL}(?:file|folder|document|doc|sheet|deck)(?!\w))"
+        rf"(?<!\w)(?:{_V_DELETE} {_FILL}{_FILE}(?!\w)"
+        rf"|{_V_MOVE}(?!\w)(?: \S+){{0,12}}? (?:vào|vao|sang|to|in|into) (?:the )?{_TRASH}(?!\w)"
+        rf"|trash (?:\S+ ){{0,3}}?(?:file|folder|document|doc|sheet|deck|tệp)(?!\w)"
+        r"|^(?:(?:please|pls) )?trash (?!can\b|bin\b)\S)"
     ),
 }
+# With a Google editor link, a delete is a whole-file trash only when the file is the
+# whole object ("xóa tài liệu này <link>"), not part of it ("xóa tài liệu tham khảo cuối").
+X_LINKED_TRASH = re.compile(
+    rf"(?<!\w){_V_DELETE} {_FILL}{_FILE}{_END}"
+    rf"|{_V_MOVE}(?!\w)(?: \S+){{0,12}}? (?:vào|vao|sang|to|in|into) (?:the )?{_TRASH}(?!\w)"
+    rf"|(?<!\w)trash {_FILL}{_FILE}{_END}"
+)
 # A send draft request also reads as a send request ("gửi thư nháp"); the draft wins.
 X_SHADOWS = {"gmail.send_draft": "gmail.send"}
 # Where the id an X tool needs comes from, when the owner gives no link.
@@ -193,17 +208,132 @@ X_FINDERS = {
     "drive.trash": "drive.search",
     "calendar.delete_event": "calendar.list",
 }
-GOOGLE_LINK = re.compile(
-    r"\S*(?<![\w.-])(?:docs|drive|sheets)\.google\.com(?!\.?[\w-])\S*"
+GOOGLE_HOST = re.compile(r"(?<![\w.-])(?:docs|drive|sheets)\.google\.com(?!\.?[\w-])")
+# A word longer than any link or name the patterns read is dropped first, so no pattern
+# backtracks over it.
+X_LONG_WORD = re.compile(r"\S{300,}")
+
+
+def google_link_words(text):
+    """The text with each word that holds a Google editor or Drive link replaced by "tệp"."""
+    return re.sub(
+        r"\S+", lambda word: " tệp " if GOOGLE_HOST.search(word[0]) else word[0], text
+    )
+
+
+# Quoted spans (titles, others' words, draft text) and file names stand for an object.
+X_QUOTED = re.compile(
+    r"\"[^\"\n]{0,300}\"|“[^”\n]{0,300}”|«[^»\n]{0,300}»|‘[^’\n]{0,300}’"
+    r"|(?<!\w)'[^'\n]{1,300}'(?!\w)"
 )
+X_FILE_NAME = re.compile(
+    r"(?<![\w/])[\w-]{1,80}\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|md|png|jpe?g|gif|zip|mp4"
+    r"|mov|odt|ods)(?!\w)"
+)
+# The service named as a place ("trong gmail", "via gmail") is not the mail object.
+X_SERVICE_PLACE = re.compile(
+    r"(?<!\w)(?:trong|qua|bằng|từ|trên|ở|on|in|via|from|using|with|at|of) (?:google )?"
+    r"(?:gmail|drive|calendar)(?!\w)"
+)
+X_CLAUSES = re.compile(r"([^.!?;\n]+)([.!?;\n]|$)")
+X_THEN = re.compile(r",| (?:rồi|sau đó|xong|then|and then|và sau đó) ")
+# Inline phrases that are not the owner's instruction, removed before matching.
+X_NOT_ASKED = re.compile(
+    r"(?<!\w)(?:"
+    r"(?:đừng|không|chưa|chẳng|khỏi|đã|bị|được|vừa|mới|lỡ|lỡ tay|từng) (?:\w+ ){0,2}?"
+    r"(?:gửi|xóa|xoá|hủy|huỷ|chuyển|bỏ|đưa|vứt)"
+    r"|(?:người|ai|nơi) gửi"
+    r"|(?:thư|email|mail) (?:\w+ ){0,2}?gửi (?:đến|tới|cho|về) (?:tôi|mình|em|anh|chị)"
+    r"|(?:trong|ở|từ|khỏi) (?:thùng rác|sọt rác)|thùng rác (?:có|còn|gồm)"
+    r"|(?:don'?t|do not|never|not|no need to) (?:\w+ ){0,2}?"
+    r"(?:send|sending|delete|deleting|remove|removing|trash|trashing|cancel|cancelling)"
+    r"|without (?:\w+ ){0,2}?(?:sending|deleting|removing|trashing|cancelling)"
+    r"|(?:who|which|that|was|were|been|i|you|they|he|she|we|someone) "
+    r"(?:sent|deleted|removed|trashed|cancell?ed)"
+    r"|(?:sent|deleted|trashed|cancell?ed) (?:by|from|to me|items?|folder|mail)"
+    r"|(?:from|out of) (?:the )?(?:trash|bin)"
+    r")(?!\w)"
+)
+# A clause with one of these is not an instruction to act now.
+X_NOT_NOW = re.compile(
+    r"(?<!\w)(?:"
+    # hypothetical, advice, how-to, reasons
+    r"nếu|giả sử|lỡ như|có nên|nên không|nên (?:gửi|xóa|xoá|hủy|huỷ|chuyển|bỏ|đưa|vứt|cho)|nào nên|làm sao|làm thế nào"
+    r"|cách(?: để)?|hướng dẫn|có cần|tại sao|vì sao|thử hỏi"
+    r"|should|what if|if|how|why|whether|is it (?:ok|safe)|advice|suggest"
+    # recovery, failures, the owner's own plan
+    r"|khôi phục|lấy lại|restore|recover|undo|get (?:it|them) back"
+    r"|không được|không thể|bị lỗi|lỗi|can'?t|cannot|couldn'?t|won'?t|fail(?:s|ed)?|error"
+    r"|doesn'?t|does not|didn'?t"
+    r"|tôi sẽ|mình sẽ|em sẽ|để tôi|để mình|tự (?:mình )?(?:gửi|xóa|xoá|hủy|huỷ|chuyển)"
+    r"|i'?ll|i will|i'?m going to|i am going to|let me|myself|later"
+    # another place than the signaled service
+    r"|trên máy|trong máy|máy tính|laptop|máy chủ|server|outlook|zoom|teams|slack|local"
+    r"|repo|desktop|ổ cứng|ổ [cde]|usb|dropbox|onedrive|icloud|thunderbird"
+    r")(?!\w)"
+)
+# A polite request worded as a question still asks to act.
+X_POLITE = re.compile(
+    r"(?<!\w)(?:giúp|giùm|hộ|được không|nhé|với|please|can you|could you|would you"
+    r"|will you|làm ơn|nhờ)(?!\w)"
+)
+X_ASKING = re.compile(
+    r"(?<!\w)(?:ai|gì|nào|đâu|sao|mấy|bao giờ|khi nào|lúc nào|bao nhiêu|chưa|không|what"
+    r"|which|who|when|where|did|do|does|was|were|is|are|have|has|had)(?!\w)"
+)
+
+
+# Service mentions an X intent may lean on, beyond the read tools' own keywords: the X
+# verb and its object already make the turn about that service.
+X_SERVICE_WORDS = {
+    "drive": re.compile(
+        r"(?<!\w)(?:google drive|gg drive|gdrive|my drive|drive)(?!\w)"
+    ),
+    "calendar": re.compile(
+        r"(?<!\w)(?:google calendar|gg calendar|gcal|calendar|lịch google|google lịch"
+        r"|lich google|lịch của (?:tôi|mình|em|anh|chị)|lịch)(?!\w)"
+    ),
+    "gmail": re.compile(r"(?<!\w)(?:gmail|google mail|gg mail|hộp thư|hop thu)(?!\w)"),
+}
+
+
+def x_clauses(text):
+    """Yield the clauses of the owner's text that may hold an instruction."""
+    for match in X_CLAUSES.finditer(text):
+        sentence, end = match.group(1).strip(), match.group(2)
+        if not sentence:
+            continue
+        # "Tôi gửi thư cho chị Mai rồi" reports the past; "… rồi gửi" is "then".
+        for part in X_THEN.split(sentence):
+            part = re.sub(r"\s+", " ", part).strip()[:X_CLAUSE]
+            if not part or part.endswith(" rồi") or part == "rồi":
+                continue
+            if X_NOT_NOW.search(part):
+                continue
+            asking = end == "?" and X_ASKING.search(part) is not None
+            if asking and X_POLITE.search(part) is None:
+                continue
+            yield re.sub(r"\s+", " ", X_NOT_ASKED.sub(" ", part)).strip()
 
 
 def x_requested(folded):
     """The X intents ("<service>.<operation>") the owner's own words ask for (§28)."""
-    # A Google file link stands for the file itself ("xóa <link>"); other links go.
-    text = URL_TEXT.sub(" ", GOOGLE_LINK.sub(" tệp ", folded))
-    text = re.sub(r"\s+", " ", X_NOT_ASKED.sub(" ", text))
-    found = {key for key, pattern in X_INTENTS.items() if pattern.search(text)}
+    if len(folded) > 2 * X_WINDOW:
+        folded = folded[:X_WINDOW] + "\n" + folded[-X_WINDOW:]
+    linked = GOOGLE_HOST.search(folded) is not None
+    text = google_link_words(folded)
+    text = X_LONG_WORD.sub(" ", text)
+    text = X_QUOTED.sub(" tệp ", text)
+    text = X_FILE_NAME.sub(" tệp ", text)
+    text = URL_TEXT.sub(" ", text)
+    text = X_SERVICE_PLACE.sub(" ", text)
+    found = set()
+    for clause in x_clauses(text):
+        for key, pattern in X_INTENTS.items():
+            if key == "drive.trash" and linked:
+                pattern = X_LINKED_TRASH
+            if pattern.search(clause):
+                found.add(key)
     return found - {X_SHADOWS[key] for key in found if key in X_SHADOWS}
 
 
@@ -473,7 +603,7 @@ async def close_turn(turn):
         logger.warning("agent_connector_close_failed code=%s", connector_code(error))
 
 
-def signaled(manifest, text, limit):
+def signaled(manifest, text, limit, effects=None):
     """Return at most ``limit`` tool names the user's own text signals, best first.
 
     A tool whose ``<service> <operation>`` or own keyword is named comes first; then the
@@ -486,7 +616,9 @@ def signaled(manifest, text, limit):
     alone, or a link without an edit verb, never offers W. An X tool is offered when named,
     or (§28) when the owner's words hold its send/delete verb with its object and the turn
     already signals its service; it brings the read tool that finds its id. No signal
-    returns () and the turn's catalog stays byte-identical.
+    returns () and the turn's catalog stays byte-identical. ``effects`` limits the tools
+    considered (the R tools only while the approval path is missing), so a tool that could
+    not be offered never takes a slot.
     """
     if (
         type(manifest) is not ConnectorManifest
@@ -511,6 +643,8 @@ def signaled(manifest, text, limit):
     own, edit_linked, by_editor, by_service = [], [], [], []
     x_asked, signaled_services = [], set(linked) | editors
     for tool in manifest.tools:
+        if effects is not None and tool.effect not in effects:
+            continue
         tool_terms = terms(f"{tool.service}_{tool.operation}") + terms(
             *tool.keywords, floor=2
         )
@@ -531,13 +665,20 @@ def signaled(manifest, text, limit):
         ):
             by_service.append(tool.name)
             signaled_services.add(tool.service)
-    if any(manifest.get(name).effect == "X" for name in own):
+    named_x = [manifest.get(name) for name in own if manifest.get(name).effect == "X"]
+    if named_x:
         x_asked = []  # an X tool the owner named narrows the inferred ones out
     # §28: an inferred X tool needs its service signaled by the owner's text as well, and
     # brings the read tool that finds its id; both go after the reads and W tools above.
+    for service, pattern in X_SERVICE_WORDS.items():
+        if any(tool.service == service for tool in x_asked) and pattern.search(folded):
+            signaled_services.add(service)
     x_asked = [tool for tool in x_asked if tool.service in signaled_services]
     finders = []
+    google_link = GOOGLE_HOST.search(folded) is not None
     for tool in x_asked:
+        if tool.service == "drive" and google_link:
+            continue  # the link carries the file id
         finder = X_FINDERS.get(f"{tool.service}.{tool.operation}")
         name = f"{manifest.connector_id}.{finder}" if finder else None
         if name and manifest.get(name) is not None and name not in finders:
@@ -561,16 +702,31 @@ def signaled(manifest, text, limit):
     # links, or fewer slots left after MCP tools) never pushes out the read it needs.
     reads = [name for name in by_editor if manifest.get(name).effect == "R"]
     rest = [name for name in by_editor if name not in reads]
-    if not x_asked:
-        return tuple(own + reads + edit_linked + rest + by_service)[:limit]
-    # An inferred X tool and its finder go after the named action tools, the linked
-    # editors' reads and the edit-link W tools (an edit asked with a link keeps its slots),
-    # but before the other reads the owner's keywords named: "my drive" or "lịch google"
-    # name every read tool of the service and would push the X tool out of the slots.
     own_actions = [name for name in own if manifest.get(name).effect in ACTION_EFFECTS]
     own_reads = [name for name in own if name not in own_actions]
-    ordered = own_actions + reads + edit_linked + finders
-    ordered += [tool.name for tool in x_asked] + own_reads + rest + by_service
+    # A named X tool brings its finder too ("xóa sự kiện google …" named only the delete
+    # tool, so no event id could be found); it follows the named action tools.
+    for tool in named_x:
+        finder = X_FINDERS.get(f"{tool.service}.{tool.operation}")
+        name = f"{manifest.connector_id}.{finder}" if finder else None
+        if (
+            name
+            and manifest.get(name) is not None
+            and not (tool.service == "drive" and google_link)
+        ):
+            finders.append(name)
+    if not x_asked and not finders:
+        return tuple(own + reads + edit_linked + rest + by_service)[:limit]
+    # An inferred X tool and its finder go after the named action tools (and, when an edit
+    # is asked with a link, after that editor's read and W tools, which keep their slots),
+    # before the other reads: "my drive" or "lịch google" name every read tool of the
+    # service, and a linked file's read is not needed to trash it.
+    inferred = finders + [tool.name for tool in x_asked]
+    if editing:
+        ordered = own_actions + reads + edit_linked + inferred + own_reads
+    else:
+        ordered = own_actions + inferred + reads + edit_linked + own_reads
+    ordered += rest + by_service
     return tuple(dict.fromkeys(ordered))[:limit]
 
 

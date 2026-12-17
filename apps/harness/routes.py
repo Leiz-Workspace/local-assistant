@@ -2688,8 +2688,14 @@ async def run_agent(
         # the turn instance is built only for a signaled turn and closed with it.
         try:
             if runtime.available() is True:
+                # ADR-213 §28: without the approval path only R tools are considered, so a
+                # tool that is filtered out below never takes a read tool's slot.
+                ready = connector_actions_ready(request, runtime)
                 connector_names = connector_signaled(
-                    runtime.manifest, latest, MAX_CONNECTOR_TOOLS - len(mcp_names)
+                    runtime.manifest,
+                    latest,
+                    MAX_CONNECTOR_TOOLS - len(mcp_names),
+                    effects=None if ready else frozenset({"R"}),
                 )
             if connector_names and not connector_actions_ready(request, runtime):
                 # ADR-213 §18: an A/W/X tool is offered only with the approval path
