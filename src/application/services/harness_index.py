@@ -11,6 +11,7 @@ import asyncio
 from collections import OrderedDict
 import json
 import logging
+import math
 import os
 import tempfile
 import threading
@@ -34,6 +35,10 @@ LOGGER = logging.getLogger(__name__)
 
 MAX_JOURNAL_BYTES = 4 * 1024 * 1024
 MAX_QUERY_BYTES = 4096
+# Upper bound of operation(wait=...), the bounded admission wait of ADR-221 PR 4.
+MAX_ADMISSION_WAIT = 60.0
+# Upper bound of operation(file_id_batches=...): a rag_scope of 48 ids in batches of 16.
+MAX_ID_BATCHES = 3
 # Plain-text sources are read directly (harness-text-v1).
 TEXT_TYPES = ("csv", "html", "json", "md", "txt")
 # PDF (its native text layer) and Office files go through the sandboxed readers /read uses.
@@ -333,11 +338,40 @@ def passage_edges(chunks, index):
     return lead, tail
 
 
+def id_batches(query, top_k, file_ids, file_id_batches):
+    """Validate the batches of operation(file_id_batches=...); refused as retrieval_input_invalid.
+
+    ``file_ids`` must be None, there are 1..MAX_ID_BATCHES batches, each passes
+    search_options (1..16 UUIDs) and no id appears in two batches.
+    """
+    if (
+        file_ids is not None
+        or not isinstance(file_id_batches, (list, tuple))
+        or not 1 <= len(file_id_batches) <= MAX_ID_BATCHES
+        or any(batch is None for batch in file_id_batches)
+    ):
+        raise StoragePolicyError("retrieval_input_invalid", 422)
+    for batch in file_id_batches:
+        search_options(query, top_k, batch)
+    seen = [value for batch in file_id_batches for value in batch]
+    if len(set(seen)) != len(seen):
+        raise StoragePolicyError("retrieval_input_invalid", 422)
+    return tuple(tuple(batch) for batch in file_id_batches)
+
+
 class HarnessRetrievalService:
     """Rehydrate harness-indexed chunks while rechecking owner, namespace and source digest fences."""
 
     # operation() accepts context=True (lead/tail edges per text hit, ADR-217 §3.1).
     passage_context = True
+    # operation() accepts wait=seconds: wait for the admission instead of refusing at once
+    # (ADR-221 PR 4, used only under ASSISTANT_RAG_TOOL_GUARD).
+    admission_wait = True
+    # operation() accepts file_id_batches=(ids, ...): every batch searched inside one
+    # admission (ADR-221 §4.5, used only under ASSISTANT_RAG_TOOL_GUARD).
+    batch_admission = True
+    # Callers inside a bounded admission wait; a caller without wait refuses while any wait.
+    _waiting = 0
 
     def __init__(self, index):
         self.index = index
@@ -351,22 +385,69 @@ class HarnessRetrievalService:
         self.closing = True
 
     @asynccontextmanager
-    async def operation(self, owner, query, *, top_k=5, file_ids=None, context=False):
+    async def operation(
+        self,
+        owner,
+        query,
+        *,
+        top_k=5,
+        file_ids=None,
+        context=False,
+        wait=None,
+        file_id_batches=None,
+    ):
         """Return bounded untrusted evidence and refuse changed sources before the caller releases it.
 
         With ``context`` True a text hit also carries ``lead`` and ``tail`` (passage_edges).
+        Without ``wait`` a held admission answers retrieval_busy at once; with ``wait``
+        seconds (0 < wait <= MAX_ADMISSION_WAIT) the call queues for it and answers
+        retrieval_busy only when the wait runs out. A cancelled wait never holds it.
+        ``file_id_batches`` (instead of ``file_ids``) searches every batch of disjoint ids
+        with one query vector inside this one admission; the hits come batch after batch.
         """
-        search_options(query, top_k, file_ids)
+        if file_id_batches is None:
+            search_options(query, top_k, file_ids)
+            batches = (file_ids,)
+        else:
+            batches = id_batches(query, top_k, file_ids, file_id_batches)
+        if wait is not None and (
+            type(wait) not in (int, float)
+            or not math.isfinite(wait)
+            or not 0 < wait <= MAX_ADMISSION_WAIT
+        ):
+            raise StoragePolicyError("retrieval_input_invalid", 422)
         if self.closing or self.index._closing:
             raise StoragePolicyError("retrieval_unavailable", 503)
-        if self._admission.locked():
-            raise StoragePolicyError("retrieval_busy", 429)
-        await self._admission.acquire()
+        if wait is None:
+            if self._admission.locked() or self._waiting:
+                raise StoragePolicyError("retrieval_busy", 429)
+            await self._admission.acquire()
+        else:
+            self._waiting += 1
+            try:
+                async with asyncio.timeout(wait):
+                    await self._admission.acquire()
+            except TimeoutError:
+                LOGGER.info("harness_retrieval_admission_wait_expired")
+                raise StoragePolicyError("retrieval_busy", 429) from None
+            finally:
+                self._waiting -= 1
+            if self.closing or self.index._closing:
+                self._admission.release()
+                raise StoragePolicyError("retrieval_unavailable", 503)
         try:
             vector = await self.encoder.encode(query)
-            candidates = await self.vectors.search(
-                owner, self.index.namespace_id, vector, top_k=top_k, file_ids=file_ids
-            )
+            candidates = []
+            for batch in batches:
+                candidates.extend(
+                    await self.vectors.search(
+                        owner,
+                        self.index.namespace_id,
+                        vector,
+                        top_k=top_k,
+                        file_ids=batch,
+                    )
+                )
             hits = []
             for candidate in candidates:
                 payload = candidate["payload"]
