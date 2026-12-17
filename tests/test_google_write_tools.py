@@ -318,6 +318,72 @@ def test_a_w_or_x_tool_is_never_inferred_from_a_link_or_a_service(text):
     assert not set(names) & set(W_TOOLS + X_TOOLS), (text, names)
 
 
+DOC = "https://docs.google.com/document/d/1HZzGBJSnbcRsCnUYl7L6r1pQOOjB9Xc1/edit"
+SHEET = "https://docs.google.com/spreadsheets/d/1VendorList2026_sheetK8/edit"
+DECK = "https://docs.google.com/presentation/d/1TrainingDeck2026_slidesZ3/edit"
+
+
+@pytest.mark.parametrize(
+    "text, wanted",
+    [
+        # Regression (live 2026-12-17): a natural edit request with a link got no W tool.
+        (
+            f"Thêm một dòng 'Dòng thêm qua chat.' vào cuối tài liệu này: {DOC}",
+            {"google.docs.append_text", "google.docs.replace_text"},
+        ),
+        (f"sửa ô B3 trong {SHEET} thành 12", {"google.sheets.update_range"}),
+        (f"cap nhat bang nay {SHEET}: B2 = 10", {"google.sheets.update_range"}),
+        (f"{DECK} add a closing slide", {"google.slides.append_slide"}),
+        (f"Replace 'draft' with 'final' in {DOC}", {"google.docs.replace_text"}),
+    ],
+)
+def test_an_edit_verb_with_an_editor_link_offers_that_editors_w_tools(text, wanted):
+    names = signaled(full_runtime(FakeGoogle()).manifest, text, 3)
+    assert wanted <= set(names), (text, names)
+    # Only the linked editor's W tools; never X, never another service's W tool.
+    service = next(iter(wanted)).split(".")[1]
+    for name in names:
+        tool = full_runtime(FakeGoogle()).manifest.get(name)
+        assert tool.effect != "X", (text, names)
+        assert tool.effect != "W" or tool.service == service, (text, names)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A link without an edit verb, or only "/edit" inside the URL.
+        f"tóm tắt {DOC}",
+        f"{SHEET}",
+        f"đọc {DECK} rồi cho tôi biết có mấy trang",
+        # An edit verb without an editor link.
+        "sửa thư gmail mới nhất giúp tôi",
+        "thêm sự kiện vào lịch",
+        "cập nhật file trên drive",
+        "sửa tệp này https://drive.google.com/file/d/1abc/view",
+    ],
+)
+def test_no_w_tool_without_both_an_edit_verb_and_an_editor_link(text):
+    names = signaled(full_runtime(FakeGoogle()).manifest, text, 3)
+    assert not set(names) & set(W_TOOLS + X_TOOLS), (text, names)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"thêm rồi xóa tài liệu {DOC}", f"sửa rồi chuyển vào thùng rác {DOC}"],
+)
+def test_an_edit_link_never_offers_an_x_tool(text):
+    names = signaled(full_runtime(FakeGoogle()).manifest, text, 3)
+    assert "google.docs.append_text" in names
+    assert not set(names) & set(X_TOOLS), (text, names)
+
+
+def test_a_named_w_tool_is_not_joined_by_its_siblings_from_the_link():
+    text = f"Đọc {DOC} rồi append google doc một dòng cuối"
+    names = signaled(full_runtime(FakeGoogle()).manifest, text, 3)
+    assert "google.docs.append_text" in names
+    assert "google.docs.replace_text" not in names
+
+
 # --- policy: exactly the per-tool write rules -------------------------------------------------
 
 

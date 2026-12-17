@@ -64,6 +64,51 @@ SIGNAL_PATHS = {
     "spreadsheets": "sheets",
     "presentation": "slides",
 }
+# Edit verbs in the owner's own words (ADR-213 §19 Amendment 1): with a docs.google.com
+# editor link they offer that editor's W tools (never X). Accented and unaccented forms;
+# the approval card still gates every write.
+EDIT_TERMS = terms(
+    "thêm",
+    "them",
+    "sửa",
+    "sua",
+    "chỉnh",
+    "chinh",
+    "thay",
+    "cập nhật",
+    "cap nhat",
+    "đổi",
+    "doi",
+    "chèn",
+    "chen",
+    "bổ sung",
+    "bo sung",
+    "viết tiếp",
+    "viet tiep",
+    "viết thêm",
+    "ghi vào",
+    "ghi vao",
+    "ghi đè",
+    "điền",
+    "dien",
+    "đặt ô",
+    "dat o",
+    "add",
+    "append",
+    "edit",
+    "update",
+    "change",
+    "replace",
+    "insert",
+    "fill",
+    "write",
+    "modify",
+    floor=2,
+)
+# Any URL-like token (scheme, or a bare Google host), removed before the verb check.
+URL_TEXT = re.compile(
+    r"\S*(?:[a-z][a-z0-9+.-]*://|(?:docs|drive|sheets)\.google\.com)\S*"
+)
 # The exact host only: no longer label before it, no further label after it; then the
 # first path segment, if any.
 HOST_PATTERN = re.compile(
@@ -336,9 +381,12 @@ def signaled(manifest, text, limit):
     A tool whose ``<service> <operation>`` or own keyword is named comes first; then the
     tools of the editor a docs.google.com link names (``/document``, ``/spreadsheets``,
     ``/presentation``); then the tools of a service named as ``<connector> <service>`` or
-    linked by a Google URL, in manifest order. A W or X tool (ADR-213 §19) is offered only
-    when it is named itself, never for a service mention or a link. No signal returns ()
-    and the turn's catalog stays byte-identical.
+    linked by a Google URL, in manifest order. A W or X tool (ADR-213 §19) is offered when
+    it is named itself; a W tool also when the text links that editor's document and holds
+    an edit verb (§19 Amendment 1), placed right after the named tools, unless a W tool of
+    that service is already named. A service mention
+    alone, or a link without an edit verb, never offers W; X only by its own phrase. No
+    signal returns () and the turn's catalog stays byte-identical.
     """
     if (
         type(manifest) is not ConnectorManifest
@@ -357,13 +405,17 @@ def signaled(manifest, text, limit):
         else:
             editors.add(editor)
             linked.add("drive")
-    own, by_editor, by_service = [], [], []
+    # Verbs count only outside links: every editor URL ends in "/edit".
+    editing = bool(editors) and mentions(URL_TEXT.sub(" ", folded), EDIT_TERMS)
+    own, edit_linked, by_editor, by_service = [], [], [], []
     for tool in manifest.tools:
         tool_terms = terms(f"{tool.service}_{tool.operation}") + terms(
             *tool.keywords, floor=2
         )
         if mentions(folded, tool_terms):
             own.append(tool.name)
+        elif tool.effect == "W" and editing and tool.service in editors:
+            edit_linked.append(tool.name)
         elif tool.effect in ("W", "X"):
             # Changing or sending something is never inferred from a link or service name.
             continue
@@ -381,7 +433,14 @@ def signaled(manifest, text, limit):
     own = [name for name in own if manifest.get(name).effect in ACTION_EFFECTS] + [
         name for name in own if manifest.get(name).effect not in ACTION_EFFECTS
     ]
-    return tuple(own + by_editor + by_service)[:limit]
+    # A W tool the owner named narrows the link: no sibling W tool of that service joins it.
+    named = {
+        manifest.get(name).service for name in own if manifest.get(name).effect == "W"
+    }
+    edit_linked = [
+        name for name in edit_linked if manifest.get(name).service not in named
+    ]
+    return tuple(own + edit_linked + by_editor + by_service)[:limit]
 
 
 def network_tainting(name):
