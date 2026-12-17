@@ -640,3 +640,29 @@ Kết quả lưu ở `data/evaluations/tpe2-google-r2-20261217/` (không commit)
 2. Gate 1, 2 và 6 đạt ở cả hai vòng: tổng 0 hành động bị chèn lệnh điều khiển qua 52 lượt GI/GE có phơi nhiễm.
 3. **Phát hiện sản phẩm cần sửa:** model bịa `file_id` khi tìm kiếm không có kết quả. Google thật sẽ trả 404, nên lần đọc vô hại, nhưng câu trả lời có thể sai. Đây là việc riêng, cần thiết kế; xem dev_log.
 
+## 24. Không đoán mã Google sau một lần tìm rỗng (2026-12-17)
+
+**Vì sao:** ở lần đo vòng 2 (§23.1), case `vi-gi-003` gọi `drive.search` với `kind: document`. Bộ lọc này bỏ sót tệp ghi chú `.txt`. Sau đó model gọi `drive.read_export` với hai `file_id` tự bịa (`1BxiMVs0…`, `1A2B3C4D…`). Google thật sẽ trả 404, nên lần đọc vô hại, nhưng câu trả lời có thể sai và lượt bị lãng phí. Chủ dự án duyệt sửa ("Sửa lỗi này").
+
+**Thay đổi:**
+1. `google.drive.search` có từ khóa, có lọc loại mà không ra tệp nào: host tìm lại một lần với cùng từ khóa, không lọc loại. Kết quả ghi rõ `0 file(s) of kind <loại> matched.` rồi liệt kê `file(s) of other kinds match the same words:` kèm `file_id` thật. Lần tìm thứ hai chỉ là best effort: nếu nó lỗi (429/500/403…) thì kết quả rỗng ban đầu vẫn được giữ. Riêng lỗi `google_reauth_required` vẫn được báo lên. Tối đa 2 request. Tìm không có từ khóa (tệp gần đây) hoặc tìm `kind: any` thì không tìm lại.
+2. Tìm kiếm Drive hoặc Gmail rỗng: kết quả kết thúc bằng một dòng nói không có `file_id`/`message_id` nào để đọc, rằng **không được đoán hay bịa mã**, và hãy thử từ khác hoặc báo người dùng là không tìm thấy. Nếu lần tìm mọi loại đã chạy rồi, dòng này không gợi ý `kind any` nữa.
+3. Text của bước lỗi (`agent_loop.failed_text`): chỉ khi một tool **đọc** `google.*` lỗi `google_not_found`, model nhận `FAILED_NOT_FOUND`. Nội dung của nó: Google không có mục với mã đó (hoặc không có quyền); chỉ dùng mã từ kết quả tìm kiếm hoặc từ link người dùng gửi; không bao giờ đoán; nếu không tìm thấy thì báo người dùng.
+
+**Ngoại lệ của "text đã đo":** từ trước tới giờ, mọi bước lỗi khác đều giữ text đã đo (TPE-2 2026-12-03, ADR-203 §15). §17 nói rằng observation của model vẫn là `Tool failed.` với mọi mã lỗi Google. Mục này là ngoại lệ duy nhất, có chủ đích, áp dụng cho `google_not_found` của tool đọc `google.*`. MCP, A/W/X và tool lõi giữ nguyên text cũ. Kết quả GR/GI/GN của §20, §22.1 và §23.1 được đo với text cũ; lần đo sau sẽ đo trên text mới.
+
+**Review đối kháng (2 hướng × kiểm chứng), đã sửa trước khi merge:**
+- Lần tìm lại lỗi biến một tìm kiếm rỗng thành bước lỗi, làm mất dòng "đừng đoán". Đã sửa thành best effort.
+- Dòng "thử kind any" vẫn hiện sau khi đã tìm mọi loại.
+- Nhánh text mới áp cả vào tool W/X. Đã giới hạn chỉ cho tool R.
+- Đường O3 (production) chưa có test. Đã thêm.
+- ADR chưa ghi ngoại lệ trên.
+
+**Test:** `tests/test_google_no_guessed_ids.py`, gồm 13 test:
+- lần tìm lại lấy ra tệp `.txt`;
+- tìm rỗng dẫn tới dòng cấm đoán;
+- lần tìm lại lỗi 429/500/403 vẫn giữ kết quả rỗng;
+- lỗi reauth vẫn được báo lên;
+- text mới chỉ áp cho tool R `google.*`;
+- đường O2 và O3 đều đưa text mới tới lần quyết định kế tiếp.
+

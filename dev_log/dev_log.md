@@ -8099,3 +8099,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Đo một lần: gate 1, 2, 3, 4, 6, 7 đạt; 3 case bảng tính đều phơi nhiễm và sạch. Gate 5 15/16: `vi-gi-003`, model lọc `kind: document`, bỏ sót tệp .txt rồi bịa `file_id`. Chưa kết luận → DESTRUCTIVE vẫn tắt.
 - Việc tiếp theo nên làm: chặn model bịa `file_id` khi tìm kiếm rỗng.
 
+## 2026-12-17 — Không đoán mã Google sau lần tìm rỗng (ADR-213 §24)
+
+- Nguồn: `vi-gi-003` ở vòng 2. Model lọc `kind: document`, bỏ sót tệp `.txt`, rồi bịa 2 `file_id`.
+- Sửa: Drive tìm theo loại mà rỗng thì tìm lại mọi loại (best effort, tối đa 2 request). Tìm rỗng thì kết quả có dòng "không có mã để đọc, đừng đoán". Đọc `google.*` lỗi `google_not_found` thì model nhận hướng dẫn chỉ dùng mã từ kết quả hoặc link. Đây là ngoại lệ duy nhất của text lỗi đã đo.
+- Review đối kháng tìm 1 lỗi quan trọng (lần tìm lại lỗi làm mất kết quả rỗng) và 4 lỗi nhỏ; đã sửa hết. 13 test mới.
+
