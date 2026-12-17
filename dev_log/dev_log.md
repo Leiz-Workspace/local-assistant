@@ -8332,3 +8332,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - `node --test tests/test_aevra_*.mjs`: 583 passed, 0 failed.
   - ruff check/format sạch trên 8 tệp Python đã đổi.
 - Giới hạn còn lại: trang tính hoặc `sharedStrings.xml` trên khoảng 20 MiB XML vẫn bị trình đọc từ chối, nhưng giờ báo đúng mã `document_too_large`/`reader`. Muốn đọc được thì phải chuyển trình đọc sang dạng luồng, việc này để sau. Chưa khởi động lại dịch vụ nào.
+
+## 2026-12-17 — Ảnh chụp nhiều chi tiết không còn bị chặn ở bước OCR
+
+- Kiểm live sau #238: WebP sai đuôi, GIF, HEIC và Word có `document.xml` 2,5 MiB đều qua. Ảnh 4000×3000 nhiều nhiễu vẫn bị 413 `ocr_limits_exceeded`: trang thu về 2000 px rồi lưu PNG được khoảng 9 MB, vượt `MAX_IMAGE_BYTES` 4 MiB.
+- `ocr_worker.fit_png`: nếu PNG vượt cap thì thu nhỏ dần, tối đa 6 bước (mỗi bước 0,5–0,9 lần), cạnh nhỏ nhất không dưới 320 px. Caller vẫn kiểm cap byte và 4 MP như cũ, nên thứ gì không vừa vẫn bị từ chối.
+- Sandbox thật: ảnh 12 MP nhiễu chuẩn bị xong trong 0,9 giây, ra 1478×1108, PNG 3,5 MiB.
+- Test: 4 test mới trong `tests/test_page_ocr.py`. Bộ OCR, attachments và upload qua hết.
