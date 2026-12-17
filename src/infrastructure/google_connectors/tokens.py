@@ -38,6 +38,8 @@ class GoogleTokenProvider:
         self._token = None
         self._expires_at = 0.0
         self._state = "unknown"
+        # True when the last load found no stored grant; cleared by invalidate() or a refresh.
+        self._missing = False
         # How many refreshes finished, and the (error class, code) of the last one when it failed.
         self._finished = 0
         self._failure = None
@@ -52,12 +54,21 @@ class GoogleTokenProvider:
         """Report the last refresh (ready, reauth_required, vault_unavailable, refresh_failed) or unknown; no I/O."""
         return self._state
 
-    def invalidate(self):
-        """Forget the cached token and any reauth verdict; the next call loads the stored grant again."""
+    def missing(self):
+        """Whether the last load found no stored grant (since the last invalidate); no I/O."""
+        return self._missing
+
+    def invalidate(self, *, missing=False):
+        """Forget the cached token and any reauth verdict; the next call loads the stored grant again.
+
+        ``missing=True`` (after a disconnect deleted the grant) records that no grant is stored,
+        so ``missing()`` is true at once instead of after the next failed load.
+        """
         self._token = None
         self._expires_at = 0.0
         self._state = "unknown"
         self._failure = None
+        self._missing = missing is True
 
     def _fresh(self):
         """Whether the cached token is still usable with the refresh margin."""
@@ -96,11 +107,13 @@ class GoogleTokenProvider:
                 self._state = "reauth_required"
             elif error.code == "connector_not_connected":
                 self._state = "unknown"
+                self._missing = True
             else:
                 self._state = "vault_unavailable"
             self._failure = (ConnectorCredentialError, error.code)
             logger.info("connector_google_token outcome=%s", error.code)
             raise
+        self._missing = False
         if credentials.client_id != self._client.client_id:
             # The grant belongs to another OAuth client; only a new login can fix it.
             self._state = "reauth_required"
