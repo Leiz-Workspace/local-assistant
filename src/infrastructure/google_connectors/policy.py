@@ -21,8 +21,15 @@ ENDPOINTS = (
 )
 PINNED_HOSTS = frozenset(host for _, host, _ in ENDPOINTS)
 
-# Slot name -> exact ASCII shape. Docs, Sheets and Slides documents are Drive files, so they share
-# one identifier shape. Every shape excludes ".", "/", "%", "?", "#", whitespace and non-ASCII.
+# Slot name -> exact shape. Docs, Sheets and Slides documents are Drive files, so they share
+# one identifier shape. Every shape excludes ".", "/", "%", "?", "#", whitespace and non-ASCII,
+# except a quoted sheet name in a1_range ('Trang tính1'!A1:B2): any printable character but
+# controls (C0, C1), zero-width, bidi, line separators, BOM and surrogates. slot_value
+# percent-encodes it as one path segment, so it cannot add a segment, query or method.
+QUOTED_SHEET = (
+    r"'(?:[^'\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f"
+    r"\ufeff\ud800-\udfff]|''){1,64}'"
+)
 SLOT_PATTERNS = {
     "file_id": re.compile(r"[A-Za-z0-9_-]{10,128}"),
     "message_id": re.compile(r"[0-9a-f]{8,32}"),
@@ -31,10 +38,9 @@ SLOT_PATTERNS = {
     "label_id": re.compile(r"[A-Z][A-Z_]{1,31}|Label_[0-9]{1,20}"),
     "event_id": re.compile(r"[A-Za-z0-9_]{5,1024}"),
     "calendar_id": re.compile(r"primary"),
-    # A plain or quoted sheet name ('Trang tính1', '' escapes a quote), then a bounded
-    # A1 cell or range. The value is percent-encoded as one path segment (slot_value).
+    # A plain or quoted sheet name ('' escapes a quote), then a bounded A1 cell or range.
     "a1_range": re.compile(
-        r"(?:(?:[A-Za-z0-9_]{1,64}|'(?:[^'\x00-\x1f\x7f]|''){1,64}')!)?"
+        rf"(?:(?:[A-Za-z0-9_]{{1,64}}|{QUOTED_SHEET})!)?"
         r"[A-Z]{1,3}[0-9]{1,7}(?::[A-Z]{1,3}[0-9]{1,7})?"
     ),
 }
@@ -286,7 +292,10 @@ def slot_value(name, value):
     pattern = SLOT_PATTERNS.get(name)
     if pattern is None or type(value) is not str or pattern.fullmatch(value) is None:
         raise invalid()
-    return quote(value, safe="")
+    try:
+        return quote(value, safe="")
+    except UnicodeEncodeError:
+        raise invalid() from None
 
 
 def build_path(template, slots):
