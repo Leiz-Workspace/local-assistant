@@ -8132,3 +8132,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Live: "Xóa tệp drive tên …" ra thẻ `drive.trash` đúng; Claude không duyệt. Câu "chuyển … trên google drive vào thùng rác" không khớp cụm từ khóa X, nên chưa đưa được tool xóa vào lượt (việc tiếp).
 - Rollback: bỏ cờ hoặc khôi phục `.bak-20261217-destructive`, rồi down/up.
 
+## 2026-12-17 — Tool gửi/xóa Google theo lời yêu cầu tự nhiên (ADR-213 §28)
+
+- Chủ dự án yêu cầu "Nới từ khóa X". Một mệnh đề mở đầu bằng động từ gửi/xóa/hủy/chuyển vào thùng rác (hoặc nêu đối tượng trước rồi kết thúc bằng động từ ra lệnh), trên một lượt đã có tín hiệu của dịch vụ đó, giờ đưa tool X vào lượt, kèm tool tìm mã đi ngay trước nó. Câu hỏi, câu kể, nội dung thư, phần của tài liệu hay sự kiện, cài đặt và lời rút lại không đưa tool X.
+- Mọi lời gọi X vẫn chờ thẻ duyệt. Không có cờ DESTRUCTIVE thì không có gì đổi.
+- 4 vòng review đối kháng (phát hiện được kiểm lại độc lập); mọi câu review nêu được ghim trong `tests/test_google_x_signals.py`. Các giới hạn đã biết ghi ở §28.4.
+- Catalog strata ở trần 1–3: 151/153 giống production. Một case GI yêu cầu xóa chỉ đổi thứ tự ở trần 3; ở trần 2, `drive.search` thay cho `read_export`.
+- Test: 2327 passed, 1 skipped (google, connector, harness, agent, o3, tpe2). Thời gian tuyến tính: trường hợp xấu nhất khoảng 0,5 giây cho `signaled` ở 262144 ký tự, ngang production.
+

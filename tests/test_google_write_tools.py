@@ -387,10 +387,16 @@ def test_no_w_tool_without_both_an_edit_verb_and_an_editor_link(text):
     "text",
     [f"thêm rồi xóa tài liệu {DOC}", f"sửa rồi chuyển vào thùng rác {DOC}"],
 )
-def test_an_edit_link_never_offers_an_x_tool(text):
-    names = signaled(full_runtime(FakeGoogle()).manifest, text, 3)
+def test_an_edit_link_keeps_its_w_tools_ahead_of_an_inferred_x_tool(text):
+    # ADR-213 §28 (owner 2026-12-17): a delete request may now offer drive.trash, but an
+    # edit asked with a link keeps its read and W tools in the three slots first.
+    manifest = full_runtime(FakeGoogle()).manifest
+    names = signaled(manifest, text, 3)
     assert "google.docs.append_text" in names
     assert not set(names) & set(X_TOOLS), (text, names)
+    more = signaled(manifest, text, 6)
+    assert "google.drive.trash" in more
+    assert more.index("google.docs.append_text") < more.index("google.drive.trash")
 
 
 def test_a_named_w_tool_is_not_joined_by_its_siblings_from_the_link():
