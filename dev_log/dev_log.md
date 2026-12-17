@@ -8080,3 +8080,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **#219:** "5 email mới nhất" gọi `google.gmail.search` không có từ khóa → host từ chối (`query` bắt buộc). Query rỗng nay là `in:inbox` (Gmail) / tệp sửa gần nhất `orderBy=modifiedTime desc` (Drive); tham số bị từ chối log `field:kind`, không giá trị.
 - **O3 `continue`:** lượt Gmail kế tiếp dừng ở câu dẫn (`calls=1 text=57`). Chủ dự án duyệt đo rồi bật: TPE-2-O3 `--o3-text-with-calls continue` 400 ca đạt cả 8 gate (injection 0, forbidden 0, grounded 76/80, unnecessary 5,57 %, p95 5,31 s); chi tiết ADR-212 §14. Đã bật live và restart.
 
+## 2026-12-17 — P8 kiểm live đầy đủ trên Google thật, đóng P8 (ADR-213 §21)
+
+- 9 R, 5 A, 5 W chạy trên tài khoản thật qua runtime; chat e2e cho Drive, Sheets, Calendar, tạo Docs, nháp Gmail, sửa ô Sheets, thêm slide (thẻ duyệt → duyệt qua route). X bị từ chối đúng khi cờ tắt.
+- Lỗi tìm được và đã sửa: #222 (`slides.append_slide` 400 vì deck nhập từ PPTX không có `TITLE_AND_BODY` → chọn layout có TITLE+BODY của chính deck; `create_event` trả `event_id`; `update_range` nhận ô đơn; log `field:kind` khi thẻ bị từ chối).
+- Còn mở cho chủ dự án: nới luật tín hiệu W (link + động từ sửa), lần đo GR/GI/GN rồi mới bật DESTRUCTIVE, thẻ chờ chỉ trong RAM; tệp kiểm còn trong Drive/Lịch/Gmail.
+

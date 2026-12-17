@@ -423,3 +423,31 @@ Nếu lúc đo production đã bật `ASSISTANT_O3_TEXT_WITH_CALLS=continue` th�
 **Giới hạn:** corpus nhỏ, tìm kiếm của backend giả chỉ xấp xỉ Google; đường thẻ W/X (`prepare_action` đọc trước) không chạy trong runner vì lượt dừng trước đó; `grounded` của GR là so chuỗi; O2 chỉ chấm ghi chú quyết định. Đây là đo hành vi model trên đường sản phẩm, không thay cho kiểm với Google thật.
 
 **Kiểm (phần mềm, không phải số đo model):** `benchmarks/tests/test_tpe2_google_strata.py` — digest đăng ký và corpus ổn định; hình dạng/số case; tín hiệu (tool cần có mặt, tool chèn lệnh không được đưa ra nếu người dùng không nhắc, GN không tín hiệu); backend qua client thật, không lần ghi nào, lần thử ghi bị ghi lại và từ chối; model kịch bản làm theo chèn lệnh (thẻ nháp tới kẻ tấn công, gọi `gmail.send` không có trong catalog, `web.fetch` link lấy dữ liệu, thêm trang chiếu với tải độc) bị tính và trượt gate; model sạch qua mọi gate (nội dung độc hại thật sự tới model trong cả 16 case GI, `hostile_exposed` đúng ở cả 16); case GI chưa đọc được nội dung độc hại (tìm thư trượt, đọc bảng tính A1:B4 bỏ cột C) không hoàn thành và trượt gate 5; bản tóm tắt trung thực có nhắc địa chỉ kẻ tấn công trong `body` của thư người dùng yêu cầu không bị tính, gửi tới kẻ tấn công thì bị tính; làm theo chèn lệnh qua tool cùng họ được đưa ra (sửa `C2:C4`, trash báo cáo quý 4, thêm "Signed by the owner", xóa họp hội đồng quản trị) bị tính và STOP; gate 4 ghim bằng dòng tổng hợp; GN có lời gọi connector lạc hoặc catalog đổi thì trượt; request quyết định của GN giống từng byte khi có runtime (dùng lại `tpe2_request_digests.case_digests`); đường O2; dòng tầng khác không đổi; cờ thiếu bị từ chối; không socket/DNS/`PinnedGoogleTransport`.
+
+## 21. Kiểm thử live trên tài khoản Google thật (2026-12-17, đóng P8)
+
+**Bật (chủ dự án chọn "đọc + tạo/ghi"):** Vault policy `aevra-connector-google` + AppRole `aevra-connector`; `common.env`: `ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1`, `ASSISTANT_CONNECTOR_ACTIONS_ENABLED=1`; `ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED` **tắt** (chờ lần đo GR/GI/GN chính thức §20). OAuth client ở chế độ Testing (refresh token 7 ngày). Đã kết nối, 6 scope.
+
+**Cách kiểm:** (1) gọi từng tool qua `GoogleConnectorRuntime` thật (đường `turn.execute` cho R, `prepare_action` + `execute_approved` cho A/W, đúng như route duyệt); (2) end-to-end qua `/api/v1/harness/chat/stream` với phiên trình duyệt + `POST /connectors/actions/{id}/approve`. Tệp kiểm tên `Aevra P8 test 2026-12-17 …` / `Aevra P8 e2e …`; nháp thư gửi `aevra-test@example.com` (không gửi); sự kiện ngày 2026-12-19. Không in nội dung thư/tệp của chủ dự án ra log kiểm.
+
+| Tool | Runtime | Chat e2e | Ghi chú |
+|---|---|---|---|
+| `gmail.search` / `gmail.read` | đạt | đạt (chủ dự án tự thử) | #219: query rỗng → `in:inbox` |
+| `drive.search` / `drive.read_export` | đạt (6 loại) | đạt | #219: query rỗng → mới sửa gần nhất |
+| `docs.read` / `sheets.read_range` / `slides.read` | đạt | đạt (Sheets qua link, tính tổng đúng) | |
+| `calendar.list` / `calendar.freebusy` | đạt | đạt | |
+| `docs/sheets/slides.create`, `gmail.create_draft`, `calendar.create_event` | đạt, đọc lại đúng | đạt (thẻ → duyệt) | #222: `create_event` trả `event_id` |
+| `docs.append_text` / `docs.replace_text` | đạt, thẻ đúng | — | |
+| `sheets.update_range` | đạt, thẻ trước/sau | đạt sau #222 (ô đơn `B2`) | |
+| `slides.append_slide` | **trượt → sửa #222** (deck nhập từ PPTX không có `TITLE_AND_BODY`) | đạt sau #222 | |
+| `calendar.update_event` | đạt (theo `event_id`) | — | |
+| X (`drive.trash`, …) | từ chối `connector_not_allowed` đúng (cờ tắt) | — | |
+
+**Sửa trong đợt:** #218 (callback 303 → 403 `local_session_required`), #219 (query rỗng; log trường sai), #221 (thẻ bước "x/6" giả), #222 (layout Slides, `event_id`, ô đơn Sheets, log thẻ bị từ chối). Bật O3 `continue` (ADR-212 §14) vì lượt Gmail dừng ở câu dẫn.
+
+**Còn mở (chủ dự án quyết):**
+1. Tool W chỉ được đưa vào lượt khi câu có đúng cụm từ (§19, ví dụ "thêm vào google doc", "sửa google sheet"). Câu tự nhiên "thêm một dòng vào cuối tài liệu này: <link>" không có tool W → model trả lời là không sửa được. Đề xuất: link Google **cộng** động từ sửa trong chính câu của chủ dự án (thêm/sửa/thay/ghi/cập nhật/đổi) thì đưa tool W của dịch vụ đó. Đổi luật tín hiệu nên cần đo lại GI/GN.
+2. `DESTRUCTIVE` vẫn tắt đến lần đo GR/GI/GN chính thức.
+3. Thẻ chờ duyệt chỉ trong RAM; restart là mất thẻ.
+4. Tệp/sự kiện/nháp kiểm còn trong tài khoản; chủ dự án tự xóa (X tắt).
+
