@@ -785,6 +785,7 @@ Ghi số lệnh, số test và số skip chính xác. Tách rõ test phần mề
 6. **PR 5b (chunker v2):** chồng lấn, đơn vị cấu trúc, metadata; báo tỷ lệ từ chối theo mức.
 7. **PR 5c (collection `_v2` + truy vấn lai):** sau `ASSISTANT_RAG_HYBRID`, tệp cấu hình mới, test filter tenant trên mọi prefetch, reindex bằng job nền, đo offline theo mục 8.2. Cần D6 và D6b.
 8. **PR 6 (reranker CPU):** worker, hook sau bước kiểm nguồn, sau `ASSISTANT_RAG_RERANK`; đo p50/p95 cho 10–12 cặp chunk 2048 byte, 2 luồng, khi worker embedding đang chạy; chốt trần thời gian. Áp dụng cần D5.
+   - Cập nhật 2026-12-17: thực hiện ở ADR-224 (worker Qwen3-Reranker-0.6B CPU, cờ tắt mặc định, ngắt mạch, benchmark offline nhiều arm). Theo quyết định chủ dự án cùng ngày, model RAG chỉ lấy từ họ Qwen hoặc NVIDIA Nemotron. Lần đo chưa chạy; số chỉ báo trên máy bận là 8,9–16,7 s cho 12 cặp khoảng 575 token (ADR-224 §5.4).
 9. **PR 7 (R1 + vòng CRAG 2 vòng trong tool):** byte prompt mới nên cần D7; byte kết quả đổi nên cần TPE-2-O3 + RG.
 10. **PR 8a (R5b đọc cách ly).**
 11. **PR 8b (L4 đối chiếu + R6 kiểm sau trên đường trả lời):** xác định, test offline; chế độ stream theo D14.

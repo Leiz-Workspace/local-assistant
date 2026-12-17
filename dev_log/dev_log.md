@@ -8754,3 +8754,30 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - TPE-2 request identity p4/p5/p51/passive, `test_passive_decision_identity.py`, `test_main_voice_identity.py`, `test_harness_attachments.py`, `test_page_ocr.py`, `test_ocr_languages.py`: **259 passed**. Commit này không sửa mã sản phẩm nào.
   - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 6 tệp Python đã sửa.
 - Không dùng GPU, container hay stack live. Benchmark S0 đang chạy không bị đụng tới. Chỉ kiểm phần mềm, chưa đo chất lượng model. Các lệnh chạy thật vẫn là lệnh ở ADR-225 §8, để cho cửa sổ của orchestrator.
+
+## 2026-12-18 — ADR-224 (RAG-1): reranker Stage A, worker CPU Qwen3-Reranker-0.6B, cờ tắt mặc định
+
+- Nhánh `feat/rag-stage-a-reranker` (worktree `ai-rag1`, gốc `d193eb0`). Sửa đổi ADR-221 PR 6 / D5.
+- Theo quyết định chủ dự án ngày 2026-12-17, model RAG chỉ lấy từ họ Qwen hoặc NVIDIA Nemotron. Phần bge của lần thử trước (bị ngắt vì lỗi TLS) đã bỏ hết: mã, cấu hình, test, profile tạm trong `~/.cache/aevra-rag-rerank-offline`, log lần chạy bge và môi trường uv `bge-reranker-worker-*`. Không có trọng số bge trong `models/`.
+- Đã làm:
+  - Worker `scripts/rag_reranker_worker.py` + runtime `scripts/rag_reranker_runtime.py` (khóa PEP 723 riêng, `uv lock --script --check --offline` sạch).
+    - Chạy CPU, `CUDA_VISIBLE_DEVICES=''`, RLIMIT_AS 5 GiB, canh tiến trình cha bằng pidfd, tự tắt khi rảnh.
+    - Chỉ đọc safetensors, băm SHA-256 lúc nạp, không remote code. Cặp vượt 1536 token thì bị từ chối, không cắt.
+    - Cách chấm chính thức yes/no của Qwen3-Reranker. Kind `nemotron_rerank` và `llama_cpp_rerank` để chỗ, đóng an toàn.
+  - Host `src/infrastructure/rag_rerank.py` (`RerankWorker`).
+  - Hook `src/application/services/retrieval_rerank.py`, cắm sau bước kiểm nguồn/ACL trong `HarnessRetrievalService.operation`: một lô tối đa 12 hit mỗi truy vấn, lỗi thì giữ thứ tự dense, có ngắt mạch.
+  - Đường thụ động giữ quyết định S1/S2 trên cosine.
+  - Benchmark offline `benchmarks/rag_rerank_offline.py`.
+- Cờ `ASSISTANT_RAG_RERANK=0` (mặc định): không tạo đối tượng, không có tiến trình. Payload, thứ tự, ngân sách thời gian và byte của khối thụ động giữ nguyên.
+- Test (chạy từ `ai-rag1`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-rag1`, đã xóa sau khi đọc):
+  - `tests/test_retrieval_rerank.py tests/test_rag_rerank.py tests/test_rag_reranker_worker_protocol.py tests/test_rag_rerank_live.py benchmarks/tests/test_rag_rerank_offline.py`: **200 passed, 1 skipped**. Test bị skip là test live, cần `LOCAL_ASSISTANT_RERANK_LIVE=1`.
+    - Nội dung: cờ tắt không đổi payload; chỉ hit đã qua kiểm nguồn được rerank; hết giờ, worker sập, trả lời sai, bị hủy, từ chối vượt trần token; biên 12/13 ứng viên; ngắt mạch.
+    - Thêm: log không có văn bản; RLIMIT và từ chối khi GPU hiện ra ở `main()` của worker; kind để chỗ đóng an toàn; nạp safetensors chặt; benchmark đầu-cuối bằng fake.
+  - TPE-2 (`benchmarks/tests/test_tpe2_*.py`, `benchmarks/tests/test_tool_policy_tpe2.py`) cùng `test_passive_guard_golden.py`, `test_context_baseline_golden.py`, `test_passive_decision_identity.py`, `test_passive_retrieval.py`, `test_harness_index_*.py`, `test_retrieval_startup.py`: **519 passed, 1 skipped**. Không tạo lại golden nào.
+  - Bộ đầy đủ `pytest tests benchmarks/tests` (nice 10, 2 luồng, 17 phút): **20659 passed, 403 skipped, 126 failed**.
+    - Cả 126 lỗi nằm ở tệp không import module nào bị sửa: trình duyệt, oracle coding, TTS Voxtral, voice, integration live.
+    - Nguyên nhân là môi trường worktree: thiếu `data/backups` (gitignore), `browser_runtime_unavailable`, bwrap không thấy đường dẫn `data/backups`, cờ live chưa bật.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 14 tệp Python.
+  - Chỉ kiểm phần mềm, không đo chất lượng model. Không dùng GPU. Không nạp model thật trong lần hoàn thiện này vì S0 đang chạy.
+- Ứng viên đợt sau (đã có trên đĩa, chưa có profile): `llama-nemotron-rerank-1b-v2`, `Nemotron-3.5-Rerank-1B-BF16`, `Qwen3-VL-Reranker-2B` (ADR-224 §2.2.1). Benchmark tiếng Việt công khai xếp 0.6B thấp nhất trong họ được phép (+1,4 nDCG@10, so với +6,6 của llama-nemotron-rerank-1b-v2).
+- Việc tiếp (orchestrator, khi máy rảnh): chạy test live rồi lệnh ADR-224 §5.2, ghi kết quả vào §5.5. Số chỉ báo cũ (§5.4) dự báo gate p95 < 4 s sẽ trượt với 0.6B trên CPU ở chunk 2048 byte. Bật cờ cần D5 và chủ dự án duyệt.
