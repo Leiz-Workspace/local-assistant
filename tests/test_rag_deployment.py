@@ -1,8 +1,11 @@
 """Test fail-closed RAG deployment readiness, namespace records and harness index activation."""
 
+import ast
 import asyncio
 import json
+import logging
 import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +20,15 @@ from src.application.services.harness_index import (
     HarnessIndexService,
 )
 from src.infrastructure import qwen_embedding, rag_deployment
+from tests.rag_vault_guard import (
+    ENV,
+    PLANTED_ENV_KEY,
+    VAULT_BOOTSTRAP_NAME,
+    VAULT_HELPER,
+    plant_vault,
+    private,
+    vault_watch,
+)
 
 OWNER = UUID("00000000-0000-0000-0000-000000000001")
 KEY = "k" * 40
@@ -26,18 +38,6 @@ SELECTION = json.loads(
     ).read_text()
 )
 REAL_SELECTION_LOADER = rag_deployment.approved_selection
-ENV = (
-    "ASSISTANT_RAG_DEPLOYMENT_ENABLED",
-    "ASSISTANT_HARNESS_NAMESPACE_ID",
-    "ASSISTANT_RAG_OWNER_ID",
-    "ASSISTANT_INGESTION_CONFIG_FILE",
-    "ASSISTANT_RAG_VAULT_SECRET_PATH",
-    "QDRANT_API_KEY",
-)
-
-
-class VaultTouched(BaseException):
-    """Escape every fail-closed handler so an unexpected Vault read fails the test."""
 
 
 @pytest.fixture(autouse=True)
@@ -47,19 +47,6 @@ def isolated(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(rag_deployment, "model_artifacts_present", lambda s: True)
     monkeypatch.setattr(rag_deployment, "approved_selection", lambda: SELECTION)
-
-    def no_vault(path):
-        raise VaultTouched(path)
-
-    monkeypatch.setattr(rag_deployment, "_vault_secret", no_vault)
-
-
-def private(path, data, mode=0o600):
-    """Write a private file the way an operator would."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path.write_text(data if isinstance(data, str) else json.dumps(data))
-    os.chmod(path, mode)
-    return path
 
 
 def provision(state, owner=OWNER, **changes):
@@ -274,36 +261,182 @@ def test_factory_refuses_relative_ingestion_config(monkeypatch, tmp_path):
     assert readiness.reasons == ("ingestion_config_invalid",)
 
 
-@pytest.mark.asyncio
-async def test_factory_vault_fallback_closes_owned_qdrant(monkeypatch, tmp_path):
-    """Without an ingestion config, the Vault key is used and never exported."""
+def test_module_has_no_vault_fallback():
+    """The app module keeps no Vault reader, no infra path and no sys.path mutation."""
+    for name in ("_vault_secret", "INFRAS_SCRIPTS", "DEFAULT_VAULT_SECRET_PATH"):
+        assert not hasattr(rag_deployment, name)
+    source = Path(rag_deployment.__file__).read_text(encoding="utf-8")
+    imported = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert {"sys", VAULT_HELPER}.isdisjoint(imported)
+    for marker in ("sys.path", VAULT_HELPER, "VAULT_TOKEN", VAULT_BOOTSTRAP_NAME):
+        assert marker not in source
+
+
+@pytest.mark.parametrize("helper_on_path", [False, True])
+@pytest.mark.parametrize("config_value", [None, ""])
+def test_factory_without_ingestion_config_never_touches_vault(
+    monkeypatch, tmp_path, helper_on_path, config_value
+):
+    """No config means ingestion_config_missing; the planted Vault bootstrap stays unread."""
     monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    provision(tmp_path)
-    monkeypatch.setattr(rag_deployment, "_vault_secret", lambda path: KEY)
-    monkeypatch.setattr(rag_deployment, "QdrantIngestion", Vectors)
-    deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
-    assert readiness.ready
-    assert "QDRANT_API_KEY" not in os.environ
-    await deployment.shutdown()
-    assert deployment.vectors.closed
+    if config_value is not None:
+        monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", config_value)
+    state = tmp_path / "state"
+    provision(state)
+    plant_vault(monkeypatch, tmp_path / "vault")
+    if helper_on_path:
+        # Even with the real helper importable (the old PYTHONPATH workaround) it stays unused.
+        monkeypatch.syspath_prepend(
+            str(Path(rag_deployment.ROOT).parent / "infras" / "scripts")
+        )
+    built = []
+    monkeypatch.setattr(
+        rag_deployment, "QdrantIngestion", lambda *a: built.append(a) or Vectors()
+    )
+    path_before = list(sys.path)
+    with vault_watch() as seen:
+        deployment, readiness = rag_deployment.create_harness_rag(object(), state)
+    # The planted QDRANT_API_KEY is not a fallback either: no adapter is built from it.
+    assert os.environ["QDRANT_API_KEY"] == PLANTED_ENV_KEY
+    assert deployment is None and built == []
+    assert not readiness.ready
+    assert readiness.reasons == ("ingestion_config_missing",)
+    assert readiness.namespace_id == OWNER
+    assert seen == []
+    assert sys.path == path_before
+    assert VAULT_HELPER not in sys.modules
 
 
-@pytest.mark.parametrize(
-    ("vault", "reason"),
-    [(lambda path: None, "qdrant_api_key_missing"), (None, "vault_unavailable")],
-)
-def test_factory_vault_failures_are_named(monkeypatch, tmp_path, vault, reason):
-    """Sealed or empty Vault answers stay distinct fail-closed reasons."""
+def test_assess_without_ingestion_config_never_touches_vault(monkeypatch, tmp_path):
+    """The readiness check reports the same finite code and reads no Vault material."""
     monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    provision(tmp_path)
+    state = tmp_path / "state"
+    provision(state)
+    plant_vault(monkeypatch, tmp_path / "vault")
+    ingestion, artifacts = resources()
+    path_before = list(sys.path)
+    with vault_watch() as seen:
+        result = rag_deployment.assess_rag_readiness(ingestion, artifacts, state)
+    assert not result.ready
+    assert result.reasons == ("ingestion_config_missing",)
+    assert seen == [] and sys.path == path_before
+    assert VAULT_HELPER not in sys.modules
 
-    def sealed(path):
-        raise RuntimeError("sealed")
 
-    monkeypatch.setattr(rag_deployment, "_vault_secret", vault or sealed)
-    deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
-    assert deployment is None
-    assert readiness.reasons == (reason,)
+def test_vault_watch_sees_a_bootstrap_open(monkeypatch, tmp_path):
+    """Guard the guard: opening a planted bootstrap file inside the watch is recorded."""
+    bootstrap = plant_vault(monkeypatch, tmp_path / "vault")
+    with vault_watch() as seen:
+        with open(bootstrap, "rb"):
+            pass
+    assert seen == [("open", str(bootstrap))]
+
+
+def test_planted_vault_reaches_the_bootstrap_through_the_real_helper(
+    monkeypatch, tmp_path
+):
+    """Guard the plant: the real helper accepts the planted env file and reads the bootstrap.
+
+    So a reintroduced helper call in the app would open the planted bootstrap file and the
+    watch above would record it, instead of the helper failing early on an unusable env file.
+    """
+    scripts = Path(rag_deployment.ROOT).parent / "infras" / "scripts"
+    if not (scripts / f"{VAULT_HELPER}.py").is_file():
+        pytest.skip("infras/scripts/vault_static_secret.py is not checked out here")
+    bootstrap = plant_vault(monkeypatch, tmp_path / "vault")
+    monkeypatch.syspath_prepend(str(scripts))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    with vault_watch() as seen:
+        helper = __import__(VAULT_HELPER)
+        connection = helper.load_vault_connection()
+    assert connection.endpoint == "https://127.0.0.1:9"
+    assert ("open", str(bootstrap)) in seen and ("import", VAULT_HELPER) in seen
+
+
+def test_qdrant_key_reads_only_the_owner_checked_config(monkeypatch, tmp_path):
+    """The key comes from the config file of the record owner and from nowhere else."""
+    plant_vault(monkeypatch, tmp_path / "vault")
+    with vault_watch() as seen:
+        with pytest.raises(rag_deployment.RagConfigurationError) as missing:
+            rag_deployment.qdrant_key(OWNER)
+        monkeypatch.setenv(
+            "ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path / "other", uuid4()))
+        )
+        with pytest.raises(rag_deployment.RagConfigurationError) as foreign:
+            rag_deployment.qdrant_key(OWNER)
+        monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path)))
+        key = rag_deployment.qdrant_key(OWNER)
+    assert missing.value.code == "ingestion_config_missing"
+    assert foreign.value.code == "namespace_owner_mismatch"
+    assert key == KEY
+    assert KEY not in str(missing.value) + str(foreign.value)
+    # The planted environment key is never used as a fallback.
+    assert os.environ["QDRANT_API_KEY"] == PLANTED_ENV_KEY
+    assert PLANTED_ENV_KEY not in str(missing.value) + str(foreign.value)
+    assert seen == []
+
+
+@pytest.mark.parametrize("legacy_value", [None, "", "planted/fake/legacy-secret-path"])
+def test_missing_config_names_the_removed_vault_path_setting(
+    monkeypatch, tmp_path, caplog, legacy_value
+):
+    """A leftover ASSISTANT_RAG_VAULT_SECRET_PATH is named as ignored, its value never logged."""
+    if legacy_value is not None:
+        monkeypatch.setenv("ASSISTANT_RAG_VAULT_SECRET_PATH", legacy_value)
+    caplog.set_level(logging.WARNING, logger=rag_deployment.__name__)
+    with vault_watch() as seen:
+        with pytest.raises(rag_deployment.RagConfigurationError) as missing:
+            rag_deployment.qdrant_key(OWNER)
+        monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path)))
+        assert rag_deployment.qdrant_key(OWNER) == KEY
+    assert missing.value.code == "ingestion_config_missing"
+    expected = (
+        [
+            "harness_rag_removed_setting_ignored "
+            "name=ASSISTANT_RAG_VAULT_SECRET_PATH use=ASSISTANT_INGESTION_CONFIG_FILE"
+        ]
+        if legacy_value
+        else []
+    )
+    assert caplog.messages == expected
+    assert "planted/fake" not in caplog.text
+    assert seen == []
+
+
+def test_assess_refuses_config_owner_different_from_record(monkeypatch, tmp_path):
+    """The readiness check applies the same owner check as the factory."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    state = tmp_path / "state"
+    provision(state)
+    monkeypatch.setenv(
+        "ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path, owner=uuid4()))
+    )
+    ingestion, artifacts = resources()
+    result = rag_deployment.assess_rag_readiness(ingestion, artifacts, state)
+    assert result.reasons == ("namespace_owner_mismatch",)
+
+
+def test_assess_names_an_unexpected_credential_failure_without_vault(
+    monkeypatch, tmp_path
+):
+    """An unexpected error while reading the config is a generic code, not a Vault code."""
+    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    state = tmp_path / "state"
+    provision(state)
+    monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path)))
+
+    def broken(path):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(rag_deployment, "read_ingestion_credentials", broken)
+    ingestion, artifacts = resources()
+    result = rag_deployment.assess_rag_readiness(ingestion, artifacts, state)
+    assert result.reasons == ("rag_configuration_unavailable",)
 
 
 @pytest.mark.parametrize(
