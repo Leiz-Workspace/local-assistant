@@ -436,6 +436,23 @@ def _mcp_executor(registry, owner, name):
     return execute_mcp
 
 
+def argument_problems(error, model):
+    """`field:kind` pairs of a validation error; unknown field names are not echoed."""
+    errors = getattr(error, "errors", None)
+    if not callable(errors):
+        return "unknown"
+    known = set(getattr(model, "model_fields", {}))
+    pairs = []
+    for item in errors()[:8]:
+        loc = item.get("loc") or ("?",)
+        field = str(loc[0])
+        if field not in known:
+            field = "extra"
+        kind = str(item.get("type", "invalid"))[:40]
+        pairs.append(f"{field}:{kind}")
+    return ",".join(sorted(set(pairs))) or "unknown"
+
+
 def _connector_executor(turn, owner, tool):
     """Bind one connector call: validate host-side, refuse A/W/X, frame the text as untrusted.
 
@@ -451,7 +468,13 @@ def _connector_executor(turn, owner, tool):
             raise ConnectorError("connector_not_allowed")
         try:
             validated = tool.input_model.model_validate(args).model_dump()
-        except Exception:
+        except Exception as error:
+            # Field names and error kinds only, never the values the model sent.
+            logger.info(
+                "connector_tool_arguments_invalid tool=%s fields=%s",
+                tool.name,
+                argument_problems(error, tool.input_model),
+            )
             raise ConnectorError("connector_arguments_invalid") from None
         # The step code reaches the client and the step record: any runtime failure
         # becomes a finite ConnectorError code here, never the runtime's own attributes.
