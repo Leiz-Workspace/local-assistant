@@ -196,7 +196,7 @@ export const ERRORS = {
   // A memory.remember proposal the server could not create (ADR-207 §8).
   approval_unavailable: "Máy chủ chưa tạo được yêu cầu duyệt nên thao tác cần duyệt (như lưu vào bộ nhớ) chưa chạy được.",
   approval_workspace_not_found: "Không tìm thấy workspace của yêu cầu phê duyệt.",
-  approval_capacity: "Đang có quá nhiều yêu cầu phê duyệt chờ; hãy quyết định bớt trong mục Phê duyệt rồi thử lại.",
+  approval_capacity: "Đang có quá nhiều yêu cầu phê duyệt chờ; hãy chờ vài phút cho các yêu cầu cũ hết hạn rồi thử lại.",
   approval_artifact_invalid: "Nội dung cần duyệt trống hoặc không đọc được.",
   approval_scope_invalid: "Phạm vi của yêu cầu phê duyệt không hợp lệ.",
   memory_input_invalid: "Nội dung cần ghi nhớ trống hoặc không hợp lệ.",
