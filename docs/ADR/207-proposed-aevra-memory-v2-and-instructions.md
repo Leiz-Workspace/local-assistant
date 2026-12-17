@@ -977,3 +977,36 @@ Still no change to a decision byte with empty memory and empty instructions: the
 
 - **History allows `instructions/`.** `HarnessHistoryStore` refuses unknown entries in the state directory, and the instructions store creates `instructions/` there on its first read. A restarted harness then failed to start (`history_unavailable`). `STORE_DIRECTORIES` now includes `instructions`, and a test reopens history beside a written AEVRA.md.
 - **Pets are about the user.** The extractor's `about_user` kind names "family and pets", with the example 'Nuôi một con chó tên Lu.'. The live run dropped "Mình có hai con mèo tên Mochi và Bơ" twice before this change and saved it after it.
+
+## 17. Amendment 2026-12-17: standing instructions opened by a bare "nhớ"
+
+**Problem (RCA 2026-12-17, verified).** The owner's sentence "Nhớ phải tự phân tích để chọn dùng skill gì chứ không để tôi tự gọi skill" was not an explicit memory request. `memory_intent` took a bare sentence-initial "nhớ" only as "nhớ rằng" / "nhớ kỹ", or as "nhớ giúp/hộ/giùm/dùm" in an imperative position. So `explicit=False`, `memory_requested=False` and `memory_fact=None`, and `memory.remember` was not offered that turn. "Lần sau ..." was not a lead either.
+
+**Change (`creation_intent.py`).** This uses the verifier's tightened shape. The broad `nhớ (phải|đừng|luôn|tự|...)` was rejected because it accepts "Nhớ luôn rồi", "Nhớ tự nhiên quá", "Nhớ tự hồi đó tới giờ" and "Nhớ luôn cả tên nó luôn".
+- `MEMORY_STANDING` matches at the start of a sentence, after an optional lead, in two forms:
+  - `nhớ (là)? (phải|đừng|luôn luôn)`, followed by a word.
+  - `nhớ (tự|luôn)`, followed by a word that is not one of `MEMORY_STANDING_NOT`: nhiên, dưng, hồi, lúc, khi, bao, nãy, đó, rồi, cả, mà, ấy, á.
+- `MEMORY_LEAD` and `_MEMORY_LEAD_IN` also accept "lần sau", "lần tới", "về sau" and "mai mốt", next to "từ giờ", "từ nay" and the others. `_MEMORY_LEAD_IN` strips "nhớ (là)?" before phải/đừng/luôn/tự and keeps that word in the fact: "Nhớ là phải tự chọn skill" gives "Phải tự chọn skill.". For these shapes `memory_fact` also drops a closing "nhé/nha/nhá/nhen" and ends the fact with a full stop.
+- **Time-cue guard (required).** `memory_timed` reads two kinds of cue:
+  - A day relative to now: "tối nay", "ngày mai", "tuần sau", "tonight", "tomorrow" and similar.
+  - A one-off clock time: "lúc 8", "9h", "8:30", "7pm". A habit word ("thường", "luôn", "mỗi", "hằng", "every", "always") cancels this cue. "hay" is not a habit word, because it also means "or".
+
+  A standing shape with such a cue is neither an intent nor a fact. For example, "Nhớ phải gọi mẹ lúc 8 giờ tối nay" gives `memory_intent` False and `memory_fact` None. The older request shapes keep their measured behaviour and leave timed reminders to `memory_policy.reminder_request`.
+- These stay False on purpose:
+  - Questions: "Nhớ phải không?", "Lần sau nhớ không?".
+  - "Nhớ phải làm gì".
+  - A subject before "nhớ": "Mình nhớ phải nộp bài hôm nay".
+  - Reported or translated speech.
+  - Unaccented Vietnamese ("nho" is ambiguous).
+  - English "Remember to ..." (still pinned False).
+
+**Effects.**
+- Matching turns now set `explicit=True` for the post-turn extractor. That bypasses `auto_save=False`, as every explicit request already does, and is the main reason for the tight shape. They also offer `memory.remember` and set `memory_fact`.
+- On O2 the measured `memory_fallback` covers them. On O3 the host saves before step 0 (ADR-212 §15).
+- Catalog and decision bytes change only on matching turns. The frozen TPE-2 corpus has 0/700 matches for `_MEMORY_STANDING`, `memory_intent` and `memory_fact`.
+
+**What memory cannot do.** A saved standing instruction is data about the user (§3.1). It cannot grant a tool, add a tool to a turn's catalog, change an effect or skip an approval. At most it nudges the model's choice among the tools the host already offered. Making Aevra pick `doc.edit_docx` for "sửa vào file này" is a routing change, not a memory change.
+
+**Residual.** An elided-subject statement without a time cue, such as "Nhớ phải nộp bài mà quên mất", still reads as a request. It is saved with Undo, or only proposed in a tainted turn. With a time cue ("... hôm nay mà quên mất"), the guard makes both the intent and the fact false.
+
+**Tests.** `tests/test_creation_intent.py` covers the positives, the negatives (16 lookalikes plus boundaries), `memory_fact` outputs, `memory_timed` and the TPE-2 0/700 check. `tests/test_memory_jobs.py` checks that, with `auto_save=False`, the owner's sentence is queued as explicit and runs, and "Nhớ tự nhiên quá" is skipped with `auto_save_off`.

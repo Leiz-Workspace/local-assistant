@@ -533,7 +533,12 @@ def creation_intent(text, previous=None):
 # questions, recall, reported speech and quoted or translated text are refused, and a miss
 # costs one rephrase, but an instruction for the current answer ("Hãy nhớ trả lời ngắn")
 # still counts.
-MEMORY_LEAD = r"(?:(?:từ giờ|từ nay|từ bây giờ|sau này|ok|okay|vậy|bạn|cậu)[,\s]+)*"
+# "Lần sau / lần tới / về sau / mai mốt" open a standing request too (ADR-207 Amendment
+# 2026-12-17): "Lần sau nhớ tự chọn skill nhé".
+MEMORY_LEAD = (
+    r"(?:(?:từ giờ|từ nay|từ bây giờ|sau này|lần sau|lần tới|về sau|mai mốt|ok|okay|vậy|"
+    r"bạn|cậu)[,\s]+)*"
+)
 MEMORY_REQUEST = (
     r"hãy (?:ghi )?nhớ|(?:ghi )?nhớ (?:giúp|hộ|giùm|dùm)|"
     r"(?:làm ơn|vui lòng|nhờ bạn|nhờ|xin) (?:hãy )?(?:ghi )?nhớ|"
@@ -552,6 +557,42 @@ MEMORY_START = (
     r"^\s*(?:(?:please|pls|kindly|also|and|just|now|ok|okay|hey|so)[,\s]+)*"
     r"remember(?:\s+(?:that|this|my|i|i'm|i've|we|our)(?!" + LETTER + r")|\s*:)"
 )
+# A standing instruction at the start of a sentence (ADR-207 Amendment 2026-12-17): "Nhớ phải
+# tự chọn skill", "Nhớ là phải ...", "Nhớ đừng dùng tiếng Anh", "Nhớ luôn luôn trả lời ngắn",
+# "Lần sau nhớ tự chọn skill nhé", "Nhớ luôn trả lời bằng tiếng Việt". "tự" and "luôn" are
+# also ordinary words after "nhớ" ("Nhớ tự nhiên quá", "Nhớ luôn rồi", "Nhớ tự hồi đó",
+# "Nhớ luôn cả tên nó"), so those two count only before a word that is not one of
+# MEMORY_STANDING_NOT. A timed one-off ("Nhớ phải gọi mẹ lúc 8 giờ tối nay") is a note to
+# self, not a request to the assistant, and never counts (memory_timed).
+MEMORY_STANDING_NOT = r"nhiên|dưng|hồi|lúc|khi|bao|nãy|đó|rồi|cả|mà|ấy|á"
+MEMORY_STANDING = (
+    rf"^\s*{MEMORY_LEAD}nhớ\s+(?:là\s+)?(?:phải|đừng|luôn\s+luôn)(?!{LETTER})(?=\s+{LETTER})|"
+    rf"^\s*{MEMORY_LEAD}nhớ\s+(?:tự|luôn)(?!{LETTER})"
+    rf"(?!\s+(?:{MEMORY_STANDING_NOT})(?!{LETTER}))(?=\s+{LETTER})"
+)
+# A time of day or a day relative to now makes a request a one-off, not something to keep:
+# "tối nay", "ngày mai", "tuần sau", "tonight", "tomorrow". A clock time ("lúc 8 giờ", "9h",
+# "8:30", "at 7pm") does too, unless a habit word says it recurs ("mình thường dậy lúc 6h").
+# "Lần sau", "lần tới", "từ giờ" and "mai mốt" open a standing request and are not times.
+MEMORY_TIME_DAY = (
+    r"(?:hôm|tối|sáng|chiều|trưa|đêm|bữa) nay|(?:ngày|sáng|trưa|chiều|tối|đêm) mai|"
+    r"ngày kia|(?:tuần|tháng) (?:này|sau|tới)|năm (?:nay|sau|tới)|cuối tuần (?:này|sau|tới)|"
+    r"(?:lát|chút|tí|tẹo) nữa|(?:thứ (?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật) (?:này|sau|tới)|"
+    r"today|tonight|tomorrow|this (?:morning|afternoon|evening|weekend|week|month)|"
+    r"next (?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+    r"later today"
+)
+MEMORY_TIME_CLOCK = (
+    r"lúc \d{1,2}|\d{1,2} ?(?:giờ|h)(?: ?\d{1,2})?|\d{1,2}:\d{2}|\d{1,2} ?(?:am|pm)|"
+    r"at \d{1,2}"
+)
+# "hay" is left out: it is also "or" ("lúc 8 giờ hay 9 giờ"), and a miss here only keeps
+# a habit from being saved.
+MEMORY_HABIT = (
+    r"thường|thường xuyên|luôn|mỗi|hằng|hàng ngày|hàng tuần|usually|always|every|daily|"
+    r"often"
+)
+
 # Recalling or asking, not a request to remember.
 MEMORY_QUESTION = (
     r"(?:có|còn) (?:ghi )?nhớ|nhớ (?:lại|ra|xem|nổi|gì)|"
@@ -609,6 +650,10 @@ QUOTED = (
 
 _MEMORY_REQUEST = re.compile(_word(MEMORY_REQUEST), re.IGNORECASE)
 _MEMORY_START = re.compile(MEMORY_START, re.IGNORECASE)
+_MEMORY_STANDING = re.compile(MEMORY_STANDING, re.IGNORECASE)
+_MEMORY_TIME_DAY = re.compile(_word(MEMORY_TIME_DAY), re.IGNORECASE)
+_MEMORY_TIME_CLOCK = re.compile(_word(MEMORY_TIME_CLOCK), re.IGNORECASE)
+_MEMORY_HABIT = re.compile(_word(MEMORY_HABIT), re.IGNORECASE)
 _MEMORY_QUESTION = re.compile(_word(MEMORY_QUESTION), re.IGNORECASE)
 _MEMORY_TAIL = re.compile(MEMORY_TAIL, re.IGNORECASE)
 _MEMORY_TAIL_KEYWORD_END = re.compile(
@@ -651,12 +696,24 @@ _MEMORY_ADDRESS = re.compile(MEMORY_ADDRESS, re.IGNORECASE)
 _QUOTED = re.compile(QUOTED)
 
 
+def memory_timed(text):
+    """True when the text names a time relative to now or a one-off clock time."""
+    if not isinstance(text, str):
+        return False
+    value = " ".join(unicodedata.normalize("NFC", text).split())
+    if _MEMORY_TIME_DAY.search(value):
+        return True
+    return bool(_MEMORY_TIME_CLOCK.search(value)) and not _MEMORY_HABIT.search(value)
+
+
 def _asks_to_remember(sentence):
     if sentence.rstrip().endswith("?") or _ends_as_question(sentence):
         return False
     if _MEMORY_QUESTION.search(sentence) or _MEMORY_TEXT_ANYWHERE.search(sentence):
         return False
     if _MEMORY_START.search(sentence):
+        return True
+    if _MEMORY_STANDING.search(sentence) and not memory_timed(sentence):
         return True
     text_before = _first_end(_MEMORY_TEXT_BEFORE, sentence)
     for match in _MEMORY_REQUEST.finditer(sentence):
@@ -687,11 +744,13 @@ def _memory_addressed(sentence, start):
 # part of the request only after "giúp/hộ/giùm/dùm" ("Nhớ giúp tôi: ..."); after a bare "hãy
 # nhớ" it starts the fact ("Hãy nhớ tôi là người Huế").
 _MEMORY_LEAD_IN = re.compile(
-    r"^\s*(?:(?:từ giờ|từ nay|từ bây giờ|sau này|ok|okay|vậy|bạn ơi|cậu ơi|em ơi|bạn|cậu|"
-    r"please|pls|kindly|also|and|just|now|hey|so)[,\s]+)*"
+    r"^\s*(?:(?:từ giờ|từ nay|từ bây giờ|sau này|lần sau|lần tới|về sau|mai mốt|ok|okay|vậy|"
+    r"bạn ơi|cậu ơi|em ơi|bạn|cậu|please|pls|kindly|also|and|just|now|hey|so)[,\s]+)*"
     r"(?:(?:hãy\s+(?:ghi\s+)?nhớ|ghi\s+nhớ|nhớ|(?:làm ơn|vui lòng|nhờ bạn|nhờ|xin)\s+(?:hãy\s+)?"
     r"(?:ghi\s+)?nhớ)\s+(?:giúp|hộ|giùm|dùm)(?:\s+(?:mình|tôi|em|tớ|anh|chị|me))?"
     r"|hãy\s+(?:ghi\s+)?nhớ|ghi\s+nhớ|nhớ\s+rằng|nhớ\s+kỹ"
+    # A standing instruction keeps its own first word: "Nhớ phải tự ..." -> "Phải tự ...".
+    rf"|nhớ(?:\s+là)?(?=\s+(?:phải|đừng|luôn|tự)(?!{LETTER}))"
     r"|(?:làm ơn|vui lòng|nhờ bạn|nhờ|xin)\s+(?:hãy\s+)?(?:ghi\s+)?nhớ"
     r"|đừng\s+quên|(?:lưu|ghi|thêm)(?:\s+lại)?(?:\s+(?:điều|việc|thông tin|cái)\s+này)?\s+vào\s+"
     r"(?:trí\s+nhớ|bộ\s+nhớ)(?:\s+của\s+(?:bạn|cậu|em))?|remember|(?:don't|do not|never)\s+"
@@ -716,6 +775,9 @@ _MEMORY_REFERENCE = re.compile(
     r"|that|this|it|what\s+i\s+(?:just\s+)?(?:said|wrote|told\s+you)|these|those)[\s.!]*$",
     re.IGNORECASE,
 )
+_MEMORY_PARTICLE_END = re.compile(
+    rf"(?<={LETTER})\s+(?:nhé|nha|nhá|nhen)(?!{LETTER})\s*(?=[.!]*\s*$)", re.IGNORECASE
+)
 _SECOND_SENTENCE = re.compile(r"[.!?;](?:\s+|$)(?=\S)")
 MEMORY_FACT_MAX = 2000
 
@@ -728,16 +790,28 @@ def memory_fact(text):
     turn or in propose mode (ADR-207 §7.3).
     Returns None unless the whole message is one request to remember a fact (a single line,
     one sentence, the request words at its start or end), so a message that also asks for
-    something else keeps the model's answer.
+    something else keeps the model's answer. A standing instruction with a time from now
+    ("Nhớ phải gọi mẹ lúc 8 giờ tối nay") is a one-off, not a fact to keep, and gives None
+    (memory_timed, ADR-207 Amendment 2026-12-17); the older request shapes keep their
+    measured behaviour and leave timed reminders to memory_policy.reminder_request.
     """
     if not memory_intent(text):
         return None
     text = unicodedata.normalize("NFC", text).strip()
     if "\n" in text or len(text) > MEMORY_FACT_MAX:
         return None
+    standing = _MEMORY_STANDING.match(text) is not None
+    if standing and memory_timed(text):
+        return None
     lead = _MEMORY_LEAD_IN.match(text)
     if lead and lead.end() > 0:
         fact = text[lead.end() :].strip()
+        if standing:
+            # "Lần sau nhớ tự chọn skill nhé" -> "Tự chọn skill.": the closing particle is
+            # part of the request, and the fact ends like one from the trailing form.
+            fact = _MEMORY_PARTICLE_END.sub("", fact)
+            if fact and fact[-1] not in ".!":
+                fact += "."
     else:
         tail = _MEMORY_LEAD_OUT.search(text)
         if tail is None:
