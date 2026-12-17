@@ -8147,3 +8147,22 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - `ui/chat.js`: các bước (tool, `code.run` kèm chương trình và kết quả) nằm trong một `<details class="agent-process">`, mặc định đóng. Dòng tóm tắt nêu bước đang chạy, hoặc "Đã làm N bước · chạy code K lần · M bước lỗi". Lựa chọn mở/đóng tay được giữ qua các lần vẽ lại. Thẻ cần chủ dự án duyệt (ghi nhớ, Google) vẫn nằm ngoài khung, luôn hiện.
 - `agent.js`: thêm `stepsSummaryView`. `app.css`: kiểu cho khung.
 - Test: `tests/test_aevra_agent_steps_collapsed.mjs` mới (3 test). Toàn bộ `tests/test_aevra_*.mjs`: 581 passed, 0 failed. `test_aevra_branding.py` và `test_product_harness.py`: 106 passed, 1 skipped. Đã xem trên trình duyệt bằng một trang demo tạm (đã xóa).
+
+## 2026-12-17 — ADR-221 (đề xuất): agentic RAG, nghiên cứu CAG và KAG
+
+- Chủ dự án yêu cầu xây agentic RAG thay cho RAG cơ bản, tiện thì nghiên cứu CAG và KAG. Đây mới là đề xuất thiết kế, chưa có mã, chưa chạy CORE, chưa ghi Qdrant, chưa đổi cờ.
+- Nghiên cứu chỉ đọc, chạy bốn hướng: bản đồ mã RAG hiện tại, agentic RAG, CAG, KAG/GraphRAG. Sau đó có một vòng phản biện, và mọi điểm phản biện đều được kiểm lại trên repo trước khi sửa vào bản nháp. Ghi chú từng hướng nằm ở `docs/ADR/221-research-tracks.md`.
+- Hiện trạng chính:
+  - `file.search` chỉ dùng vector dense, chunk byte cố định, không rerank.
+  - Với `top_k=5`, tool trả 25 đoạn, rồi bị cắt hai lần (16 KiB, sau đó 8 KiB đầu và đuôi).
+  - Scope 48 tệp nhưng tool từ chối quá 16 id.
+  - Journal index một dòng mỗi tệp nên chưa reindex an toàn sang collection mới được.
+  - Biên VRAM đo được chỉ còn 28 MiB vì gate voice.
+- Đề xuất:
+  - Đo S0 trước.
+  - Thêm guard cho đường tool (`ASSISTANT_RAG_TOOL_GUARD`).
+  - Journal theo binding, rồi tới hybrid BM25+RRF trên collection `_v2`.
+  - Vòng truy hồi do host điều khiển trong tool: tối đa 2 vòng, rerank CPU.
+  - Phòng injection bằng cấu trúc, rubric I1 không đổi.
+  - CAG chỉ thử E-CAG-1, KAG hoãn.
+- 15 quyết định cho chủ dự án ở mục 12 (D1-D14, D6b).
