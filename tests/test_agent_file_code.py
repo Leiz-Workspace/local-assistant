@@ -564,64 +564,222 @@ async def test_o2_runs_three_different_programs_and_refuses_an_identical_one(sto
 # --- 5. edit commands ------------------------------------------------------------------------
 
 
-def edit_body(text, attachments=()):
+def edit_body(text, attachments=(), conversation=()):
     return SimpleNamespace(
         messages=[SimpleNamespace(role="user", content=text)],
         attachments=list(attachments),
+        conversation_file_ids=list(conversation),
     )
 
 
-def edit_request(runner):
+def edit_request(runner, store=None):
     return SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(code_runner=runner)),
+        app=SimpleNamespace(
+            state=SimpleNamespace(code_runner=runner, artifact_store=store)
+        ),
         state=SimpleNamespace(),
     )
+
+
+SERVICE = SimpleNamespace(agent_loop="auto", tools_authorized=True)
 
 
 @pytest.mark.parametrize(
     "text", ["/edit-docx thêm dòng", "/edit sửa", "/edit-xlsx x", "/edit-pptx y"]
 )
-def test_edit_commands_route_to_the_agent_only_with_the_flag(monkeypatch, text):
-    service = SimpleNamespace(agent_loop="auto", tools_authorized=True)
+def test_edit_commands_route_to_the_agent_only_with_the_flag(monkeypatch, store, text):
+    owner = uuid4()
+    kept = UUID(upload(store, owner, "members.docx")["id"])
+    body = edit_body(text, conversation=[kept])
     monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
     assert (
-        routes.file_edit_command(edit_body(text), edit_request(FakeRunner()), service)
+        routes.file_edit_command(
+            body, edit_request(FakeRunner(), store), SERVICE, owner
+        )
         is False
     )
     monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-    request = edit_request(FakeRunner())
-    assert routes.file_edit_command(edit_body(text), request, service) is True
+    request = edit_request(FakeRunner(), store)
+    assert routes.file_edit_command(body, request, SERVICE, owner) is True
     assert request.state.file_edit_ids == ()
+    # The inputs resolved before admission are the ones the loop mounts.
+    (mounted,) = request.state.file_code_inputs
+    assert mounted.file_id == kept and mounted.name == "members.docx"
+    assert routes.turn_file_code_inputs(request, owner, body) == (mounted,)
     # Not without a ready runner or with the loop off: the old behaviour stays.
     assert (
         routes.file_edit_command(
-            edit_body(text), edit_request(SimpleNamespace(ready=False)), service
+            body, edit_request(SimpleNamespace(ready=False), store), SERVICE, owner
         )
         is False
     )
     off = SimpleNamespace(agent_loop="off", tools_authorized=True)
     assert (
-        routes.file_edit_command(edit_body(text), edit_request(FakeRunner()), off)
+        routes.file_edit_command(body, edit_request(FakeRunner(), store), off, owner)
         is False
     )
 
 
-def test_edit_command_leading_id_joins_the_files(monkeypatch):
+def test_edit_command_leading_id_joins_the_files(monkeypatch, store):
     monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-    service = SimpleNamespace(agent_loop="auto", tools_authorized=True)
-    ident = uuid4()
-    request = edit_request(FakeRunner())
+    owner = uuid4()
+    ident = UUID(upload(store, owner, "members.docx")["id"])
+    request = edit_request(FakeRunner(), store)
     assert routes.file_edit_command(
-        edit_body(f"/edit-docx {ident} thêm thành viên 18"), request, service
+        edit_body(f"/edit-docx {ident} thêm thành viên 18"), request, SERVICE, owner
     )
     assert request.state.file_edit_ids == (ident,)
+    assert [item.file_id for item in request.state.file_code_inputs] == [ident]
     for text in ("/docx tạo", "/edit-docxx a", "sửa tệp", "/convert a pdf"):
         assert (
             routes.file_edit_command(
-                edit_body(text), edit_request(FakeRunner()), service
+                edit_body(text, conversation=[ident]),
+                edit_request(FakeRunner(), store),
+                SERVICE,
+                owner,
             )
             is False
         )
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "members.docx thêm thành viên 18",
+        '"members.docx" thêm thành viên 18',
+        "MEMBERS.DOCX thêm thành viên 18",
+        '"Báo cáo nhóm 2026.docx" sửa tiêu đề',
+        "Báo cáo nhóm 2026.docx sửa tiêu đề",
+    ],
+)
+def test_edit_command_resolves_a_named_kept_upload_of_the_owner(
+    monkeypatch, store, argument
+):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    owner, other = uuid4(), uuid4()
+    members = UUID(upload(store, owner, "members.docx")["id"])
+    report = UUID(upload(store, owner, "Báo cáo nhóm 2026.docx")["id"])
+    upload(store, other, "members.docx")
+    request = edit_request(FakeRunner(), store)
+    # No attachment and nothing in conversation_file_ids: the name alone finds the file.
+    assert routes.file_edit_command(
+        edit_body(f"/edit-docx {argument}"), request, SERVICE, owner
+    )
+    wanted = report if "Báo cáo" in argument else members
+    assert request.state.file_edit_ids == (wanted,)
+    assert [item.file_id for item in request.state.file_code_inputs] == [wanted]
+
+
+def test_edit_command_name_never_reaches_a_foreign_file_or_an_artifact(
+    monkeypatch, store
+):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    owner, other = uuid4(), uuid4()
+    foreign = UUID(upload(store, other, "secret.docx")["id"])
+    store.put(owner, b"x", name="made.docx", kind="artifacts", source="tool")
+    for text in (
+        "/edit-xlsx secret.docx sửa",
+        '/edit-pptx "made.docx" sửa',
+        f"/edit {foreign} sửa",
+    ):
+        # A named file that is not the owner's kept upload is refused, never swapped.
+        with pytest.raises(routes.HarnessError) as refused:
+            routes.file_edit_command(
+                edit_body(text), edit_request(FakeRunner(), store), SERVICE, owner
+            )
+        assert (refused.value.code, refused.value.status) == (
+            "edit_file_not_found",
+            404,
+        )
+    # /edit-docx keeps the old engine there, which reads artifacts and refuses on its own.
+    for text in ('/edit-docx "made.docx" sửa', f"/edit-docx {foreign} sửa"):
+        request = edit_request(FakeRunner(), store)
+        assert (
+            routes.file_edit_command(edit_body(text), request, SERVICE, owner) is False
+        )
+        assert not getattr(request.state, "file_code_inputs", None)
+
+
+def test_edit_command_without_any_file_is_refused_or_keeps_the_old_engine(
+    monkeypatch, store, caplog
+):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    owner = uuid4()
+    caplog.set_level(logging.INFO)
+    assert (
+        routes.file_edit_command(
+            edit_body("/edit-docx thêm thành viên 18"),
+            edit_request(FakeRunner(), store),
+            SERVICE,
+            owner,
+        )
+        is False
+    )
+    for text in ("/edit thêm", "/edit-xlsx thêm hàng", "/edit-pptx thêm slide"):
+        with pytest.raises(routes.HarnessError) as refused:
+            routes.file_edit_command(
+                edit_body(text, [item("a.png", uuid4())], [uuid4()]),
+                edit_request(FakeRunner(), store),
+                SERVICE,
+                owner,
+            )
+        assert (refused.value.code, refused.value.status) == (
+            "edit_source_required",
+            422,
+        )
+    # A soft name that matches nothing may be the request: an attachment still serves.
+    kept = UUID(upload(store, owner, "a.docx")["id"])
+    request = edit_request(FakeRunner(), store)
+    assert routes.file_edit_command(
+        edit_body("/edit sửa file.docx cho đúng", [item("a.docx", kept)]),
+        request,
+        SERVICE,
+        owner,
+    )
+    assert request.state.file_edit_ids == ()
+    assert [entry.file_id for entry in request.state.file_code_inputs] == [kept]
+    refusals = [
+        r.getMessage() for r in caplog.records if "file_edit_command" in r.getMessage()
+    ]
+    assert "file_edit_command_refused command=edit-docx code=edit_source_required" in (
+        refusals
+    )
+    assert all("a.docx" not in line and "thêm" not in line for line in refusals)
+
+
+def test_edit_command_with_four_attachments_is_never_a_plain_answer(monkeypatch, store):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    owner = uuid4()
+    files = [
+        item(f"f{n}.docx", UUID(upload(store, owner, f"f{n}.docx")["id"]))
+        for n in range(4)
+    ]
+    # /edit-docx keeps the old engine, which refuses with tool_evidence_full.
+    assert (
+        routes.file_edit_command(
+            edit_body("/edit-docx sửa", files),
+            edit_request(FakeRunner(), store),
+            SERVICE,
+            owner,
+        )
+        is False
+    )
+    for text in ("/edit sửa", "/edit-xlsx a", "/edit-pptx b"):
+        with pytest.raises(routes.HarnessError) as refused:
+            routes.file_edit_command(
+                edit_body(text, files),
+                edit_request(FakeRunner(), store),
+                SERVICE,
+                owner,
+            )
+        assert (refused.value.code, refused.value.status) == ("tool_evidence_full", 409)
+    # Three attachments still route.
+    assert routes.file_edit_command(
+        edit_body("/edit sửa", files[:3]),
+        edit_request(FakeRunner(), store),
+        SERVICE,
+        owner,
+    )
 
 
 # --- HTTP turns --------------------------------------------------------------------------------
@@ -796,6 +954,113 @@ def test_http_edit_command_keeps_the_old_engine_with_the_flag_off(
         )
     # The explicit /edit-docx tool turn never runs the agent loop.
     assert inference.catalogs == []
+
+
+def test_http_edit_command_names_a_kept_upload_outside_the_conversation(
+    auth_settings, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("Cần chạy code.")], documents=False, image=False
+    )
+    recorder = Recorder(inference)
+    with client:
+        client.app.state.code_runner = FakeRunner()
+        owner = auth_settings["principals"][0]
+        upload(client.app.state.artifact_store, owner, "members.docx")
+        response = turn(
+            client,
+            auth_settings,
+            [{"role": "user", "content": "/edit-docx members.docx thêm thành viên 18"}],
+        )
+    assert response.status_code == 200, response.text
+    entry = next(e for e in recorder.catalogs[0] if e["name"] == "code.run")
+    assert entry["file_mode"] is True and '"members.docx"' in entry["description"]
+
+
+def test_http_edit_command_without_a_file_or_with_four_is_refused(
+    auth_settings, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("x")] * 4, documents=False, image=False
+    )
+    attachment = {"name": "a.md", "content": "Ghi chú"}
+    with client:
+        client.app.state.code_runner = FakeRunner()
+        cases = [
+            ("/edit thêm thành viên 18", [], 422, "edit_source_required"),
+            ("/edit-xlsx thêm hàng", [attachment] * 4, 409, "tool_evidence_full"),
+            (
+                "/edit-docx thêm thành viên 18",
+                [attachment] * 4,
+                409,
+                "tool_evidence_full",
+            ),
+        ]
+        for text, attachments, status, code in cases:
+            response = turn(
+                client,
+                auth_settings,
+                [{"role": "user", "content": text}],
+                attachments=attachments,
+            )
+            assert response.status_code == status, (text, response.text)
+            assert response.json()["detail"]["code"] == code
+    # No refused edit command became a plain answer or an agent turn.
+    assert inference.catalogs == []
+
+
+def test_long_names_are_mounted_and_listed_alike_with_their_suffix():
+    long = (
+        "Báo cáo đánh giá kết quả hoạt động của các thành viên câu lạc bộ nghiên cứu "
+        "khoa học học kỳ một.docx"
+    )
+    assert len(long.encode("utf-8")) > 120
+    names = {0: long, 1: long, 2: long.replace(".docx", ".xlsx")}
+    ids = [uuid4() for _ in names]
+    found = file_code_inputs(
+        [], ids, lambda file_id: (names[ids.index(file_id)], 10)
+    ).inputs
+    labels = [entry.name for entry in found]
+    assert [label.rsplit(".", 1)[1] for label in labels] == ["docx", "docx", "xlsx"]
+    assert all(len(label.encode("utf-8")) <= 120 for label in labels)
+    assert len(set(labels)) == 3 and labels[1].endswith("-2.docx")
+    assert labels[0].startswith("Báo cáo đánh giá")
+    description = file_code_description(found)
+    # The description lists the exact names the program opens.
+    for label in labels:
+        assert json.dumps(label, ensure_ascii=False) in description
+    # Eight long names still fit the seal's description bound.
+    many = [uuid4() for _ in range(8)]
+    eight = file_code_inputs([], many, lambda _: (long, 10)).inputs
+    assert len(file_code_description(eight).encode("utf-8")) < 2048
+    # Short names are unchanged.
+    (short,) = file_code_inputs([], [uuid4()], lambda _: ("members.docx", 3)).inputs
+    assert short.name == "members.docx"
+
+
+def test_produced_outputs_are_mounted_under_their_stored_name():
+    row = {"id": str(uuid4()), "name": "notes [v2] #1 & co.txt", "size": 9}
+    made = produced_input(row, {"notes.txt"})
+    assert made.name == "notes [v2] #1 & co.txt" and made.kind == "artifacts"
+    # Only a name already listed gets a numbered plain name.
+    again = produced_input(row, {"notes [v2] #1 & co.txt"})
+    assert again.name != row["name"] and again.name.endswith(".txt")
+
+
+@pytest.mark.asyncio
+async def test_a_bracketed_output_is_reopened_by_the_name_the_observation_shows(store):
+    owner = uuid4()
+    kept = upload(store, owner, "notes.txt", b"dong 1\n")
+    inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
+    runner = FakeRunner(done(files=[("notes [v2].txt", b"dong 1\ndong 2\n")]), done())
+    registry = registry_for(runner, store, owner, inputs)
+    first = await registry.execute("code.run", {"code": "print(1)"})
+    assert [row["name"] for row in first.artifacts] == ["notes [v2].txt"]
+    assert '"notes [v2].txt"' in first.text
+    await registry.execute("code.run", {"code": "print(open('notes [v2].txt').read())"})
+    assert [name for name, _ in runner.calls[1][1]] == ["notes.txt", "notes [v2].txt"]
 
 
 # --- the sandbox argv ---------------------------------------------------------------------------

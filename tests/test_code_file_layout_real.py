@@ -143,6 +143,40 @@ async def test_inputs_keep_their_names_and_stay_read_only(venv, store):
     assert "not kept" not in result.text and "other entries" not in result.text
 
 
+@pytest.mark.asyncio
+async def test_a_bracketed_output_is_reopened_read_only_by_its_shown_name(venv, store):
+    owner = uuid4()
+    long = (
+        "Báo cáo đánh giá kết quả hoạt động của các thành viên câu lạc bộ nghiên cứu "
+        "khoa học học kỳ một.txt"
+    )
+    registry, _ = await file_registry(venv, store, owner, [(long, b"dong 1\n")])
+    (listed,) = registry.code_inputs
+    assert listed.name.endswith(".txt") and len(listed.name.encode("utf-8")) <= 120
+    write = (
+        f"text = open({listed.name!r}).read()\n"
+        "open('Thành viên [18] #1 & co.txt', 'w').write(text + 'dong 2\\n')\n"
+    )
+    first = await registry.execute("code.run", {"code": write})
+    assert first.display["status"] == "completed", first.display["stderr"]
+    (made,) = first.artifacts
+    assert made["name"] == "Thành viên [18] #1 & co.txt"
+    assert '"Thành viên [18] #1 & co.txt"' in first.text
+    check = (
+        "import os\n"
+        "print(open('Thành viên [18] #1 & co.txt').read().count('dong'))\n"
+        "try:\n"
+        "    open('Thành viên [18] #1 & co.txt', 'a').write('x')\n"
+        "except OSError as error:\n"
+        "    print('write', error.errno)\n"
+    )
+    second = await registry.execute("code.run", {"code": check})
+    assert second.display["status"] == "completed", second.display["stderr"]
+    assert second.display["stdout"].splitlines() == ["2", "write 30"]
+    # The check stored nothing new, so no same-named second artifact exists.
+    assert [row["name"] for row in store.list(owner, "artifacts")] == [made["name"]]
+
+
 class O3Model:
     """A stubbed O3 model: scripted (text, calls) replies; it records each step's tools."""
 

@@ -60,6 +60,7 @@ Một cách sửa duy nhất, do model quyết định: **code.run làm việc t
 
 - `ChatInput.conversation_file_ids`: tối đa 8 UUID, sai thì trả 422, `extra=forbid` giữ nguyên.
 - Web (`context.js` `conversationFileIds`, `app.js`): gửi id của các tệp đã giữ (kept upload) ở các lượt user **trước** trên nhánh đang hiển thị. Thứ tự mới nhất trước, chỉ gửi khi danh sách không rỗng. Body của hội thoại không có upload cũ thì không đổi.
+  - Chỉ lấy tệp có đuôi files layout gắn được (§2.3), trước khi cắt ở 8. Nhờ vậy 8 ảnh chụp màn hình thả sau một tệp .docx không đẩy tệp .docx ra khỏi danh sách. Server vẫn kiểm đuôi lần nữa và là nơi quyết định.
 - Server (`routes.turn_file_code_inputs`): chỉ đọc khi cờ bật. Thứ tự: tệp của lượt này, rồi id do lệnh edit nêu (§2.5), rồi `conversation_file_ids`.
   - Mỗi id được kiểm chủ sở hữu qua `artifact_store.get(owner, id, "files")`. Id lạ, id của người khác hay id sai dạng bị bỏ và được đếm.
   - Loại trùng.
@@ -70,9 +71,11 @@ Một cách sửa duy nhất, do model quyết định: **code.run làm việc t
 - Đuôi được nhận: docx, pptx, xlsx, csv, tsv, json, md, txt, pdf. Venv sandbox chưa có thư viện đọc PDF; thêm một thư viện như vậy là thay đổi lock của venv, cần quyết định riêng.
 - Tối đa 8 đầu vào (`code_sandbox.FILES_LAYOUT_INPUTS`). Giữ nguyên trần 20 MiB mỗi tệp và 50 MiB tổng. Tệp không vừa ngân sách thì bị bỏ qua và được đếm; tệp nhỏ hơn phía sau vẫn có thể vào. Layout dữ liệu cũ vẫn giữ trần 4 tệp.
 - Tên tệp: tên hiển thị đã làm sạch (`code_intent.work_name`). Chỉ giữ chữ, số và dấu câu đơn giản; tên trùng được thêm hậu tố `-2`; không thể có `/` hay tên bắt đầu bằng `.`. Sandbox kiểm lại bằng `input_name`.
+  - Tên gắn của tệp người dùng dài tối đa `FILE_CODE_NAME_BYTES = 120` byte UTF-8, tính cả đuôi. Tên dài hơn bị cắt ở phần thân và **giữ đuôi**. Mô tả code.run liệt kê đúng tên đã gắn, nên model không bao giờ thấy một tên không tồn tại hay mất đuôi. Tên tiếng Việt dài (mỗi chữ 2–3 byte) là trường hợp thường gặp. Với 8 tệp, mô tả vẫn dưới giới hạn 2048 byte của seal.
 - Bwrap gắn mỗi tệp **chỉ đọc** (`--ro-bind-data`, một bản sao memfd của nội dung) vào `/work/out/<tên>`, và chương trình chạy với `--chdir /work/out`. Chương trình mở `members.docx` theo tên, giống Gemini. Ghi vào tệp gốc trả lỗi `EROFS`; xóa hay đổi tên đè lên nó trả lỗi `EBUSY` (đã kiểm trên sandbox thật). Tệp đã lưu trong store không bao giờ bị đụng tới.
 - Tệp đầu ra là mọi tệp mới chương trình lưu trong thư mục làm việc. Worker bỏ qua các mount điểm (`st_dev` khác) và không đếm chúng. Host bỏ thêm mọi đầu ra trùng tên một đầu vào (phòng thủ chiều sâu). Đầu ra đi qua `verify_generated_output` như code.run hiện nay, rồi thành artifact **mới** tải được (thẻ code.run đã hiển thị tệp).
 - Tệp một lần chạy trước của **cùng lượt** đã lưu (đuôi được nhận) sẽ có mặt, chỉ đọc, ở các lần chạy sau. Vì vậy bước "mở lại để kiểm tra" có thể là một lần gọi riêng. Quan sát có thêm một dòng nói điều này.
+  - Tệp đó được gắn **đúng dưới tên đã lưu**, tức tên chương trình đã ghi và quan sát đã hiện (ví dụ `Thành viên [18] #1 & co.txt`). Store đã nhận tên này qua `display_name` (không `/ \ : % * ? " < > |`, không ký tự điều khiển, không bắt đầu bằng `.`), và sandbox kiểm lại bằng `input_name`. Chỉ khi tên đó đã có trong danh sách thì mới dùng tên đã làm sạch có số. Trước bản sửa này, tệp được gắn dưới `work_name` (`[`, `]`, `#`, `&` thành `_`), nên bước kiểm tra gặp `FileNotFoundError` và lần ghi lại tạo artifact thứ hai cùng tên.
 - Mọi đầu vào được gắn ở mọi lần chạy, nên `files` không còn cần thiết. Nếu model vẫn gửi `files`, mỗi phần tử phải là id hoặc tên của một đầu vào đã liệt kê.
 
 ### 2.4 Khi nào code.run được đưa vào lượt, và quy tắc host
@@ -98,7 +101,16 @@ Một cách sửa duy nhất, do model quyết định: **code.run làm việc t
 ### 2.5 Lệnh `/edit-docx`, `/edit`, `/edit-xlsx`, `/edit-pptx`
 
 - Cờ tắt: không đổi gì. `/edit-docx` vẫn là engine cũ; `/edit`, `/edit-xlsx`, `/edit-pptx` không phải lệnh, nên là chữ thường.
-- Cờ bật, vòng agent bật và runner sẵn sàng: cả bốn lệnh chạy **cùng** luồng agent ở trên, trên tệp đính kèm, tệp của hội thoại và id tệp đứng đầu lệnh (nếu là kept upload của chủ). Đây là một cách sửa duy nhất. Nếu runner chưa sẵn sàng thì `/edit-docx` vẫn rơi về engine cũ.
+- Cờ bật, vòng agent bật và runner sẵn sàng: cả bốn lệnh chạy **cùng** luồng agent ở trên, trên tệp đính kèm, tệp của hội thoại và tệp đứng đầu lệnh. Đây là một cách sửa duy nhất. Nếu runner chưa sẵn sàng thì `/edit-docx` vẫn rơi về engine cũ.
+- Tệp đứng đầu lệnh (`routes.file_edit_reference`, `file_edit_source`), cùng các dạng `/edit-docx` đã đọc:
+  - một id tệp;
+  - một tên trong ngoặc kép;
+  - một tên đứng đầu, không ngoặc kép, có đuôi mà files layout gắn được (ví dụ `/edit-docx members.docx thêm thành viên 18`).
+  - Tên của một tệp đính kèm của lượt này thì dùng chính tệp đính kèm đó. Ngoài ra chỉ tìm trong kept upload **của chủ**: id qua `store.get(owner, id, "files")`, tên khớp đúng rồi khớp không phân biệt hoa thường, mới nhất trước. Không bao giờ lấy tệp của người khác hay artifact do tool tạo.
+- Lượt được chuyển vào vòng agent luôn có ít nhất một tệp được gắn; đầu vào được tính **trước** admission và chính danh sách đó được gắn. Nếu không được như vậy thì lượt không bao giờ âm thầm thành câu trả lời thường:
+  - `/edit-docx` giữ engine cũ, và engine cũ tự trả mã từ chối của nó (`tool_evidence_full`, `edit_file_not_found`, `edit_source_required`, ...). Engine cũ cũng đọc được artifact theo tên hay id.
+  - `/edit`, `/edit-xlsx`, `/edit-pptx` bị từ chối: đủ 4 tệp đính kèm thì `tool_evidence_full` (409), vì không còn ô bằng chứng (đây là quy tắc cũ, vòng agent cũng không chạy khi đủ 4 tệp); tên trong ngoặc kép có đuôi, hay id, không phải kept upload của chủ thì `edit_file_not_found` (404); tên không ngoặc kép không khớp thì có thể là phần đầu của yêu cầu, nên chỉ bị từ chối `edit_file_not_found` khi không có tệp nào khác; không có tệp nào thì `edit_source_required` (422).
+  - Audit: `file_edit_command_routed command named inputs` và `file_edit_command_refused command code`, chỉ có tên lệnh, số đếm và mã hữu hạn.
 
 ## 3. Mô hình đe dọa
 
@@ -141,6 +153,7 @@ Một cách sửa duy nhất, do model quyết định: **code.run làm việc t
 | Body HTTP từ web | Hội thoại có upload ở lượt trước gửi thêm `conversation_file_ids` (chỉ trên đường truyền, không vào prompt khi cờ tắt). |
 | Worker sandbox | `collect` bỏ qua mount; ở layout dữ liệu không có mount nào trong `/work/out`, nên hành vi không đổi. |
 | Thời hạn | Cờ bật và runner sẵn sàng: giới hạn ngoài của /chat cộng thêm 120 s; vòng lặp ở lượt files layout cộng 240 s thay cho 120 s. |
+| CLI (`apps/cli/tools.py`) | CLI không thấy cờ của server, nên luôn chờ theo giới hạn lớn hơn: `FILE_CODE_RUN_SECONDS = 240` thay cho 120 trong `agent_turn_seconds` (1530 s thành 1650 s). `/edit-docx`, `/edit`, `/edit-xlsx`, `/edit-pptx` chờ theo giới hạn lớn hơn giữa lượt tool và lượt O2 (`/edit-docx` 495 s thành 1650 s). Lệnh con `aevra edit-docx` nhận câu trả lời của lượt O2 không có thẻ tool. Chỉ là thời gian chờ của client, không có byte model nào đổi. |
 
 ## 7. Rollback
 
@@ -182,4 +195,4 @@ Số nào trượt thì chưa kết luận; giữ cờ tắt và thiết kế l�
 - Chưa có thư viện đọc PDF trong venv sandbox.
 - Nhiều code.run trong một bước O3 được chạy như lệnh đọc (song song). Runner chỉ có một slot, nên các lần chạy xếp hàng (chờ slot tối đa 10 s, quá thì `code_run_busy`).
 - Mô tả code.run liệt kê tệp lúc dựng registry. Tệp tạo ra trong lượt chỉ được báo qua quan sát và danh sách đầu vào của lần chạy sau.
-- `/edit-docx <id>` chỉ nhận id của kept upload, không nhận artifact đã tạo.
+- Trong luồng agent, `/edit*` chỉ nhận id hay tên của kept upload, không nhận artifact đã tạo. Riêng `/edit-docx` với một artifact thì rơi về engine cũ.

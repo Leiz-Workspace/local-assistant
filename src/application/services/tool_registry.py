@@ -22,6 +22,7 @@ from src.application.ports.skill_source import (
     SkillView,
 )
 from src.application.services.code_intent import (
+    FILE_CODE_NAME_BYTES,
     MAX_FILE_CODE_BYTES,
     MAX_FILE_CODE_INPUTS,
     CodeInput,
@@ -168,8 +169,8 @@ CODE_DESCRIPTION = capabilities.BY_ID["code.run"].description
 # ADR-221: the loop timeout allowance when code.run works on the user's files: inspect, edit
 # and check take several runs, each bounded by the sandbox's own 30 s wall clock.
 FILE_CODE_RUN_SECONDS = 240
-# A name in the description is cut to this many UTF-8 bytes (the work name is already plain).
-FILE_CODE_NAME_BYTES = 120
+# code_intent.FILE_CODE_NAME_BYTES: file_code_inputs mounts every user's file under a name
+# of at most that many UTF-8 bytes, so the description lists the exact mounted name.
 # The code.run description on a turn whose conversation holds the user's files (ADR-221):
 # the host rule rides in the description, so the O3 tools array and the O2 tools block both
 # carry it, and only on those turns. {files} is the JSON list of names and sizes.
@@ -339,7 +340,11 @@ def code_run_args_schema(input_ids=()):
 
 
 def file_code_description(inputs):
-    """Return the files-layout code.run description listing the inputs' names and sizes."""
+    """Return the files-layout code.run description listing the inputs' names and sizes.
+
+    The names are the mounted names (file_code_inputs keeps them within
+    FILE_CODE_NAME_BYTES); the cut below only bounds a caller that built longer ones.
+    """
     rows = []
     for item in inputs:
         name = item.name

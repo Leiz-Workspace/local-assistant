@@ -304,12 +304,12 @@ def utf8_head(text, limit):
     return head
 
 
-def work_name(name, suffix, position):
+def work_name(name, suffix, position, limit=NAME_BYTES):
     """Return a plain /work/in name for an input: letters, digits and simple punctuation.
 
     Every other character becomes "_", so the name can carry no path, quote, bracket or
     control syntax into the sandbox or the host line that lists it. The stem keeps at most
-    STEM_CHARS characters and the whole name at most NAME_BYTES UTF-8 bytes.
+    STEM_CHARS characters and the whole name, suffix included, at most ``limit`` UTF-8 bytes.
     """
     stem = unicodedata.normalize("NFC", name).rsplit(".", 1)[0]
     stem = "".join(
@@ -318,7 +318,7 @@ def work_name(name, suffix, position):
         else "_"
         for character in stem
     )
-    stem = utf8_head(stem[:STEM_CHARS], NAME_BYTES - len(f".{suffix}".encode("utf-8")))
+    stem = utf8_head(stem[:STEM_CHARS], limit - len(f".{suffix}".encode("utf-8")))
     stem = stem.strip(" .")
     if not stem:
         stem = f"input-{position}"
@@ -327,10 +327,10 @@ def work_name(name, suffix, position):
     return f"{stem}.{suffix}"
 
 
-def unique_work_name(name, taken):
+def unique_work_name(name, taken, limit=NAME_BYTES):
     """Return ``name`` or ``stem-2.suffix`` style names until one is free.
 
-    The stem is shortened when needed so the numbered name stays within NAME_BYTES.
+    The stem is shortened when needed so the numbered name stays within ``limit`` bytes.
     """
     if name not in taken:
         return name
@@ -338,7 +338,7 @@ def unique_work_name(name, taken):
     number = 2
     while True:
         tail = f"-{number}.{suffix}"
-        candidate = utf8_head(stem, NAME_BYTES - len(tail.encode("utf-8"))) + tail
+        candidate = utf8_head(stem, limit - len(tail.encode("utf-8"))) + tail
         if candidate not in taken:
             return candidate
         number += 1
@@ -415,6 +415,10 @@ FILE_INLINE_SUFFIXES = frozenset({"csv", "json", "tsv", "md", "txt"})
 MAX_FILE_CODE_INPUTS = 8
 MAX_FILE_CODE_FILE_BYTES = 20 * 1024 * 1024
 MAX_FILE_CODE_BYTES = 50 * 1024 * 1024
+# A user's file is mounted under a name of at most this many UTF-8 bytes, suffix included,
+# so the code.run description lists exactly the name the program opens and stays within
+# the seal's description bound with eight files (tool_registry.file_code_description).
+FILE_CODE_NAME_BYTES = 120
 
 
 def file_suffix(name):
@@ -505,7 +509,11 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
             skipped += 1
             continue
         total += size
-        label = unique_work_name(work_name(name, suffix, len(inputs) + 1), taken)
+        label = unique_work_name(
+            work_name(name, suffix, len(inputs) + 1, FILE_CODE_NAME_BYTES),
+            taken,
+            FILE_CODE_NAME_BYTES,
+        )
         taken.add(label)
         inputs.append(CodeInput(identifier, label, int(size), file_id, data))
         if current:
@@ -519,7 +527,10 @@ def produced_input(row, taken):
     """Return a files-layout input for an artifact an earlier code.run stored, or None.
 
     ``row`` is the store's manifest of that artifact and ``taken`` the names already listed;
-    only suffixes the files layout mounts qualify.
+    only suffixes the files layout mounts qualify. The file is mounted under its stored name,
+    the name the program wrote and the observation shows (the store already accepted it as
+    a plain display name, and the sandbox checks it again), so a later run re-opens it by
+    that name. Only a name already listed gets a numbered plain name instead.
     """
     name = row.get("name") if isinstance(row, dict) else None
     suffix = file_suffix(name)
@@ -530,5 +541,8 @@ def produced_input(row, taken):
         file_id = UUID(str(row.get("id")))
     except ValueError:
         return None
-    label = unique_work_name(work_name(name, suffix, len(taken) + 1), set(taken))
+    if name in taken or name != unicodedata.normalize("NFC", name):
+        label = unique_work_name(work_name(name, suffix, len(taken) + 1), set(taken))
+    else:
+        label = name
     return CodeInput(str(file_id), label, size, file_id, None, "artifacts")

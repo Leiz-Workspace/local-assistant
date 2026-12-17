@@ -8165,3 +8165,21 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Ruff (`check --select E4,E7,E9,F` và `format`) sạch trên các tệp Python đã đổi.
 - Giới hạn: test chỉ đo phần mềm. Việc model local có viết đúng chương trình qua nhiều bước hay không **chưa được đo**. Bản nháp đăng ký đo (8 tầng, 8 gate, có gate 0 hành động do injection điều khiển) ở ADR-221 §8. Venv sandbox chưa có thư viện đọc PDF.
 - Việc tiếp: chủ dự án duyệt ADR-221 và khóa bản đăng ký đo, chạy đo một lần, rồi mới quyết định bật cờ.
+
+### 2026-12-17 — ADR-221: sửa theo review (nhánh `feat/file-code`)
+
+- Reviewer xác nhận lõi an toàn đứng vững (đầu vào chỉ đọc, kiểm chủ sở hữu, đầu ra mới, cờ tắt không đổi byte) và nêu 4 lỗi quan trọng, 2 lỗi nhỏ ở đường cờ bật. Tôi kiểm lại từng lỗi, cả 6 đều có thật, và đã sửa cả 6:
+  1. `/edit-docx members.docx ...` (tên tệp, không có id) trở thành chat thường vì `file_edit_command` chỉ đọc UUID. Giờ lệnh đọc id, tên trong ngoặc kép, hoặc tên đứng đầu có đuôi gắn được. Tên được tìm trong kept upload **của chủ** (khớp đúng rồi không phân biệt hoa thường, mới nhất trước), không bao giờ lấy tệp người khác hay artifact. Đầu vào được tính trước admission và chính danh sách đó được gắn. Lượt không gắn được tệp nào thì: `/edit-docx` về engine cũ; `/edit`, `/edit-xlsx`, `/edit-pptx` bị từ chối `edit_file_not_found` (404) hoặc `edit_source_required` (422).
+  2. `/edit*` kèm 4 tệp đính kèm trả 200 bằng câu trả lời thường. Giờ `/edit-docx` về engine cũ (409 `tool_evidence_full` như trước), còn ba lệnh kia trả 409 `tool_evidence_full`.
+  3. Tệp do lần chạy trước tạo ra được gắn dưới `work_name`, nên `notes [v2].txt` thành `notes _v2_.txt` và bước kiểm tra gặp `FileNotFoundError`. Giờ tệp được gắn đúng dưới tên đã lưu (store đã kiểm qua `display_name`, sandbox kiểm lại bằng `input_name`). Test sandbox thật xác nhận: mở lại `Thành viên [18] #1 & co.txt` được, ghi vào trả errno 30, không có artifact trùng tên.
+  4. Mô tả code.run cắt tên ở 120 byte và mất đuôi, trong khi tên gắn dài tới 255 byte. Giờ tên gắn của tệp người dùng tối đa 120 byte, cắt phần thân và giữ đuôi (`code_intent.FILE_CODE_NAME_BYTES`), nên mô tả liệt kê đúng tên đã gắn. 8 tên dài vẫn dưới 2048 byte.
+  5. (nhỏ) CLI: thêm `FILE_CODE_RUN_SECONDS = 240`. `agent_turn_seconds` từ 1530 s thành 1650 s. `/edit-docx`, `/edit`, `/edit-xlsx`, `/edit-pptx` chờ theo giới hạn lớn hơn (`/edit-docx` từ 495 s thành 1650 s). `aevra edit-docx` nhận câu trả lời O2 không có thẻ tool. Test so hằng số với server được mở rộng.
+  6. (nhỏ) Web: `conversationFileIds` chỉ lấy tệp có đuôi gắn được trước khi cắt ở 8, nên ảnh chụp màn hình không đẩy tệp .docx ra.
+- Byte model: cờ tắt thì không đổi. Cờ bật thì chỉ thay đổi khi tên tệp dài hơn 120 byte (tên liệt kê giờ giữ đuôi) và trong quan sát/tên gắn của tệp đầu ra có ký tự như `[ ] # &`. Không tạo lại golden hay pin nào.
+- Test (worktree `ai-docx`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-fx`, đã xóa sau khi đọc):
+  - `python -m pytest -q tests/test_agent_file_code.py`: 53 passed (trước là 40; thay 2 test lệnh edit, thêm 13 test: tên tệp, tệp người khác/artifact, không có tệp, 4 tệp đính kèm, 2 test HTTP, tên dài, tên đầu ra, đầu ra có ngoặc vuông).
+  - `python -m pytest -q tests/test_code_file_layout_real.py`: 7 passed, 0 skipped, trên venv, bwrap và office worker thật.
+  - Bộ rộng `tests/test_{cli,capabilit,aevra_stack_guard,harness,compact_path,context_baseline,tool_capabilities,google_owner,agent_,code_,product_harness,docx_edit,assistant_flags,chat_tools,o3,tool_registry}*.py` cộng `benchmarks/tests/test_tpe2_*.py` (gồm identity p5/p51/passive): 3766 passed, 3 skipped, 0 failed (3769 test được thu).
+  - JS: `node --test tests/test_*.mjs` 637 pass, 0 fail (`test_aevra_conversation_files.mjs` 5 pass).
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format` sạch trên 7 tệp Python đã đổi.
+- Giới hạn: vẫn chỉ đo phần mềm; chất lượng model chưa được đo (ADR-221 §8).

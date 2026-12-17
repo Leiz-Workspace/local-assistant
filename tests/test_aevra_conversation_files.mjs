@@ -20,21 +20,30 @@ test("earlier uploads on the path are sent newest first; the current turn's are 
 });
 
 test("inline attachments, bad ids and duplicates are left out; the list is capped", () => {
-  const path = [user([{ name: "x.md" }, { name: "y", fileId: "nope" }, { fileId: A.toUpperCase() }, { fileId: A }]), user([])];
+  const path = [user([{ name: "x.md" }, { name: "y.txt", fileId: "nope" }, { name: "a.docx", fileId: A.toUpperCase() }, { name: "a.docx", fileId: A }]), user([])];
   assert.deepEqual(conversationFileIds(path), [A]);
   const many = Array.from({ length: 12 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
-  const turns = [...many.map((fileId) => user([{ fileId }])), user([])];
+  const turns = [...many.map((fileId) => user([{ name: "n.csv", fileId }])), user([])];
   const ids = conversationFileIds(turns);
   assert.equal(ids.length, MAX_CONVERSATION_FILES);
   assert.deepEqual(ids, many.slice(-MAX_CONVERSATION_FILES).reverse());
   assert.deepEqual(conversationFileIds(null), []);
-  assert.deepEqual(conversationFileIds([user([{ fileId: A }])]), []);
+  assert.deepEqual(conversationFileIds([user([{ name: "a.docx", fileId: A }])]), []);
 });
 
 test("only the active branch path counts: the caller passes that path", () => {
   // A sibling branch's upload is not on the path, so it is never sent.
-  const path = [user([{ fileId: A }]), assistant, user([])];
+  const path = [user([{ name: "a.docx", fileId: A }]), assistant, user([])];
   assert.deepEqual(conversationFileIds(path), [A]);
+});
+
+test("only names code.run can mount take the eight places: screenshots never push a docx out", () => {
+  const shots = Array.from({ length: 8 }, (_, i) => ({ name: `shot-${i}.PNG`, fileId: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` }));
+  const path = [user([{ name: "members.docx", fileId: A }]), assistant, user(shots), assistant, user([])];
+  assert.deepEqual(conversationFileIds(path), [A]);
+  // Unnamed, suffix-less and unsupported names are left out; supported suffixes in any case count.
+  const mixed = [user([{ fileId: B }, { name: "README", fileId: C }, { name: "x.exe", fileId: C }, { name: "Report.XLSX", fileId: B }]), user([])];
+  assert.deepEqual(conversationFileIds(mixed), [B]);
 });
 
 test("chatBody sends conversation_file_ids only when non-empty", () => {

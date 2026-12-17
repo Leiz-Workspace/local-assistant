@@ -135,11 +135,20 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
 
 // Kept uploads of earlier turns a request carries (ADR-221), as the server accepts.
 export const MAX_CONVERSATION_FILES = 8;
+// Suffixes code.run's files layout mounts (code_intent.FILE_CODE_SUFFIXES); the server's
+// check stays the authority, this only keeps images from taking the eight places.
+export const CONVERSATION_FILE_SUFFIXES = new Set(["docx", "pptx", "xlsx", "csv", "tsv", "json", "md", "txt", "pdf"]);
+
+function mountable(name) {
+  if (typeof name !== "string" || !name.includes(".")) return false;
+  return CONVERSATION_FILE_SUFFIXES.has(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
+}
 
 /**
  * The kept file ids of uploads on earlier user turns of the path (the active branch), newest
- * first, at most MAX_CONVERSATION_FILES. The current turn's own attachments travel in
- * `attachments`. Empty means the request carries no conversation_file_ids and is unchanged.
+ * first, at most MAX_CONVERSATION_FILES, only for names code.run can mount. The current turn's
+ * own attachments travel in `attachments`. Empty means the request carries no
+ * conversation_file_ids and is unchanged.
  */
 export function conversationFileIds(path) {
   const ids = [];
@@ -147,6 +156,7 @@ export function conversationFileIds(path) {
   for (const message of earlier) {
     for (const file of [...(message.attachments || [])].reverse()) {
       const id = typeof file?.fileId === "string" ? file.fileId.toLowerCase() : "";
+      if (!mountable(file?.name)) continue;
       if (KEPT_FILE.test(id) && !ids.includes(id) && ids.length < MAX_CONVERSATION_FILES) ids.push(id);
     }
   }

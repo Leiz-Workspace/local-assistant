@@ -507,9 +507,24 @@ def test_each_tool_command_builds_the_web_command_line(run, argv, line):
     code, _, _ = run(server, *argv)
     assert code == 0
     assert json.loads(server.requests[0].content)["messages"][0]["content"] == line
-    assert server.requests[0].extensions["timeout"]["read"] == (
-        120 + 120 + cli_tools.TOOL_SECONDS[name] + 15
+    # /edit-docx may run as an O2 turn on the server (ADR-221 §2.5): the larger bound.
+    expected = 120 + 120 + cli_tools.TOOL_SECONDS[name] + 15
+    if name == "edit-docx":
+        expected = max(expected, cli_tools.agent_turn_seconds())
+    assert server.requests[0].extensions["timeout"]["read"] == expected
+
+
+def test_edit_docx_accepts_a_routed_agent_reply_without_a_tool_card(run):
+    """With ASSISTANT_AGENT_FILE_CODE=1 the server answers /edit-docx as an O2 turn."""
+    reply = dict(
+        result=dict(choices=[dict(message=dict(content="Đã tạo bản sao."))]),
+        context={},
     )
+    code, out, _ = run(chat_server(reply), "edit-docx", ARTIFACT_ID, "đổi tên")
+    assert code == 0 and out == "Đã tạo bản sao.\n"
+    # Any other tool still needs its tool card.
+    code, _, err = run(chat_server(reply), "docx", "Biên bản")
+    assert code != 0 and "invalid_server_response" in err
 
 
 @pytest.mark.parametrize(
@@ -731,10 +746,14 @@ def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     assert cli_tools.chat_seconds("/md ghi chú\nchi tiết") == 120 + 120 + 240 + 15
     assert cli_tools.chat_seconds("/convert a.docx pdf") == 120 + 120 + 100 + 15
     assert cli_tools.chat_seconds("/time") == 120 + 120 + 2 + 15
-    # A plain turn may run the O2 loop with creation tools: the server's bound plus slack.
-    agent = 120 + 300 + 960 + 120 + 15 + 15
+    # A plain turn may run the O2 loop with creation tools and code.run on the user's files
+    # (ADR-221: 240 s, the larger code.run bound): the server's bound plus slack.
+    agent = 120 + 300 + 960 + 240 + 15 + 15
     assert cli_tools.agent_turn_seconds() == agent
     for text in ("Chào", "/unknown x", " /md x", "/mdx", "x\n/md y"):
+        assert cli_tools.chat_seconds(text) == agent, text
+    # An edit command may run as an O2 turn on the server (ADR-221 §2.5): the larger bound.
+    for text in ("/edit-docx a.docx sửa", "/edit x", "/edit-xlsx y", "/edit-pptx z"):
         assert cli_tools.chat_seconds(text) == agent, text
     seen = []
     original = ApiClient.request
@@ -748,10 +767,10 @@ def test_chat_gives_a_tool_turn_the_tools_time(run, monkeypatch):
     server = chat_server(reply)
     run(server, "chat", "--message", "/csv danh sách")
     run(server, "chat", "--message", "Chào")
-    # 120 s slot wait + 300 s loop + the slowest creation tool (image, 960 s) + code.run (120 s)
-    # + 15 s + 15 s client slack.
+    # 120 s slot wait + 300 s loop + the slowest creation tool (image, 960 s) + code.run on
+    # files (240 s) + 15 s + 15 s client slack.
     assert seen == [495, cli_tools.agent_turn_seconds()]
-    assert cli_tools.agent_turn_seconds() == 120 + 300 + 960 + 120 + 15 + 15
+    assert cli_tools.agent_turn_seconds() == 120 + 300 + 960 + 240 + 15 + 15
 
 
 def test_agent_turn_bound_matches_the_server_constants():
@@ -764,6 +783,8 @@ def test_agent_turn_bound_matches_the_server_constants():
     assert cli_tools.AGENT_SLACK_SECONDS == server_routes.AGENT_SLACK_SECONDS
     assert cli_tools.ADMISSION_SECONDS == server_routes.ADMISSION_SECONDS
     assert cli_tools.CODE_RUN_SECONDS == tool_registry.CODE_RUN_SECONDS
+    assert cli_tools.FILE_CODE_RUN_SECONDS == tool_registry.FILE_CODE_RUN_SECONDS
+    assert cli_tools.FILE_EDIT_COMMANDS == server_routes.FILE_EDIT_COMMANDS
     assert set(cli_tools.CREATION_TOOLS) == set(tool_registry.CREATE_TOOLS.values())
     for name in cli_tools.CREATION_TOOLS:
         assert cli_tools.CHAT_TOOL_SECONDS[name] == server_tools.TOOLS[name].seconds
