@@ -229,6 +229,82 @@ def test_a_cancelled_status_leaves_the_sample_for_the_next_report(tmp_path):
     assert len(readers) == 1 and readers[0].reads == 1
 
 
+def gated_owner(tmp_path, timeout):
+    gate = threading.Event()
+    readers = []
+
+    def reader(module):
+        readers.append(FakeReader(module, gate=gate))
+        return readers[-1]
+
+    return telemetry(tmp_path, reader=reader, timeout=timeout), gate, readers
+
+
+def test_concurrent_reports_share_one_sample_without_failing(tmp_path):
+    owner, gate, readers = gated_owner(tmp_path, timeout=5)
+
+    async def run():
+        asyncio.get_running_loop().call_later(0.2, gate.set)
+        return await asyncio.gather(*(owner.report() for _ in range(3)))
+
+    blocks = asyncio.run(run())
+    assert [block["available"] for block in blocks] == [True, True, True]
+    assert len({block["used_mib"] for block in blocks}) == 1
+    assert len(readers) == 1 and readers[0].reads == 1
+    assert owner.task is None and owner.sample["reason"] is None
+
+
+def test_concurrent_reports_after_a_timeout_wait_on_the_held_task(tmp_path):
+    owner, gate, readers = gated_owner(tmp_path, timeout=0.05)
+
+    async def run():
+        first = await owner.report()
+        owner.timeout = 5
+        asyncio.get_running_loop().call_later(0.2, gate.set)
+        rest = await asyncio.gather(*(owner.report() for _ in range(3)))
+        return first, rest
+
+    first, rest = asyncio.run(run())
+    assert first["reason"] == "timeout"
+    assert [block["available"] for block in rest] == [True, True, True]
+    assert len(readers) == 1 and readers[0].reads == 1
+
+
+def test_concurrent_reports_that_all_time_out_keep_the_task(tmp_path):
+    owner, gate, readers = gated_owner(tmp_path, timeout=0.05)
+
+    async def run():
+        blocks = await asyncio.gather(*(owner.report() for _ in range(3)))
+        held = owner.task
+        gate.set()
+        owner.timeout = 5
+        return blocks, held, await owner.report()
+
+    blocks, held, after = asyncio.run(run())
+    assert [block["reason"] for block in blocks] == ["timeout"] * 3
+    assert held is not None
+    assert after["available"] is True
+    assert len(readers) == 1 and readers[0].reads == 1
+
+
+def test_a_cancelled_waiter_does_not_break_a_concurrent_one(tmp_path):
+    owner, gate, readers = gated_owner(tmp_path, timeout=5)
+
+    async def run():
+        cancelled = asyncio.ensure_future(owner.report())
+        survivor = asyncio.ensure_future(owner.report())
+        await asyncio.sleep(0.05)
+        cancelled.cancel()
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        return await survivor
+
+    block = asyncio.run(run())
+    assert block["available"] is True
+    assert len(readers) == 1 and readers[0].reads == 1
+
+
 def test_trusted_file_refuses_symlinks_world_writable_and_foreign_group_write(tmp_path):
     good = tmp_path / "pynvml.py"
     good.write_text("x")

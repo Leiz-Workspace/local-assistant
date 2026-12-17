@@ -413,15 +413,20 @@ class GPUTelemetry:
         stale = self.sample is None or self.clock() - self.sampled_at >= self.ttl
         if self.task is None and stale:
             self.task = asyncio.ensure_future(asyncio.to_thread(self.collect))
-        if self.task is not None:
-            done, _ = await asyncio.wait({self.task}, timeout=self.timeout)
-            if not done:
-                self.note("timeout")
-                return dict(reason="timeout")
-            result, self.task = self.task.result(), None
+        task = self.task
+        if task is None:
+            return self.sample
+        # Concurrent reports share one task; only the waiter that still sees it stored records it.
+        done, _ = await asyncio.wait({task}, timeout=self.timeout)
+        if not done:
+            self.note("timeout")
+            return dict(reason="timeout")
+        result = task.result()
+        if self.task is task:
+            self.task = None
             self.sample, self.sampled_at = result, self.clock()
             self.note(result["reason"])
-        return self.sample
+        return result
 
     def note(self, reason):
         """Log a change of sampling outcome once, with the reason code only."""
