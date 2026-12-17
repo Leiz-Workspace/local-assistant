@@ -212,6 +212,37 @@ async def test_auto_save_off_skips_unless_the_user_asked(setup):
 
 
 @pytest.mark.asyncio
+async def test_a_standing_instruction_runs_with_auto_save_off_and_a_lookalike_does_not(
+    setup,
+):
+    """ADR-207 Amendment 2026-12-17: the owner's "Nhớ phải ..." is explicit (routes.py sets
+    explicit=memory_intent(text)); "Nhớ tự nhiên quá" is not, so auto_save=False holds."""
+    from src.application.services.creation_intent import memory_intent
+
+    rule = "Phải tự phân tích để chọn dùng skill."
+    jobs, service, store = setup([output([{"kind": "preference", "text": rule}])])
+    owner = uuid4()
+    store.set_settings(owner, auto_save=False)
+    lookalike = "Nhớ tự nhiên quá"
+    skipped = turn(owner, lookalike, explicit=memory_intent(lookalike))
+    assert skipped.explicit is False
+    jobs.turn_completed(skipped)
+    (event,) = await terminal(jobs, owner, skipped.turn_id)
+    assert (event["state"], event["code"]) == ("disabled", "auto_save_off")
+    assert service.inference.calls == []
+    standing = (
+        "Nhớ phải tự phân tích để chọn dùng skill gì chứ không để tôi tự gọi skill"
+    )
+    asked = turn(owner, standing, explicit=memory_intent(standing))
+    assert asked.explicit is True
+    jobs.turn_completed(asked)
+    events = await terminal(jobs, owner, asked.turn_id)
+    assert len(service.inference.calls) == 1
+    assert events[-1]["state"] == "saved"
+    assert store.view(owner).entries[0]["origin"] == "explicit"
+
+
+@pytest.mark.asyncio
 async def test_auto_save_turned_off_while_queued_is_honoured(setup):
     jobs, service, store = setup([NAME])
     owner = uuid4()
