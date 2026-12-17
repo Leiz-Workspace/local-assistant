@@ -230,13 +230,18 @@ TEXT_WITH_CALLS_KEY = "ASSISTANT_O3_TEXT_WITH_CALLS"
 TEXT_WITH_CALLS_MODES = frozenset({"answer", "continue"})
 API_DOCS_KEY = "ASSISTANT_API_DOCS"
 API_DOCS_VALUES = frozenset({"", "0", "1"})
-# App-only switches the guard does not otherwise check. The first four are on only for exactly
-# "1"; the last two default on and treat any value but "0" or "1" as off with only a log warning.
+# App-only switches the guard does not otherwise check. All but the last two are on only for
+# exactly "1"; the last two default on and treat any value but "0" or "1" as off with only a log
+# warning. The four media generation v2 kinds (ADR-227) are read by apps/harness/media_flags.py.
 APP_FLAGS = {
     "ASSISTANT_IMAGE_GENERATION_ENABLED": frozenset({"", "0", "1"}),
     "ASSISTANT_AGENT_CREATE_TOOLS": frozenset({"", "0", "1"}),
     "ASSISTANT_AGENT_IMAGE_TOOL": frozenset({"", "0", "1"}),
     "ASSISTANT_RAG_DEPLOYMENT_ENABLED": frozenset({"", "0", "1"}),
+    "ASSISTANT_IMAGE_EDIT": frozenset({"", "0", "1"}),
+    "ASSISTANT_VIDEO_GENERATION_ENABLED": frozenset({"", "0", "1"}),
+    "ASSISTANT_LIPSYNC_ENABLED": frozenset({"", "0", "1"}),
+    "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": frozenset({"", "0", "1"}),
     "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
     # ADR-226: the image model; unset or empty is sd15, any other value leaves images off.

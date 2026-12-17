@@ -38,7 +38,7 @@ from apps.harness.memory_jobs import MemoryJobs
 from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
-from apps.harness import assistant_flags
+from apps.harness import assistant_flags, media_flags
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
@@ -547,11 +547,15 @@ def compose(
                     product.admission.pause_gate = gpu_admission.core_paused
                 app.state.gpu_admission = gpu_admission
                 app.state.image_backend = image_backend
+                # Port v2 kinds (image_edit, video, lipsync, speech) are admitted only when
+                # their flag is 1 and a backend is wired (ADR-227); none is wired yet.
                 jobs = GenerationJobs(
                     product.admission,
                     backends=None
                     if image_backend is None
                     else {"image": image_backend},
+                    enabled_kinds=media_flags.enabled_kinds(),
+                    store=app.state.artifact_store,
                 )
                 app.state.generation_jobs = jobs
                 if gpu_admission is not None and gpu_admission.exclusive_jobs:
