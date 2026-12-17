@@ -51,6 +51,10 @@ M = N + 1
         ("'O''Neil'!A:B", f"'O''Neil'!A1:B{M}"),
         # Near the last row the end stays inside the 7-digit slot.
         ("A9999901:C", "A9999901:C9999999"),
+        # Review 3 (2026-12-17): reversed ranges read in order, as Google reads them.
+        ("A300:B1", "A1:B300"),
+        ("C9:A1", "A1:C9"),
+        ("C5:A", f"A5:C{N + 5}"),
         # Unchanged: what was accepted before reads exactly as before.
         ("A1:Z100", "A1:Z100"),
         ("Sheet1!A1:B2", "Sheet1!A1:B2"),
@@ -171,7 +175,7 @@ async def read(written, sent, rows):
 async def test_an_open_range_says_the_sheet_goes_on():
     """Review 2026-12-17: capping "A:Z" at exactly N rows hid that rows were cut off."""
     result = await read("A:B", f"A1:B{M}", rows_of(M))
-    assert f"[Host: rows 1-{N} shown; 1 or more more row(s) not shown; " in result.text
+    assert f"[Host: rows 1-{N} shown; at least 1 more row(s) not shown; " in result.text
     assert f"read again from row {M} to see them]" in result.text
     assert f"v{N},x" in result.text and f"v{M},x" not in result.text
 
@@ -218,7 +222,9 @@ async def test_wide_rows_stop_on_a_row_boundary_and_keep_the_host_line():
 async def test_a_filled_column_z_says_there_may_be_more_columns():
     """Re-review 2026-12-17: a bare sheet name reads A:Z, and wider sheets lost columns."""
     result = await read("Sheet1", f"Sheet1!A1:Z{M}", rows_of(2, width=26))
-    assert "column Z is filled" in result.text and "read AA1:AZ201" in result.text
+    assert (
+        "column Z is filled" in result.text and "read Sheet1!AA1:AZ201" in result.text
+    )
     narrow = await read("Sheet1", f"Sheet1!A1:Z{M}", rows_of(2, width=3))
     assert "column Z" not in narrow.text
 
@@ -267,3 +273,64 @@ def test_the_model_is_told_which_ranges_it_may_read():
     text = tool.description
     assert "without spaces" not in text
     assert "A:D" in text and "'Trang tính1'!A:D" in text and str(N) in text
+
+
+@pytest.mark.asyncio
+async def test_the_column_z_note_keeps_a_quoted_sheet_name():
+    """Review 3: without the sheet name the note pointed at the first sheet."""
+    sent = f"'Trang tính1'!A1:Z{M}"
+    result = await read("'Trang tính1'!A:Z", sent, rows_of(2, width=26))
+    assert f"read 'Trang tính1'!AA1:AZ{M} to see them]" in result.text
+
+
+@pytest.mark.asyncio
+async def test_row_numbers_follow_the_range_google_read():
+    """Review 3: Google reads A300:B1 as A1:B300; the note counts from row 1."""
+    result = await read("A300:B1", "A1:B300", rows_of(300))
+    assert f"[Host: rows 1-{N} shown; 100 more row(s) not shown; " in result.text
+    assert f"read again from row {M} to see them]" in result.text
+
+
+@pytest.mark.asyncio
+async def test_a_first_row_over_the_budget_is_cut_on_a_cell_and_says_so():
+    """Review 3: capped() cut row 1 while the note said it was shown."""
+    wide = [["本" * 199] * 26, ["v2", "x"], ["v3", "x"]]
+    result = await read("A1:Z5", "A1:Z5", wide)
+    text = result.text
+    assert "[Host: truncated" not in text
+    assert len(text.encode("utf-8")) <= MAX_RESULT_BYTES
+    note = next(line for line in text.splitlines() if "is cut after" in line)
+    kept = int(note.split("cut after ", 1)[1].split(" ", 1)[0])
+    assert 0 < kept < 26
+    letter = chr(ord("A") + kept)
+    assert f"read {letter}1:Z1 to see the rest]" in note
+    # The short rows after it still fit, so they show and no row note is needed.
+    assert "v2,x" in text and "v3,x" in text and "rows 1-" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_byte_cut_on_an_open_read_keeps_the_may_go_on_wording():
+    """Review 3: 200 rows back (blank probe row) and a byte cut gave an exact count."""
+    result = await read(
+        "A:E", f"A1:E{M}", rows_of(N, width=5, cell="Active Hanoi 2026")
+    )
+    assert "at least " in result.text and "more row(s) not shown" in result.text
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "'" + "a" * 64 + "'!A100000:Z",
+        "'" + "a''" * 25 + "'",
+        "x" * 64,
+        "'" + "b" * 60 + "'!A:Z",
+    ],
+)
+def test_a_dumped_range_validates_again_unchanged(written):
+    """Review 3: the registry dumps and re-validates; the bounded form must survive."""
+    try:
+        args = SheetsReadArgs(spreadsheet_id=SHEET_ID, range=written)
+    except ValidationError:
+        return  # refused on the first validation is fine; never accepted-then-refused
+    again = SheetsReadArgs.model_validate(args.model_dump())
+    assert again.range == args.range

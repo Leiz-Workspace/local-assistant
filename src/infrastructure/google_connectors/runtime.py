@@ -411,11 +411,23 @@ def read_range(value):
         raise ValueError("range_shape")
     if not last:
         return f"{sheet}{first}{first_row}"
+    # Google reads a reversed range (C9:A1) in order; so does the host, so the row
+    # numbers it reports match the rows Google sends back.
+    first, last = sorted((first, last), key=column_index)
     if match["last_row"]:
-        if int(match["last_row"]) == 0:
+        last_row = int(match["last_row"])
+        if last_row == 0:
             raise ValueError("range_shape")
-        return f"{sheet}{first}{first_row}:{last}{int(match['last_row'])}"
+        first_row, last_row = sorted((first_row, last_row))
+        return f"{sheet}{first}{first_row}:{last}{last_row}"
     return f"{sheet}{first}{first_row}:{last}{min(first_row + MAX_SHEET_ROWS, MAX_ROW)}"
+
+
+def csv_line(cells):
+    """One CSV row with its line end."""
+    line = io.StringIO()
+    csv.writer(line, lineterminator="\n").writerow(cells)
+    return line.getvalue()
 
 
 # The cell part of a bounded read range, after any sheet name.
@@ -426,7 +438,9 @@ SHEET_TEXT_BYTES = MAX_RESULT_BYTES - 640
 
 class SheetsReadArgs(StrictArgs):
     spreadsheet_id: str = Field(min_length=10, max_length=128)
-    range: str = Field(default="A1:Z100", min_length=1, max_length=80)
+    # 80 characters as written; the bounded form may be longer (Sheet1 -> Sheet1!A1:Z201)
+    # and must validate again unchanged when the registry dumps and re-validates it.
+    range: str = Field(default="A1:Z100", min_length=1, max_length=96)
 
     @field_validator("spreadsheet_id")
     @classmethod
@@ -436,7 +450,10 @@ class SheetsReadArgs(StrictArgs):
     @field_validator("range")
     @classmethod
     def check_range(cls, value):
-        return _shape("a1_range", read_range(value))
+        bounded = read_range(value)
+        if len(value) > 80 and bounded != value:
+            raise ValueError("range_too_long")
+        return _shape("a1_range", bounded)
 
 
 class SlidesReadArgs(StrictArgs):
@@ -2017,52 +2034,71 @@ class GoogleConnectorTurn:
         )
         values = reply.get("values")
         rows = values if type(values) is list else []
+        asked = READ_BOX.search(args.range)
+        sheet = args.range[: asked.start()]
+        last_column = asked[3] or asked[1]
+        span = int(asked[4]) - int(asked[2]) + 1 if asked[4] else 1
+        width = column_index(last_column) - column_index(asked[1]) + 1
+        # An open read (A:Z, A2:C, a sheet name) asks for one probe row past the cap.
+        open_read = span == MAX_SHEET_ROWS + 1
+        # Row numbers follow the range Google read, which may differ from the request.
+        shown_range = one_line(reply.get("range"), 120) or one_line(args.range, 120)
+        got = READ_BOX.search(shown_range)
+        first_row = int((got or asked)[2])
         out = io.StringIO()
         shown = size = widest = 0
+        cut_after = None
         for row in rows[:MAX_SHEET_ROWS]:
-            cells = row if type(row) is list else []
-            line = io.StringIO()
-            csv.writer(line, lineterminator="\n").writerow(
-                [
-                    one_line(cell if type(cell) is str else str(cell), 200)
-                    for cell in cells
-                ]
-            )
-            grown = len(line.getvalue().encode("utf-8"))
+            cells = [
+                one_line(cell if type(cell) is str else str(cell), 200)
+                for cell in (row if type(row) is list else [])
+            ]
+            line = csv_line(cells)
+            grown = len(line.encode("utf-8"))
             if shown and size + grown > SHEET_TEXT_BYTES:
                 break  # stop on a row boundary, so the host lines below stay true
-            out.write(line.getvalue())
-            size += grown
+            if grown > SHEET_TEXT_BYTES:
+                # One row over the whole budget: keep the cells that fit, say where it stopped.
+                kept = 0
+                while kept < len(cells) and (
+                    len(csv_line(cells[: kept + 1]).encode("utf-8")) <= SHEET_TEXT_BYTES
+                ):
+                    kept += 1
+                line, cut_after = csv_line(cells[:kept]), kept
+            out.write(line)
+            size += len(line.encode("utf-8"))
             shown += 1
             widest = max(widest, len(cells))
-        box = READ_BOX.search(args.range)
-        first_row = int(box[2])
-        first_column = box[1]
-        last_column = box[3] or box[1]
-        span = int(box[4]) - first_row + 1 if box[4] else 1
-        width = column_index(last_column) - column_index(first_column) + 1
-        shown_range = one_line(reply.get("range"), 120) or one_line(args.range, 120)
         notes = []
+        if cut_after is not None:
+            start = column_index((got or asked)[1])
+            notes.append(
+                f"[Host: row {first_row} is cut after {cut_after} cell(s); read "
+                f"{sheet}{column_letters(start + cut_after)}{first_row}:"
+                f"{last_column}{first_row} to see the rest]"
+            )
         next_row = first_row + shown
         if len(rows) > shown:
             more = len(rows) - shown
-            if span == MAX_SHEET_ROWS + 1 and len(rows) == span:
-                # The host's probe row came back: the sheet may go on past it.
-                more = f"{more} or more"
-            notes.append(
-                f"[Host: rows {first_row}-{next_row - 1} shown; {more} more row(s) "
-                f"not shown; read again from row {next_row} to see them]"
+            more = (
+                f"at least {more} more row(s)"
+                if open_read and len(rows) >= MAX_SHEET_ROWS
+                else f"{more} more row(s)"
             )
-        elif span == MAX_SHEET_ROWS + 1 and shown >= MAX_SHEET_ROWS:
+            notes.append(
+                f"[Host: rows {first_row}-{next_row - 1} shown; {more} not shown; "
+                f"read again from row {next_row} to see them]"
+            )
+        elif open_read and shown >= MAX_SHEET_ROWS:
             # Google drops trailing empty rows; past a blank probe row the sheet may go on.
             notes.append(
-                f"[Host: the read stopped at the row limit; the sheet may go on; "
+                "[Host: the read stopped at the row limit; the sheet may go on; "
                 f"read again from row {first_row + MAX_SHEET_ROWS} to check]"
             )
         if last_column == "Z" and width > 1 and widest >= width:
             notes.append(
                 "[Host: column Z is filled; the sheet may have more columns; "
-                f"read AA{first_row}:AZ{first_row + span - 1} to see them]"
+                f"read {sheet}AA{first_row}:AZ{first_row + span - 1} to see them]"
             )
         lines = [
             header("Sheets"),
