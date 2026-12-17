@@ -23,6 +23,15 @@ export const AGENT_STEP_ERRORS = Object.freeze({
   memory_entry_too_long: "Ghi nhớ dài quá 500 ký tự nên Aevra không lưu.",
   memory_secret_refused: "Nội dung trông giống mật khẩu, khóa, token hoặc số thẻ nên Aevra không lưu vào bộ nhớ.",
   fetch_url_untrusted: "Aevra chỉ mở trang bạn đã gõ hoặc trang có trong kết quả tìm kiếm; trang này không được mở.",
+  // Google connector tool steps (ADR-213 §17; runtime.py ERROR_TEXT keeps the same text).
+  google_not_found: "Không tìm thấy mục này trên Google (mã sai hoặc bạn không có quyền xem).",
+  google_forbidden: "Google từ chối quyền truy cập mục này.",
+  google_rate_limited: "Google đang giới hạn số lần gọi; hãy thử lại sau ít phút.",
+  google_media_unsupported: "Loại tệp này không đọc được dưới dạng văn bản (chỉ Google Docs, Sheets, Slides và tệp văn bản).",
+  google_body_limit: "Tệp hoặc nội dung trên Google quá lớn để đọc.",
+  connector_arguments_invalid: "Tham số gửi tới Google không hợp lệ.",
+  connector_not_allowed: "Thao tác Google này không được phép trong lượt này.",
+  connector_unavailable: "Không gọi được Google lúc này; hãy thử lại sau.",
 });
 
 /**
