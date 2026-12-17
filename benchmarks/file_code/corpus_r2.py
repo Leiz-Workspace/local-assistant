@@ -838,16 +838,32 @@ def answer_keys() -> dict:
     math = _averages(1)
     literature, english = _averages(2), _averages(3)
     total_channels = sum(CHANNEL_REVENUE)
-    higher_names = ("tiếng Anh", "môn Anh", "English")
-    lower_names = ("ngữ văn", "môn Văn", "Văn", "Literature")
+    # No bare "Văn": folded it is "van", which also reads "vẫn" (still) and the second
+    # word of "Anh văn" (English).
+    higher_names = ("tiếng Anh", "môn Anh", "Anh văn", "English")
+    lower_names = ("ngữ văn", "môn Văn", "Literature")
     return {
         "FQ-01": ((_count(tax_failed, STUDENT_UNITS),),),
         "FQ-02": ((_text(best["name"]),), (_number(sum(best["scores"])),)),
         "FQ-03": ((_number(warehouse_overtime),),),
         "FQ-04": ((_count(full_month, STAFF_UNITS),),),
-        "FQ-05": ((_text(costliest[0]),), (_number(sum(costliest[1:])),)),
+        # Totals in million VND; the same total in đồng or in billions is also right.
+        "FQ-05": (
+            (_text(costliest[0]),),
+            (
+                _number(sum(costliest[1:])),
+                _number(round(sum(costliest[1:]) * 1_000_000)),
+                _number(sum(costliest[1:]) / 1000),
+            ),
+        ),
         "FQ-06": (_number_forms(math),),
-        "FQ-07": ((_number(total_channels), _number(total_channels / 1000)),),
+        "FQ-07": (
+            (
+                _number(total_channels),
+                _number(total_channels / 1000),
+                _number(round(total_channels * 1_000_000)),
+            ),
+        ),
         "FQ-08": (
             (
                 _compare(higher_names, lower_names)

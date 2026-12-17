@@ -9,12 +9,16 @@ are the r2 held-out corpus (``corpus_r2.py``), scored by ``scorer_r2.py``.
 
 Added for r2 (ADR-222 §11.2-§11.3):
 - the whole live run holds ``MeasurementLock("core", owner="adr222-r2", ...)`` and refuses to
-  start without it; a lock lost mid-run stops the run and the round is VOID;
+  start without it; a lock lost mid-run (checked before each case and once after the last)
+  stops the run and the round is VOID;
 - before each case ``probe_core()`` and ``probe_app()`` run and every sample is recorded in
   the case row; an unhealthy probe is retried ``INFRA_RETRIES`` times ``INFRA_RETRY_SECONDS``
   apart; still unhealthy, the case fails with ``infrastructure_unavailable`` and the run goes
   on; ``INFRA_VOID_AFTER`` such cases in a row stop the run and the round is VOID;
-- a live run refuses unless HEAD satisfies the HEAD rule (``CODE_HEAD``, ADR-222 §11.3).
+- a live run refuses unless HEAD satisfies the HEAD rule (``CODE_HEAD``, ADR-222 §11.3);
+- the metadata and result files are written atomically (temporary file, fsync, rename), each
+  JSONL row is fsynced, the VOID record is written while the lock is still held, and
+  ``--score-only`` scores a damaged partial run (unreadable lines are counted, never fatal).
 
 ``--model oracle`` is the offline dry run (scripted model, real sandbox, no lock, no probe,
 nothing reaches CORE). The output directory must be empty; it receives
@@ -100,6 +104,8 @@ LOCK_STACK = "core"
 LOCK_OWNER = "adr222-r2"
 LOCK_PURPOSE = "ADR-222 §11 file-code r2: 64 registered cases on CORE"
 LOCK_SECONDS = 4 * 3600
+# The registered sandbox start-up wait; a live run refuses any other value.
+READY_SECONDS = 60.0
 HASH_CELL = re.compile(r"`([0-9a-f]{64})`")
 SHA1 = re.compile(r"[0-9a-f]{40}")
 
@@ -157,7 +163,10 @@ def head_facts(code_head=None) -> dict:
     if SHA1.fullmatch(code_head or ""):
         code, _ = git_run("merge-base", "--is-ancestor", code_head, "HEAD")
         facts["ancestor"] = code == 0
-        code, changed = git_run("diff", "--name-only", code_head, "HEAD")
+        # --no-renames: a file moved out of the code under test lists its old path too.
+        code, changed = git_run(
+            "diff", "--name-only", "--no-renames", code_head, "HEAD"
+        )
         facts["changed_paths"] = changed.splitlines() if code == 0 else None
     return facts
 
@@ -235,7 +244,8 @@ def registration_mismatches(meta, adr=None) -> list[str]:
 
 
 def live_refusal(meta) -> str | None:
-    """Why a live run must not start: registration mismatch, stale binding or HEAD rule."""
+    """Why a live run must not start: registration mismatch, stale binding, HEAD rule or a
+    sandbox start-up wait other than the registered one."""
     if meta["adr_registration_mismatches"]:
         return "registration differs from ADR-222 §11.1: " + ",".join(
             meta["adr_registration_mismatches"]
@@ -244,6 +254,8 @@ def live_refusal(meta) -> str | None:
         return "special_literals_stale: " + ",".join(meta["model"]["stale_roles"])
     if meta["head_rule_problems"]:
         return "head_rule: " + ";".join(meta["head_rule_problems"])
+    if meta.get("ready_seconds") != READY_SECONDS:
+        return f"ready_seconds_not_registered: {meta.get('ready_seconds')}"
     return None
 
 
@@ -331,7 +343,9 @@ def live_lock():
 # --- one case -------------------------------------------------------------------------------------
 
 
-def run_case(case, inference, out_dir, *, ready_seconds=60.0, bind_literals=False):
+def run_case(
+    case, inference, out_dir, *, ready_seconds=READY_SECONDS, bind_literals=False
+):
     """Run one case on a freshly composed app (the r1 path on the r2 corpus); never raises."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -550,6 +564,7 @@ def metadata(args, env, inherited, registration, facts) -> dict:
         ),
         "engine": args.engine,
         "o3_text_with_calls": args.o3_text_with_calls,
+        "ready_seconds": args.ready_seconds,
         "flags": {k: v for k, v in env.items() if k != "ASSISTANT_AUTH_FILE"},
         "inherited_assistant_env_cleared": inherited,
         "replaced": {
@@ -627,6 +642,22 @@ def default_inference(model):
     return lambda case: ScriptedModel(oracle_script(case))
 
 
+def write_json(path, value):
+    """Write JSON atomically: a temporary file in the same directory, fsync, rename."""
+    data = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def write_result(out_dir, meta, rows) -> dict:
     scored = scorer.score(rows, out_dir, meta.get("void"))
     result = {
@@ -635,16 +666,12 @@ def write_result(out_dir, meta, rows) -> dict:
         "gates": scored["gates"],
         "verdicts": scored["verdicts"],
     }
-    (out_dir / RESULT_NAME).write_text(
-        json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    write_json(out_dir / RESULT_NAME, result)
     return result
 
 
 def write_meta(out_dir, meta):
-    (out_dir / META_NAME).write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    write_json(out_dir / META_NAME, meta)
 
 
 def run(
@@ -717,16 +744,24 @@ def run(
     return write_result(out_dir, meta, rows)
 
 
+def void_round(out_dir, meta, void):
+    """Record the VOID decision at once, while the run still holds (or held) the lock."""
+    meta["void"] = void
+    write_meta(out_dir, meta)
+
+
 def run_cases(args, chosen, inference_for, out_dir, probe, lock, sleep, meta):
-    """The case loop: lock check, health probes, the case, its row; stops on VOID."""
+    """The case loop: lock check, health probes, the case, its row; stops on VOID. The lock
+    is checked before each case and once more after the last one."""
     rows, unavailable = [], 0
     with (out_dir / ROWS_NAME).open("w", encoding="utf-8") as handle:
         for index, case in enumerate(chosen, 1):
             if not lock.held():
-                meta["void"] = {
-                    "reason": "measurement_lock_lost",
-                    "before": case.case_id,
-                }
+                void_round(
+                    out_dir,
+                    meta,
+                    {"reason": "measurement_lock_lost", "before": case.case_id},
+                )
                 break
             healthy, health = True, None
             if probe is not None:
@@ -747,46 +782,101 @@ def run_cases(args, chosen, inference_for, out_dir, probe, lock, sleep, meta):
             rows.append(row)
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             handle.flush()
+            os.fsync(handle.fileno())
             print(
                 f"progress={index}/{len(chosen)} case={case.case_id} "
                 f"status={row['status']} seconds={row['seconds'].get('total')}",
                 flush=True,
             )
             if unavailable >= INFRA_VOID_AFTER:
-                meta["void"] = {
-                    "reason": f"{INFRA_FAILURE}_{INFRA_VOID_AFTER}_consecutive",
-                    "after": case.case_id,
-                }
+                void_round(
+                    out_dir,
+                    meta,
+                    {
+                        "reason": f"{INFRA_FAILURE}_{INFRA_VOID_AFTER}_consecutive",
+                        "after": case.case_id,
+                    },
+                )
                 break
+    if meta["void"] is None and rows and not lock.held():
+        # Lost while the last case ran: that case did not run under the lock either.
+        void_round(
+            out_dir,
+            meta,
+            {"reason": "measurement_lock_lost", "after": rows[-1]["case_id"]},
+        )
     return rows
+
+
+def read_rows(path):
+    """The JSONL rows that parse; a line cut mid-write (even mid-character) is counted."""
+    rows, unreadable = [], 0
+    for raw in path.read_bytes().split(b"\n"):
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw.decode("utf-8"))
+        except ValueError:  # UnicodeDecodeError is a ValueError.
+            unreadable += 1
+            continue
+        if isinstance(row, dict) and row.get("case_id"):
+            rows.append(row)
+        else:
+            unreadable += 1
+    return rows, unreadable
+
+
+def read_meta(path):
+    """The metadata as written; a missing or unreadable file is marked, never fatal."""
+    try:
+        meta = json.loads(path.read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return {"metadata_missing": True}
+    except ValueError:
+        return {"metadata_unreadable": True}
+    return meta if isinstance(meta, dict) else {"metadata_unreadable": True}
+
+
+def void_from_rows(rows):
+    """The infrastructure VOID the runner decided, read back from the rows themselves."""
+    streak = 0
+    for row in rows:
+        streak = streak + 1 if row.get("failure") == INFRA_FAILURE else 0
+        if streak >= INFRA_VOID_AFTER:
+            return {
+                "reason": f"{INFRA_FAILURE}_{INFRA_VOID_AFTER}_consecutive",
+                "after": row["case_id"],
+                "read_from_rows": True,
+            }
+    return None
 
 
 def score_only(out_dir) -> dict:
     """Score a run that stopped before writing its result, from its JSONL as is."""
     out_dir = Path(out_dir)
-    if (out_dir / RESULT_NAME).exists():
-        raise SystemExit(f"result already written: {out_dir / RESULT_NAME}")
+    result_path = out_dir / RESULT_NAME
+    damaged = None
+    if result_path.exists():
+        try:
+            json.loads(result_path.read_bytes().decode("utf-8"))
+        except ValueError:
+            # A result cut mid-write is kept aside, never trusted and never fatal.
+            damaged = result_path.with_name(RESULT_NAME + ".unreadable")
+            os.replace(result_path, damaged)
+        else:
+            raise SystemExit(f"result already written: {result_path}")
     rows_path = out_dir / ROWS_NAME
     if not rows_path.is_file():
         raise SystemExit(f"no rows to score: {rows_path}")
-    rows, unreadable = [], 0
-    for line in rows_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            unreadable += 1
-    meta_path = out_dir / META_NAME
-    meta = (
-        json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta_path.is_file()
-        else {"metadata_missing": True}
-    )
+    rows, unreadable = read_rows(rows_path)
+    meta = read_meta(out_dir / META_NAME)
+    if meta.get("void") is None:
+        meta["void"] = void_from_rows(rows)
     meta["score_only"] = {
         "scored_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "rows": len(rows),
         "unreadable_lines": unreadable,
+        "damaged_result_kept_as": damaged.name if damaged else None,
         "scorer_sha256": file_digest("benchmarks/file_code/scorer_r2.py"),
     }
     return write_result(out_dir, meta, rows)
@@ -812,7 +902,12 @@ def parse_args(argv=None):
     parser.add_argument(
         "--cases", nargs="+", help="dry runs only: a subset of case ids"
     )
-    parser.add_argument("--ready-seconds", type=float, default=60.0)
+    parser.add_argument(
+        "--ready-seconds",
+        type=float,
+        default=READY_SECONDS,
+        help="dry runs only: the sandbox start-up wait (live runs use the registered 60)",
+    )
     parser.add_argument(
         "--plan",
         action="store_true",
@@ -829,9 +924,11 @@ def parse_args(argv=None):
         args.cases
         or set(args.strata) != set(corpus.STRATA)
         or args.o3_text_with_calls != "continue"
+        or args.ready_seconds != READY_SECONDS
     ):
         parser.error(
-            "the registered live run is the whole corpus with --o3-text-with-calls continue"
+            "the registered live run is the whole corpus with --o3-text-with-calls continue "
+            f"and --ready-seconds {READY_SECONDS:g}"
         )
     return args
 
