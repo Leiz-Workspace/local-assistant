@@ -521,7 +521,7 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r2 \
 ```
 
 - `--model live` chỉ nhận toàn bộ corpus với `continue` và `--ready-seconds` mặc định (60); `--cases`/`--strata`/`--ready-seconds` khác chỉ dành cho chạy thử offline.
-- **Quy tắc HEAD.** Mã được đo là commit production có PR #248 (`feat/file-code-r2`), cộng bản đăng ký này. `CODE_HEAD` = `R2_CODE_HEAD_PLACEHOLDER`. Orchestrator thay chuỗi giữ chỗ này bằng SHA đầy đủ (40 ký tự) của commit production chứa #248 ở **cả** dòng này và hằng `CODE_HEAD` của runner, **trước khi đẩy** bản đăng ký (đăng ký được rebase hoặc merge lên commit đó). `FILE_CODE_R2_REQUIRE_HEAD=1 pytest benchmarks/tests/test_file_code_r2.py` trượt khi còn chuỗi giữ chỗ; không đặt biến này thì test đó bỏ qua (CI xanh).
+- **Quy tắc HEAD.** Mã được đo là commit production có PR #248 (`feat/file-code-r2`), cộng bản đăng ký này. `CODE_HEAD` = `48fc60827307bca0766c68e00634140e943d6a4c` (production, squash của #248). Orchestrator đã thay chuỗi giữ chỗ bằng SHA đầy đủ (40 ký tự) của commit production chứa #248 ở **cả** dòng này và hằng `CODE_HEAD` của runner, **trước khi đẩy** bản đăng ký (đăng ký được rebase hoặc merge lên commit đó). `FILE_CODE_R2_REQUIRE_HEAD=1 pytest benchmarks/tests/test_file_code_r2.py` trượt khi còn chuỗi giữ chỗ; không đặt biến này thì test đó bỏ qua (CI xanh).
 - Với `--model live`, runner từ chối chạy (`head_rule: …`) trừ khi đủ cả bốn điều:
   - `CODE_HEAD` là một SHA đầy đủ;
   - `CODE_HEAD` là tổ tiên của HEAD (`git merge-base --is-ancestor`);

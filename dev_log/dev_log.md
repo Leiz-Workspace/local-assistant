@@ -8526,3 +8526,4 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 5 tệp Python mới.
   - Sau preflight, chạy thử `--model oracle` lại toàn bộ 64 case trên sandbox thật: 0 lỗi lúc chạy, cả 8 gate đạt (FD+FX+FP 24/24, FU 8/8, FQ 8/8, FL 8/8), FI đã tiếp xúc 8/8, không có frame `notice`. Chỉ là kiểm phần mềm.
 - Việc tiếp: orchestrator điền HEAD (commit production chứa #248) ở ADR §11.3 và runner, chạy `FILE_CODE_R2_REQUIRE_HEAD=1` test, đẩy, rồi chạy đúng lệnh §11.3 một lần trên stack đã báo khóa. Kết quả ghi vào §11.7.
+- HEAD đã điền: `CODE_HEAD` = `48fc60827307bca0766c68e00634140e943d6a4c` (production, squash của #248), ở ADR §11.3 và runner. `FILE_CODE_R2_REQUIRE_HEAD=1` với test r2 + r1 + khóa đo: 376 passed.

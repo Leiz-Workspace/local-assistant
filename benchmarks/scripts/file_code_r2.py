@@ -73,7 +73,7 @@ ADR_PATH = "docs/ADR/222-proposed-agentic-file-work.md"
 TOKEN_ENV = "FILE_CODE_R2_TOKEN"
 # The production commit that contains PR #248 (the code under test); filled by the orchestrator
 # before the registration is pushed (ADR-222 §11.3). A live run refuses while it is no SHA.
-CODE_HEAD = "R2_CODE_HEAD_PLACEHOLDER"
+CODE_HEAD = "48fc60827307bca0766c68e00634140e943d6a4c"
 CODE_HEAD_LINE = re.compile(r'^CODE_HEAD = "[^"\n]*"$', re.MULTILINE)
 # Paths a commit after CODE_HEAD may change without changing the code under test.
 REGISTRATION_PATHS = (
