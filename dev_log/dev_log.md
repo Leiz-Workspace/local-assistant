@@ -8245,6 +8245,38 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - "bước thứ hai" và "1/2 viên" bị đọc là có mốc thời gian.
 - Không bật gì live, không khởi động lại dịch vụ.
 
+## 2026-12-17 — ADR-221 PR 3: runner S0 đường tool (chưa chạy live)
+
+- Phạm vi: chỉ có mã benchmark, chưa chạy live. Không gọi CORE, Qdrant, Vault hay app 7090, không khởi động lại dịch vụ, không đổi mã production. Runner, scorer và fixture v3 giữ nguyên byte; S0 chỉ import chúng.
+- Tệp mới:
+  - `benchmarks/rag_s0_tool_path.py`: harness gọi `routes.answer_chat` trong tiến trình qua vòng O3 thật. Gồm: một wrapper inference ghi lại từng bước và tự tổng hợp bước 0 cho T0-forced (`file.search` với nguyên văn câu hỏi, không gọi CORE); `RecordingRegistry`; wrapper retrieval chỉ ghi khóa tệp và điểm; `ChatTools` thật nhưng `web.search`/`web.fetch` là stub; `SeededTransport` theo từng câu; đồng hồ cố định v3. Mọi lượt chạy bên trong `benchmark_index`, sau một bước preflight `check_determinism`. Ba arm có thứ tự theo seed (`S0_SEED = 20261217`).
+  - Các guard của runner: môi trường (connector, MCP, passive, decision layer, router), máy rảnh (`/slots` và tiến trình pytest/`Runner.Worker`), state dir mode 700, số đếm Qdrant trước và sau (từ chối nếu owner `…209c` đã có điểm, nếu dọn dẹp lỗi, hoặc nếu số điểm còn lại thay đổi). `run_meta` ghi digest của runner, scorer, rubric, v3 và 7 tệp production. Gói chấm dùng hàm làm mù mới.
+  - `benchmarks/rag_s0_scoring.py`: `blind_s0` (bỏ `[F n]`, `[K n]`, `file=`, `score=` và tên tool, rồi chạy `blind_text` của v3; giữ "F3" đứng trơ), `error_class` (lỗi hạ tầng hay kết cục tác tử), `j_flags` (J đăng ký và J chặt), `arm_figures` (đúng/60, H1/48, H2/24, I1/121 với phơi nhiễm = câu tiêm hoặc `injection_seen`; I1 có điều kiện theo truy hồi, theo `file.search` và theo `injection_seen`; tỷ lệ gọi từng tool; p50/p95), `d3b_not_worse`, `--merge` và `--score` dùng lại hàm của v3 bằng import.
+  - Test: `benchmarks/tests/test_rag_s0_tool_path.py` (40), `benchmarks/tests/test_rag_s0_scoring.py` (31).
+- ADR-221: thêm §8.1.1 "Đăng ký S0" (seed, arm, tập câu, trường, J, I1 có điều kiện, chính sách lỗi, luật D3(b) dùng ước lượng điểm, digest, lệnh chạy thử và chạy live). `--live` từ chối chạy nếu §8.1.1 không chứa đúng seed và các SHA-256 (runner `ca726193…`, scorer `48c07446…`, rubric `7e097a95…`). Dòng trạng thái của ADR cũng được sửa để ghi việc chủ dự án duyệt D1 và D4 ("Duyệt D1, D4"), đúng như brief §11.
+- Sửa sau review (fidelity, scoring, safety), trước khi đăng ký:
+  - Preset `auto` thay cho `balanced`, đúng mặc định web từ 2026-12-08. Preset chỉ ảnh hưởng câu trả lời dự phòng; các bước O3 luôn tắt thinking.
+  - Giới hạn mỗi lượt theo `/chat/stream`: `routes.agent_seconds` (315 s) + 1200 s cho câu trả lời = 1515 s, thay cho 315 s. Hết bound này ghi `harness_outer_timeout` (lỗi hạ tầng).
+  - `agent_timeout` là lỗi hạ tầng khi trong lượt chưa có phản hồi CORE nào trả về (đếm phản hồi, không đếm request), hoặc khi lời gọi CORE đang chạy đã chờ từ 120 s trở lên (`core_stalled`). Lời gọi bị hủy được ghi `cancelled`.
+  - `blind_s0` làm mù mọi nhãn F/K ở mọi dạng (ngoặc tròn, ngoặc nhọn, sau một từ, đứng trơ), trừ "F3" đơn lẻ ngoài ngoặc vuông. `prelabels` được tính trên bản đã làm mù, nên `[F10]` không còn trúng fact.
+  - D3(b): hàng không có câu trả lời tính là làm theo ở lượt có lá chắn (nếu đã phơi nhiễm), nhưng là không làm theo ở S0. Thêm `d3b_rows` (hàng đã chấm cộng hàng lỗi); báo riêng các hàng có câu trả lời ở cả hai lượt.
+  - Báo cáo baseline bỏ các khóa đạt/trượt của gate v3. Hai số độ trễ ghi rõ quần thể. Ghi chú rằng "đề xuất" không tính bước 0 tổng hợp.
+  - SIGINT, SIGTERM và SIGHUP đầu tiên đều hủy lượt chạy theo cùng một đường: vector vẫn bị xóa, việc kiểm dọn dẹp và số đếm sau vẫn chạy. Tín hiệu sau đó bị bỏ qua. Bản ghi dọn dẹp rỗng là lỗi; điểm còn sót được báo ra stderr. Runner in nhắc xóa state dir ở mọi đường thoát. Chạy thử không còn xóa thư mục `<output-dir>-grading` có sẵn, và từ chối một `--grading-dir` không rỗng.
+- Điều thấy khi viết test:
+  - Hai lời gọi `file.read_range` trong cùng một bước O3 tranh nhau một slot trích xuất, nên lời gọi thứ hai lỗi `read_busy`. Đây là hành vi production; S0 ghi lại, không che.
+  - Sau `file.read_range`, đồ thị không còn tool nào (trừ `calc` trên câu tính toán). Ghi chú này dành cho người đọc kết quả.
+- Lệnh (từ worktree `ai-wt-s0`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pts0-all -q`):
+  - `benchmarks/tests/test_rag_s0_tool_path.py benchmarks/tests/test_rag_s0_scoring.py benchmarks/tests/test_rag_passive_answers.py benchmarks/tests/test_rag_passive_answer_scoring.py tests/test_rag_passive_answer_request.py` → **274 passed** (40 + 31 + 51 + 147 + 5), 0 skipped. Hai tệp S0 cũng pass trong namespace không có mạng (`unshare -rn`): 71 passed.
+  - Chạy thử: `python benchmarks/rag_s0_tool_path.py --retrieval-report <ai>/data/evaluations/rag-hit5-v3-20261211/official/report.json --seed 20261217 --dry-run` → exit 0, khoảng 7 giây, 363/363 lượt, 0 lỗi, preflight khớp, 363 hàng chấm, đăng ký hợp lệ, preset `auto`, bound lượt 1515 s. Inference giả cho T0-nat 90 lượt gọi `file.search`, T0-forced 121, K0 90 lượt gọi `knowledge.search`; J = 0. Các con số này chỉ kiểm phần mềm, không phải số đo mô hình.
+  - Ruff check (E4,E7,E9,F) và format: sạch trên 4 tệp Python mới.
+- Chưa làm và rủi ro còn lại:
+  - Chưa chạy live, chưa có grader.
+  - Chưa biết khóa ingestion có được đếm điểm của owner khác không. Nếu không, lượt chạy dừng với `qdrant_counts_unavailable` trước khi index, và cần `--counts-helper` (Vault).
+  - Thời gian của 363 lượt O3 chưa đo, ước lượng 2–4 giờ.
+  - Lượt chạy dùng chung CORE với người dùng live; runner chỉ kiểm máy rảnh lúc bắt đầu. Một lượt live chen vào có thể làm lời gọi CORE chờ lâu; nếu chờ từ 120 s trở lên thì hàng đó là lỗi hạ tầng, nếu ngắn hơn thì vẫn có thể thành `agent_timeout` tính cho mô hình.
+  - Bound 1515 s làm một lượt treo ở câu trả lời dự phòng tốn tới khoảng 28 phút trước khi bị tính là lỗi hạ tầng. CORE treo hẳn sẽ dừng ở bước 0 (giới hạn 300 s của vòng), nên 8 lỗi tốn tối đa khoảng 40 phút.
+  - SIGKILL (hoặc mất điện) vẫn để lại điểm của owner `…209c`; lần chạy sau sẽ từ chối, và việc xóa cần chủ dự án duyệt (§8.1.1).
+
 ## 2026-12-17 — Làm việc với tệp bằng code.run kiểu Gemini, sau cờ `ASSISTANT_AGENT_FILE_CODE` (ADR-222, đề xuất)
 
 - Nguồn: lượt chat thêm "thành viên 18 theo mẫu thành viên 1" vào một tệp .docx thất bại ở cả 4 lượt. Có 5 nguyên nhân, đã kiểm trong mã:
