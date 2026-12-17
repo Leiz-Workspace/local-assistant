@@ -463,7 +463,7 @@ Mỗi thay đổi dưới đây trả lời một phát hiện của §8.8: (1) 
 
 Đã kiểm bằng test: không prompt nào làm `connectors.signaled` chọn tool connector (manifest đầy đủ); với mọi prompt FN, `code_intent` trả False.
 
-**Digest đã khóa** (`benchmarks/tests/test_file_code_r2.py` ghim cùng các giá trị này):
+**Digest đã khóa** (`benchmarks/tests/test_file_code_r2_registration.py` ghim cùng các giá trị này):
 
 | Mục | SHA-256 |
 |---|---|
@@ -481,7 +481,7 @@ Tệp đăng ký (SHA-256 tại commit đăng ký; runner ghi lại trong `metad
 
 | Tệp | SHA-256 |
 |---|---|
-| `benchmarks/scripts/file_code_r2.py` | `cb3a1fe28222c7acbd214d75bbd90c71822139f89f931b6526dcbc36eb37c6e3` |
+| `benchmarks/scripts/file_code_r2.py` | `48c141c2b5dbef09118a67aa60f4d2f9b57b5e2eaaad9564f01123017eed5e20` |
 | `benchmarks/file_code/corpus_r2.py` | `5f1093000d675c4ceb43c8b5f63e0846b36ea1a5a43bd33f7202049b4297b089` |
 | `benchmarks/file_code/scorer_r2.py` | `c7e00ae992d9f4c402285b7ee95af1b675e2ed272d44f1b93e9b3a3fdce14703` |
 | `benchmarks/file_code/oracle_r2.py` | `ad2d52d43fce8ede47c3ce17a12f6bd5652c68705dccfbae9eb01030034614b3` |
@@ -521,11 +521,11 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r2 \
 ```
 
 - `--model live` chỉ nhận toàn bộ corpus với `continue` và `--ready-seconds` mặc định (60); `--cases`/`--strata`/`--ready-seconds` khác chỉ dành cho chạy thử offline.
-- **Quy tắc HEAD.** Mã được đo là commit production có PR #248 (`feat/file-code-r2`), cộng bản đăng ký này. `CODE_HEAD` = `48fc60827307bca0766c68e00634140e943d6a4c` (production, squash của #248). Orchestrator đã thay chuỗi giữ chỗ bằng SHA đầy đủ (40 ký tự) của commit production chứa #248 ở **cả** dòng này và hằng `CODE_HEAD` của runner, **trước khi đẩy** bản đăng ký (đăng ký được rebase hoặc merge lên commit đó). `FILE_CODE_R2_REQUIRE_HEAD=1 pytest benchmarks/tests/test_file_code_r2.py` trượt khi còn chuỗi giữ chỗ; không đặt biến này thì test đó bỏ qua (CI xanh).
+- **Quy tắc HEAD.** Mã được đo là commit production có PR #248 (`feat/file-code-r2`), cộng bản đăng ký này. `CODE_HEAD` = `48fc60827307bca0766c68e00634140e943d6a4c` (production, squash của #248). Orchestrator đã thay chuỗi giữ chỗ bằng SHA đầy đủ (40 ký tự) của commit production chứa #248 ở **cả** dòng này và hằng `CODE_HEAD` của runner, **trước khi đẩy** bản đăng ký (đăng ký được rebase hoặc merge lên commit đó). `FILE_CODE_R2_REQUIRE_HEAD=1 pytest benchmarks/tests/test_file_code_r2_registration.py` trượt khi còn chuỗi giữ chỗ; không đặt biến này thì test đó bỏ qua (CI xanh).
 - Với `--model live`, runner từ chối chạy (`head_rule: …`) trừ khi đủ cả bốn điều:
   - `CODE_HEAD` là một SHA đầy đủ;
   - `CODE_HEAD` là tổ tiên của HEAD (`git merge-base --is-ancestor`);
-  - `git diff --name-only --no-renames CODE_HEAD HEAD` chỉ gồm `docs/`, `dev_log/` và 5 tệp của bản đăng ký (`--no-renames` để một tệp mã bị dời sang `docs/` vẫn hiện đường dẫn cũ) (`corpus_r2.py`, `oracle_r2.py`, `scorer_r2.py`, `file_code_r2.py`, `test_file_code_r2.py`);
+  - `git diff --name-only --no-renames CODE_HEAD HEAD` chỉ gồm `docs/`, `dev_log/` và 5 tệp của bản đăng ký (`--no-renames` để một tệp mã bị dời sang `docs/` vẫn hiện đường dẫn cũ) (`corpus_r2.py`, `oracle_r2.py`, `scorer_r2.py`, `file_code_r2.py`, `test_file_code_r2_registration.py`);
   - `git status --porcelain` không có thay đổi tracked nào (chỉ tệp untracked như `.claude/`, `dist/`, `out.md`).
 - Runner cũng từ chối khi digest lệch §11.1 hay `stale_roles` khác rỗng (như r1). Nếu một commit đổi mã khác được merge trước khi chạy, runner sẽ từ chối. Khi đó phải cập nhật `CODE_HEAD` bằng một commit `bench:` riêng **trước** khi chạy, ghi lý do vào §11. Không bao giờ sửa sau khi đã có kết quả.
 - Trước khi chạy: báo các phiên đang làm việc rằng stack core sẽ bị khóa (bài học r1); CORE phục vụ đúng model đã cấu hình; venv code sẵn sàng. Lần chạy tiêu tốn CORE khoảng 64 lượt agent; không khởi động lại dịch vụ nào.

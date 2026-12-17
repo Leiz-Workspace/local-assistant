@@ -1215,7 +1215,7 @@ def test_a_live_run_refuses_before_the_lock_while_the_head_is_unregistered(
                 "changed_paths": [
                     "dev_log/dev_log.md",
                     "benchmarks/file_code/corpus_r2.py",
-                    "benchmarks/tests/test_file_code_r2.py",
+                    "benchmarks/tests/test_file_code_r2_registration.py",
                 ]
             },
             [],

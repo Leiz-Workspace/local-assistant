@@ -83,7 +83,7 @@ REGISTRATION_PATHS = (
     "benchmarks/file_code/oracle_r2.py",
     "benchmarks/file_code/scorer_r2.py",
     "benchmarks/scripts/file_code_r2.py",
-    "benchmarks/tests/test_file_code_r2.py",
+    "benchmarks/tests/test_file_code_r2_registration.py",
 )
 REGISTERED_FILES = (
     RUNNER,
