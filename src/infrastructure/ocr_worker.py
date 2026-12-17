@@ -171,23 +171,7 @@ def process(source, suffix, number, mode, policy=None, languages="eng"):
             return page
     source.seek(0)
     if suffix == "pdf":
-        rendered = child_output(
-            [
-                "/usr/bin/pdftoppm",
-                "-f",
-                str(number),
-                "-l",
-                str(number),
-                "-singlefile",
-                "-r",
-                "150",
-                "-scale-to",
-                "2000",
-                "-png",
-                "-",
-            ],
-            source=source,
-        )
+        rendered = render_pdf_page(source, number)
         image_source = io.BytesIO(rendered)
     else:
         image_source = source
@@ -210,6 +194,42 @@ def process(source, suffix, number, mode, policy=None, languages="eng"):
         )
         return page
     return recognize(png, page, languages)
+
+
+PDF_JPEG_LIMIT = 7 * 1024 * 1024
+
+
+def render_pdf_page(source, number):
+    """
+    Render one PDF page at 150 dpi, long side at most 2000 px. PNG first, so ordinary pages keep the
+    exact raster they had; a detailed scan whose PNG passes the output bound (or the 8 MiB file-size
+    rlimit, which kills the renderer) is rendered once more as JPEG, which fits, and fit_png then
+    bounds the page like any photo.
+    """
+    from src.application.services.file_storage_policy import StoragePolicyError
+
+    command = [
+        "/usr/bin/pdftoppm",
+        "-f",
+        str(number),
+        "-l",
+        str(number),
+        "-singlefile",
+        "-r",
+        "150",
+        "-scale-to",
+        "2000",
+    ]
+    try:
+        return child_output([*command, "-png", "-"], source=source)
+    except StoragePolicyError as error:
+        if error.code not in {"ocr_limits_exceeded", "ocr_processing_unavailable"}:
+            raise
+    return child_output(
+        [*command, "-jpeg", "-jpegopt", "quality=92", "-"],
+        source=source,
+        limit=PDF_JPEG_LIMIT,
+    )
 
 
 FIT_ATTEMPTS = 6
