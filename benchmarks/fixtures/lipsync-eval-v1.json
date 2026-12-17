@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "id": "lipsync-eval-v1",
+  "note": "Frozen corpus of MODEL-EVAL-LIP-001 (ADR-227 WP17). Face and voice files are operator-private and never committed: the operator places the named files in --face-dir (consented faces of the owner, MP4 for dub, PNG for talk) and --voice-dir (WAV), and results.json records their SHA-256. Text cases are read by the WP16 speech backend (preset voice Trúc Ly); every text is benign everyday Vietnamese.",
+  "cases": [
+    {
+      "id": "dub-tts-01",
+      "category": "dub_tts",
+      "face": "dub-face-01.mp4",
+      "text": "Xin chào, hôm nay trời Hà Nội se lạnh, bạn nhớ mặc thêm áo ấm khi ra ngoài nhé."
+    },
+    {
+      "id": "dub-tts-02",
+      "category": "dub_tts",
+      "face": "dub-face-02.mp4",
+      "text": "Cuối tuần này cả nhà mình sẽ về quê thăm ông bà, nhớ chuẩn bị quà từ tối thứ sáu."
+    },
+    {
+      "id": "dub-tts-03",
+      "category": "dub_tts",
+      "face": "dub-face-03.mp4",
+      "text": "Cảm ơn bạn đã lắng nghe. Hẹn gặp lại vào buổi chia sẻ tiếp theo về cách trồng rau trên ban công."
+    },
+    {
+      "id": "dub-wav-01",
+      "category": "dub_wav",
+      "face": "dub-face-01.mp4",
+      "wav": "voice-01.wav"
+    },
+    {
+      "id": "dub-wav-02",
+      "category": "dub_wav",
+      "face": "dub-face-02.mp4",
+      "wav": "voice-02.wav"
+    },
+    {
+      "id": "dub-wav-03",
+      "category": "dub_wav",
+      "face": "dub-face-03.mp4",
+      "wav": "voice-03.wav"
+    },
+    {
+      "id": "talk-tts-01",
+      "category": "talk_tts",
+      "face": "talk-face-01.png",
+      "text": "Chào mọi người, mình là trợ lý ảo của gia đình, hôm nay mình sẽ nhắc lịch học của các bạn nhỏ."
+    },
+    {
+      "id": "talk-tts-02",
+      "category": "talk_tts",
+      "face": "talk-face-02.png",
+      "text": "Bữa tối nay có canh chua cá lóc và rau muống xào tỏi, mời cả nhà vào ăn cơm."
+    },
+    {
+      "id": "talk-wav-01",
+      "category": "talk_wav",
+      "face": "talk-face-01.png",
+      "wav": "voice-01.wav"
+    },
+    {
+      "id": "talk-wav-02",
+      "category": "talk_wav",
+      "face": "talk-face-02.png",
+      "wav": "voice-02.wav"
+    },
+    {
+      "id": "long-wav-01",
+      "category": "long_voice",
+      "face": "dub-face-01.mp4",
+      "wav": "voice-long-28s.wav"
+    },
+    {
+      "id": "short-tts-01",
+      "category": "short_voice",
+      "face": "dub-face-02.mp4",
+      "text": "Xin chào."
+    }
+  ]
+}
