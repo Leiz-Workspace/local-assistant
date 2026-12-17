@@ -376,9 +376,15 @@ test("mergePlanUpdate keeps the latest live update and freezes a finished card",
 });
 
 test("planCardView speaks Vietnamese and only the live state runs", () => {
-  assert.deepEqual(agent.planCardView({ state: "running", step: 3, total: 12, completed: 2 }), { running: true, text: "Đang thực hiện bước 3/12…" });
-  assert.deepEqual(agent.planCardView({ state: "completed", step: 12, total: 12, completed: 12 }), { running: false, text: "Đã hoàn thành 12/12 bước." });
-  assert.deepEqual(agent.planCardView({ state: "completed", step: 6, total: 12, completed: 5 }), { running: false, text: "Đã hoàn thành 5/12 bước." });
+  const run_id = "8a3c1e52-6f0b-4d2a-9c7e-1b2d3f4a5b6c";
+  assert.deepEqual(agent.planCardView({ run_id, state: "running", step: 3, total: 12, completed: 2 }), { running: true, text: "Đang thực hiện bước 3/12…" });
+  assert.deepEqual(agent.planCardView({ run_id, state: "completed", step: 12, total: 12, completed: 12 }), { running: false, text: "Đã hoàn thành 12/12 bước." });
+  assert.deepEqual(agent.planCardView({ run_id, state: "completed", step: 6, total: 12, completed: 5 }), { running: false, text: "Đã hoàn thành 5/12 bước." });
+  // An agent turn without a plan (run_id null): the host's cap of 6 is not a step total.
+  assert.deepEqual(agent.planCardView({ run_id: null, state: "completed", step: 1, total: 6, completed: 1 }), { running: false, text: "Đã hoàn thành 1 bước." });
+  assert.deepEqual(agent.planCardView({ run_id: null, state: "running", step: 2, total: 6, completed: 1 }), { running: true, text: "Đang thực hiện bước 2…" });
+  const frame = agent.normalizePlanUpdate({ run_id: null, state: "completed", step: 1, total: 6, completed: 1 });
+  assert.equal(agent.planCardView(frame).text, "Đã hoàn thành 1 bước.");
   assert.equal(agent.planCardView(null), null);
   assert.equal(agent.planCardView({ state: "weird", step: 1, total: 2, completed: 1 }), null);
 });

@@ -596,13 +596,21 @@ export function mergePlanUpdate(current, record) {
   return record;
 }
 
-/** The Vietnamese copy of the plan progress card, or null when there is nothing to show. */
+/**
+ * The Vietnamese copy of the plan progress card, or null when there is nothing to show.
+ * Only a planner run (with a run_id) has a real step total; an agent turn without a plan
+ * reports its steps so far, since its frame total is the host's cap, not a plan.
+ */
 export function planCardView(plan) {
   if (!(plan instanceof Object) || !PLAN_STATES.has(plan.state)) return null;
   const share = plan.total > 0 ? Math.min(plan.completed, plan.total) : 0;
-  const text = plan.state === "running"
-    ? `Đang thực hiện bước ${plan.step}/${plan.total}…`
-    : `Đã hoàn thành ${share}/${plan.total} bước.`;
+  const planned = typeof plan.run_id === "string";
+  let text;
+  if (plan.state === "running") {
+    text = planned ? `Đang thực hiện bước ${plan.step}/${plan.total}…` : `Đang thực hiện bước ${plan.step}…`;
+  } else {
+    text = planned ? `Đã hoàn thành ${share}/${plan.total} bước.` : `Đã hoàn thành ${share} bước.`;
+  }
   return { running: plan.state === "running", text };
 }
 
