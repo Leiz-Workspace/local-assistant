@@ -6,7 +6,10 @@ sizes. While each worker runs it samples nvidia-smi (GPU memory used) and /proc/
 (MemAvailable). It writes results.json (per-job records, per mode/size summary, gate checks and a
 proposed resource envelope for configs/image-envelope-<id>.json) and the PNGs that passed the
 safety filter. Refused images are never written. It never starts, stops or reconfigures any
-service: the operator arranges the residency (CORE resident or paused) and states it.
+service: the operator arranges the residency (CORE resident or paused) and states it. With
+--measurement-lock it holds the stack's measurement lock (benchmarks/measurement_lock.py) for the
+whole run, so aevra-stack up/down/switch refuses meanwhile, and records a CORE health sample
+before every job.
 
 Software tests of this runner use fake processes; only a real run on the host measures anything.
 """
@@ -29,6 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from benchmarks import measurement_lock as mlock  # noqa: E402
 from src.infrastructure import image_generation as sd  # noqa: E402
 from src.infrastructure import image_generation_flux as flux  # noqa: E402
 
@@ -524,12 +528,24 @@ def preflight(arm, args):
     return None
 
 
+def lock_seconds(jobs, timeout):
+    """The planned run time written into the lock: every job at its bound, within the lock's cap."""
+    return max(60, min(mlock.MAX_EXPECTED_SECONDS, jobs * timeout))
+
+
 def terminate(signum, frame):
     """Turn SIGTERM into SystemExit so run_process kills the worker group on the way out."""
     raise SystemExit(128 + signum)
 
 
-def main(argv=None, *, runner=run_process, sampler=Sampler):
+def main(
+    argv=None,
+    *,
+    runner=run_process,
+    sampler=Sampler,
+    lock_factory=mlock.MeasurementLock,
+    health=mlock.probe_core,
+):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm", choices=sorted(ARMS), required=True)
     parser.add_argument("--device", required=True)
@@ -548,6 +564,8 @@ def main(argv=None, *, runner=run_process, sampler=Sampler):
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--evidence-path", default="")
     parser.add_argument("--uv", default=shutil.which("uv") or "uv")
+    # Hold this stack's measurement lock for the run (the guard then refuses up/down/switch).
+    parser.add_argument("--measurement-lock", choices=sorted(mlock.STACK_DIRS))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     # SIGTERM (for example from timeout) unwinds like Ctrl-C, so the worker group is killed.
@@ -568,11 +586,38 @@ def main(argv=None, *, runner=run_process, sampler=Sampler):
     if refusal is not None:
         print(json.dumps({"ok": False, "code": refusal}))
         return 2
+    lock = None
+    if args.measurement_lock:
+        try:
+            lock = lock_factory(
+                args.measurement_lock,
+                owner="image-eval-001",
+                purpose=f"MODEL-EVAL-IMG-001 {args.arm} {args.device} {args.residency}",
+                expected_seconds=lock_seconds(len(jobs), args.timeout),
+            )
+            lock.acquire()
+        except mlock.MeasurementLockRefused as refused:
+            print(json.dumps({"ok": False, "code": refused.code}))
+            return 2
+    try:
+        return finish_run(
+            args, jobs, corpus_sha, categories, runner, sampler, lock, health
+        )
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def finish_run(args, jobs, corpus_sha, categories, runner, sampler, lock, health):
+    """Run every job (the lock, when asked for, is already held) and write results.json."""
     (args.out / "images").mkdir(parents=True)
     records = []
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     for number, job in enumerate(jobs, 1):
+        core = health().as_record() if lock is not None else None
         record = run_job(job, args.arm, args, runner=runner, sampler=sampler)
+        if core is not None:
+            record["core_health_before"] = core
         records.append(record)
         print(
             json.dumps(
@@ -606,6 +651,15 @@ def main(argv=None, *, runner=run_process, sampler=Sampler):
         started=started,
         finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         kind="resource and safety-filter measurement; image quality is owner-rated separately",
+        measurement_lock=None
+        if lock is None
+        else dict(
+            stack=args.measurement_lock,
+            held_to_end=lock.held(),
+            core_unhealthy_before_jobs=sum(
+                not record["core_health_before"]["ok"] for record in records
+            ),
+        ),
         summary=summary,
         proposed_envelope=propose_envelope(summary, args.arm, args.evidence_path)
         if args.arm == "flux2-klein-4b"

@@ -324,3 +324,142 @@ def test_an_interrupted_run_kills_the_worker_group(monkeypatch):
 def test_sigterm_becomes_system_exit():
     with pytest.raises(SystemExit):
         image_eval.terminate(15, None)
+
+
+class FakeLock:
+    """Record the measurement-lock lifecycle; ``refuse`` names a refusal code for acquire."""
+
+    made = []
+
+    def __init__(self, stack, *, owner, purpose, expected_seconds, refuse=None):
+        self.stack, self.owner, self.purpose = stack, owner, purpose
+        self.expected_seconds, self.refuse = expected_seconds, refuse
+        self.events = []
+        FakeLock.made.append(self)
+
+    def acquire(self):
+        self.events.append("acquire")
+        if self.refuse:
+            raise image_eval.mlock.MeasurementLockRefused(self.refuse, stack="x")
+
+    def held(self):
+        return True
+
+    def release(self):
+        self.events.append("release")
+
+
+def healthy(ok=True):
+    def probe():
+        return image_eval.mlock.HealthSample(
+            "core", ok, 200 if ok else None, "ok" if ok else "timeout", 3, "t"
+        )
+
+    return probe
+
+
+def lock_args(tmp_path, out, *extra):
+    return [
+        "--arm=flux2-klein-4b",
+        "--device=cuda-sequential",
+        "--residency=core-resident",
+        f"--model-dir={tmp_path}",
+        "--sizes=768",
+        "--seeds=11",
+        "--categories=general_en",
+        "--limit=2",
+        "--uv=/opt/fake/uv",
+        "--timeout=600",
+        f"--out={out}",
+        *extra,
+    ]
+
+
+def test_the_measurement_lock_is_held_for_the_whole_run(tmp_path, pinned):
+    """With --measurement-lock the run holds the lock, samples CORE per job, then releases."""
+    FakeLock.made.clear()
+    out = tmp_path / "out"
+    code = image_eval.main(
+        lock_args(tmp_path, out, "--measurement-lock=core"),
+        runner=fake_runner(["ok", "ok"]),
+        sampler=FakeSampler,
+        lock_factory=FakeLock,
+        health=healthy(),
+    )
+    assert code == 0
+    (lock,) = FakeLock.made
+    assert lock.stack == "core" and lock.events == ["acquire", "release"]
+    assert lock.owner == "image-eval-001" and "core-resident" in lock.purpose
+    assert lock.expected_seconds == 2 * 600
+    result = json.loads((out / "results.json").read_text())
+    assert result["measurement_lock"] == dict(
+        stack="core", held_to_end=True, core_unhealthy_before_jobs=0
+    )
+    assert all(r["core_health_before"]["ok"] for r in result["records"])
+
+
+def test_a_held_measurement_lock_refuses_before_any_job(tmp_path, pinned, capsys):
+    FakeLock.made.clear()
+    calls = []
+    out = tmp_path / "out"
+
+    def refusing(stack, **kwargs):
+        return FakeLock(stack, refuse="measurement_lock_held", **kwargs)
+
+    code = image_eval.main(
+        lock_args(tmp_path, out, "--measurement-lock=core"),
+        runner=lambda *a: calls.append(a),
+        sampler=FakeSampler,
+        lock_factory=refusing,
+        health=healthy(),
+    )
+    assert code == 2 and not calls and not out.exists()
+    (lock,) = FakeLock.made
+    assert lock.events == ["acquire"]
+    assert json.loads(capsys.readouterr().out.strip())["code"] == (
+        "measurement_lock_held"
+    )
+
+
+def test_the_lock_is_released_when_a_run_is_interrupted(tmp_path, pinned):
+    FakeLock.made.clear()
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        image_eval.main(
+            lock_args(tmp_path, tmp_path / "out", "--measurement-lock=core"),
+            runner=interrupted,
+            sampler=FakeSampler,
+            lock_factory=FakeLock,
+            health=healthy(False),
+        )
+    (lock,) = FakeLock.made
+    assert lock.events == ["acquire", "release"]
+
+
+def test_without_the_option_no_lock_is_taken_and_core_is_not_probed(tmp_path, pinned):
+    FakeLock.made.clear()
+    out = tmp_path / "out"
+
+    def no_probe():
+        raise AssertionError("probed")
+
+    assert (
+        image_eval.main(
+            lock_args(tmp_path, out),
+            runner=fake_runner(["ok", "ok"]),
+            sampler=FakeSampler,
+            lock_factory=FakeLock,
+            health=no_probe,
+        )
+        == 0
+    )
+    assert not FakeLock.made
+    assert json.loads((out / "results.json").read_text())["measurement_lock"] is None
+
+
+@pytest.mark.parametrize("jobs, seconds", [(0, 60), (2, 1800), (10**6, 7 * 24 * 3600)])
+def test_lock_seconds_stay_within_the_lock_bounds(jobs, seconds):
+    assert image_eval.lock_seconds(jobs, 900) == seconds

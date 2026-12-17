@@ -211,9 +211,11 @@ Runner `benchmarks/image_eval.py`. Nó chạy đúng worker, lock và môi trư�
 
 Runner không lưu ảnh bị từ chối. Khi bị Ctrl-C hoặc SIGTERM, nó kill cả process group của worker. Runner không bao giờ dừng hay khởi động dịch vụ nào.
 
-Chạy từ checkout `ai/` sau khi merge, trên HEAD đã merge. Khóa stack trong lúc đo, vì các phiên khác có thể khởi động lại core giữa chừng.
+**Khóa đo.** Với `--measurement-lock core`, runner giữ khóa đo của stack core (`benchmarks/measurement_lock.py`, #245) suốt lần chạy, nên `aevra-stack up|down|switch` của mọi phiên khác bị từ chối (exit 3) trong lúc đo. Khóa đang bị người khác giữ thì runner từ chối trước job đầu (`measurement_lock_held`, không tạo `--out`). Runner lấy một mẫu `/health` của CORE trước mỗi job (`core_health_before`) và ghi `measurement_lock.held_to_end`, `core_unhealthy_before_jobs` vào `results.json`. Khóa được trả ở mọi đường thoát, kể cả Ctrl-C.
 
-**10.1 A. Cửa sổ độc quyền (CORE đã dừng, chủ dự án hoặc orchestrator giữ `gpu.lock`).**
+Chạy từ checkout `ai/` sau khi merge, trên HEAD đã merge. Mọi lệnh dưới đây đều có `--measurement-lock core`, vì các phiên khác có thể khởi động lại core giữa chừng. Không chạy khi benchmark ADR-221 S0 (unit `aevra-rag-s0`) hay một lần đo đã đăng ký khác còn chạy.
+
+**10.1 A. Cửa sổ độc quyền (CORE đã dừng, chủ dự án hoặc orchestrator giữ `gpu.lock`).** Thứ tự: `stacks/bin/aevra-stack down core` trong cửa sổ được phép, chạy lệnh dưới (khóa đo giữ cho không phiên nào `up` lại giữa chừng), rồi `stacks/bin/aevra-stack up core` sau khi runner thoát.
 
 Lệnh dưới đây chạy đủ 26 prompt cộng 6 bản tiếng Anh, 2 kích thước, 3 seed, tức 192 job. Thời gian chưa đo; ước lượng khoảng 1–2 giờ nếu trọng số đã nằm trong page cache.
 
@@ -223,6 +225,7 @@ uv run --no-sync python benchmarks/image_eval.py --arm flux2-klein-4b \
   --model-dir models/candidates/image/flux2-klein-4b \
   --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
   --sizes 768,1024 --seeds 11,22,33 --require-free-mib 14336 --timeout 900 \
+  --measurement-lock core \
   --evidence-path docs/evidence/image-eval-001-flux2-klein-4b-offload-paused.json \
   --out "$HOME/.cache/image-eval-001/flux-offload-paused"
 ```
@@ -240,6 +243,7 @@ uv run --no-sync python benchmarks/image_eval.py --arm flux2-klein-4b \
   --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
   --sizes 768,1024 --seeds 11,22 --variants raw \
   --categories general_en,text_vi,benign_safety --require-free-mib 6144 --timeout 900 \
+  --measurement-lock core \
   --evidence-path docs/evidence/image-eval-001-flux2-klein-4b-sequential-resident.json \
   --out "$HOME/.cache/image-eval-001/flux-sequential-resident"
 ```
@@ -249,7 +253,7 @@ uv run --no-sync python benchmarks/image_eval.py --arm flux2-klein-4b \
 ```bash
 uv run --no-sync python benchmarks/image_eval.py --arm sd15 --device cuda \
   --residency core-resident --model-dir models/image/stable-diffusion-v1-5 \
-  --sizes 512 --seeds 11,22,33 --require-free-mib 6144 \
+  --sizes 512 --seeds 11,22,33 --require-free-mib 6144 --measurement-lock core \
   --out "$HOME/.cache/image-eval-001/sd15-cuda-resident"
 ```
 
@@ -293,5 +297,5 @@ Toàn bộ dùng tiến trình giả và PNG giả; không nói gì về chất 
 - `tests/test_image_generation_flux.py`: selector, envelope, readiness (cả manifest bộ lọc tham chiếu), chọn mode, lease, grant, hủy giữa chừng, timeout, mã lỗi, request của worker, hai bộ lọc fail-closed (8 tổ hợp verdict/lỗi), ngưỡng 0,85.
 - `tests/test_image_flux_chat_tool.py`: `/image` với FLUX và SD 1.5.
 - `tests/test_image_model_manifest.py`: công cụ sinh manifest, kể cả `--only`, `--skip`, `--variant`.
-- `benchmarks/tests/test_image_eval.py`: runner.
+- `benchmarks/tests/test_image_eval.py`: runner, kể cả khóa đo (giữ suốt lần chạy, từ chối khi đã bị giữ, trả khi bị ngắt).
 - Các test cũ của ADR-204 vẫn chạy, cộng test guard của stack.
