@@ -227,6 +227,8 @@ CONNECTOR_GOOGLE_KEY = "ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
 CONNECTOR_GOOGLE_VALUES = frozenset({"0", "1"})
 # Approval cards of the connector's create tools (ADR-213 section 18): same values and rule.
 CONNECTOR_ACTIONS_KEY = "ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
+# The connector's X tools (ADR-213 section 19: send mail, delete an event, trash a file).
+CONNECTOR_DESTRUCTIVE_KEY = "ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED"
 GOOGLE_CLIENT_KEY = "ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
 CONNECTOR_APPROLE_KEY = "ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE"
 CONNECTOR_VAULT_ADDR_KEY = "ASSISTANT_CONNECTOR_VAULT_ADDR"
@@ -603,6 +605,13 @@ def app_value_refusals(common):
     if value is not None and value not in CONNECTOR_GOOGLE_VALUES:
         refusals.append(
             Refusal("connector_actions_flag_invalid", {"key": CONNECTOR_ACTIONS_KEY})
+        )
+    value = common.get(CONNECTOR_DESTRUCTIVE_KEY)
+    if value is not None and value not in CONNECTOR_GOOGLE_VALUES:
+        refusals.append(
+            Refusal(
+                "connector_destructive_flag_invalid", {"key": CONNECTOR_DESTRUCTIVE_KEY}
+            )
         )
     refusals.extend(tailnet_refusals(common))
     return refusals

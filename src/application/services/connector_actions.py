@@ -1,9 +1,10 @@
 """Pending connector actions waiting for the owner's one-click approval card (P8 8.5, ADR-213 §18).
 
-When the agent loop stops on a connector A call, the host records the call here: a random id,
-the owner, the conversation and turn, the tool name, the arguments the host validated (kept as
-exact canonical JSON), a host-rendered plain-text preview and whether the turn had read network
-content before the call. The record lives in process memory for ACTION_SECONDS and can be
+When the agent loop stops on a connector A, W or X call, the host records the call here: a random
+id, the owner, the conversation and turn, the tool name, the arguments the host validated (kept
+as exact canonical JSON), a host-rendered plain-text preview, whether the turn had read network
+content before the call and, for W/X (ADR-213 §19), the guard digest of the target state the
+preview showed. The record lives in process memory for ACTION_SECONDS and can be
 decided once: approve hands back exactly the stored call, reject discards it. Nothing in a
 later request can change the stored arguments.
 
@@ -14,6 +15,7 @@ confirmed); an id already decided reads as used while its tombstone lasts.
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import time
 from collections import OrderedDict
@@ -28,6 +30,7 @@ MAX_PREVIEW_CHARS = 2400
 # Decided or evicted ids are remembered for one lifetime so a second click is "used" or
 # "expired" instead of "not found".
 MAX_TOMBSTONES = 64
+GUARD = re.compile(r"[0-9a-f]{64}")
 
 ERROR_STATUS = {
     "connector_action_not_found": 404,
@@ -87,6 +90,8 @@ class PendingConnectorAction:
     tainted: bool
     created: float
     expires: float
+    # SHA-256 of the W/X target state the preview showed; None for an A call.
+    guard: str | None = None
 
     def card(self) -> dict[str, Any]:
         """The host fields of the stopped step: never the arguments, only the host preview."""
@@ -149,10 +154,15 @@ class ConnectorActions:
         preview,
         *,
         tainted=False,
+        guard=None,
     ) -> PendingConnectorAction:
         """Store one validated call and return it; the oldest of a full owner is evicted."""
         owner_id = _identifier(owner)
         if owner_id is None or type(tool) is not str or not tool:
+            raise ConnectorActionError("connector_action_unavailable")
+        if guard is not None and (
+            type(guard) is not str or GUARD.fullmatch(guard) is None
+        ):
             raise ConnectorActionError("connector_action_unavailable")
         if type(preview) is not str or not preview.strip():
             raise ConnectorActionError("connector_action_unavailable")
@@ -179,6 +189,7 @@ class ConnectorActions:
             tainted=tainted is True,
             created=now,
             expires=now + self._ttl,
+            guard=guard,
         )
         self._pending[action.id] = action
         return action
