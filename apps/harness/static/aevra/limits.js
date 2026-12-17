@@ -121,8 +121,10 @@ export function classifyOmitted(context, attachments, { toolSlot = false, olderR
 }
 
 /* Documents (ADR-201 S2, ADR-202): PDFs, images and Office files go to the server's extraction route and come back as text. */
-export const DOCUMENT_EXTENSIONS = ["pdf", "png", "jpg", "jpeg", "webp", "docx", "xlsx", "pptx"];
-export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp"];
+// GIF, BMP, TIFF, AVIF and HEIC/HEIF are converted to PNG or JPEG in the server sandbox; a
+// mislabelled PNG/JPEG/WEBP is renamed after its content (ADR-019 amendment 2026-12-17).
+export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"];
+export const DOCUMENT_EXTENSIONS = ["pdf", ...IMAGE_EXTENSIONS, "docx", "xlsx", "pptx"];
 export const OFFICE_EXTENSIONS = ["docx", "xlsx", "pptx"];
 // Markdown and CSV are read in the browser; only files over the per-file text limit go to the server, which cuts them.
 export const SERVER_TEXT_EXTENSIONS = ["md", "csv"];
@@ -132,10 +134,19 @@ export const DOCUMENT_TYPES = {
   "image/png": "png",
   "image/jpeg": "jpg",
   "image/webp": "webp",
+  "image/gif": "gif",
+  "image/bmp": "bmp",
+  "image/x-ms-bmp": "bmp",
+  "image/tiff": "tiff",
+  "image/avif": "avif",
+  "image/heic": "heic",
+  "image/heif": "heif",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
 };
+/** The file picker accept list for documents and images: every suffix and MIME type the route reads. */
+export const DOCUMENT_ACCEPT = [...DOCUMENT_EXTENSIONS.map((extension) => `.${extension}`), ...Object.keys(DOCUMENT_TYPES).filter((type) => type === "application/pdf" || type.startsWith("image/"))].join(",");
 // The server spools the raw upload to disk (QW5); only the extracted text is bounded by the limits above.
 export const MAX_DOCUMENT_UPLOAD_BYTES = 50 * 1024 * 1024;
 const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
@@ -199,6 +210,25 @@ export function pastedImageName(type, now = new Date()) {
   const pad = (value) => String(value).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   return `anh-dan-${stamp}.${DOCUMENT_TYPES[type] || "png"}`;
+}
+
+const IMAGE_FORMAT_NAMES = { png: "PNG", jpg: "JPEG", webp: "WEBP", mpo: "JPEG nhiều ảnh", gif: "GIF", bmp: "BMP", tiff: "TIFF", avif: "AVIF", heif: "HEIC/HEIF" };
+
+/**
+ * Tell the owner what the server did to an image before reading it: renamed after its real
+ * format, converted to PNG/JPEG, downscaled, or only its first frame read. Empty when nothing changed.
+ */
+export function imageNoticeText(name, result) {
+  const image = result?.image;
+  if (!image || (!image.converted && !image.renamed)) return "";
+  const source = IMAGE_FORMAT_NAMES[image.source_format] || "ảnh";
+  if (!image.converted) return `${name}: nội dung là ảnh ${source} nên đã đổi đuôi tệp theo nội dung.`;
+  const extension = fileExtension(name);
+  const target = extension === "jpg" || extension === "jpeg" ? "JPEG" : extension.toUpperCase();
+  const parts = [`${name}: đã chuyển ảnh ${source} sang ${target} để đọc`];
+  if (image.downscaled) parts.push(`thu nhỏ từ ${image.source_width}×${image.source_height} còn ${image.width}×${image.height}`);
+  if (image.frames > 1) parts.push(`chỉ đọc khung đầu trong ${image.frames} khung`);
+  return `${parts.join("; ")}.`;
 }
 
 /** Badges for an extracted document: model-read pages need review, and a cut document says so. */

@@ -2,9 +2,8 @@
 
 import logging
 
-from lxml import etree
-
 from src.application.services.file_storage_policy import StoragePolicyError
+from src.infrastructure.ooxml_tree import parse_verified_xml
 from src.application.services.pptx_contract import (
     MAX_PARAGRAPHS,
     MAX_SLIDES,
@@ -26,13 +25,8 @@ def reject():
 
 
 def parse_xml(data):
-    """Parse preverified XML without entities, DTD loading, network or huge-tree relaxation."""
-    return etree.fromstring(
-        data,
-        parser=etree.XMLParser(
-            resolve_entities=False, load_dtd=False, no_network=True, huge_tree=False
-        ),
-    )
+    """Parse preverified XML; a part past the worker memory is a reader limit."""
+    return parse_verified_xml(data, "pptx_limits_exceeded")
 
 
 def paragraph_text(paragraph):

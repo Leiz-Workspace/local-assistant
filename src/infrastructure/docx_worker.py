@@ -106,7 +106,7 @@ def main():
             "error": error.code
             if error.code in allowed
             else "docx_limits_exceeded"
-            if error.code.endswith("exceeded")
+            if error.code.endswith(("exceeded", "too_large"))
             else "invalid_docx_content"
         }
     except Exception:

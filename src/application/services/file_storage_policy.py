@@ -35,6 +35,34 @@ MEDIA_BY_EXTENSION = MappingProxyType(
         "webp": frozenset({"image/webp"}),
     }
 )
+# Raster formats the harness attachment route converts to PNG or JPEG inside the sandbox before
+# verification; they are never stored or verified under their own suffix.
+CONVERTIBLE_IMAGE_MEDIA = MappingProxyType(
+    {
+        "gif": frozenset({"image/gif"}),
+        "bmp": frozenset({"image/bmp", "image/x-ms-bmp"}),
+        "tif": frozenset({"image/tiff"}),
+        "tiff": frozenset({"image/tiff"}),
+        "avif": frozenset({"image/avif"}),
+        "heic": frozenset({"image/heic", "image/heif"}),
+        "heif": frozenset({"image/heif", "image/heic"}),
+    }
+)
+# The finite reasons a document_too_large refusal may carry, one per enforced bound.
+DOCUMENT_REASONS = frozenset(
+    {
+        "xml_part",
+        "xml_metadata",
+        "expanded",
+        "entries",
+        "ratio",
+        "decoded_streams",
+        "objects",
+        "pages",
+        "pdf_image",
+        "reader",
+    }
+)
 RESERVED_NAMES = frozenset(
     {
         "CON",
@@ -50,12 +78,23 @@ RESERVED_NAMES = frozenset(
 class StoragePolicyError(Exception):
     """Report stable file-policy failures without including untrusted names or paths."""
 
-    def __init__(self, code: str, status_code: int):
-        """Attach a safe machine code and proposed HTTP status to policy rejection."""
+    def __init__(self, code: str, status_code: int, reason: str | None = None):
+        """Attach a safe machine code, proposed HTTP status and optional finite reason."""
         super().__init__(code)
         self.code = code
         self.status_code = status_code
-        logger.warning("file_policy_rejected code=%s status=%d", code, status_code)
+        self.reason = reason if reason in DOCUMENT_REASONS else None
+        logger.warning(
+            "file_policy_rejected code=%s status=%d reason=%s",
+            code,
+            status_code,
+            self.reason or "-",
+        )
+
+
+def document_too_large(reason: str) -> StoragePolicyError:
+    """Build the refusal for a document past one named verification bound."""
+    return StoragePolicyError("document_too_large", 413, reason)
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,8 +183,11 @@ class FileReservationPlan:
     fingerprint: str
 
 
-def normalize_filename(value: str) -> str:
-    """Validate a display label while refusing path syntax and ambiguous portable names."""
+def normalize_filename(value: str, *, convertible: bool = False) -> str:
+    """Validate a display label while refusing path syntax and ambiguous portable names.
+
+    convertible also admits the raster suffixes the attachment route converts in the sandbox.
+    """
     if not isinstance(value, str):
         raise StoragePolicyError("invalid_filename", 422)
     name = unicodedata.normalize("NFC", value)
@@ -161,7 +203,11 @@ def normalize_filename(value: str) -> str:
         or name.split(".", 1)[0].upper() in RESERVED_NAMES
     ):
         raise StoragePolicyError("invalid_filename", 422)
-    if name.rsplit(".", 1)[-1].lower() not in MEDIA_BY_EXTENSION or "." not in name:
+    suffix = name.rsplit(".", 1)[-1].lower()
+    if "." not in name or not (
+        suffix in MEDIA_BY_EXTENSION
+        or (convertible and suffix in CONVERTIBLE_IMAGE_MEDIA)
+    ):
         raise StoragePolicyError("unsupported_file_type", 415)
     return name
 

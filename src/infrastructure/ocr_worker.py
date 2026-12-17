@@ -277,7 +277,7 @@ def main():
             "error": error.code
             if error.code in codes
             else "ocr_limits_exceeded"
-            if error.code.endswith("exceeded")
+            if error.code.endswith(("exceeded", "too_large"))
             else "invalid_ocr_content"
         }
     except Exception:

@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 def main() -> int:
     """Apply hard resource limits before loading parsers and never expose parser exception text."""
     from src.infrastructure.file_verifier import (
+        VERDICT_ERRORS,
         VERIFIER_CPU_SECONDS,
         VERIFIER_MEMORY_BYTES,
     )
@@ -42,9 +43,13 @@ def main() -> int:
     except StoragePolicyError as error:
         result = {
             "error": error.code
+            if error.code in VERDICT_ERRORS
+            else "document_too_large"
             if error.code == "archive_limits_exceeded"
             else "invalid_file_content"
         }
+        if result["error"] == "document_too_large":
+            result["reason"] = error.reason or "expanded"
     except Exception:
         result = {"error": "invalid_file_content"}
     logger.info("file_verifier_finished accepted=%s", "media_type" in result)

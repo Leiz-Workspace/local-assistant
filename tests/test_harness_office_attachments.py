@@ -322,7 +322,7 @@ def test_a_deck_without_text_is_empty(harness):
     [
         (
             StoragePolicyError("xlsx_limits_exceeded", 413),
-            (413, "verification_limits_exceeded"),
+            (413, "document_too_large"),
         ),
         (
             StoragePolicyError("xlsx_processing_timeout", 413),
@@ -349,6 +349,11 @@ def test_reader_failures_map_to_finite_codes(harness, monkeypatch, error, expect
     monkeypatch.setattr(attachments, "process_xlsx", failing)
     response = upload(client, settings, xlsx_bytes({"S": [["a"]]}), "a.xlsx", XLSX)
     assert (response.status_code, code(response)) == expected
+    # A reader limit names itself, so the client can say which bound a long file crossed.
+    detail = response.json()["detail"]
+    assert detail.get("reason") == (
+        "reader" if expected[1] == "document_too_large" else None
+    )
     assert not client.app.state.attachment_slot.locked()
 
 
