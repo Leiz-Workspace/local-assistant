@@ -59,7 +59,7 @@ export const ERRORS = {
   strict_context_would_trim: "Chiến lược context Strict không cho cắt lịch sử; hãy đổi chiến lược hoặc bắt đầu chat mới.",
   attachment_upload_too_large: "Tệp vượt giới hạn tải lên 50 MB.",
   attachment_spool_full: "Máy chủ không còn đủ chỗ trống trên đĩa để nhận tệp. Hãy giải phóng dung lượng rồi thử lại.",
-  attachment_type_unsupported: "Chỉ trích được PDF, ảnh PNG, JPG, WEBP, tệp Word, Excel, PowerPoint (DOCX, XLSX, PPTX), Markdown và CSV.",
+  attachment_type_unsupported: "Chỉ trích được PDF, ảnh PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC/HEIF, tệp Word, Excel, PowerPoint (DOCX, XLSX, PPTX), Markdown và CSV.",
   attachment_empty: "Tệp rỗng.",
   attachment_text_limit: "Một trang của tệp có quá nhiều chữ để đính kèm (tối đa 64 KB chữ mỗi tệp). Hãy chép phần cần hỏi thành văn bản ngắn hơn.",
   attachment_busy: "Đang trích một tệp khác. Hãy chờ tệp đó xong rồi thử lại.",
@@ -73,8 +73,11 @@ export const ERRORS = {
   invalid_file_content: "Nội dung tệp không hợp lệ hoặc không đúng định dạng.",
   text_encoding_unsupported: "Tệp văn bản không ở mã UTF-8 (ví dụ CSV ANSI hoặc Unicode Text từ Excel). Hãy lưu lại dưới dạng 'CSV UTF-8' rồi tải lên lại.",
   archive_limits_exceeded: "Tệp nén bên trong (DOCX, XLSX, PPTX) vượt giới hạn kiểm tra (số mục hoặc kích thước khi giải nén).",
+  document_too_large: "Tài liệu vượt một giới hạn kiểm tra an toàn.",
+  image_too_large: "Ảnh quá lớn để giải mã an toàn (tối đa 50 megapixel; ảnh trên 20 megapixel hoặc nặng hơn 25 MB được tự thu nhỏ). Hãy thu nhỏ hoặc cắt ảnh rồi gửi lại.",
+  image_format_unsupported: "Định dạng ảnh này chưa đọc được (đọc được PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC/HEIF). Hãy xuất ảnh sang PNG hoặc JPG rồi gửi lại.",
   invalid_content_length: "Dữ liệu tải lên không hợp lệ.",
-  verification_limits_exceeded: "Tệp vượt giới hạn kiểm tra (số trang hoặc kích thước ảnh).",
+  verification_limits_exceeded: "Tệp vượt giới hạn bộ nhớ khi kiểm tra trong sandbox. Hãy tách tệp hoặc gửi bản nhỏ hơn.",
   verification_timeout: "Kiểm tra tệp quá thời gian cho phép.",
   verification_unavailable: "Không kiểm tra được tệp trong sandbox.",
   extraction_timeout: "Trích chữ từ tệp quá thời gian cho phép.",
@@ -339,17 +342,33 @@ export const ERRORS = {
   ...CONNECTOR_ERRORS,
 };
 
+/** Which bound a document_too_large refusal crossed, and what the owner can do about it. */
+export const DOCUMENT_REASONS = {
+  xml_part: "Một phần nội dung Word, Excel hoặc PowerPoint khi giải nén vượt 32 MB (thường là tài liệu vài trăm trang hoặc bảng tính rất lớn). Hãy tách thành nhiều tệp nhỏ hơn.",
+  xml_metadata: "Phần mô tả cấu trúc của tệp Word, Excel hoặc PowerPoint (danh sách liên kết, tên vùng, trang tính) vượt 2 MB. Hãy mở và lưu lại bằng ứng dụng gốc, bớt liên kết hoặc tên vùng, hoặc tách tệp.",
+  expanded: "Tổng dung lượng khi giải nén vượt 100 MB. Hãy tách tài liệu hoặc nén bớt ảnh bên trong.",
+  entries: "Tệp có quá nhiều thành phần bên trong (tối đa 1000). Hãy tách tài liệu.",
+  ratio: "Tỷ lệ nén bất thường, giống tệp nén độc hại. Hãy mở và lưu lại bằng Word, Excel hoặc PowerPoint rồi gửi lại.",
+  decoded_streams: "Nội dung trang PDF khi giải nén vượt 100 MB (không tính ảnh). Hãy tách PDF thành nhiều phần.",
+  objects: "PDF có quá nhiều đối tượng bên trong (tối đa 200.000). Hãy in lại thành PDF mới hoặc tách tệp.",
+  pages: "PDF dài hơn 1000 trang. Hãy tách PDF.",
+  pdf_image: "PDF chứa ảnh khai báo kích thước bất thường (quá 400 megapixel). Hãy in lại thành PDF mới.",
+  reader: "Tài liệu vượt giới hạn của trình đọc (ví dụ Word tối đa 10.000 đoạn và 1 MB chữ, một trang tính Excel khoảng 20 MB khi giải nén). Hãy tách tài liệu hoặc chỉ gửi phần cần hỏi.",
+};
+
 export class ApiError extends Error {
-  constructor(code, status) {
+  constructor(code, status, reason = null) {
     super(code);
     this.code = code;
     this.status = status;
+    this.reason = DOCUMENT_REASONS[reason] ? reason : null;
   }
 }
 
 export function describe(error) {
   const code = error?.code || "request_failed";
-  return `${ERRORS[code] || "Yêu cầu thất bại."} (${code})`;
+  const reason = DOCUMENT_REASONS[error?.reason] ? ` ${DOCUMENT_REASONS[error.reason]}` : "";
+  return `${ERRORS[code] || "Yêu cầu thất bại."}${reason} (${code}${reason ? `: ${error.reason}` : ""})`;
 }
 
 const SIGNED_OUT = "aevra-signed-out";
@@ -401,7 +420,7 @@ async function errorFrom(response) {
   const body = await response.json().catch(() => ({}));
   const detail = body?.detail;
   const code = typeof detail === "string" ? detail : detail?.code || (Array.isArray(detail) ? "invalid_request" : body?.error?.code || "request_failed");
-  return new ApiError(code, response.status);
+  return new ApiError(code, response.status, detail?.reason);
 }
 
 async function send(url, options, retry) {
@@ -622,7 +641,7 @@ export function uploadAttachment(file, name, { signal, onProgress } = {}) {
         return;
       }
       const detail = body?.detail;
-      reject(new ApiError((typeof detail === "string" ? detail : detail?.code) || body?.error?.code || "request_failed", xhr.status));
+      reject(new ApiError((typeof detail === "string" ? detail : detail?.code) || body?.error?.code || "request_failed", xhr.status, detail?.reason));
     };
     signal?.addEventListener("abort", abort, { once: true });
     xhr.send(file);
@@ -659,6 +678,13 @@ const DOCUMENT_MEDIA = new Set([
   "image/png",
   "image/jpeg",
   "image/webp",
+  "image/gif",
+  "image/bmp",
+  "image/x-ms-bmp",
+  "image/tiff",
+  "image/avif",
+  "image/heic",
+  "image/heif",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",

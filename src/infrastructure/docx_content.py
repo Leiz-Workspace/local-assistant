@@ -16,6 +16,7 @@ from src.application.services.docx_contract import (
     validate_view,
 )
 from src.application.services.file_storage_policy import StoragePolicyError
+from src.infrastructure.ooxml_tree import parse_verified_xml
 
 logger = logging.getLogger(__name__)
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -108,13 +109,8 @@ REVISION_AUTHOR = "Aevra"
 
 
 def parse_xml(data):
-    """Parse preverified XML without entities, DTD loading, network or huge-tree relaxation."""
-    return etree.fromstring(
-        data,
-        parser=etree.XMLParser(
-            resolve_entities=False, load_dtd=False, no_network=True, huge_tree=False
-        ),
-    )
+    """Parse preverified XML; a part past the worker memory is a reader limit."""
+    return parse_verified_xml(data, "docx_limits_exceeded")
 
 
 def value(node, path):

@@ -290,15 +290,6 @@ def run_verifier_worker(data, suffix):
     return json.loads(result.stdout)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "file_verifier_worker.py maps every code except archive_limits_exceeded to "
-        "invalid_file_content, and file_verifier.py only passes three codes through; both "
-        "are outside the files group (round-2 open issue). Remove this marker once both "
-        "allow text_encoding_unsupported."
-    ),
-)
 def test_text_encoding_code_survives_the_real_verifier_worker():
     """The round-2 reviewer saw 415 invalid_file_content for a UTF-16 upload end to end."""
     assert run_verifier_worker(TEXT.encode("utf-16"), "csv") == {

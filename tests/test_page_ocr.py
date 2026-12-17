@@ -355,3 +355,67 @@ def test_worker_accepts_the_edges_of_the_source_bound():
     for size in (64 * 1024, module.MAX_WORKER_SOURCE_BYTES):
         with (ROOT / "clean.png").open("rb") as source:
             assert prepare_page(source, "png", 1, "auto", size)["text"] == CLEAN_TEXT
+
+
+# --- detailed photos fit the page cap by bounded downscaling ----------------------------------
+
+
+def noise_image(width, height, seed=3):
+    """A deterministic noise RGB image: the worst case for PNG size."""
+    import random
+
+    rng = random.Random(seed)
+    return Image.frombytes(
+        "RGB",
+        (width, height),
+        bytes(rng.getrandbits(8) for _ in range(width * height * 3)),
+    )
+
+
+def test_fit_png_keeps_a_page_that_already_fits():
+    from src.infrastructure.ocr_worker import fit_png
+
+    image = Image.new("RGB", (1200, 800), "white")
+    png, size = fit_png(image, 4 * 1024 * 1024)
+    assert size == (1200, 800)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_fit_png_downscales_a_noisy_page_under_the_cap():
+    from src.infrastructure.ocr_worker import fit_png
+
+    cap = 1024 * 1024
+    png, size = fit_png(noise_image(1000, 750), cap)
+    assert len(png) <= cap
+    assert size[0] < 1000 and size[0] / size[1] == pytest.approx(1000 / 750, rel=0.02)
+    with Image.open(io.BytesIO(png)) as decoded:
+        assert decoded.size == size
+
+
+def test_fit_png_stops_at_the_minimum_side_and_the_caller_refuses(monkeypatch):
+    from src.application.services import ocr_contract
+    from src.infrastructure import ocr_worker
+
+    png, size = ocr_worker.fit_png(noise_image(400, 400), 1000)
+    assert len(png) > 1000 and min(size) >= ocr_worker.FIT_MIN_SIDE
+    monkeypatch.setattr(ocr_contract, "MAX_IMAGE_BYTES", 1000)
+    with tempfile.TemporaryFile() as source:
+        noise_image(400, 400).save(source, "PNG")
+        source.seek(0)
+        with pytest.raises(StoragePolicyError, match="ocr_limits_exceeded"):
+            ocr_worker.process(source, "png", 1, "vlm")
+
+
+def test_a_detailed_12_mp_photo_is_prepared_for_vision():
+    """A 4000x3000 noisy photo used to fail with ocr_limits_exceeded (live 2026-12-17)."""
+    from src.application.services.ocr_contract import MAX_IMAGE_BYTES
+    from src.infrastructure import ocr_worker
+
+    with tempfile.TemporaryFile() as source:
+        noise_image(4000, 3000).save(source, "JPEG", quality=90)
+        source.seek(0)
+        page = ocr_worker.process(source, "jpg", 1, "vlm")
+    png = base64.b64decode(page["image_base64"])
+    assert len(png) <= MAX_IMAGE_BYTES
+    assert page["width"] * page["height"] <= 4_000_000
+    assert page["width"] / page["height"] == pytest.approx(4 / 3, rel=0.02)

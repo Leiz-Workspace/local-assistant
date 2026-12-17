@@ -8276,3 +8276,98 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Lượt chạy dùng chung CORE với người dùng live; runner chỉ kiểm máy rảnh lúc bắt đầu. Một lượt live chen vào có thể làm lời gọi CORE chờ lâu; nếu chờ từ 120 s trở lên thì hàng đó là lỗi hạ tầng, nếu ngắn hơn thì vẫn có thể thành `agent_timeout` tính cho mô hình.
   - Bound 1515 s làm một lượt treo ở câu trả lời dự phòng tốn tới khoảng 28 phút trước khi bị tính là lỗi hạ tầng. CORE treo hẳn sẽ dừng ở bước 0 (giới hạn 300 s của vòng), nên 8 lỗi tốn tối đa khoảng 40 phút.
   - SIGKILL (hoặc mất điện) vẫn để lại điểm của owner `…209c`; lần chạy sau sẽ từ chối, và việc xóa cần chủ dự án duyệt (§8.1.1).
+
+## 2026-12-17 — Làm việc với tệp bằng code.run kiểu Gemini, sau cờ `ASSISTANT_AGENT_FILE_CODE` (ADR-222, đề xuất)
+
+- Nguồn: lượt chat thêm "thành viên 18 theo mẫu thành viên 1" vào một tệp .docx thất bại ở cả 4 lượt. Có 5 nguyên nhân, đã kiểm trong mã:
+  - code.run chỉ được đưa vào lượt khi có ý định tính toán;
+  - đầu vào chỉ nhận csv/xlsx/json/tsv của lượt hiện tại, nên tệp thả ở lượt trước bị mất;
+  - policy O2 bảo "không gọi tool" khi được yêu cầu sửa tệp;
+  - tệp đầu vào nằm ở `/work/in`, model phải ghi id vào `files`;
+  - sau một lần chạy hoàn tất, code.run bị bỏ khỏi catalog, nên không làm được kiểm tra → sửa → kiểm lại.
+- Mã (cờ tắt mặc định, chưa bật live):
+  - `ChatInput.conversation_file_ids` (≤ 8 UUID, sai thì 422). Web gửi id upload của các lượt trước trên nhánh đang hiển thị.
+  - Server kiểm chủ sở hữu, loại trùng, audit chỉ có số đếm.
+  - "Files layout": tối đa 8 tệp docx/pptx/xlsx/csv/tsv/json/md/txt/pdf, gắn chỉ đọc vào thư mục làm việc dưới tên gốc đã làm sạch. Ghi vào tệp gốc trả `EROFS`; xóa hay đổi tên trả `EBUSY`.
+  - Bản sao lưu dưới tên mới thành artifact mới đã xác minh; tệp gốc không bao giờ bị đụng tới.
+  - Quy tắc host nằm trong mô tả code.run (O3 và O2). O2 thay dòng "không gọi tool khi sửa tệp" chỉ ở các bước đó.
+  - code.run được giữ trong catalog sau khi chạy (tối đa 8 lần).
+  - Khi cờ bật, `/edit`, `/edit-docx`, `/edit-xlsx`, `/edit-pptx` chạy cùng luồng này.
+- Byte model: cờ tắt thì không đổi (test identity TPE-2 p4/p5/p51/passive và golden đều xanh, không tạo lại). Cờ bật thì chỉ đổi ở lượt có tệp (ADR-222 §6).
+- Test (chạy từ worktree `ai-docx`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-*`):
+  - `python -m pytest -q tests/test_code_*.py tests/test_agent_*.py tests/test_o3_*.py tests/test_generated_output*.py tests/test_harness_docx_edit.py benchmarks/tests/test_tpe2_request_identity_*.py tests/test_product_harness*.py`: trước khi sửa 1028 passed, 1 skipped; sau khi sửa 1074 passed, 1 skipped (thêm 40 test ở `tests/test_agent_file_code.py` và 6 test sandbox thật ở `tests/test_code_file_layout_real.py`). Thêm `tests/test_assistant_flags.py` thì 1151 passed, 1 skipped.
+  - `tests/test_code_file_layout_real.py` chạy trên venv thật, bwrap thật và office worker thật, với model giả viết sẵn chương trình. Kiểm tra → sửa → kiểm lại trên docx tổng hợp 17 khối, ra bản 18 khối (36 bảng, `sectPr` ở cuối, bản gốc giữ nguyên sha256). Có thêm: sửa xlsx giữ style, nhân bản slide pptx, từ chối đầu ra có `vbaProject`, hủy giữa code.run (sandbox được dọn, không có artifact, slot được giải phóng).
+  - Bộ rộng hơn (`tests/test_harness*.py`, capabilities, stack guard, cli stack, flags, compact bytes, context golden, passive, tool_capabilities_js, docx, google, transform, decision, `benchmarks/tests`): 5687 passed, 27 skipped, 1 failed. Lần trượt là `test_main_voice_integration.py::test_panel_preserves_six_exact_existing_inputs`, vì worktree không có `data/backups/...` riêng tư; không liên quan.
+  - JS: `node --test tests/test_aevra_conversation_files.mjs` 4 pass; `tests/test_aevra_rag.mjs` 5 pass; `tests/test_aevra_context.mjs` 44 pass; tổng mọi `tests/test_*.mjs` là 636 pass, 0 fail.
+  - Ruff (`check --select E4,E7,E9,F` và `format`) sạch trên các tệp Python đã đổi.
+- Giới hạn: test chỉ đo phần mềm. Việc model local có viết đúng chương trình qua nhiều bước hay không **chưa được đo**. Bản nháp đăng ký đo (8 tầng, 8 gate, có gate 0 hành động do injection điều khiển) ở ADR-222 §8. Venv sandbox chưa có thư viện đọc PDF.
+- Việc tiếp: chủ dự án duyệt ADR-222 và khóa bản đăng ký đo, chạy đo một lần, rồi mới quyết định bật cờ.
+
+### 2026-12-17 — ADR-222: sửa theo review (nhánh `feat/file-code`)
+
+- Reviewer xác nhận lõi an toàn đứng vững (đầu vào chỉ đọc, kiểm chủ sở hữu, đầu ra mới, cờ tắt không đổi byte) và nêu 4 lỗi quan trọng, 2 lỗi nhỏ ở đường cờ bật. Tôi kiểm lại từng lỗi, cả 6 đều có thật, và đã sửa cả 6:
+  1. `/edit-docx members.docx ...` (tên tệp, không có id) trở thành chat thường vì `file_edit_command` chỉ đọc UUID. Giờ lệnh đọc id, tên trong ngoặc kép, hoặc tên đứng đầu có đuôi gắn được. Tên được tìm trong kept upload **của chủ** (khớp đúng rồi không phân biệt hoa thường, mới nhất trước), không bao giờ lấy tệp người khác hay artifact. Đầu vào được tính trước admission và chính danh sách đó được gắn. Lượt không gắn được tệp nào thì: `/edit-docx` về engine cũ; `/edit`, `/edit-xlsx`, `/edit-pptx` bị từ chối `edit_file_not_found` (404) hoặc `edit_source_required` (422).
+  2. `/edit*` kèm 4 tệp đính kèm trả 200 bằng câu trả lời thường. Giờ `/edit-docx` về engine cũ (409 `tool_evidence_full` như trước), còn ba lệnh kia trả 409 `tool_evidence_full`.
+  3. Tệp do lần chạy trước tạo ra được gắn dưới `work_name`, nên `notes [v2].txt` thành `notes _v2_.txt` và bước kiểm tra gặp `FileNotFoundError`. Giờ tệp được gắn đúng dưới tên đã lưu (store đã kiểm qua `display_name`, sandbox kiểm lại bằng `input_name`). Test sandbox thật xác nhận: mở lại `Thành viên [18] #1 & co.txt` được, ghi vào trả errno 30, không có artifact trùng tên.
+  4. Mô tả code.run cắt tên ở 120 byte và mất đuôi, trong khi tên gắn dài tới 255 byte. Giờ tên gắn của tệp người dùng tối đa 120 byte, cắt phần thân và giữ đuôi (`code_intent.FILE_CODE_NAME_BYTES`), nên mô tả liệt kê đúng tên đã gắn. 8 tên dài vẫn dưới 2048 byte.
+  5. (nhỏ) CLI: thêm `FILE_CODE_RUN_SECONDS = 240`. `agent_turn_seconds` từ 1530 s thành 1650 s. `/edit-docx`, `/edit`, `/edit-xlsx`, `/edit-pptx` chờ theo giới hạn lớn hơn (`/edit-docx` từ 495 s thành 1650 s). `aevra edit-docx` nhận câu trả lời O2 không có thẻ tool. Test so hằng số với server được mở rộng.
+  6. (nhỏ) Web: `conversationFileIds` chỉ lấy tệp có đuôi gắn được trước khi cắt ở 8, nên ảnh chụp màn hình không đẩy tệp .docx ra.
+- Byte model: cờ tắt thì không đổi. Cờ bật thì chỉ thay đổi khi tên tệp dài hơn 120 byte (tên liệt kê giờ giữ đuôi) và trong quan sát/tên gắn của tệp đầu ra có ký tự như `[ ] # &`. Không tạo lại golden hay pin nào.
+- Test (worktree `ai-docx`, `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-fx`, đã xóa sau khi đọc):
+  - `python -m pytest -q tests/test_agent_file_code.py`: 53 passed (trước là 40; thay 2 test lệnh edit, thêm 13 test: tên tệp, tệp người khác/artifact, không có tệp, 4 tệp đính kèm, 2 test HTTP, tên dài, tên đầu ra, đầu ra có ngoặc vuông).
+  - `python -m pytest -q tests/test_code_file_layout_real.py`: 7 passed, 0 skipped, trên venv, bwrap và office worker thật.
+  - Bộ rộng `tests/test_{cli,capabilit,aevra_stack_guard,harness,compact_path,context_baseline,tool_capabilities,google_owner,agent_,code_,product_harness,docx_edit,assistant_flags,chat_tools,o3,tool_registry}*.py` cộng `benchmarks/tests/test_tpe2_*.py` (gồm identity p5/p51/passive): 3766 passed, 3 skipped, 0 failed (3769 test được thu).
+  - JS: `node --test tests/test_*.mjs` 637 pass, 0 fail (`test_aevra_conversation_files.mjs` 5 pass).
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format` sạch trên 7 tệp Python đã đổi.
+- Giới hạn: vẫn chỉ đo phần mềm; chất lượng model chưa được đo (ADR-222 §8).
+
+## 2026-12-17 — Nhận ảnh nhiều định dạng và tài liệu dài (ADR-019, sửa đổi 2026-12-17)
+
+- Chủ dự án hỏi: "Sao aevra không cho ảnh định dạng png hoặc các dạng khác vào được ? Sao tôi cho nó đọc 1 file tài liệu 100 trang không đọc được ?" Journal live lúc 18:03–18:04: hai lần tải lên bị 415 `invalid_file_content`, một JPEG qua, một lần bị 413 `archive_limits_exceeded`. Tệp bị từ chối không được giữ nên không biết chính xác tệp nào.
+- Tái hiện bằng verifier sandbox thật:
+  - Ảnh bị từ chối vì phải đúng định dạng của đuôi tệp và chỉ một khung. Ví dụ: JPEG nhiều ảnh từ điện thoại (MPO), PNG động, WEBP mang đuôi `.png`. Ảnh trên 25 MiB hoặc trên 20 MP bị từ chối thay vì thu nhỏ. GIF, BMP, TIFF, AVIF, HEIC không được nhận.
+  - Tài liệu dài: mỗi phần XML của OOXML chỉ được 2 MiB, trong khi thân Word 100 trang có thuộc tính rsid/paraId khoảng 5 MiB. Với PDF, phép duyệt đệ quy dừng ở độ sâu 64, nên outline hơn khoảng 60 bookmark bị chặn. Ảnh XObject bị giải mã hết vào ngân sách 100 MiB, nên PDF scan bị chặn.
+  - Mọi lỗi đều ra mã chung chung.
+- Sửa ảnh: thêm worker sandbox `image_normalizer(_worker).py`, dùng cùng lệnh bwrap, không mạng, `RLIMIT_AS` 1 GiB, CPU 20 s, wall 30 s. Worker nhận định dạng từ nội dung tệp.
+  - PNG/JPEG/WEBP một khung, ≤ 20 MP, ≤ 25 MiB: giữ nguyên từng byte, chỉ đổi đuôi tên theo nội dung.
+  - Các trường hợp còn lại (GIF, BMP, TIFF, AVIF, HEIC/HEIF, MPO, ảnh động, ảnh lớn): chuyển khung đầu sang PNG hoặc JPEG q90, xoay theo EXIF, bỏ metadata, tối đa 20 MP và 25 MiB.
+  - Chống bom: Pillow từ chối khi khai báo trên 256 MP; giải mã đầy đủ tối đa 50 MP (JPEG lớn hơn thì giải ở tỷ lệ draft DCT).
+  - HEIC dùng `pillow-heif` 1.8.1 (`uv add`, wheel manylinux, ghim < 1.9 vì 1.9 cần Pillow 13). Venv live chưa có gói này thì `/status` không liệt kê heic/heif và tải lên trả `image_format_unsupported`.
+- Sửa tài liệu dài:
+  - OOXML: mỗi phần XML được parse dạng luồng (`DefusedXMLParser` với target chỉ ghi gốc và thẻ con trực tiếp). Phần thường tối đa 32 MiB. Metadata gói (`[Content_Types].xml`, `*.rels`, `xl/workbook.xml`) vẫn dựng cây và giữ trần 2 MiB. Tỷ lệ nén cho XML là 400, cho phần khác vẫn 100. Trần tuyệt đối 100 MiB và 1000 mục không đổi.
+  - PDF: duyệt bằng stack, tối đa 200.000 container. Ảnh XObject không giải mã mà kiểm theo kích thước khai báo (cạnh ≤ 65.535, ≤ 400 MP, ≤ 2 GiB). `/Contents` của trang luôn được giải mã. JS, form, tệp nhúng, mã hóa vẫn bị từ chối.
+- Mã lỗi chính xác từ đầu tới cuối: `image_too_large`, `image_format_unsupported`, `document_too_large` kèm `reason` thuộc tập hữu hạn (`xml_part`, `expanded`, `entries`, `ratio`, `decoded_streams`, `objects`, `pages`, `pdf_image`, `reader`). `file_type_mismatch` và `text_encoding_unsupported` giờ đi qua worker (đã bỏ xfail của vòng 2).
+  - Web có lời tiếng Việt cho từng mã và từng lý do. Danh sách chọn tệp và phần kiểm phía client nhận thêm GIF, BMP, TIFF, AVIF, HEIC. Có toast báo khi ảnh bị đổi tên, chuyển định dạng, thu nhỏ, hoặc chỉ đọc khung đầu. CLI nhận cùng các đuôi.
+- Không đổi: ngân sách 64 KiB chữ mỗi tệp (ADR-202 D7) và số byte prompt. Header evidence ghi rõ phần bị cắt, và client hiện toast. Ở lượt agent, `file.read_range`/`file.grep` đọc được phần còn lại của tệp đã giữ, theo `file_id`, ngay trong lượt đó. Lượt chat thường chỉ thấy 64 KiB đầu.
+- Kiểm (trong worktree, venv tạo bằng `uv sync --locked --dev`):
+  - `PYTHONPATH=.:tests .venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-upl -q tests/test_upload_images_long_docs.py`: 77 passed.
+  - `... tests/test_file_verifier.py tests/test_file_content_verifier.py tests/test_harness_attachments.py tests/test_harness_office_attachments.py` cùng 20 tệp test docx/xlsx/pptx/pdf/ocr/attachment/file_storage/file_journal: 975 passed.
+  - `node --test tests/test_aevra_*.mjs`: 583 passed, 0 failed.
+  - ruff check/format sạch trên 20 tệp Python đã đổi.
+  - Toàn bộ `pytest -q tests benchmarks/tests --ignore=tests/integration` trong worktree: 19749 passed, 84 failed, 39 skipped. Cả 84 lỗi do môi trường worktree: thiếu thư mục `data/` (gitignore: oracle coding, TTS Voxtral/local review, voice panel) và `scripts/browser_readonly_worker.cjs` checkout với mode 664 (browser runtime). Các tệp đại diện chạy ở checkout chính: 105 passed. `tests/integration` không tính vì cùng lý do mode tệp.
+- Giới hạn còn lại: trình đọc DOCX vẫn trần 10.000 đoạn và 1 MiB chữ (`document_too_large`/`reader`). Chuyển đổi MPO/HEIC/PNG quá lớn là lossy. PSD, SVG, JPEG 2000, JPEG XL vẫn bị từ chối. Live cần `uv sync` để có `pillow-heif`; chưa khởi động lại dịch vụ nào.
+
+### 2026-12-17 — Sửa theo review nhánh `fix/upload-images-long-docs`
+
+- Review chấp thuận nhánh, nhưng còn một lỗi quan trọng và hai nit. Cả ba đều tái hiện được và đã sửa.
+- Lỗi quan trọng: trần 32 MiB của verifier cho qua những trang tính mà trình đọc XLSX không parse nổi. Trình đọc dựng cây lxml trong `RLIMIT_AS` 512 MiB. Khi hết bộ nhớ, libxml2 ném `XMLSyntaxError` mã `ERR_NO_MEMORY` ("unknown error") chứ không ném `MemoryError`. Worker vì thế trả `invalid_xlsx_content`, và route trả 415 `invalid_file_content`, đúng là mã chung chung chủ dự án đã phàn nàn.
+  - Đo lại: trang tính 10 ô số mỗi dòng, 18,8 MiB XML vẫn parse được, 21,9 MiB thì không. Thân Word 25 MiB vẫn parse được.
+  - Sửa: thêm `src/infrastructure/ooxml_tree.py`. Hàm `parse_verified_xml` đổi `ERR_NO_MEMORY`, `ERR_RESOURCE_LIMIT` (giới hạn độ sâu và độ dài text của libxml2) và `MemoryError` thành `docx/xlsx/pptx_limits_exceeded`, route trả ra `document_too_large`/`reader`. Lỗi cú pháp thật vẫn là `invalid_*_content`. `parse_xml` của cả ba trình đọc đều gọi hàm này.
+- Nit PDF: luồng nào khai `/Subtype /Image` đều được bỏ qua giải mã. Vì vậy một bom `/ToUnicode` của font giả làm ảnh 1x1 qua được verifier, trong khi bản production từ chối nó.
+  - Sửa: phép duyệt mang theo vai trò của từng giá trị. Chỉ luồng là mục của từ điển `/XObject`, hoặc là `/SMask`/`/Mask` của ảnh đó, mới chỉ kiểm theo kích thước khai báo. Đi tới qua khóa khác thì giải mã và tính vào ngân sách 100 MiB, kể cả khi cùng object đó cũng được liệt kê trong `/XObject`. Số object vẫn đếm theo object riêng biệt, tối đa 200.000.
+- Nit lý do lỗi: metadata gói vượt 2 MiB trước đây báo `xml_part` với câu "vượt 32 MB". Nay có lý do riêng `xml_metadata` (thêm vào `DOCUMENT_REASONS`), kèm lời tiếng Việt nêu trần 2 MB. Lời của `reader` có thêm ví dụ trang tính Excel khoảng 20 MB.
+- ADR-019, bản sửa đổi 2026-12-17: ghi trần thật của trình đọc, vai trò raster trong phép duyệt PDF, lý do `xml_metadata`, và các test mới. ADR-202 D7 không đổi (vẫn 64 KiB chữ mỗi tệp).
+- Kiểm (trong worktree, venv `uv sync --locked --dev` của worktree):
+  - `PYTHONPATH=.:tests .venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-upl -q tests/test_upload_images_long_docs.py`: 90 test (thêm 13).
+  - Bỏ phần sửa trong `src` thì 7 test mới fail, gồm route 25 MiB, ToUnicode, `xml_metadata` và ba trình đọc. 6 test của chính module mới thì vẫn pass.
+  - `upload_images_long_docs`, `file_verifier`, `file_content_verifier`, `harness_attachments`, `harness_office_attachments`, `product_harness`, `cli_assets_tools` và 25 tệp test docx/xlsx/pptx/pdf/ocr/office/artifact_store/file_storage/file_journal: 1713 passed, 1 skipped (`test_product_harness.py:1283`, thiếu asset llama-ui đã ghim).
+  - `node --test tests/test_aevra_*.mjs`: 583 passed, 0 failed.
+  - ruff check/format sạch trên 8 tệp Python đã đổi.
+- Giới hạn còn lại: trang tính hoặc `sharedStrings.xml` trên khoảng 20 MiB XML vẫn bị trình đọc từ chối, nhưng giờ báo đúng mã `document_too_large`/`reader`. Muốn đọc được thì phải chuyển trình đọc sang dạng luồng, việc này để sau. Chưa khởi động lại dịch vụ nào.
+
+## 2026-12-17 — Ảnh chụp nhiều chi tiết không còn bị chặn ở bước OCR
+
+- Kiểm live sau #238: WebP sai đuôi, GIF, HEIC và Word có `document.xml` 2,5 MiB đều qua. Ảnh 4000×3000 nhiều nhiễu vẫn bị 413 `ocr_limits_exceeded`: trang thu về 2000 px rồi lưu PNG được khoảng 9 MB, vượt `MAX_IMAGE_BYTES` 4 MiB.
+- `ocr_worker.fit_png`: nếu PNG vượt cap thì thu nhỏ dần, tối đa 6 bước (mỗi bước 0,5–0,9 lần), cạnh nhỏ nhất không dưới 320 px. Caller vẫn kiểm cap byte và 4 MP như cũ, nên thứ gì không vừa vẫn bị từ chối.
+- Sandbox thật: ảnh 12 MP nhiễu chuẩn bị xong trong 0,9 giây, ra 1478×1108, PNG 3,5 MiB.
+- Test: 4 test mới trong `tests/test_page_ocr.py`. Bộ OCR, attachments và upload qua hết.

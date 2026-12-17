@@ -195,10 +195,7 @@ def process(source, suffix, number, mode, policy=None, languages="eng"):
         normalized = ImageOps.exif_transpose(image).convert("RGB")
         normalized.thumbnail((2000, 2000))
         normalized.info.clear()
-        width, height = normalized.size
-        output = io.BytesIO()
-        normalized.save(output, "PNG")
-        png = output.getvalue()
+        png, (width, height) = fit_png(normalized, MAX_IMAGE_BYTES)
     if len(png) > MAX_IMAGE_BYTES or width * height > 4_000_000:
         raise StoragePolicyError("ocr_limits_exceeded", 413)
     page.update(width=width, height=height, coordinate_space="rendered_pixels")
@@ -213,6 +210,35 @@ def process(source, suffix, number, mode, policy=None, languages="eng"):
         )
         return page
     return recognize(png, page, languages)
+
+
+FIT_ATTEMPTS = 6
+FIT_MIN_SIDE = 320
+
+
+def fit_png(image, max_bytes):
+    """
+    Encode an RGB page as PNG within max_bytes. A detailed or noisy photo (a phone picture in low
+    light) can encode past the cap at 2000 px; it is scaled down in a few bounded steps instead of
+    being refused. Returns the PNG bytes and the final size; the caller still enforces the caps.
+    """
+    from PIL import Image
+
+    current = image
+    for attempt in range(FIT_ATTEMPTS + 1):
+        output = io.BytesIO()
+        current.save(output, "PNG", compress_level=9 if attempt else 6)
+        png = output.getvalue()
+        if len(png) <= max_bytes or attempt == FIT_ATTEMPTS:
+            return png, current.size
+        width, height = current.size
+        # PNG size grows about linearly with pixel count; aim a little under the cap.
+        scale = min(0.9, max(0.5, (max_bytes / len(png)) ** 0.5 * 0.95))
+        target = (max(1, int(width * scale)), max(1, int(height * scale)))
+        if min(target) < FIT_MIN_SIDE:
+            return png, current.size
+        current = current.resize(target, Image.Resampling.LANCZOS)
+    return png, current.size
 
 
 def source_policy(options):
@@ -277,7 +303,7 @@ def main():
             "error": error.code
             if error.code in codes
             else "ocr_limits_exceeded"
-            if error.code.endswith("exceeded")
+            if error.code.endswith(("exceeded", "too_large"))
             else "invalid_ocr_content"
         }
     except Exception:

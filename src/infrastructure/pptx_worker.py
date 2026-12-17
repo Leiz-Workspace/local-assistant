@@ -64,7 +64,7 @@ def main():
     except StoragePolicyError as error:
         result = {
             "error": "pptx_limits_exceeded"
-            if error.code.endswith("exceeded")
+            if error.code.endswith(("exceeded", "too_large"))
             else "invalid_pptx_content"
         }
     except Exception:

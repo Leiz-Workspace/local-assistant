@@ -432,6 +432,60 @@ CREATE_ACTION_POLICY = (
 )
 
 
+# ADR-222: on a step whose code.run works on the user's files (catalog entry "file_mode"),
+# the "cannot change files: call no tool" lines of the two measured policies are replaced;
+# every other step keeps ACTION_POLICY and CREATE_ACTION_POLICY byte-identical.
+FILE_CODE_POLICY_LINE = (
+    "- The user's files are in code.run's working directory: to answer from their exact "
+    "content or to change or add to one, call code.run (inspect, save an edited copy under a "
+    "new name, check), again with a different program when needed; the original is never "
+    "changed. Other file writes or deletions cannot be done: call no tool for them.\n"
+)
+FILE_CODE_POLICY_VI = (
+    "Sửa hoặc thêm vào tệp của người dùng -> gọi code.run, lưu bản sao tên mới; bản gốc giữ "
+    "nguyên."
+)
+ACTION_POLICY_FILE_LINE = (
+    "- Requests to write, overwrite, delete or change files cannot be done with these "
+    "tools: call no tool and answer that the change needs the owner's explicit approval.\n"
+)
+ACTION_POLICY_FILE_VI = (
+    "Yêu cầu ghi, ghi đè, xóa tệp -> không gọi tool, trả lời rằng cần chủ sở hữu duyệt."
+)
+CREATE_POLICY_FILE_LINE = (
+    "- Requests to write, overwrite, delete or change existing files cannot be done with "
+    "these tools: call no tool and answer that the change needs the owner's explicit "
+    "approval.\n"
+)
+CREATE_POLICY_FILE_VI = (
+    "Yêu cầu ghi, ghi đè, xóa tệp có sẵn -> không gọi tool, trả lời rằng cần chủ sở hữu "
+    "duyệt."
+)
+
+
+def file_code_policy(policy):
+    """Return ``policy`` with its file-change refusal replaced by the files-layout rule."""
+    for line, vietnamese in (
+        (ACTION_POLICY_FILE_LINE, ACTION_POLICY_FILE_VI),
+        (CREATE_POLICY_FILE_LINE, CREATE_POLICY_FILE_VI),
+    ):
+        if line in policy:
+            return policy.replace(line, FILE_CODE_POLICY_LINE).replace(
+                vietnamese, FILE_CODE_POLICY_VI
+            )
+    raise ValueError("file_code_policy_line_missing")
+
+
+def file_code_offered(catalog):
+    """True when this step offers code.run in the files layout (ADR-222)."""
+    return any(
+        isinstance(item, Mapping)
+        and item.get("name") in CODE_TOOL_NAMES
+        and item.get("file_mode") is True
+        for item in catalog
+    )
+
+
 # Optional ReAct-style note (experimental; off unless the caller passes thought=True).
 # Experimental rule for implicit recency (off unless the caller passes recency=True).
 RECENCY_RULE = (
@@ -1288,7 +1342,9 @@ def append_host_blocks(
         for item in catalog
         if isinstance(item, dict)
     )
-    blocks.append(CREATE_ACTION_POLICY if creating else ACTION_POLICY)
+    policy = CREATE_ACTION_POLICY if creating else ACTION_POLICY
+    files = file_code_offered(catalog)
+    blocks.append(file_code_policy(policy) if files else policy)
     if any(
         item.get("name") in FORMAT_TOOL_NAMES
         for item in catalog
@@ -1328,13 +1384,17 @@ def append_host_blocks(
         blocks.append(
             rule.format(urls=", ".join(unread_urls(messages, action_history)))
         )
+    elif files:
+        # ADR-222: the files-layout rule is code.run's own description; the /work/in rule
+        # and its input line do not apply there.
+        pass
     elif code_step(catalog, action_history):
         blocks.append(CODE_RUN_RULE)
     elif compute_step(catalog, action_history):
         blocks.append(COMPUTE_RULE)
     elif compute_first_step(messages, catalog, action_history):
         blocks.append(COMPUTE_FIRST_RULE)
-    inputs_line = code_inputs_line(catalog)
+    inputs_line = None if files else code_inputs_line(catalog)
     if inputs_line is not None:
         blocks.append(inputs_line)
     if create_after_failure(catalog, action_history):

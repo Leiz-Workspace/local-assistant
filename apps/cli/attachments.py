@@ -27,6 +27,14 @@ DOCUMENT_MEDIA = {
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
     "webp": "image/webp",
+    # Converted to PNG or JPEG in the server sandbox (ADR-019 amendment 2026-12-17).
+    "gif": "image/gif",
+    "bmp": "image/bmp",
+    "tif": "image/tiff",
+    "tiff": "image/tiff",
+    "avif": "image/avif",
+    "heic": "image/heic",
+    "heif": "image/heif",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -34,7 +42,9 @@ DOCUMENT_MEDIA = {
 # Markdown and CSV are read locally; only files over the per-file text limit go to the server.
 SERVER_TEXT_MEDIA = {"md": "text/markdown", "csv": "text/csv"}
 UPLOAD_MEDIA = {**DOCUMENT_MEDIA, **SERVER_TEXT_MEDIA}
-IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "webp"})
+IMAGE_EXTENSIONS = frozenset(
+    {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"}
+)
 OFFICE_EXTENSIONS = frozenset({"docx", "xlsx", "pptx"})
 # Upload 60 s, admission up to 120 s, then up to four vision pages.
 EXTRACT_TIMEOUT_SECONDS = 330
