@@ -975,3 +975,58 @@ def test_live_reminds_to_delete_the_state_dir_on_every_exit(
         s0.main(live_argv(report_path, tmp_path))
     err = capsys.readouterr().err
     assert json.dumps({"state_dir_to_delete": str(tmp_path / "state")}) in err
+
+
+def test_ingestion_counts_release_the_store_so_the_benchmark_index_can_open(
+    tmp_path, monkeypatch
+):
+    """Regression (first live attempt, 2026-12-17): counting kept the artifact store's
+    exclusive lock on state_dir/artifacts, so the benchmark index failed to open it."""
+    from types import SimpleNamespace
+
+    from src.infrastructure import rag_deployment
+    from src.infrastructure.artifact_store import ArtifactStore
+
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    seen = []
+
+    class Vectors:
+        path = "/collections/x"
+
+        async def request(self, method, path, body):
+            return {"result": {"count": 0 if "filter" in body else 28}}
+
+    class Deployment:
+        vectors = Vectors()
+
+        async def shutdown(self):
+            seen.append("shutdown")
+
+    def fake_rag(store, state_dir):
+        seen.append(store)
+        return Deployment(), SimpleNamespace(ready=True)
+
+    monkeypatch.setattr(rag_deployment, "create_harness_rag", fake_rag)
+    first = asyncio.run(s0.ingestion_counts(state))
+    second = asyncio.run(s0.ingestion_counts(state))
+    assert first == second == {"source": "ingestion_key", "total": 28, "benchmark": 0}
+    assert seen.count("shutdown") == 2
+    # Every counting store released its lock, and the index store opens after counting.
+    assert all(
+        store.lockfd is None for store in seen if isinstance(store, ArtifactStore)
+    )
+    ArtifactStore(state / "artifacts").close()
+
+    # A deployment that is not ready also releases the store.
+    monkeypatch.setattr(
+        rag_deployment,
+        "create_harness_rag",
+        lambda store, state_dir: (
+            seen.append(store),
+            (None, SimpleNamespace(ready=False)),
+        )[1],
+    )
+    with pytest.raises(s0.Refused):
+        asyncio.run(s0.ingestion_counts(state))
+    assert seen[-1].lockfd is None
