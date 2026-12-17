@@ -33,6 +33,7 @@ Môi trường cho đúng một tiến trình (không ghi khóa ra tệp):
 
 - `ASSISTANT_RAG_DEPLOYMENT_ENABLED=1`; bỏ đặt `ASSISTANT_INGESTION_CONFIG_FILE`, `ASSISTANT_HARNESS_NAMESPACE_ID`, `ASSISTANT_RAG_OWNER_ID`. Khóa Qdrant đọc từ Vault (`server/qdrant/admin`) qua nhánh dự phòng của `rag_deployment.qdrant_key`, chỉ trong bộ nhớ tiến trình.
 - `PYTHONPATH=<thư mục Server>/infras/scripts`: trong worktree, `rag_deployment.INFRAS_SCRIPTS` (= `ROOT.parent / "infras/scripts"`) trỏ sai chỗ, nên lần chạy đầu dừng với `rag_not_ready reasons=vault_unavailable`. Đây là đặc điểm của bố cục worktree, không ảnh hưởng app live (chạy từ checkout chính).
+- *Ghi chú bổ sung 2026-12-17 (không đổi kết quả ở đây):* nhánh dự phòng Vault của `rag_deployment.qdrant_key` đã bị gỡ (xem `dev_log/dev_log.md`, mục 2026-12-17). Muốn chạy lại thì đặt `ASSISTANT_INGESTION_CONFIG_FILE` trỏ tới file ingestion riêng của installation (owner phải trùng bản ghi namespace đã sao chép) và bỏ `PYTHONPATH`; không có file này lần chạy dừng với `rag_not_ready reasons=ingestion_config_missing`.
 - Thư mục trạng thái riêng mới dưới `~/.cache` (mode 700), chứa bản sao (mode 600) của bản ghi namespace mà app live dùng (`index/rag_namespace.json`). Bản ghi phải là của installation owner vì metadata của collection Qdrant gắn với owner đó; vector benchmark vẫn mang `owner_id` = owner benchmark `00000000-0000-4000-8000-00000000209c`, còn `namespace_id` là của installation.
 - Trọng số embedding lấy từ `models/embedding` của checkout chính qua một symlink `models` tạm trong worktree (đã xóa sau khi chạy).
 
