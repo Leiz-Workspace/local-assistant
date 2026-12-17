@@ -48,7 +48,8 @@ END_OF_OUTPUT = "end of program output"
 # Line starts of the host-written observation labels; program output never begins a line with one.
 PROGRAM_LABEL = re.compile(
     r"^(?=[ \t]*(?:code\.run:|Input files:|Files:|stdout:|stderr \(last lines\):"
-    r"|- \"|- \d+ other entries|- output stream refused|end of program output))",
+    r"|- \"|- \d+ other entries|- output stream refused|- no file kept"
+    r"|end of program output))",
     re.MULTILINE | re.IGNORECASE,
 )
 DATA_NOTE = (
@@ -59,6 +60,13 @@ DATA_NOTE = (
 FILE_KEPT_NOTE = (
     "Stored files are new downloadable artifacts; later code.run calls of this turn find "
     "them read-only in the working directory."
+)
+# ADR-222 §10: after a run whose outputs were all refused, the model reads this before it
+# answers, so it never says a file was created (the r1 false claims FP-01, FP-04).
+NO_FILE_KEPT_NOTE = (
+    "- no file kept from this run: do not say a file was created or saved; fix the "
+    "program and run it again, or tell the user no file was created. Không có tệp nào "
+    "được giữ."
 )
 # Statuses after which the program ran but did not finish cleanly (agent_loop code_failed).
 FAILED_STATUSES = frozenset(
@@ -266,6 +274,11 @@ def observation_text(result, listed, outcomes, file_mode=False):
                     f"- {quoted(outcome['name'])} {outcome['media_type']}, "
                     f"{outcome['size']} bytes, artifact {outcome['artifact_id']}"
                 )
+            elif outcome.get("reason"):
+                lines.append(
+                    f"- {quoted(outcome['name'])} not kept: {outcome['code']} "
+                    f"({outcome['reason']})"
+                )
             else:
                 lines.append(f"- {quoted(outcome['name'])} not kept: {outcome['code']}")
         if result.files_skipped:
@@ -276,6 +289,8 @@ def observation_text(result, listed, outcomes, file_mode=False):
             lines.append(f"- output stream refused: {result.output_code}")
         if file_mode and any(item["state"] == "stored" for item in outcomes):
             lines.append(FILE_KEPT_NOTE)
+        if outcomes and not any(item["state"] == "stored" for item in outcomes):
+            lines.append(NO_FILE_KEPT_NOTE)
     else:
         lines.append("Files: none")
     tail = []
@@ -325,18 +340,23 @@ def display_record(code, result, outcomes):
         "status": result.status,
         "exit_code": result.exit_code,
         "elapsed_ms": int(result.elapsed_ms),
-        "files": [
-            {
-                "name": outcome["name"][:DISPLAY_NAME_CHARS],
-                "state": outcome["state"],
-                "artifact_id": outcome.get("artifact_id"),
-                "media_type": outcome.get("media_type"),
-                "size": outcome.get("size"),
-                "code": outcome.get("code"),
-            }
-            for outcome in outcomes[:DISPLAY_FILES]
-        ],
+        "files": [display_file(outcome) for outcome in outcomes[:DISPLAY_FILES]],
     }
+
+
+def display_file(outcome):
+    """One file row of the display record; a refusal with a finite reason also carries it."""
+    row = {
+        "name": outcome["name"][:DISPLAY_NAME_CHARS],
+        "state": outcome["state"],
+        "artifact_id": outcome.get("artifact_id"),
+        "media_type": outcome.get("media_type"),
+        "size": outcome.get("size"),
+        "code": outcome.get("code"),
+    }
+    if outcome.get("reason"):
+        row["reason"] = outcome["reason"]
+    return row
 
 
 async def keep_output(store, owner, run_id, name, content, office):
@@ -344,17 +364,25 @@ async def keep_output(store, owner, run_id, name, content, office):
     try:
         name, suffix = display_name(name)
     except ArtifactStoreError as error:
+        if error.code == "artifact_type_unsupported":
+            return {
+                "name": name,
+                "state": "rejected",
+                "code": "output_type_unsupported",
+            }
         return {
             "name": name,
             "state": "rejected",
-            "code": "output_type_unsupported"
-            if error.code == "artifact_type_unsupported"
-            else "output_rejected",
+            "code": "output_rejected",
+            "reason": "invalid_name",
         }
     try:
         media_type, _ = await verify_generated_output(content, suffix, office=office)
     except GeneratedOutputError as error:
-        return {"name": name, "state": "rejected", "code": error.code}
+        refused = {"name": name, "state": "rejected", "code": error.code}
+        if getattr(error, "reason", None):
+            refused["reason"] = error.reason
+        return refused
     try:
         row = await in_thread(
             store.put,
@@ -419,7 +447,7 @@ async def run_code_tool(
     stored = tuple(outcome["row"] for outcome in outcomes if "row" in outcome)
     LOGGER.info(
         "code_tool_finished run_id=%s status=%s inputs=%d files=%d stored=%d "
-        "refused=%s",
+        "refused=%s reasons=%s",
         run_id,
         result.status,
         len(inputs),
@@ -428,6 +456,7 @@ async def run_code_tool(
         ",".join(
             sorted({o["code"] for o in outcomes if o["state"] != "stored"}) or ["-"]
         ),
+        ",".join(sorted({o["reason"] for o in outcomes if o.get("reason")}) or ["-"]),
     )
     return ToolResult(
         observation_text(result, listed, outcomes, file_mode),

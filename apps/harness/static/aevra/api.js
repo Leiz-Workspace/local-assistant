@@ -163,6 +163,8 @@ export const ERRORS = {
   formula_refused: "Kế hoạch có công thức không được phép (chỉ cho phép hàm trong danh sách, không liên kết ngoài, HYPERLINK hay WEBSERVICE).",
   output_formula_refused: "Tệp kết quả có công thức không được phép nên đã bị từ chối.",
   output_rejected: "Tệp tạo ra không qua được bước kiểm tra an toàn.",
+  // ADR-222 §10: the host's notice after an answer that named a file the turn never stored.
+  file_claim_unverified: "Máy chủ đã kiểm tra: tệp mà câu trả lời nhắc tới không được tạo trong lượt này (xem thông báo cuối câu trả lời).",
   output_limits_exceeded: "Tệp tạo ra vượt giới hạn kích thước.",
   create_unavailable: "Máy chủ chưa bật công cụ tạo tệp (thiếu sandbox hoặc thư viện).",
   create_failed: "Không tạo được tệp.",
@@ -510,9 +512,10 @@ function streamError(data) {
  * Agent turns (ADR-203 §8) send `event: tool_call` and `event: tool_result` while each step runs; they
  * go to onAgent(event, payload); a step that saved or proposed memory is followed by one `event: memory`
  * frame (ADR-207 §6.4), which goes to onMemory(payload). A `plan.update` frame (ADR-212 §6.1) goes
- * to onPlan(payload).
+ * to onPlan(payload). An `event: notice` frame (ADR-222 §10, the host's file-claim notice) goes to
+ * onNotice(payload).
  */
-export async function streamChat(body, { signal, onContext, onContextUsage, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory, onPlan }) {
+export async function streamChat(body, { signal, onContext, onContextUsage, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory, onPlan, onNotice }) {
   const response = await send(`${API}/chat/stream`, { method: "POST", body: JSON.stringify(body), signal }, true);
   let finish = null;
   for await (const { event, data } of readEvents(response)) {
@@ -529,6 +532,7 @@ export async function streamChat(body, { signal, onContext, onContextUsage, onDe
     if (event === "tool_call" || event === "tool_result") { onAgent?.(event, payload); continue; }
     if (event === "memory") { onMemory?.(payload); continue; }
     if (event === "plan.update") { onPlan?.(payload); continue; }
+    if (event === "notice") { onNotice?.(payload); continue; }
     if (payload?.error) throw new ApiError(payload.error.code || "inference_unavailable", 200);
     if (payload?.usage) onUsage?.(payload.usage);
     const choice = payload?.choices?.[0];

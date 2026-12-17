@@ -449,6 +449,7 @@ export function createChatView(handlers) {
     if (message.status === "stopped") notices.push(h("div", { class: "message-note" }, h("p", { class: "note", text: "Đã dừng theo yêu cầu." }), retryButton(message, busy)));
     if (message.edited) notices.push(h("p", { class: "note muted", text: "Đã sửa tay." }));
     if (message.omitted) notices.push(h("p", { class: "note", text: `Model không nhận được ${message.omitted} tệp đính kèm (vượt ngân sách context hoặc kích thước).` }));
+    if (message.hostNotice && ERRORS[message.hostNotice]) notices.push(h("p", { class: "note", dataset: { hostNotice: message.hostNotice }, text: ERRORS[message.hostNotice] }));
     if (message.undecided) notices.push(h("p", { class: "note", text: "Lệnh gọi công cụ tiếp theo của Aevra bị cắt giữa chừng nên bước đó chưa chạy; Aevra đã trả lời từ những gì đang có." }));
     if (message.duplicates) notices.push(h("p", { class: "note muted", text: `${message.duplicates} tệp đính kèm trùng nội dung với tệp khác nên chỉ gửi cho model một lần.` }));
     if (!streaming) notices.push(fallbackNotice(message, busy, latest));

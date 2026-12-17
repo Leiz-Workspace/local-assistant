@@ -5,13 +5,17 @@ the text checks of office creation. DOCX, XLSX, PPTX and PDF outputs get the med
 then the office worker's sandboxed verify mode (no macros, OLE, embeddings, actions or external
 links; workbook formulas on the allowlist; zip caps). SVG and JSON have no upload media type,
 so they get the verify mode only. Without an office worker those six types are refused as
-unsupported. The host never parses an office package itself.
+unsupported. The host never parses an office package to accept it; after a refusal it only
+lists the ZIP member names (``refusal_reason``) to name a finite reason for the model.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
+import struct
 import tempfile
+import zipfile
 
 from src.application.services.file_storage_policy import (
     DEFAULT_POLICY,
@@ -21,6 +25,8 @@ from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
 from src.infrastructure.artifact_store import MEDIA_BY_SUFFIX
 from src.infrastructure.office_create import OfficeWorkerError
 from src.infrastructure.office_output_checks import (
+    FORBIDDEN_MEMBERS,
+    MAX_PARTS,
     OutputRejected,
     decode_text,
     verify_csv_output,
@@ -56,13 +62,128 @@ CODES = {
 }
 
 
-class GeneratedOutputError(Exception):
-    """Carry one finite refusal code of a generated file."""
+# ADR-222 §10: the finite reason of an output_rejected refusal, for the code.run observation
+# and the host notice. The code stays output_rejected; the reason only names why.
+REASONS = frozenset(
+    {
+        "duplicate_part_name",
+        "active_content",
+        "invalid_package",
+        "formula_refused",
+        "file_type_mismatch",
+        "invalid_name",
+        "verification_failed",
+    }
+)
+ZIP_SUFFIXES = frozenset({"docx", "xlsx", "pptx"})
+# The media sniff's own refusal codes: only a real type mismatch is file_type_mismatch; a
+# refused content (invalid_file_content, e.g. an external hyperlink) is verification_failed.
+SNIFF_REASONS = {
+    "file_type_mismatch": "file_type_mismatch",
+    "image_format_unsupported": "file_type_mismatch",
+}
+SNIFF_TOO_LARGE = frozenset(
+    {"image_too_large", "document_too_large", "verification_limits_exceeded"}
+)
 
-    def __init__(self, code):
+
+class GeneratedOutputError(Exception):
+    """Carry one finite refusal code of a generated file and, for a refusal, its reason."""
+
+    def __init__(self, code, reason=None):
         self.code = code if code in CODES else "output_rejected"
         self.status = CODES[self.code]
+        self.reason = (
+            reason if self.code == "output_rejected" and reason in REASONS else None
+        )
+        if self.code == "output_rejected" and self.reason is None:
+            self.reason = "verification_failed"
         super().__init__(self.code)
+
+
+# The end-of-archive record and the largest central directory package_reason reads: about
+# MAX_PARTS entries with names of a few hundred bytes. A bigger, ZIP64 or inconsistent
+# directory gets no reason (verification_failed), so the host never allocates its entries.
+EOCD = b"PK\x05\x06"
+EOCD_SIZE = 22
+EOCD_SCAN = EOCD_SIZE + 65535
+MAX_DIRECTORY_BYTES = MAX_PARTS * 512
+
+
+def directory_bounded(content):
+    """True when the ZIP's end record declares a small, consistent, non-ZIP64 directory.
+
+    The same shape check as file_content_verifier.archive_preflight, before ZipFile reads
+    any entry: one disk, at most MAX_PARTS entries, no ZIP64 marker or locator, and the
+    directory ends right where the end record starts.
+    """
+    tail = content[-EOCD_SCAN:]
+    marker = tail.rfind(EOCD)
+    if marker < 0 or len(tail) - marker < EOCD_SIZE:
+        return False
+    (
+        _,
+        disk,
+        directory_disk,
+        on_disk,
+        total,
+        directory_size,
+        directory_offset,
+        comment,
+    ) = struct.unpack_from("<4s4H2LH", tail, marker)
+    start = len(content) - len(tail) + marker
+    return not (
+        disk
+        or directory_disk
+        or on_disk != total
+        or total == 0xFFFF
+        or total > MAX_PARTS
+        or directory_size == 0xFFFFFFFF
+        or directory_offset == 0xFFFFFFFF
+        or directory_size > MAX_DIRECTORY_BYTES
+        or marker + EOCD_SIZE + comment != len(tail)
+        or directory_offset + directory_size != start
+        or b"PK\x06\x07" in content[max(0, start - 20) : start]
+    )
+
+
+def package_reason(content):
+    """Name why an already refused OOXML package fails, from its member names only, or None.
+
+    Reads the ZIP central directory (no member is decompressed or parsed), and only after
+    ``directory_bounded`` accepted its end record. Duplicate member names (a slide part
+    copied by hand, zipfile's "Duplicate name") come first, then macro/OLE/external
+    members; a byte string that is no ZIP is an invalid package.
+    """
+    if not content.startswith(b"PK") or content.rfind(EOCD) < 0:
+        return "invalid_package"
+    if not directory_bounded(content):
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as package:
+            entries = package.infolist()
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError, EOFError):
+        return "invalid_package"
+    if len(entries) > MAX_PARTS:
+        return None
+    names = [item.filename.casefold() for item in entries if not item.is_dir()]
+    if len(set(names)) != len(names):
+        return "duplicate_part_name"
+    if any(word in name for name in names for word in FORBIDDEN_MEMBERS):
+        return "active_content"
+    return None
+
+
+def refusal_reason(content, suffix, fallback="verification_failed"):
+    """The finite reason of a refused output: the package's own, else ``fallback``."""
+    if suffix in ZIP_SUFFIXES and type(content) is bytes:
+        try:
+            reason = package_reason(content)
+        except Exception:
+            reason = None
+        if reason is not None:
+            return reason
+    return fallback
 
 
 def sniff(content, suffix):
@@ -112,9 +233,18 @@ async def office_checks(content, suffix, office):
     try:
         return await office.verify(content, suffix)
     except OfficeWorkerError as error:
-        raise GeneratedOutputError(
-            WORKER_CODES.get(error.code, "output_rejected")
-        ) from None
+        code = WORKER_CODES.get(error.code, "output_rejected")
+        reason = None
+        if code == "output_rejected":
+            reason = await owned(
+                refusal_reason,
+                content,
+                suffix,
+                "formula_refused"
+                if error.code in {"output_formula_refused", "formula_refused"}
+                else "verification_failed",
+            )
+        raise GeneratedOutputError(code, reason) from None
 
 
 async def verify_generated_output(content, suffix, *, office=None):
@@ -143,11 +273,13 @@ async def verify_generated_output(content, suffix, *, office=None):
             raise GeneratedOutputError("output_verify_timeout") from None
         if error.code.endswith("_unavailable"):
             raise GeneratedOutputError("output_verify_unavailable") from None
-        raise GeneratedOutputError("output_rejected") from None
+        if error.code in SNIFF_TOO_LARGE:
+            raise GeneratedOutputError("output_too_large") from None
+        fallback = SNIFF_REASONS.get(error.code, "verification_failed")
+        reason = await owned(refusal_reason, content, suffix, fallback)
+        raise GeneratedOutputError("output_rejected", reason) from None
     except OutputRejected as error:
-        raise GeneratedOutputError(
-            "output_too_large"
-            if getattr(error, "code", "") == "output_limits_exceeded"
-            else "output_rejected"
-        ) from None
+        if getattr(error, "code", "") == "output_limits_exceeded":
+            raise GeneratedOutputError("output_too_large") from None
+        raise GeneratedOutputError("output_rejected", "verification_failed") from None
     return MEDIA_BY_SUFFIX[suffix], dict(checks) if isinstance(checks, dict) else {}
