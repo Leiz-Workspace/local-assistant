@@ -501,8 +501,9 @@ class LocalImageBackend:
         self.memory_probe = (
             memory_probe if memory_probe is not None else available_memory_mib
         )
-        # Optional object with try_image_lease() -> lease | None and release_image_lease(lease),
-        # shared with voice; None (voice disabled) keeps the probe-only device choice.
+        # Optional GPU admission shared with voice: the ADR-204 try_image_lease() and
+        # release_image_lease(lease) pair, or the generic short lease try_lease("short") and
+        # release_lease(lease) (ADR-228); None (voice disabled) keeps the probe-only device choice.
         self.gpu_coordinator = gpu_coordinator
         self.admission = asyncio.Lock()
 
@@ -567,7 +568,7 @@ class LocalImageBackend:
         """
         if self.gpu_coordinator is None:
             return choose_device(await self.gpu_probe()), None, False
-        lease = self.gpu_coordinator.try_image_lease()
+        lease = self.take_lease()
         if lease is None:
             LOGGER.info("image_gpu_lease_unavailable device=cpu")
             return DevicePlan("cpu"), None, True
@@ -582,12 +583,29 @@ class LocalImageBackend:
         LOGGER.info("image_gpu_lease_acquired")
         return plan, lease, False
 
+    def take_lease(self):
+        """Ask the coordinator for a short lease without waiting; None means CPU only.
+
+        A short lease is refused while voice is resident, guarded inference runs, another job
+        holds the GPU, or CORE is paused for an exclusive job (ADR-228).
+        """
+        take = getattr(self.gpu_coordinator, "try_image_lease", None)
+        if take is not None:
+            # The ADR-204 name, kept by HarnessGPUAdmission over the same short lease, so the
+            # audit lines stay those of ADR-204.
+            return take()
+        return self.gpu_coordinator.try_lease("short")
+
     def release_lease(self, lease):
         """Return a held GPU lease to the coordinator; a coordinator failure is logged, not raised."""
         if lease is None:
             return
         try:
-            self.gpu_coordinator.release_image_lease(lease)
+            give = getattr(self.gpu_coordinator, "release_image_lease", None)
+            if give is not None:
+                give(lease)
+            else:
+                self.gpu_coordinator.release_lease(lease)
             LOGGER.info("image_gpu_lease_released")
         except Exception:
             LOGGER.error("image_gpu_lease_release_failed")

@@ -1,7 +1,9 @@
 """Start, stop and inspect the mutually exclusive Aevra stacks (ADR-201 slice S7, option A).
 
 llama runs in Compose; the Aevra app runs natively on the host as a transient systemd user unit, so
-the host bwrap sandbox (voice workers, PDF and image extraction) works.
+the host bwrap sandbox (voice workers, PDF and image extraction) works. llama-pause and
+llama-resume stop and restart only the llama container for an exclusive GPU job (ADR-228), behind
+ASSISTANT_GPU_EXCLUSIVE_JOBS=1.
 """
 
 import argparse
@@ -9,6 +11,7 @@ import ast
 import contextlib
 import errno
 import fcntl
+import hmac
 import http.client
 import json
 import logging
@@ -23,7 +26,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -126,6 +129,28 @@ MEASUREMENT_LOCK_MAX_BYTES = 4096
 # Linux PID_MAX_LIMIT (64-bit); a larger pid in a lock is not a pid of any process.
 PID_MAX_LIMIT = 4194304
 PID_NS_PATTERN = re.compile(r"pid:\[[0-9]{1,20}\]")
+# ADR-228 (INFRA-3): llama-pause / llama-resume for an exclusive GPU job. The pause record lives in
+# $XDG_RUNTIME_DIR (tmpfs, so a reboot clears it); the app reads it with the same name and bound
+# (src/infrastructure/gpu_pause_state.py; a test pins the two together).
+EXCLUSIVE_KEY = "ASSISTANT_GPU_EXCLUSIVE_JOBS"
+GPU_STATE_NAME = "aevra-gpu-state.json"
+GPU_STATE_MAX_BYTES = 4096
+GPU_STATES = frozenset({"pausing", "paused", "resuming", "failed"})
+PAUSE_JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# benchmarks/measurement_lock.py writes uuid4().hex as a lock's token.
+MEASUREMENT_TOKEN = re.compile(r"[0-9a-f]{32}")
+# The longest exclusive job window (ADR-228 §4); also the default expected pause length.
+PAUSE_MAX_SECONDS = 2700
+# After `compose stop` (30 s grace) the GPU must be free within this bound, or the pause fails
+# closed with gpu_release_unverified and llama stays down.
+PAUSE_RELEASE_SECONDS = 60
+RESUME_GATE_SECONDS = 180
+RESUME_MAX_SECONDS = 900
+GATE_POLL_SECONDS = 2
+# The ADR-205 switch request directory and its request lifetime (apps/harness/stack_switch.py).
+SWITCH_DIRECTORY = "aevra-switch"
+SWITCH_REQUEST_SECONDS = 120
+ENVIRON_MAX_BYTES = 262144
 
 
 @dataclass(frozen=True)
@@ -208,6 +233,8 @@ APP_FLAGS = {
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
     # ADR-226: the image model; unset or empty is sd15, any other value leaves images off.
     "ASSISTANT_IMAGE_MODEL": frozenset({"", "sd15", "flux2-klein-4b"}),
+    # ADR-228 exclusive GPU jobs; llama-pause also requires exactly "1".
+    "ASSISTANT_GPU_EXCLUSIVE_JOBS": frozenset({"", "0", "1"}),
 }
 # ADR-210 (P5) and ADR-211 (P5.1) switches, each off unless exactly "1". The app stops at start on any other
 # value (apps/harness/assistant_flags.py), so every preflight checks them, with the app's code.
@@ -1152,6 +1179,35 @@ class Host:
         value = (result.stdout or "").strip()
         return value if result.returncode == 0 and value in {"yes", "no"} else "unknown"
 
+    def unit_env_value(self, name, key, env):
+        """Return one variable of a unit's main process environment: "" when unset, None when unreadable.
+
+        Only the named key is decoded; no other value leaves this method or reaches a log.
+        """
+        try:
+            result = self.run(
+                ["systemctl", "--user", "show", "--property=MainPID", "--value", name],
+                env=env,
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        pid = (result.stdout or "").strip()
+        if result.returncode != 0 or not pid.isdigit() or int(pid) <= 0:
+            return None
+        try:
+            with open(self.proc / pid / "environ", "rb") as handle:
+                data = handle.read(ENVIRON_MAX_BYTES + 1)
+        except OSError:
+            return None
+        if len(data) > ENVIRON_MAX_BYTES:
+            return None
+        prefix = key.encode("ascii") + b"="
+        for item in data.split(b"\0"):
+            if item.startswith(prefix):
+                return item[len(prefix) :].decode("utf-8", "replace")
+        return ""
+
     def manager_env_names(self, env):
         """Return only the variable names of the user manager's environment; values are dropped."""
         result = self.run(
@@ -1500,6 +1556,112 @@ def lock_details(stack, record, now):
     )
 
 
+def iso_utc(seconds):
+    """Format epoch seconds as an ISO-8601 UTC timestamp with an explicit offset."""
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
+
+
+def gpu_state_file(runtime_dir):
+    """Return the CORE pause record path in the guard's runtime directory."""
+    return Path(runtime_dir) / GPU_STATE_NAME
+
+
+def read_gpu_state(path):
+    """Classify the CORE pause record as ("absent"|"invalid"|"valid", record).
+
+    A record that is not a small regular JSON object of this uid with a known state and stack is
+    invalid; the guard refuses on it rather than guessing whether CORE is paused.
+    """
+    try:
+        descriptor = os.open(
+            path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        )
+    except FileNotFoundError:
+        return "absent", None
+    except OSError:
+        return "invalid", None
+    try:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_size > GPU_STATE_MAX_BYTES
+        ):
+            return "invalid", None
+        data = os.read(descriptor, GPU_STATE_MAX_BYTES + 1)
+    except OSError:
+        return "invalid", None
+    finally:
+        os.close(descriptor)
+    record = json_object(data) if len(data) <= GPU_STATE_MAX_BYTES else None
+    if (
+        record is None
+        or record.get("state") not in GPU_STATES
+        or record.get("stack") not in STACKS
+    ):
+        return "invalid", None
+    return "valid", record
+
+
+def write_gpu_state(path, record):
+    """Replace the pause record atomically, owner-only; StackFailed when it cannot be written."""
+    data = json.dumps(record, sort_keys=True).encode("utf-8")
+    if len(data) > GPU_STATE_MAX_BYTES:
+        raise StackFailed("gpu_state_unwritable")
+    temporary = Path(path).with_name(f".{GPU_STATE_NAME}.{uuid.uuid4().hex}")
+    try:
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise StackFailed("gpu_state_unwritable") from None
+
+
+def clear_gpu_state(path):
+    """Remove the pause record; an absent one is fine."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise StackFailed("gpu_state_unwritable") from None
+
+
+def switch_pending(runtime_dir, now):
+    """Whether an ADR-205 switch request waits or runs: processing.json or a young request.json.
+
+    An unreadable request counts as pending, so the pause refuses rather than races a switch.
+    """
+    directory = Path(runtime_dir) / SWITCH_DIRECTORY
+    if os.path.lexists(directory / "processing.json"):
+        return True
+    try:
+        info = os.lstat(directory / "request.json")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return abs(now - info.st_mtime) <= SWITCH_REQUEST_SECONDS
+
+
+def stop_code(error):
+    """The finite code a pause or resume records for the exception that ended it."""
+    if isinstance(error, KeyboardInterrupt):
+        return "interrupted"
+    if isinstance(error, SWITCH_ERRORS):
+        return failure_code(error)
+    return "unexpected_error"
+
+
 class Guard:
     """Apply the ADR-201 refusals and the start/stop order to one stack at a time."""
 
@@ -1519,7 +1681,9 @@ class Guard:
         """Return the stack's measurement lock file, which a benchmark runner creates."""
         return self.settings.state_dir / STACKS[stack] / MEASUREMENT_LOCK
 
-    def check_measurement_locks(self, command, *, override=False, now=None):
+    def check_measurement_locks(
+        self, command, *, override=False, now=None, token=None, resume=False
+    ):
         """Refuse a state change while any stack's measurement lock names a live process.
 
         Every stack is checked: both share the GPU and the container names, so changing either
@@ -1527,9 +1691,16 @@ class Guard:
         never removed: the runner that takes the next lock cleans it up. A lock from another pid
         namespace refuses like a live one. ``override`` (owner only) logs each live, foreign or
         invalid lock and goes on.
+
+        ADR-228 adds two exceptions and no new lock. ``token`` (llama-pause only) is the ``token``
+        a runner's MeasurementLock wrote: the pause goes on only when every live lock is that
+        runner's own, so an exclusive-GPU measurement may pause CORE but never another session's
+        run. ``resume`` (llama-resume) never refuses: giving CORE back cannot hurt a measurement
+        more than leaving it stopped, so each lock is only logged.
         """
         now = time.time() if now is None else now
         refusals = []
+        matched = False
         for stack in sorted(STACKS):
             state, record = read_measurement_lock(self.measurement_lock_path(stack))
             if state == "absent":
@@ -1545,6 +1716,22 @@ class Guard:
                     details["pid"],
                 )
                 continue
+            if (
+                state == "live"
+                and token is not None
+                and isinstance(record.get("token"), str)
+                and hmac.compare_digest(record["token"], token)
+            ):
+                matched = True
+                details = lock_details(stack, record, now)
+                LOGGER.warning(
+                    "aevra_stack_measurement_lock_pause_allowed command=%s stack=%s owner=%s pid=%s",
+                    command,
+                    details["stack"],
+                    details["owner"],
+                    details["pid"],
+                )
+                continue
             if state in ("live", "foreign"):
                 code = (
                     "measurement_lock_held"
@@ -1554,6 +1741,13 @@ class Guard:
                 refusal = Refusal(code, lock_details(stack, record, now))
             else:
                 refusal = Refusal("measurement_lock_invalid", {"stack": STACKS[stack]})
+            if resume:
+                LOGGER.warning(
+                    "aevra_stack_measurement_lock_resume_allowed command=%s %s",
+                    command,
+                    refusal.line(),
+                )
+                continue
             if override:
                 LOGGER.warning(
                     "aevra_stack_measurement_lock_overridden command=%s %s",
@@ -1562,6 +1756,9 @@ class Guard:
                 )
                 continue
             refusals.append(refusal)
+        if token is not None and not matched and not override:
+            # A token that names no live lock: the caller is confused about its own run.
+            refusals.append(Refusal("measurement_token_unmatched"))
         if refusals:
             raise StackRefused(refusals)
 
@@ -2444,6 +2641,417 @@ class Guard:
             restored,
         )
 
+    def gpu_state_path(self):
+        """The CORE pause record in XDG_RUNTIME_DIR (main() checked the directory under the lock)."""
+        return gpu_state_file(self.environ["XDG_RUNTIME_DIR"])
+
+    def check_gpu_state(self):
+        """Refuse up and switch while a CORE pause record exists: resume or down that stack first."""
+        state, record = read_gpu_state(self.gpu_state_path())
+        if state == "absent":
+            return
+        if state == "invalid":
+            refuse("gpu_state_invalid")
+        refuse("core_paused", stack=STACKS[record["stack"]], state=record["state"])
+
+    def clear_gpu_state_after_down(self, stack):
+        """A stopped stack is not paused: drop its pause record (or an unreadable one) after down."""
+        path = self.gpu_state_path()
+        state, record = read_gpu_state(path)
+        if state == "absent" or (state == "valid" and record["stack"] != stack):
+            return
+        clear_gpu_state(path)
+        LOGGER.warning(
+            "aevra_stack_gpu_state_cleared stack=%s reason=down state=%s",
+            STACKS[stack],
+            record["state"] if record else "invalid",
+        )
+
+    def app_gpu_mib(self, stack):
+        """MiB the stack's app unit holds on the GPU (voice ASR or a short image lease), or None."""
+        try:
+            processes = self.host.gpu_processes()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return None
+        units = {unit_name(stack)}
+        return sum(
+            used
+            for _, used, cgroup in processes
+            if cgroup and aevra_cgroup(cgroup, units, set())
+        )
+
+    def pause_refusals(self, stack, job, seconds):
+        """Every reason not to pause CORE now; nothing is changed while they are collected."""
+        refusals = []
+        if not isinstance(job, str) or not PAUSE_JOB.fullmatch(job):
+            refusals.append(Refusal("pause_job_invalid"))
+        if type(seconds) is not int or not 1 <= seconds <= PAUSE_MAX_SECONDS:
+            refusals.append(
+                Refusal("pause_seconds_invalid", {"max_seconds": PAUSE_MAX_SECONDS})
+            )
+        common_path = self.settings.secrets_dir / "common.env"
+        try:
+            owner_only_file(common_path, "common_env", mode_mask=0o077)
+            common = read_common_env(common_path)
+        except StackRefused as error:
+            refusals.extend(error.refusals)
+            common = {}
+        if common.get(EXCLUSIVE_KEY) != "1":
+            refusals.append(Refusal("exclusive_jobs_disabled", {"key": EXCLUSIVE_KEY}))
+        state, record = read_gpu_state(self.gpu_state_path())
+        if state == "invalid":
+            refusals.append(Refusal("gpu_state_invalid"))
+        elif state == "valid":
+            refusals.append(
+                Refusal(
+                    "core_already_paused",
+                    {"stack": STACKS[record["stack"]], "state": record["state"]},
+                )
+            )
+        if switch_pending(self.environ["XDG_RUNTIME_DIR"], time.time()):
+            refusals.append(Refusal("switch_in_progress"))
+        containers = self.host.containers()
+        if not any(
+            c.project == STACKS[stack]
+            and c.name == LLAMA
+            and c.state == "running"
+            and c.health == "healthy"
+            for c in containers
+        ):
+            refusals.append(Refusal("core_not_running", {"stack": STACKS[stack]}))
+        for container in containers:
+            if (
+                container.project in set(STACKS.values()) - {STACKS[stack]}
+                and container.state == "running"
+            ):
+                refusals.append(
+                    Refusal(
+                        "other_stack_present",
+                        {"stack": container.project, "container": container.name},
+                    )
+                )
+        env = self.base_env()
+        unit = self.host.unit(unit_name(stack), env)
+        if not unit.known:
+            refusals.append(Refusal("systemd_user_unavailable"))
+        elif unit.active != "active":
+            refusals.append(Refusal("app_unit_not_active", {"unit": unit_name(stack)}))
+        else:
+            # The running app must have read the flag, or it would not fail fast while paused.
+            value = self.host.unit_env_value(unit_name(stack), EXCLUSIVE_KEY, env)
+            if value is None:
+                refusals.append(
+                    Refusal("app_environment_unreadable", {"unit": unit_name(stack)})
+                )
+            elif value != "1":
+                refusals.append(Refusal("app_flag_not_loaded", {"key": EXCLUSIVE_KEY}))
+        own = self.app_gpu_mib(stack)
+        aevra = self.aevra_gpu_mib()
+        try:
+            used = self.host.gpu_apps()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            used = None
+        if own is None or used is None:
+            refusals.append(Refusal("gpu_probe_failed"))
+        else:
+            if own:
+                # Voice residency (ASR) or a short image lease lives in the app unit's cgroup.
+                refusals.append(Refusal("app_gpu_resident", {"used_mib": own}))
+            if aevra is None:
+                refusals.append(Refusal("gpu_attribution_unavailable"))
+            elif used - aevra > FOREIGN_GPU_MIB:
+                refusals.append(
+                    Refusal(
+                        "foreign_gpu_over_budget",
+                        {"used_mib": used - aevra, "budget_mib": FOREIGN_GPU_MIB},
+                    )
+                )
+        return refusals
+
+    def gpu_free_refusals(self):
+        """Refusals while the GPU lacks room for CORE: free VRAM below the llama gate or foreign use over budget."""
+        try:
+            _, free = self.host.gpu()
+            used = self.host.gpu_apps()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return [Refusal("gpu_probe_failed")]
+        refusals = []
+        if free < VRAM_BEFORE_LLAMA_MIB:
+            refusals.append(
+                Refusal(
+                    "gpu_release_unverified",
+                    {"free_mib": free, "required_mib": VRAM_BEFORE_LLAMA_MIB},
+                )
+            )
+        if used > FOREIGN_GPU_MIB:
+            refusals.append(
+                Refusal(
+                    "foreign_gpu_over_budget",
+                    {"used_mib": used, "budget_mib": FOREIGN_GPU_MIB},
+                )
+            )
+        return refusals
+
+    def llama_running(self, stack):
+        """Whether the stack's llama container runs (or restarts)."""
+        return any(
+            c.project == STACKS[stack]
+            and c.name == LLAMA
+            and c.state in {"running", "restarting"}
+            for c in self.host.containers()
+        )
+
+    def wait_gpu_released(self, stack, seconds):
+        """Poll until llama is stopped and the GPU has CORE's room free, or fail closed."""
+        deadline = self.host.monotonic() + seconds
+        while True:
+            refusals = (
+                [Refusal("llama_still_running")] if self.llama_running(stack) else []
+            )
+            refusals = refusals or self.gpu_free_refusals()
+            if not refusals:
+                return
+            if self.host.monotonic() >= deadline:
+                LOGGER.error(
+                    "aevra_stack_gpu_release_unverified stack=%s %s",
+                    STACKS[stack],
+                    refusals[0].line(),
+                )
+                raise StackFailed("gpu_release_unverified")
+            self.host.sleep(GATE_POLL_SECONDS)
+
+    def llama_pause(self, stack, job, seconds=PAUSE_MAX_SECONDS):
+        """Stop only the stack's llama container for one exclusive job and record CORE paused.
+
+        The app unit keeps running and, reading the record, answers 503 core_paused. Refused before
+        any change while the flag is off, a record exists, a switch is pending, CORE is not
+        healthy, the running app lacks the flag, the app holds GPU memory (voice or an image
+        lease) or a foreign tenant is over budget. After the stop the GPU must be released within
+        PAUSE_RELEASE_SECONDS; otherwise the record says failed/gpu_release_unverified and llama
+        stays down, so two models never share the card.
+        """
+        refusals = self.pause_refusals(stack, job, seconds)
+        if refusals:
+            raise StackRefused(refusals)
+        path = self.gpu_state_path()
+        now = time.time()
+        record = dict(
+            version=1,
+            stack=stack,
+            state="pausing",
+            job=job,
+            code=None,
+            started_at=iso_utc(now),
+            expected_end=iso_utc(now + seconds),
+            paused_at=None,
+        )
+        write_gpu_state(path, record)
+        started = self.host.monotonic()
+        try:
+            stopped = self.compose(
+                stack, "stop", "--timeout", str(LLAMA_STOP_SECONDS), LLAMA
+            )
+            if stopped != 0:
+                raise StackFailed("llama_stop_failed")
+            self.wait_gpu_released(stack, PAUSE_RELEASE_SECONDS)
+        except BaseException as error:
+            # The record must say failed even when a second signal arrives meanwhile.
+            with signals_deferred():
+                code = stop_code(error)
+                with contextlib.suppress(StackFailed):
+                    write_gpu_state(path, dict(record, state="failed", code=code))
+                LOGGER.error(
+                    "aevra_stack_llama_pause_failed stack=%s job=%s code=%s"
+                    " effect=llama_down_until_resume",
+                    STACKS[stack],
+                    job,
+                    code,
+                )
+            raise
+        record.update(state="paused", paused_at=iso_utc(time.time()))
+        write_gpu_state(path, record)
+        LOGGER.info(
+            "aevra_stack_llama_paused stack=%s job=%s seconds=%.1f expected_end=%s",
+            STACKS[stack],
+            job,
+            self.host.monotonic() - started,
+            record["expected_end"],
+        )
+        return dict(stack=STACKS[stack], state="paused", job=job)
+
+    def resume_refusals(self, stack, worker):
+        """Every reason llama may not start yet: the job's worker, a native CORE, port, image, GPU, RAM."""
+        refusals = []
+        if worker is not None and pid_alive(*worker):
+            refusals.append(Refusal("worker_running", {"pid": worker[0]}))
+        if self.host.native_llama():
+            refusals.append(Refusal("native_core_running"))
+        if not self.host.port_free(LLAMA_PORT):
+            refusals.append(Refusal("port_busy", {"port": LLAMA_PORT}))
+        for image in IMAGES:
+            if not self.host.image_present(image):
+                refusals.append(Refusal("image_missing", {"image": image}))
+        refusals.extend(self.gpu_free_refusals())
+        try:
+            available = self.host.mem_available_kib()
+        except (ValueError, OSError):
+            refusals.append(Refusal("memory_probe_failed"))
+        else:
+            if available < MEM_AVAILABLE_KIB:
+                refusals.append(
+                    Refusal(
+                        "memory_insufficient",
+                        {
+                            "available_mib": available // 1024,
+                            "required_mib": MEM_AVAILABLE_KIB // 1024,
+                        },
+                    )
+                )
+        return refusals
+
+    def llama_healthy(self, stack):
+        """Whether the stack's llama container runs and its healthcheck passed."""
+        return any(
+            c.project == STACKS[stack]
+            and c.name == LLAMA
+            and c.state == "running"
+            and c.health == "healthy"
+            for c in self.host.containers()
+        )
+
+    def voice_headroom(self, stack):
+        """Re-check the voice gate after llama loaded; the app's voice setting changes only at up."""
+        enabled, reason = self.voice_decision(stack)
+        if enabled != "1":
+            LOGGER.warning(
+                "aevra_stack_voice_headroom stack=%s state=low reason=%s"
+                " effect=voice_prepare_may_fail_until_next_up",
+                STACKS[stack],
+                reason,
+            )
+        return "ok" if enabled == "1" else reason
+
+    def llama_resume(
+        self, stack, job=None, worker_pid=None, seconds=RESUME_GATE_SECONDS
+    ):
+        """Start the paused llama again once the job's GPU and RAM are released, then clear the record.
+
+        Waits up to ``seconds`` for the worker (when named) to exit, free VRAM of at least
+        VRAM_BEFORE_LLAMA_MIB, foreign GPU use within FOREIGN_GPU_MIB and MemAvailable of at least
+        14 GiB. A gate still failing at the deadline refuses with the record kept (its code set).
+        The existing container starts with `up --no-recreate`, so the B4 flags are the ones it
+        was created with; a start or health failure stops llama again and records failed.
+        """
+        if job is not None and (
+            not isinstance(job, str) or not PAUSE_JOB.fullmatch(job)
+        ):
+            refuse("pause_job_invalid")
+        if type(seconds) is not int or not 1 <= seconds <= RESUME_MAX_SECONDS:
+            refuse("resume_seconds_invalid", max_seconds=RESUME_MAX_SECONDS)
+        if worker_pid is not None and (
+            type(worker_pid) is not int or not 0 < worker_pid <= PID_MAX_LIMIT
+        ):
+            refuse("worker_pid_invalid")
+        path = self.gpu_state_path()
+        state, record = read_gpu_state(path)
+        if state == "absent" and job is None:
+            refuse("core_not_paused", stack=STACKS[stack])
+        if state == "invalid":
+            refuse("gpu_state_invalid")
+        if state == "absent" or (job is not None and record.get("job") != job):
+            # A resume named for one job (the broker's or its dead-man timer) never touches
+            # another job's pause, nor a CORE that is no longer paused: a no-op, exit 0.
+            reason = "core_not_paused" if state == "absent" else "pause_job_mismatch"
+            LOGGER.warning(
+                "aevra_stack_llama_resume_skipped stack=%s job=%s reason=%s",
+                STACKS[stack],
+                job,
+                reason,
+            )
+            return dict(stack=STACKS[stack], state="skipped", job=job)
+        if record["stack"] != stack:
+            refuse("gpu_state_stack_mismatch", stack=STACKS[record["stack"]])
+        if self.llama_healthy(stack):
+            # A stale record (the pause or resume died after llama was up again, or someone
+            # started it by hand): CORE serves, so the record only blocks chat. Drop it.
+            clear_gpu_state(path)
+            LOGGER.warning(
+                "aevra_stack_gpu_state_stale_cleared stack=%s state=%s job=%s",
+                STACKS[stack],
+                record["state"],
+                record.get("job"),
+            )
+            return dict(
+                stack=STACKS[stack], state="already_running", job=record.get("job")
+            )
+        if self.llama_running(stack):
+            refuse("llama_already_running", stack=STACKS[stack])
+        for container in self.host.containers():
+            if (
+                container.project in set(STACKS.values()) - {STACKS[stack]}
+                and container.state == "running"
+            ):
+                refuse(
+                    "other_stack_present",
+                    stack=container.project,
+                    container=container.name,
+                )
+        # The start time pins the worker, so a reused pid never reads as the job's worker.
+        worker = (
+            None if worker_pid is None else (worker_pid, proc_start_ticks(worker_pid))
+        )
+        deadline = self.host.monotonic() + seconds
+        while True:
+            refusals = self.resume_refusals(stack, worker)
+            if not refusals:
+                break
+            if self.host.monotonic() >= deadline:
+                with signals_deferred(), contextlib.suppress(StackFailed):
+                    write_gpu_state(path, dict(record, code=refusals[0].code))
+                raise StackRefused(refusals)
+            self.host.sleep(GATE_POLL_SECONDS)
+        record.update(state="resuming", code=None, resumed_at=iso_utc(time.time()))
+        write_gpu_state(path, record)
+        started = self.host.monotonic()
+        wait = ["up", "--detach", "--wait", "--wait-timeout", str(WAIT_SECONDS)]
+        wait += ["--no-recreate", "--no-deps", "--pull", "never", "--no-build"]
+        try:
+            if self.compose(stack, *wait, LLAMA) != 0:
+                raise StackFailed("llama_start_failed")
+            if not self.llama_healthy(stack):
+                raise StackFailed("llama_unhealthy")
+        except BaseException as error:
+            with signals_deferred():
+                code = stop_code(error)
+                LOGGER.error(
+                    "aevra_stack_llama_resume_failed stack=%s job=%s code=%s"
+                    " effect=llama_stopped",
+                    STACKS[stack],
+                    record.get("job"),
+                    code,
+                )
+                try:
+                    self.compose(
+                        stack, "stop", "--timeout", str(LLAMA_STOP_SECONDS), LLAMA
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    LOGGER.error(
+                        "aevra_stack_llama_stop_failed stack=%s", STACKS[stack]
+                    )
+                with contextlib.suppress(StackFailed):
+                    write_gpu_state(path, dict(record, state="failed", code=code))
+            raise
+        headroom = self.voice_headroom(stack)
+        clear_gpu_state(path)
+        LOGGER.info(
+            "aevra_stack_llama_resumed stack=%s job=%s seconds=%.1f voice_headroom=%s",
+            STACKS[stack],
+            record.get("job"),
+            self.host.monotonic() - started,
+            headroom,
+        )
+        return dict(stack=STACKS[stack], state="resumed", job=record.get("job"))
+
     def config(self, stack):
         """Validate the merged compose file quietly; the resolved output would include secrets."""
         if self.compose(stack, "config", "--quiet") != 0:
@@ -2587,7 +3195,38 @@ def parser():
         ("config", "validate the merged compose file quietly"),
     ):
         sub.add_parser(name, help=text).add_argument("stack", choices=sorted(STACKS))
-    for command in (up, switch, sub.choices["down"]):
+    pause = sub.add_parser(
+        "llama-pause",
+        help="stop only llama for an exclusive GPU job (ADR-228); the app keeps running",
+    )
+    pause.add_argument("stack", choices=sorted(STACKS))
+    pause.add_argument("--job", required=True, help="the exclusive job's id (a label)")
+    pause.add_argument(
+        "--measurement-token",
+        help="the token of this runner's own live measurement lock (MeasurementLock.record)",
+    )
+    pause.add_argument(
+        "--seconds",
+        type=int,
+        default=PAUSE_MAX_SECONDS,
+        help=f"expected pause length, 1..{PAUSE_MAX_SECONDS} s (sets Retry-After)",
+    )
+    resume = sub.add_parser(
+        "llama-resume",
+        help="start the paused llama once the job released the GPU and RAM, then clear the pause",
+    )
+    resume.add_argument("stack", choices=sorted(STACKS))
+    resume.add_argument("--job", help="refuse unless the pause belongs to this job")
+    resume.add_argument(
+        "--worker-pid", type=int, help="wait until this worker process has exited"
+    )
+    resume.add_argument(
+        "--timeout",
+        type=int,
+        default=RESUME_GATE_SECONDS,
+        help=f"seconds to wait for the release gates, 1..{RESUME_MAX_SECONDS}",
+    )
+    for command in (up, switch, sub.choices["down"], pause):
         command.add_argument(
             "--override-measurement-lock",
             action="store_true",
@@ -2643,17 +3282,33 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
             return EXIT_OK
         with stack_lock(environ.get("XDG_RUNTIME_DIR")):
             # Checked under the flock a runner also takes to create its lock, so no race is left.
+            if args.command == "llama-pause" and args.measurement_token is not None:
+                if not MEASUREMENT_TOKEN.fullmatch(args.measurement_token):
+                    refuse("measurement_token_invalid")
             guard.check_measurement_locks(
-                args.command, override=args.override_measurement_lock
+                args.command,
+                # ADR-228: llama-resume only gives back CORE, so a lock never stops it; a
+                # llama-pause may go on under its own runner's live lock, named by its token.
+                override=getattr(args, "override_measurement_lock", False),
+                token=getattr(args, "measurement_token", None),
+                resume=args.command == "llama-resume",
             )
+            if args.command in ("up", "switch"):
+                # A paused CORE (ADR-228) is resumed or downed first, never switched away.
+                guard.check_gpu_state()
             if args.command == "up":
                 guard.up(args.stack, voice=not args.no_voice, features=args.features)
             elif args.command == "switch":
                 guard.switch(
                     args.stack, voice=not args.no_voice, features=args.features
                 )
+            elif args.command == "llama-pause":
+                guard.llama_pause(args.stack, args.job, args.seconds)
+            elif args.command == "llama-resume":
+                guard.llama_resume(args.stack, args.job, args.worker_pid, args.timeout)
             else:
                 guard.down(args.stack)
+                guard.clear_gpu_state_after_down(args.stack)
         return EXIT_OK
     except StackRefused as error:
         for refusal in error.refusals:

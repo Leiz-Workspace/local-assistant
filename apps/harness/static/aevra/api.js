@@ -52,6 +52,7 @@ export const ERRORS = {
   auth_unavailable: "Máy chủ không đọc được file principals (kiểm tra AEVRA_PRINCIPALS_FILE, quyền 0600 và uid của container).",
   single_local_principal_required: "Tự tạo phiên chỉ hỗ trợ file principals có đúng một principal.",
   inference_busy: "Model đang bận trả lời yêu cầu khác. Hãy thử lại sau ít phút.",
+  core_paused: "CORE đang tạm dừng để nhường GPU cho một tác vụ tạo ảnh/video. Hãy thử lại sau khi tác vụ xong.",
   stream_timeout: "Câu trả lời quá thời gian cho phép và đã bị dừng.",
   attachment_too_large: "Tệp đính kèm vượt giới hạn (64 KB mỗi tệp, 192 KB tổng).",
   invalid_upstream_event: "Model trả về dữ liệu không hợp lệ.",

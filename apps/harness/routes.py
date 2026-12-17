@@ -36,7 +36,7 @@ from apps.harness.inference import (
 )
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
-from apps.harness.service import HarnessError
+from apps.harness.service import CorePausedError, HarnessError
 from src.application.services.agent_loop import (
     AgentError,
     AgentLoop,
@@ -3929,6 +3929,7 @@ STREAM_MESSAGES = {
     "stream_limit": "The answer exceeded the stream size limit.",
     "skill_operation_denied": "The skill is no longer authorized.",
     "inference_busy": "Another request is still using the local model.",
+    "core_paused": "The local model is paused for a GPU job; try again later.",
     "stream_timeout": "The answer took too long and was stopped.",
     "tool_timeout": "The tool took too long and was stopped.",
     "tool_busy": "The tool is busy or rate limited; try again shortly.",
@@ -4003,6 +4004,8 @@ def stream_error_code(error, policy, started=False):
     client's history-policy fault; later faults come from CORE or the transport.
     """
     if isinstance(error, ContextError):
+        return error.code
+    if isinstance(error, CorePausedError):
         return error.code
     if isinstance(error, SpecialLiteralsStale):
         return "special_literals_stale"

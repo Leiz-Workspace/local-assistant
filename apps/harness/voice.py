@@ -14,8 +14,12 @@ from apps.api.core.conversation_auth import authenticate_principal, load_princip
 from apps.api.voice_identity import Actor
 from apps.api.voice_routes import bounded_body, operation_id, strict_object
 from apps.harness.attachments import AttachmentRoute, disconnected
-from apps.harness.service import HarnessError
-from src.application.services.gpu_admission import AdmissionBusy, GPUAdmission
+from apps.harness.service import CorePausedError, HarnessError
+from src.application.services.gpu_admission import (
+    AdmissionBusy,
+    CorePaused,
+    GPUAdmission,
+)
 from src.application.services.voice_pipeline import VoiceError
 from src.application.services.voice_session import PRODUCT_BUDGETS, VoiceSession
 from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
@@ -96,46 +100,42 @@ def credential_valid(actor):
 
 
 class HarnessGPUAdmission(GPUAdmission):
-    """Voice residency admission that also lends one short non-blocking GPU lease to image jobs.
+    """Voice residency admission that also lends short GPU leases to image jobs (ADR-204, ADR-228).
 
-    Voice and the local image worker share one GPU. While an image job holds the lease, voice
-    Prepare is refused with the existing AdmissionBusy (voice_gpu_busy); while voice is resident,
-    running inference or quarantined, no image lease is lent and the image job uses the CPU.
-    Without an image lease every voice decision is exactly the parent's.
+    Voice and the local image worker share one GPU. While an image job holds the short lease,
+    voice Prepare is refused with the existing AdmissionBusy (voice_gpu_busy); while voice is
+    resident, running inference or quarantined, no short lease is lent and the image job uses the
+    CPU. Without a short or exclusive lease every voice decision is exactly the parent's. The
+    exclusive kind exists only after configure_exclusive() (ASSISTANT_GPU_EXCLUSIVE_JOBS=1).
     """
 
-    def __init__(self):
-        """Start idle with no image lease outstanding."""
-        super().__init__()
-        self.image_lease = None
+    @property
+    def image_lease(self):
+        """The outstanding short lease (the image job's), kept under its ADR-204 name."""
+        return self.short
 
     def acquire(self):
         """Refuse voice residency while an image GPU job holds the lease, else defer to the parent."""
-        if self.image_lease is not None:
+        if self.short is not None:
             LOGGER.warning("gpu_residency_denied reason=image_job")
             raise AdmissionBusy("gpu_busy")
         return super().acquire()
 
     def try_image_lease(self):
         """Lend the GPU to one image job without waiting; None when voice holds or may hold it."""
-        if (
-            self.poisoned
-            or self.residency is not None
-            or self.calls
-            or self.image_lease is not None
-        ):
+        lease = self.grant_short()
+        if lease is None:
             LOGGER.info("gpu_image_lease_denied")
             return None
-        self.image_lease = object()
         LOGGER.info("gpu_image_lease_acquired")
-        return self.image_lease
+        return lease
 
     def release_image_lease(self, lease):
         """Return the exact image lease; a stale or foreign token changes nothing."""
-        if lease is None or lease is not self.image_lease:
+        if lease is None or lease is not self.short:
             LOGGER.warning("gpu_image_lease_release_mismatch")
             return
-        self.image_lease = None
+        self.short = None
         LOGGER.info("gpu_image_lease_released")
 
 
@@ -223,6 +223,9 @@ class VoiceRoute(AttachmentRoute):
                 raise HarnessError(
                     "voice_" + error.code, STATUS_BY_CODE.get(error.code, 409)
                 ) from None
+            except CorePaused as error:
+                # ADR-228: CORE is paused for an exclusive GPU job; voice waits like chat.
+                raise CorePausedError(error.retry_after) from None
             except AdmissionBusy:
                 raise HarnessError("voice_gpu_busy", 409) from None
 

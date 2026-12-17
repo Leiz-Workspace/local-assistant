@@ -30,6 +30,9 @@ LOGGER = logging.getLogger("measurement_lock")
 STACK_DIRS = {"core": "aevra-core-stack", "unrestricted": "aevra-unrestricted-stack"}
 LOCK_NAME = "measurement.lock"
 STACK_FLOCK_NAME = "aevra-stack.lock"
+# Must equal scripts/aevra_stack.py GPU_STATE_NAME: while the guard's CORE pause record exists
+# (ADR-228 llama-pause), CORE is down for an exclusive GPU job and no measurement may start.
+GPU_STATE_NAME = "aevra-gpu-state.json"
 MAX_LOCK_BYTES = 4096
 # Must equal scripts/aevra_stack.py PID_MAX_LIMIT and PID_NS_PATTERN; a test pins them together.
 PID_MAX_LIMIT = 4194304
@@ -324,6 +327,9 @@ class MeasurementLock:
         )
         data = json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8")
         with stack_flock(self.runtime_dir):
+            if os.path.lexists(Path(self.runtime_dir) / GPU_STATE_NAME):
+                # Any record, readable or not: the guard decides on resume, not the runner.
+                raise MeasurementLockRefused("core_paused")
             state, existing = read_lock(self.path)
             if state in ("live", "foreign"):
                 raise MeasurementLockRefused(

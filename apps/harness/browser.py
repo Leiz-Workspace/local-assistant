@@ -32,6 +32,7 @@ from apps.harness import tailnet
 from apps.harness.assets import ASSETS, PIN, VERSION
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.routes import ClosingStreamingResponse
+from apps.harness.service import CorePausedError
 from apps.branding.identity import brand_index, resource
 from src.application.services.special_literals import (
     SpecialLiteralsStale,
@@ -784,6 +785,12 @@ def register_browser(app, *, asset_root=ASSETS):
                 yield (
                     b'data: {"error":{"code":"special_literals_stale",'
                     b'"message":"Local inference is refused for this model."}}\n\n'
+                )
+            except CorePausedError:
+                LOGGER.warning("harness_ui_stream_failed code=core_paused")
+                yield (
+                    b'data: {"error":{"code":"core_paused",'
+                    b'"message":"The local model is paused for a GPU job; try again later."}}\n\n'
                 )
             except Exception:
                 LOGGER.warning("harness_ui_stream_failed")

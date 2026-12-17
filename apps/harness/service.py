@@ -35,6 +35,14 @@ class HarnessError(Exception):
         super().__init__(code)
 
 
+class CorePausedError(HarnessError):
+    """CORE is paused for an exclusive GPU job (ADR-228): 503 core_paused with a Retry-After."""
+
+    def __init__(self, retry_after=None):
+        super().__init__("core_paused", 503)
+        self.retry_after = retry_after
+
+
 class AdmissionBusy(RuntimeError):
     """The CORE slot is held or a foreground request waits for it; background work yields."""
 
@@ -59,6 +67,19 @@ class PreemptibleAdmission:
         self._holder = None
         self._preempted = False
         self._idle = asyncio.Event()
+        # ADR-228: a callable returning an object with ``retry_after`` while CORE is paused for an
+        # exclusive GPU job, else None. None (ASSISTANT_GPU_EXCLUSIVE_JOBS off) changes nothing.
+        self.pause_gate = None
+
+    def paused(self):
+        """Return CorePausedError to raise while the pause gate reports CORE paused, else None."""
+        gate = self.pause_gate
+        if gate is None:
+            return None
+        state = gate()
+        if state is None:
+            return None
+        return CorePausedError(getattr(state, "retry_after", None))
 
     def locked(self):
         """True only while a foreground holder has the slot (busy frames, status, switch)."""
@@ -78,7 +99,15 @@ class PreemptibleAdmission:
             LOGGER.info("product_admission_preempted")
 
     async def acquire(self):
-        """Wait FIFO for the slot as a foreground holder, cancelling a background holder."""
+        """Wait FIFO for the slot as a foreground holder, cancelling a background holder.
+
+        While CORE is paused (ADR-228) it raises CorePausedError at once instead of queueing, and
+        again after the wait when the pause began meanwhile, releasing the slot first.
+        """
+        paused = self.paused()
+        if paused is not None:
+            LOGGER.info("product_admission_core_paused stage=entry")
+            raise paused
         self._waiting += 1
         try:
             self._preempt()
@@ -86,6 +115,15 @@ class PreemptibleAdmission:
         finally:
             self._waiting -= 1
             self._changed()
+        try:
+            paused = self.paused()
+        except BaseException:
+            self.release()
+            raise
+        if paused is not None:
+            self.release()
+            LOGGER.info("product_admission_core_paused stage=queued")
+            raise paused
         return True
 
     def release(self):
@@ -115,6 +153,8 @@ class PreemptibleAdmission:
         """
         if self._lock.locked() or self._waiting:
             raise AdmissionBusy("admission_busy")
+        if self.paused() is not None:
+            raise AdmissionBusy("core_paused")
         task = asyncio.current_task()
         await self._lock.acquire()
         self._holder, self._preempted = task, False

@@ -35,7 +35,7 @@ from apps.harness.routes import (
     stub_rows,
     with_host_clock,
 )
-from apps.harness.service import HarnessError
+from apps.harness.service import CorePausedError, HarnessError
 from src.application.ports.inference import InferenceFailure
 from src.application.services.compact_summary import CompactError, SummaryV3
 from src.application.services.context_reduction import ContextError
@@ -364,6 +364,11 @@ async def context_compact(body: CompactInput, request: Request):
         except (asyncio.CancelledError, GeneratorExit):
             LOGGER.info("context_compact_cancelled owner_id=%s", owner)
             raise
+        except CorePausedError as error:
+            LOGGER.warning(
+                "context_compact_failed owner_id=%s code=%s", owner, error.code
+            )
+            yield error_frame(error.code)
         except Exception as error:
             LOGGER.warning(
                 "context_compact_failed owner_id=%s code=inference_unavailable error=%s",
