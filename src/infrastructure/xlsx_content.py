@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from lxml import etree
 
 from src.application.services.file_storage_policy import StoragePolicyError
+from src.infrastructure.ooxml_tree import parse_verified_xml
 from src.infrastructure.file_content_verifier import resolve_target
 from src.application.services.xlsx_contract import (
     CACHE_STATUS,
@@ -37,13 +38,8 @@ def reject():
 
 
 def parse_xml(data):
-    """Parse already verified XML with external/entity/DTD and huge-tree behavior disabled."""
-    return etree.fromstring(
-        data,
-        parser=etree.XMLParser(
-            resolve_entities=False, load_dtd=False, no_network=True, huge_tree=False
-        ),
-    )
+    """Parse preverified XML; a part past the worker memory is a reader limit."""
+    return parse_verified_xml(data, "xlsx_limits_exceeded")
 
 
 def native_text(node):

@@ -112,7 +112,35 @@ test("document limits mirror the extraction route", () => {
   // The extracted text keeps the 64/192 KiB limits (32K context); only the raw upload grew.
   assert.equal(MAX_ATTACHMENT_BYTES, 64 * 1024);
   assert.equal(MAX_ATTACHMENTS_TOTAL, 192 * 1024);
-  assert.deepEqual(DOCUMENT_EXTENSIONS, ["pdf", "png", "jpg", "jpeg", "webp", "docx", "xlsx", "pptx"]);
+  assert.deepEqual(DOCUMENT_EXTENSIONS, ["pdf", "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif", "docx", "xlsx", "pptx"]);
+});
+
+test("the document picker offers every raster the server converts (ADR-019 2026-12-17)", () => {
+  const accept = limits.DOCUMENT_ACCEPT.split(",");
+  for (const extension of ["pdf", "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif", "docx", "xlsx", "pptx"]) {
+    assert.ok(accept.includes(`.${extension}`), extension);
+  }
+  for (const type of ["application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff", "image/avif", "image/heic", "image/heif"]) {
+    assert.ok(accept.includes(type), type);
+  }
+  assert.ok(!accept.includes(".psd") && !accept.includes(".svg") && !accept.includes("image/svg+xml"));
+  for (const name of ["anim.gif", "scan.TIF", "photo.HEIC", "p.heif", "x.avif", "b.bmp"]) {
+    assert.equal(documentKind({ name, type: "" }), "image", name);
+  }
+  assert.equal(documentKind({ name: "IMG_0001", type: "image/heic" }), "image");
+  assert.equal(safeUploadName("IMG_0001", "image/heic"), "IMG_0001.heic");
+});
+
+test("tells the owner what the server did to an image", () => {
+  assert.equal(limits.imageNoticeText("a.png", { image: null }), "");
+  assert.equal(limits.imageNoticeText("a.png", {}), "");
+  const kept = { source_format: "png", converted: false, renamed: false, downscaled: false, frames: 1, width: 8, height: 8, source_width: 8, source_height: 8 };
+  assert.equal(limits.imageNoticeText("a.png", { image: kept }), "");
+  assert.equal(limits.imageNoticeText("a.webp", { image: { ...kept, source_format: "webp", renamed: true } }), "a.webp: nội dung là ảnh WEBP nên đã đổi đuôi tệp theo nội dung.");
+  const heic = { ...kept, source_format: "heif", converted: true, downscaled: true, width: 5163, height: 3872, source_width: 8064, source_height: 6048 };
+  assert.equal(limits.imageNoticeText("IMG.jpg", { image: heic }), "IMG.jpg: đã chuyển ảnh HEIC/HEIF sang JPEG để đọc; thu nhỏ từ 8064×6048 còn 5163×3872.");
+  const gif = { ...kept, source_format: "gif", converted: true, frames: 12 };
+  assert.equal(limits.imageNoticeText("anim.png", { image: gif }), "anim.png: đã chuyển ảnh GIF sang PNG để đọc; chỉ đọc khung đầu trong 12 khung.");
 });
 
 test("recognizes documents by extension or MIME type", () => {
@@ -120,7 +148,8 @@ test("recognizes documents by extension or MIME type", () => {
   assert.equal(documentKind({ name: "scan.jpeg", type: "" }), "image");
   assert.equal(documentKind({ name: "image", type: "image/webp" }), "image");
   assert.equal(documentKind({ name: "notes.txt", type: "text/plain" }), null);
-  assert.equal(documentKind({ name: "anim.gif", type: "image/gif" }), null);
+  assert.equal(documentKind({ name: "anim.gif", type: "image/gif" }), "image");
+  assert.equal(documentKind({ name: "layers.psd", type: "image/vnd.adobe.photoshop" }), null);
   assert.equal(documentKind({ name: "report.docx", type: "" }), "office");
   assert.equal(documentKind({ name: "Bảng.XLSX", type: "" }), "office");
   assert.equal(documentKind({ name: "deck", type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }), "office");
@@ -179,7 +208,8 @@ test("makes names the server accepts", () => {
   assert.equal(safeUploadName("CON.pdf"), "_CON.pdf");
   assert.equal(safeUploadName("", "application/pdf"), "tai-lieu.pdf");
   assert.equal(safeUploadName("clipboard", "image/png"), "clipboard.png");
-  assert.equal(safeUploadName("scan.tiff", "image/jpeg"), "scan.tiff.jpg");
+  assert.equal(safeUploadName("scan.tiff", "image/jpeg"), "scan.tiff");
+  assert.equal(safeUploadName("layers.psd", "image/jpeg"), "layers.psd.jpg");
 });
 
 test("normalizes Vietnamese names to NFC and keeps the extension when shortening", () => {

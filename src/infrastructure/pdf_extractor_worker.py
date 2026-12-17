@@ -97,7 +97,7 @@ def main() -> int:
     except StoragePolicyError as error:
         result = {
             "error": "extraction_limits_exceeded"
-            if error.code.endswith("exceeded")
+            if error.code.endswith(("exceeded", "too_large"))
             else "invalid_pdf_content"
         }
     except Exception:

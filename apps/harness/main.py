@@ -44,6 +44,7 @@ from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
+from src.application.services.file_storage_policy import DOCUMENT_REASONS
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from src.infrastructure.google_connectors.runtime import GoogleConnectorRuntime
 from src.application.services.connector_actions import ConnectorActions
@@ -708,6 +709,10 @@ def compose(
 def error_detail(code, error):
     """Build the finite error body; a /chat answer that failed after a tool keeps its new artifacts."""
     detail = {"code": code}
+    reason = getattr(error, "reason", None)
+    if code == "document_too_large" and reason in DOCUMENT_REASONS:
+        # Which bound a long document crossed, so the client can say what to do.
+        detail["reason"] = reason
     artifacts = getattr(error, "artifacts", None)
     if artifacts:
         detail["artifacts"] = artifacts
