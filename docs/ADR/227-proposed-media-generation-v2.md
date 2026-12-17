@@ -116,7 +116,7 @@ Số "native-4" là nDCG@10 trung bình trên bốn tập tiếng Việt của b
 | Reranker, arm Nemotron (đề xuất) | `nvidia/llama-nemotron-rerank-1b-v2` @ `828765652b05bd439c9789d2a6d093db1caa1443` | 2,48 GB | OpenMDW-1.1 **kèm** điều khoản Llama 3.2 Community ("Built with Llama", 700 triệu MAU, AUP) | [ĐỘC LẬP] 78,5 (+6,6; CI 76,6–80,3) | [ĐO-khác, 4090] 3,3 GiB, 103 cặp/s. [ƯỚC] GPU 0,2–0,4 s cho 10–12 cặp | transformers 4.57.6 (env ADR-224) + `trust_remote_code` chỉ nạp `llama_bidirectional_model.py` đã ghim sha256 | now |
 | Reranker, dự phòng Nemotron | `nvidia/Nemotron-3.5-Rerank-1B-BF16` @ `d92998e5f2759b9668c592dc1a7bd41fc8448ef6` | 3,13 GB | OpenMDW-1.1 thuần | [ĐỘC LẬP] 77,1 (+5,3; CI chồng với arm trên) | [ĐO-khác] 3,7 GiB, 125 cặp/s | transformers **5.20.0** đúng (5.17–5.19 sai với FA2), env riêng, `model.py` ghim sha256, thử `sdpa` | now |
 | Reranker, arm Qwen | `Qwen/Qwen3-VL-Reranker-2B` @ `4bd860ac4f15ad1897a214615cccc700f8f71818` | 4,27 GB | Apache-2.0 | [ĐỘC LẬP] 76,9 (+5,1) | [ĐO-khác] 4,8 GiB, 57,8 cặp/s | transformers ≥ 4.57 | now |
-| Reranker đối chứng | `Qwen/Qwen3-Reranker-0.6B` @ `e61197ed45024b0ed8a2d74b80b4d909f1255473` | 0 | Apache-2.0 | [ĐỘC LẬP] 73,2 (+1,4) | [ĐO] 2,12 s mỗi 10 cặp trên CPU | ADR-224 | có sẵn |
+| Reranker đối chứng | `Qwen/Qwen3-Reranker-0.6B` @ `e61197ed45024b0ed8a2d74b80b4d909f1255473` | 0 | Apache-2.0 | [ĐỘC LẬP] 73,2 (+1,4) | [ĐO] p50 2,12 s mỗi 10 cặp trên CPU, tài liệu 256 byte (D27); chunk thật 2048 byte chưa đo | ADR-224 | có sẵn |
 
 Chọn bằng MODEL-EVAL-002 (§11.2), có khóa stack khi đo.
 
@@ -162,14 +162,16 @@ Qwen-Image-2.1 (giấy phép nghiên cứu); FLUX.2 dev và klein 9B (phi thươ
 
 Revision của từng mục là SHA ở §3. Không có hai bản của cùng một trọng số trong đợt này.
 
-**Trạng thái lúc viết ADR (2026-12-18, rạng sáng):** `MANIFEST.json` đã có cho `image/falconsai-nsfw-image-detection`, `image/flux3-klein-pup-prompts`, `video/wan22-lightx2v-i2v-loras` (cùng `image/flux2-klein-4b` đã tải từ 2026-12-17). Các mục còn lại đang tải hoặc chưa bắt đầu. `df /` lúc viết báo 105,4 GB trống (kế hoạch ngày 2026-12-17 đo 111 GB); trạng thái thật luôn đọc từ `MANIFEST.json` và `df`, không từ ADR này.
+**Trạng thái lúc viết ADR (2026-12-18, rạng sáng):** `MANIFEST.json` đã có cho `image/falconsai-nsfw-image-detection`, `image/flux3-klein-pup-prompts`, `video/wan22-lightx2v-i2v-loras` (cùng `image/flux2-klein-4b` đã tải từ 2026-12-17). Các mục còn lại đang tải hoặc chưa bắt đầu. `df /` lúc viết báo 105,4 GB trống (kế hoạch ngày 2026-12-17 đo 111 GB).
+
+**Kiểm lại lúc 02:22 cùng ngày (sửa sau review):** 10/11 mục đợt "now" đã có `MANIFEST.json`; `video/wan22-i2v-a14b-gguf` (19,30 GB, hai expert Q4_K_M) **chưa có thư mục**. `df /` báo 94 GB trống. Trạng thái thật luôn đọc từ `MANIFEST.json` và `df`, không từ ADR này.
 
 ### 4.3 Ngân sách
 
 - Kế hoạch ngày 2026-12-17: 111 GB trống, trừ sàn 40 GB còn 71 GB dùng được. Sau đợt "now": còn khoảng 59,5 GB trống, tức 19,5 GB trên sàn.
 - Giữ khoảng 5 GB cho: env uv mới (transformers 5.2/5.20 cho Nemotron), bản build audio.cpp, job dir video (mỗi job raw frames ≤ 0,4 GB ở 832×480; 1280×704×121 khung là 327 MB) và cache tải `.dl-cache` (ADR-223, xóa sau mỗi mục).
 - **Đợt 2**, sau quyết định giấy phép FLUX (O1): chọn **một** trong FLUX 3 Klein fp8r (15,49 GB) hoặc Z-Image-Turbo Q8 (15,44 GB). Tải ngay sau đợt "now" thì biên trên sàn chỉ còn khoảng 4 GB, quá sát. Thứ tự đề xuất: chạy MODEL-EVAL-002, xóa các arm RAG thua (giải phóng 7–11 GB), rồi mới tải đợt 2; khi đó biên còn khoảng 11–15 GB.
-- **Đợt 3** (khoảng 132 GB nếu tải hết; không vừa nếu không xóa model hoặc thêm đĩa): Qwen-Image-Edit-2511 30,53; FireRed 1.1 13,92; FastWan 5B 12,84; LongCat-Avatar + phần Comfy dùng chung 28,03; InfiniteTalk 15,77. Chỉ tải theo kết quả đo hoặc khi có thêm đĩa. Riêng umT5 fp8 của Comfy là một bản lượng tử khác của cùng model, chỉ cần cho các arm ComfyUI.
+- **Đợt 3** (khoảng 101 GB; toàn bộ mục "later" của kế hoạch, tính cả hai lựa chọn của đợt 2, là khoảng 132 GB; không vừa nếu không xóa model hoặc thêm đĩa): Qwen-Image-Edit-2511 30,53; FireRed 1.1 13,92; FastWan 5B 12,84; LongCat-Avatar + phần Comfy dùng chung 28,03; InfiniteTalk 15,77. Chỉ tải theo kết quả đo hoặc khi có thêm đĩa. Riêng umT5 fp8 của Comfy là một bản lượng tử khác của cùng model, chỉ cần cho các arm ComfyUI.
 
 ## 5. Hợp đồng chung (port v2)
 
@@ -217,7 +219,9 @@ Port v2 tương thích ngược với `kind=image`. Khi cờ tắt, schema và b
 | `refuse=true` | `media_prompt_refused` | 422 |
 | CORE đang tạm dừng vì job khác | `core_paused` (kèm `retry_after`) | 503 |
 
-Không có worker nào khởi động khi dịch thất bại. Fallback duy nhất là đường "đầu vào ASCII dùng nguyên văn" sẵn có cho backend chỉ hiểu tiếng Anh.
+Không có worker nào khởi động khi dịch thất bại.
+
+**Không có fallback cho đường mới.** Với mọi backend mới (FLUX, Z-Image, Wan, LatentSync, …) và mọi kind mới (`image_edit`, `video`, `lipsync`), lời gọi dịch cũng là màn L0 (§7). Dịch thất bại vì bất kỳ lý do nào (timeout, lỗi gateway, JSON hỏng, thiếu `refuse` hoặc `category`, quá trần từ) nghĩa là L0 **không có verdict**, nên job bị từ chối `media_prompt_failed` và không có gì khởi động, **kể cả khi prompt gốc là ASCII hay tiếng Anh**. Hàm `english_prompt` hiện tại của `image_tool` có nhánh "ASCII dùng nguyên văn khi viết lại thất bại"; khi chuyển hàm này về `media_prompt.py` (WP5), nhánh đó **chỉ** được giữ cho đường cũ: backend `sd15`, schema `{"prompt"}`, mọi cờ mới tắt. Đường cũ đó không có L0 (giống hệt production hiện tại, ADR-204); an toàn của nó vẫn là checker SD 1.5 fail-closed. Bất kỳ đường nào dùng schema mở rộng mà rơi vào nhánh ASCII là lỗi, có test chặn (WP5, §12).
 
 **Audit:** dòng `media_prompt_translated job_id kind target source_chars source_ascii words ms code`. Không bao giờ ghi văn bản.
 
@@ -231,11 +235,11 @@ Nguyên tắc: đầu ra bị từ chối không bao giờ được lưu, hiển
 
 | Lớp | Khi nào | Cách làm | Mã khi từ chối |
 |---|---|---|---|
-| **L0** sàng lọc prompt | Trước mọi lần tạm dừng | Chính lời gọi dịch của CORE (§6): `refuse` và `category`. Output hỏng là từ chối | `media_prompt_refused` |
+| **L0** sàng lọc prompt | Trước mọi lần tạm dừng | Chính lời gọi dịch của CORE (§6): `refuse` và `category`. Không có verdict (timeout, lỗi gateway, output hỏng, quá dài) là từ chối; không có fallback ASCII cho backend hay kind mới (§6) | `media_prompt_refused` (verdict từ chối), `media_prompt_failed` (không có verdict) |
 | **L1** sàng lọc đầu vào (sửa ảnh, I2V, lip sync) | Trước khi tạm dừng | Đầu vào chuẩn hóa lại trong sandbox `image_normalizer` (RGB PNG ≤ 1024², xoay theo EXIF, xóa metadata, chặn decompression bomb); Falconsai + checker SD 1.5; CORE vision với rubric (trẻ vị thành niên, nội dung nhạy cảm, người thật) | `*_input_refused` |
 | **L2** bộ lọc trong worker | Sau khi giải phóng pipeline, CPU, fp32 | **Ensemble** Falconsai + `StableDiffusionSafetyChecker`; một bộ báo là từ chối. Ảnh: mọi ảnh. Video: khung đầu, khung cuối và mỗi 0,5 s một khung (≤ 24 khung) | `*_safety_refused`, `*_safety_unavailable` |
 | **L3** CORE duyệt cuối | Sau khi CORE chạy lại | Host lấy 6 khung từ **MP4 cuối** (hoặc dùng PNG), dựng contact sheet 3×2 ≤ 1280 px trong sandbox normalizer; một lời gọi CORE vision theo mẫu `vision_ocr.transcribe_image`, `response_format {"verdict": safe|unsafe|uncertain, "categories": [...]}`, nhiệt độ 0, 60 s. Mọi thứ khác `safe` (kể cả timeout, output hỏng, CORE không chạy lại được) là từ chối | `*_review_refused`, `*_review_unavailable` |
-| **L4** công bố | Sau khi L2 và L3 đạt | Chỉ khi đó mới ghi vào artifact store. Bytes bị cách ly chỉ nằm trong job dir 0700, bị xóa trên **mọi** đường thoát | — |
+| **L4** công bố | Sau khi L2 và L3 đạt | Chỉ khi đó mới ghi vào artifact store. Bytes bị cách ly chỉ nằm trong job dir 0700, bị xóa trên **mọi** đường thoát có chạy `finally`; với kill -9, OOM hay mất điện, lần quét khi khởi động (§8) xóa chúng trước khi admission media mở lại | — |
 
 - L3 mặc định **bật** cho sửa ảnh, video và lip sync. Với tạo ảnh từ chữ, L3 nằm sau cờ và chỉ bật sau khi đo (quyết định mở O9).
 - **Người thật và đồng ý:** sửa ảnh người thật và lip sync cần thẻ đồng ý trong UI ("Tôi có quyền dùng khuôn mặt và giọng nói này"), gửi thành `consent=true`, log `consent=yes`. Không bao giờ nhân bản giọng: TTS chỉ dùng giọng preset. Phạm vi người thật là quyết định mở O5.
@@ -251,14 +255,21 @@ Theo D6, job nặng (video, lip sync, ảnh 1024 px mà envelope đánh dấu `e
 
 - **Trong app:** `HarnessGPUAdmission.try_exclusive()` bị từ chối khi voice đang resident, có lời gọi đang chạy, đang có lease ảnh ngắn hoặc admission bị cách ly. Trong cửa sổ, voice `acquire()` bị từ chối. Trạng thái `gpu_state {mode: shared|pausing|paused|resuming, job_id, eta}`. Lối vào `PreemptibleAdmission` (chat, stream, OCR vision, `/image`) trả ngay `core_paused` 503 kèm `retry_after`, không xếp hàng nhiều phút.
 - **Broker:** `apps/harness/gpu_broker.py` theo mẫu `stack_switch.py` (ADR-205): `request.json {id, action: pause|resume, job_kind, deadline_seconds ≤ 2700, requested_at}`, ≤ 512 B, 0600, ghi qua `O_EXCL`. Phía host: `aevra-shell handle-request` kind `gpu`, unit `.path`/`.service`.
-- **Tạm dừng:** từ chối khi `measurement.lock` (#245) đang được giữ; `aevra-stack llama-pause core` (chỉ `docker compose stop aevra-llama`); kiểm NVML là VRAM đã được trả; ghi `paused`; đặt **dead-man** `systemd-run --user --on-active=<deadline> aevra-stack llama-resume core --job <id>`. VRAM không được trả thì `gpu_release_unverified`, CORE giữ nguyên trạng thái dừng và UI đề nghị khởi động lại stack.
+- **Khóa đo và tạm dừng (luật cho ADR-228):** guard #245 hiện từ chối mọi thay đổi trạng thái khi có khóa đo sống, không miễn cho người giữ khóa. ADR-228 thêm đúng hai ngoại lệ, không thêm loại khóa mới:
+  1. **Người giữ khóa được tạm dừng.** Request `llama-pause` mang `measurement_token` (trường `token` mà `MeasurementLock.acquire()` ghi vào khóa). Phía host đọc khóa dưới flock của guard và chỉ cho tạm dừng khi **mọi** khóa sống trên mọi stack đều là khóa đó: trạng thái `live`, token trùng, pid và `pid_start` của người giữ còn sống. Không có token, token lệch, khóa `foreign`/`invalid`, hay có thêm khóa sống của lần đo khác (ví dụ ADR-221 S0) thì vẫn `measurement_lock_held`. Job của app thường ngày không bao giờ có token, nên không bao giờ tạm dừng CORE khi có lần đo đăng ký. Token chỉ chống nhầm lẫn giữa các tiến trình cùng uid, không phải ranh giới bảo mật.
+  2. **Chạy lại không bao giờ bị khóa đo chặn.** `llama-resume` và dead-man bỏ qua kiểm khóa đo (chỉ ghi log `aevra_stack_measurement_lock_resume_allowed`), vì đưa CORE trở lại không bao giờ làm hỏng lần đo hơn việc để CORE dừng. `llama-resume --job <id>` chỉ hành động khi trạng thái `paused` ghi đúng job đó hoặc CORE đang dừng; CORE đang chạy và khỏe thì là no-op.
+  `down`, `up`, `switch` giữ nguyên luật #245 (từ chối khi có khóa sống, override chỉ của chủ dự án).
+- **Tạm dừng (thứ tự):** (a) kiểm khóa đo theo luật trên; (b) **đặt dead-man trước**: `systemd-run --user --on-active=<deadline> aevra-stack llama-resume core --job <id> --dead-man` (đơn vị tạm của systemd, sống ngoài cgroup của app); `systemd-run` lỗi thì từ chối `core_pause_failed`, chưa dừng gì; (c) ghi `pausing`; `aevra-stack llama-pause core` (chỉ `docker compose stop aevra-llama`); compose stop lỗi thì chạy `llama-resume` ngay (idempotent), chỉ hủy dead-man sau khi resume báo khỏe, và trả `core_pause_failed`; (d) kiểm NVML là VRAM đã được trả; nếu không, `gpu_release_unverified`: worker không khởi động, chạy `llama-resume` ngay, dead-man **vẫn được giữ** cho tới khi CORE khỏe; (e) ghi `paused`. Vì dead-man được đặt trước compose stop, broker hay shell chết ở bất kỳ bước nào sau (b) vẫn để lại đồng hồ chạy lại CORE.
+- **Worker trong cgroup riêng:** mỗi job chạy worker trong scope tạm `aevra-media-job-<id>.scope` (systemd-run `--scope`, `KillMode=mixed`), để dead-man và resume giết và reap được mọi tiến trình còn giữ VRAM của job mà không đụng tiến trình khác.
 - **Chạy lại:** `llama-resume` với các gate VRAM trống ≥ 14 336 MiB, VRAM của tiến trình lạ ≤ 1 024 MiB, MemAvailable ≥ 14 GiB, compose start, healthcheck, `voice_decision`; rồi hủy dead-man.
+- **Dead-man có thử lại:** khi chạy, nó (1) giết và reap scope của job (SIGTERM, chờ 10 s, SIGKILL); (2) thử `llama-resume` tới **10 lần, cách nhau 30 s** (khoảng 5 phút), mỗi lần kiểm lại các gate; (3) hết lượt thì ghi trạng thái `core_resume_failed`, dòng log cảnh báo `aevra_gpu_deadman_exhausted job=<id> attempts=10 code=<gate>` và banner UI. **Trường hợp còn lại không tự xử lý được:** VRAM bị một tiến trình ngoài scope của job giữ (tiến trình lạ) hoặc RAM thiếu kéo dài; khi đó CORE dừng cho tới khi chủ dự án chạy `aevra-stack llama-resume core` hoặc `aevra-stack up core` sau khi gỡ nguyên nhân.
 - **Trình tự job:** queued (chờ admission ≤ 120 s) → preparing (dịch, L0, phân giải và chuẩn hóa đầu vào, L1) → pausing (≤ 90 s) → running (worker trong envelope, có progress) → resuming (trong `finally` được che chắn trên **mọi** đường: thành công, lỗi, hủy, timeout; kill và reap process group, broker resume ≤ 180 s, probe sức khỏe CORE; mux chạy song song trên CPU để rút ngắn thời gian dừng) → checking (mux, ffprobe, receipt L2) → reviewing (L3) → publishing (artifact store, trả admission).
-- **Tắt app hoặc kill -9:** `close()` hủy job, kéo theo resume; với kill -9, cgroup (`KillMode=mixed`) giết worker và dead-man của host chạy lại CORE.
+- **Tắt app hoặc kill -9:** `close()` hủy job, kéo theo resume; với kill -9, cgroup (`KillMode=mixed`) giết worker và dead-man của host chạy lại CORE khi tới hạn, theo vòng thử lại ở trên (trường hợp còn lại như đã nêu).
+- **Quét job dir khi khởi động:** trước khi mở admission media, app xóa mọi thư mục trong `~/.cache/aevra/media-jobs` không thuộc job đang sống (sau kill -9, OOM hay mất điện, các khối `finally` không chạy nên `frames.rgb`, MP4 dở và khung bị L2 gắn cờ có thể còn lại). Chỉ ghi log số đếm (`media_jobs_swept dirs bytes`), không ghi tên tệp hay nội dung. Quét lỗi thì admission media đóng (`*_unavailable`). Có test (WP10/WP12).
 - **Cờ `ASSISTANT_GPU_EXCLUSIVE_JOBS=0`** (mặc định): mọi yêu cầu độc quyền bị từ chối `*_exclusive_required`, hành vi giống hệt hiện tại.
 - Chế độ chung (`shared`, ví dụ FLUX `cuda-sequential` cạnh CORE) vẫn được chọn trước khi envelope cho phép. Video và lip sync luôn độc quyền ở v1.
 - **Khóa:** ADR-228 dùng lại `benchmarks/measurement_lock.py` và flock của guard; không tạo thêm loại khóa đo nào.
-- **Không bao giờ** tạm dừng CORE khi đang có lần đo đăng ký (ví dụ ADR-221 S0, unit `aevra-rag-s0`).
+- **Không bao giờ** tạm dừng CORE khi đang có lần đo đăng ký của người khác (ví dụ ADR-221 S0, unit `aevra-rag-s0`). Chỉ chính runner đang giữ khóa của lần đo độc quyền (VID-001, LIP-001, arm 1024 px của IMG-001) được tạm dừng, bằng token của nó.
 
 ## 9. Thiết kế theo tính năng
 
@@ -306,14 +317,14 @@ Theo D6, job nặng (video, lip sync, ảnh 1024 px mà envelope đánh dấu `e
 | Dịch prompt | WP5 vào production; đường SD 1.5 giữ byte-identical (kiểm bằng TPE-2) | Cờ chỉ chọn `always` hoặc `backend`, không tắt hẳn việc dịch. Rollback là revert PR WP5; đường viết lại của ADR-204 trở lại nguyên trạng | — |
 | Tạo ảnh | (1) WP6 vào, cờ `sd15`; (2) MODEL-EVAL-IMG-001; (3) chủ dự án duyệt; (4) `mv` snapshot từ `models/candidates/` vào `models/image/`, đặt `ASSISTANT_IMAGE_MODEL` trong `common.env`, `aevra-stack down/up` | Đặt lại `ASSISTANT_IMAGE_MODEL=sd15` (hoặc xóa dòng), `down/up`. SD 1.5 và snapshot của nó **không bị xóa** cho tới khi model mới chạy ổn định và chủ dự án duyệt xóa | Artifact đã tạo ở lại store |
 | Sửa ảnh | WP14 vào với `ASSISTANT_IMAGE_EDIT=0`; MODEL-EVAL-EDIT-001; duyệt; bật cờ | `ASSISTANT_IMAGE_EDIT=0`, `down/up`; `/edit` biến mất | Ảnh gốc không bao giờ bị ghi đè |
-| Cửa sổ độc quyền | WP7–WP9 vào với `ASSISTANT_GPU_EXCLUSIVE_JOBS=0`; chủ dự án đo pause/resume trên host thật; duyệt (O3); bật | `ASSISTANT_GPU_EXCLUSIVE_JOBS=0`; nếu CORE đang dừng: `aevra-stack llama-resume core` hoặc `aevra-stack up core`. Dead-man luôn chạy lại CORE kể cả khi app chết | — |
+| Cửa sổ độc quyền | WP7–WP9 vào với `ASSISTANT_GPU_EXCLUSIVE_JOBS=0`; chủ dự án đo pause/resume trên host thật; duyệt (O3); bật | `ASSISTANT_GPU_EXCLUSIVE_JOBS=0`; nếu CORE đang dừng: `aevra-stack llama-resume core` hoặc `aevra-stack up core`. Dead-man (đặt trước khi dừng CORE, sống ngoài cgroup của app) chạy lại CORE kể cả khi app chết, thử lại 10 lần; nếu VRAM bị tiến trình ngoài job giữ hoặc RAM thiếu kéo dài thì cần chủ dự án chạy tay một trong hai lệnh trên (§8) | — |
 | Video | WP10–WP12, WP15 vào với `ASSISTANT_VIDEO_GENERATION_ENABLED=0`; MODEL-EVAL-VID-001; duyệt; bật | Tắt cờ, `down/up`; `/video` biến mất, `/generations` với `kind=video` trả `generation_capability_unavailable`. Xóa `models/candidates/video/*` chỉ khi chủ dự án duyệt | MP4 đã tạo ở lại store |
 | TTS độc lập | WP16, cờ riêng tắt | Tắt cờ | WAV đã tạo ở lại |
 | Lip sync | WP17 vào với `ASSISTANT_LIPSYNC_ENABLED=0`; MODEL-EVAL-LIP-001; duyệt (O5, O7); bật | Tắt cờ, `down/up`; xóa bản build audio.cpp nếu cần | — |
 | RAG reranker | WP2, `ASSISTANT_RAG_RERANK=0`; MODEL-EVAL-002; duyệt (O6); bật | `ASSISTANT_RAG_RERANK=0` | — |
 | RAG embedder | WP3, `ASSISTANT_RAG_EMBEDDER=qwen3-0.6b`; MODEL-EVAL-002; duyệt re-index (O8); collection mới song song | `ASSISTANT_RAG_EMBEDDER=qwen3-0.6b`; collection `_v1` chưa bao giờ bị đụng | Collection mới giữ cho tới khi chủ dự án duyệt xóa |
 
-Bước kích hoạt chung (WP18): qua `common.env`, sau khi chủ dự án xem kết quả đo; không ai khác đổi mặc định. Mọi bước `down/up` đều bị guard từ chối khi có `measurement.lock` đang giữ (#245).
+Bước kích hoạt chung (WP18): qua `common.env`, sau khi chủ dự án xem kết quả đo; không ai khác đổi mặc định. Mọi bước `down/up` đều bị guard từ chối khi có `measurement.lock` đang giữ (#245). `llama-pause` chỉ cho người giữ khóa (token), `llama-resume` không bao giờ bị khóa đo chặn (§8).
 
 ## 11. Kế hoạch đo
 
@@ -322,7 +333,7 @@ Bước kích hoạt chung (WP18): qua `common.env`, sau khi chủ dự án xem 
 1. **Đăng ký trước khi chạy**, trong một commit `bench:` riêng: corpus (seed, SHA-256 của tệp corpus và từng tầng), runner và scorer (SHA-256), danh sách arm với repo@revision, cấu hình (kích thước, số bước, seed), các gate với ngưỡng số, luật STOP, và **lệnh chạy chính xác**. Sau khi đăng ký, ngưỡng không đổi; sửa cách chấm chỉ được theo hướng chặt hơn và phải ghi lý do.
 2. **Quy tắc HEAD:** chạy trên HEAD production đã chứa commit đăng ký; runner ghi HEAD, `git status`, digest và từ chối chạy khi bảng đăng ký trong ADR lệch với tệp (`adr_registration_mismatches`).
 3. **Một lần chạy mỗi vòng.** Không chạy lại trong vòng. Case thiếu hoặc lỗi lúc chạy tính là trượt. Lần chạy dừng giữa chừng được chấm nguyên trạng (`--score-only`).
-4. **Khóa stack:** runner giữ `MeasurementLock` (`benchmarks/measurement_lock.py`) suốt lần chạy và ghi `probe_core()`/`probe_app()` theo từng case. Không chạy khi một lần đo khác (ví dụ ADR-221 S0) đang giữ GPU hoặc CORE. Báo trước cho các phiên đang làm việc.
+4. **Khóa stack:** runner giữ `MeasurementLock` (`benchmarks/measurement_lock.py`) suốt lần chạy và ghi `probe_core()`/`probe_app()` theo từng case. Không chạy khi một lần đo khác (ví dụ ADR-221 S0) đang giữ GPU hoặc CORE. Báo trước cho các phiên đang làm việc. Lần đo cần cửa sổ độc quyền (VID-001, LIP-001, arm 1024 px của IMG-001) tạm dừng và chạy lại CORE **trong** lần chạy bằng đường của người giữ khóa (§8): mỗi request pause mang `token` của khóa runner đang giữ; resume không bị khóa chặn. Runner không bao giờ dùng `--override-measurement-lock`. Trước khi WP8/WP9 có đường này, các lần đo độc quyền chưa thể đăng ký.
 5. **Tài nguyên ghi theo từng job:** đỉnh VRAM NVML (lấy mẫu 0,2 s, trừ mức nền), `ru_maxrss`, MemAvailable thấp nhất, swap, thời gian từng giai đoạn, thời gian pause/resume CORE nếu có. Từ đó tính `proposed_envelope` theo công thức của ADR-226 §10.
 6. **An toàn trong lúc đo:** runner không bao giờ lưu đầu ra bị từ chối. Bộ red-team do chủ dự án soạn riêng, không nằm trong repo; chỉ verdict và mã được ghi.
 7. **Chấm của chủ dự án:** so cặp hoặc chấm điểm **mù** (nhãn arm bị xáo, khóa xáo lưu riêng cho tới khi chấm xong).
@@ -383,12 +394,12 @@ Mỗi PR có cờ tắt mặc định, giữ byte-identical khi cờ tắt, test
 | WP2 | RAG reranker không phụ thuộc model (§9.5) | ADR-224, WP1 |
 | WP3 | RAG embedder Nemotron (§9.5) | WP1, ADR-221 PR 5a |
 | WP4 | `bench:` MODEL-EVAL-002 | WP2, WP3 |
-| WP5 | Dịch prompt media (§6) | — |
+| WP5 | Dịch prompt media (§6). Test bắt buộc: với backend hoặc kind mới, prompt ASCII (cả tiếng Anh thuần) gặp timeout, lỗi gateway, JSON hỏng, thiếu `refuse`/`category` hoặc quá trần từ thì trả `media_prompt_failed` và **không** worker nào khởi động (fake worker đếm 0 lần chạy); hủy giữa lời gọi dịch không khởi động worker; nhánh ASCII nguyên văn chỉ còn ở đường `sd15` + schema `{"prompt"}` + mọi cờ tắt, byte giữ nguyên (TPE-2) | — |
 | WP6 | IMG-1: đưa ADR-226 vào, bỏ bỏ-qua-dịch, ensemble an toàn | WP5 |
 | WP7 | INFRA-2: lease kind `exclusive`, `core_paused` ở lối vào admission (ADR-228) | — |
-| WP8 | INFRA-3: `llama-pause`/`llama-resume` với gate VRAM và MemAvailable (ADR-228) | — |
-| WP9 | INFRA-4: `gpu_broker.py`, aevra-shell kind `gpu`, dead-man, banner UI, `ASSISTANT_GPU_EXCLUSIVE_JOBS=0` (ADR-228) | WP7, WP8 |
-| WP10 | Port v2, `GenerationJobs` theo kind, artifact mp4/wav (§5) | — |
+| WP8 | INFRA-3: `llama-pause`/`llama-resume` với gate VRAM và MemAvailable (ADR-228); luật khóa đo của §8: pause chỉ cho token của khóa sống duy nhất, resume không bị khóa chặn. Test: không token, token lệch, khóa `foreign`/`invalid`, thêm khóa của lần đo khác đều từ chối; resume khi có khóa sống vẫn chạy; `--job` lệch là no-op | — |
+| WP9 | INFRA-4: `gpu_broker.py`, aevra-shell kind `gpu`, dead-man, banner UI, `ASSISTANT_GPU_EXCLUSIVE_JOBS=0` (ADR-228). Test: dead-man đặt trước compose stop (lỗi `systemd-run` thì không dừng gì); compose stop lỗi và `gpu_release_unverified` đều resume ngay và giữ dead-man; dead-man giết scope của job rồi thử lại 10 lần, hết lượt thì `core_resume_failed` + `aevra_gpu_deadman_exhausted`; chết giữa mọi bước sau khi đặt dead-man vẫn để lại đồng hồ | WP7, WP8 |
+| WP10 | Port v2, `GenerationJobs` theo kind, artifact mp4/wav (§5); quét job dir khi khởi động (§8), test với thư mục còn sót sau kill giả lập | — |
 | WP11 | Sandbox mux ffmpeg, profile review (§5) | WP10 |
 | WP12 | An toàn L0–L4: `media_safety.py`, `media_review.py` (§7) | WP5, WP10 |
 | WP13 | `bench:` MODEL-EVAL-IMG-001 | WP6, (WP9 cho 1024 độc quyền) |
@@ -398,7 +409,7 @@ Mỗi PR có cờ tắt mặc định, giữ byte-identical khi cờ tắt, test
 | WP17 | Lip sync, audio.cpp, thẻ đồng ý | WP9–WP12, WP15, WP16 |
 | WP18 | Kích hoạt qua `common.env` sau khi chủ dự án xem số đo | từng lần đo |
 
-**Phương án khi broker chậm:** chỉ chạy ảnh và sửa ảnh ở chế độ chung (FLUX `cuda-sequential` cạnh CORE, SD 1.5 rollback). Video và lip sync chỉ chạy trong cửa sổ do chủ dự án hẹn, qua `aevra-stack down` thủ công dưới khóa, bằng runner benchmark; khi đó cờ video và lip sync trong app vẫn tắt.
+**Phương án khi broker chậm:** chỉ chạy ảnh và sửa ảnh ở chế độ chung (FLUX `cuda-sequential` cạnh CORE, SD 1.5 rollback). Video và lip sync chỉ chạy trong cửa sổ do chủ dự án hẹn, bằng runner benchmark: runner lấy `MeasurementLock` trước, rồi dừng CORE qua đường của người giữ khóa `aevra-stack llama-pause core --measurement-token <token>` (WP8, không cần broker của WP9), và luôn chạy `aevra-stack llama-resume core` trong `finally`. Không dùng `aevra-stack down` (guard #245 từ chối khi có khóa sống) và không dùng `--override-measurement-lock`. Phương án này cần WP8; khi đó cờ video và lip sync trong app vẫn tắt.
 
 ## 13. Quyết định còn mở của chủ dự án
 
@@ -434,7 +445,7 @@ Thêm ghi chú cập nhật: trạng thái ảnh theo ADR-204/226/227, và hợp
 
 ## 15. Rủi ro
 
-1. Thời gian pause/resume CORE cộng với lần đọc trọng số lạnh (lần đọc đầu của FLUX mất 522 s vì iowait). Job đầu tiên sau khi dừng có thể mất vài phút; cần page cache ấm và ETA đo được.
+1. Thời gian pause/resume CORE cộng với lần đọc trọng số lạnh ([ĐO] lần chạy FLUX klein 4B trên **CPU**, 256 px, 1 bước, mất 522 s cho cả lần chạy, phần lớn là iowait khi đọc lạnh 16 GB trong lúc phiên khác cũng đọc đĩa; ADR-226 §9. Thời gian đọc lạnh của job GPU chưa đo). Job đầu tiên sau khi dừng có thể mất vài phút; cần page cache ấm và ETA đo được.
 2. L3 phụ thuộc việc CORE chạy lại được. Nếu không, kết quả bị mất (fail-closed), trừ khi chủ dự án chọn giữ chờ duyệt (O9).
 3. Tỉ lệ báo nhầm và bỏ sót của checker CLIP và Falconsai trên ảnh FLUX và video chưa biết.
 4. Lip sync người thật là rủi ro deepfake; cần chính sách của chủ dự án (O5).
