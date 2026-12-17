@@ -72,6 +72,8 @@ from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
 from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
+from apps.harness import gpu_broker
+from apps.harness.gpu_routes import router as gpu_router
 from src.infrastructure.rag_deployment import create_harness_rag
 from src.infrastructure.qwen_query_worker import prewarm_enabled
 from src.infrastructure.qwen_token_preflight import preflight_plan_async
@@ -286,6 +288,7 @@ def compose(
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
             )
             product, jobs, voice_started = None, None, False
+            gpu_jobs = None
             memory_jobs = index_jobs = None
             query_prewarm = None
             code_runner = code_probe = None
@@ -302,6 +305,7 @@ def compose(
             app.state.image_backend = None
             app.state.image_readiness = None
             app.state.gpu_admission = None
+            app.state.gpu_jobs = None
             app.state.code_runner = None
             app.state.google_connector = None
             app.state.connector_actions = None
@@ -550,6 +554,21 @@ def compose(
                     else {"image": image_backend},
                 )
                 app.state.generation_jobs = jobs
+                if gpu_admission is not None and gpu_admission.exclusive_jobs:
+                    # ADR-228 §5: owner-approved exclusive jobs through the host broker; with
+                    # the flag off nothing here exists and the /gpu/jobs routes answer 503.
+                    from apps.harness.gpu_jobs import ExclusiveGpuJobs
+
+                    workspace_service = getattr(app.state, "workspace_service", None)
+                    gpu_jobs = ExclusiveGpuJobs(
+                        product.admission,
+                        gpu_admission,
+                        stack=deployment["profile"],
+                        catalog=getattr(workspace_service, "catalog", None),
+                        directory=gpu_broker.broker_directory(),
+                        root=gpu_broker.job_root(),
+                    )
+                    app.state.gpu_jobs = gpu_jobs
                 # code.run stays off unless ASSISTANT_CODE_RUN=1 (ADR-209 §7.7); the probe
                 # runs in the background and never blocks startup.
                 code_runner, code_probe = start_code_runner()
@@ -571,6 +590,11 @@ def compose(
                         app.state.code_runner = None
                         if tools is not None:
                             await tools.close()
+                        if gpu_jobs is not None:
+                            # Before the CORE slot closes; a running job's host handler
+                            # still stops its worker and resumes CORE (ADR-228 §5).
+                            await gpu_jobs.close()
+                        app.state.gpu_jobs = None
                         if jobs is not None:
                             await jobs.close()
                         if memory_jobs is not None:
@@ -663,6 +687,7 @@ def compose(
     app.include_router(artifact_router)
     app.include_router(preview_router)
     app.include_router(route_hint_router)
+    app.include_router(gpu_router)
     if google_enabled:
         app.include_router(connector_router)
         app.include_router(connector_callback_router)

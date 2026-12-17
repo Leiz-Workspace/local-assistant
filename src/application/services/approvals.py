@@ -27,6 +27,8 @@ KINDS = frozenset(
         "file_overwrite",
         "mcp_write",
         "network_tainted",
+        # ADR-228 §5: one exclusive GPU job that pauses CORE (chat and voice) for its window.
+        "gpu_exclusive",
     }
 )
 ACTIVE = frozenset({"pending", "approved"})
@@ -206,7 +208,13 @@ class ApprovalStore:
             ttl = (
                 INTERACTIVE_TTL_SECONDS
                 if kind
-                in {"memory_remember", "file_overwrite", "mcp_write", "network_tainted"}
+                in {
+                    "memory_remember",
+                    "file_overwrite",
+                    "mcp_write",
+                    "network_tainted",
+                    "gpu_exclusive",
+                }
                 else TTL_SECONDS
             )
             record = ApprovalRecord(

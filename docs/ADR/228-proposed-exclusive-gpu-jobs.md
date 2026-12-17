@@ -2,9 +2,9 @@
 
 **Ngày:** 2026-12-18
 
-**Trạng thái:** Đề xuất (bản nháp). PR này làm gói WP7 (INFRA-2) và WP8 (INFRA-3) của ADR-227. Mọi thứ nằm sau cờ `ASSISTANT_GPU_EXCLUSIVE_JOBS` (tắt mặc định). Khi cờ tắt, hành vi và byte gửi tới model giữ nguyên như production. Chưa chạy `llama-pause` / `llama-resume` trên host thật; lần đo thời gian ở §7 cần chủ dự án mở cửa sổ. Broker, dead-man và banner UI (WP9, INFRA-4) là PR sau.
+**Trạng thái:** Đề xuất (bản nháp, đủ nội dung). Hai commit trên cùng nhánh: commit 1 làm gói WP7 (INFRA-2) và WP8 (INFRA-3), commit 2 làm WP9 (INFRA-4: broker, dead-man, thẻ duyệt, banner UI) của ADR-227. Mọi thứ nằm sau cờ `ASSISTANT_GPU_EXCLUSIVE_JOBS` (tắt mặc định). Khi cờ tắt, hành vi và byte gửi tới model giữ nguyên như production. Chưa chạy `llama-pause` / `llama-resume` hay broker trên host thật; các lần đo ở §7 cần chủ dự án mở cửa sổ. Trình tự job media trong `GenerationJobs` (WP10) và các worker thật (WP15, WP17) là PR sau.
 
-**Gốc:** `production` `1d729ec`, nhánh `feat/gpu-exclusive-jobs`.
+**Gốc:** `production` `1d729ec`, nhánh `feat/gpu-exclusive-jobs` (commit `922c7fc` cho INFRA-2/3, commit sau cho INFRA-4).
 
 **Liên quan:**
 
@@ -32,6 +32,8 @@ Trước PR này:
 2. **Trên host (INFRA-3):** guard có thêm `llama-pause <stack> --job <id>` và `llama-resume <stack>`. Pause chỉ `docker compose stop aevra-llama`, ghi bản ghi trạng thái `$XDG_RUNTIME_DIR/aevra-gpu-state.json`. Resume chờ worker thoát, kiểm VRAM trống, VRAM của tiến trình lạ và MemAvailable trong một thời hạn, rồi khởi động lại đúng container cũ và chờ healthcheck.
 3. **Cờ** `ASSISTANT_GPU_EXCLUSIVE_JOBS`: chỉ bật khi giá trị đúng là `1`. Tắt thì lease độc quyền luôn bị từ chối (`gpu_exclusive_disabled`), app không đọc bản ghi của host, và `llama-pause` từ chối (`exclusive_jobs_disabled`).
 4. **Khóa đo:** dùng lại `measurement.lock` của #245 và flock của guard. Thêm đúng hai ngoại lệ như ADR-227 §8 (§4.4).
+5. **Broker (INFRA-4):** app không bao giờ chạy guard hay worker. App chỉ ghi `request.json` (`{id, job_kind, stack, requested_at}`, không bao giờ là lệnh) vào thư mục riêng `$XDG_RUNTIME_DIR/aevra-gpu`, giống mẫu thư mục yêu cầu của ADR-205. Unit `aevra-gpu.path` / `aevra-gpu.service` trên host lấy khóa, đặt hẹn giờ dead-man, chạy `llama-pause`, chạy worker mà chủ dự án đã khai báo cho loại job đó, **luôn** chạy `llama-resume`, và ghi `state.json` để app đọc.
+6. **Không job nào tạm dừng CORE mà chủ dự án chưa duyệt:** mỗi job qua một thẻ duyệt của `src/application/services/approvals.py` (loại mới `gpu_exclusive`), ghi rõ loại job và thời gian chat dừng. Trong lúc CORE dừng, web UI hiện banner, khóa ô soạn tin và nút giọng nói (§5).
 
 ## 3. Trong app (INFRA-2)
 
@@ -55,11 +57,11 @@ Thêm:
 - `job_id` phải khớp `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`; `eta_seconds` là số nguyên 1..2700 (cửa sổ dài nhất của một job, ADR-227 §8). Sai thì `gpu_exclusive_request_invalid`.
 - Lease độc quyền bắt đầu ở `mode = pausing`, chỉ đi tiếp `pausing → paused → resuming` (cho phép `pausing → resuming` khi tạm dừng hỏng sớm). Chuyển khác thì `gpu_mode_transition_invalid`; token lạ thì `gpu_exclusive_not_held`.
 - `release_lease(lease)` chỉ trả đúng token đang giữ (so bằng định danh đối tượng). Token cũ hay lạ không đổi gì và ghi `gpu_lease_release_mismatch`.
-- `exclusive_lease(job_id, eta_seconds=…)` là async context manager: lease được trả trên **mọi** đường thoát, kể cả hủy (cancel) và lỗi. Việc chạy lại CORE (broker, INFRA-4) phải nằm trong khối đó, trong `finally` được che chắn; trả lease chỉ kết thúc phần dừng phía app, còn bản ghi của host vẫn giữ chat ở `core_paused` cho tới khi `llama-resume` xóa nó.
+- `exclusive_lease(job_id, eta_seconds=…)` là async context manager: lease được trả trên **mọi** đường thoát, kể cả hủy (cancel) và lỗi. Broker (§5.2) dùng `acquire_exclusive` / `release_lease` trực tiếp trong `try/finally` (vì phải giữ thêm slot CORE của harness theo cùng thứ tự) và chỉ trả lease sau khi host báo trạng thái cuối hoặc hết thời gian chờ; trả lease chỉ kết thúc phần dừng phía app, còn bản ghi của host vẫn giữ chat ở `core_paused` cho tới khi `llama-resume` xóa nó.
 - `CorePaused` là lớp con của `AdmissionBusy`, nên handler cũ vẫn trả mã busy thay vì 500. Thuộc tính: `code = "core_paused"`, `status = 503`, `retry_after` (giây nguyên hoặc `None`), `source` (`app` hoặc `host`).
 - `retry_after` = số giây còn lại tới hạn ETA của lease (làm tròn lên, tối đa 2700); hết hạn hay không biết thì 30.
 - Hủy một lời gọi `inference()` không được borrow vẫn cách ly admission như cũ; sau đó lease độc quyền bị từ chối `gpu_admission_quarantined`.
-- `snapshot()` chỉ trả số đếm và trạng thái (`mode`, `source`, `retry_after`, `residency`, `short`, `exclusive`, `calls`, `quarantined`), không có `job_id`, dùng cho `/status` ở PR sau.
+- `snapshot()` chỉ trả số đếm và trạng thái (`mode`, `source`, `retry_after`, `residency`, `short`, `exclusive`, `calls`, `quarantined`), không có `job_id`, dùng cho log và test; banner đọc `GET /gpu/state` (§5.2).
 
 Lease ngắn: `src/infrastructure/image_generation.py` gọi `try_image_lease()` / `release_image_lease()` khi coordinator có hai tên ADR-204 (`HarnessGPUAdmission`, nên dòng audit giữ nguyên), và `try_lease("short")` / `release_lease()` với coordinator chung. Ngưỡng VRAM của lease ngắn theo envelope đo được (ADR-204: SD 1.5 cần ≥ 4608 MiB) vẫn do backend quyết; PR này không đổi ngưỡng.
 
@@ -86,7 +88,7 @@ Lease ngắn: `src/infrastructure/image_generation.py` gọi `try_image_lease()`
 - Stream SSE: khung lỗi `core_paused` (`STREAM_MESSAGES`, `browser.py`, `context_routes.py`).
 - Voice harness: `VoiceRoute` đổi `CorePaused` thành `CorePausedError` (503) thay vì `voice_gpu_busy`.
 - `apps/api/voice.py`: thêm handler `CorePaused` → 503 `core_paused` (phòng thủ; admission ở đó không cấu hình cờ này).
-- UI: `api.js` có câu tiếng Việt cho `core_paused`. Banner và khóa composer thuộc INFRA-4.
+- UI: `api.js` có câu tiếng Việt cho `core_paused`. Banner và khóa composer: §5.5.
 
 ### 3.5 Khi cờ tắt
 
@@ -138,11 +140,96 @@ Stop lỗi, VRAM không được trả kịp, hoặc bị ngắt (Ctrl-C, SIGTER
 
 Một JSON object, chỉ nhãn: `version`, `stack`, `state`, `job`, `code`, `started_at`, `expected_end`, `paused_at` (thêm `resumed_at` khi resume). Không có prompt, đường dẫn đầu vào hay giá trị từ `common.env`. Tên tệp, giới hạn byte, tập trạng thái, tập stack, mẫu job id và 2700 s được ghim giữa guard, `gpu_pause_state.py`, `gpu_admission.py` và `measurement_lock.py` bằng test.
 
-## 5. Không thuộc PR này
+## 5. Broker job GPU độc quyền (INFRA-4)
 
-- Broker `apps/harness/gpu_broker.py`, kind `gpu` của `aevra-shell handle-request`, unit `.path` / `.service`, dead-man `systemd-run --on-active`, scope `aevra-media-job-<id>.scope`, banner UI, `/status` `gpu.mode` (WP9, INFRA-4). Hiện chưa có gì trong app gọi `llama-pause`; cờ bật một mình chỉ làm app đọc bản ghi và cho phép người vận hành tự pause.
-- Trình tự job độc quyền trong `GenerationJobs` (WP10).
-- Đo thời gian pause/resume trên host thật (§7).
+### 5.1 Luồng tổng thể
+
+```
+web UI ── POST /gpu/jobs ──► thẻ duyệt (approvals.py, gpu_exclusive, 300 s)
+       ── GET  /gpu/jobs/{id}/review ──► văn bản thẻ + digest + nonce
+       ── POST /gpu/jobs/{id}/decision ──► duyệt: consume ngay, job vào hàng (FIFO, 1 chạy + 3 chờ)
+app:   chờ slot CORE (≤ 120 s) → lease exclusive → tạo thư mục job → request.json
+host:  aevra-gpu.path → aevra-gpu.service → aevra-gpu-broker handle-request
+       khóa handler → kiểm trước → dead-man → llama-pause → worker → dừng nhóm tiến trình → llama-resume
+       state.json: pausing → running → resuming → done | failed | cancelled
+app:   đọc state.json mỗi giây; lease: pausing → paused → resuming; trả lease và slot trên mọi đường thoát
+```
+
+### 5.2 Phía app
+
+Mã: `apps/harness/gpu_broker.py` (tệp yêu cầu, hủy, trạng thái, thư mục job), `apps/harness/gpu_jobs.py` (`ExclusiveGpuJobs`), `apps/harness/gpu_routes.py` (route), `apps/harness/main.py` (chỉ dựng khi cờ bật), `apps/harness/routes.py` (khối `/status` `gpu`, từ chối đổi stack), `apps/harness/tailnet.py`.
+
+- **Đề xuất:** `POST /api/v1/harness/gpu/jobs {job_kind, eta_seconds}`. `job_kind ∈ {image, image_edit, video, lipsync}`, `eta_seconds` là số nguyên 1..2700. Job ở trạng thái `awaiting_approval` và có một yêu cầu duyệt loại `gpu_exclusive`. Văn bản thẻ (tiếng Việt, đúng byte được băm vào phạm vi duyệt) ghi loại job, mã job và số phút chat dừng = `ceil((eta + 180) / 60)`; 180 s là ước lượng thời gian CORE khởi động lại cho tới khi §8 có số đo. Nhiều nhất 4 job mở (1 chạy, 3 chờ, tính cả thẻ chờ duyệt), giữ tối đa 16 dòng. Gọi trong tiến trình (WP10) có thể truyền thêm `prepare(job_dir)` và `collect(job_dir)`; route HTTP không bao giờ đặt hai hàm này.
+- **Duyệt:** `GET …/review` trả văn bản, `scope_digest`, `review_nonce` một lần, thời hạn. `POST …/decision {decision, scope_digest, review_nonce}` gọi `ApprovalStore.decide`; duyệt thì `consume` ngay với đúng byte văn bản, rồi job vào hàng `queued`. Từ chối thì `rejected`; hết hạn thì `expired`; digest hay nonce lệch thì `approval_review_changed` và thẻ vẫn chờ. Kho duyệt là một `ApprovalStore` riêng của dịch vụ này trên cùng catalog workspace, nên thẻ không lẫn vào panel Approvals chung (ở đó duyệt sẽ không chạy được job). Không có catalog workspace thì mọi đề xuất bị từ chối `approval_unavailable`.
+- **Chạy (FIFO, `asyncio.Lock`):**
+  1. chờ slot CORE của harness tối đa 120 s (`gpu_job_admission_timeout`), để không cắt đôi một lượt chat; bản ghi pause của host đang có thì `core_paused`;
+  2. `acquire_exclusive(job_id, eta)`: từ chối với mã của §3.1 (voice resident, lời gọi đang chạy, lease ảnh, …). Từ đây chat chặn nhanh `core_paused`;
+  3. broker chưa cài (`gpu_broker_unavailable`), không tạo được `~/.local/state/aevra/gpu-jobs/<id>` 0700 (`gpu_job_dir_failed`), đã có yêu cầu khác (`gpu_broker_busy`), ghi lỗi (`gpu_request_failed`);
+  4. đọc `state.json` mỗi giây: `running` → lease `paused`; `resuming` → lease `resuming`; `done` → `succeeded`; `cancelled` → `cancelled`; `failed` → `failed` với mã của host;
+  5. không ai nhận `request.json` trong 60 s thì rút lại (`gpu_broker_not_running`); đã nhận nhưng handler biến mất không để lại trạng thái thì `gpu_broker_lost`;
+  6. quá `300 + eta + 900` s thì ghi `cancel.json`, chờ thêm 120 s, rồi `gpu_job_timeout`;
+  7. lease và slot được trả trên **mọi** đường thoát; thư mục job bị xóa sau `collect`.
+- **Hủy:** thẻ chờ duyệt hay job đang chờ hàng thì kết thúc ngay, không ghi gì cho host. Job đang chạy thì ghi `cancel.json {id}`; app vẫn đợi trạng thái cuối của host, vì CORE chỉ chạy lại sau khi worker dừng. App dừng (`close()`): rút yêu cầu chưa được nhận, không thì ghi `cancel.json`; host vẫn tự dừng worker và chạy lại CORE.
+- **Trạng thái cho banner:** `GET /gpu/state` (đọc được qua tailnet) trả `{enabled: false}` khi cờ tắt, còn khi cờ bật: `mode ∈ {shared, pausing, paused, resuming, failed}` (lease trong app trước, rồi bản ghi của guard; bản ghi `failed` là `failed`), `retry_after`, `expected_end`, loại job đang chạy, `broker`, `approvals` và tối đa 8 job của chủ sở hữu. `/status` có thêm khối `gpu` chỉ khi cờ bật.
+- **Đổi stack:** khi cờ bật, `POST /stack/switch` từ chối `gpu_job_active` (409) lúc có job chờ hay chạy, và `core_paused` (409) khi bản ghi của guard còn.
+- **Tailnet:** mọi `/api/v1/harness/gpu/jobs*` chỉ dùng từ máy chủ (như đổi stack), vì một job tạm dừng CORE trên host.
+- Log chỉ có mã job, loại, trạng thái, mã lỗi; không có văn bản thẻ, đầu vào hay đường dẫn.
+
+### 5.3 Phía host: `stacks/bin/aevra-gpu-broker`
+
+Mã: `scripts/aevra_gpu_broker.py` (chỉ thư viện chuẩn, chạy bằng venv repo với `python -I`, giống guard), `stacks/bin/aevra-gpu-broker`, `stacks/systemd/aevra-gpu-dir.service.in`, `aevra-gpu.path.in`, `aevra-gpu.service.in`.
+
+`handle-request` (ExecStart của `aevra-gpu.service`):
+
+1. Mở `$XDG_RUNTIME_DIR/aevra-gpu` (thư mục thật của uid này, 0700), lấy `flock` không chờ trên `handler.lock`, đổi tên `request.json` → `processing.json`.
+2. Kiểm nghiêm: tệp thường, ≤ 512 byte, JSON không trùng khóa và không NaN, đúng bốn khóa, `id` là UUID4 dạng chuẩn, `job_kind` và `stack` trong danh sách, `requested_at` UTC. Sai thì `request_invalid`; lệch hơn 120 s thì `request_expired`.
+3. **Kiểm trước khi đổi gì:** guard chạy được (`config_invalid`); danh sách worker riêng của chủ dự án `~/.config/aevra/gpu-workers.json` (tệp thường của uid này, không bit group/other, ≤ 16 KiB, `{"version": 1, "workers": {kind: {argv, max_seconds, mem_floor_mib}}}`; `argv[0]` tuyệt đối; `{job_dir}` chỉ được đứng nguyên một tham số; `max_seconds` 1..2700; sai là `config_invalid`); có worker cho loại này (`job_kind_unavailable`); tệp worker có và chạy được (`worker_unavailable`); `~/.local/state/aevra/gpu-jobs` và `<id>` là thư mục thật 0700 của uid này, không phải symlink (`job_dir_invalid`); `cancel.json` đã nêu job này thì `cancelled` mà không đụng gì.
+4. Ghi `pausing` (với `expected_end`), rồi đặt **dead-man**: `systemd-run --user --collect --unit=aevra-gpu-deadman-<id> --on-active=<max_seconds + 300 + 40 + 120>s … aevra-stack llama-resume <stack> --job <id> --timeout 180`. Không đặt được thì `deadman_unavailable`, CORE không bị dừng.
+5. `aevra-stack llama-pause <stack> --job <id> --seconds <min(2700, max_seconds + 300)>`. Guard từ chối (exit 3) thì gỡ dead-man, ghi `failed` với mã đầu tiên guard log (ví dụ `measurement_lock_held`, `app_gpu_resident`, `switch_in_progress`), không gì đổi. Exit 4/130 thì không chạy worker nhưng vẫn resume.
+6. Ghi `running`; chạy worker trong **nhóm tiến trình riêng** (`start_new_session`), `cwd` là thư mục job, stdin rỗng, stdout/stderr vào `worker.log` 0600 trong thư mục job, môi trường tối thiểu (`HOME`, `PATH=/usr/local/bin:/usr/bin:/bin`, `LANG=C.UTF-8`, `CUDA_VISIBLE_DEVICES=0`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `PYTHONNOUSERSITE=1`). Mỗi giây kiểm: tín hiệu dừng (`interrupted`), `cancel.json` (`cancelled`), quá `max_seconds` (`gpu_job_timeout`), MemAvailable dưới `mem_floor_mib` (mặc định 2048) hoặc không đọc được (`gpu_job_memory_floor`).
+7. Luôn dừng cả nhóm: SIGTERM, chờ 10 s, SIGKILL, thu worker, chờ nhóm biến mất tới 30 s (con của worker vẫn trong nhóm dù worker đã thoát). Nhóm còn sót thì log `worker_group_unverified`; `llama-resume` vẫn từ chối khi VRAM chưa trống, nên hai model không bao giờ dùng chung card.
+8. **Luôn** ghi `resuming` rồi `aevra-stack llama-resume <stack> --job <id> --timeout 180` khi pause đã được thử. Thành công thì gỡ dead-man và ghi `done`, `cancelled` hoặc `failed` (`worker_failed`, `worker_start_failed`, `gpu_job_timeout`, `gpu_job_memory_floor`, `interrupted`, mã pause, `broker_error`). Resume lỗi thì `failed / core_resume_failed`, dead-man **giữ nguyên** để thử lại ở hạn của nó; bản ghi của guard giữ chat ở `core_paused`.
+9. Xóa `processing.json` và `cancel.json`. Exit 0 (done, cancelled), 3 (từ chối trước khi đổi gì), 4 (lỗi sau khi đã đổi), 130 (bị ngắt).
+
+`finish-request` (ExecStopPost): nếu `processing.json` còn (handler bị giết), và trạng thái cuối của job chưa phải done/failed/cancelled, chạy `llama-resume --job`, ghi `failed / interrupted` (hoặc `core_resume_failed`), dọn tệp. Chạy tay (không có `SERVICE_RESULT`) chỉ khi `systemctl --user is-active aevra-gpu.service` là `inactive` hoặc `failed`.
+
+Unit: `aevra-gpu.service` là oneshot, `KillMode=mixed` (dừng service chỉ gửi SIGTERM cho handler; handler dừng nhóm worker rồi vẫn resume), `TimeoutStartSec=4200` (≥ 2700 + 300 + 40 + 900), `TimeoutStopSec=1200`, `UMask=0077`, `NoNewPrivileges=yes`. `aevra-gpu-dir.service` tạo thư mục 0700 lúc đăng nhập; `aevra-gpu.path` theo dõi `PathExists=%t/aevra-gpu/request.json`. `aevra-gpu-broker install-units [--unit-dir DIR]` ghi ba unit (0644) với đường dẫn checkout này và in lệnh `systemctl --user daemon-reload && systemctl --user enable --now aevra-gpu.path` cho chủ dự án tự chạy.
+
+### 5.4 Bốn lớp bảo đảm CORE quay lại
+
+1. Đường thường: bước 8 của handler (trong `finally`, cả khi lỗi Python bất ngờ: `broker_error`).
+2. Service bị dừng hay quá `TimeoutStartSec`: handler nhận SIGTERM (`KillMode=mixed`), dừng worker, resume.
+3. Handler bị SIGKILL (OOM, hết `TimeoutStopSec`): `finish-request` resume.
+4. Cả service lẫn ExecStopPost hỏng: dead-man của systemd chạy `llama-resume --job` ở hạn. Một dead-man trễ của job cũ là no-op với job mới (§4.2).
+
+Thứ tự khóa và lý do không giữ flock của guard suốt job: `llama-pause` và `llama-resume` tự lấy flock của guard; giữ flock đó suốt job sẽ khóa chết chính hai lệnh này. Giữa pause và resume, bản ghi của guard chặn mọi thao tác chen ngang: `up` / `switch` từ chối `core_paused`, `MeasurementLock.acquire()` từ chối `core_paused`, app chặn nhanh chat. Khóa đo (#245) được dùng lại qua `llama-pause`: job của app không có token nên không bao giờ dừng CORE khi có lần đo đăng ký. `handler.lock` chỉ để hai handler (ví dụ một bản chạy tay) không chạy cùng lúc.
+
+### 5.5 Web UI
+
+`apps/harness/static/aevra/gpu_jobs.js` (không DOM, test bằng Node) và phần nối trong `app.js`, `app.css`, `api.js`:
+
+- Chỉ khi `/status.gpu.exclusive_jobs` là `true` trang mới đọc `GET /gpu/state` (5 s khi rảnh, 2 s khi có job hay CORE dừng). Lần đọc lỗi giữ trạng thái cũ, nên CORE đang dừng không bao giờ mở khóa ô soạn tin vì một lần mạng chập chờn.
+- Banner dưới thanh trên cùng: "GPU đang dùng cho tạo video. Chat và giọng nói tạm dừng, dự kiến quay lại lúc HH:MM." (`pausing`, `resuming` có câu riêng); `failed` hiện banner đỏ hướng dẫn chạy `stacks/bin/aevra-stack llama-resume core` hoặc down/up stack trên máy chủ. Không có nút "khởi động lại stack" vì `switch` bị guard từ chối khi bản ghi còn.
+- Ô soạn tin và nút giọng nói bị khóa (`setReadOnly` với ghi chú giờ quay lại); gửi tin khi đang dừng hiện thông báo thay vì gọi máy chủ.
+- Thẻ job: `awaiting_approval` có "Xem và duyệt" (mở hộp thoại với đúng văn bản thẻ của máy chủ và số giây còn lại, rồi gửi digest và nonce đã xem) và "Bỏ"; job chờ hay chạy có "Hủy tác vụ"; job xong hiện kết quả hoặc mã lỗi bằng tiếng Việt (`GPU_ERRORS`, test bảo đảm mọi mã của app, route và host đều có câu).
+- `api.js`: câu tiếng Việt cho `gpu_job_active`.
+
+### 5.6 Sửa ADR-205
+
+Thêm một loại thư mục yêu cầu thứ hai, cùng luật với `aevra-switch`: thư mục 0700 của uid, `request.json` ghi bằng hard link không thay thế, quá 120 s là hết hạn, handler đổi tên sang `processing.json` trước khi làm, ExecStopPost dọn khi handler bị giết. Khác ADR-205: unit nằm trong repo này (`stacks/systemd/*.in`) thay vì repo `aevra-shell`, vì handler phải gọi guard của đúng checkout; về sau có thể chuyển sang `aevra-shell handle-request gpu` mà không đổi giao ước tệp.
+
+### 5.7 Khi cờ tắt
+
+- `app.state.gpu_jobs` là `None`; không dựng `ExclusiveGpuJobs`, không import `gpu_jobs.py` (và không import `gpu_admission` khi voice tắt, test `test_flag_off_keeps_route_set_and_imports_no_voice_module`).
+- `GET /gpu/state` trả `{"enabled": false}`; mọi route job trả 503 `gpu_exclusive_disabled`; `/status` không có khóa `gpu`; trang không đọc `/gpu/state`, không có banner hay khóa.
+- `approvals.py` chỉ thêm một loại (`gpu_exclusive`) vào danh sách; các loại cũ và thời hạn không đổi.
+- Không catalog, prompt hay template nào đổi: bộ TPE-2 request-identity và golden chạy lại không đổi (§9).
+
+### 5.8 Còn thiếu (không thuộc PR này)
+
+- Gọi `ExclusiveGpuJobs.propose` từ `GenerationJobs` (WP10) với `prepare` / `collect` cho đầu vào và đầu ra thật; hiện chỉ có route HTTP đề xuất job trống.
+- Worker thật trong `~/.config/aevra/gpu-workers.json` (WP15 video, WP17 lip sync, ảnh 1024 px). Chạy worker dưới `bwrap` cần bind `/dev/nvidia*`; để cho bước làm cứng riêng có smoke test CUDA (ADR-227 rủi ro 6). `argv` có thể tự bắt đầu bằng `bwrap`.
+- Tiến độ chi tiết (bước x/y) do worker ghi vào thư mục job; WP10 đọc.
 
 ## 6. Rủi ro và giới hạn
 
@@ -150,8 +237,13 @@ Một JSON object, chỉ nhãn: `version`, `stack`, `state`, `job`, `code`, `sta
 2. **Nhận diện voice qua VRAM trong cgroup của unit app.** TTS chạy CPU nên không thấy được, và cũng không cần thấy.
 3. **Đọc `/proc/<pid>/environ` của unit app** để biết app đã nạp cờ. Chỉ giải mã đúng khóa `ASSISTANT_GPU_EXCLUSIVE_JOBS`; không giá trị nào khác ra khỏi hàm hay vào log.
 4. **App đọc bản ghi mỗi lần vào admission** (một `open` + `fstat` + `read` ≤ 4 KiB trên tmpfs). Chỉ khi cờ bật.
-5. **Bản ghi `failed` giữ chat ở `core_paused` vô hạn** cho tới khi có `llama-resume` hoặc `down`. Đây là chủ ý (fail closed); dead-man của INFRA-4 sẽ tự gọi resume.
+5. **Bản ghi `failed` giữ chat ở `core_paused`** cho tới khi có `llama-resume` hoặc `down`. Đây là chủ ý (fail closed); dead-man của broker gọi resume thêm một lần ở hạn của nó, sau đó cần chủ dự án.
 6. Thời gian từ pause tới CORE khỏe chưa đo; lần đọc trọng số lạnh có thể mất nhiều phút (ADR-227 rủi ro 1).
+7. **Khe voice ở INFRA-3 được đóng khi đi qua broker:** app giữ lease độc quyền (chặn voice Prepare) trước khi ghi `request.json`. Chạy `llama-pause` bằng tay vẫn còn khe đó.
+8. **Ước lượng 180 s** thời gian CORE khởi động lại trong văn bản thẻ chưa đo; đổi theo §8.
+9. **Tiến trình thoát khỏi nhóm** (`setsid` trong worker) không bị SIGKILL nhóm bắt. `KillMode=mixed` giết mọi tiến trình còn lại trong cgroup của service khi service kết thúc, và `llama-resume` không chạy khi VRAM chưa trống, nên CORE không tranh GPU; nhưng CORE có thể dừng lâu hơn.
+10. **`eta_seconds` của app và `max_seconds` của host độc lập:** chủ dự án nên đặt hai số khớp nhau. App hủy job ở `300 + eta + 900` s; host dừng worker ở `max_seconds`.
+11. **Thư mục job trên đĩa** (`~/.local/state/aevra/gpu-jobs`), không trên tmpfs `$XDG_RUNTIME_DIR` (nhỏ). App xóa thư mục sau mỗi job; app bị giết giữa chừng có thể để lại thư mục, chỉ chứa đầu vào/đầu ra của job đó.
 
 ## 7. Đo trên host thật (cần chủ dự án, chưa chạy)
 
@@ -176,6 +268,23 @@ done
 
 Ghi kết quả (trung vị, p90, lớn nhất cho mỗi loại) vào §8 của ADR này và dev_log. Trong một lần pause, kiểm thêm bằng tay trên UI: chat trả "CORE đang tạm dừng…" ngay, không chờ. Lỗi bất kỳ thì dừng vòng lặp, chạy `stacks/bin/aevra-stack llama-resume core` (không `--job`) rồi `status`.
 
+### 7.1 Broker đầu-cuối (cần chủ dự án, chưa chạy)
+
+Cùng điều kiện như trên. Không cần bật cờ duyệt chung vì broker có kho duyệt riêng, nhưng app phải có catalog workspace. Cài unit và một worker thử không dùng GPU (chỉ đo pause/resume qua broker):
+
+```bash
+cd /home/korosaki-ryukai/Workspace/Server/ai
+stacks/bin/aevra-gpu-broker install-units
+systemctl --user daemon-reload && systemctl --user enable --now aevra-gpu.path   # chủ dự án gõ
+install -d -m 0700 ~/.config/aevra
+printf '%s\n' '{"version": 1, "workers": {"image": {"argv": ["/usr/bin/sleep", "20"], "max_seconds": 120, "mem_floor_mib": 2048}}}' > ~/.config/aevra/gpu-workers.json
+chmod 0600 ~/.config/aevra/gpu-workers.json
+```
+
+Rồi trên web UI của máy chủ (không qua tailnet): gọi `POST /api/v1/harness/gpu/jobs {"job_kind": "image", "eta_seconds": 120}` (ví dụ từ DevTools), duyệt thẻ trên banner, quan sát: banner "GPU đang dùng…", chat trả `core_paused` ngay, `journalctl --user -u aevra-gpu.service` có `aevra_gpu_broker_state … state=pausing|running|resuming|done`, banner tắt khi CORE khỏe. Thử thêm: hủy giữa job; `systemctl --user stop aevra-gpu.service` giữa job (phải thấy `interrupted` và CORE chạy lại); `systemctl --user list-timers 'aevra-gpu-deadman-*'` trống sau mỗi job thành công. Ghi thời gian từ lúc duyệt tới `running` và từ `resuming` tới `done` vào §8.
+
+Gỡ: `systemctl --user disable --now aevra-gpu.path`, xóa ba unit trong `~/.config/systemd/user/`, `systemctl --user daemon-reload`, xóa `~/.config/aevra/gpu-workers.json`.
+
 ## 8. Kết quả đo
 
 Chưa có.
@@ -187,9 +296,13 @@ Chỉ kiểm phần mềm bằng host giả, không đo model, không chạm GPU
 - `tests/test_gpu_exclusive_admission.py`: ma trận lease, ETA biên (1, 2700, 0, 2701, bool, float), chuyển mode, token cũ/lạ, hủy giữa lease, lỗi trong khối, cách ly khi hủy lời gọi không borrow, `guard_gpu` chặn nhanh không cách ly, đọc bản ghi host (thiếu, của stack khác, hỏng, symlink, thư mục, quá lớn, khóa trùng, `failed`, hạn đã qua, hạn không có múi giờ, hạn quá xa), slot harness (chặn ở lối vào, cửa sổ bắt đầu khi đang chờ, gate ném lỗi, hủy người chờ), ánh xạ 503 + `Retry-After` (harness, voice harness, `apps/api/voice`), stream, cờ tắt giữ lựa chọn ADR-204, ghép app thật với cờ bật (chat chặn nhanh rồi phục hồi; voice Prepare 503), job ảnh với lease ngắn.
 - `tests/test_aevra_stack_pause.py`: ma trận từ chối của pause (17 trường hợp, không đổi gì), báo mọi lý do một lần, biên tham số, VRAM không được trả, stop lỗi, bị ngắt, flock bận, resume thành công với `--no-recreate`, chờ worker thoát, worker không thoát, từng gate của resume hết hạn (8 trường hợp), tiến trình lạ rời đi kịp, bản ghi không khớp, symlink, start lỗi, resume bị ngắt, phục hồi sau pause hỏng, bản ghi cũ cạnh llama khỏe (4 trạng thái), llama đang khởi động, voice headroom thấp, khóa đo (resume chạy tiếp; token của chính runner; 8 trường hợp token bị từ chối), `--job` lệch hoặc không còn bản ghi là no-op, `up`/`switch` từ chối và `down` xóa bản ghi, `MeasurementLock` từ chối `core_paused`, ghim hằng số giữa các module.
 - `tests/test_stack_compose.py`: `restart: "no"`, `stop_grace_period` bằng thời hạn stop của pause, `start_period` ≤ thời hạn chờ của `up --wait`, resume dùng `--no-recreate --no-deps`.
-- Bộ test cũ của guard, voice, ảnh, slot harness, stream, TPE-2 và golden chạy lại không đổi.
+- `tests/test_gpu_jobs_app.py` (INFRA-4, phía app): tệp yêu cầu (đúng bốn khóa, ≤ 512 byte, 0600, không thay yêu cầu đang chờ, yêu cầu cũ bị thay), rút yêu cầu chỉ của job này, `cancel.json`, đọc `state.json` (11 dạng sai, khóa trùng, quá lớn, symlink), thư mục job 0700 và xóa không theo symlink; dịch vụ: luồng đầy đủ với host giả (lease `pausing → paused → resuming`, chat chặn nhanh suốt job, `prepare`/`collect`, log không có văn bản thẻ), từ chối, digest/nonce lệch, thẻ hết hạn, chủ khác không thấy gì, biên `eta` (0, 1, 2700, 2701, float, bool), sức chứa, không catalog, hủy thẻ / job chờ / job đang chạy, mã lỗi của host, broker chưa cài, không ai nhận yêu cầu, handler mất, host treo (hủy rồi hết giờ), host trả lời trễ, ba lý do lease bị từ chối, chờ slot quá hạn, hai job FIFO, app đóng giữa job và trước khi host nhận, banner; route với cờ tắt và bật, `/status`, đổi stack bị chặn, tailnet.
+- `tests/test_gpu_broker_host.py` (INFRA-4, phía host): luồng đầy đủ (thứ tự lệnh dead-man → pause → worker → resume → gỡ dead-man, môi trường worker tối thiểu, không lộ biến môi trường khác), không có yêu cầu, 8 yêu cầu sai và 5 dạng byte hỏng, symlink, hết hạn, 13 lý do từ chối trước khi đổi gì, hủy trước khi chạy, dead-man không đặt được, pause bị từ chối / lỗi / bị ngắt, worker lỗi / không chạy được / quá giờ / để lại tiến trình con / thiếu RAM / bị hủy / bị tín hiệu, resume lỗi giữ dead-man, lỗi Python bất ngờ vẫn resume, handler thứ hai, thư mục không riêng, `finish-request` (5 trường hợp), `install-units`, giới hạn thời gian của unit, hằng số khớp giữa app, host, guard và lease; hai test chạy thật script bằng `python -I` với guard giả và một worker shell (đầu-cuối; worker treo có tiến trình con bị giết cả nhóm).
+- `tests/test_aevra_gpu_jobs.mjs` (Node): banner theo từng `mode`, trạng thái lỗi/không bật, thẻ job và nút, bỏ job sai dạng, hộp thoại duyệt, đúng digest và nonce được gửi, mọi mã có câu tiếng Việt, nối trong `app.js`.
+- Bộ test cũ của guard, voice, ảnh, slot harness, stream, duyệt, tailnet, đổi stack, TPE-2 và golden chạy lại không đổi.
 
 ## 10. Rollback
 
 - Bỏ dòng `ASSISTANT_GPU_EXCLUSIVE_JOBS` (hoặc đặt `0`) trong `common.env`, chạy `llama-resume <stack>` nếu còn bản ghi, rồi `down` / `up`.
-- Revert PR: guard mất hai lệnh mới; app trở về ADR-204.
+- Broker: `systemctl --user disable --now aevra-gpu.path`, xóa `aevra-gpu-dir.service`, `aevra-gpu.path`, `aevra-gpu.service` trong `~/.config/systemd/user/`, `systemctl --user daemon-reload`. Không có unit thì app báo `gpu_broker_unavailable` và không dừng gì.
+- Revert PR: guard mất hai lệnh mới, broker và route GPU biến mất; app trở về ADR-204.

@@ -1,0 +1,14 @@
+# Watches for an exclusive GPU job request written by the Aevra app (ADR-228 §5).
+# MakeDirectory= is ignored for PathExists= (systemd.path(5)), so the request
+# directory is created by aevra-gpu-dir.service, which this unit pulls in.
+[Unit]
+Description=Aevra exclusive GPU job request watcher
+Wants=aevra-gpu-dir.service
+After=aevra-gpu-dir.service
+
+[Path]
+PathExists=%t/aevra-gpu/request.json
+Unit=aevra-gpu.service
+
+[Install]
+WantedBy=default.target

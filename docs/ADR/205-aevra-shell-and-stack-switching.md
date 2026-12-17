@@ -129,3 +129,7 @@ aevra-shell uses the monochrome nose-mask image, with hicolor sizes from 16 to 5
 
 - Run `aevra-shell uninstall`. It removes the units, the desktop entry, the icons and the binary. The stacks keep working through `stacks/bin/aevra-stack`.
 - Reverting the Aevra commits removes the switch route, the UI control and `aevra stack`. Without the units, the route already answers `switch_unavailable`.
+
+## 7. Amendment (ADR-228, draft): a second request directory
+
+ADR-228 §5 adds `$XDG_RUNTIME_DIR/aevra-gpu` for exclusive GPU jobs, with the same rules as `aevra-switch`: a 0700 directory of the user, `request.json` published by a non-replacing hard link, a 120 s expiry, a rename to `processing.json` before any change, and an `ExecStopPost` cleanup after a killed handler. The request carries a job id and an allowlisted job kind, never a command. Its units (`aevra-gpu-dir.service`, `aevra-gpu.path`, `aevra-gpu.service`) live in this repo under `stacks/systemd/` and are installed with `stacks/bin/aevra-gpu-broker install-units`, because the handler must run the guard of the same checkout. They may later move into `aevra-shell handle-request gpu` without changing the file contract. While a GPU job is queued or running, or the guard's pause record exists, the switch route answers `gpu_job_active` or `core_paused`, and the guard refuses `switch` with `core_paused`.

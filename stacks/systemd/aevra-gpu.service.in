@@ -1,0 +1,20 @@
+# Runs one exclusive GPU job outside the Aevra app's cgroup (ADR-228 §5):
+# llama-pause, the owner-allowlisted worker, then always llama-resume.
+# KillMode=mixed: a stop sends SIGTERM to the handler only, which stops the
+# worker group and still resumes CORE; everything left is killed at the end.
+# TimeoutStartSec covers the longest job (2700 s) plus pause (300 s), worker
+# stop (40 s) and resume (900 s); TimeoutStopSec covers worker stop plus resume.
+[Unit]
+Description=Aevra exclusive GPU job
+After=aevra-gpu-dir.service
+
+[Service]
+Type=oneshot
+ExecStart=@AEVRA_ROOT@/stacks/bin/aevra-gpu-broker handle-request
+ExecStopPost=@AEVRA_ROOT@/stacks/bin/aevra-gpu-broker finish-request
+TimeoutStartSec=4200
+TimeoutStopSec=1200
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+Environment=LANG=C.UTF-8

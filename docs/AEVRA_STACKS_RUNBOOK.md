@@ -132,7 +132,7 @@ None of these features uses the GPU, except `ASSISTANT_IMAGE_GENERATION_ENABLED`
 | `ASSISTANT_APPROVAL_ENABLED=1` | in-memory approval requests | `ASSISTANT_WORKSPACE_ENABLED=1` | set `0` |
 | `ASSISTANT_PATCH_ENABLED`, `ASSISTANT_CHECKPOINT_ENABLED` (+ `ASSISTANT_CHECKPOINT_ROOT`), `ASSISTANT_CHECKS_ENABLED` (+ the six `ASSISTANT_CHECKS_*` paths and hashes), `ASSISTANT_CODING_WORKFLOW_ENABLED`, `ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED` | write capabilities | **keep off** until the web UI has an approval flow (plan QW6). `--features` refuses each with `feature_needs_ui_approval` | set `0` |
 | `ASSISTANT_GROUNDED_EXTRACT_ENABLED` | none: only the separate `apps.api.grounded_extract` entry point reads it, not the stack app | none | remove the line |
-| `ASSISTANT_GPU_EXCLUSIVE_JOBS=1` | ADR-228 (draft, INFRA-2/3): the app reads the guard's CORE pause record `$XDG_RUNTIME_DIR/aevra-gpu-state.json` and, while it exists, chat, streams, OCR vision, `/compact`, generation jobs and voice Prepare answer **503 `core_paused`** with `Retry-After` at once instead of queueing behind a stopped llama; background memory and index work yields. The in-app exclusive lease kind exists only with this flag. `llama-pause` (section 8.2) refuses unless this key is exactly `1` in `common.env` **and** in the running app's environment. Nothing in the app requests a pause yet (the broker is INFRA-4); off by default | `--features` checks only the value (`1`, `0` or empty, else `feature_flag_invalid`) | set `0` or remove the line and restart the stack; run `llama-resume <stack>` first if a pause record exists |
+| `ASSISTANT_GPU_EXCLUSIVE_JOBS=1` | ADR-228 (draft, INFRA-2/3): the app reads the guard's CORE pause record `$XDG_RUNTIME_DIR/aevra-gpu-state.json` and, while it exists, chat, streams, OCR vision, `/compact`, generation jobs and voice Prepare answer **503 `core_paused`** with `Retry-After` at once instead of queueing behind a stopped llama; background memory and index work yields. The in-app exclusive lease kind exists only with this flag. `llama-pause` (section 8.2) refuses unless this key is exactly `1` in `common.env` **and** in the running app's environment. With the flag on the app also offers exclusive GPU jobs (section 8.3): each one needs the owner's approval card and runs through the host broker units, which must be installed separately; off by default | `--features` checks only the value (`1`, `0` or empty, else `feature_flag_invalid`) | set `0` or remove the line and restart the stack; run `llama-resume <stack>` first if a pause record exists |
 
 **Alembic.** The guard and the app never migrate. The guard only reads `assistant.alembic_version` and the grants, read-only, as the app's runtime role. Upgrades follow the reviewed process of ADR-021 (render the SQL offline, review, apply with the migration credential from Vault), in a separate authorized window.
 
@@ -353,7 +353,7 @@ with MeasurementLock("core", owner="file-code-r2", purpose="ADR-222 §8 r2", exp
 
 ### 8.2 Pausing llama for an exclusive GPU job (ADR-228, draft)
 
-`llama-pause` and `llama-resume` stop and restart **only** the `aevra-llama` container, so one GPU job (video, lip sync, a 1024 px image) can use the whole card while the app unit keeps running and answers `core_paused`. Both run under the guard's flock and are refused unless `ASSISTANT_GPU_EXCLUSIVE_JOBS=1`. Nothing calls them automatically yet: the broker that will (INFRA-4) is a later PR. **Both stop CORE: do not run them while another session measures, and never on the owner's host without an owner-scheduled window.**
+`llama-pause` and `llama-resume` stop and restart **only** the `aevra-llama` container, so one GPU job (video, lip sync, a 1024 px image) can use the whole card while the app unit keeps running and answers `core_paused`. Both run under the guard's flock and are refused unless `ASSISTANT_GPU_EXCLUSIVE_JOBS=1`. The GPU job broker (section 8.3) calls them for approved app jobs; by hand they are for recovery and measurement. **Both stop CORE: do not run them while another session measures, and never on the owner's host without an owner-scheduled window.**
 
 ```bash
 stacks/bin/aevra-stack llama-pause core --job <job id> [--seconds 1..2700] [--measurement-token <token>]
@@ -379,6 +379,45 @@ stacks/bin/aevra-stack llama-resume core [--job <job id>] [--worker-pid <pid>] [
 While a record exists, `up` and `switch` of either stack refuse with `core_paused stack=… state=…` (resume or `down` first). `down <stack>` removes that stack's record (or an unreadable one) after the stack stopped. `status`, `preflight` and `config` ignore it. A reboot clears it (`$XDG_RUNTIME_DIR` is a tmpfs). The app reads an unreadable record as paused (fail closed), and the record of the other stack as not paused.
 
 Not measured: pause-to-healthy-resume time on the real host (ADR-228 §7, 10 runs warm and 10 cold page cache, owner window, CI runners paused).
+
+### 8.3 GPU job broker (ADR-228 §5, draft)
+
+The app never runs the guard or a worker. For an approved exclusive GPU job it writes `$XDG_RUNTIME_DIR/aevra-gpu/request.json` (`{id, job_kind, stack, requested_at}`, never a command); the user units `aevra-gpu.path` / `aevra-gpu.service` run `stacks/bin/aevra-gpu-broker handle-request`, which: takes `handler.lock`, validates the request (`request_invalid`, `request_expired` after 120 s), refuses before any change (`config_invalid`, `job_kind_unavailable`, `worker_unavailable`, `job_dir_invalid`, `deadman_unavailable`), arms a dead-man timer `aevra-gpu-deadman-<id>` that runs `llama-resume <stack> --job <id>`, runs `llama-pause`, runs the worker the owner listed for that job kind in its own process group, stops the whole group (TERM, 10 s, KILL), **always** runs `llama-resume <stack> --job <id> --timeout 180`, disarms the dead-man after a successful resume, and writes `state.json` (`pausing`, `running`, `resuming`, then `done`, `failed` with a code, or `cancelled`). `ExecStopPost` runs `finish-request`: after a killed handler it resumes CORE and records `interrupted`. **Do not install or start it while another session measures, and never without an owner-scheduled window.**
+
+Install (owner):
+
+```bash
+stacks/bin/aevra-gpu-broker install-units            # writes 3 units into ~/.config/systemd/user (0644)
+systemctl --user daemon-reload
+systemctl --user enable --now aevra-gpu.path
+```
+
+Worker list `~/.config/aevra/gpu-workers.json` (owner-only file, mode 0600, at most 16 KiB; no entry means the kind is refused with `job_kind_unavailable`); `stacks/gpu-workers.json.example` shows the format:
+
+```json
+{"version": 1, "workers": {"video": {"argv": ["/abs/path/to/worker", "--job", "{job_dir}"], "max_seconds": 1500, "mem_floor_mib": 2048}}}
+```
+
+- `argv[0]` is absolute and executable; `{job_dir}` may only be a whole argument and becomes `~/.local/state/aevra/gpu-jobs/<id>` (0700, created by the app with the job's inputs; the worker writes its outputs and `worker.log` there).
+- `max_seconds` 1..2700: the worker is stopped after it (`gpu_job_timeout`); keep it equal to the `eta_seconds` the app sends. `mem_floor_mib` 0..65536 (default 2048): below it MemAvailable stops the worker (`gpu_job_memory_floor`).
+- The worker gets only `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin`, `LANG=C.UTF-8`, `CUDA_VISIBLE_DEVICES=0`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `PYTHONNOUSERSITE=1`, stdin `/dev/null`, cwd = the job dir.
+
+App side (flag on): `POST /api/v1/harness/gpu/jobs {job_kind, eta_seconds}` (host only, not over the tailnet) opens an approval card; the web UI shows it in the GPU strip, and only after "Đồng ý" does the job queue (FIFO, 1 running and 3 waiting). While CORE is down the UI shows a banner with the expected return time and locks the composer and voice. `POST /stack/switch` answers `409 gpu_job_active` while a job is queued or running. Codes the app adds: `gpu_broker_unavailable` (units not installed), `gpu_broker_not_running` (nobody took the request within 60 s; it is withdrawn), `gpu_broker_lost`, `gpu_broker_busy`, `gpu_job_admission_timeout` (a chat turn held CORE longer than 120 s), `gpu_job_timeout`, `approval_unavailable` (no workspace catalog).
+
+Check and recover:
+
+```bash
+systemctl --user status aevra-gpu.path aevra-gpu.service
+journalctl --user -u aevra-gpu.service -n 50        # aevra_gpu_broker_state id=… kind=… state=… code=…
+systemctl --user list-timers 'aevra-gpu-deadman-*'  # empty after every successful job
+stacks/bin/aevra-gpu-broker finish-request          # by hand only while aevra-gpu.service is inactive or failed
+```
+
+A `failed` job with `core_resume_failed` leaves the guard record and the dead-man in place: chat stays `core_paused`. Fix the cause (section 8.2 step 3 codes in the journal), then `stacks/bin/aevra-stack llama-resume core --job <id>`, or `down`/`up`.
+
+Remove: `systemctl --user disable --now aevra-gpu.path`, delete `aevra-gpu-dir.service`, `aevra-gpu.path`, `aevra-gpu.service` from `~/.config/systemd/user/`, `systemctl --user daemon-reload`.
+
+Exit codes of `aevra-gpu-broker`: 0 done or cancelled (or nothing to do), 2 usage, 3 refused before any change, 4 failed after CORE was touched, 130 interrupted. Log lines start with `aevra_gpu_broker_` (`request`, `state`, `deadman_armed`, `deadman_disarmed`, `worker_started`, `worker_finished`, `resume_failed`, `recovered`, `refused code=…`); they carry ids, kinds, states and codes only, never argv, paths or worker output.
 
 ## 9. Logs and troubleshooting
 

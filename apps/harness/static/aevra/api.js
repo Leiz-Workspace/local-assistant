@@ -13,6 +13,7 @@ export const ERRORS = {
   switch_pending: "Đang có một yêu cầu chuyển stack chờ hoặc đang chạy.",
   switch_request_failed: "Không ghi được yêu cầu chuyển stack cho aevra-shell.",
   invalid_switch_request: "Yêu cầu chuyển stack không hợp lệ.",
+  gpu_job_active: "Đang có tác vụ GPU độc quyền chờ hoặc chạy; hãy chờ xong hoặc hủy nó rồi chuyển stack.",
   incomplete_completion: "Câu trả lời bị dừng trước khi hoàn tất.",
   stream_limit: "Câu trả lời vượt giới hạn kích thước stream.",
   special_literals_stale: "Model đang chạy không khớp cấu hình đã duyệt nên Aevra từ chối inference.",
