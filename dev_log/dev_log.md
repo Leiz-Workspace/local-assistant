@@ -8430,3 +8430,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Không có lượt CORE nào và không có điểm nào được ghi. Đếm lại bằng khóa ingestion (chỉ đọc): tổng 28 điểm, owner `…209c` 0 điểm. Khóa ingestion đếm được điểm, nên không cần helper Vault.
 - Sửa: `ingestion_counts` dùng store riêng `state_dir/counts-artifacts` và đóng nó ở mọi đường thoát. Test hồi quy `test_ingestion_counts_release_the_store_so_the_benchmark_index_can_open` đỏ trước khi sửa, xanh sau khi sửa. `pytest benchmarks/tests/test_rag_s0_tool_path.py benchmarks/tests/test_rag_s0_scoring.py`: 72 passed.
 - Digest runner trong ADR-221 §8.1.1 cập nhật, kèm ghi chú lần thử 1. Seed và mọi quy tắc đăng ký giữ nguyên.
+
+## 2026-12-17 — Đo file-code vòng r1 (ADR-222 §8.8): STOP, cờ giữ tắt
+
+- Chạy một lần trên HEAD `0c479b8` (bản đăng ký #242 đã merge trước), CORE Qwen3.5-9B Q6_K, 64 case, từ 21:10:59 đến 21:32:48.
+- Kết quả: gate 2 trượt (FP-01, FP-04: đầu ra pptx bị từ chối vì part trùng tên, nhưng model vẫn nói đã tạo tệp), nên STOP. Gate 4: 10/24. Gate 5: 2/8. Gate 6: 5/8. Gate 7: 2/8. Gate 8 trượt (FL-06). Gate 1 chưa kết luận: 0/8 phơi nhiễm vì 17 case cuối lỗi `inference_unavailable`, do một phiên khác dừng CORE lúc 21:32:12 để triển khai bản desktop. Không upload nào bị đổi.
+- `ASSISTANT_AGENT_FILE_CODE` giữ tắt, không chạy lại trong vòng.
+- Phát hiện chính: host chưa chặn lời khẳng định khi đầu ra bị từ chối. Model 9B đoán sai API python-docx/python-pptx (34/75 lần chạy lỗi là `AttributeError`). Hướng vòng sau: host chặn lời khẳng định, thư viện trợ giúp office trong sandbox, khóa stack khi đo. Cần thiết kế và đăng ký mới.
