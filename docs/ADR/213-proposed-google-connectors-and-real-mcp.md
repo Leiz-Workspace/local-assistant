@@ -851,3 +851,20 @@ uv run --no-sync python -m benchmarks.scripts.tpe2_production_o2 \
    - n = 48 là cỡ mẫu nhỏ;
    - đây là một lần đo.
 
+### 27.2 Bật DESTRUCTIVE trên máy thật (2026-12-17)
+
+**Quyết định của chủ dự án** (sau §27.1, nguyên văn): "Bật DESTRUCTIVE".
+
+**Thực hiện:**
+1. Sao lưu `~/.config/aevra/stacks/common.env` thành `common.env.bak-20261217-destructive`.
+2. Thêm `ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED=1` (cùng `GOOGLE_ENABLED=1` và `ACTIONS_ENABLED=1` đã có), rồi chạy `aevra-stack down core` / `up core --features`.
+3. Kiểm `/proc/<pid>/environ` của `aevra-app-core.service`: có đủ 3 cờ.
+
+**Kiểm live** (tệp test của chính P8, không tự duyệt):
+- "Xóa tệp drive tên 'Aevra P8 e2e doc'." → `drive.search` (R), rồi `google.drive.trash` (X) dừng `approval_required`. Thẻ hiện tên tệp, loại, chủ sở hữu và ghi rõ "không xóa vĩnh viễn, khôi phục được từ thùng rác". Thẻ để chủ dự án tự quyết; Claude không duyệt (§23).
+- "Chuyển tệp 'Aevra P8 e2e doc' trên google drive vào thùng rác." → **không** đưa `drive.trash` vào lượt, vì cụm từ khóa của X phải liền nhau ("xóa tệp drive", "thùng rác drive", …). Model đi sang `web.search`, rồi lượt dừng `agent_repeat`. Đây là khoảng trống của luật tín hiệu X, không phải lỗi an toàn: X không bao giờ được suy ra. Đây là việc có thể làm tiếp.
+
+**Rollback:** xóa dòng `ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED=1` (hoặc khôi phục file `.bak-20261217-destructive`), rồi `aevra-stack down core` / `up core --features`. Thẻ chờ chỉ nằm trong RAM, nên sẽ mất khi khởi động lại.
+
+**Phạm vi sau khi bật:** `gmail.send`, `gmail.send_draft`, `drive.trash` và `calendar.delete_event`. Mỗi lời gọi chỉ chạy sau khi chủ dự án bấm duyệt trên thẻ, và test `tests/test_google_owner_approval.py` ghim điều này.
+
