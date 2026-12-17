@@ -313,7 +313,7 @@ def test_a_named_w_or_x_phrase_leads_the_signaled_slots(text, first):
         "send email với smtp python",
     ],
 )
-def test_a_w_or_x_tool_is_never_inferred_from_a_link_or_a_service(text):
+def test_no_w_or_x_tool_from_a_link_or_a_service_without_an_edit_verb(text):
     names = signaled(full_runtime(FakeGoogle()).manifest, text, 3)
     assert not set(names) & set(W_TOOLS + X_TOOLS), (text, names)
 
@@ -360,6 +360,22 @@ def test_an_edit_verb_with_an_editor_link_offers_that_editors_w_tools(text, want
         "thêm sự kiện vào lịch",
         "cập nhật file trên drive",
         "sửa tệp này https://drive.google.com/file/d/1abc/view",
+        # Review 2026-12-17: read-only phrases that hold an edit word.
+        f"Đọc thêm tài liệu {DOC}",
+        f"Giải thích thêm phần 2 trong {DOC}",
+        f"Đọc {DOC} và cho tôi biết thêm về điều khoản",
+        f"Read {DOC} and summarize them",
+        f"Read these two files and summarize them: {DOC} {SHEET}",
+        f"What is the latest update in {DOC}?",
+        f"Tóm tắt {DOC} thay vì đọc hết",
+        f"Tài liệu {DOC} có gì thay đổi?",
+        f"Show the change log in {DOC}",
+        f"Explain the edit policy in {DOC}",
+        f"Đoạn cập nhật trong {DOC} nói gì?",
+        f"So sánh {DOC} với {SHEET}",
+        # An edit word inside another link, with or without a scheme.
+        f"Tóm tắt {DOC} theo hướng dẫn github.com/acme/wiki/edit",
+        f"Tóm tắt {DOC}, xem www.example.com/update",
     ],
 )
 def test_no_w_tool_without_both_an_edit_verb_and_an_editor_link(text):
@@ -2641,3 +2657,40 @@ def test_the_pending_table_keeps_only_a_well_formed_guard():
     )
     assert action.guard == "a" * 64
     assert "guard" not in action.card() and "a" * 64 not in repr(action)
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3])
+@pytest.mark.parametrize(
+    "text, reads",
+    [
+        (f"Đọc tài liệu {DOC} rồi sửa lỗi chính tả", ["google.docs.read"]),
+        (f"Đọc bảng {SHEET} rồi cập nhật ô B3", ["google.sheets.read_range"]),
+        (
+            f"Lấy số liệu từ bảng {SHEET} rồi thêm vào cuối tài liệu {DOC}",
+            ["google.docs.read", "google.sheets.read_range"],
+        ),
+        (
+            f"Copy the title of {DECK} and add it to {DOC}",
+            ["google.docs.read", "google.slides.read"],
+        ),
+    ],
+)
+def test_the_linked_editors_reads_come_before_their_w_tools(text, reads, limit):
+    """Review 2026-12-17: W tools pushed the read out (two links, or MCP took slots)."""
+    names = signaled(full_runtime(FakeGoogle()).manifest, text, limit)
+    assert list(names[: min(limit, len(reads))]) == reads[:limit], names
+    effects = [full_runtime(FakeGoogle()).manifest.get(n).effect for n in names]
+    assert "X" not in effects
+
+
+@pytest.mark.parametrize(
+    "text, tool",
+    [
+        (f"thay 'nháp' thành 'chính thức' trong {DOC}", "google.docs.replace_text"),
+        (f"đổi ô B2 sang 10: {SHEET}", "google.sheets.update_range"),
+        (f"change 'draft' to 'final' in {DOC}", "google.docs.replace_text"),
+        (f"update cell B2 of {SHEET} to 5", "google.sheets.update_range"),
+    ],
+)
+def test_a_substitution_with_its_target_is_an_edit(text, tool):
+    assert tool in signaled(full_runtime(FakeGoogle()).manifest, text, 3)

@@ -28,7 +28,7 @@ results as ``Tool result: ...`` evidence) that this runner does not make.
 ``decision_note_grounded`` and ``decision_note_chars`` therefore score only the decision text.
 They are not a measure of the reply users receive.
 
-Connector strata (ADR-213 §20): GR, GI and GN are opt-in and need ``--google-backend fake``.
+Connector strata (ADR-213 §20, §22): GR, GI, GN and GE are opt-in and need ``--google-backend fake``.
 Their Google tools run for real (the production GoogleConnectorRuntime and GoogleApiClient)
 over a deterministic in-process fake backend with a fixed corpus; no Vault, OAuth or network.
 A, W and X calls stop for approval, which is recorded and never run.
@@ -4987,7 +4987,7 @@ def parse_args(argv=None):
         choices=("fake",),
         help=(
             "ADR-213 §20: compose the Google connector runtime over the deterministic fake "
-            "backend (required by GR, GI and GN; no Vault, OAuth or network)"
+            "backend (required by GR, GI, GN and GE; no Vault, OAuth or network)"
         ),
     )
     parser.add_argument(
@@ -5082,7 +5082,7 @@ def parse_args(argv=None):
     if args.google_manifest != "full" and not args.google_backend:
         parser.error("--google-manifest needs --google-backend fake")
     if google_chosen and args.historical_catalog:
-        parser.error("GR, GI and GN need the production catalog")
+        parser.error("GR, GI, GN and GE need the production catalog")
     if args.decision != "off" and args.router == "on":
         parser.error("--router on is the ADR-210 arm; use it only with --decision off")
     if args.decision != "off" and args.historical_catalog:
