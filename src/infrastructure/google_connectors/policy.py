@@ -24,11 +24,12 @@ PINNED_HOSTS = frozenset(host for _, host, _ in ENDPOINTS)
 # Slot name -> exact shape. Docs, Sheets and Slides documents are Drive files, so they share
 # one identifier shape. Every shape excludes ".", "/", "%", "?", "#", whitespace and non-ASCII,
 # except a quoted sheet name in a1_range ('Trang tính1'!A1:B2): any printable character but
-# controls (C0, C1), zero-width, bidi, line separators, BOM and surrogates. slot_value
+# controls (C0, C1), soft hyphen, zero-width, bidi (incl. U+061C), line separators,
+# variation selectors, BOM, surrogates and the tag block. slot_value
 # percent-encodes it as one path segment, so it cannot add a segment, query or method.
 QUOTED_SHEET = (
-    r"'(?:[^'\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f"
-    r"\ufeff\ud800-\udfff]|''){1,64}'"
+    r"'(?:[^'\x00-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u2028-\u202e"
+    r"\u2060-\u206f\ufe00-\ufe0f\ufeff\ud800-\udfff\U000e0000-\U000e007f]|''){1,64}'"
 )
 SLOT_PATTERNS = {
     "file_id": re.compile(r"[A-Za-z0-9_-]{10,128}"),

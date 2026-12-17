@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from src.application.services.connectors import ConnectorError
 from src.infrastructure.google_connectors import policy
 from src.infrastructure.google_connectors.runtime import (
+    MAX_RESULT_BYTES,
     MAX_SHEET_ROWS,
     SheetsReadArgs,
     SheetsUpdateArgs,
@@ -86,6 +87,11 @@ def test_a_read_range_is_bounded_like_google_reads_it(written, read):
         "'a\u2028b'!A1",
         "'a\u2066b'!A1",
         "'a\ufeffb'!A1",
+        # Re-review 2026-12-17: Arabic letter mark, soft hyphen, tag block, selectors.
+        "'a\u061cb'!A1",
+        "'a\xadb'!A1",
+        "'a\U000e0041b'!A1",
+        "'a\ufe0fb'!A1",
     ],
 )
 def test_other_shapes_are_still_refused(written):
@@ -145,57 +151,113 @@ def test_a_lone_surrogate_is_refused_by_the_slot_not_by_an_encoder_crash():
     assert refused.value.code == "google_arguments_invalid"
 
 
-def rows_of(count):
-    return [[f"v{n}", "x"] for n in range(1, count + 1)]
+def rows_of(count, width=2, cell="x"):
+    return [[f"v{n}"] + [cell] * (width - 1) for n in range(1, count + 1)]
+
+
+async def read(written, sent, rows):
+    path = f"/v4/spreadsheets/{SHEET_ID}/values/{quote(sent, safe='')}"
+    google = FakeGoogle().on(
+        "GET", path, ok({"range": f"Sheet1!{sent}", "values": rows})
+    )
+    return await run(
+        runtime_for(google),
+        "google.sheets.read_range",
+        {"spreadsheet_id": SHEET_ID, "range": written},
+    )
 
 
 @pytest.mark.asyncio
 async def test_an_open_range_says_the_sheet_goes_on():
     """Review 2026-12-17: capping "A:Z" at exactly N rows hid that rows were cut off."""
-    sent = f"A1:Z{M}"
-    path = f"/v4/spreadsheets/{SHEET_ID}/values/{quote(sent, safe='')}"
-    google = FakeGoogle().on(
-        "GET", path, ok({"range": f"Sheet1!{sent}", "values": rows_of(M)})
-    )
-    result = await run(
-        runtime_for(google),
-        "google.sheets.read_range",
-        {"spreadsheet_id": SHEET_ID, "range": "A:Z"},
-    )
-    assert f"the first {N} row(s); the sheet goes on" in result.text
-    assert f"read again from row {M}" in result.text
-    assert f"v{N}," in result.text and f"v{M}," not in result.text
+    result = await read("A:B", f"A1:B{M}", rows_of(M))
+    assert f"[Host: rows 1-{N} shown; 1 or more more row(s) not shown; " in result.text
+    assert f"read again from row {M} to see them]" in result.text
+    assert f"v{N},x" in result.text and f"v{M},x" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_a_blank_probe_row_still_says_the_sheet_may_go_on():
+    """Re-review 2026-12-17: Google drops a blank row 201, so 200 rows came back."""
+    result = await read("A:B", f"A1:B{M}", rows_of(N))
+    assert f"{N} row(s)." in result.text
+    assert f"the sheet may go on; read again from row {M} to check]" in result.text
 
 
 @pytest.mark.asyncio
 async def test_an_open_range_that_fits_reads_as_before():
-    sent = f"A1:Z{M}"
-    path = f"/v4/spreadsheets/{SHEET_ID}/values/{quote(sent, safe='')}"
-    google = FakeGoogle().on(
-        "GET", path, ok({"range": f"Sheet1!{sent}", "values": rows_of(3)})
-    )
-    result = await run(
-        runtime_for(google),
-        "google.sheets.read_range",
-        {"spreadsheet_id": SHEET_ID, "range": "A:Z"},
-    )
+    result = await read("A:B", f"A1:B{M}", rows_of(3))
     assert "3 row(s)." in result.text and "[Host:" not in result.text
 
 
 @pytest.mark.asyncio
 async def test_an_explicit_range_keeps_its_exact_count():
-    sent = "A1:Z1000"
+    result = await read("A1:B1000", "A1:B1000", rows_of(500))
+    assert "500 row(s)." in result.text
+    assert f"rows 1-{N} shown; {500 - N} more row(s) not shown" in result.text
+    assert f"read again from row {M} to see them]" in result.text
+
+
+@pytest.mark.asyncio
+async def test_wide_rows_stop_on_a_row_boundary_and_keep_the_host_line():
+    """Re-review 2026-12-17: capped() cut the CSV mid-way and dropped the resume line."""
+    result = await read(
+        "A:E", f"A1:E{M}", rows_of(M, width=5, cell="Active Hanoi 2026")
+    )
+    text = result.text
+    assert "[Host: truncated" not in text
+    assert len(text.encode("utf-8")) <= MAX_RESULT_BYTES
+    note = next(line for line in text.splitlines() if line.startswith("[Host: rows 1-"))
+    last = int(note.split("rows 1-", 1)[1].split(" ", 1)[0])
+    assert last < N
+    assert f"v{last},Active" in text and f"v{last + 1},Active" not in text
+    assert f"read again from row {last + 1} to see them]" in note
+
+
+@pytest.mark.asyncio
+async def test_a_filled_column_z_says_there_may_be_more_columns():
+    """Re-review 2026-12-17: a bare sheet name reads A:Z, and wider sheets lost columns."""
+    result = await read("Sheet1", f"Sheet1!A1:Z{M}", rows_of(2, width=26))
+    assert "column Z is filled" in result.text and "read AA1:AZ201" in result.text
+    narrow = await read("Sheet1", f"Sheet1!A1:Z{M}", rows_of(2, width=3))
+    assert "column Z" not in narrow.text
+
+
+@pytest.mark.asyncio
+async def test_the_registry_path_keeps_the_resume_line():
+    """Re-review 2026-12-17: the registry validates and dumps the args before the turn
+    validates them again; the bounded range alone must carry the note."""
+    from src.application.services.tool_registry import ToolRegistry
+    from tests.test_agent_create_tools import ReadyTools
+
+    sent = f"A1:B{M}"
     path = f"/v4/spreadsheets/{SHEET_ID}/values/{quote(sent, safe='')}"
     google = FakeGoogle().on(
-        "GET", path, ok({"range": f"Sheet1!{sent}", "values": rows_of(500)})
+        "GET", path, ok({"range": f"Sheet1!{sent}", "values": rows_of(M)})
     )
-    result = await run(
-        runtime_for(google),
-        "google.sheets.read_range",
-        {"spreadsheet_id": SHEET_ID, "range": sent},
-    )
-    assert "500 row(s)." in result.text
-    assert f"[Host: {500 - N} more row(s) not shown]" in result.text
+    runtime = runtime_for(google)
+    turn = runtime.turn(runtime.owner)
+    try:
+        registry = ToolRegistry(
+            ReadyTools(),
+            runtime.owner,
+            connectors=turn,
+            connector_names=("google.sheets.read_range",),
+        )
+        result = await registry.execute(
+            "google.sheets.read_range", {"spreadsheet_id": SHEET_ID, "range": "A:B"}
+        )
+    finally:
+        await turn.close()
+    assert f"read again from row {M} to see them]" in result.text
+
+
+def test_the_fake_backend_reads_a_quoted_sheet_name_with_a_bang():
+    from benchmarks.tool_policy.google_backend import A1
+
+    box = A1.fullmatch("'Q1!Plan'!A1:C201")
+    assert box is not None and box.groups() == ("A", "1", "C", "201")
+    assert A1.fullmatch("Sheet1!A1:B2").groups() == ("A", "1", "B", "2")
 
 
 def test_the_model_is_told_which_ranges_it_may_read():

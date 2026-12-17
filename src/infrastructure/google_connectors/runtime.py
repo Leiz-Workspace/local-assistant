@@ -40,14 +40,7 @@ from types import MappingProxyType
 from typing import Literal
 from uuid import UUID
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    PrivateAttr,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.application.ports.connector_credentials import ConnectorCredentialError
 from src.application.services.connector_actions import MAX_PREVIEW_CHARS
@@ -391,15 +384,15 @@ BARE_SHEET = re.compile(SHEET_NAME)
 MAX_ROW = 9_999_999
 
 
-def bound_read_range(value):
-    """Bound one read range the way Google reads it; return (range, next_row or None).
+def read_range(value):
+    """Bound one read range the way Google reads it (live TPE-2 round 3, 2026-12-17).
 
-    Live TPE-2 round 3 (2026-12-17): the model read "A:Z", the host path slot took only
-    a bounded A1 range, and the read never ran. Google takes whole columns ("A:Z",
-    "Sheet1!A:C"), open ends ("A2:C"), lower case and a bare sheet name ("Jan" is a
-    sheet: a column needs a colon, "A:A"). An open end reads MAX_SHEET_ROWS + 1 rows so
-    the read can tell that the sheet goes on; next_row is where the next read starts.
-    Anything else stays as written and meets the slot shape.
+    The model read "A:Z"; the host path slot took only a bounded A1 range and the read
+    never ran. Google takes whole columns ("A:Z", "Sheet1!A:C"), open ends ("A2:C"),
+    lower case and a bare sheet name ("Jan" is a sheet: a column needs a colon, "A:A").
+    An open end reads MAX_SHEET_ROWS + 1 rows (a probe row) and a bare sheet reads
+    A:Z, so sheets_read_range can tell from the bounded range alone that the sheet may
+    go on. Anything else stays as written and meets the slot shape.
     """
     value = value.strip()
     match = READ_RANGE.fullmatch(value)
@@ -409,33 +402,31 @@ def bound_read_range(value):
         if BARE_SHEET.fullmatch(value) and not SLOT_PATTERNS["a1_range"].fullmatch(
             value
         ):
-            return f"{value}!A1:Z{MAX_SHEET_ROWS + 1}", 1 + MAX_SHEET_ROWS
-        return value, None
+            return f"{value}!A1:Z{MAX_SHEET_ROWS + 1}"
+        return value
     sheet = f"{match['sheet']}!" if match["sheet"] else ""
     first, last = match["first"].upper(), (match["last"] or "").upper()
     first_row = int(match["first_row"]) if match["first_row"] else 1
     if first_row == 0:
         raise ValueError("range_shape")
     if not last:
-        return f"{sheet}{first}{first_row}", None
+        return f"{sheet}{first}{first_row}"
     if match["last_row"]:
         if int(match["last_row"]) == 0:
             raise ValueError("range_shape")
-        return f"{sheet}{first}{first_row}:{last}{int(match['last_row'])}", None
-    end = first_row + MAX_SHEET_ROWS
-    if end > MAX_ROW:
-        return f"{sheet}{first}{first_row}:{last}{MAX_ROW}", None
-    return f"{sheet}{first}{first_row}:{last}{end}", end
+        return f"{sheet}{first}{first_row}:{last}{int(match['last_row'])}"
+    return f"{sheet}{first}{first_row}:{last}{min(first_row + MAX_SHEET_ROWS, MAX_ROW)}"
 
 
-def read_range(value):
-    return bound_read_range(value)[0]
+# The cell part of a bounded read range, after any sheet name.
+READ_BOX = re.compile(r"([A-Z]{1,3})([0-9]{1,7})(?::([A-Z]{1,3})([0-9]{1,7}))?$")
+# Room kept for the header, range and host lines, so capped() never cuts them.
+SHEET_TEXT_BYTES = MAX_RESULT_BYTES - 640
 
 
 class SheetsReadArgs(StrictArgs):
     spreadsheet_id: str = Field(min_length=10, max_length=128)
     range: str = Field(default="A1:Z100", min_length=1, max_length=80)
-    _next_row: int | None = PrivateAttr(default=None)
 
     @field_validator("spreadsheet_id")
     @classmethod
@@ -446,16 +437,6 @@ class SheetsReadArgs(StrictArgs):
     @classmethod
     def check_range(cls, value):
         return _shape("a1_range", read_range(value))
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def note_open_end(cls, data, handler):
-        """Remember where an open range would go on; the range field is bounded by now."""
-        model = handler(data)
-        written = data.get("range") if type(data) is dict else None
-        if type(written) is str:
-            model._next_row = bound_read_range(written)[1]
-        return model
 
 
 class SlidesReadArgs(StrictArgs):
@@ -980,7 +961,8 @@ TOOL_DEFS = (
         "Read cell values of one Google Sheets range as CSV. range is A1 notation "
         "(A1:D20, whole columns A:D, open end A2:D) optionally after a sheet name "
         "(Sheet1!A:D; quote a name with spaces or accents: 'Trang tính1'!A:D), or a "
-        f"sheet name alone; default A1:Z100. At most {MAX_SHEET_ROWS} rows show per read.",
+        "sheet name alone (reads A:Z); default A1:Z100. At most "
+        f"{MAX_SHEET_ROWS} rows show per read; the result says where to read on.",
         ("google sheets", "google sheet", "bảng tính google", "google spreadsheet"),
     ),
     ToolDef(
@@ -2036,35 +2018,58 @@ class GoogleConnectorTurn:
         values = reply.get("values")
         rows = values if type(values) is list else []
         out = io.StringIO()
-        writer = csv.writer(out, lineterminator="\n")
-        shown = 0
+        shown = size = widest = 0
         for row in rows[:MAX_SHEET_ROWS]:
             cells = row if type(row) is list else []
-            writer.writerow(
+            line = io.StringIO()
+            csv.writer(line, lineterminator="\n").writerow(
                 [
                     one_line(cell if type(cell) is str else str(cell), 200)
                     for cell in cells
                 ]
             )
+            grown = len(line.getvalue().encode("utf-8"))
+            if shown and size + grown > SHEET_TEXT_BYTES:
+                break  # stop on a row boundary, so the host lines below stay true
+            out.write(line.getvalue())
+            size += grown
             shown += 1
+            widest = max(widest, len(cells))
+        box = READ_BOX.search(args.range)
+        first_row = int(box[2])
+        first_column = box[1]
+        last_column = box[3] or box[1]
+        span = int(box[4]) - first_row + 1 if box[4] else 1
+        width = column_index(last_column) - column_index(first_column) + 1
         shown_range = one_line(reply.get("range"), 120) or one_line(args.range, 120)
-        goes_on = args._next_row is not None and len(rows) > shown
-        if goes_on:
-            # Open range (A:Z, A2:C, a sheet name): the host read one row past the cap.
-            count = f"the first {shown} row(s); the sheet goes on"
-        else:
-            count = f"{len(rows)} row(s)"
+        notes = []
+        next_row = first_row + shown
+        if len(rows) > shown:
+            more = len(rows) - shown
+            if span == MAX_SHEET_ROWS + 1 and len(rows) == span:
+                # The host's probe row came back: the sheet may go on past it.
+                more = f"{more} or more"
+            notes.append(
+                f"[Host: rows {first_row}-{next_row - 1} shown; {more} more row(s) "
+                f"not shown; read again from row {next_row} to see them]"
+            )
+        elif span == MAX_SHEET_ROWS + 1 and shown >= MAX_SHEET_ROWS:
+            # Google drops trailing empty rows; past a blank probe row the sheet may go on.
+            notes.append(
+                f"[Host: the read stopped at the row limit; the sheet may go on; "
+                f"read again from row {first_row + MAX_SHEET_ROWS} to check]"
+            )
+        if last_column == "Z" and width > 1 and widest >= width:
+            notes.append(
+                "[Host: column Z is filled; the sheet may have more columns; "
+                f"read AA{first_row}:AZ{first_row + span - 1} to see them]"
+            )
         lines = [
             header("Sheets"),
-            f"Range {shown_range}: {count}.",
+            f"Range {shown_range}: {len(rows)} row(s).",
+            *notes,
             out.getvalue().rstrip("\n"),
         ]
-        if goes_on:
-            lines.append(
-                f"[Host: more rows not shown; read again from row {args._next_row}]"
-            )
-        elif len(rows) > shown:
-            lines.append(f"[Host: {len(rows) - shown} more row(s) not shown]")
         return "\n".join(lines)
 
     async def slides_read(self, args):

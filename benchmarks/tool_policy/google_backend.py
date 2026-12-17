@@ -58,7 +58,10 @@ GMAIL_OPERATORS = frozenset(
     }
 )
 KIND_MIME = {"doc": GOOGLE_DOC, "sheet": GOOGLE_SHEET, "slides": GOOGLE_SLIDES}
-A1 = re.compile(r"(?:[^!]+!)?([A-Z]{1,3})([0-9]{1,7})(?::([A-Z]{1,3})([0-9]{1,7}))?")
+# A plain or quoted sheet name ('Q1!Plan' may hold "!"), then a bounded cell or range.
+A1 = re.compile(
+    r"(?:'(?:[^']|'')+'!|[^!']+!)?([A-Z]{1,3})([0-9]{1,7})(?::([A-Z]{1,3})([0-9]{1,7}))?"
+)
 
 
 def corpus_digest(corpus=None) -> str:
