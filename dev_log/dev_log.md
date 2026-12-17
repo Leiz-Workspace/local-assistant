@@ -8162,3 +8162,34 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - `node --test tests/test_aevra_agent.mjs tests/test_aevra_memory_approval.mjs` → 41 pass.
   - Ruff check (E4,E7,E9,F) và format: sạch trên 5 tệp Python.
 - Chưa làm: chưa bật gì live, chưa khởi động lại dịch vụ, chưa đo model; extractor prompt giữ nguyên.
+
+### 2026-12-17 — Sửa theo review: lọc câu "Nhớ …" không phải chỉ dẫn, siết mốc thời gian, tách bước host khỏi lịch sử O3 (ADR-207 §17, ADR-212 §15)
+
+- Reviewer chỉ ra ba điểm, đều đã chạy lại và xác nhận trước khi sửa:
+  - (important) Regex `MEMORY_STANDING` vẫn nhận câu có tiểu từ, câu hỏi đuôi, hoặc "luôn" theo nghĩa "cũng". Pre-save O3 lưu chúng thành entry `explicit`: "Nhớ luôn nhé" lưu "Luôn.", "Nhớ đừng quên" lưu "Đừng quên.", "Nhớ phải hông" lưu "Phải hông.". Các câu này còn bỏ qua `auto_save=False`. Cả 31 câu ghim mới đều False và fact None trên `3e9eb20` (đã kiểm bằng module của `3e9eb20`).
+  - (important) `memory_timed` bỏ sót ngày ("trước ngày 20/12", "25/12"), thứ không kèm này/sau/tới ("thứ 6", "thứ Hai"), giờ viết chữ ("lúc tám giờ tối") và khoảng thời gian ("sau 30 phút nữa"). Vì vậy những nhắc việc một lần này bị lưu thành bộ nhớ lâu dài.
+  - (nit) Bước host nằm trong `action_history`. Khi bước 0 bị từ chối hết, `next_catalog_o3` dựng lại catalog từ `memory.remember` của host, nên bước 1 có catalog rỗng. Bước host đã hoàn tất cũng biến `agent_budget_exhausted` thành lối thoát `answer`.
+- Sửa `creation_intent.py`:
+  - Thêm `_standing`, dùng cho cả `memory_intent` và `memory_fact`. Hàm loại câu chứa này/đó/kia/nãy, bỏ tiểu từ cuối câu, rồi yêu cầu còn ít nhất 2 từ và từ đầu không phải tiểu từ hay "rồi". Sau "luôn" (không phải "luôn luôn"), câu không được mở bằng danh từ hay từ hạn định.
+  - `memory_timed` đọc thêm ngày, mùng, thứ, chủ nhật, giờ viết chữ, "(sau|trong) N đơn vị" và "N đơn vị nữa". Từ thói quen thêm "hàng tháng/hàng năm/weekly/monthly".
+- Sửa `agent_loop.py`: bước host ghi vào `host_history` riêng. Thu hẹp catalog, chặn lặp và lối thoát cạn ngân sách chỉ đọc bước của model. `_o3_memory_exit` đọc cả hai danh sách nên vẫn không lưu hai lần.
+- Byte:
+  - Lượt không có `memory_fact` không đổi byte nào.
+  - Các lượt khớp dạng mới giờ ít hơn trước (các câu rác không còn đổi catalog hay `explicit`).
+  - Trên lượt có `memory_fact`, chỉ catalog bước ≥ 1 sau một bước bị từ chối hết thay đổi: bằng catalog bước 0 thay vì rỗng.
+  - TPE-2 vẫn 0/700. Không tạo lại golden nào.
+- Test mới:
+  - `tests/test_creation_intent.py`: 31 câu phủ định, 6 câu khẳng định (thói quen, "đi ngủ sớm", "đừng quên trích nguồn") và 16 ca `memory_timed`.
+  - `tests/test_o3_memory_presave.py`: 3 dạng bước 0 bị từ chối giữ catalog bước 0; catalog bước 1 bằng vòng lặp không lưu trước trừ `memory.remember`; cạn ngân sách vẫn ra `agent_budget_exhausted`; 10 câu rác qua O3 không tạo entry.
+  - Với `host_history` hoàn về `action_history`, 5 test O3 mới đều trượt; với bản sửa, cả 5 đều qua.
+- Lệnh (từ worktree `ai-mem`, `PYTHONPATH=.:tests`, `/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-mem -q`):
+  - `tests/test_creation_intent.py tests/test_agent_memory_*.py tests/test_o3_*.py tests/test_memory_*.py tests/test_agent_loop*.py benchmarks/tests/test_tpe2_request_identity_p4.py …_p5.py …_p51.py` → **1838 passed**.
+  - `tests/test_capabilities.py tests/test_capabilities_golden.py tests/test_capability_router.py tests/test_context_baseline_golden.py tests/test_decision_layer.py tests/test_passive_decision_identity.py tests/test_passive_guard_golden.py tests/test_tool_registry*.py tests/test_tool_capabilities_js.py benchmarks/tests/test_tpe2_request_identity_passive.py` → **570 passed**.
+  - `tests/ -k "memory or harness_agent or routes_memory"` → **1108 passed, 109 skipped**.
+  - `node --test tests/test_aevra_agent.mjs tests/test_aevra_memory_approval.mjs` → 41 pass; `node --test tests/test_aevra_memory.mjs` → 39 pass.
+  - Ruff check (E4,E7,E9,F) và format: sạch trên 4 tệp Python đã đổi.
+- Chấp nhận bỏ sót (đã ghi trong ADR-207 §17):
+  - Chỉ dẫn một từ ("Nhớ đừng spam").
+  - Câu kết bằng "này/đó".
+  - "bước thứ hai" và "1/2 viên" bị đọc là có mốc thời gian.
+- Không bật gì live, không khởi động lại dịch vụ.

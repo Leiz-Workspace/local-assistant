@@ -1344,7 +1344,14 @@ class AgentLoop:
         return True
 
     async def _o3_memory_exit(
-        self, index, deadline, observations, steps, action_history, on_event
+        self,
+        index,
+        deadline,
+        observations,
+        steps,
+        action_history,
+        on_event,
+        host_history=(),
     ):
         """The O2 memory_fallback on an O3 answer exit, when no save was tried this turn.
 
@@ -1354,7 +1361,9 @@ class AgentLoop:
         never saves twice.
         """
         fallback = self.memory_fallback(
-            set(), {item["tool"] for item in action_history}, index
+            set(),
+            {item["tool"] for item in (*host_history, *action_history)},
+            index,
         )
         if fallback is None:
             return
@@ -1391,6 +1400,9 @@ class AgentLoop:
         steps: list[dict[str, Any]] = []
         artifacts: list[dict[str, Any]] = []
         action_history: list[dict[str, Any]] = []
+        # The host's own pre-save step: kept out of action_history, so the catalog
+        # narrowing, the repeat guard and the budget exit read the model's steps only.
+        host_history: list[dict[str, Any]] = []
         seen: dict[tuple[str, str], int] = {}
         trusted_urls = owner_targets(owner_text(messages))
         owner_urls = latest_owner_urls(messages)
@@ -1408,7 +1420,7 @@ class AgentLoop:
             observations,
             steps,
             artifacts,
-            action_history,
+            host_history,
             seen,
             on_event,
             cancel,
@@ -1479,7 +1491,13 @@ class AgentLoop:
                 answered = is_answer_prefix(getattr(error, "partial", None))
                 if answered:
                     await self._o3_memory_exit(
-                        index, deadline, observations, steps, action_history, on_event
+                        index,
+                        deadline,
+                        observations,
+                        steps,
+                        action_history,
+                        on_event,
+                        host_history,
                     )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
@@ -1556,7 +1574,13 @@ class AgentLoop:
                     1 if had_calls else 0,
                 )
                 await self._o3_memory_exit(
-                    index, deadline, observations, steps, action_history, on_event
+                    index,
+                    deadline,
+                    observations,
+                    steps,
+                    action_history,
+                    on_event,
+                    host_history,
                 )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
@@ -1604,7 +1628,13 @@ class AgentLoop:
             item.get("state") == "completed" for item in action_history
         ):
             await self._o3_memory_exit(
-                self.max_steps, deadline, observations, steps, action_history, on_event
+                self.max_steps,
+                deadline,
+                observations,
+                steps,
+                action_history,
+                on_event,
+                host_history,
             )
             logger.info("agent_budget_answer engine=o3 steps=%d", len(action_history))
             note_unmade(observations, action_history, requested, alternatives)

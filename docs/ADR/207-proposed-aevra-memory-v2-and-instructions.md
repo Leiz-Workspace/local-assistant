@@ -1000,6 +1000,22 @@ Still no change to a decision byte with empty memory and empty instructions: the
   - Unaccented Vietnamese ("nho" is ambiguous).
   - English "Remember to ..." (still pinned False).
 
+**Review 2026-12-17: an instruction must follow the standing word.** The regex alone still let in phrasings that are not instructions, and the O3 pre-save stored them as explicit entries: "Nhớ luôn nhé" saved "Luôn.", "Nhớ đừng quên" saved "Đừng quên.", "Nhớ phải hông" saved "Phải hông.", and "Nhớ luôn tên tôi là An" saved "Luôn tên tôi là An.". All of these were False on 3e9eb20. Now `_standing` checks the words after the standing word, and both `memory_intent` and `memory_fact` use it:
+- If any of `MEMORY_STANDING_DEICTIC` (này, đó, kia, nãy) appears, the sentence is a task about a thing pointed at, not a standing instruction: "Nhớ phải tự chọn skill rồi sửa file đó cho tôi", "Nhớ phải sửa file này", "Nhớ luôn cái đó". This also refuses a trailing particle "này/đó" ("Nhớ phải trả lời ngắn này"), and that miss costs one rephrase.
+- Closing particles and question tags are dropped from the end (`MEMORY_STANDING_PARTICLES`: nhé, nha, nhá, nhen, nhe, nghen, hen, đi, nữa, hông, không, à, ạ, ha, hả, chăng, nhỉ, chứ, rồi, đấy, thôi). At least `MEMORY_STANDING_WORDS = 2` words must remain, and the first one must not be a tag (`MEMORY_STANDING_TAGS`, which includes "rồi" but not "đi": "Nhớ phải đi ngủ sớm" counts).
+- After "luôn" in its "also" sense (not "luôn luôn"), a determiner or a noun opens more to recall, not an instruction (`MEMORY_ALSO_NOT`: cái, vụ, chuyện, mấy, điều, việc, tên, những, các, người, số, chỗ, bài, file, tệp).
+- Known misses that are accepted: one-word instructions ("Nhớ đừng spam") and instructions that end in "này/đó".
+
+**Review 2026-12-17: the time guard reads dates, weekdays, spelled-out hours and spans.** "Nhớ phải nộp bài trước ngày 20/12", "Nhớ phải đi khám thứ 6", "Nhớ phải gọi mẹ lúc tám giờ tối" and "Nhớ phải gọi mẹ sau 30 phút nữa" passed the first guard, and `memory_policy` did not catch them either. `memory_timed` now also reads:
+- A span from now, always one-off: "(số) (giây|phút|giờ|tiếng|ngày|tuần|tháng|năm) nữa", including spelled-out numbers ("hai tiếng nữa"), and "in 30 minutes".
+- A one-off unless a habit word says it recurs:
+  - dates: "20/12", "25/12/2026", "ngày 20", "mùng 5" ("ngày 2 lần" is a frequency, not a date);
+  - bare weekdays: "thứ 2–7", "thứ hai…bảy", "chủ nhật", "on/by Friday";
+  - spelled-out hours: "lúc tám giờ", "tám giờ tối";
+  - spans without "nữa": "sau/trong 30 phút".
+- The habit words now also include "hàng tháng", "hàng năm", "weekly" and "monthly". So "Nhớ phải đi bơi mỗi thứ 7" and "Nhớ phải đóng tiền nhà ngày 5 hàng tháng" stay facts.
+- A cost that is accepted: "bước thứ hai" or "1/2 viên" reads as timed, so such a standing sentence is not saved.
+
 **Effects.**
 - Matching turns now set `explicit=True` for the post-turn extractor. That bypasses `auto_save=False`, as every explicit request already does, and is the main reason for the tight shape. They also offer `memory.remember` and set `memory_fact`.
 - On O2 the measured `memory_fallback` covers them. On O3 the host saves before step 0 (ADR-212 §15).
@@ -1009,4 +1025,4 @@ Still no change to a decision byte with empty memory and empty instructions: the
 
 **Residual.** An elided-subject statement without a time cue, such as "Nhớ phải nộp bài mà quên mất", still reads as a request. It is saved with Undo, or only proposed in a tainted turn. With a time cue ("... hôm nay mà quên mất"), the guard makes both the intent and the fact false.
 
-**Tests.** `tests/test_creation_intent.py` covers the positives, the negatives (16 lookalikes plus boundaries), `memory_fact` outputs, `memory_timed` and the TPE-2 0/700 check. `tests/test_memory_jobs.py` checks that, with `auto_save=False`, the owner's sentence is queued as explicit and runs, and "Nhớ tự nhiên quá" is skipped with `auto_save_off`.
+**Tests.** `tests/test_creation_intent.py` covers the positives, the negatives (16 lookalikes plus boundaries, and the 31 review phrasings pinned as False with fact None; 6 habit and content positives; 16 `memory_timed` date, weekday and span cases), `memory_fact` outputs, `memory_timed` and the TPE-2 0/700 check. `tests/test_o3_memory_presave.py::test_no_entry_is_saved_for_a_phrase_that_is_not_a_standing_instruction` runs 10 of the review phrasings through O3 and finds no entry. `tests/test_memory_jobs.py` checks that, with `auto_save=False`, the owner's sentence is queued as explicit and runs, and "Nhớ tự nhiên quá" is skipped with `auto_save_off`.

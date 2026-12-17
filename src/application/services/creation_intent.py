@@ -563,8 +563,33 @@ MEMORY_START = (
 # also ordinary words after "nhớ" ("Nhớ tự nhiên quá", "Nhớ luôn rồi", "Nhớ tự hồi đó",
 # "Nhớ luôn cả tên nó"), so those two count only before a word that is not one of
 # MEMORY_STANDING_NOT. A timed one-off ("Nhớ phải gọi mẹ lúc 8 giờ tối nay") is a note to
-# self, not a request to the assistant, and never counts (memory_timed).
+# self, not a request to the assistant, and never counts (memory_timed). The regex only
+# finds the opening; _standing then asks for an instruction after the standing word.
 MEMORY_STANDING_NOT = r"nhiên|dưng|hồi|lúc|khi|bao|nãy|đó|rồi|cả|mà|ấy|á"
+# Closing particles and question tags. Once they are dropped from the end, at least
+# MEMORY_STANDING_WORDS words must remain: "Nhớ luôn nhé", "Nhớ phải hông", "Nhớ đừng quên"
+# and "Nhớ phải rồi" leave nothing to keep (review 2026-12-17).
+MEMORY_STANDING_PARTICLES = frozenset(
+    "nhé nha nhá nhen nhe nghen hen đi nữa hông không à ạ ha hả chăng nhỉ chứ rồi đấy "
+    "thôi".split()
+)
+MEMORY_STANDING_WORDS = 2
+# A tag right after the standing word ends the request ("Nhớ phải hông, ...", "Nhớ phải
+# rồi mới ..."); "đi" is left out here because it also starts an instruction ("Nhớ phải
+# đi ngủ sớm").
+MEMORY_STANDING_TAGS = frozenset(
+    "nhé nha nhá hông không à ạ ha hả chăng nhỉ chứ rồi".split()
+)
+# After "luôn" ("also"), a determiner or a noun names more to recall, not an instruction:
+# "Nhớ luôn cái đó", "Nhớ luôn tên tôi là An".
+MEMORY_ALSO_NOT = frozenset(
+    "cái vụ chuyện mấy điều việc tên những các người số chỗ bài file tệp".split()
+)
+# A thing pointed at ("file đó", "cái này") makes the sentence a task for now, not a
+# standing instruction: "Nhớ phải tự chọn skill rồi sửa file đó cho tôi". These words
+# count anywhere after the standing word, so "Nhớ luôn cái đó" and "Nhớ luôn này" fail
+# here too.
+MEMORY_STANDING_DEICTIC = frozenset("này đó kia nãy".split())
 MEMORY_STANDING = (
     rf"^\s*{MEMORY_LEAD}nhớ\s+(?:là\s+)?(?:phải|đừng|luôn\s+luôn)(?!{LETTER})(?=\s+{LETTER})|"
     rf"^\s*{MEMORY_LEAD}nhớ\s+(?:tự|luôn)(?!{LETTER})"
@@ -574,23 +599,40 @@ MEMORY_STANDING = (
 # "tối nay", "ngày mai", "tuần sau", "tonight", "tomorrow". A clock time ("lúc 8 giờ", "9h",
 # "8:30", "at 7pm") does too, unless a habit word says it recurs ("mình thường dậy lúc 6h").
 # "Lần sau", "lần tới", "từ giờ" and "mai mốt" open a standing request and are not times.
+MEMORY_NUMBER = (
+    r"\d{1,3}|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười(?: một| hai| lăm)?|vài|nửa|"
+    r"mươi|hai mươi|ba mươi"
+)
+MEMORY_SPAN = r"giây|phút|giờ|tiếng|ngày|tuần|tháng|năm"
+MEMORY_WEEKDAY = r"thứ (?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật"
 MEMORY_TIME_DAY = (
     r"(?:hôm|tối|sáng|chiều|trưa|đêm|bữa) nay|(?:ngày|sáng|trưa|chiều|tối|đêm) mai|"
     r"ngày kia|(?:tuần|tháng) (?:này|sau|tới)|năm (?:nay|sau|tới)|cuối tuần (?:này|sau|tới)|"
-    r"(?:lát|chút|tí|tẹo) nữa|(?:thứ (?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật) (?:này|sau|tới)|"
+    rf"(?:lát|chút|tí|tẹo) nữa|(?:{MEMORY_WEEKDAY}) (?:này|sau|tới)|"
+    # "sau 30 phút nữa", "2 tiếng nữa": a span from now.
+    rf"(?:{MEMORY_NUMBER}) (?:{MEMORY_SPAN}) nữa|"
     r"today|tonight|tomorrow|this (?:morning|afternoon|evening|weekend|week|month)|"
     r"next (?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
-    r"later today"
+    r"later today|in \d{1,3} (?:minutes?|hours?|days?|weeks?)"
 )
+# A clock time, a date or a weekday is a one-off unless a habit word says it recurs:
+# "lúc 8 giờ", "lúc tám giờ tối", "9h", "8:30", "at 7pm", "trước ngày 20/12", "25/12",
+# "mùng 5", "thứ 6", "vào thứ Hai", "sau 30 phút", "on Friday".
 MEMORY_TIME_CLOCK = (
     r"lúc \d{1,2}|\d{1,2} ?(?:giờ|h)(?: ?\d{1,2})?|\d{1,2}:\d{2}|\d{1,2} ?(?:am|pm)|"
-    r"at \d{1,2}"
+    r"at \d{1,2}|"
+    r"(?:lúc )?(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười(?: một| hai)?) giờ"
+    r"(?: (?:sáng|trưa|chiều|tối|đêm|rưỡi|kém))|"
+    r"lúc (?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười(?: một| hai)?) giờ|"
+    r"\d{1,2}/\d{1,2}(?:/\d{2,4})?|(?:ngày|mùng|mồng) \d{1,2}(?!\d)(?! ?lần)|"
+    rf"{MEMORY_WEEKDAY}|(?:sau|trong) (?:{MEMORY_NUMBER}) (?:{MEMORY_SPAN})|"
+    r"(?:on|by) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
 )
 # "hay" is left out: it is also "or" ("lúc 8 giờ hay 9 giờ"), and a miss here only keeps
 # a habit from being saved.
 MEMORY_HABIT = (
-    r"thường|thường xuyên|luôn|mỗi|hằng|hàng ngày|hàng tuần|usually|always|every|daily|"
-    r"often"
+    r"thường|thường xuyên|luôn|mỗi|hằng|hàng ngày|hàng tuần|hàng tháng|hàng năm|usually|"
+    r"always|every|daily|weekly|monthly|often"
 )
 
 # Recalling or asking, not a request to remember.
@@ -651,6 +693,7 @@ QUOTED = (
 _MEMORY_REQUEST = re.compile(_word(MEMORY_REQUEST), re.IGNORECASE)
 _MEMORY_START = re.compile(MEMORY_START, re.IGNORECASE)
 _MEMORY_STANDING = re.compile(MEMORY_STANDING, re.IGNORECASE)
+_WORDS = re.compile(rf"{LETTER}+")
 _MEMORY_TIME_DAY = re.compile(_word(MEMORY_TIME_DAY), re.IGNORECASE)
 _MEMORY_TIME_CLOCK = re.compile(_word(MEMORY_TIME_CLOCK), re.IGNORECASE)
 _MEMORY_HABIT = re.compile(_word(MEMORY_HABIT), re.IGNORECASE)
@@ -706,6 +749,25 @@ def memory_timed(text):
     return bool(_MEMORY_TIME_CLOCK.search(value)) and not _MEMORY_HABIT.search(value)
 
 
+def _standing(sentence):
+    """Whether the sentence opens with a standing instruction that has something to keep."""
+    match = _MEMORY_STANDING.match(sentence)
+    if match is None:
+        return False
+    words = [word.lower() for word in _WORDS.findall(sentence, match.end())]
+    # Checked before the particles go: a trailing "này/đó" may point at a thing ("sửa
+    # file này"), and a miss here costs one rephrase.
+    if any(word in MEMORY_STANDING_DEICTIC for word in words):
+        return False
+    while words and words[-1] in MEMORY_STANDING_PARTICLES:
+        words.pop()
+    if len(words) < MEMORY_STANDING_WORDS or words[0] in MEMORY_STANDING_TAGS:
+        return False
+    opening = sentence[: match.end()].lower().split()
+    after_also = opening[-1] == "luôn" and opening[-2:] != ["luôn", "luôn"]
+    return not (after_also and words[0] in MEMORY_ALSO_NOT)
+
+
 def _asks_to_remember(sentence):
     if sentence.rstrip().endswith("?") or _ends_as_question(sentence):
         return False
@@ -713,7 +775,7 @@ def _asks_to_remember(sentence):
         return False
     if _MEMORY_START.search(sentence):
         return True
-    if _MEMORY_STANDING.search(sentence) and not memory_timed(sentence):
+    if _standing(sentence) and not memory_timed(sentence):
         return True
     text_before = _first_end(_MEMORY_TEXT_BEFORE, sentence)
     for match in _MEMORY_REQUEST.finditer(sentence):
@@ -800,7 +862,7 @@ def memory_fact(text):
     text = unicodedata.normalize("NFC", text).strip()
     if "\n" in text or len(text) > MEMORY_FACT_MAX:
         return None
-    standing = _MEMORY_STANDING.match(text) is not None
+    standing = _standing(text)
     if standing and memory_timed(text):
         return None
     lead = _MEMORY_LEAD_IN.match(text)

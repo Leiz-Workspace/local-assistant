@@ -381,3 +381,89 @@ async def test_the_exit_fallback_never_saves_after_the_pre_save(store):
     assert [step["tool"] for step in result.steps] == ["memory.remember"]
     assert "memory.remember" not in inference.calls[0]
     assert len(store.view(reg.owner).entries) == 1
+
+
+# Review 2026-12-17: the host step stays out of the history the later steps narrow from.
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"name": "web.search", "arguments": "not a mapping"},
+        {"name": "memory.remember", "arguments": {"text": "Tự chọn skill."}},
+        {"name": "web.fetch", "arguments": {"url": "https://example.invalid/page"}},
+    ],
+)
+async def test_a_rejected_step_zero_keeps_the_step_zero_catalog(store, call):
+    inference = Scripted([("", [call]), ("Đã ghi nhớ.", [])])
+    reg = registry(store, reads={"web.search": "row", "web.fetch": "page"})
+    result, _ = await run_o3(inference, reg)
+    assert [(step["tool"], step["state"]) for step in result.steps] == [
+        ("memory.remember", "completed"),
+        (call["name"], "rejected"),
+    ]
+    first, second = inference.calls
+    assert "memory.remember" not in first and "web.search" in first
+    assert second == first
+    assert len(store.view(reg.owner).entries) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_rejected_step_one_catalog_equals_a_loop_without_the_pre_save(
+    store, monkeypatch
+):
+    call = {"name": "web.search", "arguments": "not a mapping"}
+    inference = Scripted([("", [call]), ("Đã ghi nhớ.", [])])
+    await run_o3(inference, registry(store, reads={"web.search": "row"}))
+
+    async def absent(self, *args, **kwargs):
+        return False
+
+    monkeypatch.setattr(AgentLoop, "_o3_presave_memory", absent)
+    baseline = Scripted([("", [call]), ("Đã ghi nhớ.", [])])
+    await run_o3(baseline, registry(store, reads={"web.search": "row"}))
+    assert inference.calls[1] == [
+        name for name in baseline.calls[1] if name != "memory.remember"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_budget_of_only_rejected_model_steps_still_fails_after_the_pre_save(
+    store,
+):
+    """The completed host step is not a model step, so the budget exit stays an error."""
+    call = {"name": "web.search", "arguments": "not a mapping"}
+    inference = Scripted([("", [call])])
+    reg = registry(store, reads={"web.search": "row"})
+    with pytest.raises(AgentError) as caught:
+        await run_o3(inference, reg, max_steps=1)
+    assert caught.value.code == "agent_budget_exhausted"
+    # The save itself already happened before step 0 and keeps its Undo.
+    assert len(store.view(reg.owner).entries) == 1
+
+
+# Review 2026-12-17: phrasings that are not standing instructions never reach the store.
+JUNK = (
+    "Nhớ luôn nhé",
+    "Nhớ luôn cái đó",
+    "Nhớ đừng quên",
+    "Nhớ phải hông",
+    "Nhớ luôn tên tôi là An",
+    "Nhớ phải tự chọn skill rồi sửa file đó cho tôi",
+    "Nhớ phải nộp bài trước ngày 20/12",
+    "Nhớ phải đi khám thứ 6",
+    "Nhớ phải gọi mẹ lúc tám giờ tối",
+    "Nhớ phải gọi mẹ sau 30 phút nữa",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", JUNK)
+async def test_no_entry_is_saved_for_a_phrase_that_is_not_a_standing_instruction(
+    store, text
+):
+    assert memory_intent(text) is False and memory_fact(text) is None
+    inference = Scripted([("Ừ.", [])])
+    reg = registry(store, text=text)
+    result, _ = await run_o3(inference, reg, text=text)
+    assert result.steps == []
+    assert store.view(reg.owner).entries == ()
