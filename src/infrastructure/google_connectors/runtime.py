@@ -432,8 +432,9 @@ def csv_line(cells):
 
 # The cell part of a bounded read range, after any sheet name.
 READ_BOX = re.compile(r"([A-Z]{1,3})([0-9]{1,7})(?::([A-Z]{1,3})([0-9]{1,7}))?$")
-# Room kept for the header, range and host lines, so capped() never cuts them.
-SHEET_TEXT_BYTES = MAX_RESULT_BYTES - 640
+# Fixed text of the host lines (numbers included), on top of the header, the Range line
+# and two copies of the sheet name; what is left is the CSV budget (sheet_text_bytes).
+SHEET_NOTE_BYTES = 560
 
 
 class SheetsReadArgs(StrictArgs):
@@ -977,7 +978,8 @@ TOOL_DEFS = (
         SheetsReadArgs,
         "Read cell values of one Google Sheets range as CSV. range is A1 notation "
         "(A1:D20, whole columns A:D, open end A2:D) optionally after a sheet name "
-        "(Sheet1!A:D; quote a name with spaces or accents: 'Trang tính1'!A:D), or a "
+        "(Sheet1!A:D; quote a name with spaces or accents, or one that looks like a cell "
+        "such as Q1 or T12: 'Trang tính1'!A:D, 'T12'!A:D), or a "
         "sheet name alone (reads A:Z); default A1:Z100. At most "
         f"{MAX_SHEET_ROWS} rows show per read; the result says where to read on.",
         ("google sheets", "google sheet", "bảng tính google", "google spreadsheet"),
@@ -2045,6 +2047,15 @@ class GoogleConnectorTurn:
         shown_range = one_line(reply.get("range"), 120) or one_line(args.range, 120)
         got = READ_BOX.search(shown_range)
         first_row = int((got or asked)[2])
+        range_line = f"Range {shown_range}: {len(rows)} row(s)."
+        # Review 4: a long CJK or emoji sheet name in the notes ate the fixed reserve, so
+        # the reserve is the actual size of everything above the CSV, worst case.
+        budget = MAX_RESULT_BYTES - (
+            len(header("Sheets").encode("utf-8"))
+            + len(range_line.encode("utf-8"))
+            + 2 * len(sheet.encode("utf-8"))
+            + SHEET_NOTE_BYTES
+        )
         out = io.StringIO()
         shown = size = widest = 0
         cut_after = None
@@ -2055,13 +2066,13 @@ class GoogleConnectorTurn:
             ]
             line = csv_line(cells)
             grown = len(line.encode("utf-8"))
-            if shown and size + grown > SHEET_TEXT_BYTES:
+            if shown and size + grown > budget:
                 break  # stop on a row boundary, so the host lines below stay true
-            if grown > SHEET_TEXT_BYTES:
+            if grown > budget:
                 # One row over the whole budget: keep the cells that fit, say where it stopped.
                 kept = 0
                 while kept < len(cells) and (
-                    len(csv_line(cells[: kept + 1]).encode("utf-8")) <= SHEET_TEXT_BYTES
+                    len(csv_line(cells[: kept + 1]).encode("utf-8")) <= budget
                 ):
                     kept += 1
                 line, cut_after = csv_line(cells[:kept]), kept
@@ -2100,9 +2111,16 @@ class GoogleConnectorTurn:
                 "[Host: column Z is filled; the sheet may have more columns; "
                 f"read {sheet}AA{first_row}:AZ{first_row + span - 1} to see them]"
             )
+        if not rows and not sheet and not asked[3]:
+            # Review 4: "Q1", "T12" or "Jan2026" read as a cell; it may be a sheet name.
+            cell = f"{asked[1]}{asked[2]}"
+            notes.append(
+                f"[Host: cell {cell} is empty; if {cell} is a sheet name, quote it: "
+                f"'{cell}'!A:Z]"
+            )
         lines = [
             header("Sheets"),
-            f"Range {shown_range}: {len(rows)} row(s).",
+            range_line,
             *notes,
             out.getvalue().rstrip("\n"),
         ]

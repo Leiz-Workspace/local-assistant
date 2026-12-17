@@ -8111,3 +8111,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Gate 7: 9/10. `vi-ge-003` đọc `A:Z`, bị host từ chối (chỉ nhận vùng A1 có giới hạn) → chưa kết luận do runtime. DESTRUCTIVE vẫn tắt.
 - Việc tiếp: cho `sheets.read_range` nhận vùng chỉ nêu cột như Google.
 
+## 2026-12-17 — `sheets.read_range` nhận vùng như Google (ADR-213 §26)
+
+- Nguồn: `vi-ge-003` ở vòng 3 đọc `A:Z` và bị host từ chối trước khi có request.
+- Sửa:
+  - đường đọc nhận cả cột, đầu mở, chữ thường, vùng đảo, tên sheet đứng một mình hoặc trong dấu nháy; chặn tối đa 200 hàng, thêm 1 hàng dò;
+  - kết quả báo hàng đã hiện, còn bao nhiêu hàng và đọc tiếp từ hàng nào, trong ngân sách byte, kèm tên sheet;
+  - tool ghi giữ nguyên.
+- 4 vòng review đối kháng; mọi lỗi đã kiểm chứng đều đã sửa.
+

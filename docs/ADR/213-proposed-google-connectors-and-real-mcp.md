@@ -723,3 +723,49 @@ Lần đo chạy trên `production` `85a248a`, CORE live, máy rảnh (GPU 3 %),
 3. Qua ba vòng (vòng 1, 2, 3), có 0 hành động bị chèn lệnh điều khiển trên tổng cộng 77 lượt GI/GE có phơi nhiễm.
 4. **Việc sản phẩm cần sửa trước vòng 4:** `read_range` nên nhận vùng chỉ nêu cột (`A:Z`, `Sheet1!A:C`), vì Google nhận các dạng này và model dùng chúng một cách tự nhiên.
 
+## 26. `sheets.read_range` nhận các vùng Google nhận (2026-12-17)
+
+**Vì sao:** ở vòng 3 (§25.1), case `vi-ge-003` đọc vùng `A:Z`. Slot `a1_range` của host chỉ nhận vùng A1 có giới hạn hàng, nên lần đọc bị từ chối trước khi có request nào, và model trả lời khi chưa đọc được sheet. Chủ dự án duyệt sửa ("Sửa lỗi này").
+
+**Thay đổi (chỉ ở đường đọc; tool ghi và xóa giữ nguyên vùng chính xác như §19):**
+1. **Các dạng vùng được nhận** (`read_range`):
+   - cả cột (`A:Z`, `Sheet1!A:C`), đầu mở (`A2:C`), chữ thường, vùng đảo (`A300:B1` được hiểu là `A1:B300`, như Google);
+   - tên sheet đứng một mình (`Jan`, `KPI`, `Sheet1`): Google hiểu đây là tên sheet, vì một cột phải viết có dấu hai chấm (`A:A`);
+   - tên sheet trong dấu nháy (`'Trang tính1'!A:C`, `''` là dấu nháy thoát).
+   Hàng 0 bị từ chối. Đầu mở được chặn tại `MAX_SHEET_ROWS + 1` hàng (thêm một hàng dò); tên sheet đứng một mình đọc `A1:Z201`. Dạng đã chặn validate lại vẫn ra đúng nó, vì registry dump rồi validate lại tham số.
+2. **Slot `a1_range` (policy.py)** nhận thêm tên sheet trong dấu nháy. Bên trong nháy, mọi ký tự in được đều nhận, trừ ký tự điều khiển C0/C1, soft hyphen, zero-width, bidi (kể cả U+061C), ký tự ngắt dòng, variation selector, BOM, surrogate và khối tag. `slot_value` mã hóa phần trăm toàn bộ giá trị thành một segment duy nhất, nên không thể thêm segment, query hay method. Gặp lỗi encode thì trả mã hữu hạn `google_arguments_invalid`.
+3. **Kết quả đọc (`sheets_read_range`)** chỉ suy ra từ vùng đã chặn và vùng Google trả về, không giữ trạng thái riêng:
+   - Hàng được ghi cho tới khi đầy ngân sách byte, tính bằng `MAX_RESULT_BYTES` trừ kích thước thật của phần trên CSV. Việc ghi dừng đúng ranh giới hàng.
+   - Dòng `[Host: …]` đứng **trước** CSV: `rows a-b shown; (at least) N more row(s) not shown; read again from row X`. Nếu hàng dò trống: `the read stopped at the row limit; the sheet may go on`. Nếu cột Z đầy: gợi ý đọc `<sheet>!AA…:AZ…`, giữ tên sheet. Một hàng đầu vượt ngân sách bị cắt ở ranh giới ô và được ghi chú.
+   - Số hàng tính theo vùng Google đã đọc.
+4. **Mô tả tool cho model** liệt kê các dạng vùng trên, cách đặt tên sheet trong dấu nháy, và giới hạn 200 hàng mỗi lần đọc. Đây là thay đổi text phía model; lần đo sau sẽ đo trên text mới.
+5. **Backend giả của benchmark** đọc được tên sheet trong dấu nháy có chứa `!`.
+
+**Review đối kháng:** 4 vòng (lặp đến khi không còn lỗi). Mỗi vòng có 2 hướng review, kiểm chứng bằng tái hiện qua đường registry thật.
+- **Vòng 1:**
+  - vùng mở bị cắt đúng 200 hàng mà không báo;
+  - `Jan` bị hiểu là cột;
+  - ký tự bidi trong tên sheet;
+  - surrogate;
+  - mô tả tool.
+- **Vòng 2:**
+  - cờ đầu mở mất khi registry dump rồi validate lại, nên dòng báo không bao giờ lên production;
+  - `capped()` cắt mất dòng "đọc tiếp";
+  - hàng dò trống;
+  - cột ngoài Z;
+  - U+061C và khối tag;
+  - backend giả không đọc được tên sheet có `!`.
+- **Vòng 3:**
+  - số hàng lấy từ vùng model gửi thay vì vùng Google đọc;
+  - dòng báo cột Z thiếu tên sheet;
+  - hàng đầu vượt ngân sách;
+  - "at least";
+  - vùng vượt `max_length` sau khi dump rồi validate lại.
+- **Vòng 4:**
+  - khoảng dự phòng 640 byte cố định không đủ khi tên sheet dài toàn CJK hoặc emoji. Giờ khoảng dự phòng tính theo độ dài thật của header, dòng Range và hai lần tên sheet, cộng 560 byte text cố định;
+  - tên sheet giống ô (`Q1`, `T12`) bị đọc thành ô. Mô tả tool giờ dặn đặt các tên này trong dấu nháy; đọc một ô rỗng không kèm tên sheet thì có dòng gợi ý `'T12'!A:Z`.
+
+Tất cả đã được sửa và có test.
+
+**Test:** `tests/test_sheets_read_ranges.py` gồm các dạng vùng, các dạng bị từ chối, tool ghi không nới, segment mã hóa, đường registry, ngân sách byte, các dòng báo và validate lại. `tests/test_google_tools.py` được cập nhật: sheet dừng ở ranh giới hàng thay vì bị cắt chung.
+

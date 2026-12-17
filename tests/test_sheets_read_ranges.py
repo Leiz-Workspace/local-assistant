@@ -334,3 +334,47 @@ def test_a_dumped_range_validates_again_unchanged(written):
         return  # refused on the first validation is fine; never accepted-then-refused
     again = SheetsReadArgs.model_validate(args.model_dump())
     assert again.range == args.range
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["本" * 64, "\U0001f600" * 64, "x" * 64])
+async def test_long_sheet_names_never_push_the_csv_into_the_generic_cut(name):
+    """Review 4: the notes repeat the sheet name; the reserve is their real size."""
+    quoted = f"'{name}'"
+    sent = f"{quoted}!A1:Z{M}"
+    wide_first = [f"c{n}" + "本" * 190 for n in range(26)]
+    rows = [wide_first] + rows_of(N, width=26, cell="y")
+    path = f"/v4/spreadsheets/{SHEET_ID}/values/{quote(sent, safe='')}"
+    google = FakeGoogle().on("GET", path, ok({"range": sent, "values": rows}))
+    result = await run(
+        runtime_for(google),
+        "google.sheets.read_range",
+        {"spreadsheet_id": SHEET_ID, "range": f"{quoted}!A:Z"},
+    )
+    text = result.text
+    assert "[Host: truncated" not in text
+    assert len(text.encode("utf-8")) <= MAX_RESULT_BYTES
+    assert "is cut after" in text and "column Z is filled" in text
+    note = next(line for line in text.splitlines() if line.startswith("[Host: rows 1-"))
+    last = int(note.split("rows 1-", 1)[1].split(" ", 1)[0])
+    # Row 1 is the cut wide row; row n of the sheet is v(n-1) in rows_of.
+    assert text.rstrip().endswith(f"v{last - 1}," + ",".join(["y"] * 25))
+    assert f"read again from row {last + 1} to see them]" in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("written", ["T12", "Q1", "Jan2026"])
+async def test_an_empty_cell_shaped_read_says_it_may_be_a_sheet(written):
+    """Review 4: a sheet named T12 read as cell T12 looked like an empty sheet."""
+    cell = written.upper()
+    result = await read(written, cell, [])
+    assert f"if {cell} is a sheet name, quote it: '{cell}'!A:Z]" in result.text
+    quoted = await read(f"'{written}'", f"'{written}'!A1:Z{M}", rows_of(2))
+    assert "is a sheet name" not in quoted.text
+
+
+def test_the_description_says_to_quote_cell_shaped_sheet_names():
+    from src.infrastructure.google_connectors.runtime import TOOLS
+
+    (tool,) = [t for t in TOOLS if t.name == "google.sheets.read_range"]
+    assert "'T12'!A:D" in tool.description
