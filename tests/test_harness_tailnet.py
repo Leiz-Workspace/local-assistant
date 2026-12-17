@@ -139,6 +139,13 @@ def test_invalid_flag_stops_the_app(value):
         "http://aevra.tail1234.ts.net",
         "https://aevra.tail1234.ts.net/",
         "https://aevra.tail1234.ts.net:443",
+        "https://aevra.tail1234.ts.net:",
+        "https://aevra.tail1234.ts.net:0",
+        "https://aevra.tail1234.ts.net:07443",
+        "https://aevra.tail1234.ts.net:65536",
+        "https://aevra.tail1234.ts.net:123456",
+        "https://aevra.tail1234.ts.net:7443/",
+        "https://aevra.tail1234.ts.net:+7443",
         "https://user@aevra.tail1234.ts.net",
         "https://Aevra.tail1234.ts.net",
         "https://aevra.tail1234.ts.net.",
@@ -185,6 +192,17 @@ def test_valid_configuration_is_loaded():
     )
     assert config.hosts == {HOST, "desk.tail1234.ts.net"}
     assert config.logins == {"owner@github", "owner@example.com"}
+
+
+def test_an_origin_may_name_a_serve_port_other_than_443():
+    config = tailnet.load(
+        {
+            tailnet.ACCESS_ENV: "1",
+            tailnet.ORIGINS_ENV: f"{ORIGIN}:7443,https://desk.tail1234.ts.net:65535",
+            tailnet.LOGINS_ENV: LOGIN,
+        }
+    )
+    assert config.hosts == {HOST + ":7443", "desk.tail1234.ts.net:65535"}
 
 
 def test_invalid_configuration_stops_compose(auth_settings, tmp_path, monkeypatch):
@@ -291,6 +309,36 @@ def test_allowlisted_tailnet_browser_bootstraps_and_chats(
     again = remote.get(PREFIX + "/status", headers={**remote_ui(), **cookie})
     assert again.status_code == 401
     assert LOGIN not in caplog.text and PEER not in caplog.text
+
+
+def test_a_ported_origin_admits_only_its_exact_host_and_origin(
+    client, monkeypatch, auth_settings
+):
+    """`tailscale serve --https=7443` keeps the port in Host, X-Forwarded-Host and Origin."""
+    ported = HOST + ":7443"
+    enable(monkeypatch, origins="https://" + ported)
+    monkeypatch.setenv("ASSISTANT_WEB_AUTO_SESSION", "1")
+    single_principal(auth_settings)
+    remote = client()
+    page = proxy_headers(Host=ported, X_Forwarded_Host=ported)
+    assert remote.get("/", headers=page).status_code == 200
+    ui = remote_ui(Host=ported, X_Forwarded_Host=ported, Origin="https://" + ported)
+    response = remote.post("/ui/session/bootstrap", headers=ui, json={})
+    assert response.status_code == 200, response.text
+    assert "secure" in session_cookie(response)[1]
+    remote.cookies.clear()
+    refused = [
+        proxy_headers(),
+        proxy_headers(Host=HOST + ":8443", X_Forwarded_Host=HOST + ":8443"),
+        proxy_headers(Host=ported, X_Forwarded_Host=HOST),
+        proxy_headers(Host=HOST, X_Forwarded_Host=ported),
+    ]
+    for headers in refused:
+        assert remote.get("/", headers=headers).status_code == 403, headers
+    for origin in (ORIGIN, "https://" + HOST + ":8443", "http://" + ported):
+        headers = {**ui, "Origin": origin}
+        response = remote.post("/ui/session/bootstrap", headers=headers, json={})
+        assert response.status_code == 403, origin
 
 
 def test_tailnet_cookie_requires_same_origin_csrf(client, monkeypatch, auth_settings):
@@ -496,6 +544,12 @@ def test_google_callback_path_reaches_its_handler_without_a_session(
         "",
         "http://aevra.tail1234.ts.net",
         "https://aevra.tail1234.ts.net:443",
+        "https://aevra.tail1234.ts.net:7443",
+        f"{ORIGIN}:7443,{ORIGIN}",
+        "https://aevra.tail1234.ts.net:0",
+        "https://aevra.tail1234.ts.net:65535",
+        "https://aevra.tail1234.ts.net:65536",
+        "https://aevra.tail1234.ts.net:07443",
         "https://Aevra.tail1234.ts.net",
         "https://tail1234.ts.net",
         "https://-bad.tail1234.ts.net",

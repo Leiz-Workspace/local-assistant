@@ -25,9 +25,11 @@ LOGINS_ENV = "ASSISTANT_TAILNET_LOGINS"
 FLAG_VALUES = frozenset({"", "0", "1"})
 MAX_ORIGINS = 4
 MAX_LOGINS = 8
-# https://<machine>.<tailnet>.ts.net, lowercase, no port, path, user info or trailing dot.
+# https://<machine>.<tailnet>.ts.net[:port], lowercase, no path, user info or trailing dot. The port
+# is for a `tailscale serve --https=<port>` other than 443 (ADR-220 section 7); an explicit :443
+# never matches, because browsers leave the default port out of Origin and Host.
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-ORIGIN = re.compile(rf"https://((?:{LABEL}\.){{2,}}ts\.net)")
+ORIGIN = re.compile(rf"https://((?:{LABEL}\.){{2,}}ts\.net)(?::([1-9][0-9]{{0,4}}))?")
 LOGIN = re.compile(r"[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
 # Addresses tailscaled gives tailnet peers; `tailscale serve` writes the peer's into X-Forwarded-For.
 TAILNET_NETWORKS = (
@@ -84,7 +86,7 @@ class TailnetConfig:
 
     @property
     def hosts(self):
-        """The exact Host header values the allowlisted origins imply (no port)."""
+        """The exact Host header values the allowlisted origins imply (with the port, if any)."""
         return frozenset(origin.removeprefix("https://") for origin in self.origins)
 
 
@@ -94,10 +96,18 @@ def parse_origins(value):
     if not 1 <= len(items) <= MAX_ORIGINS or len(set(items)) != len(items):
         raise RuntimeError("tailnet_origins_invalid")
     for item in items:
-        match = ORIGIN.fullmatch(item)
-        if match is None or len(match.group(1)) > 253:
+        if not origin_valid(item):
             raise RuntimeError("tailnet_origins_invalid")
     return frozenset(items)
+
+
+def origin_valid(item):
+    """Accept one allowlist origin: a ts.net name of at most 253 chars and a port other than 443."""
+    match = ORIGIN.fullmatch(item)
+    if match is None or len(match.group(1)) > 253:
+        return False
+    port = match.group(2)
+    return port is None or (int(port) <= 65535 and port != "443")
 
 
 def parse_logins(value):
