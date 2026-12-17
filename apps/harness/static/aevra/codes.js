@@ -74,6 +74,10 @@ export const PANEL_ERRORS = Object.freeze({
   generation_active: "Generation vẫn đang chạy; hãy hủy trước khi xoá.",
   generation_capacity: "Đã giữ tối đa số generation cho phép (4 mỗi người); hãy xoá bớt generation cũ rồi thử lại.",
   generation_jobs_closed: "Máy chủ đang tắt nên không nhận thêm generation.",
+  generation_input_missing: "Không tìm thấy tệp đầu vào trong kho của bạn (có thể đã bị xoá).",
+  generation_input_unsupported: "Tệp đầu vào không đúng loại cho vai trò này (ảnh PNG, JPG, WEBP, video MP4 hoặc âm thanh WAV).",
+  generation_input_too_large: "Tệp đầu vào vượt giới hạn dung lượng cho phép.",
+  generation_artifact_stored: "Kết quả này đã được lưu thành artifact; hãy mở nó từ danh sách tệp.",
 });
 
 /**

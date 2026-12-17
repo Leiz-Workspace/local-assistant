@@ -169,6 +169,13 @@ STATUS = {
     "image_worker_failed": 502,
     "image_timeout": 504,
     "image_output_invalid": 502,
+    # Media prompt translation, L0 screen and output safety (ADR-227 WP5, WP12).
+    "media_prompt_refused": 422,
+    "media_prompt_failed": 503,
+    "media_safety_refused": 422,
+    "media_safety_unavailable": 503,
+    "media_review_refused": 422,
+    "media_review_unavailable": 503,
     # code.run and its outputs (ADR-209 §7.8).
     "code_run_unavailable": 503,
     "code_run_busy": 429,

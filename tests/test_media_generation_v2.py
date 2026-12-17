@@ -132,8 +132,14 @@ class LegacyImageBackend:
         return GeneratedMedia(PNG, "image/png", "fixture-sd", "fixture-rev")
 
 
+async def passthrough(request, result, inputs):
+    """Stand in for the ADR-227 WP12 review hook: keep the result unchanged."""
+    return result
+
+
 def jobs_for(kind, backend, store=None, **options):
-    """Build a job manager with one kind wired and switched on."""
+    """Build a job manager with one kind wired and switched on (and a pass-through review)."""
+    options.setdefault("review", passthrough)
     return GenerationJobs(
         asyncio.Lock(),
         backends={kind: backend},
@@ -682,6 +688,7 @@ async def test_lipsync_and_speech_results_are_kept_with_their_names(store, caplo
         backends={"lipsync": lipsync, "speech": V2Backend(WAV, "audio/wav")},
         enabled_kinds={"image", "lipsync", "speech"},
         store=store,
+        review=passthrough,
     )
     request = GenerationRequest(
         kind="lipsync",
@@ -1105,6 +1112,7 @@ def test_api_downloads_a_stored_video_only_for_its_owner(auth_settings, tmp_path
             backends={"video": V2Backend()},
             enabled_kinds={"image", "video"},
             store=state.artifact_store,
+            review=passthrough,
         )
         headers = bearer(auth_settings)
         created = client.post(

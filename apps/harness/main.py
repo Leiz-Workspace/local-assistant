@@ -38,7 +38,8 @@ from apps.harness.memory_jobs import MemoryJobs
 from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
-from apps.harness import assistant_flags, media_flags
+from apps.harness import assistant_flags, media_flags, media_prompt
+from apps.harness.media_review import build_media_review
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
@@ -306,6 +307,8 @@ def compose(
             app.state.image_readiness = None
             app.state.gpu_admission = None
             app.state.gpu_jobs = None
+            app.state.media_prompt = None
+            app.state.media_review = None
             app.state.code_runner = None
             app.state.google_connector = None
             app.state.connector_actions = None
@@ -549,13 +552,31 @@ def compose(
                 app.state.image_backend = image_backend
                 # Port v2 kinds (image_edit, video, lipsync, speech) are admitted only when
                 # their flag is 1 and a backend is wired (ADR-227); none is wired yet.
+                # Prompt translation + L0 (ASSISTANT_MEDIA_PROMPT_TRANSLATE) and the output
+                # safety substitute (ASSISTANT_MEDIA_SAFETY) are off by default; then both
+                # are None and the job manager and /image behave exactly as before.
+                media_translator = media_prompt.build_translator(product.inference)
+                media_safety = build_media_review()
+                app.state.media_prompt = media_translator
+                app.state.media_review = media_safety
+                media_backends = (
+                    {} if image_backend is None else {"image": image_backend}
+                )
                 jobs = GenerationJobs(
                     product.admission,
-                    backends=None
-                    if image_backend is None
-                    else {"image": image_backend},
+                    backends=media_backends or None,
                     enabled_kinds=media_flags.enabled_kinds(),
                     store=app.state.artifact_store,
+                    prepare=None
+                    if media_translator is None and media_safety is None
+                    else media_prompt.generation_prepare(
+                        media_translator,
+                        media_backends,
+                        screen=None
+                        if media_safety is None
+                        else media_safety.screen_inputs,
+                    ),
+                    review=None if media_safety is None else media_safety.review,
                 )
                 app.state.generation_jobs = jobs
                 if gpu_admission is not None and gpu_admission.exclusive_jobs:
@@ -653,6 +674,8 @@ def compose(
                         app.state.rag_deployment = None
                         app.state.image_backend = None
                         app.state.gpu_admission = None
+                        app.state.media_prompt = None
+                        app.state.media_review = None
                         approval_store = getattr(app.state, "approval_store", None)
                         if approval_store is not None:
                             approval_store.close()

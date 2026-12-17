@@ -242,6 +242,12 @@ APP_FLAGS = {
     "ASSISTANT_VIDEO_GENERATION_ENABLED": frozenset({"", "0", "1"}),
     "ASSISTANT_LIPSYNC_ENABLED": frozenset({"", "0", "1"}),
     "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": frozenset({"", "0", "1"}),
+    # ADR-227 WP5/WP12: prompt translation + L0 screen, output safety substitute, AI label.
+    "ASSISTANT_MEDIA_PROMPT_TRANSLATE": frozenset({"", "off", "always", "backend"}),
+    "ASSISTANT_MEDIA_PROMPT_UPSAMPLER": frozenset({"", "0", "1"}),
+    "ASSISTANT_MEDIA_SAFETY": frozenset({"", "0", "1"}),
+    "ASSISTANT_MEDIA_AI_LABEL": frozenset({"", "0", "1"}),
+    "ASSISTANT_MEDIA_CORE_REVIEW_IMAGE": frozenset({"", "0", "1"}),
     "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
     # ADR-226: the image model; unset or empty is sd15, any other value leaves images off.

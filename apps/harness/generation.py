@@ -6,6 +6,7 @@ images stay in process memory as in v1; video, lip sync and speech are kept in t
 """
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 import math
@@ -27,6 +28,7 @@ from src.application.ports.media_generation import (
     media_duration,
 )
 from src.application.services.media_names import media_artifact_name
+from src.application.services.media_safety import REVIEW_KINDS
 from src.infrastructure.artifact_store import ArtifactStoreError
 
 LOGGER = logging.getLogger(__name__)
@@ -38,6 +40,10 @@ MAX_JOB_SECONDS = KIND_LIMITS["image"].max_job_seconds
 ADMISSION_SECONDS = 120
 # The injected prepare hook (prompt translation, screening) runs under its own bound.
 PREPARE_SECONDS = 120
+# The injected review hook (L1 classifiers, L2 CORE vision review, AI label) runs under its own bound.
+REVIEW_SECONDS = 420
+# The job a prepare or review hook is running for (audit lines only; set per job task).
+CURRENT_JOB = contextvars.ContextVar("generation_job", default=None)
 DETAIL_KEYS = 16
 # In-memory artifacts (still images): one at most 8 MiB, all together at most 32 MiB.
 MEMORY_TOTAL_BYTES = 33554432
@@ -170,12 +176,16 @@ class GenerationJobs:
         enabled_kinds=None,
         store=None,
         prepare=None,
+        review=None,
     ):
         """Bind trusted adapters and shared admission without importing, downloading or loading a model.
 
         ``enabled_kinds`` (from apps.harness.media_flags) limits which wired kinds are admitted;
         None admits every wired kind. ``prepare(owner, request, inputs)`` may return the request
-        with a rewritten prompt and nothing else changed.
+        with a rewritten prompt and nothing else changed. ``review(request, result, inputs)`` is
+        the output safety substitute (ADR-227 WP12): it returns the result to keep (possibly
+        relabelled) or raises GenerationError; image_edit, video and lipsync are never admitted
+        without it.
         """
         self.admission, self.backends = admission, dict(backends or {})
         if set(self.backends) - set(KIND_LIMITS):
@@ -185,7 +195,7 @@ class GenerationJobs:
             if enabled_kinds is None
             else frozenset(enabled_kinds)
         )
-        self.store, self.prepare = store, prepare
+        self.store, self.prepare, self.review = store, prepare, review
         self.jobs, self.tasks, self.artifacts = {}, {}, {}
         self.closed = False
 
@@ -195,6 +205,7 @@ class GenerationJobs:
             kind in self.backends
             and kind in self.enabled
             and (not KIND_LIMITS[kind].persist or self.store is not None)
+            and (kind not in REVIEW_KINDS or self.review is not None)
         )
 
     def get(self, owner, identifier):
@@ -314,12 +325,35 @@ class GenerationJobs:
             raise GenerationError("generation_prepare_timeout") from None
         if type(result) is not GenerationRequest:
             raise GenerationError("generation_prepare_invalid")
+        if result.prompt is not None and not 1 <= len(result.prompt) <= 6000:
+            raise GenerationError("generation_prepare_invalid")
         before = request.model_dump(exclude={"prompt"})
         if result.model_dump(exclude={"prompt"}) != before or (
             (request.prompt is None) != (result.prompt is None)
         ):
             raise GenerationError("generation_prepare_invalid")
         return result
+
+    async def reviewed(self, request, result, inputs):
+        """Run the injected review hook; it may relabel the content but not change its kind or model."""
+        if self.review is None:
+            return result
+        try:
+            async with asyncio.timeout(REVIEW_SECONDS):
+                kept = await self.review(request, result, inputs)
+        except TimeoutError:
+            raise GenerationError("generation_review_timeout") from None
+        if (
+            type(kept) is not GeneratedMedia
+            or kept.mime_type != result.mime_type
+            or kept.model_id != result.model_id
+            or kept.model_revision != result.model_revision
+        ):
+            raise GenerationError("generation_review_invalid")
+        try:
+            return checked_result(request, kept)
+        except ValueError:
+            raise GenerationError("generation_review_invalid") from None
 
     def progress_sink(self, identifier, row):
         """Return a callback that records bounded progress while the job is running."""
@@ -389,6 +423,7 @@ class GenerationJobs:
         """
         row = self.jobs[identifier]
         owner = row["owner"]
+        CURRENT_JOB.set(str(identifier))
         backend = self.backends[request.kind]
         limits = KIND_LIMITS[request.kind]
         legacy = request.kind == "image" and not rows
@@ -418,6 +453,9 @@ class GenerationJobs:
                             progress=self.progress_sink(identifier, row),
                         )
                 result = checked_result(request, result)
+                if self.review is not None:
+                    row["state"] = "reviewing"
+                    result = await self.reviewed(request, result, inputs)
                 stored = None
                 if limits.persist:
                     row["state"] = "publishing"
@@ -442,6 +480,9 @@ class GenerationJobs:
                 )
                 if stored is not None:
                     row.update(artifact_id=stored["id"], name=stored["name"])
+                if generate_request.prompt != request.prompt:
+                    # The owner sees the English prompt on the job card; it is never logged.
+                    row["prompt_en"] = generate_request.prompt
             finally:
                 self.admission.release()
         except asyncio.CancelledError:
