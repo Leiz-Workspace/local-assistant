@@ -87,6 +87,8 @@ export const GPU_ERRORS = Object.freeze({
   measurement_lock_held: "Đang có một lần đo benchmark giữ CORE; không tạm dừng được.",
   measurement_lock_foreign: "Đang có một lần đo benchmark giữ CORE; không tạm dừng được.",
   measurement_lock_invalid: "Khóa đo benchmark trên máy không đọc được; không tạm dừng được.",
+  // The app's own read-only check before it pauses chat (apps/harness/gpu_broker.py).
+  measurement_lock_unverified: "App không kiểm được khóa đo benchmark trên máy; không tạm dừng CORE.",
   app_gpu_resident: "App đang giữ VRAM (giọng nói hoặc tác vụ ảnh); không tạm dừng được.",
   switch_in_progress: "Đang chuyển stack; không tạm dừng được.",
   core_not_running: "CORE không chạy hoặc chưa sẵn sàng; không tạm dừng được.",

@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -882,3 +883,191 @@ def test_a_measurement_cannot_start_while_core_is_paused(exclusive):
     record_path(exclusive).unlink()
     with lock:
         assert (directory / measurement_lock.LOCK_NAME).exists()
+
+
+# -- review fixes: the dead-man's bounded wait for the flock, and a running broker job ----------
+
+
+def hold_flock(layout, mode=fcntl.LOCK_EX):  # noqa: F811
+    """Take the guard's flock as another guard command (the broker's own resume) would."""
+    descriptor = os.open(
+        layout["runtime"] / "aevra-stack.lock", os.O_RDWR | os.O_CREAT, 0o600
+    )
+    fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+    return descriptor
+
+
+def test_a_dead_man_resume_waits_for_the_handlers_resume_and_then_retries(
+    exclusive, caplog, monkeypatch
+):
+    """The handler's resume failed while it held the flock; the dead-man fired meanwhile."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(guard, "LOCK_WAIT_POLL_SECONDS", 0.02)
+    host = paused_host(exclusive)
+    # What the handler's failed llama-resume leaves: llama stopped, the record failed.
+    record = read_record(exclusive)
+    write_record(exclusive, **dict(record, state="failed", code="llama_start_failed"))
+    descriptor = hold_flock(exclusive)
+    timer = threading.Timer(0.3, os.close, (descriptor,))
+    timer.start()
+    started = time.monotonic()
+    try:
+        code, host = run(
+            exclusive,
+            "llama-resume",
+            "core",
+            "--job",
+            JOB,
+            "--lock-wait",
+            "30",
+            host=host,
+        )
+    finally:
+        timer.join()
+    assert code == guard.EXIT_OK
+    assert 0.25 <= time.monotonic() - started < 10
+    assert compose_steps(host) == [("up", guard.LLAMA)]
+    assert not record_path(exclusive).exists()
+    assert "aevra_stack_lock_waiting seconds=30" in caplog.text
+
+
+def test_a_dead_man_after_a_successful_handler_resume_is_a_no_op(
+    exclusive, monkeypatch
+):
+    monkeypatch.setattr(guard, "LOCK_WAIT_POLL_SECONDS", 0.02)
+    host = paused_host(exclusive)
+    code, host = run(exclusive, "llama-resume", "core", "--job", JOB, host=host)
+    assert code == guard.EXIT_OK
+    host.calls.clear()
+    code, host = run(
+        exclusive, "llama-resume", "core", "--job", JOB, "--lock-wait", "5", host=host
+    )
+    assert code == guard.EXIT_OK and compose_steps(host) == []
+
+
+def test_the_lock_wait_is_bounded_and_keeps_the_record(exclusive, caplog, monkeypatch):
+    monkeypatch.setattr(guard, "LOCK_WAIT_POLL_SECONDS", 0.05)
+    host = paused_host(exclusive)
+    descriptor = hold_flock(exclusive)
+    started = time.monotonic()
+    try:
+        code, host = run(
+            exclusive,
+            "llama-resume",
+            "core",
+            "--job",
+            JOB,
+            "--lock-wait",
+            "1",
+            host=host,
+        )
+    finally:
+        os.close(descriptor)
+    elapsed = time.monotonic() - started
+    assert code == guard.EXIT_REFUSED and 1 <= elapsed < 5
+    assert "code=stack_lock_busy" in caplog.text
+    assert host.calls == [] and read_record(exclusive)["state"] == "paused"
+
+
+def test_without_lock_wait_a_resume_refuses_a_busy_flock_at_once(exclusive, caplog):
+    host = paused_host(exclusive)
+    descriptor = hold_flock(exclusive)
+    started = time.monotonic()
+    try:
+        code, host = run(exclusive, "llama-resume", "core", "--job", JOB, host=host)
+    finally:
+        os.close(descriptor)
+    assert code == guard.EXIT_REFUSED and time.monotonic() - started < 0.5
+    assert "code=stack_lock_busy" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["-1", str(guard.LOCK_WAIT_MAX_SECONDS + 1)])
+def test_the_lock_wait_is_range_checked(exclusive, caplog, value):
+    host = paused_host(exclusive)
+    code, host = run(exclusive, "llama-resume", "core", "--lock-wait", value, host=host)
+    assert code == guard.EXIT_REFUSED and host.calls == []
+    assert "code=lock_wait_invalid" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("up", "core"), ("down", "core"), ("switch", "core"), ("llama-pause", "core")],
+)
+def test_only_llama_resume_takes_a_lock_wait(exclusive, argv):
+    code, _ = run(exclusive, *argv, "--lock-wait", "5", host=PauseHost())
+    assert code == guard.EXIT_USAGE
+
+
+def broker_job(layout, *, held=True):  # noqa: F811
+    """processing.json in the broker directory, with handler.lock held like a running handler."""
+    directory = layout["runtime"] / guard.GPU_BROKER_DIRECTORY
+    directory.mkdir(mode=0o700, exist_ok=True)
+    (directory / guard.GPU_BROKER_PROCESSING).write_text("{}")
+    descriptor = os.open(
+        directory / guard.GPU_BROKER_HANDLER_LOCK, os.O_RDWR | os.O_CREAT, 0o600
+    )
+    if held:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return descriptor
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("down", "core"), ("up", "core"), ("switch", "core"), ("switch", "unrestricted")],
+)
+def test_up_down_and_switch_refuse_while_a_broker_job_runs(exclusive, caplog, argv):
+    write_record(exclusive)
+    descriptor = broker_job(exclusive)
+    host = PauseHost()
+    host.rows = [Container(guard.LLAMA, CORE, "exited", "")]
+    try:
+        code, host = run(exclusive, *argv, host=host)
+    finally:
+        os.close(descriptor)
+    assert code == guard.EXIT_REFUSED
+    assert "code=gpu_job_active" in caplog.text
+    # The pause record, the only host-wide sign of the job, stays.
+    assert read_record(exclusive)["state"] == "paused"
+    assert compose_steps(host) == [] and not any(
+        c[0] in {"systemd_run", "stop_unit"} for c in host.calls
+    )
+
+
+def test_a_leftover_processing_file_without_a_handler_does_not_block_down(exclusive):
+    write_record(exclusive)
+    descriptor = broker_job(exclusive, held=False)
+    host = PauseHost()
+    host.rows = [Container(guard.LLAMA, CORE, "exited", "")]
+    try:
+        code, _ = run(exclusive, "down", "core", host=host)
+    finally:
+        os.close(descriptor)
+    assert code == guard.EXIT_OK and not record_path(exclusive).exists()
+
+
+def test_the_handlers_own_pause_and_resume_run_while_it_holds_the_job(exclusive):
+    descriptor = broker_job(exclusive)
+    try:
+        code, host = run(
+            exclusive, "llama-pause", "core", "--job", JOB, host=PauseHost()
+        )
+        assert code == guard.EXIT_OK
+        code, _ = run(exclusive, "llama-resume", "core", "--job", JOB, host=host)
+        assert code == guard.EXIT_OK
+    finally:
+        os.close(descriptor)
+    assert not record_path(exclusive).exists()
+
+
+def test_an_unopenable_handler_lock_counts_as_a_running_job(exclusive):
+    directory = exclusive["runtime"] / guard.GPU_BROKER_DIRECTORY
+    directory.mkdir(mode=0o700)
+    (directory / guard.GPU_BROKER_PROCESSING).write_text("{}")
+    target = exclusive["runtime"] / "elsewhere.lock"
+    target.write_text("")
+    (directory / guard.GPU_BROKER_HANDLER_LOCK).symlink_to(target)
+    assert guard.gpu_job_active(str(exclusive["runtime"]))
+    (directory / guard.GPU_BROKER_HANDLER_LOCK).unlink()
+    assert not guard.gpu_job_active(str(exclusive["runtime"]))
+    (directory / guard.GPU_BROKER_PROCESSING).unlink()
+    assert not guard.gpu_job_active(str(exclusive["runtime"]))

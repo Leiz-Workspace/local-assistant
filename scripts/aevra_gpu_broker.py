@@ -2,7 +2,7 @@
 """Host broker for exclusive GPU jobs of the Aevra app (ADR-228 §5, INFRA-4).
 
 The app (apps/harness/gpu_broker.py) only writes $XDG_RUNTIME_DIR/aevra-gpu/request.json
-{id, job_kind, stack, requested_at}. aevra-gpu.path starts aevra-gpu.service, whose main command is
+{id, job_kind, stack, eta_seconds, requested_at}. aevra-gpu.path starts aevra-gpu.service, whose main command is
 ``aevra-gpu-broker handle-request``. That command, outside the app's cgroup:
 
 1. takes the handler lock and renames request.json to processing.json (the path unit then does
@@ -11,11 +11,14 @@ The app (apps/harness/gpu_broker.py) only writes $XDG_RUNTIME_DIR/aevra-gpu/requ
    (~/.config/aevra/gpu-workers.json) names a worker for this job kind and that the job's
    directory (~/.local/state/aevra/gpu-jobs/<id>) is a private directory of this user;
 3. arms a dead-man timer (systemd-run --user --on-active) that runs
-   ``aevra-stack llama-resume <stack> --job <id>`` if this handler dies;
+   ``aevra-stack llama-resume <stack> --job <id> --lock-wait 960`` if this handler dies or its own
+   resume fails; it waits for the guard's flock, so it is never used up while this handler's
+   resume still runs, and it is a no-op once CORE is back;
 4. runs ``aevra-stack llama-pause <stack> --job <id>``; the guard refuses under a live measurement
    lock, voice or image VRAM in the app, a pending stack switch or an unhealthy CORE;
 5. runs the allowlisted worker in its own process group with a minimal environment, bounded by
-   the worker's wall time and a MemAvailable floor, and stops it on cancel.json or a signal;
+   min(eta_seconds, the allowlist's max_seconds) (eta_seconds is the bound on the owner's
+   approval card) and a MemAvailable floor, and stops it on cancel.json or a signal;
 6. kills the worker's whole process group and waits until it is gone;
 7. ALWAYS runs ``aevra-stack llama-resume <stack> --job <id>`` once the pause was attempted, and
    disarms the dead-man only after the resume succeeded;
@@ -56,7 +59,7 @@ HANDLER_LOCK = "handler.lock"
 REQUEST_BYTES = 512
 STATE_BYTES = 4096
 CANCEL_BYTES = 256
-REQUEST_KEYS = frozenset({"id", "job_kind", "stack", "requested_at"})
+REQUEST_KEYS = frozenset({"id", "job_kind", "stack", "eta_seconds", "requested_at"})
 JOB_KINDS = ("image", "image_edit", "video", "lipsync")
 STACKS = ("core", "unrestricted")
 FINAL = frozenset({"done", "failed", "cancelled"})
@@ -76,6 +79,9 @@ KILL_GRACE_SECONDS = 10
 GROUP_GONE_SECONDS = 30
 POLL_SECONDS = 1.0
 DEADMAN_MARGIN_SECONDS = 120
+# The dead-man's llama-resume waits this long for the guard's flock (aevra-stack --lock-wait): the
+# handler's own llama-resume holds it for at most RESUME_COMMAND_SECONDS, then is killed.
+DEADMAN_LOCK_WAIT_SECONDS = RESUME_COMMAND_SECONDS + 60
 SYSTEMD_SECONDS = 30
 CONFIG_BYTES = 16384
 CONFIG_NAME = "aevra/gpu-workers.json"
@@ -127,6 +133,8 @@ class Job:
     id: str
     job_kind: str
     stack: str
+    # The wall time the owner approved (1..MAX_JOB_SECONDS); 0 only in a refused, partial request.
+    eta_seconds: int = 0
 
 
 @dataclass(frozen=True)
@@ -262,7 +270,10 @@ def validate_request(raw, now):
     identifier = job_identifier(data.get("id"))
     kind = data.get("job_kind") if data.get("job_kind") in JOB_KINDS else None
     stack = data.get("stack") if data.get("stack") in STACKS else None
-    partial = Job(identifier or "", kind or "", stack or "")
+    eta = data.get("eta_seconds")
+    if type(eta) is not int or not 1 <= eta <= MAX_JOB_SECONDS:
+        eta = None
+    partial = Job(identifier or "", kind or "", stack or "", eta or 0)
     if set(data) != REQUEST_KEYS:
         return "bad_keys", partial
     if identifier is None:
@@ -271,6 +282,8 @@ def validate_request(raw, now):
         return "bad_job_kind", partial
     if stack is None:
         return "bad_stack", partial
+    if eta is None:
+        return "bad_eta", partial
     requested = data.get("requested_at")
     if not isinstance(requested, str) or not 10 <= len(requested) <= 40:
         return "bad_time", partial
@@ -626,6 +639,8 @@ class Broker:
             job.id,
             "--timeout",
             str(RESUME_GATE_SECONDS),
+            "--lock-wait",
+            str(DEADMAN_LOCK_WAIT_SECONDS),
         ]
         code, _ = self.host.run(argv, env=self.guard_env(), timeout=SYSTEMD_SECONDS)
         if code != 0:
@@ -743,12 +758,18 @@ class Broker:
         job_directory(self.environ, job.id)
         return worker
 
+    @staticmethod
+    def job_seconds(job, worker):
+        """The worker's wall time: the owner-approved eta, never above the allowlist's bound."""
+        return min(job.eta_seconds, worker.max_seconds)
+
     def run_job(self, job, worker):
-        pause_seconds = min(MAX_JOB_SECONDS, worker.max_seconds + PAUSE_COMMAND_SECONDS)
+        seconds = self.job_seconds(job, worker)
+        pause_seconds = min(MAX_JOB_SECONDS, seconds + PAUSE_COMMAND_SECONDS)
         self.expected_end = (
             self.started
             + PAUSE_COMMAND_SECONDS
-            + worker.max_seconds
+            + seconds
             + KILL_GRACE_SECONDS
             + GROUP_GONE_SECONDS
             + RESUME_GATE_SECONDS
@@ -758,7 +779,7 @@ class Broker:
             self.arm_deadman(
                 job,
                 PAUSE_COMMAND_SECONDS
-                + worker.max_seconds
+                + seconds
                 + KILL_GRACE_SECONDS
                 + GROUP_GONE_SECONDS
                 + DEADMAN_MARGIN_SECONDS,
@@ -835,8 +856,9 @@ class Broker:
                     EXIT_INTERRUPTED if outcome == "interrupted" else EXIT_FAILED
                 )
         else:
-            # The dead-man stays armed and tries once more at its deadline; until then the
-            # guard's record keeps chat failing fast.
+            # The dead-man stays armed: it fires at its deadline, or is already waiting for the
+            # guard's flock (--lock-wait) when it fired during this resume, and tries once more.
+            # Until then the guard's record keeps chat failing fast.
             LOGGER.error(
                 "aevra_gpu_broker_resume_failed id=%s code=%s job_outcome=%s",
                 job.id,
@@ -875,7 +897,7 @@ class Broker:
         LOGGER.info(
             "aevra_gpu_broker_worker_started id=%s kind=%s", job.id, job.job_kind
         )
-        deadline = self.host.monotonic() + worker.max_seconds
+        deadline = self.host.monotonic() + self.job_seconds(job, worker)
         floor_kib = worker.mem_floor_mib * 1024
         outcome = None
         try:

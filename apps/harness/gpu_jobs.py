@@ -6,13 +6,17 @@ kind and the expected CORE downtime, and only ``decide`` with the owner's exact 
 nonce queues it. The queue is FIFO with one job running and at most three waiting. A queued job:
 
 1. waits (bounded) for the harness CORE slot, so no chat turn is cut in half;
-2. takes the exclusive GPU lease, which refuses while voice is resident, inference runs or an
+2. fails with the guard's code, before chat is touched, while any stack's measurement lock
+   (benchmarks/measurement_lock.py, #245) is live, foreign or unreadable, or cannot be checked;
+3. takes the exclusive GPU lease, which refuses while voice is resident, inference runs or an
    image lease is out, and from then on fails chat fast with core_paused;
-3. writes request.json for the host broker and follows its state.json: pausing, running
-   (lease mode paused), resuming, then done, failed or cancelled;
-4. returns the lease and the slot on every exit. A cancel or an app shutdown writes cancel.json;
+4. writes request.json (with the approved eta_seconds, which the host enforces as the worker's
+   wall time) for the host broker and follows its state.json: pausing, running (lease mode
+   paused), resuming, then done, failed or cancelled;
+5. returns the lease and the slot on every exit. A cancel or an app shutdown writes cancel.json;
    the host handler then stops the worker and still resumes CORE, and until it has, the guard's
-   pause record keeps chat failing fast.
+   pause record keeps chat failing fast. The job directory is deleted only once the host is done
+   with it; otherwise the next job sweeps it when the host is idle.
 
 Only labels, counts and codes are logged; job inputs never pass through this module.
 """
@@ -95,8 +99,8 @@ def approval_text(job_kind, eta_seconds, job_id):
         f"Tác vụ GPU độc quyền: {LABELS[job_kind]}.\n"
         f"Mã tác vụ: {job_id}.\n"
         f"Trong lúc chạy, CORE (chat và giọng nói) tạm dừng khoảng "
-        f"{downtime_minutes(eta_seconds)} phút: tối đa {eta_seconds} giây cho tác vụ cộng "
-        "thời gian khởi động lại CORE.\n"
+        f"{downtime_minutes(eta_seconds)} phút: tối đa {eta_seconds} giây cho tác vụ (quá hạn "
+        "này máy chủ dừng tác vụ) cộng thời gian khởi động lại CORE.\n"
         "Aevra không trả lời chat trong thời gian đó. CORE tự chạy lại khi tác vụ xong, "
         "lỗi hoặc bị hủy."
     )
@@ -120,6 +124,7 @@ class ExclusiveGpuJobs:
         catalog,
         directory,
         root,
+        measurement_root=None,
         clock=time.monotonic,
         wall=time.time,
         sleep=asyncio.sleep,
@@ -128,7 +133,9 @@ class ExclusiveGpuJobs:
         """Bind the CORE slot, the GPU admission and the broker paths; nothing is started here.
 
         ``catalog`` is the workspace catalog the approval store checks owners against; None
-        leaves every proposal refused with approval_unavailable.
+        leaves every proposal refused with approval_unavailable. ``measurement_root`` is the
+        guard's state root (gpu_broker.measurement_root); None fails every approved job with
+        measurement_lock_unverified before chat is paused.
         """
         if stack not in gpu_broker.STACKS:
             raise ValueError("stack")
@@ -136,6 +143,7 @@ class ExclusiveGpuJobs:
         self.catalog = catalog
         self.approvals = ApprovalStore(catalog) if catalog is not None else None
         self.directory, self.root = directory, root
+        self.measurement_root = measurement_root
         self.clock, self.wall, self.sleep = clock, wall, sleep
         self.poll_seconds = poll_seconds
         self.rows, self.tasks = {}, {}
@@ -427,6 +435,13 @@ class ExclusiveGpuJobs:
             self.finish(row, "failed", "core_paused")
             return
         try:
+            # The lease below fails chat fast at once, long before the host's llama-pause checks
+            # the measurement lock; a registered run must not lose a single case to that window.
+            refusal = gpu_broker.measurement_refusal(self.measurement_root)
+            if refusal is not None:
+                LOGGER.warning("gpu_job_refused job_id=%s code=%s", row["id"], refusal)
+                self.finish(row, "failed", refusal)
+                return
             try:
                 lease = self.gpu.acquire_exclusive(
                     row["id"], eta_seconds=row["eta_seconds"]
@@ -450,6 +465,8 @@ class ExclusiveGpuJobs:
         if root is None:
             self.finish(row, "failed", "gpu_job_dir_failed")
             return
+        # Directories an earlier job left while its worker might still run; the host is idle now.
+        gpu_broker.remove_finished_job_dirs(root, directory, keep={row["id"]})
         try:
             job_dir = gpu_broker.create_job_dir(root, row["id"])
         except OSError:
@@ -458,6 +475,8 @@ class ExclusiveGpuJobs:
             return
         # finish() drops the callbacks with the row's other inputs, so keep them here.
         prepare, collect = row["prepare"], row["collect"]
+        # Whether nothing on the host can still use job_dir: true until the request is out.
+        released = True
         try:
             if prepare is not None:
                 await prepare(job_dir)
@@ -466,7 +485,11 @@ class ExclusiveGpuJobs:
                 return
             try:
                 gpu_broker.write_request(
-                    directory, row["id"], row["job_kind"], self.stack
+                    directory,
+                    row["id"],
+                    row["job_kind"],
+                    self.stack,
+                    row["eta_seconds"],
                 )
             except FileExistsError:
                 self.finish(row, "failed", "gpu_broker_busy")
@@ -476,31 +499,42 @@ class ExclusiveGpuJobs:
                 self.finish(row, "failed", "gpu_request_failed")
                 return
             row["state"] = "pausing"
+            released = False
             LOGGER.info(
                 "gpu_job_requested job_id=%s kind=%s", row["id"], row["job_kind"]
             )
             try:
-                await self.follow(row, lease)
+                released = await self.follow(row, lease)
             finally:
                 if row["state"] not in TERMINAL:
                     # Cancelled (shutdown or a dropped task): the host must still stop the
                     # worker and resume CORE on its own.
-                    self.abandon(row)
+                    released = self.abandon(row)
             if row["state"] == "succeeded" and collect is not None:
                 await collect(job_dir)
         finally:
-            try:
-                gpu_broker.remove_job_dir(root, row["id"])
-            except OSError:
-                LOGGER.warning("gpu_job_dir_cleanup_failed job_id=%s", row["id"])
+            if released:
+                try:
+                    gpu_broker.remove_job_dir(root, row["id"])
+                except OSError:
+                    LOGGER.warning("gpu_job_dir_cleanup_failed job_id=%s", row["id"])
+            else:
+                # The worker may still run there (its TERM grace, or a host that never
+                # reported back); the next job's sweep removes it once the host is idle.
+                LOGGER.info("gpu_job_dir_kept job_id=%s", row["id"])
 
     def abandon(self, row):
-        """Withdraw a request the host has not taken, else ask it to cancel; never raises."""
+        """Withdraw a request the host has not taken, else ask it to cancel; never raises.
+
+        True when the request was withdrawn, so no worker was ever started for this job.
+        """
         try:
-            if not gpu_broker.withdraw_request(self.directory, row["id"]):
-                gpu_broker.write_cancel(self.directory, row["id"])
+            if gpu_broker.withdraw_request(self.directory, row["id"]):
+                return True
+            gpu_broker.write_cancel(self.directory, row["id"])
         except (OSError, ValueError):
             LOGGER.warning("gpu_job_abandon_failed job_id=%s", row["id"])
+        return False
 
     def advance(self, lease, mode):
         """Move the lease's mode forward when the host has; never raises for a stale step."""
@@ -510,7 +544,11 @@ class ExclusiveGpuJobs:
             pass
 
     async def follow(self, row, lease):
-        """Poll state.json until the host reports this job final, cancelling when asked or late."""
+        """Poll state.json until the host reports this job final, cancelling when asked or late.
+
+        Returns True when the host is done with the job (final state, request withdrawn before
+        the handler took it, or a handler that ended without one), False when it never reported.
+        """
         directory, job_id = self.directory, row["id"]
         started = self.clock()
         pickup = started + PICKUP_SECONDS
@@ -524,7 +562,7 @@ class ExclusiveGpuJobs:
                         "failed" if timed_out else "cancelled",
                         "gpu_job_timeout" if timed_out else None,
                     )
-                    return
+                    return True
                 try:
                     gpu_broker.write_cancel(directory, job_id)
                 except OSError:
@@ -551,23 +589,23 @@ class ExclusiveGpuJobs:
                     row["state"] = "resuming"
                 elif host in gpu_broker.FINAL:
                     self.settle(row, state, timed_out)
-                    return
+                    return True
             elif self.clock() >= pickup and not gpu_broker.processing(directory):
                 # Not taken within a minute: the handler is not running. Taken but no state of
                 # ours and no processing.json: the handler ended without writing one.
                 if gpu_broker.withdraw_request(directory, job_id):
                     self.finish(row, "failed", "gpu_broker_not_running")
-                    return
+                    return True
                 if gpu_broker.request_status(directory) == "absent":
                     self.finish(row, "failed", "gpu_broker_lost")
-                    return
+                    return True
             now = self.clock()
             if now >= deadline:
                 if timed_out:
                     # The host never reported back: its pause record (if any) keeps chat
                     # failing fast and its dead-man timer resumes CORE.
                     self.finish(row, "failed", "gpu_job_timeout")
-                    return
+                    return False
                 timed_out = True
                 deadline = now + CANCEL_GRACE_SECONDS
                 LOGGER.warning("gpu_job_deadline_passed job_id=%s", job_id)

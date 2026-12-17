@@ -153,6 +153,7 @@ test("every code the job service, its routes and the host broker report has Viet
     ...raised("apps/harness/gpu_jobs.py", /finish\(\s*row,\s*"[a-z]+",\s*"([a-z][a-z0-9_]*)"/g),
     ...raised("apps/harness/gpu_jobs.py", /"failed" if timed_out else "cancelled",\s*"([a-z][a-z0-9_]*)"/g),
     ...raised("apps/harness/gpu_routes.py", /HarnessError\(\s*"([a-z][a-z0-9_]*)"/g),
+    ...raised("apps/harness/gpu_broker.py", /return "(measurement_lock_[a-z0-9_]*)"/g),
     ...raised("apps/harness/routes.py", /"\/api\/v1\/harness\/gpu\/jobs[^"]*":\s*"([a-z][a-z0-9_]*)"/g),
     ...raised("scripts/aevra_gpu_broker.py", /BrokerRefused\(\s*"([a-z][a-z0-9_]*)"/g),
     ...raised("scripts/aevra_gpu_broker.py", /outcome = "([a-z][a-z0-9_]*)"/g),
@@ -160,7 +161,7 @@ test("every code the job service, its routes and the host broker report has Viet
     ...raised("scripts/aevra_gpu_broker.py", /found or "([a-z][a-z0-9_]*)"/g),
     ...raised("src/application/services/gpu_admission.py", /code = "(gpu_[a-z0-9_]*)"/g),
   ]);
-  for (const code of ["gpu_job_admission_timeout", "gpu_broker_not_running", "job_kind_unavailable", "core_resume_failed", "gpu_job_memory_floor", "gpu_exclusive_voice_resident", "pause_refused"]) {
+  for (const code of ["gpu_job_admission_timeout", "gpu_broker_not_running", "job_kind_unavailable", "core_resume_failed", "gpu_job_memory_floor", "gpu_exclusive_voice_resident", "pause_refused", "measurement_lock_held", "measurement_lock_unverified"]) {
     assert.ok(codes.has(code), code);
   }
   // Generic refusals the store raises keep api.js / codes.js text; project_path_unsupported is CLI-only.

@@ -1,10 +1,11 @@
 """Hand one exclusive GPU job to the host broker and read back its bounded state (ADR-228 §5).
 
 The app never runs aevra-stack, docker or a worker. Like the stack switch (ADR-205) it only drops
-request.json ({id, job_kind, stack, requested_at}) into the owner-only directory that the
-aevra-gpu.path unit watches. The host handler (scripts/aevra_gpu_broker.py) pauses llama, runs the
-worker the owner allowlisted for that job kind, always resumes llama and writes state.json, which
-the app polls. A cancel is one more small file, cancel.json ({id}); the request never carries a
+request.json ({id, job_kind, stack, eta_seconds, requested_at}) into the owner-only directory that
+the aevra-gpu.path unit watches. The host handler (scripts/aevra_gpu_broker.py) pauses llama, runs
+the worker the owner allowlisted for that job kind for at most min(eta_seconds, the allowlist's
+max_seconds), always resumes llama and writes state.json, which the app polls. eta_seconds is the
+bound printed on the owner's approval card, so the host enforces what the owner approved. A cancel is one more small file, cancel.json ({id}); the request never carries a
 command, a path, a flag or an environment variable.
 """
 
@@ -31,6 +32,8 @@ STATE_BYTES = 4096
 CANCEL_BYTES = 256
 JOB_KINDS = ("image", "image_edit", "video", "lipsync")
 STACKS = ("core", "unrestricted")
+# Equal to gpu_admission.MAX_EXCLUSIVE_SECONDS and the host's MAX_JOB_SECONDS (pinned by tests).
+MAX_JOB_SECONDS = 2700
 # The host handler writes these, in order; done, failed and cancelled are final.
 HOST_STATES = ("pausing", "running", "resuming", "done", "failed", "cancelled")
 FINAL = frozenset({"done", "failed", "cancelled"})
@@ -102,19 +105,22 @@ def processing(directory):
     return os.path.lexists(directory / PROCESSING)
 
 
-def request_body(job_id, job_kind, stack, now=None):
-    """Encode exactly {id, job_kind, stack, requested_at}; at most REQUEST_BYTES bytes."""
+def request_body(job_id, job_kind, stack, eta_seconds, now=None):
+    """Encode exactly {id, job_kind, stack, eta_seconds, requested_at}; at most REQUEST_BYTES."""
     job_identifier(job_id)
     if job_kind not in JOB_KINDS:
         raise ValueError("job_kind")
     if stack not in STACKS:
         raise ValueError("stack")
+    if type(eta_seconds) is not int or not 1 <= eta_seconds <= MAX_JOB_SECONDS:
+        raise ValueError("eta_seconds")
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     body = json.dumps(
         dict(
             id=job_id,
             job_kind=job_kind,
             stack=stack,
+            eta_seconds=eta_seconds,
             requested_at=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         ),
         separators=(",", ":"),
@@ -145,9 +151,9 @@ def publish(directory, name, body):
         remove_quietly(temporary)
 
 
-def write_request(directory, job_id, job_kind, stack):
+def write_request(directory, job_id, job_kind, stack, eta_seconds):
     """Publish request.json for one job; FileExistsError while another request waits."""
-    body = request_body(job_id, job_kind, stack)
+    body = request_body(job_id, job_kind, stack, eta_seconds)
     remove_stale_request(directory)
     publish(directory, REQUEST, body)
     return job_id
@@ -319,3 +325,73 @@ def remove_job_dir(root, job_id):
     else:
         os.unlink(path)
     return True
+
+
+def measurement_root(harness_dir):
+    """The guard's AEVRA_STATE_DIR, or None when the harness state dir is not in its layout.
+
+    aevra-stack starts the app with ASSISTANT_HARNESS_STATE_DIR=<state root>/<stack dir>/harness,
+    and every stack's measurement lock lives at <state root>/<stack dir>/measurement.lock.
+    """
+    from benchmarks.measurement_lock import STACK_DIRS
+
+    if not harness_dir or not os.path.isabs(harness_dir):
+        return None
+    path = Path(harness_dir)
+    if path.name != "harness" or path.parent.name not in STACK_DIRS.values():
+        return None
+    return path.parent.parent
+
+
+def measurement_refusal(root):
+    """The guard's refusal code for a measurement lock of any stack, or None when none blocks.
+
+    Read-only and with the guard's rules (benchmarks/measurement_lock.read_lock): a live lock is
+    measurement_lock_held, one from another pid namespace measurement_lock_foreign and an
+    unreadable one measurement_lock_invalid; a stale lock never blocks. An unknown state root is
+    measurement_lock_unverified: the app cannot tell, so it does not pause chat.
+    """
+    from benchmarks.measurement_lock import LOCK_NAME, STACK_DIRS, read_lock
+
+    if root is None:
+        return "measurement_lock_unverified"
+    for stack in sorted(STACK_DIRS):
+        state, _ = read_lock(Path(root) / STACK_DIRS[stack] / LOCK_NAME)
+        if state == "live":
+            return "measurement_lock_held"
+        if state == "foreign":
+            return "measurement_lock_foreign"
+        if state == "invalid":
+            return "measurement_lock_invalid"
+    return None
+
+
+def remove_finished_job_dirs(root, directory, keep=()):
+    """Delete leftover job directories while the host handler holds no job; return the count.
+
+    A job dir is kept by the app after an exit that did not see the host's final state (app
+    shutdown, or a host that never reported back), because the worker may still write there. Once
+    no request waits and no processing.json exists, no worker runs, so every other UUID-named
+    directory under the root belongs to a finished job.
+    """
+    if root is None or processing(directory) or request_status(directory) != "absent":
+        return 0
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return 0
+    removed = 0
+    for name in names:
+        try:
+            job_identifier(name)
+        except ValueError:
+            continue
+        if name in keep:
+            continue
+        try:
+            removed += remove_job_dir(root, name)
+        except OSError:
+            LOGGER.warning("gpu_job_dir_cleanup_failed job_id=%s", name)
+    if removed:
+        LOGGER.info("gpu_job_dirs_swept count=%d", removed)
+    return removed

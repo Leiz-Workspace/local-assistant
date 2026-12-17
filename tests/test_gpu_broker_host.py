@@ -211,6 +211,7 @@ def write_request(layout, **values):
         id=layout["job_id"],
         job_kind="video",
         stack="core",
+        eta_seconds=60,
         requested_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
     body.update(values)
@@ -288,7 +289,9 @@ def test_a_job_pauses_runs_the_allowlisted_worker_and_always_resumes(layout, rec
     deadman = host.calls[0][1]
     assert f"--unit=aevra-gpu-deadman-{layout['job_id']}" in deadman
     assert "--on-active=520s" in deadman
-    assert deadman[-6:] == resume[1:] and deadman[-7] == resume[0]
+    assert deadman[-8:-2] == resume[1:] and deadman[-9] == resume[0]
+    # The dead-man waits for the guard's flock instead of being used up by a busy lock.
+    assert deadman[-2:] == ["--lock-wait", str(broker.DEADMAN_LOCK_WAIT_SECONDS)]
     assert not any("SECRET" in part for part in deadman)
     assert host.calls[3][1][-2:] == [
         "stop",
@@ -327,6 +330,12 @@ def test_no_request_is_a_quiet_no_op(layout):
         dict(requested_at="2026-12-18T00:00:00"),
         dict(requested_at="2026-12-18T07:00:00+07:00"),
         dict(requested_at=17),
+        dict(eta_seconds=0),
+        dict(eta_seconds=2701),
+        dict(eta_seconds=60.0),
+        dict(eta_seconds=True),
+        dict(eta_seconds="60"),
+        dict(eta_seconds=None),
     ],
 )
 def test_an_invalid_request_is_refused_before_anything(layout, change):
@@ -818,6 +827,13 @@ def test_names_and_bounds_match_the_app_and_the_guard():
         assert getattr(broker, name) == getattr(app_broker, name), name
     assert broker.MAX_REQUEST_AGE_SECONDS == app_broker.STALE_REQUEST_SECONDS
     assert broker.MAX_JOB_SECONDS == gpu_admission.MAX_EXCLUSIVE_SECONDS
+    assert app_broker.MAX_JOB_SECONDS == broker.MAX_JOB_SECONDS
+    # The dead-man outwaits the handler's own resume, and the guard accepts that wait.
+    assert broker.DEADMAN_LOCK_WAIT_SECONDS > broker.RESUME_COMMAND_SECONDS
+    assert broker.DEADMAN_LOCK_WAIT_SECONDS <= aevra_stack.LOCK_WAIT_MAX_SECONDS
+    assert broker.DIRECTORY_NAME == aevra_stack.GPU_BROKER_DIRECTORY
+    assert broker.PROCESSING == aevra_stack.GPU_BROKER_PROCESSING
+    assert broker.HANDLER_LOCK == aevra_stack.GPU_BROKER_HANDLER_LOCK
     from apps.harness import gpu_routes
 
     assert gpu_routes.MAX_EXCLUSIVE_SECONDS == gpu_admission.MAX_EXCLUSIVE_SECONDS
@@ -838,10 +854,10 @@ def test_a_request_the_app_writes_is_valid_for_the_host(tmp_path):
     directory = tmp_path / "d"
     directory.mkdir(mode=0o700)
     job_id = str(uuid4())
-    app_broker.write_request(directory, job_id, "lipsync", "unrestricted")
+    app_broker.write_request(directory, job_id, "lipsync", "unrestricted", 75)
     raw = (directory / app_broker.REQUEST).read_bytes()
     reason, job = broker.validate_request(raw, time.time())
-    assert reason is None and job == broker.Job(job_id, "lipsync", "unrestricted")
+    assert reason is None and job == broker.Job(job_id, "lipsync", "unrestricted", 75)
     reason, _ = broker.validate_request(raw, time.time() + 121)
     assert reason == "expired"
 
@@ -975,4 +991,61 @@ def test_the_script_refuses_unknown_commands(tmp_path, layout):
     project, environ = script_project(tmp_path, layout)
     assert (
         run_script(project, environ, "run", "rm -rf /").returncode == broker.EXIT_USAGE
+    )
+
+
+# -- review fixes: the approved eta bounds the worker ------------------------------------------------
+
+
+@pytest.mark.parametrize("eta,bound", [(20, 20), (60, 60), (2700, 60)])
+def test_the_owner_approved_eta_bounds_the_worker_and_the_pause(
+    layout, recorded, eta, bound
+):
+    host = FakeHost()
+    host.worker = FakeProcess(host, polls=None)
+    write_request(layout, eta_seconds=eta)
+    assert handle(layout, host) == broker.EXIT_FAILED
+    assert recorded[-1] == ("failed", "gpu_job_timeout")
+    pause = host.calls[1][1]
+    assert pause[pause.index("--seconds") + 1] == str(
+        bound + broker.PAUSE_COMMAND_SECONDS
+    )
+    deadman = host.calls[0][1]
+    stop = broker.KILL_GRACE_SECONDS + broker.GROUP_GONE_SECONDS
+    seconds = (
+        broker.PAUSE_COMMAND_SECONDS + bound + stop + broker.DEADMAN_MARGIN_SECONDS
+    )
+    assert f"--on-active={seconds}s" in deadman
+    # The worker ran for its bound (one poll of slack), not for the allowlist's max_seconds.
+    assert bound <= host.mono < bound + 2 + broker.KILL_GRACE_SECONDS
+
+
+def test_the_expected_end_follows_the_approved_eta(layout):
+    host = FakeHost()
+    write_request(layout, eta_seconds=20)
+    worker = broker.Broker(host, layout["environ"], layout["project"])
+    host.clock = time.time()
+    assert worker.handle() == broker.EXIT_OK
+    assert worker.expected_end - worker.started == (
+        broker.PAUSE_COMMAND_SECONDS
+        + 20
+        + broker.KILL_GRACE_SECONDS
+        + broker.GROUP_GONE_SECONDS
+        + broker.RESUME_GATE_SECONDS
+    )
+
+
+def test_a_failed_resume_leaves_a_dead_man_that_outwaits_the_flock(layout, recorded):
+    host = FakeHost(codes={"llama-resume": broker.EXIT_FAILED})
+    host.texts["llama-resume"] = (
+        "ERROR aevra_stack_failed command=llama-resume code=llama_start_failed"
+    )
+    write_request(layout)
+    assert handle(layout, host) == broker.EXIT_FAILED
+    # Not disarmed: the timer (or its service, already waiting on the flock) retries once more.
+    assert host.commands() == ["systemd-run", "llama-pause", "llama-resume"]
+    assert recorded[-1] == ("failed", "core_resume_failed")
+    deadman = host.calls[0][1]
+    assert deadman[deadman.index("--lock-wait") + 1] == str(
+        broker.DEADMAN_LOCK_WAIT_SECONDS
     )

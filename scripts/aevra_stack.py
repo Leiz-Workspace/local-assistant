@@ -150,6 +150,14 @@ GATE_POLL_SECONDS = 2
 # The ADR-205 switch request directory and its request lifetime (apps/harness/stack_switch.py).
 SWITCH_DIRECTORY = "aevra-switch"
 SWITCH_REQUEST_SECONDS = 120
+# The ADR-228 GPU job broker (scripts/aevra_gpu_broker.py): while its handler holds handler.lock
+# and processing.json exists, a worker may own the GPU, so up, down and switch refuse.
+GPU_BROKER_DIRECTORY = "aevra-gpu"
+GPU_BROKER_PROCESSING = "processing.json"
+GPU_BROKER_HANDLER_LOCK = "handler.lock"
+# llama-resume --lock-wait: how long it may wait for the guard's flock (the broker's dead-man).
+LOCK_WAIT_MAX_SECONDS = 1200
+LOCK_WAIT_POLL_SECONDS = 0.5
 ENVIRON_MAX_BYTES = 262144
 
 
@@ -1410,8 +1418,13 @@ def signals_deferred():
 
 
 @contextlib.contextmanager
-def stack_lock(runtime_dir):
-    """Hold the per-user non-blocking flock that serialises up, down and switch."""
+def stack_lock(runtime_dir, wait_seconds=0):
+    """Hold the per-user flock that serialises up, down and switch.
+
+    Non-blocking by default (stack_lock_busy at once). ``wait_seconds`` (llama-resume --lock-wait
+    only) polls for at most that long first, so the GPU broker's dead-man resume is not used up
+    while the broker's own resume still holds the lock.
+    """
     if not runtime_dir or not Path(runtime_dir).is_absolute():
         refuse("runtime_dir_missing")
     owner_directory(runtime_dir, "runtime_dir")
@@ -1423,11 +1436,50 @@ def stack_lock(runtime_dir):
     except OSError:
         refuse("stack_lock_unavailable")
     try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            refuse("stack_lock_busy")
+        deadline = time.monotonic() + wait_seconds
+        logged = False
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    refuse("stack_lock_busy")
+                if not logged:
+                    LOGGER.info("aevra_stack_lock_waiting seconds=%d", wait_seconds)
+                    logged = True
+                time.sleep(LOCK_WAIT_POLL_SECONDS)
         yield
+    finally:
+        os.close(descriptor)
+
+
+def gpu_job_active(runtime_dir):
+    """Whether the ADR-228 broker handler runs a job now: processing.json and a held handler.lock.
+
+    processing.json alone may be a leftover of a killed handler; the handler holds an exclusive
+    flock on handler.lock for its whole run, so a lock nobody holds means no worker runs. A lock
+    file that cannot be opened (but exists) counts as held: the guard cannot tell.
+    """
+    directory = Path(runtime_dir) / GPU_BROKER_DIRECTORY
+    if not os.path.lexists(directory / GPU_BROKER_PROCESSING):
+        return False
+    try:
+        descriptor = os.open(
+            directory / GPU_BROKER_HANDLER_LOCK,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        )
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        return False
     finally:
         os.close(descriptor)
 
@@ -3226,6 +3278,12 @@ def parser():
         default=RESUME_GATE_SECONDS,
         help=f"seconds to wait for the release gates, 1..{RESUME_MAX_SECONDS}",
     )
+    resume.add_argument(
+        "--lock-wait",
+        type=int,
+        default=0,
+        help=f"seconds to wait for another guard command's flock, 0..{LOCK_WAIT_MAX_SECONDS}",
+    )
     for command in (up, switch, sub.choices["down"], pause):
         command.add_argument(
             "--override-measurement-lock",
@@ -3280,7 +3338,10 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
         if args.command == "config":
             guard.config(args.stack)
             return EXIT_OK
-        with stack_lock(environ.get("XDG_RUNTIME_DIR")):
+        wait = getattr(args, "lock_wait", 0)
+        if type(wait) is not int or not 0 <= wait <= LOCK_WAIT_MAX_SECONDS:
+            refuse("lock_wait_invalid", max_seconds=LOCK_WAIT_MAX_SECONDS)
+        with stack_lock(environ.get("XDG_RUNTIME_DIR"), wait):
             # Checked under the flock a runner also takes to create its lock, so no race is left.
             if args.command == "llama-pause" and args.measurement_token is not None:
                 if not MEASUREMENT_TOKEN.fullmatch(args.measurement_token):
@@ -3293,6 +3354,13 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
                 token=getattr(args, "measurement_token", None),
                 resume=args.command == "llama-resume",
             )
+            if args.command in ("up", "switch", "down") and gpu_job_active(
+                environ["XDG_RUNTIME_DIR"]
+            ):
+                # An exclusive GPU job's worker may hold the card: down would drop the pause
+                # record and let up start llama beside it. Cancel the job or stop
+                # aevra-gpu.service (its handler resumes CORE) first.
+                refuse("gpu_job_active")
             if args.command in ("up", "switch"):
                 # A paused CORE (ADR-228) is resumed or downed first, never switched away.
                 guard.check_gpu_state()

@@ -567,6 +567,7 @@ def compose(
                         catalog=getattr(workspace_service, "catalog", None),
                         directory=gpu_broker.broker_directory(),
                         root=gpu_broker.job_root(),
+                        measurement_root=gpu_broker.measurement_root(history_dir),
                     )
                     app.state.gpu_jobs = gpu_jobs
                 # code.run stays off unless ASSISTANT_CODE_RUN=1 (ADR-209 §7.7); the probe

@@ -18,6 +18,7 @@ from uuid import uuid4
 import pytest
 
 from apps.harness import gpu_broker, gpu_jobs
+from benchmarks import measurement_lock
 from apps.harness.gpu_jobs import ExclusiveGpuJobs, approval_text
 from apps.harness.service import HarnessError, PreemptibleAdmission
 from apps.harness.voice import HarnessGPUAdmission
@@ -146,8 +147,23 @@ def job_root(tmp_path):
     return tmp_path / "home" / gpu_broker.JOB_ROOT
 
 
+def state_root_for(job_root):
+    """The guard's state root of a test: <tmp>/state, with an empty dir per stack."""
+    root = job_root.parents[len(gpu_broker.JOB_ROOT.parts)] / "state"
+    for name in measurement_lock.STACK_DIRS.values():
+        (root / name / "harness").mkdir(parents=True, exist_ok=True)
+    return root
+
+
 def make_jobs(
-    broker_dir, job_root, *, host=None, clock=None, voice=False, catalog=None
+    broker_dir,
+    job_root,
+    *,
+    host=None,
+    clock=None,
+    voice=False,
+    catalog=None,
+    measurement_root=False,
 ):
     clock = clock or Clock()
     admission = PreemptibleAdmission()
@@ -169,6 +185,9 @@ def make_jobs(
         catalog=catalog or Catalog(OWNER, OTHER),
         directory=broker_dir,
         root=job_root,
+        measurement_root=state_root_for(job_root)
+        if measurement_root is False
+        else measurement_root,
         clock=clock,
         wall=lambda: 1_800_000_000.0,
         sleep=sleep,
@@ -209,57 +228,70 @@ def test_the_gpu_exclusive_kind_is_an_interactive_approval():
 # -- the broker files ------------------------------------------------------------------------------
 
 
-def test_the_request_names_only_a_kind_an_id_a_stack_and_a_time(broker_dir):
+def test_the_request_names_only_a_kind_an_id_a_stack_an_eta_and_a_time(broker_dir):
     job_id = str(uuid4())
-    gpu_broker.write_request(broker_dir, job_id, "lipsync", "unrestricted")
+    gpu_broker.write_request(broker_dir, job_id, "lipsync", "unrestricted", 75)
     path = broker_dir / gpu_broker.REQUEST
     info = os.lstat(path)
     assert stat.S_IMODE(info.st_mode) == 0o600
     data = json.loads(path.read_bytes())
-    assert set(data) == {"id", "job_kind", "stack", "requested_at"}
+    assert set(data) == {"id", "job_kind", "stack", "eta_seconds", "requested_at"}
     assert data["id"] == job_id and data["job_kind"] == "lipsync"
+    assert data["eta_seconds"] == 75
     assert len(path.read_bytes()) <= gpu_broker.REQUEST_BYTES
     with pytest.raises(FileExistsError):
-        gpu_broker.write_request(broker_dir, str(uuid4()), "video", "core")
+        gpu_broker.write_request(broker_dir, str(uuid4()), "video", "core", 60)
     assert [p.name for p in broker_dir.iterdir()] == [gpu_broker.REQUEST]
 
 
 @pytest.mark.parametrize(
-    "job_id,kind,stack",
+    "job_id,kind,stack,eta",
     [
-        ("not-a-uuid", "video", "core"),
-        ("UPPER", "video", "core"),
-        ("12345678-1234-1234-1234-123456789abc", "video", "core"),
-        (None, "video", "core"),
-        ("{id}", "video", "core"),
-        ("VALID", "shell", "core"),
-        ("VALID", "video", "other"),
+        ("not-a-uuid", "video", "core", 60),
+        ("UPPER", "video", "core", 60),
+        ("12345678-1234-1234-1234-123456789abc", "video", "core", 60),
+        (None, "video", "core", 60),
+        ("{id}", "video", "core", 60),
+        ("VALID", "shell", "core", 60),
+        ("VALID", "video", "other", 60),
+        ("VALID", "video", "core", 0),
+        ("VALID", "video", "core", 2701),
+        ("VALID", "video", "core", 60.0),
+        ("VALID", "video", "core", True),
+        ("VALID", "video", "core", "60"),
     ],
 )
-def test_request_fields_outside_the_allowlist_are_refused(job_id, kind, stack):
+def test_request_fields_outside_the_allowlist_are_refused(job_id, kind, stack, eta):
     if job_id == "VALID":
         job_id = str(uuid4())
     elif job_id == "UPPER":
         job_id = str(uuid4()).upper()
     with pytest.raises(ValueError):
-        gpu_broker.request_body(job_id, kind, stack)
+        gpu_broker.request_body(job_id, kind, stack, eta)
+
+
+@pytest.mark.parametrize("eta", [1, 2700])
+def test_the_eta_bounds_of_a_request_are_accepted(eta):
+    body = gpu_broker.request_body(str(uuid4()), "video", "core", eta)
+    assert json.loads(body)["eta_seconds"] == eta
+    assert gpu_broker.MAX_JOB_SECONDS == gpu_jobs.MAX_EXCLUSIVE_SECONDS
 
 
 def test_a_stale_request_is_replaced_and_a_young_one_is_not(broker_dir):
     first = str(uuid4())
-    gpu_broker.write_request(broker_dir, first, "video", "core")
+    gpu_broker.write_request(broker_dir, first, "video", "core", 60)
     old = time.time() - gpu_broker.STALE_REQUEST_SECONDS - 5
     os.utime(broker_dir / gpu_broker.REQUEST, (old, old))
     assert gpu_broker.request_status(broker_dir) == "stale"
     second = str(uuid4())
-    gpu_broker.write_request(broker_dir, second, "video", "core")
+    gpu_broker.write_request(broker_dir, second, "video", "core", 60)
     assert gpu_broker.request_owner(broker_dir) == second
     assert gpu_broker.request_status(broker_dir) == "queued"
 
 
 def test_withdraw_removes_only_this_jobs_waiting_request(broker_dir):
     mine, theirs = str(uuid4()), str(uuid4())
-    gpu_broker.write_request(broker_dir, theirs, "video", "core")
+    gpu_broker.write_request(broker_dir, theirs, "video", "core", 60)
     assert not gpu_broker.withdraw_request(broker_dir, mine)
     assert gpu_broker.request_owner(broker_dir) == theirs
     assert gpu_broker.withdraw_request(broker_dir, theirs)
@@ -952,5 +984,204 @@ def test_job_ids_from_the_app_fit_the_lease_and_guard_patterns():
     job_id = str(uuid4())
     assert JOB_ID.fullmatch(job_id) and aevra_stack.PAUSE_JOB.fullmatch(job_id)
     when = datetime.now(timezone.utc) - timedelta(seconds=1)
-    body = gpu_broker.request_body(job_id, "image_edit", "unrestricted", when)
+    body = gpu_broker.request_body(
+        job_id, "image_edit", "unrestricted", gpu_jobs.MAX_EXCLUSIVE_SECONDS, when
+    )
     assert len(body) <= gpu_broker.REQUEST_BYTES
+
+
+# -- review fixes: eta on the request, measurement lock before the lease, job dir lifetime -------
+
+
+@pytest.mark.asyncio
+async def test_the_request_carries_the_eta_the_owner_approved(broker_dir, job_root):
+    host = FakeHost(broker_dir)
+    seen = []
+    host.on_state = lambda state: seen.append(dict(host.job))
+    jobs, _, _, _, _ = make_jobs(broker_dir, job_root, host=host)
+    job_id, _ = await approve(jobs, eta=75)
+    row = await settle(jobs, job_id)
+    assert row["state"] == "succeeded"
+    assert seen[0]["eta_seconds"] == 75 and seen[0]["id"] == job_id
+    review_text = approval_text("video", 75, job_id)
+    assert "tối đa 75 giây cho tác vụ" in review_text
+
+
+def write_lock(root, stack="core", **values):
+    """A measurement lock file as benchmarks/measurement_lock.py writes it, for this process."""
+    record = dict(
+        owner="bench-test",
+        purpose="s0",
+        pid=os.getpid(),
+        pid_ns=measurement_lock.pid_namespace(),
+        pid_start=measurement_lock.proc_start_ticks(os.getpid()),
+        started_at="2026-12-18T00:00:00+00:00",
+        expected_end="2026-12-18T06:00:00+00:00",
+        stack=stack,
+        token=uuid4().hex,
+    )
+    record.update(values)
+    path = root / measurement_lock.STACK_DIRS[stack] / measurement_lock.LOCK_NAME
+    path.write_text(json.dumps(record))
+    path.chmod(0o600)
+    return path
+
+
+@pytest.mark.parametrize(
+    "lock,code",
+    [
+        ("live_core", "measurement_lock_held"),
+        ("live_other", "measurement_lock_held"),
+        ("foreign", "measurement_lock_foreign"),
+        ("invalid", "measurement_lock_invalid"),
+        ("unknown_root", "measurement_lock_unverified"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_measurement_lock_fails_the_job_before_chat_is_paused(
+    broker_dir, job_root, monkeypatch, lock, code
+):
+    if measurement_lock.pid_namespace() is None:
+        pytest.skip("this process's pid namespace is unknown")
+    root = state_root_for(job_root)
+    if lock == "live_core":
+        write_lock(root)
+    elif lock == "live_other":
+        write_lock(root, "unrestricted")
+    elif lock == "foreign":
+        write_lock(root, pid_ns="pid:[1]")
+    elif lock == "invalid":
+        path = write_lock(root)
+        path.write_text("{not json")
+    host = FakeHost(broker_dir)
+    jobs, admission, gpu, _, _ = make_jobs(
+        broker_dir,
+        job_root,
+        host=host,
+        measurement_root=None if lock == "unknown_root" else root,
+    )
+    leases, refusals = [], []
+    original = gpu.acquire_exclusive
+
+    def spy(*args, **kwargs):
+        leases.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gpu, "acquire_exclusive", spy)
+    original_paused = admission.paused
+
+    def watch():
+        result = original_paused()
+        if result is not None:
+            refusals.append(result)
+        return result
+
+    monkeypatch.setattr(admission, "paused", watch)
+    job_id, _ = await approve(jobs)
+    # A chat turn that arrives meanwhile is answered, never refused with core_paused.
+    for _ in range(50):
+        assert admission.paused() is None
+        await asyncio.sleep(0)
+    row = await settle(jobs, job_id)
+    assert (row["state"], row["code"]) == ("failed", code)
+    assert leases == [] and refusals == [] and gpu.exclusive is None
+    assert gpu.mode == "shared" and not admission._lock.locked()
+    assert list(broker_dir.iterdir()) == [] and host.written == []
+    assert not (job_root / job_id).exists()
+    await admission.acquire()
+    admission.release()
+
+
+@pytest.mark.asyncio
+async def test_a_stale_measurement_lock_does_not_block_a_job(broker_dir, job_root):
+    root = state_root_for(job_root)
+    # The runner died and its pid was reused: the start time no longer matches.
+    start = measurement_lock.proc_start_ticks(os.getpid())
+    if start is None:
+        pytest.skip("this process's start time is unreadable")
+    write_lock(root, pid_start=start + 12345)
+    host = FakeHost(broker_dir)
+    jobs, _, _, _, _ = make_jobs(broker_dir, job_root, host=host, measurement_root=root)
+    job_id, _ = await approve(jobs)
+    row = await settle(jobs, job_id)
+    assert row["state"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    "harness,expected",
+    [
+        (None, None),
+        ("", None),
+        ("rel/aevra-core-stack/harness", None),
+        ("/s/aevra-core-stack/harness", "/s"),
+        ("/s/aevra-unrestricted-stack/harness", "/s"),
+        ("/s/aevra-core-stack/other", None),
+        ("/s/elsewhere/harness", None),
+    ],
+)
+def test_the_measurement_root_follows_the_guard_layout(harness, expected):
+    found = gpu_broker.measurement_root(harness)
+    assert (None if found is None else str(found)) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_app_closed_mid_job_keeps_the_job_dir_until_the_host_is_idle(
+    broker_dir, job_root
+):
+    host = FakeHost(broker_dir, stall_at="running")
+    jobs, _, _, _, _ = make_jobs(broker_dir, job_root, host=host)
+    job_id, _ = await approve(jobs)
+    for _ in range(200):
+        if jobs.rows[job_id]["state"] == "running":
+            break
+        await asyncio.sleep(0)
+    (job_root / job_id / "worker.log").write_text("still writing")
+    await jobs.close()
+    # The worker is still in its TERM grace: its directory and log stay.
+    assert (job_root / job_id / "worker.log").exists()
+    # A sweep while the handler still holds the job removes nothing.
+    assert gpu_broker.remove_finished_job_dirs(job_root, broker_dir) == 0
+    assert (job_root / job_id).exists()
+    # The handler finishes (processing.json gone); the next job sweeps the old directory.
+    host.write("cancelled")
+    other = FakeHost(broker_dir)
+    again, _, _, _, _ = make_jobs(broker_dir, job_root, host=other)
+    second, _ = await approve(again)
+    row = await settle(again, second)
+    assert row["state"] == "succeeded"
+    assert not (job_root / job_id).exists() and not (job_root / second).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_never_reports_back_leaves_the_job_dir(broker_dir, job_root):
+    host = FakeHost(broker_dir, stall_at="running", honor_cancel=False)
+    jobs, _, _, _, _ = make_jobs(broker_dir, job_root, host=host)
+    job_id, _ = await approve(jobs, eta=60)
+    row = await settle(jobs, job_id, limit=20000)
+    assert row["code"] == "gpu_job_timeout"
+    assert (job_root / job_id).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_request_removes_the_job_dir(broker_dir, job_root):
+    host = FakeHost(broker_dir, pickup=False)
+    jobs, _, _, _, _ = make_jobs(broker_dir, job_root, host=host)
+    job_id, _ = await approve(jobs)
+    row = await settle(jobs, job_id, limit=20000)
+    assert row["code"] == "gpu_broker_not_running"
+    assert not (job_root / job_id).exists()
+
+
+def test_the_sweep_keeps_the_current_job_and_foreign_names(broker_dir, job_root):
+    mine, old = str(uuid4()), str(uuid4())
+    for name in (mine, old):
+        gpu_broker.create_job_dir(job_root, name)
+    (job_root / "notes").mkdir()
+    gpu_broker.write_request(broker_dir, str(uuid4()), "video", "core", 60)
+    # A request waits: the host may be about to start it, nothing is removed.
+    assert gpu_broker.remove_finished_job_dirs(job_root, broker_dir, keep={mine}) == 0
+    (broker_dir / gpu_broker.REQUEST).unlink()
+    assert gpu_broker.remove_finished_job_dirs(job_root, broker_dir, keep={mine}) == 1
+    assert (job_root / mine).exists() and (job_root / "notes").exists()
+    assert not (job_root / old).exists()
+    assert gpu_broker.remove_finished_job_dirs(None, broker_dir) == 0
