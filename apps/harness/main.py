@@ -41,6 +41,7 @@ from apps.harness.service import HarnessError, ProductHarness
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
+from src.infrastructure.google_connectors.runtime import GoogleConnectorRuntime
 from src.infrastructure.harness_history import HarnessHistoryStore
 from src.infrastructure.skill_library import (
     SkillLibrary,
@@ -259,6 +260,8 @@ def compose(
             plan_managers = {}
             # A registry built here from the MCP config file; an injected one stays the caller's.
             owned_mcp = None
+            # A Google runtime built here (P8 8.4b); an injected one stays the caller's.
+            owned_connectors = None
             app.state.plan_managers = {}
             app.state.planning_reason = "not_wired"
             app.state.rag_deployment = None
@@ -414,8 +417,30 @@ def compose(
                     )
                 tools = app.state.chat_tools = ChatTools(app)
                 app.state.mcp_registry = active_mcp
-                # P8 8.2b: no real connector is wired yet; only a caller may inject one.
-                app.state.connector_runtime = connector_runtime
+                # P8 8.4b (ADR-213 §17): an injected runtime wins; otherwise a built Google
+                # connector serves the chat tools of the single workspace owner. Flag off or
+                # a refused configuration leaves no runtime and the catalog unchanged.
+                active_connectors = connector_runtime
+                if active_connectors is None and app.state.google_connector is not None:
+                    owners = (
+                        tuple(workspace.catalog.specifications)
+                        if workspace is not None
+                        else ()
+                    )
+                    if owners:
+                        owned_connectors = GoogleConnectorRuntime(
+                            app.state.google_connector, owners[0].owner_id
+                        )
+                        active_connectors = owned_connectors
+                        LOGGER.info(
+                            "product_connector_tools_enabled connector=google tools=%d",
+                            len(owned_connectors.manifest.tools),
+                        )
+                    else:
+                        LOGGER.error(
+                            "product_connector_tools_disabled code=no_workspace_owner"
+                        )
+                app.state.connector_runtime = active_connectors
                 config_root, claude_root = skill_roots or (None, None)
                 workspace_service = getattr(app.state, "workspace_service", None)
                 product = ProductHarness(
@@ -429,7 +454,7 @@ def compose(
                     agent_engine=agent_engine(),
                     agent_text_with_calls=agent_text_with_calls(),
                     mcp_registry=active_mcp,
-                    connector_runtime=connector_runtime,
+                    connector_runtime=active_connectors,
                     # SKILL.md skills (ADR-210 §5.8): no state of its own, read per request.
                     skill_library=SkillLibrary(
                         config_root=config_root,
@@ -527,8 +552,10 @@ def compose(
                         if owned_mcp is not None:
                             await owned_mcp.close()
                         app.state.mcp_registry = None
-                        app.state.google_connector = None
                         app.state.connector_runtime = None
+                        if owned_connectors is not None:
+                            await owned_connectors.aclose()
+                        app.state.google_connector = None
                         app.state.chat_tools = None
                         app.state.artifact_store = None
                         app.state.memory_store = None

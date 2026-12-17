@@ -1453,6 +1453,21 @@ def test_disconnect_forgets_the_provider_verdict(harness):
     assert provider.state() == "unknown"
 
 
+def test_disconnect_marks_the_grant_missing_so_the_chat_tools_hide(harness):
+    provider = harness.connector.provider(harness.owner)
+    pair(harness.client, harness.settings)
+    harness.store.record = credentials()
+    assert provider.missing() is False
+    assert harness.client.post(DISCONNECT, headers=UI, json={}).status_code == 200
+    assert provider.missing() is True and provider.state() == "unknown"
+    # A disconnect without a record says the same; a plain invalidate (connect) clears it.
+    response = harness.client.post(DISCONNECT, headers=UI, json={})
+    assert response.json() == {"connected": False, "removed": False}
+    assert provider.missing() is True
+    provider.invalidate()
+    assert provider.missing() is False
+
+
 def test_disconnect_without_a_record_and_with_an_unreadable_record(harness):
     pair(harness.client, harness.settings)
     response = harness.client.post(DISCONNECT, headers=UI, json={})

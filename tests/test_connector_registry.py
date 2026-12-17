@@ -208,7 +208,7 @@ def test_a_512_byte_description_is_accepted():
         dict(base_urls=("https://user@www.googleapis.com",)),
         dict(base_urls=("https://www.googleapis.com/?q=1",)),
         dict(base_urls=["https://www.googleapis.com"]),
-        dict(base_urls=tuple(f"https://h{n}.googleapis.com" for n in range(5))),
+        dict(base_urls=tuple(f"https://h{n}.googleapis.com" for n in range(9))),
         dict(base_urls=("https://www.googleapis.com",) * 2),
         dict(base_urls=("https://www.googleapis.com:8443",)),
         dict(base_urls=("https://www.googleapis.com#x",)),
@@ -230,10 +230,10 @@ def test_a_manifest_outside_the_closed_shape_is_refused(overrides):
 
 def test_the_shape_limits_accept_their_boundaries():
     plan = manifest(
-        base_urls=tuple(f"https://h{n}.googleapis.com:443" for n in range(4)),
+        base_urls=tuple(f"https://h{n}.googleapis.com:443" for n in range(8)),
         scopes=("x" * 256,) + tuple(f"s{n}" for n in range(7)),
     )
-    assert len(plan.base_urls) == 4 and len(plan.scopes) == 8
+    assert len(plan.base_urls) == 8 and len(plan.scopes) == 8
     assert tool(
         "google.drive.search", QueryArgs, keywords=tuple(f"k{n}" for n in range(8))
     )
@@ -270,9 +270,19 @@ def test_signals_need_a_service_phrase_a_keyword_or_a_google_link():
         "google.gmail.search",
         "google.drive.search",
     )
+    # A docs.google.com link naming its editor signals that editor first, then Drive.
     assert signaled(
         plan, "đọc https://docs.google.com/spreadsheets/d/abc/edit giúp mình", 3
-    ) == ("google.drive.search", "google.drive.read", "google.sheets.read")
+    ) == ("google.sheets.read", "google.drive.search", "google.drive.read")
+    assert signaled(plan, "docs.google.com/spreadsheets/d/abc", 1) == (
+        "google.sheets.read",
+    )
+    # A docs.google.com link without a known editor segment signals every editor service.
+    assert signaled(plan, "https://docs.google.com/a/x.com/d/abc", 3) == (
+        "google.drive.search",
+        "google.drive.read",
+        "google.sheets.read",
+    )
     assert signaled(plan, "drive.google.com/file/d/xyz", 3) == (
         "google.drive.search",
         "google.drive.read",
@@ -290,10 +300,19 @@ def test_signals_need_a_service_phrase_a_keyword_or_a_google_link():
 
 
 def test_network_tainting_names():
-    assert network_tainting("google.gmail.search")
-    assert network_tainting("google.drive.read")
-    assert not network_tainting("google.sheets.read")
+    # Every Google service returns content other people can author (ADR-213 §17).
+    for name in (
+        "google.gmail.search",
+        "google.drive.read",
+        "google.docs.read",
+        "google.sheets.read",
+        "google.slides.read",
+        "google.calendar.list",
+    ):
+        assert network_tainting(name), name
+    assert not network_tainting("google.docsx.read")
     assert not network_tainting("mcp.git.status")
+    assert not network_tainting(None)
 
 
 # --- (1) byte identity and (6) availability at the registry ----------------------------------
@@ -465,7 +484,7 @@ def test_a_failed_connector_action_reads_neutral_text_and_creation_keeps_its_own
 
 
 @pytest.mark.asyncio
-async def test_a_connector_read_taints_the_turn_and_drive_or_gmail_taints_the_network():
+async def test_a_connector_read_taints_the_turn_and_a_google_read_the_network():
     owner = uuid4()
     turn = FakeTurn(manifest(owner))
     registry = ToolRegistry(
@@ -481,7 +500,8 @@ async def test_a_connector_read_taints_the_turn_and_drive_or_gmail_taints_the_ne
         [{"role": "user", "content": "đọc google sheets abc"}]
     )
     assert turn.calls == [(owner, "google.sheets.read", {"file_id": "abc"})]
-    assert registry.external_read is True and registry.network_tainted is False
+    # A shared spreadsheet is authored by others, like a Drive file (ADR-213 §17).
+    assert registry.external_read is True and registry.network_tainted is True
 
     inference = Scripted(
         [call("google.drive.search", {"query": "báo cáo"}), answer("Xong.")]

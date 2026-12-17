@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 EFFECTS = frozenset({"R", "A"})
 MAX_DESCRIPTION = 512
 MAX_MANIFEST_TOOLS = 16
-MAX_BASE_URLS = 4
+# The Google connector pins five API hosts (ADR-213 §17).
+MAX_BASE_URLS = 8
 MAX_SCOPES = 8
 MAX_SCOPE_CHARS = 256
 MAX_KEYWORDS = 8
@@ -52,20 +53,44 @@ SIGNAL_HOSTS = {
     "drive.google.com": frozenset({"drive"}),
     "sheets.google.com": frozenset({"sheets"}),
 }
-# The exact host only: no longer label before it, no further label after it.
+# A docs.google.com link whose first path segment names the editor signals that editor's
+# service first, then Drive, instead of every editor service.
+SIGNAL_PATHS = {
+    "document": "docs",
+    "spreadsheets": "sheets",
+    "presentation": "slides",
+}
+# The exact host only: no longer label before it, no further label after it; then the
+# first path segment, if any.
 HOST_PATTERN = re.compile(
     r"(?<![\w.-])("
     + "|".join(re.escape(host) for host in SIGNAL_HOSTS)
-    + r")(?!\.?[\w-])"
+    + r")(?!\.?[\w-])(?:/([\w-]+))?"
 )
-# Reads of these services put mail or file content from the network into the turn.
-NETWORK_TAINT_PREFIXES = ("google.gmail.", "google.drive.")
+# Reads of these services put content other people can author (mail, shared files and
+# documents, invitations) from the network into the turn.
+NETWORK_TAINT_PREFIXES = (
+    "google.gmail.",
+    "google.drive.",
+    "google.docs.",
+    "google.sheets.",
+    "google.slides.",
+    "google.calendar.",
+)
 ERROR_CODES = frozenset(
     {
         "connector_disabled",
         "connector_not_allowed",
         "connector_arguments_invalid",
         "connector_unavailable",
+        # Finite Google step codes (ADR-213 §17): each has fixed user text in the web UI.
+        "connector_not_connected",
+        "google_reauth_required",
+        "google_not_found",
+        "google_forbidden",
+        "google_rate_limited",
+        "google_media_unsupported",
+        "google_body_limit",
     }
 )
 
@@ -267,8 +292,10 @@ def signaled(manifest, text, limit):
     """Return at most ``limit`` tool names the user's own text signals, best first.
 
     A tool whose ``<service> <operation>`` or own keyword is named comes first; then the
-    tools of a service named as ``<connector> <service>`` or linked by a Google URL, in
-    manifest order. No signal returns () and the turn's catalog stays byte-identical.
+    tools of the editor a docs.google.com link names (``/document``, ``/spreadsheets``,
+    ``/presentation``); then the tools of a service named as ``<connector> <service>`` or
+    linked by a Google URL, in manifest order. No signal returns () and the turn's catalog
+    stays byte-identical.
     """
     if (
         type(manifest) is not ConnectorManifest
@@ -279,23 +306,30 @@ def signaled(manifest, text, limit):
     ):
         return ()
     folded = fold(text)
-    linked = set()
-    for host in HOST_PATTERN.findall(folded):
-        linked |= SIGNAL_HOSTS[host]
-    own, by_service = [], []
+    linked, editors = set(), set()
+    for host, segment in HOST_PATTERN.findall(folded):
+        editor = SIGNAL_PATHS.get(segment) if host == "docs.google.com" else None
+        if editor is None:
+            linked |= SIGNAL_HOSTS[host]
+        else:
+            editors.add(editor)
+            linked.add("drive")
+    own, by_editor, by_service = [], [], []
     for tool in manifest.tools:
         tool_terms = terms(f"{tool.service}_{tool.operation}") + terms(
             *tool.keywords, floor=2
         )
         if mentions(folded, tool_terms):
             own.append(tool.name)
+        elif tool.service in editors:
+            by_editor.append(tool.name)
         elif tool.service in linked or mentions(
             folded, terms(f"{manifest.connector_id} {tool.service}")
         ):
             by_service.append(tool.name)
-    return tuple(own + by_service)[:limit]
+    return tuple(own + by_editor + by_service)[:limit]
 
 
 def network_tainting(name):
-    """Whether a completed read of this tool puts network mail or file content in the turn."""
+    """Whether a completed read of this tool puts third-party network content in the turn."""
     return type(name) is str and name.startswith(NETWORK_TAINT_PREFIXES)
