@@ -372,6 +372,12 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .artifact-info small { color: var(--muted); }
 .artifact-actions { display: inline-flex; gap: 4px; }
 /* Live O2 agent steps (ADR-203 §8) and inline image thumbnails. */
+.agent-process { border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; color: var(--muted); }
+.agent-process > summary { cursor: pointer; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.agent-process > summary .icon { width: 16px; height: 16px; flex: none; color: var(--accent); }
+.agent-process.running > summary .icon { animation: agent-pulse 1s ease-in-out infinite alternate; }
+.agent-process > .agent-steps { margin-top: 8px; }
+.agent-step-blocks { display: flex; flex-direction: column; gap: 6px; }
 .agent-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .agent-step { display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
 .agent-step > .icon { width: 16px; height: 16px; color: var(--accent); flex: none; }
