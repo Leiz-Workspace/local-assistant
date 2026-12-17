@@ -1,6 +1,6 @@
 /** Chat composer: attachments, skill, system message, slash commands, tool suggestions, reasoning, model, context ring, mic, send/stop. */
 import { api, describe, reportRouteHint, uploadAttachment } from "../api.js";
-import { DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, attachedBytes, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, keptFileId, longDocumentText, pastePlacement, pastedImageName, safeUploadName, serverTextFile, uploadTooLargeText } from "../limits.js";
+import { DOCUMENT_ACCEPT, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, attachedBytes, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, imageNoticeText, keptFileId, longDocumentText, pastePlacement, pastedImageName, safeUploadName, serverTextFile, uploadTooLargeText } from "../limits.js";
 import { PRESETS, labelOf, settings } from "../settings.js";
 import { routeHint, suggestTools } from "../prerouter.js";
 import { moveActive, pickActive, skillSelection, slashItems, slashKey, timeText } from "../slash.js";
@@ -18,9 +18,8 @@ const ACCEPT = TEXT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + "
 // Two-sentence upload notices need longer than the default toast to be read.
 const LONG_TOAST_MS = 8000;
 const PDF_ACCEPT = ".pdf,application/pdf";
-const DOCUMENT_ACCEPT = DOCUMENT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + ",application/pdf,image/png,image/jpeg,image/webp";
 const OFFICE_ACCEPT = DOCUMENT_EXTENSIONS.filter((extension) => !IMAGE_EXTENSIONS.includes(extension)).map((extension) => `.${extension}`).join(",");
-const GENERIC_PASTE_NAME = /^(image\.(png|jpe?g|webp|gif))?$/i;
+const GENERIC_PASTE_NAME = /^(image\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif))?$/i;
 const SLASH_MENU_ID = "composer-slash-menu";
 // Suggestion chips follow the draft after a short pause in typing.
 const ROUTE_DELAY_MS = 200;
@@ -354,6 +353,8 @@ export function createComposer(handlers) {
       if (fileId && attachment.indexState) handlers.onIndexState?.(fileId, attachment.indexState);
       const notice = longDocumentText(name, result);
       if (notice) toast(notice, "info", LONG_TOAST_MS);
+      const imageNotice = imageNoticeText(name, result);
+      if (imageNotice) toast(imageNotice, "info", LONG_TOAST_MS);
       if (result.omitted_pages?.length) toast(`${name}: ${result.omitted_pages.length} trang quét chưa đọc (xem đầu tệp).`);
       if (state.attachments.includes(attachment)) renderChips();
     } catch (error) {
@@ -379,7 +380,7 @@ export function createComposer(handlers) {
       if (!isTextFile(file)) {
         const kind = documentKind(file);
         if (kind) addDocument(key, file, kind);
-        else toast(`${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF, ảnh PNG, JPG, WEBP và tệp Word, Excel, PowerPoint.`, "error");
+        else toast(`${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF, ảnh PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC và tệp Word, Excel, PowerPoint.`, "error");
         continue;
       }
       const text = await file.text().catch(() => null);
@@ -900,7 +901,7 @@ export function createComposer(handlers) {
     if (!capability.pdf) return { label: "Ảnh / PDF", description: "Máy chủ chưa bật trích PDF và ảnh", icon: "image", disabled: true };
     const office = capability.office ? `,${OFFICE_ACCEPT}` : "";
     if (!capability.image) return { label: capability.office ? "PDF / Office" : "PDF", description: `Trích chữ có sẵn trong PDF${capability.office ? ", Word, Excel, PowerPoint" : ""}, tối đa ${megabytes} MB; profile này chưa đọc ảnh và trang quét`, icon: "file", onSelect: () => chooseFiles(PDF_ACCEPT + office) };
-    return { label: capability.office ? "Ảnh / PDF / Office" : "Ảnh / PDF", description: `Tối đa ${megabytes} MB; Word, Excel, PowerPoint trích chữ; ảnh và trang quét (tối đa ${capability.max_vlm_pages} trang) đọc bằng vision local, cần kiểm tra`, icon: "image", onSelect: () => chooseFiles(DOCUMENT_ACCEPT) };
+    return { label: capability.office ? "Ảnh / PDF / Office" : "Ảnh / PDF", description: `Tối đa ${megabytes} MB; Word, Excel, PowerPoint trích chữ; ảnh (PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC; ảnh lớn được thu nhỏ) và trang quét (tối đa ${capability.max_vlm_pages} trang) đọc bằng vision local, cần kiểm tra`, icon: "image", onSelect: () => chooseFiles(DOCUMENT_ACCEPT) };
   }
 
   plusButton.addEventListener("click", () => menu(plusButton, [

@@ -11,6 +11,7 @@ from typing import BinaryIO
 
 from src.application.services.file_storage_policy import (
     DEFAULT_POLICY,
+    DOCUMENT_REASONS,
     StoragePolicy,
     StoragePolicyError,
     normalize_filename,
@@ -23,12 +24,33 @@ logger = logging.getLogger(__name__)
 VERIFIER_WALL_SECONDS = 10
 VERIFIER_MEMORY_BYTES = 512 * 1024**2
 VERIFIER_CPU_SECONDS = 5
-MAX_XML_BYTES = 2 * 1024**2
+# One OOXML part streamed through the XML parser (a few-hundred-page Word body with rsid and
+# paraId attributes); package metadata parts read as trees stay under the tree cap.
+MAX_XML_BYTES = 32 * 1024**2
+MAX_XML_TREE_BYTES = 2 * 1024**2
+# Real Word bodies compress about 10-25x; the absolute caps above bound a bomb, not the ratio.
+MAX_XML_RATIO = 400
 MAX_IMAGE_PIXELS = 20_000_000
 MAX_PDF_PAGES = 1000
+# Container objects (dictionaries, arrays) the PDF walk visits; scalars are not counted.
+MAX_PDF_OBJECTS = 200_000
+# Image XObjects are bounded by their declared raster, never decoded during verification.
+MAX_PDF_IMAGE_SIDE = 65_535
+MAX_PDF_IMAGE_PIXELS = 400_000_000
+MAX_PDF_IMAGE_BYTES = 2 * 1024**3
 # The largest source a caller may ask a document worker to accept in place of the shared
 # policy's max_file_bytes (the harness attachment route asks for 50 MiB).
 MAX_WORKER_SOURCE_BYTES = 64 * 1024**2
+# Finite worker refusals and their HTTP status; document_too_large also carries a reason.
+VERDICT_ERRORS = {
+    "invalid_file_content": 415,
+    "file_type_mismatch": 415,
+    "image_format_unsupported": 415,
+    "text_encoding_unsupported": 415,
+    "image_too_large": 413,
+    "document_too_large": 413,
+    "verification_limits_exceeded": 413,
+}
 PAYLOAD_BOOTSTRAP = '''"""Replace consumed host stdin with the readonly namespace payload before trusted worker execution."""
 import os
 import sys
@@ -111,6 +133,26 @@ def sandbox_command(arguments: list[str]) -> list[str]:
     ]
 
 
+def verdict_error(payload: dict) -> StoragePolicyError:
+    """Turn one finite worker refusal into a policy error; anything else fails closed."""
+    code = payload.get("error")
+    reason = payload.get("reason")
+    if (
+        isinstance(code, str)
+        and code in VERDICT_ERRORS
+        and (
+            set(payload) == {"error"}
+            or (
+                code == "document_too_large"
+                and set(payload) == {"error", "reason"}
+                and reason in DOCUMENT_REASONS
+            )
+        )
+    ):
+        return StoragePolicyError(code, VERDICT_ERRORS[code], reason)
+    return StoragePolicyError("verification_unavailable", 503)
+
+
 def verify_file(
     source: BinaryIO,
     filename: str,
@@ -159,18 +201,8 @@ def verify_file(
         raise StoragePolicyError("verification_unavailable", 503) from None
     if not isinstance(payload, dict):
         raise StoragePolicyError("verification_unavailable", 503)
-    if (
-        set(payload) == {"error"}
-        and isinstance(payload["error"], str)
-        and payload["error"]
-        in {
-            "invalid_file_content",
-            "archive_limits_exceeded",
-            "verification_limits_exceeded",
-        }
-    ):
-        code = payload["error"]
-        raise StoragePolicyError(code, 413 if code.endswith("exceeded") else 415)
+    if "error" in payload:
+        raise verdict_error(payload)
     if set(payload) != {"media_type"} or not isinstance(payload["media_type"], str):
         raise StoragePolicyError("verification_unavailable", 503)
     validate_detected_media(name, payload["media_type"], declared_media=declared_media)

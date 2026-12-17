@@ -50,7 +50,7 @@ class FakeXHR {
 }
 globalThis.XMLHttpRequest = FakeXHR;
 
-const { API, ERRORS, describe, session, uploadAttachment } = await import("../apps/harness/static/aevra/api.js");
+const { API, DOCUMENT_REASONS, ERRORS, describe, session, uploadAttachment } = await import("../apps/harness/static/aevra/api.js");
 
 const extracted = { name: "Hóa đơn.pdf", content: "Nội dung", size: 10, review_required: false, truncated: false };
 const pdf = { type: "application/pdf", size: 4 };
@@ -133,6 +133,44 @@ test("reports the route's finite error codes in Vietnamese", async () => {
   });
 });
 
+test("explains which bound a long document crossed and what to do", async () => {
+  reset();
+  FakeXHR.script.push((xhr) => xhr.respond(413, { detail: { code: "document_too_large", reason: "xml_part" } }));
+  await assert.rejects(uploadAttachment(pdf, "a.docx"), (error) => {
+    assert.equal(error.code, "document_too_large");
+    assert.equal(error.reason, "xml_part");
+    assert.match(describe(error), /32 MB.*tách.*\(document_too_large: xml_part\)$/);
+    return true;
+  });
+  // A reason outside the finite set is dropped rather than shown.
+  FakeXHR.script.push((xhr) => xhr.respond(413, { detail: { code: "document_too_large", reason: "<b>x</b>" } }));
+  await assert.rejects(uploadAttachment(pdf, "a.docx"), (error) => {
+    assert.equal(error.reason, null);
+    assert.equal(describe(error), `${ERRORS.document_too_large} (document_too_large)`);
+    return true;
+  });
+  for (const reason of ["xml_part", "expanded", "entries", "ratio", "decoded_streams", "objects", "pages", "pdf_image", "reader"]) {
+    assert.ok(DOCUMENT_REASONS[reason], reason);
+  }
+});
+
+test("names the image limits precisely", async () => {
+  reset();
+  FakeXHR.script.push((xhr) => xhr.respond(413, { detail: { code: "image_too_large" } }));
+  await assert.rejects(uploadAttachment({ type: "image/png", size: 4 }, "a.png"), (error) => {
+    assert.match(describe(error), /50 megapixel.*\(image_too_large\)$/);
+    return true;
+  });
+  assert.match(ERRORS.image_format_unsupported, /HEIC/);
+});
+
+test("declares the new image media types instead of octet-stream", async () => {
+  reset();
+  FakeXHR.script.push((xhr) => xhr.respond(200, extracted));
+  await uploadAttachment({ type: "image/heic", size: 4 }, "IMG.heic");
+  assert.equal(FakeXHR.sent[0].headers["Content-Type"], "image/heic");
+});
+
 test("treats a 200 without text as a failure", async () => {
   reset();
   FakeXHR.script.push((xhr) => {
@@ -174,6 +212,7 @@ test("every code the extraction route can return has a Vietnamese message", () =
     "verification_unavailable", "extraction_timeout", "extraction_unavailable", "invalid_pdf_content",
     "ocr_processing_timeout", "ocr_processing_unavailable", "ocr_limits_exceeded", "request_timeout",
     "inference_busy", "special_literals_stale", "attachment_spool_full",
+    "document_too_large", "image_too_large", "image_format_unsupported", "text_encoding_unsupported",
   ];
   for (const code of codes) assert.ok(ERRORS[code], code);
 });

@@ -234,8 +234,17 @@ def test_hostile_ooxml_rejected(kind):
         verify_bytes(payload, suffix)
 
 
-@pytest.mark.parametrize("kind", ["ratio", "entries", "xml", "actual_expansion"])
-def test_archive_expansion_limits_are_enforced(kind):
+@pytest.mark.parametrize(
+    "kind,reason",
+    [
+        ("ratio", "ratio"),
+        ("entries", "entries"),
+        ("xml", "xml_part"),
+        ("xml_tree", "xml_part"),
+        ("actual_expansion", "expanded"),
+    ],
+)
+def test_archive_expansion_limits_are_enforced(kind, reason):
     """Exercise real ZIP decompression against versioned ratio/count/XML/byte bounds."""
     parts = office_parts("docx")
     policy = DEFAULT_POLICY
@@ -244,7 +253,17 @@ def test_archive_expansion_limits_are_enforced(kind):
     elif kind == "entries":
         policy = replace(policy, max_archive_entries=2)
     elif kind == "xml":
-        parts["word/large.xml"] = b"<x>" + b" " * (2 * 1024**2) + b"</x>"
+        # One streamed part past the 32 MiB cap: the declared size alone refuses it.
+        parts["word/large.xml"] = (
+            b"<x>" + b" " * (file_verifier.MAX_XML_BYTES + 1) + b"</x>"
+        )
+    elif kind == "xml_tree":
+        # Package metadata is read as a tree, so it keeps the 2 MiB tree cap.
+        parts["word/_rels/document.xml.rels"] = (
+            f'<Relationships xmlns="{RELS}">'.encode()
+            + b" " * (file_verifier.MAX_XML_TREE_BYTES + 1)
+            + b"</Relationships>"
+        )
     else:
         policy = replace(policy, max_archive_bytes=1024)
         parts["word/large.bin"] = os.urandom(2048)
@@ -253,13 +272,15 @@ def test_archive_expansion_limits_are_enforced(kind):
             archive(
                 parts,
                 compression=zipfile.ZIP_STORED
-                if kind == "xml"
+                if kind == "xml_tree"
                 else zipfile.ZIP_DEFLATED,
             ),
             "docx",
             policy=policy,
         )
-    assert failure.value.code == "archive_limits_exceeded"
+    assert failure.value.code == "document_too_large"
+    assert failure.value.reason == reason
+    assert failure.value.status_code == 413
 
 
 @pytest.mark.parametrize("kind", ["encrypted", "active", "truncated"])

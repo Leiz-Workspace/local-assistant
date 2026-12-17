@@ -102,7 +102,7 @@ def main():
             "error": error.code
             if error.code in allowed
             else "xlsx_limits_exceeded"
-            if error.code.endswith("exceeded")
+            if error.code.endswith(("exceeded", "too_large"))
             else "invalid_xlsx_content"
         }
     except Exception:

@@ -13,6 +13,7 @@ dependencies = [
     "lxml>=6,<7",
     "numpy>=2.4.6",
     "pillow>=12.3.0",
+    "pillow-heif>=1.8.1,<1.9",
     "psycopg[binary]>=3.2,<4",
     "pypdf>=6,<7",
     "pyyaml>=6.0.3",

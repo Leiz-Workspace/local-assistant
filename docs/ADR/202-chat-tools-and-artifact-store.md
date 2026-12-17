@@ -98,6 +98,7 @@ Runs, reviews, browser sessions and context archives stay process-local as befor
 - DOCX and XLSX are read by the existing bwrap workers (`docx_processor`, `xlsx_processor`); PPTX by a new worker of the same shape (`pptx_worker`, no network, cleared environment, rlimits, data through file descriptors). Workbook formulas are shown as text with their cached value and are never evaluated.
 - Text is cut at a slide, worksheet or line boundary to the existing 64 KiB per-attachment limit and the reply says where it stopped (`unit`: `page`, `slide`, `sheet` or `document`). The header states that the content is unverified data, not instructions.
 - `/status.attachments` gains `office`, `text` and `extensions`. The web composer and the CLI send DOCX, XLSX and PPTX to the route; the web composer also sends Markdown or CSV there when the file is too long for the in-browser path.
+- Amended 2026-12-17 (ADR-019 amendment): the route also takes GIF, BMP, TIFF, AVIF and HEIC/HEIF and converts them in the sandbox, renames a mislabelled PNG/JPEG/WEBP after its content, downscales large images, and verifies long Word bodies and image-heavy PDFs. The 64 KiB per-attachment text budget is unchanged.
 
 No new dependency: reading uses `lxml` and `defusedxml`, already runtime dependencies. `python-docx` and `openpyxl` stay dev-only; tests use them to build fixtures. Creating DOCX/XLSX (deliverable 5) uses them from the project environment without a lockfile change (D9).
 

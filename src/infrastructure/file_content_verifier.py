@@ -12,20 +12,29 @@ import zipfile
 from pathlib import PurePosixPath
 from typing import BinaryIO
 
-from defusedxml import ElementTree
+from xml.etree.ElementTree import TreeBuilder
+
+from defusedxml.ElementTree import DefusedXMLParser
 from PIL import Image
 from pypdf import PdfReader
+from pypdf.errors import LimitReachedError
 
 from src.application.services.file_storage_policy import (
     MEDIA_BY_EXTENSION,
     StoragePolicy,
     StoragePolicyError,
-    validate_archive_bounds,
+    document_too_large,
 )
 from src.infrastructure.file_verifier import (
     MAX_IMAGE_PIXELS,
+    MAX_PDF_IMAGE_BYTES,
+    MAX_PDF_IMAGE_PIXELS,
+    MAX_PDF_IMAGE_SIDE,
+    MAX_PDF_OBJECTS,
     MAX_PDF_PAGES,
     MAX_XML_BYTES,
+    MAX_XML_RATIO,
+    MAX_XML_TREE_BYTES,
 )
 
 logger = logging.getLogger(__name__)
@@ -106,25 +115,103 @@ def verify_text(source: BinaryIO, policy: StoragePolicy) -> str:
     return "text/plain"
 
 
+def image_too_large() -> StoragePolicyError:
+    """Build the refusal for a raster past the decoded pixel bound."""
+    return StoragePolicyError("image_too_large", 413)
+
+
 def verify_image(source: BinaryIO, suffix: str) -> str:
     """Verify the complete permitted raster container with bounded decoded pixel count."""
     expected = {"png": "PNG", "jpg": "JPEG", "jpeg": "JPEG", "webp": "WEBP"}[suffix]
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     with warnings.catch_warnings():
         warnings.simplefilter("error", Image.DecompressionBombWarning)
-        with Image.open(source) as image:
-            if (
-                image.format != expected
-                or image.width * image.height > MAX_IMAGE_PIXELS
-            ):
-                reject()
+        try:
+            opened = Image.open(source)
+        except (Image.DecompressionBombWarning, Image.DecompressionBombError):
+            raise image_too_large() from None
+        with opened as image:
+            if image.format != expected:
+                # Another readable raster under this suffix is a mislabel; anything else
+                # (GIF, TIFF, multi-picture JPEG) is a format this check does not keep.
+                if image.format in {"PNG", "JPEG", "WEBP"}:
+                    raise StoragePolicyError("file_type_mismatch", 415)
+                raise StoragePolicyError("image_format_unsupported", 415)
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                raise image_too_large()
             if getattr(image, "n_frames", 1) != 1:
-                reject()
+                raise StoragePolicyError("image_format_unsupported", 415)
             image.verify()
         source.seek(0)
         with Image.open(source) as image:
             image.load()
     return next(iter(MEDIA_BY_EXTENSION[suffix]))
+
+
+# Colour components per image colour space name; unknown spaces count as four.
+COMPONENTS = {
+    "/DeviceGray": 1,
+    "/CalGray": 1,
+    "/G": 1,
+    "/Indexed": 1,
+    "/I": 1,
+    "/Separation": 1,
+    "/DeviceRGB": 3,
+    "/RGB": 3,
+    "/CalRGB": 3,
+    "/Lab": 3,
+    "/DeviceCMYK": 4,
+    "/CMYK": 4,
+}
+
+
+def resolved(value):
+    """Follow one indirect reference, if any."""
+    return value.get_object() if hasattr(value, "get_object") else value
+
+
+def integer(value) -> bool:
+    """True for a PDF integer (pypdf NumberObject subclasses int), never a boolean."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def components(space) -> int:
+    """Count the colour components an image colour space declares, bounded to 32."""
+    space = resolved(space)
+    if isinstance(space, list) and space:
+        name = resolved(space[0])
+        if name == "/ICCBased" and len(space) > 1:
+            count = resolved(resolved(space[1]).get("/N", 4))
+            return count if integer(count) and 1 <= count <= 32 else 4
+        if name == "/DeviceN" and len(space) > 1:
+            names = resolved(space[1])
+            return min(len(names), 32) if isinstance(names, list) and names else 4
+        return COMPONENTS.get(name, 4)
+    return COMPONENTS.get(space, 4)
+
+
+def check_pdf_image(stream) -> None:
+    """Bound an image XObject by its declared raster instead of decoding it.
+
+    Images are decoded only when a page is rasterized for the vision model, in its own
+    sandbox; here an absurd declaration is refused and an ordinary scan costs nothing.
+    """
+    width = resolved(stream.get("/Width"))
+    height = resolved(stream.get("/Height"))
+    flag = resolved(stream.get("/ImageMask", False))
+    mask = getattr(flag, "value", flag) is True
+    bits = resolved(stream.get("/BitsPerComponent", 1 if mask else 8))
+    if not (integer(width) and integer(height) and integer(bits)):
+        reject()
+    if width <= 0 or height <= 0 or bits not in {1, 2, 4, 8, 16}:
+        reject()
+    count = 1 if mask else components(stream.get("/ColorSpace", "/DeviceCMYK"))
+    if (
+        max(width, height) > MAX_PDF_IMAGE_SIDE
+        or width * height > MAX_PDF_IMAGE_PIXELS
+        or width * height * count * bits // 8 > MAX_PDF_IMAGE_BYTES
+    ):
+        raise document_too_large("pdf_image")
 
 
 def verify_pdf(source: BinaryIO, policy: StoragePolicy) -> str:
@@ -137,7 +224,11 @@ def verify_pdf(source: BinaryIO, policy: StoragePolicy) -> str:
         reject()
     source.seek(0)
     reader = PdfReader(source, strict=True)
-    if reader.is_encrypted or not 1 <= len(reader.pages) <= MAX_PDF_PAGES:
+    if reader.is_encrypted:
+        reject()
+    if not 1 <= len(reader.pages) <= MAX_PDF_PAGES:
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise document_too_large("pages")
         reject()
     forbidden = {
         "/OpenAction",
@@ -149,34 +240,55 @@ def verify_pdf(source: BinaryIO, policy: StoragePolicy) -> str:
         "/RichMedia",
         "/XFA",
     }
-    seen = set()
     expanded = 0
+    decoded = set()
 
-    def inspect(value, depth=0):
-        """Traverse bounded indirect objects and force capped stream decoding in isolation."""
+    def decode(stream):
+        """Decode one stream once and keep the decoded total under the expansion bound."""
         nonlocal expanded
-        if depth > 64 or len(seen) >= 100_000:
-            raise StoragePolicyError("archive_limits_exceeded", 413)
-        if hasattr(value, "get_object"):
-            value = value.get_object()
+        if id(stream) in decoded:
+            return
+        decoded.add(id(stream))
+        try:
+            expanded += len(stream.get_data())
+        except LimitReachedError:
+            # pypdf's own per-stream decompression cap (75 MB) is the same bound, reached early.
+            raise document_too_large("decoded_streams") from None
+        if expanded > policy.max_archive_bytes:
+            raise document_too_large("decoded_streams")
+
+    # Page content is what the text extractor decodes, whatever its dictionary claims.
+    for page in reader.pages:
+        contents = resolved(page.get("/Contents"))
+        for stream in contents if isinstance(contents, list) else [contents]:
+            stream = resolved(stream)
+            if hasattr(stream, "get_data"):
+                decode(stream)
+    # An explicit stack, not recursion: outline /Next chains and structure trees are long
+    # linked lists in ordinary documents, so nesting depth is no measure of hostility.
+    seen = set()
+    stack = [reader.trailer]
+    while stack:
+        value = resolved(stack.pop())
+        if not isinstance(value, (dict, list, tuple)):
+            continue
         identity = id(value)
         if identity in seen:
-            return
+            continue
         seen.add(identity)
+        if len(seen) > MAX_PDF_OBJECTS:
+            raise document_too_large("objects")
         if isinstance(value, dict):
             if forbidden.intersection(value):
                 reject()
             if hasattr(value, "get_data"):
-                expanded += len(value.get_data())
-                if expanded > policy.max_archive_bytes:
-                    raise StoragePolicyError("archive_limits_exceeded", 413)
-            for item in value.values():
-                inspect(item, depth + 1)
-        elif isinstance(value, (list, tuple)):
-            for item in value:
-                inspect(item, depth + 1)
-
-    inspect(reader.trailer)
+                if resolved(value.get("/Subtype")) == "/Image":
+                    check_pdf_image(value)
+                else:
+                    decode(value)
+            stack.extend(value.values())
+        else:
+            stack.extend(value)
     return "application/pdf"
 
 
@@ -205,9 +317,8 @@ def archive_preflight(source: BinaryIO, policy: StoragePolicy) -> None:
         or directory_offset + directory_size != size - len(tail) + marker
     ):
         reject()
-    validate_archive_bounds(
-        entries=total, compressed_bytes=size, expanded_bytes=0, policy=policy
-    )
+    if total > policy.max_archive_entries:
+        raise document_too_large("entries")
     source.seek(0)
 
 
@@ -249,24 +360,79 @@ def resolve_target(base: str, target: str) -> str | None:
     return resolved
 
 
+class PartShape:
+    """Stream one XML part: record its root and direct child tags, building a tree only when asked.
+
+    Only package metadata (content types, relationships, the workbook) is read as a tree; a
+    large main part (a long Word body, a big worksheet) is checked for well-formedness and its
+    root without holding its elements, so its size costs no memory.
+    """
+
+    def __init__(self, keep_tree: bool):
+        """Start empty; keep_tree builds the full element tree too."""
+        self.depth = 0
+        self.tag = None
+        self.children = set()
+        self.builder = TreeBuilder() if keep_tree else None
+
+    def start(self, tag, attrib):
+        """Record the root and the first direct child tags."""
+        if self.depth == 0:
+            self.tag = tag
+        elif self.depth == 1 and len(self.children) < 64:
+            self.children.add(tag)
+        self.depth += 1
+        if self.builder is not None:
+            self.builder.start(tag, attrib)
+
+    def end(self, tag):
+        """Close one element."""
+        self.depth -= 1
+        if self.builder is not None:
+            self.builder.end(tag)
+
+    def data(self, text):
+        """Character data matters only to a kept tree."""
+        if self.builder is not None:
+            self.builder.data(text)
+
+    def close(self):
+        """Return the kept tree root, or None for a streamed-only part."""
+        return self.builder.close() if self.builder is not None else None
+
+
+def tree_part(name: str) -> bool:
+    """Package metadata parts whose elements the checks below read."""
+    return name.lower().endswith(".rels") or name in {
+        "[Content_Types].xml",
+        "xl/workbook.xml",
+    }
+
+
+def expansion_bounds(entries: int, expanded: int, allowance: int, policy) -> None:
+    """Refuse an archive past its entry count, total expansion or compression ratio."""
+    if entries > policy.max_archive_entries:
+        raise document_too_large("entries")
+    if expanded > policy.max_archive_bytes:
+        raise document_too_large("expanded")
+    if expanded > allowance:
+        raise document_too_large("ratio")
+
+
 def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
     """Validate bounded actual ZIP expansion, XML, package types and local relationships."""
     archive_preflight(source, policy)
     documents = {}
+    shapes = {}
     members = set()
     actual_members = set()
     if suffix not in OOXML_MAIN:
         reject()
     main, expected_type, expected_root = OOXML_MAIN[suffix]
-    expanded = compressed = 0
+    expanded = allowance = 0
     with zipfile.ZipFile(source) as package:
         entries = package.infolist()
-        validate_archive_bounds(
-            entries=len(entries),
-            compressed_bytes=os.fstat(source.fileno()).st_size,
-            expanded_bytes=0,
-            policy=policy,
-        )
+        expansion_bounds(len(entries), 0, 0, policy)
         for item in entries:
             name = item.filename
             key = name.casefold()
@@ -285,51 +451,58 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
                 reject()
             members.add(key)
             actual_members.add(name)
-            compressed += item.compress_size
-            validate_archive_bounds(
-                entries=len(entries),
-                compressed_bytes=max(item.compress_size, 1),
-                expanded_bytes=item.file_size,
-                policy=policy,
+            is_xml = name.lower().endswith((".xml", ".rels"))
+            keep_tree = is_xml and tree_part(name)
+            part_cap = MAX_XML_TREE_BYTES if keep_tree else MAX_XML_BYTES
+            # XML compresses far better than media; its absolute caps bound a bomb.
+            ratio = MAX_XML_RATIO if is_xml else policy.max_archive_ratio
+            entry_allowance = max(item.compress_size, 1) * ratio
+            allowance += entry_allowance
+            if is_xml and item.file_size > part_cap:
+                raise document_too_large("xml_part")
+            if item.file_size > entry_allowance:
+                raise document_too_large("ratio")
+            expansion_bounds(len(entries), expanded + item.file_size, allowance, policy)
+            shape = PartShape(keep_tree) if is_xml else None
+            parser = (
+                DefusedXMLParser(
+                    target=shape,
+                    forbid_dtd=True,
+                    forbid_entities=True,
+                    forbid_external=True,
+                )
+                if is_xml
+                else None
             )
             observed = 0
-            xml = bytearray()
             with package.open(item) as member:
                 prefix = b""
                 while chunk := member.read(policy.chunk_bytes):
                     observed += len(chunk)
                     expanded += len(chunk)
-                    validate_archive_bounds(
-                        entries=len(entries),
-                        compressed_bytes=max(compressed, 1),
-                        expanded_bytes=expanded,
-                        policy=policy,
-                    )
+                    if is_xml and observed > part_cap:
+                        raise document_too_large("xml_part")
+                    if observed > entry_allowance:
+                        raise document_too_large("ratio")
+                    expansion_bounds(len(entries), expanded, allowance, policy)
                     prefix = (prefix + chunk)[:8]
                     if prefix.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")):
                         reject()
-                    if name.lower().endswith((".xml", ".rels")):
-                        xml.extend(chunk)
-                        if len(xml) > MAX_XML_BYTES:
-                            raise StoragePolicyError("archive_limits_exceeded", 413)
+                    if parser is not None:
+                        parser.feed(chunk)
             if observed != item.file_size:
                 reject()
-            if name.lower().endswith((".xml", ".rels")):
-                documents[name] = ElementTree.fromstring(
-                    bytes(xml),
-                    forbid_dtd=True,
-                    forbid_entities=True,
-                    forbid_external=True,
-                )
-        validate_archive_bounds(
-            entries=len(entries),
-            compressed_bytes=max(compressed, 1),
-            expanded_bytes=expanded,
-            policy=policy,
-        )
+            if parser is not None:
+                tree = parser.close()
+                if shape.tag is None:
+                    reject()
+                shapes[name] = shape
+                if keep_tree:
+                    documents[name] = tree
+        expansion_bounds(len(entries), expanded, allowance, policy)
     types = documents.get("[Content_Types].xml")
     relationships = documents.get("_rels/.rels")
-    if types is None or relationships is None or main not in documents:
+    if types is None or relationships is None or main not in shapes:
         reject()
     if (
         types.tag != f"{{{TYPE_NS}}}Types"
@@ -379,7 +552,7 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
                 if resolved != main:
                     reject()
                 main_rel += 1
-    if main_rel != 1 or documents[main].tag != expected_root:
+    if main_rel != 1 or shapes[main].tag != expected_root:
         reject()
     if suffix == "xlsx":
         namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -400,11 +573,11 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
             if len(matches) != 1:
                 reject()
             target = resolve_target("xl", matches[0].attrib["Target"])
-            worksheet = documents.get(target) if target is not None else None
+            worksheet = shapes.get(target) if target is not None else None
             if (
                 worksheet is None
                 or worksheet.tag != f"{{{namespace}}}worksheet"
-                or worksheet.find(f"{{{namespace}}}sheetData") is None
+                or f"{{{namespace}}}sheetData" not in worksheet.children
             ):
                 reject()
     return next(iter(MEDIA_BY_EXTENSION[suffix]))
