@@ -4,6 +4,8 @@
 
 **Ngày:** 2026-11-10. **Trạng thái:** SCREENING ONLY. Không tải weights, cài diffusion SDK, nạp hoặc chạy hai ứng viên dưới đây. Đây không phải shortlist đã duyệt, không đề xuất thay CORE/embedding/TTS/model hiện có.
 
+**Cập nhật sau đó (không thay nội dung lịch sử bên dưới):** §5 (2026-12-03, SD 1.5 được duyệt cho ảnh) và §6 (2026-12-17, chủ dự án gỡ NO-GO cho video; kế hoạch ở ADR-227).
+
 ## 1. Phần đã biết
 
 | Hướng | Nguồn / revision đã đọc | Metadata và giới hạn |
@@ -98,3 +100,23 @@ Chỉ thực hiện sau khi chủ sở hữu duyệt **đúng candidate, revisio
 - Kho artifact: ảnh và các công cụ tạo tệp chỉ được xóa bớt artifact do công cụ tạo trước đó (LRU); không bao giờ xóa tệp người dùng đã tải lên. Không đủ chỗ → `artifact_quota_exceeded`.
 
 **Giới hạn còn lại:** đường tạo ảnh chỉ dùng chung admission của CORE, không phối hợp với `GPUAdmission` của voice. Probe VRAM (`nvidia-smi`) và kiểm `MemAvailable` chỉ đúng tại thời điểm kiểm tra: một job voice bắt đầu sau probe có thể làm worker hết VRAM (`image_vram_insufficient`) thay vì bị từ chối trước. Kết quả software test (fake process, fake PNG) không phải bằng chứng chất lượng hay tài nguyên; số đo ở mục 5.1 là quan sát riêng.
+
+## 6. Cập nhật 2026-12-17 — chủ dự án gỡ NO-GO cho video
+
+**Quyết định:** Ngày 2026-12-17 chủ dự án quyết định tạo ảnh, sửa ảnh, **tạo video** và **lip sync** là tính năng bắt buộc, và **gỡ lệnh NO-GO cho video** ở §3, §4 và §5 của tài liệu này. Điều kiện đi kèm: vẫn phải có một cơ chế an toàn thay thế, **fail-closed**. Kế hoạch đầy đủ ở `docs/ADR/227-proposed-media-generation-v2.md` (ADR-227); job GPU độc quyền ở ADR-228.
+
+Các mục §1–§5 giữ nguyên làm lịch sử. Những điểm sau thay cách đọc chúng:
+
+- **Ứng viên video:** Wan2.1 T2V 1.3B ở §1 không phải ứng viên được chọn. Ứng viên chính là Wan2.2 I2V A14B (GGUF Q4_K_M của `QuantStack/Wan2.2-I2V-A14B-GGUF` @ `6c6717459277b9cd1f72579d78a0fd62a79e57dc`, LoRA 4 bước `lightx2v/Wan2.2-Distill-Loras` @ `57adea585d1d21085e2dfc91ce3c7b646cdd9345`, umT5 và VAE của `Wan-AI/Wan2.2-I2V-A14B-Diffusers` @ `596658fd9ca6b7b71d5057529bbf319ecbc61d74`; Apache-2.0). Tạo video từ chữ dựng khung đầu bằng model ảnh rồi chạy I2V. Lip sync dùng LatentSync 1.6 (`audio-cpp/LatentSync-1.6-GGUF` @ `937b95aa98518dff8728541a8a38b94985d90dd1`). Bảng đầy đủ ở ADR-227 §3.
+- **VRAM cạnh CORE (§2, §3.3, nguyên tắc "không unload CORE"):** chủ dự án quyết định VRAM **không cần vừa cạnh CORE**. Job nặng chạy trong cửa sổ GPU độc quyền, khi **chỉ container llama** bị tạm dừng; app vẫn chạy, chat và voice trả lỗi nhanh `core_paused`, dead-man của host luôn chạy lại CORE. Không tạm dừng CORE khi đang có lần đo đã đăng ký.
+- **Cơ chế an toàn thay thế** (ADR-227 §7), mọi lớp fail-closed, đầu ra bị từ chối không bao giờ được lưu:
+  - L0: CORE dịch prompt và chặn prompt xấu trong cùng một lời gọi, trước khi tạm dừng;
+  - L1: kiểm đầu vào (ảnh, khung đầu, khuôn mặt) trước khi tạm dừng;
+  - L2: trong worker, ensemble `Falconsai/nsfw_image_detection` + checker SD 1.5 trên mọi ảnh và trên khung lấy mẫu của video;
+  - L3: CORE vision duyệt contact sheet từ MP4 cuối, sau khi CORE chạy lại;
+  - L4: chỉ công bố khi L2 và L3 đạt.
+  - Người thật cần thẻ đồng ý; không nhân bản giọng; nhãn "AI" bật mặc định cho video và lip sync.
+- **Lý do NO-GO ở §3 được xử lý thế nào:** (1) implementation: worker video và lip sync cô lập sau cờ tắt mặc định (`ASSISTANT_VIDEO_GENERATION_ENABLED=0`, `ASSISTANT_LIPSYNC_ENABLED=0`); (2) trọng số ghim SHA đầy đủ, chỉ safetensors/GGUF, `MANIFEST.json` có sha256 từng tệp, lock uv riêng; (3) giấy phép đã kiểm (Apache-2.0 cho Wan; LatentSync openrail++ kèm trọng số InsightFace phi thương mại, chỉ dùng riêng tư); an toàn là L0–L4; (4) envelope tài nguyên **chưa đo**: mọi số thời gian và VRAM hiện là ước lượng, phải đo bằng MODEL-EVAL-VID-001 và MODEL-EVAL-LIP-001 (ADR-227 §11) trước khi bật; (5) mux và kiểm MP4 bằng ffmpeg/ffprobe trong sandbox, hủy, timeout và dọn dẹp có test phần mềm với fake.
+- **Acceptance protocol ở §4** vẫn áp dụng, bổ sung bằng quy tắc đăng ký trước ở ADR-227 §11.1 (một lần chạy mỗi vòng, khóa đo `benchmarks/measurement_lock.py`, chấm mù của chủ dự án).
+
+**Trạng thái:** video và lip sync chuyển từ `NO-GO / DEFERRED` sang **GO có điều kiện**: được chuẩn bị, tải trọng số đợt "now" và phát triển sau cờ tắt mặc định. **Chưa bật**: bật live cần lần đo đã đăng ký đạt và chủ dự án duyệt riêng cho từng tính năng.

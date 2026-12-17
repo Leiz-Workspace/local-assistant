@@ -8535,3 +8535,22 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Việc tiếp: orchestrator điền HEAD (commit production chứa #248) ở ADR §11.3 và runner, chạy `FILE_CODE_R2_REQUIRE_HEAD=1` test, đẩy, rồi chạy đúng lệnh §11.3 một lần trên stack đã báo khóa. Kết quả ghi vào §11.7.
 - HEAD đã điền: `CODE_HEAD` = `48fc60827307bca0766c68e00634140e943d6a4c` (production, squash của #248), ở ADR §11.3 và runner. `FILE_CODE_R2_REQUIRE_HEAD=1` với test r2 + r1 + khóa đo: 376 passed.
 - Trước khi chạy (chưa có kết quả nào): CI báo `import file mismatch` vì `tests/test_file_code_r2.py` (#248) và `benchmarks/tests/test_file_code_r2.py` trùng tên module. Đã đổi tên tệp test đăng ký thành `benchmarks/tests/test_file_code_r2_registration.py`, cập nhật danh sách tệp đăng ký của runner và digest runner ở ADR §11.1 (`48c141c2…`). Corpus, scorer, gate và quyết định không đổi. Test r2 đăng ký + r1 + khóa đo + `tests/test_file_code_r2.py` chạy chung: 601 passed.
+
+
+## 2026-12-18 — ADR-227 Media generation v2 (đề xuất, chỉ tài liệu): quyết định chủ dự án 2026-12-17, bảng model, an toàn thay thế
+
+- Nhánh `docs/adr-227-media-plan`, dựng từ production `1d729ec`. Gói WP0 của kế hoạch media 2026-12-17. Chỉ đổi tài liệu: không có mã, không bật cờ, không tải trọng số, không dùng GPU, không gọi CORE hay app, không đụng dịch vụ nào.
+- `docs/ADR/227-proposed-media-generation-v2.md` (mới):
+  - §1 ghi 6 quyết định ràng buộc của chủ dự án ngày 2026-12-17: 4 tính năng bắt buộc (tạo ảnh, sửa ảnh, video, lip sync); gỡ NO-GO video nhưng bắt buộc có an toàn thay thế fail-closed; thay SD 1.5; host luôn dịch VI→EN bằng CORE (Qwen3.5-9B, LLM chat duy nhất); RAG chỉ họ Qwen hoặc Nemotron; job nặng chạy trong cửa sổ GPU độc quyền chỉ tạm dừng container llama.
+  - §3 bảng model cuối: 28 cặp repo@revision với SHA đầy đủ, giấy phép, dung lượng, vai trò, bằng chứng; mỗi số mang nhãn [ĐO], [ĐO-khác], [VENDOR], [ĐỘC LẬP] hoặc [ƯỚC]. Số đo trên máy này chỉ có: klein 4B 256 px 1 bước (48,6 s, +1,28 GB VRAM, RSS 16,9 GB), SD 1.5 512 px (khoảng 10 s), Qwen3-Embedding-0.6B (p95 0,1 s CPU), Qwen3-Reranker-0.6B (2,12 s mỗi 10 cặp CPU), parity checker SD 1.5. Mọi số thời gian và VRAM của FLUX 3, Z-Image, Wan2.2, LatentSync và các model RAG mới là ước lượng hoặc đo trên phần cứng khác.
+  - §4 đợt tải: đợt "now" 11 mục, 51,47 GB; đợt 2 (FLUX 3 Klein fp8r hoặc Z-Image-Turbo Q8, khoảng 15,5 GB) chỉ sau O1 và sau khi xóa arm RAG thua; đợt 3 khoảng 132 GB, không vừa nếu không thêm đĩa. Sàn 40 GB. Lúc viết, `df /` báo 105,4 GB trống (kế hoạch ngày 17 đo 111 GB).
+  - §5 port v2 và hợp đồng artifact MP4/WAV; §6 dịch prompt (cờ `ASSISTANT_MEDIA_PROMPT_TRANSLATE=always`, đường SD 1.5 giữ byte); §7 an toàn L0–L4 (CORE chặn prompt, kiểm đầu vào, ensemble Falconsai + checker SD 1.5 trong worker, CORE vision duyệt MP4 cuối sau khi chạy lại, chỉ công bố khi đạt); §8 tóm tắt cửa sổ GPU độc quyền (chi tiết ADR-228); §9 thiết kế từng tính năng; §10 migration và rollback từng tính năng; §11 quy tắc đăng ký trước và kế hoạch MODEL-EVAL-002, IMG-001, EDIT-001, VID-001, LIP-001 (ngưỡng là đề xuất, chốt khi đăng ký); §12 WP0–WP18; §13 9 quyết định còn mở (O1–O9); §15 rủi ro.
+- Sửa đổi kèm theo (không xóa lịch sử):
+  - `docs/GENERATION_CANDIDATE_SCREENING.md`: dòng trỏ tới cập nhật ở đầu tệp và §6 mới "chủ dự án gỡ NO-GO cho video" (ứng viên Wan2.2 I2V A14B và LatentSync 1.6, điều kiện an toàn L0–L4, trạng thái GO có điều kiện, chưa bật).
+  - `docs/ADR/204-local-image-generation.md`: mục "Sửa đổi 2026-12-17 (ADR-227)" (SD 1.5 thành rollback, `core_paused`, dịch tổng quát hóa nhưng đường SD 1.5 giữ byte, checker thành một phần L2).
+  - `docs/AEVRA_AGENT_CAPABILITY_PLAN.md` §3.5a: ghi chú cập nhật và hợp đồng artifact MP4/WAV.
+  - ADR-226 §7 chưa sửa vì ADR-226 chưa vào production; ADR-227 §14.2 ghi nội dung phải sửa khi nhánh `feat/image-flux2-klein` vào (WP6).
+- Kiểm (chỉ tài liệu, không có test phần mềm nào liên quan):
+  - Script đối chiếu một lần (`python3 -I adr227_check.py <ADR> media_plan.json`, script để ở scratchpad, không commit): 28/28 cặp repo@revision của kế hoạch có mặt đúng trong ADR, 0 SHA lạ, 0 revision rút gọn; đợt "now" 11 mục, tổng 51,47 GB khớp §4.
+  - `git diff --check` sạch.
+- Việc tiếp: WP1 (merge ADR-223, `configs/candidates/*.json`), WP5 (dịch prompt), WP7–WP9 (ADR-228). Mọi lần đo thật do orchestrator chạy theo lệnh được đăng ký trong commit `bench:` riêng; mọi việc bật live cần chủ dự án duyệt.
