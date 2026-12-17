@@ -551,6 +551,22 @@ export function agentStepView(step, messageFor = () => "") {
   }
 }
 
+/**
+ * The one-line summary of the collapsed "Các bước" block (ADR-221 UI): while a step runs it names that step,
+ * afterwards it counts the steps and the code runs, and says when some step failed. Plain text only.
+ */
+export function stepsSummaryView(steps, messageFor = () => "") {
+  const list = Array.isArray(steps) ? steps.filter(plainObject) : [];
+  const codeRuns = list.filter((step) => step.tool === "code.run").length;
+  const running = list.find((step) => step.state === "running");
+  const failed = list.filter((step) => !["running", "awaiting", "completed"].includes(step.state)).length;
+  if (running) return { running: true, count: list.length, codeRuns, failed, text: agentStepView(running, messageFor).text };
+  const parts = [`Đã làm ${list.length} bước`];
+  if (codeRuns) parts.push(`chạy code ${codeRuns} lần`);
+  if (failed) parts.push(`${failed} bước lỗi`);
+  return { running: false, count: list.length, codeRuns, failed, text: parts.join(" · ") };
+}
+
 /** Whether a stored artifact gets an inline thumbnail: a raster image of an allowed type, valid id and bounded size. */
 export function hasThumbnail(artifact) {
   return plainObject(artifact)
