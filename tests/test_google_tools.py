@@ -400,6 +400,44 @@ def test_an_editor_link_signals_that_editor_first():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args", [{}, {"query": ""}, {"query": "   ", "max_results": 5}]
+)
+async def test_gmail_search_without_words_lists_the_newest_inbox_messages(args):
+    """Regression (live 2026-12-17): "my 5 latest emails" came without a query and failed."""
+    google = FakeGoogle().on("GET", "/gmail/v1/users/me/messages", ok({}))
+    result = await run(runtime_for(google), "google.gmail.search", args)
+    (request,) = google.requests
+    assert target(request) == (
+        "GET",
+        "gmail.googleapis.com",
+        "/gmail/v1/users/me/messages",
+        [("q", "in:inbox"), ("maxResults", str(args.get("max_results", 10)))],
+    )
+    assert "0 message(s) matched." in result.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [{}, {"query": ""}])
+async def test_drive_search_without_words_lists_recent_files(args):
+    google = FakeGoogle().on("GET", "/drive/v3/files", ok({"files": []}))
+    await run(runtime_for(google), "google.drive.search", {**args, "kind": "pdf"})
+    (request,) = google.requests
+    assert target(request) == (
+        "GET",
+        "www.googleapis.com",
+        "/drive/v3/files",
+        [
+            ("q", "trashed = false and mimeType = 'application/pdf'"),
+            ("pageSize", "10"),
+            ("spaces", "drive"),
+            ("fields", "files(id,name,mimeType,modifiedTime,size)"),
+            ("orderBy", "modifiedTime desc"),
+        ],
+    )
+
+
+@pytest.mark.asyncio
 async def test_drive_search_sends_one_host_built_query():
     google = FakeGoogle().on(
         "GET",
@@ -1068,7 +1106,8 @@ async def test_results_are_capped_with_a_truncation_note():
         ("google.sheets.read_range", {"spreadsheet_id": FILE_ID, "range": "A1:B2?x"}),
         ("google.slides.read", {"presentation_id": "a" * 129}),
         ("google.gmail.read", {"message_id": "18C0FFEE12345678"}),
-        ("google.gmail.search", {"query": ""}),
+        ("google.gmail.search", {"query": "a\tb"}),
+        ("google.gmail.search", {"query": "x", "label": "INBOX"}),
         ("google.calendar.list", {"start_date": "2026-13-01"}),
         ("google.calendar.list", {"days": 32}),
         ("google.calendar.freebusy", {"start_date": "tomorrow"}),

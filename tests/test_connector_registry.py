@@ -538,16 +538,30 @@ async def test_a_connector_read_taints_the_turn_and_a_google_read_the_network():
 
 
 @pytest.mark.asyncio
-async def test_invalid_arguments_and_turn_failures_are_finite_codes():
+async def test_invalid_arguments_and_turn_failures_are_finite_codes(caplog):
     owner = uuid4()
     turn = FakeTurn(manifest(owner), fail="token leaked here")
     registry = ToolRegistry(
         ReadyTools(), owner, connectors=turn, connector_names=("google.drive.search",)
     )
-    for args in ({"query": 5}, {"query": "x", "url": "https://evil"}, {}):
+    caplog.set_level("INFO", logger="src.application.services.tool_registry")
+    for args in (
+        {"query": 5},
+        {"query": "x", "https://evil": "secret-value"},
+        {"query": ""},
+    ):
         with pytest.raises(ConnectorError) as refused:
             await registry.execute("google.drive.search", args)
         assert refused.value.code == "connector_arguments_invalid"
+    # The log names the field and the error kind only: never a value or an unknown key.
+    logged = [
+        r.getMessage() for r in caplog.records if "arguments_invalid" in r.getMessage()
+    ]
+    assert len(logged) == 3
+    assert "fields=query:" in logged[0]
+    assert "fields=extra:extra_forbidden" in logged[1]
+    assert "fields=query:string_too_short" in logged[2]
+    assert not any("evil" in line or "secret" in line for line in logged)
     assert turn.calls == []
     with pytest.raises(ConnectorError) as failed:
         await registry.execute("google.drive.search", {"query": "x"})

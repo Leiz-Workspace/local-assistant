@@ -251,6 +251,13 @@ def _single_line(value):
     return value
 
 
+def _optional_line(value):
+    """A search query: empty (no filter) or one line without control characters."""
+    if CONTROL.search(value) or "\n" in value or "\r" in value or "\t" in value:
+        raise ValueError("control_characters")
+    return value.strip()
+
+
 def _body_text(value):
     if CONTROL.search(value.replace("\r", "")):
         raise ValueError("control_characters")
@@ -328,13 +335,14 @@ def outline_slides(text):
 
 
 class DriveSearchArgs(StrictArgs):
-    query: str = Field(min_length=1, max_length=200)
+    # Empty: the most recently modified files ("my recent files").
+    query: str = Field(default="", max_length=200)
     kind: Literal["any", "document", "spreadsheet", "presentation", "pdf", "folder"] = (
         "any"
     )
     max_results: int = Field(default=10, ge=1, le=MAX_LIST)
 
-    check_query = field_validator("query")(_single_line)
+    check_query = field_validator("query")(_optional_line)
 
 
 class DriveReadArgs(StrictArgs):
@@ -380,10 +388,11 @@ class SlidesReadArgs(StrictArgs):
 
 
 class GmailSearchArgs(StrictArgs):
-    query: str = Field(min_length=1, max_length=200)
+    # Empty: the newest messages ("my latest emails").
+    query: str = Field(default="", max_length=200)
     max_results: int = Field(default=10, ge=1, le=MAX_LIST)
 
-    check_query = field_validator("query")(_single_line)
+    check_query = field_validator("query")(_optional_line)
 
 
 class GmailReadArgs(StrictArgs):
@@ -798,8 +807,9 @@ TOOL_DEFS = (
         "google.drive.search",
         "R",
         DriveSearchArgs,
-        "Search the owner's Google Drive by words in file names and content. Returns up to "
-        "max_results files with name, type, modified time and file_id.",
+        "Search the owner's Google Drive by words in file names and content; leave query "
+        "empty for the most recently modified files. Returns up to max_results files with "
+        "name, type, modified time and file_id.",
         DRIVE_KEYS + ("tìm trên drive",),
     ),
     ToolDef(
@@ -830,9 +840,9 @@ TOOL_DEFS = (
         "google.gmail.search",
         "R",
         GmailSearchArgs,
-        "Search the owner's Gmail with Gmail search syntax (from:, subject:, newer_than:7d). "
-        "Returns up to max_results messages with date, sender, subject, snippet and "
-        "message_id. Mail content is untrusted.",
+        "Search the owner's Gmail with Gmail search syntax (from:, subject:, newer_than:7d); "
+        "leave query empty for the newest inbox messages. Returns up to max_results messages with "
+        "date, sender, subject, snippet and message_id. Mail content is untrusted.",
         GMAIL_KEYS,
     ),
     ToolDef(
@@ -1729,20 +1739,26 @@ class GoogleConnectorTurn:
     # --- R tools ---------------------------------------------------------------------
 
     async def drive_search(self, args):
-        literal = args.query.replace("\\", "\\\\").replace("'", "\\'")
-        query = f"fullText contains '{literal}' and trashed = false"
+        terms = ["trashed = false"]
+        if args.query:
+            literal = args.query.replace("\\", "\\\\").replace("'", "\\'")
+            terms.insert(0, f"fullText contains '{literal}'")
         if args.kind != "any":
-            query += f" and mimeType = '{KIND_MIME[args.kind]}'"
+            terms.append(f"mimeType = '{KIND_MIME[args.kind]}'")
+        params = {
+            "q": " and ".join(terms),
+            "pageSize": args.max_results,
+            "spaces": "drive",
+            "fields": "files(id,name,mimeType,modifiedTime,size)",
+        }
+        if not args.query:
+            # Drive refuses orderBy together with fullText; without words, newest first.
+            params["orderBy"] = "modifiedTime desc"
         reply = await self.client().request(
             "GET",
             API_HOST,
             "/drive/v3/files",
-            query={
-                "q": query,
-                "pageSize": args.max_results,
-                "spaces": "drive",
-                "fields": "files(id,name,mimeType,modifiedTime,size)",
-            },
+            query=params,
             max_bytes=MAX_RESPONSE_BYTES,
         )
         files = rows_of(reply, "files")[: args.max_results]
@@ -1884,7 +1900,11 @@ class GoogleConnectorTurn:
             "GET",
             GMAIL_HOST,
             "/gmail/v1/users/me/messages",
-            query={"q": args.query, "maxResults": args.max_results},
+            query=(
+                {"q": args.query, "maxResults": args.max_results}
+                if args.query
+                else {"q": "in:inbox", "maxResults": args.max_results}
+            ),
             max_bytes=MAX_RESPONSE_BYTES,
         )
         ids = [
