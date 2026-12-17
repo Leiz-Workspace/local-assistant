@@ -1080,7 +1080,12 @@ async def test_results_are_capped_with_a_truncation_note():
         runtime_for(google), "google.sheets.read_range", {"spreadsheet_id": FILE_ID}
     )
     assert len(result.text.encode("utf-8")) <= MAX_RESULT_BYTES
-    assert "[Host: truncated;" in result.text
+    # A sheet stops on a row boundary under the budget and says where to read on
+    # (re-review 2026-12-17), so the generic cut never drops that line.
+    assert "[Host: truncated;" not in result.text
+    assert re.search(
+        r"\[Host: rows 1-\d+ shown; \d+ more row\(s\) not shown; ", result.text
+    )
 
 
 # --- argument refusals before any I/O -----------------------------------------------------
