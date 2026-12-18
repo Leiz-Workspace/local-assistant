@@ -8829,3 +8829,16 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - duyệt PR-A (production), mẫu tên host, thay câu trả lời, N1/N3, thu hẹp web/memory và các điểm chấm chặt hơn;
   - rào chữ ẩn khi cờ tắt để sau;
   - văn bản host chỉ có tiếng Việt.
+## 2026-12-18 — Đổi phiên bản ứng dụng thành 1.0.1
+
+- **Yêu cầu:** chủ dự án yêu cầu "đổi phiên bản thành 1.0.1".
+- **Đã đổi** các chỗ khai báo phiên bản trong mã, từ `0.1.0` thành `1.0.1`:
+  - `pyproject.toml` và mục `aevra` trong `uv.lock`; `uv lock --check` vẫn khớp.
+  - `desktop/electron/package.json` và hai mục gốc trong `package-lock.json`.
+  - `desktop/electron/preload.cjs`.
+  - `version` của FastAPI ở `apps/api/main.py` và `apps/harness/main.py`.
+  - `/health` ở `apps/api/routes/health.py`.
+- **Chưa làm:**
+  - Chưa tạo tag hay release. Số phiên bản của gói `.deb`/Electron trong CI lấy từ tag `v*`; release mới nhất vẫn là `v0.1.15`.
+  - Giá trị mặc định dự phòng trong `packaging/cli/install.sh` và `packaging/deb/build-deb.sh` (`0.1.0-alpha.3`) giữ nguyên, vì chúng trỏ tới một release đã có.
+- **Kiểm thử:** test Electron shell, API docs, conversation API, product harness, tailnet: 358 passed, 1 skipped.
