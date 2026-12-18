@@ -120,30 +120,62 @@ def fitted(stem, tail):
     return utf8_cut(stem, room).rstrip(" ") + tail
 
 
-def unique(stem, dot_suffix, taken):
-    """The first free name ``stem[ N]<dot_suffix>`` (N ≥ 2), folded against ``taken``."""
+def unique(stem, dot_suffix, taken, outputs=()):
+    """The first free name ``stem[ N]<dot_suffix>`` (N ≥ 2), folded against ``taken``.
+
+    A name is also not free when it contains, or is contained in, one of ``outputs`` (the
+    turn's other output names, stored or refused): a refused name inside a stored host name
+    ("kết quả.xlsx" in "hop dong - kết quả.xlsx") would make host text name a refused file.
+    """
     used = {fold(name) for name in taken or () if isinstance(name, str)}
+    nested = [fold(name) for name in outputs or () if isinstance(name, str)]
+    nested = [name for name in nested if name]
+
+    def clashes(candidate):
+        folded = fold(candidate)
+        return folded in used or any(
+            folded in other or other in folded for other in nested
+        )
+
     candidate = fitted(stem, dot_suffix)
     number = 2
-    while fold(candidate) in used:
+    while clashes(candidate):
         candidate = fitted(stem, f" {number}{dot_suffix}")
         number += 1
     return candidate
 
 
-def host_output_name(program_name, inputs, user_texts, taken):
+def kept_stem(stem):
+    """A user-typed stem as a valid download name: no control, format or unsafe characters.
+
+    Each such character becomes a space, spaces collapse, and leading or trailing spaces and
+    dots go, so ``artifact_store.display_name`` accepts the kept name.
+    """
+    text = unicodedata.normalize("NFC", str(stem))
+    text = "".join(
+        " " if unicodedata.category(char)[0] == "C" else char for char in text
+    )
+    text = " ".join(UNSAFE.sub(" ", text).split())
+    return text.strip(" .")
+
+
+def host_output_name(program_name, inputs, user_texts, taken, outputs=()):
     """Return (name, renamed) for one output a files-layout program wrote.
 
     ``inputs`` are the run's inputs (user uploads first), ``user_texts`` the raw text of
-    every ``role=user`` message and ``taken`` the names already used (inputs, outputs of
-    this turn, names the conversation holds). ``renamed`` is True when the host chose the
-    name; a kept user name may still get a collision number.
+    every ``role=user`` message, ``taken`` the names already used (inputs, outputs of this
+    turn, names the conversation holds) and ``outputs`` the turn's other output names,
+    stored or refused (see ``unique``). ``renamed`` is True when the host chose the name; a
+    kept user name is cleaned of characters a download name may not carry and may still
+    get a collision number.
     """
     name = unicodedata.normalize("NFC", str(program_name))
     stem, suffix = split_suffix(name)
     dot_suffix = f".{suffix}" if suffix else ""
     if suffix and user_named(stem, user_texts):
-        kept = unique(stem, dot_suffix, taken)
-        return kept, fold(kept) != fold(name)
+        cleaned = kept_stem(stem)
+        if cleaned and user_named(cleaned, user_texts):
+            kept = unique(cleaned, dot_suffix, taken, outputs)
+            return kept, fold(kept) != fold(name)
     base, label = base_and_label(inputs, suffix)
-    return unique(base + label, dot_suffix, taken), True
+    return unique(base + label, dot_suffix, taken, outputs), True

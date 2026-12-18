@@ -880,6 +880,9 @@ class ToolRegistry:
         # Files earlier code.run steps of this turn stored, newest first; later runs find
         # them in the working directory too, read-only (ADR-222).
         self.file_outputs = []
+        # Every output name of this turn's runs, stored or refused (ADR-222 §12.2): a later
+        # host name never contains one of them or sits inside one.
+        self.file_output_names = []
         # ADR-222 §12.2: the raw user messages and the names the conversation holds, for
         # the host's output names (files layout only).
         self.file_user_texts = tuple(
@@ -1910,6 +1913,7 @@ class ToolRegistry:
                         *self.file_known,
                         *(item.name for item in self.file_outputs),
                     ),
+                    outputs=tuple(self.file_output_names),
                 )
                 self.note_file_outputs(result)
                 return result
@@ -1992,7 +1996,15 @@ class ToolRegistry:
         return tuple(inputs)
 
     def note_file_outputs(self, result):
-        """Remember the files a files-layout run stored, so later runs can open them."""
+        """Remember the files a files-layout run stored, so later runs can open them.
+
+        Every output name of the run, stored or refused, is remembered for later host names.
+        """
+        display = getattr(result, "display", None)
+        rows = display.get("files") if isinstance(display, dict) else None
+        for row in rows or ():
+            if isinstance(row, dict) and isinstance(row.get("name"), str):
+                self.file_output_names.append(row["name"])
         taken = {item.name for item in self.code_inputs}
         taken |= {item.name for item in self.file_outputs}
         for row in getattr(result, "artifacts", ()) or ():

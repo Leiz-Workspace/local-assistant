@@ -105,5 +105,7 @@ def test_scrub_leaves_an_input_name_that_contains_a_program_name():
         stderr=b"",
         files=(),
     )
-    out = scrubbed(result, [("report.docx", host, b"PK")])
+    # run_code_tool passes the mounted input names (and the names the conversation
+    # holds) as the names that exist; they are never rewritten.
+    out = scrubbed(result, [("report.docx", host, b"PK")], keep=["Q3 report.docx"])
     assert out.stdout.decode() == f"loaded Q3 report.docx\nwrote {host}\n"
