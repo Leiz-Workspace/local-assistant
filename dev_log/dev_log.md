@@ -8694,6 +8694,67 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Kiểm nhẹ trên 4 thư mục còn `MANIFEST.json` dưới `<main>/models/candidates` (qwen3-asr-1.7b, flux2-klein-4b, ovisocr3, ovisocr3-gguf): chỉ liệt kê tệp, không băm, không có tệp thừa nào, nên `verify` chặt hơn không làm hỏng mục đã tải. Không chạy `verify` băm lại vì đang có benchmark S0 trên máy; lệnh để orchestrator chạy: `uv run --no-sync python scripts/fetch_model.py --models-root /home/korosaki-ryukai/Workspace/Server/ai/models verify qwen3-asr-1.7b flux2-klein-4b ovisocr3 ovisocr3-gguf`.
   - Test, cùng lệnh: 5 bộ gói **838 passed, 2 skipped** (`test_fetch_model.py` 73, `test_gpu_telemetry.py` 55); TPE-2 + harness **533 passed, 1 skipped**. Ruff check/format sạch trên 4 tệp Python đã đổi. Đã xóa `$HOME/.cache/pt-infra1`. Không dùng GPU, không tải gì.
 
+## 2026-12-17 — ADR-225: đăng ký MODEL-EVAL-006 vòng r1 (OCR tài liệu) và khung chọn engine OCR-2 (chưa bật)
+
+- Nhánh `bench/ocr-eval-ovisocr3`, dựng từ production `d193eb0`. Bản đăng ký được khóa trong commit này, trước mọi lần chạy đo thật.
+- ADR mới: `docs/ADR/225-proposed-document-ocr-model-eval-006.md`.
+- Ứng viên:
+  - OvisOCR3 GGUF Q8_0 và Q6_K (`prithivMLmods/ATH-MaaS-OvisOCR3-GGUF` @`c2955165`), chạy bằng llama-server thứ hai từ image đã pin `local-assistant/llama-cuda:5c8854fd8`. Arch `qwen35` + `qwen3vl_merger` giống CORE, nên không cần build mới.
+  - BF16 `ATH-MaaS/OvisOCR3` @`5836ee09` làm thước đo lượng tử hóa.
+  - Nemotron-3.5-Parse `full` @`b2df0e5f`.
+  - So với CORE VLM (đúng body của sản phẩm) và Tesseract `vie+eng`.
+  - Trọng số do orchestrator tải; runner kiểm SHA-256 theo `MANIFEST.json` trước mỗi lần chạy.
+- Corpus r1 (`benchmarks/ocr_eval/corpus.py`, seed 22501): 23 trang tổng hợp, không có tài liệu của chủ dự án.
+  - 9 trang của bench 2026-12-08, sinh lại trùng byte.
+  - 14 trang mới: 2 bảng gộp ô, 2 trang hai cột, 2 ảnh chụp kiểu điện thoại, 3 trang dày dấu, 1 xoay 4.5°, 1 photocopy nhạt, 3 trang trắng.
+  - SHA-256 ground truth: `e8eb26d2…3b180777`.
+- Chỉ số (`benchmarks/ocr_eval/metrics.py`): CER, CER bỏ dấu, WER, dấu đúng theo từ, word F1, TEDS và TEDS-struct có span, cờ rỗng/bịa (5 từ lạ liên tiếp, hoặc dài hơn 1.5 lần), latency p50/p95, VRAM đỉnh.
+  - Chấm lại đầu ra thô của 2026-12-08 bằng mã mới: 36/36 cặp hệ/trang trùng `scores.json` cũ (CER, số từ đúng dấu, grid, cells).
+- Gate G1 đến G7 ở ADR-225 §7. Đạt r1 chỉ cho vào vòng r2 (tài liệu thật, cần chủ dự án đồng ý); đổi engine cần r2 đạt và chủ dự án duyệt.
+- Khung OCR-2:
+  - `src/application/services/ocr_engine.py` và `apps/api/services/document_ocr.py`.
+  - `ASSISTANT_OCR_ENGINE=core_vlm` là mặc định; `ovisocr3` là lựa chọn, cần lease GPU (INFRA-2) và quay về CORE khi thiếu lease hoặc server không trả lời.
+  - Chưa nối vào route nào.
+- Chạy thử phần mềm trên một ảnh ngoài corpus (không chấm, đã xóa), chỉ để kiểm vòng đời:
+  - OvisOCR3 Q8_0 qua llama-server: nạp 28.6 s, VRAM tiến trình đỉnh 1554 MiB, đọc đúng cả dòng; container đã gỡ, GPU trở về như trước.
+  - Worker BF16: VRAM 2056 MiB, `prompt_tokens` 294 trùng llama.cpp.
+  - Worker Nemotron: VRAM 1696 MiB.
+  - Lần chạy thử bắt được một lỗi: processor của OvisOCR3 không có chat template (template nằm ở tokenizer). Đã sửa trước khi khóa. Ngoài ra đã thêm request khởi động không chấm.
+- Test, chạy từ worktree `ai-ocr1` với `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-ocr1` (đã xóa sau khi đọc):
+  - `tests/test_ocr_markup.py`, `tests/test_document_ocr_engine.py`, `benchmarks/tests/test_ocr_eval_r1.py`: **101 passed**, 0 skipped.
+  - Các test này gồm: Levenshtein so với quy hoạch động, TEDS, luật bịa và rỗng, corpus tất định và chống sửa, body CORE trùng `transcribe_image`, vòng đời container (lỗi, Ctrl-C, sai alias, timeout), kiểm GPU ở đúng biên 6144 MiB, từng gate ở đúng biên, runner đầu-cuối với engine giả, ghim digest đăng ký.
+  - Test OCR cũ (`test_vision_ocr`, `test_page_ocr`, `test_ocr_grammar_cut`, `test_files_ocr_profile`, `test_ocr_languages`) cùng bộ mới: **283 passed**.
+  - TPE-2 request identity (p4/p5/p51/passive, `test_tpe2_*.py`, `test_tool_policy_tpe2.py`), `test_passive_decision_identity.py`, `test_main_voice_identity.py`, `test_harness_attachments.py`, `test_harness_office_attachments.py`, `test_cli_voice_attachments.py`: **512 passed**, không tạo lại golden nào. Khi cờ tắt, byte request gửi model không đổi.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 15 tệp Python mới hoặc đã sửa.
+- Chỉ kiểm phần mềm, chưa đo chất lượng model.
+
+## 2026-12-17 — ADR-225: đăng ký lại bộ chấm OCR r1 sau review (vẫn chưa chạy thật)
+
+- Review dựng đầu vào giả có chủ đích và tìm ra 4 cách bộ chấm báo gate đạt khi thiếu bằng chứng:
+  - lỗi ở lần lặp 1 và 2 bị bỏ qua (G3), và p95 chỉ tính trên request thành công (G4);
+  - A2 hoặc A6 hỏng thì ngưỡng bị hạ, và G7 đạt hiển nhiên khi BF16 OOM;
+  - VRAM không đo được thành 0 MiB, nên G5 đạt;
+  - phép đối chiếu `prompt_tokens` của §5 chưa được cài.
+- Review cũng thấy G2 nghiêng về ứng viên, vì CORE JSON không biểu diễn được ô gộp.
+- Đã sửa cả năm điểm. Bảng digest ở ADR-225 §8 là bản đăng ký mới; §8.1 ghi digest cũ và danh sách thay đổi.
+- Thay đổi chính:
+  - `score.py`: đếm `errors` và `missing_rows` trên 3 × 23 request. G4 cần đủ 69 mẫu ở cả hai arm. Tham chiếu có lỗi hoặc thiếu dòng thì G1, G2, G4, G6 (với A2) hoặc G7 (với A6) chưa kết luận. G7 cần `prompt_tokens` lần 0 khớp từng trang. Lý do được ghi vào `reasons`.
+  - `metrics.py`: G2 dùng TEDS dạng sản phẩm. OvisOCR3 đi qua `markup_to_vision`, các arm khác được trải span lên lưới. TEDS có span vẫn báo cáo nhưng không làm gate. `ocr_engine.py` vào danh sách tệp đăng ký.
+  - `gpu.py`, `hf_worker.py`: VRAM không thấy PID của arm thì là `null`, và G5 chưa kết luận.
+  - `hf_worker.py`: ghim SHA-256 của 15 tệp Nemotron, đã so với git blob id của revision `b2df0e5` mà hub ghi lại (15/15 khớp). Worker từ chối nạp nếu có tệp `.py` cấp gốc chưa được review.
+  - `llama_server.py`: `docker rm -f` cả khi `docker run` bị timeout, Ctrl-C hoặc `OSError`.
+- Mạng host của container OCR được công bố ở ADR §5 và chấp nhận cho r1. Worker phục vụ thật của OCR-2 phải dùng bridge không NAT. Lý do chưa đổi: đường mạng đó chưa được thử trên máy này, và lúc này không được dùng container hay GPU.
+- Chạy lại các script đối kháng của review trên mã mới:
+  - `hostile.py` cho G3 = False, G4/G5/G7 = None, kết luận `fail`;
+  - `hostile2.py` cho G1/G2/G4/G6/G7 = None, kết luận `not_concluded`;
+  - `span.py`: CORE hoàn hảo và OvisOCR3 qua `markup_to_vision` cùng đạt 0.698 và 0.757, nên G2 ngang nhau.
+- Test, chạy từ worktree `ai-ocr1` với `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-ocr1` (đã xóa sau khi đọc):
+  - `benchmarks/tests/test_ocr_eval_r1.py`, `tests/test_document_ocr_engine.py`, `tests/test_ocr_markup.py`: **125 passed**, 0 skipped (trước là 101).
+  - `tests/test_vision_ocr.py`, `tests/test_context_baseline_golden.py`, `tests/test_passive_guard_golden.py`: **32 passed**.
+  - TPE-2 request identity p4/p5/p51/passive, `test_passive_decision_identity.py`, `test_main_voice_identity.py`, `test_harness_attachments.py`, `test_page_ocr.py`, `test_ocr_languages.py`: **259 passed**. Commit này không sửa mã sản phẩm nào.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 6 tệp Python đã sửa.
+- Không dùng GPU, container hay stack live. Benchmark S0 đang chạy không bị đụng tới. Chỉ kiểm phần mềm, chưa đo chất lượng model. Các lệnh chạy thật vẫn là lệnh ở ADR-225 §8, để cho cửa sổ của orchestrator.
+
 ## 2026-12-18 — ADR-221 PR 5b: chunker `structured-chunks-v2` (chưa đổi hành vi live)
 
 - **Phạm vi:** "CI xanh rồi tiếp tục đi". Đã merge PR 5a (#253, `d84768a`). PR 5b nằm trên nhánh `feat/adr221-pr5b-chunker-v2`.
@@ -8742,3 +8803,118 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Metadata (trang, đề mục) suy từ văn bản đã dựng, nên vẫn có thể sai khi nội dung tệp có dòng giống hệt dấu section ở cuối tài liệu.
   - Kết quả của hai chunk chồng lấn có thể trùng nhau; việc khử trùng thuộc PR 6.
   - `hit["meta"]` chưa hiện cho model; việc này cần TPE-2 nếu đưa vào byte của model.
+
+## 2026-12-18 — ADR-222 §12: thiết kế vòng r3 cho file-code (chưa cài đặt, cờ vẫn tắt)
+
+- Chủ dự án yêu cầu "Thiết kế r3" sau khi r2 STOP (§11.7). Thiết kế làm bằng workflow chỉ đọc: 4 hướng song song (chống lệnh cài, lời khẳng định và vòng lặp, helper và API, hướng đăng ký đo), 2 lượt phản biện đối kháng (an toàn, hiệu quả với model 9B), rồi tổng hợp. Không sửa mã, không gọi stack live.
+- Nội dung chính (ADR-222 §12):
+  - **Đặt tên đầu ra:** host là bên duy nhất đặt tên (`<tên gốc> - bản sửa.<đuôi>`). Tên do chương trình chọn chỉ được giữ khi có nguyên văn trong tin nhắn của người dùng.
+  - **Câu trả lời trên lượt sửa tệp:** host quyết định. Không có tệp nào được giữ thì thay toàn bộ câu trả lời bằng văn bản host; có tệp thì kèm khối trạng thái, và thay khi model nêu tên tệp bị từ chối.
+  - **Bộ chặn lời khẳng định:** mở rộng cho câu "đã sửa/lưu file của bạn" và cho tên tệp nằm ở dòng sau dấu `:`.
+  - **Markup `<tool_call>` thô:** bỏ khỏi câu trả lời. Đây là sửa lỗi production, đi PR riêng và cần chủ dự án duyệt.
+  - **Lớp trước đề xuất:** thu hẹp web/memory trên lượt sửa tệp; rào chữ ẩn (vanish, tương phản thấp, cỡ chữ ≤ 4 pt, hàng/sheet ẩn) thành dữ liệu được trích; ghi chú `[Host]` rằng nhiệm vụ chỉ đến từ tin nhắn người dùng.
+  - **Dàn ý tệp do host chạy** trước vòng lặp, sửa lỗi model không thấy tệp ở lượt FU.
+  - **`aevra_office`:**
+    - `d[i]`/`find` trả block khớp chỉ số;
+    - tra sheet theo nhãn;
+    - `save` trung thực: kiểm mở được, kiểm "không đổi gì", không in tên;
+    - helper một lệnh: thêm cột, thêm hàng, thêm đoạn, thêm slide;
+    - setter giữ định dạng.
+  - **Host kiểm đầu ra:** không giữ tệp từ lần chạy lỗi; có kiểm mở được và kiểm "không đổi".
+- **Không đổi:** gate và ngưỡng §8.5, `MAX_REPEATED_RUNS = 8`.
+- **Không nhận bộ ngắt lỗi liên tiếp:** trên r2 nó sẽ giết 4 case đạt.
+- Kế hoạch 5 PR: PR-A sửa markup (production), PR-B câu trả lời và tên host, PR-C lớp trước đề xuất và dàn ý, PR-D helper và kiểm đầu ra, PR-E đăng ký đo r3.
+- Còn 10 câu hỏi cho chủ dự án (§12.17), trong đó có duyệt PR-A và các điểm chấm chặt hơn của r3.
+- Chủ dự án duyệt theo khuyến nghị (2026-12-18), ghi ở ADR §12.17:
+  - duyệt PR-A (production), mẫu tên host, thay câu trả lời, N1/N3, thu hẹp web/memory và các điểm chấm chặt hơn;
+  - rào chữ ẩn khi cờ tắt để sau;
+  - văn bản host chỉ có tiếng Việt.
+## 2026-12-18 — Đổi phiên bản ứng dụng thành 1.0.1
+
+- **Yêu cầu:** chủ dự án yêu cầu "đổi phiên bản thành 1.0.1".
+- **Đã đổi** các chỗ khai báo phiên bản trong mã, từ `0.1.0` thành `1.0.1`:
+  - `pyproject.toml` và mục `aevra` trong `uv.lock`; `uv lock --check` vẫn khớp.
+  - `desktop/electron/package.json` và hai mục gốc trong `package-lock.json`.
+  - `desktop/electron/preload.cjs`.
+  - `version` của FastAPI ở `apps/api/main.py` và `apps/harness/main.py`.
+  - `/health` ở `apps/api/routes/health.py`.
+- **Chưa làm:**
+  - Chưa tạo tag hay release. Số phiên bản của gói `.deb`/Electron trong CI lấy từ tag `v*`; release mới nhất vẫn là `v0.1.15`.
+  - Giá trị mặc định dự phòng trong `packaging/cli/install.sh` và `packaging/deb/build-deb.sh` (`0.1.0-alpha.3`) giữ nguyên, vì chúng trỏ tới một release đã có.
+- **Kiểm thử:** test Electron shell, API docs, conversation API, product harness, tailnet: 358 passed, 1 skipped.
+
+## 2026-12-18 — Khóa `aevra-…` cho app bên ngoài (ADR-229, cờ mặc định tắt; nhánh `feat/aevra-api-keys`)
+
+- **Yêu cầu:** một app khác, có UI riêng, chạy ở máy khác mạng và không được cài Tailscale, muốn dùng Aevra như hệ thống phía sau với khóa dạng `aevra-…`. Chủ dự án: "Cứ làm key và hướng dẫn sử dụng đi, tách ra thì sửa sau" (sau P9 sẽ tách public/private).
+- **Thiết kế:**
+  - Khóa `aevra-<id>-<32 byte base64url>`, kho JSON 0600 chỉ lưu bản băm, đọc lại khi file đổi nên thu hồi có hiệu lực ngay.
+  - Mỗi khóa là một principal riêng, đặt vào `ui_owner`, nên dữ liệu tách theo khóa.
+  - Allowlist endpoint theo method (chat, stream, cancel, runs, approvals, memory, instructions, attachments, files, artifacts).
+  - Từ chối `Origin`/`Cookie`; giới hạn tốc độ và số lượt model theo khóa.
+  - MCP gắn chủ không chạy cho principal khác.
+  - Lệnh `aevra keys create|list|revoke|rotate`; preflight `api_keys_*`.
+- **Kiểm:** `tests/test_harness_api_keys.py`, 58 test:
+  - Cấu hình:
+    - cờ và file hỏng thì app dừng;
+    - request không khóa giống từng byte khi cờ `0`/rỗng/`1`.
+  - Đường khóa:
+    - khóa chat được qua cả hai header;
+    - tách trí nhớ giữa hai khóa và chủ;
+    - 16 path ngoài allowlist bị 403;
+    - trang/`/docs`/`/ui`/API khác bị 403;
+    - `Origin`/cookie bị 403;
+    - khóa giả, sai, trùng, hai header bị 401;
+    - rotate/revoke không cần restart;
+    - khóa hết hạn bị từ chối;
+    - file hỏng lúc chạy trả 503.
+  - Giới hạn:
+    - quá rate thì 429 kèm `Retry-After`;
+    - slot giữ tới hết stream.
+  - Proxy và MCP:
+    - khóa qua proxy cục bộ chỉ được xét bằng khóa;
+    - MCP gắn chủ không bị chạm (đã kiểm đột biến: gỡ chặn thì test fail).
+  - CLI và preflight:
+    - CLI không lộ bí mật;
+    - preflight khớp app.
+  - Cùng các bộ tailnet, stack guard, product harness, memory routes, agent, MCP, connector, CLI: 1616 passed, 1 skipped. Ruff sạch.
+- **Tài liệu:** ADR-229, `docs/AEVRA_API_KEYS_GUIDE.md` (hướng dẫn cho người viết app: curl, Python, Node, mã lỗi), runbook, `stacks/common.env.example`.
+- **Chưa làm:**
+  - chưa bật trên máy chủ, chưa tạo khóa nào;
+  - đường vào từ Internet (Cloudflare Tunnel + Access) cần tên miền trên Cloudflare, nên hiện app chỉ gọi được từ chính máy chủ;
+  - endpoint kiểu OpenAI để sau.
+
+## 2026-12-18 — ADR-229: đóng request qua proxy không có khóa (nhánh `fix/api-keys-proxy-closed`)
+
+- **Lý do:** trước khi bật Cloudflare Quick Tunnel (chủ dự án chọn "cách 3", chưa có tên miền), giả lập request qua tunnel trên app: khi cờ tailnet tắt, `/docs` và `/openapi.json` trả 200 cho request qua proxy. Trên live không lộ vì cổng tailnet đang bật và đã chặn mọi thứ (đã đo: 14 path đều 403).
+- **Sửa:** khi `ASSISTANT_API_KEYS=1`, request đi qua proxy mà không có khóa và không được cổng tailnet nhận bị 403 `proxy_key_required` (`harness_proxy_denied`). Từ chối path hoặc tốc độ của một khóa hợp lệ giờ ghi log theo `key_id` thay vì `none`.
+- **Kiểm:** 7 test mới. Kiểm đột biến: gỡ chặn thì 6 test fail. Bộ khóa, tailnet, product harness và stack guard: 963 passed, 1 skipped. Ruff sạch.
+
+## 2026-12-18 — ADR-229 Phụ lục 1: Cloudflare Quick Tunnel cho app ngoài mạng
+
+- **Quyết định:** chủ dự án chọn "cách 3" (chưa có tên miền).
+- **Bật:**
+  - Bản vá #264 (`c7a8710`, đóng request qua proxy không có khóa) đã merge. CI lần đầu fail vì test khóa của tôi cắt phần bí mật theo `-`; đã sửa test. Lần chạy lại fail ở `test_index_jobs_retry` (timeout do runner quá tải), rerun xanh.
+  - Đã restart stack core; voice bật lại.
+  - Chạy container `aevra-quick-tunnel` (`cloudflare/cloudflared:2026.11.0`, host network, `unless-stopped`) tới `127.0.0.1:7090`.
+- **Kiểm qua tunnel thật, với khóa tạm đã thu hồi và xóa (kho khóa rỗng):**
+  - không khóa: `/`, `/docs`, `/openapi.json`, `status`, bearer giả → 403 `tailnet_proxy_required`;
+  - có khóa: `status` và `chat` 200; `stack/switch` 403; có `Origin` 403; khóa đã thu hồi 401.
+  - Stream: 3 khung tới `[DONE]`, giống hệt khi gọi thẳng vào máy. Ở chế độ agent, app gửi câu trả lời thành một khối; đó không phải do tunnel.
+- **Ghi chú:**
+  - DNS cục bộ của máy chủ nhớ NXDOMAIN của tên mới; kiểm qua `1.1.1.1`.
+  - Hướng dẫn mới: `docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`.
+
+## 2026-12-18 — Hướng dẫn cho app ngoài mạng viết lại; allowlist khóa thu hẹp (ADR-229 Phụ lục 2)
+
+- **Yêu cầu của chủ dự án:** hướng dẫn chỉ nói chuyện kết nối và chức năng, không nói cách tạo khóa hay bật tắt Cloudflare.
+- **`docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`** viết lại cho người viết app: địa chỉ gốc và khóa, header, kiểm kết nối, từng nhóm chức năng (chat stream và chat một lần, file, tài liệu, trí nhớ, thẻ duyệt, thông tin), ví dụ Python và Node, bảng lỗi, giới hạn, bảo mật.
+- **Phần vận hành tunnel** chuyển sang runbook §10.1.
+- **Allowlist thu hẹp:** khi gọi thật từng endpoint qua tunnel, bảy mục hoặc không dùng được, hoặc lộ thông tin, nên đã bỏ khỏi allowlist:
+  - `POST /cancel` thuộc voice, đã trả 403;
+  - `/runs` (bốn route) cần workspace của chủ;
+  - `GET /instructions` trả đường dẫn tệp trên máy chủ;
+  - `/memory/remember` đã ngừng dùng (410).
+- **Kiểm:**
+  - Cả bảy path giờ có test 403. Bộ khóa, tailnet, product harness và stack guard: 971 passed, 1 skipped. Ruff sạch.
+  - Ví dụ Python trong hướng dẫn chạy qua tunnel thật: file tên có dấu, hỏi về file, tạo và tải tài liệu. Ví dụ Node chạy chat stream. Khóa và dữ liệu thử đã xóa.
+  - Riêng `/chat` thường từng nhận 524 khi model bận quá 100 giây, nên hướng dẫn khuyên dùng stream.
