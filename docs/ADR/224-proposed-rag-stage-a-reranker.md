@@ -6,6 +6,8 @@
 
 **Sửa đổi:** ADR-221 PR 6 và D5. ADR này là bản thực hiện PR 6.
 
+**Bổ sung 2026-12-18 (nhánh `feat/rag-model-arms`):** arm reranker độc lập với model và worker có lease GPU (§9), arm embedder và cách đặt tên collection song song (§10). Tất cả nằm sau cờ tắt mặc định.
+
 **Gốc:** `production` `d193eb0`, nhánh `feat/rag-stage-a-reranker`.
 
 **Liên quan:** ADR-038/039/041 và D27 (lần đánh giá Qwen3-Reranker-0.6B trước đây, không áp dụng), ADR-209 (RAG thụ động), ADR-216 (sàn và tín hiệu có/không có câu trả lời), ADR-221 §4.6 (truy hồi lai và rerank).
@@ -242,3 +244,82 @@ Review độc lập trước lần đo đã đăng ký nêu sáu điểm. Cả s
 | 6 | nhỏ | Rerank giữ admission lâu hơn; hai view có hai ngắt mạch; thời gian chờ khóa worker bị tính là lỗi | Đúng | Ngắt mạch dùng chung theo index; `busy` → `rerank_busy`, không chờ, không tính lỗi. Admission giữ nguyên có chủ đích và được ghi lại (§2.4) |
 
 Với cờ tắt, mọi thay đổi trên không chạy: không có `RerankWorker`, không có tiến trình con, payload và byte không đổi (test TPE-2 và test golden thụ động ở §6).
+
+## 9. Arm reranker độc lập với model (2026-12-18, nhánh `feat/rag-model-arms`)
+
+### 9.1 Quyết định
+
+Worker ở §2.1 giờ phục vụ nhiều loại model qua `configs/reranker-<id>.json`. Giao thức `rag-rerank-v1`, `RLIMIT_CPU`, tự nghỉ ở 3000 giây CPU, giám sát cha bằng pidfd, đọc trọng số một lần kèm băm (không mmap) và `split_special_tokens` cho văn bản không tin cậy đều giữ nguyên. Profile mặc định `configs/reranker-stage-a-qwen3-0.6b.json` **không đổi một byte** (SHA-256 `968f685df63252413f808ca12e44196b8911edd9a969e734687ca34aba69b614`).
+
+| `ASSISTANT_RAG_RERANK_MODEL` | Profile (SHA-256) | `kind` | Runtime | Trần RAM CPU |
+|---|---|---|---|---|
+| `qwen3-reranker-0.6b` (mặc định) | `reranker-stage-a-qwen3-0.6b.json` (`968f685d…`) | `qwen3_yes_no` | transformers 4.57.6 | 5 GiB |
+| `qwen3-vl-reranker-2b` | `reranker-qwen3-vl-reranker-2b.json` (`686b4872…`) | `qwen3_vl_yes_no` | transformers 4.57.6 | 8 GiB |
+| `llama-nemotron-rerank-1b-v2` | `reranker-llama-nemotron-rerank-1b-v2.json` (`91a68f96…`) | `nemotron_rerank` | transformers 4.57.6 | 7 GiB |
+| `nemotron-3.5-rerank-1b` | `reranker-nemotron-3.5-rerank-1b.json` (`972fa7cf…`) | `nemotron_mistral3_rerank` | transformers 5.20.0 | 7 GiB |
+
+Mỗi profile ghim revision, byte và SHA-256 của mọi tệp nhỏ lẫn tệp trọng số (lấy từ `MANIFEST.json` lúc tải). Mọi profile đều có `max_candidates` 12, `micro_batch` 4, `threads` 2, bfloat16, `devices` `["cpu","cuda"]` (profile mặc định chỉ có CPU). Giá trị lạ của `ASSISTANT_RAG_RERANK_MODEL` khiến `build_reranker` trả None, và hook giữ thứ tự dense. Profile nào không khớp runtime, trần bộ nhớ, thiết bị, tên trọng số hoặc danh sách mã từ xa đã review thì bị từ chối (`reranker_profile_invalid`).
+
+Có bốn script PEP 723 mỏng, cùng gọi `scripts.rag_reranker_worker.main`, mỗi script có lock riêng (`uv lock --script`, chạy bằng `--offline --frozen`):
+
+- `rag_reranker_worker.py`: torch 2.10.0+cpu, transformers 4.57.6. Đây là script cũ, không đổi.
+- `rag_reranker_worker_cuda.py`: torch 2.10.0+cu128, transformers 4.57.6.
+- `rag_reranker_worker_tf5.py`: torch +cpu, transformers 5.20.0 (phiên bản model card Nemotron-3.5 ghim).
+- `rag_reranker_worker_tf5_cuda.py`: cu128, transformers 5.20.0.
+
+### 9.2 Cách chấm của từng model và kết quả review mã từ xa
+
+**Không worker nào chạy mã từ xa.** Hai tệp `trust_remote_code` đã được đọc từng dòng. Chúng được ghim như artifact (SHA-256 nằm trong profile và trong `reviewed_remote_code`) nhưng không bao giờ được import. Worker dựng lại model từ lớp có sẵn của transformers, còn hợp đồng ghi `remote_code_executed: false`.
+
+- **Qwen3-VL-Reranker-2B** (`qwen3_vl_yes_no`). Cách chấm theo sentence-transformers: `1_LogitScore` có true = 9693 ("yes"), false = 2152 ("no"), điểm = sigmoid(logit[yes] − logit[no]) ở token cuối, bằng đúng softmax 2 lớp. Mẫu `reranker.jinja` cho cặp văn bản: system "Judge whether …" + `<Instruct>: {chỉ dẫn}<Query>:{q}\n<Document>:{d}` + lượt assistant mở. Chỉ dẫn mặc định của ST là "Retrieve text relevant to the user's query." Chỉ nạp `Qwen3VLTextModel` (bỏ qua `model.visual.*`, phần bị bỏ qua vẫn được băm), vị trí rope văn bản = cumsum(mask) − 1 trải trên 3 trục, đệm trái. `scripts/qwen3_vl_reranker.py` của repo model đã được review nhưng **không dùng**: nó cắt ngắn đầu vào, còn worker từ chối thay vì cắt. Vì không dùng nên không ghim.
+- **llama-nemotron-rerank-1b-v2** (`nemotron_rerank`). `llama_bidirectional_model.py` (SHA-256 `f0911d5b1ff55fed248a0f10a9a5dea5af3e61425b0d00617404688a3b4b3196`) đã được review: Llama hai chiều, mean pooling trên token thật, một Linear không bias, chia cho `temperature`. Mẫu `question:{q} \n \n passage:{p}` có BOS, pad `<|end_of_text|>`, điểm = sigmoid(logit). Phát hiện khi review: lớp config của mã từ xa đặt `temperature` trước `PretrainedConfig.__init__`, nên giá trị bị đặt lại về mặc định sinh văn bản 1,0. Vì thế profile chỉ chấp nhận `temperature` 1,0. Điều khoản Llama 3.2 đã được chủ dự án chấp nhận ngày 2026-12-18 (ghi trong `license` của profile).
+- **Nemotron-3.5-Rerank-1B** (`nemotron_mistral3_rerank`). `model.py` (SHA-256 `2eacda8f8c3a7420dbbee4c81ad4d5541b3e0ec357036cd9062071e938a3a376`) đã được review: Mistral3 kèm tháp thị giác Pixtral, `text_config.is_causal = false`, mean pooling rồi một Linear. Đường văn bản: `Ministral3Model` hai chiều, mẫu chat cho văn bản thuần `query: {q}\n\npassage: {d}`, trong đó `[` → `[‌` và `<` → `<‌`, không BOS/EOS, đệm phải. Đầu chấm là `2_Dense/model.safetensors` (F32 [1, 2048]); worker kiểm rằng bf16 của đầu này bằng đúng từng bit `language_model.score.weight`. Bỏ qua `model.vision_tower.*` và `model.multi_modal_projector.*`, phần bị bỏ qua vẫn được băm.
+- **Phát hiện ở transformers 5.x.** Khi `is_causal = false`, `create_causal_mask` chuyển sang `create_bidirectional_mask`. Hàm này có thể trả None với mặt nạ toàn 1, và SDPA khi đó dùng `module.is_causal`, vốn được gán cứng True trong `Ministral3Attention`. Kết quả là một cặp không đệm có thể bị chạy nhân quả. Worker luôn tạo mặt nạ cộng hai chiều 4D và đặt `self_attn.is_causal = False`, nên điểm không phụ thuộc vào việc lô có đệm hay không. Với model ngẫu nhiên tí hon ở 5.20.0, đường tham chiếu cho cùng điểm khi có đệm và khi không (lệch 0,0), nên nghi ngờ này được ghi lại để kiểm lần nữa ở bước parity với model thật.
+
+### 9.3 Thiết bị: `ASSISTANT_RAG_RERANK_DEVICE=cpu|gpu-lease`
+
+- `cpu` (mặc định): như §2.1.
+- `gpu-lease` (`LeasedReranker`): khi một worker CUDA khởi động, nó xin lease `short` của ADR-228 (`GPUAdmission.try_lease("short")`). Lease được giữ suốt đời process và trả khi process dừng (rảnh `ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS`, mặc định 30 s, khoảng 1–600; timeout; hủy; lỗi; nghỉ ở 3000 giây CPU; `close`). Worker GPU không tự khởi động lại sau khi nghỉ.
+  - Lease bị từ chối (voice đang thường trú, đang suy luận, lease khác đang giữ, CORE tạm dừng, admission chưa có hoặc lỗi) → `rerank_gpu_unavailable`: trung tính, không mở ngắt mạch, không backoff.
+  - `ASSISTANT_RAG_RERANK_GPU_FALLBACK=cpu` cho phép rơi về worker CPU của cùng profile; mặc định `none` nghĩa là giữ thứ tự dense.
+  - Worker CUDA thấy đúng một `CUDA_VISIBLE_DEVICES`, không có `RLIMIT_AS` (CUDA cần không gian địa chỉ lớn), vẫn có `RLIMIT_CPU`. Kiểm tra RAM trước khi khởi động vẫn áp dụng, và nếu bị từ chối thì không xin lease.
+  - Profile mặc định chỉ có CPU, nên `gpu-lease` với model mặc định → không có reranker.
+- `apps/harness/main.py` gắn `gpu_admission` vào `index_service.gpu_coordinator`. Reranker đọc nó lúc cần, nên khi cờ tắt không có gì đổi.
+
+### 9.4 Kiểm tra parity (model ngẫu nhiên tí hon, không trọng số thật)
+
+`tests/rag_rerank_parity.py` chạy trong môi trường uv đã lock của worker, qua `tests/test_rag_rerank_parity.py`. Mỗi model là một cấu hình float32 vài nghìn tham số:
+
+| Kiểm tra | Tham chiếu | Lệch lớn nhất |
+|---|---|---|
+| llama-nemotron (tf 4.57.6) | mã từ xa đã review, đệm trái | 3,7e-9 |
+| llama-nemotron | tính tay (mean pool + Linear, số float Python) | 3,2e-9 |
+| llama-nemotron | một cặp đứng riêng so với trong lô có đệm | 0,0 |
+| Qwen3-VL (tf 4.57.6) | `Qwen3VLForConditionalGeneration`, logit[yes] − logit[no] | 6,5e-9 |
+| Nemotron-3.5 (tf 5.20.0) | `model.py` đã review, lô có đệm | 0,0 |
+| Nemotron-3.5 | tính tay | 6,7e-9 |
+| Nemotron-3-Embed (tf 5.20.0) | ví dụ transformers trong model card (AutoModel + average pool + L2) | 3,9e-8 |
+| Nemotron-3-Embed MRL 1024 | cắt rồi chuẩn hóa lại bằng tay | 0,0 |
+
+Ngưỡng 2e-5. Thuộc tính hai chiều (token sau làm đổi trạng thái của vị trí đầu) được kiểm. Đây là parity phần mềm, **không phải** chất lượng model.
+
+## 10. Arm embedder và đặt tên collection song song
+
+### 10.1 Arm
+
+`ASSISTANT_RAG_EMBEDDER` mặc định là `qwen3-0.6b`. Chỉ giá trị này được triển khai. Bỏ trống hoặc `qwen3-0.6b` thì mọi đường đi giữ nguyên từng byte. Mọi giá trị khác, kể cả arm đánh giá đã biết, làm `approved_selection` từ chối với `rag_embedder_not_deployed`: triển khai RAG ở trạng thái tắt thay vì trộn vector của hai model trong một collection, và **không có gì ghi Qdrant**.
+
+- **E0 Qwen3-Embedding-0.6B**: worker truy vấn CPU production, cùng model, pooling và fingerprint với ingestion. Truy vấn có tiền tố chỉ dẫn đã duyệt, đoạn văn không có.
+- **E1 Nemotron-3-Embed-1B-BF16** (`scripts/rag_embed_worker_nemotron.py`, transformers 5.20.0 CPU, lock riêng; profile `configs/embedding-nemotron-3-embed-1b.json`, SHA-256 `a108fae16dc2d4fe2095dcc352878e6a8a548a5c14da79fb13a9a3a53f591213`, revision `0cdc5d16d358570653f9cbc2cff1f15cdf47cbdb`). Cách làm theo model card: tiền tố `query: ` / `passage: `, attention hai chiều có mặt nạ tạo tường minh, mean pooling, chuẩn hóa L2, 2048 chiều. Bản MRL 1024 = cắt 1024 giá trị đầu rồi chuẩn hóa lại. Checkpoint không có mã từ xa. Văn bản quá `max_tokens` 2048 bị từ chối, không cắt. Giao thức `rag-embed-v1`, trần RAM 6 GiB.
+- **E2 Qwen3-Embedding-4B Q8_0 GGUF** (`Qwen3-Embedding-4B-Q8_0.gguf`, SHA-256 `b60ae5ce2dd6a0b77f82cadf21def1f310a3e10cde380ad0081b07a9d416949d`, revision `f4602530db1d980e16da9d7d3a70294cf5c190be`). Chạy qua image llama.cpp đã ghim `local-assistant/llama-cuda:5c8854fd8` với `--embedding --pooling last`, ở container đánh giá riêng `aevra-embed-eval-qwen3-4b`, cổng loopback 18092 (không bao giờ 8080/7090), rootfs chỉ đọc, mount model chỉ đọc, bị xóa ở mọi đường thoát. Truy vấn dùng cùng tiền tố chỉ dẫn với E0. Trước vector đầu tiên, runner kiểm `/tokenize` rằng server thêm `<|endoftext|>` (151643): pooling token cuối của model card cần token này. Đây chỉ là arm đánh giá.
+
+Client nằm ở `benchmarks/rag_embed_arms.py` và chỉ được dùng trong lần đo MODEL-EVAL-002 (§11), với kho vector trong bộ nhớ.
+
+### 10.2 Re-index sau này vào collection song song
+
+Theo quyết định của chủ dự án ngày 2026-12-18: nếu Nemotron thắng MODEL-EVAL-002 thì được re-index vào collection mới, và **giữ `_v1`**.
+
+- Tên collection theo luật của `qdrant_ingestion`: `la_chunks_{model_fingerprint}_v1` (`parallel_collection_name`).
+- Theo ADR-221 PR 5a, journal ingestion khóa mỗi dòng theo binding `(collection_name, model_fingerprint, chunker)`. `parallel_binding(fingerprint, chunker, current=…)` tính binding mới cùng `binding_id` của nó và từ chối binding trùng collection hoặc model đang chạy.
+- Các dòng của binding mới nằm ở `journal-bindings.json`. Rollback là đổi `primary` về binding cũ; collection `_v1` không bị đụng.
+- Việc re-index, tạo collection và đổi selection đã duyệt (`configs/embedding-selected.json` + bản ghi duyệt) là các bước riêng, sau báo cáo §11. Nhánh này không làm bước nào trong số đó.
