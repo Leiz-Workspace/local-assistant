@@ -73,8 +73,13 @@ REASONS = frozenset(
         "file_type_mismatch",
         "invalid_name",
         "verification_failed",
+        # ADR-222 §12.9: a files-layout office output that does not open, or equals an input.
+        "unreadable",
+        "no_change",
     }
 )
+# Worker codes of the open mode that name the reason themselves.
+WORKER_REASONS = {"output_unreadable": "unreadable", "output_no_change": "no_change"}
 ZIP_SUFFIXES = frozenset({"docx", "xlsx", "pptx"})
 # The media sniff's own refusal codes: only a real type mismatch is file_type_mismatch; a
 # refused content (invalid_file_content, e.g. an external hyperlink) is verification_failed.
@@ -234,8 +239,8 @@ async def office_checks(content, suffix, office):
         return await office.verify(content, suffix)
     except OfficeWorkerError as error:
         code = WORKER_CODES.get(error.code, "output_rejected")
-        reason = None
-        if code == "output_rejected":
+        reason = WORKER_REASONS.get(error.code)
+        if code == "output_rejected" and reason is None:
             reason = await owned(
                 refusal_reason,
                 content,
@@ -247,8 +252,40 @@ async def office_checks(content, suffix, office):
         raise GeneratedOutputError(code, reason) from None
 
 
-async def verify_generated_output(content, suffix, *, office=None):
-    """Return (media_type, checks) for verified bytes, or raise GeneratedOutputError."""
+class OpenCheckedOffice:
+    """An office worker whose verify also opens the file and compares it with ``inputs``.
+
+    ADR-222 §12.9 (files layout): ``verify(content, suffix)`` keeps the call shape every
+    caller and stub uses, and runs the worker's open mode (H7 unreadable, S5b no_change).
+    """
+
+    def __init__(self, office, inputs=()):
+        self.office = office
+        self.inputs = tuple(inputs)
+
+    async def verify(self, content, suffix):
+        return await self.office.verify(
+            content, suffix, open_check=True, inputs=self.inputs
+        )
+
+
+def open_checked(office, inputs=()):
+    """``office`` wrapped for the open mode; None or an office without verify stays as it is."""
+    if office is None or not callable(getattr(office, "verify", None)):
+        return office
+    return OpenCheckedOffice(office, inputs)
+
+
+async def verify_generated_output(
+    content, suffix, *, office=None, open_check=False, inputs=()
+):
+    """Return (media_type, checks) for verified bytes, or raise GeneratedOutputError.
+
+    ``open_check`` (ADR-222 §12.9, files layout): office outputs must also open and differ
+    from every one of ``inputs`` (bytes of the user's files); without it nothing changes.
+    """
+    if open_check:
+        office = open_checked(office, inputs)
     if type(content) is not bytes or not content:
         raise GeneratedOutputError("output_rejected")
     if len(content) > MAX_OUTPUT_FILE_BYTES:

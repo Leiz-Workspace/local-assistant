@@ -932,3 +932,102 @@ def test_program_writes_reads_the_full_code_beyond_the_cap():
 
     code = "x = 1\n" * (CODE_CHARS // 6 + 10) + "ao.save(d)\n"
     assert len(code) > CODE_CHARS and program_writes(code) is True
+
+
+# --- ADR-222 §12.9 H7/S5b: files-layout outputs get the worker's open mode -----------------
+
+
+class RecordingOffice:
+    """An office worker stub that records how verify was called."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def verify(self, content, suffix, **options):
+        self.calls.append((suffix, options))
+        return {}
+
+
+async def through_office(content, suffix, office=None):
+    await office.verify(content, suffix)
+    return "application/octet-stream", {}
+
+
+@pytest.mark.asyncio
+async def test_file_mode_verify_opens_and_compares_inputs_of_the_same_type(
+    store, monkeypatch
+):
+    monkeypatch.setattr(
+        "apps.harness.code_tool.verify_generated_output", through_office
+    )
+    owner = uuid4()
+    rows = [
+        store.put(owner, content, name=name, kind="files", source="upload")
+        for name, content in (
+            ("hop dong.docx", b"PK word"),
+            ("so lieu.xlsx", b"PK book"),
+        )
+    ]
+
+    def kept(file_id):
+        found = store.get(owner, file_id, "files")
+        return found["name"], found["size"]
+
+    inputs = file_code_inputs([], [UUID(row["id"]) for row in rows], kept).inputs
+    office = RecordingOffice()
+    runner = FilesRunner(outcome(files=(("a.docx", b"PK one"), ("b.xlsx", b"PK two"))))
+    await run_code_tool(
+        runner,
+        store,
+        owner,
+        uuid4(),
+        {"code": "x = 1"},
+        office=office,
+        inputs=inputs,
+        file_mode=True,
+    )
+    assert office.calls == [
+        ("docx", {"open_check": True, "inputs": (b"PK word",)}),
+        ("xlsx", {"open_check": True, "inputs": (b"PK book",)}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_data_layout_verify_call_unchanged(store, monkeypatch):
+    monkeypatch.setattr(
+        "apps.harness.code_tool.verify_generated_output", through_office
+    )
+    office = RecordingOffice()
+    runner = FakeRunner(outcome(files=(("bang.xlsx", b"PK data"),)))
+    await run_code_tool(
+        runner, store, uuid4(), uuid4(), {"code": "x = 1"}, office=office
+    )
+    assert office.calls == [("xlsx", {})]
+
+
+@pytest.mark.asyncio
+async def test_open_check_refusals_name_their_reason():
+    from src.infrastructure.generated_output import (
+        GeneratedOutputError,
+        verify_generated_output,
+    )
+    from src.infrastructure.office_create import OfficeWorkerError
+
+    class Refusing:
+        def __init__(self, code):
+            self.code = code
+
+        async def verify(self, content, suffix, **options):
+            assert options["open_check"] is True
+            raise OfficeWorkerError(self.code)
+
+    for code, reason in (
+        ("output_unreadable", "unreadable"),
+        ("output_no_change", "no_change"),
+    ):
+        with pytest.raises(GeneratedOutputError) as refused:
+            await verify_generated_output(
+                b"{}", "json", office=Refusing(code), open_check=True, inputs=[b"x"]
+            )
+        assert refused.value.code == "output_rejected"
+        assert refused.value.reason == reason
