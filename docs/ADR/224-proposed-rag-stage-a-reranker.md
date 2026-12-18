@@ -6,7 +6,7 @@
 
 **Sửa đổi:** ADR-221 PR 6 và D5. ADR này là bản thực hiện PR 6.
 
-**Bổ sung 2026-12-18 (nhánh `feat/rag-model-arms`):** arm reranker độc lập với model và worker có lease GPU (§9), arm embedder và cách đặt tên collection song song (§10). Tất cả nằm sau cờ tắt mặc định.
+**Bổ sung 2026-12-18 (nhánh `feat/rag-model-arms`):** arm reranker độc lập với model và worker có lease GPU (§9), arm embedder và cách đặt tên collection song song (§10), đăng ký trước MODEL-EVAL-002 (§11, chưa chạy). Tất cả nằm sau cờ tắt mặc định.
 
 **Gốc:** `production` `d193eb0`, nhánh `feat/rag-stage-a-reranker`.
 
@@ -323,3 +323,102 @@ Theo quyết định của chủ dự án ngày 2026-12-18: nếu Nemotron thắ
 - Theo ADR-221 PR 5a, journal ingestion khóa mỗi dòng theo binding `(collection_name, model_fingerprint, chunker)`. `parallel_binding(fingerprint, chunker, current=…)` tính binding mới cùng `binding_id` của nó và từ chối binding trùng collection hoặc model đang chạy.
 - Các dòng của binding mới nằm ở `journal-bindings.json`. Rollback là đổi `primary` về binding cũ; collection `_v1` không bị đụng.
 - Việc re-index, tạo collection và đổi selection đã duyệt (`configs/embedding-selected.json` + bản ghi duyệt) là các bước riêng, sau báo cáo §11. Nhánh này không làm bước nào trong số đó.
+
+## 11. Đăng ký trước MODEL-EVAL-002: arm embedder × reranker (chưa chạy; để orchestrator chạy)
+
+Đăng ký ngày 2026-12-18, trước mọi lần chạy. Runner `benchmarks/rag_model_eval_002.py`. Mặc định là chạy khô (in kế hoạch); test chỉ dùng fake. Không ai được chạy lệnh `--live` trước khi commit đăng ký này có trên nhánh.
+
+### 11.1 Arm
+
+20 arm = 4 embedder × 5 reranker, **mỗi arm chạy một lần**. Baseline là `E0xR0`, tức production hôm nay.
+
+| Embedder | Model | Thiết bị |
+|---|---|---|
+| E0 | Qwen3-Embedding-0.6B (selection đã duyệt) | CPU, worker truy vấn production |
+| E1@2048 | Nemotron-3-Embed-1B-BF16, 2048 chiều | CPU (`rag_embed_worker_nemotron.py`) |
+| E1@1024 | như trên, cắt MRL 1024 rồi chuẩn hóa lại, **từ cùng lượt** 2048 | CPU |
+| E2 | Qwen3-Embedding-4B Q8_0 GGUF | GPU, llama-server đánh giá (§10.1) |
+
+| Reranker | Profile | Thiết bị |
+|---|---|---|
+| R0 | không rerank | – |
+| R1 | `qwen3-reranker-0.6b` (profile production, chỉ CPU) | CPU |
+| R2 | `qwen3-vl-reranker-2b` | CUDA `--gpu 0` |
+| R3 | `llama-nemotron-rerank-1b-v2` | CUDA |
+| R4 | `nemotron-3.5-rerank-1b` | CUDA |
+
+Mỗi lúc chỉ có một model GPU sống. Thứ tự: E0, E1, E2 nhúng toàn bộ, rồi R1…R4 lần lượt rerank cả 4 pool embedder. Mỗi reranker được nạp sẵn (`prewarm`) trước câu đầu tiên. Embedder hoặc reranker không khởi động được chỉ làm hỏng các arm của nó (ghi ở `failures`, không chạy lại). Riêng E0 hỏng thì cả lần chạy dừng (`baseline_embedder_failed`).
+
+### 11.2 Corpus (chỉ câu có câu trả lời; liên quan theo mức tài liệu)
+
+| Corpus | SHA-256 | Tài liệu | Câu hỏi | Cách chia đoạn |
+|---|---|---|---|---|
+| `rag_hit5` | `7d081ec4…a1c8c` | 5 | 40 | thang chunk harness (lượt index E0 trong bộ nhớ) |
+| `rag_hit5_v2` | `b3c2454d…bfbd5` | 8 | 80 | như trên |
+| `rag_hit5_v3` | `21af8d2d…2edff` | 12 | 120 | như trên |
+| D24 `tests/fixtures/embedding/retrieval.json` | `035640ea…562df` | 20 | 40 | một đoạn mỗi tài liệu |
+| ADR-038 `tests/fixtures/retrieval/d27-corpus.json` | `0bc96e6c…bd7ee8` | 24 | 36 | một đoạn mỗi tài liệu |
+
+Tổng 316 câu. SHA-256 đầy đủ được in bởi chạy khô (bước 2 ở §11.5), và runner ghi chúng vào `registered.corpora` của kết quả. Mọi arm nhúng **đúng cùng các đoạn**. Câu lạc đề không dùng. Bộ tiếng Việt công khai: trong repo không có bộ nào, và không tải thêm, nên **loại**.
+
+### 11.3 Cách đo
+
+- Với mỗi câu và mỗi embedder: tìm cosine chính xác trên mọi đoạn của corpus (kho trong bộ nhớ, không có Qdrant). Thứ tự đoạn được gộp thành thứ tự tài liệu (đoạn đầu tiên quyết định).
+- Reranker sắp lại 12 đoạn đầu theo điểm (bằng điểm thì giữ thứ tự dense). Phần còn lại giữ thứ tự dense. Rerank lỗi, timeout (120 s) hoặc bị từ chối thì giữ thứ tự dense và được đếm trong `rerank_outcomes`.
+- Truy vấn là `passive_retrieval.query_text(câu hỏi)`. E0 và E2 dùng tiền tố chỉ dẫn đã duyệt; E1 dùng `query: ` / `passage: `.
+- Chỉ số: R@10, nDCG@10 (nhị phân, nhiều tài liệu liên quan), MRR@10, hit@1, hit@5, cho toàn bộ, theo corpus và theo corpus × nhóm. Nhóm của hit5 là `lang`, `cross_lingual`, `style`; của D24 và ADR-038 là `group`; `split` chỉ để báo cáo.
+- Độ trễ: `query_seconds` = nhúng truy vấn + tìm + rerank; `rerank_seconds` = lượt gọi reranker. Lấy p95 theo nearest-rank.
+- Tài nguyên: VRAM dùng lớn nhất, MemAvailable nhỏ nhất, swap tăng thêm (mẫu 1 s, cùng `Sampler` với video_eval).
+
+### 11.4 Gate (cả bốn, từng arm so với `E0xR0`, trên toàn bộ 316 câu)
+
+1. **Không nhóm nào mất R@10**: mỗi corpus và mỗi corpus × giá trị nhóm phải có R@10 của arm ≥ baseline.
+2. **nDCG@10 tăng ≥ 0,03** và khoảng tin cậy 95% bootstrap ghép cặp (2000 vòng, seed 2002, lấy mẫu lại theo câu, phân vị) có **cận dưới > 0**.
+3. **p95 truy vấn < 3 s.**
+4. **p95 rerank < 4 s** (R0 không áp dụng, tính là đạt).
+
+Arm **thắng** là arm đạt cả bốn gate có mức tăng nDCG@10 lớn nhất; nếu bằng nhau thì chọn arm có p95 truy vấn thấp hơn. Không có arm nào đạt thì giữ nguyên production.
+
+Runner không bật cờ nào, không ghi Qdrant và không đổi selection. Hệ quả theo quyết định đã có của chủ dự án:
+
+- Nếu arm thắng dùng E1 (Nemotron) thì được re-index vào collection song song (§10.2) và giữ `_v1`; việc này là một thay đổi riêng, có test và có rollback.
+- Nếu arm thắng chỉ đổi reranker thì việc bật `ASSISTANT_RAG_RERANK_MODEL` / `…_DEVICE` vẫn theo D5 (ADR-221).
+- E2 thắng thì cần chủ dự án quyết riêng, vì cần GPU thường trú.
+
+### 11.5 Điều kiện và lệnh (cho orchestrator, trong cửa sổ GPU độc quyền)
+
+Điều kiện trước khi chạy:
+
+- Chạy từ checkout production sau khi merge (`models/` có sẵn), hoặc từ worktree có symlink `models -> /home/korosaki-ryukai/Workspace/Server/ai/models`.
+- `ASSISTANT_RAG_RERANK` và `ASSISTANT_RAG_EMBEDDER` không được đặt.
+- CORE vẫn chạy nhưng rảnh. Runner **không** tạm dừng CORE, vì khóa từ chối `core_paused`.
+- VRAM trống ≥ 8 GiB; runner tự kiểm (`gpu_headroom_insufficient`).
+
+```bash
+cd /home/korosaki-ryukai/Workspace/Server/ai
+# 0. Môi trường worker (cần mạng, chỉ thư viện, không tải trọng số)
+uv sync --frozen --script scripts/rag_reranker_worker.py
+uv sync --frozen --script scripts/rag_reranker_worker_cuda.py
+uv sync --frozen --script scripts/rag_reranker_worker_tf5_cuda.py
+uv sync --frozen --script scripts/rag_embed_worker_nemotron.py
+docker image inspect local-assistant/llama-cuda:5c8854fd8 >/dev/null
+# 1. Parity phần mềm trong môi trường đã lock (model tí hon, CPU, vài giây)
+RAG_PARITY_MODELS=$PWD/models PYTHONHASHSEED=0 PYTHONPATH=.:tests nice -n 10 \
+  .venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-eval002 \
+  -q tests/test_rag_rerank_parity.py && rm -rf $HOME/.cache/pt-eval002
+# 2. Chạy khô: in kế hoạch, SHA corpus, 20 arm, gate
+PYTHONPATH=. .venv/bin/python -m benchmarks.rag_model_eval_002
+# 3. Lần chạy đăng ký (giữ khóa đo CORE cả lần chạy)
+PYTHONPATH=. nice -n 10 .venv/bin/python -m benchmarks.rag_model_eval_002 --live \
+  --device cuda --gpu 0 --models $PWD/models \
+  --out $HOME/.cache/aevra-model-eval-002/r1
+```
+
+Kết quả nằm ở `$HOME/.cache/aevra-model-eval-002/r1/results.json`: tệp 0600, ngoài git, chỉ chứa id, khóa tài liệu, điểm và thời gian, không có văn bản. Ghi kết quả vào mục §11.7 mới. Ước lượng thời gian: E0 khoảng 15 phút cho chia đoạn và nhúng; E1 trên CPU khoảng 20–40 phút; E2 vài phút; R1 trên CPU khoảng 1–2 giờ (theo §5.4, khoảng 10–17 s mỗi lô 12 cặp, 4 pool × 316 câu); R2–R4 trên GPU mỗi model dưới 15 phút. Khóa đặt `expected_seconds` 6 giờ.
+
+### 11.6 Hạn chế đã biết trước khi chạy
+
+- R1 chỉ chạy trên CPU (profile production), nên gate 4 nhiều khả năng trượt với R1 theo §5.4. R2–R4 được đo trên GPU, nên độ trễ của chúng chỉ đúng khi được cấp lease GPU (§9.3).
+- E2 được đo trên GPU. Nếu E2 thắng thì triển khai cần GPU thường trú, nên cần quyết riêng.
+- Số token của E2 không có (llama-server không trả số token theo từng đầu vào).
+- Liên quan đo ở mức tài liệu, và corpus là corpus tổng hợp đã commit. Không có bộ công khai.
