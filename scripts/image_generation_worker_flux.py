@@ -8,6 +8,10 @@ reference code (Falconsai/nsfw_image_detection, refused above 0.85), writes the 
 host-chosen output path and prints one JSON receipt on stdout. FLUX.2 [klein] ships no filter
 of its own, so a filter that does not load or gives no verdict refuses the image. It never
 downloads, never contacts the network and never reads anything but the three snapshots.
+
+An edit (ADR-227 WP14) adds ``references`` (1-4) to the request and ``--input-dir`` to the
+command line: the host-written reference images ref0..ref3 condition the generation. A text to
+image request keeps exactly the ADR-226 fields.
 """
 # /// script
 # requires-python = ">=3.12,<3.13"
@@ -43,6 +47,11 @@ MAX_PIXELS = 1024 * 1024
 STEPS = range(1, 51)
 DEVICES = ("cuda-offload", "cuda-sequential", "cpu")
 REQUEST_FIELDS = frozenset({"prompt", "width", "height", "steps", "guidance", "seed"})
+# FLUX.2 [klein] conditions on one to four reference images (edits only).
+MAX_REFERENCES = 4
+REFERENCE_FORMATS = ("PNG", "JPEG", "WEBP")
+MAX_REFERENCE_PIXELS = 50_000_000
+MAX_REFERENCE_BYTES = 20 * 1024 * 1024
 MIB = 1024 * 1024
 # BFL's FLUX.2 reference refuses an image whose "nsfw" score is above this (flux2 text_encoder.py).
 NSFW_THRESHOLD = 0.85
@@ -61,8 +70,13 @@ def read_request(stream=None):
     if len(raw) > 65536:
         raise ValueError("request_too_large")
     value = json.loads(raw)
-    if not isinstance(value, dict) or set(value) != REQUEST_FIELDS:
+    if not isinstance(value, dict) or set(value) - {"references"} != REQUEST_FIELDS:
         raise ValueError("request_fields")
+    references = value.get("references", 0)
+    if "references" in value and (
+        type(references) is not int or not 1 <= references <= MAX_REFERENCES
+    ):
+        raise ValueError("references")
     prompt = value["prompt"]
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= MAX_PROMPT_CHARS:
         raise ValueError("prompt")
@@ -83,6 +97,34 @@ def read_request(stream=None):
     if type(value["seed"]) is not int or not 0 <= value["seed"] <= 4294967295:
         raise ValueError("seed")
     return value
+
+
+def reference_paths(input_dir, count):
+    """Return the host-written reference files ref0..ref{count-1}; None refuses the job."""
+    if count == 0:
+        return [] if input_dir is None else None
+    if input_dir is None or not os.path.isdir(input_dir):
+        return None
+    paths = [os.path.join(input_dir, f"ref{index}") for index in range(count)]
+    for path in paths:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        if not 0 < os.path.getsize(path) <= MAX_REFERENCE_BYTES:
+            return None
+    return paths
+
+
+def load_references(paths):
+    """Decode each reference (PNG, JPEG or WEBP only) to RGB."""
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = MAX_REFERENCE_PIXELS
+    images = []
+    for path in paths:
+        with Image.open(path, formats=REFERENCE_FORMATS) as image:
+            image.load()
+            images.append(image.convert("RGB"))
+    return images
 
 
 def checker_code(checker, extractor):
@@ -278,7 +320,7 @@ def stage_peak(torch, device):
     return value
 
 
-def generate(args, request, stats):
+def generate(args, request, stats, references=()):
     """Generate in two stages so the text encoder and the transformer never share memory.
 
     Stage 1 loads only the Qwen3 text encoder and tokenizer and encodes the prompt; stage 2
@@ -313,15 +355,18 @@ def generate(args, request, stats):
     started = time.monotonic()
     # A CPU generator gives the same noise for a seed on every device mode.
     generator = torch.Generator(device="cpu").manual_seed(request["seed"])
+    options = dict(
+        prompt_embeds=embeds.to(target),
+        width=request["width"],
+        height=request["height"],
+        num_inference_steps=request["steps"],
+        guidance_scale=float(request["guidance"]),
+        generator=generator,
+    )
+    if references:
+        options["image"] = list(references)
     with torch.inference_mode():
-        result = pipe(
-            prompt_embeds=embeds.to(target),
-            width=request["width"],
-            height=request["height"],
-            num_inference_steps=request["steps"],
-            guidance_scale=float(request["guidance"]),
-            generator=generator,
-        )
+        result = pipe(**options)
     image = result.images[0]
     del result, embeds
     release(pipe, args.device)
@@ -346,6 +391,8 @@ def main():
     parser.add_argument("--nsfw-dir", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--device", choices=DEVICES, required=True)
+    # Host-written reference images ref0..ref3 of an edit; absent for text to image.
+    parser.add_argument("--input-dir", default=None)
     # Coarse runaway guard for the CPU smoke only; the host checks MemAvailable first.
     parser.add_argument("--memory-bytes", type=int, default=48 * 1024**3)
     # Benchmark only: a fresh path for timing and peak-memory numbers. The app never passes it.
@@ -365,8 +412,10 @@ def main():
         request = read_request()
     except (ValueError, TypeError, json.JSONDecodeError):
         return fail("image_request_invalid")
+    paths = reference_paths(args.input_dir, request.get("references", 0))
     if (
-        os.path.lexists(args.output)
+        paths is None
+        or os.path.lexists(args.output)
         or not os.path.isdir(args.model_dir)
         or not os.path.isdir(os.path.join(args.safety_dir, "safety_checker"))
         or not os.path.isdir(os.path.join(args.safety_dir, "feature_extractor"))
@@ -374,6 +423,10 @@ def main():
         or (args.bench_stats is not None and os.path.lexists(args.bench_stats))
     ):
         return fail("image_worker_paths_invalid")
+    try:
+        references = load_references(paths)
+    except Exception:
+        return fail("image_request_invalid")
     stats = {
         "device": args.device,
         "width": request["width"],
@@ -385,7 +438,7 @@ def main():
         import torch
 
         try:
-            image = generate(args, request, stats)
+            image = generate(args, request, stats, references)
             safety_started = time.monotonic()
             # Never hand back an image without a passing verdict from both filters.
             code = filter_image(args, image, stats)

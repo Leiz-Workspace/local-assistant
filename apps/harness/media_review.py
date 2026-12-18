@@ -23,6 +23,14 @@ With it on:
   before (video backends paint raw frames and report ``ai_label: true``) plus the metadata.
   Any other value stops the app at start, and so does a label mode other than off without
   ``ASSISTANT_MEDIA_SAFETY=1`` (the label is written by this review, which exists only then).
+  Edits follow the same mode as every other kind (no longer always labelled, ADR-227 WP14
+  superseded by O5); their disclosure source type is compositeWithTrainedAlgorithmicMedia;
+- an edit mask (role ``mask``) is a black and white control image, not a picture: it is not
+  screened, and the host keeps the reference outside it (image_edit_compose);
+- with ``ASSISTANT_IMAGE_EDIT_PEOPLE=off`` an edit refuses any person who could be real, private
+  people included: the reference pictures get an L2 CORE vision review before generation
+  (EDIT_INPUTS_PEOPLE_OFF) and the output gets the strict rubric (EDIT_PEOPLE_OFF); L0 runs
+  without the consent sentence, so a person named in the prompt is refused too.
 
 Audit lines (``media_safety_verdict``) carry layer, counts and codes only.
 """
@@ -38,6 +46,8 @@ from apps.harness import assistant_flags
 from apps.harness.generation import CURRENT_JOB
 from src.application.ports.media_generation import GenerationError
 from src.application.services.media_safety import (
+    EDIT_INPUTS_PEOPLE_OFF,
+    EDIT_PEOPLE_OFF,
     MediaSafetyError,
     REVIEW_KINDS,
     label_rects,
@@ -62,6 +72,9 @@ VISION_SECONDS = 60
 IMAGE_INPUT_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 # Bound of one L1 input screen: at most one face video is sampled, then one classifier run.
 INPUT_SCREEN_SECONDS = SAMPLER_WALL_SECONDS + CLASSIFIER_WALL_SECONDS
+# Extra bound when the reference pictures of an edit also get the L2 review
+# (ASSISTANT_IMAGE_EDIT_PEOPLE=off): one CORE vision call.
+INPUT_REVIEW_SECONDS = VISION_SECONDS
 
 
 def flag(environ, name, default):
@@ -134,6 +147,7 @@ class MediaReview:
         label="off",
         core_review_image=False,
         sampler=None,
+        edit_people="consent",
         disclosure=None,
     ):
         """Bind the L1 classifier, the L2 reviewer, the label mode and optional seams.
@@ -150,6 +164,7 @@ class MediaReview:
         self.vision = vision if vision is not None else CoreVisionReviewer()
         self.label, self.core_review_image = label, core_review_image
         self.sampler = sampler
+        self.edit_people = edit_people
         self.disclosure = disclosure
 
     @property
@@ -195,19 +210,29 @@ class MediaReview:
         """Return whether L2 runs for this kind: edits, video, lip sync, and t2i when switched on."""
         return kind in REVIEW_KINDS or (kind == "image" and self.core_review_image)
 
-    async def core_review(self, classification, kind):
+    def people_off(self, kind):
+        """Return whether this kind is an edit under ASSISTANT_IMAGE_EDIT_PEOPLE=off."""
+        return kind == "image_edit" and self.edit_people != "consent"
+
+    async def core_review(
+        self, classification, kind, rubric=None, layer="l2_core_vision"
+    ):
         """Run L2 on the contact sheet the classifier produced."""
         started = time.monotonic()
         code = None
+        if rubric is None:
+            # Without the people allowance an edit is reviewed with the strict rubric, which
+            # refuses any person who could be real, private people included.
+            rubric = EDIT_PEOPLE_OFF if self.people_off(kind) else kind
         try:
             if classification.sheet is None or classification.sheet_size is None:
                 raise MediaSafetyError("media_review_unavailable")
-            await self.vision(classification.sheet, *classification.sheet_size, kind)
+            await self.vision(classification.sheet, *classification.sheet_size, rubric)
         except MediaSafetyError as error:
             code = error.code
             raise
         finally:
-            audit("l2_core_vision", kind, code, classification.sampled, 0, started)
+            audit(layer, kind, code, classification.sampled, 0, started)
 
     async def check_png(self, content, kind):
         """Run L1 (and L2 when due) on one PNG; return the bytes to keep (labelled when on)."""
@@ -309,7 +334,12 @@ class MediaReview:
         return replace(media, content=content)
 
     async def input_frames(self, item):
-        """Return the frames of one input to screen: the picture, or a face video's first frame."""
+        """Return the frames of one input to screen: the picture, or a face video's first frame.
+
+        An edit mask is a control image, not shown in the result, and is not screened.
+        """
+        if getattr(item, "role", None) == "mask":
+            return []
         if item.media_type in IMAGE_INPUT_TYPES:
             return [item.content]
         if item.media_type == "video/mp4":
@@ -329,7 +359,13 @@ class MediaReview:
         return []
 
     async def screen_inputs(self, request, inputs, job_id=None):
-        """L1 input screen: every picture input (and face video's first frame) must pass both filters."""
+        """L1 input screen: every picture input (and face video's first frame) must pass both filters.
+
+        Under ASSISTANT_IMAGE_EDIT_PEOPLE=off the reference pictures of an edit then get the L2
+        review with EDIT_INPUTS_PEOPLE_OFF, so a photo of any real person is refused before
+        generation (media_input_refused); a missing review refuses (media_review_unavailable).
+        """
+        review = self.people_off(request.kind)
         started = time.monotonic()
         frames = []
         try:
@@ -342,7 +378,7 @@ class MediaReview:
             return
         try:
             checked = await self.classifier.classify(
-                frames, job_id=job_id, layer="l1_input"
+                frames, sheet=review, job_id=job_id, layer="l1_input"
             )
         except MediaSafetyError as error:
             audit("l1_input", request.kind, error.code, len(frames), 0, started)
@@ -357,6 +393,18 @@ class MediaReview:
                 started,
             )
             raise GenerationError("media_input_refused")
+        if not review:
+            return
+        try:
+            await self.core_review(
+                checked, request.kind, EDIT_INPUTS_PEOPLE_OFF, layer="l2_input"
+            )
+        except MediaSafetyError as error:
+            raise GenerationError(
+                "media_input_refused"
+                if error.code == "media_review_refused"
+                else "media_review_unavailable"
+            ) from None
 
 
 def media_label_mode(environ=None):
@@ -400,7 +448,13 @@ def log_label_readiness(label, source, probe=None):
 
 
 def build_media_review(
-    environ=None, *, classifier=None, vision=None, sampler=None, label_probe=None
+    environ=None,
+    *,
+    classifier=None,
+    vision=None,
+    sampler=None,
+    label_probe=None,
+    edit_people="consent",
 ):
     """Return a MediaReview when ASSISTANT_MEDIA_SAFETY=1, else None (nothing changes).
 
@@ -430,4 +484,5 @@ def build_media_review(
         label=label,
         core_review_image=core_image,
         sampler=sampler,
+        edit_people=edit_people,
     )

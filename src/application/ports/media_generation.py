@@ -1,7 +1,8 @@
 """Define model-neutral bounded media requests and host-owned generation output contracts (port v2, ADR-227).
 
-Kinds: ``image`` (text to image), ``image_edit`` (reference images plus text), ``video`` (text or
-first frame to video), ``lipsync`` (face plus speech to video) and ``speech`` (text to WAV). Inputs
+Kinds: ``image`` (text to image), ``image_edit`` (one to ten reference images plus text, and an
+optional mask whose outside the host keeps from the first reference), ``video`` (text or first
+frame to video), ``lipsync`` (face plus speech to video) and ``speech`` (text to WAV). Inputs
 are owner artifact ids that the host resolves and checks; a request never carries a path, a URL,
 a model name or an executable option.
 """
@@ -16,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MIB = 1024 * 1024
 KINDS = ("image", "image_edit", "video", "lipsync", "speech")
-ROLES = ("reference", "first_frame", "face", "audio")
+ROLES = ("reference", "first_frame", "face", "audio", "mask")
 # Video sizes are multiples of 32 with the long side at most 1280 and the short side at most
 # 720 (so 704 in practice). These presets are what the UI offers and what backends measure.
 VIDEO_SIZE_PRESETS = ((832, 480), (480, 832), (1280, 704))
@@ -27,7 +28,10 @@ VIDEO_MAX_SECONDS = 8
 VIDEO_MAX_FPS = 24
 PROMPT_CHARS = 6000
 SPEECH_TEXT_CHARS = 1200
-MAX_INPUTS = 4
+# Ten references plus one mask for an edit (FLUX 3 Image Klein takes up to ten references);
+# every other kind keeps its own smaller count, checked per kind below.
+MAX_INPUTS = 11
+MAX_EDIT_REFERENCES = 10
 # Every resolved input of one job together, read into memory once.
 MAX_INPUT_TOTAL_BYTES = 64 * MIB
 # Progress phases a backend may report; anything else is ignored.
@@ -67,8 +71,9 @@ KIND_LIMITS = {
     "image": KindLimits(
         "image/png", "png", 8 * MIB, 930, None, False, "image.generate", "anh"
     ),
+    # Edits are kept in the artifact store, so the result can be opened and edited again.
     "image_edit": KindLimits(
-        "image/png", "png", 8 * MIB, 930, None, False, "image.edit", "anh-sua"
+        "image/png", "png", 8 * MIB, 930, None, True, "image.edit", "anh-sua"
     ),
     "video": KindLimits(
         "video/mp4",
@@ -95,12 +100,15 @@ ROLE_MEDIA = {
     "first_frame": IMAGE_MEDIA,
     "face": IMAGE_MEDIA | {"video/mp4"},
     "audio": frozenset({"audio/wav"}),
+    # A mask is a PNG: white (or any non-zero) pixels may change, black pixels are kept.
+    "mask": frozenset({"image/png"}),
 }
 ROLE_MAX_BYTES = {
     "reference": 20 * MIB,
     "first_frame": 20 * MIB,
     "face": 32 * MIB,
     "audio": 16 * MIB,
+    "mask": 20 * MIB,
 }
 
 
@@ -116,7 +124,7 @@ class MediaInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
     artifact_id: str = Field(min_length=36, max_length=36)
-    role: Literal["reference", "first_frame", "face", "audio"]
+    role: Literal["reference", "first_frame", "face", "audio", "mask"]
 
     @model_validator(mode="after")
     def validate_id(self):
@@ -172,7 +180,11 @@ class GenerationRequest(BaseModel):
         return self
 
     def check_image(self, roles):
-        """Image and edit keep the v1 envelope: 256..1024 in multiples of 64, no duration."""
+        """Image and edit keep the v1 envelope: 256..1024 in multiples of 64, no duration.
+
+        An edit takes 1..10 references and at most one mask, listed last; each backend may take
+        fewer references (FLUX.2 klein 4B: 4) and refuses more with edit_reference_required.
+        """
         if self.prompt is None:
             raise ValueError("prompt_required")
         if self.seconds is not None or self.fps is not None:
@@ -186,10 +198,16 @@ class GenerationRequest(BaseModel):
                 raise ValueError("image_size_invalid")
         if self.kind == "image" and roles:
             raise ValueError("unexpected_inputs")
-        if self.kind == "image_edit" and (
-            not 1 <= len(roles) <= 2 or set(roles) != {"reference"}
-        ):
-            raise ValueError("edit_reference_required")
+        if self.kind == "image_edit":
+            references = roles.count("reference")
+            masks = roles.count("mask")
+            if (
+                not 1 <= references <= MAX_EDIT_REFERENCES
+                or masks > 1
+                or references + masks != len(roles)
+                or (masks and roles[-1] != "mask")
+            ):
+                raise ValueError("edit_reference_required")
 
     def check_video(self, roles):
         """Video: multiples of 32, long side <= 1280, short side <= 720, explicit seconds and fps."""

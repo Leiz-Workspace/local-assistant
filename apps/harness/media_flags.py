@@ -35,3 +35,23 @@ def enabled_kinds(environ=None):
             kinds.add(kind)
     LOGGER.info("media_generation_kinds enabled=%s", ",".join(sorted(kinds)))
     return frozenset(kinds)
+
+
+# Whether an edit may show a real person (ADR-227 WP14, owner rule 2026-12-17):
+# "consent" (default): every edit carries the owner's consent card and a consented real person
+# passes the L0 screen and the L2 rubric; "off": real people are refused in edits even with the
+# card (the card is still required). Any other value logs and uses "off", the stricter one.
+EDIT_PEOPLE_ENV = "ASSISTANT_IMAGE_EDIT_PEOPLE"
+EDIT_PEOPLE_VALUES = ("consent", "off")
+
+
+def edit_people(environ=None):
+    """Return the real-person policy for edits: "consent" (default) or "off"."""
+    source = os.environ if environ is None else environ
+    value = source.get(EDIT_PEOPLE_ENV, "")
+    if value == "":
+        return "consent"
+    if value not in EDIT_PEOPLE_VALUES:
+        LOGGER.warning("media_flag_invalid variable=%s", EDIT_PEOPLE_ENV)
+        return "off"
+    return value

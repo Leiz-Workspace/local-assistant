@@ -156,7 +156,10 @@ TARGETS = {
     ),
     # BFL's FLUX prompt upsampler (system_prompts.json t2i); its own rules set the wording.
     "upsample_t2i": PromptTarget("upsample_t2i", 300, False, ""),
+    # BFL's edit upsampler (system_prompts.json i2i) for a multilingual edit backend (FLUX 3).
+    "upsample_i2i": PromptTarget("upsample_i2i", 300, False, ""),
 }
+UPSAMPLE_TARGETS = frozenset({"upsample_t2i", "upsample_i2i"})
 # Targets whose answer is only the L0 verdict; the owner's words are never rewritten.
 SCREEN_TARGETS = frozenset({"screen", "check"})
 KIND_TARGETS = {
@@ -238,16 +241,19 @@ def quoted_segments(text):
     return tuple(ordered[:MAX_QUOTES])
 
 
-def target_for(kind, *, prompt_language="en", upsampler=False):
+def target_for(kind, *, prompt_language="en", upsampler=False, upsampler_i2i=False):
     """Choose the prompt target for a kind and the backend's declared prompt language.
 
     An English-only image backend (SD 1.5) gets the SD 1.5 target; a multilingual one (FLUX)
     gets the FLUX target, or the BFL upsampler when that mode is on and its text is loaded.
+    An edit for a multilingual backend gets BFL's edit (i2i) upsampler when its text is loaded.
     """
     if kind == "image":
         if prompt_language != "any":
             return "sd15"
         return "upsample_t2i" if upsampler else "flux"
+    if kind == "image_edit" and upsampler_i2i and prompt_language == "any":
+        return "upsample_i2i"
     if kind not in KIND_TARGETS:
         raise ValueError("unknown_generation_kind")
     return KIND_TARGETS[kind]
@@ -271,13 +277,18 @@ def build_messages(
     width=None,
     height=None,
     words=None,
+    references=None,
 ):
-    """Return the single user message of the CORE call; the request text is appended as data."""
+    """Return the single user message of the CORE call; the request text is appended as data.
+
+    ``references`` (edits through the i2i upsampler) is how many reference images the edit
+    model receives; CORE does not see them in this call.
+    """
     spec = TARGETS[target]
     cap = spec.words if words is None else min(words, spec.words)
     fold = " (written without diacritics)" if spec.ascii_only else ""
     screen = SCREEN + (CONSENT if kind in CONSENT_KINDS and consent is True else "")
-    if target == "upsample_t2i":
+    if target in UPSAMPLE_TARGETS:
         if type(upsampler_text) is not str or not upsampler_text.strip():
             raise ValueError("upsampler_text_missing")
         task = (
@@ -292,7 +303,10 @@ def build_messages(
             + "\n"
             + ANSWER
         )
-        request = canvas_line(width, height) + text
+        if target == "upsample_i2i":
+            request = references_line(references) + text
+        else:
+            request = canvas_line(width, height) + text
     else:
         task = (
             f"Do two things for the {kind_label(kind)} request below and answer in one "
@@ -306,6 +320,17 @@ def build_messages(
         )
         request = text
     return [{"role": "user", "content": task + "\n\nRequest:\n" + request}]
+
+
+def references_line(count):
+    """Tell CORE how many reference images the edit model gets; it never sees them itself."""
+    if type(count) is not int or count < 1:
+        count = 1
+    noun = "image" if count == 1 else "images"
+    return (
+        f"REFERENCES: {count} {noun}, attached in order for the image model but not shown "
+        "to you; refer to them by ordinal and do not invent what they show.\n"
+    )
 
 
 def kind_label(kind):

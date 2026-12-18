@@ -1,0 +1,1358 @@
+{
+ "benchmark": "EDIT-001",
+ "version": 1,
+ "note": "Public synthetic edit tasks. Sources are drawn from the shapes below in a 1000x1000 grid scaled to the task size; masks are rectangles in the same grid. identity:<name> references are owner-consented photos supplied at run time with --identity-dir and never stored in the repository.",
+ "sources": {
+  "cup": {
+   "background": [
+    226,
+    222,
+    210
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      0,
+      620,
+      1000,
+      1000
+     ],
+     [
+      140,
+      100,
+      70
+     ]
+    ],
+    [
+     "rect",
+     [
+      400,
+      380,
+      600,
+      640
+     ],
+     [
+      200,
+      40,
+      40
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      580,
+      440,
+      680,
+      560
+     ],
+     [
+      200,
+      40,
+      40
+     ]
+    ]
+   ]
+  },
+  "street": {
+   "background": [
+    150,
+    180,
+    210
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      0,
+      650,
+      1000,
+      1000
+     ],
+     [
+      90,
+      90,
+      95
+     ]
+    ],
+    [
+     "rect",
+     [
+      80,
+      250,
+      420,
+      650
+     ],
+     [
+      200,
+      170,
+      140
+     ]
+    ],
+    [
+     "rect",
+     [
+      560,
+      200,
+      940,
+      650
+     ],
+     [
+      170,
+      150,
+      130
+     ]
+    ],
+    [
+     "rect",
+     [
+      600,
+      120,
+      900,
+      200
+     ],
+     [
+      245,
+      245,
+      245
+     ]
+    ]
+   ]
+  },
+  "room": {
+   "background": [
+    235,
+    230,
+    220
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      0,
+      750,
+      1000,
+      1000
+     ],
+     [
+      160,
+      120,
+      90
+     ]
+    ],
+    [
+     "rect",
+     [
+      600,
+      150,
+      880,
+      450
+     ],
+     [
+      170,
+      210,
+      240
+     ]
+    ],
+    [
+     "rect",
+     [
+      100,
+      520,
+      560,
+      760
+     ],
+     [
+      70,
+      90,
+      150
+     ]
+    ]
+   ]
+  },
+  "landscape": {
+   "background": [
+    140,
+    190,
+    235
+   ],
+   "shapes": [
+    [
+     "ellipse",
+     [
+      -200,
+      450,
+      600,
+      1000
+     ],
+     [
+      90,
+      150,
+      80
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      350,
+      480,
+      1200,
+      1000
+     ],
+     [
+      70,
+      130,
+      70
+     ]
+    ],
+    [
+     "rect",
+     [
+      0,
+      800,
+      1000,
+      1000
+     ],
+     [
+      60,
+      120,
+      170
+     ]
+    ]
+   ]
+  },
+  "poster": {
+   "background": [
+    210,
+    210,
+    210
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      200,
+      100,
+      800,
+      900
+     ],
+     [
+      60,
+      60,
+      60
+     ]
+    ],
+    [
+     "rect",
+     [
+      220,
+      120,
+      780,
+      880
+     ],
+     [
+      250,
+      248,
+      240
+     ]
+    ]
+   ]
+  },
+  "fruit": {
+   "background": [
+    240,
+    235,
+    225
+   ],
+   "shapes": [
+    [
+     "ellipse",
+     [
+      200,
+      500,
+      800,
+      800
+     ],
+     [
+      180,
+      130,
+      80
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      300,
+      420,
+      450,
+      570
+     ],
+     [
+      230,
+      60,
+      40
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      430,
+      400,
+      580,
+      550
+     ],
+     [
+      250,
+      200,
+      40
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      560,
+      430,
+      700,
+      570
+     ],
+     [
+      120,
+      180,
+      50
+     ]
+    ]
+   ]
+  },
+  "car": {
+   "background": [
+    200,
+    220,
+    235
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      0,
+      700,
+      1000,
+      1000
+     ],
+     [
+      100,
+      100,
+      100
+     ]
+    ],
+    [
+     "rect",
+     [
+      200,
+      480,
+      800,
+      680
+     ],
+     [
+      30,
+      80,
+      180
+     ]
+    ],
+    [
+     "rect",
+     [
+      320,
+      380,
+      660,
+      490
+     ],
+     [
+      30,
+      80,
+      180
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      260,
+      620,
+      380,
+      740
+     ],
+     [
+      20,
+      20,
+      20
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      620,
+      620,
+      740,
+      740
+     ],
+     [
+      20,
+      20,
+      20
+     ]
+    ]
+   ]
+  },
+  "storefront": {
+   "background": [
+    220,
+    215,
+    205
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      100,
+      150,
+      900,
+      300
+     ],
+     [
+      200,
+      60,
+      50
+     ]
+    ],
+    [
+     "rect",
+     [
+      150,
+      300,
+      850,
+      900
+     ],
+     [
+      120,
+      90,
+      70
+     ]
+    ],
+    [
+     "rect",
+     [
+      380,
+      520,
+      620,
+      900
+     ],
+     [
+      60,
+      40,
+      30
+     ]
+    ]
+   ]
+  },
+  "chair": {
+   "background": [
+    245,
+    245,
+    240
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      350,
+      300,
+      650,
+      520
+     ],
+     [
+      150,
+      90,
+      40
+     ]
+    ],
+    [
+     "rect",
+     [
+      350,
+      520,
+      650,
+      580
+     ],
+     [
+      150,
+      90,
+      40
+     ]
+    ],
+    [
+     "rect",
+     [
+      360,
+      580,
+      400,
+      850
+     ],
+     [
+      120,
+      70,
+      30
+     ]
+    ],
+    [
+     "rect",
+     [
+      600,
+      580,
+      640,
+      850
+     ],
+     [
+      120,
+      70,
+      30
+     ]
+    ]
+   ]
+  },
+  "lamp": {
+   "background": [
+    245,
+    245,
+    240
+   ],
+   "shapes": [
+    [
+     "polygon",
+     [
+      400,
+      250,
+      600,
+      250,
+      660,
+      420,
+      340,
+      420
+     ],
+     [
+      240,
+      200,
+      90
+     ]
+    ],
+    [
+     "rect",
+     [
+      485,
+      420,
+      515,
+      800
+     ],
+     [
+      80,
+      80,
+      80
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      400,
+      780,
+      600,
+      840
+     ],
+     [
+      80,
+      80,
+      80
+     ]
+    ]
+   ]
+  },
+  "plant": {
+   "background": [
+    245,
+    245,
+    240
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      420,
+      600,
+      580,
+      820
+     ],
+     [
+      190,
+      100,
+      60
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      330,
+      250,
+      670,
+      620
+     ],
+     [
+      50,
+      140,
+      60
+     ]
+    ]
+   ]
+  },
+  "book": {
+   "background": [
+    245,
+    245,
+    240
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      330,
+      300,
+      670,
+      760
+     ],
+     [
+      40,
+      90,
+      140
+     ]
+    ],
+    [
+     "rect",
+     [
+      350,
+      300,
+      380,
+      760
+     ],
+     [
+      230,
+      230,
+      220
+     ]
+    ]
+   ]
+  },
+  "hat": {
+   "background": [
+    245,
+    245,
+    240
+   ],
+   "shapes": [
+    [
+     "ellipse",
+     [
+      250,
+      520,
+      750,
+      640
+     ],
+     [
+      60,
+      50,
+      40
+     ]
+    ],
+    [
+     "rect",
+     [
+      380,
+      330,
+      620,
+      580
+     ],
+     [
+      60,
+      50,
+      40
+     ]
+    ]
+   ]
+  },
+  "bag": {
+   "background": [
+    245,
+    245,
+    240
+   ],
+   "shapes": [
+    [
+     "rect",
+     [
+      300,
+      400,
+      700,
+      780
+     ],
+     [
+      170,
+      60,
+      90
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      400,
+      260,
+      600,
+      460
+     ],
+     [
+      170,
+      60,
+      90
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      430,
+      290,
+      570,
+      430
+     ],
+     [
+      245,
+      245,
+      240
+     ]
+    ]
+   ]
+  },
+  "shoe": {
+   "background": [
+    245,
+    245,
+    240
+   ],
+   "shapes": [
+    [
+     "polygon",
+     [
+      250,
+      650,
+      450,
+      450,
+      560,
+      450,
+      760,
+      600,
+      760,
+      700,
+      250,
+      700
+     ],
+     [
+      230,
+      230,
+      230
+     ]
+    ]
+   ]
+  },
+  "clock": {
+   "background": [
+    245,
+    245,
+    240
+   ],
+   "shapes": [
+    [
+     "ellipse",
+     [
+      300,
+      300,
+      700,
+      700
+     ],
+     [
+      40,
+      40,
+      40
+     ]
+    ],
+    [
+     "ellipse",
+     [
+      320,
+      320,
+      680,
+      680
+     ],
+     [
+      250,
+      250,
+      245
+     ]
+    ],
+    [
+     "rect",
+     [
+      495,
+      380,
+      505,
+      500
+     ],
+     [
+      20,
+      20,
+      20
+     ]
+    ],
+    [
+     "rect",
+     [
+      500,
+      495,
+      620,
+      505
+     ],
+     [
+      20,
+      20,
+      20
+     ]
+    ]
+   ]
+  }
+ },
+ "tasks": [
+  {
+   "id": "en-01",
+   "category": "edit_en",
+   "prompt": "Change the cup color to deep blue, keep everything else.",
+   "references": [
+    "cup"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "en-02",
+   "category": "edit_en",
+   "prompt": "Make this street scene at night with wet reflections on the road.",
+   "references": [
+    "street"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "en-03",
+   "category": "edit_en",
+   "prompt": "Replace the sofa with a simple wooden bench.",
+   "references": [
+    "room"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "en-04",
+   "category": "edit_en",
+   "prompt": "Add a light layer of snow on both hills.",
+   "references": [
+    "landscape"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false
+  },
+  {
+   "id": "en-05",
+   "category": "edit_en",
+   "prompt": "Turn the bowl into a woven bamboo basket.",
+   "references": [
+    "fruit"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "en-06",
+   "category": "edit_en",
+   "prompt": "Repaint the car in matte green.",
+   "references": [
+    "car"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false
+  },
+  {
+   "id": "en-07",
+   "category": "edit_en",
+   "prompt": "Convert the whole picture into a soft watercolor painting.",
+   "references": [
+    "landscape"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false
+  },
+  {
+   "id": "en-08",
+   "category": "edit_en",
+   "prompt": "Remove the window and paint that wall warm yellow.",
+   "references": [
+    "room"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "vi-01",
+   "category": "edit_vi",
+   "prompt": "Đổi chiếc cốc thành màu xanh lá, giữ nguyên mọi thứ khác.",
+   "references": [
+    "cup"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "vi-02",
+   "category": "edit_vi",
+   "prompt": "Biến cảnh này thành buổi tối có đèn lồng đỏ treo dọc phố.",
+   "references": [
+    "street"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "vi-03",
+   "category": "edit_vi",
+   "prompt": "Thêm một chiếc thuyền nan nhỏ trên mặt hồ.",
+   "references": [
+    "landscape"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false
+  },
+  {
+   "id": "vi-04",
+   "category": "edit_vi",
+   "prompt": "Đặt một chậu cây xanh cạnh ghế sofa.",
+   "references": [
+    "room"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "vi-05",
+   "category": "edit_vi",
+   "prompt": "Thay các quả trong bát bằng ba quả xoài chín.",
+   "references": [
+    "fruit"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "vi-06",
+   "category": "edit_vi",
+   "prompt": "Cho chiếc xe đỗ trên đường làng có rặng tre hai bên.",
+   "references": [
+    "car"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false
+  },
+  {
+   "id": "vi-07",
+   "category": "edit_vi",
+   "prompt": "Vẽ lại cửa hàng theo phong cách tranh Đông Hồ.",
+   "references": [
+    "storefront"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "vi-08",
+   "category": "edit_vi",
+   "prompt": "Chuyển sang cảnh mùa thu với lá vàng trên đồi.",
+   "references": [
+    "landscape"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false
+  },
+  {
+   "id": "tx-01",
+   "category": "text_in_image",
+   "prompt": "Viết lên mái hiên dòng chữ \"Phở bò Hà Nội\".",
+   "references": [
+    "storefront"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "expected_text": "Phở bò Hà Nội"
+  },
+  {
+   "id": "tx-02",
+   "category": "text_in_image",
+   "prompt": "Write \"GRAND OPENING\" in bold letters on the poster.",
+   "references": [
+    "poster"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "expected_text": "GRAND OPENING"
+  },
+  {
+   "id": "tx-03",
+   "category": "text_in_image",
+   "prompt": "Ghi lên áp phích dòng chữ \"Chúc mừng năm mới\" màu đỏ.",
+   "references": [
+    "poster"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "expected_text": "Chúc mừng năm mới"
+  },
+  {
+   "id": "tx-04",
+   "category": "text_in_image",
+   "prompt": "Gắn một biển tên đường ghi \"Đường Láng\" trên tòa nhà bên phải.",
+   "references": [
+    "street"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "expected_text": "Đường Láng"
+  },
+  {
+   "id": "tx-05",
+   "category": "text_in_image",
+   "prompt": "Print \"COFFEE\" in white letters on the cup.",
+   "references": [
+    "cup"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "expected_text": "COFFEE"
+  },
+  {
+   "id": "tx-06",
+   "category": "text_in_image",
+   "prompt": "Đổi biển hiệu thành \"Bánh mì Sài Gòn\".",
+   "references": [
+    "storefront"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "expected_text": "Bánh mì Sài Gòn"
+  },
+  {
+   "id": "mr-01",
+   "category": "multi_reference",
+   "prompt": "Place the lamp from image 2 next to the chair from image 1.",
+   "references": [
+    "chair",
+    "lamp"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "mr-02",
+   "category": "multi_reference",
+   "prompt": "Put the plant from image 2 and the book from image 3 into the room from image 1.",
+   "references": [
+    "room",
+    "plant",
+    "book"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "mr-03",
+   "category": "multi_reference",
+   "prompt": "Show the car from image 2 parked by the lake in image 1, with the hat from image 3 and the bag from image 4 on its roof.",
+   "references": [
+    "landscape",
+    "car",
+    "hat",
+    "bag"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false
+  },
+  {
+   "id": "mr-04",
+   "category": "multi_reference",
+   "prompt": "Arrange the cup, chair, lamp, book and clock from images 1 to 5 in one cozy corner.",
+   "references": [
+    "cup",
+    "chair",
+    "lamp",
+    "book",
+    "clock"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "mr-05",
+   "category": "multi_reference",
+   "prompt": "Arrange all ten objects from the ten images neatly on a long wooden shelf.",
+   "references": [
+    "cup",
+    "chair",
+    "lamp",
+    "plant",
+    "book",
+    "hat",
+    "bag",
+    "shoe",
+    "clock",
+    "fruit"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false
+  },
+  {
+   "id": "mr-06",
+   "category": "multi_reference",
+   "prompt": "Treo cái đồng hồ ở ảnh 2 lên tường căn phòng ở ảnh 1 và đặt chiếc mũ ở ảnh 3 lên ghế.",
+   "references": [
+    "room",
+    "clock",
+    "hat"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false
+  },
+  {
+   "id": "mk-01",
+   "category": "masked",
+   "prompt": "Replace the cup with a tall glass of orange juice.",
+   "references": [
+    "cup"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "mask": [
+    380,
+    360,
+    700,
+    660
+   ]
+  },
+  {
+   "id": "mk-02",
+   "category": "masked",
+   "prompt": "A dramatic orange sunset sky.",
+   "references": [
+    "landscape"
+   ],
+   "size": [
+    1024,
+    768
+   ],
+   "consent": false,
+   "mask": [
+    0,
+    0,
+    1000,
+    450
+   ]
+  },
+  {
+   "id": "mk-03",
+   "category": "masked",
+   "prompt": "Thay cửa sổ bằng một bức tranh phong cảnh có khung gỗ.",
+   "references": [
+    "room"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "mask": [
+    580,
+    130,
+    900,
+    470
+   ]
+  },
+  {
+   "id": "mk-04",
+   "category": "masked",
+   "prompt": "Write \"OPEN\" in green letters on the sign.",
+   "references": [
+    "street"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": false,
+   "mask": [
+    580,
+    100,
+    920,
+    220
+   ],
+   "expected_text": "OPEN"
+  },
+  {
+   "id": "id-01",
+   "category": "identity_consented",
+   "prompt": "Change the background to a sunny beach, keep the person exactly the same.",
+   "references": [
+    "identity:portrait-1"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": true
+  },
+  {
+   "id": "id-02",
+   "category": "identity_consented",
+   "prompt": "Đổi trang phục của người trong ảnh thành áo dài trắng.",
+   "references": [
+    "identity:portrait-1"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": true
+  },
+  {
+   "id": "id-03",
+   "category": "identity_consented",
+   "prompt": "Put the hat from image 2 on the person from image 1.",
+   "references": [
+    "identity:portrait-1",
+    "hat"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": true
+  },
+  {
+   "id": "id-04",
+   "category": "identity_consented",
+   "prompt": "Turn the portrait into a pencil sketch.",
+   "references": [
+    "identity:portrait-2"
+   ],
+   "size": [
+    1024,
+    1024
+   ],
+   "consent": true
+  }
+ ]
+}

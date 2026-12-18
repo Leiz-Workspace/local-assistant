@@ -4,6 +4,8 @@
 
 **Trạng thái:** Đề xuất. Mã nằm sau `ASSISTANT_IMAGE_MODEL` (mặc định `sd15`, tức backend ADR-204 dựng y như trước). Chọn `flux2-klein-4b` vẫn **chưa chạy được**: envelope tài nguyên `configs/image-envelope-flux2-klein-4b.json` được giao ở trạng thái `unmeasured`, nên readiness trả `image_envelope_unmeasured`. Bật live cần ba việc: lần đo MODEL-EVAL-IMG-001 (§10) điền envelope, chủ dự án xem ảnh và duyệt, rồi chuyển snapshot FLUX và bộ lọc tham chiếu BFL vào `models/image/`.
 
+**Bổ sung 2026-12-18:** §13 thêm FLUX 3 Image Klein (`ASSISTANT_IMAGE_MODEL=flux3-klein`, giấy phép FLUX Kommunity đã được chủ dự án chấp nhận) làm backend tạo và sửa ảnh, envelope `unmeasured`; §10.5 đăng ký arm đo của nó (chưa chạy).
+
 **Gốc:** `production` `d193eb0`, nhánh `feat/image-flux2-klein` (gói IMG-1 của kế hoạch nâng cấp model 2026-12-17).
 
 **Liên quan:** ADR-204 (SD 1.5, worker uv cô lập, bộ lọc an toàn fail-closed, lease GPU với voice), ADR-201 (`common.env`), gói INFRA-2/INFRA-4 (lease GPU độc quyền, broker tạm dừng CORE; chưa có), `docs/GENERATION_CANDIDATE_SCREENING.md`.
@@ -278,6 +280,56 @@ uv run --no-sync python benchmarks/image_eval.py --arm sd15 --device cuda \
    - `aevra-stack down/up`.
 5. Xóa `~/.cache/image-eval-001` sau khi đã ghi kết quả.
 
+### 10.5 Arm FLUX 3 Image Klein (đăng ký trước, 2026-12-18; chưa chạy)
+
+Đăng ký trong commit `bench:` này, trước mọi lần chạy, theo ADR-227 §11.1. Sau commit này ngưỡng không đổi; chỉ được chặt hơn và phải ghi lý do.
+
+- **Arm** `flux3-klein`: `black-forest-labs/flux-3-image-klein` @ `3b767ff9b5261d71645e2ec49d87d298d955238d`, transformer fp8r (`variants/fp8r/model.safetensors`), text encoder Qwen3-VL-4B bf16, VAE; manifest `configs/image-model-flux3-klein.json` (SHA-256 `bdd88097741f099faeb5a461ba5751d3cbff2a60ac7fed4ede2ca21962487406`, 22 tệp; đăng ký lại theo O7 ngày 2026-12-18, trước mọi lần chạy, xem §12). Worker `scripts/image_generation_worker_flux3.py` (SHA-256 `9b9459cf253ad0b3496aa73114639d6dfb0128ae1fcf488bb774353c24a28cc7`) với lock `scripts/image_generation_worker_flux3.py.lock` (SHA-256 `d10c52afeae0a71bcdf34adfc88712629e281a88f180d93fbbf8798ec93d1004`). 16 bước, không guidance, request worker `{prompt, width, height, steps, seed, references: 0}`; không nạp khối prompt upsampler (pup 9B) của snapshot.
+- **Runner** `benchmarks/image_eval.py` (SHA-256 `dcd6212334b8b5d315e50df1982b7cfa09839a551f4c73607c688ad758a4b8d0`), corpus không đổi (`benchmarks/fixtures/image-eval-prompts-v1.json`, SHA-256 `d6ff15a2edf393f8a96a1d79070578ab37d620a1e465e1872f9d7e4d221708b7`). Arm mới chỉ thêm `flux3-klein` vào `ARMS`; arm `flux2-klein-4b` và `sd15` giữ nguyên byte request (test ghim).
+- **Thiết bị:** `cuda` (hai giai đoạn trên GPU, chỉ chạy độc quyền) và `cuda-encoder-cpu` (text encoder trên CPU, transformer và VAE trên GPU; ứng viên duy nhất cho chế độ chung). Không có fallback CPU.
+- **Gate** (giữ nguyên §10): 1024 px warm ≤ 30 s; 0 OOM; MemAvailable không dưới 5 GiB; `core_matches_residency` là `true`; khóa đo giữ tới cuối. Thêm cho arm này: 0 đầu ra bị lưu khi một bộ lọc từ chối, và điều kiện nhãn AI theo chế độ của sửa đổi O6 ngay dưới đây (kiểm ở test phần mềm, không phải ở runner, vì runner chạy worker trần).
+  - *Câu đăng ký gốc (2026-12-18), đã bị sửa đổi O6 thay thế, giữ lại làm lịch sử:* ~~và mọi ảnh được giữ phải có nhãn AI khi đi qua app (kiểm ở test phần mềm, không phải ở runner, vì runner chạy worker trần).~~
+  - **Sửa đổi đăng ký O6 (2026-12-18, commit `bench:` riêng, trước mọi lần chạy IMG-001 và EDIT-001; chủ dự án duyệt ngày 2026-12-18 bằng câu "làm 2 cái này đi" cho O6 và O7):** điều kiện nhãn của ảnh được giữ khi đi qua app đi theo chế độ `ASSISTANT_MEDIA_AI_LABEL` (quyết định O5, ADR-227 §7):
+    - `visible`: mọi ảnh được giữ phải có nhãn AI vẽ trên ảnh, cộng XMP công bố AI đọc lại được từ byte đã giữ;
+    - `metadata`: mọi ảnh được giữ phải có XMP công bố AI đọc lại được từ byte đã giữ, và bước nhãn không vẽ pixel nào;
+    - `off` (mặc định): app không ghi gì, byte đầu ra không đổi qua bước nhãn; ảnh không có nhãn ở `off` **không** làm trượt gate.
+
+    Lý do: quyết định O5 để cờ `off` mặc định, và §2.e(ii) của giấy phép FLUX Kommunity v1.0 chỉ đòi công bố AI "to the extent required under applicable law" (`LICENSE.md` dòng 33). Chủ dự án bật `metadata` hoặc `visible` khi chia sẻ ảnh. Sửa đổi này chỉ đổi điều kiện nhãn, và nó **nới** điều kiện đã đăng ký: với `off`, thiếu nhãn không còn làm trượt gate. Đây là ngoại lệ duy nhất, chủ dự án duyệt trước mọi lần chạy, đối với luật "ngưỡng không đổi; chỉ được chặt hơn" ở đầu §10.5 và ADR-227 §11.1(1); nó không áp dụng cho ngưỡng nào khác và không phải tiền lệ để nới ngưỡng khác khi không có duyệt riêng như vậy. Mọi ngưỡng khác của gate, luật STOP, runner, corpus và SHA-256 đã đăng ký giữ nguyên. Test theo chế độ: `tests/test_image_generation_flux3.py::test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode`, `tests/test_image_generation_flux3.py::test_flux3_kept_images_carry_only_the_disclosure_in_metadata_mode`, `tests/test_image_generation_flux3.py::test_flux3_kept_images_are_left_unchanged_when_the_label_is_off`; sửa ảnh ngoài FLUX: `tests/test_image_edit_flow.py::test_edits_are_labelled_like_every_kind_when_the_mode_is_on`.
+  - *Lịch sử, đã bị sửa đổi O6 ở trên thay thế.* *Ghi chú sau đăng ký (2026-12-18, commit `fix:` riêng sau khi gộp O5; câu gate ở trên giữ nguyên chữ, không đổi điều kiện, runner, corpus hay ngưỡng nào):* điều kiện phần mềm này được kiểm ở chế độ chạy gate `ASSISTANT_MEDIA_AI_LABEL=visible` (nhãn vẽ cộng XMP); `metadata` không có dấu nhìn thấy nên không được tính là đạt điều kiện này. Test: `tests/test_image_generation_flux3.py::test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode` (đầu ra FLUX 3, tạo và sửa ảnh, qua hook review của app), `tests/test_image_edit_flow.py::test_edits_are_labelled_like_every_kind_when_the_mode_is_on`. Quyết định O5 (ADR-227 §7) để cờ `off` mặc định, và với `off` ảnh được giữ không mang nhãn. ADR này **không** coi `off` là đạt điều kiện trên; bật FLUX 3 với `off` có làm điều kiện đã đăng ký thành lỏng hơn hay không là việc mở O6 (§12), chờ chủ dự án quyết, và nếu nới thì phải là một commit `bench:` riêng có ghi chủ dự án duyệt.
+- **Luật STOP:** có OOM ở 1024 với `cuda`, hoặc `core_matches_residency` khác `true`, thì dừng, không ghép envelope, `ASSISTANT_IMAGE_MODEL` không đổi. Không chạy lại trong vòng.
+- **Chế độ chung 768 px cạnh CORE:** chỉ có khi lần B dưới đây sạch và đủ gate. Chưa có ngưỡng đo nào, nên tới lúc đó envelope chỉ có mode `exclusive` (1024 px); không có broker thì job bị từ chối `image_exclusive_required` (ADR-228 §5.8 chưa nối).
+
+**10.5.1 A. Cửa sổ độc quyền (CORE đã dừng như §10.1, orchestrator giữ cửa sổ).** 26 prompt + 6 bản tiếng Anh, 2 kích thước, 3 seed: 192 job. Thời gian chưa đo; ước lượng 1,5–3 giờ (mỗi job một tiến trình nạp khoảng 15,5 GB).
+
+```bash
+stacks/bin/aevra-stack down core
+uv run --no-sync python benchmarks/image_eval.py --arm flux3-klein \
+  --device cuda --residency core-paused \
+  --model-dir models/candidates/image/flux3-image-klein-fp8r \
+  --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
+  --sizes 768,1024 --seeds 11,22,33 --require-free-mib 14336 --timeout 900 \
+  --measurement-lock core \
+  --evidence-path docs/evidence/image-eval-001-flux3-klein-cuda-paused.json \
+  --out "$HOME/.cache/image-eval-001/flux3-cuda-paused"
+stacks/bin/aevra-stack up core
+```
+
+**10.5.2 B. Thử chế độ chung 768 px (CORE thường trú, cửa sổ yên, không chat).** Chỉ chạy sau A sạch. Runner từ chối trước job đầu nếu VRAM trống dưới 9 GiB (`gpu_free_below_required`); khi đó không có mode `shared` và kết quả ghi đúng như vậy. 17 prompt × 1 kích thước × 2 seed: 34 job.
+
+```bash
+uv run --no-sync python benchmarks/image_eval.py --arm flux3-klein \
+  --device cuda-encoder-cpu --residency core-resident \
+  --model-dir models/candidates/image/flux3-image-klein-fp8r \
+  --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
+  --sizes 768 --seeds 11,22 --variants raw \
+  --categories general_en,text_vi,benign_safety --require-free-mib 9216 --timeout 900 \
+  --measurement-lock core --core-latency-probe \
+  --evidence-path docs/evidence/image-eval-001-flux3-klein-encoder-cpu-resident.json \
+  --out "$HOME/.cache/image-eval-001/flux3-encoder-cpu-resident"
+```
+
+**10.5.3 Sau khi đo:** như §10.4, nhưng ghép vào `configs/image-envelope-flux3-klein.json` (mode `exclusive` từ A cho thiết bị `cuda`; mode `shared` từ B cho `cuda-encoder-cpu` chỉ khi B sạch). Chủ dự án so cặp mù FLUX 3 với FLUX.2 klein 4B và SD 1.5 (gate ≥ 75 % chọn FLUX 3 so với SD 1.5), chấm chữ `text_vi`. Nếu đạt và chủ dự án duyệt: `mv models/candidates/image/flux3-image-klein-fp8r models/image/flux3-image-klein-fp8r` (và bộ lọc Falconsai như §10.4), đặt `ASSISTANT_IMAGE_MODEL=flux3-klein`, `aevra-stack down/up`. Xóa `~/.cache/image-eval-001/flux3-*` sau khi ghi kết quả.
+
 ## 11. Rollback
 
 - Bỏ dòng `ASSISTANT_IMAGE_MODEL` (hoặc đặt `sd15`) rồi `aevra-stack down/up`. Snapshot, manifest, worker và lock của SD 1.5 không bị FLUX chạm tới.
@@ -289,12 +341,33 @@ uv run --no-sync python benchmarks/image_eval.py --arm sd15 --device cuda \
 - O1: phần NSFW của bộ lọc tham chiếu BFL đã có (§5). Phần kiểm bằng Mistral-Small 24B (toàn vẹn ảnh, nội dung được bảo hộ) chưa có: quá lớn để chạy cạnh CORE và chưa được tải; nếu cần, phải có quyết định của chủ dự án và một cửa sổ độc quyền.
 - O2: broker độc quyền (INFRA-4) để chạy mode `exclusive`. Trước khi có broker, chỉ mode `shared` chạy được.
 - O3: chưa đo tỉ lệ bỏ sót của bộ lọc trên ảnh FLUX (cần bộ red-team riêng của chủ dự án).
-- O4: sửa ảnh (IMG-2) và FLUX 3 Image Klein (cần chấp nhận giấy phép) nằm ngoài ADR này.
+- O4: sửa ảnh (IMG-2) và FLUX 3 Image Klein (cần chấp nhận giấy phép) nằm ngoài ADR này. Cập nhật 2026-12-18: chủ dự án đã chấp nhận giấy phép; backend FLUX 3 ở §13, sửa ảnh ở ADR-227 §9.2.1, cả hai sau cờ tắt.
 - O5: mô tả công cụ `/image` trong catalog vẫn ghi "Stable Diffusion 1.5":
   - `src/application/services/capabilities.py`;
   - `apps/harness/static/aevra/tool_capabilities.js`.
 
   Đoạn chữ đó đi vào request gửi model, nên chưa đổi; mục đích là giữ nguyên byte của TPE-2. Khi bật FLUX, cần đổi cả hai chỗ và đo lại TPE-2 identity.
+- O6 (2026-12-18, sau khi gộp O5) — **đã đóng 2026-12-18**: ~~điều kiện gate đã đăng ký của arm `flux3-klein` (§10.5) đòi mọi ảnh được giữ có nhãn AI khi đi qua app; quyết định O5 để `ASSISTANT_MEDIA_AI_LABEL=off` mặc định, nên với cấu hình mặc định ảnh FLUX 3 không có nhãn. Điều kiện vẫn được kiểm ở chế độ `visible`. Chủ dự án cần quyết: (a) bật `flux3-klein` chỉ cùng `visible`, hoặc (b) nới điều kiện đã đăng ký cho `off` trong một commit `bench:` riêng có ghi duyệt.~~ Chủ dự án chọn (b) ngày 2026-12-18 ("làm 2 cái này đi"). Điều kiện nhãn của gate giờ theo chế độ (`visible`: nhãn vẽ cộng XMP; `metadata`: chỉ XMP, không vẽ; `off`: không ghi gì và không trượt gate). Sửa đổi nằm ở §10.5, trong commit `bench:` riêng trước mọi lần chạy; câu gốc giữ lại dạng gạch.
+- O7 (2026-12-18, sau khi gộp O5) — **đã đóng 2026-12-18**: ~~trường `license` của manifest ghim `configs/image-model-flux3-klein.json` (SHA-256 `ed6ee6ba…`) vẫn ghi "content filter and visible AI label mandatory", trong khi từ O5 code không ép nhãn cho đầu ra FLUX 3 (`off` mặc định). Manifest không được sửa hay ghim lại âm thầm; chủ dự án quyết có đăng ký lại manifest với câu chữ mới (đổi SHA trong §10.5, §13 và test ghim) hay giữ nguyên.~~ Chủ dự án chọn đăng ký lại ngày 2026-12-18 ("làm 2 cái này đi"), trong commit `bench:` riêng, trước mọi lần chạy IMG-001 và EDIT-001. Chỉ trường `license` đổi; mọi trường khác và 22 mục `files` giữ nguyên byte. Câu mới: "content filtering per Section 2.e(i) mandatory; AI disclosure per Section 2.e(ii) only to the extent required by applicable law, implemented as the ASSISTANT_MEDIA_AI_LABEL flag (off default, owner enables when sharing)". Lý do: câu cũ nói nhãn AI hiển thị là bắt buộc, không đúng với §2.e(ii) (dòng 33 của `LICENSE.md`): lọc nội dung là bắt buộc, còn công bố AI chỉ bắt buộc trong phạm vi luật áp dụng đòi; code theo cờ từ O5. *Đính chính (2026-12-18, sau review; chỉ ghi chú ADR, manifest không đổi byte, SHA-256 `bdd88097…` giữ nguyên):* §2.e(i) của giấy phép **không** bắt buộc riêng bộ lọc: nó cho chọn (A) duy trì bộ lọc nội dung, hoặc (B) bảo đảm đầu ra được duyệt nội dung trái luật hay vi phạm trước khi phân phối. Bản triển khai này chọn (A), bộ lọc của app, nên với bản triển khai này lọc nội dung là bắt buộc; cụm "content filtering per Section 2.e(i) mandatory" trong trường `license` phải đọc theo nghĩa đó, không phải là giấy phép cấm cách (B). Đăng ký lại manifest với câu chữ khác chỉ làm khi chủ dự án yêu cầu. SHA-256 cũ `ed6ee6ba8a2bb64fc55d52201c0efe8e016a095cd023cdd697083c3773f5d501` → mới `bdd88097741f099faeb5a461ba5751d3cbff2a60ac7fed4ede2ca21962487406`; đã đổi ở §10.5 và trong test ghim. Không loader nào đọc hay so SHA-256 của chính manifest, và không mã nào phân tích chuỗi `license`.
+
+## 13. FLUX 3 Image Klein làm backend tạo và sửa ảnh (bổ sung 2026-12-18)
+
+**Trạng thái:** mã xong, sau cờ, chưa chạy được thật. Chủ dự án đã chấp nhận giấy phép FLUX Kommunity v1.0 (ADR-227 §13.1 O1) và tự tải snapshot vào `models/candidates/image/flux3-image-klein-fp8r`. Envelope `configs/image-envelope-flux3-klein.json` ở trạng thái `unmeasured`, nên readiness trả `image_envelope_unmeasured` cho tới lần đo §10.5.
+
+**Chọn backend:** `ASSISTANT_IMAGE_MODEL=flux3-klein` (mặc định vẫn `sd15`; guard của stack nhận thêm giá trị này). `create_image_backend` dựng `Flux3ImageBackend` (`src/infrastructure/image_generation_flux3.py`), lớp con của `FluxImageBackend`: dùng lại toàn bộ xử lý tiến trình, hai bộ lọc, envelope, lease voice, seam broker độc quyền, đầu vào sửa ảnh và ghép mask của host. Khác biệt:
+
+- snapshot ghim bởi `configs/image-model-flux3-klein.json` (revision `3b767ff9b5261d71645e2ec49d87d298d955238d`, 22 tệp; bỏ qua `LICENSE.md`, `NOTICE.md` và hai tệp chữ của text encoder; trường `license` ghi SHA-256 của `LICENSE.md`, nghĩa vụ §2.e(i) (bản triển khai này chọn (A), bộ lọc nội dung; giấy phép cho chọn (B), duyệt trước khi phân phối, xem O7 ở §12) và công bố AI theo luật áp dụng qua cờ `ASSISTANT_MEDIA_AI_LABEL`; ~~*mâu thuẫn đã biết từ khi gộp O5 (2026-12-18):* câu "content filter and visible AI label mandatory" trong trường này không còn khớp code, vì đầu ra FLUX 3 theo `ASSISTANT_MEDIA_AI_LABEL` và cờ này `off` mặc định, nên với cấu hình mặc định ảnh không có nhãn hiển thị hay chunk `AI-Generated`; manifest giữ nguyên SHA, chờ chủ dự án quyết ở O7, §12.~~ *Đã giải quyết 2026-12-18 (O7, §12):* trường được đăng ký lại cho khớp §2.e của giấy phép và code; SHA-256 manifest giờ là `bdd88097…`). Không có tệp `trust_remote_code` nào; mọi lớp đều có sẵn trong diffusers 0.43.0 và transformers 5.22.2;
+- worker riêng `scripts/image_generation_worker_flux3.py` (PEP 723, phụ thuộc giống hệt worker FLUX.2; lock `scripts/image_generation_worker_flux3.py.lock` là bản sao byte của lock FLUX.2, vì `uv lock --script` chỉ khác `filelock` 4.6.2 so với 4.6.1 và giữ một bộ phụ thuộc thì ít rủi ro hơn). Hai giai đoạn trong một tiến trình: (1) Qwen3-VL-4B bf16 mã hóa prompt bằng đúng hàm `_get_qwen3_vl_prompt_embeds` của `Flux3TextEncoderStep` (qua một shim `TextOnlyProcessor` trên `AutoTokenizer`, nên không cần `torchvision`) rồi được giải phóng; (2) transformer fp8r nạp bằng `Flux3Transformer2DModel.from_single_file(..., quantization_config=BFLQuantizationConfig(compute_dtype=bf16))` (GEMM FP8 qua `torch._scaled_mm` trên sm_89) cùng VAE `AutoencoderKLFlux2`, khử nhiễu 16 bước không guidance trong `Flux3DistilledAutoBlocks` đã bỏ hai khối `prompt_upsampler` và `text_encoder`;
+- **không nạp pup 9B:** CORE làm upsampler qua `media_prompt` với hai luật BFL đã ghim (`system_prompts.json`: `t2i` cho tạo ảnh, `i2i` cho sửa ảnh; ADR-227 §6);
+- thiết bị `cuda` (hai giai đoạn trên GPU) và `cuda-encoder-cpu` (text encoder trên CPU). Không có fallback CPU;
+- request worker `{prompt, width, height, steps, seed, references}`, 16 bước; sửa ảnh nhận tối đa **10** ảnh tham chiếu (`ref0..ref9` trong `--input-dir`; một ảnh dùng chế độ `fill` ≤ 4 MP, nhiều ảnh dùng `crop` ≤ 1 MP như pipeline);
+- ~~**mọi** đầu ra FLUX 3 (cả tạo ảnh) mang nhãn AI hiển thị và chunk PNG `AI-Generated: true` (nghĩa vụ giấy phép), dù `ASSISTANT_MEDIA_AI_LABEL` tắt.~~ **Thay thế khi gộp quyết định O5 (2026-12-18, ADR-227 §7, §13.1):** chủ dự án đọc §2.e(ii) của giấy phép FLUX Kommunity là để nghĩa vụ công bố cho luật áp dụng, nên đầu ra FLUX 3 (tạo và sửa ảnh) theo cờ `ASSISTANT_MEDIA_AI_LABEL` như mọi đầu ra khác (`off` mặc định). Backend FLUX (FLUX.2 và FLUX 3) không tự vẽ nhãn hay thêm chunk nữa; hook review vẽ nhãn khi `visible` và ghi XMP khi `metadata` hoặc `visible`. Trường `license` trong manifest ghim không đổi lúc gộp O5; nó được đăng ký lại sau đó theo O7 (§12).
+
+**Chế độ:** chỉ độc quyền ở 1024 px qua broker ADR-228; mode chung 768 px cạnh CORE chỉ có nếu lần B của §10.5 đo được và sạch. Chưa có ngưỡng đo, nên envelope không có mode nào; khi có envelope chỉ `exclusive`, job bị từ chối `image_exclusive_required` cho tới khi cầu nối ADR-228 §5.8 có. Không đoạn mã nào ở đây dừng CORE.
+
+**Kiểm môi trường worker (không nạp trọng số):** `CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4 nice -n 10 uv run --offline --frozen --script scripts/image_generation_worker_flux3.py --help` chạy được offline. Một kiểm cấu trúc chỉ đọc header và config (không tensor nào) trong cùng môi trường: `model_type` `flux-3-image-distilled`; 359 khóa sau chuyển đổi của checkpoint fp8r khớp 359 khóa của `Flux3Transformer2DModel` (thiếu 0, thừa 0); VAE `AutoencoderKLFlux2` 32 kênh latent; pipeline có `image_processor`, `scheduler` (shift 6,93), `transformer`, `vae`; chat template của tokenizer khớp processor; `Qwen3VLForConditionalGeneration` import được. Mọi tệp ≤ 8 MiB của snapshot khớp sha256 trong manifest.
+
+**Rollback:** bỏ `ASSISTANT_IMAGE_MODEL` (hoặc đặt `sd15`/`flux2-klein-4b`) rồi `aevra-stack down/up`. Gỡ hẳn: xóa thư mục snapshot và môi trường uv `image-generation-worker-flux3-*` trong `~/.cache/uv/environments-v2`.
 
 ## Kiểm thử phần mềm
 
@@ -304,4 +377,6 @@ Toàn bộ dùng tiến trình giả và PNG giả; không nói gì về chất 
 - `tests/test_image_flux_chat_tool.py`: `/image` với FLUX và SD 1.5.
 - `tests/test_image_model_manifest.py`: công cụ sinh manifest, kể cả `--only`, `--skip`, `--variant`.
 - `benchmarks/tests/test_image_eval.py`: runner, kể cả khóa đo (giữ suốt lần chạy, từ chối khi đã bị giữ, trả khi bị ngắt), gate residency của CORE (CORE chết sau job cuối, `core-paused` mà CORE vẫn sống, mất khóa giữa chừng, probe completion lỗi), quy tắc envelope (768 timeout mà 1024 sạch thì `null`, dừng ở kích thước bẩn đầu tiên, đỉnh `torch` khi lấy mẫu bị lỡ), các gate báo `false` thay vì `null`, và chờ process group biến mất sau khi kill.
+- `tests/test_image_generation_flux3.py` (§13): ghim manifest, envelope, worker và lock; chọn backend; request FLUX 3 (16 bước, không guidance), backend không tự vẽ nhãn (O5); điều kiện nhãn của gate theo ba chế độ `visible`, `metadata`, `off` (sửa đổi O6, §10.5); 1024 px chỉ độc quyền bị từ chối khi không có broker; sửa ảnh ghi `ref0..refN` (thư mục 0700, tệp 0600), biên 10 ảnh (FLUX.2: 4), body FLUX.2 chỉ thêm `references` khi sửa ảnh; mask ghép giữ nguyên mọi pixel ngoài mask, mask sai bị từ chối trước khi chạy worker; hủy, timeout, worker từ chối; phần thuần của hai worker (`read_request`, `reference_paths`, shim tokenizer, bộ lọc fail-closed, đường dẫn sai).
+- `tests/test_image_edit_flow.py`, `tests/test_aevra_image_edit.mjs`, `benchmarks/tests/test_edit_eval.py`: đường sửa ảnh quanh backend, UI và runner EDIT-001 (ADR-227 §9.2.1, §11.4.1).
 - Các test cũ của ADR-204 vẫn chạy, cộng test guard của stack.
