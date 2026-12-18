@@ -380,6 +380,32 @@ The unit is transient and started with `--collect`, so it disappears after it st
 - `data/backups` is never written.
 - The voice workers are children of the app, so NVML owned-PID accounting works without a shared PID namespace. The stack's llama-server in its container is recognised by its loopback 8080 listener and gets its own allowance (ADR-201 §2.6, review finding 1).
 
+### 10.1 Quick Tunnel for outside apps (ADR-229 appendix 1)
+
+The container `aevra-quick-tunnel` gives `aevra-` keys a public HTTPS address without a domain. It is not part of `aevra-stack`: `down`/`up` of the core stack leaves it running and keeps its address. Outside app authors read `docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`; send them the current base URL and a key from `aevra keys create --name <app>`.
+
+Start (needs `ASSISTANT_API_KEYS=1` and app `c7a8710` or later):
+
+```bash
+docker run -d --name aevra-quick-tunnel --restart unless-stopped --network host \
+  --log-opt max-size=5m --log-opt max-file=2 \
+  cloudflare/cloudflared:2026.11.0 tunnel --no-autoupdate --url http://127.0.0.1:7090
+```
+
+Current address (the base URL is this plus `/api/v1/harness`):
+
+```bash
+docker logs aevra-quick-tunnel 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1
+```
+
+The address changes whenever the container restarts: a host reboot, a Docker restart, `docker restart`, or a crash. Send the new one to the apps. The host's local resolver may cache NXDOMAIN for a new name, so check from the host through public DNS; `403` is the expected answer without a key:
+
+```bash
+H=<name>.trycloudflare.com; curl -s --resolve $H:443:$(dig +short $H @1.1.1.1 | head -1) -o /dev/null -w '%{http_code}\n' https://$H/
+```
+
+Stop: `docker rm -f aevra-quick-tunnel`. Outside apps lose access at once; keys and their data stay. To cut off one app only, run `aevra keys revoke <id>`; the tunnel can keep running.
+
 ## 11. Rollback
 
 **A feature:** section 2.1, "Roll back any feature".
