@@ -499,6 +499,10 @@ def compose(
                         memory_jobs=memory_jobs,
                     )
                     app.state.index_jobs = index_jobs
+                    # With ASSISTANT_RAG_AUTO_INDEX=1 the worker starts now, so rows an
+                    # earlier process left deferred are retried while CORE is idle
+                    # (ADR-221 §4.3); with the switch off this does nothing.
+                    index_jobs.start()
                 # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
                 # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
                 # With voice composed, image GPU jobs take a lease from the voice admission;

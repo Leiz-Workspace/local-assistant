@@ -135,7 +135,7 @@ async def test_mark_refuses_non_uuid(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_restart_turns_unfinished_rows_into_deferred(tmp_path):
-    """Rows left queued or indexing by the last process are deferred, so the owner can press Index."""
+    """Rows left queued or indexing by the last process are deferred, so they can be retried."""
     service, encoder, _, file_id = service_for(tmp_path)
     queued, indexing, failed = UUID(int=7), UUID(int=8), UUID(int=9)
     await service.mark_queued(OWNER, queued)

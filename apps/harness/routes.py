@@ -100,7 +100,7 @@ from src.application.services.file_claim_guard import (
     known_names,
     turn_files,
 )
-from src.application.services.harness_index import HarnessIndexError
+from src.application.services.harness_index import INDEX_TYPES, HarnessIndexError
 from src.application.services.harness_instructions import (
     InstructionsError,
     read_workspace_instructions,
@@ -1193,6 +1193,47 @@ def rag_scope(request, owner, body):
         kept = list(active)
     request.state.rag_scope = tuple(kept)
     return request.state.rag_scope
+
+
+def indexable_file(store, owner, file_id):
+    """Whether ``file_id`` is the owner's kept file of a type the index reads."""
+    try:
+        row = store.owned(owner, "files", file_id)
+    except Exception:
+        return False
+    name = str((row or {}).get("name") or "")
+    return "." in name and name.rsplit(".", 1)[-1].lower() in INDEX_TYPES
+
+
+async def queue_project_index(request, owner, body):
+    """Queue the turn's project files that have no usable index yet (ADR-221 §4.3, PR 2).
+
+    Off unless ASSISTANT_RAG_AUTO_INDEX=1. Projects live in the browser, so the server
+    learns a project's files only from a turn's ``project_file_ids``; owned files of an
+    indexable type are queued into free queue room under the upload jobs' bounds. The
+    scope of this turn is unchanged (a queued file is not active), and a failure here is
+    logged by type and never fails the turn. Returns the number of files queued.
+    """
+    if request is None:
+        return 0
+    ids = list(getattr(body, "project_file_ids", None) or ())
+    jobs = getattr(request.app.state, "index_jobs", None)
+    store = getattr(request.app.state, "artifact_store", None)
+    if not ids or jobs is None or store is None or not jobs.enabled:
+        return 0
+    try:
+        return await jobs.enqueue_scope(
+            owner,
+            ids,
+            indexable=lambda file_id: indexable_file(store, owner, file_id),
+        )
+    except Exception as error:
+        LOGGER.warning(
+            "product_project_index_queue_failed owner_id=%s error=%s",
+            owner,
+            type(error).__name__,
+        )
+        return 0
 
 
 # Active retrieval tools whose successful call this turn replaces the passive search.
@@ -3637,6 +3678,7 @@ async def chat(body: ChatInput, request: Request):
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service, owner)
+    await queue_project_index(request, owner, body)
     # A tool turn keeps the answer's 120 s and adds the tool's own bound; an O2 turn gets the
     # loop's own budget (with the longest enabled creation bound) plus a small slack.
     if call is not None:
@@ -4183,6 +4225,9 @@ async def chat_stream(body: ChatInput, request: Request):
                 yield error_frame(code)
                 return
             acquired = True
+            # Queued only once this turn holds the CORE slot, so the project files' job
+            # cannot start in the gap before acquire() and be preempted at once.
+            await queue_project_index(request, owner, body)
             turn = with_host_clock(options)
             if call is not None:
                 yield chat_tools.tool_frame(call, "running")
