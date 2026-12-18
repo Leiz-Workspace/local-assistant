@@ -6,7 +6,7 @@
 
 **Sửa đổi:** ADR-221 PR 6 và D5. ADR này là bản thực hiện PR 6.
 
-**Bổ sung 2026-12-18 (nhánh `feat/rag-model-arms`):** arm reranker độc lập với model và worker có lease GPU (§9), arm embedder và cách đặt tên collection song song (§10), đăng ký trước MODEL-EVAL-002 (§11, chưa chạy). Tất cả nằm sau cờ tắt mặc định. Sửa theo review cùng ngày: §9.5 (khởi động CUDA không chặn truy vấn) và §12.
+**Bổ sung 2026-12-18 (nhánh `feat/rag-model-arms`):** arm reranker độc lập với model và worker có lease GPU (§9), arm embedder và cách đặt tên collection song song (§10), đăng ký trước MODEL-EVAL-002 (§11, chưa chạy). Tất cả nằm sau cờ tắt mặc định. Sửa theo review cùng ngày: §9.5 (khởi động CUDA không chặn truy vấn) và §12. Sửa trước khi chạy ngày 2026-12-18 theo chủ dự án ("Đo khi CORE tắt"): MODEL-EVAL-002 chạy khi CORE đã dừng (§11.5.1).
 
 **Gốc:** `production` `d193eb0`, nhánh `feat/rag-stage-a-reranker`.
 
@@ -342,6 +342,8 @@ Theo quyết định của chủ dự án ngày 2026-12-18: nếu Nemotron thắ
 
 **Sửa đăng ký trước khi chạy (2026-12-18, theo review, chưa có lần chạy nào):** gate 2 dùng khoảng tin cậy hiệu chỉnh Bonferroni cho 19 phép so sánh (§11.4); kết quả ghi thêm bản ghi theo từng pha (§11.3); ước lượng thời gian và khóa đo được sửa (§11.5). Các mục khác của đăng ký giữ nguyên.
 
+**Sửa đăng ký trước khi chạy lần hai (2026-12-18, chủ dự án chọn "Đo khi CORE tắt", chưa có lần chạy nào):** lần chạy đăng ký làm khi CORE đã dừng (`aevra-stack down core` trước, `up core` sau), vì VRAM trống cạnh CORE không đủ ngưỡng 8192 MiB. Mọi arm, corpus, chỉ số, ngưỡng, gate Bonferroni, pha và khóa 9 giờ giữ nguyên; runner không đổi một byte. Chi tiết, hệ quả cho chỉ số phụ thuộc CORE và lệnh chạy ở §11.5.1.
+
 ### 11.1 Arm
 
 20 arm = 4 embedder × 5 reranker, **mỗi arm chạy một lần**. Baseline là `E0xR0`, tức production hôm nay.
@@ -412,8 +414,8 @@ Runner không bật cờ nào, không ghi Qdrant và không đổi selection. H�
 
 - Chạy từ checkout production sau khi merge (`models/` có sẵn), hoặc từ worktree có symlink `models -> /home/korosaki-ryukai/Workspace/Server/ai/models`.
 - `ASSISTANT_RAG_RERANK` và `ASSISTANT_RAG_EMBEDDER` không được đặt.
-- CORE vẫn chạy nhưng rảnh. Runner **không** tạm dừng CORE, vì khóa từ chối `core_paused`.
-- VRAM trống ≥ 8 GiB; runner tự kiểm (`gpu_headroom_insufficient`).
+- ~~CORE vẫn chạy nhưng rảnh. Runner **không** tạm dừng CORE, vì khóa từ chối `core_paused`.~~ **Sửa 2026-12-18 (§11.5.1):** CORE đã dừng bằng `stacks/bin/aevra-stack down core` trước lần chạy và chỉ được `up core` lại sau khi runner thoát. Runner vẫn không tạm dừng hay khởi động gì; `llama-pause` (ghi bản ghi tạm dừng, khóa từ chối `core_paused`) không được dùng.
+- VRAM trống ≥ 8 GiB; runner tự kiểm (`gpu_headroom_insufficient`). Từ 2026-12-18 phép kiểm này đo khi CORE đã dừng (§11.5.1).
 
 ```bash
 cd /home/korosaki-ryukai/Workspace/Server/ai
@@ -430,6 +432,7 @@ RAG_PARITY_MODELS=$PWD/models PYTHONHASHSEED=0 PYTHONPATH=.:tests nice -n 10 \
 # 2. Chạy khô: in kế hoạch, SHA corpus, 20 arm, gate
 PYTHONPATH=. .venv/bin/python -m benchmarks.rag_model_eval_002
 # 3. Lần chạy đăng ký (giữ khóa đo CORE cả lần chạy)
+#    Sửa 2026-12-18: không chạy bước 3 này một mình; dùng bước 3a–3c ở §11.5.1 (down core trước, up core sau).
 PYTHONPATH=. nice -n 10 .venv/bin/python -m benchmarks.rag_model_eval_002 --live \
   --device cuda --gpu 0 --models $PWD/models \
   --out $HOME/.cache/aevra-model-eval-002/r1
@@ -448,7 +451,60 @@ Kết quả nằm ở `$HOME/.cache/aevra-model-eval-002/r1/results.json`: tệp
 | R2–R4 trên GPU | dưới 45 phút cộng lại |
 | Bootstrap sau khi nhả khóa | khoảng 20 s cho 19 arm × 20000 vòng |
 
-Tổng khoảng **4,7–7,5 giờ**. Khóa đặt `expected_seconds` **9 giờ** (`LOCK_SECONDS`, có dư cho trường hợp xấu nhất); cửa sổ GPU độc quyền phải lên kế hoạch theo con số này, không phải 3 giờ. Chỉ R1 chạy CPU nặng suốt nhiều giờ; CORE không bị tạm dừng nhưng vẫn bị khóa đo giữ.
+Tổng khoảng **4,7–7,5 giờ**. Khóa đặt `expected_seconds` **9 giờ** (`LOCK_SECONDS`, có dư cho trường hợp xấu nhất); cửa sổ GPU độc quyền phải lên kế hoạch theo con số này, không phải 3 giờ. Chỉ R1 chạy CPU nặng suốt nhiều giờ; ~~CORE không bị tạm dừng nhưng vẫn bị khóa đo giữ.~~ **sửa 2026-12-18 (§11.5.1):** CORE dừng suốt lần chạy, và khóa đo giữ để không phiên nào `up` lại giữa chừng.
+
+### 11.5.1 Sửa đăng ký trước khi chạy: đo khi CORE đã dừng (2026-12-18)
+
+**Duyệt:** chủ dự án trả lời ngày 2026-12-18 khoảng 23:30 +0700, chọn "Đo khi CORE tắt". Chưa có lần chạy `--live` nào (`$HOME/.cache/aevra-model-eval-002` chưa tồn tại lúc sửa). Đây là sửa đăng ký trước khi chạy, commit `bench:` riêng.
+
+**Lý do.** Bản đăng ký đòi VRAM trống ≥ 8192 MiB (`MIN_FREE_GPU_MIB`) khi CORE thường trú và rảnh. VRAM trống đo cạnh CORE ngày 2026-12-18 (số đo của orchestrator; không đo lại khi sửa vì đang có lần đo GPU khác) chỉ khoảng 6494 MiB, nên lệnh ở §11.5 sẽ dừng ngay với `gpu_headroom_insufficient`. Hạ ngưỡng thì E2 (khoảng 4,5 GiB) và R2 (2B bf16) có thể OOM cạnh CORE, nên ngưỡng giữ nguyên và CORE được dừng trong cửa sổ đo, giống ADR-226 §10.1.
+
+**Giữ nguyên:** 20 arm, baseline `E0xR0`, 5 corpus và SHA-256 của chúng, cách đo §11.3, chỉ số, bốn gate §11.4 (kể cả Bonferroni 19 phép so sánh, 20000 vòng, seed 2002), ngưỡng 3 s và 4 s, thứ tự pha, `MIN_FREE_GPU_MIB` 8192, khóa đo stack core với `expected_seconds` 9 giờ (`LOCK_SECONDS`), thư mục kết quả `$HOME/.cache/aevra-model-eval-002/r1`.
+
+**Runner chạy được khi CORE dừng, không cần sửa mã.** Đã đọc toàn bộ đường `--live` của `benchmarks/rag_model_eval_002.py` và các module nó gọi:
+
+- Runner không gọi `probe_core`, `probe_app`, cổng 8080 hay 7090, và không có phép kiểm CORE thường trú hoặc rảnh nào. `--port` 8080/7090 bị từ chối (`port_reserved`); E2 dùng container riêng trên 18092.
+- E0 (`QwenQueryWorker`) và lượt chia đoạn hit5 (`QwenEmbedding`, `HarnessIndexService` trong bộ nhớ) tự khởi động worker CPU qua `uv`, không dùng app hay CORE. E1 là worker CPU riêng. E2 chỉ cần image `local-assistant/llama-cuda:5c8854fd8` có trên máy (bước 0 kiểm), không cần container CORE chạy. R1–R4 là `RerankWorker` gọi trực tiếp, không qua `LeasedReranker` hay admission GPU của app.
+- Khóa `benchmarks/gpu_measurement_lock.MeasurementLock("core", …)` chỉ cần thư mục trạng thái của stack core (không bị `down` xóa) và chỉ từ chối `core_paused` khi có bản ghi tạm dừng của `llama-pause`; `down` không ghi bản ghi đó.
+- Phép kiểm `gpu_headroom_insufficient` đọc `memory.total − memory.used` của cả GPU, nên khi CORE dừng nó đo VRAM trống không có CORE.
+
+Vì vậy không thêm cờ nào. SHA-256 runner **không đổi**: `benchmarks/rag_model_eval_002.py` = `5cf7b978964c337bec368bc61c34548923329c5a11d33bcf4715af79781b3e7f` (cũ → mới: giống nhau; ADR trước đây không ghim SHA runner, giá trị này được ghim từ lần sửa này). Docstring của runner vẫn ghi "next to the (idle, not paused) CORE": đó là điều kiện gốc, được lần sửa này thay thế; mã không đổi để không phải đăng ký lại runner. Test `test_core_stopped_amendment_pins_the_unchanged_runner` ghim SHA này với ADR, và `test_live_run_never_probes_core` kiểm đường `--live` không gọi probe CORE/app.
+
+**Bằng chứng CORE đã dừng.** `results.json` không có trường trạng thái CORE (runner không đổi), nên trạng thái stack được ghi bằng `stacks/bin/aevra-stack status --json` ngay sau `down` và ngay khi runner thoát, trước `up`. Khóa đo làm mọi `up|down|switch` của phiên khác bị từ chối trong lúc runner giữ khóa. Nếu ảnh chụp sau vẫn cho thấy CORE dừng thì CORE dừng suốt thời gian giữ khóa. Nếu một trong hai ảnh chụp cho thấy `aevra-llama` hay unit app của stack core đang chạy, lần chạy được ghi ở §11.7 là **không đạt điều kiện đăng ký**, kèm số liệu, và không dùng để quyết định.
+
+**Chỉ số phụ thuộc trạng thái CORE (nói rõ, không đổi chỉ số):**
+
+- Gate 3 và gate 4 (p95 truy vấn, p95 rerank) giữ đúng ngưỡng và cách tính, nhưng giờ đo khi CORE và app core **không chạy**. Với pha CPU (E0, E1, R1), CORE rảnh chỉ chiếm ít CPU, nên số đo gần với điều kiện gốc; nhưng không còn tải nền của app và voice, nên có thể hơi lạc quan. Với pha GPU (E2, R2–R4), lease `short` ở production (§9.3) đã không cho reranker GPU chạy cùng lúc CORE suy luận, nên tranh chấp tính toán vốn không có trong điều kiện gốc; khác biệt còn lại (băng thông bộ nhớ, xung nhịp khi có CORE thường trú) chưa được đo. Latency của lần chạy này vì thế là **latency khi CORE dừng**, không phải latency cạnh CORE.
+- VRAM: `resources.peak_gpu_used_mib` và `phases.<…>.resources.peak_gpu_used_mib` không còn gồm VRAM của CORE. Lần chạy này **không chứng minh** E2 hay R2–R4 vừa VRAM cạnh CORE. Khả năng đó chỉ được báo cáo (không phải gate): so đỉnh của từng pha GPU (trừ mức nền lúc bắt đầu) với khoảng 6494 MiB trống cạnh CORE, và với ngưỡng §9.5 (tổng byte safetensors + 2048 MiB).
+- `min_mem_available_mib` và `swap_growth_mib` đo khi không có CORE và app core, nên RAM trống cao hơn production; chỉ để báo cáo như trước.
+- Hệ quả cho triển khai: arm thắng dùng GPU (E2, R2–R4) vẫn cần chứng minh vừa VRAM cạnh CORE trước khi bật `gpu-lease`; việc này thuộc bước bật D5 hoặc quyết định riêng của E2 (§11.4), không thuộc lần chạy này.
+
+**Tác động vận hành.** CORE, app core (7090) và voice dừng suốt lần chạy, tức tối đa 9 giờ (ước lượng 4,7–7,5 giờ, §11.5). Phải nhắn các phiên khác trước khi `down`, và chạy trong cửa sổ GPU độc quyền như §11.5. Không chạy khi một lần đo đã đăng ký khác đang giữ khóa đo hay GPU.
+
+**Lệnh chạy (thay bước 3 của §11.5; bước 0–2 giữ nguyên và không cần CORE):**
+
+```bash
+cd /home/korosaki-ryukai/Workspace/Server/ai
+mkdir -p -m 700 $HOME/.cache/aevra-model-eval-002
+# 3a. Dừng CORE trong cửa sổ được phép; bị từ chối thì không chạy runner
+if stacks/bin/aevra-stack down core; then
+  stacks/bin/aevra-stack status --json > $HOME/.cache/aevra-model-eval-002/r1-stack-before.json
+  # 3b. Lần chạy đăng ký: runner lấy khóa đo sau khi CORE đã dừng và giữ suốt lần chạy
+  PYTHONPATH=. nice -n 10 .venv/bin/python -m benchmarks.rag_model_eval_002 --live \
+    --device cuda --gpu 0 --models $PWD/models \
+    --out $HOME/.cache/aevra-model-eval-002/r1
+  rc=$?
+  # 3c. Bất kể mã thoát: ghi trạng thái stack rồi khởi động lại CORE
+  stacks/bin/aevra-stack status --json > $HOME/.cache/aevra-model-eval-002/r1-stack-after.json
+  stacks/bin/aevra-stack up core
+  echo "rag_model_eval_002 exit=$rc"
+else
+  echo "aevra-stack down core refused or failed; runner not started"
+fi
+```
+
+- Mã thoát của runner: 0 xong; 2 bị từ chối trước khi đo (biến môi trường, `--out`, `gpu_headroom_insufficient`, khóa đo); 3 dừng giữa chừng (`baseline_embedder_failed` hoặc lỗi chia đoạn), vẫn có `results.json`. Mọi mã thoát được ghi nguyên ở §11.7, cùng hai tệp `r1-stack-*.json`.
+- Nếu `up core` lỗi sau lần chạy, đó là sự cố vận hành riêng, xử lý theo runbook stack; nó không làm đổi kết quả đo.
 
 ### 11.6 Hạn chế đã biết trước khi chạy
 
@@ -456,6 +512,7 @@ Tổng khoảng **4,7–7,5 giờ**. Khóa đặt `expected_seconds` **9 giờ**
 - E2 được đo trên GPU. Nếu E2 thắng thì triển khai cần GPU thường trú, nên cần quyết riêng.
 - Số token của E2 không có (llama-server không trả số token theo từng đầu vào).
 - Liên quan đo ở mức tài liệu, và corpus là corpus tổng hợp đã commit. Không có bộ công khai.
+- (2026-12-18, §11.5.1) Lần chạy làm khi CORE đã dừng: latency là latency khi CORE dừng, và VRAM đo được không chứng minh arm GPU vừa cạnh CORE.
 
 ## 12. Sửa theo review 2026-12-18 (nhánh `feat/rag-model-arms`)
 

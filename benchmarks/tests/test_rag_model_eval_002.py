@@ -730,3 +730,70 @@ def test_too_little_free_vram_refuses_before_the_lock(tmp_path, capsys, free):
     )
     assert code == 2 and made == {} and Lock.last is None
     assert json.loads(capsys.readouterr().out)["code"] == "gpu_headroom_insufficient"
+
+
+# ADR-224 §11.5.1 (owner, 2026-12-18, "Đo khi CORE tắt"): the registered run happens with
+# CORE stopped; the runner is unchanged and must not depend on CORE being resident.
+
+
+def test_live_run_never_probes_core(tmp_path, capsys, monkeypatch):
+    """With CORE down, the live path still runs: no health probe, only the stack state dir."""
+    from benchmarks import gpu_measurement_lock
+
+    def no_probe(*args, **kwargs):
+        raise AssertionError("the MODEL-EVAL-002 runner must not probe CORE or the app")
+
+    for name in ("probe_core", "probe_app", "probe_health"):
+        monkeypatch.setattr(mlock, name, no_probe)
+    state, runtime = tmp_path / "state", tmp_path / "run"
+    (state / mlock.STACK_DIRS["core"]).mkdir(parents=True, mode=0o700)
+    runtime.mkdir(mode=0o700)
+    made = []
+
+    def real_lock(*args, **kwargs):
+        lock = gpu_measurement_lock.MeasurementLock(
+            *args, state_root=state, runtime_dir=str(runtime), **kwargs
+        )
+        made.append(lock)
+        return lock
+
+    embed, rerank, _ = factories()
+    code = ev.main(
+        ["--live", "--out", str(tmp_path / "o")],
+        environ={},
+        embed_factory=embed,
+        rerank_factory=rerank,
+        corpora_loader=mini_loader,
+        lock_factory=real_lock,
+        sampler=Sampler,
+        gpu_free=lambda g: 20000,
+    )
+    assert code == 0 and len(made) == 1 and not made[0].held()
+    assert not (state / mlock.STACK_DIRS["core"] / "measurement.lock").exists()
+    source = Path(ev.__file__).read_text(encoding="utf-8")
+    for marker in ("probe_core", "probe_app", "probe_health", "/health", "HEALTH_URL"):
+        assert marker not in source
+
+
+def test_core_stopped_amendment_pins_the_unchanged_runner():
+    """ADR-224 §11.5.1 pins the runner SHA-256 and keeps every registered constant."""
+    import hashlib
+
+    adr = (ev.ROOT / "docs/ADR/224-proposed-rag-stage-a-reranker.md").read_text(
+        encoding="utf-8"
+    )
+    section = adr.split("### 11.5.1 ", 1)[1].split("\n### ", 1)[0]
+    digest = hashlib.sha256(Path(ev.__file__).read_bytes()).hexdigest()
+    assert f"`benchmarks/rag_model_eval_002.py` = `{digest}`" in section
+    assert "Đo khi CORE tắt" in section
+    assert ev.MIN_FREE_GPU_MIB == 8192 and ev.LOCK_SECONDS == 9 * 3600
+    assert ev.FAMILY_COMPARISONS == 19 and ev.FAMILY_ROUNDS == 20000
+    assert ev.P95_QUERY_SECONDS == 3.0 and ev.P95_RERANK_SECONDS == 4.0
+    block = section.split("```bash\n", 1)[1].split("```", 1)[0]
+    down = block.index("aevra-stack down core")
+    live = block.index("-m benchmarks.rag_model_eval_002 --live")
+    after = block.index("r1-stack-after.json")
+    up = block.index("aevra-stack up core")
+    assert down < block.index("r1-stack-before.json") < live < after < up
+    assert "--out $HOME/.cache/aevra-model-eval-002/r1" in block
+    assert "llama-pause" not in block
