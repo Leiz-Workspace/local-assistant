@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "ovisocr3-gguf",
+  "download_id": "D2",
+  "subsystem": "ocr",
+  "repository": "prithivMLmods/ATH-MaaS-OvisOCR3-GGUF",
+  "revision": "c29551652e828085ca1e892092f1319dbee22d2f",
+  "revision_note": null,
+  "license": "apache-2.0",
+  "gated": false,
+  "include": [
+    "OvisOCR3.Q8_0.gguf",
+    "OvisOCR3.Q6_K.gguf",
+    "OvisOCR3.mmproj-bf16.gguf"
+  ],
+  "target": "candidates/ocr/ovisocr3-gguf",
+  "expected_bytes": 1648934464,
+  "convert_once": false,
+  "convert_once_files": [],
+  "files": [
+    {
+      "file": "OvisOCR3.Q6_K.gguf",
+      "bytes": 629744288,
+      "sha256": "ab439223dca16c28649bb11294f5281352a07fdacfae5344e7528fa1faca8baf"
+    },
+    {
+      "file": "OvisOCR3.Q8_0.gguf",
+      "bytes": 811843744,
+      "sha256": "99e111bc83457a497091e70d8661553fa882fe7aaf3b064a143def2aa13590a5"
+    },
+    {
+      "file": "OvisOCR3.mmproj-bf16.gguf",
+      "bytes": 207346432,
+      "sha256": "b75172bce7c24944f02b8dd6cf434b3d027b7cd89f94cde73dfd07f863d281ec"
+    }
+  ]
+}

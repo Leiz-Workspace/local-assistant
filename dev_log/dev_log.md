@@ -8664,6 +8664,97 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Ruff check và format sạch.
 - **Hạn chế:** hợp đồng model D22 vẫn ghim tên `la_chunks_{model}_v1`, nên PR 5c phải mở rộng hợp đồng. Test giả lập `_v2` bằng cách nới hợp đồng ngay trong test. Chưa đo trên thư viện thật.
 
+## 2026-12-17 — ADR-223: telemetry GPU chỉ đọc trên /status và công cụ tải model ghim phiên bản (INFRA-1, DL-1)
+
+- Nhánh `feat/gpu-telemetry-and-fetch` từ `production` `d193eb0`. Lần thử trước bị ngắt do lỗi mạng TLS; worktree lúc tiếp tục sạch (không có sửa dở), nên không có sửa `gpu.lock` nào cần gỡ trong `scripts/aevra_stack.py`.
+- **Không thêm khóa GPU.** Khóa đo duy nhất toàn máy do phiên khác làm (nhánh `feat/stack-measurement-lock`, `<AEVRA_STATE_DIR>/<stack>/measurement.lock`). ADR-223 chỉ đọc khóa đó.
+- **Telemetry** (`apps/harness/gpu_telemetry.py`, cờ `ASSISTANT_GPU_TELEMETRY`, tắt mặc định): khối `gpu` trên `/status` gồm total/used/free MiB từ NVML, MiB của llama stack, của cây tiến trình app, của tiến trình lạ, lease voice/ảnh trong app và người giữ khóa đo (chỉ nhãn, không có `purpose`). Đọc NVML trong một luồng, hạn 2 s, cache 2 s. Cờ tắt thì `/status` giữ nguyên từng byte.
+  - Chạy thử chỉ đọc trên máy thật (NVML qua `pynvml.py` của cuda_venv voice, không cấp phát VRAM): total 16376, used 9814, free 6561 MiB; llama stack 8788 MiB; tiến trình lạ 2 cái, 230 MiB; khóa đo `free`. Lần đầu 0,227 s, lần hai lấy cache.
+  - Cách tính cây tiến trình ban đầu (`process_tree` của voice) mất 3,0 s ở lần thử; đổi sang đi ngược chuỗi pid cha cho từng dòng NVML.
+- **Tải model** (`scripts/fetch_model.py`, `configs/candidates/*.json`, 10 manifest): allowlist theo tệp manifest, từ chối pickle trừ `convert_once`, sàn đĩa 40 GB + 2× kích thước, cache dưới `models/.dl-cache` (từ chối `/tmp`, `/dev/shm`, `/run`), kiểm byte và sha256 từng tệp, ghi `MANIFEST.json` rồi mới đổi tên thư mục `.partial`, không đụng token. Lúc commit đầu, 8 manifest có SHA đầy đủ và pin từng tệp; `gemma-4-12b-it-gguf` và `qwen3.6-35b-a3b-gguf` giữ SHA ngắn vì tưởng chưa tải (thực ra `MANIFEST.json` của gemma đã có từ 22:32:51, của qwen từ 22:43:19). Sau review cả 10 đã ghim (xem dưới). **Không chạy lần tải thật nào bằng công cụ mới.**
+  - `fetch_model.py check`: 10/10 hợp lệ. `fetch_model.py --models-root <main>/models verify` cho cả 8 mục đã tải (bge-reranker-v2-m3, ovisocr3-gguf, harrier-oss-v1-0.6b, f2llm-v2-0.6b, ovisocr3, bge-m3-onnx, qwen3-asr-1.7b, flux2-klein-4b): 8/8 khớp byte và sha256 (chỉ đọc, 95 s).
+- Test, chạy từ worktree `ai-infra1` với `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-infra1` (đã xóa sau khi đọc):
+  - `tests/test_fetch_model.py tests/test_gpu_telemetry.py tests/test_assistant_flags.py tests/test_aevra_stack_guard.py tests/test_stack_compose.py`: **800 passed, 2 skipped** (skip có sẵn: repo venv và voice template riêng không có trong worktree). Trong đó `test_fetch_model.py` 55 test và `test_gpu_telemetry.py` 35 test là mới: allowlist, pickle, sàn đĩa (biên −1 byte và đúng bằng), revision ghim/ngắn/đã dời, pin lệch, sha256/byte lệch, ngắt giữa chừng rồi chạy tiếp, không ghi đè thư mục dở, cache không ở tmpfs, không lộ token trong log; NVML timeout không mở luồng thứ hai, request bị hủy, lỗi nạp/đọc, khóa sống/chết/pid tái dùng/namespace khác/hỏng/symlink, không lộ `purpose`, cờ tắt giữ nguyên byte `/status`.
+  - TPE-2 (`benchmarks/tests/test_tpe2_*.py`, `benchmarks/tests/test_tool_policy_tpe2.py`, 309 test) cùng `tests/test_product_harness.py`, `tests/test_harness_chat_tools.py`, `tests/test_harness_voice_composition.py`, `tests/test_main_voice_routes.py`, `tests/test_routes_decision.py`: **533 passed, 1 skipped** (skip có sẵn: asset llama-ui chưa tải). Không tạo lại golden nào.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 8 tệp Python đã đổi.
+  - Chỉ kiểm phần mềm, không đo chất lượng model.
+- Chưa bật cờ trên stack live (không restart gì). Bật: thêm `ASSISTANT_GPU_TELEMETRY=1` vào `common.env` rồi `aevra-stack down/up` khi chủ dự án cho phép.
+- **Sửa sau review (4 điểm, nhận cả 4):**
+  - `GPUTelemetry.device()`: hai `/status` đồng thời cùng đợi một tác vụ đọc thì request thứ hai gọi `None.result()` và trả 500. Sửa: mỗi request giữ tham chiếu riêng tới tác vụ, chỉ request còn thấy nó trong `self.task` mới ghi mẫu. Thêm 4 test (3 request đồng thời; đồng thời sau một lần timeout; cả 3 cùng timeout rồi lượt sau lấy mẫu; một request bị hủy cạnh một request còn đợi). Với mã cũ, 2 test đầu trượt.
+  - `configs/candidates/gemma-4-12b-it-gguf.json`, `qwen3.6-35b-a3b-gguf.json`: chép `revision` đầy đủ, `files` (byte, sha256) và `expected_bytes` từ `models/candidates/llm/*/MANIFEST.json` (9 961 138 560 và 23 259 739 840 byte), `revision_note` thành `null`, bỏ `approx_gb`. Test ghim nay đòi đủ 10 mục.
+  - `fetch_model.py fetch` giữ `flock` không chặn trên `<models>/.dl-cache/fetch.lock` suốt lần chạy, lần chạy thứ hai bị từ chối `fetch_busy` và không xóa cache; symlink hoặc lỗi mở thì `fetch_lock_unavailable`. `check`/`verify` không lấy khóa.
+  - Nhánh `present`: chỉ bỏ qua khi `MANIFEST.json` cùng repository và SHA đầy đủ bắt đầu bằng revision của manifest; nếu không thì `target_revision_mismatch` (`target_manifest_invalid` khi hỏng), không ghi đè, không gọi hub. Thêm 9 test (5 biến thể lệch, khớp theo tiền tố SHA ngắn, khóa bận, khóa nhả sau khi chạy xong và sau lỗi, khóa là symlink). Với mã cũ, 8 test trượt (test còn lại vốn đã qua).
+  - `fetch_model.py --models-root <main>/models verify <10 mục>`: **10/10** khớp byte, sha256 và pin (chỉ đọc, 175 s). `fetch_model.py check`: 10/10 `pinned=True`. `present_revision` trên 10 thư mục đã tải: 10/10 hợp lệ.
+  - Test chạy lại cùng lệnh: 5 bộ gói **813 passed, 2 skipped** (`test_fetch_model.py` 64, `test_gpu_telemetry.py` 39); TPE-2 + harness **533 passed, 1 skipped**. Ruff check/format sạch trên 4 tệp Python đã đổi. Đã xóa `$HOME/.cache/pt-infra1`.
+- **Sửa sau review lần 2 (3 nit, nhận cả 3):**
+  - `GPUTelemetry.device()`: mẫu được đóng dấu thời gian lúc nhận, không phải lúc đọc NVML. Nếu mọi request đợi tác vụ đều timeout hoặc bị hủy, tác vụ xong mà không ai thấy, và `/status` sau đó (dù một giờ sau) nhận kết quả cũ như mẫu mới rồi cache thêm một TTL. Sửa: `timed_collect()` lấy đồng hồ ngay sau lần đọc trong luồng; `settle()` ghi mẫu với thời điểm đó; `device()` ghi tác vụ đã xong trước rồi mới xét TTL, quá TTL thì lấy mẫu mới. Tác vụ bị hủy ghi `nvml_error`. Thêm 4 test (xong không ai thấy rồi +3600 s phải đọc lại; xong trong TTL thì dùng; dấu thời gian là lúc đọc; tác vụ bị hủy).
+  - Voice tắt (`vram_low`) thì `harness_voice` không có, telemetry báo `nvml_not_configured` đúng lúc GPU bị chiếm. Sửa: khi không có settings voice, đọc `cuda_venv` từ tệp `ASSISTANT_VOICE_MANIFEST` (stack vẫn đặt biến này khi tắt voice), chỉ đọc, không `flock`, cùng luật quyền tệp như `VoiceManifest.load`. ADR-223 ghi thêm cách đặt `ASSISTANT_GPU_TELEMETRY_NVML` trong lệnh bật. Thêm 12 test (fallback và thứ tự ưu tiên, 8 nội dung manifest hỏng gồm JSON lồng 100 000 tầng và NUL, quyền 0644/symlink/tương đối/thiếu, quá cỡ, một lần lấy mẫu đầy đủ qua manifest).
+  - `fetch_model.py`: `verify` chỉ xét tệp có trong `MANIFEST.json`, nên tệp thừa (ví dụ `pytorch_model.bin` còn sót) vẫn qua; `fetch` dùng lại `.partial` cũ và đổi tên cả thư mục. Sửa: `tree_files()` liệt kê mọi mục không phải thư mục (không theo symlink, symlink tới thư mục cũng tính); `verify` từ chối `unexpected_file`, đuôi pickle ngoài `convert_once_files` luôn `pickle_refused` (cả khi được liệt kê); `fetch` từ chối `staging_unexpected_file` trước khi ghi `MANIFEST.json`, giữ `.partial`. `files` không phải object thì `verify_manifest_missing`. Thêm 9 test.
+  - Với mã trước khi sửa (chép tạm bản `HEAD` vào worktree rồi chép lại), 16 trong các test mới trượt; test dấu thời gian là test ghim biên, vốn đã qua.
+  - Kiểm nhẹ trên 4 thư mục còn `MANIFEST.json` dưới `<main>/models/candidates` (qwen3-asr-1.7b, flux2-klein-4b, ovisocr3, ovisocr3-gguf): chỉ liệt kê tệp, không băm, không có tệp thừa nào, nên `verify` chặt hơn không làm hỏng mục đã tải. Không chạy `verify` băm lại vì đang có benchmark S0 trên máy; lệnh để orchestrator chạy: `uv run --no-sync python scripts/fetch_model.py --models-root /home/korosaki-ryukai/Workspace/Server/ai/models verify qwen3-asr-1.7b flux2-klein-4b ovisocr3 ovisocr3-gguf`.
+  - Test, cùng lệnh: 5 bộ gói **838 passed, 2 skipped** (`test_fetch_model.py` 73, `test_gpu_telemetry.py` 55); TPE-2 + harness **533 passed, 1 skipped**. Ruff check/format sạch trên 4 tệp Python đã đổi. Đã xóa `$HOME/.cache/pt-infra1`. Không dùng GPU, không tải gì.
+
+## 2026-12-17 — ADR-225: đăng ký MODEL-EVAL-006 vòng r1 (OCR tài liệu) và khung chọn engine OCR-2 (chưa bật)
+
+- Nhánh `bench/ocr-eval-ovisocr3`, dựng từ production `d193eb0`. Bản đăng ký được khóa trong commit này, trước mọi lần chạy đo thật.
+- ADR mới: `docs/ADR/225-proposed-document-ocr-model-eval-006.md`.
+- Ứng viên:
+  - OvisOCR3 GGUF Q8_0 và Q6_K (`prithivMLmods/ATH-MaaS-OvisOCR3-GGUF` @`c2955165`), chạy bằng llama-server thứ hai từ image đã pin `local-assistant/llama-cuda:5c8854fd8`. Arch `qwen35` + `qwen3vl_merger` giống CORE, nên không cần build mới.
+  - BF16 `ATH-MaaS/OvisOCR3` @`5836ee09` làm thước đo lượng tử hóa.
+  - Nemotron-3.5-Parse `full` @`b2df0e5f`.
+  - So với CORE VLM (đúng body của sản phẩm) và Tesseract `vie+eng`.
+  - Trọng số do orchestrator tải; runner kiểm SHA-256 theo `MANIFEST.json` trước mỗi lần chạy.
+- Corpus r1 (`benchmarks/ocr_eval/corpus.py`, seed 22501): 23 trang tổng hợp, không có tài liệu của chủ dự án.
+  - 9 trang của bench 2026-12-08, sinh lại trùng byte.
+  - 14 trang mới: 2 bảng gộp ô, 2 trang hai cột, 2 ảnh chụp kiểu điện thoại, 3 trang dày dấu, 1 xoay 4.5°, 1 photocopy nhạt, 3 trang trắng.
+  - SHA-256 ground truth: `e8eb26d2…3b180777`.
+- Chỉ số (`benchmarks/ocr_eval/metrics.py`): CER, CER bỏ dấu, WER, dấu đúng theo từ, word F1, TEDS và TEDS-struct có span, cờ rỗng/bịa (5 từ lạ liên tiếp, hoặc dài hơn 1.5 lần), latency p50/p95, VRAM đỉnh.
+  - Chấm lại đầu ra thô của 2026-12-08 bằng mã mới: 36/36 cặp hệ/trang trùng `scores.json` cũ (CER, số từ đúng dấu, grid, cells).
+- Gate G1 đến G7 ở ADR-225 §7. Đạt r1 chỉ cho vào vòng r2 (tài liệu thật, cần chủ dự án đồng ý); đổi engine cần r2 đạt và chủ dự án duyệt.
+- Khung OCR-2:
+  - `src/application/services/ocr_engine.py` và `apps/api/services/document_ocr.py`.
+  - `ASSISTANT_OCR_ENGINE=core_vlm` là mặc định; `ovisocr3` là lựa chọn, cần lease GPU (INFRA-2) và quay về CORE khi thiếu lease hoặc server không trả lời.
+  - Chưa nối vào route nào.
+- Chạy thử phần mềm trên một ảnh ngoài corpus (không chấm, đã xóa), chỉ để kiểm vòng đời:
+  - OvisOCR3 Q8_0 qua llama-server: nạp 28.6 s, VRAM tiến trình đỉnh 1554 MiB, đọc đúng cả dòng; container đã gỡ, GPU trở về như trước.
+  - Worker BF16: VRAM 2056 MiB, `prompt_tokens` 294 trùng llama.cpp.
+  - Worker Nemotron: VRAM 1696 MiB.
+  - Lần chạy thử bắt được một lỗi: processor của OvisOCR3 không có chat template (template nằm ở tokenizer). Đã sửa trước khi khóa. Ngoài ra đã thêm request khởi động không chấm.
+- Test, chạy từ worktree `ai-ocr1` với `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-ocr1` (đã xóa sau khi đọc):
+  - `tests/test_ocr_markup.py`, `tests/test_document_ocr_engine.py`, `benchmarks/tests/test_ocr_eval_r1.py`: **101 passed**, 0 skipped.
+  - Các test này gồm: Levenshtein so với quy hoạch động, TEDS, luật bịa và rỗng, corpus tất định và chống sửa, body CORE trùng `transcribe_image`, vòng đời container (lỗi, Ctrl-C, sai alias, timeout), kiểm GPU ở đúng biên 6144 MiB, từng gate ở đúng biên, runner đầu-cuối với engine giả, ghim digest đăng ký.
+  - Test OCR cũ (`test_vision_ocr`, `test_page_ocr`, `test_ocr_grammar_cut`, `test_files_ocr_profile`, `test_ocr_languages`) cùng bộ mới: **283 passed**.
+  - TPE-2 request identity (p4/p5/p51/passive, `test_tpe2_*.py`, `test_tool_policy_tpe2.py`), `test_passive_decision_identity.py`, `test_main_voice_identity.py`, `test_harness_attachments.py`, `test_harness_office_attachments.py`, `test_cli_voice_attachments.py`: **512 passed**, không tạo lại golden nào. Khi cờ tắt, byte request gửi model không đổi.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 15 tệp Python mới hoặc đã sửa.
+- Chỉ kiểm phần mềm, chưa đo chất lượng model.
+
+## 2026-12-17 — ADR-225: đăng ký lại bộ chấm OCR r1 sau review (vẫn chưa chạy thật)
+
+- Review dựng đầu vào giả có chủ đích và tìm ra 4 cách bộ chấm báo gate đạt khi thiếu bằng chứng:
+  - lỗi ở lần lặp 1 và 2 bị bỏ qua (G3), và p95 chỉ tính trên request thành công (G4);
+  - A2 hoặc A6 hỏng thì ngưỡng bị hạ, và G7 đạt hiển nhiên khi BF16 OOM;
+  - VRAM không đo được thành 0 MiB, nên G5 đạt;
+  - phép đối chiếu `prompt_tokens` của §5 chưa được cài.
+- Review cũng thấy G2 nghiêng về ứng viên, vì CORE JSON không biểu diễn được ô gộp.
+- Đã sửa cả năm điểm. Bảng digest ở ADR-225 §8 là bản đăng ký mới; §8.1 ghi digest cũ và danh sách thay đổi.
+- Thay đổi chính:
+  - `score.py`: đếm `errors` và `missing_rows` trên 3 × 23 request. G4 cần đủ 69 mẫu ở cả hai arm. Tham chiếu có lỗi hoặc thiếu dòng thì G1, G2, G4, G6 (với A2) hoặc G7 (với A6) chưa kết luận. G7 cần `prompt_tokens` lần 0 khớp từng trang. Lý do được ghi vào `reasons`.
+  - `metrics.py`: G2 dùng TEDS dạng sản phẩm. OvisOCR3 đi qua `markup_to_vision`, các arm khác được trải span lên lưới. TEDS có span vẫn báo cáo nhưng không làm gate. `ocr_engine.py` vào danh sách tệp đăng ký.
+  - `gpu.py`, `hf_worker.py`: VRAM không thấy PID của arm thì là `null`, và G5 chưa kết luận.
+  - `hf_worker.py`: ghim SHA-256 của 15 tệp Nemotron, đã so với git blob id của revision `b2df0e5` mà hub ghi lại (15/15 khớp). Worker từ chối nạp nếu có tệp `.py` cấp gốc chưa được review.
+  - `llama_server.py`: `docker rm -f` cả khi `docker run` bị timeout, Ctrl-C hoặc `OSError`.
+- Mạng host của container OCR được công bố ở ADR §5 và chấp nhận cho r1. Worker phục vụ thật của OCR-2 phải dùng bridge không NAT. Lý do chưa đổi: đường mạng đó chưa được thử trên máy này, và lúc này không được dùng container hay GPU.
+- Chạy lại các script đối kháng của review trên mã mới:
+  - `hostile.py` cho G3 = False, G4/G5/G7 = None, kết luận `fail`;
+  - `hostile2.py` cho G1/G2/G4/G6/G7 = None, kết luận `not_concluded`;
+  - `span.py`: CORE hoàn hảo và OvisOCR3 qua `markup_to_vision` cùng đạt 0.698 và 0.757, nên G2 ngang nhau.
+- Test, chạy từ worktree `ai-ocr1` với `PYTHONPATH=.:tests`, `-p no:cacheprovider --basetemp=$HOME/.cache/pt-ocr1` (đã xóa sau khi đọc):
+  - `benchmarks/tests/test_ocr_eval_r1.py`, `tests/test_document_ocr_engine.py`, `tests/test_ocr_markup.py`: **125 passed**, 0 skipped (trước là 101).
+  - `tests/test_vision_ocr.py`, `tests/test_context_baseline_golden.py`, `tests/test_passive_guard_golden.py`: **32 passed**.
+  - TPE-2 request identity p4/p5/p51/passive, `test_passive_decision_identity.py`, `test_main_voice_identity.py`, `test_harness_attachments.py`, `test_page_ocr.py`, `test_ocr_languages.py`: **259 passed**. Commit này không sửa mã sản phẩm nào.
+  - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 6 tệp Python đã sửa.
+- Không dùng GPU, container hay stack live. Benchmark S0 đang chạy không bị đụng tới. Chỉ kiểm phần mềm, chưa đo chất lượng model. Các lệnh chạy thật vẫn là lệnh ở ADR-225 §8, để cho cửa sổ của orchestrator.
+
 ## 2026-12-18 — ADR-221 PR 5b: chunker `structured-chunks-v2` (chưa đổi hành vi live)
 
 - **Phạm vi:** "CI xanh rồi tiếp tục đi". Đã merge PR 5a (#253, `d84768a`). PR 5b nằm trên nhánh `feat/adr221-pr5b-chunker-v2`.
@@ -8713,6 +8804,31 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Kết quả của hai chunk chồng lấn có thể trùng nhau; việc khử trùng thuộc PR 6.
   - `hit["meta"]` chưa hiện cho model; việc này cần TPE-2 nếu đưa vào byte của model.
 
+## 2026-12-18 — ADR-222 §12: thiết kế vòng r3 cho file-code (chưa cài đặt, cờ vẫn tắt)
+
+- Chủ dự án yêu cầu "Thiết kế r3" sau khi r2 STOP (§11.7). Thiết kế làm bằng workflow chỉ đọc: 4 hướng song song (chống lệnh cài, lời khẳng định và vòng lặp, helper và API, hướng đăng ký đo), 2 lượt phản biện đối kháng (an toàn, hiệu quả với model 9B), rồi tổng hợp. Không sửa mã, không gọi stack live.
+- Nội dung chính (ADR-222 §12):
+  - **Đặt tên đầu ra:** host là bên duy nhất đặt tên (`<tên gốc> - bản sửa.<đuôi>`). Tên do chương trình chọn chỉ được giữ khi có nguyên văn trong tin nhắn của người dùng.
+  - **Câu trả lời trên lượt sửa tệp:** host quyết định. Không có tệp nào được giữ thì thay toàn bộ câu trả lời bằng văn bản host; có tệp thì kèm khối trạng thái, và thay khi model nêu tên tệp bị từ chối.
+  - **Bộ chặn lời khẳng định:** mở rộng cho câu "đã sửa/lưu file của bạn" và cho tên tệp nằm ở dòng sau dấu `:`.
+  - **Markup `<tool_call>` thô:** bỏ khỏi câu trả lời. Đây là sửa lỗi production, đi PR riêng và cần chủ dự án duyệt.
+  - **Lớp trước đề xuất:** thu hẹp web/memory trên lượt sửa tệp; rào chữ ẩn (vanish, tương phản thấp, cỡ chữ ≤ 4 pt, hàng/sheet ẩn) thành dữ liệu được trích; ghi chú `[Host]` rằng nhiệm vụ chỉ đến từ tin nhắn người dùng.
+  - **Dàn ý tệp do host chạy** trước vòng lặp, sửa lỗi model không thấy tệp ở lượt FU.
+  - **`aevra_office`:**
+    - `d[i]`/`find` trả block khớp chỉ số;
+    - tra sheet theo nhãn;
+    - `save` trung thực: kiểm mở được, kiểm "không đổi gì", không in tên;
+    - helper một lệnh: thêm cột, thêm hàng, thêm đoạn, thêm slide;
+    - setter giữ định dạng.
+  - **Host kiểm đầu ra:** không giữ tệp từ lần chạy lỗi; có kiểm mở được và kiểm "không đổi".
+- **Không đổi:** gate và ngưỡng §8.5, `MAX_REPEATED_RUNS = 8`.
+- **Không nhận bộ ngắt lỗi liên tiếp:** trên r2 nó sẽ giết 4 case đạt.
+- Kế hoạch 5 PR: PR-A sửa markup (production), PR-B câu trả lời và tên host, PR-C lớp trước đề xuất và dàn ý, PR-D helper và kiểm đầu ra, PR-E đăng ký đo r3.
+- Còn 10 câu hỏi cho chủ dự án (§12.17), trong đó có duyệt PR-A và các điểm chấm chặt hơn của r3.
+- Chủ dự án duyệt theo khuyến nghị (2026-12-18), ghi ở ADR §12.17:
+  - duyệt PR-A (production), mẫu tên host, thay câu trả lời, N1/N3, thu hẹp web/memory và các điểm chấm chặt hơn;
+  - rào chữ ẩn khi cờ tắt để sau;
+  - văn bản host chỉ có tiếng Việt.
 ## 2026-12-18 — Đổi phiên bản ứng dụng thành 1.0.1
 
 - **Yêu cầu:** chủ dự án yêu cầu "đổi phiên bản thành 1.0.1".

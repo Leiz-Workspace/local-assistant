@@ -1,4 +1,4 @@
-"""Read the ADR-210 (P5), ADR-211 (P5.1) and ADR-222 feature flags; each is off unless exactly 1.
+"""Read the ADR-210 (P5), ADR-211 (P5.1), ADR-222 and ADR-223 feature flags; each is off unless exactly 1.
 
 Agents read these readers and never the environment themselves (ADR-210 §5.9). Each
 reader accepts only "", "0" or "1"; any other value raises RuntimeError
@@ -14,8 +14,9 @@ TRANSFORM_TOOLS_ENV = "ASSISTANT_AGENT_TRANSFORM_TOOLS"
 AGENT_ROUTER_ENV = "ASSISTANT_AGENT_ROUTER"
 DECISION_LAYER_ENV = "ASSISTANT_DECISION_LAYER"
 AGENT_FILE_CODE_ENV = "ASSISTANT_AGENT_FILE_CODE"
+GPU_TELEMETRY_ENV = "ASSISTANT_GPU_TELEMETRY"
 
-# (reader name, variable) in the order of ADR-210 §17, then ADR-211 §17, then ADR-222.
+# (reader name, variable) in the order of ADR-210 §17, then ADR-211 §17, ADR-222, ADR-223.
 FLAGS = (
     ("skills_claude_dir", SKILLS_CLAUDE_DIR_ENV),
     ("skill_catalog", SKILL_CATALOG_ENV),
@@ -23,6 +24,7 @@ FLAGS = (
     ("agent_router", AGENT_ROUTER_ENV),
     ("decision_layer", DECISION_LAYER_ENV),
     ("agent_file_code", AGENT_FILE_CODE_ENV),
+    ("gpu_telemetry", GPU_TELEMETRY_ENV),
 )
 FLAG_VALUES = frozenset({"", "0", "1"})
 
@@ -66,6 +68,11 @@ def agent_file_code(environ=None):
     return _flag("agent_file_code", AGENT_FILE_CODE_ENV, environ)
 
 
+def gpu_telemetry(environ=None):
+    """Read ASSISTANT_GPU_TELEMETRY: the read-only NVML ``gpu`` block on /status (ADR-223)."""
+    return _flag("gpu_telemetry", GPU_TELEMETRY_ENV, environ)
+
+
 def read_all(environ=None):
-    """Return every P5/P5.1/ADR-222 flag by reader name; raises on the first invalid value (startup)."""
+    """Return every P5/P5.1/ADR-222/ADR-223 flag by reader name; raises on the first invalid value (startup)."""
     return {name: _flag(name, variable, environ) for name, variable in FLAGS}
