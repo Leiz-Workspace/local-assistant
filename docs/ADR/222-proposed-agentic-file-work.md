@@ -1101,3 +1101,17 @@ Nguyên tắc:
 8. Phải xác minh: web client có gửi evidence trong tin nhắn `role=user` cũ không? Runner có dùng chung artifact store hay Qdrant với production không? Evidence có bị cache ở bước extract không?
 9. Văn bản host cho lượt tiếng Anh: quyết theo locale UI?
 10. Chấp nhận rằng ngay cả khi làm tốt, r3 có thể trượt gate 4, 5 hoặc 7, và lên kế hoạch r4 chỉ cho chất lượng?
+
+**Quyết định của chủ dự án (2026-12-18, "Duyệt theo khuyến nghị"):**
+1. Duyệt PR-A: bỏ markup, thêm một lệnh gọi answer khi không còn chữ. Áp cả khi cờ tắt.
+2. Duyệt mẫu tên `<stem> - bản sửa[ N]` / `- kết quả`, và luật giữ tên người dùng theo token liền nhau.
+3. Duyệt thay toàn bộ câu trả lời trên lượt sửa thất bại, và đệm câu trả lời trên lượt files layout.
+4. Duyệt N1 (dàn ý do host chạy) và N3 (vá setter trong sandbox).
+5. Duyệt thu hẹp web/memory trên lượt sửa tệp khi người dùng không yêu cầu (chỉ khi cờ bật).
+6. Duyệt các điểm chặt hơn ở §12.16.
+7. Rào chữ ẩn khi cờ tắt: **chưa làm**; để một PR production riêng sau này.
+8. Các điểm "phải xác minh" do bên cài đặt kiểm và ghi vào PR.
+9. Văn bản host chỉ có tiếng Việt trong r3; đây là giới hạn đã ghi.
+10. Chấp nhận r3 có thể trượt gate 4, 5 hoặc 7.
+
+Thay đổi kế hoạch PR khi cài đặt: PR-B, PR-C và PR-D có thể gộp vào một PR `feat:` (cùng sau cờ, nhiều commit tách theo phần) để giảm số lần chạy CI trên runner đang tải nặng. PR-A vẫn tách riêng vì là thay đổi production.
