@@ -54,6 +54,7 @@ from src.application.services.media_safety import (
 from src.application.services.vision_chat_policy import validate_image
 from src.infrastructure import media_safety_classifier as classifier_module
 from src.infrastructure.artifact_store import ArtifactStore
+from src.infrastructure.media_disclosure import embed_png, xmp_packet
 from src.infrastructure.media_safety_classifier import (
     Classification,
     MediaSafetyClassifier,
@@ -658,13 +659,29 @@ def media(content=None, mime="image/png", details=None):
     )
 
 
+class FakeDisclosure:
+    """Stand in for MediaDisclosure: append a marker naming the source type, or fail."""
+
+    def __init__(self, error=None, result=None):
+        self.error, self.result, self.calls = error, result, []
+
+    async def __call__(self, content, mime_type, source_type):
+        self.calls.append((len(content), mime_type, source_type))
+        if self.error is not None:
+            raise self.error
+        if self.result is not None:
+            return self.result
+        return content + b"|xmp:" + source_type.encode()
+
+
 @pytest.mark.asyncio
 async def test_image_review_labels_the_png_and_core_reviews_edits():
     classifier, vision = FakeClassifier(), FakeVision()
-    review = MediaReview(classifier, vision)
+    disclosure = FakeDisclosure()
+    review = MediaReview(classifier, vision, label="visible", disclosure=disclosure)
     request = GenerationRequest(kind="image", prompt="x")
     kept = await review.review(request, media())
-    assert kept.content == png(512, 512, (1, 2, 3))
+    assert kept.content == png(512, 512, (1, 2, 3)) + b"|xmp:trained"
     assert classifier.calls[0]["label"] == label_rects(512, 512)
     assert classifier.calls[0]["sheet"] is False and vision.calls == []
     edit = GenerationRequest(
@@ -673,14 +690,14 @@ async def test_image_review_labels_the_png_and_core_reviews_edits():
         consent=True,
         inputs=[MediaInput(artifact_id=str(uuid4()), role="reference")],
     )
-    await review.review(edit, media())
+    kept = await review.review(edit, media())
     assert vision.calls == [(320, 240, "image_edit")]
+    assert kept.content.endswith(b"|xmp:composite")
     # Text-to-image goes to CORE only when its switch is on; the label can be switched off.
-    unlabeled = MediaReview(
-        FakeClassifier(), vision, label=False, core_review_image=True
-    )
-    kept = await unlabeled.review(request, media())
-    assert kept.content == png(512, 512) and vision.calls[-1][2] == "image"
+    unlabeled = MediaReview(FakeClassifier(), vision, core_review_image=True)
+    result = media()
+    kept = await unlabeled.review(request, result)
+    assert kept is result and vision.calls[-1][2] == "image"
 
 
 @pytest.mark.asyncio
@@ -704,7 +721,9 @@ async def test_image_review_labels_the_png_and_core_reviews_edits():
 )
 async def test_any_layer_failure_refuses_the_output(classifier, vision, code, caplog):
     caplog.set_level(logging.INFO)
-    review = MediaReview(classifier, vision)
+    review = MediaReview(
+        classifier, vision, label="visible", disclosure=FakeDisclosure()
+    )
     request = GenerationRequest(
         kind="image_edit",
         prompt=CANARY,
@@ -723,11 +742,17 @@ async def test_any_layer_failure_refuses_the_output(classifier, vision, code, ca
 async def test_video_review_samples_frames_and_requires_the_painted_label():
     sampler = FakeSampler()
     classifier, vision = FakeClassifier(), FakeVision()
-    review = MediaReview(classifier, vision, sampler=sampler)
+    review = MediaReview(
+        classifier,
+        vision,
+        sampler=sampler,
+        label="visible",
+        disclosure=FakeDisclosure(),
+    )
     request = GenerationRequest(kind="video", prompt="x", seconds=5, fps=24)
     details = {"frames": 121, "fps": 24, "duration_seconds": 5.0, "ai_label": True}
     kept = await review.review(request, media(MP4, "video/mp4", details))
-    assert kept.content == MP4
+    assert kept.content == MP4 + b"|xmp:trained"
     assert sampler.calls[0][2] == "review" and len(sampler.calls[0][1]) == 8
     assert classifier.calls[0] == dict(
         frames=8, label=None, sheet=True, layer="l1_output"
@@ -745,13 +770,21 @@ async def test_video_review_samples_frames_and_requires_the_painted_label():
     with pytest.raises(GenerationError) as error:
         await failing.review(request, media(MP4, "video/mp4", details))
     assert error.value.code == "media_safety_unavailable"
-    # With the label switched off, an unlabelled video may pass the other layers.
-    unlabeled = MediaReview(
-        FakeClassifier(), vision, label=False, sampler=FakeSampler()
+    # Off (the default) and metadata need no painted label; off keeps the very same result.
+    unlabeled = MediaReview(FakeClassifier(), vision, sampler=FakeSampler())
+    plain = media(MP4, "video/mp4", {**details, "ai_label": False})
+    assert await unlabeled.review(request, plain) is plain
+    bare = media(MP4, "video/mp4", {"frames": 121, "fps": 24, "duration_seconds": 5.0})
+    assert await unlabeled.review(request, bare) is bare
+    metadata = MediaReview(
+        FakeClassifier(),
+        vision,
+        sampler=FakeSampler(),
+        label="metadata",
+        disclosure=FakeDisclosure(),
     )
-    await unlabeled.review(
-        request, media(MP4, "video/mp4", {**details, "ai_label": False})
-    )
+    kept = await metadata.review(request, bare)
+    assert kept.content == MP4 + b"|xmp:trained" and kept.details == bare.details
 
 
 @pytest.mark.asyncio
@@ -761,6 +794,16 @@ async def test_speech_has_no_picture_to_review():
     wav = media(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 64, "audio/wav")
     request = GenerationRequest(kind="speech", speech_text="Xin chào")
     assert await review.review(request, wav) is wav and classifier.calls == []
+    # Metadata and visible modes still write the disclosure into the WAV.
+    for mode in ("metadata", "visible"):
+        disclosure = FakeDisclosure()
+        labelled = MediaReview(
+            classifier, FakeVision(), label=mode, disclosure=disclosure
+        )
+        kept = await labelled.review(request, wav)
+        assert kept.content == wav.content + b"|xmp:trained"
+        assert disclosure.calls == [(len(wav.content), "audio/wav", "trained")]
+    assert classifier.calls == []
 
 
 @pytest.mark.asyncio
@@ -852,22 +895,25 @@ def test_build_media_review_follows_its_switches(caplog):
         is None
     )
     built = build_media_review({"ASSISTANT_MEDIA_SAFETY": "1"}, classifier=classifier)
-    assert built.label is True and built.core_review_image is False
-    off = build_media_review(
-        {
-            "ASSISTANT_MEDIA_SAFETY": "1",
-            "ASSISTANT_MEDIA_AI_LABEL": "0",
-            "ASSISTANT_MEDIA_CORE_REVIEW_IMAGE": "1",
-        },
-        classifier=classifier,
-    )
-    assert off.label is False and off.core_review_image is True
-    # An invalid label value keeps the safer default (label on).
-    odd = build_media_review(
-        {"ASSISTANT_MEDIA_SAFETY": "1", "ASSISTANT_MEDIA_AI_LABEL": "off"},
-        classifier=classifier,
-    )
-    assert odd.label is True and "media_flag_invalid" in caplog.text
+    assert built.label == "off" and built.core_review_image is False
+    assert "label=off" in caplog.text
+    for mode in ("off", "metadata", "visible"):
+        chosen = build_media_review(
+            {
+                "ASSISTANT_MEDIA_SAFETY": "1",
+                "ASSISTANT_MEDIA_AI_LABEL": mode,
+                "ASSISTANT_MEDIA_CORE_REVIEW_IMAGE": "1",
+            },
+            classifier=classifier,
+        )
+        assert chosen.label == mode and chosen.core_review_image is True
+    # The old 0/1 values and anything else stop startup (owner decision O5, 2026-12-18).
+    for value in ("0", "1", "on", "Visible", "metadata # bật"):
+        with pytest.raises(RuntimeError, match="^media_ai_label_flag_invalid$"):
+            build_media_review(
+                {"ASSISTANT_MEDIA_SAFETY": "1", "ASSISTANT_MEDIA_AI_LABEL": value},
+                classifier=classifier,
+            )
 
 
 # ---------------------------------------------------------------- job manager integration
@@ -1079,7 +1125,7 @@ async def test_image_job_keeps_the_labelled_png(store):
         async def generate(self, request):
             return GeneratedMedia(png(512, 512), "image/png", "m", "r")
 
-    review = MediaReview(FakeClassifier(), FakeVision())
+    review = MediaReview(FakeClassifier(), FakeVision(), label="visible")
     jobs = GenerationJobs(
         asyncio.Lock(),
         backends={"image": ImageBackend()},
@@ -1091,8 +1137,11 @@ async def test_image_job_keeps_the_labelled_png(store):
     )
     row = await finished(jobs, owner, identifier)
     assert row["state"] == "succeeded"
-    assert jobs.artifact(owner, identifier).content == png(512, 512, (1, 2, 3))
-    assert row["sha256"] == hashlib.sha256(png(512, 512, (1, 2, 3))).hexdigest()
+    # Visible: the painted PNG plus the XMP disclosure the real writer read back.
+    kept = jobs.artifact(owner, identifier).content
+    expected = embed_png(png(512, 512, (1, 2, 3)), xmp_packet("trained"))
+    assert kept == expected
+    assert row["sha256"] == hashlib.sha256(expected).hexdigest()
     await jobs.close()
 
 
@@ -1127,18 +1176,40 @@ async def test_image_tool_stores_only_the_reviewed_labelled_png(tmp_path):
         )
 
     owner = uuid4()
-    outcome = await tools(MediaReview(FakeClassifier(), FakeVision())).run(
-        owner, ToolCall("image", "hồ nước"), run_id=uuid4()
-    )
+    outcome = await tools(
+        MediaReview(FakeClassifier(), FakeVision(), label="visible")
+    ).run(owner, ToolCall("image", "hồ nước"), run_id=uuid4())
     assert outcome.state == "done"
     stored = artifacts.list(owner, "artifacts")
-    assert stored[0]["sha256"] == hashlib.sha256(png(512, 512, (1, 2, 3))).hexdigest()
+    labelled = embed_png(png(512, 512, (1, 2, 3)), xmp_packet("trained"))
+    assert stored[0]["sha256"] == hashlib.sha256(labelled).hexdigest()
     assert 'nhãn "AI"'.encode() in outcome.evidence
+    assert "siêu dữ liệu XMP".encode() in outcome.evidence
+    # Metadata: no painted label, the XMP only; off (the default): neither is mentioned.
+    metadata = await tools(
+        MediaReview(FakeClassifier(), FakeVision(), label="metadata")
+    ).run(owner, ToolCall("image", "hồ nước"), run_id=uuid4())
+    assert 'nhãn "AI"'.encode() not in metadata.evidence
+    assert "siêu dữ liệu XMP".encode() in metadata.evidence
+    plain = await tools(MediaReview(FakeClassifier(), FakeVision())).run(
+        owner, ToolCall("image", "hồ nước"), run_id=uuid4()
+    )
+    assert b"XMP" not in plain.evidence and 'nhãn "AI"'.encode() not in plain.evidence
+    assert len(artifacts.list(owner, "artifacts")) == 3
     refused = await tools(
         MediaReview(FakeClassifier("media_safety_refused"), FakeVision())
     ).run(owner, ToolCall("image", "hồ nước"), run_id=uuid4())
     assert (refused.code, refused.status) == ("media_safety_refused", 422)
-    assert len(artifacts.list(owner, "artifacts")) == 1
+    unwritten = await tools(
+        MediaReview(
+            FakeClassifier(),
+            FakeVision(),
+            label="metadata",
+            disclosure=FakeDisclosure(error=OSError()),
+        )
+    ).run(owner, ToolCall("image", "hồ nước"), run_id=uuid4())
+    assert (unwritten.code, unwritten.status) == ("media_label_write_failed", 503)
+    assert len(artifacts.list(owner, "artifacts")) == 3
     artifacts.close()
 
 

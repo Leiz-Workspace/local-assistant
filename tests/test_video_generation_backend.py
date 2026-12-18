@@ -1275,16 +1275,20 @@ async def test_the_real_label_is_painted_before_the_mux(layout):
 
 @pytest.mark.asyncio
 async def test_label_off_skips_the_painter(layout):
+    """ASSISTANT_MEDIA_AI_LABEL off or metadata: no painted frames and no AI comment."""
     calls = []
+    mux = FakeMux()
     backend = backend_for(
         layout,
         FakeSpawner(success()),
         label=False,
         labeler=lambda *args: calls.append(args),
+        mux=mux,
     )
     request, inputs = i2v()
     result = await backend.generate(request, inputs=inputs)
     assert calls == [] and result.details["ai_label"] is False
+    assert mux.calls[0]["spec"].comment == ""
 
 
 # --- timeout, cancellation, admission -------------------------------------------------------

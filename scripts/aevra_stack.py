@@ -229,6 +229,13 @@ AGENT_ENGINE_MODES = frozenset({"o2", "o3"})
 TEXT_WITH_CALLS_KEY = "ASSISTANT_O3_TEXT_WITH_CALLS"
 TEXT_WITH_CALLS_MODES = frozenset({"answer", "continue"})
 API_DOCS_KEY = "ASSISTANT_API_DOCS"
+# ASSISTANT_MEDIA_AI_LABEL (ADR-227 §7, owner decision O5 2026-12-18): off|metadata|visible,
+# unset or empty is off. Any other value, "0" and "1" included, stops the app at start
+# (apps/harness/assistant_flags.py media_ai_label), and so does metadata or visible without
+# ASSISTANT_MEDIA_SAFETY=1 (apps/harness/media_review.py media_label_mode); preflight refuses both.
+MEDIA_AI_LABEL_KEY = "ASSISTANT_MEDIA_AI_LABEL"
+MEDIA_AI_LABEL_MODES = frozenset({"", "off", "metadata", "visible"})
+MEDIA_SAFETY_KEY = "ASSISTANT_MEDIA_SAFETY"
 API_DOCS_VALUES = frozenset({"", "0", "1"})
 # App-only switches the guard does not otherwise check. All but the last two are on only for
 # exactly "1"; the last two default on and treat any value but "0" or "1" as off with only a log
@@ -246,11 +253,11 @@ APP_FLAGS = {
     "ASSISTANT_VIDEO_MODEL": frozenset({"", "wan22-i2v-a14b"}),
     # ADR-227 WP17: the pinned lip-sync model (configs/lipsync-model-<id>.json); empty is the default.
     "ASSISTANT_LIPSYNC_MODEL": frozenset({"", "latentsync-1.6"}),
-    # ADR-227 WP5/WP12: prompt translation + L0 screen, output safety substitute, AI label.
+    # ADR-227 WP5/WP12: prompt translation + L0 screen, output safety substitute. The AI label
+    # (ASSISTANT_MEDIA_AI_LABEL) stops the app at start instead: see MEDIA_AI_LABEL_KEY.
     "ASSISTANT_MEDIA_PROMPT_TRANSLATE": frozenset({"", "off", "always", "backend"}),
     "ASSISTANT_MEDIA_PROMPT_UPSAMPLER": frozenset({"", "0", "1"}),
     "ASSISTANT_MEDIA_SAFETY": frozenset({"", "0", "1"}),
-    "ASSISTANT_MEDIA_AI_LABEL": frozenset({"", "0", "1"}),
     "ASSISTANT_MEDIA_CORE_REVIEW_IMAGE": frozenset({"", "0", "1"}),
     "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
@@ -658,6 +665,15 @@ def app_value_refusals(common):
     value = common.get(API_DOCS_KEY)
     if value is not None and value not in API_DOCS_VALUES:
         refusals.append(Refusal("api_docs_flag_invalid", {"key": API_DOCS_KEY}))
+    value = common.get(MEDIA_AI_LABEL_KEY)
+    if value is not None and value not in MEDIA_AI_LABEL_MODES:
+        refusals.append(
+            Refusal("media_ai_label_flag_invalid", {"key": MEDIA_AI_LABEL_KEY})
+        )
+    elif value in ("metadata", "visible") and common.get(MEDIA_SAFETY_KEY) != "1":
+        refusals.append(
+            Refusal("media_ai_label_requires_safety", {"key": MEDIA_AI_LABEL_KEY})
+        )
     for key, code in P5_FLAGS.items():
         value = common.get(key)
         if value is not None and value not in P5_FLAG_VALUES:

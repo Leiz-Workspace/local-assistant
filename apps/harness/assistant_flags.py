@@ -3,7 +3,8 @@
 Agents read these readers and never the environment themselves (ADR-210 §5.9). Each
 reader accepts only "", "0" or "1"; any other value raises RuntimeError
 ("<name>_flag_invalid"), so ``read_all`` at startup stops a misconfigured stack the way
-``agent_mode`` and ``api_docs_requested`` do.
+``agent_mode`` and ``api_docs_requested`` do. ``media_ai_label`` reads the three-mode media
+label setting (off | metadata | visible, ADR-227 §7) under the same stop-at-start rule.
 """
 
 import os
@@ -15,6 +16,10 @@ AGENT_ROUTER_ENV = "ASSISTANT_AGENT_ROUTER"
 DECISION_LAYER_ENV = "ASSISTANT_DECISION_LAYER"
 AGENT_FILE_CODE_ENV = "ASSISTANT_AGENT_FILE_CODE"
 GPU_TELEMETRY_ENV = "ASSISTANT_GPU_TELEMETRY"
+# ADR-227 §7 (owner decision O5, 2026-12-18): the AI label of generated media is a three-mode
+# setting, not an on/off flag; unset or empty is off.
+MEDIA_AI_LABEL_ENV = "ASSISTANT_MEDIA_AI_LABEL"
+MEDIA_AI_LABEL_MODES = ("off", "metadata", "visible")
 
 # (reader name, variable) in the order of ADR-210 §17, then ADR-211 §17, ADR-222, ADR-223.
 FLAGS = (
@@ -76,3 +81,18 @@ def gpu_telemetry(environ=None):
 def read_all(environ=None):
     """Return every P5/P5.1/ADR-222/ADR-223 flag by reader name; raises on the first invalid value (startup)."""
     return {name: _flag(name, variable, environ) for name, variable in FLAGS}
+
+
+def media_ai_label(environ=None):
+    """Read ASSISTANT_MEDIA_AI_LABEL: off (default, also unset or empty), metadata or visible.
+
+    Any other value, "0" and "1" included, raises RuntimeError("media_ai_label_flag_invalid")
+    so a misconfigured stack stops at start (ADR-227 §7).
+    """
+    source = os.environ if environ is None else environ
+    value = source.get(MEDIA_AI_LABEL_ENV, "")
+    if value == "":
+        return "off"
+    if value not in MEDIA_AI_LABEL_MODES:
+        raise RuntimeError("media_ai_label_flag_invalid")
+    return value
