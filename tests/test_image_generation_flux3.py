@@ -1231,3 +1231,12 @@ def test_flux3_manifest_license_is_the_o7_registration():
     note = image[closed : image.index("\n", closed)]
     assert f"SHA-256 cũ `{old}` → mới `{new}`" in note
     assert "Chỉ trường `license` đổi" in note
+    # Section 2.e(i) is a choice (filters or pre-distribution review); the note says which.
+    assert "§2.e(i) của giấy phép **không** bắt buộc riêng bộ lọc" in note
+    assert "(A) duy trì bộ lọc nội dung, hoặc (B) bảo đảm đầu ra được duyệt" in note
+    assert "Bản triển khai này chọn (A), bộ lọc của app" in note
+    assert "manifest không đổi byte, SHA-256 `bdd88097…` giữ nguyên" in note
+    snapshot = image.index("- snapshot ghim bởi `configs/image-model-flux3-klein.json`")
+    entry = image[snapshot : image.index("\n", snapshot)]
+    assert "nghĩa vụ §2.e(i) (bản triển khai này chọn (A), bộ lọc nội dung;" in entry
+    assert "nghĩa vụ lọc nội dung và công bố AI" not in entry
