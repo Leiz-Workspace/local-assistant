@@ -10,9 +10,12 @@ U-Net, VAE, Whisper encoder, SCRFD, landmarks, face mask and both face configs i
 pinned CLI in the job sandbox with no device node and no visible GPU: --version (commit and CUDA
 backend compiled in), --list-loaders (latentsync registered) and --inspect (the GGUF loads as
 family latentsync, task gen offline, two embedded configs). --gpu-probe also lists the CUDA
-devices from inside the job sandbox with the job's device nodes; it opens a CUDA context, so run
-it only in the exclusive GPU window with CORE paused. Prints one JSON line per part and exits 0
-only when every part passes.
+devices from inside the job sandbox with the job's device nodes; it opens a CUDA context, so it
+runs only in the exclusive GPU window with CORE stopped by `aevra-stack down core` (ADR-227
+§11.6a): it takes the CORE measurement lock (benchmarks/gpu_measurement_lock.py, which refuses
+core_paused while an ADR-228 pause record exists) for the probe and refuses core_not_paused while
+CORE answers its health probe, before any device node is looked up or bound. Prints one JSON line
+per part and exits 0 only when every part passes.
 
     uv run --no-sync python scripts/lipsync_model_verify.py [--models-root models]
         [--runtime-dir DIR] [--cli] [--gpu-probe [--gpu N]]
@@ -28,6 +31,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from benchmarks import measurement_lock as mlock  # noqa: E402
+from benchmarks.gpu_measurement_lock import MeasurementLock  # noqa: E402
 from src.infrastructure import lipsync  # noqa: E402
 
 PROBE_SECONDS = 60
@@ -173,7 +178,36 @@ def gpu_record(model, bin_dir, gpu, devices=lipsync.nvidia_devices, runner=None)
     )
 
 
-def main(argv=None, runner=None):
+def guarded_gpu_record(
+    model,
+    bin_dir,
+    gpu,
+    *,
+    lock_factory=MeasurementLock,
+    health=mlock.probe_core,
+    devices=lipsync.nvidia_devices,
+    runner=None,
+):
+    """Run the device probe under the CORE measurement lock and only while CORE does not answer."""
+    try:
+        lock = lock_factory(
+            "core",
+            owner="lipsync-verify",
+            purpose="ADR-227 11.6a audio.cpp cuda device probe core-down",
+            expected_seconds=PROBE_SECONDS + 60,
+        )
+        lock.acquire()
+    except mlock.MeasurementLockRefused as refused:
+        return dict(part="cli_devices", ok=False, reason=refused.code)
+    try:
+        if health().ok:
+            return dict(part="cli_devices", ok=False, reason="core_not_paused")
+        return gpu_record(model, bin_dir, gpu, devices=devices, runner=runner)
+    finally:
+        lock.release()
+
+
+def main(argv=None, runner=None, *, lock_factory=MeasurementLock, health=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--model", default=lipsync.DEFAULT_MODEL, choices=lipsync.MODELS
@@ -199,7 +233,16 @@ def main(argv=None, runner=None):
         if args.cli:
             records += cli_records(config, model, bin_dir, runner or subprocess.run)
         if args.gpu_probe:
-            records.append(gpu_record(model, bin_dir, args.gpu, runner=runner))
+            records.append(
+                guarded_gpu_record(
+                    model,
+                    bin_dir,
+                    args.gpu,
+                    lock_factory=lock_factory,
+                    health=health or mlock.probe_core,
+                    runner=runner,
+                )
+            )
     for record in records:
         print(json.dumps(record, ensure_ascii=False))
     return 0 if all(record["ok"] for record in records) else 1

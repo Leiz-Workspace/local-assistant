@@ -28,7 +28,10 @@
 #
 # Usage: scripts/build_audio_cpp.sh [--jobs N] [--cuda-arch 89] [--dry-run]
 # --jobs is 1 to 4 (host policy). An existing install directory is never overwritten: remove it
-# first to rebuild. Run under a memory cap when CORE is serving, e.g.
+# first to rebuild. Every run reconfigures build-<commit> from scratch (cmake --fresh, cleared
+# environment); to also drop the object files, remove both directories:
+#   rm -rf ~/.cache/aevra/audio-cpp/<commit> ~/.cache/aevra/audio-cpp/build-<commit>
+# Run under a memory cap when CORE is serving, e.g.
 #   systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=0 scripts/build_audio_cpp.sh --jobs 4
 set -euo pipefail
 
@@ -115,12 +118,18 @@ FLAGS=(
     -DENGINE_BUILD_TESTS=OFF
     -DENGINE_BUILD_EXAMPLES=OFF
 )
-CONFIGURE=(cmake -S "${SOURCE}" -B "${BUILD}" "${FLAGS[@]}")
+# --fresh drops any CMakeCache.txt a previous configure left in build-<commit> (stale entries,
+# flags taken from another environment), so the cache holds exactly FLAGS; ninja still reuses an
+# object file only when its recorded command line is unchanged, so a resumed build stays correct.
+CONFIGURE=(cmake --fresh -S "${SOURCE}" -B "${BUILD}" "${FLAGS[@]}")
 COMPILE=(nice -n 10 cmake --build "${BUILD}" --target "${TARGET}" --parallel "${JOBS}")
 # No network and no GPU for configure and build: everything after the source fetch is offline, and
 # a fresh minimal /dev hides the NVIDIA device nodes so CMake's CUDA probe never opens the GPU
-# that CORE is using (the architecture is given explicitly, never detected).
-OFFLINE=(bwrap --dev-bind / / --dev /dev --unshare-net --die-with-parent
+# that CORE is using (the architecture is given explicitly, never detected). The environment is
+# cleared, so CFLAGS, CXXFLAGS, CUDAFLAGS, LDFLAGS, CUDAHOSTCXX, CUDACXX or CMAKE_* from the
+# operator's shell never reach CMake; only a fixed PATH, HOME and locale are set.
+OFFLINE=(bwrap --dev-bind / / --dev /dev --unshare-net --die-with-parent --clearenv
+    --setenv PATH /usr/bin:/bin --setenv HOME "${HOME}" --setenv LC_ALL C
     --setenv CUDA_VISIBLE_DEVICES "" --)
 
 if [ "${DRY_RUN}" = 1 ]; then

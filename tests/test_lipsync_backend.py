@@ -526,6 +526,23 @@ def test_the_committed_config_pins_the_planned_files():
         line for line in printed.splitlines() if line.startswith("configure:")
     ).split()
     assert configure[1:3] == ["bwrap", "--dev-bind"]
+    # The operator's environment (CFLAGS, CXXFLAGS, CUDAHOSTCXX, ...) never reaches CMake, and
+    # every configure drops a cache a previous configure left behind.
+    compile_line = next(
+        line for line in printed.splitlines() if line.startswith("compile:")
+    ).split()
+    for line in (configure, compile_line):
+        prefix = line[: line.index("--")]
+        assert "--clearenv" in prefix and "--unshare-net" in prefix
+        assert prefix[prefix.index("--clearenv") + 1 :].count("--setenv") == 4
+        assert ["--setenv", "PATH", "/usr/bin:/bin"] == prefix[
+            prefix.index("PATH") - 1 : prefix.index("PATH") + 2
+        ]
+    assert configure[configure.index("--") + 1 : configure.index("--") + 4] == [
+        "cmake",
+        "--fresh",
+        "-S",
+    ]
     flags = configure[configure.index("-B") + 2 :]
     assert tuple(flags) == BUILD_FLAGS
     assert all(flag in flags for flag in module.required_flags(config))
@@ -925,6 +942,127 @@ def test_the_device_probe_needs_nodes_and_cuda_in_its_output(layout):
         runner=ProbeRunner(dict(devices="[]")),
     )
     assert record["ok"] is False
+
+
+class VerifyLock:
+    """Record the device probe's lock; refuse with a code when told."""
+
+    def __init__(self, refuse=None):
+        self.refuse, self.calls, self.released = refuse, [], False
+
+    def __call__(self, stack, *, owner, purpose, expected_seconds):
+        self.calls.append((stack, owner, expected_seconds))
+        return self
+
+    def acquire(self):
+        from benchmarks.measurement_lock import MeasurementLockRefused
+
+        if self.refuse:
+            raise MeasurementLockRefused(self.refuse)
+
+    def release(self):
+        self.released = True
+
+
+def core_sample(ok):
+    from benchmarks import measurement_lock as mlock
+
+    return mlock.HealthSample(
+        "core", ok, 200 if ok else None, "ok" if ok else "refused", 1, "t"
+    )
+
+
+DEVICE_NODES = ("/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm")
+
+
+def test_the_device_probe_runs_only_under_the_lock_with_core_down(layout):
+    from scripts import lipsync_model_verify as tool
+
+    bin_dir = layout["build"] / "bin"
+    lock = VerifyLock()
+    runner = ProbeRunner(dict(devices='{"devices":[{"name":"CUDA0"}]}'))
+    record = tool.guarded_gpu_record(
+        layout["gguf"],
+        bin_dir,
+        0,
+        lock_factory=lock,
+        health=lambda: core_sample(False),
+        devices=lambda index: DEVICE_NODES,
+        runner=runner,
+    )
+    assert record["ok"] is True and len(runner.calls) == 1
+    assert lock.calls == [("core", "lipsync-verify", tool.PROBE_SECONDS + 60)]
+    assert lock.released
+
+
+@pytest.mark.parametrize(
+    "refuse, core_up, reason",
+    [
+        (None, True, "core_not_paused"),
+        ("core_paused", False, "core_paused"),
+        ("measurement_lock_held", False, "measurement_lock_held"),
+    ],
+)
+def test_the_device_probe_refuses_before_any_device_node(
+    layout, refuse, core_up, reason
+):
+    from scripts import lipsync_model_verify as tool
+
+    looked_up, runner, lock = [], ProbeRunner(), VerifyLock(refuse)
+    record = tool.guarded_gpu_record(
+        layout["gguf"],
+        layout["build"] / "bin",
+        0,
+        lock_factory=lock,
+        health=lambda: core_sample(core_up),
+        devices=lambda index: looked_up.append(index) or DEVICE_NODES,
+        runner=runner,
+    )
+    assert record == dict(part="cli_devices", ok=False, reason=reason)
+    assert runner.calls == [] and looked_up == []
+    # A refused acquire holds nothing; a taken lock is always released.
+    assert lock.released is (refuse is None)
+
+
+def test_the_device_probe_releases_the_lock_when_the_probe_raises(layout):
+    from scripts import lipsync_model_verify as tool
+
+    lock = VerifyLock()
+
+    def broken(index):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        tool.guarded_gpu_record(
+            layout["gguf"],
+            layout["build"] / "bin",
+            0,
+            lock_factory=lock,
+            health=lambda: core_sample(False),
+            devices=broken,
+        )
+    assert lock.released
+
+
+def test_verify_main_gpu_probe_refuses_while_core_answers(layout, monkeypatch, capsys):
+    from scripts import lipsync_model_verify as tool
+
+    gguf_layout(layout)
+    monkeypatch.setattr(tool.lipsync, "CONFIG_DIR", layout["configs"])
+    argv = [
+        "--models-root",
+        str(layout["models"]),
+        "--runtime-dir",
+        str(layout["build"]),
+        "--gpu-probe",
+    ]
+    runner, lock = ProbeRunner(), VerifyLock()
+    code = tool.main(
+        argv, runner=runner, lock_factory=lock, health=lambda: core_sample(True)
+    )
+    assert code == 1 and runner.calls == [] and lock.released
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[-1] == dict(part="cli_devices", ok=False, reason="core_not_paused")
 
 
 def test_verify_main_runs_the_cli_parts_only_after_the_hashes_pass(
