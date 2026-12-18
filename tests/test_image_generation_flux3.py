@@ -1202,9 +1202,27 @@ def test_registered_flux3_label_gate_is_the_approved_o6_amendment():
     assert "**không** thêm chunk `AI-Generated`" in edit[note:]
 
 
-def test_flux3_manifest_license_conflict_stays_recorded():
-    """Until O7 is decided the pinned manifest keeps its wording; ADR-226 §13 names the conflict."""
+def test_flux3_manifest_license_is_the_o7_registration():
+    """ADR-226 §12 O7: only the license wording was re-registered; the new SHA-256 is pinned."""
     image = (ROOT / "docs/ADR/226-proposed-flux2-klein-image-backend.md").read_text()
+    old = "ed6ee6ba8a2bb64fc55d52201c0efe8e016a095cd023cdd697083c3773f5d501"
+    new = "bdd88097741f099faeb5a461ba5751d3cbff2a60ac7fed4ede2ca21962487406"
+    assert hashlib.sha256(flux3.MANIFEST.read_bytes()).hexdigest() == new
     license_text = json.loads(flux3.MANIFEST.read_text())["license"]
-    assert "visible AI label mandatory" in license_text
-    assert '"content filter and visible AI label mandatory"' in image
+    assert license_text == (
+        "FLUX Kommunity License v1.0 (LICENSE.md sha256 "
+        "100a3a5af8f1a2943dca0d127671bcaa93ad894a63330825219f1a0a44451f22; "
+        "owner accepted 2026-12-18; content filtering per Section 2.e(i) mandatory; "
+        "AI disclosure per Section 2.e(ii) only to the extent required by applicable law, "
+        "implemented as the ASSISTANT_MEDIA_AI_LABEL flag (off default, owner enables when "
+        "sharing))"
+    )
+    assert "visible AI label mandatory" not in license_text
+    registration = image.index("### 10.5 Arm FLUX 3 Image Klein")
+    arm = image[registration : image.index("- **Runner**", registration)]
+    assert f"(SHA-256 `{new}`, 22 tệp; đăng ký lại theo O7 ngày 2026-12-18" in arm
+    assert old not in arm
+    closed = image.index("- O7 (2026-12-18, sau khi gộp O5) — **đã đóng 2026-12-18**:")
+    note = image[closed : image.index("\n", closed)]
+    assert f"SHA-256 cũ `{old}` → mới `{new}`" in note
+    assert "Chỉ trường `license` đổi" in note

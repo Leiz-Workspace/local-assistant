@@ -2,7 +2,7 @@
   "model_id": "flux3-klein",
   "source": "https://huggingface.co/black-forest-labs/flux-3-image-klein",
   "revision": "3b767ff9b5261d71645e2ec49d87d298d955238d",
-  "license": "FLUX Kommunity License v1.0 (LICENSE.md sha256 100a3a5af8f1a2943dca0d127671bcaa93ad894a63330825219f1a0a44451f22; owner accepted 2026-12-18; content filter and visible AI label mandatory)",
+  "license": "FLUX Kommunity License v1.0 (LICENSE.md sha256 100a3a5af8f1a2943dca0d127671bcaa93ad894a63330825219f1a0a44451f22; owner accepted 2026-12-18; content filtering per Section 2.e(i) mandatory; AI disclosure per Section 2.e(ii) only to the extent required by applicable law, implemented as the ASSISTANT_MEDIA_AI_LABEL flag (off default, owner enables when sharing))",
   "status": "owner_accepted_2026-12-18_downloaded_unmeasured",
   "local_dir": "models/image/flux3-image-klein-fp8r",
   "variant": "fp8r transformer (variants/fp8r, per-row fp32 scales) + bf16 Qwen3-VL text encoder + VAE; safetensors only, no pup upsampler weights",
