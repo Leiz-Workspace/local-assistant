@@ -50,16 +50,13 @@ UUID_PART = r"[0-9a-fA-F-]{36}"
 # The harness routes a key may reach, by method. Each one resolves the owner from the request
 # and reads or writes only that owner's records; everything else (stack control, pairing,
 # voice, skills, plans, MCP, connectors, index, generations, context archives) stays closed.
+# Background runs need an owner workspace, /instructions is write-less for a key and shows a
+# server path, /cancel belongs to voice and /memory/remember is retired: none is open to keys.
 ALLOWED = (
     ("GET", rf"{API}/status"),
     ("GET", rf"{API}/models"),
     ("POST", rf"{API}/chat"),
     ("POST", rf"{API}/chat/stream"),
-    ("POST", rf"{API}/cancel"),
-    ("GET", rf"{API}/runs"),
-    ("POST", rf"{API}/runs"),
-    ("GET", rf"{API}/runs/{UUID_PART}"),
-    ("DELETE", rf"{API}/runs/{UUID_PART}"),
     ("GET", rf"{API}/approvals"),
     ("GET", rf"{API}/approvals/{UUID_PART}"),
     ("GET", rf"{API}/approvals/{UUID_PART}/events"),
@@ -69,12 +66,10 @@ ALLOWED = (
     ("POST", rf"{API}/memory/entries"),
     ("PATCH", rf"{API}/memory/entries/{UUID_PART}"),
     ("DELETE", rf"{API}/memory/entries/{UUID_PART}"),
-    ("POST", rf"{API}/memory/remember"),
     ("POST", rf"{API}/memory/reset"),
     ("POST", rf"{API}/memory/changes/{UUID_PART}/undo"),
     ("POST", rf"{API}/memory/proposals/{UUID_PART}/accept"),
     ("POST", rf"{API}/memory/proposals/{UUID_PART}/reject"),
-    ("GET", rf"{API}/instructions"),
     ("POST", rf"{API}/attachments/extract"),
     ("GET", rf"{API}/files"),
     ("GET", rf"{API}/files/{UUID_PART}"),
@@ -86,7 +81,7 @@ ALLOWED = (
 )
 RULES = tuple((method, re.compile(pattern)) for method, pattern in ALLOWED)
 # Turns that hold the single model slot; the per-key concurrency limit counts these only.
-MODEL_PATHS = frozenset({f"{API}/chat", f"{API}/chat/stream", f"{API}/runs"})
+MODEL_PATHS = frozenset({f"{API}/chat", f"{API}/chat/stream"})
 
 
 @dataclass(frozen=True)

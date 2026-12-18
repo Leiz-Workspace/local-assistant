@@ -8903,6 +8903,21 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Ghi chú:**
   - DNS cục bộ của máy chủ nhớ NXDOMAIN của tên mới; kiểm qua `1.1.1.1`.
   - Hướng dẫn mới: `docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`.
+
+## 2026-12-18 — Hướng dẫn cho app ngoài mạng viết lại; allowlist khóa thu hẹp (ADR-229 Phụ lục 2)
+
+- **Yêu cầu của chủ dự án:** hướng dẫn chỉ nói chuyện kết nối và chức năng, không nói cách tạo khóa hay bật tắt Cloudflare.
+- **`docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`** viết lại cho người viết app: địa chỉ gốc và khóa, header, kiểm kết nối, từng nhóm chức năng (chat stream và chat một lần, file, tài liệu, trí nhớ, thẻ duyệt, thông tin), ví dụ Python và Node, bảng lỗi, giới hạn, bảo mật.
+- **Phần vận hành tunnel** chuyển sang runbook §10.1.
+- **Allowlist thu hẹp:** khi gọi thật từng endpoint qua tunnel, bảy mục hoặc không dùng được, hoặc lộ thông tin, nên đã bỏ khỏi allowlist:
+  - `POST /cancel` thuộc voice, đã trả 403;
+  - `/runs` (bốn route) cần workspace của chủ;
+  - `GET /instructions` trả đường dẫn tệp trên máy chủ;
+  - `/memory/remember` đã ngừng dùng (410).
+- **Kiểm:**
+  - Cả bảy path giờ có test 403. Bộ khóa, tailnet, product harness và stack guard: 971 passed, 1 skipped. Ruff sạch.
+  - Ví dụ Python trong hướng dẫn chạy qua tunnel thật: file tên có dấu, hỏi về file, tạo và tải tài liệu. Ví dụ Node chạy chat stream. Khóa và dữ liệu thử đã xóa.
+  - Riêng `/chat` thường từng nhận 524 khi model bận quá 100 giây, nên hướng dẫn khuyên dùng stream.
 ## 2026-12-18 — Tag v1.0.1, restart CORE, ADR-221 PR 5c-1: collection `_v2` lai (chưa nối vào app)
 
 - **Yêu cầu:** "Làm cả 3 đi nhanh lên": tạo tag `v1.0.1`, khởi động lại app live, làm ADR-221 PR 5c.
