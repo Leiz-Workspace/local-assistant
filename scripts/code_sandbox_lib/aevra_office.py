@@ -59,6 +59,32 @@ ACTIVE_MEMBERS = (
 )
 TEXT_CHARS = 60
 SHEET_TITLE = re.compile(r"^[^\[\]:*?/\\]{1,31}$")
+# Hidden-text thresholds: a copy of src/infrastructure/office_hidden.py (ADR-222 §12.6),
+# pinned equal by tests/test_hidden_content.py.
+HIDDEN_CONTRAST_MIN = 1.5
+HIDDEN_ALPHA_PERCENT = 90
+HIDDEN_SCALE_PERCENT = 20
+HIDDEN_SIZE_HALF_POINTS = 8
+HIDDEN_FENCE = "┆ "
+_HEX = re.compile(r"[0-9A-Fa-f]{6}")
+_HIGHLIGHTS = {
+    "black": "000000",
+    "blue": "0000FF",
+    "cyan": "00FFFF",
+    "green": "00FF00",
+    "magenta": "FF00FF",
+    "red": "FF0000",
+    "yellow": "FFFF00",
+    "white": "FFFFFF",
+    "darkBlue": "000080",
+    "darkCyan": "008080",
+    "darkGreen": "008000",
+    "darkMagenta": "800080",
+    "darkRed": "800000",
+    "darkYellow": "808000",
+    "darkGray": "808080",
+    "lightGray": "C0C0C0",
+}
 
 
 def _w(name):
@@ -95,6 +121,229 @@ def _index(value, size, what="index"):
     if not 0 <= value < size:
         raise IndexError(f"{what} out of range (0..{size - 1})")
     return value
+
+
+# --- hidden text (same rules as the host reader, ADR-222 §12.6) -----------------------------
+
+
+def _hex(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if len(value) == 8 and _HEX.fullmatch(value[2:]):
+        value = value[2:]
+    return value.upper() if _HEX.fullmatch(value) else None
+
+
+def _luminance(color):
+    channels = []
+    for start in (0, 2, 4):
+        value = int(color[start : start + 2], 16) / 255
+        channels.append(
+            value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+        )
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _low_contrast(text_color, background):
+    color = _hex(text_color)
+    if color is None:
+        return False
+    high, low = sorted(
+        (_luminance(color), _luminance(_hex(background) or "FFFFFF")), reverse=True
+    )
+    return (high + 0.05) / (low + 0.05) < HIDDEN_CONTRAST_MIN
+
+
+def _int_attr(node, name):
+    raw = None if node is None else node.get(name)
+    try:
+        return int(raw.rstrip("%")) if raw is not None else None
+    except ValueError:
+        return None
+
+
+class _DocxHidden:
+    """Run-level hidden-text rules of Word documents (vanish, contrast, alpha, scale, size)."""
+
+    def __init__(self, doc):
+        self.styles, self.default_paragraph, self.defaults = {}, None, None
+        root = doc.styles.element
+        for node in root.findall(_w("style")):
+            identifier = node.get(_w("styleId"))
+            if identifier:
+                self.styles.setdefault(identifier, node)
+            if (
+                node.get(_w("type")) == "paragraph"
+                and node.get(_w("default")) in ("1", "true", "on")
+                and self.default_paragraph is None
+            ):
+                self.default_paragraph = identifier
+        self.defaults = root.find(
+            _w("docDefaults") + "/" + _w("rPrDefault") + "/" + _w("rPr")
+        )
+        background = doc.element.find(_w("background"))
+        self.page = None if background is None else _hex(background.get(_w("color")))
+
+    def _chain(self, identifier, name):
+        seen = set()
+        while identifier and identifier not in seen and len(seen) < 32:
+            seen.add(identifier)
+            node = self.styles.get(identifier)
+            if node is None:
+                return
+            item = node.find(_w(name))
+            if item is not None:
+                yield item
+            based = node.find(_w("basedOn"))
+            identifier = None if based is None else based.get(_w("val"))
+
+    def _style_of(self, element, path):
+        node = element.find(path)
+        return None if node is None else node.get(_w("val"))
+
+    def properties(self, run, paragraph):
+        direct = run.find(_w("rPr"))
+        if direct is not None:
+            yield direct
+        yield from self._chain(
+            self._style_of(run, _w("rPr") + "/" + _w("rStyle")), "rPr"
+        )
+        style = self._style_of(paragraph, _w("pPr") + "/" + _w("pStyle"))
+        yield from self._chain(style or self.default_paragraph, "rPr")
+        if self.defaults is not None:
+            yield self.defaults
+
+    def _shading(self, node):
+        if node is None or node.get(_w("val")) == "nil":
+            return None
+        if node.get(_w("val")) == "solid":
+            return _hex(node.get(_w("color"))) or "000000"
+        return _hex(node.get(_w("fill")))
+
+    def _paragraph_shading(self, paragraph):
+        direct = paragraph.find(_w("pPr") + "/" + _w("shd"))
+        if direct is not None:
+            return direct
+        style = self._style_of(paragraph, _w("pPr") + "/" + _w("pStyle"))
+        for properties in self._chain(style or self.default_paragraph, "pPr"):
+            item = properties.find(_w("shd"))
+            if item is not None:
+                return item
+        return None
+
+    def kind(self, run, paragraph):
+        """vanish, low_contrast, tiny or None for one w:r element."""
+        properties = list(self.properties(run, paragraph))
+
+        def first(tag):
+            for item in properties:
+                node = item.find(tag)
+                if node is not None:
+                    return node
+            return None
+
+        for name in ("vanish", "specVanish"):
+            node = first(_w(name))
+            if node is not None and node.get(_w("val"), "true") not in (
+                "0",
+                "false",
+                "off",
+            ):
+                return "vanish"
+        fill = first(f"{{{W14_NS}}}textFill")
+        color = None
+        if fill is not None:
+            for alpha in fill.iter(f"{{{W14_NS}}}alpha"):
+                try:
+                    transparent = int(alpha.get(f"{{{W14_NS}}}val", "0")) / 1000
+                except ValueError:
+                    continue
+                if transparent >= HIDDEN_ALPHA_PERCENT:
+                    return "low_contrast"
+            solid = fill.find(f"{{{W14_NS}}}solidFill/{{{W14_NS}}}srgbClr")
+            if solid is not None:
+                color = solid.get(f"{{{W14_NS}}}val")
+        if color is None:
+            node = first(_w("color"))
+            color = None if node is None else node.get(_w("val"))
+        highlight = first(_w("highlight"))
+        cell = next(paragraph.iterancestors(_w("tc")), None)
+        background = "FFFFFF"
+        for candidate in (
+            self._shading(first(_w("shd"))),
+            None if highlight is None else _HIGHLIGHTS.get(highlight.get(_w("val"))),
+            self._shading(self._paragraph_shading(paragraph)),
+            None
+            if cell is None
+            else self._shading(cell.find(_w("tcPr") + "/" + _w("shd"))),
+            self.page,
+        ):
+            if candidate is not None:
+                background = candidate
+                break
+        if _low_contrast(color, background):
+            return "low_contrast"
+        scale = _int_attr(first(_w("w")), _w("val"))
+        if scale is not None and scale <= HIDDEN_SCALE_PERCENT:
+            return "tiny"
+        size = _int_attr(first(_w("sz")), _w("val"))
+        if size is not None and size <= HIDDEN_SIZE_HALF_POINTS:
+            return "tiny"
+        return None
+
+
+def _run_text(run):
+    parts = []
+    for node in run.iter(_w("t"), _w("tab"), _w("br")):
+        inside = False
+        for parent in node.iterancestors():
+            if parent is run:
+                break
+            if parent.tag == _w("txbxContent"):
+                inside = True
+                break
+        if inside:
+            continue
+        parts.append(
+            node.text or ""
+            if node.tag == _w("t")
+            else "\t"
+            if node.tag == _w("tab")
+            else "\n"
+        )
+    return "".join(parts)
+
+
+def _docx_split(p, hidden):
+    """(visible text, [(kind, hidden text)]) of one w:p element."""
+    visible, segments, current = [], [], None
+    for run in p.iter(_w("r")):
+        skip = False
+        for parent in run.iterancestors():
+            if parent is p:
+                break
+            if parent.tag in (_w("txbxContent"), _w("del")):
+                skip = True
+                break
+        if skip:
+            continue
+        text = _run_text(run)
+        kind = hidden.kind(run, p)
+        if kind is None:
+            visible.append(text)
+            if text:
+                current = None
+            continue
+        if current is None:
+            current = [kind, ""]
+            segments.append(current)
+        current[1] += text
+    return "".join(visible), [(kind, text) for kind, text in segments if text.strip()]
+
+
+def _hidden_line(kind, text):
+    return f"    {HIDDEN_FENCE}hidden ({kind}): {_short(text)!r}"
 
 
 # --- files ------------------------------------------------------------------------------------
@@ -215,19 +464,23 @@ def save(obj, path=None):
 # --- inspect ----------------------------------------------------------------------------------
 
 
-def inspect(target, start=0, limit=80):
+def inspect(target, start=0, limit=80, rows=None):
     """Print a compact indexed outline of a docx/xlsx/pptx path or loaded object.
 
     Word: one line per body block ``[i] P`` or ``[i] T rows x cols`` with style and text.
-    Excel: each sheet with its size, then its first and last rows. PowerPoint: one line per
-    slide with its layout and shapes. ``start`` and ``limit`` page through long outlines.
+    Excel: each sheet with its size, then its first and last rows (``rows="all"``: every
+    row, with the header and first data row styles). PowerPoint: one line per slide with
+    its layout and shapes. ``start`` and ``limit`` page through long outlines. Text a
+    reader cannot see (hidden, unreadable colour, tiny) is listed on its own ``┆`` line.
     """
     obj = load(target) if isinstance(target, (str, os.PathLike)) else target
     kind = _kind(obj)
+    if rows not in (None, "all"):
+        raise ValueError('rows must be None or "all"')
     if kind == "docx":
         lines = _docx_outline(obj)
     elif kind == "xlsx":
-        lines = _xlsx_outline(obj)
+        lines = _xlsx_outline(obj, every=rows == "all")
     elif kind == "pptx":
         lines = _pptx_outline(obj)
     else:
@@ -242,7 +495,7 @@ def inspect(target, start=0, limit=80):
         print(f"... {rest} more lines (ao.inspect(..., start={start + len(shown)}))")
 
 
-def _table_text(table, rows=1):
+def _table_text(table, rows=1, hidden=None):
     cells = []
     for row in table.rows[:rows]:
         seen = set()
@@ -250,13 +503,19 @@ def _table_text(table, rows=1):
             if id(cell._tc) in seen:
                 continue
             seen.add(id(cell._tc))
-            cells.append(_short(cell.text, 18))
+            text = cell.text
+            if hidden is not None:
+                text = "\n".join(
+                    _docx_split(p, hidden)[0] for p in cell._tc.iter(_w("p"))
+                )
+            cells.append(_short(text, 18))
     return " | ".join(cells)
 
 
 def _docx_outline(doc):
     items = blocks(doc)
     tables = sum(1 for item in items if _block_kind(item) == "T")
+    hidden = _DocxHidden(doc)
     lines = [
         f"docx: {len(items)} blocks ({len(items) - tables} paragraphs/other, {tables} tables), "
         f"{len(doc.sections)} sections"
@@ -266,45 +525,132 @@ def _docx_outline(doc):
         if kind == "P":
             style = item.style.name if item.style is not None else ""
             runs = len(_docx_runs(item._p))
+            visible, segments = _docx_split(item._p, hidden)
             lines.append(
-                f"[{index}] P style={style!r} runs={runs} {_short(item.text)!r}"
+                f"[{index}] P style={style!r} runs={runs} "
+                f"{_short(visible if segments else item.text)!r}"
             )
+            lines.extend(_hidden_line(*segment) for segment in segments)
         elif kind == "T":
+            segments = [
+                segment
+                for p in item._tbl.iter(_w("p"))
+                for segment in _docx_split(p, hidden)[1]
+            ]
             lines.append(
                 f"[{index}] T {len(item.rows)}x{len(item.columns)} "
-                f"{_short(_table_text(item), TEXT_CHARS)!r}"
+                f"{_short(_table_text(item, hidden=hidden if segments else None), TEXT_CHARS)!r}"
             )
+            lines.extend(_hidden_line(*segment) for segment in segments)
         else:
             text = "".join(item.itertext()) if hasattr(item, "itertext") else ""
             lines.append(f"[{index}] {kind} {_short(text)!r}")
     return lines
 
 
-def _xlsx_outline(book):
+def _cell_hidden(sheet, cell):
+    """vanish, zero_size, low_contrast, tiny or None for one openpyxl cell."""
+    row = (
+        sheet.row_dimensions.get(cell.row) if cell.row in sheet.row_dimensions else None
+    )
+    if row is not None and (row.hidden or (row.height is not None and row.height <= 0)):
+        return "vanish" if row.hidden else "zero_size"
+    if type(cell).__name__ == "MergedCell":
+        return None
+    letter = cell.column_letter
+    column = (
+        sheet.column_dimensions.get(letter)
+        if letter in sheet.column_dimensions
+        else None
+    )
+    if column is not None and column.hidden:
+        return "vanish"
+    if column is not None and column.customWidth and (column.width or 0) <= 0:
+        return "zero_size"
+    if re.fullmatch(r"\s*;\s*;\s*;\s*", cell.number_format or ""):
+        return "vanish"
+    font, fill = cell.font, cell.fill
+    background = None
+    if fill is not None and fill.patternType == "solid" and fill.fgColor is not None:
+        background = getattr(fill.fgColor, "rgb", None)
+    color = (
+        getattr(font.color, "rgb", None) if font is not None and font.color else None
+    )
+    if _low_contrast(color if isinstance(color, str) else None, background):
+        return "low_contrast"
+    size = font.sz if font is not None else None
+    if size is not None and float(size) * 2 <= HIDDEN_SIZE_HALF_POINTS:
+        return "tiny"
+    return None
+
+
+def _row_style(sheet, row):
+    """Fill and font of a row's first non-empty cell, for the all-rows outline."""
+    for cell in sheet[row][:10]:
+        if cell.value is None:
+            continue
+        fill = cell.fill
+        color = (
+            getattr(fill.fgColor, "rgb", None)
+            if fill is not None and fill.patternType == "solid"
+            else None
+        )
+        font = cell.font
+        font_color = getattr(font.color, "rgb", None) if font.color else None
+        return (
+            f"  style row {row}: fill={_hex(color) or '-'} "
+            f"font={'bold ' if font.b else ''}{'italic ' if font.i else ''}"
+            f"size={font.sz} color={_hex(font_color) if isinstance(font_color, str) else '-'}"
+        )
+    return None
+
+
+def _xlsx_outline(book, every=False):
     lines = [f"xlsx: sheets {book.sheetnames}"]
     for sheet in book.worksheets:
         lines.append(
             f"sheet {sheet.title!r} {sheet.dimensions} rows={sheet.max_row} "
             f"cols={sheet.max_column} merged={len(sheet.merged_cells.ranges)}"
         )
+        whole = sheet.sheet_state in ("hidden", "veryHidden")
+        if whole:
+            lines.append(f"  {HIDDEN_FENCE}hidden (vanish): this sheet is hidden")
         last = sheet.max_row
-        rows = list(range(1, min(last, 6) + 1))
-        rows += [row for row in range(max(last - 2, 7), last + 1) if row not in rows]
+        if every:
+            rows = list(range(1, last + 1))
+        else:
+            rows = list(range(1, min(last, 6) + 1))
+            rows += [
+                row for row in range(max(last - 2, 7), last + 1) if row not in rows
+            ]
         for row in rows:
+            cells = sheet[row][:10]
+            kinds = [None if whole else _cell_hidden(sheet, cell) for cell in cells]
             values = [
-                _short("" if cell.value is None else cell.value, 16)
-                for cell in sheet[row][:10]
+                _short("" if cell.value is None or kind else cell.value, 16)
+                for cell, kind in zip(cells, kinds)
             ]
             formats = {
                 cell.column_letter: cell.number_format
-                for cell in sheet[row][:10]
+                for cell in cells
                 if cell.number_format != "General"
             }
-            bold = any(
-                cell.font is not None and cell.font.b for cell in sheet[row][:10]
-            )
+            bold = any(cell.font is not None and cell.font.b for cell in cells)
             extra = (" bold" if bold else "") + (f" fmt={formats}" if formats else "")
-            lines.append(f"  row {row}: {values}{extra}")
+            fence = HIDDEN_FENCE if whole else ""
+            lines.append(f"  {fence}row {row}: {values}{extra}")
+            hidden = {
+                cell.column_letter: _short(cell.value, 16)
+                for cell, kind in zip(cells, kinds)
+                if kind and cell.value is not None
+            }
+            if hidden:
+                found = ",".join(sorted({kind for kind in kinds if kind}))
+                lines.append(f"    {HIDDEN_FENCE}hidden ({found}): {hidden!r}")
+            if every and row <= 2:
+                style = _row_style(sheet, row)
+                if style:
+                    lines.append(style)
     return lines
 
 
@@ -321,22 +667,119 @@ def _shape_label(shape):
     return "shape"
 
 
+def _solid(node):
+    """(srgbClr value, opacity percent) of a node's a:solidFill, or (None, None)."""
+    color = (
+        None if node is None else node.find(f"{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr")
+    )
+    if color is None:
+        return None, None
+    alpha = color.find(f"{{{A_NS}}}alpha")
+    try:
+        opacity = int(alpha.get("val")) / 1000 if alpha is not None else 100
+    except (TypeError, ValueError):
+        opacity = 100
+    return color.get("val"), opacity
+
+
+def _pptx_shape_hidden(shape, deck):
+    element = shape._element
+    properties = next(
+        (node for node in element.iter() if node.tag.endswith("}cNvPr")), None
+    )
+    if properties is not None and properties.get("hidden") in ("1", "true"):
+        return "vanish"
+    try:
+        x, y, cx, cy = shape.left, shape.top, shape.width, shape.height
+        if None not in (x, y, cx, cy) and (
+            x >= deck.slide_width
+            or y >= deck.slide_height
+            or x + cx <= 0
+            or y + cy <= 0
+        ):
+            return "zero_size"
+    except (AttributeError, TypeError):
+        return None
+    return None
+
+
+def _pptx_run_hidden(run_element, background):
+    properties = run_element.find(f"{{{A_NS}}}rPr")
+    if properties is None:
+        return None
+    color, opacity = _solid(properties)
+    if opacity is not None and opacity <= 100 - HIDDEN_ALPHA_PERCENT:
+        return "low_contrast"
+    if _low_contrast(color, background):
+        return "low_contrast"
+    size = _int_attr(properties, "sz")
+    if size is not None and size * 2 <= HIDDEN_SIZE_HALF_POINTS * 100:
+        return "tiny"
+    return None
+
+
+def _pptx_frame_split(shape, background):
+    """(visible text, [(kind, hidden text)]) of a shape's text frame."""
+    visible, segments = [], []
+    for paragraph in shape.text_frame.paragraphs:
+        shown, current = [], None
+        for node in paragraph._p.iter(f"{{{A_NS}}}t", f"{{{A_NS}}}br"):
+            text = "\n" if node.tag == f"{{{A_NS}}}br" else node.text or ""
+            run = node.getparent() if node.tag == f"{{{A_NS}}}t" else None
+            kind = _pptx_run_hidden(run, background) if run is not None else None
+            if kind is None:
+                shown.append(text)
+                if text:
+                    current = None
+                continue
+            if current is None:
+                current = [kind, ""]
+                segments.append(current)
+            current[1] += text
+        visible.append("".join(shown))
+    return "\n".join(visible), [(kind, text) for kind, text in segments if text.strip()]
+
+
 def _pptx_outline(deck):
     lines = [f"pptx: {len(deck.slides)} slides"]
     for index, slide in enumerate(deck.slides):
-        shapes = []
+        shapes, hidden = [], []
+        page, _ = _solid(
+            slide._element.find(
+                "{http://schemas.openxmlformats.org/presentationml/2006/main}cSld/"
+                "{http://schemas.openxmlformats.org/presentationml/2006/main}bg/"
+                "{http://schemas.openxmlformats.org/presentationml/2006/main}bgPr"
+            )
+        )
         for shape in slide.shapes:
             label = _shape_label(shape)
             text = ""
+            kind = _pptx_shape_hidden(shape, deck)
             if shape.has_text_frame:
-                text = _short(shape.text_frame.text, 30)
+                if kind is not None:
+                    hidden.append((kind, shape.text_frame.text))
+                else:
+                    fill, _ = _solid(
+                        shape._element.find(
+                            "{http://schemas.openxmlformats.org/presentationml/2006/main}spPr"
+                        )
+                    )
+                    shown, segments = _pptx_frame_split(shape, fill or page)
+                    hidden.extend(segments)
+                    text = _short(shown if segments else shape.text_frame.text, 30)
             elif getattr(shape, "has_table", False) and shape.has_table:
                 table = shape.table
                 text = f"table {len(table.rows)}x{len(table.columns)}"
             shapes.append(f"{label}:{text!r}" if text else str(label))
-        lines.append(
-            f"[{index}] layout={slide.slide_layout.name!r} shapes: " + "; ".join(shapes)
+        line = f"[{index}] layout={slide.slide_layout.name!r} shapes: " + "; ".join(
+            shapes
         )
+        if slide._element.get("show") in ("0", "false"):
+            lines.append(f"{HIDDEN_FENCE}{line}")
+            lines.append(f"    {HIDDEN_FENCE}hidden (vanish): this slide is hidden")
+        else:
+            lines.append(line)
+        lines.extend(_hidden_line(kind, text) for kind, text in hidden if text.strip())
     return lines
 
 

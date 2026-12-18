@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from lxml import etree
 
 from src.application.services.file_storage_policy import StoragePolicyError
+from src.infrastructure import office_hidden
 from src.infrastructure.ooxml_tree import parse_verified_xml
 from src.infrastructure.file_content_verifier import resolve_target
 from src.application.services.xlsx_contract import (
@@ -277,8 +278,112 @@ def encode_read_view(package, view, display):
     return shown
 
 
-def inspect_workbook(package, parts):
-    """Build bounded native sheets/cells/formulas/styles with explicit uncomputed cache semantics."""
+TRUE = ("1", "true")
+# A custom number format with three empty sections shows nothing at all.
+EMPTY_FORMAT = re.compile(r"\s*;\s*;\s*;\s*")
+
+
+def style_hidden(package):
+    """Map each cellXfs index whose format, font colour or size hides its value to a kind.
+
+    ``;;;`` formats are "vanish"; a font colour with contrast under 1.5 against the cell
+    fill (white without a solid fill) is "low_contrast"; a font of at most 4 pt is "tiny".
+    Theme and indexed colours are not resolved.
+    """
+    if "xl/styles.xml" not in package.namelist():
+        return {}
+    styles = parse_xml(package.read("xl/styles.xml"))
+    codes = {
+        item.get("numFmtId", ""): item.get("formatCode", "")
+        for item in styles.findall(S + "numFmts/" + S + "numFmt")
+    }
+    fonts = styles.findall(S + "fonts/" + S + "font")
+    fills = styles.findall(S + "fills/" + S + "fill")
+
+    def pick(items, raw):
+        try:
+            index = int(raw or "0")
+        except ValueError:
+            return None
+        return items[index] if 0 <= index < len(items) else None
+
+    kinds = {}
+    for index, xf in enumerate(styles.findall(S + "cellXfs/" + S + "xf")):
+        if EMPTY_FORMAT.fullmatch(codes.get(xf.get("numFmtId", "0"), "")):
+            kinds[index] = "vanish"
+            continue
+        font = pick(fonts, xf.get("fontId"))
+        fill = pick(fills, xf.get("fillId"))
+        background = None
+        pattern = None if fill is None else fill.find(S + "patternFill")
+        if pattern is not None and pattern.get("patternType") == "solid":
+            color = pattern.find(S + "fgColor")
+            background = None if color is None else color.get("rgb")
+        color = None if font is None else font.find(S + "color")
+        if color is not None and office_hidden.low_contrast(
+            color.get("rgb"), background
+        ):
+            kinds[index] = "low_contrast"
+            continue
+        size = None if font is None else font.find(S + "sz")
+        try:
+            points = float(size.get("val")) if size is not None else None
+        except (TypeError, ValueError):
+            points = None
+        if points is not None and points * 2 <= office_hidden.SIZE_MAX_HALF_POINTS:
+            kinds[index] = "tiny"
+    return kinds
+
+
+def column_hidden(root):
+    """(first, last, kind) of every hidden or zero-width column range of a worksheet."""
+    ranges = []
+    for column in root.findall(S + "cols/" + S + "col"):
+        try:
+            first, last = int(column.get("min", "0")), int(column.get("max", "0"))
+            width = float(column.get("width")) if column.get("width") else None
+        except ValueError:
+            continue
+        if column.get("hidden") in TRUE:
+            ranges.append((first, last, "vanish"))
+        elif width is not None and width <= 0:
+            ranges.append((first, last, "zero_size"))
+    return ranges
+
+
+def row_hidden(row):
+    """vanish for a hidden row, zero_size for a zero-height one, else None."""
+    if row.get("hidden") in TRUE:
+        return "vanish"
+    try:
+        if row.get("ht") is not None and float(row.get("ht")) <= 0:
+            return "zero_size"
+    except ValueError:
+        return None
+    return None
+
+
+def sheet_states(package):
+    """Map sheetId to "vanish" for every hidden or veryHidden sheet."""
+    book = parse_xml(package.read("xl/workbook.xml"))
+    states = {}
+    for sheet in book.findall(S + "sheets/" + S + "sheet"):
+        if sheet.get("state") in ("hidden", "veryHidden"):
+            try:
+                states[int(sheet.get("sheetId", "0"))] = "vanish"
+            except ValueError:
+                continue
+    return states
+
+
+def inspect_workbook(package, parts, mark_hidden=False):
+    """Build bounded native sheets/cells/formulas/styles with explicit uncomputed cache semantics.
+
+    With ``mark_hidden`` (ADR-222 §12.6, flag-on reads only) every sheet says whether it is
+    hidden and a cell no reader sees carries its ``hidden`` kind.
+    """
+    styled = style_hidden(package) if mark_hidden else {}
+    states = sheet_states(package) if mark_hidden else {}
     shared = string_table(package)
     style_count = 1
     if "xl/styles.xml" in package.namelist():
@@ -303,11 +408,13 @@ def inspect_workbook(package, parts):
             ranges.append(tuple(map(coordinate, endpoints)))
         cells = []
         seen_rows = set()
+        columns = column_hidden(root) if mark_hidden else ()
         for row in root.findall(S + "sheetData/" + S + "row"):
             row_id = int(row.get("r", "0"))
             if not 1 <= row_id <= 1048576 or row_id in seen_rows:
                 reject()
             seen_rows.add(row_id)
+            row_kind = row_hidden(row) if mark_hidden else None
             for node in row.findall(S + "c"):
                 address = node.get("r", "")
                 column, row_number = coordinate(address)
@@ -356,6 +463,18 @@ def inspect_workbook(package, parts):
                     and all(child.tag in (S + "v", S + "is") for child in node)
                     and set(node.attrib) <= {"r", "s", "t"},
                 }
+                if mark_hidden:
+                    hidden = row_kind or next(
+                        (
+                            kind
+                            for first, last, kind in columns
+                            if first <= column <= last
+                        ),
+                        None,
+                    )
+                    hidden = hidden or styled.get(cell["style_index"])
+                    if hidden is not None:
+                        cell["hidden"] = hidden
                 for text in (cell["value"], cell["formula"], cell["cached_value"]):
                     if text is not None:
                         try:
@@ -369,14 +488,15 @@ def inspect_workbook(package, parts):
                 if count > 50000 or total > MAX_TEXT_BYTES:
                     raise StoragePolicyError("xlsx_limits_exceeded", 413)
                 cells.append(cell)
-        sheets.append(
-            {
-                "sheet_id": sheet_id,
-                "name": name,
-                "cells": cells,
-                "merged_ranges": merged,
-            }
-        )
+        sheet = {
+            "sheet_id": sheet_id,
+            "name": name,
+            "cells": cells,
+            "merged_ranges": merged,
+        }
+        if mark_hidden:
+            sheet["hidden"] = states.get(sheet_id)
+        sheets.append(sheet)
     result = validate_view(
         {
             "processor": XLSX_VERSION,

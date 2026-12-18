@@ -16,15 +16,34 @@ PPTX_WALL_SECONDS = 10
 ERRORS = {"invalid_pptx_content": 415, "pptx_limits_exceeded": 413}
 
 
-def process_pptx(source):
-    """Pass only the retained source FD to the worker, never text in argv or environment."""
+MARK_HIDDEN_REQUEST = b'{"mark_hidden":true}'
+
+
+def process_pptx(source, mark_hidden=False):
+    """Pass only the retained source FD to the worker, never text in argv or environment.
+
+    ``mark_hidden`` (ADR-222 §12.6) binds a read-only request asking the worker to mark
+    hidden slides, shapes and runs; without it the command is unchanged.
+    """
     rewind_native_input(source)
     try:
-        with tempfile.TemporaryFile() as output:
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as request:
+            command = sandbox_command(
+                ["/venv/bin/python", "-m", "src.infrastructure.pptx_worker"]
+            )
+            passed = ()
+            if mark_hidden is True:
+                request.write(MARK_HIDDEN_REQUEST)
+                request.seek(0)
+                payload_index = command.index("--ro-bind-data")
+                command[payload_index:payload_index] = [
+                    "--ro-bind-data",
+                    str(request.fileno()),
+                    "/request.json",
+                ]
+                passed = (request.fileno(),)
             result = run_sandbox(
-                sandbox_command(
-                    ["/venv/bin/python", "-m", "src.infrastructure.pptx_worker"]
-                ),
+                command,
                 stdin=source,
                 stdout=output,
                 stderr=subprocess.DEVNULL,
@@ -32,6 +51,7 @@ def process_pptx(source):
                 env={},
                 close_fds=True,
                 start_new_session=True,
+                **({"pass_fds": passed} if passed else {}),
             )
             output.seek(0)
             data = output.read(MAX_READ_BYTES + 1)
