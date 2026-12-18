@@ -737,6 +737,11 @@ class HarnessRetrievalService:
     async def shutdown(self):
         self.closing = True
 
+    def _hybrid(self):
+        """Whether the search adapter wraps a hybrid `_v2` collection (never raises)."""
+        adapter = getattr(self.vectors, "vectors", None)
+        return getattr(adapter, "hybrid", False) is True
+
     @asynccontextmanager
     async def operation(
         self,
@@ -793,8 +798,7 @@ class HarnessRetrievalService:
             candidates = []
             for batch in batches:
                 # Query text goes only to a hybrid `_v2` collection (ADR-221 D6b).
-                hybrid = getattr(self.index.vectors, "hybrid", False) is True
-                extra = {"query_text": query} if hybrid else {}
+                extra = {"query_text": query} if self._hybrid() else {}
                 candidates.extend(
                     await self.vectors.search(
                         owner,

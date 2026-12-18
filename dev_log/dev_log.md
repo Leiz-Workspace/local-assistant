@@ -8918,7 +8918,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
     - `asyncio.gather` không huỷ các lần đếm còn lại khi một lần lỗi; giờ dùng `TaskGroup`.
     - Thêm test cho các lỗ hổng: cosine và thứ tự ở mức adapter, giá trị IDF, các assert có thể qua khi kết quả rỗng.
   - **Bác bỏ:** đường thụ động sắp lại theo cosine là thiết kế đã duyệt (ADR §4.6), không phải lỗi.
-- **Kiểm thử (phần mềm, Qdrant giả `tests/fake_qdrant.py`):** `tests/test_sparse_terms.py` và `tests/test_hybrid_collection_v2.py` (38 test), cùng các test adapter, hợp đồng và journal liên quan. Bộ rộng ghi ở PR.
+- **Kiểm thử (phần mềm, Qdrant giả `tests/fake_qdrant.py`):**
+  - Test mới: `tests/test_sparse_terms.py` và `tests/test_hybrid_collection_v2.py` (38 test).
+  - Bộ rộng (harness, index_jobs, ingestion, passive, RAG, retrieval, qdrant, chunks, guard, cùng `benchmarks/tests`, `-n 4`): 5148 passed, 24 skipped, 1 failed. Lỗi duy nhất là `test_main_voice_integration`, thiếu dữ liệu `data/backups/...` bị gitignore.
+  - Lần chạy rộng đầu bị treo vì lỗi của chính PR này: `HarnessRetrievalService` đọc `self.index.vectors.hybrid`, mà fake `Index` của `test_tool_retrieval_guard.py` không có `vectors`. Lệnh đó ném lỗi ngay sau khi lấy admission, và vòng chờ của test quay mãi.
+  - Đã sửa: cờ hybrid giờ đọc từ adapter retrieval bằng `getattr` an toàn (`_hybrid()`).
 - **Chưa làm (PR 5c-2):**
   - nối vào app sau `ASSISTANT_RAG_HYBRID`;
   - reindex nền sang `_v2`, cần chủ dự án cho tạo collection trên Qdrant thật;
