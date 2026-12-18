@@ -62,8 +62,10 @@ Bỏ phần `/api/v1/harness` khỏi địa chỉ gốc rồi mở bằng trình
 
 **Gọi thử ngay trên trang:**
 
-1. Bấm **Authorize**, dán khóa vào ô `AevraKey (apiKey)`, rồi bấm **Authorize** lần nữa.
-2. Mở một endpoint, bấm **Try it out**, sửa body nếu cần, rồi bấm **Execute**.
+1. Bấm **Authorize** ở đầu trang, dán khóa vào ô `AevraKey (apiKey)`, bấm **Authorize** lần nữa rồi **Close**. Ổ khóa cạnh mỗi endpoint chuyển sang khóa đóng.
+2. Mở một endpoint, sửa body mẫu nếu cần, rồi bấm **Execute**. Ô nhập đã mở sẵn, không cần bấm Try it out.
+
+Endpoint được chia nhóm theo việc: Bắt đầu, Chat, LLM thuần, Gửi file, Tài liệu Aevra tạo, Trí nhớ, Thẻ duyệt. Mọi endpoint ghi body đều có sẵn body mẫu. Mục `POST /attachments/extract` có nút chọn file và ô `X-Aevra-Filename` để điền tên file. Nếu Execute trả 403 `tailnet_proxy_required`, nghĩa là chưa Authorize.
 
 Khóa chỉ nằm trong tab đang mở: tải lại trang là mất, và không được lưu trên máy. Với `/chat/stream` và `/v1/chat/completions`, Swagger chờ hết stream rồi mới hiện kết quả.
 
