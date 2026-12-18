@@ -162,6 +162,9 @@ BUILDERS = {
 # Inbound routes this product serves itself; they never call CORE directly.
 INBOUND = {
     "apps/harness/browser.py": {"/v1/chat/completions": 2},
+    # ADR-229 appendix 4: the key allowlist names the inbound UI route to admit keys to it;
+    # it never sends anything to CORE.
+    "apps/harness/api_keys.py": {"/v1/chat/completions": 1},
     "apps/api/routes/chat.py": {"/completions": 1},
 }
 # Senders to a separate non-CORE llama-server; they never reach CORE and hold no seal.

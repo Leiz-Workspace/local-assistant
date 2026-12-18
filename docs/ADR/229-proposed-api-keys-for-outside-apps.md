@@ -140,3 +140,30 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
   - Kiểm đột biến: bỏ lọc, bỏ điều kiện "khóa phải bật", hoặc nới method đều làm test fail.
 - **Rollback:** `ASSISTANT_API_KEYS_DOCS=0`, rồi restart stack.
 - **Khi tách bản public:** chuyển trang này sang bản public, hoặc bỏ đi.
+
+## Phụ lục 4: LLM thuần cho khóa và "Try it out" trên Swagger của tunnel (2026-12-18)
+
+- **Yêu cầu:** chủ dự án chọn "Làm cả hai" sau hai câu hỏi: vì sao Swagger không có "Try it out", và dùng LLM thuần thì vào endpoint nào.
+- **LLM thuần:**
+  - `POST /v1/chat/completions` được mở cho khóa. Đây là route dạng OpenAI có sẵn của web UI:
+    - chỉ stream, văn bản, không tool, `max_tokens` 512–4096;
+    - xếp hàng chung (admission), 120 giây mỗi lượt;
+    - không agent, không trí nhớ.
+  - Route này giữ một slot model của khóa cho tới khi stream kết thúc (`MODEL_PATHS`).
+  - Nếu chế độ proxy llama đầy đủ (`Aevra_WEB_FULL_CORE`) bật, khóa bị 403 `api_key_path_denied`, vì chế độ đó chuyển tiếp tool và mọi trường.
+  - SDK OpenAI dùng được: `base_url=<tunnel>/v1`, khóa đặt vào `api_key`.
+- **Try it out:**
+  - Khi `ASSISTANT_API_KEYS_DOCS=1`, trang Swagger qua proxy là trang riêng (`api_docs.key_docs_page`):
+    - bật Try it out;
+    - CSP `connect-src 'self'`, không framing;
+    - hai file Swagger trên CDN bị ghim bằng SRI sha384, tính từ bản 5.17.14 trên jsDelivr.
+  - Luật khóa từ chối trình duyệt có đúng một ngoại lệ, chỉ khi cờ docs bật: `Origin` phải bằng đúng `https://<Host>` mà proxy chuyển tới, và request không mang cookie phiên của Aevra. Cookie khác của trang, như `__cf_bm` của Cloudflare, được bỏ qua.
+  - Đã kiểm: Quick Tunnel giữ nguyên `Host` công khai.
+  - Mọi `Origin` khác vẫn bị 403 `api_key_browser_denied`: trang khác, `http://`, khác cổng, `null`, có cookie Aevra, hoặc có cookie mà không có `Origin`.
+- **Rủi ro chấp nhận:**
+  - Khóa được dán vào trang trong trình duyệt. Nếu CDN bị chiếm, SRI chặn file bị sửa; mất khóa thì đổi khóa (`rotate`).
+  - Trang khác không gửi được `Origin` của tunnel, nên không lợi dụng được ngoại lệ này.
+- **Kiểm:**
+  - Test: LLM qua loopback và tunnel; lỗi `stream_required`, `browser_tools_not_supported`, `invalid_output_budget`; method khác 403; không có khóa thì `proxy_key_required`; full-core 403; ma trận `Origin` và cookie khi cờ docs tắt và bật.
+  - Kiểm đột biến 5 trường hợp, đều bị test bắt: nhận mọi `Origin`, bỏ kiểm cookie Aevra, ngoại lệ không cần cờ docs, bỏ chặn full-core, LLM không giữ slot.
+- **Rollback:** `ASSISTANT_API_KEYS_DOCS=0` tắt cả trang lẫn ngoại lệ `Origin`. Muốn đóng LLM thuần thì cần sửa allowlist.
