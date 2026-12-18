@@ -775,6 +775,99 @@ def test_live_run_never_probes_core(tmp_path, capsys, monkeypatch):
         assert marker not in source
 
 
+CORE_MARKERS = (
+    "probe_core",
+    "probe_app",
+    "probe_health",
+    "HEALTH_URL",
+    "/healthz",
+    ":8080",
+    ":7090",
+)
+
+
+def core_stopped_section():
+    adr = (ev.ROOT / "docs/ADR/224-proposed-rag-stage-a-reranker.md").read_text(
+        encoding="utf-8"
+    )
+    return adr.split("### 11.5.1 ", 1)[1].split("\n### ", 1)[0]
+
+
+def test_core_stopped_analysis_covers_the_modules_the_live_path_calls():
+    """Every module in the §11.5.1 scope table is free of CORE/app probes; the runner imports them."""
+    import re
+
+    section = core_stopped_section()
+    scope = section.split("**Phạm vi phân tích", 1)[1].split("\n\n- ", 1)[0]
+    rows = re.findall(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$", scope, re.M)
+    paths = [path for path, _ in rows]
+    assert len(paths) == len(set(paths)) == 11
+    runner = Path(ev.__file__).read_text(encoding="utf-8")
+    for entry in (
+        "from benchmarks import rag_embed_arms",
+        "from benchmarks import rag_rerank_offline",
+        "from src.infrastructure.rag_rerank import RerankWorker",
+        "from benchmarks.gpu_measurement_lock import MeasurementLock",
+    ):
+        assert entry in runner
+    for path in paths:
+        text = (ev.ROOT / path).read_text(encoding="utf-8")
+        if path == "benchmarks/measurement_lock.py":
+            continue
+        for marker in CORE_MARKERS:
+            assert marker not in text, (path, marker)
+
+
+def test_measurement_lock_release_is_logged_before_the_bootstrap(
+    tmp_path, capsys, monkeypatch, caplog
+):
+    """ADR-224 §11.5.1 dates the lock window by the measurement_lock_released log line.
+
+    The runner releases the lock before evaluate() and results.json, so the release line must
+    already exist when evaluate() starts, and the acquire line must come first.
+    """
+    import logging
+
+    from benchmarks import gpu_measurement_lock
+
+    state, runtime = tmp_path / "state", tmp_path / "run"
+    (state / mlock.STACK_DIRS["core"]).mkdir(parents=True, mode=0o700)
+    runtime.mkdir(mode=0o700)
+
+    def real_lock(*args, **kwargs):
+        return gpu_measurement_lock.MeasurementLock(
+            *args, state_root=state, runtime_dir=str(runtime), **kwargs
+        )
+
+    seen = []
+    evaluate = ev.evaluate
+
+    def watched(*args, **kwargs):
+        seen.append([record.getMessage() for record in caplog.records])
+        assert not (tmp_path / "o" / "results.json").exists()
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(ev, "evaluate", watched)
+    caplog.set_level(logging.INFO, logger="measurement_lock")
+    embed, rerank, _ = factories()
+    code = ev.main(
+        ["--live", "--out", str(tmp_path / "o")],
+        environ={},
+        embed_factory=embed,
+        rerank_factory=rerank,
+        corpora_loader=mini_loader,
+        lock_factory=real_lock,
+        sampler=Sampler,
+        gpu_free=lambda g: 20000,
+    )
+    assert code == 0 and len(seen) == 1
+    lines = [line.split(" ", 1)[0] for line in seen[0]]
+    acquired = lines.index("measurement_lock_acquired")
+    released = lines.index("measurement_lock_released")
+    assert acquired < released
+    assert seen[0][released] == "measurement_lock_released stack=aevra-core-stack"
+
+
 def test_core_stopped_amendment_pins_the_unchanged_runner():
     """ADR-224 §11.5.1 pins the runner SHA-256 and keeps every registered constant."""
     import hashlib
@@ -797,3 +890,40 @@ def test_core_stopped_amendment_pins_the_unchanged_runner():
     assert down < block.index("r1-stack-before.json") < live < after < up
     assert "--out $HOME/.cache/aevra-model-eval-002/r1" in block
     assert "llama-pause" not in block
+
+
+def test_core_stopped_validity_covers_the_lock_window_not_the_after_snapshot():
+    """Review 2026-12-18: validity comes from evidence over the lock window, dated by its log lines.
+
+    The after-snapshot is taken after the runner released the lock (before the bootstrap), so it
+    neither proves CORE stayed down nor that it was running during the measurement.
+    """
+    from scripts import aevra_stack as guard
+
+    section = core_stopped_section()
+    block = section.split("```bash\n", 1)[1].split("```", 1)[0]
+    down = block.index("aevra-stack down core")
+    since = block.index("since=$(date +%s)")
+    before = block.index("r1-stack-before.json")
+    live = block.index("-m benchmarks.rag_model_eval_002 --live")
+    stamped = block.index("r1-runner-stderr.log")
+    exited = block.index("r1-exited.txt")
+    events = block.index("docker events")
+    journal = block.index("journalctl --user")
+    up = block.index("aevra-stack up core")
+    assert down < since < before < live < stamped < exited < events < journal < up
+    assert "--filter container=aevra-llama" in block
+    assert f"--unit={guard.unit_name('core')}" in block
+    compose = (ev.ROOT / "stacks/base/compose.base.yaml").read_text(encoding="utf-8")
+    assert "container_name: aevra-llama" in compose
+    assert "measurement_lock_released" in section and "T_nhả" in section
+    assert "kể cả khi ảnh chụp sau cho thấy CORE chạy" in section
+    assert "Nếu ảnh chụp sau vẫn cho thấy CORE dừng thì CORE dừng suốt" not in section
+    # The runner keeps the order the rule relies on: release, then evaluate, then results.json.
+    runner = Path(ev.__file__).read_text(encoding="utf-8")
+    release = runner.index("        lock.release()\n")
+    assert release < runner.index("evaluate(rows, arms)", release)
+    assert runner.index("evaluate(rows, arms)", release) < runner.index(
+        '"results.json"', release
+    )
+    assert "logging.basicConfig(level=logging.INFO)" in runner

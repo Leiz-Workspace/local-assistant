@@ -468,9 +468,44 @@ Tổng khoảng **4,7–7,5 giờ**. Khóa đặt `expected_seconds` **9 giờ**
 - Khóa `benchmarks/gpu_measurement_lock.MeasurementLock("core", …)` chỉ cần thư mục trạng thái của stack core (không bị `down` xóa) và chỉ từ chối `core_paused` khi có bản ghi tạm dừng của `llama-pause`; `down` không ghi bản ghi đó.
 - Phép kiểm `gpu_headroom_insufficient` đọc `memory.total − memory.used` của cả GPU, nên khi CORE dừng nó đo VRAM trống không có CORE.
 
+**Phạm vi phân tích (bổ sung theo review 2026-12-18).** Kết luận trên dựa vào cả các module mà đường `--live` gọi qua factory mặc định, không chỉ runner. SHA-256 lúc phân tích (nhánh `bench/ocr-rag-prerun-amendments`, gốc `871aac4`):
+
+| Tệp | SHA-256 |
+|---|---|
+| `benchmarks/rag_embed_arms.py` | `01e23f008b797d9661586c85765c27c73622e371a20bfcba04cbbfbe6333e871` |
+| `benchmarks/ocr_eval/llama_server.py` | `afa4fc41af91488667aa8a8dad3ec1b1ea3e9181ce601d0ee460a3e426222168` |
+| `benchmarks/rag_rerank_offline.py` | `aff4a2fc1aa6ba8b0ca2dc87bd6c9b9e413107f3bd553bb98e51ebb539c51d76` |
+| `src/infrastructure/rag_rerank.py` | `9045e772b4b9028b441cc5b90d1f567db01e1271318beeba34322ff19f2dab0a` |
+| `src/infrastructure/qwen_query_worker.py` | `62f35fd28b69d4852edc4d02fa3575cedb5d7dc3212321927af7124b18590d68` |
+| `src/infrastructure/qwen_query.py` | `5fe14b88b688f6f61c561b378da26c39b592c62fdd3c12edb2a83f14de6e081d` |
+| `src/infrastructure/qwen_embedding.py` | `a6f319aae2d8870c6874260f05b2bd77f4faa8da0b3c90180bf957f84fa097fb` |
+| `src/infrastructure/rag_deployment.py` | `73ff05cf2d26c6d57d54cfa0ed66e61014c837bc91f9bc3a173804a72fa2eec3` |
+| `src/application/services/harness_index.py` | `f9bd0a12fa9990426a733131d4fee028230b0aee95df24743de0ef4f0c167d5b` |
+| `benchmarks/gpu_measurement_lock.py` | `5e6cf1da777c8f017f2a1fd8cbccbe30659c941a878bd1813af7db303ef9866b` |
+| `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
+
+- `test_live_run_never_probes_core` quét mã nguồn của runner **và** mọi tệp trong bảng này (trừ `benchmarks/measurement_lock.py`, nơi định nghĩa probe), không cho có `probe_core`, `probe_app`, `probe_health`, `HEALTH_URL`, `/healthz`, `:8080` hay `:7090`. Test cũng kiểm runner vẫn import các module vào của bảng, nên một phụ thuộc CORE mới thêm vào các module đó làm test trượt.
+- Phép quét không thay cho việc đọc lại mã. Các tệp `src/` trong bảng là mã production và có thể đổi vì lý do khác, nên SHA của chúng không bị test ghim. Ngay trước bước 3a, so SHA-256 của mọi tệp trong bảng với giá trị trên và ghi kết quả ở §11.7. Tệp nào khác thì không chạy cho tới khi phân tích CORE dừng được làm lại cho thay đổi đó và ghi bằng một commit `bench:`.
+
 Vì vậy không thêm cờ nào. SHA-256 runner **không đổi**: `benchmarks/rag_model_eval_002.py` = `5cf7b978964c337bec368bc61c34548923329c5a11d33bcf4715af79781b3e7f` (cũ → mới: giống nhau; ADR trước đây không ghim SHA runner, giá trị này được ghim từ lần sửa này). Docstring của runner vẫn ghi "next to the (idle, not paused) CORE": đó là điều kiện gốc, được lần sửa này thay thế; mã không đổi để không phải đăng ký lại runner. Test `test_core_stopped_amendment_pins_the_unchanged_runner` ghim SHA này với ADR, và `test_live_run_never_probes_core` kiểm đường `--live` không gọi probe CORE/app.
 
-**Bằng chứng CORE đã dừng.** `results.json` không có trường trạng thái CORE (runner không đổi), nên trạng thái stack được ghi bằng `stacks/bin/aevra-stack status --json` ngay sau `down` và ngay khi runner thoát, trước `up`. Khóa đo làm mọi `up|down|switch` của phiên khác bị từ chối trong lúc runner giữ khóa. Nếu ảnh chụp sau vẫn cho thấy CORE dừng thì CORE dừng suốt thời gian giữ khóa. Nếu một trong hai ảnh chụp cho thấy `aevra-llama` hay unit app của stack core đang chạy, lần chạy được ghi ở §11.7 là **không đạt điều kiện đăng ký**, kèm số liệu, và không dùng để quyết định.
+**Bằng chứng CORE đã dừng (sửa theo review 2026-12-18).** `results.json` không có trường trạng thái CORE (runner không đổi). Khóa đo làm mọi `up|down|switch` của phiên khác bị từ chối **chỉ trong lúc runner giữ khóa**, tức từ dòng log `measurement_lock_acquired` tới dòng `measurement_lock_released`. Runner nhả khóa (`finally: lock.release()`) **trước** khi chạy `evaluate()` (bootstrap khoảng 20 s, §11.5) và ghi `results.json`; còn khoảng giữa `down` và lúc runner lấy khóa thì chưa có khóa nào. Vì vậy một ảnh chụp chụp sau khi runner thoát không tự nói gì về cửa sổ giữ khóa: một phiên khác `up core` ngay sau khi khóa được nhả làm ảnh chụp sau cho thấy CORE chạy dù CORE dừng suốt lần đo; ngược lại, CORE được `up` trước khi runner lấy khóa rồi `down` sau khi khóa được nhả thì ảnh chụp sau vẫn cho thấy CORE dừng. Bản đầu của mục này suy hiệu lực từ ảnh chụp sau và sai theo cả hai chiều; quy tắc dưới thay nó.
+
+Bằng chứng ghi trong `$HOME/.cache/aevra-model-eval-002` (lệnh ở dưới):
+
+- `r1-since.txt`: giờ epoch (giây) ghi 1 s sau khi `down` trả về, trước ảnh chụp trước. Chờ 1 s để sự kiện và journal của chính lệnh `down` (cùng giây) không lọt vào khoảng đo; CORE được `up` trong 1 s đó mà vẫn chạy thì ảnh chụp trước thấy (quy tắc 1), còn nếu đã dừng lại trước ảnh chụp trước thì nó không chạy trong lần đo.
+- `r1-stack-before.json`: `aevra-stack status --json` ngay sau `down`.
+- `r1-runner-stderr.log`: stderr của runner, mỗi dòng gắn giờ (`date --iso-8601=ns`). Logger `measurement_lock` ghi `measurement_lock_acquired` và `measurement_lock_released` ở mức INFO; runner bật `logging.basicConfig(level=logging.INFO)`, nên cả hai dòng có ở đây. Giờ của dòng `measurement_lock_released` là **T_nhả**. Không có dòng này (runner bị giết, hoặc `measurement_lock_lost`) thì T_nhả là giờ runner thoát (`r1-exited.txt`).
+- `r1-llama-events.txt`: `docker events` của container `aevra-llama` từ `r1-since.txt` tới lúc runner thoát (giờ epoch và hành động).
+- `r1-app-journal.txt`: journal của unit `aevra-app-core.service` trong cùng khoảng (`-q`: rỗng khi không có mục nào).
+- `r1-stack-after.json`: `aevra-stack status --json` ngay khi runner thoát, trước `up`. Chỉ để báo cáo.
+
+Quy tắc hiệu lực (ghi ở §11.7 kèm số liệu):
+
+1. Ảnh chụp trước cho thấy `aevra-llama` hay `aevra-app-core.service` đang chạy → **không đạt điều kiện đăng ký** (giữ như bản đầu).
+2. `r1-llama-events.txt` có sự kiện `start` của `aevra-llama` ở thời điểm ≤ T_nhả, hoặc `r1-app-journal.txt` có dòng nào ở thời điểm ≤ T_nhả (unit app chỉ có journal khi nó được khởi động) → **không đạt điều kiện đăng ký**: CORE hoặc app đã chạy trong lần đo.
+3. Lệnh `docker events` hoặc `journalctl` lỗi (mã thoát khác 0, ghi ở `r1-evidence-rc.txt`) → không có bằng chứng phủ cửa sổ giữ khóa; khi đó chỉ chấp nhận lần chạy nếu ảnh chụp sau cho thấy CORE và app dừng, và §11.7 ghi rõ là bằng chứng yếu hơn (không loại được trường hợp `up` trước khi lấy khóa rồi `down` sau khi nhả).
+4. Ngoài các trường hợp trên, lần chạy hợp lệ **kể cả khi ảnh chụp sau cho thấy CORE chạy** (CORE được `up` sau T_nhả, trong lúc bootstrap hay ghi `results.json`, không ảnh hưởng số đo vì mọi số đo xong trước khi nhả khóa).
 
 **Chỉ số phụ thuộc trạng thái CORE (nói rõ, không đổi chỉ số):**
 
@@ -485,17 +520,28 @@ Vì vậy không thêm cờ nào. SHA-256 runner **không đổi**: `benchmarks/
 
 ```bash
 cd /home/korosaki-ryukai/Workspace/Server/ai
-mkdir -p -m 700 $HOME/.cache/aevra-model-eval-002
+E=$HOME/.cache/aevra-model-eval-002
+mkdir -p -m 700 $E
 # 3a. Dừng CORE trong cửa sổ được phép; bị từ chối thì không chạy runner
 if stacks/bin/aevra-stack down core; then
-  stacks/bin/aevra-stack status --json > $HOME/.cache/aevra-model-eval-002/r1-stack-before.json
-  # 3b. Lần chạy đăng ký: runner lấy khóa đo sau khi CORE đã dừng và giữ suốt lần chạy
+  sleep 1; since=$(date +%s); echo "$since" > $E/r1-since.txt
+  stacks/bin/aevra-stack status --json > $E/r1-stack-before.json
+  # 3b. Lần chạy đăng ký: runner lấy khóa đo sau khi CORE đã dừng và giữ suốt lần đo;
+  #     stderr gắn giờ từng dòng để có giờ measurement_lock_acquired/released
   PYTHONPATH=. nice -n 10 .venv/bin/python -m benchmarks.rag_model_eval_002 --live \
     --device cuda --gpu 0 --models $PWD/models \
-    --out $HOME/.cache/aevra-model-eval-002/r1
+    --out $HOME/.cache/aevra-model-eval-002/r1 \
+    2> >(while IFS= read -r line; do printf '%s %s\n' "$(date --iso-8601=ns)" "$line"; done > $E/r1-runner-stderr.log)
   rc=$?
-  # 3c. Bất kể mã thoát: ghi trạng thái stack rồi khởi động lại CORE
-  stacks/bin/aevra-stack status --json > $HOME/.cache/aevra-model-eval-002/r1-stack-after.json
+  wait $!
+  until_=$(date +%s); echo "$until_" > $E/r1-exited.txt
+  # 3c. Bất kể mã thoát: ghi trạng thái stack và bằng chứng phủ cửa sổ giữ khóa, rồi khởi động lại CORE
+  stacks/bin/aevra-stack status --json > $E/r1-stack-after.json
+  docker events --since "$since" --until "$until_" --filter container=aevra-llama \
+    --format '{{.TimeNano}} {{.Action}}' > $E/r1-llama-events.txt; ev_rc=$?
+  journalctl --user --unit=aevra-app-core.service --since "@$since" --until "@$until_" \
+    -q -o short-iso-precise --no-pager > $E/r1-app-journal.txt; jr_rc=$?
+  echo "docker_events=$ev_rc journalctl=$jr_rc" > $E/r1-evidence-rc.txt
   stacks/bin/aevra-stack up core
   echo "rag_model_eval_002 exit=$rc"
 else
@@ -503,7 +549,7 @@ else
 fi
 ```
 
-- Mã thoát của runner: 0 xong; 2 bị từ chối trước khi đo (biến môi trường, `--out`, `gpu_headroom_insufficient`, khóa đo); 3 dừng giữa chừng (`baseline_embedder_failed` hoặc lỗi chia đoạn), vẫn có `results.json`. Mọi mã thoát được ghi nguyên ở §11.7, cùng hai tệp `r1-stack-*.json`.
+- Mã thoát của runner: 0 xong; 2 bị từ chối trước khi đo (biến môi trường, `--out`, `gpu_headroom_insufficient`, khóa đo); 3 dừng giữa chừng (`baseline_embedder_failed` hoặc lỗi chia đoạn), vẫn có `results.json`. Mọi mã thoát được ghi nguyên ở §11.7, cùng các tệp bằng chứng ở trên (`r1-since.txt`, `r1-exited.txt`, `r1-stack-*.json`, `r1-runner-stderr.log`, `r1-llama-events.txt`, `r1-app-journal.txt`, `r1-evidence-rc.txt`) và kết luận theo quy tắc hiệu lực.
 - Nếu `up core` lỗi sau lần chạy, đó là sự cố vận hành riêng, xử lý theo runbook stack; nó không làm đổi kết quả đo.
 
 ### 11.6 Hạn chế đã biết trước khi chạy
