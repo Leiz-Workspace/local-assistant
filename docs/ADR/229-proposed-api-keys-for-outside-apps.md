@@ -1,0 +1,98 @@
+# ADR-229: Khóa `aevra-…` cho app bên ngoài dùng hệ thống Aevra qua API (cờ tắt mặc định)
+
+**Ngày:** 2026-12-18
+
+**Trạng thái:** Đề xuất, mã đã hiện thực sau cờ `ASSISTANT_API_KEYS` (tắt mặc định). Chủ dự án yêu cầu làm ngay ("Cứ làm key và hướng dẫn sử dụng đi, tách ra thì sửa sau"). Chưa bật trên máy chủ, chưa có đường vào từ Internet.
+
+**Gốc:** `production` `388b717`.
+
+**Liên quan:** ADR-220 (truy cập qua tailnet, Phụ lục 1 cổng 7443), ADR-213 (connector Google, MCP gắn một chủ), ADR-207 (trí nhớ theo owner), AGENTS.md (audit không chứa prompt/credential).
+
+---
+
+## 1. Bối cảnh
+
+Một app khác đã có UI riêng muốn dùng Aevra như một hệ thống (agent, trí nhớ, file, tài liệu), xác thực bằng một khóa giống `sk-ant-…` của Claude, ở đây là `aevra-…`. Máy chạy app không cùng mạng và không được cài Tailscale. Sau P9 chủ dự án sẽ tách Aevra thành bản public (đổi tên) và bản private chỉ mình dùng; khóa là lõi của bản public, nên làm trước rồi chỉnh khi tách.
+
+Hiện trạng: route harness chỉ nhận bearer từ loopback (`require_local_client`) và mỗi bearer trong `ASSISTANT_AUTH_FILE` là một principal; chế độ tự vào UI (`ASSISTANT_WEB_AUTO_SESSION=1`) đòi đúng một principal, nên không thể thêm token cho app vào file đó.
+
+## 2. Quyết định
+
+### 2.1 Khóa và kho khóa
+
+- Dạng khóa: `aevra-<id 12 hex>-<43 ký tự base64url>` (32 byte ngẫu nhiên từ CSPRNG). Phần id dùng cho log, liệt kê, thu hồi.
+- Kho: file JSON riêng `ASSISTANT_API_KEYS_FILE` (đường dẫn tuyệt đối, mode đúng 0600, một link, không symlink, ≤ 256 KiB), `{"version": 1, "keys": [...]}`, tối đa 100 khóa. Mỗi bản ghi: `id`, `name`, `principal_id`, `token_sha256`, `created`, `expires` (hoặc null), `revoked`, `rate_per_minute` (1–600, mặc định 30), `concurrency` (1–8, mặc định 2). **Chỉ lưu bản băm**; khóa chỉ in ra một lần khi tạo.
+- File được đọc lại khi đổi (inode, mtime, size), nên thu hồi có hiệu lực ở request kế tiếp, không cần restart. File hỏng lúc chạy → mọi request có khóa nhận 503 `api_keys_unavailable` (fail closed); file hỏng lúc khởi động → app dừng.
+- Lệnh trên máy chủ: `aevra keys create --name <app> [--expires-days N] [--rate R] [--concurrency C]`, `aevra keys list [--json]`, `aevra keys revoke <id>`, `aevra keys rotate <id>` (khóa mới cùng principal và giới hạn, khóa cũ bị thu hồi ngay). Ghi file nguyên tử (file tạm 0600 + fsync + rename) trong thư mục 0700.
+
+### 2.2 Danh tính và tách dữ liệu
+
+- Mỗi khóa có **principal riêng** (UUID mới khi `create`; `rotate` giữ principal). Principal của khóa được đặt vào `request.state.ui_owner`, tức đúng đường mà UI dùng, nên mọi route chọn owner qua `owner_service` chỉ đọc/ghi dữ liệu của khóa đó: lịch sử chạy, trí nhớ, file, artifact, phiếu duyệt.
+- Không đụng `ASSISTANT_AUTH_FILE`: chế độ tự vào UI của chủ dự án giữ nguyên.
+- Tài nguyên gắn với chủ dự án không bao giờ tới khóa: MCP git/filesystem (registry gắn một owner; lượt của principal khác không gọi `begin_turn`, để không reset trạng thái lượt của chủ), workspace/AEVRA.md và planner (catalog theo owner), RAG namespace và Google connector (theo owner, khóa không có).
+
+### 2.3 Allowlist endpoint (theo method)
+
+Được phép, tất cả dưới `/api/v1/harness`: `GET /status`, `GET /models`, `POST /chat`, `POST /chat/stream`, `POST /cancel`, `GET|POST /runs`, `GET|DELETE /runs/{id}`, `GET /approvals`, `GET /approvals/{id}`, `GET /approvals/{id}/events`, `POST /approvals/{id}/decision`, `GET /memory`, `GET /memory/changes`, `POST /memory/entries`, `PATCH|DELETE /memory/entries/{id}`, `POST /memory/remember`, `POST /memory/reset`, `POST /memory/changes/{id}/undo`, `POST /memory/proposals/{id}/accept|reject`, `GET /instructions`, `POST /attachments/extract`, `GET /files`, `GET|DELETE /files/{id}`, `GET /artifacts`, `GET|DELETE /artifacts/{id}`, `GET /artifacts/{id}/content`.
+
+Mọi thứ khác → 403 `api_key_path_denied`, kể cả trang UI, `/docs`, `/openapi.json`, `/ui/*`, `/api/v1/*` ngoài harness, và trong harness: `stack/*`, `ui-pairings`, `voice/*`, `mcp/*`, `connectors/*`, `skills*`, `plans*`, `index*`, `generations*`, `context/*`, `instructions/migrate`, `prepare`, `release`, `route-hints`.
+
+### 2.4 Cổng kiểm (middleware `browser_boundary`, chạy trước nhánh tailnet)
+
+Chỉ khi cờ bật **và** request có `Authorization: Bearer aevra-…` hoặc `X-API-Key`:
+
+1. Đúng một credential (một trong hai header, một lần) và đúng dạng → nếu không, 401 `api_key_invalid` (`WWW-Authenticate: Bearer`).
+2. Có `Origin` hoặc `Cookie` → 403 `api_key_browser_denied`: khóa chỉ dùng từ server/backend của app, không từ trang web.
+3. Tra id rồi so bản băm bằng `hmac.compare_digest`; không có, đã thu hồi hoặc hết hạn → 401 `api_key_invalid` (cùng một mã, không lộ khóa nào tồn tại).
+4. Method + path ngoài allowlist → 403 `api_key_path_denied`.
+5. Giới hạn tốc độ (cửa sổ trượt 60 giây theo khóa) → 429 `api_key_rate_limited` + `Retry-After`. Lượt dùng model (`/chat`, `/chat/stream`, `/runs` POST) chiếm một slot theo khóa tới khi phản hồi stream xong hoặc bị hủy → quá `concurrency` thì 429 `api_key_busy`.
+6. Đặt `ui_owner` = principal của khóa, `api_key_id`; `HarnessRoute` bỏ kiểm loopback/bearer vì owner đã có (giống phiên UI). Giới hạn body, media JSON và audit của route giữ nguyên.
+
+Cổng này không phụ thuộc đường vào (loopback trực tiếp, hay một connector tunnel trên chính máy mang header proxy và Host công khai): khóa là yếu tố xác thực. Request không có khóa đi đường cũ, không đổi từng byte (test).
+
+Log: `harness_api_key_request key_id=… method=… status=…`, `harness_api_key_denied code=…`, `harness_api_keys_enabled keys=… active=…`. Không bao giờ ghi khóa, bản băm, prompt hay câu trả lời.
+
+### 2.5 Preflight
+
+`aevra-stack` kiểm: `api_keys_flag_invalid`; khi cờ là 1: `api_keys_file_missing|relative|permissions` (đúng 0600) và `api_keys_file_invalid` (khung ngoài sai). Mỗi refusal chỉ nêu tên khóa cấu hình. Test parity so bản sao này với app.
+
+## 3. Phương án đã loại
+
+- **Thêm token vào `ASSISTANT_AUTH_FILE`:** phá chế độ tự vào UI (đòi một principal) và không có tên, hạn, thu hồi, giới hạn.
+- **Khóa dùng chung principal của chủ dự án:** app ngoài sẽ đọc được trí nhớ, file, lịch sử của chủ dự án; trái mục tiêu bản public.
+- **Mở thêm API riêng kiểu OpenAI (`/v1/chat/completions`):** route stateless hiện có không đúng dạng OpenAI; để sau nếu app cần SDK OpenAI.
+- **Funnel/mở cổng router:** xem mục 6.
+
+## 4. Rủi ro
+
+| Rủi ro | Giảm thiểu |
+|---|---|
+| Lộ khóa | Chỉ lưu băm; `rotate`/`revoke` có hiệu lực ngay; hạn dùng tùy chọn; principal riêng nên khóa lộ không chạm dữ liệu chủ dự án |
+| App chiếm GPU (một slot, `--parallel 1`) | Giới hạn tốc độ và slot theo khóa; vẫn dùng chung hàng đợi CORE với chủ dự án |
+| Prompt injection qua tool | Khóa không có MCP/workspace/Google; tool ghi vẫn cần thẻ duyệt (app tự duyệt qua `/approvals/{id}/decision` cho chính principal của nó) |
+| Một route trong allowlist hóa ra không theo owner | Allowlist liệt kê từng route đã đọc mã (`owner_service`); test tách dữ liệu bằng trí nhớ; route mới không tự vào allowlist |
+| Giới hạn chỉ trong một tiến trình | Đúng với một app process hiện nay; bản public nhiều tiến trình phải chuyển sang kho chung |
+
+## 5. Hiện thực
+
+- `apps/harness/api_keys.py` (mới): dạng khóa, kho, giới hạn, allowlist, `KeyAccess.admit`, `load`.
+- `apps/harness/browser.py`: `key_boundary` trước nhánh tailnet, chỉ khi cờ bật và có khóa.
+- `apps/harness/routes.py`: lượt của principal khác chủ MCP không chạm registry MCP.
+- `apps/cli/keys.py` (mới) + `apps/cli/main.py`: `aevra keys …`.
+- `scripts/aevra_stack.py`: `api_key_refusals`.
+- `tests/test_harness_api_keys.py` (mới), hướng dẫn `docs/AEVRA_API_KEYS_GUIDE.md`, runbook, `stacks/common.env.example`, dev log.
+
+## 6. Ngoài phạm vi / việc sau
+
+- **Đường vào từ Internet:** đề xuất Cloudflare Tunnel (connector chạy trên máy, không mở cổng router) + Cloudflare Access service token làm lớp thứ hai trước khóa; cần chủ dự án có tên miền trên Cloudflare. Không dùng Funnel (không có lớp danh tính; 443/8443/10000 đã có chủ). Tới lúc đó app chỉ gọi được khi chạy trên chính máy chủ.
+- Endpoint kiểu OpenAI, khóa có quyền chọn lọc (scope), quota theo ngày, tạo/thu hồi khóa từ UI.
+- Khi tách public/private: kho khóa, giới hạn và allowlist chuyển sang bản public; bản private tắt cờ.
+
+## 7. Bật (chủ dự án làm, sau khi duyệt)
+
+1. `aevra keys create --name <app>` (mặc định ghi `~/.config/aevra/stacks/api-keys.json`, 0600); lưu khóa in ra vào kho bí mật của app.
+2. `common.env`: `ASSISTANT_API_KEYS=1`, `ASSISTANT_API_KEYS_FILE=/home/<user>/.config/aevra/stacks/api-keys.json`.
+3. `stacks/bin/aevra-stack preflight core --features` → không có `api_keys_*`; rồi `down core` và `up core --features`.
+4. Kiểm: `curl -H "X-API-Key: $KEY" http://127.0.0.1:7090/api/v1/harness/status` → 200; không khóa → như cũ; `/api/v1/harness/stack/switch` với khóa → 403.
+
+**Rollback:** `ASSISTANT_API_KEYS=0` (hoặc xóa hai dòng) rồi restart stack; hoặc chỉ `aevra keys revoke <id>` cho một khóa. Dữ liệu của principal khóa nằm trong kho harness như dữ liệu UI và không bị xóa khi tắt cờ.
