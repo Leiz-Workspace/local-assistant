@@ -606,7 +606,7 @@ def compose(
 
     app = FastAPI(
         title="Aevra",
-        version="0.1.0",
+        version="1.0.1",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
