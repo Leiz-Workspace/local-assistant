@@ -8974,3 +8974,14 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - reindex nền sang `_v2`, cần chủ dự án cho tạo collection trên Qdrant thật;
   - đo §8.2, cần đăng ký bộ đo trước.
   - Sắp xếp theo cosine ở đường thụ động sẽ được tính khi thiết kế phép đo.
+
+## 2026-12-18 — CI: giảm worker pytest trên Home Server từ 6 xuống 3
+
+- **Nguyên nhân:**
+  - `systemd-oomd` giết GNOME Shell và dbus lúc 15:56, và app Claude lúc 16:35 (scope 5,1 GB), vì áp lực bộ nhớ trong `user@1000.service` vượt 69–75% (ngưỡng 50%) quá 20 giây.
+  - Cùng lúc có 3 runner CI, mỗi runner pytest `-n 6` (tới 18 worker), cùng pytest của các session Claude, app Aevra live và LibreOffice.
+  - Cũng trong khoảng đó, CI của #266 và của chính `production` (`3a55973`) lỗi ở các test đo thời gian và giới hạn tài nguyên.
+- **Thay đổi:**
+  - `test-python` dùng `-n 3` trên Home Server; runner GitHub-hosted vẫn `-n 2`.
+  - Chủ dự án đặt thêm `MemoryHigh` cho `system-ghrunners.slice`. Việc này cần sudo, chủ dự án tự chạy, nên không nằm trong repo.
+- **Đánh đổi:** một lần chạy `test-python` lâu hơn (trước khoảng 520 s với 6 worker), vẫn dưới `timeout-minutes: 45`.
