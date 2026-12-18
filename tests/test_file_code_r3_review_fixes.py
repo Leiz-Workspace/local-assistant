@@ -394,3 +394,30 @@ def test_next_reads_the_first_row(tmp_path, monkeypatch):
         next(rows)
     assert isinstance(rows, tuple) and len(list(rows)) == 2
     assert next(ws.columns)[1].value == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "File của bạn đã được cập nhật.",
+        "Your workbook has been updated.",
+    ],
+)
+def test_flag_on_data_layout_keeps_the_r2_claim_reading(
+    auth_settings, tmp_path, monkeypatch, text
+):
+    # ADR-222 §12.3/§12.4: the strict claim rules belong to files-layout turns only; a
+    # flag-on data-layout turn (no mounted user file) keeps the r2 reading and bytes.
+    from tests.test_file_code_r2 import (
+        FakeRunner,
+        answer_text,
+        done,
+        flag_off_turn,
+        notices,
+    )
+
+    response = flag_off_turn(
+        auth_settings, tmp_path, monkeypatch, text, FakeRunner(done()), flag_on=True
+    )
+    assert notices(response.text) == []
+    assert answer_text(response.text) == text

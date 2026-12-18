@@ -437,13 +437,13 @@ CREATE_ACTION_POLICY = (
 # every other step keeps ACTION_POLICY and CREATE_ACTION_POLICY byte-identical.
 FILE_CODE_POLICY_LINE = (
     "- The user's files are in code.run's working directory: to answer from their exact "
-    "content or to change or add to one, call code.run (inspect, save an edited copy under a "
-    "new name, check), again with a different program when needed; the original is never "
-    "changed. Other file writes or deletions cannot be done: call no tool for them.\n"
+    "content or to change or add to one, call code.run (inspect, save an edited copy, which "
+    "the host names, check), again with a different program when needed; the original is "
+    "never changed. Other file writes or deletions cannot be done: call no tool for them.\n"
 )
 FILE_CODE_POLICY_VI = (
-    "Sửa hoặc thêm vào tệp của người dùng -> gọi code.run, lưu bản sao tên mới; bản gốc giữ "
-    "nguyên."
+    "Sửa hoặc thêm vào tệp của người dùng -> gọi code.run, lưu bản sao (host tự đặt tên); bản "
+    "gốc giữ nguyên."
 )
 ACTION_POLICY_FILE_LINE = (
     "- Requests to write, overwrite, delete or change files cannot be done with these "
