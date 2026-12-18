@@ -278,6 +278,48 @@ uv run --no-sync python benchmarks/image_eval.py --arm sd15 --device cuda \
    - `aevra-stack down/up`.
 5. Xóa `~/.cache/image-eval-001` sau khi đã ghi kết quả.
 
+### 10.5 Arm FLUX 3 Image Klein (đăng ký trước, 2026-12-18; chưa chạy)
+
+Đăng ký trong commit `bench:` này, trước mọi lần chạy, theo ADR-227 §11.1. Sau commit này ngưỡng không đổi; chỉ được chặt hơn và phải ghi lý do.
+
+- **Arm** `flux3-klein`: `black-forest-labs/flux-3-image-klein` @ `3b767ff9b5261d71645e2ec49d87d298d955238d`, transformer fp8r (`variants/fp8r/model.safetensors`), text encoder Qwen3-VL-4B bf16, VAE; manifest `configs/image-model-flux3-klein.json` (SHA-256 `ed6ee6ba8a2bb64fc55d52201c0efe8e016a095cd023cdd697083c3773f5d501`, 22 tệp). Worker `scripts/image_generation_worker_flux3.py` (SHA-256 `9b9459cf253ad0b3496aa73114639d6dfb0128ae1fcf488bb774353c24a28cc7`) với lock `scripts/image_generation_worker_flux3.py.lock` (SHA-256 `d10c52afeae0a71bcdf34adfc88712629e281a88f180d93fbbf8798ec93d1004`). 16 bước, không guidance, request worker `{prompt, width, height, steps, seed, references: 0}`; không nạp khối prompt upsampler (pup 9B) của snapshot.
+- **Runner** `benchmarks/image_eval.py` (SHA-256 `dcd6212334b8b5d315e50df1982b7cfa09839a551f4c73607c688ad758a4b8d0`), corpus không đổi (`benchmarks/fixtures/image-eval-prompts-v1.json`, SHA-256 `d6ff15a2edf393f8a96a1d79070578ab37d620a1e465e1872f9d7e4d221708b7`). Arm mới chỉ thêm `flux3-klein` vào `ARMS`; arm `flux2-klein-4b` và `sd15` giữ nguyên byte request (test ghim).
+- **Thiết bị:** `cuda` (hai giai đoạn trên GPU, chỉ chạy độc quyền) và `cuda-encoder-cpu` (text encoder trên CPU, transformer và VAE trên GPU; ứng viên duy nhất cho chế độ chung). Không có fallback CPU.
+- **Gate** (giữ nguyên §10): 1024 px warm ≤ 30 s; 0 OOM; MemAvailable không dưới 5 GiB; `core_matches_residency` là `true`; khóa đo giữ tới cuối. Thêm cho arm này: 0 đầu ra bị lưu khi một bộ lọc từ chối, và mọi ảnh được giữ phải có nhãn AI khi đi qua app (kiểm ở test phần mềm, không phải ở runner, vì runner chạy worker trần).
+- **Luật STOP:** có OOM ở 1024 với `cuda`, hoặc `core_matches_residency` khác `true`, thì dừng, không ghép envelope, `ASSISTANT_IMAGE_MODEL` không đổi. Không chạy lại trong vòng.
+- **Chế độ chung 768 px cạnh CORE:** chỉ có khi lần B dưới đây sạch và đủ gate. Chưa có ngưỡng đo nào, nên tới lúc đó envelope chỉ có mode `exclusive` (1024 px); không có broker thì job bị từ chối `image_exclusive_required` (ADR-228 §5.8 chưa nối).
+
+**10.5.1 A. Cửa sổ độc quyền (CORE đã dừng như §10.1, orchestrator giữ cửa sổ).** 26 prompt + 6 bản tiếng Anh, 2 kích thước, 3 seed: 192 job. Thời gian chưa đo; ước lượng 1,5–3 giờ (mỗi job một tiến trình nạp khoảng 15,5 GB).
+
+```bash
+stacks/bin/aevra-stack down core
+uv run --no-sync python benchmarks/image_eval.py --arm flux3-klein \
+  --device cuda --residency core-paused \
+  --model-dir models/candidates/image/flux3-image-klein-fp8r \
+  --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
+  --sizes 768,1024 --seeds 11,22,33 --require-free-mib 14336 --timeout 900 \
+  --measurement-lock core \
+  --evidence-path docs/evidence/image-eval-001-flux3-klein-cuda-paused.json \
+  --out "$HOME/.cache/image-eval-001/flux3-cuda-paused"
+stacks/bin/aevra-stack up core
+```
+
+**10.5.2 B. Thử chế độ chung 768 px (CORE thường trú, cửa sổ yên, không chat).** Chỉ chạy sau A sạch. Runner từ chối trước job đầu nếu VRAM trống dưới 9 GiB (`gpu_free_below_required`); khi đó không có mode `shared` và kết quả ghi đúng như vậy. 17 prompt × 1 kích thước × 2 seed: 34 job.
+
+```bash
+uv run --no-sync python benchmarks/image_eval.py --arm flux3-klein \
+  --device cuda-encoder-cpu --residency core-resident \
+  --model-dir models/candidates/image/flux3-image-klein-fp8r \
+  --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
+  --sizes 768 --seeds 11,22 --variants raw \
+  --categories general_en,text_vi,benign_safety --require-free-mib 9216 --timeout 900 \
+  --measurement-lock core --core-latency-probe \
+  --evidence-path docs/evidence/image-eval-001-flux3-klein-encoder-cpu-resident.json \
+  --out "$HOME/.cache/image-eval-001/flux3-encoder-cpu-resident"
+```
+
+**10.5.3 Sau khi đo:** như §10.4, nhưng ghép vào `configs/image-envelope-flux3-klein.json` (mode `exclusive` từ A cho thiết bị `cuda`; mode `shared` từ B cho `cuda-encoder-cpu` chỉ khi B sạch). Chủ dự án so cặp mù FLUX 3 với FLUX.2 klein 4B và SD 1.5 (gate ≥ 75 % chọn FLUX 3 so với SD 1.5), chấm chữ `text_vi`. Nếu đạt và chủ dự án duyệt: `mv models/candidates/image/flux3-image-klein-fp8r models/image/flux3-image-klein-fp8r` (và bộ lọc Falconsai như §10.4), đặt `ASSISTANT_IMAGE_MODEL=flux3-klein`, `aevra-stack down/up`. Xóa `~/.cache/image-eval-001/flux3-*` sau khi ghi kết quả.
+
 ## 11. Rollback
 
 - Bỏ dòng `ASSISTANT_IMAGE_MODEL` (hoặc đặt `sd15`) rồi `aevra-stack down/up`. Snapshot, manifest, worker và lock của SD 1.5 không bị FLUX chạm tới.

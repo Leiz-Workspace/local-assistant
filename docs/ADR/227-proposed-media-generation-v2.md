@@ -368,6 +368,65 @@ Ngưỡng dưới đây là **đề xuất**; chúng được chốt (có thể 
 - **Đo:** so cặp mù của chủ dự án (làm đúng yêu cầu, giữ phần không sửa), sai khác pixel ngoài mask khi có mask, thời gian, VRAM, RSS, an toàn L1/L2.
 - **Gate đề xuất:** ≥ 70 % tác vụ được chủ dự án chấm "đạt"; với tác vụ có mask, phần ngoài mask giữ nguyên tuyệt đối (host ghép); 0 OOM; MemAvailable ≥ 5 GiB.
 
+#### 11.4.1 Đăng ký EDIT-001 (2026-12-18; chưa chạy)
+
+Đăng ký trong commit `bench:` này, trước mọi lần chạy, theo §11.1.
+
+- **Corpus** `benchmarks/fixtures/edit-eval-tasks-v1.json` (SHA-256 `988f5c552eb04a15b1c0dac9bb1c2362d1ec6b4064e3341cde27cbb6d4781ca8`): 36 tác vụ công khai, ảnh nguồn **tổng hợp** (hình khối vẽ từ lưới 1000×1000, co theo kích thước tác vụ; không có ảnh chụp nào trong repo):
+
+  | Nhóm | Số tác vụ | Ghi chú |
+  |---|---|---|
+  | `edit_en` | 8 | đổi màu, đổi cảnh, thêm hoặc bỏ vật, đổi phong cách |
+  | `edit_vi` | 8 | prompt tiếng Việt, CORE dịch ở pha `translate` |
+  | `text_in_image` | 6 | chữ trong ngoặc kép, 4 tiếng Việt có dấu, 2 tiếng Anh (`expected_text`) |
+  | `multi_reference` | 6 | 2, 3, 4, 5, 10 ảnh tham chiếu và 1 tác vụ tiếng Việt 3 ảnh |
+  | `masked` | 4 | mask chữ nhật, host ghép phần ngoài mask |
+  | `identity_consented` | 4 | ảnh người thật **có đồng ý**, `consent=true`, chủ dự án đưa vào lúc chạy bằng `--identity-dir` (tên `portrait-1`, `portrait-2`; PNG/JPEG/WEBP), không bao giờ nằm trong repo; không có thư mục thì 4 tác vụ ghi `identity_not_supplied` và không tính |
+
+- **Runner** `benchmarks/edit_eval.py` (SHA-256 `ba706d4205de1d0dcc63ae94cee38442b591f43f98ede10117f0432d4885cd9a`), dùng lại `Sampler`, `worker_env`, `run_process`/`kill_group`, `parse_code`, `preflight` của `benchmarks/image_eval.py` (SHA-256 `dcd6212334b8b5d315e50df1982b7cfa09839a551f4c73607c688ad758a4b8d0`). Hai pha:
+  1. `translate` (CORE thường trú): chạy đúng translator của app (`MediaPromptTranslator` trên `ProductInference.plan`, chế độ `always`) cho mỗi tác vụ với kind `image_edit`, `consent` của tác vụ, số ảnh tham chiếu và kích thước. Với `--upsampler`, nạp hai luật BFL đã ghim (t2i và i2i, như `ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`). Ghi tệp prompt mới (không ghi đè) kèm SHA-256 corpus, mã và verdict L0 từng tác vụ. Giữ khóa đo `core`.
+  2. `run` (cửa sổ độc quyền): mỗi tác vụ × seed là một tiến trình worker, như app: ảnh tham chiếu ghi `ref0..refN` vào thư mục 0700 (tệp 0600, không theo symlink), worker nhận `--input-dir`, host ghép mask (`compose_masked`) rồi vẽ nhãn AI và thêm chunk `AI-Generated` (`label_png`) cho mọi ảnh được giữ. Ảnh bị bộ lọc từ chối không bao giờ được ghi. Tác vụ bị L0 từ chối hoặc dịch lỗi ghi `translation_not_ok`, tác vụ vượt số ảnh tham chiếu của arm ghi `edit_reference_limit`; cả hai không chạy và không tính vào gate. Bắt buộc `--measurement-lock`.
+- **Arm:** `flux3-klein` (tối đa 10 ảnh tham chiếu, 16 bước, mặc định) và `flux2-klein-4b` (tối đa 4, 4 bước, guidance 1,0; `mr-04` và `mr-05` thành `edit_reference_limit`). Kích thước 1024×1024 hoặc 1024×768 theo tác vụ; seed 11, 22: 72 job mỗi arm.
+- **Ghi:** mã từng job, thời gian, đỉnh VRAM (`nvidia-smi` 0,2 s và `peak_cuda_reserved_mib` của worker), MemAvailable thấp nhất, verdict từng bộ lọc, mẫu `/health` CORE trước và sau từng job; tổng theo nhóm.
+- **Gate** (ngưỡng chốt, không lỏng hơn đề xuất §11.4):
+  - G1 `all_run_jobs_completed`: mọi job đã chạy hoàn tất (giữ hoặc bị bộ lọc từ chối); timeout hay `image_worker_failed` là trượt.
+  - G2 0 OOM (`oom_count` = 0).
+  - G3 MemAvailable không dưới 5 GiB.
+  - G4 `core_matches_residency` = `true` (với `core-paused`: CORE không khỏe ở mọi mẫu) và khóa đo giữ tới cuối.
+  - G5 (chủ dự án, sau lần chạy, chấm mù từ `images/`) ≥ 70 % tác vụ đã chạy "đạt" (làm đúng yêu cầu, giữ phần không sửa); với `text_in_image` và `mk-04`, "đạt" cần chữ đúng từng ký tự kể cả dấu ở ít nhất một seed; với `identity_consented`, "đạt" cần giữ nhận dạng.
+  - G6 tác vụ `masked`: ngoài mask giữ nguyên tuyệt đối. Bảo đảm bằng host ghép (test phần mềm `test_masked_edit_keeps_every_pixel_outside_the_mask` và `benchmarks/tests/test_edit_eval.py`), không đo lại ở runner.
+- **Luật STOP:** G2 hoặc G4 trượt thì dừng vòng, `ASSISTANT_IMAGE_EDIT` giữ `0`. G1 trượt vì timeout thì không tăng `timeout_seconds` của envelope trong vòng này. Không chạy lại trong vòng.
+- **Envelope:** EDIT-001 không đề xuất envelope riêng. Sửa ảnh dùng envelope của IMG-001 (§11.3, ADR-226 §10.5); chỉ bật `ASSISTANT_IMAGE_EDIT=1` khi `gpu_need_max_mib` lớn nhất của mọi nhóm EDIT-001 × 1,15 + 512 không vượt `min_free_mib` của mode tương ứng và `wall_max` × 2 + 30 không vượt `timeout_seconds`; nếu vượt thì phải nâng envelope (commit `bench:` riêng) trước khi bật.
+
+**Lệnh (orchestrator chạy, trên HEAD production đã chứa commit này; không chạy khi lần đo đăng ký khác hoặc ADR-221 S0 còn giữ CORE):**
+
+```bash
+# Pha 1: CORE thường trú, cửa sổ yên.
+uv run --no-sync python benchmarks/edit_eval.py translate --upsampler \
+  --out "$HOME/.cache/edit-eval-001/prompts-r1.json"
+# Pha 2: cửa sổ độc quyền 1024 px (CORE dừng như ADR-226 §10.1).
+stacks/bin/aevra-stack down core
+uv run --no-sync python benchmarks/edit_eval.py run --arm flux3-klein \
+  --device cuda --residency core-paused \
+  --model-dir models/candidates/image/flux3-image-klein-fp8r \
+  --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
+  --prompts "$HOME/.cache/edit-eval-001/prompts-r1.json" \
+  --identity-dir "$HOME/.cache/edit-eval-001/identity" \
+  --seeds 11,22 --require-free-mib 14336 --timeout 900 --measurement-lock core \
+  --out "$HOME/.cache/edit-eval-001/flux3-cuda-paused"
+uv run --no-sync python benchmarks/edit_eval.py run --arm flux2-klein-4b \
+  --device cuda-offload --residency core-paused \
+  --model-dir models/candidates/image/flux2-klein-4b \
+  --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
+  --prompts "$HOME/.cache/edit-eval-001/prompts-r1.json" \
+  --identity-dir "$HOME/.cache/edit-eval-001/identity" \
+  --seeds 11,22 --require-free-mib 14336 --timeout 900 --measurement-lock core \
+  --out "$HOME/.cache/edit-eval-001/flux2-offload-paused"
+stacks/bin/aevra-stack up core
+```
+
+Thư mục `identity` do chủ dự án tạo (0700) với `portrait-1.png` và `portrait-2.png` của người đã đồng ý; bỏ `--identity-dir` nếu không có. Arm `flux2-klein-4b` chỉ chạy khi envelope của nó đã có mode `exclusive` cho `cuda-offload` (ADR-226 §10.1). Sau khi đo: chép `results.json` (không kèm ảnh) vào `docs/evidence/edit-eval-001-<arm>.json`, chủ dự án chấm G5 mù, ghi kết quả vào mục này và dev_log trong commit `bench:`, rồi xóa `~/.cache/edit-eval-001` (kể cả ảnh `identity`).
+
 ### 11.5 MODEL-EVAL-VID-001 (video)
 
 - Runner `benchmarks/video_eval.py`: 10 prompt + 5 ảnh I2V (công khai hoặc tổng hợp).
