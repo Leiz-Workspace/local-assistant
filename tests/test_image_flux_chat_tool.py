@@ -104,3 +104,34 @@ def test_real_backends_declare_their_prompt_language_and_label():
     assert image_tool.request_size(fx) is None
     assert image_tool.model_label(object()) == "Stable Diffusion 1.5"
     assert not image_tool.multilingual(type("B", (), {"prompt_language": "ANY"})())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [(FluxLikeBackend(), (768, 768)), (FluxLikeBackend(size=None), (512, 512))],
+)
+async def test_the_media_translator_gets_the_backend_request_size(
+    tmp_path, backend, expected
+):
+    """ADR-226 + ADR-227 WP5: the translator path keeps the FLUX request size."""
+
+    class Translator:
+        def __init__(self):
+            self.calls = []
+
+        async def prepare_text(self, text, **options):
+            self.calls.append(options)
+            return type("Outcome", (), {"prompt": text})()
+
+    translator = Translator()
+    planner = EnglishPlanner()
+    tools = tools_for(
+        backend=backend, store=ArtifactStore(tmp_path / "state"), planner=planner
+    )
+    tools.app.state.media_prompt = translator
+    outcome = await run(tools, "Biển hiệu quán phở")
+    assert outcome.state == "done" and planner.calls == []
+    (options,) = translator.calls
+    assert (options["width"], options["height"]) == expected
+    assert (backend.calls[-1].width, backend.calls[-1].height) == expected

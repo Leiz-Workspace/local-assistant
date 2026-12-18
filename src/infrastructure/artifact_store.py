@@ -39,6 +39,9 @@ MEDIA_BY_SUFFIX = {
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
     "webp": "image/webp",
+    # Media generation v2 results (ADR-227): written only by the generation job manager.
+    "mp4": "video/mp4",
+    "wav": "audio/wav",
 }
 RESERVED_NAMES = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", re.IGNORECASE)
 TOOL_NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}")

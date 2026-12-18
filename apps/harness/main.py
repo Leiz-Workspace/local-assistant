@@ -38,7 +38,8 @@ from apps.harness.memory_jobs import MemoryJobs
 from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
-from apps.harness import assistant_flags
+from apps.harness import assistant_flags, media_flags, media_prompt
+from apps.harness.media_review import build_media_review, media_label_mode
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
@@ -74,6 +75,9 @@ from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
 from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
+from src.infrastructure.lipsync import create_lipsync_backend
+from src.infrastructure.speech_synthesis import create_speech_backend
+from src.infrastructure.video_generation import create_video_backend
 from src.infrastructure.rag_deployment import create_harness_rag
 from src.infrastructure.qwen_query_worker import prewarm_enabled
 from src.infrastructure.qwen_token_preflight import preflight_plan_async
@@ -116,6 +120,26 @@ def api_docs_requested():
     if value not in {"", "0", "1"}:
         raise RuntimeError("api_docs_flag_invalid")
     return value == "1"
+
+
+def voice_settings(voice):
+    """Return a reader of the voice lane's loaded manifest (None until voice.start ran)."""
+    return lambda: voice.settings
+
+
+def voice_idle(voice):
+    """Return whether no voice group is resident or busy, so a speech job may load its reader."""
+
+    def idle():
+        """Read the voice admission without changing it."""
+        admission = voice.admission
+        return (
+            admission.residency is None
+            and not admission.calls
+            and not admission.poisoned
+        )
+
+    return idle
 
 
 def voice_requested():
@@ -271,6 +295,9 @@ def compose(
         deployment = verify_deployment()
         # A bad ADR-210 flag value stops startup, like ASSISTANT_AGENT_LOOP (ADR-210 §5.9).
         assistant_flags.read_all()
+        # ADR-227 §7 (O5): ASSISTANT_MEDIA_AI_LABEL is off|metadata|visible (unset: off); any
+        # other value, or a label without ASSISTANT_MEDIA_SAFETY=1, stops startup here.
+        label_mode = media_label_mode()
         # ADR-211 §10.2: the decision layer loads in the background only with its flag on;
         # off, nothing is imported or read and /status reports "off".
         decision = None
@@ -306,6 +333,11 @@ def compose(
             app.state.image_readiness = None
             app.state.gpu_admission = None
             app.state.gpu_jobs = None
+            app.state.video_readiness = None
+            app.state.speech_readiness = None
+            app.state.lipsync_readiness = None
+            app.state.media_prompt = None
+            app.state.media_review = None
             app.state.code_runner = None
             app.state.google_connector = None
             app.state.connector_actions = None
@@ -547,11 +579,69 @@ def compose(
                     product.admission.pause_gate = gpu_admission.core_paused
                 app.state.gpu_admission = gpu_admission
                 app.state.image_backend = image_backend
+                # Port v2 kinds (image_edit, video, lipsync, speech) are admitted only when
+                # their flag is 1 and a backend is wired (ADR-227); none is wired yet.
+                # Prompt translation + L0 (ASSISTANT_MEDIA_PROMPT_TRANSLATE) and the output
+                # safety substitute (ASSISTANT_MEDIA_SAFETY) are off by default; then both
+                # are None and the job manager and /image behave exactly as before.
+                media_translator = media_prompt.build_translator(product.inference)
+                media_safety = build_media_review()
+                app.state.media_prompt = media_translator
+                app.state.media_review = media_safety
+                # With the safety substitute on and translation off, generation jobs still
+                # get the L0 screen (verdict only, prompt unchanged); /image is unaffected.
+                # Without any L0, image_edit, video, lipsync and speech stay unavailable.
+                media_checker = (
+                    media_translator
+                    if media_translator is not None or media_safety is None
+                    else media_prompt.build_screen(product.inference)
+                )
+                media_backends = (
+                    {} if image_backend is None else {"image": image_backend}
+                )
+                # Video (ADR-227 WP15) stays off unless ASSISTANT_VIDEO_GENERATION_ENABLED=1
+                # and the pinned Wan2.2 files, worker lock, uv and the FFmpeg sandbox are all
+                # present; with the flag off only the flag is read and nothing is wired.
+                video_backend, app.state.video_readiness = create_video_backend(
+                    image_backend=image_backend,
+                    gpu_coordinator=None if voice is None else voice.admission,
+                    label=label_mode == "visible",
+                )
+                if video_backend is not None:
+                    media_backends["video"] = video_backend
+                # Speech (ADR-227 WP16) needs the voice lane's held manifest and stays off
+                # unless ASSISTANT_SPEECH_SYNTHESIS_ENABLED=1; off, only the flag is read.
+                speech_backend, app.state.speech_readiness = create_speech_backend(
+                    settings=None if voice is None else voice_settings(voice),
+                    voice_idle=None if voice is None else voice_idle(voice),
+                )
+                if speech_backend is not None:
+                    media_backends["speech"] = speech_backend
+                # Lip sync (ADR-227 WP17) stays off unless ASSISTANT_LIPSYNC_ENABLED=1 and the
+                # pinned GGUF, the pinned audio.cpp build and the FFmpeg sandbox are present.
+                lipsync_backend, app.state.lipsync_readiness = create_lipsync_backend(
+                    gpu_coordinator=None if voice is None else voice.admission,
+                    video_backend=video_backend,
+                    speech_backend=speech_backend,
+                    label=label_mode == "visible",
+                )
+                if lipsync_backend is not None:
+                    media_backends["lipsync"] = lipsync_backend
                 jobs = GenerationJobs(
                     product.admission,
-                    backends=None
-                    if image_backend is None
-                    else {"image": image_backend},
+                    backends=media_backends or None,
+                    enabled_kinds=media_flags.enabled_kinds(),
+                    store=app.state.artifact_store,
+                    prepare=None
+                    if media_translator is None and media_safety is None
+                    else media_prompt.generation_prepare(
+                        media_checker,
+                        media_backends,
+                        screen=None
+                        if media_safety is None
+                        else media_safety.screen_inputs,
+                    ),
+                    review=None if media_safety is None else media_safety.review,
                 )
                 app.state.generation_jobs = jobs
                 if gpu_admission is not None and gpu_admission.exclusive_jobs:
@@ -649,6 +739,8 @@ def compose(
                         app.state.rag_deployment = None
                         app.state.image_backend = None
                         app.state.gpu_admission = None
+                        app.state.media_prompt = None
+                        app.state.media_review = None
                         approval_store = getattr(app.state, "approval_store", None)
                         if approval_store is not None:
                             approval_store.close()
