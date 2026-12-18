@@ -8882,6 +8882,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - chưa bật trên máy chủ, chưa tạo khóa nào;
   - đường vào từ Internet (Cloudflare Tunnel + Access) cần tên miền trên Cloudflare, nên hiện app chỉ gọi được từ chính máy chủ;
   - endpoint kiểu OpenAI để sau.
+
+## 2026-12-18 — ADR-229: đóng request qua proxy không có khóa (nhánh `fix/api-keys-proxy-closed`)
+
+- **Lý do:** trước khi bật Cloudflare Quick Tunnel (chủ dự án chọn "cách 3", chưa có tên miền), giả lập request qua tunnel trên app: khi cờ tailnet tắt, `/docs` và `/openapi.json` trả 200 cho request qua proxy. Trên live không lộ vì cổng tailnet đang bật và đã chặn mọi thứ (đã đo: 14 path đều 403).
+- **Sửa:** khi `ASSISTANT_API_KEYS=1`, request đi qua proxy mà không có khóa và không được cổng tailnet nhận bị 403 `proxy_key_required` (`harness_proxy_denied`). Từ chối path hoặc tốc độ của một khóa hợp lệ giờ ghi log theo `key_id` thay vì `none`.
+- **Kiểm:** 7 test mới. Kiểm đột biến: gỡ chặn thì 6 test fail. Bộ khóa, tailnet, product harness và stack guard: 963 passed, 1 skipped. Ruff sạch.
 ## 2026-12-18 — Tag v1.0.1, restart CORE, ADR-221 PR 5c-1: collection `_v2` lai (chưa nối vào app)
 
 - **Yêu cầu:** "Làm cả 3 đi nhanh lên": tạo tag `v1.0.1`, khởi động lại app live, làm ADR-221 PR 5c.

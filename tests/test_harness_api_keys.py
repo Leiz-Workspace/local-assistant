@@ -130,12 +130,24 @@ def test_invalid_configuration_stops_compose(tmp_path, monkeypatch, auth_setting
         build(tmp_path)
 
 
+def test_secret_part_with_dashes_is_still_kept_out_of_the_file(key_file, monkeypatch):
+    # 0xFBEFBE encodes to "----" in base64url, so the whole secret is dashes.
+    monkeypatch.setattr(
+        api_keys.secrets, "token_bytes", lambda n: (b"\xfb\xef\xbe" * 11)[:n]
+    )
+    key, _ = mint(key_file)
+    secret = api_keys.KEY.fullmatch(key).group(2)
+    assert secret.startswith("-") and secret not in key_file.read_text()
+
+
 def test_key_format_and_digest_only_storage(key_file):
     key, record = mint(key_file)
     assert api_keys.KEY.fullmatch(key)
     assert key.startswith("aevra-")
     text = key_file.read_text()
-    assert key not in text and key.split("-")[2] not in text
+    # The secret is base64url and may itself contain "-", so take it from the pattern.
+    secret = api_keys.KEY.fullmatch(key).group(2)
+    assert key not in text and secret not in text
     assert record.digest == api_keys.digest_of(key)
     assert key_file.stat().st_mode & 0o777 == 0o600
     assert key_file.parent.stat().st_mode & 0o777 == 0o700
@@ -148,14 +160,24 @@ def test_key_format_and_digest_only_storage(key_file):
 def test_requests_without_a_key_are_byte_identical(
     auth_settings, tmp_path, monkeypatch, key_file, flag
 ):
+    """Plain loopback requests answer the same; with keys on, proxied ones are closed."""
     single_principal(auth_settings)
     baseline = loopback_fingerprints(build(tmp_path), monkeypatch, auth_settings)
     mint(key_file)
     enable(monkeypatch, key_file, flag)
-    assert loopback_fingerprints(build(tmp_path), monkeypatch, auth_settings) == (
-        baseline
-    )
+    current = loopback_fingerprints(build(tmp_path), monkeypatch, auth_settings)
     assert len(baseline) == len(LOOPBACK_REQUESTS)
+    proxied = [
+        index
+        for index, (_, _, headers) in enumerate(LOOPBACK_REQUESTS)
+        if "Host" in headers or "X-Forwarded-For" in headers
+    ]
+    assert proxied
+    for index, row in enumerate(current):
+        if flag == "1" and index in proxied:
+            assert row[0] == 403 and b"proxy_key_required" in row[1]
+        else:
+            assert row == baseline[index]
 
 
 def test_flag_off_a_key_is_just_an_unknown_bearer(
@@ -415,6 +437,44 @@ def test_a_key_through_a_local_proxy_is_judged_by_the_key_alone(
         assert detail_code(page) == "api_key_path_denied"
         anonymous = client.get(PREFIX + "/status", headers=proxied)
         assert anonymous.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "path", ["/", "/docs", "/openapi.json", "/healthz", "/api/v1/harness/status"]
+)
+def test_with_keys_on_a_proxied_request_without_a_key_is_closed(
+    auth_settings, tmp_path, monkeypatch, key_file, path
+):
+    """Even with the tailnet gate off, a public tunnel never reaches pages, docs or bearer routes."""
+    key, _ = mint(key_file)
+    enable(monkeypatch, key_file)
+    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
+    tunnel = {
+        "Host": "abc-def.trycloudflare.com",
+        "X-Forwarded-For": "203.0.113.9",
+        "X-Forwarded-Proto": "https",
+        "Cf-Connecting-Ip": "203.0.113.9",
+    }
+    with client_for(build(tmp_path)) as client:
+        for extra in ({}, auth_settings["headers"][0]):
+            response = client.get(path, headers={**tunnel, **extra})
+            assert response.status_code == 403, (path, extra)
+            assert detail_code(response) == "proxy_key_required"
+        keyed = client.get(PREFIX + "/status", headers={**tunnel, **bearer(key)})
+        assert keyed.status_code == 200
+        assert client.get("/docs").status_code == 200
+
+
+def test_a_refused_path_is_logged_under_the_key_id(
+    auth_settings, tmp_path, monkeypatch, key_file, caplog
+):
+    caplog.set_level(logging.INFO)
+    key, record = mint(key_file)
+    enable(monkeypatch, key_file)
+    with client_for(build(tmp_path)) as client:
+        client.get(PREFIX + "/stack/switch", headers=bearer(key))
+    assert f"key_id={record.key_id} method=GET status=403" in caplog.text
 
 
 def test_owner_bound_mcp_never_starts_for_a_key(
