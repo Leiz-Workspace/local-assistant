@@ -235,6 +235,12 @@ TAILNET_ORIGIN = re.compile(
     rf"https://((?:{TAILNET_LABEL}\.){{2,}}ts\.net)(?::([1-9][0-9]{{0,4}}))?"
 )
 TAILNET_LOGIN = re.compile(r"[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
+# ADR-229 `aevra-` keys for outside apps, off unless exactly "1". The app stops at start on an
+# invalid flag or, with it on, on a missing, unsafe or malformed key file (apps/harness/api_keys.py).
+API_KEYS_KEY = "ASSISTANT_API_KEYS"
+API_KEYS_FILE_KEY = "ASSISTANT_API_KEYS_FILE"
+API_KEYS_BYTES = 262144
+API_KEYS_DOCS_KEY = "ASSISTANT_API_KEYS_DOCS"
 # The Google connector (ADR-213 section 16): only 0, 1 or unset; anything else, empty included,
 # stops the app at start (apps/harness/connector_routes.py), so every preflight refuses it. When it
 # is 1, the app reads these private files at start and leaves the connector off (503) if one is
@@ -630,7 +636,47 @@ def app_value_refusals(common):
             )
         )
     refusals.extend(tailnet_refusals(common))
+    refusals.extend(api_key_refusals(common))
     return refusals
+
+
+def api_key_refusals(common):
+    """Refuse ADR-229 values the app stops at start on; refusals name the key, never a value."""
+    docs = common.get(API_KEYS_DOCS_KEY)
+    if docs is not None and docs not in P5_FLAG_VALUES:
+        return [Refusal("api_keys_docs_flag_invalid", {"key": API_KEYS_DOCS_KEY})]
+    value = common.get(API_KEYS_KEY)
+    if value is not None and value not in P5_FLAG_VALUES:
+        return [Refusal("api_keys_flag_invalid", {"key": API_KEYS_KEY})]
+    if value != "1":
+        return []
+    data, refusal = private_config(
+        common.get(API_KEYS_FILE_KEY, ""),
+        "api_keys_file",
+        max_bytes=API_KEYS_BYTES,
+        exact_mode=True,
+    )
+    if refusal is not None:
+        return [Refusal(refusal.code, {"key": API_KEYS_FILE_KEY})]
+    if not api_key_document_valid(data):
+        return [Refusal("api_keys_file_invalid", {"key": API_KEYS_FILE_KEY})]
+    return []
+
+
+def api_key_document_valid(data):
+    """The outer shape the app requires: {"version": 1, "keys": [<= 100 objects]}."""
+    try:
+        payload = json.loads(data)
+    except ValueError:
+        return False
+    return (
+        isinstance(payload, dict)
+        and set(payload) == {"version", "keys"}
+        and payload["version"] == 1
+        and isinstance(payload["keys"], list)
+        and len(payload["keys"]) <= 100
+        and all(isinstance(item, dict) for item in payload["keys"])
+    )
 
 
 def tailnet_list_valid(value, pattern, limit, *, host=False):

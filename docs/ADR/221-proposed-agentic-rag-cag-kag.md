@@ -303,6 +303,31 @@ Một hàm thuần `retrieval_intent(latest, scope, project, attachments)` trả
   - **Test bắt buộc:** mọi prefetch mang đủ filter tenant (owner + namespace + fingerprint + visibility + content_trust + state + `file_id`), không chỉ truy vấn ngoài.
   - **Điểm số:** RRF cho điểm khoảng 1/(60+hạng), cỡ 0,016, không cùng thang với cosine. `floor_hits` dùng sàn cosine 0,5 (`passive_retrieval.py:42-50, 252-266`), nên nếu dùng điểm hợp nhất thì đường thụ động sẽ bỏ mọi hit; `score=` mô hình thấy (`tool_registry.py:1461-1462`) cũng đổi nghĩa. **Quyết định:** mang cosine dense đi kèm thứ hạng RRF; đường thụ động và `score=` mô hình thấy vẫn dùng cosine (hoặc bỏ `score=` khỏi byte mô hình, dưới TPE-2-O3). Có test `floor_hits` khi bật lai.
   - **Chưa biết:** cách tokenizer BM25 của Qdrant xử lý tiếng Việt (không tách từ ghép). Chưa có nguồn nào đo việc này. Phải đo theo nhóm ngôn ngữ (mục 8.2).
+  - **Đã làm (PR 5c-1, 2026-12-18, chưa nối vào app, chưa đổi hành vi live):** theo D6b, không dùng BM25 phía server của Qdrant.
+    - **Sparse phía app** (`src/application/services/sparse_terms.py`, phiên bản `la-bm25-hash-v1`):
+      - Từ là các chuỗi `\w+` sau NFC và casefold, cộng cặp từ kề nhau ("hợp đồng"), nên từ ghép tiếng Việt khớp như một từ.
+      - Chỉ số là 4 byte đầu SHA-256 có salt.
+      - Trọng số tài liệu là BM25 TF với k1=1,2, b=0,75 và avgdl cố định 256 token, nên trọng số đã lưu không phụ thuộc phần còn lại của thư viện.
+      - Truy vấn tối đa 32 từ, từ đơn được giữ trước cặp từ.
+      - Mọi con số đăng ký trước, ghim trong mã và trong `configs/retrieval-hybrid-v2.json`.
+    - **IDF theo owner, tính lúc truy vấn:**
+      - Chỉ số từ đã băm cũng lưu ở payload `bm25_terms` (payload index kiểu integer), không có chữ.
+      - N và df của từng từ được đếm bằng `/points/count` dưới filter tenant đầy đủ (không gồm phần thu hẹp theo tệp), nên không có thống kê chung giữa owner.
+      - Từ owner không có bị bỏ; không còn từ nào thì truy vấn chỉ dùng dense.
+      - Các lần đếm là request riêng, nên một generation được kích hoạt giữa chừng có thể làm df > N. Khi đó N được nâng bằng df lớn nhất thay vì báo lỗi. Một lần đếm lỗi thì các lần đếm còn lại bị huỷ trước khi search trả về.
+    - **Collection `_v2`:**
+      - `hybrid_selection()` dựng selection `_v2` từ selection `_v1` đã duyệt; `configs/embedding-selected.json` không đổi.
+      - Hợp đồng D22 so schema bằng JSON chuẩn hoá (nên `true` khác `1`, `50` khác `50.0`) và nhận `_v2` chỉ khi đúng schema ghim: sparse `bm25` trong RAM, không có modifier IDF phía server, `bm25_terms` integer, chunker v2. `_v1` mà có sparse thì bị từ chối.
+      - Metadata collection là `local-assistant-ingestion-v2` kèm `sparse_version`.
+      - Service `_v2` phải dùng chunker v2 và chung journal store với service `_v1`.
+    - **Truy vấn lai:**
+      - Một `/points/query` gồm hai prefetch (dense, bm25), mỗi prefetch mang đúng filter của truy vấn ngoài, rồi `fusion: rrf`. Mỗi prefetch lấy 50 điểm (bằng giới hạn ngoài lớn nhất), nên truy vấn lai không bao giờ đưa ra ít ứng viên hơn dense đơn thuần.
+      - Hit giữ thứ tự hợp nhất, còn `score` là cosine dense do host tính lại từ vector dense trả kèm. Vector không rời adapter, và điểm RRF không vào hit.
+      - Trả lời lạ (điểm RRF ngoài (0, 1], vector sai, df > N, payload của owner khác) đều bị từ chối.
+    - **Chưa làm (PR 5c-2):**
+      - nối vào app sau cờ `ASSISTANT_RAG_HYBRID`;
+      - reindex nền sang `_v2` (cần chủ dự án cho tạo collection trên Qdrant thật);
+      - đo §8.2 (cần đăng ký bộ đo trước).
   - Theo tài liệu Qdrant và BEIR (https://arxiv.org/pdf/2306.07471), hợp nhất có lúc thua dense đơn thuần. Có gate "không lùi theo nhóm".
 - **Chunker v2** (`structured-chunks-v2`, kèm generation mới):
   - chồng lấn khoảng 15% (con số đăng ký trước khi đo);
@@ -311,6 +336,27 @@ Một hàm thuần `retrieval_intent(latest, scope, project, attachments)` trả
   - metadata gồm tên tệp, trang/sheet/slide và tiêu đề gần nhất. Metadata nằm trong journal, không đưa văn bản vào payload Qdrant.
   - Giữ nguyên preflight 512 token và thang kích thước.
   - **Giới hạn va chạm:** `MAX_CHUNKS = 1000` (`document_chunks.py:15, 95`). Văn bản 1 MiB ở mức 1024 byte đã cần khoảng 1024 chunk; thang dừng ở `chunk_limits_exceeded` (`harness_index.py:781-791`), và chồng lấn 15% đẩy thêm tệp qua ngưỡng. Đơn vị `rows` dài hơn mức kích thước bị từ chối `chunk_row_too_large` (`document_chunks.py:117-122`). PR 5b phải báo tỷ lệ từ chối theo từng mức trên thư viện thật; có đổi `MAX_CHUNKS` hay không là quyết định riêng, kèm phân tích kích thước phản hồi và chi phí Qdrant.
+  - **Đã làm (PR 5b, 2026-12-18, chưa đổi hành vi live):** `src/application/services/document_chunks_v2.py`, chọn bằng `HarnessIndexService(chunker="structured-chunks-v2")`; mặc định vẫn là v1.
+    - **Đầu vào.** Chunker đọc văn bản mà harness đã trích (bản dựng giống `/read`): trang PDF mở đầu bằng dòng `Trang N`, slide bằng `--- Slide N ---`, sheet bằng `--- Trang tính N: tên ---`, đề mục docx/md bằng `#`. Mỗi chunk vẫn là một đoạn khớp đúng của văn bản đó, như v1.
+    - **Lệch so với đề xuất, có chủ ý:** không dùng `chunk_sources.py`. Đơn vị ở đó là một hàng bảng hoặc hàng sheet cho mỗi chunk, nên sinh rất nhiều chunk nhỏ và dễ chạm `MAX_CHUNKS`. Bản dựng văn bản đã để mỗi hàng bảng/sheet trên một dòng, nên ưu tiên cắt ở cuối dòng giữ được hàng nguyên vẹn.
+    - **Điểm cắt.** Ưu tiên theo thứ tự: đầu trang/slide/sheet/đề mục (trong 60% cuối ngân sách byte, kể cả chunk cuối), rồi dòng trống, cuối dòng, cuối câu, khoảng trắng (trong 30% cuối). Không có điểm nào như vậy thì cắt ở ranh giới ký tự.
+    - **Chồng lấn.** Chunk sau bắt đầu sớm hơn tối đa 15% ngân sách (`OVERLAP_RATIO`, số đăng ký trước), ở điểm cắt tốt nhất. Không chồng lấn qua đầu trang, slide, sheet hay đề mục.
+    - **Metadata.** Chỉ số và locator vị trí đi vào chunk: `structure.section` = loại và khoảng số trang/slide/sheet, `section_path` = các đề mục cha dạng `#text&char=<offset>`. Phần chữ (tiêu đề, tên sheet) chỉ trả ở phía host (`view.meta`, `hit["meta"]`), không vào payload. Payload Qdrant vốn là danh sách cho phép, `structure` chỉ vào dưới dạng digest.
+      - Lệch so với dòng "metadata nằm trong journal": journal có trần 4 MiB, nên metadata được dựng lại từ văn bản trích đã cache, không lưu theo từng chunk.
+      - Chunk mang tên đề mục của phần chiếm nhiều nhất trong nó.
+      - Dòng `#` trong khối code Markdown không tính là đề mục, kể cả khối code trong mục danh sách (khối đó đóng khi mục kết thúc).
+      - Dấu trang/slide/sheet phải mở đầu văn bản hoặc đứng sau dòng trống. Dấu trang PDF còn phải có nội dung ngay dòng sau, nên dòng chân trang "Trang N" không bị nhận nhầm. Trong các dấu ứng viên, chỉ giữ dãy dài nhất có số tăng dần (khi trùng số thì giữ dấu đến trước), nên một dòng mục lục hay tiêu đề chạy "Trang 40" không che các dấu thật.
+    - **Hợp đồng ingestion.** Nhận cả hai chunker. Định danh chunk và `chunker_version` của payload theo chunker của view. Tổng văn bản các chunk v2 được vượt `MAX_SOURCE_BYTES` thêm một phần chồng lấn cho mỗi chunk.
+    - **Chặn.** Tạo service với chunker khác v1 trên collection `_v1` bị từ chối ngay từ constructor (`ValueError("chunker_collection")`), trước khi journal được mở; `_start` và `_mark` cũng từ chối (`index_binding_conflict`). Lý do: search Qdrant không lọc theo generation hay chunker, nên điểm v2 sẽ chiếm kết quả của v1. v2 đi với collection `_v2` ở PR 5c.
+    - **`passage_edges`** xử lý được chunk chồng lấn; kết quả với v1 không đổi.
+    - **Tỷ lệ từ chối theo mức, thư viện thật (2026-12-18):** đo bằng `scripts/chunker_reject_report.py --preflight` (chỉ đọc, đếm token bằng tokenizer Qwen offline). Phạm vi: 18 tệp có thể index (5 pdf, 5 xlsx, 4 docx, 2 md, 1 csv, 1 txt).
+      - Ở mỗi mức 2048/1536/1024/768/512, v1 và v2 có số tệp quá 512 token như nhau: 4/3/2/2/0.
+      - 2 tệp không có văn bản (`index_source_empty`) ở cả hai chunker.
+      - Không tệp nào chạm `MAX_CHUNKS` hay `chunk_row_too_large`.
+      - Kết quả thang giống hệt nhau: 12 tệp nhận ở 2048, 1 tệp ở 1536, 1 tệp ở 1024, 2 tệp ở 512.
+      - Tổng số chunk khi qua ở từng mức, v1 → v2: 2048: 12 → 12, 1536: 37 → 43, 1024: 435 → 515, 768: 576 → 675, 512: 864 → 954. v2 nhiều hơn khoảng 10–18%, do chồng lấn.
+      - Chưa đổi `MAX_CHUNKS`: thư viện thật không cần.
+      - Đây là phép đo phần mềm (số chunk và số tệp bị từ chối), không phải chất lượng truy hồi. Chất lượng do PR 5c/8.2 đo.
 - **Vệ sinh kết quả:** cắt đúng `top_k` sau rerank, khử trùng theo `(file_id, vùng byte)`, giới hạn số đoạn mỗi tệp (đa dạng nguồn), thêm tên tệp và trang vào mỗi dòng, có dòng báo rỗng. Scope > 16 tệp được truy vấn theo lô ≤ 16 ID (hoặc cắt theo một thứ hạng đăng ký trước) rồi gộp. Mục đích là không còn đoạn bị tầng cắt 16 KiB và bước nén bỏ mất, và không còn lỗi 422.
 - **Reranker:** Qwen3-Reranker-0.6B trên CPU, một worker thường trú, chấm **một lần mỗi vòng** trên tập ứng viên đã gộp từ mọi câu hỏi con (10–12 cặp), không chấm riêng từng câu hỏi con.
   - Đã đo: p50 khoảng 2,1 s cho 10 cặp và 1,6 GiB RSS (d27-t02), nhưng trên tài liệu chỉ 256 byte (`docs/ADR/038-frozen-retrieval-baseline-and-reranker-evaluation.md:12`). Chunk live tới 2048 byte, khoảng 512 token (`harness_index.py:54`); chi phí mỗi cặp tăng ít nhất tuyến tính theo độ dài. Một request với worker mới đi từ dense 5,61 s lên rerank 8,90 s (`dev_log/dev_log.md:2672`). **Độ trễ rerank ở độ dài chunk thật: chưa đo.**
@@ -783,7 +829,8 @@ Ghi số lệnh, số test và số skip chính xác. Tách rõ test phần mề
 4. **PR 4 (vệ sinh kết quả + lá chắn cho đường tool):** cắt `top_k`, khử trùng, tên tệp và trang, dòng báo rỗng, chia lô scope > 16 tệp, giữ admission cho lời gọi song song, `guard_passage` trên kết quả tool, sau cờ riêng `ASSISTANT_RAG_TOOL_GUARD`. Byte kết quả đổi nên cần TPE-2-O3 + RG trước khi bật (D3).
 5. **PR 5a (journal theo binding):** khóa `(owner, file, binding)`, test `_v1` vẫn trả hit sau khi index vào `_v2`. Điều kiện của mọi reindex.
 6. **PR 5b (chunker v2):** chồng lấn, đơn vị cấu trúc, metadata; báo tỷ lệ từ chối theo mức.
-7. **PR 5c (collection `_v2` + truy vấn lai):** sau `ASSISTANT_RAG_HYBRID`, tệp cấu hình mới, test filter tenant trên mọi prefetch, reindex bằng job nền, đo offline theo mục 8.2. Cần D6 và D6b.
+7. **PR 5c (collection `_v2` + truy vấn lai):** PR 5c-1 (hợp đồng, adapter, truy vấn lai, chưa nối) đã làm 2026-12-18; còn lại thuộc PR 5c-2.
+   Phạm vi gốc: sau `ASSISTANT_RAG_HYBRID`, tệp cấu hình mới, test filter tenant trên mọi prefetch, reindex bằng job nền, đo offline theo mục 8.2. Cần D6 và D6b.
 8. **PR 6 (reranker CPU):** worker, hook sau bước kiểm nguồn, sau `ASSISTANT_RAG_RERANK`; đo p50/p95 cho 10–12 cặp chunk 2048 byte, 2 luồng, khi worker embedding đang chạy; chốt trần thời gian. Áp dụng cần D5.
    - Cập nhật 2026-12-17: thực hiện ở ADR-224 (worker Qwen3-Reranker-0.6B CPU, cờ tắt mặc định, ngắt mạch, benchmark offline nhiều arm). Theo quyết định chủ dự án cùng ngày, model RAG chỉ lấy từ họ Qwen hoặc NVIDIA Nemotron. Lần đo chưa chạy; số chỉ báo trên máy bận là 8,9–16,7 s cho 12 cặp khoảng 575 token (ADR-224 §5.4).
 9. **PR 7 (R1 + vòng CRAG 2 vòng trong tool):** byte prompt mới nên cần D7; byte kết quả đổi nên cần TPE-2-O3 + RG.

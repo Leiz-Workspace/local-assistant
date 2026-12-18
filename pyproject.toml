@@ -1,7 +1,7 @@
 # Define application dependencies and uv/pytest execution settings.
 [project]
 name = "aevra"
-version = "0.1.0"
+version = "1.0.1"
 requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.16,<2",
