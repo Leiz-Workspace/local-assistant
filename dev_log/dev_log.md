@@ -9103,3 +9103,18 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - R1 chỉ có CPU nên gate p95 rerank nhiều khả năng trượt với R1.
   - E2 cần GPU thường trú.
   - Không có bộ tiếng Việt công khai trong repo.
+
+## 2026-12-18 — Sửa theo review: reranker GPU không chặn truy vấn, sửa đăng ký MODEL-EVAL-002 trước khi chạy (ADR-224 §9.5, §11, §12)
+
+- Nhánh `feat/rag-model-arms`, worktree `ai-ragarms`. Cờ vẫn tắt mặc định; khi cờ tắt, hành vi và byte request không đổi.
+- Reranker `gpu-lease` (§9.5): truy vấn chỉ chấm trên GPU khi worker CUDA đã thường trú; nếu chưa thì khởi động nền dưới lease và lô hiện tại nhận `rerank_gpu_starting` (trung tính) hoặc đi sang CPU dự phòng. Worker dừng mà chưa chấm lô nào → cooldown 300 s (`rerank_gpu_cooldown`). Khởi động nền hỏng → trả lease, báo lỗi một lần cho truy vấn kế tiếp. `RerankWorker.on_start_failed` trả lease khi lần khởi động kết thúc mà không có process. Kiểm VRAM trống (byte trọng số đã ghim + 2048 MiB) trước khi spawn. `Lease.holder`: `/status` có `rag_rerank: true` chỉ khi reranker giữ lease; voice ghi `reason=rag_rerank`.
+- MODEL-EVAL-002 (commit `bench:` riêng, **vẫn chưa chạy**): gate 2 dùng khoảng bootstrap hiệu chỉnh Bonferroni cho 19 phép so sánh (mức mỗi arm 1 − 0,05/19, 20000 vòng, seed 2002); `phases` ghi thiết bị, fingerprint, số lần khởi động/nghỉ, lượt lạnh, CPU và tài nguyên theo pha; mỗi lượt rerank có `cold_start`. Ước lượng thời gian sửa thành 4,7–7,5 giờ (R1 CPU 3,5–6,0 giờ), `LOCK_SECONDS` 9 giờ. Bootstrap hiệu chỉnh tốn khoảng 1 s mỗi arm ở 316 câu, chạy sau khi nhả khóa.
+- Kiểm (chỉ phần mềm), lệnh chung `PYTHONPATH=.:tests /home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -n 4 --dist loadfile -p no:cacheprovider --basetemp=$HOME/.cache/pt-w3-ragarms -q` với `nice -n 10` (đã xóa basetemp):
+  - `tests/test_rag_rerank_arms_host.py tests/test_gpu_telemetry.py benchmarks/tests/test_rag_model_eval_002.py`: 155 passed.
+  - Bộ liên quan (`tests/test_rag_*.py`, `test_retrieval_rerank*.py`, `test_reranker_*.py`, `test_gpu_*.py`, `test_harness_voice_composition.py`, `test_harness_index_*.py`, `test_passive_*.py`, `test_main_voice_admission.py`, `test_preemptible_admission.py`, `test_grounded_extract_gpu_admission.py`, `test_image_generation_backend.py`, `test_lipsync_backend.py`, `test_chat_tool_image.py`, `test_context_composer_passive_note.py`, `test_tool_registry_rag.py`, các test TPE-2 request identity, `benchmarks/tests/test_rag_*.py`): **2844 passed, 7 skipped** trong 30 s. Skip: tokenizer Qwen3-Reranker chưa có ở worktree, 2 test cần jinja2, prompt FLUX 3 chưa tải, 3 test cần cờ đánh giá/live.
+  - Thu thập test giống nhau với `PYTHONHASHSEED` 1 và 2 (155 id).
+  - `ruff check --isolated --select E4,E7,E9,F` và `ruff format --check` sạch trên 9 tệp Python đã đổi.
+  - Chạy khô `PYTHONPATH=. .venv/bin/python -m benchmarks.rag_model_eval_002`: in 20 arm, `family_bootstrap` (19 phép so sánh, gate) và `lock_seconds` 32400.
+- Lệnh đo cho orchestrator: như ADR-224 §11.5 (không đổi lệnh), nhưng cửa sổ GPU độc quyền phải tính tới 7,5 giờ.
+- Hạn chế: thời gian khởi động CUDA thật và VRAM cần thật chưa đo (không dùng GPU khi phát triển); `worker_group_cpu_seconds` của E2 không có vì E2 chạy trong docker; CPU của worker bị giết cả nhóm trước khi đọc `/proc` (timeout giữa chừng) không được tính.
+

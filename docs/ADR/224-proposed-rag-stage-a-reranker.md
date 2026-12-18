@@ -6,7 +6,7 @@
 
 **Sửa đổi:** ADR-221 PR 6 và D5. ADR này là bản thực hiện PR 6.
 
-**Bổ sung 2026-12-18 (nhánh `feat/rag-model-arms`):** arm reranker độc lập với model và worker có lease GPU (§9), arm embedder và cách đặt tên collection song song (§10), đăng ký trước MODEL-EVAL-002 (§11, chưa chạy). Tất cả nằm sau cờ tắt mặc định.
+**Bổ sung 2026-12-18 (nhánh `feat/rag-model-arms`):** arm reranker độc lập với model và worker có lease GPU (§9), arm embedder và cách đặt tên collection song song (§10), đăng ký trước MODEL-EVAL-002 (§11, chưa chạy). Tất cả nằm sau cờ tắt mặc định. Sửa theo review cùng ngày: §9.5 (khởi động CUDA không chặn truy vấn) và §12.
 
 **Gốc:** `production` `d193eb0`, nhánh `feat/rag-stage-a-reranker`.
 
@@ -279,12 +279,24 @@ Có bốn script PEP 723 mỏng, cùng gọi `scripts.rag_reranker_worker.main`,
 ### 9.3 Thiết bị: `ASSISTANT_RAG_RERANK_DEVICE=cpu|gpu-lease`
 
 - `cpu` (mặc định): như §2.1.
-- `gpu-lease` (`LeasedReranker`): khi một worker CUDA khởi động, nó xin lease `short` của ADR-228 (`GPUAdmission.try_lease("short")`). Lease được giữ suốt đời process và trả khi process dừng (rảnh `ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS`, mặc định 30 s, khoảng 1–600; timeout; hủy; lỗi; nghỉ ở 3000 giây CPU; `close`). Worker GPU không tự khởi động lại sau khi nghỉ.
+- `gpu-lease` (`LeasedReranker`): trước khi một worker CUDA khởi động, reranker xin lease `short` của ADR-228 (`GPUAdmission.try_lease("short", holder="rag_rerank")`). Lease được giữ suốt đời process và trả khi process dừng (rảnh `ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS`, mặc định 30 s, khoảng 1–600; timeout; hủy; lỗi; nghỉ ở 3000 giây CPU; `close`) hoặc khi lần khởi động kết thúc mà không có process. Worker GPU không tự khởi động lại sau khi nghỉ. Truy vấn không bao giờ chờ khởi động CUDA (§9.5).
   - Lease bị từ chối (voice đang thường trú, đang suy luận, lease khác đang giữ, CORE tạm dừng, admission chưa có hoặc lỗi) → `rerank_gpu_unavailable`: trung tính, không mở ngắt mạch, không backoff.
   - `ASSISTANT_RAG_RERANK_GPU_FALLBACK=cpu` cho phép rơi về worker CPU của cùng profile; mặc định `none` nghĩa là giữ thứ tự dense.
   - Worker CUDA thấy đúng một `CUDA_VISIBLE_DEVICES`, không có `RLIMIT_AS` (CUDA cần không gian địa chỉ lớn), vẫn có `RLIMIT_CPU`. Kiểm tra RAM trước khi khởi động vẫn áp dụng, và nếu bị từ chối thì không xin lease.
   - Profile mặc định chỉ có CPU, nên `gpu-lease` với model mặc định → không có reranker.
 - `apps/harness/main.py` gắn `gpu_admission` vào `index_service.gpu_coordinator`. Reranker đọc nó lúc cần, nên khi cờ tắt không có gì đổi.
+
+### 9.5 Khởi động CUDA không chặn truy vấn (sửa theo review 2026-12-18)
+
+Bản đầu bắt truy vấn chờ khởi động CUDA (`uv run`, import torch CUDA, đọc và băm 2,5–4,3 GB trọng số, chép lên GPU; ngân sách `GPU_START_SECONDS` 240 s) trong ngân sách 10 s của hook (`RERANK_SECONDS`). Với truy vấn thưa (cách nhau hơn 30 s), mỗi truy vấn gặp khởi động lạnh → `rerank_timeout` (một lỗi) → sau ba truy vấn ngắt mạch mở 300 s, trong khi lần khởi động vẫn giữ lease suốt thời gian khởi động cộng 30 s rảnh (voice nhận `gpu_busy`, job ảnh/video/lipsync không có lease, `acquire_exclusive` nhận `gpu_exclusive_short_lease_held`). Cách làm mới:
+
+- Chỉ chấm trên GPU khi đã có worker CUDA **thường trú** (`RerankWorker.resident`; `score_with_tokens(..., start=False)` không bao giờ khởi động).
+- Không có worker thường trú: kiểm RAM (như cũ, bị từ chối thì không xin lease), xin lease ngay (bị từ chối → `rerank_gpu_unavailable`), rồi khởi động **ở nền**. Lô hiện tại nhận `rerank_gpu_starting` (trung tính), hoặc đi sang worker CPU khi `ASSISTANT_RAG_RERANK_GPU_FALLBACK=cpu`. Trong lúc khởi động, `busy` đúng nên hook trả `rerank_busy` (trung tính); khi có CPU dự phòng, `busy` theo worker CPU.
+- Trước khi spawn, lần khởi động nền đọc VRAM trống bằng `nvidia-smi` (cùng probe có giới hạn của backend video). Cần ít nhất tổng byte safetensors đã ghim trong profile cộng `GPU_VRAM_MARGIN_MIB` 2048 MiB (llama-nemotron: 2358 + 2048 MiB). Thiếu hoặc probe lỗi → trả lease, không spawn, tính là từ chối (trung tính), không còn OOM chậm bị tính là lỗi.
+- Lần khởi động nền hỏng → lease được trả ngay (kể cả khi chưa có process: `RerankWorker.on_start_failed`), và mã lỗi được báo **một lần** cho truy vấn kế tiếp, nên ngắt mạch vẫn thấy worker hỏng. Trong `RETRY_SECONDS` (60 s) sau lần hỏng, truy vấn nhận `rerank_unavailable` như worker CPU.
+- Worker CUDA dừng mà **chưa chấm lô nào** (truy vấn thưa hơn thời gian rảnh, hoặc lô đầu timeout) → nghỉ `GPU_COOLDOWN_SECONDS` 300 s, truy vấn nhận `rerank_gpu_cooldown` (trung tính) và không xin lease. Vì vậy chế độ `gpu-lease` chỉ có ích với lưu lượng **dồn cục** (nhiều truy vấn trong 30 s); với truy vấn thưa, nó tự lùi về thứ tự dense (hoặc CPU dự phòng) thay vì giữ lease vô ích. Chủ dự án có thể tăng `ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS` (tối đa 600) nếu muốn giữ worker lâu hơn, đổi lại voice bị chặn lâu hơn.
+- `NEUTRAL_CODES` của `retrieval_rerank` thêm `rerank_gpu_starting` và `rerank_gpu_cooldown`.
+- Lease ghi người giữ: `Lease.holder` (`None` = job ảnh như cũ). `/status` → `gpu.lease` chỉ có thêm khóa `rag_rerank: true` khi reranker giữ lease (khi đó `image` là false); voice ghi `gpu_residency_denied reason=rag_rerank`. Khi `ASSISTANT_RAG_RERANK_DEVICE` không phải `gpu-lease`, khối `/status` giữ nguyên từng byte.
 
 ### 9.4 Kiểm tra parity (model ngẫu nhiên tí hon, không trọng số thật)
 
@@ -444,3 +456,16 @@ Tổng khoảng **4,7–7,5 giờ**. Khóa đặt `expected_seconds` **9 giờ**
 - E2 được đo trên GPU. Nếu E2 thắng thì triển khai cần GPU thường trú, nên cần quyết riêng.
 - Số token của E2 không có (llama-server không trả số token theo từng đầu vào).
 - Liên quan đo ở mức tài liệu, và corpus là corpus tổng hợp đã commit. Không có bộ công khai.
+
+## 12. Sửa theo review 2026-12-18 (nhánh `feat/rag-model-arms`)
+
+| Phát hiện | Mức | Xử lý |
+|---|---|---|
+| Truy vấn chờ khởi động CUDA lạnh trong ngân sách 10 s → `rerank_timeout`, ngắt mạch mở, lease bị giữ vô ích | quan trọng | Sửa (§9.5): khởi động nền, mã trung tính, cooldown sau worker không chấm lô nào; test `test_cold_start_slower_than_the_hook_budget_is_neutral`, `test_a_worker_that_scored_nothing_starts_a_cooldown`, `test_cpu_fallback_scores_while_the_gpu_worker_starts` |
+| Caller bị hủy rồi spawn hỏng → lease không được trả | nhỏ | Sửa: `RerankWorker.on_start_failed`; test `test_slow_spawn_failure_after_a_cancelled_caller_returns_the_lease`, `test_start_failed_hook_runs_once_without_a_process` |
+| Không kiểm VRAM trống; lease reranker hiện là job ảnh | nhỏ | Sửa (§9.5): ngưỡng từ byte trọng số đã ghim + 2048 MiB; `Lease.holder`; test VRAM thiếu/probe rỗng/probe lỗi, `test_lease_state_names_the_gpu_reranker_lease_apart_from_an_image_job` |
+| Ước lượng thời gian §11.5 sai (R1 là 3,5–6,0 giờ, không phải 1–2 giờ) | nhỏ | Sửa §11.5, `LOCK_SECONDS` 9 giờ |
+| `results.json` không ghi fingerprint, thiết bị, số lần khởi động/nghỉ, lượt lạnh, CPU, tài nguyên theo pha | nhỏ | Sửa §11.3: `phases`, `cold_start`, `cold_calls`, `p95_rerank_seconds_warm` (chỉ báo cáo) |
+| Không hiệu chỉnh nhiều phép so sánh | nhỏ | Sửa §11.4: gate 2 dùng khoảng Bonferroni cho 19 phép so sánh (20000 vòng); khoảng 95% và mức tăng theo split chỉ báo cáo |
+
+Không phát hiện nào bị bác. Mọi thay đổi đăng ký MODEL-EVAL-002 được làm **trước** lần chạy nào (chưa có lần chạy).
