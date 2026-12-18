@@ -33,7 +33,7 @@ Hiện trạng: route harness chỉ nhận bearer từ loopback (`require_local_
 
 ### 2.3 Allowlist endpoint (theo method)
 
-Được phép, tất cả dưới `/api/v1/harness`: `GET /status`, `GET /models`, `POST /chat`, `POST /chat/stream`, `POST /cancel`, `GET|POST /runs`, `GET|DELETE /runs/{id}`, `GET /approvals`, `GET /approvals/{id}`, `GET /approvals/{id}/events`, `POST /approvals/{id}/decision`, `GET /memory`, `GET /memory/changes`, `POST /memory/entries`, `PATCH|DELETE /memory/entries/{id}`, `POST /memory/remember`, `POST /memory/reset`, `POST /memory/changes/{id}/undo`, `POST /memory/proposals/{id}/accept|reject`, `GET /instructions`, `POST /attachments/extract`, `GET /files`, `GET|DELETE /files/{id}`, `GET /artifacts`, `GET|DELETE /artifacts/{id}`, `GET /artifacts/{id}/content`.
+Được phép, tất cả dưới `/api/v1/harness`: `GET /status`, `GET /models`, `POST /chat`, `POST /chat/stream`, `GET /approvals`, `GET /approvals/{id}`, `GET /approvals/{id}/events`, `POST /approvals/{id}/decision`, `GET /memory`, `GET /memory/changes`, `POST /memory/entries`, `PATCH|DELETE /memory/entries/{id}`, `POST /memory/reset`, `POST /memory/changes/{id}/undo`, `POST /memory/proposals/{id}/accept|reject`, `POST /attachments/extract`, `GET /files`, `GET|DELETE /files/{id}`, `GET /artifacts`, `GET|DELETE /artifacts/{id}`, `GET /artifacts/{id}/content`.
 
 Mọi thứ khác → 403 `api_key_path_denied`, kể cả trang UI, `/docs`, `/openapi.json`, `/ui/*`, `/api/v1/*` ngoài harness, và trong harness: `stack/*`, `ui-pairings`, `voice/*`, `mcp/*`, `connectors/*`, `skills*`, `plans*`, `index*`, `generations*`, `context/*`, `instructions/migrate`, `prepare`, `release`, `route-hints`.
 
@@ -45,7 +45,7 @@ Chỉ khi cờ bật **và** request có `Authorization: Bearer aevra-…` hoặ
 2. Có `Origin` hoặc `Cookie` → 403 `api_key_browser_denied`: khóa chỉ dùng từ server/backend của app, không từ trang web.
 3. Tra id rồi so bản băm bằng `hmac.compare_digest`; không có, đã thu hồi hoặc hết hạn → 401 `api_key_invalid` (cùng một mã, không lộ khóa nào tồn tại).
 4. Method + path ngoài allowlist → 403 `api_key_path_denied`.
-5. Giới hạn tốc độ (cửa sổ trượt 60 giây theo khóa) → 429 `api_key_rate_limited` + `Retry-After`. Lượt dùng model (`/chat`, `/chat/stream`, `/runs` POST) chiếm một slot theo khóa tới khi phản hồi stream xong hoặc bị hủy → quá `concurrency` thì 429 `api_key_busy`.
+5. Giới hạn tốc độ (cửa sổ trượt 60 giây theo khóa) → 429 `api_key_rate_limited` + `Retry-After`. Lượt dùng model (`/chat`, `/chat/stream`) chiếm một slot theo khóa tới khi phản hồi stream xong hoặc bị hủy → quá `concurrency` thì 429 `api_key_busy`.
 6. Đặt `ui_owner` = principal của khóa, `api_key_id`; `HarnessRoute` bỏ kiểm loopback/bearer vì owner đã có (giống phiên UI). Giới hạn body, media JSON và audit của route giữ nguyên.
 
 Khi cờ bật, request đi qua proxy (Host không phải loopback hoặc có header proxy/Tailscale) mà **không có khóa** và không được cổng tailnet (ADR-220) nhận thì bị 403 `proxy_key_required` ngay ở middleware, kể cả `/docs`, `/openapi.json`, trang UI và route bearer. Nhờ vậy một tunnel công khai đặt trước app chỉ mở đường cho khóa, dù cờ tailnet bật hay tắt (thêm ngày 2026-12-18, trước khi bật Quick Tunnel).
@@ -114,3 +114,12 @@ Log: `harness_api_key_request key_id=… method=… status=…`, `harness_api_ke
   - có khóa: `status` và `chat` 200; stream nhận đủ khung tới `[DONE]`, giống hệt khi gọi thẳng vào máy;
   - `stack/switch` 403 `api_key_path_denied`; có `Origin` thì 403 `api_key_browser_denied`; khóa đã thu hồi thì 401.
 - **Hướng dẫn:** `docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`. **Rollback:** `docker rm -f aevra-quick-tunnel`.
+
+## Phụ lục 2: thu hẹp allowlist (2026-12-18)
+
+Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được gọi thật qua tunnel. Bảy mục bị bỏ khỏi allowlist; giờ chúng trả 403 `api_key_path_denied`:
+
+- **`POST /cancel`:** không có route chat nào ở đường này; `/cancel` thuộc voice (`/voice/cancel`). Đã trả 403 `unsupported_capability`. Dừng một lượt bằng cách đóng kết nối stream.
+- **`GET|POST /runs`, `GET|DELETE /runs/{id}`:** run nền cần `workspace_id` của chủ, nên khóa không tạo được run nào, và danh sách luôn rỗng.
+- **`GET /instructions`:** khóa không ghi được, nên kết quả luôn rỗng, mà phản hồi lại chứa đường dẫn tệp trên máy chủ (tên user, id principal).
+- **`POST /memory/remember`:** đã ngừng dùng (410).

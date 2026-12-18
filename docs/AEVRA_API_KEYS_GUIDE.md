@@ -94,7 +94,7 @@ Mỗi khung là một dòng `data: {...}` cách nhau bằng dòng trống:
 - `event: status`, `event: tool`, `event: artifact`, `event: context`, `event: notice`: trạng thái chờ, tool đang chạy, tài liệu vừa tạo, mức dùng ngữ cảnh, thông báo. App có thể bỏ qua những loại không cần.
 - `data: [DONE]`: câu trả lời đã hoàn chỉnh. Nếu kết nối đóng mà không có `[DONE]`, coi lượt đó là hỏng.
 
-Dừng lượt đang chạy: `POST $AEVRA/cancel`.
+Dừng lượt đang chạy: đóng kết nối stream.
 
 ### 3.4 Gửi file
 
