@@ -791,6 +791,8 @@ class ToolRegistry:
         code_requested=False,
         code_inputs=(),
         file_code=False,
+        file_user_texts=(),
+        file_known=(),
         rag_scope=(),
         workspace_tools=None,
         skill_view=None,
@@ -838,6 +840,14 @@ class ToolRegistry:
         # Files earlier code.run steps of this turn stored, newest first; later runs find
         # them in the working directory too, read-only (ADR-222).
         self.file_outputs = []
+        # ADR-222 §12.2: the raw user messages and the names the conversation holds, for
+        # the host's output names (files layout only).
+        self.file_user_texts = tuple(
+            text for text in file_user_texts or () if isinstance(text, str)
+        )
+        self.file_known = tuple(
+            name for name in file_known or () if isinstance(name, str)
+        )
         # Validated owner file ids of this turn's RAG scope (routes.rag_scope) and the
         # owner-scoped workspace run (routes.workspace_tools_for); both inert by default.
         self.rag_scope = tuple(rag_scope or ())
@@ -1838,6 +1848,11 @@ class ToolRegistry:
                     office=self._office(),
                     inputs=self.file_inputs_now(),
                     file_mode=True,
+                    user_texts=self.file_user_texts,
+                    known=(
+                        *self.file_known,
+                        *(item.name for item in self.file_outputs),
+                    ),
                 )
                 self.note_file_outputs(result)
                 return result

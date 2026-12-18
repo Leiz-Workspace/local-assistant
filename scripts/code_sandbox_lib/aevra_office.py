@@ -106,16 +106,62 @@ def load(path):
     if suffix == "docx":
         from docx import Document
 
-        return Document(path)
+        return _remember(Document(path), path)
     if suffix == "xlsx":
         from openpyxl import load_workbook
 
-        return load_workbook(path)
+        return _remember(load_workbook(path), path)
     if suffix == "pptx":
         from pptx import Presentation
 
-        return Presentation(path)
+        return _remember(Presentation(path), path)
     raise ValueError(f"unsupported file type: .{suffix} (docx, xlsx, pptx)")
+
+
+# The source file name of each loaded object, for save(obj) without a name (ADR-222 §12.2).
+_SOURCES = {}
+DEFAULT_STEM = "Aevra"
+COPY_LABEL = " - bản sửa"
+_COPY_LABEL = re.compile(r"(?: - bản sửa(?: \d+)?)+$")
+SAVED_LINE = (
+    "ao: wrote the edited copy ({size} bytes; it opens). Not kept yet: the host names "
+    "and checks it after the program ends; read Files: in the result."
+)
+
+
+def _remember(obj, path):
+    """Record the source name of a loaded object and return the object."""
+    name = os.path.basename(str(path))
+    try:
+        obj._ao_source = name
+    except (AttributeError, TypeError):
+        _SOURCES[id(obj)] = (obj, name)
+    return obj
+
+
+def _source_of(obj):
+    """The file name ``obj`` was loaded from, else None."""
+    name = getattr(obj, "_ao_source", None)
+    if isinstance(name, str):
+        return name
+    held = _SOURCES.get(id(obj))
+    return held[1] if held is not None and held[0] is obj else None
+
+
+def _provisional_name(obj, kind):
+    """``<stem> - bản sửa[ N].<kind>``, the first name free in the working directory.
+
+    Provisional only: the host renames every output after the run (ADR-222 §12.2).
+    """
+    source = _source_of(obj)
+    stem = source.rsplit(".", 1)[0] if source and "." in source else source
+    stem = _COPY_LABEL.sub("", (stem or "").strip()).strip() or DEFAULT_STEM
+    candidate = f"{stem}{COPY_LABEL}.{kind}"
+    number = 2
+    while os.path.lexists(candidate):
+        candidate = f"{stem}{COPY_LABEL} {number}.{kind}"
+        number += 1
+    return candidate
 
 
 def check_package(path):
@@ -142,13 +188,19 @@ def check_package(path):
         )
 
 
-def save(obj, path):
-    """Save ``obj`` as a NEW file ``path``, re-open it, check the package and print a line.
+def save(obj, path=None):
+    """Save ``obj`` as a NEW file, re-open it, check the package, print a line, return the path.
 
-    The user's files are read-only inputs: saving over one fails, so pick a new name.
+    Without ``path`` the copy gets a provisional name next to the inputs; the host names
+    every output after the run either way. The printed line names no file. The user's
+    files are read-only inputs: saving over one fails.
     """
-    suffix = _suffix(path)
     kind = _kind(obj)
+    if path is None:
+        if kind not in SUFFIXES:
+            raise ValueError("save a loaded docx, xlsx or pptx object")
+        path = _provisional_name(obj, kind)
+    suffix = _suffix(path)
     if suffix not in SUFFIXES or kind != suffix:
         raise ValueError(f"save a {kind} object under a .{kind} name")
     if os.path.exists(path) and not os.access(path, os.W_OK):
@@ -156,7 +208,7 @@ def save(obj, path):
     obj.save(path)
     check_package(path)
     load(path)
-    print(f"saved {path} ({os.path.getsize(path)} bytes)")
+    print(SAVED_LINE.format(size=os.path.getsize(path)))
     return path
 
 

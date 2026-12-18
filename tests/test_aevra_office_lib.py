@@ -199,8 +199,11 @@ def test_inspect_pages_long_outlines_and_takes_loaded_objects(capsys):
 def test_save_writes_a_new_checked_file_and_refuses_a_read_only_input(tmp_path, capsys):
     doc = minutes_doc()
     target = tmp_path / "bien ban moi.docx"
-    ao.save(doc, str(target))
-    assert capsys.readouterr().out.startswith(f"saved {target} (")
+    assert ao.save(doc, str(target)) == str(target)
+    # ADR-222 §12.2: the line names no file and never says "saved".
+    out = capsys.readouterr().out
+    assert out.startswith("ao: wrote the edited copy (") and "Not kept yet" in out
+    assert "bien ban" not in out and "saved" not in out
     assert reopen_docx(target).paragraphs[0].text == "Biên bản họp nhóm dự án"
     original = tmp_path / "goc.docx"
     doc.save(original)
@@ -958,6 +961,11 @@ async def test_the_library_runs_in_the_code_venv_and_its_outputs_are_kept(
             code_runner=runner,
             code_inputs=inputs,
             file_code=True,
+            # ADR-222 §12.2: the user typed the three output names, so they are kept.
+            file_user_texts=(
+                "Lưu thành bien ban - them.docx, kho - them.xlsx và "
+                "trinh bay - them.pptx",
+            ),
         )
         result = await registry.execute("code.run", {"code": SANDBOX_PROGRAM})
         assert result.display["status"] == "completed", result.display["stderr"]
