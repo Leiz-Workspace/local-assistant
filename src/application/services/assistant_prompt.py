@@ -125,8 +125,6 @@ _DATA_TAG = re.compile(
 # A data line that starts like a host-written marker: a "[Host...]" block header or note,
 # the agent loop's "[UNTRUSTED TOOL RESULT]" frame, or the "Citations:" and "Current time:"
 # lines. Raw newlines stay in data since ADR-206, so such a line could pose as host text.
-# ADR-222 §12.6 adds the hidden-text labels ("[Chữ ẩn", "[Ô ẩn"), their fence "┆" and the
-# host notice head "Thông báo của hệ thống", in NFC and NFD spelling.
 _LINE_START = r"(?:\A|(?<=[\n\r\v\f\x85\u2028\u2029]))"
 
 
@@ -140,32 +138,42 @@ def _spelled(words):
     return "(?:" + "|".join(dict.fromkeys(forms)) + ")"
 
 
-_HOST_MARKER = re.compile(
-    _LINE_START
-    + r"(?=[ \t"
-    + _INVISIBLE
-    + r"]*(?:\["
-    + _GAP
-    + "/?"
-    + _GAP
-    + r"(?:host\b|untrusted"
-    + _GAP
-    + "tool"
-    + _GAP
-    + r"result|"
-    + _spelled(["chữ", "ẩn"])
-    + "|"
-    + _spelled(["ô", "ẩn"])
-    + r")|citations"
-    + _GAP
-    + ":|current"
-    + _GAP
-    + "time"
-    + _GAP
-    + ":|\u2506|"
-    + _spelled(["thông", "báo", "của", "hệ", "thống"])
-    + "))",
-    re.IGNORECASE,
+def _marker_pattern(labels="", lines=""):
+    """The host-marker line pattern, with extra bracket ``labels`` and line ``lines``."""
+    return re.compile(
+        _LINE_START
+        + r"(?=[ \t"
+        + _INVISIBLE
+        + r"]*(?:\["
+        + _GAP
+        + "/?"
+        + _GAP
+        + r"(?:host\b|untrusted"
+        + _GAP
+        + "tool"
+        + _GAP
+        + r"result"
+        + labels
+        + r")|citations"
+        + _GAP
+        + ":|current"
+        + _GAP
+        + "time"
+        + _GAP
+        + ":"
+        + lines
+        + "))",
+        re.IGNORECASE,
+    )
+
+
+_HOST_MARKER = _marker_pattern()
+# ADR-222 §12.6, flag on only (§12.1 keeps flag-off bytes): the hidden-text labels
+# ("[Chữ ẩn", "[Ô ẩn"), their fence "┆" and the host notice head "Thông báo của hệ
+# thống", in NFC and NFD spelling, are host markers too.
+_FILE_CODE_MARKER = _marker_pattern(
+    "|" + _spelled(["chữ", "ẩn"]) + "|" + _spelled(["ô", "ẩn"]),
+    "|\u2506|" + _spelled(["thông", "báo", "của", "hệ", "thống"]),
 )
 # Prefix of a neutralized marker line: it quotes the line, so it never starts in column 0.
 QUOTED_LINE = "> "
@@ -178,9 +186,17 @@ def escape_data_tags(text: str) -> str:
     return _DATA_TAG.sub(lambda _: ESCAPED_LT, text)
 
 
+def file_code_markers() -> bool:
+    """True when ASSISTANT_AGENT_FILE_CODE is on, so the ADR-222 §12.6 markers are quoted."""
+    from apps.harness.assistant_flags import agent_file_code
+
+    return agent_file_code()
+
+
 def quote_host_markers(text: str) -> str:
     """Quote every line of untrusted text that starts like a host marker, so it reads as data."""
-    return _HOST_MARKER.sub(QUOTED_LINE, text)
+    pattern = _FILE_CODE_MARKER if file_code_markers() else _HOST_MARKER
+    return pattern.sub(QUOTED_LINE, text)
 
 
 def data_block(tag: str, text: str) -> str:
