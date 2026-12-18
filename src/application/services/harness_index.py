@@ -240,6 +240,14 @@ def _v1_collection(selection):
         return False
 
 
+def _hybrid_chunker(selection):
+    """The chunker a hybrid `_v2` selection pins (ADR-221 D6), or None for any other selection."""
+    try:
+        return selection["collection"]["hybrid"]["chunker"]
+    except (KeyError, TypeError):
+        return None
+
+
 def selection_binding(selection, chunker=CHUNK_VERSION):
     """The binding (collection, model, chunker) an approved selection indexes with, or None."""
     if selection is None:
@@ -729,6 +737,11 @@ class HarnessRetrievalService:
     async def shutdown(self):
         self.closing = True
 
+    def _hybrid(self):
+        """Whether the search adapter wraps a hybrid `_v2` collection (never raises)."""
+        adapter = getattr(self.vectors, "vectors", None)
+        return getattr(adapter, "hybrid", False) is True
+
     @asynccontextmanager
     async def operation(
         self,
@@ -784,6 +797,8 @@ class HarnessRetrievalService:
             vector = await self.encoder.encode(query)
             candidates = []
             for batch in batches:
+                # Query text goes only to a hybrid `_v2` collection (ADR-221 D6b).
+                extra = {"query_text": query} if self._hybrid() else {}
                 candidates.extend(
                     await self.vectors.search(
                         owner,
@@ -791,6 +806,7 @@ class HarnessRetrievalService:
                         vector,
                         top_k=top_k,
                         file_ids=batch,
+                        **extra,
                     )
                 )
             hits = []
@@ -880,6 +896,11 @@ class HarnessIndexService:
         if chunker != CHUNK_VERSION and _v1_collection(selection):
             # Refused before the journal opens: a v2 primary binding would move the live
             # v1 rows out of journal.json (see _check_collection).
+            raise ValueError("chunker_collection")
+        pinned = _hybrid_chunker(selection)
+        if pinned is not None and (chunker != pinned or journal_store is None):
+            # A `_v2` service indexes with the chunker its collection pins, and it is never
+            # the primary binding: it shares the store the live `_v1` service opened.
             raise ValueError("chunker_collection")
         # structured-chunks-v1 (live) or structured-chunks-v2 (ADR-221 §4.6, PR 5b); the
         # chunker is part of the binding, so v2 rows never replace v1 rows (PR 5a).
@@ -1278,10 +1299,12 @@ class HarnessIndexService:
         results from v1 search. A new chunker indexes into its own collection (ADR-221 §4.6:
         `_v2`, PR 5c).
         """
-        if (
-            binding is not None
-            and self.chunker != CHUNK_VERSION
+        pinned = _hybrid_chunker(self.selection)
+        if binding is not None and (
+            self.chunker != CHUNK_VERSION
             and str(binding["collection_name"]).endswith("_v1")
+            or pinned is not None
+            and self.chunker != pinned
         ):
             # The constructor already refuses this; a chunker changed afterwards lands here.
             raise HarnessIndexError("index_binding_conflict", 409)
