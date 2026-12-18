@@ -1060,74 +1060,151 @@ def review_in(mode):
     )
 
 
+FLUX3_COLOR, FLUX3_SIZE = (20, 120, 220), 512
+
+
+async def flux3_outputs(layout):
+    """Return a FLUX 3 text-to-image and an edit result as the bare backend writes them."""
+    output = solid_png(FLUX3_SIZE, FLUX3_SIZE, FLUX3_COLOR)
+    generate = GenerationRequest(
+        kind="image", prompt=PROMPT, width=FLUX3_SIZE, height=FLUX3_SIZE
+    )
+    media = await backend_for(
+        layout,
+        FakeSpawner(worker_writes(output, width=FLUX3_SIZE, height=FLUX3_SIZE)),
+    ).generate(generate)
+    assert media.content == output and read_png_xmp(media.content) == []
+    request = edit_request(["reference"])
+    edited = await backend_for(
+        layout,
+        FakeSpawner(worker_writes(output, width=FLUX3_SIZE, height=FLUX3_SIZE)),
+    ).generate(request, inputs=resolved(request, [pattern_png(64, 64)]))
+    assert edited.content == output and read_png_xmp(edited.content) == []
+    return generate, media, request, edited
+
+
+def output_calls(review):
+    return [call for call in review.classifier.calls if call["layer"] == "l1_output"]
+
+
 @pytest.mark.asyncio
 async def test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode(
     layout, killed
 ):
-    """ADR-226 §10.5: every kept FLUX 3 image has the AI label through the app (gate mode visible).
+    """ADR-226 §10.5 (O6 amendment), visible: painted label plus read-back XMP disclosure.
 
     Text to image (job hook and /image) and an edit: the review paints the label corner and
-    writes the IPTC disclosure; the bare backend output carries neither. With the default off
-    the kept image is the backend output unchanged, the gap recorded as O6.
+    writes the IPTC disclosure; the bare backend output carries neither.
     """
-    color, size = (20, 120, 220), 512
-    output = solid_png(size, size, color)
-    generate = GenerationRequest(kind="image", prompt=PROMPT, width=size, height=size)
-    media = await backend_for(
-        layout, FakeSpawner(worker_writes(output, width=size, height=size))
-    ).generate(generate)
-    assert media.content == output and read_png_xmp(media.content) == []
-
+    generate, media, request, edited = await flux3_outputs(layout)
     visible = review_in("visible")
+    labelled = labelled_rgb(FLUX3_SIZE, FLUX3_SIZE, FLUX3_COLOR)
     for kept in (
         await visible.review(generate, media),
         await visible.review_image(media),
     ):
-        assert rgb_of(kept.content) == labelled_rgb(size, size, color)
+        assert rgb_of(kept.content) == labelled
         assert read_png_xmp(kept.content) == [xmp_packet("trained")]
 
-    request = edit_request(["reference"])
-    edited = await backend_for(
-        layout, FakeSpawner(worker_writes(output, width=size, height=size))
-    ).generate(request, inputs=resolved(request, [pattern_png(64, 64)]))
     kept = await visible.review(request, edited)
-    assert rgb_of(kept.content) == labelled_rgb(size, size, color)
+    assert rgb_of(kept.content) == labelled
     assert read_png_xmp(kept.content) == [xmp_packet("composite")]
-    assert all(
-        call["label"] == label_rects(size, size)
-        for call in [
-            call for call in visible.classifier.calls if call["layer"] == "l1_output"
-        ]
+    calls = output_calls(visible)
+    assert calls and all(
+        call["label"] == label_rects(FLUX3_SIZE, FLUX3_SIZE) for call in calls
     )
 
-    # The default (owner decision O5) keeps the bare output: not counted as meeting the gate.
+
+@pytest.mark.asyncio
+async def test_flux3_kept_images_carry_only_the_disclosure_in_metadata_mode(
+    layout, killed
+):
+    """ADR-226 §10.5 (O6 amendment), metadata: read-back XMP disclosure, no painted pixel."""
+    generate, media, request, edited = await flux3_outputs(layout)
+    metadata = review_in("metadata")
+    bare = rgb_of(media.content)
+    assert bare != labelled_rgb(FLUX3_SIZE, FLUX3_SIZE, FLUX3_COLOR)
+    for kept in (
+        await metadata.review(generate, media),
+        await metadata.review_image(media),
+    ):
+        assert kept.content != media.content
+        assert rgb_of(kept.content) == bare
+        assert read_png_xmp(kept.content) == [xmp_packet("trained")]
+
+    kept = await metadata.review(request, edited)
+    assert kept.content != edited.content
+    assert rgb_of(kept.content) == rgb_of(edited.content)
+    assert read_png_xmp(kept.content) == [xmp_packet("composite")]
+    calls = output_calls(metadata)
+    assert calls and all(call["label"] is None for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_flux3_kept_images_are_left_unchanged_when_the_label_is_off(
+    layout, killed
+):
+    """ADR-226 §10.5 (O6 amendment), off (default): the app writes nothing; not a gate failure."""
+    generate, media, request, edited = await flux3_outputs(layout)
     off = review_in("off")
     assert await off.review(generate, media) is media
+    assert (await off.review_image(media)).content == media.content
     assert await off.review(request, edited) is edited
-    assert all(call["label"] is None for call in off.classifier.calls)
+    for kept in (media, edited):
+        assert read_png_xmp(kept.content) == []
+    calls = output_calls(off)
+    assert calls and all(call["label"] is None for call in calls)
 
 
-def test_registered_flux3_gate_keeps_its_wording_and_the_label_gaps_are_recorded():
-    """The merge of O5 may not loosen a registered gate; the known gaps stay written down."""
+def test_registered_flux3_label_gate_is_the_approved_o6_amendment():
+    """ADR-226 §10.5: the label condition follows the mode; the original stays struck as history."""
     image = (ROOT / "docs/ADR/226-proposed-flux2-klein-image-backend.md").read_text()
     edit = (ROOT / "docs/ADR/227-proposed-media-generation-v2.md").read_text()
-    gate = (
+    original = (
         "và mọi ảnh được giữ phải có nhãn AI khi đi qua app (kiểm ở test phần mềm, "
-        "không phải ở runner, vì runner chạy worker trần).\n"
+        "không phải ở runner, vì runner chạy worker trần)."
     )
-    assert gate in image
-    assert "chỉ áp dụng khi" not in image
+    # The original sentence survives only struck through, never as a live condition.
+    assert image.count(original) == 1 and f"~~{original}~~" in image
+    registration = image.index("### 10.5 Arm FLUX 3 Image Klein")
+    section = image[registration : image.index("**Luật STOP:**", registration)]
+    assert "**Sửa đổi đăng ký O6 (2026-12-18, commit `bench:` riêng" in section
+    assert 'chủ dự án duyệt ngày 2026-12-18 bằng câu "làm 2 cái này đi"' in section
+    for line in (
+        "    - `visible`: mọi ảnh được giữ phải có nhãn AI vẽ trên ảnh, cộng XMP công bố AI "
+        "đọc lại được từ byte đã giữ;\n",
+        "    - `metadata`: mọi ảnh được giữ phải có XMP công bố AI đọc lại được từ byte đã "
+        "giữ, và bước nhãn không vẽ pixel nào;\n",
+        "    - `off` (mặc định): app không ghi gì, byte đầu ra không đổi qua bước nhãn; ảnh "
+        "không có nhãn ở `off` **không** làm trượt gate.\n",
+        "§2.e(ii) của giấy phép FLUX Kommunity v1.0",
+        "Mọi ngưỡng khác của gate, luật STOP, runner, corpus và SHA-256 đã đăng ký giữ nguyên.",
+    ):
+        assert line in section, line
+    for test in (
+        test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode,
+        test_flux3_kept_images_carry_only_the_disclosure_in_metadata_mode,
+        test_flux3_kept_images_are_left_unchanged_when_the_label_is_off,
+    ):
+        assert f"tests/test_image_generation_flux3.py::{test.__name__}" in section
+    # Other thresholds of the arm are untouched.
     assert (
-        test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode.__name__
-        in image
+        "1024 px warm ≤ 30 s; 0 OOM; MemAvailable không dưới 5 GiB; "
+        "`core_matches_residency` là `true`; khóa đo giữ tới cuối." in section
     )
-    assert "- O6 (2026-12-18" in image and "- O7 (2026-12-18" in image
-    # The pinned manifest keeps its wording; ADR-226 §13 names the conflict next to the field.
-    license_text = json.loads(flux3.MANIFEST.read_text())["license"]
-    assert "visible AI label mandatory" in license_text
-    assert '"content filter and visible AI label mandatory"' in image
+    assert "0 đầu ra bị lưu khi một bộ lọc từ chối" in section
+    assert "- O6 (2026-12-18, sau khi gộp O5) — **đã đóng 2026-12-18**:" in image
+    assert "- O7 (2026-12-18" in image
     # EDIT-001: the runner labels like the app only in visible mode; noted outside the table.
     registration = edit.index("#### 11.4.1")
     note = edit.index("**Ghi chú sau đăng ký (2026-12-18, sau khi gộp O5", registration)
     assert note < edit.index("### 11.5", registration)
     assert "**không** thêm chunk `AI-Generated`" in edit[note:]
+
+
+def test_flux3_manifest_license_conflict_stays_recorded():
+    """Until O7 is decided the pinned manifest keeps its wording; ADR-226 §13 names the conflict."""
+    image = (ROOT / "docs/ADR/226-proposed-flux2-klein-image-backend.md").read_text()
+    license_text = json.loads(flux3.MANIFEST.read_text())["license"]
+    assert "visible AI label mandatory" in license_text
+    assert '"content filter and visible AI label mandatory"' in image
