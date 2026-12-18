@@ -78,8 +78,6 @@ REASONS = frozenset(
         "no_change",
     }
 )
-# Worker codes of the open mode that name the reason themselves.
-WORKER_REASONS = {"output_unreadable": "unreadable", "output_no_change": "no_change"}
 ZIP_SUFFIXES = frozenset({"docx", "xlsx", "pptx"})
 # The media sniff's own refusal codes: only a real type mismatch is file_type_mismatch; a
 # refused content (invalid_file_content, e.g. an external hyperlink) is verification_failed.
@@ -239,7 +237,8 @@ async def office_checks(content, suffix, office):
         return await office.verify(content, suffix)
     except OfficeWorkerError as error:
         code = WORKER_CODES.get(error.code, "output_rejected")
-        reason = WORKER_REASONS.get(error.code)
+        # An open-mode refusal (office_create.OfficeOutputRefused) names its own reason.
+        reason = getattr(error, "reason", None) if code == "output_rejected" else None
         if code == "output_rejected" and reason is None:
             reason = await owned(
                 refusal_reason,

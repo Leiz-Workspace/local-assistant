@@ -679,7 +679,9 @@ async def test_open_mode_rejects_unloadable_xlsx():
     assert checks["sheets"] == 1
     with pytest.raises(OfficeWorkerError) as refused:
         await worker.verify(content, "xlsx", open_check=True)
-    assert refused.value.code == "output_unreadable"
+    # No public code is added: output_rejected with the reason.
+    assert refused.value.code == "output_rejected"
+    assert refused.value.reason == "unreadable"
     assert (await worker.verify(xlsx_bytes({"Data": [[1]]}), "xlsx", open_check=True))[
         "sheets"
     ] == 1
@@ -699,7 +701,8 @@ async def test_same_content_no_change():
     for unchanged in (original, again.getvalue()):
         with pytest.raises(OfficeWorkerError) as refused:
             await worker.verify(unchanged, "docx", open_check=True, inputs=[original])
-        assert refused.value.code == "output_no_change"
+        assert refused.value.code == "output_rejected"
+        assert refused.value.reason == "no_change"
     edited = docx_with("Biên bản họp (sửa)")
     checks = await worker.verify(
         edited, "docx", open_check=True, inputs=[docx_with("khác"), original]

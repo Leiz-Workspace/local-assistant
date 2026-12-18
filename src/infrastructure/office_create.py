@@ -76,10 +76,11 @@ STATUS = {
     "convert_failed": 502,
     "convert_timeout": 504,
     "convert_pair_unsupported": 415,
-    # ADR-222 §12.9: a files-layout output that does not open (H7) or equals an input (S5b).
-    "output_unreadable": 422,
-    "output_no_change": 422,
 }
+# ADR-222 §12.9: worker codes of the open mode (a files-layout output that does not open, H7,
+# or equals an input, S5b). They surface as output_rejected with this reason, so no public
+# status code is added.
+OPEN_REFUSALS = {"output_unreadable": "unreadable", "output_no_change": "no_change"}
 
 
 class OfficeWorkerError(Exception):
@@ -90,6 +91,15 @@ class OfficeWorkerError(Exception):
         self.code = code if code in STATUS else "create_failed"
         self.status = STATUS[self.code]
         super().__init__(self.code)
+
+
+class OfficeOutputRefused(OfficeWorkerError):
+    """An open-mode refusal: code output_rejected with a finite reason (ADR-222 §12.9)."""
+
+    def __init__(self, reason):
+        """Keep output_rejected and the reason (unreadable or no_change)."""
+        super().__init__("output_rejected")
+        self.reason = reason
 
 
 def ready(kind):
@@ -257,6 +267,8 @@ def parse_verify_result(raw, suffix):
     except (ValueError, UnicodeError, RecursionError):
         raise OfficeWorkerError("create_failed") from None
     if type(value) is dict and set(value) == {"error"}:
+        if value["error"] in OPEN_REFUSALS:
+            raise OfficeOutputRefused(OPEN_REFUSALS[value["error"]])
         raise OfficeWorkerError(value["error"] if type(value["error"]) is str else "")
     if type(value) is not dict or set(value) != {
         "verified",

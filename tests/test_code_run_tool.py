@@ -1011,7 +1011,11 @@ async def test_open_check_refusals_name_their_reason():
         GeneratedOutputError,
         verify_generated_output,
     )
-    from src.infrastructure.office_create import OfficeWorkerError
+    from src.infrastructure.office_create import (
+        STATUS,
+        OfficeOutputRefused,
+        parse_verify_result,
+    )
 
     class Refusing:
         def __init__(self, code):
@@ -1019,12 +1023,15 @@ async def test_open_check_refusals_name_their_reason():
 
         async def verify(self, content, suffix, **options):
             assert options["open_check"] is True
-            raise OfficeWorkerError(self.code)
+            parse_verify_result(json.dumps({"error": self.code}).encode(), suffix)
 
     for code, reason in (
         ("output_unreadable", "unreadable"),
         ("output_no_change", "no_change"),
     ):
+        assert code not in STATUS
+        with pytest.raises(OfficeOutputRefused):
+            parse_verify_result(json.dumps({"error": code}).encode(), "docx")
         with pytest.raises(GeneratedOutputError) as refused:
             await verify_generated_output(
                 b"{}", "json", office=Refusing(code), open_check=True, inputs=[b"x"]
