@@ -29,7 +29,8 @@ SWAGGER_UI_STYLE_SRI = (
 KEY_INIT_SCRIPT = (
     "SwaggerUIBundle({spec: JSON.parse(document.getElementById('aevra-openapi')"
     ".textContent), dom_id: '#swagger-ui', deepLinking: false, "
-    "persistAuthorization: false, validatorUrl: null});"
+    "persistAuthorization: false, validatorUrl: null, tryItOutEnabled: true, "
+    "displayRequestDuration: true, docExpansion: 'list'});"
 )
 
 
@@ -98,6 +99,8 @@ def key_docs_page(schema, headers):
         '<title>Aevra API for aevra- keys</title>\n<link rel="icon" href="data:,">\n'
         f'<link rel="stylesheet" href="{SWAGGER_UI_STYLE}" '
         f'integrity="{SWAGGER_UI_STYLE_SRI}" crossorigin="anonymous">\n'
+        # Every call goes to this page's own address, so the per-operation server box is noise.
+        "<style>.opblock-section.operation-servers{display:none}</style>\n"
         "</head>\n<body>\n"
         '<div id="swagger-ui"></div>\n'
         f'<script type="application/json" id="aevra-openapi">{schema_block(schema)}</script>\n'

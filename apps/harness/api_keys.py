@@ -506,6 +506,126 @@ def references(node):
             yield from references(value)
 
 
+# The Swagger page groups the key surface by task, in this order, with a ready body per write.
+DOCS_TAGS = (
+    ("1. Bắt đầu", "Bấm **Authorize**, dán khóa `aevra-…`, rồi thử `GET /status`."),
+    (
+        "2. Chat",
+        "Chat với Aevra (agent, tool, trí nhớ, tài liệu). Nên dùng `/chat/stream`.",
+    ),
+    (
+        "3. LLM thuần",
+        "Model trả lời trực tiếp, dạng OpenAI, không tool và không trí nhớ.",
+    ),
+    (
+        "4. Gửi file",
+        "Gửi file để trích văn bản, rồi đưa vào lượt chat; xem và xóa file.",
+    ),
+    ("5. Tài liệu Aevra tạo", "Tài liệu Aevra tạo trong lượt chat: xem, tải, xóa."),
+    ("6. Trí nhớ", "Đọc, thêm, sửa, xóa trí nhớ của khóa."),
+    ("7. Thẻ duyệt", "Thẻ chờ người xác nhận trước khi Aevra làm một việc."),
+)
+DOCS_TAG_PREFIXES = (
+    (f"{API}/status", 0),
+    (f"{API}/models", 0),
+    (f"{API}/chat", 1),
+    (LLM_PATH, 2),
+    (f"{API}/attachments", 3),
+    (f"{API}/files", 3),
+    (f"{API}/artifacts", 4),
+    (f"{API}/memory", 5),
+    (f"{API}/approvals", 6),
+)
+CHAT_EXAMPLE = {
+    "preset": "fast",
+    "messages": [{"role": "user", "content": "Xin chào, bạn là ai?"}],
+}
+DOCS_EXAMPLES = {
+    ("post", f"{API}/chat"): CHAT_EXAMPLE,
+    ("post", f"{API}/chat/stream"): CHAT_EXAMPLE,
+    ("post", f"{API}/memory/entries"): {
+        "text": "Người dùng thích câu trả lời ngắn gọn.",
+        "kind": "preference",
+    },
+    ("patch", f"{API}/memory/entries/{{entry_id}}"): {
+        "text": "Người dùng thích câu trả lời rất ngắn.",
+        "rev": 1,
+    },
+    ("post", f"{API}/memory/reset"): {"confirm": "reset"},
+    ("post", f"{API}/approvals/{{request_id}}/decision"): {
+        "decision": "approve",
+        "scope_digest": "<scope_digest from GET /approvals/{request_id}>",
+        "review_nonce": "<review_nonce from GET /approvals/{request_id}>",
+    },
+}
+# The upload route reads the raw body, so its schema carries no body until the page adds one.
+UPLOAD_OPERATION = {
+    "description": "Chọn file, điền tên file kèm đuôi (pdf, docx, xlsx, png, txt…). "
+    "Kết quả có `name`, `content`, `file_id` để đưa vào `attachments` của lượt chat.",
+    "parameters": [
+        {
+            "name": "X-Aevra-Filename",
+            "in": "header",
+            "required": True,
+            "description": "Tên file kèm đuôi; tên có dấu thì mã hóa phần trăm.",
+            "schema": {"type": "string"},
+            "example": "tai-lieu.pdf",
+        }
+    ],
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/octet-stream": {
+                "schema": {"type": "string", "format": "binary"}
+            }
+        },
+    },
+}
+DOCS_ERRORS = {
+    "401": {"description": "`api_key_invalid`: khóa sai, đã thu hồi hoặc hết hạn."},
+    "403": {
+        "description": "`tailnet_proxy_required` hoặc `proxy_key_required`: chưa gửi "
+        "khóa (bấm Authorize). `api_key_path_denied`: endpoint không mở cho khóa."
+    },
+    "429": {
+        "description": "`api_key_rate_limited` (chờ theo `Retry-After`) hoặc "
+        "`api_key_busy` (khóa đang có lượt chat khác)."
+    },
+}
+DOCS_DESCRIPTION = (
+    "Các endpoint một khóa `aevra-` gọi được. Thử ngay trên trang này:\n\n"
+    "1. Bấm **Authorize**, dán khóa vào ô `AevraKey`, bấm **Authorize** rồi **Close**. "
+    "Khóa chỉ nằm trong tab này, đóng tab là mất.\n"
+    "2. Mở một endpoint, sửa body mẫu nếu cần, bấm **Execute**.\n\n"
+    "Request từ trang này chạy thật trên Aevra bằng khóa của bạn. App thật phải gọi từ "
+    "server và gửi khóa trong header `X-API-Key`; xem docs/AEVRA_API_KEYS_REMOTE_GUIDE.md."
+)
+
+
+def tag_index(template):
+    """Return the position in DOCS_TAGS of the task group one documented path belongs to."""
+    for prefix, index in DOCS_TAG_PREFIXES:
+        if template == prefix or template.startswith(prefix + "/"):
+            return index
+    return 0
+
+
+def document(method, template, operation):
+    """Add the group, a ready body and the key errors to one documented operation."""
+    operation["tags"] = [DOCS_TAGS[tag_index(template)][0]]
+    if template == LLM_PATH and method == "post":
+        operation.update(LLM_OPERATION)
+    if method == "post" and template == f"{API}/attachments/extract":
+        operation.update(UPLOAD_OPERATION)
+    example = DOCS_EXAMPLES.get((method, template))
+    body = operation.get("requestBody", {}).get("content", {}).get("application/json")
+    if example is not None and body is not None:
+        body["example"] = example
+    responses = operation.setdefault("responses", {})
+    for status, error in DOCS_ERRORS.items():
+        responses.setdefault(status, error)
+
+
 def key_schema(schema):
     """Copy an OpenAPI schema down to the key allowlist, with the key header as its only security."""
     source = json.loads(json.dumps(schema))
@@ -517,12 +637,12 @@ def key_schema(schema):
             for method, operation in operations.items()
             if method in OPERATIONS and allowed(method.upper(), concrete)
         }
-        for operation in kept.values():
+        for method, operation in kept.items():
             operation.pop("security", None)
-        if template == LLM_PATH and "post" in kept:
-            kept["post"].update(LLM_OPERATION)
+            document(method, template, operation)
         if kept:
             paths[template] = kept
+    paths = dict(sorted(paths.items(), key=lambda item: tag_index(item[0])))
     available = source.get("components", {}).get("schemas", {})
     used, pending = set(), list(references(paths))
     while pending:
@@ -536,9 +656,10 @@ def key_schema(schema):
         "info": {
             "title": "Aevra API for aevra- keys",
             "version": source.get("info", {}).get("version", ""),
-            "description": "Only the endpoints an aevra- key may call. Send the key as "
-            "X-API-Key from your app's server; see docs/AEVRA_API_KEYS_REMOTE_GUIDE.md.",
+            "description": DOCS_DESCRIPTION,
         },
+        "servers": [{"url": "/", "description": "Địa chỉ Aevra của trang này"}],
+        "tags": [{"name": name, "description": text} for name, text in DOCS_TAGS],
         "paths": paths,
         "components": {
             "schemas": {name: available[name] for name in sorted(used)},
