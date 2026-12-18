@@ -3067,6 +3067,17 @@ def _workbook_class():
     return AoWorkbook
 
 
+class _Lines(tuple):
+    """A tuple of rows or columns that ``next()`` also reads, as openpyxl's generator was."""
+
+    def __next__(self):
+        at = getattr(self, "_at", 0)
+        if at >= len(self):
+            raise StopIteration
+        self._at = at + 1
+        return self[at]
+
+
 def _worksheet_class():
     from openpyxl.worksheet.worksheet import Worksheet
 
@@ -3075,11 +3086,11 @@ def _worksheet_class():
 
         @property
         def rows(self):
-            return tuple(Worksheet.rows.fget(self))
+            return _Lines(Worksheet.rows.fget(self))
 
         @property
         def columns(self):
-            return tuple(Worksheet.columns.fget(self))
+            return _Lines(Worksheet.columns.fget(self))
 
         def __len__(self):
             return _last_data_row(self)
