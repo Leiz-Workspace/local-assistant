@@ -579,6 +579,10 @@ def compose(
                     product.admission.pause_gate = gpu_admission.core_paused
                 app.state.gpu_admission = gpu_admission
                 app.state.image_backend = image_backend
+                # ADR-224 §9: a reranker with ASSISTANT_RAG_RERANK_DEVICE=gpu-lease takes its
+                # short lease from this admission; with the rerank flag off nothing reads it.
+                if getattr(app.state, "index_service", None) is not None:
+                    app.state.index_service.gpu_coordinator = gpu_admission
                 # Port v2 kinds (image_edit, video, lipsync, speech) are admitted only when
                 # their flag is 1 and a backend is wired (ADR-227); none is wired yet.
                 # Prompt translation + L0 (ASSISTANT_MEDIA_PROMPT_TRANSLATE) and the output

@@ -55,10 +55,10 @@ class CorePaused(AdmissionBusy):
 class Lease:
     """One short or exclusive lease token; identity, never equality, decides ownership."""
 
-    __slots__ = ("kind", "job_id")
+    __slots__ = ("kind", "job_id", "holder")
 
-    def __init__(self, kind, job_id=None):
-        self.kind, self.job_id = kind, job_id
+    def __init__(self, kind, job_id=None, holder=None):
+        self.kind, self.job_id, self.holder = kind, job_id, holder
 
     def __repr__(self):
         return f"Lease(kind={self.kind!r})"
@@ -152,8 +152,11 @@ class GPUAdmission:
         self.poisoned = True
         LOGGER.error("gpu_admission_quarantined")
 
-    def grant_short(self):
-        """Lend one short lease without waiting; None while anything else may hold the GPU."""
+    def grant_short(self, holder=None):
+        """Lend one short lease without waiting; None while anything else may hold the GPU.
+
+        ``holder`` names the borrower for status and logs only (None: an image job).
+        """
         if (
             self.poisoned
             or self.residency is not None
@@ -163,14 +166,14 @@ class GPUAdmission:
             or self.host_paused() is not None
         ):
             return None
-        self.short = Lease("short")
+        self.short = Lease("short", holder=holder)
         return self.short
 
-    def try_lease(self, kind="short"):
+    def try_lease(self, kind="short", *, holder=None):
         """Return a short lease or None at once; the other kinds have their own entry points."""
         if kind != "short":
             raise ValueError("gpu_lease_kind_invalid")
-        lease = self.grant_short()
+        lease = self.grant_short(holder)
         LOGGER.info("gpu_short_lease_%s", "denied" if lease is None else "acquired")
         return lease
 

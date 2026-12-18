@@ -561,9 +561,40 @@ def test_lease_state_reads_the_voice_admission_without_changing_it():
         voice_resident=False, voice_calls=0, image=False, quarantined=False
     )
     lease = admission.try_image_lease()
-    assert lease_state(app)["image"] is True
+    assert lease_state(app) == dict(
+        voice_resident=False, voice_calls=0, image=True, quarantined=False
+    )
     admission.release_image_lease(lease)
     assert lease_state(types.SimpleNamespace(state=types.SimpleNamespace())) is None
+
+
+def test_lease_state_names_the_gpu_reranker_lease_apart_from_an_image_job(caplog):
+    from apps.harness.voice import HarnessGPUAdmission
+    from src.application.services.gpu_admission import AdmissionBusy
+
+    admission = HarnessGPUAdmission()
+    app = types.SimpleNamespace(
+        state=types.SimpleNamespace(
+            harness_voice=types.SimpleNamespace(admission=admission)
+        )
+    )
+    lease = admission.try_lease("short", holder="rag_rerank")
+    assert lease_state(app) == dict(
+        voice_resident=False,
+        voice_calls=0,
+        image=False,
+        quarantined=False,
+        rag_rerank=True,
+    )
+    with caplog.at_level("WARNING"), pytest.raises(AdmissionBusy):
+        admission.acquire()
+    assert "gpu_residency_denied reason=rag_rerank" in caplog.text
+    assert "reason=image_job" not in caplog.text
+    assert admission.release_lease(lease) is True
+    # A generic short lease without a holder is still reported as the image job's.
+    lease = admission.try_lease("short")
+    assert lease_state(app)["image"] is True and "rag_rerank" not in lease_state(app)
+    admission.release_lease(lease)
 
 
 # Measurement lock (the format of benchmarks/measurement_lock.py on feat/stack-measurement-lock).

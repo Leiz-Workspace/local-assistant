@@ -44,6 +44,9 @@ def main():
                     "MALLOC_ARENA_MAX",
                     "HF_HUB_OFFLINE",
                     "QWEN_INGESTION_PARENT_PID",
+                    "RAG_RERANK_DEVICE",
+                    "RAG_RERANK_MEMORY_BYTES",
+                    "RAG_RERANK_PROFILE",
                 )
             }
         )
@@ -61,13 +64,19 @@ def main():
         out.write(b'{"error": "rerank_unavailable"}\n')
         out.flush()
         return 1
+    # An arm profile passed by the host names the kind and token cap the ready line repeats.
+    pinned = os.environ.get("RAG_RERANK_PROFILE")
+    profile = json.loads(Path(pinned).read_text()) if pinned else {}
     ready = dict(
         ready=PROTOCOL,
         profile_sha256=profile_sha256,
-        kind="qwen3_yes_no",
+        kind=profile.get("kind", "qwen3_yes_no"),
         fingerprint="f" * 64,
-        max_tokens=1536,
+        max_tokens=profile.get("max_pair_tokens", 1536),
+        device=os.environ.get("RAG_RERANK_DEVICE") or "cpu",
     )
+    if mode == "bad_device":
+        ready["device"] = "cpu" if ready["device"] == "cuda" else "cuda"
     if mode == "bad_identity":
         ready["profile_sha256"] = "b" * 64
     if mode == "bad_kind":

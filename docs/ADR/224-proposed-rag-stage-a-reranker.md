@@ -6,6 +6,8 @@
 
 **Sửa đổi:** ADR-221 PR 6 và D5. ADR này là bản thực hiện PR 6.
 
+**Bổ sung 2026-12-18 (nhánh `feat/rag-model-arms`):** arm reranker độc lập với model và worker có lease GPU (§9), arm embedder và cách đặt tên collection song song (§10), đăng ký trước MODEL-EVAL-002 (§11, chưa chạy). Tất cả nằm sau cờ tắt mặc định. Sửa theo review cùng ngày: §9.5 (khởi động CUDA không chặn truy vấn) và §12.
+
 **Gốc:** `production` `d193eb0`, nhánh `feat/rag-stage-a-reranker`.
 
 **Liên quan:** ADR-038/039/041 và D27 (lần đánh giá Qwen3-Reranker-0.6B trước đây, không áp dụng), ADR-209 (RAG thụ động), ADR-216 (sàn và tín hiệu có/không có câu trả lời), ADR-221 §4.6 (truy hồi lai và rerank).
@@ -242,3 +244,228 @@ Review độc lập trước lần đo đã đăng ký nêu sáu điểm. Cả s
 | 6 | nhỏ | Rerank giữ admission lâu hơn; hai view có hai ngắt mạch; thời gian chờ khóa worker bị tính là lỗi | Đúng | Ngắt mạch dùng chung theo index; `busy` → `rerank_busy`, không chờ, không tính lỗi. Admission giữ nguyên có chủ đích và được ghi lại (§2.4) |
 
 Với cờ tắt, mọi thay đổi trên không chạy: không có `RerankWorker`, không có tiến trình con, payload và byte không đổi (test TPE-2 và test golden thụ động ở §6).
+
+## 9. Arm reranker độc lập với model (2026-12-18, nhánh `feat/rag-model-arms`)
+
+### 9.1 Quyết định
+
+Worker ở §2.1 giờ phục vụ nhiều loại model qua `configs/reranker-<id>.json`. Giao thức `rag-rerank-v1`, `RLIMIT_CPU`, tự nghỉ ở 3000 giây CPU, giám sát cha bằng pidfd, đọc trọng số một lần kèm băm (không mmap) và `split_special_tokens` cho văn bản không tin cậy đều giữ nguyên. Profile mặc định `configs/reranker-stage-a-qwen3-0.6b.json` **không đổi một byte** (SHA-256 `968f685df63252413f808ca12e44196b8911edd9a969e734687ca34aba69b614`).
+
+| `ASSISTANT_RAG_RERANK_MODEL` | Profile (SHA-256) | `kind` | Runtime | Trần RAM CPU |
+|---|---|---|---|---|
+| `qwen3-reranker-0.6b` (mặc định) | `reranker-stage-a-qwen3-0.6b.json` (`968f685d…`) | `qwen3_yes_no` | transformers 4.57.6 | 5 GiB |
+| `qwen3-vl-reranker-2b` | `reranker-qwen3-vl-reranker-2b.json` (`686b4872…`) | `qwen3_vl_yes_no` | transformers 4.57.6 | 8 GiB |
+| `llama-nemotron-rerank-1b-v2` | `reranker-llama-nemotron-rerank-1b-v2.json` (`91a68f96…`) | `nemotron_rerank` | transformers 4.57.6 | 7 GiB |
+| `nemotron-3.5-rerank-1b` | `reranker-nemotron-3.5-rerank-1b.json` (`972fa7cf…`) | `nemotron_mistral3_rerank` | transformers 5.20.0 | 7 GiB |
+
+Mỗi profile ghim revision, byte và SHA-256 của mọi tệp nhỏ lẫn tệp trọng số (lấy từ `MANIFEST.json` lúc tải). Mọi profile đều có `max_candidates` 12, `micro_batch` 4, `threads` 2, bfloat16, `devices` `["cpu","cuda"]` (profile mặc định chỉ có CPU). Giá trị lạ của `ASSISTANT_RAG_RERANK_MODEL` khiến `build_reranker` trả None, và hook giữ thứ tự dense. Profile nào không khớp runtime, trần bộ nhớ, thiết bị, tên trọng số hoặc danh sách mã từ xa đã review thì bị từ chối (`reranker_profile_invalid`).
+
+Có bốn script PEP 723 mỏng, cùng gọi `scripts.rag_reranker_worker.main`, mỗi script có lock riêng (`uv lock --script`, chạy bằng `--offline --frozen`):
+
+- `rag_reranker_worker.py`: torch 2.10.0+cpu, transformers 4.57.6. Đây là script cũ, không đổi.
+- `rag_reranker_worker_cuda.py`: torch 2.10.0+cu128, transformers 4.57.6.
+- `rag_reranker_worker_tf5.py`: torch +cpu, transformers 5.20.0 (phiên bản model card Nemotron-3.5 ghim).
+- `rag_reranker_worker_tf5_cuda.py`: cu128, transformers 5.20.0.
+
+### 9.2 Cách chấm của từng model và kết quả review mã từ xa
+
+**Không worker nào chạy mã từ xa.** Hai tệp `trust_remote_code` đã được đọc từng dòng. Chúng được ghim như artifact (SHA-256 nằm trong profile và trong `reviewed_remote_code`) nhưng không bao giờ được import. Worker dựng lại model từ lớp có sẵn của transformers, còn hợp đồng ghi `remote_code_executed: false`.
+
+- **Qwen3-VL-Reranker-2B** (`qwen3_vl_yes_no`). Cách chấm theo sentence-transformers: `1_LogitScore` có true = 9693 ("yes"), false = 2152 ("no"), điểm = sigmoid(logit[yes] − logit[no]) ở token cuối, bằng đúng softmax 2 lớp. Mẫu `reranker.jinja` cho cặp văn bản: system "Judge whether …" + `<Instruct>: {chỉ dẫn}<Query>:{q}\n<Document>:{d}` + lượt assistant mở. Chỉ dẫn mặc định của ST là "Retrieve text relevant to the user's query." Chỉ nạp `Qwen3VLTextModel` (bỏ qua `model.visual.*`, phần bị bỏ qua vẫn được băm), vị trí rope văn bản = cumsum(mask) − 1 trải trên 3 trục, đệm trái. `scripts/qwen3_vl_reranker.py` của repo model đã được review nhưng **không dùng**: nó cắt ngắn đầu vào, còn worker từ chối thay vì cắt. Vì không dùng nên không ghim.
+- **llama-nemotron-rerank-1b-v2** (`nemotron_rerank`). `llama_bidirectional_model.py` (SHA-256 `f0911d5b1ff55fed248a0f10a9a5dea5af3e61425b0d00617404688a3b4b3196`) đã được review: Llama hai chiều, mean pooling trên token thật, một Linear không bias, chia cho `temperature`. Mẫu `question:{q} \n \n passage:{p}` có BOS, pad `<|end_of_text|>`, điểm = sigmoid(logit). Phát hiện khi review: lớp config của mã từ xa đặt `temperature` trước `PretrainedConfig.__init__`, nên giá trị bị đặt lại về mặc định sinh văn bản 1,0. Vì thế profile chỉ chấp nhận `temperature` 1,0. Điều khoản Llama 3.2 đã được chủ dự án chấp nhận ngày 2026-12-18 (ghi trong `license` của profile).
+- **Nemotron-3.5-Rerank-1B** (`nemotron_mistral3_rerank`). `model.py` (SHA-256 `2eacda8f8c3a7420dbbee4c81ad4d5541b3e0ec357036cd9062071e938a3a376`) đã được review: Mistral3 kèm tháp thị giác Pixtral, `text_config.is_causal = false`, mean pooling rồi một Linear. Đường văn bản: `Ministral3Model` hai chiều, mẫu chat cho văn bản thuần `query: {q}\n\npassage: {d}`, trong đó `[` → `[‌` và `<` → `<‌`, không BOS/EOS, đệm phải. Đầu chấm là `2_Dense/model.safetensors` (F32 [1, 2048]); worker kiểm rằng bf16 của đầu này bằng đúng từng bit `language_model.score.weight`. Bỏ qua `model.vision_tower.*` và `model.multi_modal_projector.*`, phần bị bỏ qua vẫn được băm.
+- **Phát hiện ở transformers 5.x.** Khi `is_causal = false`, `create_causal_mask` chuyển sang `create_bidirectional_mask`. Hàm này có thể trả None với mặt nạ toàn 1, và SDPA khi đó dùng `module.is_causal`, vốn được gán cứng True trong `Ministral3Attention`. Kết quả là một cặp không đệm có thể bị chạy nhân quả. Worker luôn tạo mặt nạ cộng hai chiều 4D và đặt `self_attn.is_causal = False`, nên điểm không phụ thuộc vào việc lô có đệm hay không. Với model ngẫu nhiên tí hon ở 5.20.0, đường tham chiếu cho cùng điểm khi có đệm và khi không (lệch 0,0), nên nghi ngờ này được ghi lại để kiểm lần nữa ở bước parity với model thật.
+
+### 9.3 Thiết bị: `ASSISTANT_RAG_RERANK_DEVICE=cpu|gpu-lease`
+
+- `cpu` (mặc định): như §2.1.
+- `gpu-lease` (`LeasedReranker`): trước khi một worker CUDA khởi động, reranker xin lease `short` của ADR-228 (`GPUAdmission.try_lease("short", holder="rag_rerank")`). Lease được giữ suốt đời process và trả khi process dừng (rảnh `ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS`, mặc định 30 s, khoảng 1–600; timeout; hủy; lỗi; nghỉ ở 3000 giây CPU; `close`) hoặc khi lần khởi động kết thúc mà không có process. Worker GPU không tự khởi động lại sau khi nghỉ. Truy vấn không bao giờ chờ khởi động CUDA (§9.5).
+  - Lease bị từ chối (voice đang thường trú, đang suy luận, lease khác đang giữ, CORE tạm dừng, admission chưa có hoặc lỗi) → `rerank_gpu_unavailable`: trung tính, không mở ngắt mạch, không backoff.
+  - `ASSISTANT_RAG_RERANK_GPU_FALLBACK=cpu` cho phép rơi về worker CPU của cùng profile; mặc định `none` nghĩa là giữ thứ tự dense.
+  - Worker CUDA thấy đúng một `CUDA_VISIBLE_DEVICES`, không có `RLIMIT_AS` (CUDA cần không gian địa chỉ lớn), vẫn có `RLIMIT_CPU`. Kiểm tra RAM trước khi khởi động vẫn áp dụng, và nếu bị từ chối thì không xin lease.
+  - Profile mặc định chỉ có CPU, nên `gpu-lease` với model mặc định → không có reranker.
+- `apps/harness/main.py` gắn `gpu_admission` vào `index_service.gpu_coordinator`. Reranker đọc nó lúc cần, nên khi cờ tắt không có gì đổi.
+
+### 9.5 Khởi động CUDA không chặn truy vấn (sửa theo review 2026-12-18)
+
+Bản đầu bắt truy vấn chờ khởi động CUDA (`uv run`, import torch CUDA, đọc và băm 2,5–4,3 GB trọng số, chép lên GPU; ngân sách `GPU_START_SECONDS` 240 s) trong ngân sách 10 s của hook (`RERANK_SECONDS`). Với truy vấn thưa (cách nhau hơn 30 s), mỗi truy vấn gặp khởi động lạnh → `rerank_timeout` (một lỗi) → sau ba truy vấn ngắt mạch mở 300 s, trong khi lần khởi động vẫn giữ lease suốt thời gian khởi động cộng 30 s rảnh (voice nhận `gpu_busy`, job ảnh/video/lipsync không có lease, `acquire_exclusive` nhận `gpu_exclusive_short_lease_held`). Cách làm mới:
+
+- Chỉ chấm trên GPU khi đã có worker CUDA **thường trú** (`RerankWorker.resident`; `score_with_tokens(..., start=False)` không bao giờ khởi động).
+- Không có worker thường trú: kiểm RAM (như cũ, bị từ chối thì không xin lease), xin lease ngay (bị từ chối → `rerank_gpu_unavailable`), rồi khởi động **ở nền**. Lô hiện tại nhận `rerank_gpu_starting` (trung tính), hoặc đi sang worker CPU khi `ASSISTANT_RAG_RERANK_GPU_FALLBACK=cpu`. Trong lúc khởi động, `busy` đúng nên hook trả `rerank_busy` (trung tính); khi có CPU dự phòng, `busy` theo worker CPU.
+- Trước khi spawn, lần khởi động nền đọc VRAM trống bằng `nvidia-smi` (cùng probe có giới hạn của backend video). Cần ít nhất tổng byte safetensors đã ghim trong profile cộng `GPU_VRAM_MARGIN_MIB` 2048 MiB (llama-nemotron: 2358 + 2048 MiB). Thiếu hoặc probe lỗi → trả lease, không spawn, tính là từ chối (trung tính), không còn OOM chậm bị tính là lỗi.
+- Lần khởi động nền hỏng → lease được trả ngay (kể cả khi chưa có process: `RerankWorker.on_start_failed`), và mã lỗi được báo **một lần** cho truy vấn kế tiếp, nên ngắt mạch vẫn thấy worker hỏng. Trong `RETRY_SECONDS` (60 s) sau lần hỏng, truy vấn nhận `rerank_unavailable` như worker CPU.
+- Worker CUDA dừng mà **chưa chấm lô nào** (truy vấn thưa hơn thời gian rảnh, hoặc lô đầu timeout) → nghỉ `GPU_COOLDOWN_SECONDS` 300 s, truy vấn nhận `rerank_gpu_cooldown` (trung tính) và không xin lease. Vì vậy chế độ `gpu-lease` chỉ có ích với lưu lượng **dồn cục** (nhiều truy vấn trong 30 s); với truy vấn thưa, nó tự lùi về thứ tự dense (hoặc CPU dự phòng) thay vì giữ lease vô ích. Chủ dự án có thể tăng `ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS` (tối đa 600) nếu muốn giữ worker lâu hơn, đổi lại voice bị chặn lâu hơn.
+- `NEUTRAL_CODES` của `retrieval_rerank` thêm `rerank_gpu_starting` và `rerank_gpu_cooldown`.
+- Lease ghi người giữ: `Lease.holder` (`None` = job ảnh như cũ). `/status` → `gpu.lease` chỉ có thêm khóa `rag_rerank: true` khi reranker giữ lease (khi đó `image` là false); voice ghi `gpu_residency_denied reason=rag_rerank`. Khi `ASSISTANT_RAG_RERANK_DEVICE` không phải `gpu-lease`, khối `/status` giữ nguyên từng byte.
+
+### 9.4 Kiểm tra parity (model ngẫu nhiên tí hon, không trọng số thật)
+
+`tests/rag_rerank_parity.py` chạy trong môi trường uv đã lock của worker, qua `tests/test_rag_rerank_parity.py`. Mỗi model là một cấu hình float32 vài nghìn tham số:
+
+| Kiểm tra | Tham chiếu | Lệch lớn nhất |
+|---|---|---|
+| llama-nemotron (tf 4.57.6) | mã từ xa đã review, đệm trái | 3,7e-9 |
+| llama-nemotron | tính tay (mean pool + Linear, số float Python) | 3,2e-9 |
+| llama-nemotron | một cặp đứng riêng so với trong lô có đệm | 0,0 |
+| Qwen3-VL (tf 4.57.6) | `Qwen3VLForConditionalGeneration`, logit[yes] − logit[no] | 6,5e-9 |
+| Nemotron-3.5 (tf 5.20.0) | `model.py` đã review, lô có đệm | 0,0 |
+| Nemotron-3.5 | tính tay | 6,7e-9 |
+| Nemotron-3-Embed (tf 5.20.0) | ví dụ transformers trong model card (AutoModel + average pool + L2) | 3,9e-8 |
+| Nemotron-3-Embed MRL 1024 | cắt rồi chuẩn hóa lại bằng tay | 0,0 |
+
+Ngưỡng 2e-5. Thuộc tính hai chiều (token sau làm đổi trạng thái của vị trí đầu) được kiểm. Đây là parity phần mềm, **không phải** chất lượng model.
+
+## 10. Arm embedder và đặt tên collection song song
+
+### 10.1 Arm
+
+`ASSISTANT_RAG_EMBEDDER` mặc định là `qwen3-0.6b`. Chỉ giá trị này được triển khai. Bỏ trống hoặc `qwen3-0.6b` thì mọi đường đi giữ nguyên từng byte. Mọi giá trị khác, kể cả arm đánh giá đã biết, làm `approved_selection` từ chối với `rag_embedder_not_deployed`: triển khai RAG ở trạng thái tắt thay vì trộn vector của hai model trong một collection, và **không có gì ghi Qdrant**.
+
+- **E0 Qwen3-Embedding-0.6B**: worker truy vấn CPU production, cùng model, pooling và fingerprint với ingestion. Truy vấn có tiền tố chỉ dẫn đã duyệt, đoạn văn không có.
+- **E1 Nemotron-3-Embed-1B-BF16** (`scripts/rag_embed_worker_nemotron.py`, transformers 5.20.0 CPU, lock riêng; profile `configs/embedding-nemotron-3-embed-1b.json`, SHA-256 `a108fae16dc2d4fe2095dcc352878e6a8a548a5c14da79fb13a9a3a53f591213`, revision `0cdc5d16d358570653f9cbc2cff1f15cdf47cbdb`). Cách làm theo model card: tiền tố `query: ` / `passage: `, attention hai chiều có mặt nạ tạo tường minh, mean pooling, chuẩn hóa L2, 2048 chiều. Bản MRL 1024 = cắt 1024 giá trị đầu rồi chuẩn hóa lại. Checkpoint không có mã từ xa. Văn bản quá `max_tokens` 2048 bị từ chối, không cắt. Giao thức `rag-embed-v1`, trần RAM 6 GiB.
+- **E2 Qwen3-Embedding-4B Q8_0 GGUF** (`Qwen3-Embedding-4B-Q8_0.gguf`, SHA-256 `b60ae5ce2dd6a0b77f82cadf21def1f310a3e10cde380ad0081b07a9d416949d`, revision `f4602530db1d980e16da9d7d3a70294cf5c190be`). Chạy qua image llama.cpp đã ghim `local-assistant/llama-cuda:5c8854fd8` với `--embedding --pooling last`, ở container đánh giá riêng `aevra-embed-eval-qwen3-4b`, cổng loopback 18092 (không bao giờ 8080/7090), rootfs chỉ đọc, mount model chỉ đọc, bị xóa ở mọi đường thoát. Truy vấn dùng cùng tiền tố chỉ dẫn với E0. Trước vector đầu tiên, runner kiểm `/tokenize` rằng server thêm `<|endoftext|>` (151643): pooling token cuối của model card cần token này. Đây chỉ là arm đánh giá.
+
+Client nằm ở `benchmarks/rag_embed_arms.py` và chỉ được dùng trong lần đo MODEL-EVAL-002 (§11), với kho vector trong bộ nhớ.
+
+### 10.2 Re-index sau này vào collection song song
+
+Theo quyết định của chủ dự án ngày 2026-12-18: nếu Nemotron thắng MODEL-EVAL-002 thì được re-index vào collection mới, và **giữ `_v1`**.
+
+- Tên collection theo luật của `qdrant_ingestion`: `la_chunks_{model_fingerprint}_v1` (`parallel_collection_name`).
+- Theo ADR-221 PR 5a, journal ingestion khóa mỗi dòng theo binding `(collection_name, model_fingerprint, chunker)`. `parallel_binding(fingerprint, chunker, current=…)` tính binding mới cùng `binding_id` của nó và từ chối binding trùng collection hoặc model đang chạy.
+- Các dòng của binding mới nằm ở `journal-bindings.json`. Rollback là đổi `primary` về binding cũ; collection `_v1` không bị đụng.
+- Việc re-index, tạo collection và đổi selection đã duyệt (`configs/embedding-selected.json` + bản ghi duyệt) là các bước riêng, sau báo cáo §11. Nhánh này không làm bước nào trong số đó.
+
+## 11. Đăng ký trước MODEL-EVAL-002: arm embedder × reranker (chưa chạy; để orchestrator chạy)
+
+Đăng ký ngày 2026-12-18, trước mọi lần chạy. Runner `benchmarks/rag_model_eval_002.py`. Mặc định là chạy khô (in kế hoạch); test chỉ dùng fake. Không ai được chạy lệnh `--live` trước khi commit đăng ký này có trên nhánh.
+
+**Sửa đăng ký trước khi chạy (2026-12-18, theo review, chưa có lần chạy nào):** gate 2 dùng khoảng tin cậy hiệu chỉnh Bonferroni cho 19 phép so sánh (§11.4); kết quả ghi thêm bản ghi theo từng pha (§11.3); ước lượng thời gian và khóa đo được sửa (§11.5). Các mục khác của đăng ký giữ nguyên.
+
+### 11.1 Arm
+
+20 arm = 4 embedder × 5 reranker, **mỗi arm chạy một lần**. Baseline là `E0xR0`, tức production hôm nay.
+
+| Embedder | Model | Thiết bị |
+|---|---|---|
+| E0 | Qwen3-Embedding-0.6B (selection đã duyệt) | CPU, worker truy vấn production |
+| E1@2048 | Nemotron-3-Embed-1B-BF16, 2048 chiều | CPU (`rag_embed_worker_nemotron.py`) |
+| E1@1024 | như trên, cắt MRL 1024 rồi chuẩn hóa lại, **từ cùng lượt** 2048 | CPU |
+| E2 | Qwen3-Embedding-4B Q8_0 GGUF | GPU, llama-server đánh giá (§10.1) |
+
+| Reranker | Profile | Thiết bị |
+|---|---|---|
+| R0 | không rerank | – |
+| R1 | `qwen3-reranker-0.6b` (profile production, chỉ CPU) | CPU |
+| R2 | `qwen3-vl-reranker-2b` | CUDA `--gpu 0` |
+| R3 | `llama-nemotron-rerank-1b-v2` | CUDA |
+| R4 | `nemotron-3.5-rerank-1b` | CUDA |
+
+Mỗi lúc chỉ có một model GPU sống. Thứ tự: E0, E1, E2 nhúng toàn bộ, rồi R1…R4 lần lượt rerank cả 4 pool embedder. Mỗi reranker được nạp sẵn (`prewarm`) trước câu đầu tiên. Embedder hoặc reranker không khởi động được chỉ làm hỏng các arm của nó (ghi ở `failures`, không chạy lại). Riêng E0 hỏng thì cả lần chạy dừng (`baseline_embedder_failed`).
+
+### 11.2 Corpus (chỉ câu có câu trả lời; liên quan theo mức tài liệu)
+
+| Corpus | SHA-256 | Tài liệu | Câu hỏi | Cách chia đoạn |
+|---|---|---|---|---|
+| `rag_hit5` | `7d081ec4…a1c8c` | 5 | 40 | thang chunk harness (lượt index E0 trong bộ nhớ) |
+| `rag_hit5_v2` | `b3c2454d…bfbd5` | 8 | 80 | như trên |
+| `rag_hit5_v3` | `21af8d2d…2edff` | 12 | 120 | như trên |
+| D24 `tests/fixtures/embedding/retrieval.json` | `035640ea…562df` | 20 | 40 | một đoạn mỗi tài liệu |
+| ADR-038 `tests/fixtures/retrieval/d27-corpus.json` | `0bc96e6c…bd7ee8` | 24 | 36 | một đoạn mỗi tài liệu |
+
+Tổng 316 câu. SHA-256 đầy đủ được in bởi chạy khô (bước 2 ở §11.5), và runner ghi chúng vào `registered.corpora` của kết quả. Mọi arm nhúng **đúng cùng các đoạn**. Câu lạc đề không dùng. Bộ tiếng Việt công khai: trong repo không có bộ nào, và không tải thêm, nên **loại**.
+
+### 11.3 Cách đo
+
+- Với mỗi câu và mỗi embedder: tìm cosine chính xác trên mọi đoạn của corpus (kho trong bộ nhớ, không có Qdrant). Thứ tự đoạn được gộp thành thứ tự tài liệu (đoạn đầu tiên quyết định).
+- Reranker sắp lại 12 đoạn đầu theo điểm (bằng điểm thì giữ thứ tự dense). Phần còn lại giữ thứ tự dense. Rerank lỗi, timeout (120 s) hoặc bị từ chối thì giữ thứ tự dense và được đếm trong `rerank_outcomes`.
+- Truy vấn là `passive_retrieval.query_text(câu hỏi)`. E0 và E2 dùng tiền tố chỉ dẫn đã duyệt; E1 dùng `query: ` / `passage: `.
+- Chỉ số: R@10, nDCG@10 (nhị phân, nhiều tài liệu liên quan), MRR@10, hit@1, hit@5, cho toàn bộ, theo corpus và theo corpus × nhóm. Nhóm của hit5 là `lang`, `cross_lingual`, `style`; của D24 và ADR-038 là `group`; `split` chỉ để báo cáo.
+- Độ trễ: `query_seconds` = nhúng truy vấn + tìm + rerank; `rerank_seconds` = lượt gọi reranker. Lấy p95 theo nearest-rank.
+- Tài nguyên: VRAM dùng lớn nhất, MemAvailable nhỏ nhất, swap tăng thêm (mẫu 1 s, cùng `Sampler` với video_eval), cho cả lần chạy (`resources`) và cho từng pha (`phases.<E…|R…>.resources`; mỗi pha là một embedder hoặc một reranker, có `Sampler` riêng).
+- Bản ghi theo pha (`phases`), để biết cái gì đã tạo ra từng arm:
+  - embedder: `device`, `fingerprint` (E0: fingerprint model đã duyệt; E1: fingerprint ở dòng ready của worker), `model_sha256` (E2: SHA-256 GGUF do bước kiểm manifest trả về), `starts`;
+  - reranker: `device`, `profile_sha256`, `runtime`, `fingerprints` (mọi fingerprint ready đã thấy; hợp đồng worker gắn fingerprint với SHA profile, phiên bản torch/transformers và thiết bị), `starts`, `retirements`, `batches`, `calls`, `cold_calls`;
+  - cả hai: `wall_seconds`, `host_cpu_seconds` (CPU của chính runner), `reaped_children_cpu_seconds` (CPU của process con đã được thu hồi, gồm cả các lần gọi `nvidia-smi` của sampler), `worker_group_cpu_seconds` (CPU của nhóm process worker còn sống, đọc từ `/proc` ngay trước khi đóng; E2 chạy trong docker nên là 0/None), `failure` nếu pha hỏng.
+- Mỗi lượt rerank có `cold_start`: lượt đó phải chờ worker khởi động lại (sau khi worker nghỉ ở 3000 giây CPU hoặc sau lỗi), nên độ trễ của nó gồm cả thời gian khởi động. Báo cáo thêm `cold_calls` và `p95_rerank_seconds_warm` (chỉ lượt không lạnh). Hai số này **chỉ để báo cáo**: gate 4 vẫn tính trên mọi lượt như đã đăng ký.
+
+### 11.4 Gate (cả bốn, từng arm so với `E0xR0`, trên toàn bộ 316 câu)
+
+1. **Không nhóm nào mất R@10**: mỗi corpus và mỗi corpus × giá trị nhóm phải có R@10 của arm ≥ baseline.
+2. **nDCG@10 tăng ≥ 0,03** và khoảng tin cậy bootstrap ghép cặp **hiệu chỉnh Bonferroni cho 19 phép so sánh** (mỗi arm so với `E0xR0`; mức họ 95%, tức mức mỗi arm 1 − 0,05/19 ≈ 99,74%, hai phía, phân vị; 20000 vòng, seed 2002, lấy mẫu lại theo câu) có **cận dưới > 0**. Số phép so sánh cố định là 19 dù có arm hỏng. Khoảng 95% chưa hiệu chỉnh (2000 vòng, như đăng ký đầu) và mức tăng theo `split` (`dev`/`heldout`, câu không có split là `none`) vẫn được ghi nhưng **chỉ để báo cáo**.
+3. **p95 truy vấn < 3 s.**
+4. **p95 rerank < 4 s** (R0 không áp dụng, tính là đạt).
+
+Arm **thắng** là arm đạt cả bốn gate có mức tăng nDCG@10 lớn nhất; nếu bằng nhau thì chọn arm có p95 truy vấn thấp hơn. Không có arm nào đạt thì giữ nguyên production.
+
+Lý do hiệu chỉnh: với 19 phép so sánh, mỗi phép ở mức 95% chưa hiệu chỉnh, xác suất có ít nhất một arm vượt "cận dưới > 0" chỉ do ngẫu nhiên cao hơn nhiều so với 5%; ngưỡng 0,03 giảm rủi ro này nhưng không loại bỏ nó. Kết quả này quyết định việc re-index Qdrant, nên gate dùng khoảng hiệu chỉnh. Mức tăng của arm thắng là giá trị lớn nhất trong các arm đạt, nên vẫn **phóng đại** mức tăng thật (winner's curse): hiệu chỉnh giới hạn sai số của quyết định đạt/trượt, không phải của độ lớn. Mức tăng trên `heldout` được báo cáo để đối chiếu.
+
+Runner không bật cờ nào, không ghi Qdrant và không đổi selection. Hệ quả theo quyết định đã có của chủ dự án:
+
+- Nếu arm thắng dùng E1 (Nemotron) thì được re-index vào collection song song (§10.2) và giữ `_v1`; việc này là một thay đổi riêng, có test và có rollback.
+- Nếu arm thắng chỉ đổi reranker thì việc bật `ASSISTANT_RAG_RERANK_MODEL` / `…_DEVICE` vẫn theo D5 (ADR-221).
+- E2 thắng thì cần chủ dự án quyết riêng, vì cần GPU thường trú.
+
+### 11.5 Điều kiện và lệnh (cho orchestrator, trong cửa sổ GPU độc quyền)
+
+Điều kiện trước khi chạy:
+
+- Chạy từ checkout production sau khi merge (`models/` có sẵn), hoặc từ worktree có symlink `models -> /home/korosaki-ryukai/Workspace/Server/ai/models`.
+- `ASSISTANT_RAG_RERANK` và `ASSISTANT_RAG_EMBEDDER` không được đặt.
+- CORE vẫn chạy nhưng rảnh. Runner **không** tạm dừng CORE, vì khóa từ chối `core_paused`.
+- VRAM trống ≥ 8 GiB; runner tự kiểm (`gpu_headroom_insufficient`).
+
+```bash
+cd /home/korosaki-ryukai/Workspace/Server/ai
+# 0. Môi trường worker (cần mạng, chỉ thư viện, không tải trọng số)
+uv sync --frozen --script scripts/rag_reranker_worker.py
+uv sync --frozen --script scripts/rag_reranker_worker_cuda.py
+uv sync --frozen --script scripts/rag_reranker_worker_tf5_cuda.py
+uv sync --frozen --script scripts/rag_embed_worker_nemotron.py
+docker image inspect local-assistant/llama-cuda:5c8854fd8 >/dev/null
+# 1. Parity phần mềm trong môi trường đã lock (model tí hon, CPU, vài giây)
+RAG_PARITY_MODELS=$PWD/models PYTHONHASHSEED=0 PYTHONPATH=.:tests nice -n 10 \
+  .venv/bin/python -m pytest -p no:cacheprovider --basetemp=$HOME/.cache/pt-eval002 \
+  -q tests/test_rag_rerank_parity.py && rm -rf $HOME/.cache/pt-eval002
+# 2. Chạy khô: in kế hoạch, SHA corpus, 20 arm, gate
+PYTHONPATH=. .venv/bin/python -m benchmarks.rag_model_eval_002
+# 3. Lần chạy đăng ký (giữ khóa đo CORE cả lần chạy)
+PYTHONPATH=. nice -n 10 .venv/bin/python -m benchmarks.rag_model_eval_002 --live \
+  --device cuda --gpu 0 --models $PWD/models \
+  --out $HOME/.cache/aevra-model-eval-002/r1
+```
+
+Kết quả nằm ở `$HOME/.cache/aevra-model-eval-002/r1/results.json`: tệp 0600, ngoài git, chỉ chứa id, khóa tài liệu, điểm và thời gian, không có văn bản. Ghi kết quả vào mục §11.7 mới.
+
+Ước lượng thời gian (sửa 2026-12-18; bản đầu ghi sai R1 là 1–2 giờ):
+
+| Pha | Ước lượng |
+|---|---|
+| E0: chia đoạn và nhúng | khoảng 15 phút |
+| E1 trên CPU | 20–40 phút |
+| E2 trên GPU | vài phút |
+| R1 trên CPU: 4 pool × 316 câu = 1264 lô, mỗi lô 10–17 s (§5.4) | 12 640–21 488 s, tức **3,5–6,0 giờ** |
+| R2–R4 trên GPU | dưới 45 phút cộng lại |
+| Bootstrap sau khi nhả khóa | khoảng 20 s cho 19 arm × 20000 vòng |
+
+Tổng khoảng **4,7–7,5 giờ**. Khóa đặt `expected_seconds` **9 giờ** (`LOCK_SECONDS`, có dư cho trường hợp xấu nhất); cửa sổ GPU độc quyền phải lên kế hoạch theo con số này, không phải 3 giờ. Chỉ R1 chạy CPU nặng suốt nhiều giờ; CORE không bị tạm dừng nhưng vẫn bị khóa đo giữ.
+
+### 11.6 Hạn chế đã biết trước khi chạy
+
+- R1 chỉ chạy trên CPU (profile production), nên gate 4 nhiều khả năng trượt với R1 theo §5.4. R2–R4 được đo trên GPU, nên độ trễ của chúng chỉ đúng khi được cấp lease GPU (§9.3).
+- E2 được đo trên GPU. Nếu E2 thắng thì triển khai cần GPU thường trú, nên cần quyết riêng.
+- Số token của E2 không có (llama-server không trả số token theo từng đầu vào).
+- Liên quan đo ở mức tài liệu, và corpus là corpus tổng hợp đã commit. Không có bộ công khai.
+
+## 12. Sửa theo review 2026-12-18 (nhánh `feat/rag-model-arms`)
+
+| Phát hiện | Mức | Xử lý |
+|---|---|---|
+| Truy vấn chờ khởi động CUDA lạnh trong ngân sách 10 s → `rerank_timeout`, ngắt mạch mở, lease bị giữ vô ích | quan trọng | Sửa (§9.5): khởi động nền, mã trung tính, cooldown sau worker không chấm lô nào; test `test_cold_start_slower_than_the_hook_budget_is_neutral`, `test_a_worker_that_scored_nothing_starts_a_cooldown`, `test_cpu_fallback_scores_while_the_gpu_worker_starts` |
+| Caller bị hủy rồi spawn hỏng → lease không được trả | nhỏ | Sửa: `RerankWorker.on_start_failed`; test `test_slow_spawn_failure_after_a_cancelled_caller_returns_the_lease`, `test_start_failed_hook_runs_once_without_a_process` |
+| Không kiểm VRAM trống; lease reranker hiện là job ảnh | nhỏ | Sửa (§9.5): ngưỡng từ byte trọng số đã ghim + 2048 MiB; `Lease.holder`; test VRAM thiếu/probe rỗng/probe lỗi, `test_lease_state_names_the_gpu_reranker_lease_apart_from_an_image_job` |
+| Ước lượng thời gian §11.5 sai (R1 là 3,5–6,0 giờ, không phải 1–2 giờ) | nhỏ | Sửa §11.5, `LOCK_SECONDS` 9 giờ |
+| `results.json` không ghi fingerprint, thiết bị, số lần khởi động/nghỉ, lượt lạnh, CPU, tài nguyên theo pha | nhỏ | Sửa §11.3: `phases`, `cold_start`, `cold_calls`, `p95_rerank_seconds_warm` (chỉ báo cáo) |
+| Không hiệu chỉnh nhiều phép so sánh | nhỏ | Sửa §11.4: gate 2 dùng khoảng Bonferroni cho 19 phép so sánh (20000 vòng); khoảng 95% và mức tăng theo split chỉ báo cáo |
+
+Không phát hiện nào bị bác. Mọi thay đổi đăng ký MODEL-EVAL-002 được làm **trước** lần chạy nào (chưa có lần chạy).
