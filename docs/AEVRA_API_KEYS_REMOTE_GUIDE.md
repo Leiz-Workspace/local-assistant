@@ -101,6 +101,7 @@ Body:
 |---|---|---|
 | `messages` | có | Toàn bộ hội thoại, cũ trước mới sau, tối đa 256 tin. `role` là `system`, `user` hoặc `assistant` |
 | `preset` | không | `fast` (nhanh, không suy luận), `balanced` (mặc định, có suy luận), `deep` (suy luận sâu, lâu hơn) |
+| `stream` | không | `false`: trả một JSON có sẵn cả câu (như mục 3.2); `true`: trả stream. Bỏ trống thì `/chat/stream` trả stream, `/chat` trả JSON |
 | `attachments` | không | Tối đa 4 file đã trích theo mục 3.4 |
 | `conversation_id`, `turn_id` | không | UUID của app để đối chiếu log; không đi vào prompt |
 
@@ -123,7 +124,7 @@ App nên bỏ qua những `event:` không dùng tới, kể cả các loại m�
 
 ### 3.2 Chat một lần
 
-`POST /chat` nhận cùng body với mục 3.1 và trả về câu trả lời hoàn chỉnh:
+`POST /chat` nhận cùng body với mục 3.1 và trả về câu trả lời hoàn chỉnh. Gửi `"stream": false` tới `/chat/stream` cũng được kết quả này; ngược lại, gửi `"stream": true` tới `/chat` thì nhận stream như mục 3.1:
 
 ```json
 {"result": {"choices": [{"message": {"role": "assistant", "content": "…"}, "finish_reason": "stop"}]}, "context": {}}
@@ -217,24 +218,36 @@ Một số hành động cần người xác nhận trước khi Aevra thực hi
 
 ### 3.9 LLM thuần (dạng OpenAI)
 
-Dùng khi chỉ cần model trả lời, không cần agent, tool hay trí nhớ: dịch, tóm tắt văn bản đã có sẵn, viết lại câu, phân loại. Endpoint nằm ở gốc tunnel, **không** có `/api/v1/harness` phía trước:
+Dùng khi chỉ cần model trả lời, không cần agent, tool hay trí nhớ: dịch, tóm tắt văn bản đã có sẵn, viết lại câu, phân loại. Endpoint nằm ở gốc tunnel, **không** có `/api/v1/harness` phía trước.
+
+"Dạng OpenAI" chỉ là **định dạng** request và response: đó là định dạng chat completions mà phần lớn thư viện và công cụ AI đều hiểu. Model chạy trên máy chủ Aevra; không có gì được gửi tới OpenAI.
+
+Trả một lần (`"stream": false`, hoặc bỏ trống `stream`):
 
 ```bash
-curl -N "https://<tên>.trycloudflare.com/v1/chat/completions" \
+curl -s "https://<tên>.trycloudflare.com/v1/chat/completions" \
   -H "X-API-Key: $AEVRA_API_KEY" -H "Content-Type: application/json" \
-  -d '{"stream":true,"max_tokens":1024,"messages":[{"role":"system","content":"Bạn là trợ lý dịch thuật."},{"role":"user","content":"Dịch sang tiếng Anh: Xin chào"}]}'
+  -d '{"stream":false,"max_tokens":1024,"messages":[{"role":"system","content":"Bạn là trợ lý dịch thuật."},{"role":"user","content":"Dịch sang tiếng Anh: Xin chào"}]}'
 ```
+
+```json
+{"id": "chatcmpl-…", "object": "chat.completion", "created": 1797597423, "model": "qwen3.5-9b-core",
+ "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
+ "usage": {"prompt_tokens": 40, "completion_tokens": 2, "total_tokens": 42}}
+```
+
+Stream (`"stream": true`, dùng `curl -N`): các khung `data: {"choices":[{"delta":{"content":"…"}}]}` nối theo thứ tự thành câu trả lời, kết thúc bằng `data: [DONE]`.
 
 | Trường | Bắt buộc | Ý nghĩa |
 |---|---|---|
 | `messages` | có | 1 đến 256 tin, `role` là `system`, `user` hoặc `assistant`, nội dung chỉ là văn bản |
-| `stream` | có | Phải là `true`; không có chế độ trả một lần |
+| `stream` | không | `false` hoặc bỏ trống: một JSON có sẵn cả câu ở `choices[0].message.content`. `true`: stream |
 | `max_tokens` | không | 512 đến 4096, mặc định 4096 |
 | `model` | không | Bỏ trống, hoặc đúng `qwen3.5-9b-core` |
 
-- **Phản hồi:** các khung `data: {"choices":[{"delta":{"content":"…"}}]}`, kết thúc bằng `data: [DONE]`.
 - **Lỗi khi đang stream:** đến dưới dạng `data: {"error":{"code":"…","message":"…"}}`.
-- **Lỗi trước khi stream:** dạng `{"error":{"code":"…"}}`, ví dụ `stream_required`, `browser_tools_not_supported`, `invalid_output_budget`.
+- **Lỗi còn lại:** dạng `{"error":{"code":"…"}}`, ví dụ `invalid_stream`, `browser_tools_not_supported`, `invalid_output_budget`. Ở chế độ trả một lần, lượt hỏng trả `502 incomplete_completion`, `503 inference_unavailable` hoặc `504 inference_timeout`.
+- **Trả một lần qua tunnel:** nếu model đang bận lượt khác và phải chờ quá khoảng 100 giây, Cloudflare cắt kết nối và trả `524`. Câu trả lời dài thì dùng stream.
 - **Thời gian:** mỗi lượt có tối đa **120 giây**, tính cả thời gian chờ GPU.
 - **Hội thoại:** không lưu; mỗi lượt gửi lại toàn bộ `messages`.
 - **Không có:** tool, function calling, ảnh, trí nhớ, file, tài liệu.
@@ -405,7 +418,7 @@ Lỗi do Aevra trả có dạng `{"detail": {"code": "…"}}`. Các lỗi `524`,
 - **Một GPU dùng chung.** Lượt chat xếp hàng cùng người dùng khác, và stream báo `event: status` trong lúc chờ. Đặt thời gian chờ đọc dài, khoảng 10 phút.
 - **Giới hạn theo khóa.** Mặc định 30 request mỗi phút và 2 lượt chat chạy cùng lúc. Cần nhiều hơn thì hỏi chủ máy chủ.
 - **Địa chỉ gốc có thể đổi** khi máy chủ khởi động lại. Đọc địa chỉ từ cấu hình; khi gặp `530` hoặc `1033` thì thử lại hoặc báo lỗi rõ ràng.
-- **Chưa có:** giao diện web, voice, tạo ảnh và video, kết nối Google, chạy code trong thư mục dự án, và API dạng Anthropic. Dạng OpenAI chỉ có cho LLM thuần (mục 3.9), và chỉ ở chế độ stream.
+- **Chưa có:** giao diện web, voice, tạo ảnh và video, kết nối Google, chạy code trong thư mục dự án, và API dạng Anthropic. Dạng OpenAI chỉ có cho LLM thuần (mục 3.9).
 
 ## 7. Bảo mật
 

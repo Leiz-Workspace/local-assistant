@@ -9004,3 +9004,16 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Đã xem bản dựng cục bộ trong trình duyệt: có nhóm, body mẫu, nút chọn file; ô server ở endpoint đã ẩn.
 - **Tài liệu:** hướng dẫn mục 2.4, ADR-229 Phụ lục 4.
 
+## 2026-12-18 — `stream: false` cho LLM thuần và chat (ADR-229 Phụ lục 4, bổ sung)
+
+- **Lý do:** owner thử trên Swagger. Stream hiện thành nhiều dòng `data:` khó đọc, và sửa `stream` thành `false` thì lỗi 422 `stream_required`. Owner yêu cầu thêm `stream=false` cho LLM thuần và chat.
+- **Thay đổi:**
+  - `/v1/chat/completions` thêm chế độ trả một lần, là mặc định khi bỏ trống `stream`: một JSON `chat.completion` có `usage`.
+  - Lỗi 5xx kiểu OpenAI mang `type: server_error`.
+  - `ChatInput.stream` (StrictBool) chọn dạng trả cho cả `/chat` và `/chat/stream`.
+  - Swagger: body mẫu của LLM thuần dùng `stream: false`; mô tả nhóm 2 và 3 nói rõ hai dạng.
+- **Kiểm:**
+  - Test mới: LLM qua khóa với `stream: false` và khi bỏ trống, mỗi lượt giữ slot; lỗi 502/503 không lộ phần câu dở và trả lại admission; ma trận 6 trường hợp `stream` × route của chat agent; `stream: "yes"` bị 422.
+  - Bộ khóa, product harness, agent turn context, tailnet, api docs, hai guard content route, stack guard: 1145 passed, 2 skipped. Ruff sạch.
+- **Tài liệu:** hướng dẫn mục 3.1, 3.2, 3.9, 6; ADR-229 Phụ lục 4.
+
