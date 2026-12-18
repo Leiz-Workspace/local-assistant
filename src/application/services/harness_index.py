@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import hashlib
 import json
 import logging
 import math
@@ -21,6 +22,7 @@ from pathlib import Path
 from uuid import UUID
 
 from src.application.services.document_chunks import (
+    CHUNK_VERSION,
     ChunkSource,
     build_chunks,
     text_unit,
@@ -52,6 +54,20 @@ TEXT_CACHE_ITEMS = 16
 # another binding (for example before ``provision_harness_rag.py --rebind-stale``) is reported
 # as stale and re-embedded, never reused as if its points were in the current collection.
 BINDING_KEYS = ("collection_name", "model_fingerprint")
+# A binding is the collection, the model and the chunker one index generation is written with.
+# The journal keeps one row per (owner, file, binding) (ADR-221 §7.2, PR 5a), so indexing a file
+# under a new binding (a `_v2` collection or a new chunker) never replaces the row that search
+# under the old binding still relies on.
+BINDING_FIELDS = BINDING_KEYS + ("chunker",)
+# The chunker of every row written before rows recorded one (a frozen name, not CHUNK_VERSION,
+# so a later chunker never claims those rows).
+LEGACY_CHUNKER = "structured-chunks-v1"
+# Separates a row's logical key ("owner:file") from its binding id in the journal's storage key.
+BINDING_SEPARATOR = "|"
+# Rows of bindings other than the primary one (IngestionJournal), next to journal.json.
+BINDINGS_NAME = "journal-bindings.json"
+# journal-bindings.json may hold every binding's rows for a moment while a primary switch
+# moves rows out of it (_persist), so it gets twice the MAX_JOURNAL_BYTES of journal.json.
 # Chunk sizes in bytes, tried in order.  The encoder refuses any passage over 512 tokens, and
 # dense text (Vietnamese, tables, digits) can pass that at 2048 bytes, so index() keeps the
 # first size whose every chunk passes the exact token preflight.  Chunk ids digest the size,
@@ -72,6 +88,19 @@ def chunk_bytes(row):
     """
     value = (row or {}).get("chunk_max_bytes", DEFAULT_CHUNK_BYTES)
     return value if type(value) is int and value in CHUNK_BYTES_LADDER else None
+
+
+def _recorded_size(existing, row, binding):
+    """The chunk size ``existing`` recorded for the same source bytes, model and chunker."""
+    if (
+        existing
+        and "chunk_max_bytes" in existing
+        and existing.get("source_sha256") == row["actual_sha256"]
+        and existing.get("model_fingerprint") == binding["model_fingerprint"]
+        and existing.get("chunker", LEGACY_CHUNKER) == binding["chunker"]
+    ):
+        return chunk_bytes(existing)
+    return None
 
 
 def document_text(stream, suffix):
@@ -173,27 +202,131 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
-class IngestionJournal:
-    """Small atomically-replaced JSON journal; malformed state fails closed."""
+def row_binding(row):
+    """Return the binding a journal row records, or None when it records none.
 
-    def __init__(self, root):
+    A row without ``chunker`` was built by LEGACY_CHUNKER, the only chunker before PR 5a.
+    """
+    if not isinstance(row, dict) or not all(
+        isinstance(row.get(key), str) for key in BINDING_KEYS
+    ):
+        return None
+    chunker = row.get("chunker", LEGACY_CHUNKER)
+    if not isinstance(chunker, str):
+        return None
+    return {
+        "collection_name": row["collection_name"],
+        "model_fingerprint": row["model_fingerprint"],
+        "chunker": chunker,
+    }
+
+
+def selection_binding(selection):
+    """The binding (collection, model, chunker) an approved selection indexes with, or None."""
+    if selection is None:
+        return None
+    collection = selection["collection"]
+    return {
+        **{key: collection[key] for key in BINDING_KEYS},
+        "chunker": CHUNK_VERSION,
+    }
+
+
+def binding_id(binding):
+    """A short stable digest of one binding, used in the journal's storage keys."""
+    data = json.dumps(
+        {key: binding[key] for key in BINDING_FIELDS},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def _updated(row):
+    value = row.get("updated_at") if isinstance(row, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def bind_rows(main, extra=None):
+    """Merge the two journal files into one map of storage keys; return (rows, bound).
+
+    ``main`` is ``journal.json``: one row per file at its bare "owner:file" key, as every
+    release before PR 5a writes it. A row there that records its binding is keyed by that
+    binding ("owner:file|<binding id>"); a row that records none keeps its bare key.
+    ``extra`` is ``journal-bindings.json``, the rows of the other bindings, already keyed.
+    When a key comes from both files the row updated later wins, so rows an older release
+    wrote after a rollback count when the newer release starts again. ``bound`` counts the
+    rows of ``main`` that were keyed by their binding.
+    """
+    rows = {}
+    for key, row in (extra or {}).items():
+        rows[key] = row
+    bound = 0
+    for key, row in main.items():
+        target = key
+        if BINDING_SEPARATOR not in key:
+            binding = row_binding(row)
+            if binding is not None:
+                target = f"{key}{BINDING_SEPARATOR}{binding_id(binding)}"
+                bound += 1
+        current = rows.get(target)
+        if current is None or _updated(row) >= _updated(current):
+            rows[target] = row
+    return rows, bound
+
+
+class IngestionJournal:
+    """Small atomically-replaced JSON journal; malformed state fails closed.
+
+    In memory every row that records a binding is keyed "owner:file|<binding id>" and a
+    row that records none keeps its bare key (BindingJournal reads both). On disk the
+    primary binding (the binding of the service that opened the store) keeps the format of
+    every release before PR 5a: ``journal.json`` holds one row per file at its bare key,
+    so a rollback finds every row of the binding it used and nothing more. Rows of other
+    bindings, and a bare row that a primary row of the same file displaces, go to
+    ``journal-bindings.json``. ``put`` writes the raw storage key ``row["key"]``.
+    """
+
+    def __init__(self, root, *, primary=None):
         self.path = Path(root) / "index" / "journal.json"
+        self.bindings_path = self.path.with_name(BINDINGS_NAME)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             os.chmod(self.path.parent, 0o700)
         except OSError:
             pass
         self._lock = asyncio.Lock()
-        self._rows = self._load()
+        self.primary = None if primary is None else binding_id(primary)
+        main = self._load(self.path)
+        extra = self._load(self.bindings_path, 2 * MAX_JOURNAL_BYTES)
+        # The keys journal-bindings.json holds on disk (see _persist).
+        self._extra_keys = set(extra)
+        self._rows, bound = bind_rows(main, extra)
+        self._index()
+        if bound:
+            LOGGER.info("index_journal_rows_bound rows=%d", bound)
 
-    def _load(self):
+    def view(self, binding):
+        """Return the rows of one binding (None: only rows that record no binding)."""
+        return BindingJournal(self, binding)
+
+    def _index(self):
+        """Group the storage keys by logical "owner:file" key (file_rows, status)."""
+        files = {}
+        for key in self._rows:
+            files.setdefault(key.partition(BINDING_SEPARATOR)[0], []).append(key)
+        self._files = files
+
+    def _load(self, path, limit=None):
+        limit = MAX_JOURNAL_BYTES if limit is None else limit
         try:
-            raw = self.path.read_bytes()
+            raw = path.read_bytes()
         except FileNotFoundError:
             return {}
         except OSError as error:
             raise HarnessIndexError("index_journal_unavailable", 503) from error
-        if len(raw) > MAX_JOURNAL_BYTES:
+        if len(raw) > limit:
             raise HarnessIndexError("index_journal_too_large", 503)
         try:
             rows = json.loads(raw)
@@ -203,22 +336,92 @@ class IngestionJournal:
             raise HarnessIndexError("index_journal_invalid", 503)
         return rows
 
-    def _persist(self, rows=None):
-        rows = self._rows if rows is None else rows
+    def _split(self, rows):
+        """Return (journal.json rows, journal-bindings.json rows, origin) for one map.
+
+        The primary binding's row of a file goes to its bare key in journal.json; a bare
+        row (one that records no binding) stays there unless a primary row displaces it.
+        Without a primary binding journal.json keeps, per file, its bare row or else the
+        row of any binding updated last. ``origin`` maps each journal.json key to the
+        in-memory key of its row.
+        """
+        main, extra, bare, origin = {}, {}, {}, {}
+        for key, row in rows.items():
+            logical, separator, bound = key.partition(BINDING_SEPARATOR)
+            if not separator:
+                bare[key] = row
+            elif bound == self.primary:
+                main[logical], origin[logical] = row, key
+            else:
+                extra[key] = row
+        for key, row in bare.items():
+            if key in main:
+                extra[key] = row
+            else:
+                main[key], origin[key] = row, key
+        if self.primary is None:
+            newest = sorted(
+                extra.items(), key=lambda item: _updated(item[1]), reverse=True
+            )
+            for key, row in newest:
+                logical, separator, _ = key.partition(BINDING_SEPARATOR)
+                if separator and logical not in main:
+                    main[logical], origin[logical] = row, key
+                    del extra[key]
+        return main, extra, origin
+
+    @staticmethod
+    def _encode(rows, limit=None):
+        limit = MAX_JOURNAL_BYTES if limit is None else limit
         data = json.dumps(
             rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
-        if len(data) > MAX_JOURNAL_BYTES:
+        if len(data) > limit:
             raise HarnessIndexError("index_journal_too_large", 507)
-        fd, temporary = tempfile.mkstemp(prefix=".journal-", dir=self.path.parent)
+        return data
+
+    def _persist(self, rows=None):
+        """Write both files so that every row is on disk at every step.
+
+        journal-bindings.json is written first, still holding the rows that move from it
+        into journal.json (a primary switch); then journal.json; then, only when rows
+        moved, journal-bindings.json without them. A crash between two writes leaves a
+        row in both files, and bind_rows keeps the row updated later. An empty
+        journal-bindings.json is not created.
+        """
+        rows = self._rows if rows is None else rows
+        main, extra, origin = self._split(rows)
+        leaving = {
+            origin[key]: row
+            for key, row in main.items()
+            if origin[key] in self._extra_keys
+        }
+        first = {**extra, **leaving}
+        main_data = self._encode(main)
+        bound = 2 * MAX_JOURNAL_BYTES
+        first_data = self._encode(first, bound)
+        extra_data = self._encode(extra, bound) if leaving else first_data
+        if first or self.bindings_path.exists():
+            # Recorded before the write: a key counted as on disk that is not only adds a
+            # copy to a later first write, a key missed could lose a row.
+            self._extra_keys |= set(first)
+            self._replace(self.bindings_path, first_data)
+            self._extra_keys = set(first)
+        self._replace(self.path, main_data)
+        if leaving:
+            self._replace(self.bindings_path, extra_data)
+            self._extra_keys = set(extra)
+
+    def _replace(self, path, data):
+        fd, temporary = tempfile.mkstemp(prefix=".journal-", dir=path.parent)
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
-            directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            os.replace(temporary, path)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(directory)
             finally:
@@ -230,10 +433,34 @@ class IngestionJournal:
                 pass
             raise HarnessIndexError("index_journal_unavailable", 503) from None
 
+    def _commit(self, updated):
+        self._persist(updated)
+        self._rows = updated
+        self._index()
+
     async def put(self, row, *, replace=False, job_id=None):
-        """Write one row; with ``job_id`` the write is skipped when another job owns the row."""
+        """Write one row at the storage key ``row["key"]`` (see _write)."""
+        return await self._write(row["key"], row, replace=replace, job_id=job_id)
+
+    async def _write(self, storage, row, *, replace=False, job_id=None, unbound=None):
+        """Write one row at ``storage``; return whether it was written.
+
+        Without ``replace`` the write is skipped when the current row has another
+        generation; with ``job_id`` it is skipped when another job owns the current row.
+        ``unbound`` names the bare key of a row that records no binding: it stands for the
+        current row while ``storage`` holds none, and it is removed once a row that records
+        a binding and has its generation is written, because the generation digests the
+        collection, the model and the chunker, so it proves the old row was this binding's.
+        """
         async with self._lock:
-            current = self._rows.get(row["key"])
+            current = self._rows.get(storage)
+            legacy = None
+            if unbound is not None:
+                legacy = self._rows.get(unbound)
+                if not isinstance(legacy, dict) or row_binding(legacy) is not None:
+                    legacy = None
+            if current is None:
+                current = legacy
             if (
                 not replace
                 and current is not None
@@ -247,9 +474,15 @@ class IngestionJournal:
             ):
                 return False
             updated = dict(self._rows)
-            updated[row["key"]] = dict(row)
-            self._persist(updated)
-            self._rows = updated
+            updated[storage] = dict(row)
+            if (
+                legacy is not None
+                and row_binding(row) is not None
+                and legacy.get("generation") is not None
+                and legacy.get("generation") == row.get("generation")
+            ):
+                del updated[unbound]
+            self._commit(updated)
             return True
 
     def defer_unfinished(self):
@@ -268,17 +501,81 @@ class IngestionJournal:
         updated = dict(self._rows)
         for key in stale:
             updated[key] = {**updated[key], "state": "deferred", "updated_at": _now()}
-        self._persist(updated)
-        self._rows = updated
+        self._commit(updated)
         return len(stale)
 
+    def file_keys(self):
+        """The logical "owner:file" keys of every row, in every binding."""
+        return list(self._files)
+
+    def file_rows(self, owner, file_id):
+        """Return (binding id, row copy) for every bound row of one file, in every binding."""
+        logical = f"{owner}:{file_id}"
+        found = []
+        for key in self._files.get(logical, ()):
+            _, separator, bound = key.partition(BINDING_SEPARATOR)
+            row = self._rows.get(key)
+            if separator and isinstance(row, dict):
+                found.append((bound, dict(row)))
+        return found
+
+
+class BindingJournal:
+    """The rows of one binding of an IngestionJournal, by logical "owner:file" key.
+
+    Each binding (collection, model and chunker) keeps its own row of a file, at
+    "owner:file|<binding id>" in memory. A row that records no binding (written before rows
+    recorded one) keeps its bare key and is seen through every binding until a row of its
+    generation replaces it; HarnessIndexService reports it as ``binding_unverified``.
+    With ``binding`` None only such rows are seen and writes use the bare key.
+    """
+
+    def __init__(self, store, binding):
+        self.store = store
+        self.binding = None if binding is None else dict(binding)
+        self.suffix = (
+            None if binding is None else BINDING_SEPARATOR + binding_id(binding)
+        )
+
+    def _row(self, rows, key):
+        if self.suffix is not None:
+            row = rows.get(key + self.suffix)
+            if row is not None:
+                return row
+        row = rows.get(key)
+        return row if isinstance(row, dict) and row_binding(row) is None else None
+
+    def peek(self, owner, file_id):
+        """The row of one file without a copy (callers must not change it), or None."""
+        return self._row(self.store._rows, f"{owner}:{file_id}")
+
+    @property
+    def _rows(self):
+        """This binding's rows by logical key, rows that record no binding included."""
+        rows = self.store._rows
+        found = {}
+        for logical in self.store._files:
+            row = self._row(rows, logical)
+            if row is not None:
+                found[logical] = row
+        return found
+
     async def get(self, owner, file_id):
-        row = self._rows.get(f"{owner}:{file_id}")
+        row = self.peek(owner, file_id)
         return None if row is None else dict(row)
 
     async def list(self, owner):
         prefix = f"{owner}:"
         return [dict(row) for key, row in self._rows.items() if key.startswith(prefix)]
+
+    async def put(self, row, *, replace=False, job_id=None):
+        """Write one row of this binding; ``row["key"]`` is its logical "owner:file" key."""
+        if self.suffix is None:
+            return await self.store.put(row, replace=replace, job_id=job_id)
+        key = row["key"]
+        return await self.store._write(
+            key + self.suffix, row, replace=replace, job_id=job_id, unbound=key
+        )
 
 
 def _adjacent(first, second):
@@ -531,16 +828,29 @@ class HarnessIndexService:
         namespace_id=None,
         slot=None,
         preflight=None,
+        journal_store=None,
     ):
         self.store = store
-        self.journal = IngestionJournal(root)
-        try:
-            recovered = self.journal.defer_unfinished()
-        except HarnessIndexError as error:
-            LOGGER.warning("index_recovery_failed code=%s", error.code)
-        else:
-            if recovered:
-                LOGGER.info("index_recovered_unfinished rows=%d", recovered)
+        if journal_store is None:
+            # This service's binding is the primary one: its rows keep the journal.json
+            # format of releases before PR 5a (IngestionJournal).
+            try:
+                primary = selection_binding(selection)
+            except (KeyError, TypeError):
+                # An incomplete selection fails where a binding is needed, as before.
+                primary = None
+            journal_store = IngestionJournal(root, primary=primary)
+            try:
+                recovered = journal_store.defer_unfinished()
+            except HarnessIndexError as error:
+                LOGGER.warning("index_recovery_failed code=%s", error.code)
+            else:
+                if recovered:
+                    LOGGER.info("index_recovered_unfinished rows=%d", recovered)
+        # A service of another binding (a `_v2` collection, ADR-221 PR 5c) shares the store
+        # its creator opened and recovered; each service reads and writes its own binding.
+        self.journal_store = journal_store
+        self._journal_view = None
         self.selection = selection
         self.encoder = encoder
         self.vectors = vectors
@@ -577,11 +887,17 @@ class HarnessIndexService:
         )
 
     def _binding(self):
-        """Return the collection and model the current selection embeds into, if any."""
-        if self.selection is None:
-            return None
-        collection = self.selection["collection"]
-        return {key: collection[key] for key in BINDING_KEYS}
+        """Return the collection, model and chunker the current selection indexes with, if any."""
+        return selection_binding(self.selection)
+
+    @property
+    def journal(self):
+        """The journal rows of this service's binding (BindingJournal)."""
+        binding = self._binding()
+        view = self._journal_view
+        if view is None or view.binding != binding:
+            view = self._journal_view = self.journal_store.view(binding)
+        return view
 
     def _effective(self, row):
         """Report an active row not proven to be embedded under the current binding as stale.
@@ -595,28 +911,85 @@ class HarnessIndexService:
             return row
         if not any(key in row for key in BINDING_KEYS):
             return {**row, "state": "stale", "stale_reason": "binding_unverified"}
-        if all(row.get(key) == value for key, value in binding.items()):
+        if row_binding(row) == binding:
             return row
         return {**row, "state": "stale", "stale_reason": "namespace_rebound"}
 
+    def _other_rows(self, owner, file_id):
+        """Rows of one file kept under bindings other than this service's (copies)."""
+        suffix = self.journal.suffix
+        own = None if suffix is None else suffix[len(BINDING_SEPARATOR) :]
+        return [
+            row
+            for key, row in self.journal_store.file_rows(owner, file_id)
+            if key != own
+        ]
+
+    def _rebound(self, owner, file_id):
+        """The status of a file this binding never indexed although another binding did.
+
+        Reported as before PR 5a, when the row of the old binding was the file's only row
+        (for example after ``provision_harness_rag.py --rebind-stale``): a file that has (or
+        had) points under another binding is ``stale``, so it is queued again; a file whose
+        latest other row is deferred, failed or cancelled keeps that state and error, so the
+        retry path still picks it up. Never ``active``: this binding has no points for it.
+        A file only queued or being indexed under another binding is unindexed here.
+        Without a binding the latest row is returned as it is.
+        """
+        others = self._other_rows(owner, file_id)
+        if not others:
+            return None
+        latest = max(others, key=_updated)
+        if self.journal.binding is None:
+            return latest
+        base = {
+            "owner_id": str(owner),
+            "file_id": str(file_id),
+            "updated_at": latest.get("updated_at"),
+        }
+        if any(row.get("state") in ("active", "stale") for row in others):
+            return {**base, "state": "stale", "stale_reason": "namespace_rebound"}
+        if latest.get("state") in ("deferred", "failed", "cancelled"):
+            found = {**base, "state": latest["state"]}
+            if "error" in latest:
+                found["error"] = latest["error"]
+            return found
+        return None
+
     def active_ids(self, owner, file_ids):
-        """Return the ids among ``file_ids`` whose effective index state is active, in order."""
-        rows = self.journal._rows
+        """Return the ids among ``file_ids`` whose effective index state is active, in order.
+
+        Only rows of this binding count: a file indexed under another binding only has no
+        points in the collection this service searches.
+        """
+        journal = self.journal
         return tuple(
             file_id
             for file_id in file_ids
-            if self._effective(rows.get(f"{owner}:{file_id}") or {}).get("state")
+            if self._effective(journal.peek(owner, file_id) or {}).get("state")
             == "active"
         )
 
     def retry_candidates(self):
-        """Return (owner, file_id, row) for every deferred or failed journal row, ids parsed.
+        """Return (owner, file_id, row) for every deferred or failed file of this binding.
 
-        The rows are copies with the state and error code only; the caller decides which
-        failures are worth a retry (ADR-221 §4.3).
+        A file with rows under other bindings only counts as _rebound reports it. The rows
+        are copies with the state and error code only; the caller decides which failures
+        are worth a retry (ADR-221 §4.3).
         """
+        own = self.journal._rows
+        rows = list(own.values())
+        seen = set(own)
+        for key, row in self.journal_store._rows.items():
+            logical, separator, _ = key.partition(BINDING_SEPARATOR)
+            if not separator or logical in seen or not isinstance(row, dict):
+                continue
+            seen.add(logical)
+            rebound = self._rebound(row.get("owner_id"), row.get("file_id"))
+            if rebound is not None:
+                rows.append(rebound)
         found = []
-        for row in self.journal._rows.values():
+        for row in rows:
             if not isinstance(row, dict) or row.get("state") not in (
                 "deferred",
                 "failed",
@@ -632,11 +1005,24 @@ class HarnessIndexService:
         return found
 
     def status(self, owner):
+        own = self.journal._rows
         rows = [
             self._effective(row)
-            for row in self.journal._rows.values()
+            for row in own.values()
             if row.get("owner_id") == str(owner)
         ]
+        # Files with rows under other bindings only count as get_status reports them.
+        others = {
+            key.partition(BINDING_SEPARATOR)[0]: row.get("file_id")
+            for key, row in self.journal_store._rows.items()
+            if isinstance(row, dict)
+            and row.get("owner_id") == str(owner)
+            and key.partition(BINDING_SEPARATOR)[0] not in own
+        }
+        for file_id in others.values():
+            rebound = self._rebound(owner, file_id)
+            if rebound is not None:
+                rows.append(rebound)
         missing = (
             "artifact_store"
             if self.store is None
@@ -759,7 +1145,7 @@ class HarnessIndexService:
                 "file_id": str(file_id),
                 "sha256": row["sha256"],
                 "processor": processor,
-                "chunker": "structured-chunks-v1",
+                "chunker": CHUNK_VERSION,
                 "max_bytes": max_bytes,
                 "span_unit": "unicode_code_points",
                 "content_trust": "untrusted",
@@ -837,7 +1223,20 @@ class HarnessIndexService:
         current = await self.journal.get(owner, file_id)
         if current is not None and current.get("state") in keep:
             return current["state"]
-        row = dict(current or {})
+        binding = self._binding()
+        journal = self.journal
+        own = (
+            journal.suffix is not None
+            and f"{owner}:{file_id}{journal.suffix}" in journal.store._rows
+        )
+        if binding is not None and not own:
+            # The first row of this binding (no row yet, or only a legacy row that records
+            # no binding and is seen through every binding) starts afresh and records the
+            # binding: on disk (a bare key of journal.json) it never reads as a legacy
+            # row, and the legacy row it does not copy stays for the other bindings.
+            row = {**binding, "namespace_id": str(self.namespace_id)}
+        else:
+            row = dict(current or {})
         row.update(
             key=f"{owner}:{file_id}",
             owner_id=str(owner),
@@ -941,7 +1340,8 @@ class HarnessIndexService:
         """
         binding = self._binding()
         existing = await self.journal.get(owner, file_id)
-        for size in self._ladder(existing, row, binding):
+        sized = self._sized(owner, file_id, existing, row, binding)
+        for size in self._ladder(sized, row, binding):
             try:
                 view, plan = await self._plan(owner, row, size)
             except HarnessIndexError as error:
@@ -961,7 +1361,7 @@ class HarnessIndexService:
                 and existing.get("state") == "active"
                 and existing.get("generation") == plan.generation
             ):
-                if any(existing.get(key) != binding[key] for key in BINDING_KEYS):
+                if row_binding(existing) != binding:
                     existing = {**existing, **binding}
                     await self.journal.put(existing)
                 return existing, None, None
@@ -1009,21 +1409,27 @@ class HarnessIndexService:
         self._tasks[plan.job_id] = task
         return queued, task, plan
 
+    def _sized(self, owner, file_id, existing, row, binding):
+        """The row whose chunk size index() starts from (see _ladder): this binding's row
+        when it records a usable size, else the row of another binding updated last that
+        does. The same source, model and chunker give the same token counts, so a new
+        collection starts at the size the old one reached, also when a job's queued mark
+        (which records no size) is this binding's only row."""
+        others = sorted(self._other_rows(owner, file_id), key=_updated, reverse=True)
+        for candidate in (existing, *others):
+            if _recorded_size(candidate, row, binding) is not None:
+                return candidate
+        return existing
+
     def _ladder(self, existing, row, binding):
         """Return the chunk sizes to try, starting at the size this source was indexed with.
 
-        A row for the same source bytes and model keeps its recorded size, so re-indexing
-        (for example after a rebind) rebuilds the same chunks without stepping down again.
+        A row for the same source bytes, model and chunker keeps its recorded size, so
+        re-indexing (for example after a rebind) rebuilds the same chunks without stepping
+        down again.
         """
-        start = 0
-        if (
-            existing
-            and "chunk_max_bytes" in existing
-            and existing.get("source_sha256") == row["actual_sha256"]
-            and existing.get("model_fingerprint") == binding["model_fingerprint"]
-            and chunk_bytes(existing) is not None
-        ):
-            start = CHUNK_BYTES_LADDER.index(existing["chunk_max_bytes"])
+        size = _recorded_size(existing, row, binding)
+        start = 0 if size is None else CHUNK_BYTES_LADDER.index(size)
         return CHUNK_BYTES_LADDER[start:]
 
     async def _plan(self, owner, row, size):
@@ -1134,15 +1540,13 @@ class HarnessIndexService:
 
     async def get_status(self, owner, file_id):
         row = await self.journal.get(owner, file_id)
-        return (
-            self._effective(row)
-            if row
-            else {
-                "owner_id": str(owner),
-                "file_id": str(file_id),
-                "state": "unindexed",
-            }
-        )
+        if row:
+            return self._effective(row)
+        return self._rebound(owner, file_id) or {
+            "owner_id": str(owner),
+            "file_id": str(file_id),
+            "state": "unindexed",
+        }
 
     async def search(self, owner, query, *, top_k=5, file_ids=None):
         if not self.ready:

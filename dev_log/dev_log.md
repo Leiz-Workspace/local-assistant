@@ -8572,3 +8572,34 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Việc tiếp: orchestrator điền HEAD (commit production chứa #248) ở ADR §11.3 và runner, chạy `FILE_CODE_R2_REQUIRE_HEAD=1` test, đẩy, rồi chạy đúng lệnh §11.3 một lần trên stack đã báo khóa. Kết quả ghi vào §11.7.
 - HEAD đã điền: `CODE_HEAD` = `48fc60827307bca0766c68e00634140e943d6a4c` (production, squash của #248), ở ADR §11.3 và runner. `FILE_CODE_R2_REQUIRE_HEAD=1` với test r2 + r1 + khóa đo: 376 passed.
 - Trước khi chạy (chưa có kết quả nào): CI báo `import file mismatch` vì `tests/test_file_code_r2.py` (#248) và `benchmarks/tests/test_file_code_r2.py` trùng tên module. Đã đổi tên tệp test đăng ký thành `benchmarks/tests/test_file_code_r2_registration.py`, cập nhật danh sách tệp đăng ký của runner và digest runner ở ADR §11.1 (`48c141c2…`). Corpus, scorer, gate và quyết định không đổi. Test r2 đăng ký + r1 + khóa đo + `tests/test_file_code_r2.py` chạy chung: 601 passed.
+
+## 2026-12-18 — ADR-221 PR 5a: journal index theo binding (chưa đổi hành vi live)
+
+- **Phạm vi:** chủ dự án yêu cầu "Làm PR 5a". Nhánh `feat/adr221-pr5a-binding-journal` từ production `695fe7f`. Chỉ đổi phần mềm: không gọi CORE, không restart dịch vụ, không chạm Qdrant. Không có cờ mới, vì định dạng trên đĩa của binding đang dùng không đổi.
+- **Thay đổi:** journal index harness (`src/application/services/harness_index.py`) giữ một hàng cho mỗi bộ (owner, tệp, binding).
+  - Binding gồm `collection_name`, `model_fingerprint` và `chunker`. Hàng không ghi chunker được coi là `structured-chunks-v1`, nên 4 hàng live vẫn `active` và không phải index lại.
+  - `HarnessIndexService.journal` là view của binding hiện tại. Service của binding khác dùng chung store qua tham số `journal_store=` (dành cho collection `_v2` ở PR 5c).
+  - Hệ quả chính: index một tệp vào `_v2` không còn xóa hàng mà tìm kiếm trên `_v1` cần. Có test ghim: sau khi index vào `_v2`, `_v1` vẫn trả hit cho tệp đó.
+- **Định dạng đĩa:**
+  - `journal.json` giữ đúng định dạng cũ: mỗi tệp một hàng của binding chính, ở khóa trần. Nhờ vậy bản trước PR 5a vẫn đọc và đếm đúng khi rollback mã.
+  - Hàng của binding khác nằm trong `journal-bindings.json`.
+  - Khi nạp, hai tệp được gộp; nếu trùng, hàng có `updated_at` mới hơn thắng.
+  - Thứ tự ghi bảo đảm mọi hàng luôn có trên đĩa, kể cả khi đổi binding chính.
+  - Script `provision_harness_rag.py` không đổi.
+- **Tệp chỉ có hàng ở binding khác:** không bao giờ `active`. Có điểm ở binding khác thì báo `stale`/`namespace_rebound` (vẫn có chip "Index cũ" sau `--rebind-stale`). Hàng deferred/failed/cancelled thì giữ nguyên trạng thái, nên vòng thử lại vẫn nhặt được.
+- **Sửa thêm:**
+  - Gợi ý cỡ chunk lấy được từ binding khác, kể cả khi job đã ghi dấu queued trước.
+  - `status` và `retry_candidates` chạy tuyến tính nhờ chỉ mục theo tệp.
+- **Review đối kháng:** 3 vòng, mỗi vòng có người kiểm lại để bác bỏ từng phát hiện.
+  - Vòng 1: rollback mã làm bản cũ không đọc được journal; hàng deferred/failed rơi khỏi vòng thử lại sau rebind; mặc định chunker đi theo hằng số có thể đổi.
+  - Vòng 2: cách chép thêm vào khóa trần làm journal lớn gấp đôi, bản sao bị cũ khi đổi binding chính, bản cũ đếm trùng tệp, quét O(n²), mất gợi ý cỡ chunk. Vì vậy chuyển sang thiết kế hai tệp.
+  - Vòng 3: có thể mất hàng nếu hỏng giữa hai lần ghi khi đổi binding chính; `_mark` chép hàng cũ không ghi binding nhưng không gắn binding; khi không có binding chính, `journal.json` giữ hàng cũ nhất.
+  - Kiểm tra cuối: thử 1500 kịch bản ngẫu nhiên, có khởi động lại và hỏng ở từng lần ghi, không mất hàng nào. Còn một lỗi: khi đổi binding chính với journal lớn, bản sao tạm vượt trần. Đã sửa: trần của `journal-bindings.json` là 8 MiB, `journal.json` vẫn 4 MiB.
+  - Mọi phát hiện được xác nhận đều đã sửa, mỗi lỗi có test hồi quy.
+- **Kiểm thử (phần mềm, fake encoder/vector, không đo chất lượng):**
+  - `tests/test_harness_index_binding_journal.py`: 22 passed.
+  - Nhóm index/journal/job/route/provision/guard/query worker (17 tệp): 520 passed, 1 skipped.
+  - Bộ rộng (test harness, index_jobs, ingestion, passive, RAG, guard, cùng `benchmarks/tests`) chạy trước lần sửa trần cuối: 4691 passed, 24 skipped, 1 failed. Lỗi duy nhất là `test_main_voice_integration`, cần `data/backups/...` bị gitignore, không có trong worktree; chạy ở checkout chính thì qua.
+  - Venv của worktree phải dùng Python hệ thống 3.12: bản 3.13 do uv cài thiếu `os.pidfd_open`, làm hỏng các test sandbox.
+  - Ruff check và format sạch.
+- **Hạn chế:** hợp đồng model D22 vẫn ghim tên `la_chunks_{model}_v1`, nên PR 5c phải mở rộng hợp đồng. Test giả lập `_v2` bằng cách nới hợp đồng ngay trong test. Chưa đo trên thư viện thật.
