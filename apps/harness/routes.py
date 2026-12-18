@@ -2930,7 +2930,10 @@ async def run_agent(
     latest = latest_user_text(messages)
     mcp_names = ()
     mcp = getattr(service, "mcp_registry", None)
-    if mcp is not None:
+    # The servers bind to one owner (ADR-213 §7); another principal (an ADR-229 key) never
+    # starts a turn on them, so it cannot reset the owner's turn state.
+    mcp_owner = getattr(getattr(mcp, "adapter", None), "owner", owner)
+    if mcp is not None and mcp_owner == owner:
         # ADR-213 §3: connector tools only on a turn whose user text names a server or a
         # keyword; without a signal nothing is spawned and the catalog is unchanged.
         mcp_names = turn_bindings(mcp, latest, MAX_CONNECTOR_TOOLS)
