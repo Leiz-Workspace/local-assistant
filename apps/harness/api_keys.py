@@ -371,6 +371,8 @@ class KeyAccess:
             raise HTTPException(503, detail={"code": "api_keys_unavailable"}) from None
         if record is None or record.revoked or record.expired():
             deny(401, "api_key_invalid")
+        # Known from here on, so a refused path or rate is still audited under this key.
+        request.state.api_key_id = record.key_id
         if not allowed(request.method, request.url.path):
             deny(403, "api_key_path_denied")
         self.limits.admit(record)
