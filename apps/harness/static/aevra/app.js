@@ -1,4 +1,4 @@
-import { agentStepView, approveConnectorAction, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
+import { agentStepView, approveConnectorAction, artifactContentUrl, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
 import { isConnectorAction } from "./connector_tools.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
@@ -18,7 +18,8 @@ import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolR
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
-import { announce, confirmDialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
+import { announce, confirmDialog, dialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
+import { CONSENT_TEXT as EDIT_CONSENT_TEXT, PROMPT_CHARS as EDIT_PROMPT_CHARS, canEdit, editCapability, editErrorText, editRequest, runEdit } from "./image_edit.js";
 import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
 import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, nextPollDelay, setAutoIndex, startIndex } from "./ui/files_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
@@ -130,6 +131,9 @@ const chatView = createChatView({
   canOpen: (artifact) => canOpenInApp(artifact),
   onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
+  // ADR-227 WP14: offered only while /status reports an edit backend.
+  canEdit: (artifact) => canEdit(artifact, imageEditCapability),
+  onEditImage: (artifact, trigger) => editImage(artifact, trigger),
   onMemoryApproval: (id, callId, choice) => decideMemoryApproval(id, callId, choice),
   onConnectorApproval: (id, callId, choice) => decideConnectorApproval(id, callId, choice),
   onMemoryUndo: (id, changeId) => undoMemory(id, changeId),
@@ -1902,6 +1906,61 @@ function cancelJob(job) {
   });
 }
 
+// Image edit (ADR-227 WP14): null until /status carries an available image_edit block.
+let imageEditCapability = null;
+const editingImages = new Set();
+
+/** The picture's natural size, read from the same-origin content route; 512 x 512 when unknown. */
+function imageNaturalSize(artifact) {
+  return new Promise((resolve) => {
+    const url = artifactContentUrl(artifact.id);
+    if (!url) return resolve({ width: 512, height: 512 });
+    const image = new Image();
+    image.decoding = "async";
+    image.onload = () => resolve({ width: image.naturalWidth || 512, height: image.naturalHeight || 512 });
+    image.onerror = () => resolve({ width: 512, height: 512 });
+    image.src = url;
+  });
+}
+
+/** "Sửa ảnh": ask for the change and the consent card, start one image_edit job and follow it. */
+async function editImage(artifact, trigger) {
+  if (!canEdit(artifact, imageEditCapability) || editingImages.has(artifact.id)) return;
+  const field = h("textarea", { rows: 4, maxlength: EDIT_PROMPT_CHARS, autofocus: true, placeholder: "Ví dụ: đổi nền thành bãi biển lúc hoàng hôn, giữ nguyên người" });
+  const consent = h("input", { type: "checkbox", name: "edit-consent" });
+  const answer = await dialog({
+    title: `Sửa ảnh ${artifact.name}`,
+    body: h("div", { class: "edit-image-form" },
+      h("label", { class: "field" }, h("span", { text: "Cần sửa gì (tiếng Việt hoặc tiếng Anh)" }), field),
+      h("label", { class: "checkbox-row" }, consent, h("span", { text: EDIT_CONSENT_TEXT })),
+      h("p", { class: "muted", text: "Ảnh gốc giữ nguyên; kết quả là ảnh mới mang nhãn \"AI\"." })),
+    actions: [{ label: "Hủy", value: null, role: "cancel" }, { label: "Sửa ảnh", tone: "primary", submit: true, value: () => ({ prompt: field.value, consent: consent.checked }) }],
+  });
+  if (!answer) return;
+  editingImages.add(artifact.id);
+  try {
+    const size = await imageNaturalSize(artifact);
+    const built = editRequest({ prompt: answer.prompt, references: [artifact.id], width: size.width, height: size.height, consent: answer.consent, capability: imageEditCapability });
+    if (built.error) {
+      toast(editErrorText(built.error, ERRORS), "error");
+      return;
+    }
+    announce("Đã gửi yêu cầu sửa ảnh.");
+    const client = { post, get: (path) => api(path, { cache: "no-store" }) };
+    const view = await runEdit(client, built.body, { sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)), onState: (step) => announce(step.text) });
+    if (view.state === "succeeded" && view.artifactId) {
+      toast("Đã sửa xong; ảnh mới mang nhãn AI.", "info");
+      previewPanel.open({ id: view.artifactId, name: view.name, size: view.size, media_type: "image/png" }, trigger);
+    } else if (view.state === "failed") {
+      toast(editErrorText(view.code, ERRORS), "error", 8000);
+    }
+  } catch (error) {
+    toast(error?.code ? editErrorText(error.code, ERRORS) : describe(error), "error", 8000);
+  } finally {
+    editingImages.delete(artifact.id);
+  }
+}
+
 // The composer offers PDF and image input only after /status says the server supports it.
 let attachmentsKnown = false;
 let statusLoad = null;
@@ -1913,6 +1972,11 @@ function applyStatus(status) {
     if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
   }
   attachmentsKnown = Boolean(status?.attachments);
+  const edit = editCapability(status);
+  if (Boolean(edit) !== Boolean(imageEditCapability)) {
+    imageEditCapability = edit;
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  } else imageEditCapability = edit;
   composer.setAttachmentCapabilities(status?.attachments || null);
   composer.setToolCapabilities(status?.chat_tools || null);
   voice.setCapabilities(status?.voice || null);
