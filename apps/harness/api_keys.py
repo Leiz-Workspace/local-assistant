@@ -425,17 +425,19 @@ def load(environ=None):
 
 
 LLM_OPERATION = {
-    "summary": "Plain model chat (OpenAI-shaped, stream only, no agent or tools)",
-    "description": "Streams `data: {choices: [{delta: {content}}]}` frames and ends with "
-    "`data: [DONE]`. `stream` must be true; `max_tokens` is 512 to 4096 (default 4096); "
-    "text messages only; each turn has 120 seconds, waiting for the GPU included.",
+    "summary": "Plain model chat (OpenAI-shaped, no agent or tools)",
+    "description": "`stream: false` (or no `stream`) returns one `chat.completion` JSON; "
+    "the answer is in `choices[0].message.content`. `stream: true` sends "
+    "`data: {choices: [{delta: {content}}]}` frames and ends with `data: [DONE]`. "
+    "`max_tokens` is 512 to 4096 (default 4096); text messages only; each turn has "
+    "120 seconds, waiting for the GPU included.",
     "requestBody": {
         "required": True,
         "content": {
             "application/json": {
                 "schema": {
                     "type": "object",
-                    "required": ["messages", "stream"],
+                    "required": ["messages"],
                     "properties": {
                         "messages": {
                             "type": "array",
@@ -453,7 +455,7 @@ LLM_OPERATION = {
                                 },
                             },
                         },
-                        "stream": {"type": "boolean", "enum": [True]},
+                        "stream": {"type": "boolean", "default": False},
                         "max_tokens": {
                             "type": "integer",
                             "minimum": 512,
@@ -462,7 +464,7 @@ LLM_OPERATION = {
                     },
                 },
                 "example": {
-                    "stream": True,
+                    "stream": False,
                     "max_tokens": 512,
                     "messages": [{"role": "user", "content": "Xin chào"}],
                 },
@@ -471,8 +473,9 @@ LLM_OPERATION = {
     },
     "responses": {
         "200": {
-            "description": "Server-Sent Events",
-            "content": {"text/event-stream": {}},
+            "description": "One chat.completion JSON, or Server-Sent Events when "
+            "`stream` is true",
+            "content": {"application/json": {}, "text/event-stream": {}},
         }
     },
 }
@@ -511,11 +514,13 @@ DOCS_TAGS = (
     ("1. Bắt đầu", "Bấm **Authorize**, dán khóa `aevra-…`, rồi thử `GET /status`."),
     (
         "2. Chat",
-        "Chat với Aevra (agent, tool, trí nhớ, tài liệu). Nên dùng `/chat/stream`.",
+        'Chat với Aevra (agent, tool, trí nhớ, tài liệu). `"stream": false` trả '
+        "một JSON có sẵn cả câu; `true` trả stream.",
     ),
     (
         "3. LLM thuần",
-        "Model trả lời trực tiếp, dạng OpenAI, không tool và không trí nhớ.",
+        "Model trả lời trực tiếp theo định dạng chat completions chuẩn, không tool, "
+        'không trí nhớ. `"stream": false` trả một JSON có sẵn cả câu.',
     ),
     (
         "4. Gửi file",
