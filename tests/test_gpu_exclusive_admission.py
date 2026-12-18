@@ -435,10 +435,11 @@ def test_a_failed_record_pauses_without_a_retry_time(runtime):
 
 @pytest.mark.parametrize(
     "end",
-    [None, "soon", "2026-12-18T10:00:00", iso(-10)],
+    [None, "soon", "2026-12-18T10:00:00", "past"],
 )
 def test_an_unknown_or_past_end_gives_the_default_retry(runtime, end):
-    write_state(runtime, expected_end=end)
+    # The past time is computed at run time so every xdist worker collects the same test ids.
+    write_state(runtime, expected_end=iso(-10) if end == "past" else end)
     assert probe_for(runtime)().retry_after == gpu_pause_state.UNKNOWN_RETRY_SECONDS
 
 
