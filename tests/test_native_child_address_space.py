@@ -39,11 +39,10 @@ print(peak() - before)
 
 ENTRY = '''
 """Run the unchanged worker entry and limits with decoding replaced by one launcher probe."""
-import sys
 from src.infrastructure import ocr_worker, {worker} as worker
 def process(*args):
     """Measure one threaded child through the production native-child launcher."""
-    command = ["/venv/bin/python", "-I", "-S", "-c", sys.argv[2]]
+    command = ["/venv/bin/python", "-I", "-S", "-c", {probe}]
     return {{"growth": int(ocr_worker.child_output(command, limit=64))}}
 worker.process = process
 worker.main()
@@ -52,13 +51,14 @@ worker.main()
 
 def probe(worker):
     """Return the worker's JSON reply after its real sandbox, rlimits and launcher ran the threaded probe."""
-    code = ENTRY.format(worker=worker)
+    # The probe is embedded, not passed as argv[2], which the video worker reads as its profile.
+    code = ENTRY.format(worker=worker, probe=repr(PROBE))
     with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as output:
         source.write(b"payload")
         source.flush()
         source.seek(0)
         subprocess.run(
-            sandbox_command(["/venv/bin/python", "-c", code, "[0]", PROBE]),
+            sandbox_command(["/venv/bin/python", "-c", code, "[0]"]),
             stdin=source,
             stdout=output,
             stderr=subprocess.DEVNULL,
