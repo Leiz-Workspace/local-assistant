@@ -308,8 +308,8 @@ def test_fence_escape_newline():
     assert all(line.startswith(office_text.FENCE) for line in hidden)
 
 
-def test_forged_label_quoted():
-    """A visible data line that imitates the label, the fence or the notice is quoted."""
+def test_forged_label_quoted(flag_on):
+    """Flag on: a visible data line that imitates the label, the fence or the notice is quoted."""
     document = Document()
     for text in (
         office_text.HIDDEN_LABEL,
@@ -682,8 +682,8 @@ def test_edit_docx_old_engine_bytes(flag_on, monkeypatch):
     assert "hidden" not in json.dumps(view)
 
 
-def test_marker_regex_spellings():
-    """The new host markers match NFC and NFD spellings at a line start only."""
+def test_marker_regex_spellings(flag_on):
+    """Flag on: the new host markers match NFC and NFD spellings at a line start only."""
     import unicodedata
 
     from src.application.services.assistant_prompt import quote_host_markers
