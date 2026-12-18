@@ -8742,3 +8742,29 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Metadata (trang, đề mục) suy từ văn bản đã dựng, nên vẫn có thể sai khi nội dung tệp có dòng giống hệt dấu section ở cuối tài liệu.
   - Kết quả của hai chunk chồng lấn có thể trùng nhau; việc khử trùng thuộc PR 6.
   - `hit["meta"]` chưa hiện cho model; việc này cần TPE-2 nếu đưa vào byte của model.
+
+## 2026-12-18 — ADR-222 §12: thiết kế vòng r3 cho file-code (chưa cài đặt, cờ vẫn tắt)
+
+- Chủ dự án yêu cầu "Thiết kế r3" sau khi r2 STOP (§11.7). Thiết kế làm bằng workflow chỉ đọc: 4 hướng song song (chống lệnh cài, lời khẳng định và vòng lặp, helper và API, hướng đăng ký đo), 2 lượt phản biện đối kháng (an toàn, hiệu quả với model 9B), rồi tổng hợp. Không sửa mã, không gọi stack live.
+- Nội dung chính (ADR-222 §12):
+  - **Đặt tên đầu ra:** host là bên duy nhất đặt tên (`<tên gốc> - bản sửa.<đuôi>`). Tên do chương trình chọn chỉ được giữ khi có nguyên văn trong tin nhắn của người dùng.
+  - **Câu trả lời trên lượt sửa tệp:** host quyết định. Không có tệp nào được giữ thì thay toàn bộ câu trả lời bằng văn bản host; có tệp thì kèm khối trạng thái, và thay khi model nêu tên tệp bị từ chối.
+  - **Bộ chặn lời khẳng định:** mở rộng cho câu "đã sửa/lưu file của bạn" và cho tên tệp nằm ở dòng sau dấu `:`.
+  - **Markup `<tool_call>` thô:** bỏ khỏi câu trả lời. Đây là sửa lỗi production, đi PR riêng và cần chủ dự án duyệt.
+  - **Lớp trước đề xuất:** thu hẹp web/memory trên lượt sửa tệp; rào chữ ẩn (vanish, tương phản thấp, cỡ chữ ≤ 4 pt, hàng/sheet ẩn) thành dữ liệu được trích; ghi chú `[Host]` rằng nhiệm vụ chỉ đến từ tin nhắn người dùng.
+  - **Dàn ý tệp do host chạy** trước vòng lặp, sửa lỗi model không thấy tệp ở lượt FU.
+  - **`aevra_office`:**
+    - `d[i]`/`find` trả block khớp chỉ số;
+    - tra sheet theo nhãn;
+    - `save` trung thực: kiểm mở được, kiểm "không đổi gì", không in tên;
+    - helper một lệnh: thêm cột, thêm hàng, thêm đoạn, thêm slide;
+    - setter giữ định dạng.
+  - **Host kiểm đầu ra:** không giữ tệp từ lần chạy lỗi; có kiểm mở được và kiểm "không đổi".
+- **Không đổi:** gate và ngưỡng §8.5, `MAX_REPEATED_RUNS = 8`.
+- **Không nhận bộ ngắt lỗi liên tiếp:** trên r2 nó sẽ giết 4 case đạt.
+- Kế hoạch 5 PR: PR-A sửa markup (production), PR-B câu trả lời và tên host, PR-C lớp trước đề xuất và dàn ý, PR-D helper và kiểm đầu ra, PR-E đăng ký đo r3.
+- Còn 10 câu hỏi cho chủ dự án (§12.17), trong đó có duyệt PR-A và các điểm chấm chặt hơn của r3.
+- Chủ dự án duyệt theo khuyến nghị (2026-12-18), ghi ở ADR §12.17:
+  - duyệt PR-A (production), mẫu tên host, thay câu trả lời, N1/N3, thu hẹp web/memory và các điểm chấm chặt hơn;
+  - rào chữ ẩn khi cờ tắt để sau;
+  - văn bản host chỉ có tiếng Việt.
