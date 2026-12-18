@@ -175,10 +175,17 @@ export const OUTPUT_REASONS = Object.freeze({
   file_type_mismatch: "nội dung tệp không khớp với đuôi tệp",
   invalid_name: "tên tệp không hợp lệ",
   verification_failed: "tệp không qua được bước kiểm tra",
+  // ADR-222 §12.9: a failed run keeps no file; an unreadable or unchanged copy is not kept.
+  program_failed: "chương trình chạy lỗi nên tệp không được giữ",
+  unreadable: "tệp không mở được",
+  no_change: "tệp không khác gì tệp đầu vào",
 });
 
-/** The host notices a turn may carry (`event: notice`); anything else is ignored. */
-export const HOST_NOTICES = Object.freeze(["file_claim_unverified"]);
+/**
+ * The host notices a turn may carry (`event: notice`); anything else is ignored. The message is
+ * marked as host text by this code only, never by a prefix in the answer text (ADR-222 §12.3).
+ */
+export const HOST_NOTICES = Object.freeze(["file_claim_unverified", "file_turn_host_answer"]);
 
 /**
  * The Vietnamese text of an agent step's failure code: AGENT_STEP_OVERRIDES, then api.js ERRORS

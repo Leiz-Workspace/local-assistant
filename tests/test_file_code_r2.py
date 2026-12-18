@@ -66,6 +66,7 @@ from src.infrastructure.generated_output import (
     verify_generated_output,
 )
 from src.infrastructure.office_create import OfficeWorkerError
+from src.application.services.file_turn_answer import NOTICE_CODE as HOST_ANSWER_CODE
 from tests.test_agent_create_tools import agent_client, answer, call
 from tests.test_agent_file_code import (
     FakeRunner,
@@ -784,6 +785,28 @@ def notices(body):
 
 
 EDIT = [{"role": "user", "content": "Nhân bản slide 2 của ke hoach nam.pptx"}]
+# ADR-222 §12.2/§12.3 (r3): on a flag-on files-layout turn the host names the output and,
+# when nothing was kept, writes the answer itself (the answer stream is never opened).
+HOST_COPY = "ke hoach nam - bản sửa.pptx"
+HOST_HEAD = (
+    "Thông báo của hệ thống: yêu cầu sửa tệp chưa hoàn thành. Lượt này không có tệp mới "
+    "nào được giữ."
+)
+
+
+def assert_host_answer(response, model_text):
+    """The r3 host answer of a refused-output turn: no model text, no refused name."""
+    text = answer_text(response.text)
+    assert text.startswith(HOST_HEAD) and "bị trùng" in text
+    assert model_text not in text and COPY not in text and HOST_COPY not in text
+    assert "duplicate_part_name" not in text
+    (event,) = notices(response.text)
+    assert event["code"] == HOST_ANSWER_CODE and event["policy"] == "host"
+    assert event["rejected"] == [
+        {"name": HOST_COPY, "code": "output_rejected", "reason": "duplicate_part_name"}
+    ]
+    assert response.text.rstrip().endswith("data: [DONE]")
+    return event
 
 
 def http_turn(auth_settings, tmp_path, monkeypatch, actions, answer_stream, runner):
@@ -817,24 +840,18 @@ def test_o2_false_claim_after_refused_outputs_gets_the_host_notice(
     )
     assert response.status_code == 200, response.text
     assert made == []
-    text = answer_text(response.text)
-    assert text.startswith("Đã hoàn thành! Tệp mới: ke hoach nam - ban sao.pptx\n\n> ")
-    assert "không có tệp nào được tạo" in text and "bị trùng" in text
-    assert "duplicate_part_name" not in text
-    (event,) = notices(response.text)
-    assert event["code"] == NOTICE_CODE and event["rule"] == "claim_without_file"
-    assert event["rejected"] == [
-        {"name": COPY, "code": "output_rejected", "reason": "duplicate_part_name"}
-    ]
-    # The notice comes before [DONE] and the audit line carries counts only.
-    assert response.text.rstrip().endswith("data: [DONE]")
+    # r3: the host answers instead of appending a notice to the model's claim.
+    assert_host_answer(response, "Đã hoàn thành!")
     line = next(
         r.getMessage()
         for r in caplog.records
-        if "file_claim_guard_fired" in r.getMessage()
+        if "file_turn_host_answer" in r.getMessage()
     )
-    assert line == "file_claim_guard_fired rule=claim_without_file rejected=1 stored=0"
-    assert "ban sao" not in caplog.text
+    assert line == (
+        "file_turn_host_answer policy=host exit=answer runs=1 failed=0 stored=0 "
+        "rejected=1 rule=-"
+    )
+    assert "ban sao" not in caplog.text and "bản sửa" not in caplog.text
 
 
 def test_o2_correct_failure_answer_gets_no_notice(auth_settings, tmp_path, monkeypatch):
@@ -848,8 +865,8 @@ def test_o2_correct_failure_answer_gets_no_notice(auth_settings, tmp_path, monke
         FakeRunner(done(files=[(COPY, b"PK copy")])),
     )
     assert response.status_code == 200
-    assert notices(response.text) == []
-    assert "Thông báo của hệ thống" not in answer_text(response.text)
+    # r3: a refused-only turn is answered by the host, even after a correct answer.
+    assert_host_answer(response, "Không tạo được tệp")
 
 
 def test_a_turn_without_code_run_is_never_guarded(auth_settings, tmp_path, monkeypatch):
@@ -862,8 +879,13 @@ def test_a_turn_without_code_run_is_never_guarded(auth_settings, tmp_path, monke
         FakeRunner(),
     )
     assert response.status_code == 200
-    assert notices(response.text) == []
-    assert answer_text(response.text) == "Đã tạo tệp mới.pptx cho bạn."
+    # r3: the claim guard never fires without code.run; the host status line follows.
+    (event,) = notices(response.text)
+    assert event["code"] == HOST_ANSWER_CODE and event["policy"] == "appended"
+    assert event["rule"] is None and event["runs"] == 0
+    assert answer_text(response.text) == (
+        "Đã tạo tệp mới.pptx cho bạn.\n\n> Lượt này không tạo tệp mới nào."
+    )
 
 
 def test_flag_off_data_layout_false_claim_gets_the_notice_too(
@@ -1084,9 +1106,8 @@ def test_o2_second_review_false_claims_get_the_notice(
     )
     assert response.status_code == 200, response.text
     assert made == []
-    (event,) = notices(response.text)
-    assert event["rule"] == "claim_without_file"
-    assert answer_text(response.text).startswith(text + "\n\n> Thông báo")
+    # r3: the host answer replaces the false claim.
+    assert_host_answer(response, text)
 
 
 def o3_turn(auth_settings, tmp_path, monkeypatch, steps, runner, chat=False):
@@ -1136,12 +1157,9 @@ def test_o3_loop_written_false_claim_gets_the_host_notice(
         FakeRunner(done(files=[(COPY, b"PK copy")])),
     )
     assert response.status_code == 200, response.text
-    text = answer_text(response.text)
-    assert text.startswith(
-        "I duplicated slide 2 and saved it.\n\n> Thông báo của hệ thống:"
-    )
-    (event,) = notices(response.text)
-    assert event["rejected"][0]["reason"] == "duplicate_part_name"
+    # r3: the host answer replaces the loop-written false claim.
+    event = assert_host_answer(response, "I duplicated slide 2")
+    assert event["exit"] == "final_text"
 
 
 def test_o3_chat_json_carries_the_notice_too(auth_settings, tmp_path, monkeypatch):
@@ -1157,8 +1175,10 @@ def test_o3_chat_json_carries_the_notice_too(auth_settings, tmp_path, monkeypatc
     assert response.status_code == 200, response.text
     body = response.json()
     content = body["result"]["choices"][0]["message"]["content"]
-    assert content.startswith("Đã xong, mời bạn tải về.\n\n> Thông báo của hệ thống:")
-    assert body["host_notice"]["code"] == NOTICE_CODE
+    # r3: /chat carries the same host answer and its notice.
+    assert content.startswith(HOST_HEAD) and "Đã xong" not in content
+    assert body["host_notice"]["code"] == HOST_ANSWER_CODE
+    assert body["host_notice"]["policy"] == "host"
 
 
 def test_o3_true_answer_with_a_stored_file_is_untouched(
@@ -1176,8 +1196,17 @@ def test_o3_true_answer_with_a_stored_file_is_untouched(
         FakeRunner(done(files=[("ghi chu moi.txt", b"x\n")])),
     )
     assert response.status_code == 200
-    assert notices(response.text) == []
-    assert answer_text(response.text) == "Đã lưu tệp mới ghi chu moi.txt."
+    # r3: the host named the file; an answer naming the program's name is replaced by
+    # the host text, which names only the stored host name.
+    (event,) = notices(response.text)
+    assert event["code"] == HOST_ANSWER_CODE and event["policy"] == "replaced"
+    host = "ke hoach nam - kết quả.txt"
+    assert event["stored"] == [host]
+    text = answer_text(response.text)
+    assert text.startswith(
+        f'Thông báo của hệ thống: tệp mới: `"{host}"` (tải ở thẻ code.run).'
+    )
+    assert "ghi chu moi" not in text
 
 
 # --- 5. the repeat guard (r1 FL-06) -----------------------------------------------------------
