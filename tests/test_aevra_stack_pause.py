@@ -4,6 +4,7 @@ No test stops a container, reads NVML or touches the real runtime directory: the
 llama, the app unit and a foreign GPU tenant, and every record lives under pytest's tmp_path.
 """
 
+import ast
 import fcntl
 import json
 import logging
@@ -13,10 +14,11 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
-from benchmarks import measurement_lock
+from benchmarks import gpu_measurement_lock, measurement_lock
 from scripts import aevra_stack as guard
 from scripts.aevra_stack import Container
 from src.application.services import gpu_admission
@@ -836,7 +838,7 @@ def test_status_and_preflight_ignore_the_pause(exclusive):
 
 def test_every_reader_uses_the_guard_record_name_and_bounds():
     assert guard.GPU_STATE_NAME == gpu_pause_state.STATE_NAME
-    assert guard.GPU_STATE_NAME == measurement_lock.GPU_STATE_NAME
+    assert guard.GPU_STATE_NAME == gpu_measurement_lock.GPU_STATE_NAME
     assert guard.GPU_STATE_MAX_BYTES == gpu_pause_state.MAX_BYTES
     assert guard.GPU_STATES == gpu_pause_state.STATES
     assert set(guard.STACKS) == gpu_pause_state.STACKS
@@ -868,7 +870,7 @@ def test_a_record_holds_labels_only(exclusive):
 def test_a_measurement_cannot_start_while_core_is_paused(exclusive):
     write_record(exclusive)
     directory = state_dir(exclusive, "core")
-    lock = measurement_lock.MeasurementLock(
+    lock = gpu_measurement_lock.MeasurementLock(
         "core",
         owner="bench-test",
         purpose="pause check",
@@ -883,6 +885,124 @@ def test_a_measurement_cannot_start_while_core_is_paused(exclusive):
     record_path(exclusive).unlink()
     with lock:
         assert (directory / measurement_lock.LOCK_NAME).exists()
+
+
+def pause_lock(layout):  # noqa: F811
+    return gpu_measurement_lock.MeasurementLock(
+        "core",
+        owner="bench-test",
+        purpose="pause check",
+        expected_seconds=60,
+        state_root=layout["state"],
+        runtime_dir=str(layout["runtime"]),
+    )
+
+
+def test_a_pause_written_while_the_lock_is_taken_is_seen_and_the_lock_released(
+    exclusive, monkeypatch
+):
+    directory = state_dir(exclusive, "core")
+    taken = []
+    original = measurement_lock.MeasurementLock.acquire
+
+    def acquire_then_pause(self):
+        # The guard pauses after the first check and before this lock exists.
+        record = original(self)
+        taken.append((directory / measurement_lock.LOCK_NAME).exists())
+        write_record(exclusive)
+        return record
+
+    monkeypatch.setattr(measurement_lock.MeasurementLock, "acquire", acquire_then_pause)
+    lock = pause_lock(exclusive)
+    with pytest.raises(measurement_lock.MeasurementLockRefused) as caught:
+        lock.acquire()
+    assert caught.value.code == "core_paused" and taken == [True]
+    assert not (directory / measurement_lock.LOCK_NAME).exists()
+    assert lock.record is None
+
+
+def test_an_unreadable_pause_record_still_refuses(exclusive):
+    record_path(exclusive).symlink_to(exclusive["runtime"] / "missing")
+    directory = state_dir(exclusive, "core")
+    with pytest.raises(measurement_lock.MeasurementLockRefused) as caught:
+        pause_lock(exclusive).acquire()
+    assert caught.value.code == "core_paused"
+    assert not (directory / measurement_lock.LOCK_NAME).exists()
+
+
+def test_a_missing_runtime_dir_keeps_the_base_refusal(exclusive):
+    state_dir(exclusive, "core")
+    lock = gpu_measurement_lock.MeasurementLock(
+        "core",
+        owner="bench-test",
+        purpose="pause check",
+        expected_seconds=60,
+        state_root=exclusive["state"],
+        runtime_dir="relative",
+    )
+    with pytest.raises(measurement_lock.MeasurementLockRefused) as caught:
+        lock.acquire()
+    assert caught.value.code == "runtime_dir_missing"
+
+
+# The closed ADR-222 r2 runner keeps its registered bytes; it is never run again.
+BARE_LOCK_ALLOWED = {"benchmarks/scripts/file_code_r2.py"}
+
+
+def bare_lock_uses(tree):
+    """Names of the #245 MeasurementLock class (not the ADR-228 subclass) a module takes."""
+    aliases, found = set(), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "benchmarks":
+            aliases.update(
+                alias.asname or alias.name
+                for alias in node.names
+                if alias.name == "measurement_lock"
+            )
+        elif isinstance(node, ast.Import):
+            aliases.update(
+                alias.asname
+                for alias in node.names
+                if alias.name == "benchmarks.measurement_lock" and alias.asname
+            )
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "benchmarks.measurement_lock"
+        ):
+            found.extend(
+                alias.name for alias in node.names if alias.name == "MeasurementLock"
+            )
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == "MeasurementLock"
+            and isinstance(node.value, ast.Name)
+            and node.value.id in aliases
+        ):
+            found.append(f"{node.value.id}.MeasurementLock")
+    return found
+
+
+def test_live_runners_take_the_lock_that_refuses_core_paused():
+    root = Path(__file__).resolve().parents[1]
+    offenders = {}
+    for path in sorted((root / "benchmarks").rglob("*.py")):
+        name = path.relative_to(root).as_posix()
+        if name.startswith("benchmarks/tests/") or name in BARE_LOCK_ALLOWED | {
+            "benchmarks/measurement_lock.py",
+            "benchmarks/gpu_measurement_lock.py",
+        }:
+            continue
+        uses = bare_lock_uses(ast.parse(path.read_text(encoding="utf-8")))
+        if uses:
+            offenders[name] = uses
+    assert offenders == {}
+    assert bare_lock_uses(
+        ast.parse("from benchmarks import measurement_lock as m\nm.MeasurementLock")
+    ) == ["m.MeasurementLock"]
+    assert bare_lock_uses(
+        ast.parse("from benchmarks.measurement_lock import MeasurementLock")
+    ) == ["MeasurementLock"]
 
 
 # -- review fixes: the dead-man's bounded wait for the flock, and a running broker job ----------

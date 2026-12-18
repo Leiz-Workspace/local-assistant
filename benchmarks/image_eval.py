@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from benchmarks import measurement_lock as mlock  # noqa: E402
+from benchmarks.gpu_measurement_lock import MeasurementLock  # noqa: E402
 from src.infrastructure import image_generation as sd  # noqa: E402
 from src.infrastructure import image_generation_flux as flux  # noqa: E402
 
@@ -699,7 +700,7 @@ def main(
     *,
     runner=run_process,
     sampler=Sampler,
-    lock_factory=mlock.MeasurementLock,
+    lock_factory=MeasurementLock,
     health=mlock.probe_core,
     completion=probe_core_completion,
 ):
