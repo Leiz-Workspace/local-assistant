@@ -11,6 +11,7 @@ import copy
 import importlib.util
 import io
 import os
+import re
 import warnings
 import zipfile
 from uuid import UUID, uuid4
@@ -25,6 +26,7 @@ from openpyxl.worksheet.table import Table
 from openpyxl.workbook.defined_name import DefinedName
 from PIL import Image
 from pptx import Presentation
+from pptx.dml.color import RGBColor as PptxRGB
 from pptx.util import Inches
 
 from src.infrastructure.code_sandbox import OFFICE_LIB
@@ -42,6 +44,12 @@ needs_sandbox = pytest.mark.skipif(
 )
 RED = RGBColor(0xC0, 0x00, 0x00)
 TEAL = RGBColor(0x0F, 0x76, 0x6E)
+
+
+@pytest.fixture(autouse=True)
+def in_work_dir(tmp_path, monkeypatch):
+    """ADR-222 §12.8 H3: ao.save takes bare names in the working directory, as in the sandbox."""
+    monkeypatch.chdir(tmp_path)
 
 
 def png(color=(200, 30, 30)):
@@ -140,7 +148,7 @@ def reopen_docx(path):
     return Document(path)
 
 
-def verify(path):
+def verify(path, open_check=False, inputs=()):
     """Run the host verifier with the real office worker on one saved file."""
     from src.infrastructure.office_create import OfficeWorker
 
@@ -148,7 +156,11 @@ def verify(path):
         content = stream.read()
     return asyncio.run(
         verify_generated_output(
-            content, str(path).rsplit(".", 1)[1], office=OfficeWorker()
+            content,
+            str(path).rsplit(".", 1)[1],
+            office=OfficeWorker(),
+            open_check=open_check,
+            inputs=inputs,
         )
     )
 
@@ -184,7 +196,8 @@ def test_inspect_pages_long_outlines_and_takes_loaded_objects(capsys):
         doc.add_paragraph(f"dòng {number}")
     ao.inspect(doc, limit=10)
     out = capsys.readouterr().out.splitlines()
-    assert len(out) == 12 and out[-1] == "... 20 more lines (ao.inspect(..., start=10))"
+    assert len(out) == 13 and out[-2] == "... 20 more lines (ao.inspect(..., start=10))"
+    assert out[-1] == ao.INSPECT_HINTS["docx"]
     ao.inspect(doc, start=25)
     assert (
         capsys.readouterr().out.splitlines()[1]
@@ -199,7 +212,7 @@ def test_inspect_pages_long_outlines_and_takes_loaded_objects(capsys):
 def test_save_writes_a_new_checked_file_and_refuses_a_read_only_input(tmp_path, capsys):
     doc = minutes_doc()
     target = tmp_path / "bien ban moi.docx"
-    assert ao.save(doc, str(target)) == str(target)
+    assert ao.save(doc, "bien ban moi.docx") == "bien ban moi.docx"
     # ADR-222 §12.2: the line names no file and never says "saved".
     out = capsys.readouterr().out
     assert out.startswith("ao: wrote the edited copy (") and "Not kept yet" in out
@@ -210,12 +223,12 @@ def test_save_writes_a_new_checked_file_and_refuses_a_read_only_input(tmp_path, 
     os.chmod(original, 0o444)
     try:
         if not os.access(original, os.W_OK):
-            with pytest.raises(PermissionError, match="read-only input"):
-                ao.save(doc, str(original))
+            with pytest.raises(FileExistsError, match="read-only input"):
+                ao.save(doc, "goc.docx")
     finally:
         os.chmod(original, 0o644)
     with pytest.raises(ValueError, match="docx object under a .docx name"):
-        ao.save(doc, str(tmp_path / "sai.xlsx"))
+        ao.save(doc, "sai.xlsx")
 
 
 def test_check_package_names_duplicates_and_macro_parts(tmp_path):
@@ -273,7 +286,7 @@ def test_replace_text_keeps_the_format_of_the_run_where_a_match_starts():
     assert ao.replace_text(table, "Thư ký", "Thủ quỹ") == 1
     cell_run = table.cell(2, 1).paragraphs[0].runs[0]
     assert cell_run.text == "Thủ quỹ" and cell_run.font.color.rgb == TEAL
-    assert ao.replace_text(doc, "không có", "x") == 0
+    assert ao.replace_text(doc, "không có", "x", missing_ok=True) == 0
     with pytest.raises(ValueError, match="must not be empty"):
         ao.replace_text(place, "", "x")
 
@@ -289,7 +302,7 @@ def test_replace_text_keeps_an_inline_picture_in_the_same_run(tmp_path):
     assert doc.paragraphs[0].text == "Logo doanh nghiệp: "
     assert len(body.xpath(".//w:drawing")) == 1
     path = tmp_path / "logo.docx"
-    ao.save(doc, str(path))
+    ao.save(doc, path.name)
     assert len(Document(path).inline_shapes) == 1
 
 
@@ -323,7 +336,7 @@ def test_replace_text_spans_three_runs_and_reaches_headers():
 
 def test_copy_block_deep_copies_tables_and_paragraphs_before_the_section(tmp_path):
     doc = minutes_doc()
-    new = ao.copy_block(doc, 1, 2)
+    new = ao.copy_block(doc, 1, end=2)
     assert new == [6, 7]
     body = doc.element.body
     assert body[-1].tag.endswith("sectPr")
@@ -337,7 +350,7 @@ def test_copy_block_deep_copies_tables_and_paragraphs_before_the_section(tmp_pat
     # after= places the copies right after that block.
     assert ao.copy_block(doc, 0, after=0) == [1]
     assert ao.blocks(doc)[1].text == "Biên bản họp nhóm dự án"
-    ao.save(doc, str(tmp_path / "copy.docx"))
+    ao.save(doc, "copy.docx")
     again = reopen_docx(tmp_path / "copy.docx")
     assert len(again.tables) == 2 and again.tables[1].cell(1, 0).text == "Cường"
 
@@ -353,7 +366,7 @@ def test_copy_block_renumbers_drawings_and_drops_bookmarks(tmp_path):
     first.insert(0, start)
     ao.copy_block(doc, 1)
     assert not doc.paragraphs[-1]._p.xpath(".//w:bookmarkStart")
-    ao.save(doc, str(tmp_path / "pictures.docx"))
+    ao.save(doc, "pictures.docx")
     assert len(reopen_docx(tmp_path / "pictures.docx").inline_shapes) == 2
 
 
@@ -362,7 +375,7 @@ def test_copy_and_delete_block_refuse_bad_ranges():
     with pytest.raises(IndexError, match="start out of range"):
         ao.copy_block(doc, 6)
     with pytest.raises(ValueError, match="end must not be before start"):
-        ao.copy_block(doc, 3, 1)
+        ao.copy_block(doc, 3, end=1)
     with pytest.raises(TypeError, match="start must be an int"):
         ao.delete_block(doc, "1")
     assert ao.copy_block(doc, -1) == [6]
@@ -372,7 +385,7 @@ def test_delete_block_keeps_the_section_and_one_paragraph():
     doc = minutes_doc()
     assert ao.delete_block(doc, 2) == 1
     assert len(doc.tables) == 0 and ao.find(doc, "Thư ký") == []
-    assert ao.delete_block(doc, 0, -1) == 5
+    assert ao.delete_block(doc, 0, end=-1) == 5
     body = doc.element.body
     assert [child.tag.rsplit("}", 1)[1] for child in body] == ["p", "sectPr"]
 
@@ -399,7 +412,7 @@ def test_insert_table_row_like_copies_the_row_format_with_empty_text(tmp_path):
     assert table.rows[-1]._tr is last._tr
     with pytest.raises(IndexError, match="at out of range"):
         ao.insert_table_row_like(table, 0, at=9)
-    ao.save(doc, str(tmp_path / "rows.docx"))
+    ao.save(doc, "rows.docx")
     assert len(reopen_docx(tmp_path / "rows.docx").tables[0].rows) == 6
 
 
@@ -417,7 +430,7 @@ def test_set_cell_text_keeps_one_formatted_run_and_uses_the_paragraph_mark():
     mark.append(rpr)
     ao.set_cell_text(empty, "Mới")
     assert empty.paragraphs[0].runs[0].bold is True
-    with pytest.raises(ValueError, match="set_cell_text needs"):
+    with pytest.raises(TypeError, match="needs the loaded object"):
         ao.set_cell_text("text", "x")
 
 
@@ -451,7 +464,7 @@ def test_insert_row_like_shifts_formulas_merges_heights_and_copies_styles(tmp_pa
     assert str(sheet.data_validations.dataValidation[0].sqref) == "C2:C5"
     assert book.defined_names["Hang"].attr_text == "Kho!$A$2:$E$5"
     assert sheet.row_dimensions[4].height == 21
-    ao.save(book, str(tmp_path / "kho moi.xlsx"))
+    ao.save(book, "kho moi.xlsx")
     again = load_workbook(tmp_path / "kho moi.xlsx")
     assert again["Kho"]["E7"].value == "=SUM(E2:E5)" and again["Kho"].max_row == 8
 
@@ -482,7 +495,7 @@ def test_a_row_added_below_the_last_row_joins_totals_tables_and_names(tmp_path):
     # A merge never grows.
     assert [str(item) for item in sheet.merged_cells.ranges] == ["A7:B7"]
     path = tmp_path / "kho them dong.xlsx"
-    ao.save(book, str(path))
+    ao.save(book, path.name)
     again = load_workbook(path)
     assert again["Kho"]["E6"].value == "=SUM(E2:E5)"
     assert again["Kho"].tables["Hang_hoa"].ref == "A1:E5"
@@ -547,7 +560,7 @@ def test_insert_row_like_shifts_list_sources_rule_formulas_and_the_print_area(tm
     assert ws.print_area == "'Kho'!$A$1:$E$7"
     assert ws.print_title_rows == titles
     path = tmp_path / "kho moi.xlsx"
-    ao.save(book, str(path))
+    ao.save(book, path.name)
     again = load_workbook(path)
     stored = again["Kho"].data_validations.dataValidation[0].formula1
     assert stored.lstrip("=") == "$H$11:$H$13"
@@ -607,7 +620,7 @@ def test_add_sheet_like_copies_next_to_its_source_and_checks_the_name(tmp_path):
             ao.add_sheet_like(book, "Kho", name)
     with pytest.raises(KeyError, match="no sheet"):
         ao.add_sheet_like(book, "Thiếu", "Mới")
-    ao.save(book, str(tmp_path / "them sheet.xlsx"))
+    ao.save(book, "them sheet.xlsx")
     assert load_workbook(tmp_path / "them sheet.xlsx").sheetnames[1] == "Mẫu trống"
 
 
@@ -617,7 +630,7 @@ def test_replace_text_and_find_in_a_workbook_leave_formulas_alone():
     assert ao.replace_text(book, "Tổng", "Cộng") == 2
     assert book["Kho"]["B5"].value == "Cộng" and book["Kho"]["B5"].font.b is True
     assert book["Kho"]["C5"].value == "=SUM(C2:C4)"
-    assert ao.replace_text(book["Kho"], "Kho", "x") == 0
+    assert ao.replace_text(book["Kho"], "Kho", "x", missing_ok=True) == 0
     ao.set_cell_text(book["Kho"]["B2"], "Bút bi")
     assert book["Kho"]["B2"].alignment.horizontal == "center"
 
@@ -643,7 +656,7 @@ def test_duplicate_slide_copies_shapes_pictures_and_tables(tmp_path):
     assert original.cell(1, 1).text == "ô 11"
     assert ao.duplicate_slide(deck, 0, at=4) is deck.slides[4]
     path = tmp_path / "nhan ban.pptx"
-    ao.save(deck, str(path))
+    ao.save(deck, path.name)
     with zipfile.ZipFile(path) as package:
         names = package.namelist()
     assert len(names) == len(set(names))
@@ -667,7 +680,7 @@ def test_move_and_delete_slide_keep_a_valid_order(tmp_path):
     with pytest.raises(IndexError, match="old out of range"):
         ao.move_slide(deck, 4, 0)
     path = tmp_path / "sap xep.pptx"
-    ao.save(deck, str(path))
+    ao.save(deck, path.name)
     again = Presentation(path)
     assert slide_titles(again) == ["Phần 1", "Phần 3"]
     with zipfile.ZipFile(path) as package:
@@ -711,7 +724,7 @@ def test_a_slide_added_after_a_delete_never_reuses_a_kept_part_name(tmp_path):
         ]
         assert len(names) == len(set(names)) == len(deck.slides), name
         path = tmp_path / f"{name}.pptx"
-        ao.save(deck, str(path))
+        ao.save(deck, path.name)
         ao.check_package(str(path))
     again = Presentation(tmp_path / "xoa dau nhan ban.pptx")
     assert slide_titles(again) == ["Phần 2", "Phần 2", "Phần 3"]
@@ -762,7 +775,7 @@ def test_deleting_a_slide_another_slide_links_to_keeps_part_names_unique(tmp_pat
     path = tmp_path / "bo slide - bot slide.pptx"
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        ao.save(deck, str(path))
+        ao.save(deck, path.name)
     ao.check_package(str(path))
     again = Presentation(path)
     assert slide_titles(again) == ["Phần 1", "Phần 3"]
@@ -833,7 +846,7 @@ def naive_duplicate(deck, index):
 @needs_sandbox
 def test_every_helper_output_passes_the_host_verifier(tmp_path):
     doc = minutes_doc()
-    ao.copy_block(doc, 1, 2)
+    ao.copy_block(doc, 1, end=2)
     ao.set_cell_text(ao.insert_table_row_like(doc.tables[0], 2).cells[0], "Chi")
     ao.delete_block(doc, ao.find(doc, "Ghi chú cuối")[0])
     ao.replace_text(doc, "Hà Nội", "Huế")
@@ -848,9 +861,8 @@ def test_every_helper_output_passes_the_host_verifier(tmp_path):
     ao.duplicate_slide(deck, 0)
     ao.replace_text(deck, "Phần", "Mục")
     for obj, name in ((doc, "ra.docx"), (book, "ra.xlsx"), (deck, "ra.pptx")):
-        path = str(tmp_path / name)
-        ao.save(obj, path)
-        media, _ = verify(path)
+        ao.save(obj, name)
+        media, _ = verify(tmp_path / name)
         assert media.startswith("application/vnd.openxmlformats-officedocument")
 
 
@@ -870,7 +882,7 @@ def test_the_naive_slide_copy_fails_with_a_named_reason(tmp_path):
     # The helper on the same deck gives a package the verifier keeps.
     deck = deck_with_picture()
     ao.duplicate_slide(deck, 1)
-    ao.save(deck, str(tmp_path / "helper.pptx"))
+    ao.save(deck, "helper.pptx")
     verify(tmp_path / "helper.pptx")
 
 
@@ -892,7 +904,7 @@ SANDBOX_PROGRAM = """
 import aevra_office as ao
 ao.inspect('bien ban.docx', limit=3)
 d = ao.load('bien ban.docx')
-new = ao.copy_block(d, 1, 2)
+new = ao.copy_block(d, 1, end=2)
 ao.replace_text(d.paragraphs[-1], 'Hà Nội', 'Cần Thơ')
 ao.save(d, 'bien ban - them.docx')
 wb = ao.load('kho.xlsx')
@@ -980,5 +992,740 @@ async def test_the_library_runs_in_the_code_venv_and_its_outputs_are_kept(
             "trinh bay - them.pptx",
         ]
         assert all(item["state"] == "stored" for item in result.display["files"])
+    finally:
+        store.close()
+
+
+# --- ADR-222 §12.8 (r3): facade, honest save, helper contracts, hints, setters ---------------
+
+NAVY = PptxRGB(0x1F, 0x2A, 0x44)
+
+
+def saved(obj, name):
+    """Write a fixture with the plain library into the working directory; return its name."""
+    obj.save(name)
+    return name
+
+
+def loaded_minutes():
+    return ao.load(saved(minutes_doc(), "bien ban.docx"))
+
+
+def stock_without_note():
+    """The stock sheet whose last row is its totals row (the note row removed)."""
+    book = stock_book()
+    sheet = book["Kho"]
+    sheet.unmerge_cells("A6:B6")
+    sheet.delete_rows(6)
+    return book
+
+
+def test_d_index_matches_inspect(capsys):
+    d = loaded_minutes()
+    text = ao.inspect(d)
+    assert capsys.readouterr().out == text + "\n"
+    numbered = [line for line in text.splitlines() if line.startswith("[")]
+    assert len(d) == len(numbered) == 6
+    for line, block in zip(numbered, d):
+        assert isinstance(block, ao.Block)
+        assert block == int(line[1 : line.index("]")])
+        assert block.kind == line.split()[1]
+    assert d[2].kind == "T" and len(d[2].rows) == 3
+    assert d[-1] == 5 and d[-1].text == "Ghi chú cuối."
+    assert d.blocks == list(range(6)) and d[1:3] == [1, 2]
+    found = ao.find(d, "Thư ký")
+    assert found == [2] and isinstance(found[0], ao.Block)
+    assert found[0].rows[2].cells[1].text == "Thư ký"
+    assert repr(d[2]) == "2" and str(d[2]) == "2" and d[2] + 1 == 3
+    with pytest.raises(TypeError, match="ao.find"):
+        d["Thư ký"]
+    with pytest.raises(IndexError, match="block out of range"):
+        d[6]
+    assert text.splitlines()[-1] == ao.INSPECT_HINTS["docx"]
+
+
+def test_block_text_setter_routes_to_set_text():
+    d = loaded_minutes()
+    block = d[1]
+    block.text = "Nơi họp: Huế"
+    paragraph = d.paragraphs[1]
+    assert paragraph.text == "Nơi họp: Huế"
+    # The first run (bold "Địa điểm: ") keeps its format; the other runs are gone.
+    assert len(paragraph.runs) == 1 and paragraph.runs[0].bold is True
+    block.style = "Heading 2"
+    assert d.paragraphs[1].style.name == "Heading 2"
+    # FL-01: an attribute the paragraph does not have is refused, never set silently.
+    with pytest.raises(AttributeError, match="no settable 'colour'"):
+        block.colour = "red"
+    with pytest.raises(TypeError, match="table"):
+        d[2].text = "x"
+    with pytest.raises(AttributeError, match=r"block 2 \(a table\) has no attribute"):
+        d[2].runs
+    hit = ao.find(d, "Ghi chú cuối")[0]
+    hit.text = "Kết thúc."
+    assert d[5].text == "Kết thúc."
+
+
+def test_paragraphs_block_mapping():
+    d = loaded_minutes()
+    # Block 3 is the third body paragraph; python-docx's paragraphs[3] is the picture one.
+    assert d.paragraphs[d[3]].text == "Ảnh minh họa:"
+    assert d.paragraphs[3].text == "" and len(d.paragraphs) == 5
+    with pytest.raises(TypeError, match="block 2 is a table, not a paragraph"):
+        d.paragraphs[d[2]]
+    assert d.tables[d[2]].cell(2, 1).text == "Thư ký"
+    assert d.tables[0].cell(0, 0).text == "Họ tên"
+    with pytest.raises(TypeError, match="block 0 is a paragraph, not a table"):
+        d.tables[d[0]]
+    assert [index for index, _ in ao.paragraphs(d)] == [0, 1, 3, 4, 5]
+
+
+def test_deleted_block_raises():
+    d = loaded_minutes()
+    note, table = ao.find(d, "Ghi chú cuối")[0], d[2]
+    ao.delete_block(d, 0)
+    # A Block keeps meaning its element: the helpers resolve it where it is now.
+    assert note.index == 4 and table.index == 1 and int(note) == 5
+    assert ao.copy_block(d, table, after=note) == [5]
+    assert d[-1].kind == "T"
+    ao.delete_block(d, note)
+    with pytest.raises(LookupError, match="block 5 was deleted"):
+        note.text
+    with pytest.raises(LookupError, match="not in the document body"):
+        ao.copy_block(d, note)
+    other = ao.load("bien ban.docx")
+    with pytest.raises(LookupError):
+        ao.delete_block(d, other[0])
+
+
+def test_copy_and_delete_block_take_end_and_after_by_name():
+    d = loaded_minutes()
+    with pytest.raises(
+        TypeError, match=r"name them: end=..., after=... \(end is inclusive"
+    ):
+        ao.copy_block(d, 1, 2)
+    with pytest.raises(TypeError, match=r"name them: end=... \(end is inclusive"):
+        ao.delete_block(d, 1, 2)
+    assert ao.copy_block(d, d[1], end=d[2], after=d[0]) == [1, 2]
+    assert d[1].text == "Địa điểm: Hà Nội" and d[2].kind == "T"
+
+
+def test_sheet_label_tolerance():
+    import unicodedata
+
+    from apps.harness.office_text import section_title
+
+    wb = ao.load(saved(stock_book(), "kho.xlsx"))
+    for number, name in enumerate(wb.sheetnames, 1):
+        label = section_title("xlsx", number, name)
+        assert label.startswith("--- Trang tính")
+        assert wb[label].title == name
+        assert wb[label.strip("- ")].title == name
+    assert (
+        wb[0].title == "Kho" and wb[1].title == "Tóm tắt" and wb[-1].title == "Tóm tắt"
+    )
+    assert wb["kho"].title == "Kho" and wb["TÓM TẮT"].title == "Tóm tắt"
+    assert wb[unicodedata.normalize("NFD", "Tóm tắt")].title == "Tóm tắt"
+    assert wb.sheet_names == wb.sheetnames == ["Kho", "Tóm tắt"]
+    ws = wb["Kho"]
+    assert isinstance(ws.rows, tuple) and ws.rows[0][0].value == "Mã"
+    assert isinstance(ws.columns, tuple) and ws.columns[1][1].value == "Bút"
+    assert len(ws) == 6 and bool(ws) and len(wb.active) == 6
+    fresh = wb.create_sheet("Trống")
+    assert len(fresh) == 0 and bool(fresh) and fresh.rows == ()
+    two = Workbook()
+    two.active.title = "Data"
+    two.create_sheet("Data ")
+    clash = ao.load(saved(two, "hai.xlsx"))
+    assert clash.sheetnames == ["Data", "Data "] and clash["Data "].title == "Data "
+    with pytest.raises(KeyError, match="matches several sheets"):
+        clash["data"]
+
+
+def test_sheet1_missing_raises_with_names():
+    book = Workbook()
+    book.active.title = "Kho"
+    wb = ao.load(saved(book, "mot sheet.xlsx"))
+    # Never the only sheet in place of a missing name.
+    with pytest.raises(KeyError) as missing:
+        wb["Sheet1"]
+    assert "Sheet1" in str(missing.value) and "['Kho']" in str(missing.value)
+    with pytest.raises(KeyError, match="no sheet number 3"):
+        wb[3]
+    with pytest.raises(KeyError, match="Trang tính 2"):
+        wb["--- Trang tính 2: Khác ---"]
+
+
+def test_find_needle_normalisation():
+    d = loaded_minutes()
+    assert ao.find(d, "# Biên bản họp nhóm dự án") == [0]
+    assert ao.find(d, "| An | Trưởng nhóm |") == [2]
+    assert ao.find(d, "An | Trưởng nhóm") == [2]
+    assert ao.find(d, "  Địa   điểm:  Hà Nội ") == [1]
+    assert ao._needle("--- Trang tính 1: Kho ---") == "Trang tính 1: Kho"
+    assert ao._needle("A12: Tổng | B12: 5") == "Tổng | 5"
+    assert ao._needle("a \\| b") == "a | b"
+    with pytest.raises(ValueError, match="some text"):
+        ao.find(d, "| |")
+    with pytest.raises(AttributeError, match=r"take one first: m\[0\]\.text"):
+        ao.find(d, "Thư ký").text
+    with pytest.raises(AttributeError, match="found nothing"):
+        ao.find(d, "không có").text
+    with pytest.raises(TypeError, match="loaded object"):
+        ao.find("bien ban.docx", "x")
+    wb = ao.load(saved(stock_book(), "kho.xlsx"))
+    hits = ao.find(wb["Kho"], "B5: Tổng")
+    assert hits == [("Kho", "B5")] and hits[0].value == "Tổng"
+    assert hits[0].cell.coordinate == "B5" and hits[0].row == 5 and hits[0].font.b
+    assert ao.find(wb["Kho"], "A2: A1 | B2: Bút") == [("Kho", "A2")]
+    deck = ao.load(saved(deck_with_picture(), "trinh bay.pptx"))
+    assert ao.find(deck, "Phần 2") == [1]
+
+
+def test_save_refuses_unchanged(capsys):
+    saved(minutes_doc(), "goc.docx")
+    d = ao.load("goc.docx")
+    with pytest.raises(ValueError, match="nothing changed"):
+        ao.save(d)
+    with pytest.raises(ValueError, match="nothing changed"):
+        d.save("ten moi.docx")
+    # Document properties alone are no change.
+    d.core_properties.title = "Chỉ đổi thuộc tính"
+    with pytest.raises(ValueError, match="nothing changed"):
+        ao.save(d)
+    assert sorted(os.listdir(".")) == ["goc.docx"]
+    assert ao.save(d, "giu nguyen.docx", allow_unchanged=True) == "giu nguyen.docx"
+    assert "changed: nothing" in capsys.readouterr().out
+    for fixture, name in ((stock_book(), "kho.xlsx"), (deck_with_picture(), "tb.pptx")):
+        with pytest.raises(ValueError, match="nothing changed"):
+            ao.save(ao.load(saved(fixture, name)))
+    edited = ao.load("goc.docx")
+    edited[1].text = "Địa điểm: Huế"
+    ao.save(edited, "da sua.docx")
+    assert "changed: 1 block)" in capsys.readouterr().out
+    book = ao.load("kho.xlsx")
+    ao.set_text(book["Kho"]["C2"], 11)
+    ao.set_text(book["Kho"]["C3"], 21)
+    ao.save(book)
+    assert "changed: 2 cells)" in capsys.readouterr().out
+    stream = io.BytesIO()
+    ao.load("goc.docx").save(stream)
+    assert stream.getvalue().startswith(b"PK")
+
+
+def test_save_refuses_bad_formula():
+    wb = ao.load(saved(stock_book(), "kho.xlsx"))
+    sheet = wb["Kho"]
+    for formula, reason in (
+        ('=HYPERLINK("http://x", "y")', "calls HYPERLINK"),
+        ("=SUM(Thiếu!A1:A2)", "refers to a sheet the workbook does not have"),
+        ("=#REF!+1", "holds the error #REF!"),
+        ("=Hang*2", "uses the name Hang"),
+        ("=_xlfn.XLOOKUP(1,A1:A2,B1:B2)", "calls _XLFN.XLOOKUP"),
+    ):
+        sheet["F2"] = formula
+        with pytest.raises(ValueError, match=rf"Kho!F2 {re.escape(reason)}"):
+            ao.save(wb)
+        assert os.listdir(".") == ["kho.xlsx"]
+    sheet["F2"] = "=ROUND(SUM(C2:C4),0)+'Tóm tắt'!B1"
+    ao.save(wb, "kho moi.xlsx")
+    assert load_workbook("kho moi.xlsx")["Kho"]["F2"].value.startswith("=ROUND")
+
+
+def test_save_no_partial_file(monkeypatch):
+    doc = minutes_doc()
+
+    def broken(descriptor):
+        raise OSError(28, "No space left on device")
+
+    real = ao.os.fsync
+    monkeypatch.setattr(ao.os, "fsync", broken)
+    with pytest.raises(OSError, match="No space"):
+        ao.save(doc, "ra.docx")
+    assert not os.path.lexists("ra.docx")
+    monkeypatch.setattr(ao.os, "fsync", real)
+    monkeypatch.setattr(ao, "MAX_SAVE_BYTES", 10)
+    with pytest.raises(ValueError, match="over 20 MiB"):
+        ao.save(doc, "ra.docx")
+    monkeypatch.setattr(ao, "MAX_SAVE_BYTES", 20 * 1024 * 1024)
+    deck = deck_with_picture()
+    naive_duplicate(deck, 1)
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        with pytest.raises(ValueError, match="duplicate part names"):
+            ao.save(deck, "ra.pptx")
+    assert os.listdir(".") == []
+
+
+def test_save_exclusive():
+    doc = minutes_doc()
+    with open("da co.docx", "wb") as stream:
+        stream.write(b"x")
+    with pytest.raises(FileExistsError, match="already exists"):
+        ao.save(doc, "da co.docx")
+    with open("da co.docx", "rb") as stream:
+        assert stream.read() == b"x"
+    os.symlink("/nonexistent/aevra-target.docx", "lien ket.docx")
+    with pytest.raises(FileExistsError):
+        ao.save(doc, "lien ket.docx")
+    assert os.path.islink("lien ket.docx")
+    assert not os.path.exists("/nonexistent/aevra-target.docx")
+    for name in ("sub/x.docx", "/tmp/x.docx", ".an.docx", ".."):
+        with pytest.raises(ValueError, match="bare file name"):
+            ao.save(doc, name)
+    assert ao.save(doc, "./ok.docx") == "ok.docx"
+    with pytest.raises(ValueError, match="docx object under a .docx name"):
+        ao.save(doc, "x.xlsx")
+    assert ao.save(doc) == "Aevra - bản sửa.docx"
+    assert ao.save(doc) == "Aevra - bản sửa 2.docx"
+    # A name taken between the check and the write still fails without touching it.
+    original = ao.os.path.lexists
+    try:
+        ao.os.path.lexists = lambda path: (
+            False if path == "da co.docx" else original(path)
+        )
+        with pytest.raises(FileExistsError):
+            ao.save(doc, "da co.docx")
+    finally:
+        ao.os.path.lexists = original
+    with open("da co.docx", "rb") as stream:
+        assert stream.read() == b"x"
+    with pytest.raises(TypeError, match="loaded object"):
+        ao.save("goc.docx")
+
+
+def test_save_message_has_no_name_or_saved(capsys):
+    d = ao.load(saved(minutes_doc(), "hop dong.docx"))
+    d[0].text = "Biên bản mới"
+    name = ao.save(d)
+    out = capsys.readouterr().out
+    assert name == "hop dong - bản sửa.docx"
+    assert out.startswith("ao: wrote the edited copy (") and "changed: 1 block)" in out
+    assert "Not kept yet" in out and "read Files: in the result" in out
+    assert "hop dong" not in out and "bản sửa" not in out and "saved" not in out.lower()
+    assert Document(name).paragraphs[0].text == "Biên bản mới"
+
+
+def test_replace_text_errors():
+    d = loaded_minutes()
+    with pytest.raises(TypeError, match=r"d\[2\]"):
+        ao.replace_text(2, "a", "b")
+    with pytest.raises(TypeError, match="loaded object"):
+        ao.replace_text("bien ban.docx", "a", "b")
+    with pytest.raises(TypeError, match=r"m\[0\]"):
+        ao.replace_text(ao.find(d, "Thư ký"), "Thư ký", "x")
+    with pytest.raises(LookupError, match="closest: block 1 'Địa điểm: Hà Nội'"):
+        ao.replace_text(d, "Địa điểm: Hà Nam", "x")
+    with pytest.raises(LookupError, match="block 1 has it with other spacing or case"):
+        ao.replace_text(d, "địa điểm:  hà nội", "x")
+    with pytest.raises(LookupError, match=r"spans paragraphs \(block 3...block 5\)"):
+        ao.replace_text(d, "minh họa: Ghi chú", "x")
+    assert ao.replace_text(d, "không có", "x", missing_ok=True) == 0
+    assert ao.replace_text(d[1], "Hà Nội", "Huế") == 1 and d[1].text == "Địa điểm: Huế"
+    wb = ao.load(saved(stock_book(), "kho.xlsx"))
+    assert ao.replace_text(ao.find(wb, "Bút")[0], "Bút", "Bút bi") == 1
+    with pytest.raises(LookupError, match=r"Kho!C3 holds the number 20.*ao\.set_text"):
+        ao.replace_text(wb["Kho"], "20", "25")
+    with pytest.raises(LookupError, match="inside the formula of Kho!C5"):
+        ao.replace_text(wb["Kho"], "SUM", "AVERAGE")
+    deck = ao.load(saved(deck_with_picture(), "tb.pptx"))
+    with pytest.raises(LookupError, match="closest: slide 2 'Phần 3'"):
+        ao.replace_text(deck, "Phần 3 mới", "x")
+
+
+def test_set_text_numeric():
+    wb = ao.load(saved(stock_book(), "kho.xlsx"))
+    ws = wb["Kho"]
+    assert ao.set_cell_text is ao.set_text
+    ao.set_text(ws["C2"], "15")
+    assert ws["C2"].value == 15 and type(ws["C2"].value) is int
+    ao.set_text(ws["D2"], " 5500.5 ")
+    assert ws["D2"].value == 5500.5 and ws["D2"].number_format == "#,##0"
+    for text in ("12,5", "1.250,5", "1,000"):
+        with pytest.raises(ValueError, match="comma"):
+            ao.set_text(ws["C3"], text)
+    assert ws["C3"].value == 20
+    ao.set_text(ws["C3"], 7)
+    assert ws["C3"].value == 7
+    ao.set_text(ws["B2"], "123")
+    assert ws["B2"].value == "123"
+    ao.set_text(ws["C4"], "=C2+C3")
+    assert ws["C4"].value == "=C2+C3"
+    ao.set_text(ws["B8"], "Mới", like=ws["B5"])
+    assert ws["B8"].value == "Mới" and ws["B8"].font.b is True
+    with pytest.raises(ValueError, match="merged range"):
+        ao.set_text(ws["B6"], "x")
+    d = loaded_minutes()
+    ao.set_text(d[1], "Nơi họp: Huế")
+    assert d[1].runs[0].bold is True and d[1].text == "Nơi họp: Huế"
+    ao.set_text(d.tables[0].cell(1, 1), 5)
+    assert d.tables[0].cell(1, 1).text == "5"
+    ao.set_text(d[5], "Phụ lục", like=d[0])
+    assert d[5].style.name == "Heading 1" and d[5].text == "Phụ lục"
+    with pytest.raises(TypeError, match="table"):
+        ao.set_text(d[2], "x")
+
+
+def test_append_above_totals(capsys):
+    wb = ao.load(saved(stock_without_note(), "kho.xlsx"))
+    ws = wb["Kho"]
+    assert ao.append_row_like(ws, ["A4", "Tẩy", 7, 3000]) == 5
+    assert "row 5 looks like a totals row" in capsys.readouterr().out
+    assert [ws.cell(5, c).value for c in range(1, 6)] == [
+        "A4",
+        "Tẩy",
+        7,
+        3000,
+        "=C5*D5",
+    ]
+    assert ws["D5"].number_format == "#,##0" and ws.row_dimensions[5].height == 21
+    assert ws["B6"].value == "Tổng" and ws["C6"].value == "=SUM(C2:C5)"
+    assert ws["E6"].value == "=SUM(E2:E5)"
+    assert wb["Tóm tắt"]["B1"].value == "='Kho'!E6"
+    assert wb["Tóm tắt"]["B2"].value == "=SUM(Kho!E2:E5)"
+    # An explicit src_row skips the rule: the row goes below the totals.
+    assert ao.append_row_like(ws, ["Z"], src_row=4) == 7
+    assert "totals" not in capsys.readouterr().out
+    # The r2 call shape (ws, src_row, values) still appends below.
+    assert ao.append_row_like(ws, 4, ["Y"]) == 8
+    # A SUM alone or an English label marks a totals row too.
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["Item", "Qty"])
+    sheet.append(["a", 1])
+    sheet.append(["b", 2])
+    sheet.append(["", "=SUM(B2:B3)"])
+    plain = ao.load(saved(book, "en.xlsx"))
+    assert ao.append_row_like(plain.active, ["c", 3]) == 4
+    assert plain.active["B5"].value == "=SUM(B2:B4)"
+    with pytest.raises(TypeError, match="one sheet"):
+        ao.append_row_like(wb, ["x"])
+
+
+def test_add_column_like():
+    wb = ao.load(saved(stock_book(), "kho.xlsx"))
+    ws = wb["Kho"]
+    assert ao.add_column_like(ws, "Thuế", "=E2*0.1", total=True) == "F"
+    assert ws["F1"].value == "Thuế" and ws["F1"].font.b is True
+    assert ws["F1"].fill.fgColor.rgb.endswith("1F4E78")
+    assert [ws[f"F{row}"].value for row in (2, 3, 4)] == [
+        "=E2*0.1",
+        "=E3*0.1",
+        "=E4*0.1",
+    ]
+    assert ws["F2"].number_format == "#,##0"
+    assert ws["F5"].value == "=SUM(F2:F4)" and ws["F6"].value is None
+    assert ao.add_column_like(ws, "Cộng 1", "=C{row}+1", like="C") == "G"
+    assert ws["G3"].value == "=C3+1" and ws["G3"].alignment.horizontal is None
+    assert ao.add_column_like(ws, "Kho", "HN", like=1) == "H"
+    assert [ws[f"H{row}"].value for row in (2, 3, 4)] == ["HN"] * 3
+    assert ws["H5"].value is None
+    with pytest.raises(IndexError, match="like out of range"):
+        ao.add_column_like(ws, "x", None, like=20)
+    plain = Workbook()
+    plain.active.append(["a", "b"])
+    plain.active.append([1, 2])
+    with pytest.raises(ValueError, match="no totals row"):
+        ao.add_column_like(
+            ao.load(saved(plain, "p.xlsx")).active, "c", "=A2+B2", total=True
+        )
+    ao.save(wb, "kho them cot.xlsx")
+    assert load_workbook("kho them cot.xlsx")["Kho"]["F5"].value == "=SUM(F2:F4)"
+
+
+def footer_deck():
+    """One title-and-content slide: a bold navy body run and a footer text box."""
+    from pptx.util import Pt
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "Giới thiệu"
+    frame = slide.placeholders[1].text_frame
+    frame.text = "Ý một"
+    run = frame.paragraphs[0].runs[0]
+    run.font.bold = True
+    run.font.size = Pt(20)
+    run.font.color.rgb = NAVY
+    footer = slide.shapes.add_textbox(Inches(0.5), Inches(7), Inches(4), Inches(0.4))
+    footer.text_frame.text = "Công ty Aevra — tài liệu nội bộ, không phát hành"
+    return deck
+
+
+def test_add_slide_like_keeps_footer():
+    prs = ao.load(saved(footer_deck(), "bo slide.pptx"))
+    new = ao.add_slide_like(prs, 0, "Kế hoạch", ["Bước 1", "Bước 2", (1, "Chi tiết")])
+    assert len(prs.slides) == 2 and new.shapes.title.text == "Kế hoạch"
+    texts = [shape.text_frame.text for shape in new.shapes if shape.has_text_frame]
+    assert "Công ty Aevra — tài liệu nội bộ, không phát hành" in texts
+    paragraphs = new.placeholders[1].text_frame.paragraphs
+    assert [p.text for p in paragraphs] == ["Bước 1", "Bước 2", "Chi tiết"]
+    for paragraph in paragraphs:
+        font = paragraph.runs[0].font
+        assert font.bold is True and font.color.rgb == NAVY
+    assert paragraphs[2].level == 1
+    assert prs.slides[0].shapes.title.text == "Giới thiệu"
+    ao.swap_slides(prs, 0, 1)
+    assert slide_titles(prs) == ["Kế hoạch", "Giới thiệu"]
+    name = ao.save(prs)
+    assert slide_titles(Presentation(name)) == ["Kế hoạch", "Giới thiệu"]
+    with pytest.raises(LookupError, match="not in this presentation"):
+        ao.add_slide_like(prs, Presentation().slides.add_slide(prs.slide_layouts[0]))
+
+
+def test_add_paragraph_like_and_append_table_row():
+    d = loaded_minutes()
+    new = ao.add_paragraph_like(d[1], "Thời gian: 9 giờ")
+    assert new == 2 and d[2].text == "Thời gian: 9 giờ"
+    assert d[2].runs[0].bold is True and len(d[2].runs) == 1
+    tail = ao.add_paragraph_like(d[0], "Mục cuối", after=d[-1])
+    assert tail == len(d) - 1 and d[-1].style.name == "Heading 1"
+    table = d[3]
+    row = ao.append_table_row(table, ["Chi", "Thành viên"])
+    assert [cell.text for cell in row.cells] == ["Chi", "Thành viên"]
+    assert row.cells[0].paragraphs[0].runs[0].font.color.rgb == TEAL
+    end = ao.insert_table_row_like(table, row, at="end")
+    assert table.rows[-1]._tr is end._tr and len(table.rows) == 5
+    with pytest.raises(ValueError, match="3 values for a row of 2 cells"):
+        ao.append_table_row(table, ["a", "b", "c"])
+    with pytest.raises(TypeError, match="Word table"):
+        ao.append_table_row(d[0], ["a"])
+    with pytest.raises(TypeError, match="paragraph block"):
+        ao.add_paragraph_like(d[3], "x")
+    ao.save(d)
+
+
+@pytest.fixture
+def patched():
+    assert ao.patch_setters() is True
+    yield
+    ao._unpatch_setters()
+
+
+def test_setter_patch_keeps_format(patched):
+    deck = footer_deck()
+    body = deck.slides[0].placeholders[1]
+    # FP-05: shape.text = ... keeps the bold navy run.
+    body.text = "Nội dung mới\nDòng hai"
+    for paragraph in body.text_frame.paragraphs:
+        font = paragraph.runs[0].font
+        assert font.bold is True and font.color.rgb == NAVY
+    title = deck.slides[0].shapes.title
+    title.text_frame.text = "Tiêu đề mới"
+    assert title.text == "Tiêu đề mới"
+    doc = minutes_doc()
+    doc.paragraphs[1].text = "Nơi họp: Huế"
+    assert doc.paragraphs[1].runs[0].bold is True
+    assert doc.paragraphs[1].text == "Nơi họp: Huế"
+
+
+def test_setters_are_library_ones_outside_the_sandbox():
+    from docx.text.paragraph import Paragraph
+    from pptx.text.text import TextFrame
+
+    from src.infrastructure.code_sandbox import LIB_MOUNT
+
+    assert ao.SANDBOX_PATH == LIB_MOUNT and not ao._ORIGINAL_SETTERS
+    assert Paragraph.text.fset.__module__ == "docx.text.paragraph"
+    assert TextFrame.text.fset.__module__ == "pptx.text.text"
+    doc = minutes_doc()
+    doc.paragraphs[1].text = "Nơi họp"
+    assert doc.paragraphs[1].runs[0].bold is None
+
+
+def test_module_getattr_hints():
+    with pytest.raises(AttributeError, match=r"use d\.blocks or d\[i\]"):
+        ao.get_blocks
+    with pytest.raises(AttributeError, match="the host names the copy"):
+        ao.save_as
+    with pytest.raises(AttributeError, match="did you mean ao.replace_text"):
+        ao.replace_txt
+    with pytest.raises(AttributeError, match="see ao.__all__"):
+        ao.zzz_unknown
+    assert not hasattr(ao, "open_file") and getattr(ao, "nothing", None) is None
+    d = loaded_minutes()
+    with pytest.raises(AttributeError, match=r"use ao\.find\(d, text\)"):
+        d.find("x")
+    assert getattr(d, "missing", None) is None
+    wb = ao.load(saved(stock_book(), "kho.xlsx"))
+    with pytest.raises(AttributeError, match=r"wb\['name'\]"):
+        wb.sheet("Kho")
+    with pytest.raises(AttributeError, match=r"len\(ws\)"):
+        wb["Kho"].last_row
+    prs = ao.load(saved(deck_with_picture(), "tb.pptx"))
+    with pytest.raises(AttributeError, match="ao.add_slide_like"):
+        prs.copy_slide(0)
+    with pytest.raises(AttributeError, match="did you mean"):
+        d.paragrahps
+
+
+def test_formula_functions_parity():
+    from src.application.services.office_plan_contract import FORMULA_FUNCTIONS
+
+    assert ao.FORMULA_FUNCTIONS == FORMULA_FUNCTIONS
+
+
+def test_lock_parity():
+    import docx
+    import openpyxl
+    import pptx
+
+    from src.infrastructure.code_sandbox import ROOT
+
+    packages = {"docx": "python-docx", "openpyxl": "openpyxl", "pptx": "python-pptx"}
+    lock = (ROOT / "configs" / "code-venv" / "requirements.lock").read_text()
+    host = (ROOT / "uv.lock").read_text()
+    for module, package in packages.items():
+        assert re.search(rf"^{package}=={re.escape(ao.PINNED[module])} ", lock, re.M)
+        assert re.search(
+            rf'^name = "{package}"\nversion = "{re.escape(ao.PINNED[module])}"',
+            host,
+            re.M,
+        )
+    assert (docx.__version__, openpyxl.__version__, pptx.__version__) == (
+        ao.PINNED["docx"],
+        ao.PINNED["openpyxl"],
+        ao.PINNED["pptx"],
+    )
+
+
+@needs_sandbox
+def test_every_r3_helper_output_passes_the_open_check():
+    sources = {
+        "bien ban.docx": minutes_doc(),
+        "kho.xlsx": stock_without_note(),
+        "bo slide.pptx": footer_deck(),
+    }
+    for name, obj in sources.items():
+        saved(obj, name)
+    d = ao.load("bien ban.docx")
+    ao.add_paragraph_like(d[1], "Thời gian: 9 giờ")
+    ao.append_table_row(d[3], ["Chi", "Thành viên"])
+    ao.copy_block(d, d[0], after=d[-1])
+    d[0].text = "Biên bản (bản sửa)"
+    wb = ao.load("kho.xlsx")
+    ao.append_row_like(wb["Kho"], ["A4", "Tẩy", 7, 3000])
+    ao.add_column_like(wb["Kho"], "Thuế", "=E2*0.1", total=True)
+    prs = ao.load("bo slide.pptx")
+    ao.add_slide_like(prs, 0, "Kế hoạch", ["Bước 1", "Bước 2"])
+    ao.swap_slides(prs, 0, 1)
+    for obj, source in ((d, "bien ban.docx"), (wb, "kho.xlsx"), (prs, "bo slide.pptx")):
+        name = ao.save(obj)
+        with open(source, "rb") as stream:
+            original = stream.read()
+        media, _ = verify(name, open_check=True, inputs=[original])
+        assert media.startswith("application/vnd.openxmlformats-officedocument")
+    # A copy written unchanged on purpose is refused by the host as no_change.
+    same = ao.save(ao.load("bien ban.docx"), "giong.docx", allow_unchanged=True)
+    with open("bien ban.docx", "rb") as stream:
+        original = stream.read()
+    with pytest.raises(GeneratedOutputError) as refused:
+        verify(same, open_check=True, inputs=[original])
+    assert refused.value.reason == "no_change"
+    verify(same)
+
+
+R3_SANDBOX_PROGRAM = """
+import aevra_office as ao
+print('patched', bool(ao._ORIGINAL_SETTERS))
+d = ao.load('bien ban.docx')
+b = ao.find(d, '| An | Trưởng nhóm |')[0]
+print('block', b, b.kind, len(d))
+ao.add_paragraph_like(d[1], 'Thời gian: 9 giờ')
+d[0].text = 'Biên bản họp (bản sửa)'
+p = ao.save(d)
+print('reopened', ao.load(p)[2].text)
+wb = ao.load('kho.xlsx')
+ws = wb['--- Trang tính 1: Kho ---']
+print('appended', ao.append_row_like(ws, ['A4', 'Tẩy', 7, 3000]))
+print('column', ao.add_column_like(ws, 'Thuế', '=E2*0.1', total=True))
+ao.save(wb)
+prs = ao.load('bo slide.pptx')
+ao.add_slide_like(prs, 0, 'Kế hoạch', ['Bước 1', 'Bước 2'])
+prs.slides[0].placeholders[1].text = 'Ý mới'
+ao.save(prs)
+try:
+    ao.save(ao.load('bien ban.docx'))
+except ValueError as error:
+    print('unchanged', str(error)[:15])
+try:
+    ao.get_blocks
+except AttributeError as error:
+    print('hint', 'd.blocks' in str(error))
+"""
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_the_r3_library_runs_in_the_code_venv_and_its_outputs_are_kept(
+    code_venv, tmp_path
+):
+    from src.application.services.code_intent import file_code_inputs
+    from src.application.services.tool_registry import ToolRegistry
+    from src.infrastructure.artifact_store import ArtifactStore
+    from src.infrastructure.code_sandbox import CodeRunner
+    from src.infrastructure.office_create import OfficeWorker
+    from tests.test_agent_create_tools import ReadyTools, Retrieval
+
+    class OfficeTools(ReadyTools):
+        def __init__(self):
+            super().__init__()
+            self.office = OfficeWorker()
+
+    store = ArtifactStore(tmp_path / "state", free_reserve_bytes=0)
+    try:
+        owner = uuid4()
+        uploads = []
+        for name, obj in (
+            ("bien ban.docx", minutes_doc()),
+            ("kho.xlsx", stock_without_note()),
+            ("bo slide.pptx", footer_deck()),
+        ):
+            output = io.BytesIO()
+            obj.save(output)
+            uploads.append(
+                store.put(
+                    owner, output.getvalue(), name=name, kind="files", source="upload"
+                )
+            )
+
+        def kept(file_id):
+            row = store.get(owner, file_id, "files")
+            return row["name"], row["size"]
+
+        inputs = file_code_inputs(
+            [], [UUID(row["id"]) for row in reversed(uploads)], kept
+        ).inputs
+        runner = CodeRunner(code_venv)
+        assert await runner.probe(), runner.reason
+        registry = ToolRegistry(
+            OfficeTools(),
+            owner,
+            retrieval=Retrieval(),
+            store=store,
+            code_runner=runner,
+            code_inputs=inputs,
+            file_code=True,
+            file_user_texts=("Sửa ba tệp giúp tôi",),
+        )
+        result = await registry.execute("code.run", {"code": R3_SANDBOX_PROGRAM})
+        assert result.display["status"] == "completed", result.display["stderr"]
+        out = result.display["stdout"]
+        assert "patched True" in out and "block 2 T 6" in out
+        assert "reopened Thời gian: 9 giờ" in out
+        assert "appended 5" in out and "column F" in out
+        assert "unchanged nothing changed" in out and "hint True" in out
+        assert "saved" not in out.lower()
+        assert sorted(row["name"] for row in result.artifacts) == [
+            "bien ban - bản sửa.docx",
+            "bo slide - bản sửa.pptx",
+            "kho - bản sửa.xlsx",
+        ]
+        assert all(item["state"] == "stored" for item in result.display["files"])
+        deck = next(r for r in result.artifacts if r["name"].endswith(".pptx"))
+        _, stream = store.open(owner, UUID(deck["id"]), "artifacts")
+        with stream:
+            body = Presentation(stream).slides[0].placeholders[1]
+        font = body.text_frame.paragraphs[0].runs[0].font
+        assert body.text_frame.text == "Ý mới"
+        assert font.bold is True and font.color.rgb == NAVY
     finally:
         store.close()
