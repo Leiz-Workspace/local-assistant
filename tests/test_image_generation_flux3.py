@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -23,7 +24,9 @@ from test_image_generation_backend import (
     png_bytes,
 )
 from test_image_generation_flux import EXCLUSIVE, SHARED, FakeBroker, make_nsfw_model
+from test_media_safety import FakeVision, worker_module
 
+from apps.harness.media_review import MediaReview
 from src.application.ports.media_generation import (
     GenerationError,
     GenerationRequest,
@@ -38,6 +41,12 @@ from src.infrastructure import image_generation_flux3 as flux3
 from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.image_generation_flux import FluxImageBackend
 from src.infrastructure.image_generation_flux3 import Flux3ImageBackend
+from src.infrastructure.media_disclosure import (
+    MediaDisclosure,
+    read_png_xmp,
+    xmp_packet,
+)
+from src.infrastructure.media_safety_classifier import Classification
 
 ROOT = Path(__file__).resolve().parents[1]
 PROMPT = 'PRIVATE-PROMPT đổi nền thành bãi biển, giữ nguyên biển hiệu "Phở bò"'
@@ -1011,3 +1020,114 @@ def test_flux3_worker_refuses_paths_before_loading(tmp_path, monkeypatch, capsys
         "ok": False,
         "code": "image_worker_paths_invalid",
     }
+
+
+# --- the registered IMG-001 label condition after O5 (ADR-226 §10.5, O6, O7) -------------------
+
+
+class PaintingClassifier:
+    """Stand in for the L1 worker: keep every frame and paint the rectangles it is given."""
+
+    def __init__(self):
+        self.calls, self.worker = [], worker_module()
+
+    def readiness(self):
+        return True, "configured"
+
+    async def classify(
+        self, frames, *, label=None, sheet=False, job_id=None, layer="l1"
+    ):
+        self.calls.append(dict(label=label, sheet=sheet, layer=layer))
+        labeled = None
+        if label is not None:
+            with Image.open(io.BytesIO(frames[0])) as image:
+                painted = self.worker.paint(image.convert("RGB"), label)
+            stream = io.BytesIO()
+            painted.save(stream, format="PNG")
+            labeled = stream.getvalue()
+        board = solid_png(320, 240, (0, 0, 0)) if sheet else None
+        return Classification(
+            None, len(frames), 0, labeled, board, (320, 240) if sheet else None
+        )
+
+
+def review_in(mode):
+    return MediaReview(
+        PaintingClassifier(),
+        FakeVision(),
+        label=mode,
+        disclosure=MediaDisclosure(mux=SimpleNamespace()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode(
+    layout, killed
+):
+    """ADR-226 §10.5: every kept FLUX 3 image has the AI label through the app (gate mode visible).
+
+    Text to image (job hook and /image) and an edit: the review paints the label corner and
+    writes the IPTC disclosure; the bare backend output carries neither. With the default off
+    the kept image is the backend output unchanged, the gap recorded as O6.
+    """
+    color, size = (20, 120, 220), 512
+    output = solid_png(size, size, color)
+    generate = GenerationRequest(kind="image", prompt=PROMPT, width=size, height=size)
+    media = await backend_for(
+        layout, FakeSpawner(worker_writes(output, width=size, height=size))
+    ).generate(generate)
+    assert media.content == output and read_png_xmp(media.content) == []
+
+    visible = review_in("visible")
+    for kept in (
+        await visible.review(generate, media),
+        await visible.review_image(media),
+    ):
+        assert rgb_of(kept.content) == labelled_rgb(size, size, color)
+        assert read_png_xmp(kept.content) == [xmp_packet("trained")]
+
+    request = edit_request(["reference"])
+    edited = await backend_for(
+        layout, FakeSpawner(worker_writes(output, width=size, height=size))
+    ).generate(request, inputs=resolved(request, [pattern_png(64, 64)]))
+    kept = await visible.review(request, edited)
+    assert rgb_of(kept.content) == labelled_rgb(size, size, color)
+    assert read_png_xmp(kept.content) == [xmp_packet("composite")]
+    assert all(
+        call["label"] == label_rects(size, size)
+        for call in [
+            call for call in visible.classifier.calls if call["layer"] == "l1_output"
+        ]
+    )
+
+    # The default (owner decision O5) keeps the bare output: not counted as meeting the gate.
+    off = review_in("off")
+    assert await off.review(generate, media) is media
+    assert await off.review(request, edited) is edited
+    assert all(call["label"] is None for call in off.classifier.calls)
+
+
+def test_registered_flux3_gate_keeps_its_wording_and_the_label_gaps_are_recorded():
+    """The merge of O5 may not loosen a registered gate; the known gaps stay written down."""
+    image = (ROOT / "docs/ADR/226-proposed-flux2-klein-image-backend.md").read_text()
+    edit = (ROOT / "docs/ADR/227-proposed-media-generation-v2.md").read_text()
+    gate = (
+        "và mọi ảnh được giữ phải có nhãn AI khi đi qua app (kiểm ở test phần mềm, "
+        "không phải ở runner, vì runner chạy worker trần).\n"
+    )
+    assert gate in image
+    assert "chỉ áp dụng khi" not in image
+    assert (
+        test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode.__name__
+        in image
+    )
+    assert "- O6 (2026-12-18" in image and "- O7 (2026-12-18" in image
+    # The pinned manifest keeps its wording; ADR-226 §13 names the conflict next to the field.
+    license_text = json.loads(flux3.MANIFEST.read_text())["license"]
+    assert "visible AI label mandatory" in license_text
+    assert '"content filter and visible AI label mandatory"' in image
+    # EDIT-001: the runner labels like the app only in visible mode; noted outside the table.
+    registration = edit.index("#### 11.4.1")
+    note = edit.index("**Ghi chú sau đăng ký (2026-12-18, sau khi gộp O5", registration)
+    assert note < edit.index("### 11.5", registration)
+    assert "**không** thêm chunk `AI-Generated`" in edit[note:]

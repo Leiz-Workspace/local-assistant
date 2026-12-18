@@ -452,6 +452,14 @@ stacks/bin/aevra-stack up core
 
 Thư mục `identity` do chủ dự án tạo (0700) với `portrait-1.png` và `portrait-2.png` của người đã đồng ý; bỏ `--identity-dir` nếu không có. Arm `flux2-klein-4b` chỉ chạy khi envelope của nó đã có mode `exclusive` cho `cuda-offload` (ADR-226 §10.1). Sau khi đo: chép `results.json` (không kèm ảnh) vào `docs/evidence/edit-eval-001-<arm>.json`, chủ dự án chấm G5 mù, ghi kết quả vào mục này và dev_log trong commit `bench:`, rồi xóa `~/.cache/edit-eval-001` (kể cả ảnh `identity`).
 
+**Ghi chú sau đăng ký (2026-12-18, sau khi gộp O5; ngoài bản đăng ký, không đổi runner, corpus, gate hay ngưỡng nào):** bản đăng ký ở trên và docstring của `benchmarks/edit_eval.py` (giữ nguyên byte và SHA-256 `2e6f693a…`) nói runner làm "như app": ghép mask rồi vẽ nhãn AI và thêm chunk `AI-Generated` (`label_png`) cho mọi ảnh được giữ. Từ O5 (§7) điều đó chỉ còn đúng một phần:
+
+- `off` (mặc định của app): app không vẽ gì và không ghi gì, nên ảnh của runner khác ảnh app ở góc nhãn (dưới 3 % ảnh, góc dưới phải) và ở chunk PNG.
+- `visible`: hook review của app vẽ đúng các hình chữ nhật đó (`media_safety.label_rects`, cùng pixel với `label_png`) sau khi ghép mask, nhưng **không** thêm chunk `AI-Generated`; thay vào đó ghi XMP `compositeWithTrainedAlgorithmicMedia`. Runner không ghi XMP.
+- `metadata`: app không vẽ, chỉ ghi XMP.
+
+Vì vậy pixel ảnh của runner chỉ tương ứng với app ở chế độ `visible`, và metadata PNG không tương ứng ở chế độ nào. Ngưỡng đo không bị ảnh hưởng: G0–G4 chỉ dùng mã job, thời gian, VRAM, RAM và trạng thái CORE; G6 bảo đảm bằng test phần mềm, không đo ở runner; ảnh G5 mang góc nhãn của runner, không phải phần do sửa ảnh tạo ra.
+
 ### 11.5 MODEL-EVAL-VID-001 (video)
 
 - Runner `benchmarks/video_eval.py`: 10 prompt + 5 ảnh I2V (công khai hoặc tổng hợp).
