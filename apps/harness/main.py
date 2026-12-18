@@ -71,6 +71,9 @@ from src.application.services.mcp_runtime import build_registry, load_server_spe
 from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
 from src.infrastructure.image_generation import create_image_backend
+from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
+from apps.harness import gpu_broker
+from apps.harness.gpu_routes import router as gpu_router
 from src.infrastructure.rag_deployment import create_harness_rag
 from src.infrastructure.qwen_query_worker import prewarm_enabled
 from src.infrastructure.qwen_token_preflight import preflight_plan_async
@@ -121,6 +124,27 @@ def voice_requested():
     if value not in {"0", "1"}:
         raise RuntimeError("voice_flag_invalid")
     return value == "1"
+
+
+def gpu_admission_for(voice, profile, environ=None):
+    """Return the GPU admission image jobs lease from, configured for ADR-228 when enabled.
+
+    With ASSISTANT_GPU_EXCLUSIVE_JOBS off this is exactly the ADR-204 choice: the voice admission
+    when voice is composed, else None. With it on, a standalone admission stands in when voice
+    is off, and the admission reads the guard's CORE pause state for this profile.
+    """
+    if not exclusive_jobs_enabled(environ):
+        return None if voice is None else voice.admission
+    if voice is not None:
+        admission = voice.admission
+    else:
+        from apps.harness.voice import HarnessGPUAdmission
+
+        admission = HarnessGPUAdmission()
+    admission.configure_exclusive(
+        host_pause=HostPauseState.from_environ(profile, environ)
+    )
+    return admission
 
 
 def open_state_stores(state_dir):
@@ -264,6 +288,7 @@ def compose(
                 HarnessHistoryStore(history_dir) if history_dir is not None else None
             )
             product, jobs, voice_started = None, None, False
+            gpu_jobs = None
             memory_jobs = index_jobs = None
             query_prewarm = None
             code_runner = code_probe = None
@@ -279,6 +304,8 @@ def compose(
             app.state.rag_deployment = None
             app.state.image_backend = None
             app.state.image_readiness = None
+            app.state.gpu_admission = None
+            app.state.gpu_jobs = None
             app.state.code_runner = None
             app.state.google_connector = None
             app.state.connector_actions = None
@@ -506,12 +533,19 @@ def compose(
                 # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
                 # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
                 # With voice composed, image GPU jobs take a lease from the voice admission;
-                # without voice the backend is built exactly as before (no coordinator).
+                # without voice the backend is built exactly as before (no coordinator). With
+                # ASSISTANT_GPU_EXCLUSIVE_JOBS=1 (ADR-228) the admission also gates CORE pauses.
+                gpu_admission = gpu_admission_for(voice, deployment["profile"])
                 image_backend, app.state.image_readiness = (
                     create_image_backend()
-                    if voice is None
-                    else create_image_backend(gpu_coordinator=voice.admission)
+                    if gpu_admission is None
+                    else create_image_backend(gpu_coordinator=gpu_admission)
                 )
+                if gpu_admission is not None and gpu_admission.exclusive_jobs:
+                    # Chat, streams, OCR and generation fail fast with core_paused (503)
+                    # instead of queueing behind a paused CORE.
+                    product.admission.pause_gate = gpu_admission.core_paused
+                app.state.gpu_admission = gpu_admission
                 app.state.image_backend = image_backend
                 jobs = GenerationJobs(
                     product.admission,
@@ -520,6 +554,22 @@ def compose(
                     else {"image": image_backend},
                 )
                 app.state.generation_jobs = jobs
+                if gpu_admission is not None and gpu_admission.exclusive_jobs:
+                    # ADR-228 §5: owner-approved exclusive jobs through the host broker; with
+                    # the flag off nothing here exists and the /gpu/jobs routes answer 503.
+                    from apps.harness.gpu_jobs import ExclusiveGpuJobs
+
+                    workspace_service = getattr(app.state, "workspace_service", None)
+                    gpu_jobs = ExclusiveGpuJobs(
+                        product.admission,
+                        gpu_admission,
+                        stack=deployment["profile"],
+                        catalog=getattr(workspace_service, "catalog", None),
+                        directory=gpu_broker.broker_directory(),
+                        root=gpu_broker.job_root(),
+                        measurement_root=gpu_broker.measurement_root(history_dir),
+                    )
+                    app.state.gpu_jobs = gpu_jobs
                 # code.run stays off unless ASSISTANT_CODE_RUN=1 (ADR-209 §7.7); the probe
                 # runs in the background and never blocks startup.
                 code_runner, code_probe = start_code_runner()
@@ -541,6 +591,11 @@ def compose(
                         app.state.code_runner = None
                         if tools is not None:
                             await tools.close()
+                        if gpu_jobs is not None:
+                            # Before the CORE slot closes; a running job's host handler
+                            # still stops its worker and resumes CORE (ADR-228 §5).
+                            await gpu_jobs.close()
+                        app.state.gpu_jobs = None
                         if jobs is not None:
                             await jobs.close()
                         if memory_jobs is not None:
@@ -593,6 +648,7 @@ def compose(
                         app.state.retrieval_service = base_retrieval
                         app.state.rag_deployment = None
                         app.state.image_backend = None
+                        app.state.gpu_admission = None
                         approval_store = getattr(app.state, "approval_store", None)
                         if approval_store is not None:
                             approval_store.close()
@@ -632,6 +688,7 @@ def compose(
     app.include_router(artifact_router)
     app.include_router(preview_router)
     app.include_router(route_hint_router)
+    app.include_router(gpu_router)
     if google_enabled:
         app.include_router(connector_router)
         app.include_router(connector_callback_router)
@@ -705,7 +762,11 @@ def compose(
     async def harness_error(request: Request, error):
         """Return finite safe operation errors without exposing inputs or internal exception strings."""
         LOGGER.warning("product_operation_denied code=%s", error.code)
-        return JSONResponse(error_detail(error.code, error), status_code=error.status)
+        retry = getattr(error, "retry_after", None)
+        headers = {"Retry-After": str(retry)} if type(retry) is int else None
+        return JSONResponse(
+            error_detail(error.code, error), status_code=error.status, headers=headers
+        )
 
     @app.exception_handler(SkillError)
     async def skill_error(request: Request, error):
@@ -728,6 +789,10 @@ def error_detail(code, error):
     artifacts = getattr(error, "artifacts", None)
     if artifacts:
         detail["artifacts"] = artifacts
+    retry = getattr(error, "retry_after", None)
+    if code == "core_paused" and type(retry) is int:
+        # ADR-228: when CORE is expected back, so the UI can say so.
+        detail["retry_after"] = retry
     return {"detail": detail}
 
 

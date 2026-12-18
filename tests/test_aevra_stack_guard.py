@@ -1564,8 +1564,8 @@ def test_switch_from_core_to_unrestricted_downs_then_ups_under_one_lock(
     real_lock = guard.stack_lock
 
     @contextlib.contextmanager
-    def counted(runtime_dir):
-        with real_lock(runtime_dir):
+    def counted(runtime_dir, *args):
+        with real_lock(runtime_dir, *args):
             entered.append(runtime_dir)
             yield
 

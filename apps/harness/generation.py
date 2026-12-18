@@ -6,7 +6,7 @@ import logging
 import math
 from uuid import uuid4
 
-from apps.harness.service import HarnessError, TERMINAL
+from apps.harness.service import CorePausedError, HarnessError, TERMINAL
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
 
 LOGGER = logging.getLogger(__name__)
@@ -140,6 +140,9 @@ class GenerationJobs:
             raise
         except TimeoutError:
             row.update(state="failed", error={"code": "generation_timeout"})
+        except CorePausedError as error:
+            # ADR-228: CORE is paused for an exclusive GPU job; the job never queued for it.
+            row.update(state="failed", error={"code": error.code})
         except GenerationError as error:
             row.update(state="failed", error={"code": error.code})
         except Exception:

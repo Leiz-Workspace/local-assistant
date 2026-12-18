@@ -1,0 +1,14 @@
+# Creates the owner-only request directory used by aevra-gpu.path (ADR-228 §5).
+# No default dependencies: path units start before basic.target, so this unit
+# must not be ordered after it.
+[Unit]
+Description=Aevra exclusive GPU job request directory
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/bin/mkdir -p -m 0700 %t/aevra-gpu

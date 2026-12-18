@@ -11,7 +11,11 @@ from fastapi.responses import JSONResponse
 from apps.api.voice_admission import ManagedGPUCalls
 from apps.api.voice_identity import IdentityDenied, VoiceIdentity
 from apps.api.voice_routes import HEADERS, routes
-from src.application.services.gpu_admission import AdmissionBusy, GPUAdmission
+from src.application.services.gpu_admission import (
+    AdmissionBusy,
+    CorePaused,
+    GPUAdmission,
+)
 from src.application.services.voice_pipeline import VoiceError
 from src.application.services.voice_session import VoiceSession
 from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
@@ -96,6 +100,14 @@ def compose(base, *, auth_file, runtime_factory, finalizer=None):
     async def busy_failure(request, error):
         """Return a bounded nonqueued GPU-busy result while health/static routes remain available."""
         return JSONResponse({"code": "gpu_busy"}, status_code=409, headers=HEADERS)
+
+    @app.exception_handler(CorePaused)
+    async def paused_failure(request, error):
+        """Fail guarded inference fast while CORE is paused for an exclusive GPU job (ADR-228)."""
+        headers = dict(HEADERS)
+        if type(error.retry_after) is int:
+            headers["Retry-After"] = str(error.retry_after)
+        return JSONResponse({"code": "core_paused"}, status_code=503, headers=headers)
 
     LOGGER.info("main_voice_composed default_model_change=False")
     return app

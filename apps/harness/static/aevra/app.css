@@ -596,3 +596,13 @@ pre.preview-text { max-height: none; }
 .connection-tools li { display: flex; justify-content: space-between; gap: 12px; }
 .connections-intro, .connections-footer { margin: 4px 0 12px; }
 .connections-footer { margin-top: 12px; }
+
+/* ADR-228 §5: CORE-paused banner and exclusive GPU job cards. */
+.gpu-strip { display: flex; flex-direction: column; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.gpu-strip[hidden] { display: none; }
+.gpu-banner { margin: 0; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 8px; color: var(--warn); font-size: 13px; }
+.gpu-banner[data-tone="error"] { border-color: var(--danger-line); color: var(--danger); }
+.gpu-job { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.gpu-job[data-tone="error"] span { color: var(--danger); }
+.gpu-job[data-tone="muted"] span { color: var(--muted); }
+.gpu-job-actions { display: inline-flex; gap: 6px; margin-left: auto; }

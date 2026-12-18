@@ -24,6 +24,7 @@ import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, 
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
+import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
 
 const DRAFT = "draft";
 const state = {
@@ -54,6 +55,9 @@ const connection = { web: false, core: null, profile: null };
 let stackProfile = null;
 // The stack switch this page requested or found running ({id, target}), until it finishes (ADR-205).
 let switching = null;
+// ADR-228 §5: the last GET /gpu/state (disabled while the flag is off) and its poll.
+let gpuState = GPU_DISABLED;
+const gpuPoll = { timer: 0, on: false, busy: new Set() };
 
 loadSettings();
 
@@ -256,8 +260,11 @@ const sidebar = createSidebar({
   onMoveToProject: (conversation) => moveToProject(conversation),
 });
 
+// ADR-228 §5: the CORE-paused banner and the exclusive GPU job cards; hidden while the flag is off.
+const gpuStrip = h("div", { class: "gpu-strip", role: "status", "aria-live": "polite", hidden: true });
 const main = h("main", { class: "main" },
   h("header", { class: "topbar" }, menuButton, h("div", { class: "heading" }, title, subtitle), h("div", { class: "topbar-actions" }, profileChip, statusChip, conversationMenu)),
+  gpuStrip,
   h("div", { class: "workspace" }, chatHost, previewPanel.node, panelHost));
 document.getElementById("app").replaceChildren(sidebar.node, sidebar.backdrop, main, dropOverlay);
 
@@ -307,6 +314,11 @@ function writable(conversation) {
   const lock = conversation ? profileLock(conversation, stackProfile) : null;
   if (lock) {
     toast(lockNote(lock), "error");
+    return false;
+  }
+  const paused = composerPauseNote(gpuState);
+  if (paused) {
+    toast(paused, "error");
     return false;
   }
   return true;
@@ -688,7 +700,7 @@ function renderChat({ reveal = false } = {}) {
   const lock = state.active ? profileLock(state.active.conversation, stackProfile) : null;
   contextController.sync();
   chatView.render({ conversation: state.active?.conversation || null, nodes: state.active?.nodes || new Map(), path, streamingId: stream?.messageId || null, busy: isBusy(id), locked: Boolean(lock), reveal, compact: contextController.compactView() });
-  composer.setReadOnly(lock ? lockNote(lock) : null);
+  composer.setReadOnly(lock ? lockNote(lock) : composerPauseNote(gpuState));
   const lastAssistant = [...path].reverse().find((message) => message.role === "assistant" && message.context);
   // A stopped answer has no usage frame; estimate its tokens because it is sent as history.
   const usage = lastAssistant?.usage || (lastAssistant ? { completion_tokens: estimateTokens(lastAssistant.content) } : null);
@@ -1801,6 +1813,95 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// --- exclusive GPU jobs (ADR-228 §5) ------------------------------------------------------------
+const gpuClient = { get: (path) => api(path, { cache: "no-store" }), post };
+
+function startGpuPoll() {
+  if (gpuPoll.on) return;
+  gpuPoll.on = true;
+  refreshGpu();
+}
+
+function stopGpuPoll() {
+  gpuPoll.on = false;
+  clearTimeout(gpuPoll.timer);
+  gpuPoll.timer = 0;
+  applyGpuState(GPU_DISABLED);
+}
+
+async function refreshGpu() {
+  clearTimeout(gpuPoll.timer);
+  gpuPoll.timer = 0;
+  if (!gpuPoll.on) return;
+  let next = GPU_DISABLED;
+  try {
+    next = normalizeGpuState(await api("/gpu/state", { cache: "no-store" }));
+  } catch {
+    // Keep the last known state: a paused CORE must not unlock the composer on a failed poll.
+    next = gpuState;
+  }
+  if (!gpuPoll.on) return;
+  applyGpuState(next);
+  gpuPoll.timer = window.setTimeout(refreshGpu, nextGpuPoll(gpuState) || 5000);
+}
+
+function applyGpuState(next) {
+  const wasPaused = corePaused(gpuState);
+  gpuState = next;
+  renderGpu();
+  if (wasPaused !== corePaused(gpuState)) {
+    // The composer note and the voice button follow the pause.
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  }
+}
+
+function renderGpu() {
+  const banner = gpuBanner(gpuState);
+  const cards = gpuState.enabled ? visibleJobs(gpuState) : [];
+  gpuStrip.hidden = !banner && !cards.length;
+  const nodes = [];
+  if (banner) nodes.push(h("p", { class: "gpu-banner", dataset: { tone: banner.tone }, text: banner.text }));
+  for (const job of cards) {
+    const view = gpuJobView(job);
+    const busy = gpuPoll.busy.has(job.id);
+    const buttons = [];
+    if (view.review) buttons.push(h("button", { type: "button", class: "primary", disabled: busy, text: "Xem và duyệt", on: { click: () => reviewJob(job) } }));
+    if (view.cancel) buttons.push(h("button", { type: "button", class: "danger", disabled: busy, text: view.review ? "Bỏ" : "Hủy tác vụ", on: { click: () => cancelJob(job) } }));
+    nodes.push(h("div", { class: "gpu-job", dataset: { tone: view.tone } }, h("strong", { text: view.title }), h("span", { text: view.line }), ...(buttons.length ? [h("span", { class: "gpu-job-actions" }, ...buttons)] : [])));
+  }
+  gpuStrip.replaceChildren(...nodes);
+}
+
+async function gpuAction(job, action) {
+  if (gpuPoll.busy.has(job.id)) return;
+  gpuPoll.busy.add(job.id);
+  renderGpu();
+  try {
+    await action();
+  } catch (error) {
+    toast(error?.code ? gpuErrorText(error.code) : describe(error), "error");
+  } finally {
+    gpuPoll.busy.delete(job.id);
+    refreshGpu();
+  }
+}
+
+function reviewJob(job) {
+  return gpuAction(job, async () => {
+    const review = await reviewGpuJob(gpuClient, job);
+    const approved = await confirmDialog(approvalDialog(review));
+    await decideGpuJob(gpuClient, job, review, approved ? "approve" : "reject");
+    announce(approved ? "Đã đồng ý; tác vụ GPU vào hàng chờ." : "Đã từ chối; không có gì chạy.");
+  });
+}
+
+function cancelJob(job) {
+  return gpuAction(job, async () => {
+    await cancelGpuJob(gpuClient, job);
+    announce("Đã gửi yêu cầu hủy; CORE sẽ chạy lại khi worker dừng.");
+  });
+}
+
 // The composer offers PDF and image input only after /status says the server supports it.
 let attachmentsKnown = false;
 let statusLoad = null;
@@ -1815,6 +1916,8 @@ function applyStatus(status) {
   composer.setAttachmentCapabilities(status?.attachments || null);
   composer.setToolCapabilities(status?.chat_tools || null);
   voice.setCapabilities(status?.voice || null);
+  if (status?.gpu?.exclusive_jobs === true) startGpuPoll();
+  else stopGpuPoll();
   state.memoryStatus = status?.memory && typeof status.memory === "object" ? status.memory : null;
   // "Thử lại" and the state check before it apply only while the server runs auto-index.
   setAutoIndex(status?.rag?.auto_index === true);

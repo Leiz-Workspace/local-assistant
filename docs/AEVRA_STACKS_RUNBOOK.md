@@ -134,6 +134,7 @@ None of these features uses the GPU, except `ASSISTANT_IMAGE_GENERATION_ENABLED`
 | `ASSISTANT_APPROVAL_ENABLED=1` | in-memory approval requests | `ASSISTANT_WORKSPACE_ENABLED=1` | set `0` |
 | `ASSISTANT_PATCH_ENABLED`, `ASSISTANT_CHECKPOINT_ENABLED` (+ `ASSISTANT_CHECKPOINT_ROOT`), `ASSISTANT_CHECKS_ENABLED` (+ the six `ASSISTANT_CHECKS_*` paths and hashes), `ASSISTANT_CODING_WORKFLOW_ENABLED`, `ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED` | write capabilities | **keep off** until the web UI has an approval flow (plan QW6). `--features` refuses each with `feature_needs_ui_approval` | set `0` |
 | `ASSISTANT_GROUNDED_EXTRACT_ENABLED` | none: only the separate `apps.api.grounded_extract` entry point reads it, not the stack app | none | remove the line |
+| `ASSISTANT_GPU_EXCLUSIVE_JOBS=1` | ADR-228 (draft, INFRA-2/3): the app reads the guard's CORE pause record `$XDG_RUNTIME_DIR/aevra-gpu-state.json` and, while it exists, chat, streams, OCR vision, `/compact`, generation jobs and voice Prepare answer **503 `core_paused`** with `Retry-After` at once instead of queueing behind a stopped llama; background memory and index work yields. The in-app exclusive lease kind exists only with this flag. `llama-pause` (section 8.2) refuses unless this key is exactly `1` in `common.env` **and** in the running app's environment. With the flag on the app also offers exclusive GPU jobs (section 8.3): each one needs the owner's approval card and runs through the host broker units, which must be installed separately; off by default | `--features` checks only the value (`1`, `0` or empty, else `feature_flag_invalid`) | set `0` or remove the line and restart the stack; run `llama-resume <stack>` first if a pause record exists |
 
 **Alembic.** The guard and the app never migrate. The guard only reads `assistant.alembic_version` and the grants, read-only, as the app's runtime role. Upgrades follow the reviewed process of ADR-021 (render the SQL offline, review, apply with the migration credential from Vault), in a separate authorized window.
 
@@ -221,7 +222,7 @@ They name the feature, never a value or a path. The database is reached only whe
 |---|---|---|
 | `feature_flag_invalid feature=…` | the flag is set to something other than `1`, `0` or empty; the app would read it as off | write `1` or `0` |
 | `skills_claude_dir_flag_invalid`, `skill_catalog_flag_invalid`, `transform_tools_flag_invalid`, `agent_router_flag_invalid` `key=…` | an ADR-210 switch has a value other than `1`, `0` or empty; the app would stop at start | write the plain value alone on the line |
-| `feature_flag_invalid key=…` | an app-only switch (`ASSISTANT_IMAGE_GENERATION_ENABLED`, `ASSISTANT_AGENT_CREATE_TOOLS`, `ASSISTANT_AGENT_IMAGE_TOOL`, `ASSISTANT_RAG_DEPLOYMENT_ENABLED`: `1`, `0` or empty; `ASSISTANT_WEB_FETCH_ENABLED`, `ASSISTANT_KEEP_UPLOADS`: exactly `0` or `1`; `ASSISTANT_IMAGE_MODEL`: `sd15`, `flux2-klein-4b` or empty) has another value, often a trailing comment; the app would read it as off | write the plain value alone on the line |
+| `feature_flag_invalid key=…` | an app-only switch (`ASSISTANT_IMAGE_GENERATION_ENABLED`, `ASSISTANT_AGENT_CREATE_TOOLS`, `ASSISTANT_AGENT_IMAGE_TOOL`, `ASSISTANT_RAG_DEPLOYMENT_ENABLED`, `ASSISTANT_GPU_EXCLUSIVE_JOBS`: `1`, `0` or empty; `ASSISTANT_WEB_FETCH_ENABLED`, `ASSISTANT_KEEP_UPLOADS`: exactly `0` or `1`; `ASSISTANT_IMAGE_MODEL`: `sd15`, `flux2-klein-4b` or empty) has another value, often a trailing comment; the app would read it as off | write the plain value alone on the line |
 | `feature_requires feature=… requires=…` | a feature is on without the feature it needs; the app would stop at start | enable the required one or turn this one off |
 | `feature_needs_ui_approval feature=…` | a write capability is on | set it to `0` |
 | `feature_requires_database feature=…` | a database feature is on without `DATABASE_URL`; the app would start with it silently off | add `DATABASE_URL` or turn the feature off |
@@ -333,7 +334,9 @@ On 2026-12-17 the pre-registered file-code r1 run lost its last 17 cases because
 - Stale lock (the pid is gone or now belongs to another process): logged as `aevra_stack_measurement_lock_stale … effect=ignored` and the command goes on. The guard never deletes the file; the next runner that takes the lock removes it.
 - Foreign lock (`pid_ns` differs from the guard's own pid namespace, or the guard cannot read its own, for example under `bwrap --unshare-pid`): a pid only names a process inside one namespace, so the guard cannot tell whether the runner lives. It refuses with `measurement_lock_foreign` (same holder labels, exit 3) and never calls such a lock stale, even after the runner died; remove the file by hand once you are sure.
 - Invalid lock (not a small regular JSON object of yours with a pid between 1 and 4194304 and a `pid_ns` label, or a symlink): `measurement_lock_invalid stack=…`, exit 3. Nobody can tell whether a measurement still runs, so check `ps` and remove the file by hand once you are sure.
-- `--override-measurement-lock` (on `up`, `down`, `switch` only) is **for the owner only**: it goes on despite a live, foreign or invalid lock, logs `aevra_stack_measurement_lock_overridden command=… code=… owner=… pid=…` and leaves the file in place. The measurement is then broken; record that in its ADR. Agents and other sessions never pass this flag.
+- `llama-pause` (section 8.2) refuses on a measurement lock like `down`, with one exception (ADR-228): a runner that measures an exclusive GPU job passes `--measurement-token <token>` (the `token` its `MeasurementLock` wrote), and the pause goes on only when every live lock on both stacks is that runner's own (`aevra_stack_measurement_lock_pause_allowed …`, the token is never logged). Another live lock (for example ADR-221 S0), a foreign or invalid lock, a stale own lock or a wrong token still refuse (`measurement_lock_held`, `measurement_lock_foreign`, `measurement_lock_invalid`, `measurement_token_unmatched`, `measurement_token_invalid`). An app job never has a token.
+- `llama-resume` never refuses on a lock: it only gives back CORE, which cannot hurt a measurement more than leaving it stopped. It logs `aevra_stack_measurement_lock_resume_allowed command=llama-resume code=… owner=… pid=…` and goes on.
+- `--override-measurement-lock` (on `up`, `down`, `switch` and `llama-pause` only) is **for the owner only**: it goes on despite a live, foreign or invalid lock, logs `aevra_stack_measurement_lock_overridden command=… code=… owner=… pid=…` and leaves the file in place. The measurement is then broken; record that in its ADR. Agents and other sessions never pass this flag.
 
 Runners take the lock with `benchmarks/measurement_lock.py`:
 
@@ -348,9 +351,78 @@ with MeasurementLock("core", owner="file-code-r2", purpose="ADR-222 §8 r2", exp
             ...
 ```
 
-- `MeasurementLock` holds the guard's flock (`$XDG_RUNTIME_DIR/aevra-stack.lock`) while it checks the old lock and creates the new one with `O_EXCL`, so a guard command either finishes before the lock exists or sees it. It refuses (`MeasurementLockRefused`, finite `code`) with `measurement_lock_held` (holder labels in `details`), `measurement_lock_foreign` (a lock from another pid namespace; it is never removed as stale), `measurement_lock_invalid`, `pid_namespace_unknown` (the runner's own `/proc` is not its own, so the guard could not check its pid), `stack_operation_in_progress` (an `up`/`down`/`switch` is running), `runtime_dir_missing`, `state_root_unknown` (no `AEVRA_STATE_DIR` in stack.env and none passed), `stack_state_missing`/`stack_state_permissions`, or an argument code (`owner_invalid`, `purpose_invalid`, `expected_seconds_invalid` above 7 days, `stack_unknown`). A stale lock is removed and logged as `measurement_lock_stale_removed`.
+- `MeasurementLock` holds the guard's flock (`$XDG_RUNTIME_DIR/aevra-stack.lock`) while it checks the old lock and creates the new one with `O_EXCL`, so a guard command either finishes before the lock exists or sees it. It refuses (`MeasurementLockRefused`, finite `code`) with `measurement_lock_held` (holder labels in `details`), `measurement_lock_foreign` (a lock from another pid namespace; it is never removed as stale), `measurement_lock_invalid`, `pid_namespace_unknown` (the runner's own `/proc` is not its own, so the guard could not check its pid), `stack_operation_in_progress` (an `up`/`down`/`switch`/`llama-pause`/`llama-resume` is running), `core_paused` (the guard's CORE pause record `$XDG_RUNTIME_DIR/aevra-gpu-state.json` exists, readable or not: CORE is down for an exclusive GPU job, section 8.2), `runtime_dir_missing`, `state_root_unknown` (no `AEVRA_STATE_DIR` in stack.env and none passed), `stack_state_missing`/`stack_state_permissions`, or an argument code (`owner_invalid`, `purpose_invalid`, `expected_seconds_invalid` above 7 days, `stack_unknown`). A stale lock is removed and logged as `measurement_lock_stale_removed`.
 - Leaving the `with` block, also on an exception or Ctrl-C, removes the file only if it still carries this runner's token. A SIGKILL leaves a stale lock, which the guard ignores.
 - `probe_core()` and `probe_app()` (`127.0.0.1:7090/healthz`) never raise for network errors; they return `ok`, `status`, `reason` (`ok`, `http_<status>`, `connection_refused`, `timeout`, `unreachable`), `latency_ms` and `checked_at`, and accept loopback `http` URLs only. llama answers 503 while it loads the model.
+
+### 8.2 Pausing llama for an exclusive GPU job (ADR-228, draft)
+
+`llama-pause` and `llama-resume` stop and restart **only** the `aevra-llama` container, so one GPU job (video, lip sync, a 1024 px image) can use the whole card while the app unit keeps running and answers `core_paused`. Both run under the guard's flock and are refused unless `ASSISTANT_GPU_EXCLUSIVE_JOBS=1`. The GPU job broker (section 8.3) calls them for approved app jobs; by hand they are for recovery and measurement. **Both stop CORE: do not run them while another session measures, and never on the owner's host without an owner-scheduled window.**
+
+```bash
+stacks/bin/aevra-stack llama-pause core --job <job id> [--seconds 1..2700] [--measurement-token <token>]
+stacks/bin/aevra-stack llama-resume core [--job <job id>] [--worker-pid <pid>] [--timeout 1..900]
+```
+
+`llama-pause <stack> --job <id>`:
+1. Collects every refusal before changing anything (exit 3, all codes logged): `pause_job_invalid` (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`), `pause_seconds_invalid`, `exclusive_jobs_disabled` (not `1` in `common.env`), `app_flag_not_loaded` / `app_environment_unreadable` (the running unit's process was not started with the flag, so it would not fail fast; restart the stack), `core_already_paused`, `gpu_state_invalid`, `switch_in_progress` (an ADR-205 `processing.json`, or a `request.json` younger than 120 s), `core_not_running` (llama not `running`+`healthy`), `other_stack_present`, `app_unit_not_active`, `systemd_user_unavailable`, `app_gpu_resident` (the app unit's cgroup holds GPU memory: voice ASR resident or a short image lease), `foreign_gpu_over_budget`, `gpu_attribution_unavailable`, `gpu_probe_failed`, and the measurement-lock codes of section 8.1.
+2. Writes the record `$XDG_RUNTIME_DIR/aevra-gpu-state.json` (0600, atomic) with `state=pausing`, `job`, `started_at`, `expected_end` (now + `--seconds`, default 2700; the app turns it into `Retry-After`). From now on the app answers `core_paused`.
+3. `docker compose stop --timeout 30 aevra-llama`. The app unit is not touched.
+4. Waits up to 60 s until llama is stopped, free VRAM is at least 14336 MiB and foreign GPU use at most 1024 MiB, then writes `state=paused`.
+- If the stop fails, the GPU is not released in time, or the command is interrupted, the record becomes `state=failed` with `code` (`llama_stop_failed`, `gpu_release_unverified`, `interrupted`) and exit 4/130. llama stays down; two models never share the card. Recover with `llama-resume`.
+
+`llama-resume <stack>`:
+1. Refuses on bad arguments (`pause_job_invalid`, `resume_seconds_invalid`, `worker_pid_invalid`) or a record it cannot act on: `core_not_paused` (no record, without `--job`), `gpu_state_invalid`, `gpu_state_stack_mismatch`, `llama_already_running` (llama runs but is not healthy), `other_stack_present`.
+   With `--job <id>` (the broker and its dead-man timer always pass it) a missing record or a record of another job is a **no-op**, exit 0, logged as `aevra_stack_llama_resume_skipped stack=… job=… reason=core_not_paused|pause_job_mismatch`: a late timer never touches a newer job's pause.
+2. A record beside a llama that already runs **healthy** is stale (a pause or resume died after llama came back, or llama was started by hand): it is removed, `aevra_stack_gpu_state_stale_cleared stack=… state=… job=…` is logged, exit 0.
+3. Polls every 2 s, up to `--timeout` (default 180 s), until all gates pass: the job's worker (`--worker-pid`, pinned by its start time) has exited (`worker_running`), no native llama (`native_core_running`), port 8080 free (`port_busy`), image present (`image_missing`), free VRAM at least 14336 MiB (`gpu_release_unverified`), foreign GPU use at most 1024 MiB (`foreign_gpu_over_budget`, for example lustra), MemAvailable at least 14 GiB (`memory_insufficient`, `memory_probe_failed`). At the deadline it refuses with every code (exit 3), keeps `state` and writes the first code into the record: CORE stays down rather than oversubscribe the GPU.
+4. Writes `state=resuming`, then `docker compose up --detach --wait --wait-timeout 600 --no-recreate --no-deps --pull never --no-build aevra-llama`: the container created by `up` starts again, so its B4 command is unchanged.
+5. If the start fails or llama is not healthy: llama is stopped again, the record becomes `state=failed` with `llama_start_failed`/`llama_unhealthy`/`interrupted`, exit 4/130.
+6. Re-runs the voice gate (ASR needs 6144 MiB free) and logs `voice_headroom=ok` or the reason (a warning only: the app's voice setting changes at the next `up`), then removes the record. The app serves chat again on its next request.
+- `--lock-wait 0..1200` (only on `llama-resume`, default 0): wait up to that many seconds for another guard command's flock (logged once as `aevra_stack_lock_waiting seconds=…`) instead of refusing `stack_lock_busy` at once. The broker's dead-man passes `--lock-wait 960`, so it still gets its retry when it fires while the handler's own resume holds the flock. Out of range: `lock_wait_invalid`.
+
+While a record exists, `up` and `switch` of either stack refuse with `core_paused stack=… state=…` (resume or `down` first). `down <stack>` removes that stack's record (or an unreadable one) after the stack stopped. While the GPU broker's handler runs a job (`$XDG_RUNTIME_DIR/aevra-gpu/processing.json` exists and a process holds `handler.lock`), `up`, `down` and `switch` refuse with `gpu_job_active`: cancel the job in the web UI or run `systemctl --user stop aevra-gpu.service` (its handler stops the worker and still resumes CORE) first. A leftover `processing.json` whose `handler.lock` nobody holds does not block. `status`, `preflight` and `config` ignore it. A reboot clears it (`$XDG_RUNTIME_DIR` is a tmpfs). The app reads an unreadable record as paused (fail closed), and the record of the other stack as not paused.
+
+Not measured: pause-to-healthy-resume time on the real host (ADR-228 §7, 10 runs warm and 10 cold page cache, owner window, CI runners paused).
+
+### 8.3 GPU job broker (ADR-228 §5, draft)
+
+The app never runs the guard or a worker. For an approved exclusive GPU job it writes `$XDG_RUNTIME_DIR/aevra-gpu/request.json` (`{id, job_kind, stack, eta_seconds, requested_at}`, never a command; `eta_seconds` 1..2700 is the bound printed on the owner's approval card); the user units `aevra-gpu.path` / `aevra-gpu.service` run `stacks/bin/aevra-gpu-broker handle-request`, which: takes `handler.lock`, validates the request (`request_invalid`, `request_expired` after 120 s), refuses before any change (`config_invalid`, `job_kind_unavailable`, `worker_unavailable`, `job_dir_invalid`, `deadman_unavailable`), arms a dead-man timer `aevra-gpu-deadman-<id>` that runs `llama-resume <stack> --job <id> --timeout 180 --lock-wait 960`, runs `llama-pause`, runs the worker the owner listed for that job kind in its own process group for at most `min(eta_seconds, max_seconds)`, stops the whole group (TERM, 10 s, KILL), **always** runs `llama-resume <stack> --job <id> --timeout 180`, disarms the dead-man after a successful resume, and writes `state.json` (`pausing`, `running`, `resuming`, then `done`, `failed` with a code, or `cancelled`). `ExecStopPost` runs `finish-request`: after a killed handler it resumes CORE and records `interrupted`. **Do not install or start it while another session measures, and never without an owner-scheduled window.**
+
+Install (owner):
+
+```bash
+stacks/bin/aevra-gpu-broker install-units            # writes 3 units into ~/.config/systemd/user (0644)
+systemctl --user daemon-reload
+systemctl --user enable --now aevra-gpu.path
+```
+
+Worker list `~/.config/aevra/gpu-workers.json` (owner-only file, mode 0600, at most 16 KiB; no entry means the kind is refused with `job_kind_unavailable`); `stacks/gpu-workers.json.example` shows the format:
+
+```json
+{"version": 1, "workers": {"video": {"argv": ["/abs/path/to/worker", "--job", "{job_dir}"], "max_seconds": 1500, "mem_floor_mib": 2048}}}
+```
+
+- `argv[0]` is absolute and executable; `{job_dir}` may only be a whole argument and becomes `~/.local/state/aevra/gpu-jobs/<id>` (0700, created by the app with the job's inputs; the worker writes its outputs and `worker.log` there).
+- `max_seconds` 1..2700: the host's ceiling for that kind. The worker is stopped (`gpu_job_timeout`) after `min(eta_seconds, max_seconds)`, so it never runs longer than the approval card said. `mem_floor_mib` 0..65536 (default 2048): below it MemAvailable stops the worker (`gpu_job_memory_floor`).
+- The worker gets only `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin`, `LANG=C.UTF-8`, `CUDA_VISIBLE_DEVICES=0`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `PYTHONNOUSERSITE=1`, stdin `/dev/null`, cwd = the job dir.
+
+App side (flag on): `POST /api/v1/harness/gpu/jobs {job_kind, eta_seconds}` (host only, not over the tailnet) opens an approval card; the web UI shows it in the GPU strip, and only after "Đồng ý" does the job queue (FIFO, 1 running and 3 waiting). While CORE is down the UI shows a banner with the expected return time and locks the composer and voice. `POST /stack/switch` answers `409 gpu_job_active` while a job is queued or running. Before it pauses chat, the app reads every stack's measurement lock (read-only, the #245 rules) and fails the job with `measurement_lock_held`, `measurement_lock_foreign`, `measurement_lock_invalid` or `measurement_lock_unverified` (no guard state root in `ASSISTANT_HARNESS_STATE_DIR`), so a registered run never sees `core_paused`. A job directory is deleted only after the host is done with it; one left by an app restart mid-job is swept by the next job while the host is idle. Codes the app adds: `gpu_broker_unavailable` (units not installed), `gpu_broker_not_running` (nobody took the request within 60 s; it is withdrawn), `gpu_broker_lost`, `gpu_broker_busy`, `gpu_job_admission_timeout` (a chat turn held CORE longer than 120 s), `gpu_job_timeout`, `approval_unavailable` (no workspace catalog).
+
+Check and recover:
+
+```bash
+systemctl --user status aevra-gpu.path aevra-gpu.service
+journalctl --user -u aevra-gpu.service -n 50        # aevra_gpu_broker_state id=… kind=… state=… code=…
+systemctl --user list-timers 'aevra-gpu-deadman-*'  # empty after every successful job
+stacks/bin/aevra-gpu-broker finish-request          # by hand only while aevra-gpu.service is inactive or failed
+```
+
+A `failed` job with `core_resume_failed` leaves the guard record and the dead-man in place: chat stays `core_paused` and the dead-man tries once more (waiting for the flock if needed); if that also fails, chat stays paused until the owner acts. Fix the cause (section 8.2 step 3 codes in the journal), then `stacks/bin/aevra-stack llama-resume core --job <id>`, or `down`/`up`.
+
+Remove: `systemctl --user disable --now aevra-gpu.path`, delete `aevra-gpu-dir.service`, `aevra-gpu.path`, `aevra-gpu.service` from `~/.config/systemd/user/`, `systemctl --user daemon-reload`.
+
+Exit codes of `aevra-gpu-broker`: 0 done or cancelled (or nothing to do), 2 usage, 3 refused before any change, 4 failed after CORE was touched, 130 interrupted. Log lines start with `aevra_gpu_broker_` (`request`, `state`, `deadman_armed`, `deadman_disarmed`, `worker_started`, `worker_finished`, `resume_failed`, `recovered`, `refused code=…`); they carry ids, kinds, states and codes only, never argv, paths or worker output.
 
 ## 9. Logs and troubleshooting
 
@@ -471,6 +543,7 @@ All guard lines start with `aevra_stack_`:
 - `app_unit_unknown`
 - `measurement_lock_stale command=… stack=… owner=… pid=… effect=ignored` and `measurement_lock_overridden command=… code=…` (warnings, section 8.1)
 - `down … voice=…`
+- `llama_paused stack=… job=… seconds=… expected_end=…`, `llama_resume_skipped stack=… job=… reason=…`, `measurement_lock_pause_allowed command=llama-pause stack=… owner=… pid=…`, `measurement_lock_resume_allowed command=llama-resume code=…`, `llama_pause_failed stack=… job=… code=… effect=llama_down_until_resume`, `gpu_release_unverified stack=… code=…`, `llama_resumed stack=… job=… seconds=… voice_headroom=…`, `llama_resume_failed stack=… job=… code=… effect=llama_stopped`, `voice_headroom stack=… state=low reason=…`, `gpu_state_stale_cleared stack=… state=… job=…`, `gpu_state_cleared stack=… reason=down state=…` (section 8.2)
 - `switch from=<stack|none> to=<stack> state=done|already_active|failed code=… restored=yes|no|n/a` (`code` is the first refusal or failure code, or `interrupted`; `restored=n/a` when nothing of the previous stack was stopped or the stack that ran before was the target itself; `restored=no` when the previous stack was stopped and not started again: a down failed, the restore failed, or the switch was interrupted after the downs began)
 - `status … app_unit=…:<state> app_port=7090` (`containers=unknown` without docker)
 - `host active=… native_core=… port_8080=… port_7090=… gpu_free_mib=… mem_available_mib=…` (plus `docker=unavailable` without docker)
