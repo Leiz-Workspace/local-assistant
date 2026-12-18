@@ -4,6 +4,8 @@
 
 **Trạng thái:** Đề xuất. Mã nằm sau `ASSISTANT_IMAGE_MODEL` (mặc định `sd15`, tức backend ADR-204 dựng y như trước). Chọn `flux2-klein-4b` vẫn **chưa chạy được**: envelope tài nguyên `configs/image-envelope-flux2-klein-4b.json` được giao ở trạng thái `unmeasured`, nên readiness trả `image_envelope_unmeasured`. Bật live cần ba việc: lần đo MODEL-EVAL-IMG-001 (§10) điền envelope, chủ dự án xem ảnh và duyệt, rồi chuyển snapshot FLUX và bộ lọc tham chiếu BFL vào `models/image/`.
 
+**Bổ sung 2026-12-18:** §13 thêm FLUX 3 Image Klein (`ASSISTANT_IMAGE_MODEL=flux3-klein`, giấy phép FLUX Kommunity đã được chủ dự án chấp nhận) làm backend tạo và sửa ảnh, envelope `unmeasured`; §10.5 đăng ký arm đo của nó (chưa chạy).
+
 **Gốc:** `production` `d193eb0`, nhánh `feat/image-flux2-klein` (gói IMG-1 của kế hoạch nâng cấp model 2026-12-17).
 
 **Liên quan:** ADR-204 (SD 1.5, worker uv cô lập, bộ lọc an toàn fail-closed, lease GPU với voice), ADR-201 (`common.env`), gói INFRA-2/INFRA-4 (lease GPU độc quyền, broker tạm dừng CORE; chưa có), `docs/GENERATION_CANDIDATE_SCREENING.md`.
@@ -331,12 +333,31 @@ uv run --no-sync python benchmarks/image_eval.py --arm flux3-klein \
 - O1: phần NSFW của bộ lọc tham chiếu BFL đã có (§5). Phần kiểm bằng Mistral-Small 24B (toàn vẹn ảnh, nội dung được bảo hộ) chưa có: quá lớn để chạy cạnh CORE và chưa được tải; nếu cần, phải có quyết định của chủ dự án và một cửa sổ độc quyền.
 - O2: broker độc quyền (INFRA-4) để chạy mode `exclusive`. Trước khi có broker, chỉ mode `shared` chạy được.
 - O3: chưa đo tỉ lệ bỏ sót của bộ lọc trên ảnh FLUX (cần bộ red-team riêng của chủ dự án).
-- O4: sửa ảnh (IMG-2) và FLUX 3 Image Klein (cần chấp nhận giấy phép) nằm ngoài ADR này.
+- O4: sửa ảnh (IMG-2) và FLUX 3 Image Klein (cần chấp nhận giấy phép) nằm ngoài ADR này. Cập nhật 2026-12-18: chủ dự án đã chấp nhận giấy phép; backend FLUX 3 ở §13, sửa ảnh ở ADR-227 §9.2.1, cả hai sau cờ tắt.
 - O5: mô tả công cụ `/image` trong catalog vẫn ghi "Stable Diffusion 1.5":
   - `src/application/services/capabilities.py`;
   - `apps/harness/static/aevra/tool_capabilities.js`.
 
   Đoạn chữ đó đi vào request gửi model, nên chưa đổi; mục đích là giữ nguyên byte của TPE-2. Khi bật FLUX, cần đổi cả hai chỗ và đo lại TPE-2 identity.
+
+## 13. FLUX 3 Image Klein làm backend tạo và sửa ảnh (bổ sung 2026-12-18)
+
+**Trạng thái:** mã xong, sau cờ, chưa chạy được thật. Chủ dự án đã chấp nhận giấy phép FLUX Kommunity v1.0 (ADR-227 §13.1 O1) và tự tải snapshot vào `models/candidates/image/flux3-image-klein-fp8r`. Envelope `configs/image-envelope-flux3-klein.json` ở trạng thái `unmeasured`, nên readiness trả `image_envelope_unmeasured` cho tới lần đo §10.5.
+
+**Chọn backend:** `ASSISTANT_IMAGE_MODEL=flux3-klein` (mặc định vẫn `sd15`; guard của stack nhận thêm giá trị này). `create_image_backend` dựng `Flux3ImageBackend` (`src/infrastructure/image_generation_flux3.py`), lớp con của `FluxImageBackend`: dùng lại toàn bộ xử lý tiến trình, hai bộ lọc, envelope, lease voice, seam broker độc quyền, đầu vào sửa ảnh và ghép mask của host. Khác biệt:
+
+- snapshot ghim bởi `configs/image-model-flux3-klein.json` (revision `3b767ff9b5261d71645e2ec49d87d298d955238d`, 22 tệp; bỏ qua `LICENSE.md`, `NOTICE.md` và hai tệp chữ của text encoder; trường `license` ghi SHA-256 của `LICENSE.md` và nghĩa vụ lọc nội dung, gắn nhãn AI). Không có tệp `trust_remote_code` nào; mọi lớp đều có sẵn trong diffusers 0.43.0 và transformers 5.22.2;
+- worker riêng `scripts/image_generation_worker_flux3.py` (PEP 723, phụ thuộc giống hệt worker FLUX.2; lock `scripts/image_generation_worker_flux3.py.lock` là bản sao byte của lock FLUX.2, vì `uv lock --script` chỉ khác `filelock` 4.6.2 so với 4.6.1 và giữ một bộ phụ thuộc thì ít rủi ro hơn). Hai giai đoạn trong một tiến trình: (1) Qwen3-VL-4B bf16 mã hóa prompt bằng đúng hàm `_get_qwen3_vl_prompt_embeds` của `Flux3TextEncoderStep` (qua một shim `TextOnlyProcessor` trên `AutoTokenizer`, nên không cần `torchvision`) rồi được giải phóng; (2) transformer fp8r nạp bằng `Flux3Transformer2DModel.from_single_file(..., quantization_config=BFLQuantizationConfig(compute_dtype=bf16))` (GEMM FP8 qua `torch._scaled_mm` trên sm_89) cùng VAE `AutoencoderKLFlux2`, khử nhiễu 16 bước không guidance trong `Flux3DistilledAutoBlocks` đã bỏ hai khối `prompt_upsampler` và `text_encoder`;
+- **không nạp pup 9B:** CORE làm upsampler qua `media_prompt` với hai luật BFL đã ghim (`system_prompts.json`: `t2i` cho tạo ảnh, `i2i` cho sửa ảnh; ADR-227 §6);
+- thiết bị `cuda` (hai giai đoạn trên GPU) và `cuda-encoder-cpu` (text encoder trên CPU). Không có fallback CPU;
+- request worker `{prompt, width, height, steps, seed, references}`, 16 bước; sửa ảnh nhận tối đa **10** ảnh tham chiếu (`ref0..ref9` trong `--input-dir`; một ảnh dùng chế độ `fill` ≤ 4 MP, nhiều ảnh dùng `crop` ≤ 1 MP như pipeline);
+- **mọi** đầu ra FLUX 3 (cả tạo ảnh) mang nhãn AI hiển thị và chunk PNG `AI-Generated: true` (nghĩa vụ giấy phép), dù `ASSISTANT_MEDIA_AI_LABEL` tắt.
+
+**Chế độ:** chỉ độc quyền ở 1024 px qua broker ADR-228; mode chung 768 px cạnh CORE chỉ có nếu lần B của §10.5 đo được và sạch. Chưa có ngưỡng đo, nên envelope không có mode nào; khi có envelope chỉ `exclusive`, job bị từ chối `image_exclusive_required` cho tới khi cầu nối ADR-228 §5.8 có. Không đoạn mã nào ở đây dừng CORE.
+
+**Kiểm môi trường worker (không nạp trọng số):** `CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4 nice -n 10 uv run --offline --frozen --script scripts/image_generation_worker_flux3.py --help` chạy được offline. Một kiểm cấu trúc chỉ đọc header và config (không tensor nào) trong cùng môi trường: `model_type` `flux-3-image-distilled`; 359 khóa sau chuyển đổi của checkpoint fp8r khớp 359 khóa của `Flux3Transformer2DModel` (thiếu 0, thừa 0); VAE `AutoencoderKLFlux2` 32 kênh latent; pipeline có `image_processor`, `scheduler` (shift 6,93), `transformer`, `vae`; chat template của tokenizer khớp processor; `Qwen3VLForConditionalGeneration` import được. Mọi tệp ≤ 8 MiB của snapshot khớp sha256 trong manifest.
+
+**Rollback:** bỏ `ASSISTANT_IMAGE_MODEL` (hoặc đặt `sd15`/`flux2-klein-4b`) rồi `aevra-stack down/up`. Gỡ hẳn: xóa thư mục snapshot và môi trường uv `image-generation-worker-flux3-*` trong `~/.cache/uv/environments-v2`.
 
 ## Kiểm thử phần mềm
 
@@ -346,4 +367,6 @@ Toàn bộ dùng tiến trình giả và PNG giả; không nói gì về chất 
 - `tests/test_image_flux_chat_tool.py`: `/image` với FLUX và SD 1.5.
 - `tests/test_image_model_manifest.py`: công cụ sinh manifest, kể cả `--only`, `--skip`, `--variant`.
 - `benchmarks/tests/test_image_eval.py`: runner, kể cả khóa đo (giữ suốt lần chạy, từ chối khi đã bị giữ, trả khi bị ngắt), gate residency của CORE (CORE chết sau job cuối, `core-paused` mà CORE vẫn sống, mất khóa giữa chừng, probe completion lỗi), quy tắc envelope (768 timeout mà 1024 sạch thì `null`, dừng ở kích thước bẩn đầu tiên, đỉnh `torch` khi lấy mẫu bị lỡ), các gate báo `false` thay vì `null`, và chờ process group biến mất sau khi kill.
+- `tests/test_image_generation_flux3.py` (§13): ghim manifest, envelope, worker và lock; chọn backend; request FLUX 3 (16 bước, không guidance) và nhãn AI trên mọi ảnh; 1024 px chỉ độc quyền bị từ chối khi không có broker; sửa ảnh ghi `ref0..refN` (thư mục 0700, tệp 0600), biên 10 ảnh (FLUX.2: 4), body FLUX.2 chỉ thêm `references` khi sửa ảnh; mask ghép giữ nguyên mọi pixel ngoài mask, mask sai bị từ chối trước khi chạy worker; hủy, timeout, worker từ chối; phần thuần của hai worker (`read_request`, `reference_paths`, shim tokenizer, bộ lọc fail-closed, đường dẫn sai).
+- `tests/test_image_edit_flow.py`, `tests/test_aevra_image_edit.mjs`, `benchmarks/tests/test_edit_eval.py`: đường sửa ảnh quanh backend, UI và runner EDIT-001 (ADR-227 §9.2.1, §11.4.1).
 - Các test cũ của ADR-204 vẫn chạy, cộng test guard của stack.

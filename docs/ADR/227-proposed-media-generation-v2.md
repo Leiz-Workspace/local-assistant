@@ -286,6 +286,20 @@ Theo D6, job nặng (video, lip sync, ảnh 1024 px mà envelope đánh dấu `e
 - `FluxImageBackend` nhận `kinds={image, image_edit}`; stdin worker thêm `"inputs"`, worker truyền `image=[PIL]` cho pipeline. Mask do host ghép.
 - Cờ `ASSISTANT_IMAGE_EDIT=0`; chính sách người thật `ASSISTANT_IMAGE_EDIT_PEOPLE` theo quyết định O5.
 
+#### 9.2.1 Hiện thực WP14 (2026-12-18, nhánh `feat/image-flux3-edit`, cờ tắt)
+
+Thiết kế thật khác bản nháp trên ở mấy điểm; bản này là bản đúng.
+
+- **Đường vào:** `POST /generations` với `kind=image_edit`, `inputs` là id artifact của chính chủ (vai `reference` 1–10, cộng tối đa một `mask` PNG ở cuối), `consent=true` bắt buộc. Host phân giải và kiểm ACL id (port v2, `GenerationJobs`), không có lệnh `/edit` trong chat ở PR này. Vượt số ảnh tham chiếu của backend: `edit_reference_limit`; mask sai kích thước, không phải PNG hoặc toàn đen: `edit_mask_invalid` (kiểm trước khi khởi động worker). Sửa ảnh được lưu thành artifact (`persist`), nên ảnh đã sửa sửa tiếp được.
+- **Backend:** `FluxImageBackend` (FLUX.2, tối đa 4 ảnh) và `Flux3ImageBackend` (tối đa 10) có `kinds={image, image_edit}`; SD 1.5 không có `image_edit` nên không bao giờ được nối. Host ghi ảnh tham chiếu thành `ref0..refN` (thư mục 0700, tệp 0600, `O_EXCL|O_NOFOLLOW`) và gọi worker với `--input-dir`; request worker thêm `"references": N` chỉ khi sửa ảnh, nên byte request tạo ảnh của FLUX.2 không đổi. Worker kiểm lại từng tệp (không symlink, ≤ 20 MiB, PNG/JPEG/WEBP, ≤ 50 MP).
+- **Mask:** host ghép (`src/infrastructure/image_edit_compose.py`): ngưỡng 128, phần ngoài mask lấy nguyên pixel ảnh gốc, nên ngoài mask giữ tuyệt đối. Mọi ảnh sửa đều có nhãn AI và chunk `AI-Generated` (vẽ ở backend và lại ở L1 khi review).
+- **Prompt:** CORE dịch và sàng L0 như mọi kind (§6). Khi `ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1` và backend đọc mọi ngôn ngữ, sửa ảnh dùng đích mới `upsample_i2i` với luật `i2i` của BFL đã ghim và một dòng `REFERENCES: N image(s)` (CORE không thấy ảnh nên không được bịa nội dung ảnh). Upsampler tắt thì request `edit` giữ nguyên byte (test TPE-2).
+- **An toàn:** mọi ảnh tham chiếu qua L1 đầu vào (cùng ensemble Falconsai + checker SD 1.5, fail-closed; mask không phải ảnh nội dung nên không qua); đầu ra qua hai bộ lọc trong worker, rồi L1 và L2 như tạo ảnh.
+- **Người thật (O5):** `ASSISTANT_IMAGE_EDIT_PEOPLE` (`consent` mặc định, hoặc `off`; giá trị lạ là `off` kèm cảnh báo). `consent`: thẻ đồng ý mỗi job cho phép sửa người trong ảnh đính kèm (L0 và L2 dùng câu đồng ý). `off`: vẫn cần thẻ, nhưng L0 không có câu đồng ý và L2 dùng rubric `image` (người của công chúng bị chặn), nên ảnh người thật bị từ chối.
+- **`/status`:** khối `image_edit` (`available`, `model`, `max_references`, `mask`, `consent_required`) chỉ xuất hiện khi backend sửa ảnh được nối; cờ tắt thì `/status` không đổi.
+- **UI:** chip artifact ảnh PNG/JPEG/WEBP có nút "Sửa ảnh" khi `/status` báo sửa ảnh sẵn sàng (`apps/harness/static/aevra/image_edit.js`, `app.js`, `ui/chat.js`). Hộp thoại có ô mô tả và ô đánh dấu đồng ý (bắt buộc); app gửi job với đúng ảnh đó làm ảnh tham chiếu duy nhất, theo dõi trạng thái và mở ảnh mới. Kích thước đầu ra giữ tỉ lệ ảnh gốc, ≤ 1024, bội số 64. UI chưa có nhiều ảnh tham chiếu, vẽ mask hay nút hủy job đang chạy; các việc đó đi qua API (`runEdit` của `image_edit.js` đã hỗ trợ hủy qua `AbortSignal`, có test).
+- **Cờ:** `ASSISTANT_IMAGE_EDIT=0` mặc định; bật cần `ASSISTANT_MEDIA_SAFETY=1` (hook review và sàng), backend FLUX có envelope đo được, và EDIT-001 (§11.4.1) đạt.
+
 ### 9.3 Video
 
 - Lệnh `/video <mô tả>`, có thể kèm 1 ảnh (I2V, `first_frame`). Tool chỉ **xếp hàng** một job `GenerationJobs` và trả job id; lượt chat kết thúc. Cách này tránh giới hạn 960 s của tool chat và tránh deadlock admission. Không đưa vào vòng agent (class A, chỉ lệnh `/`).
