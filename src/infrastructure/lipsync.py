@@ -386,22 +386,77 @@ def owner_only_writable(info):
     return info.st_uid == os.geteuid() and not stat.S_IMODE(info.st_mode) & 0o022
 
 
+BUILD_KEYS = frozenset(
+    {
+        "schema",
+        "repository",
+        "commit",
+        "backend",
+        "cuda_architectures",
+        "model_set",
+        "build_type",
+        "configure",
+        "toolchain",
+        "needed",
+        "files",
+    }
+)
+SONAME = re.compile(r"lib[A-Za-z0-9_+-]+(\.[A-Za-z0-9_+-]+)*\.so(\.[0-9]+)*")
+
+
+def required_flags(config):
+    """Return the configure flags a usable build must have been made with (see the build script)."""
+    arch = config.runtime["cuda_architectures"]
+    return (
+        "-DCMAKE_BUILD_TYPE=Release",
+        f"-DCMAKE_CUDA_ARCHITECTURES={arch}-real",
+        "-DENGINE_ENABLE_CUDA=ON",
+        "-DAUDIOCPP_MODEL_SET=custom",
+        "-DAUDIOCPP_MODELS=latentsync",
+        "-DAUDIOCPP_DEPLOYMENT_BUILD=ON",
+        "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF",
+    )
+
+
+def check_build_details(value, config):
+    """Validate the schema-2 build facts: build type, configure flags, toolchain and needed libraries."""
+    configure, toolchain, needed = (
+        value["configure"],
+        value["toolchain"],
+        value["needed"],
+    )
+    if (
+        value["build_type"] != "Release"
+        or not isinstance(configure, list)
+        or not 1 <= len(configure) <= 64
+        or any(
+            not isinstance(flag, str) or not 1 <= len(flag) <= 256 or not flag.isascii()
+            for flag in configure
+        )
+        or any(flag not in configure for flag in required_flags(config))
+        or not isinstance(toolchain, dict)
+        or set(toolchain) != {"cmake", "nvcc", "cxx"}
+        or any(
+            not isinstance(item, str) or not 1 <= len(item) <= 200
+            for item in toolchain.values()
+        )
+        or not isinstance(needed, list)
+        or not 1 <= len(needed) <= 64
+        or any(
+            not isinstance(name, str) or SONAME.fullmatch(name) is None
+            for name in needed
+        )
+    ):
+        raise ConfigError("build_details")
+
+
 def parse_build(value, config):
-    """Validate the build receipt scripts/build_audio_cpp.sh wrote; return its file table."""
+    """Validate the build receipt scripts/build_audio_cpp.sh wrote (schema 2); return its file table."""
     runtime = config.runtime
     if (
         not isinstance(value, dict)
-        or set(value)
-        != {
-            "schema",
-            "repository",
-            "commit",
-            "backend",
-            "cuda_architectures",
-            "model_set",
-            "files",
-        }
-        or value["schema"] != 1
+        or set(value) != BUILD_KEYS
+        or value["schema"] != 2
         or value["repository"] != runtime["repository"]
         or value["commit"] != runtime["commit"]
         or value["backend"] != runtime["backend"]
@@ -409,6 +464,7 @@ def parse_build(value, config):
         or value["model_set"] != "latentsync"
     ):
         raise ConfigError("build")
+    check_build_details(value, config)
     files = value["files"]
     if (
         not isinstance(files, dict)
@@ -548,26 +604,26 @@ def frame_window(audio_seconds, fps, chunk):
     return max(1, math.floor(expected) - 1), math.ceil(expected) + chunk
 
 
-def audiocpp_command(
+def sandbox_prefix(
     *,
     bin_dir,
     model,
-    job_in,
-    job_out,
     devices,
     gpu_index,
     threads,
     cpu_seconds,
     max_file_bytes,
-    options,
-    seed,
+    binds=(),
+    workdir="/tmp",
 ):
-    """Return the fixed bubblewrap command of one audio.cpp LatentSync job; only host paths appear.
+    """Return the bubblewrap + prlimit prefix that every audio.cpp run shares; only host paths appear.
 
-    No network (--unshare-all), no host environment (--clearenv), read-only /usr, build, model and
-    inputs, a fresh writable /out, only the named NVIDIA device nodes, and prlimit on CPU time,
-    open files, file size and core dumps. FFmpeg (spawned by the CLI to read the reference) comes
-    from /usr/bin on the fixed PATH.
+    No network (--unshare-all), no host environment (--clearenv), read-only /usr, build and model,
+    a 256 MiB tmpfs /tmp (the CLI unpacks the GGUF's embedded detector/landmark configs into
+    /tmp/audiocpp-gguf), only the named NVIDIA device nodes, read-only /sys only when a GPU is
+    bound (the CUDA driver reads PCI and NUMA topology there), and prlimit on CPU time, open files,
+    file size and core dumps. ``gpu_index`` None hides every GPU (CUDA_VISIBLE_DEVICES empty).
+    FFmpeg (spawned by name by the CLI to decode the reference) comes from /usr/bin on PATH.
     """
     command = [
         "/usr/bin/bwrap",
@@ -596,6 +652,8 @@ def audiocpp_command(
     ]
     for node in devices:
         command += ["--dev-bind", node, node]
+    if devices:
+        command += ["--ro-bind", "/sys", "/sys"]
     command += [
         "--size",
         str(SANDBOX_TMP_BYTES),
@@ -607,27 +665,22 @@ def audiocpp_command(
         "--ro-bind",
         str(model),
         "/model/latentsync.gguf",
-        "--ro-bind",
-        str(job_in),
-        "/in",
-        "--bind",
-        str(job_out),
-        "/out",
-        "--chdir",
-        "/out",
     ]
+    for flag, source, target in binds:
+        command += [flag, str(source), target]
+    command += ["--chdir", workdir]
     environment = dict(
         PATH="/usr/bin",
         HOME="/tmp",
         LANG="C.UTF-8",
         LD_LIBRARY_PATH="/opt/audiocpp",
         CUDA_DEVICE_ORDER="PCI_BUS_ID",
-        CUDA_VISIBLE_DEVICES=str(gpu_index),
+        CUDA_VISIBLE_DEVICES="" if gpu_index is None else str(gpu_index),
         OMP_NUM_THREADS=str(threads),
     )
     for name, value in environment.items():
         command += ["--setenv", name, value]
-    command += [
+    return command + [
         "--remount-ro",
         "/",
         "--",
@@ -638,6 +691,45 @@ def audiocpp_command(
         "--core=0",
         "--",
         "/opt/audiocpp/audiocpp_cli",
+    ]
+
+
+def audiocpp_command(
+    *,
+    bin_dir,
+    model,
+    job_in,
+    job_out,
+    devices,
+    gpu_index,
+    threads,
+    cpu_seconds,
+    max_file_bytes,
+    options,
+    seed,
+):
+    """Return the fixed sandboxed command of one audio.cpp LatentSync job (flags read from the source).
+
+    The pinned CLI (app/cli/main.cpp, docs/models/latentsync.md at the pinned commit) runs task
+    ``gen`` (AudioGeneration, offline) for family ``latentsync``: ``--audio`` is the 16-bit WAV the
+    CLI reads itself, ``reference_video_file`` is decoded by FFmpeg at ``fps``, every other request
+    option is one of the spec's (num_inference_steps, guidance_scale, cache_interval,
+    frames_per_chunk, fps, seed), and ``--out-dir`` receives latentsync_video.json and
+    latentsync_video_rgb24.rgb (written as .tmp, then renamed). Inputs are read-only under /in and
+    only /out is writable.
+    """
+    command = sandbox_prefix(
+        bin_dir=bin_dir,
+        model=model,
+        devices=devices,
+        gpu_index=gpu_index,
+        threads=threads,
+        cpu_seconds=cpu_seconds,
+        max_file_bytes=max_file_bytes,
+        binds=(("--ro-bind", job_in, "/in"), ("--bind", job_out, "/out")),
+        workdir="/out",
+    )
+    command += [
         "--task",
         "gen",
         "--family",
@@ -663,6 +755,174 @@ def audiocpp_command(
         command += ["--request-option", f"{name}={options[name]}"]
     command += ["--request-option", f"seed={seed}", "--out-dir", "/out"]
     return command
+
+
+PROBES = {
+    # Build facts only; returns before any registry, backend or model is touched.
+    "version": ("--version",),
+    # Reads the GGUF header and unpacks the embedded configs into /tmp; no weights, no backend.
+    "inspect": (
+        "--inspect",
+        "--family",
+        "latentsync",
+        "--model",
+        "/model/latentsync.gguf",
+    ),
+    # Lists the model loaders compiled in; no backend and no model.
+    "loaders": ("--list-loaders",),
+    # Opens the CUDA driver and lists devices (a CUDA context): exclusive GPU window only.
+    "devices": ("--list-devices", "--json"),
+}
+
+
+def probe_command(*, bin_dir, model, kind, devices=(), gpu_index=None):
+    """Return the sandboxed command of one short CLI probe (version, inspect or devices).
+
+    ``version`` and ``inspect`` run with no device node and no visible GPU, so they never touch
+    the GPU that CORE is using; ``devices`` binds the job's device nodes like a real job.
+    """
+    if kind not in PROBES or (kind == "devices") != bool(devices):
+        raise ValueError("probe")
+    return sandbox_prefix(
+        bin_dir=bin_dir,
+        model=model,
+        devices=devices,
+        gpu_index=gpu_index,
+        threads=1,
+        cpu_seconds=60,
+        max_file_bytes=4 * MIB,
+    ) + list(PROBES[kind])
+
+
+GGUF_MAGIC = b"GGUF"
+GGUF_HEADER_BYTES = 4 * MIB
+GGUF_SCALARS = {
+    0: "<B",
+    1: "<b",
+    2: "<H",
+    3: "<h",
+    4: "<I",
+    5: "<i",
+    6: "<f",
+    7: "<?",
+    10: "<Q",
+    11: "<q",
+    12: "<d",
+}
+GGUF_STRING, GGUF_ARRAY = 8, 9
+LATENTSYNC_TENSOR_GROUPS = (
+    "weights/face.mask",
+    "weights/face.scrfd.",
+    "weights/face.landmarks.",
+    "weights/unet.",
+    "weights/vae.encoder.",
+    "weights/vae.decoder.",
+    "weights/whisper.encoder.",
+)
+LATENTSYNC_EMBEDDED = ("detector_config.json", "landmark_config.json")
+
+
+class GgufReader:
+    """Read GGUF key/value metadata from a bounded header without loading any tensor data."""
+
+    def __init__(self, data):
+        self.data, self.offset = data, 0
+
+    def take(self, size):
+        if size < 0 or self.offset + size > len(self.data):
+            raise ValueError("gguf_truncated")
+        chunk = self.data[self.offset : self.offset + size]
+        self.offset += size
+        return chunk
+
+    def scalar(self, fmt):
+        return struct.unpack(fmt, self.take(struct.calcsize(fmt)))[0]
+
+    def string(self):
+        return self.take(self.scalar("<Q")).decode("utf-8")
+
+    def value(self, kind, depth=0):
+        if kind == GGUF_STRING:
+            return self.string()
+        if kind in GGUF_SCALARS:
+            return self.scalar(GGUF_SCALARS[kind])
+        if kind != GGUF_ARRAY or depth:
+            raise ValueError("gguf_type")
+        inner, count = self.scalar("<I"), self.scalar("<Q")
+        if count > len(self.data):
+            raise ValueError("gguf_truncated")
+        if inner != GGUF_STRING:
+            # Numeric arrays (shapes, offsets, embedded bytes) are skipped, not decoded.
+            if inner not in GGUF_SCALARS:
+                raise ValueError("gguf_type")
+            self.take(count * struct.calcsize(GGUF_SCALARS[inner]))
+            return count
+        return [self.string() for _ in range(count)]
+
+
+def gguf_header(path, limit=GGUF_HEADER_BYTES):
+    """Return (version, tensor count, metadata dict) from the first ``limit`` bytes of a GGUF.
+
+    The file is opened without following a symlink; only the header is read (the LatentSync
+    package's header is about 0.55 MB of its 2.1 GB). Raises ValueError on anything malformed.
+    """
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("gguf_file")
+        reader = GgufReader(stream.read(limit))
+    try:
+        if reader.take(4) != GGUF_MAGIC:
+            raise ValueError("gguf_magic")
+        version = reader.scalar("<I")
+        tensors, pairs = reader.scalar("<Q"), reader.scalar("<Q")
+        if version != 3 or pairs > 4096:
+            raise ValueError("gguf_version")
+        metadata = {}
+        for _ in range(pairs):
+            key = reader.string()
+            metadata[key] = reader.value(reader.scalar("<I"))
+    except (struct.error, UnicodeDecodeError):
+        raise ValueError("gguf_header") from None
+    return version, tensors, metadata
+
+
+def check_latentsync_gguf(path):
+    """Check the GGUF header is an audio.cpp LatentSync package with every part it needs inside.
+
+    The package must embed the U-Net, the SD VAE encoder and decoder, the Whisper encoder, the
+    SCRFD detector, the 106-point landmark net and the face mask, plus the detector and landmark
+    configs; nothing else (no face detector, audio encoder or config) is fetched or read at run
+    time. Returns a small summary dict; raises ValueError naming the first missing part.
+    """
+    version, tensors, metadata = gguf_header(path)
+    if (
+        metadata.get("general.architecture") != "audiocpp"
+        or metadata.get("audiocpp.model_spec.family") != "latentsync"
+    ):
+        raise ValueError("gguf_family")
+    names = metadata.get("audiocpp.tensor_names")
+    embedded = metadata.get("audiocpp.embedded_files.names")
+    if not isinstance(names, list) or len(names) != tensors:
+        raise ValueError("gguf_tensor_names")
+    groups = {}
+    for prefix in LATENTSYNC_TENSOR_GROUPS:
+        groups[prefix] = sum(
+            name == prefix or name.startswith(prefix) for name in names
+        )
+        if not groups[prefix]:
+            raise ValueError("gguf_missing_tensors")
+    if not isinstance(embedded, list) or any(
+        item not in embedded for item in LATENTSYNC_EMBEDDED
+    ):
+        raise ValueError("gguf_missing_configs")
+    return dict(
+        version=version,
+        tensors=tensors,
+        groups=groups,
+        embedded=sorted(embedded),
+        spec_version=metadata.get("audiocpp.model_spec.version"),
+    )
 
 
 def integral(value):
