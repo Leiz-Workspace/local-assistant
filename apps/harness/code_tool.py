@@ -563,6 +563,81 @@ def scrubbed(result, named):
     )
 
 
+# ADR-222 §12.7 N1: the fixed program the host runs over the user's Office files before the
+# loop. Not a proposal, not counted against the run cap; its outputs are discarded.
+OUTLINE_SUFFIXES = ("docx", "xlsx", "pptx")
+OUTLINE_BYTES = 6144
+OUTLINE_LINES = 120
+OUTLINE_PROGRAM = """import aevra_office as ao
+for name in {names!r}:
+    print("=== " + name)
+    try:
+        ao.inspect(name, rows="all", limit={limit})
+    except Exception as error:
+        print("(no outline: " + type(error).__name__ + ")")
+"""
+
+
+def outline_inputs(inputs):
+    """The Office inputs the host outline reads, in listed order."""
+    return [
+        item
+        for item in inputs or ()
+        if item.name.rsplit(".", 1)[-1].lower() in OUTLINE_SUFFIXES
+    ]
+
+
+async def host_outline(runner, store, owner, inputs):
+    """Run ``ao.inspect`` over every Office input in the files layout; the text or None.
+
+    Returns ``{"text", "earlier"}`` (``earlier``: every input came from an earlier message)
+    for compose_context, or None when there is no Office input, no ready runner, or the run
+    fails (audited as host_outline_failed, counts and codes only). Output files are never
+    kept, and stdout is cut to OUTLINE_BYTES.
+    """
+    chosen = outline_inputs(inputs)
+    if not chosen or runner is None or store is None:
+        return None
+    if getattr(runner, "ready", False) is not True:
+        return None
+    code = OUTLINE_PROGRAM.format(
+        names=[item.name for item in chosen], limit=OUTLINE_LINES
+    )
+    try:
+        policy = getattr(runner, "policy", CodePolicy())
+        mounted, _ = await resolve_inputs(store, owner, inputs, policy)
+        result = await runner.run(code, mounted, layout=FILES_LAYOUT)
+    except asyncio.CancelledError:
+        raise
+    except CodeRunError as error:
+        LOGGER.warning("host_outline_failed n=%d code=%s", len(chosen), error.code)
+        return None
+    except Exception:
+        LOGGER.warning("host_outline_failed n=%d code=unavailable", len(chosen))
+        return None
+    if run_failed(result):
+        LOGGER.warning(
+            "host_outline_failed n=%d code=%s", len(chosen), result.status or "-"
+        )
+        return None
+    text = result.stdout.decode("utf-8", "replace")
+    if len(text.encode("utf-8")) > OUTLINE_BYTES:
+        text = utf8_head(text, OUTLINE_BYTES - 48) + "\n… (outline cut) …"
+    if not text.strip():
+        LOGGER.warning("host_outline_failed n=%d code=empty", len(chosen))
+        return None
+    LOGGER.info(
+        "host_outline_done n=%d bytes=%d discarded=%d",
+        len(chosen),
+        len(text.encode("utf-8")),
+        len(result.files),
+    )
+    return {
+        "text": text,
+        "earlier": all(getattr(item, "earlier", False) for item in inputs),
+    }
+
+
 def run_failed(result):
     """True when the program did not finish cleanly (status or exit code, ADR-222 H6)."""
     return result.status != "completed" or result.exit_code != 0

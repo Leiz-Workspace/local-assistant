@@ -1110,10 +1110,17 @@ def test_o2_second_review_false_claims_get_the_notice(
     assert_host_answer(response, text)
 
 
+async def no_outline(*args, **kwargs):
+    return None
+
+
 def o3_turn(auth_settings, tmp_path, monkeypatch, steps, runner, chat=False):
     monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
     monkeypatch.setenv("ASSISTANT_AGENT_ENGINE", "o3")
     monkeypatch.setenv("ASSISTANT_O3_TEXT_WITH_CALLS", "continue")
+    # ADR-222 §12.7 N1 runs its own ao.inspect before the loop; these cases script the
+    # loop's runs only, so the host outline is left out here (tests/test_host_outline.py).
+    monkeypatch.setattr(code_tool, "host_outline", no_outline)
     client, inference = agent_client(
         tmp_path, monkeypatch, [], documents=False, image=False
     )
