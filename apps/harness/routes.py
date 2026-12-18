@@ -37,7 +37,7 @@ from apps.harness.inference import (
 )
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
-from apps.harness.service import HarnessError
+from apps.harness.service import CorePausedError, HarnessError
 from src.application.services.agent_loop import (
     AgentError,
     AgentLoop,
@@ -170,6 +170,9 @@ PRIVATE_VALIDATION = {
     # ADR-208: draft usage and compaction bodies carry conversation text.
     "/api/v1/harness/context/usage": "invalid_context_request",
     "/api/v1/harness/context/compact": "compact_input_invalid",
+    # ADR-228 §5: exclusive GPU job requests and their approval decisions.
+    "/api/v1/harness/gpu/jobs": "gpu_job_request_invalid",
+    "/api/v1/harness/gpu/jobs/{identifier}/decision": "gpu_job_request_invalid",
 }
 # Validator codes a body may fail with; the first one named in an error message wins.
 VALIDATION_CODES = (
@@ -1757,6 +1760,10 @@ async def status(request: Request):
         from apps.harness.gpu_telemetry import telemetry_for
 
         extra["gpu"] = await telemetry_for(request.app).report()
+    exclusive = gpu_capability(request.app)
+    if exclusive:
+        # ADR-228 adds its fields to the same block; with both flags on the keys do not overlap.
+        extra["gpu"] = {**extra.get("gpu", {}), **exclusive["gpu"]}
     return dict(
         schema_version=1,
         product="Aevra",
@@ -1802,6 +1809,23 @@ async def status(request: Request):
         **service_capabilities(request.app, service.tools_authorized),
         memory=memory_capability(request.app, service, owner),
         **extra,
+    )
+
+
+def gpu_capability(app):
+    """The /status gpu block (ADR-228 §5), present only with ASSISTANT_GPU_EXCLUSIVE_JOBS=1."""
+    jobs = getattr(app.state, "gpu_jobs", None)
+    if jobs is None:
+        return {}
+    snapshot = jobs.gpu.snapshot()
+    return dict(
+        gpu=dict(
+            exclusive_jobs=True,
+            mode=snapshot["mode"],
+            retry_after=snapshot["retry_after"],
+            broker=stack_switch.available(jobs.directory),
+            approvals=jobs.approvals is not None,
+        )
     )
 
 
@@ -3938,6 +3962,7 @@ STREAM_MESSAGES = {
     "stream_limit": "The answer exceeded the stream size limit.",
     "skill_operation_denied": "The skill is no longer authorized.",
     "inference_busy": "Another request is still using the local model.",
+    "core_paused": "The local model is paused for a GPU job; try again later.",
     "stream_timeout": "The answer took too long and was stopped.",
     "tool_timeout": "The tool took too long and was stopped.",
     "tool_busy": "The tool is busy or rate limited; try again shortly.",
@@ -4012,6 +4037,8 @@ def stream_error_code(error, policy, started=False):
     client's history-policy fault; later faults come from CORE or the transport.
     """
     if isinstance(error, ContextError):
+        return error.code
+    if isinstance(error, CorePausedError):
         return error.code
     if isinstance(error, SpecialLiteralsStale):
         return "special_literals_stale"
@@ -4487,6 +4514,13 @@ async def request_stack_switch(body: StackSwitchInput, request: Request):
         raise stack_switch_refused("profile_already_active", body.profile)
     if service.admission.locked():
         raise stack_switch_refused("stack_busy", body.profile)
+    gpu_jobs = getattr(request.app.state, "gpu_jobs", None)
+    if gpu_jobs is not None:
+        # ADR-228 §5: never switch away under an exclusive GPU job or a paused CORE.
+        if gpu_jobs.busy():
+            raise stack_switch_refused("gpu_job_active", body.profile)
+        if gpu_jobs.gpu.host_paused() is not None:
+            raise stack_switch_refused("core_paused", body.profile)
     # A request.json the host handler left for over two minutes is removed first, so a
     # handler that was not running does not block every later request. pending() uses the
     # same age rule as the GET, so a stale request is never reported as switch_pending.
