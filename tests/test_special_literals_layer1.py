@@ -1168,7 +1168,11 @@ CORE_CONTENT_ROUTES = frozenset(
 )
 # Inbound uses outside a route decorator: the browser middleware's route-name table.
 INBOUND_ROUTE_USES = Counter(
-    {("apps/harness/browser.py", "register_browser.browser_boundary"): 1}
+    {
+        ("apps/harness/browser.py", "register_browser.browser_boundary"): 1,
+        # ADR-229 appendix 4: the key allowlist's LLM_PATH, matched against inbound requests only.
+        ("apps/harness/api_keys.py", "<module>"): 1,
+    }
 )
 # Senders to a separate non-CORE llama-server, which the CORE binding does not cover:
 # the OCR-2 engine (ADR-225) posts a fixed prompt and a page image to OvisOCR3 only.
