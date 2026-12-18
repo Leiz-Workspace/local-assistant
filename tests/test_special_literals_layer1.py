@@ -1170,6 +1170,9 @@ CORE_CONTENT_ROUTES = frozenset(
 INBOUND_ROUTE_USES = Counter(
     {("apps/harness/browser.py", "register_browser.browser_boundary"): 1}
 )
+# Senders to a separate non-CORE llama-server, which the CORE binding does not cover:
+# the OCR-2 engine (ADR-225) posts a fixed prompt and a page image to OvisOCR3 only.
+NON_CORE_SENDERS = {("apps/api/services/document_ocr.py", "transcribe_ovisocr3")}
 DIRECT_CORE_SENDERS = {
     ("apps/api/services/llama_gateway.py", "LlamaGateway._count_input_tokens"),
     ("apps/api/services/llama_gateway.py", "LlamaGateway._select_auto_preset"),
@@ -1481,7 +1484,7 @@ def checks_binding_first(function):
 def test_every_function_naming_a_core_content_route_checks_the_binding_first():
     """Each product function that sends to a CORE content route refuses a stale binding before anything else."""
     root = Path(__file__).resolve().parents[1]
-    senders, inbound = {}, Counter()
+    senders, inbound, non_core = {}, Counter(), set()
     for base in ("apps", "src"):
         for path in sorted((root / base).rglob("*.py")):
             visitor = RouteUses()
@@ -1491,9 +1494,13 @@ def test_every_function_naming_a_core_content_route_checks_the_binding_first():
                 if (name, qualname) in INBOUND_ROUTE_USES:
                     inbound[(name, qualname)] += 1
                     continue
+                if (name, qualname) in NON_CORE_SENDERS:
+                    non_core.add((name, qualname))
+                    continue
                 assert function is not None, (name, qualname)
                 senders[(name, qualname)] = function
     assert inbound == INBOUND_ROUTE_USES
+    assert non_core == NON_CORE_SENDERS
     assert DIRECT_CORE_SENDERS <= set(senders)
     assert (
         sorted(key for key, value in senders.items() if not checks_binding_first(value))
