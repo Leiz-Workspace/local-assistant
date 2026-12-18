@@ -48,6 +48,8 @@ Chỉ khi cờ bật **và** request có `Authorization: Bearer aevra-…` hoặ
 5. Giới hạn tốc độ (cửa sổ trượt 60 giây theo khóa) → 429 `api_key_rate_limited` + `Retry-After`. Lượt dùng model (`/chat`, `/chat/stream`, `/runs` POST) chiếm một slot theo khóa tới khi phản hồi stream xong hoặc bị hủy → quá `concurrency` thì 429 `api_key_busy`.
 6. Đặt `ui_owner` = principal của khóa, `api_key_id`; `HarnessRoute` bỏ kiểm loopback/bearer vì owner đã có (giống phiên UI). Giới hạn body, media JSON và audit của route giữ nguyên.
 
+Khi cờ bật, request đi qua proxy (Host không phải loopback hoặc có header proxy/Tailscale) mà **không có khóa** và không được cổng tailnet (ADR-220) nhận thì bị 403 `proxy_key_required` ngay ở middleware, kể cả `/docs`, `/openapi.json`, trang UI và route bearer. Nhờ vậy một tunnel công khai đặt trước app chỉ mở đường cho khóa, dù cờ tailnet bật hay tắt (thêm ngày 2026-12-18, trước khi bật Quick Tunnel).
+
 Cổng này không phụ thuộc đường vào (loopback trực tiếp, hay một connector tunnel trên chính máy mang header proxy và Host công khai): khóa là yếu tố xác thực. Request không có khóa đi đường cũ, không đổi từng byte (test).
 
 Log: `harness_api_key_request key_id=… method=… status=…`, `harness_api_key_denied code=…`, `harness_api_keys_enabled keys=… active=…`. Không bao giờ ghi khóa, bản băm, prompt hay câu trả lời.
