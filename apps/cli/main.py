@@ -183,6 +183,9 @@ def parser():
     from apps.cli.skills import add_parsers as add_skill_parsers
 
     add_skill_parsers(sub)
+    from apps.cli.keys import add_parsers as add_key_parsers
+
+    add_key_parsers(sub)
     stack = sub.add_parser(
         "stack", help="status, switch or stop the Aevra stack on this machine"
     ).add_subparsers(dest="action", required=True)
@@ -1091,6 +1094,10 @@ def main(argv=None):
         from apps.cli.stack import stack_command
 
         return stack_command(args)
+    if args.command == "keys":
+        from apps.cli.keys import keys_command
+
+        return keys_command(args)
     try:
         result = execute(args)
         if isinstance(result, str) and not args.json:
