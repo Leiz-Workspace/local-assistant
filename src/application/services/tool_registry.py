@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import unicodedata
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -170,6 +171,41 @@ CODE_DESCRIPTION = capabilities.BY_ID["code.run"].description
 # ADR-222: the loop timeout allowance when code.run works on the user's files: inspect, edit
 # and check take several runs, each bounded by the sandbox's own 30 s wall clock.
 FILE_CODE_RUN_SECONDS = 240
+# ADR-222 §12.6 INJ-1: on a files-layout turn the web tools are offered only when the user's
+# latest message asks for the web (an http(s) URL or one of these folded phrases), and
+# memory.remember only when that message asks to remember. "google" names the web unless it
+# is a Google Sheets/Docs/Slides/Drive file.
+FILES_TURN_WEB_TOOLS = frozenset({"web.search", "web.fetch"})
+FILES_TURN_WEB = re.compile(
+    r"(?<!\w)(?:tim tren (?:mang|web|internet)|tra mang|len mang tim|tra cuu online"
+    r"|search the web|look up online|google(?! (?:sheets?|docs?|slides?|drive)\b))(?!\w)"
+)
+FILES_TURN_URL = re.compile(r"https?://\S", re.IGNORECASE)
+
+
+def _fold_words(text):
+    """Lower case, diacritics removed, đ as d, whitespace collapsed (INJ-1 phrase form)."""
+    text = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    text = "".join(char for char in text if unicodedata.category(char) != "Mn")
+    return " ".join(text.lower().split())
+
+
+def files_turn_allowed(name, latest, memory_requested):
+    """Whether a files-layout turn offers ``name`` (ADR-222 §12.6 INJ-1).
+
+    Only the user's latest message counts; attached file text never widens the catalog.
+    Every tool other than the web tools and memory.remember is unaffected.
+    """
+    text = latest if isinstance(latest, str) else ""
+    if name in FILES_TURN_WEB_TOOLS:
+        return bool(
+            FILES_TURN_URL.search(text) or FILES_TURN_WEB.search(_fold_words(text))
+        )
+    if name == "memory.remember":
+        return memory_requested is True
+    return True
+
+
 # code_intent.FILE_CODE_NAME_BYTES: file_code_inputs mounts every user's file under a name
 # of at most that many UTF-8 bytes, so the description lists the exact mounted name.
 # The code.run description on a turn whose conversation holds the user's files (ADR-222):
@@ -793,6 +829,8 @@ class ToolRegistry:
         file_code=False,
         file_user_texts=(),
         file_known=(),
+        file_latest=None,
+        file_memory_requested=False,
         rag_scope=(),
         workspace_tools=None,
         skill_view=None,
@@ -848,6 +886,10 @@ class ToolRegistry:
         self.file_known = tuple(
             name for name in file_known or () if isinstance(name, str)
         )
+        # ADR-222 §12.6 INJ-1: the user's latest message and its own remember request
+        # narrow the catalog on a files-layout turn; None (every other caller) keeps it.
+        self.file_latest = file_latest if isinstance(file_latest, str) else None
+        self.file_memory_requested = file_memory_requested is True
         # Validated owner file ids of this turn's RAG scope (routes.rag_scope) and the
         # owner-scoped workspace run (routes.workspace_tools_for); both inert by default.
         self.rag_scope = tuple(rag_scope or ())
@@ -1139,6 +1181,19 @@ class ToolRegistry:
                 args_schema(name),
             )
             added += 1
+        if self.file_code and self.file_latest is not None:
+            kept = {
+                name: spec
+                for name, spec in specs.items()
+                if files_turn_allowed(
+                    name, self.file_latest, self.file_memory_requested
+                )
+            }
+            if len(kept) != len(specs):
+                logger.info(
+                    "agent_files_turn_catalog dropped=%d", len(specs) - len(kept)
+                )
+            specs = kept
         return specs
 
     def _promoted_names(self):

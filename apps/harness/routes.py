@@ -3110,6 +3110,9 @@ async def run_agent_registry(
         file_naming = {
             "file_user_texts": raw_user_texts(messages),
             "file_known": known_files_or_none(request, owner, body),
+            # §12.6 INJ-1: web and memory tools only on the user's own latest request.
+            "file_latest": latest,
+            "file_memory_requested": memory_intent(latest),
         }
     # ADR-210 §6.1 (B): the turn's skill catalog, only with ASSISTANT_SKILL_CATALOG=1 and a
     # visible skill; §9.1: the transform sources, only with ASSISTANT_AGENT_TRANSFORM_TOOLS=1
