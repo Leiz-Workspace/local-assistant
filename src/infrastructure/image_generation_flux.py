@@ -9,8 +9,9 @@ process-group kill and reap, bounded receipt, PNG verification) and changes four
   (files verified against configs/image-model-selected.json) and the NSFW classifier of BFL's
   FLUX.2 reference code (configs/image-filter-falconsai-nsfw.json); without both nothing runs;
 - the device modes, their VRAM and RAM floors, size bounds and worker bounds come from the
-  measured envelope configs/image-envelope-flux2-klein-4b.json. Until a measurement fills it
-  (status "measured"), readiness refuses with image_envelope_unmeasured;
+  measured envelope configs/image-envelope-flux2-klein-4b.json. IMG-001 (ADR-226 §10.6) filled
+  it with one shared cuda-sequential mode; an envelope whose status is not "measured" makes
+  readiness refuse with image_envelope_unmeasured;
 - there is no CPU fallback. A mode marked "exclusive" (CORE must leave the GPU) runs only when
   an exclusive broker grants the GPU; without one the job is refused with
   image_exclusive_required, and the live stack is never paused from here.

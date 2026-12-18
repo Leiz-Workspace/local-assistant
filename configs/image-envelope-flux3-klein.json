@@ -1,7 +1,15 @@
 {
   "model_id": "flux3-klein",
   "revision": "3b767ff9b5261d71645e2ec49d87d298d955238d",
-  "status": "unmeasured",
-  "evidence": null,
-  "modes": {}
+  "status": "measured",
+  "evidence": "docs/evidence/image-eval-001-flux3-klein-cuda-paused.json",
+  "modes": {
+    "cuda": {
+      "residency": "exclusive",
+      "max_pixels": 1048576,
+      "min_free_mib": 14336,
+      "min_available_mib": 7936,
+      "timeout_seconds": 141
+    }
+  }
 }
