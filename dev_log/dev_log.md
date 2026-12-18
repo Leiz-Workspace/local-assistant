@@ -9056,3 +9056,50 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - `uv tool run --offline ruff check --isolated --select E4,E7,E9,F` và `ruff format --check` sạch trên 16 tệp Python đã đổi.
 - Lệnh đo cho orchestrator: không thêm lệnh mới. MEDIA-PROMPT-001 (`benchmarks.media_prompt_eval`) nên thêm một lần chạy đích `check` khi CORE rảnh để đo tỉ lệ từ chối đúng/sai của chế độ chỉ-sàng; chưa đăng ký trong mục này.
 - Hạn chế: chưa có UI thẻ đồng ý cho video từ ảnh (API đã nhận `consent`); L0 chế độ `check` chưa được đo trên CORE thật; giới hạn 420 s chưa đo thời gian thật của L1 lạnh trên CPU.
+
+## 2026-12-18 — Arm model RAG: reranker độc lập với model có lease GPU, arm embedder đánh giá, đăng ký MODEL-EVAL-002 (ADR-224 §9–§11), cờ tắt
+
+- Phạm vi: phần còn lại của WP2, WP3 và đăng ký WP4. Nhánh `feat/rag-model-arms` (gốc `feat/media-v2` `f7f89df`), worktree `ai-ragarms`.
+- Mọi thứ nằm sau cờ tắt mặc định. Cờ của reranker: `ASSISTANT_RAG_RERANK` (cũ), `ASSISTANT_RAG_RERANK_MODEL` (mặc định `qwen3-reranker-0.6b`), `ASSISTANT_RAG_RERANK_DEVICE` (mặc định `cpu`), `ASSISTANT_RAG_RERANK_GPU_FALLBACK` (mặc định `none`), `ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS` (mặc định 30). Cờ của embedder: `ASSISTANT_RAG_EMBEDDER` (mặc định `qwen3-0.6b`).
+- Khi phát triển: không dùng GPU, không docker, không gọi 8080/7090, không tải trọng số. Chỉ đọc config, tokenizer và header safetensors; chạy model tí hon trên CPU 1 luồng với `nice -n 10`. Môi trường uv của worker được lock/sync bằng mạng (chỉ thư viện).
+- Reranker (§9): profile pin cho Qwen3-VL-Reranker-2B, llama-nemotron-rerank-1b-v2 (điều khoản Llama 3.2 đã được chấp nhận) và Nemotron-3.5-Rerank-1B. Profile mặc định giữ nguyên byte. Ba script worker mỏng mới có lock riêng: cuda; tf5 (transformers 5.20.0); tf5 cuda. `LeasedReranker` xin lease `short` của ADR-228 cho mỗi process worker CUDA.
+- Review mã từ xa:
+  - `llama_bidirectional_model.py` (`f0911d5b…`) và `model.py` (`2eacda8f…`) đã đọc hết, ghim như artifact và không bao giờ import.
+  - Phát hiện 1: `temperature` của llama-nemotron luôn thành 1,0 do thứ tự gán trong lớp config, nên profile chỉ nhận 1,0.
+  - Phát hiện 2: transformers 5.x có thể bỏ mặt nạ toàn 1 rồi để SDPA dùng `is_causal=True` gán cứng, nên worker luôn tạo mặt nạ hai chiều.
+  - `scripts/qwen3_vl_reranker.py` đã review, không dùng vì nó cắt ngắn đầu vào.
+- Embedder (§10): `scripts/rag_embed_worker_nemotron.py` (Nemotron-3-Embed-1B, `query: `/`passage: `, mean pooling, 2048 chiều và MRL 1024, trần 6 GiB) và arm Qwen3-Embedding-4B Q8_0 qua llama-server đánh giá `--embedding --pooling last` (cổng 18092). `ASSISTANT_RAG_EMBEDDER` khác `qwen3-0.6b` làm RAG tắt với `rag_embedder_not_deployed`, không ghi Qdrant. Có helper tên collection song song `la_chunks_{fingerprint}_v1` và binding journal ADR-221 PR 5a.
+- MODEL-EVAL-002 (§11, commit `bench:` riêng, **chưa chạy**): 20 arm (E0/E1@2048/E1@1024/E2 × R0–R4), 316 câu từ `rag_hit5` v1/v2/v3, D24 và ADR-038. Gate:
+  - không nhóm nào mất R@10;
+  - nDCG@10 tăng ≥ 0,03 với CI bootstrap 95% (2000 vòng, seed 2002) có cận dưới > 0;
+  - p95 truy vấn < 3 s;
+  - p95 rerank < 4 s.
+
+  Runner giữ khóa đo CORE, cần ≥ 8 GiB VRAM trống, ghi tệp 0600 ngoài git. Lệnh nằm ở ADR-224 §11.5.
+- Parity phần mềm trên model ngẫu nhiên tí hon, trong môi trường uv đã lock (`tests/test_rag_rerank_parity.py`, 2 passed). Lệch lớn nhất: llama-nemotron so với mã đã review 3,7e-9; Qwen3-VL so với `Qwen3VLForConditionalGeneration` 6,5e-9; Nemotron-3.5 so với `model.py` 0,0; Nemotron-Embed so với ví dụ model card 3,9e-8; MRL tính tay 0,0. Đây không phải số chất lượng model.
+- Kiểm (chỉ phần mềm). Lệnh chung: `PYTHONHASHSEED=0 PYTHONPATH=.:tests /home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -n 4 --dist loadfile -p no:cacheprovider --basetemp=$HOME/.cache/pt-w3-ragarms -q` (đã xóa basetemp). `PYTHONHASHSEED=0` cần vì `tests/test_file_storage_policy.py` có parametrize theo thứ tự set (lỗi sẵn có, khiến xdist thu thập lệch giữa các worker).
+  - Test mới:
+    - `tests/test_rag_reranker_arms.py`: 88;
+    - `tests/test_rag_rerank_arms_host.py`: 40 (lease: cấp, từ chối, không có admission, admission lỗi, đọc lười, CPU dự phòng, timeout, hủy, khởi động lỗi, spawn lỗi, kiểm RAM từ chối, nghỉ, đóng);
+    - `tests/test_rag_embed_worker_nemotron.py`: 61;
+    - `tests/test_rag_embedder_arms.py`: 15;
+    - `tests/test_rag_rerank_parity.py`: 2;
+    - `benchmarks/tests/test_rag_embed_arms.py`: 19;
+    - `benchmarks/tests/test_rag_model_eval_002.py`: 41.
+
+    Tổng 266, tất cả passed (2 test jinja chỉ chạy khi có jinja2; chúng được chạy riêng bằng `uv run --offline --no-project --with jinja2 --with pytest --with numpy python -m pytest --noconftest -k jinja`: 3 passed).
+  - Test cũ đã cập nhật: `tests/test_rag_reranker_worker_protocol.py` 99 passed, 1 skipped; `tests/test_rag_rerank.py` 59; `tests/test_retrieval_rerank.py` 58.
+  - Bộ liên quan (reranker, harness_index, đường thụ động, golden, rag_deployment, retrieval, rag_rerank_offline, ocr_eval_r1, measurement_lock, TPE-2 request identity p4/p5/p51/passive, `test_tool_policy_tpe2.py`, `test_tpe2_production_runner.py`): 1297 passed, 5 skipped. Lần đầu có 1 failed: `test_ocr_eval_r1.py` ghim SHA-256 của `benchmarks/ocr_eval/llama_server.py`. Thay đổi trên tệp đó đã được hoàn tác, và `EmbedServer` tự viết lại `__enter__`.
+  - Bộ đầy đủ `tests benchmarks/tests`: **23347 passed, 418 skipped, 131 failed** trong 2493 s, có `-rfE --tb=no`. Lần chạy trước trên cùng mã (khi chưa có các sửa cuối của runner) cho 23341 passed, 132 failed, 1 error.
+    - 131 lỗi nằm trong 33 tệp: trình duyệt native/runtime, oracle coding, TTS voxtral/local review, `tests/integration/*` live, `test_check_*`, và `benchmarks/tests/test_main_voice_integration.py` (thiếu `data/backups/...`, thư mục gitignore).
+    - Không tệp nào import module bị sửa (đã grep `rag_rerank|rag_reranker|harness_index|rag_deployment|rag_embed|retrieval_rerank|apps.harness`).
+    - Nguyên nhân là môi trường worktree, như ADR-224 §6.
+- Chưa làm (để orchestrator làm):
+  - `uv sync` các env cuda (`rag_reranker_worker_cuda.py`, `rag_reranker_worker_tf5_cuda.py`): đã lock, chưa sync vì phải tải wheel CUDA lớn;
+  - parity trên trọng số thật;
+  - lần chạy MODEL-EVAL-002 (ADR-224 §11.5).
+- Hạn chế:
+  - Giả định về mặt nạ của transformers 5.20 cần được kiểm lại trên model thật.
+  - R1 chỉ có CPU nên gate p95 rerank nhiều khả năng trượt với R1.
+  - E2 cần GPU thường trú.
+  - Không có bộ tiếng Việt công khai trong repo.
