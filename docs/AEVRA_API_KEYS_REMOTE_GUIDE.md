@@ -51,6 +51,19 @@ Nhận `200` kèm JSON mô tả các khả năng hiện có là đã kết nối
 | `403 tailnet_proxy_required` hoặc `403 proxy_key_required` | Request tới nơi nhưng **không kèm khóa**: kiểm lại header |
 | Không phân giải được tên miền, lỗi `530` hoặc `1033` | Địa chỉ gốc đã đổi: xin địa chỉ mới từ chủ máy chủ |
 
+### 2.4 Xem API bằng Swagger
+
+Bỏ phần `/api/v1/harness` khỏi địa chỉ gốc rồi mở bằng trình duyệt:
+
+| Địa chỉ | Nội dung |
+|---|---|
+| `https://<tên>.trycloudflare.com/docs` | Trang Swagger: các endpoint khóa được dùng, kèm request và response |
+| `https://<tên>.trycloudflare.com/openapi.json` | Cùng nội dung ở dạng OpenAPI, để nhập vào Postman, Insomnia hoặc sinh code client |
+
+- **Trang chỉ để đọc, không có nút "Try it out".** Trình duyệt luôn gửi `Origin`, mà khóa không nhận request có `Origin` (mục 2.2).
+- **Muốn gọi thử:** nhập `/openapi.json` vào Postman hoặc Insomnia, rồi đặt header `X-API-Key` một lần ở phần Authorization (kiểu API Key). Spec đã khai báo sẵn cách xác thực này với tên `AevraKey`.
+- **Xem trang không cần khóa.** Trang chỉ liệt kê những gì tài liệu này mô tả, và mọi lời gọi thật vẫn phải có khóa.
+
 ## 3. Các chức năng
 
 | Nhóm | Endpoint | Dùng để |
