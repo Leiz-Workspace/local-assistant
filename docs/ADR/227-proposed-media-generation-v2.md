@@ -410,6 +410,22 @@ Ngưỡng dưới đây là **đề xuất**; chúng được chốt (có thể 
 - **Lưu ý:** model syncnet_v2 của upstream là pickle. Trước khi đăng ký phải có bản safetensors chuyển đổi trong sandbox cô lập và ghim sha256, hoặc chọn cách đo khác; trọng số nhận diện cho CSIM cũng phải là safetensors hoặc GGUF.
 - **Gate đề xuất:** Sync-C trên audio VieNeu không thấp hơn 80 % số trên audio tiếng Anh; |Δ| A/V ≤ 40 ms trên mọi clip; 0 OOM; CORE chạy lại sau mọi job; MOS trung bình ≥ 3/5.
 
+#### 11.6a Smoke LIP-001 r0 (đăng ký 2026-12-18; không tính vào gate, chạy trước r1)
+
+Mục đích: lần đầu chạy binary audio.cpp đã ghim (§9.4a) trên GPU của máy, trong đúng sandbox của job, để biết CUDA chạy được trong bwrap, model nạp được, CLI ghi đúng sidecar và khung, và đo VRAM/RAM/thời gian thật trước lần đo r1 có đăng ký. Không có nhãn AI hay MP4 ở bước này (r1 làm đủ job).
+
+- **Công cụ:** `benchmarks/lipsync_smoke.py`. Dùng chính các phần của app: chuẩn hóa giọng và video mặt trong sandbox FFmpeg (`normalize_voice`, `reference`), thư mục job của backend (sàn đĩa, 0700, không ở `/tmp`), lệnh `lipsync.audiocpp_command` y như job thêm đúng hai cờ chẩn đoán `--log --metrics`; stdout/stderr vào `<out>/cli.log`; lấy mẫu VRAM đã dùng, MemAvailable và swap (`video_eval.Sampler`); kiểm sidecar bằng `parse_metadata` và kích thước tệp khung = khung × W × H × 3. Khung thô bị xóa cùng thư mục job (trừ khi `--keep-frames`). `<out>/smoke.json` chỉ ghi mã, kích thước, thời gian và SHA-256 của đầu vào. Giữ khóa đo `core` (`benchmarks/gpu_measurement_lock.py`) cả lần chạy, từ chối `core_not_paused` khi CORE còn trả lời, không bao giờ khởi động/dừng/pause dịch vụ nào.
+- **Đầu vào cố định:** `dub-face-01.mp4` (video mặt của chủ dự án, có đồng ý, ≤ 10 s, một khuôn mặt rõ) và `voice-01.wav` (giọng của chủ dự án, có đồng ý, ≤ 10 s) của corpus `lipsync-eval-v1`, ở thư mục riêng ngoài repo. Seed `20261218`; tham số job của config (20 bước, guidance 1,5, `cache_interval` 3, `frames_per_chunk` 16, 25 fps, 4 luồng), GPU 0, giới hạn 1 500 s.
+- **Điều kiện:** không lần đo nào khác đang giữ khóa (ví dụ ADR-221 S0), đã báo các phiên đang làm việc; CORE dừng **không** qua `llama-pause` (bản ghi pause của ADR-228 làm khóa đo từ chối `core_paused`), tức là bằng `down`; CORE **luôn** được bật lại ở bước 5, kể cả khi bước 3 hoặc 4 lỗi.
+- **Lệnh chính xác** (từ checkout có commit này; `PY=/home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python`, `M=/home/korosaki-ryukai/Workspace/Server/ai/models`, `D=<thư mục riêng chứa dub-face-01.mp4 và voice-01.wav>`):
+  1. Bất kỳ lúc nào, không GPU: `$PY scripts/lipsync_model_verify.py --models-root $M --cli` → 6 dòng `"ok": true`, exit 0. Không đạt thì dừng, không mở cửa sổ.
+  2. Mở cửa sổ: `stacks/bin/aevra-stack down core`, rồi `nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader` (VRAM đã dùng phải gần 0).
+  3. Probe CUDA trong sandbox của job: `$PY scripts/lipsync_model_verify.py --models-root $M --gpu-probe --gpu 0` → thêm dòng `cli_devices` `"ok": true` (có `CUDA0`). Lỗi thì sang bước 5 và ghi mã; không nới sandbox trong cửa sổ.
+  4. Smoke: `$PY -m benchmarks.lipsync_smoke --face $D/dub-face-01.mp4 --voice $D/voice-01.wav --out $HOME/.cache/aevra/lipsync-smoke-r0 --models-root $M` (in một dòng JSON; exit 0 đạt, 2 từ chối trước khi chạy, 3 lỗi, 130 bị ngắt).
+  5. Luôn luôn: `stacks/bin/aevra-stack up core`, rồi kiểm CORE khỏe (`stacks/bin/aevra-stack status`: CORE chạy và khỏe) trước khi đóng cửa sổ.
+  6. Ghi kết quả vào ADR này bằng một commit `bench:` riêng: `code`, `seconds`, `peak_gpu_used_mib`, `min_mem_available_mib`, `swap_growth_mib`, `frames`/`window`, `width`×`height`, các dòng `session.wall_ms` và RTF trong `cli.log`; rồi xóa `$HOME/.cache/aevra/lipsync-smoke-r0` (chứa log, không chứa khung).
+- **Tiêu chí để sang r1** (không phải gate của LIP-001): `code=ok`; khung trong cửa sổ của giọng; VRAM đỉnh ≤ tổng − 512 MiB; MemAvailable thấp nhất ≥ 4 096 MiB; `job_dir_removed=true`; CORE chạy lại và khỏe. [ĐO-khác, RTX 5090] 9 144 MiB VRAM, RSS 5,15 GB, RTF 13,7; [ƯỚC] máy này chậm hơn 2,5–3 lần, khoảng 3–6 phút cho 10 s ở ≤ 720p. Nếu VRAM vượt, phương án đã có sẵn trong CLI là `--session-option latentsync.mem_saver=true` (cần thêm vào config và đăng ký lại, không đổi trong cửa sổ).
+
 ## 12. Gói công việc
 
 Mỗi PR có cờ tắt mặc định, giữ byte-identical khi cờ tắt, test bằng fake. Số đo thật nằm ở commit `bench:` riêng.
