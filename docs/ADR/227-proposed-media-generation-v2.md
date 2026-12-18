@@ -425,6 +425,18 @@ Mỗi PR có cờ tắt mặc định, giữ byte-identical khi cờ tắt, test
 | O8 | Nếu Nemotron-1B thắng MODEL-EVAL-002, cho tạo collection mới và re-index toàn bộ trên GPU (giữ `_v1`)? | Có, trong cửa sổ rảnh | WP3 live |
 | O9 | Khi CORE không chạy lại được sau job: giữ kết quả chờ duyệt tối đa 10 phút hay xóa ngay? CORE vision review (L3) có bắt buộc cho tạo ảnh từ chữ không? | Xóa ngay (fail-closed); L3 cho tạo ảnh từ chữ bật sau khi đo | WP12 |
 
+### 13.1. Trả lời của chủ dự án (2026-12-18)
+
+Chủ dự án đã trả lời qua câu hỏi trực tiếp trong phiên làm việc:
+
+- **O1:** chấp nhận FLUX 3 Image Klein làm model chính cho tạo và sửa ảnh. Chủ dự án tự chấp nhận giấy phép FLUX Kommunity trên HF và tự tải bằng token của mình; Claude không cầm token. Trong lúc chờ, FLUX.2 klein 4B chạy trước. Z-Image-Turbo không tải.
+- **O3:** cho phép tạm dừng CORE cho job độc quyền. Mỗi job phải có một thẻ duyệt riêng, và CORE luôn được khởi động lại sau job, kể cả khi job lỗi. Thời lượng tối đa giữ theo đề xuất 2400 s và cấm chạy khi có lần đo đăng ký.
+- **O5:** cho phép sửa ảnh và lip sync với mọi người thật. Mỗi lần đều phải có thẻ đồng ý và nhãn AI hiển thị (bật mặc định). Mức này rộng hơn đề xuất ban đầu; nghĩa vụ của giấy phép FLUX (cấm bản sao số trái phép) vẫn áp dụng, nên thẻ đồng ý phải nêu rõ người dùng xác nhận có quyền với khuôn mặt hoặc giọng nói đó.
+- **O6:** chấp nhận điều khoản Llama 3.2 Community cho `llama-nemotron-rerank-1b-v2`.
+- **O7:** cho build audio.cpp (ghim commit), chấp nhận trọng số InsightFace phi thương mại cho dùng riêng tư, và cho phép ComfyUI (GPL-3.0, tiến trình riêng) cho LongCat-Video-Avatar và InfiniteTalk.
+- **O8:** cho phép tạo collection mới và re-index toàn bộ nếu Nemotron-1B thắng MODEL-EVAL-002, giữ `_v1` để rollback.
+- **O2, O4, O9:** chưa có câu trả lời riêng; áp dụng phương án mặc định trong bảng trên.
+
 ## 14. Sửa đổi các tài liệu khác
 
 ### 14.1 ADR-204
