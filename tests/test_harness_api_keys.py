@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+import re
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -446,6 +447,136 @@ def test_a_key_through_a_local_proxy_is_judged_by_the_key_alone(
         assert anonymous.status_code == 403
 
 
+# --- ADR-229 appendix 3: read-only Swagger of the key surface through a proxy -------------------
+
+TUNNEL = {
+    "Host": "abc-def.trycloudflare.com",
+    "X-Forwarded-For": "203.0.113.9",
+    "X-Forwarded-Proto": "https",
+    "Cf-Connecting-Ip": "203.0.113.9",
+}
+
+
+@pytest.mark.parametrize("value", ["yes", "true", "2", " 1"])
+def test_invalid_docs_flag_stops_the_app(value):
+    with pytest.raises(RuntimeError, match="api_keys_docs_flag_invalid"):
+        api_keys.docs_requested({api_keys.DOCS_ENV: value})
+    assert api_keys.docs_requested({}) is False
+    assert api_keys.docs_requested({api_keys.DOCS_ENV: ""}) is False
+
+
+def documented(spec):
+    """Return the (METHOD, path) operations an OpenAPI document lists."""
+    return {
+        (method.upper(), path)
+        for path, operations in spec["paths"].items()
+        for method in operations
+    }
+
+
+@pytest.mark.parametrize("tailnet_on", [False, True])
+def test_proxied_docs_list_exactly_the_key_allowlist(
+    auth_settings, tmp_path, monkeypatch, key_file, tailnet_on
+):
+    mint(key_file)
+    enable(monkeypatch, key_file)
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    if tailnet_on:
+        monkeypatch.setenv(tailnet.ACCESS_ENV, "1")
+        monkeypatch.setenv(tailnet.ORIGINS_ENV, "https://aevra.tail1234.ts.net:7443")
+        monkeypatch.setenv(tailnet.LOGINS_ENV, "owner@github")
+    else:
+        monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
+    with client_for(build(tmp_path)) as client:
+        response = client.get("/openapi.json", headers=TUNNEL)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        spec = response.json()
+        operations = documented(spec)
+        assert len(operations) == len(api_keys.ALLOWED)
+        for method, path in operations:
+            concrete = re.sub(r"\{[^}]+\}", api_keys.SAMPLE_ID, path)
+            assert api_keys.allowed(method, concrete), (method, path)
+        for method, pattern in api_keys.ALLOWED:
+            assert any(
+                verb == method
+                and re.fullmatch(
+                    pattern, re.sub(r"\{[^}]+\}", api_keys.SAMPLE_ID, path)
+                )
+                for verb, path in operations
+            ), (method, pattern)
+        text = response.text
+        for hidden in (
+            "/stack",
+            "/voice",
+            "/connectors",
+            "/mcp",
+            "/skills",
+            "/instructions",
+            "/runs",
+            "/v1/chat/completions",
+            "/ui/",
+        ):
+            assert hidden not in text, hidden
+        assert spec["components"]["securitySchemes"]["AevraKey"]["name"] == "X-API-Key"
+        assert spec["security"] == [{"AevraKey": []}]
+        named = set(spec["components"]["schemas"])
+        assert named == named & set(api_keys.references(spec["paths"])) | {
+            ref
+            for name in named
+            for ref in api_keys.references(spec["components"]["schemas"][name])
+        }
+        page = client.get("/docs", headers=TUNNEL)
+        assert page.status_code == 200
+        assert page.headers["content-security-policy"].startswith(
+            "sandbox allow-scripts;"
+        )
+        assert "connect-src 'none'" in page.headers["content-security-policy"]
+        assert "/api/v1/harness/stack" not in page.text
+        assert "/api/v1/harness/chat/stream" in page.text
+        local = client.get("/openapi.json").json()
+        assert len(documented(local)) > len(operations)
+
+
+def test_proxied_docs_stay_closed_without_the_docs_flag_or_for_other_methods(
+    auth_settings, tmp_path, monkeypatch, key_file
+):
+    mint(key_file)
+    enable(monkeypatch, key_file)
+    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
+    monkeypatch.delenv(api_keys.DOCS_ENV, raising=False)
+    with client_for(build(tmp_path)) as client:
+        for path in ("/docs", "/openapi.json"):
+            assert detail_code(client.get(path, headers=TUNNEL)) == "proxy_key_required"
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    with client_for(build(tmp_path)) as client:
+        for method, path in (
+            ("POST", "/docs"),
+            ("HEAD", "/openapi.json"),
+            ("GET", "/redoc"),
+            ("GET", "/docs/oauth2-redirect"),
+            ("GET", "/"),
+        ):
+            response = client.request(method, path, headers=TUNNEL)
+            assert response.status_code == 403, (method, path)
+
+
+def test_docs_flag_needs_keys_on(auth_settings, tmp_path, monkeypatch):
+    """With keys off the docs flag adds nothing; a proxied /openapi.json is as before."""
+    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "0")
+    with client_for(build(tmp_path)) as client:
+        before = client.get("/openapi.json", headers=TUNNEL)
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    with client_for(build(tmp_path)) as client:
+        after = client.get("/openapi.json", headers=TUNNEL)
+    assert (before.status_code, before.content) == (after.status_code, after.content)
+    assert "AevraKey" not in after.text
+
+
 @pytest.mark.parametrize(
     "path", ["/", "/docs", "/openapi.json", "/healthz", "/api/v1/harness/status"]
 )
@@ -545,7 +676,19 @@ def test_admin_listing_never_shows_secrets(key_file, capsys):
 
 @pytest.mark.parametrize(
     "case",
-    ["off", "bad-flag", "missing", "relative", "loose", "malformed", "valid", "empty"],
+    [
+        "off",
+        "bad-flag",
+        "missing",
+        "relative",
+        "loose",
+        "malformed",
+        "valid",
+        "empty",
+        "docs-on",
+        "bad-docs-flag",
+        "bad-docs-flag-keys-off",
+    ],
 )
 def test_preflight_mirrors_the_app_rules(case, key_file, tmp_path):
     """scripts/aevra_stack.py cannot import the app, so its copy of the rules must agree."""
@@ -565,8 +708,18 @@ def test_preflight_mirrors_the_app_rules(case, key_file, tmp_path):
             key_file.chmod(0o600)
     elif case == "empty":
         admin.write_records(key_file, ())
+    elif case == "docs-on":
+        mint(key_file)
+        common[api_keys.DOCS_ENV] = "1"
+    elif case == "bad-docs-flag":
+        mint(key_file)
+        common[api_keys.DOCS_ENV] = "yes"
+    elif case == "bad-docs-flag-keys-off":
+        common[api_keys.ACCESS_ENV] = "0"
+        common[api_keys.DOCS_ENV] = "2"
     try:
         api_keys.load(common)
+        api_keys.docs_requested(common)
         app_failed = False
     except RuntimeError:
         app_failed = True
@@ -575,3 +728,4 @@ def test_preflight_mirrors_the_app_rules(case, key_file, tmp_path):
     assert all(row.details["key"].startswith("ASSISTANT_API_KEYS") for row in refusals)
     assert guard.API_KEYS_KEY == api_keys.ACCESS_ENV
     assert guard.API_KEYS_FILE_KEY == api_keys.FILE_ENV
+    assert guard.API_KEYS_DOCS_KEY == api_keys.DOCS_ENV

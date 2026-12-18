@@ -8918,3 +8918,13 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Cả bảy path giờ có test 403. Bộ khóa, tailnet, product harness và stack guard: 971 passed, 1 skipped. Ruff sạch.
   - Ví dụ Python trong hướng dẫn chạy qua tunnel thật: file tên có dấu, hỏi về file, tạo và tải tài liệu. Ví dụ Node chạy chat stream. Khóa và dữ liệu thử đã xóa.
   - Riêng `/chat` thường từng nhận 524 khi model bận quá 100 giây, nên hướng dẫn khuyên dùng stream.
+
+## 2026-12-18 — Swagger của bề mặt khóa qua tunnel (ADR-229 Phụ lục 3, tạm thời)
+
+- **Chủ dự án:** "Giờ tạm thời cho phép đi, tách app ra thì điều chỉnh sau" (xem `/docs` qua tunnel).
+- **Cờ mới `ASSISTANT_API_KEYS_DOCS`**, mặc định tắt, cần `ASSISTANT_API_KEYS=1`. Khi bật, `GET /docs` và `GET /openapi.json` đi qua proxy trả Swagger chỉ đọc. Spec đã lọc còn đúng 25 thao tác trong allowlist, với `X-API-Key` (`AevraKey`) là cách xác thực. Loopback `/docs` vẫn đủ 92 path. Không có "Try it out"; luật từ chối `Origin` giữ nguyên.
+- **Preflight** báo `api_keys_docs_flag_invalid`.
+- **Tài liệu:** hướng dẫn mục 2.4 chỉ cách xem Swagger và nhập spec vào Postman; runbook, `common.env.example` và ADR đã cập nhật.
+- **Kiểm:**
+  - Test: khóa, tailnet, product harness, stack guard, api docs: 997 passed, 1 skipped. Ruff sạch.
+  - Kiểm đột biến: 3 lỗi cố ý đều bị test bắt.
