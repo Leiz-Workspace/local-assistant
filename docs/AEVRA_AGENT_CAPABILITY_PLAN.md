@@ -267,6 +267,12 @@ Protocol chỉ được bắt đầu sau khi chủ sở hữu duyệt đúng can
 7. Review độc lập tất cả gate; chỉ sau khi đạt mới inject adapter explicit qua opt-in. Canary giới hạn concurrency, mặc định vẫn off, status nói rõ model/revision/reason; không tự đổi default.
 8. Rollback bằng feature flag: ngừng job mới, cancel/join worker, expire artifact/container, khôi phục `GenerationJobs(..., backends={})`, xóa injection/config lock và xác minh endpoint lại fail-closed cùng health CORE/voice không đổi.
 
+**Cập nhật (không thay nội dung lịch sử ở trên):**
+
+- 2026-12-03: SD 1.5 được chủ dự án duyệt cho ảnh cá nhân cục bộ (ADR-204), cờ tắt mặc định.
+- 2026-12-17: chủ dự án quyết định tạo ảnh, sửa ảnh, video và lip sync là tính năng bắt buộc, gỡ NO-GO cho video, và SD 1.5 phải được thay. Kế hoạch ở ADR-227; FLUX.2 [klein] 4B ở ADR-226; job GPU độc quyền ở ADR-228.
+- Bước 5 ở trên mở rộng thành **hợp đồng artifact MP4/WAV** (ADR-227 §5): MP4 h264 yuv420p (tùy chọn aac 48 kHz), ≤ 48 MiB, kiểm bằng ffprobe trong sandbox (số khung, fps, thời lượng, không luồng phụ, metadata gốc bị xóa, chỉ ghi nguồn AI); WAV PCM s16 48 kHz mono ≤ 30 s. Provenance ghi model, revision, seed và sha256 của đầu vào; đầu vào không bao giờ bị ghi đè; chỉ công bố sau khi các lớp an toàn L2 và L3 của ADR-227 §7 đạt.
+
 ### 3.6 Tool calling loop, danh mục tool, quyết định, lệnh `/`, artifact, RAG, web, bộ nhớ, MCP, ngày giờ: bảng đối chiếu
 
 | Năng lực kiểu Claude | Giai đoạn |
