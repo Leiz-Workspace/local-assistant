@@ -534,8 +534,39 @@ def test_proxied_docs_list_exactly_the_key_allowlist(
         assert policy.startswith("default-src 'none';")
         assert "connect-src 'self'" in policy and "frame-ancestors 'none'" in policy
         assert f'integrity="{api_docs.SWAGGER_UI_SCRIPT_SRI}"' in page.text
+        assert "tryItOutEnabled: true" in page.text
+        assert ".opblock-section.operation-servers{display:none}" in page.text
         assert f'integrity="{api_docs.SWAGGER_UI_STYLE_SRI}"' in page.text
         assert spec["paths"][api_keys.LLM_PATH]["post"]["requestBody"]["required"]
+        names = [tag["name"] for tag in spec["tags"]]
+        assert names == [name for name, _ in api_keys.DOCS_TAGS]
+        seen = []
+        for path, item in spec["paths"].items():
+            for method, operation in item.items():
+                assert len(operation["tags"]) == 1 and operation["tags"][0] in names
+                assert {"401", "403", "429"} <= set(operation["responses"]), path
+                seen.append(names.index(operation["tags"][0]))
+        assert seen == sorted(seen) and set(seen) == set(range(len(names)))
+        assert spec["servers"] == [
+            {"url": "/", "description": spec["servers"][0]["description"]}
+        ]
+        for method, path in documented(spec):
+            body = spec["paths"][path][method.lower()].get("requestBody")
+            if body is not None and "application/json" in body["content"]:
+                assert "example" in body["content"]["application/json"], path
+        chat = spec["paths"]["/api/v1/harness/chat/stream"]["post"]["requestBody"]
+        assert chat["content"]["application/json"]["example"]["messages"]
+        upload = spec["paths"]["/api/v1/harness/attachments/extract"]["post"]
+        assert (
+            upload["requestBody"]["content"]["application/octet-stream"]["schema"][
+                "format"
+            ]
+            == "binary"
+        )
+        assert [
+            (item["name"], item["in"], item["required"])
+            for item in upload["parameters"]
+        ] == [("X-Aevra-Filename", "header", True)]
         assert "/api/v1/harness/stack" not in page.text
         assert "/api/v1/harness/chat/stream" in page.text
         local = client.get("/openapi.json").json()

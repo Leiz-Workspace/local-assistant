@@ -8990,3 +8990,17 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - 87 test khóa. Kiểm đột biến 5 trường hợp, đều bị test bắt.
   - Bộ khóa, tailnet, product harness, stack guard, api docs: 1001 passed, 1 skipped. Ruff sạch.
 - **Tài liệu:** hướng dẫn mục 2.2, 2.4, 3.9 (curl, SDK OpenAI Python và Node), ADR Phụ lục 4, runbook.
+
+## 2026-12-18 — Swagger của khóa: chia nhóm, body mẫu, chọn file (ADR-229 Phụ lục 4, bổ sung)
+
+- **Lý do:** owner thử trang `/docs` qua tunnel và thấy khó dùng: không có nhóm endpoint, không có body mẫu, upload không chọn được file, mỗi endpoint lặp ô server "/", lỗi hiện "Undocumented".
+- **Thay đổi:**
+  - `api_keys.key_schema` thêm 7 tag theo thứ tự (`DOCS_TAGS`), body mẫu cho mọi body JSON (chat dùng preset `fast`), và body nhị phân cùng header `X-Aevra-Filename` cho upload.
+  - Thêm mô tả lỗi 401, 403, 429, server `/`, và hướng dẫn 2 bước ở đầu trang.
+  - `api_docs`: `tryItOutEnabled`, `displayRequestDuration`, `docExpansion: 'list'`; ẩn ô server ở từng endpoint.
+- **Kiểm:**
+  - Test docs kiểm thứ tự tag, mỗi endpoint có đúng một tag và lỗi 401/403/429, mọi body JSON có mẫu, upload có body nhị phân và header.
+  - Bộ khóa, tailnet, product harness, stack guard, api docs, hai guard content route: 1103 passed, 2 skipped. Ruff sạch.
+  - Đã xem bản dựng cục bộ trong trình duyệt: có nhóm, body mẫu, nút chọn file; ô server ở endpoint đã ẩn.
+- **Tài liệu:** hướng dẫn mục 2.4, ADR-229 Phụ lục 4.
+
