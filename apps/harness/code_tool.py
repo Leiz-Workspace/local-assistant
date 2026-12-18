@@ -32,6 +32,7 @@ from src.infrastructure.code_sandbox import (
 )
 from src.infrastructure.generated_output import (
     GeneratedOutputError,
+    open_checked,
     verify_generated_output,
 )
 
@@ -472,8 +473,14 @@ def display_file(outcome):
     return row
 
 
-async def keep_output(store, owner, run_id, name, content, office):
-    """Verify and store one output file; return its outcome record."""
+async def keep_output(
+    store, owner, run_id, name, content, office, *, open_check=False, inputs=()
+):
+    """Verify and store one output file; return its outcome record.
+
+    ``open_check`` (files layout, ADR-222 §12.9): an office output must also open and differ
+    from each mounted input of its type (``inputs``: the (name, bytes) the run mounted).
+    """
     try:
         name, suffix = display_name(name)
     except ArtifactStoreError as error:
@@ -489,6 +496,13 @@ async def keep_output(store, owner, run_id, name, content, office):
             "code": "output_rejected",
             "reason": "invalid_name",
         }
+    if open_check:
+        same_type = [
+            data
+            for mounted, data in inputs
+            if mounted.rsplit(".", 1)[-1].lower() == suffix
+        ]
+        office = open_checked(office, same_type)
     try:
         media_type, _ = await verify_generated_output(content, suffix, office=office)
     except GeneratedOutputError as error:
@@ -696,7 +710,16 @@ async def run_code_tool(
                     "reason": "program_failed",
                 }
             else:
-                outcome = await keep_output(store, owner, run_id, name, content, office)
+                outcome = await keep_output(
+                    store,
+                    owner,
+                    run_id,
+                    name,
+                    content,
+                    office,
+                    open_check=True,
+                    inputs=inputs,
+                )
             outcome["program_name"] = program
             outcomes.append(outcome)
         if named:

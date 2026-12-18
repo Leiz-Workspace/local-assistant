@@ -371,3 +371,35 @@ async def test_cancelling_mid_code_run_joins_the_sandbox_and_keeps_nothing(venv,
     runner = registry.code_runner
     again = await runner.run("print('ok')")
     assert again.stdout == b"ok\n"
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_or_unreadable_copy_is_not_kept(venv, store):
+    """ADR-222 §12.9: S5b no_change and H7 unreadable, on the real sandbox and worker."""
+    owner = uuid4()
+    registry, _ = await file_registry(
+        venv,
+        store,
+        owner,
+        [("members.docx", members_report(1)), ("doanh thu.xlsx", sales_book())],
+    )
+    code = (
+        "import io, shutil, zipfile\n"
+        "from docx import Document\n"
+        "shutil.copy('members.docx', 'copy.docx')\n"
+        "Document('members.docx').save('resaved.docx')\n"
+        "out = io.BytesIO()\n"
+        "with zipfile.ZipFile('doanh thu.xlsx') as src, "
+        "zipfile.ZipFile('broken.xlsx', 'w') as dst:\n"
+        "    for item in src.infolist():\n"
+        "        raw = src.read(item)\n"
+        "        if item.filename == 'xl/worksheets/sheet1.xml':\n"
+        "            raw = raw.replace(b'<v>120</v>', b'<v>abc</v>')\n"
+        "        dst.writestr(item, raw)\n"
+    )
+    result = await registry.execute("code.run", {"code": code})
+    assert result.display["status"] == "completed", result.display["stderr"]
+    assert result.artifacts == () and store.list(owner, "artifacts") == []
+    reasons = sorted(item["reason"] for item in result.display["files"])
+    assert reasons == ["no_change", "no_change", "unreadable"]
+    assert "(no_change)" in result.text and "(unreadable)" in result.text

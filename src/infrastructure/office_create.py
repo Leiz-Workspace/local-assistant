@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+import struct
 import subprocess
 import tempfile
 import threading
@@ -32,7 +33,13 @@ from src.application.services.office_plan_contract import (
 )
 from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
 from src.infrastructure.file_verifier import sandbox_command
-from src.infrastructure.office_create_worker import MAX_OUTPUT_BYTES
+from src.infrastructure.office_create_worker import (
+    FRAME_MAGIC,
+    MAX_COMPARE_INPUTS,
+    MAX_OUTPUT_BYTES,
+    MAX_SOURCE_BYTES,
+    OPEN_SUFFIXES,
+)
 from src.infrastructure.sandbox_process import Sandbox
 
 LOGGER = logging.getLogger(__name__)
@@ -69,6 +76,9 @@ STATUS = {
     "convert_failed": 502,
     "convert_timeout": 504,
     "convert_pair_unsupported": 415,
+    # ADR-222 §12.9: a files-layout output that does not open (H7) or equals an input (S5b).
+    "output_unreadable": 422,
+    "output_no_change": 422,
 }
 
 
@@ -273,6 +283,28 @@ def parse_verify_result(raw, suffix):
     }
 
 
+def open_payload(content, inputs):
+    """Frame the output and the inputs it is compared with (office_create_worker.read_frames).
+
+    Inputs that are not bytes, are empty, or would pass the worker's total cap are left
+    out (they are then never reported as unchanged), at most MAX_COMPARE_INPUTS of them.
+    """
+    bodies, total = [content], len(content)
+    for item in inputs or ():
+        if len(bodies) > MAX_COMPARE_INPUTS:
+            break
+        if type(item) is not bytes or not item or total + len(item) > MAX_SOURCE_BYTES:
+            continue
+        bodies.append(item)
+        total += len(item)
+    return (
+        FRAME_MAGIC
+        + bytes([len(bodies)])
+        + struct.pack(f"<{len(bodies)}Q", *(len(body) for body in bodies))
+        + b"".join(bodies)
+    )
+
+
 class OfficeWorker:
     """Run one creation or conversion at a time and join its namespace on cancellation.
 
@@ -344,24 +376,43 @@ class OfficeWorker:
         LOGGER.info("office_create_completed kind=%s bytes=%d", kind, len(content))
         return content, checks
 
-    async def verify(self, content, suffix):
-        """Verify untrusted bytes as one file type inside the sandbox; return the checks record."""
+    async def verify(self, content, suffix, *, open_check=False, inputs=()):
+        """Verify untrusted bytes as one file type inside the sandbox; return the checks record.
+
+        ``open_check`` (ADR-222 §12.9, docx/xlsx/pptx only): the worker also opens the file
+        with its library (``output_unreadable``) and compares it with ``inputs``, the user's
+        files of that type (``output_no_change``). Without it the argv and stdin are as before.
+        """
         if suffix not in VERIFY_SUFFIXES or type(content) is not bytes or not content:
             raise OfficeWorkerError("output_rejected")
         if len(content) > MAX_OUTPUT_BYTES:
             raise OfficeWorkerError("output_limits_exceeded")
+        arguments, payload = ["verify", suffix], content
+        if open_check and suffix in OPEN_SUFFIXES:
+            arguments.append("open")
+            payload = open_payload(content, inputs)
         with tempfile.TemporaryFile() as source:
-            source.write(content)
+            source.write(payload)
             source.seek(0)
             checks = await self.run(
-                ["verify", suffix],
+                arguments,
                 source,
                 VERIFY_SECONDS,
                 suffix,
                 "create_timeout",
                 parse=parse_verify_result,
             )
-        LOGGER.info("office_verify_completed suffix=%s bytes=%d", suffix, len(content))
+        if "open" in arguments:
+            LOGGER.info(
+                "office_verify_completed suffix=%s bytes=%d open=1 compared=%d",
+                suffix,
+                len(content),
+                payload[len(FRAME_MAGIC)] - 1,
+            )
+        else:
+            LOGGER.info(
+                "office_verify_completed suffix=%s bytes=%d", suffix, len(content)
+            )
         return checks
 
     async def convert(self, source, source_suffix, target):

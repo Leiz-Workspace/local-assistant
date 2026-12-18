@@ -560,3 +560,69 @@ def test_svg_outside_the_allowlist_is_refused(hostile):
     assert rejected(checks.verify_svg_output, (head + hostile + "</svg>").encode())
     doctype = '<!DOCTYPE svg [<!ENTITY x "y">]>' + head + "</svg>"
     assert rejected(checks.verify_svg_output, doctype.encode())
+
+
+# --- ADR-222 §12.9: the open-mode frames are bounded before anything is parsed ---------------
+
+
+def frames(*lengths, bodies=None, count=None):
+    import struct
+
+    from src.infrastructure.office_create_worker import FRAME_MAGIC
+
+    head = FRAME_MAGIC + bytes([len(lengths) if count is None else count])
+    table = struct.pack(f"<{len(lengths)}Q", *lengths)
+    return io.BytesIO(head + table + (bodies or b""))
+
+
+def test_caps_before_parse(monkeypatch):
+    import sys
+
+    from src.infrastructure import office_create_worker as worker
+
+    # Declared sizes over the caps are refused before a body is read.
+    with pytest.raises(OutputRejected) as refused:
+        worker.read_frames(frames(worker.MAX_OUTPUT_BYTES + 1))
+    assert refused.value.code == "output_limits_exceeded"
+    with pytest.raises(OutputRejected) as refused:
+        worker.read_frames(frames(10, worker.MAX_SOURCE_BYTES))
+    assert refused.value.code == "output_limits_exceeded"
+    for stream in (
+        frames(3, bodies=b"ab"),
+        frames(2, bodies=b"abc"),
+        frames(1, 0, bodies=b"a"),
+        frames(count=0),
+        frames(*[1] * 10, bodies=b"a" * 10),
+        io.BytesIO(b"PK\x03\x04"),
+    ):
+        with pytest.raises(OutputRejected):
+            worker.read_frames(stream)
+    assert worker.read_frames(frames(2, 1, bodies=b"abc")) == (b"ab", [b"c"])
+    # The open mode exists for docx, xlsx and pptx only.
+    outputs = []
+    for argv in (
+        ["worker", "verify", "pdf", "open"],
+        ["worker", "verify", "docx", "other"],
+    ):
+        monkeypatch.setattr(sys, "argv", argv)
+        outputs.append(worker.verify_main())
+    assert outputs == [b'{"error":"output_rejected"}'] * 2
+
+
+def test_same_content_compares_canonical_parts_without_doc_props():
+    from src.infrastructure.office_create_worker import comparable_parts, same_content
+
+    original = docx_package()
+    document = Document(io.BytesIO(original))
+    document.core_properties.author = "khác"
+    rewritten = io.BytesIO()
+    document.save(rewritten)
+    assert same_content(rewritten.getvalue(), [original])
+    document.add_paragraph("thêm")
+    changed = io.BytesIO()
+    document.save(changed)
+    assert not same_content(changed.getvalue(), [original])
+    assert not same_content(original, [])
+    assert comparable_parts(b"not a zip") is None
+    assert not same_content(original, [b"not a zip"])
+    assert all(not name.startswith("docProps/") for name in comparable_parts(original))
