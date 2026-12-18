@@ -204,10 +204,30 @@ def code_name(name):
     return f"`` {quoted} ``" if "`" in quoted else f"`{quoted}`"
 
 
+def holds_refused(name, facts):
+    """True when a stored name contains a refused-only output name (folded).
+
+    Host naming keeps the turn's output names apart (output_naming.unique); this guards the
+    invariant that host text never names a refused output even if they meet.
+    """
+    folded = fold_name(name)
+    return any(
+        fold_name(refused) and fold_name(refused) in folded
+        for refused in facts.refused_only
+    )
+
+
 def stored_list(facts):
-    """At most MAX_NAMED stored names, newest first, then "và N tệp khác"."""
-    shown = ", ".join(code_name(name) for name in facts.stored[:MAX_NAMED])
-    extra = len(facts.stored) - MAX_NAMED
+    """At most MAX_NAMED stored names, newest first, then "và N tệp khác".
+
+    A stored name holding a refused-only name is counted, not shown.
+    """
+    names = [name for name in facts.stored if not holds_refused(name, facts)]
+    names = names[:MAX_NAMED]
+    extra = len(facts.stored) - len(names)
+    if not names:
+        return f"{extra} tệp"
+    shown = ", ".join(code_name(name) for name in names)
     return f"{shown} và {extra} tệp khác" if extra > 0 else shown
 
 
@@ -309,10 +329,11 @@ def decide_guarded(text, facts):
     """Apply the guarded rules (§12.3) to the model's answer text.
 
     With a stored file the answer is replaced by template B when it names a refused-only
-    output or a renamed program name, when ``named_not_stored`` fires, when it is empty or
-    only markup, or after a non-final exit; otherwise it is kept with the status block.
-    With nothing stored the text is kept, the status line follows and the strict claim
-    notice is appended when it fires. Forged host-notice lines are quoted first.
+    output or a renamed program name outside the stored host names, when
+    ``named_not_stored`` fires, when it is empty or only markup, or after a non-final exit;
+    otherwise it is kept with the status block. With nothing stored the text is kept, the
+    status line follows and the strict claim notice is appended when it fires. Forged
+    host-notice and status-block lines are quoted first.
     """
     raw = text if isinstance(text, str) else ""
     body = strip_call_markup(raw) if has_call_markup(raw) else raw
@@ -321,7 +342,10 @@ def decide_guarded(text, facts):
         if (
             not body.strip()
             or facts.exit in NON_FINAL_EXITS
-            or any(named(raw, name) for name in (*facts.refused_only, *facts.renamed))
+            or any(
+                named(raw, name, facts.stored)
+                for name in (*facts.refused_only, *facts.renamed)
+            )
             or (notice is not None and notice.rule == "named_not_stored")
         ):
             return GuardedAnswer(host_answer(facts), "replaced")
