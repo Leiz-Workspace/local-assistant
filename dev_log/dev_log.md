@@ -8842,3 +8842,43 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Chưa tạo tag hay release. Số phiên bản của gói `.deb`/Electron trong CI lấy từ tag `v*`; release mới nhất vẫn là `v0.1.15`.
   - Giá trị mặc định dự phòng trong `packaging/cli/install.sh` và `packaging/deb/build-deb.sh` (`0.1.0-alpha.3`) giữ nguyên, vì chúng trỏ tới một release đã có.
 - **Kiểm thử:** test Electron shell, API docs, conversation API, product harness, tailnet: 358 passed, 1 skipped.
+
+## 2026-12-18 — Khóa `aevra-…` cho app bên ngoài (ADR-229, cờ mặc định tắt; nhánh `feat/aevra-api-keys`)
+
+- **Yêu cầu:** một app khác, có UI riêng, chạy ở máy khác mạng và không được cài Tailscale, muốn dùng Aevra như hệ thống phía sau với khóa dạng `aevra-…`. Chủ dự án: "Cứ làm key và hướng dẫn sử dụng đi, tách ra thì sửa sau" (sau P9 sẽ tách public/private).
+- **Thiết kế:**
+  - Khóa `aevra-<id>-<32 byte base64url>`, kho JSON 0600 chỉ lưu bản băm, đọc lại khi file đổi nên thu hồi có hiệu lực ngay.
+  - Mỗi khóa là một principal riêng, đặt vào `ui_owner`, nên dữ liệu tách theo khóa.
+  - Allowlist endpoint theo method (chat, stream, cancel, runs, approvals, memory, instructions, attachments, files, artifacts).
+  - Từ chối `Origin`/`Cookie`; giới hạn tốc độ và số lượt model theo khóa.
+  - MCP gắn chủ không chạy cho principal khác.
+  - Lệnh `aevra keys create|list|revoke|rotate`; preflight `api_keys_*`.
+- **Kiểm:** `tests/test_harness_api_keys.py`, 58 test:
+  - Cấu hình:
+    - cờ và file hỏng thì app dừng;
+    - request không khóa giống từng byte khi cờ `0`/rỗng/`1`.
+  - Đường khóa:
+    - khóa chat được qua cả hai header;
+    - tách trí nhớ giữa hai khóa và chủ;
+    - 16 path ngoài allowlist bị 403;
+    - trang/`/docs`/`/ui`/API khác bị 403;
+    - `Origin`/cookie bị 403;
+    - khóa giả, sai, trùng, hai header bị 401;
+    - rotate/revoke không cần restart;
+    - khóa hết hạn bị từ chối;
+    - file hỏng lúc chạy trả 503.
+  - Giới hạn:
+    - quá rate thì 429 kèm `Retry-After`;
+    - slot giữ tới hết stream.
+  - Proxy và MCP:
+    - khóa qua proxy cục bộ chỉ được xét bằng khóa;
+    - MCP gắn chủ không bị chạm (đã kiểm đột biến: gỡ chặn thì test fail).
+  - CLI và preflight:
+    - CLI không lộ bí mật;
+    - preflight khớp app.
+  - Cùng các bộ tailnet, stack guard, product harness, memory routes, agent, MCP, connector, CLI: 1616 passed, 1 skipped. Ruff sạch.
+- **Tài liệu:** ADR-229, `docs/AEVRA_API_KEYS_GUIDE.md` (hướng dẫn cho người viết app: curl, Python, Node, mã lỗi), runbook, `stacks/common.env.example`.
+- **Chưa làm:**
+  - chưa bật trên máy chủ, chưa tạo khóa nào;
+  - đường vào từ Internet (Cloudflare Tunnel + Access) cần tên miền trên Cloudflare, nên hiện app chỉ gọi được từ chính máy chủ;
+  - endpoint kiểu OpenAI để sau.
