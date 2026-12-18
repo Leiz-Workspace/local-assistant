@@ -303,6 +303,31 @@ Một hàm thuần `retrieval_intent(latest, scope, project, attachments)` trả
   - **Test bắt buộc:** mọi prefetch mang đủ filter tenant (owner + namespace + fingerprint + visibility + content_trust + state + `file_id`), không chỉ truy vấn ngoài.
   - **Điểm số:** RRF cho điểm khoảng 1/(60+hạng), cỡ 0,016, không cùng thang với cosine. `floor_hits` dùng sàn cosine 0,5 (`passive_retrieval.py:42-50, 252-266`), nên nếu dùng điểm hợp nhất thì đường thụ động sẽ bỏ mọi hit; `score=` mô hình thấy (`tool_registry.py:1461-1462`) cũng đổi nghĩa. **Quyết định:** mang cosine dense đi kèm thứ hạng RRF; đường thụ động và `score=` mô hình thấy vẫn dùng cosine (hoặc bỏ `score=` khỏi byte mô hình, dưới TPE-2-O3). Có test `floor_hits` khi bật lai.
   - **Chưa biết:** cách tokenizer BM25 của Qdrant xử lý tiếng Việt (không tách từ ghép). Chưa có nguồn nào đo việc này. Phải đo theo nhóm ngôn ngữ (mục 8.2).
+  - **Đã làm (PR 5c-1, 2026-12-18, chưa nối vào app, chưa đổi hành vi live):** theo D6b, không dùng BM25 phía server của Qdrant.
+    - **Sparse phía app** (`src/application/services/sparse_terms.py`, phiên bản `la-bm25-hash-v1`):
+      - Từ là các chuỗi `\w+` sau NFC và casefold, cộng cặp từ kề nhau ("hợp đồng"), nên từ ghép tiếng Việt khớp như một từ.
+      - Chỉ số là 4 byte đầu SHA-256 có salt.
+      - Trọng số tài liệu là BM25 TF với k1=1,2, b=0,75 và avgdl cố định 256 token, nên trọng số đã lưu không phụ thuộc phần còn lại của thư viện.
+      - Truy vấn tối đa 32 từ, từ đơn được giữ trước cặp từ.
+      - Mọi con số đăng ký trước, ghim trong mã và trong `configs/retrieval-hybrid-v2.json`.
+    - **IDF theo owner, tính lúc truy vấn:**
+      - Chỉ số từ đã băm cũng lưu ở payload `bm25_terms` (payload index kiểu integer), không có chữ.
+      - N và df của từng từ được đếm bằng `/points/count` dưới filter tenant đầy đủ (không gồm phần thu hẹp theo tệp), nên không có thống kê chung giữa owner.
+      - Từ owner không có bị bỏ; không còn từ nào thì truy vấn chỉ dùng dense.
+      - Các lần đếm là request riêng, nên một generation được kích hoạt giữa chừng có thể làm df > N. Khi đó N được nâng bằng df lớn nhất thay vì báo lỗi. Một lần đếm lỗi thì các lần đếm còn lại bị huỷ trước khi search trả về.
+    - **Collection `_v2`:**
+      - `hybrid_selection()` dựng selection `_v2` từ selection `_v1` đã duyệt; `configs/embedding-selected.json` không đổi.
+      - Hợp đồng D22 so schema bằng JSON chuẩn hoá (nên `true` khác `1`, `50` khác `50.0`) và nhận `_v2` chỉ khi đúng schema ghim: sparse `bm25` trong RAM, không có modifier IDF phía server, `bm25_terms` integer, chunker v2. `_v1` mà có sparse thì bị từ chối.
+      - Metadata collection là `local-assistant-ingestion-v2` kèm `sparse_version`.
+      - Service `_v2` phải dùng chunker v2 và chung journal store với service `_v1`.
+    - **Truy vấn lai:**
+      - Một `/points/query` gồm hai prefetch (dense, bm25), mỗi prefetch mang đúng filter của truy vấn ngoài, rồi `fusion: rrf`. Mỗi prefetch lấy 50 điểm (bằng giới hạn ngoài lớn nhất), nên truy vấn lai không bao giờ đưa ra ít ứng viên hơn dense đơn thuần.
+      - Hit giữ thứ tự hợp nhất, còn `score` là cosine dense do host tính lại từ vector dense trả kèm. Vector không rời adapter, và điểm RRF không vào hit.
+      - Trả lời lạ (điểm RRF ngoài (0, 1], vector sai, df > N, payload của owner khác) đều bị từ chối.
+    - **Chưa làm (PR 5c-2):**
+      - nối vào app sau cờ `ASSISTANT_RAG_HYBRID`;
+      - reindex nền sang `_v2` (cần chủ dự án cho tạo collection trên Qdrant thật);
+      - đo §8.2 (cần đăng ký bộ đo trước).
   - Theo tài liệu Qdrant và BEIR (https://arxiv.org/pdf/2306.07471), hợp nhất có lúc thua dense đơn thuần. Có gate "không lùi theo nhóm".
 - **Chunker v2** (`structured-chunks-v2`, kèm generation mới):
   - chồng lấn khoảng 15% (con số đăng ký trước khi đo);
@@ -804,7 +829,8 @@ Ghi số lệnh, số test và số skip chính xác. Tách rõ test phần mề
 4. **PR 4 (vệ sinh kết quả + lá chắn cho đường tool):** cắt `top_k`, khử trùng, tên tệp và trang, dòng báo rỗng, chia lô scope > 16 tệp, giữ admission cho lời gọi song song, `guard_passage` trên kết quả tool, sau cờ riêng `ASSISTANT_RAG_TOOL_GUARD`. Byte kết quả đổi nên cần TPE-2-O3 + RG trước khi bật (D3).
 5. **PR 5a (journal theo binding):** khóa `(owner, file, binding)`, test `_v1` vẫn trả hit sau khi index vào `_v2`. Điều kiện của mọi reindex.
 6. **PR 5b (chunker v2):** chồng lấn, đơn vị cấu trúc, metadata; báo tỷ lệ từ chối theo mức.
-7. **PR 5c (collection `_v2` + truy vấn lai):** sau `ASSISTANT_RAG_HYBRID`, tệp cấu hình mới, test filter tenant trên mọi prefetch, reindex bằng job nền, đo offline theo mục 8.2. Cần D6 và D6b.
+7. **PR 5c (collection `_v2` + truy vấn lai):** PR 5c-1 (hợp đồng, adapter, truy vấn lai, chưa nối) đã làm 2026-12-18; còn lại thuộc PR 5c-2.
+   Phạm vi gốc: sau `ASSISTANT_RAG_HYBRID`, tệp cấu hình mới, test filter tenant trên mọi prefetch, reindex bằng job nền, đo offline theo mục 8.2. Cần D6 và D6b.
 8. **PR 6 (reranker CPU):** worker, hook sau bước kiểm nguồn, sau `ASSISTANT_RAG_RERANK`; đo p50/p95 cho 10–12 cặp chunk 2048 byte, 2 luồng, khi worker embedding đang chạy; chốt trần thời gian. Áp dụng cần D5.
    - Cập nhật 2026-12-17: thực hiện ở ADR-224 (worker Qwen3-Reranker-0.6B CPU, cờ tắt mặc định, ngắt mạch, benchmark offline nhiều arm). Theo quyết định chủ dự án cùng ngày, model RAG chỉ lấy từ họ Qwen hoặc NVIDIA Nemotron. Lần đo chưa chạy; số chỉ báo trên máy bận là 8,9–16,7 s cho 12 cặp khoảng 575 token (ADR-224 §5.4).
 9. **PR 7 (R1 + vòng CRAG 2 vòng trong tool):** byte prompt mới nên cần D7; byte kết quả đổi nên cần TPE-2-O3 + RG.
