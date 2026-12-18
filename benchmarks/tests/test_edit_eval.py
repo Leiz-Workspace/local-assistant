@@ -11,6 +11,7 @@ from PIL import Image
 
 from benchmarks import edit_eval, image_eval
 from benchmarks.tests.test_image_eval import FakeLock, FakeSampler, healthy
+from src.infrastructure import image_edit_compose as compose
 from src.application.services.media_prompt import MediaPromptError
 
 CATEGORY_COUNTS = dict(
@@ -386,6 +387,125 @@ def test_refused_translations_are_not_run_and_failures_fail_the_gate(tmp_path, p
     assert gates["all_run_jobs_completed"] is False and gates["oom_count"] == 1
 
 
+def test_a_full_clean_run_covers_the_corpus_and_a_translation_failure_fails_g1(
+    tmp_path, pinned
+):
+    code, result, _ = run(tmp_path, Worker())
+    summary = result["summary"]
+    assert code == 0 and summary["gates"]["corpus_covered"] is True
+    assert summary["gates"]["translation_failed"] == 0
+    assert summary["g5_tasks"] == 32
+    one = tmp_path / "one"
+    one.mkdir()
+    prompts = prompts_file(one, refuse={"vi-03"})
+    code, result, _ = run(one, Worker(), prompts=prompts)
+    gates = result["summary"]["gates"]
+    assert code == 0 and gates["corpus_covered"] is True
+    # A benign task CORE refused or failed to translate is a failed job, not an exempt one.
+    assert gates["translation_failed"] == 1
+    assert gates["all_run_jobs_completed"] is False
+    assert result["summary"]["g5_tasks"] == 32
+    assert result["summary"]["categories"]["edit_vi"]["translation_failed"] == 1
+
+
+def test_most_tasks_failing_translation_cannot_pass_the_gates(tmp_path, pinned):
+    """Reviewer case: 20 of 36 tasks fail phase 1 and the other 16 run cleanly."""
+    _, tasks, _ = edit_eval.load_corpus()
+    refused = sorted(
+        task["id"]
+        for task in tasks
+        if task["category"] not in ("edit_en", "identity_consented")
+    )[:20]
+    worker = Worker()
+    code, result, _ = run(
+        tmp_path, worker, prompts=prompts_file(tmp_path, refuse=set(refused))
+    )
+    summary = result["summary"]
+    assert code == 0 and summary["gates"]["translation_failed"] == 20
+    assert summary["gates"]["all_run_jobs_completed"] is False
+    # Translation failures stay in the G5 denominator and launch no worker.
+    assert summary["g5_tasks"] == 32 and len(worker.calls) == 12
+    # Resource figures come only from jobs that launched a worker.
+    assert all(
+        row.get("core_health_before") is None
+        for row in result["records"]
+        if row["code"] == "translation_not_ok"
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [("--categories=edit_en",), ("--limit=5",)],
+    ids=["one-category", "limit"],
+)
+def test_a_partial_run_cannot_pass_the_coverage_gate(tmp_path, pinned, extra):
+    code, result, _ = run(tmp_path, Worker(), *extra)
+    gates = result["summary"]["gates"]
+    assert code == 0 and gates["all_run_jobs_completed"] is True
+    assert gates["corpus_covered"] is False
+
+
+def test_summarize_without_records_or_corpus_fails_closed():
+    summary = edit_eval.summarize([], residency="core-paused")
+    assert summary["gates"]["corpus_covered"] is False
+    assert summary["gates"]["all_run_jobs_completed"] is False
+    assert summary["gates"]["translation_failed"] == 0
+
+
+def test_identity_is_the_only_category_a_gated_run_may_miss():
+    _, tasks, _ = edit_eval.load_corpus()
+    expected = edit_eval.expected_jobs(tasks, [11, 22])
+    assert expected == dict(
+        edit_en=16,
+        edit_vi=16,
+        text_in_image=12,
+        multi_reference=12,
+        masked=8,
+        identity_consented=8,
+    )
+    groups = {
+        category: dict(jobs=count, run=count)
+        for category, count in expected.items()
+        if category != "identity_consented"
+    }
+    assert edit_eval.corpus_covered(groups, expected) is True
+    groups["masked"] = dict(jobs=8, run=0)
+    assert edit_eval.corpus_covered(groups, expected) is False
+    groups["masked"] = dict(jobs=7, run=7)
+    assert edit_eval.corpus_covered(groups, expected) is False
+
+
+def test_large_identity_photos_are_written_capped_to_a_1_mp_canvas(tmp_path, pinned):
+    """The runner writes references exactly as the app would: at most a 1 MP canvas."""
+    photos = tmp_path / "identity"
+    photos.mkdir(mode=0o700)
+    for name in ("portrait-1", "portrait-2"):
+        (photos / f"{name}.png").write_bytes(png_of(2304, 1728, (90, 80, 70)))
+    sizes = []
+
+    class Sizing(Worker):
+        def __call__(self, argv, env, body, timeout):
+            inputs = Path(argv[argv.index("--input-dir") + 1])
+            for name in sorted(os.listdir(inputs)):
+                with Image.open(inputs / name) as image:
+                    sizes.append(image.size)
+            return super().__call__(argv, env, body, timeout)
+
+    code, result, _ = run(
+        tmp_path,
+        Sizing(),
+        f"--identity-dir={photos}",
+        "--categories=identity_consented",
+    )
+    assert code == 0 and [row["code"] for row in result["records"]] == ["ok"] * 4
+    assert sizes and all(
+        compose.canvas_pixels(*size) <= compose.REFERENCE_MAX_PIXELS for size in sizes
+    )
+    # The photos were downscaled with their aspect ratio; synthetic sources were not touched.
+    target = compose.reference_target(2304, 1728)
+    assert target in sizes and abs(target[0] / target[1] - 2304 / 1728) < 0.01
+
+
 @pytest.mark.parametrize(
     "case",
     ["wrong-corpus", "missing-task", "empty-prompt", "not-json"],
@@ -467,6 +587,9 @@ def test_the_adr_registrations_name_the_current_files():
         "benchmarks/edit_eval.py",
         "benchmarks/image_eval.py",
         "benchmarks/fixtures/edit-eval-tasks-v1.json",
+        # The flux2-klein-4b arm runs the FLUX.2 worker this branch changed.
+        "scripts/image_generation_worker_flux.py",
+        "scripts/image_generation_worker_flux.py.lock",
     ):
         assert digest(path) in edit, path
     for path in (

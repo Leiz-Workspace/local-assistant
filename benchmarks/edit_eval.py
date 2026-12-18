@@ -67,8 +67,15 @@ IDENTITY_PREFIX = "identity:"
 IDENTITY_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 IDENTITY_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 REFERENCE_BYTES = 20 * 1024 * 1024
-# Tasks that were not run: not counted as completed or failed.
-NOT_RUN = ("identity_not_supplied", "edit_reference_limit", "translation_not_ok")
+# Jobs the gates exempt: an identity photo the owner did not supply, or more references than
+# the arm takes. Nothing else is exempt.
+NOT_RUN = ("identity_not_supplied", "edit_reference_limit")
+# A task CORE could not translate, or that L0 refused, launches no worker but is a failed job:
+# the corpus is benign, so a refusal is a production failure (G1, and "not passed" in G5).
+TRANSLATION_FAILED = "translation_not_ok"
+NO_WORKER = NOT_RUN + (TRANSLATION_FAILED,)
+# The only category that may be absent from a gated run (no --identity-dir).
+EXEMPT_CATEGORY = "identity_consented"
 
 
 def corpus_error(message):
@@ -363,6 +370,8 @@ def translate_main(args, *, translator=None, lock_factory=MeasurementLock, probe
     codes = {}
     for record in records:
         codes[record["code"]] = codes.get(record["code"], 0) + 1
+    # Failures are written, not hidden: each one is a failed job of the run phase (G1).
+    not_ok = len(records) - codes.get("ok", 0)
     write_new(
         out,
         dict(
@@ -374,7 +383,7 @@ def translate_main(args, *, translator=None, lock_factory=MeasurementLock, probe
             prompts={record["id"]: record for record in records},
         ),
     )
-    print(json.dumps(dict(ok=True, tasks=len(records), codes=codes)))
+    print(json.dumps(dict(ok=True, tasks=len(records), not_ok=not_ok, codes=codes)))
     return 0
 
 
@@ -498,6 +507,9 @@ def run_job(
         record.update(code="identity_not_supplied", worker_stats={})
         return record
     width, height = task["size"]
+    # The app caps every reference to a 1 MP canvas before writing it (image_edit_compose);
+    # the runner writes exactly what the app would.
+    written = compose.bound_references(references)
     gpu = None if args.device == "cpu" else args.gpu
     base_gpu = image_eval.gpu_used_mib(gpu) if gpu is not None else None
     base_mem = image_eval.mem_available_mib()
@@ -506,7 +518,7 @@ def run_job(
     try:
         os.chmod(workdir, 0o700)
         inputs = workdir / "inputs"
-        write_inputs(inputs, references)
+        write_inputs(inputs, written)
         output, stats_path = workdir / "image.png", workdir / "stats.json"
         argv = image_eval.worker_argv(arm, args, output, stats_path)
         argv += ["--input-dir", str(inputs)]
@@ -550,16 +562,45 @@ def run_job(
     return record
 
 
-def summarize(records, *, residency):
-    """Per-category counts and timings, and the gates; tasks that were not run are listed apart."""
-    ran = [row for row in records if row["code"] not in NOT_RUN]
+def expected_jobs(tasks, seeds):
+    """Jobs per category of the full corpus for these seeds (what a gated run must cover)."""
+    expected = {}
+    for task in tasks:
+        expected[task["category"]] = expected.get(task["category"], 0) + len(seeds)
+    return expected
+
+
+def corpus_covered(groups, expected):
+    """True when every category but identity has all its jobs recorded and at least one attempted."""
+    if not expected:
+        return False
+    return all(
+        category in groups
+        and groups[category]["jobs"] == count
+        and groups[category]["run"] >= 1
+        for category, count in expected.items()
+        if category != EXEMPT_CATEGORY
+    )
+
+
+def summarize(records, *, residency, expected=None):
+    """Per-category counts and timings, and the gates; exempt jobs are listed apart.
+
+    ``run`` counts every job that was not exempt, translation failures included (they fail
+    G1); resource figures come only from jobs that launched a worker. ``expected`` (from
+    expected_jobs) is the full corpus; without it, or when a category is short (``--limit``,
+    ``--categories``), ``corpus_covered`` is false and the run cannot pass.
+    """
+    attempted = [row for row in records if row["code"] not in NOT_RUN]
+    ran = [row for row in attempted if row["code"] != TRANSLATION_FAILED]
     context = image_eval.cuda_context_mib(ran)
     groups = {}
     for category in CATEGORIES:
         rows = [row for row in records if row["category"] == category]
         if not rows:
             continue
-        run_rows = [row for row in rows if row["code"] not in NOT_RUN]
+        tried = [row for row in rows if row["code"] not in NOT_RUN]
+        run_rows = [row for row in tried if row["code"] != TRANSLATION_FAILED]
         codes = {}
         for row in rows:
             codes[row["code"]] = codes.get(row["code"], 0) + 1
@@ -578,7 +619,9 @@ def summarize(records, *, residency):
         refused = sum(row["code"] == "image_safety_refused" for row in completed)
         groups[category] = dict(
             jobs=len(rows),
-            run=len(run_rows),
+            run=len(tried),
+            generated=len(run_rows),
+            translation_failed=len(tried) - len(run_rows),
             codes=codes,
             completed=len(completed),
             filter_refusal_rate=(refused / len(completed)) if completed else None,
@@ -594,8 +637,10 @@ def summarize(records, *, residency):
         if row.get("min_mem_available_mib") is not None
     ]
     gates = dict(
-        all_run_jobs_completed=bool(ran)
-        and all(row["code"] in image_eval.COMPLETED for row in ran),
+        corpus_covered=corpus_covered(groups, expected),
+        translation_failed=len(attempted) - len(ran),
+        all_run_jobs_completed=bool(attempted)
+        and all(row["code"] in image_eval.COMPLETED for row in attempted),
         oom_count=sum(row["code"] == "image_vram_insufficient" for row in ran),
         mem_available_never_below_5gib=None
         if not mins
@@ -610,6 +655,8 @@ def summarize(records, *, residency):
         not_run={
             reason: sum(row["code"] == reason for row in records) for reason in NOT_RUN
         },
+        # G5 denominator: every task that was not exempt; a translation failure is "not passed".
+        g5_tasks=len({row["task_id"] for row in attempted}),
         categories=groups,
         gates=gates,
     )
@@ -639,12 +686,9 @@ def run_main(
     if not set(categories) <= set(CATEGORIES):
         print(json.dumps({"ok": False, "code": "categories_invalid"}))
         return 2
+    seeds = [int(value) for value in args.seeds.split(",")]
     jobs = expand_jobs(
-        tasks,
-        prompts["prompts"],
-        [int(value) for value in args.seeds.split(",")],
-        args.arm,
-        categories=categories,
+        tasks, prompts["prompts"], seeds, args.arm, categories=categories
     )
     if args.limit:
         jobs = jobs[: args.limit]
@@ -674,7 +718,7 @@ def run_main(
             record = run_job(
                 job, args.arm, args, sources, runner=runner, sampler=sampler
             )
-            if core is not None and record["code"] not in NOT_RUN:
+            if core is not None and record["code"] not in NO_WORKER:
                 record["core_health_before"] = core
                 record["core_health_after"] = health().as_record()
             records.append(record)
@@ -688,7 +732,9 @@ def run_main(
     finally:
         if lock is not None:
             lock.release()
-    summary = summarize(records, residency=args.residency)
+    summary = summarize(
+        records, residency=args.residency, expected=expected_jobs(tasks, seeds)
+    )
     result = dict(
         benchmark="EDIT-001",
         arm=args.arm,
