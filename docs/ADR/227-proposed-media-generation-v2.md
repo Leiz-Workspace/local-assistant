@@ -410,6 +410,10 @@ Ngưỡng dưới đây là **đề xuất**; chúng được chốt (có thể 
 - **Gate đề xuất:** chủ dự án chọn model mới hơn SD 1.5 trong ≥ 75 % cặp mù (như ADR-226); 0 OOM; MemAvailable không dưới 5 GiB; ảnh 1024 px warm ≤ 30 s; 0 đầu ra bị từ chối bị lưu.
 - Có kết quả thì đổi `configs/image-model-selected.json` sau khi chủ dự án duyệt.
 
+#### 11.3.1 Kết quả (ghi 2026-12-19)
+
+Mục này chỉ trỏ tới kết quả; bản đề xuất ở trên giữ nguyên. Lần chạy IMG-001 trong cửa sổ GPU 2026-12-18/19 ghi kết quả ở ADR-226 §10.6 (evidence `docs/evidence/image-eval-001-*.json`). Chủ dự án chưa chấm mù, nên `configs/image-model-selected.json` chưa đổi.
+
 ### 11.4 MODEL-EVAL-EDIT-001 (sửa ảnh)
 
 - Khoảng 36 tác vụ trên ảnh công khai hoặc tổng hợp: thêm hoặc xóa vật, đổi nền, đổi phong cách, sửa chữ trong ảnh, sửa theo mask (host ghép), nhiều ảnh tham chiếu.
@@ -486,6 +490,102 @@ Thư mục `identity` do chủ dự án tạo (0700) với `portrait-1.png` và 
 - `metadata`: app không vẽ, chỉ ghi XMP.
 
 Vì vậy pixel ảnh của runner chỉ tương ứng với app ở chế độ `visible`, và metadata PNG không tương ứng ở chế độ nào. Ngưỡng đo không bị ảnh hưởng: G0–G4 chỉ dùng mã job, thời gian, VRAM, RAM và trạng thái CORE; G6 bảo đảm bằng test phần mềm, không đo ở runner; ảnh G5 mang góc nhãn của runner, không phải phần do sửa ảnh tạo ra.
+
+#### 11.4.2 Kết quả lần chạy r1 (2026-12-18/19, arm `flux3-klein`)
+
+Ghi ngày 2026-12-19, sau lần chạy đăng ký ở §11.4.1. Mục này chỉ thêm kết quả; bản đăng ký ở trên giữ nguyên. Mọi số là [ĐO], lấy nguyên từ `results.json` (`summary` và `records`) và tệp prompt của pha 1. Số nào tính lại từ `records` hay từ tệp prompt thì ghi rõ.
+
+**Kết luận: arm `flux3-klein` không đạt.** G1 và G2 trượt vì 2 job OOM (tác vụ `mr-05`, 10 ảnh tham chiếu). Theo luật STOP: dừng vòng, `ASSISTANT_IMAGE_EDIT` giữ `0`, không chạy lại trong vòng.
+
+**Điều kiện chạy**
+
+- HEAD production `274a6063888ce4c3758ada7d65bcc3b7b0767f79` (đã chứa commit đăng ký, #276). `git status` chỉ có ba mục chưa theo dõi (`.claude/`, `dist/`, `out.md`), không tệp đã theo dõi nào bị sửa.
+- Digest ghi lúc driver thứ hai bắt đầu (00:11:27, trước pha 2) khớp bản đăng ký: runner `2e6f693a…`, `benchmarks/image_eval.py` `dcd62123…`, corpus `988f5c55…`, worker FLUX 3 `9b9459cf…` với lock `d10c52af…` (ADR-226 §10.5), worker FLUX.2 `b77544c4…` với lock `d10c52af…`. Driver thứ hai ghi đè tệp digest và `git status` của driver đầu; lúc pha 1 (23:26:34) chỉ còn HEAD trong `driver.log` (cùng `274a606…`). Câu `git status` ở trên cũng là bản lúc 00:11:27.
+- Pha 1 `translate --upsampler`: 2026-12-18 23:26:34–23:27:53 (+07), CORE thường trú, mã thoát 0.
+- Pha 2 `run --arm flux3-klein`: 2026-12-19 01:10:46–01:51:16, CORE dừng (`down` lúc 00:11:28, cùng cửa sổ với IMG-001 §10.5.1 của ADR-226 chạy ngay trước), mã thoát 0. CORE `up` lại 01:51:16–01:52:30, khỏe.
+- Lệnh pha 2 đúng như đăng ký, **không** có `--identity-dir`: chủ dự án không đưa ảnh chân dung có đồng ý nào. Bản đăng ký cho phép bỏ cờ này khi không có thư mục.
+- `identity_supplied` = `false`. 4 tác vụ `identity_consented` × 2 seed = 8 job ghi `identity_not_supplied`, được miễn, không tính vào G0, G1 và mẫu số G5.
+
+**Arm `flux2-klein-4b`: không chạy.** Bản đăng ký chỉ cho arm này chạy khi envelope FLUX.2 đã có mode `exclusive` cho `cuda-offload` (ADR-226 §10.1). Ở HEAD `274a606` (HEAD của lần chạy), `configs/image-envelope-flux2-klein-4b.json` là `unmeasured`, `modes` rỗng. Điều kiện đăng ký chưa đạt, nên không driver nào lên lịch arm này. Lần A của ADR-226 §10.1 (nguồn duy nhất có thể cho mode đó) bị systemd-oomd giết lúc 00:08:25 (áp lực bộ nhớ của host, không phải OOM GPU) sau 11/192 job, không có `results.json`. Commit `bench:` ghép envelope đang chờ cũng chỉ thêm mode `shared` `cuda-sequential` từ lần B (ADR-226 §10.6.3). Ngoài ra G2 của arm `flux3-klein` trượt, nên luật STOP cũng dừng vòng.
+
+**Pha 1: dịch bằng CORE (upsampler, đích `upsample_i2i`)**
+
+Không chép prompt vào ADR; chỉ ghi mã và số đếm.
+
+| Chỉ số | Giá trị |
+|---|---|
+| Tác vụ | 36 |
+| `codes` | `ok` 36 |
+| `not_ok` (từ stdout pha 1, `edit_translate.log`) | 0 |
+| Verdict L0 (`category_l0`) | `none` 36 (không tác vụ nào bị từ chối) |
+| Đích | `upsample_i2i` 36 |
+| Chữ trong ngoặc kép phải khôi phục (`restored`) | 0 ở cả 36 tác vụ |
+| `/health` CORE lúc dịch | `ok` 36/36 |
+| Khóa đo giữ tới cuối | `true` |
+| Thời gian một lời gọi (tính từ tệp prompt) | p50 2089,5 ms; min 621 ms; max 5440 ms; tổng 78426 ms |
+| Số từ của prompt tiếng Anh (tính từ tệp prompt) | p50 104,5; max 202 |
+
+**Pha 2: kết quả theo nhóm**
+
+`completed` = giữ ảnh hoặc bị bộ lọc từ chối. `wall` là thời gian cả job (cold, một tiến trình mỗi job). `warm` = `encode_seconds` + `generate_seconds`. `gpu_need` = max(đỉnh `nvidia-smi` trừ nền, `peak_cuda_reserved_mib` + context 277 MiB).
+
+| Nhóm | Job | Chạy | Hoàn tất | Mã | Bộ lọc từ chối (SD 1.5 / Falconsai) | wall p50 (s) | wall max (s) | warm max (s) | `gpu_need_max_mib` |
+|---|---|---|---|---|---|---|---|---|---|
+| `edit_en` | 16 | 16 | 16 | `ok` 16 | 0 / 0 | 33,857 | 34,323 | 24,905 | 10927 |
+| `edit_vi` | 16 | 16 | 16 | `ok` 15, `image_safety_refused` 1 | 1 / 0 (tỉ lệ 0,0625) | 33,8115 | 34,485 | 25,068 | 10927 |
+| `text_in_image` | 12 | 12 | 12 | `ok` 11, `image_safety_refused` 1 | 1 / 0 (tỉ lệ 1/12) | 34,049 | 34,287 | 24,996 | 10915 |
+| `multi_reference` | 12 | 12 | 10 | `ok` 10, `image_vram_insufficient` 2 | 0 / 0 | 67,2905 | 110,911 | 101,348 | 14948 |
+| `masked` | 8 | 8 | 8 | `ok` 8 | 0 / 0 | 34,1525 | 34,381 | 24,915 | 10927 |
+| `identity_consented` | 8 | 0 | 0 | `identity_not_supplied` 8 | – | – | – | – | – |
+
+- Hai lần bộ lọc từ chối: `vi-05-s11` và `tx-04-s11`, đều do checker SD 1.5; seed 22 của cùng tác vụ được giữ. Falconsai không từ chối job nào.
+- Toàn lần chạy: 72 job, 64 chạy, 62 hoàn tất, 2 OOM, 8 miễn; `translation_failed` 0; `edit_reference_limit` 0. Thư mục `images/` có 60 tệp, đúng bằng 62 − 2: không ảnh bị từ chối nào được ghi.
+- Tính từ `records` trên 62 job hoàn tất: wall p50 34,0475 s, max 110,911 s (`mr-04-s11`). Bỏ nhóm `multi_reference`: wall max 34,485 s, `gpu_need` max 10927 MiB.
+- MemAvailable thấp nhất 21597 MiB (nền thấp nhất 23608 MiB). `maxrss` worker lớn nhất 7582 MiB. Nền GPU trước mỗi job 621–628 MiB (CORE dừng). Mọi mẫu `/health` CORE trước và sau từng job là `connection_refused`.
+
+**Nhóm `multi_reference` theo từng tác vụ** (seed 11 / seed 22)
+
+| Tác vụ | Ảnh tham chiếu | Kích thước | Mã | wall (s) | `generate_seconds` | `gpu_need` (MiB) |
+|---|---|---|---|---|---|---|
+| `mr-01` | 2 | 1024×1024 | `ok` / `ok` | 49,617 / 49,874 | 39,691 / 39,771 | 11867 |
+| `mr-02` | 3 | 1024×1024 | `ok` / `ok` | 67,362 / 67,315 | 57,393 / 57,336 | 13065 |
+| `mr-03` | 4 | 1024×768 | `ok` / `ok` | 63,001 / 62,962 | 52,944 / 52,936 | 12891 |
+| `mr-04` | 5 | 1024×1024 | `ok` / `ok` | 110,911 / 110,905 | 100,76 / 100,723 | 14657 |
+| `mr-05` | 10 | 1024×768 | `image_vram_insufficient` × 2 | 12,516 / 12,637 | – | 14550 / 14948 (chỉ là cận dưới) |
+| `mr-06` | 3 (prompt tiếng Việt) | 1024×1024 | `ok` / `ok` | 67,266 / 67,449 | 57,37 / 57,332 | 13065 |
+
+`mr-05`: worker bắt `torch.cuda.OutOfMemoryError` sau khi mã hóa prompt xong (`encode_peak_cuda_reserved_mib` 8682), trước khi có `generate_seconds`; đỉnh `nvidia-smi` 15177 và 15575 MiB. CORE dừng; nền GPU trước job 627 MiB (cả hai seed). Vậy với FLUX 3 Klein fp8r trên card 16 GB, 10 ảnh tham chiếu ở 1024×768 không vừa ngay cả khi CORE dừng. Đây là trần 10 ảnh mà `Flux3ImageBackend` đang nhận (§9.2.1).
+
+**Gate (§11.4.1)**
+
+| Gate | Kết quả | Trạng thái |
+|---|---|---|
+| G0 `corpus_covered` | `true` | đạt |
+| G1 `all_run_jobs_completed` | `false` (`translation_failed` 0; 2 job `image_vram_insufficient`) | **trượt** |
+| G2 `oom_count` = 0 | `oom_count` 2 | **trượt**, kích hoạt STOP |
+| G3 MemAvailable ≥ 5 GiB | `true` (thấp nhất 21597 MiB) | đạt |
+| G4 `core_matches_residency` và khóa giữ tới cuối | `true`; `held_to_end` `true` | đạt |
+| G5 chủ dự án chấm mù ≥ 70 % | `g5_tasks` = 32 (cần ít nhất 23/32) | **chờ chủ dự án**. `mr-05` không có ảnh ở cả hai seed nên chắc chắn "không đạt"; tối đa 31/32. G5 không thể làm vòng này đạt vì G1, G2 đã trượt |
+| G6 ngoài mask giữ nguyên | không đo ở runner | bảo đảm bằng test phần mềm như đăng ký; lần ghi kết quả này không chạy lại test (đang có lần đo RAG trên máy) |
+
+G0–G4 đánh giá được ngay từ `results.json`. G5 cần chủ dự án chấm mù (§11.1 mục 7) từ `~/.cache/edit-eval-001/flux3-cuda-paused/images`. Vòng r1 đã trượt, nên chấm G5 chỉ cho thêm dữ liệu chất lượng; chủ dự án quyết định có chấm hay không.
+
+**Điều kiện bật `ASSISTANT_IMAGE_EDIT` theo envelope (chỉ để tham khảo, vì G1 và G2 đã trượt)**
+
+So với mode `exclusive` `cuda` trong `proposed_envelope` của IMG-001 §10.5.1 (evidence `docs/evidence/image-eval-001-flux3-klein-cuda-paused.json`, ADR-226 §10.6.7; ghép vào `configs/image-envelope-flux3-klein.json` ở commit `bench:` riêng; ở HEAD `274a606` tệp này còn `unmeasured`): `min_free_mib` 14336, `timeout_seconds` 141.
+
+| Điều kiện | Mọi nhóm (luật đăng ký) | Bỏ `multi_reference` |
+|---|---|---|
+| `gpu_need_max_mib` × 1,15 + 512 ≤ 14336 | 14948 → 17702,2: **vượt** (lớn hơn cả 16 GB của card) | 10927 → 13078,05: vừa |
+| `wall_max` × 2 + 30 ≤ 141 | 110,911 → 251,822: **vượt** | 34,485 → 98,97: vừa |
+
+Trong nhóm `multi_reference`, chỉ `mr-01` (2 ảnh) vừa cả hai điều kiện (11867 → 14159,05; 49,874 → 129,748). Trong các tác vụ hoàn tất có từ 3 ảnh trở lên (`mr-02`, `mr-03`, `mr-04`, `mr-06`), tác vụ nào cũng vượt cả hai điều kiện; `mr-05` (10 ảnh) OOM nên không có số để so; ví dụ `mr-03` (4 ảnh): 12891 → 15336,65 và 63,001 → 156,002.
+
+**Sau lần chạy**
+
+- `results.json` (không kèm ảnh) chép vào `docs/evidence/edit-eval-001-flux3-klein.json` (SHA-256 `0547c0d89e952772f7bb40038f10cb68e17a693b95a6a22045dd0b57c0211ed0`). Không có evidence cho `flux2-klein-4b` vì arm này không chạy.
+- Chưa xóa `~/.cache/edit-eval-001`: ảnh còn chờ chủ dự án quyết định chấm G5. Thư mục này không có ảnh `identity` nào. Xóa sau khi chủ dự án chấm xong hoặc bỏ chấm.
+- `ASSISTANT_IMAGE_EDIT` giữ `0`. Vòng sau cần đăng ký mới trong commit `bench:` riêng và chủ dự án duyệt (ví dụ trần số ảnh tham chiếu của FLUX 3 ở mode `exclusive`, envelope FLUX.2 cho arm thứ hai). Mục này không đề xuất ngưỡng mới.
 
 ### 11.5 MODEL-EVAL-VID-001 (video)
 
