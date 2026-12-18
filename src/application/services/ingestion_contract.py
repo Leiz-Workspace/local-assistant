@@ -40,7 +40,8 @@ HYBRID_SPARSE = dict(
     terms_field=sparse_terms.TERMS_FIELD,
 )
 HYBRID_SPARSE_VECTORS = {sparse_terms.SPARSE_NAME: dict(index=dict(on_disk=False))}
-HYBRID_FUSION = dict(method="rrf", prefetch_limit=40)
+# prefetch_limit equals the largest outer limit (search_options: max(20, 5 * top_k), top_k <= 10).
+HYBRID_FUSION = dict(method="rrf", prefetch_limit=50)
 CONTRACT_FAULTS = (
     KeyError,
     TypeError,
@@ -147,10 +148,12 @@ def _model_contract(selection):
 
 def _hybrid_collection(collection):
     """Require the exact pinned hybrid schema on a `_v2` collection."""
-    hybrid = collection["hybrid"]
+    # Canonical JSON, not ==: True == 1 and 40 == 40.0 in Python but not in the pinned schema.
+    pinned = dict(chunker=CHUNKER_V2, sparse=HYBRID_SPARSE, fusion=HYBRID_FUSION)
     if (
-        hybrid != dict(chunker=CHUNKER_V2, sparse=HYBRID_SPARSE, fusion=HYBRID_FUSION)
-        or collection["create"].get("sparse_vectors") != HYBRID_SPARSE_VECTORS
+        canonical(collection["hybrid"]) != canonical(pinned)
+        or canonical(collection["create"].get("sparse_vectors"))
+        != canonical(HYBRID_SPARSE_VECTORS)
         or collection["payload_indexes"].get(sparse_terms.TERMS_FIELD) != "integer"
         or collection["source_text_in_payload"] is not False
     ):
@@ -179,9 +182,9 @@ def hybrid_selection(selection, config=None):
         config.get("schema") != "retrieval-hybrid-v2"
         or config.get("chunker") != CHUNKER_V2
         or config.get("collection_suffix") != "_v2"
-        or config.get("sparse") != HYBRID_SPARSE
-        or config.get("sparse_vectors") != HYBRID_SPARSE_VECTORS
-        or config.get("fusion") != HYBRID_FUSION
+        or canonical(config.get("sparse")) != canonical(HYBRID_SPARSE)
+        or canonical(config.get("sparse_vectors")) != canonical(HYBRID_SPARSE_VECTORS)
+        or canonical(config.get("fusion")) != canonical(HYBRID_FUSION)
         or config.get("source_text_in_payload") is not False
     ):
         raise ValueError("hybrid_config")

@@ -3,8 +3,8 @@
 On the hybrid `_v2` collection (ADR-221 D6, D6b) a search with query text fuses a dense and
 an app-side BM25 prefetch with RRF. Every prefetch, every document-frequency count and the
 outer query carry the same complete tenant filter. A hit keeps the dense cosine as
-``score`` (so the passive floor and the model-visible score keep their meaning) and the
-fused RRF value as ``fused_score``; hits stay in fused order.
+``score`` (so the passive floor and the model-visible score keep their meaning); the RRF
+value never leaves this adapter, and hits stay in fused order.
 """
 
 import asyncio
@@ -168,27 +168,38 @@ class QdrantRetrieval:
         indices = sparse_terms.query_indices(query_text)
         if not indices:
             return {}
+        tasks = []
+        try:
+            # A failed count cancels the others before search returns.
+            async with asyncio.TaskGroup() as group:
+                tasks = [
+                    group.create_task(
+                        self._count(
+                            [
+                                *scope,
+                                dict(
+                                    key=sparse_terms.TERMS_FIELD,
+                                    match=dict(value=index),
+                                ),
+                            ]
+                        )
+                    )
+                    for index in indices
+                ]
+        except BaseExceptionGroup as error:
+            raise error.exceptions[0] from None
+        counts = [task.result() for task in tasks]
         total = await self._count(scope)
+        # The counts are separate requests: a generation activated or deleted between them
+        # can leave a df above N. That is a race, not a hostile reply; N is raised to match.
+        total = max([total, *counts])
         if total == 0:
             return {}
-        counts = await asyncio.gather(
-            *(
-                self._count(
-                    [
-                        *scope,
-                        dict(key=sparse_terms.TERMS_FIELD, match=dict(value=index)),
-                    ]
-                )
-                for index in indices
-            )
-        )
-        weights = {}
-        for index, frequency in zip(indices, counts, strict=True):
-            if frequency > total:
-                raise ValueError("count")
-            if frequency:
-                weights[index] = sparse_terms.idf(total, frequency)
-        return weights
+        return {
+            index: sparse_terms.idf(total, frequency)
+            for index, frequency in zip(indices, counts, strict=True)
+            if frequency
+        }
 
     async def _fused(self, must, vector, values, weights, limit):
         """RRF over dense and sparse prefetches, each under the complete filter.
@@ -197,7 +208,10 @@ class QdrantRetrieval:
         they are removed before the points leave this adapter.
         """
         indices = sorted(weights)
-        prefetch_limit = self.vectors.config["hybrid"]["fusion"]["prefetch_limit"]
+        # Never below the outer limit, so fusion offers at least as many as dense alone.
+        prefetch_limit = max(
+            self.vectors.config["hybrid"]["fusion"]["prefetch_limit"], limit
+        )
         reply = await self.vectors.request(
             "POST",
             self.vectors.path + "/points/query",
@@ -244,6 +258,6 @@ class QdrantRetrieval:
                 raise ValueError("point")
             cosine = float(np.dot(values.astype(np.float64), stored) / norm)
             item = {key: value for key, value in point.items() if key != "vector"}
-            item.update(score=cosine, fused_score=fused)
+            item["score"] = cosine
             result.append(item)
         return result

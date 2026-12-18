@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
+import httpx
 import pytest
 
 from src.application.services import sparse_terms as st
@@ -186,6 +187,8 @@ def test_the_v2_selection_is_derived_without_changing_the_approved_file():
         (("sparse", "idf"), "server"),
         (("sparse_vectors", "bm25", "index", "on_disk"), True),
         (("fusion", "prefetch_limit"), 1000),
+        (("fusion", "prefetch_limit"), 50.0),
+        (("sparse", "bigrams"), 1),
         (("source_text_in_payload",), True),
     ],
 )
@@ -217,6 +220,13 @@ def test_the_contract_refuses_mixed_or_unpinned_hybrid_collections():
         changed = copy.deepcopy(V2)
         changed["collection"][field[0]][field[1]] = value
         broken.append(changed)
+    # Same value in Python, different in the pinned JSON schema (True == 1, 50 == 50.0).
+    float_limit = copy.deepcopy(V2)
+    float_limit["collection"]["hybrid"]["fusion"]["prefetch_limit"] = 50.0
+    broken.append(float_limit)
+    int_flag = copy.deepcopy(V2)
+    int_flag["collection"]["create"]["sparse_vectors"]["bm25"]["index"]["on_disk"] = 0
+    broken.append(int_flag)
     for selection in broken:
         with pytest.raises(StoragePolicyError) as error:
             validate_model_contract(selection)
@@ -393,7 +403,7 @@ async def test_fused_search_filters_every_prefetch_and_count_and_keeps_cosine(tm
     assert len(body["prefetch"]) == 2
     for prefetch in body["prefetch"]:
         assert prefetch["filter"] == outer
-        assert prefetch["limit"] == 40
+        assert prefetch["limit"] == 50
     assert body["query"] == {"fusion": "rrf"} and body["with_vector"] == ["dense"]
     assert body["prefetch"][1]["using"] == "bm25"
     counts = count_bodies(server)
@@ -407,7 +417,7 @@ async def test_fused_search_filters_every_prefetch_and_count_and_keeps_cosine(tm
             -1 <= hit["score"] <= 1 and "vector" not in hit and "fused_score" not in hit
         )
     dense = await hits(v1, "mã HD-7731")
-    assert {hit["file_id"] for hit in dense} <= set(map(str, FILES))
+    assert dense and dense[0]["file_id"] == str(INVOICE)
 
 
 @pytest.mark.asyncio
@@ -420,8 +430,8 @@ async def test_the_file_narrowing_reaches_every_prefetch_but_not_the_idf_counts(
     for file_id in FILES:
         await v2.index(OWNER, file_id)
     server.calls.clear()
-    found = await hits(v2, "hóa đơn HD-7731", file_ids=[BACKUP])
-    assert {hit["file_id"] for hit in found} <= {str(BACKUP)}
+    found = await hits(v2, "hóa đơn HD-7731 sao lưu", file_ids=[BACKUP])
+    assert found and {hit["file_id"] for hit in found} == {str(BACKUP)}
     (body,) = query_bodies(server)
     narrowing = {"key": "file_id", "match": {"any": [str(BACKUP)]}}
     assert narrowing in body["filter"]["must"]
@@ -548,7 +558,7 @@ async def test_hostile_fused_replies_fail_closed(tmp_path, change):
 
 
 @pytest.mark.asyncio
-async def test_a_count_above_the_total_fails_closed(tmp_path):
+async def test_a_df_above_n_from_a_race_raises_n_instead_of_failing(tmp_path):
     server = FakeQdrant()
     v1, v2 = services(tmp_path, server)
     await ready(server, v1, v2)
@@ -567,9 +577,125 @@ async def test_a_count_above_the_total_fails_closed(tmp_path):
 
     server.handle = inflated
     v2.vectors.client = server.client()
+    server.calls.clear()
+    assert await hits(v2, "sao lưu")
+    (body,) = query_bodies(server)
+    values = body["prefetch"][1]["query"]["values"]
+    assert values == [pytest.approx(st.idf(10**6, 10**6))] * len(values)
+
+
+def active_points(server, owner=OWNER):
+    points = server.collections[V2["collection"]["collection_name"]]["points"]
+    return [
+        point
+        for point in points.values()
+        if point["payload"]["owner_id"] == str(owner)
+        and point["payload"]["state"] == "active"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sparse_query_weights_are_this_owners_bm25_idf(tmp_path):
+    server = FakeQdrant()
+    v1, v2 = services(tmp_path, server)
+    await ready(server, v1, v2)
+    for file_id in FILES:
+        await v2.index(OWNER, file_id)
+    query = "sao lưu hóa đơn HD-7731 zzqx"
+    server.calls.clear()
+    await hits(v2, query)
+    (body,) = query_bodies(server)
+    sparse = body["prefetch"][1]["query"]
+    owned = active_points(server)
+    total = len(owned)
+    expected = {}
+    for index in st.query_indices(query):
+        frequency = sum(index in point["payload"]["bm25_terms"] for point in owned)
+        if frequency:
+            expected[index] = st.idf(total, frequency)
+    assert st.term_index("zzqx") not in expected
+    assert sparse["indices"] == sorted(expected)
+    assert sparse["values"] == [pytest.approx(expected[i]) for i in sorted(expected)]
+    assert len(expected) >= 4 and all(value > 0 for value in expected.values())
+
+
+@pytest.mark.asyncio
+async def test_the_adapter_restores_cosine_and_keeps_the_fused_order(tmp_path):
+    server = FakeQdrant()
+    v1, v2 = services(tmp_path, server)
+    await ready(server, v1, v2)
+    for file_id in FILES:
+        await v2.index(OWNER, file_id)
+    real = server.handle
+
+    def reversed_fusion(request):
+        response = real(request)
+        body = json.loads(request.content) if request.content else {}
+        if request.url.path.endswith("/points/query") and "prefetch" in body:
+            data = json.loads(response.content)
+            data["result"]["points"].reverse()
+            return type(response)(200, json=data)
+        return response
+
+    server.handle = reversed_fusion
+    v2.vectors.client = server.client()
+    query = "hóa đơn HD-7731 sao lưu"
+    vector = embed(query)
+    server.calls.clear()
+    found = await QdrantRetrieval(v2.vectors).search(
+        OWNER, OWNER, vector, top_k=10, query_text=query
+    )
+    stored = server.collections[V2["collection"]["collection_name"]]["points"]
+    assert len(found) >= 2
+    for point in found:
+        assert set(point) == {"id", "version", "score", "payload"}
+        dense = stored[point["id"]]["vector"]["dense"]
+        assert point["score"] == pytest.approx(
+            sum(a * b for a, b in zip(vector, dense))
+            / math.sqrt(sum(b * b for b in dense)),
+            abs=1e-6,  # the query vector is float32 in the adapter
+        )
+    # The adapter returns the server's (here reversed) fused order, not a cosine sort.
+    scores = [point["score"] for point in found]
+    assert scores != sorted(scores, reverse=True)
+    harness = await hits(v2, query)
+    assert [hit["score"] for hit in harness] == [
+        point["score"] for point in found[: len(harness)]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_df_count_cancels_the_other_counts(tmp_path):
+    server = FakeQdrant()
+    v1, v2 = services(tmp_path, server)
+    await ready(server, v1, v2)
+    await v2.index(OWNER, BACKUP)
+    cancelled, started = [], []
+
+    async def handle(request):
+        body = json.loads(request.content) if request.content else {}
+        if (
+            request.url.path.endswith("/points/count")
+            and len(body["filter"]["must"]) > 6
+        ):
+            started.append(1)
+            if len(started) == 1:
+                await asyncio.sleep(0.05)
+                return httpx.Response(500, json={"status": {"error": "boom"}})
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.append(1)
+                raise
+        return server.handle(request)
+
+    v2.vectors.client = httpx.AsyncClient(
+        base_url="http://127.0.0.1:6333", transport=httpx.MockTransport(handle)
+    )
     with pytest.raises(StoragePolicyError) as error:
-        await hits(v2, "sao lưu")
-    assert error.value.code == "retrieval_candidates_invalid"
+        await asyncio.wait_for(hits(v2, "sao lưu cơ sở dữ liệu"), 5)
+    assert error.value.code == "ingestion_vector_unavailable"
+    assert len(started) > 1 and len(cancelled) == len(started) - 1
 
 
 @pytest.mark.asyncio

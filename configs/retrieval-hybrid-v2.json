@@ -23,7 +23,7 @@
   },
   "fusion": {
     "method": "rrf",
-    "prefetch_limit": 40
+    "prefetch_limit": 50
   },
   "source_text_in_payload": false
 }
