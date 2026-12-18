@@ -130,12 +130,24 @@ def test_invalid_configuration_stops_compose(tmp_path, monkeypatch, auth_setting
         build(tmp_path)
 
 
+def test_secret_part_with_dashes_is_still_kept_out_of_the_file(key_file, monkeypatch):
+    # 0xFBEFBE encodes to "----" in base64url, so the whole secret is dashes.
+    monkeypatch.setattr(
+        api_keys.secrets, "token_bytes", lambda n: (b"\xfb\xef\xbe" * 11)[:n]
+    )
+    key, _ = mint(key_file)
+    secret = api_keys.KEY.fullmatch(key).group(2)
+    assert secret.startswith("-") and secret not in key_file.read_text()
+
+
 def test_key_format_and_digest_only_storage(key_file):
     key, record = mint(key_file)
     assert api_keys.KEY.fullmatch(key)
     assert key.startswith("aevra-")
     text = key_file.read_text()
-    assert key not in text and key.split("-")[2] not in text
+    # The secret is base64url and may itself contain "-", so take it from the pattern.
+    secret = api_keys.KEY.fullmatch(key).group(2)
+    assert key not in text and secret not in text
     assert record.digest == api_keys.digest_of(key)
     assert key_file.stat().st_mode & 0o777 == 0o600
     assert key_file.parent.stat().st_mode & 0o777 == 0o700
