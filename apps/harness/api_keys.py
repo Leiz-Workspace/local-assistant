@@ -32,6 +32,19 @@ LOGGER = logging.getLogger(__name__)
 ACCESS_ENV = "ASSISTANT_API_KEYS"
 FILE_ENV = "ASSISTANT_API_KEYS_FILE"
 FLAG_VALUES = frozenset({"", "0", "1"})
+# ADR-229 appendix 3: a read-only Swagger page of the key surface only, served through a proxy.
+DOCS_ENV = "ASSISTANT_API_KEYS_DOCS"
+DOCS_PATHS = frozenset({"/docs", "/openapi.json"})
+SECURITY_SCHEMES = {
+    "AevraKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "An aevra- key; `Authorization: Bearer aevra-...` is accepted too.",
+    }
+}
+SAMPLE_ID = "00000000-0000-4000-8000-000000000000"
+OPERATIONS = frozenset({"get", "post", "put", "patch", "delete"})
 PREFIX = "aevra-"
 # aevra-<12 hex key id>-<43 base64url chars = 32 random bytes>
 KEY = re.compile(r"aevra-([0-9a-f]{12})-([A-Za-z0-9_-]{43})")
@@ -396,6 +409,68 @@ def load(environ=None):
         sum(1 for row in records if not row.revoked and not row.expired()),
     )
     return KeyAccess(store)
+
+
+def docs_requested(environ=None):
+    """Read the key Swagger opt-in; unset, empty or 0 is off, anything but 1 stops startup."""
+    source = os.environ if environ is None else environ
+    value = source.get(DOCS_ENV, "0")
+    if value not in FLAG_VALUES:
+        raise RuntimeError("api_keys_docs_flag_invalid")
+    return value == "1"
+
+
+def references(node):
+    """Yield every component schema name a JSON fragment refers to."""
+    if isinstance(node, dict):
+        target = node.get("$ref")
+        if isinstance(target, str) and target.startswith("#/components/schemas/"):
+            yield target.rsplit("/", 1)[1]
+        for value in node.values():
+            yield from references(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from references(value)
+
+
+def key_schema(schema):
+    """Copy an OpenAPI schema down to the key allowlist, with the key header as its only security."""
+    source = json.loads(json.dumps(schema))
+    paths = {}
+    for template, operations in source.get("paths", {}).items():
+        concrete = re.sub(r"\{[^}]+\}", SAMPLE_ID, template)
+        kept = {
+            method: operation
+            for method, operation in operations.items()
+            if method in OPERATIONS and allowed(method.upper(), concrete)
+        }
+        for operation in kept.values():
+            operation.pop("security", None)
+        if kept:
+            paths[template] = kept
+    available = source.get("components", {}).get("schemas", {})
+    used, pending = set(), list(references(paths))
+    while pending:
+        name = pending.pop()
+        if name in used or name not in available:
+            continue
+        used.add(name)
+        pending.extend(references(available[name]))
+    return {
+        "openapi": source.get("openapi", "3.1.0"),
+        "info": {
+            "title": "Aevra API for aevra- keys",
+            "version": source.get("info", {}).get("version", ""),
+            "description": "Only the endpoints an aevra- key may call. Send the key as "
+            "X-API-Key from your app's server; see docs/AEVRA_API_KEYS_REMOTE_GUIDE.md.",
+        },
+        "paths": paths,
+        "components": {
+            "schemas": {name: available[name] for name in sorted(used)},
+            "securitySchemes": SECURITY_SCHEMES,
+        },
+        "security": [{"AevraKey": []}],
+    }
 
 
 async def released(iterator, access, record):
