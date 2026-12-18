@@ -9402,3 +9402,21 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Lệnh: `PYTHONPATH=.:tests nice -n 10 …/ai/.venv/bin/python -m pytest -n 4 -p no:cacheprovider --basetemp=$HOME/.cache/pt-f3m` (đã xóa basetemp) trên `tests/test_media_*.py`, `tests/test_image_*.py`, chat tool image, product generation, capabilities, capabilities golden, stack compose, stack guard, assistant flags, core request registry, special literals layer1, `benchmarks/tests/test_edit_eval.py`, `benchmarks/tests/test_image_eval.py`.
   - Kết quả: **1919 passed, 6 skipped**. `node --test tests/test_*.mjs`: **679 pass, 0 fail**. Ruff check/format sạch trên tệp `.py` đã đổi.
   - SHA-256 đăng ký (runner, corpus, worker, lock, manifest) không đổi; `test_the_adr_registrations_name_the_current_files` vẫn qua.
+
+### 2026-12-18 — Sửa đăng ký trước khi đo: gate nhãn IMG-001 theo chế độ (O6) và câu `license` của manifest FLUX 3 (O7)
+
+- **Duyệt:** chủ dự án duyệt cả hai mục ngày 2026-12-18 ("làm 2 cái này đi"). Chưa có lần chạy IMG-001 hay EDIT-001 nào, nên đây là sửa đăng ký trước khi đo, mỗi mục một commit `bench:` riêng.
+- **O6 (ADR-226 §10.5, §12), commit `16c3c58`:** điều kiện phần mềm "mọi ảnh được giữ phải có nhãn AI khi đi qua app" của arm `flux3-klein` giờ theo `ASSISTANT_MEDIA_AI_LABEL` (quyết định O5):
+  - `visible`: nhãn vẽ trên ảnh cộng XMP công bố AI đọc lại được;
+  - `metadata`: chỉ XMP đọc lại được, không vẽ pixel nào;
+  - `off` (mặc định): app không ghi gì, byte đầu ra không đổi; thiếu nhãn không làm trượt gate.
+  - Lý do: O5 để `off` mặc định; §2.e(ii) giấy phép FLUX Kommunity chỉ đòi công bố AI trong phạm vi luật áp dụng đòi. Câu gốc giữ lại dạng gạch trong §10.5; O6 đóng ở §12. Không ngưỡng nào khác, luật STOP, runner, corpus hay SHA-256 đăng ký nào đổi.
+- **O7 (ADR-226 §10.5, §12, §13), commit `7be4a35`:** chỉ trường `license` của `configs/image-model-flux3-klein.json` đổi (diff một dòng; mọi trường khác và 22 mục `files` giữ nguyên byte). Câu mới: lọc nội dung theo Section 2.e(i) là bắt buộc; công bố AI theo Section 2.e(ii) chỉ trong phạm vi luật áp dụng đòi, thực hiện bằng cờ `ASSISTANT_MEDIA_AI_LABEL` (`off` mặc định, chủ dự án bật khi chia sẻ). Đã đối chiếu dòng 33 của `LICENSE.md` (chỉ đọc).
+  - SHA-256 manifest: `ed6ee6ba8a2bb64fc55d52201c0efe8e016a095cd023cdd697083c3773f5d501` → `bdd88097741f099faeb5a461ba5751d3cbff2a60ac7fed4ede2ca21962487406`; đã ghim lại ở ADR-226 §10.5, ghi cũ → mới và lý do ở §12 (O7 đóng), §13 đánh dấu mâu thuẫn đã giải quyết.
+  - Grep: không loader nào kiểm SHA-256 của chính manifest; không mã nào phân tích chuỗi `license` (test chỉ kiểm tiền tố `FLUX Kommunity License`).
+- **Test** (`tests/test_image_generation_flux3.py`):
+  - Theo chế độ: `test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode` (giữ), mới `test_flux3_kept_images_carry_only_the_disclosure_in_metadata_mode` (pixel không đổi, XMP `trained`/`composite`, L1 không nhận vùng nhãn) và `test_flux3_kept_images_are_left_unchanged_when_the_label_is_off` (kết quả trả nguyên vẹn, không XMP).
+  - Ghim: `test_registered_flux3_gate_keeps_its_wording_and_the_label_gaps_are_recorded` được thay bằng `test_registered_flux3_label_gate_is_the_approved_o6_amendment` (câu gốc chỉ còn dạng gạch, ba dòng chế độ, các ngưỡng khác giữ nguyên, O6 đóng) và `test_flux3_manifest_license_is_the_o7_registration` (câu `license` chính xác, SHA-256 mới ở §10.5, ghi cũ → mới ở O7).
+- **Kiểm** (chỉ phần mềm; không GPU, không docker, không gọi 8080/7090, không chạy full suite):
+  - Lệnh: `PYTHONPATH=.:tests nice -n 10 …/ai/.venv/bin/python -m pytest -n 4 -p no:cacheprovider --basetemp=$HOME/.cache/pt-o67` (đã xóa basetemp) trên `tests/test_image_*.py`, `tests/test_media_*.py`, capabilities golden, stack guard, core request registry, special literals layer1, `benchmarks/tests/test_image_eval.py`, `benchmarks/tests/test_edit_eval.py`.
+  - Kết quả: **1685 passed, 5 skipped**; `test_the_adr_registrations_name_the_current_files` qua với SHA-256 mới. Ruff check/format sạch trên tệp `.py` đã đổi.
