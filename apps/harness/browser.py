@@ -368,7 +368,7 @@ def register_browser(app, *, asset_root=ASSETS):
                 )
         LOGGER.info(
             "harness_api_key_request key_id=%s method=%s status=%d",
-            record.key_id if record is not None else "none",
+            getattr(request.state, "api_key_id", None) or "none",
             request.method,
             response.status_code,
         )
@@ -381,6 +381,13 @@ def register_browser(app, *, asset_root=ASSETS):
             return await key_boundary(request, call_next)
         if remote_access is not None and tailnet.proxied(request):
             return await tailnet_boundary(request, call_next)
+        if key_access is not None and tailnet.proxied(request):
+            # ADR-229: with keys on, a public tunnel may front this app; anything it forwards
+            # without a key (pages, /docs, /openapi.json, bearer routes) is closed here.
+            LOGGER.warning("harness_proxy_denied")
+            return JSONResponse(
+                {"detail": {"code": "proxy_key_required"}}, status_code=403
+            )
         api_request = request.url.path.startswith("/api/v1/harness")
         if (
             request.url.path.startswith("/api/") and not api_request
