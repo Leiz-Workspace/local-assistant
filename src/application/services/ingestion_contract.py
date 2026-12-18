@@ -1,8 +1,11 @@
 """Plan source-bound private ingestion identities without database, embedding or vector mutations."""
 
+import copy
 import hashlib
+import json
 import logging
 import re
+from pathlib import Path
 from dataclasses import dataclass
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -14,10 +17,31 @@ from src.application.services.document_chunks import (
     ChunkSource,
     canonical,
 )
+from src.application.services.document_chunks_v2 import CHUNKER_V2, source_limit
 from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services import sparse_terms
 
 logger = logging.getLogger(__name__)
+# Chunkers a view may name (ADR-221 §4.6); each writes its own generations.
+CHUNKERS = (CHUNK_VERSION, CHUNKER_V2)
 HEX64 = re.compile(r"[0-9a-f]{64}")
+HYBRID_CONFIG = Path(__file__).resolve().parents[3] / "configs/retrieval-hybrid-v2.json"
+# The hybrid `_v2` collection (ADR-221 D6, D6b). Every value is pinned here as well as in the
+# config file, so changing the hybrid design is a reviewed code change.
+HYBRID_SPARSE = dict(
+    name=sparse_terms.SPARSE_NAME,
+    version=sparse_terms.SPARSE_VERSION,
+    k1=sparse_terms.K1,
+    b=sparse_terms.B,
+    avgdl=sparse_terms.AVGDL,
+    bigrams=True,
+    max_query_terms=sparse_terms.MAX_QUERY_TERMS,
+    idf="per_owner_query_time",
+    terms_field=sparse_terms.TERMS_FIELD,
+)
+HYBRID_SPARSE_VECTORS = {sparse_terms.SPARSE_NAME: dict(index=dict(on_disk=False))}
+# prefetch_limit equals the largest outer limit (search_options: max(20, 5 * top_k), top_k <= 10).
+HYBRID_FUSION = dict(method="rrf", prefetch_limit=50)
 CONTRACT_FAULTS = (
     KeyError,
     TypeError,
@@ -111,9 +135,71 @@ def _model_contract(selection):
         size=1024, distance="Cosine", on_disk=True
     ):
         raise ValueError("vector_schema")
-    if collection["collection_name"] != f"la_chunks_{model}_v1":
+    name = collection["collection_name"]
+    if name == f"la_chunks_{model}_v1":
+        if "hybrid" in collection or "sparse_vectors" in collection["create"]:
+            raise ValueError("collection")
+    elif name == f"la_chunks_{model}_v2":
+        _hybrid_collection(collection)
+    else:
         raise ValueError("collection")
     return model
+
+
+def _hybrid_collection(collection):
+    """Require the exact pinned hybrid schema on a `_v2` collection."""
+    # Canonical JSON, not ==: True == 1 and 40 == 40.0 in Python but not in the pinned schema.
+    pinned = dict(chunker=CHUNKER_V2, sparse=HYBRID_SPARSE, fusion=HYBRID_FUSION)
+    if (
+        canonical(collection["hybrid"]) != canonical(pinned)
+        or canonical(collection["create"].get("sparse_vectors"))
+        != canonical(HYBRID_SPARSE_VECTORS)
+        or collection["payload_indexes"].get(sparse_terms.TERMS_FIELD) != "integer"
+        or collection["source_text_in_payload"] is not False
+    ):
+        raise ValueError("hybrid")
+
+
+def is_hybrid(selection):
+    """Whether a selection names the hybrid `_v2` collection."""
+    return "hybrid" in selection["collection"]
+
+
+def hybrid_selection(selection, config=None):
+    """Derive the `_v2` selection from the approved `_v1` selection and the hybrid config.
+
+    The approved selection file is never changed: the `_v2` collection reuses its model,
+    runtime, dense vector and payload indexes, adds the sparse vector and the term-list
+    index, and pins chunker v2. Anything that does not match the pinned design raises
+    ValueError before any resource is touched.
+    """
+    if config is None:
+        config = json.loads(HYBRID_CONFIG.read_text())
+    model = validate_model_contract(selection)
+    if is_hybrid(selection):
+        raise ValueError("hybrid_source")
+    if (
+        config.get("schema") != "retrieval-hybrid-v2"
+        or config.get("chunker") != CHUNKER_V2
+        or config.get("collection_suffix") != "_v2"
+        or canonical(config.get("sparse")) != canonical(HYBRID_SPARSE)
+        or canonical(config.get("sparse_vectors")) != canonical(HYBRID_SPARSE_VECTORS)
+        or canonical(config.get("fusion")) != canonical(HYBRID_FUSION)
+        or config.get("source_text_in_payload") is not False
+    ):
+        raise ValueError("hybrid_config")
+    derived = copy.deepcopy(selection)
+    collection = derived["collection"]
+    collection["collection_name"] = f"la_chunks_{model}_v2"
+    collection["create"]["sparse_vectors"] = copy.deepcopy(HYBRID_SPARSE_VECTORS)
+    collection["payload_indexes"][sparse_terms.TERMS_FIELD] = "integer"
+    collection["hybrid"] = dict(
+        chunker=CHUNKER_V2,
+        sparse=copy.deepcopy(HYBRID_SPARSE),
+        fusion=copy.deepcopy(HYBRID_FUSION),
+    )
+    validate_model_contract(derived)
+    return derived
 
 
 def plan_ingestion(row, owner_id, namespace_id, view, selection):
@@ -165,7 +251,9 @@ def _plan_ingestion(row, owner_id, namespace_id, view, model, collection):
     ):
         raise ValueError("access")
     if (
-        view["chunker"] != CHUNK_VERSION
+        view["chunker"] not in CHUNKERS
+        or "hybrid" in collection
+        and view["chunker"] != collection["hybrid"]["chunker"]
         or type(view["max_bytes"]) is not int
         or not 256 <= view["max_bytes"] <= 8192
     ):
@@ -177,12 +265,19 @@ def _plan_ingestion(row, owner_id, namespace_id, view, model, collection):
         or len(chunks) + len(empty) > MAX_CHUNKS
     ):
         raise ValueError("chunks")
+    chunker = view["chunker"]
     identity = dict(
         source.identity(),
         sha256=sha,
         processor=source.processor,
-        chunker=CHUNK_VERSION,
+        chunker=chunker,
         max_bytes=view["max_bytes"],
+    )
+    # v2 chunks overlap, so their summed text may pass the source bound by one overlap each.
+    limit = (
+        MAX_SOURCE_BYTES
+        if chunker == CHUNK_VERSION
+        else source_limit(view["max_bytes"])
     )
     seen, total = set(), 0
     for chunk in chunks:
@@ -204,7 +299,7 @@ def _plan_ingestion(row, owner_id, namespace_id, view, model, collection):
         if size > view["max_bytes"]:
             raise ValueError("chunk_bytes")
         total += size
-        if total > MAX_SOURCE_BYTES:
+        if total > limit:
             raise StoragePolicyError("ingestion_limits_exceeded", 413)
         if chunk_id in seen or chunk_id != "chk_" + digest(
             dict(identity=identity, chunk=content)
@@ -228,7 +323,7 @@ def _plan_ingestion(row, owner_id, namespace_id, view, model, collection):
             file_id=str(file_id),
             source_sha256=sha,
             chunk_id=chunk["id"],
-            chunker_version=CHUNK_VERSION,
+            chunker_version=chunker,
             processor=source.processor,
             model_fingerprint=model,
             index_generation=generation,

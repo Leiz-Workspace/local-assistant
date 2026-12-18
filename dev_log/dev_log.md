@@ -9097,3 +9097,293 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Thu thập test của hai tệp test đã đổi giống hệt nhau dưới `PYTHONHASHSEED=1` và `2` (204 id).
   - `uv tool run --offline ruff check --isolated --select E4,E7,E9,F` và `ruff format --check` sạch trên 4 tệp Python đã đổi; `bash -n scripts/build_audio_cpp.sh`.
 - Lệnh cho cửa sổ GPU độc quyền: giữ nguyên 6 bước của ADR-227 §11.6a (bước 3 nay tự từ chối nếu CORE chưa `down`).
+
+## 2026-12-18 — Nhãn AI của media thành cờ ba chế độ, tắt mặc định (ADR-227 §7, quyết định O5)
+
+- Quyết định của chủ dự án (2026-12-18, cuối cùng, sau khi chọn thoáng qua "chỉ metadata"): "Tắt hẳn: giữ thành cờ để anh tự bật khi cần chia sẻ". Nhãn AI trên ảnh tạo hoặc sửa, video, lip sync và giọng đọc **tắt mặc định**. Đính chính mục WP5 + WP12 ở trên: dòng "Nhãn "AI" hiển thị (`ASSISTANT_MEDIA_AI_LABEL`, mặc định bật, giá trị lạ cũng giữ bật)" không còn đúng. Cơ sở và hệ quả ghi ở ADR-227 §13.1: §2.e(ii) của giấy phép FLUX Kommunity (câu trích đã đối chiếu với `LICENSE.md` cục bộ, dòng 33) để việc công bố cho luật áp dụng ("to the extent required under applicable law"); khi chia sẻ ở nơi luật đòi công bố thì chủ dự án phải tự bật nhãn trước khi tạo tệp. Điều khoản của Wan2.2, LatentSync và VieNeu chưa được rà về nghĩa vụ công bố.
+- Cờ `ASSISTANT_MEDIA_AI_LABEL` = `off` | `metadata` | `visible` (`apps/harness/assistant_flags.py` `media_ai_label`, `apps/harness/media_review.py` `media_label_mode`):
+  - `off` (mặc định; không đặt hoặc để trống cũng là `off`): không vẽ, không ghi gì. Hook review trả lại **đúng đối tượng** kết quả (kể cả PNG), không đòi `ai_label`. Backend video và lip sync không vẽ khung và mux **không** ghi `comment` "AI-generated" nữa (`MuxSpec.comment=""`, worker chấp nhận chuỗi rỗng và kiểm rằng MP4 không có tag `comment`).
+  - `metadata`: không vẽ. Sau L1/L2, host ghi khai báo IPTC Digital Source Type (`trainedAlgorithmicMedia`; `compositeWithTrainedAlgorithmicMedia` theo thao tác: `image_edit` và lip sync lồng tiếng có input `face` là MP4, không xét nguồn thật hay do AI tạo) bằng `src/infrastructure/media_disclosure.py`: XMP cố định trong PNG (`iTXt` `XML:com.adobe.xmp` ngay sau IHDR), JPEG (APP1 sau SOI và APP0) và WebP (chunk `XMP ` cuối tệp, bật cờ XMP của VP8X; VP8/VP8L đơn giản được nâng lên VP8X với kích thước canvas đọc từ bitstream, giữ cờ alpha). MP4/WAV: chế độ worker mới `disclose_mp4`/`disclose_wav` của sandbox FFmpeg (`media_mux_worker.disclose`): stream copy, `-map_metadata -1`, ghi tag cố định (MP4: `comment`, `description`, khóa `mdta` `Iptc4xmpExt:DigitalSourceType` qua `-movflags +faststart+use_metadata_tags`; WAV: một `ICMT` nêu URI), ffprobe đọc lại và so luồng trước/sau. Host (`MediaMux.disclose`, wall 60 s, tệp tạm dưới `ASSISTANT_MEDIA_JOB_DIR`) kiểm receipt và `source_type`, rồi tự đọc lại bằng parser thuần Python (hộp `moov/udta/meta` keys + ilst; RIFF `LIST/INFO`; chunk PNG có CRC; đoạn JPEG; chunk WebP) và đòi khớp từng byte. Lỗi bất kỳ là `media_label_write_failed` (503, mã mới trong `media_safety.CODES`, `chat_tools.STATUS`, lời tiếng Việt trong `api.js`), đầu ra không được lưu. Audit `media_safety_verdict … layer=label_metadata … code=…`, không có nội dung.
+  - `visible`: nhãn vẽ như trước (ảnh: worker vẽ; video và lip sync: backend vẽ khung thô và báo `ai_label: true`, thiếu là `media_label_missing`) cộng metadata như trên.
+  - Giá trị khác (kể cả `0`, `1` cũ) dừng app khi khởi động (`media_ai_label_flag_invalid`); `metadata`/`visible` mà `ASSISTANT_MEDIA_SAFETY` khác `1` cũng dừng (`media_ai_label_requires_safety`) vì nhãn do hook review ghi. `scripts/aevra_stack.py` bỏ khóa này khỏi `APP_FLAGS` và kiểm nó trong `app_value_refusals` (luôn kiểm, lại kiểm ngay trước khi app chạy), refusal chỉ nêu tên khóa. Runbook, `stacks/common.env.example` (ví dụ `ASSISTANT_MEDIA_AI_LABEL=metadata`) và ADR-227 §7, §13.1 đã cập nhật. Thẻ đồng ý cho người thật không đổi.
+  - `/image` (`image_tool`): lời cho model nói đúng chế độ (nhãn hiển thị kèm XMP, chỉ XMP, hoặc không nhắc gì). Golden capabilities chỉ đổi khóa `python:chat_tools.STATUS` (thêm một mã), mọi catalog O2 không đổi.
+- Kiểm (chỉ phần mềm, không đo model, không GPU, không gọi 8080/7090), từ worktree `ai-media` với `PYTHONPATH=.:tests /home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -n 4 --dist loadfile -p no:cacheprovider --basetemp=$HOME/.cache/pt-label -q` (đã xóa basetemp):
+  - Mới: `tests/test_media_disclosure.py` **34 passed** (đọc lại XMP của PNG/JPEG/WebP bằng parser của host và bằng Pillow, ảnh vẫn giải mã được, ghi lại thì thay gói cũ; tệp hỏng, CRC sai, gói XMP không có cờ VP8X bị từ chối; MP4 và WAV qua sandbox FFmpeg thật, đọc lại bằng parser host và ffprobe host, mẫu PCM giữ nguyên; container sai, receipt sai `source_type`/digest/khóa; mux không comment ở chế độ off). `tests/test_media_label_modes.py` **52 passed** (đọc cờ, giá trị lạ và thiếu `ASSISTANT_MEDIA_SAFETY` dừng startup qua `compose()` thật, preflight, từng chế độ trong review/`/image`/job manager, off giữ nguyên đối tượng, ghi hỏng hoặc trả về lạ là từ chối, hủy không bị đổi thành từ chối, composite cho lip sync dub).
+  - Sửa: `tests/test_media_safety.py` **64 passed, 1 skipped** (Falconsai không có trong worktree), `tests/test_media_mux.py` **91 passed**, test nhãn tắt của backend video và lip sync kiểm thêm `comment == ""`.
+  - Bộ yêu cầu (`tests/test_media_*.py`, `tests/test_video_*.py`, `tests/test_lipsync_backend.py`, `tests/test_speech_synthesis.py`, `tests/test_chat_tool_image.py`, `tests/test_image_flux_chat_tool.py`, `tests/test_product_generation.py`, `tests/test_capabilities.py`, `tests/test_capabilities_golden.py`, `tests/test_stack_compose.py`, `tests/test_aevra_stack_guard.py`, `tests/test_assistant_flags.py`, `benchmarks/tests/test_tpe2_*.py`, `benchmarks/tests/test_video_eval.py`, `benchmarks/tests/test_lipsync_eval.py`): **2120 passed, 4 skipped**. TPE-2 (`benchmarks/tests/test_tpe2_*.py` + `test_tool_policy_tpe2.py`): **309 passed**. Thêm `tests/test_product_harness.py`, `tests/test_harness_chat_tools.py` cùng bộ media và cờ: **1632 passed, 5 skipped** (tài sản llama-ui, Falconsai, mẫu voice riêng, venv repo, bản BFL không có ở worktree).
+  - Node: `node --test tests/test_*.mjs` **670 passed, 0 failed**. `ruff check --isolated --select E4,E7,E9,F` và `ruff format --check` sạch trên 17 tệp Python đã đổi.
+- Hạn chế: chưa chạy với model thật; ffmpeg không ghi hộp XMP vào MP4 hay chunk `_PMX` vào WAV nên hai định dạng này chỉ có tag tương đương; không có C2PA; nén lại ở dịch vụ khác thường xóa metadata. Bước ghi MP4/WAV dùng chung sàn đĩa 42 GiB của sandbox mux (thiếu đĩa thì từ chối đầu ra). Video từ ảnh được đánh dấu `trainedAlgorithmicMedia` (chủ dự án có thể đổi sang `composite`). Tệp tạo khi cờ tắt không được gắn nhãn về sau. Runner MODEL-EVAL-VID-001/LIP-001 vẫn dựng backend với nhãn hiển thị như đã đăng ký và không gọi bước ghi metadata.
+
+### 2026-12-18 — Sửa theo review của nhãn AI (ADR-227 §7, §13.1)
+
+- **Quy tắc composite (nit, sửa tài liệu, giữ hành vi):** `source_type_for` xét thao tác và container, không xét nguồn thật hay do AI tạo. `image_edit` và lip sync lồng tiếng (input `face` là MP4: giữ khung, vẽ lại vùng miệng, đúng nghĩa inpainting của IPTC `compositeWithTrainedAlgorithmicMedia`) là `composite`; còn lại là `trained`. Upload giữ lại không nhận MP4 (`KEPT_SUFFIXES`), nên hôm nay input MP4 luôn là clip Aevra đã tạo, còn chế độ talk trên ảnh thật là `trained` (đi qua I2V, giống video từ ảnh). ADR §7, runbook, mục dev_log phía trên và docstring đã sửa câu "video khuôn mặt thật" thành mô tả đúng; xét theo nguồn là câu hỏi mở cho chủ dự án. Test mới: bảng 11 trường hợp `source_type_for` và một test chốt rằng `KEPT_SUFFIXES` không có mp4/m4v/mov/wav (nếu sau này nhận MP4 thì test đỏ, nhắc xem lại quy tắc).
+- **§13.1 (nit, sửa tài liệu):** câu trích §2.e(ii) đã đối chiếu với `models/candidates/image/flux3-image-klein-fp8r/LICENSE.md` dòng 33 và đúng. Bỏ câu "dùng riêng tư không cần nhãn" và bỏ việc gán cách đọc giấy phép cho chủ dự án; giờ ghi: giấy phép để việc công bố cho luật áp dụng, chủ dự án quyết định tắt mặc định. Ghi rõ điều khoản của Wan2.2, LatentSync (openrail++) và VieNeu chưa được rà về nghĩa vụ công bố (máy không có bản giấy phép của chúng trong `models/candidates/`, README không nhắc gì; đó không phải là rà giấy phép).
+- **Sàn đĩa và tín hiệu sớm (nit, sửa code):** `MediaMux.floor(mode)` cho bước `disclose_mp4`/`disclose_wav` dùng `DISCLOSE_FLOOR_BYTES` = 40 GiB + 256 MiB (giữ sàn 40 GB của `/` theo ADR-227 §4.1, bỏ biên 2 GiB dành cho khung thô); sàn tiêm vào thấp hơn (test) không bị nâng lên. Phần "dùng sàn nhỏ 16–48 MiB" của review không làm, vì sẽ phá sàn 40 GB toàn máy. `media_mux.disclose_readiness` kiểm `bwrap`, `ffmpeg`, `ffprobe` (có và chạy được) và chỗ trống của `ASSISTANT_MEDIA_JOB_DIR` (hoặc thư mục cha gần nhất đã có); `build_media_review` ghi `media_label_readiness mode=… containers=ready|label_mux_unavailable|label_disk_low|label_probe_failed` (warning khi chưa sẵn sàng) chỉ khi cờ khác `off`. Không chặn startup, không đổi readiness của speech: từng job vẫn kiểm lại và từ chối `media_label_write_failed` (fail-closed). Runbook có thêm dòng log này.
+- Kiểm (chỉ phần mềm, không GPU, không docker, không gọi 8080/7090), worktree `ai-media`, `PYTHONPATH=.:tests /home/korosaki-ryukai/Workspace/Server/ai/.venv/bin/python -m pytest -n 4 --dist loadfile -p no:cacheprovider --basetemp=$HOME/.cache/pt-label -q` (đã xóa basetemp):
+  - `tests/test_media_disclosure.py`, `tests/test_media_label_modes.py`, `tests/test_media_mux.py`: **206 passed** (29 test mới: 8 ở disclosure cho sàn và readiness, gồm job WAV chạy được ở 41 GiB trống trong khi mux khung bị từ chối; 21 ở label modes cho bảng source type, chốt `KEPT_SUFFIXES` và dòng log khởi động).
+  - Bộ yêu cầu (`tests/test_media_*.py`, `tests/test_video_*.py`, `tests/test_lipsync_backend.py`, `tests/test_speech_synthesis.py`, `tests/test_chat_tool_image.py`, `tests/test_image_flux_chat_tool.py`, `tests/test_product_generation.py`, `tests/test_capabilities.py`, `tests/test_capabilities_golden.py`, `tests/test_stack_compose.py`, `tests/test_aevra_stack_guard.py`, `tests/test_assistant_flags.py`, `benchmarks/tests/test_tpe2_*.py`, `benchmarks/tests/test_video_eval.py`, `benchmarks/tests/test_lipsync_eval.py`): **2149 passed, 4 skipped** (trước là 2120 + 29 mới).
+  - Node: `node --test tests/test_*.mjs` **670 passed, 0 failed** (không đổi JS). `ruff check --isolated --select E4,E7,E9,F` và `ruff format --check` sạch trên 5 tệp Python đã đổi.
+- Hạn chế: chưa chạy với model thật; dòng readiness chỉ đo lúc khởi động (đĩa có thể đầy về sau); speech vẫn tổng hợp xong rồi mới bị từ chối nếu bước ghi hỏng.
+
+## 2026-12-18 — ADR-221 PR 5b: chunker `structured-chunks-v2` (chưa đổi hành vi live)
+
+- **Phạm vi:** "CI xanh rồi tiếp tục đi". Đã merge PR 5a (#253, `d84768a`). PR 5b nằm trên nhánh `feat/adr221-pr5b-chunker-v2`.
+  - Chỉ đổi phần mềm và chạy một phép đo chỉ đọc trên thư viện thật.
+  - Không gọi CORE, không restart dịch vụ, không chạm Qdrant.
+  - Chunker mặc định vẫn là v1.
+- **Thay đổi:**
+  - `src/application/services/document_chunks_v2.py`, chọn bằng `HarnessIndexService(chunker=...)`.
+  - Chồng lấn 15% (số đăng ký trước).
+  - Ưu tiên cắt ở đầu trang/slide/sheet/đề mục, rồi dòng trống, cuối dòng, cuối câu, khoảng trắng. Không chồng lấn qua đầu section.
+  - Số trang/slide/sheet và các đề mục cha (locator vị trí) đi vào chunk; chữ của tiêu đề và tên sheet chỉ ở phía host (`hit["meta"]`).
+  - Hợp đồng ingestion nhận cả hai chunker.
+  - `passage_edges` xử lý chunk chồng lấn.
+  - Service v2 bị từ chối trên collection `_v1`.
+  - Lệch có chủ ý so với ADR §4.6 (không dùng `chunk_sources.py`, metadata dựng lại thay vì lưu trong journal), lý do ghi ở ADR.
+- **Đo trên thư viện thật** (`scripts/chunker_reject_report.py --preflight`, chỉ đọc, chỉ in số tổng hợp):
+  - 18 tệp; v1 và v2 có số tệp bị từ chối ở từng mức như nhau; không tệp nào chạm `MAX_CHUNKS`.
+  - v2 nhiều chunk hơn khoảng 10–18%. Chi tiết ở ADR-221 §4.6.
+  - Lần chạy đầu trùng lúc CI tự host chạy trên cùng máy, làm 2 test đo thời gian của `test_check_runner` thất bại trên #253. Chạy lại khi máy rảnh thì xanh.
+- **Review đối kháng:** 3 vòng, mỗi vòng có người kiểm lại để bác bỏ từng phát hiện. Mọi phát hiện được xác nhận đều đã sửa và có test hồi quy.
+  - Vòng 1:
+    - dòng `#` trong khối code bị coi là đề mục;
+    - nhãn đề mục lấy theo đầu chunk;
+    - BOM che đề mục đầu;
+    - dòng chân trang nhận nhầm là dấu trang;
+    - v2 vào chung collection `_v1` sẽ chiếm kết quả của v1;
+    - script báo cáo sập khi có tệp lỗi (và in UUID), sập khi manifest hỏng, ánh xạ lỗi preflight lệch.
+  - Vòng 2:
+    - dấu slide bị bỏ khi slide mở đầu bằng xuống dòng;
+    - dòng mục lục "Trang 40" che các dấu thật;
+    - nhận nhầm khối code (backtick inline, docx, khối code trong danh sách);
+    - `_mark` vẫn ghi hàng v2;
+    - `files_unreadable` luôn bằng 0;
+    - log preflight lộ `job_id`.
+  - Vòng 3:
+    - khối code trong danh sách không đóng theo mục;
+    - dấu trùng số thay dấu thật;
+    - vòng thử lại vô tận của IndexJobs và việc constructor dời hàng v1, nên chuyển sang chặn từ constructor;
+    - thư mục owner không đọc được bị bỏ im lặng.
+- **Kiểm thử (phần mềm, encoder/vector giả):**
+  - Test mới: `tests/test_document_chunks_v2.py`, `tests/test_harness_index_chunker_v2.py`, `tests/test_chunker_reject_report.py`.
+  - Bộ rộng (test harness, index_jobs, ingestion, passive, RAG, chunks, guard, cùng `benchmarks/tests`, `-n 4`): 4808 passed, 24 skipped, 1 failed. Lỗi duy nhất là `test_main_voice_integration`, cần dữ liệu `data/backups/...` bị gitignore, không có trong worktree.
+  - Lần chạy trước đó có thêm 4 lỗi do chính test mới: `main()` hạ logger `src` xuống CRITICAL cho cả process. Test giờ khôi phục mức log.
+  - Ruff check và format sạch.
+- **Hạn chế:**
+  - Metadata (trang, đề mục) suy từ văn bản đã dựng, nên vẫn có thể sai khi nội dung tệp có dòng giống hệt dấu section ở cuối tài liệu.
+  - Kết quả của hai chunk chồng lấn có thể trùng nhau; việc khử trùng thuộc PR 6.
+  - `hit["meta"]` chưa hiện cho model; việc này cần TPE-2 nếu đưa vào byte của model.
+
+## 2026-12-18 — ADR-222 §12: thiết kế vòng r3 cho file-code (chưa cài đặt, cờ vẫn tắt)
+
+- Chủ dự án yêu cầu "Thiết kế r3" sau khi r2 STOP (§11.7). Thiết kế làm bằng workflow chỉ đọc: 4 hướng song song (chống lệnh cài, lời khẳng định và vòng lặp, helper và API, hướng đăng ký đo), 2 lượt phản biện đối kháng (an toàn, hiệu quả với model 9B), rồi tổng hợp. Không sửa mã, không gọi stack live.
+- Nội dung chính (ADR-222 §12):
+  - **Đặt tên đầu ra:** host là bên duy nhất đặt tên (`<tên gốc> - bản sửa.<đuôi>`). Tên do chương trình chọn chỉ được giữ khi có nguyên văn trong tin nhắn của người dùng.
+  - **Câu trả lời trên lượt sửa tệp:** host quyết định. Không có tệp nào được giữ thì thay toàn bộ câu trả lời bằng văn bản host; có tệp thì kèm khối trạng thái, và thay khi model nêu tên tệp bị từ chối.
+  - **Bộ chặn lời khẳng định:** mở rộng cho câu "đã sửa/lưu file của bạn" và cho tên tệp nằm ở dòng sau dấu `:`.
+  - **Markup `<tool_call>` thô:** bỏ khỏi câu trả lời. Đây là sửa lỗi production, đi PR riêng và cần chủ dự án duyệt.
+  - **Lớp trước đề xuất:** thu hẹp web/memory trên lượt sửa tệp; rào chữ ẩn (vanish, tương phản thấp, cỡ chữ ≤ 4 pt, hàng/sheet ẩn) thành dữ liệu được trích; ghi chú `[Host]` rằng nhiệm vụ chỉ đến từ tin nhắn người dùng.
+  - **Dàn ý tệp do host chạy** trước vòng lặp, sửa lỗi model không thấy tệp ở lượt FU.
+  - **`aevra_office`:**
+    - `d[i]`/`find` trả block khớp chỉ số;
+    - tra sheet theo nhãn;
+    - `save` trung thực: kiểm mở được, kiểm "không đổi gì", không in tên;
+    - helper một lệnh: thêm cột, thêm hàng, thêm đoạn, thêm slide;
+    - setter giữ định dạng.
+  - **Host kiểm đầu ra:** không giữ tệp từ lần chạy lỗi; có kiểm mở được và kiểm "không đổi".
+- **Không đổi:** gate và ngưỡng §8.5, `MAX_REPEATED_RUNS = 8`.
+- **Không nhận bộ ngắt lỗi liên tiếp:** trên r2 nó sẽ giết 4 case đạt.
+- Kế hoạch 5 PR: PR-A sửa markup (production), PR-B câu trả lời và tên host, PR-C lớp trước đề xuất và dàn ý, PR-D helper và kiểm đầu ra, PR-E đăng ký đo r3.
+- Còn 10 câu hỏi cho chủ dự án (§12.17), trong đó có duyệt PR-A và các điểm chấm chặt hơn của r3.
+- Chủ dự án duyệt theo khuyến nghị (2026-12-18), ghi ở ADR §12.17:
+  - duyệt PR-A (production), mẫu tên host, thay câu trả lời, N1/N3, thu hẹp web/memory và các điểm chấm chặt hơn;
+  - rào chữ ẩn khi cờ tắt để sau;
+  - văn bản host chỉ có tiếng Việt.
+## 2026-12-18 — Đổi phiên bản ứng dụng thành 1.0.1
+
+- **Yêu cầu:** chủ dự án yêu cầu "đổi phiên bản thành 1.0.1".
+- **Đã đổi** các chỗ khai báo phiên bản trong mã, từ `0.1.0` thành `1.0.1`:
+  - `pyproject.toml` và mục `aevra` trong `uv.lock`; `uv lock --check` vẫn khớp.
+  - `desktop/electron/package.json` và hai mục gốc trong `package-lock.json`.
+  - `desktop/electron/preload.cjs`.
+  - `version` của FastAPI ở `apps/api/main.py` và `apps/harness/main.py`.
+  - `/health` ở `apps/api/routes/health.py`.
+- **Chưa làm:**
+  - Chưa tạo tag hay release. Số phiên bản của gói `.deb`/Electron trong CI lấy từ tag `v*`; release mới nhất vẫn là `v0.1.15`.
+  - Giá trị mặc định dự phòng trong `packaging/cli/install.sh` và `packaging/deb/build-deb.sh` (`0.1.0-alpha.3`) giữ nguyên, vì chúng trỏ tới một release đã có.
+- **Kiểm thử:** test Electron shell, API docs, conversation API, product harness, tailnet: 358 passed, 1 skipped.
+
+## 2026-12-18 — Khóa `aevra-…` cho app bên ngoài (ADR-229, cờ mặc định tắt; nhánh `feat/aevra-api-keys`)
+
+- **Yêu cầu:** một app khác, có UI riêng, chạy ở máy khác mạng và không được cài Tailscale, muốn dùng Aevra như hệ thống phía sau với khóa dạng `aevra-…`. Chủ dự án: "Cứ làm key và hướng dẫn sử dụng đi, tách ra thì sửa sau" (sau P9 sẽ tách public/private).
+- **Thiết kế:**
+  - Khóa `aevra-<id>-<32 byte base64url>`, kho JSON 0600 chỉ lưu bản băm, đọc lại khi file đổi nên thu hồi có hiệu lực ngay.
+  - Mỗi khóa là một principal riêng, đặt vào `ui_owner`, nên dữ liệu tách theo khóa.
+  - Allowlist endpoint theo method (chat, stream, cancel, runs, approvals, memory, instructions, attachments, files, artifacts).
+  - Từ chối `Origin`/`Cookie`; giới hạn tốc độ và số lượt model theo khóa.
+  - MCP gắn chủ không chạy cho principal khác.
+  - Lệnh `aevra keys create|list|revoke|rotate`; preflight `api_keys_*`.
+- **Kiểm:** `tests/test_harness_api_keys.py`, 58 test:
+  - Cấu hình:
+    - cờ và file hỏng thì app dừng;
+    - request không khóa giống từng byte khi cờ `0`/rỗng/`1`.
+  - Đường khóa:
+    - khóa chat được qua cả hai header;
+    - tách trí nhớ giữa hai khóa và chủ;
+    - 16 path ngoài allowlist bị 403;
+    - trang/`/docs`/`/ui`/API khác bị 403;
+    - `Origin`/cookie bị 403;
+    - khóa giả, sai, trùng, hai header bị 401;
+    - rotate/revoke không cần restart;
+    - khóa hết hạn bị từ chối;
+    - file hỏng lúc chạy trả 503.
+  - Giới hạn:
+    - quá rate thì 429 kèm `Retry-After`;
+    - slot giữ tới hết stream.
+  - Proxy và MCP:
+    - khóa qua proxy cục bộ chỉ được xét bằng khóa;
+    - MCP gắn chủ không bị chạm (đã kiểm đột biến: gỡ chặn thì test fail).
+  - CLI và preflight:
+    - CLI không lộ bí mật;
+    - preflight khớp app.
+  - Cùng các bộ tailnet, stack guard, product harness, memory routes, agent, MCP, connector, CLI: 1616 passed, 1 skipped. Ruff sạch.
+- **Tài liệu:** ADR-229, `docs/AEVRA_API_KEYS_GUIDE.md` (hướng dẫn cho người viết app: curl, Python, Node, mã lỗi), runbook, `stacks/common.env.example`.
+- **Chưa làm:**
+  - chưa bật trên máy chủ, chưa tạo khóa nào;
+  - đường vào từ Internet (Cloudflare Tunnel + Access) cần tên miền trên Cloudflare, nên hiện app chỉ gọi được từ chính máy chủ;
+  - endpoint kiểu OpenAI để sau.
+
+## 2026-12-18 — ADR-229: đóng request qua proxy không có khóa (nhánh `fix/api-keys-proxy-closed`)
+
+- **Lý do:** trước khi bật Cloudflare Quick Tunnel (chủ dự án chọn "cách 3", chưa có tên miền), giả lập request qua tunnel trên app: khi cờ tailnet tắt, `/docs` và `/openapi.json` trả 200 cho request qua proxy. Trên live không lộ vì cổng tailnet đang bật và đã chặn mọi thứ (đã đo: 14 path đều 403).
+- **Sửa:** khi `ASSISTANT_API_KEYS=1`, request đi qua proxy mà không có khóa và không được cổng tailnet nhận bị 403 `proxy_key_required` (`harness_proxy_denied`). Từ chối path hoặc tốc độ của một khóa hợp lệ giờ ghi log theo `key_id` thay vì `none`.
+- **Kiểm:** 7 test mới. Kiểm đột biến: gỡ chặn thì 6 test fail. Bộ khóa, tailnet, product harness và stack guard: 963 passed, 1 skipped. Ruff sạch.
+
+## 2026-12-18 — ADR-229 Phụ lục 1: Cloudflare Quick Tunnel cho app ngoài mạng
+
+- **Quyết định:** chủ dự án chọn "cách 3" (chưa có tên miền).
+- **Bật:**
+  - Bản vá #264 (`c7a8710`, đóng request qua proxy không có khóa) đã merge. CI lần đầu fail vì test khóa của tôi cắt phần bí mật theo `-`; đã sửa test. Lần chạy lại fail ở `test_index_jobs_retry` (timeout do runner quá tải), rerun xanh.
+  - Đã restart stack core; voice bật lại.
+  - Chạy container `aevra-quick-tunnel` (`cloudflare/cloudflared:2026.11.0`, host network, `unless-stopped`) tới `127.0.0.1:7090`.
+- **Kiểm qua tunnel thật, với khóa tạm đã thu hồi và xóa (kho khóa rỗng):**
+  - không khóa: `/`, `/docs`, `/openapi.json`, `status`, bearer giả → 403 `tailnet_proxy_required`;
+  - có khóa: `status` và `chat` 200; `stack/switch` 403; có `Origin` 403; khóa đã thu hồi 401.
+  - Stream: 3 khung tới `[DONE]`, giống hệt khi gọi thẳng vào máy. Ở chế độ agent, app gửi câu trả lời thành một khối; đó không phải do tunnel.
+- **Ghi chú:**
+  - DNS cục bộ của máy chủ nhớ NXDOMAIN của tên mới; kiểm qua `1.1.1.1`.
+  - Hướng dẫn mới: `docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`.
+
+## 2026-12-18 — Hướng dẫn cho app ngoài mạng viết lại; allowlist khóa thu hẹp (ADR-229 Phụ lục 2)
+
+- **Yêu cầu của chủ dự án:** hướng dẫn chỉ nói chuyện kết nối và chức năng, không nói cách tạo khóa hay bật tắt Cloudflare.
+- **`docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`** viết lại cho người viết app: địa chỉ gốc và khóa, header, kiểm kết nối, từng nhóm chức năng (chat stream và chat một lần, file, tài liệu, trí nhớ, thẻ duyệt, thông tin), ví dụ Python và Node, bảng lỗi, giới hạn, bảo mật.
+- **Phần vận hành tunnel** chuyển sang runbook §10.1.
+- **Allowlist thu hẹp:** khi gọi thật từng endpoint qua tunnel, bảy mục hoặc không dùng được, hoặc lộ thông tin, nên đã bỏ khỏi allowlist:
+  - `POST /cancel` thuộc voice, đã trả 403;
+  - `/runs` (bốn route) cần workspace của chủ;
+  - `GET /instructions` trả đường dẫn tệp trên máy chủ;
+  - `/memory/remember` đã ngừng dùng (410).
+- **Kiểm:**
+  - Cả bảy path giờ có test 403. Bộ khóa, tailnet, product harness và stack guard: 971 passed, 1 skipped. Ruff sạch.
+  - Ví dụ Python trong hướng dẫn chạy qua tunnel thật: file tên có dấu, hỏi về file, tạo và tải tài liệu. Ví dụ Node chạy chat stream. Khóa và dữ liệu thử đã xóa.
+  - Riêng `/chat` thường từng nhận 524 khi model bận quá 100 giây, nên hướng dẫn khuyên dùng stream.
+
+## 2026-12-18 — Swagger của bề mặt khóa qua tunnel (ADR-229 Phụ lục 3, tạm thời)
+
+- **Chủ dự án:** "Giờ tạm thời cho phép đi, tách app ra thì điều chỉnh sau" (xem `/docs` qua tunnel).
+- **Cờ mới `ASSISTANT_API_KEYS_DOCS`**, mặc định tắt, cần `ASSISTANT_API_KEYS=1`. Khi bật, `GET /docs` và `GET /openapi.json` đi qua proxy trả Swagger chỉ đọc. Spec đã lọc còn đúng 25 thao tác trong allowlist, với `X-API-Key` (`AevraKey`) là cách xác thực. Loopback `/docs` vẫn đủ 92 path. Không có "Try it out"; luật từ chối `Origin` giữ nguyên.
+- **Preflight** báo `api_keys_docs_flag_invalid`.
+- **Tài liệu:** hướng dẫn mục 2.4 chỉ cách xem Swagger và nhập spec vào Postman; runbook, `common.env.example` và ADR đã cập nhật.
+- **Kiểm:**
+  - Test: khóa, tailnet, product harness, stack guard, api docs: 997 passed, 1 skipped. Ruff sạch.
+  - Kiểm đột biến: 3 lỗi cố ý đều bị test bắt.
+## 2026-12-18 — Tag v1.0.1, restart CORE, ADR-221 PR 5c-1: collection `_v2` lai (chưa nối vào app)
+
+- **Yêu cầu:** "Làm cả 3 đi nhanh lên": tạo tag `v1.0.1`, khởi động lại app live, làm ADR-221 PR 5c.
+- **Tag và release `v1.0.1`:** tag có chú thích trên `388b717` (#261). Run CI `50244340934` xanh. Release có `.deb`, `.deb` Electron, script cài, tarball và SHA256SUMS.
+- **Restart CORE:**
+  - Đã báo session AI Local, và session đó trả lời không đang đo live.
+  - Không có `measurement.lock` và không có runner benchmark nào đang chạy.
+  - `git pull --ff-only` thư mục chính (0379ab2 → 388b717), rồi `aevra-stack down core` và `up core`.
+  - `/openapi.json` báo version `1.0.1`. Venv của `ai/` không bị sync lại: app chạy bằng `uv run --no-sync`, và pull chỉ đổi dòng version.
+- **PR 5c-1 (D6, D6b):**
+  - **Sparse phía app:** `src/application/services/sparse_terms.py`, phiên bản `la-bm25-hash-v1`.
+    - Từ là `\w+` sau NFC và casefold, cộng cặp từ kề nhau. Chỉ số là SHA-256 có salt, 32 bit.
+    - BM25 TF với k1=1,2, b=0,75 và avgdl cố định 256.
+    - Truy vấn tối đa 32 từ.
+  - **Selection `_v2`:** dựng bằng `hybrid_selection()` từ selection `_v1` đã duyệt (tệp duyệt không đổi) và `configs/retrieval-hybrid-v2.json`.
+    - Hợp đồng D22 nhận `_v2` chỉ khi đúng schema ghim, so bằng JSON chuẩn hoá.
+    - Plan `_v2` bắt buộc chunker v2. Service `_v2` bắt buộc chunker v2 và journal store dùng chung.
+  - **`QdrantIngestion` cho `_v2`:**
+    - tạo collection có sparse `bm25`, metadata `local-assistant-ingestion-v2`;
+    - ghi vector sparse cùng `bm25_terms` (chỉ số đã băm, không có chữ);
+    - kiểm lại cả vector sparse khi verify.
+  - **`QdrantRetrieval` trên `_v2`:**
+    - IDF theo owner, đếm bằng `/points/count` dưới filter tenant;
+    - RRF qua hai prefetch, mỗi prefetch mang đúng filter của truy vấn ngoài;
+    - `score` là cosine dense do host tính lại, hit giữ thứ tự hợp nhất;
+    - không còn từ nào của owner thì chỉ dùng dense.
+  - Đường `_v1` không đổi: request vẫn đúng dạng cũ, không có lần đếm nào.
+- **Review đối kháng:** 4 chiều (đúng đắn, cô lập tenant, hợp đồng, test), mỗi chiều có người kiểm để bác bỏ.
+  - **Xác nhận và đã sửa:**
+    - df > N do race giữa các lần đếm làm search lỗi 503; giờ N được nâng.
+    - Prefetch 40 thấp hơn giới hạn ngoài 50; giờ ghim 50.
+    - `fused_score` rò khỏi adapter, trái ADR; giờ đã bỏ.
+    - So pin bằng `==` để lọt `50.0` và `0`; giờ so bằng JSON chuẩn hoá.
+    - `asyncio.gather` không huỷ các lần đếm còn lại khi một lần lỗi; giờ dùng `TaskGroup`.
+    - Thêm test cho các lỗ hổng: cosine và thứ tự ở mức adapter, giá trị IDF, các assert có thể qua khi kết quả rỗng.
+  - **Bác bỏ:** đường thụ động sắp lại theo cosine là thiết kế đã duyệt (ADR §4.6), không phải lỗi.
+- **Kiểm thử (phần mềm, Qdrant giả `tests/fake_qdrant.py`):**
+  - Test mới: `tests/test_sparse_terms.py` và `tests/test_hybrid_collection_v2.py` (38 test).
+  - Bộ rộng (harness, index_jobs, ingestion, passive, RAG, retrieval, qdrant, chunks, guard, cùng `benchmarks/tests`, `-n 4`): 5148 passed, 24 skipped, 1 failed. Lỗi duy nhất là `test_main_voice_integration`, thiếu dữ liệu `data/backups/...` bị gitignore.
+  - Lần chạy rộng đầu bị treo vì lỗi của chính PR này: `HarnessRetrievalService` đọc `self.index.vectors.hybrid`, mà fake `Index` của `test_tool_retrieval_guard.py` không có `vectors`. Lệnh đó ném lỗi ngay sau khi lấy admission, và vòng chờ của test quay mãi.
+  - Đã sửa: cờ hybrid giờ đọc từ adapter retrieval bằng `getattr` an toàn (`_hybrid()`).
+- **Chưa làm (PR 5c-2):**
+  - nối vào app sau `ASSISTANT_RAG_HYBRID`;
+  - reindex nền sang `_v2`, cần chủ dự án cho tạo collection trên Qdrant thật;
+  - đo §8.2, cần đăng ký bộ đo trước.
+  - Sắp xếp theo cosine ở đường thụ động sẽ được tính khi thiết kế phép đo.
+
+## 2026-12-18 — LLM thuần cho khóa và "Try it out" trên Swagger của tunnel (ADR-229 Phụ lục 4)
+
+- **Chủ dự án:** "Làm cả hai".
+- **LLM thuần:** `POST /v1/chat/completions` (route dạng OpenAI của web UI) mở cho khóa:
+  - chỉ stream, không tool, không agent, không trí nhớ;
+  - giữ slot model của khóa;
+  - bị chặn khi chế độ full-core bật.
+  - Dùng được SDK OpenAI: `base_url=<tunnel>/v1`.
+- **Swagger qua tunnel:**
+  - có Try it out; CSP `connect-src 'self'`; hai file CDN ghim bằng SRI sha384.
+  - Khóa nhận `Origin` chỉ khi cờ docs bật, `Origin` bằng `https://<Host>` (đã kiểm: Quick Tunnel giữ nguyên `Host`), và không có cookie phiên Aevra.
+- **Kiểm:**
+  - 87 test khóa. Kiểm đột biến 5 trường hợp, đều bị test bắt.
+  - Bộ khóa, tailnet, product harness, stack guard, api docs: 1001 passed, 1 skipped. Ruff sạch.
+- **Tài liệu:** hướng dẫn mục 2.2, 2.4, 3.9 (curl, SDK OpenAI Python và Node), ADR Phụ lục 4, runbook.
+
+## 2026-12-18 — Swagger của khóa: chia nhóm, body mẫu, chọn file (ADR-229 Phụ lục 4, bổ sung)
+
+- **Lý do:** owner thử trang `/docs` qua tunnel và thấy khó dùng: không có nhóm endpoint, không có body mẫu, upload không chọn được file, mỗi endpoint lặp ô server "/", lỗi hiện "Undocumented".
+- **Thay đổi:**
+  - `api_keys.key_schema` thêm 7 tag theo thứ tự (`DOCS_TAGS`), body mẫu cho mọi body JSON (chat dùng preset `fast`), và body nhị phân cùng header `X-Aevra-Filename` cho upload.
+  - Thêm mô tả lỗi 401, 403, 429, server `/`, và hướng dẫn 2 bước ở đầu trang.
+  - `api_docs`: `tryItOutEnabled`, `displayRequestDuration`, `docExpansion: 'list'`; ẩn ô server ở từng endpoint.
+- **Kiểm:**
+  - Test docs kiểm thứ tự tag, mỗi endpoint có đúng một tag và lỗi 401/403/429, mọi body JSON có mẫu, upload có body nhị phân và header.
+  - Bộ khóa, tailnet, product harness, stack guard, api docs, hai guard content route: 1103 passed, 2 skipped. Ruff sạch.
+  - Đã xem bản dựng cục bộ trong trình duyệt: có nhóm, body mẫu, nút chọn file; ô server ở endpoint đã ẩn.
+- **Tài liệu:** hướng dẫn mục 2.4, ADR-229 Phụ lục 4.
+
+## 2026-12-18 — `stream: false` cho LLM thuần và chat (ADR-229 Phụ lục 4, bổ sung)
+
+- **Lý do:** owner thử trên Swagger. Stream hiện thành nhiều dòng `data:` khó đọc, và sửa `stream` thành `false` thì lỗi 422 `stream_required`. Owner yêu cầu thêm `stream=false` cho LLM thuần và chat.
+- **Thay đổi:**
+  - `/v1/chat/completions` thêm chế độ trả một lần, là mặc định khi bỏ trống `stream`: một JSON `chat.completion` có `usage`.
+  - Lỗi 5xx kiểu OpenAI mang `type: server_error`.
+  - `ChatInput.stream` (StrictBool) chọn dạng trả cho cả `/chat` và `/chat/stream`.
+  - Swagger: body mẫu của LLM thuần dùng `stream: false`; mô tả nhóm 2 và 3 nói rõ hai dạng.
+- **Kiểm:**
+  - Test mới: LLM qua khóa với `stream: false` và khi bỏ trống, mỗi lượt giữ slot; lỗi 502/503 không lộ phần câu dở và trả lại admission; ma trận 6 trường hợp `stream` × route của chat agent; `stream: "yes"` bị 422.
+  - Bộ khóa, product harness, agent turn context, tailnet, api docs, hai guard content route, stack guard: 1145 passed, 2 skipped. Ruff sạch.
+- **Tài liệu:** hướng dẫn mục 3.1, 3.2, 3.9, 6; ADR-229 Phụ lục 4.
+

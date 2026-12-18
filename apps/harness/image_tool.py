@@ -311,11 +311,15 @@ async def create_image(tools, owner, call, run_id):
     if summary:
         lines.append(summary)
     if review is not None:
+        label = getattr(review, "label", "off")
         lines.append(
             "Ảnh đã qua hai bộ lọc an toàn của host"
             + (
-                ' và có nhãn "AI" hiển thị ở góc dưới bên phải.'
-                if review.label
+                ' và có nhãn "AI" hiển thị ở góc dưới bên phải, kèm siêu dữ liệu XMP '
+                "đánh dấu nội dung do AI tạo."
+                if label == "visible"
+                else " và có siêu dữ liệu XMP đánh dấu nội dung do AI tạo."
+                if label == "metadata"
                 else "."
             )
         )

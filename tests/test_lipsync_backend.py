@@ -1895,9 +1895,12 @@ async def test_a_labeler_refusal_is_an_invalid_output_and_label_off_skips_it(lay
     with pytest.raises(GenerationError) as error:
         await backend.generate(lipsync(), inputs=(face_input(), audio_input()))
     assert error.value.code == "lipsync_output_invalid"
-    backend = backend_for(layout, labeler=refuse, label=False)
+    mux = FakeMux()
+    backend = backend_for(layout, labeler=refuse, label=False, mux=mux)
     result = await backend.generate(lipsync(), inputs=(face_input(), audio_input()))
     assert result.details["ai_label"] is False
+    # Off or metadata: no AI comment from the backend either (ADR-227 §7, O5).
+    assert [call[3].comment for call in mux.calls if call[0] == "mux"] == [""]
 
 
 @pytest.mark.asyncio
