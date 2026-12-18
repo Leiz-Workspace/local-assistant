@@ -131,6 +131,9 @@ class AgentResult:
     # True when the O3 loop wrote the final text itself (ADR-212 section 6); the route then
     # skips the second answer call. False for O2 and for every fallback path.
     final_text: bool = False
+    # Which exit ended the loop (ADR-222 §12.3): O3 "final_text", "repeat", "budget",
+    # "incomplete" or "markup"; O2 "repeat" or "budget". Every other exit keeps "answer".
+    exit: str = "answer"
 
 
 def _loads(raw: Any) -> dict[str, Any]:
@@ -819,6 +822,90 @@ ANSWER_PREFIX = re.compile(
 def is_answer_prefix(partial: Any) -> bool:
     """True when the text of an unfinished decision is already the answer variant."""
     return isinstance(partial, str) and ANSWER_PREFIX.match(partial) is not None
+
+
+# Raw tool-call markup the server did not parse into native calls (ADR-222 §12.5): the
+# XML or JSON body after <tool_call>, or a bare <function=NAME> line with a parameter.
+CALL_MARKUP = re.compile(r"<tool_call>\s*(?:<function=|\{)")
+FUNCTION_MARKUP = re.compile(
+    r"^[ \t]*<function=\w[\w.]*>[ \t]*\r?\n[ \t]*<parameter=", re.MULTILINE
+)
+# One scanner over the text, earliest match first: a fence (kept whole), a call block,
+# a structured function block, or an orphan markup line.
+_MARKUP_SCAN = re.compile(
+    r"(?P<fence>^[ \t]*(?P<mark>```|~~~))"
+    r"|(?P<call><tool_call>(?=\s*(?:<function=|\{)))"
+    r"|(?P<function>^[ \t]*<function=\w[\w.]*>[ \t]*(?=\r?\n[ \t]*<parameter=))"
+    r"|(?P<orphan>^[ \t]*(?:</tool_call>|</function>|<function=\w[\w.]*>)[ \t]*"
+    r"(?:\r?\n|\Z))",
+    re.MULTILINE,
+)
+_FUNCTION_END = re.compile(r"</function>(?:\s*</tool_call>)?")
+_BLANK_RUN = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)+")
+
+
+def has_call_markup(text: str) -> bool:
+    """True when ``text`` carries raw tool-call markup (CALL_MARKUP or the line rule)."""
+    return bool(CALL_MARKUP.search(text) or FUNCTION_MARKUP.search(text))
+
+
+def _fence_end(text: str, start: int, mark: str) -> int:
+    """End of the fenced block opened by the line at ``start`` (the text end if open)."""
+    line_end = text.find("\n", start)
+    if line_end < 0:
+        return len(text)
+    closing = re.compile(rf"^[ \t]*{re.escape(mark)}[^\n]*(?:\n|\Z)", re.MULTILINE)
+    found = closing.search(text, line_end + 1)
+    return found.end() if found else len(text)
+
+
+def strip_markup_count(text: str) -> tuple[str, int]:
+    """Remove raw tool-call markup outside fenced blocks; return the text and the count.
+
+    A <tool_call> block runs to its </tool_call> (or the end when unterminated); a
+    structured <function=NAME> block runs to its </function>; orphan </tool_call>,
+    <function=NAME> and </function> lines go. A plain mention of <tool_call> stays.
+    """
+    pieces: list[tuple[str, bool]] = []
+    position = removed = 0
+    while True:
+        found = _MARKUP_SCAN.search(text, position)
+        if found is None:
+            pieces.append((text[position:], False))
+            break
+        pieces.append((text[position : found.start()], False))
+        kind = found.lastgroup
+        if kind == "fence":
+            end = _fence_end(text, found.start(), found.group("mark"))
+            pieces.append((text[found.start() : end], True))
+            position = end
+            continue
+        removed += 1
+        if kind == "call":
+            close = text.find("</tool_call>", found.end())
+            position = len(text) if close < 0 else close + len("</tool_call>")
+        elif kind == "function":
+            close = _FUNCTION_END.search(text, found.end())
+            position = len(text) if close is None else close.end()
+        else:
+            position = found.end()
+    if not removed:
+        return text, 0
+    out, plain = [], []
+    for piece, fenced in pieces:
+        if fenced:
+            out.append(_BLANK_RUN.sub("\n\n", "".join(plain)))
+            plain = []
+            out.append(piece)
+        else:
+            plain.append(piece)
+    out.append(_BLANK_RUN.sub("\n\n", "".join(plain)))
+    return "".join(out).strip(), removed
+
+
+def strip_call_markup(text: str) -> str:
+    """Return ``text`` without raw tool-call markup outside fenced blocks (ADR-222 §12.5)."""
+    return strip_markup_count(text)[0]
 
 
 def effective_effect(spec) -> str:
@@ -1623,6 +1710,7 @@ class AgentLoop:
                     observations,
                     artifacts,
                     "answer" if answered else "incomplete",
+                    exit="incomplete",
                 )
             text, calls, _report = raw
             had_calls = bool(calls)
@@ -1684,11 +1772,23 @@ class AgentLoop:
                         options,
                         conversation,
                     )
-                logger.info(
-                    "agent_call_answer engine=o3 step=%d with_calls=%d",
-                    index,
-                    1 if had_calls else 0,
-                )
+                if has_call_markup(text):
+                    # Raw call markup the server did not parse (ADR-222 §12.5) is never
+                    # shown: it is stripped, and a reply with nothing left takes the
+                    # route's answer path like the budget exit.
+                    text, stripped = strip_markup_count(text)
+                    logger.info(
+                        "agent_call_markup engine=o3 step=%d stripped=%d",
+                        index,
+                        stripped,
+                    )
+                markup_only = not text.strip()
+                if not markup_only:
+                    logger.info(
+                        "agent_call_answer engine=o3 step=%d with_calls=%d",
+                        index,
+                        1 if had_calls else 0,
+                    )
                 await self._o3_memory_exit(
                     index,
                     deadline,
@@ -1700,8 +1800,17 @@ class AgentLoop:
                 )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
+                if markup_only:
+                    return AgentResult(
+                        "", steps, observations, artifacts, exit="markup"
+                    )
                 return AgentResult(
-                    text, steps, observations, artifacts, final_text=True
+                    text,
+                    steps,
+                    observations,
+                    artifacts,
+                    final_text=True,
+                    exit="final_text",
                 )
             if not calls:
                 # Neither a call nor an answer: one invalid step ends the run finite, as
@@ -1755,7 +1864,9 @@ class AgentLoop:
                             observations, action_history, requested, alternatives
                         )
                         note_unread(observations, action_history, owner_urls)
-                        return AgentResult("", steps, observations, artifacts)
+                        return AgentResult(
+                            "", steps, observations, artifacts, exit="repeat"
+                        )
                     raise AgentError("agent_repeat", 422)
         if cancel is not None and cancel.is_set():
             raise AgentError("agent_cancelled", 499)
@@ -1776,7 +1887,7 @@ class AgentLoop:
             logger.info("agent_budget_answer engine=o3 steps=%d", len(action_history))
             note_unmade(observations, action_history, requested, alternatives)
             note_unread(observations, action_history, owner_urls)
-            return AgentResult("", steps, observations, artifacts)
+            return AgentResult("", steps, observations, artifacts, exit="budget")
         raise AgentError("agent_budget_exhausted", 422)
 
     async def _run_o3_calls(
@@ -2340,7 +2451,9 @@ class AgentLoop:
                             observations, action_history, requested, alternatives
                         )
                         note_unread(observations, action_history, owner_urls)
-                        return AgentResult("", steps, observations, artifacts)
+                        return AgentResult(
+                            "", steps, observations, artifacts, exit="repeat"
+                        )
                     raise AgentError("agent_repeat", 422)
                 action_history.append(
                     {
@@ -2608,5 +2721,5 @@ class AgentLoop:
             logger.info("agent_budget_answer steps=%d", len(action_history))
             note_unmade(observations, action_history, requested, alternatives)
             note_unread(observations, action_history, owner_urls)
-            return AgentResult("", steps, observations, artifacts)
+            return AgentResult("", steps, observations, artifacts, exit="budget")
         raise AgentError("agent_budget_exhausted", 422)
