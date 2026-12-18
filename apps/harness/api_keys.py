@@ -59,6 +59,8 @@ DEFAULT_CONCURRENCY = 2
 MAX_CONCURRENCY = 8
 WINDOW_SECONDS = 60.0
 API = "/api/v1/harness"
+# ADR-229 appendix 4: the plain model, no agent or tools; the web UI's own OpenAI-shaped route.
+LLM_PATH = "/v1/chat/completions"
 UUID_PART = r"[0-9a-fA-F-]{36}"
 # The harness routes a key may reach, by method. Each one resolves the owner from the request
 # and reads or writes only that owner's records; everything else (stack control, pairing,
@@ -91,10 +93,11 @@ ALLOWED = (
     ("GET", rf"{API}/artifacts/{UUID_PART}"),
     ("GET", rf"{API}/artifacts/{UUID_PART}/content"),
     ("DELETE", rf"{API}/artifacts/{UUID_PART}"),
+    ("POST", LLM_PATH),
 )
 RULES = tuple((method, re.compile(pattern)) for method, pattern in ALLOWED)
 # Turns that hold the single model slot; the per-key concurrency limit counts these only.
-MODEL_PATHS = frozenset({f"{API}/chat", f"{API}/chat/stream"})
+MODEL_PATHS = frozenset({f"{API}/chat", f"{API}/chat/stream", LLM_PATH})
 
 
 @dataclass(frozen=True)
@@ -366,12 +369,22 @@ class KeyAccess:
         self.store = store
         self.limits = limits or Limits()
 
-    def admit(self, request):
-        """Return the key record or raise 401, 403, 429 or 503 before any route runs."""
+    def admit(self, request, *, docs_origin=False, session_cookie=None):
+        """Return the key record or raise 401, 403, 429 or 503 before any route runs.
+
+        Keys are for an app's own server, so a browser request is refused. The one exception
+        (ADR-229 appendix 4, with the key Swagger on) is the Swagger page itself: Origin equal
+        to the forwarded host and no Aevra session cookie.
+        """
         key = credential(request)
         if "origin" in request.headers or "cookie" in request.headers:
-            # Keys are for an app's own server; a browser page must never hold one.
-            deny(403, "api_key_browser_denied")
+            page = (
+                docs_origin
+                and same_origin(request)
+                and (session_cookie is None or session_cookie not in request.cookies)
+            )
+            if not page:
+                deny(403, "api_key_browser_denied")
         try:
             record = self.store.find(key)
         except (OSError, ValueError):
@@ -411,6 +424,66 @@ def load(environ=None):
     return KeyAccess(store)
 
 
+LLM_OPERATION = {
+    "summary": "Plain model chat (OpenAI-shaped, stream only, no agent or tools)",
+    "description": "Streams `data: {choices: [{delta: {content}}]}` frames and ends with "
+    "`data: [DONE]`. `stream` must be true; `max_tokens` is 512 to 4096 (default 4096); "
+    "text messages only; each turn has 120 seconds, waiting for the GPU included.",
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "required": ["messages", "stream"],
+                    "properties": {
+                        "messages": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 256,
+                            "items": {
+                                "type": "object",
+                                "required": ["role", "content"],
+                                "properties": {
+                                    "role": {
+                                        "type": "string",
+                                        "enum": ["system", "user", "assistant"],
+                                    },
+                                    "content": {"type": "string"},
+                                },
+                            },
+                        },
+                        "stream": {"type": "boolean", "enum": [True]},
+                        "max_tokens": {
+                            "type": "integer",
+                            "minimum": 512,
+                            "maximum": 4096,
+                        },
+                    },
+                },
+                "example": {
+                    "stream": True,
+                    "max_tokens": 512,
+                    "messages": [{"role": "user", "content": "Xin chào"}],
+                },
+            }
+        },
+    },
+    "responses": {
+        "200": {
+            "description": "Server-Sent Events",
+            "content": {"text/event-stream": {}},
+        }
+    },
+}
+
+
+def same_origin(request):
+    """True when a browser Origin names exactly the public HTTPS host the proxy forwarded."""
+    origin, host = request.headers.get("origin"), request.headers.get("host", "")
+    return bool(host) and origin == f"https://{host}"
+
+
 def docs_requested(environ=None):
     """Read the key Swagger opt-in; unset, empty or 0 is off, anything but 1 stops startup."""
     source = os.environ if environ is None else environ
@@ -446,6 +519,8 @@ def key_schema(schema):
         }
         for operation in kept.values():
             operation.pop("security", None)
+        if template == LLM_PATH and "post" in kept:
+            kept["post"].update(LLM_OPERATION)
         if kept:
             paths[template] = kept
     available = source.get("components", {}).get("schemas", {})

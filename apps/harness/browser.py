@@ -341,21 +341,26 @@ def register_browser(app, *, asset_root=ASSETS):
         return response
 
     def key_docs_response(request):
-        """Serve the read-only Swagger page or schema of the key surface only (ADR-229 appendix 3)."""
-        from apps.harness.api_docs import docs_page
+        """Serve the Swagger page or schema of the key surface only (ADR-229 appendices 3 and 4)."""
+        from apps.harness.api_docs import key_docs_page
 
         if "schema" not in key_docs_cache:
             key_docs_cache["schema"] = api_keys.key_schema(request.app.openapi())
         LOGGER.info("harness_key_docs_served path=%s", request.url.path)
         if request.url.path == "/openapi.json":
             return JSONResponse(key_docs_cache["schema"], headers=SECURITY)
-        return docs_page(key_docs_cache["schema"], SECURITY)
+        return key_docs_page(key_docs_cache["schema"], SECURITY)
 
     async def key_boundary(request, call_next):
         """Admit an outside app's `aevra-` key to the allowlisted API as the key's own principal."""
         record, slot = None, False
         try:
-            record = key_access.admit(request)
+            record = key_access.admit(
+                request, docs_origin=key_docs, session_cookie=COOKIE
+            )
+            if request.url.path == api_keys.LLM_PATH and full_core():
+                # The full llama proxy forwards tools and every field; keys never reach it.
+                api_keys.deny(403, "api_key_path_denied")
             if request.method == "POST" and request.url.path in api_keys.MODEL_PATHS:
                 key_access.limits.enter(record)
                 slot = True
