@@ -378,8 +378,34 @@ def media_label_painted(environ=None):
     return media_label_mode(environ) == "visible"
 
 
-def build_media_review(environ=None, *, classifier=None, vision=None, sampler=None):
-    """Return a MediaReview when ASSISTANT_MEDIA_SAFETY=1, else None (nothing changes)."""
+def log_label_readiness(label, source, probe=None):
+    """Log whether MP4/WAV outputs can carry the disclosure; off logs nothing.
+
+    The FFmpeg sandbox step (bwrap, ffmpeg, ffprobe, the 40 GiB disk floor) is checked again per
+    job, which refuses with media_label_write_failed after the media was made; this line is the
+    operator's early sign. Images need no tool, so the mode itself stays valid either way.
+    """
+    if label == "off":
+        return None
+    if probe is None:
+        from src.infrastructure.media_mux import disclose_readiness as probe
+    try:
+        ready, reason = probe(source)
+    except Exception:
+        ready, reason = False, "label_probe_failed"
+    (LOGGER.info if ready else LOGGER.warning)(
+        "media_label_readiness mode=%s containers=%s", label, reason
+    )
+    return reason
+
+
+def build_media_review(
+    environ=None, *, classifier=None, vision=None, sampler=None, label_probe=None
+):
+    """Return a MediaReview when ASSISTANT_MEDIA_SAFETY=1, else None (nothing changes).
+
+    ``label_probe(environ)`` returns (ready, reason) of the MP4/WAV disclosure step; tests inject it.
+    """
     source = os.environ if environ is None else environ
     if not flag(source, SAFETY_ENV, False):
         LOGGER.info("media_safety enabled=no")
@@ -397,6 +423,7 @@ def build_media_review(environ=None, *, classifier=None, vision=None, sampler=No
         "yes" if core_image else "no",
         reason,
     )
+    log_label_readiness(label, source, label_probe)
     return MediaReview(
         classifier,
         vision,

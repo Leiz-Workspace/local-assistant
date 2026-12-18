@@ -54,8 +54,16 @@ class DisclosureError(Exception):
 
 
 def source_type_for(kind, inputs=()):
-    """Return the IPTC source type key: composite for edits of real photos and lip sync of real
-    video (an owner face video), trained algorithmic media for everything else."""
+    """Return the IPTC source type key by operation, not by where the input came from.
+
+    composite (compositeWithTrainedAlgorithmicMedia, the IPTC term for inpainting into other
+    media): an image edit, and a lip-sync dub (the ``face`` input is an MP4 whose frames are kept
+    and whose mouth region is redrawn). trained (trainedAlgorithmicMedia): everything else,
+    including talk mode (a face picture is first animated by image-to-video, like I2V).
+    Known approximation: kept uploads take no MP4 (attachments.KEPT_SUFFIXES), so today every
+    dub input is an Aevra-generated clip and a dub is composite of generated media; a real
+    photo in talk mode is trained. Keying on provenance instead is an open owner question.
+    """
     if kind == "image_edit":
         return "composite"
     if kind == "lipsync" and any(

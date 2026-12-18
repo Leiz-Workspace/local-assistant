@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from src.infrastructure import media_disclosure, media_mux_worker
+from src.infrastructure import media_disclosure, media_mux, media_mux_worker
 from src.infrastructure.media_disclosure import (
     DisclosureError,
     MediaDisclosure,
@@ -409,6 +409,114 @@ async def test_fake_disclose_refuses_a_mismatched_receipt(root, receipt, code):
         await fake_mux(root, launcher).disclose(wav_bytes(), "audio/wav", "trained")
     assert caught.value.code == code
     assert leftovers(root) == []
+
+
+GIB = 1024**3
+
+
+def statvfs_with(free):
+    return lambda fd: SimpleNamespace(f_bavail=free, f_frsize=1)
+
+
+def test_disclose_keeps_the_40_gib_floor_but_not_the_frame_margin(tmp_path):
+    mux = media_mux.MediaMux(tmp_path / "jobs")
+    assert mux.floor("mux") == mux.floor("face") == media_mux.DISK_FLOOR_BYTES
+    assert mux.floor("disclose_mp4") == mux.floor("disclose_wav")
+    assert mux.floor("disclose_wav") == media_mux.DISCLOSE_FLOOR_BYTES
+    assert 40 * GIB < media_mux.DISCLOSE_FLOOR_BYTES < 41 * GIB
+    # An injected lower floor (tests, small hosts) is never raised by the disclose floor.
+    assert media_mux.MediaMux(tmp_path, min_free_bytes=0).floor("disclose_mp4") == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("free", "disclosed", "muxed"),
+    [
+        (41 * GIB, True, False),
+        (media_mux.DISCLOSE_FLOOR_BYTES, True, False),
+        (media_mux.DISCLOSE_FLOOR_BYTES - 1, False, False),
+        (40 * GIB, False, False),
+        (media_mux.DISK_FLOOR_BYTES, True, True),
+    ],
+    ids=["41g", "at-floor", "below-floor", "40g", "42g"],
+)
+async def test_a_disclose_job_runs_between_the_two_floors(
+    root, monkeypatch, free, disclosed, muxed
+):
+    """A host with 41 GiB free can label a WAV but cannot start a frame mux."""
+    monkeypatch.setattr(media_mux.os, "fstatvfs", statvfs_with(free))
+    launcher = FakeLauncher(
+        output=b"RIFF-out", receipt=disclose_receipt, name="audio.wav"
+    )
+    mux = fake_mux(root, launcher, min_free_bytes=media_mux.DISK_FLOOR_BYTES)
+    if disclosed:
+        result = await mux.disclose(wav_bytes(), "audio/wav", "trained")
+        assert result.content == b"RIFF-out"
+    else:
+        with pytest.raises(MediaMuxError) as caught:
+            await mux.disclose(wav_bytes(), "audio/wav", "trained")
+        assert caught.value.code == "media_disk_insufficient"
+    calls = len(launcher.calls)
+    frames = write_frames(root[1] / "frames.rgb")
+    if muxed:
+        with pytest.raises(MediaMuxError) as caught:
+            await mux.mux(frames, None, mux_spec())
+        assert caught.value.code != "media_disk_insufficient"
+    else:
+        with pytest.raises(MediaMuxError) as caught:
+            await mux.mux(frames, None, mux_spec())
+        assert caught.value.code == "media_disk_insufficient"
+        assert len(launcher.calls) == calls
+    assert leftovers(root) == []
+
+
+def test_disclose_readiness_names_missing_tools_and_low_disk(tmp_path):
+    present = (shutil.which("true") or "/usr/bin/true",)
+    floor = media_mux.DISCLOSE_FLOOR_BYTES
+    assert media_mux.disclose_readiness(
+        tools=(str(tmp_path / "no-ffmpeg"),), free_bytes=floor
+    ) == (False, "label_mux_unavailable")
+    plain = tmp_path / "not-executable"
+    plain.write_bytes(b"")
+    plain.chmod(0o600)
+    assert media_mux.disclose_readiness(tools=(str(plain),), free_bytes=floor) == (
+        False,
+        "label_mux_unavailable",
+    )
+    assert media_mux.disclose_readiness(tools=present, free_bytes=floor - 1) == (
+        False,
+        "label_disk_low",
+    )
+    assert media_mux.disclose_readiness(tools=present, free_bytes=floor) == (
+        True,
+        "ready",
+    )
+
+
+def test_disclose_readiness_measures_the_job_dir_or_its_parent(tmp_path, monkeypatch):
+    measured = []
+
+    def usage(path):
+        measured.append(path)
+        return SimpleNamespace(free=media_mux.DISCLOSE_FLOOR_BYTES)
+
+    monkeypatch.setattr(media_mux.shutil, "disk_usage", usage)
+    environ = {media_mux.JOB_DIR_ENV: str(tmp_path / "jobs" / "not-yet")}
+    present = (shutil.which("true") or "/usr/bin/true",)
+    assert media_mux.disclose_readiness(environ, tools=present) == (True, "ready")
+    assert measured == [tmp_path]
+    assert media_mux.free_bytes_near(tmp_path / "missing") == (
+        media_mux.DISCLOSE_FLOOR_BYTES
+    )
+
+    def broken(path):
+        raise OSError("gone")
+
+    monkeypatch.setattr(media_mux.shutil, "disk_usage", broken)
+    assert media_mux.disclose_readiness(environ, tools=present) == (
+        False,
+        "label_disk_low",
+    )
 
 
 # ---------------------------------------------------------------- real sandbox

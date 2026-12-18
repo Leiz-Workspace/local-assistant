@@ -41,6 +41,10 @@ LOGGER = logging.getLogger(__name__)
 JOB_DIR_ENV = "ASSISTANT_MEDIA_JOB_DIR"
 # Media jobs live on disk, never in the small /tmp tmpfs; refuse below the 40 GB floor + 2 GB.
 DISK_FLOOR_BYTES = 42 * 1024**3
+# The disclose step stages one reviewed output (<= 48 MiB) and its stream copy: it keeps the
+# 40 GiB floor of / (ADR-227 §4.1) but not the 2 GiB margin sized for raw frames.
+DISCLOSE_FLOOR_BYTES = 40 * 1024**3 + 256 * 1024**2
+DISCLOSE_TOOLS = ("/usr/bin/bwrap", "/usr/bin/ffmpeg", "/usr/bin/ffprobe")
 MUX_WALL_SECONDS = 600
 PROBE_WALL_SECONDS = 180
 WAV_WALL_SECONDS = 180
@@ -129,6 +133,37 @@ def default_work_root(environ=None):
     if value:
         return Path(value)
     return Path.home() / ".cache" / "aevra" / "media-jobs"
+
+
+def free_bytes_near(path):
+    """Return the free bytes of the filesystem that holds path, or of its nearest existing parent."""
+    path = Path(path)
+    for candidate in (path, *path.parents):
+        if candidate.exists():
+            return shutil.disk_usage(candidate).free
+    return 0
+
+
+def disclose_readiness(environ=None, *, tools=DISCLOSE_TOOLS, free_bytes=None):
+    """Return (ready, reason) of the MP4/WAV disclosure step, for the startup log only.
+
+    Reasons: "ready", "label_mux_unavailable" (bwrap, ffmpeg or ffprobe missing) and
+    "label_disk_low" (the media job directory is below DISCLOSE_FLOOR_BYTES). Jobs still check
+    both again and refuse with media_label_write_failed; this only gives the operator an early sign.
+    """
+    if not all(os.path.isfile(path) and os.access(path, os.X_OK) for path in tools):
+        return False, "label_mux_unavailable"
+    try:
+        free = (
+            free_bytes_near(default_work_root(environ))
+            if free_bytes is None
+            else free_bytes
+        )
+    except OSError:
+        free = 0
+    if free < DISCLOSE_FLOOR_BYTES:
+        return False, "label_disk_low"
+    return True, "ready"
 
 
 def private_dir(path):
@@ -394,10 +429,16 @@ class MediaMux:
         )
         self.launcher = launcher
 
-    def check_disk(self, rootfd):
+    def floor(self, mode):
+        """Return the free-space floor of one job mode; a disclose job needs only the base floor."""
+        if mode in DISCLOSE_MODES.values():
+            return min(self.min_free, DISCLOSE_FLOOR_BYTES)
+        return self.min_free
+
+    def check_disk(self, rootfd, floor=None):
         """Refuse a job when the work root's filesystem is below the free-space floor."""
         info = os.fstatvfs(rootfd)
-        if info.f_bavail * info.f_frsize < self.min_free:
+        if info.f_bavail * info.f_frsize < (self.min_free if floor is None else floor):
             raise MediaMuxError("media_disk_insufficient")
 
     def run_job(self, spec, binds, limit, cancel):
@@ -408,7 +449,7 @@ class MediaMux:
         outfd = None
         started = time.monotonic()
         try:
-            self.check_disk(rootfd)
+            self.check_disk(rootfd, self.floor(mode))
             outdir = Path(tempfile.mkdtemp(prefix="mux-", dir=self.work_root))
             outfd = os.open(
                 outdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC

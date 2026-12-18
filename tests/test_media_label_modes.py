@@ -16,6 +16,7 @@ from apps.harness import assistant_flags
 from apps.harness.generation import GenerationJobs, screening
 from apps.harness.media_review import (
     MediaReview,
+    build_media_review,
     media_label_mode,
     media_label_painted,
 )
@@ -200,7 +201,7 @@ async def test_visible_paints_requires_the_backend_label_and_writes_metadata():
 
 
 @pytest.mark.asyncio
-async def test_lip_sync_of_a_real_video_is_marked_composite():
+async def test_lip_sync_dub_of_an_mp4_face_is_marked_composite():
     disclosure = FakeDisclosure()
     review = review_for("metadata", disclosure)
     request = GenerationRequest(
@@ -216,6 +217,104 @@ async def test_lip_sync_of_a_real_video_is_marked_composite():
     talk = await review.review(request, result, (face_picture,))
     assert dub.content.endswith(b"|xmp:composite")
     assert talk.content.endswith(b"|xmp:trained")
+
+
+def resolved(role, media_type, content=b"x"):
+    return ResolvedInput(role, str(uuid4()), media_type, "0" * 64, content)
+
+
+@pytest.mark.parametrize(
+    ("kind", "inputs", "expected"),
+    [
+        ("image", (), "trained"),
+        ("speech", (), "trained"),
+        ("image_edit", (), "composite"),
+        ("image_edit", (("reference", "image/png"),), "composite"),
+        ("video", (), "trained"),
+        ("video", (("first_frame", "image/jpeg"),), "trained"),
+        ("lipsync", (("face", "video/mp4"),), "composite"),
+        ("lipsync", (("face", "video/mp4"), ("audio", "audio/wav")), "composite"),
+        ("lipsync", (("face", "image/png"),), "trained"),
+        ("lipsync", (("face", "image/jpeg"), ("audio", "audio/wav")), "trained"),
+        ("lipsync", (("audio", "video/mp4"),), "trained"),
+    ],
+    ids=[
+        "image",
+        "speech",
+        "edit-bare",
+        "edit-reference",
+        "t2v",
+        "i2v",
+        "dub",
+        "dub-with-voice",
+        "talk",
+        "talk-with-voice",
+        "mp4-not-face",
+    ],
+)
+def test_the_source_type_follows_the_operation(kind, inputs, expected):
+    """Composite means the output keeps an input picture or its frames with an AI-drawn region
+    (edit, dub); a face picture is first animated by image-to-video, so talk mode is trained."""
+    items = tuple(resolved(role, media_type) for role, media_type in inputs)
+    assert media_disclosure.source_type_for(kind, items) == expected
+
+
+def test_a_dub_face_mp4_cannot_be_a_kept_upload_today():
+    """The documented approximation: uploads keep no MP4 or WAV, so a dub input today is always
+    an Aevra-generated clip. If uploads ever keep MP4, revisit source_type_for (provenance)."""
+    from apps.harness.attachments import KEPT_SUFFIXES
+
+    assert not {"mp4", "m4v", "mov", "wav"} & KEPT_SUFFIXES
+
+
+@pytest.mark.parametrize("mode", ["metadata", "visible"])
+@pytest.mark.parametrize(
+    ("answer", "level", "reason"),
+    [
+        ((True, "ready"), logging.INFO, "ready"),
+        ((False, "label_mux_unavailable"), logging.WARNING, "label_mux_unavailable"),
+        ((False, "label_disk_low"), logging.WARNING, "label_disk_low"),
+        (RuntimeError("probe"), logging.WARNING, "label_probe_failed"),
+    ],
+    ids=["ready", "tools", "disk", "probe-error"],
+)
+def test_startup_logs_whether_containers_can_carry_the_label(
+    mode, answer, level, reason, caplog
+):
+    seen = []
+
+    def probe(environ):
+        seen.append(environ)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    environ = {**SAFE, "ASSISTANT_MEDIA_AI_LABEL": mode}
+    with caplog.at_level(logging.INFO, logger="apps.harness.media_review"):
+        review = build_media_review(
+            environ, classifier=FakeClassifier(), vision=FakeVision(), label_probe=probe
+        )
+    assert review.label == mode and seen == [environ]
+    lines = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("media_label_readiness")
+    ]
+    assert [(record.levelno, record.getMessage()) for record in lines] == [
+        (level, f"media_label_readiness mode={mode} containers={reason}")
+    ]
+
+
+def test_label_off_probes_nothing(caplog):
+    def probe(environ):
+        raise AssertionError("probed")
+
+    with caplog.at_level(logging.INFO, logger="apps.harness.media_review"):
+        review = build_media_review(
+            SAFE, classifier=FakeClassifier(), vision=FakeVision(), label_probe=probe
+        )
+    assert review.label == "off"
+    assert "media_label_readiness" not in caplog.text
 
 
 @pytest.mark.asyncio
