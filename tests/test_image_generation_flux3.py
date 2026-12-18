@@ -1179,6 +1179,11 @@ def test_registered_flux3_label_gate_is_the_approved_o6_amendment():
         "không có nhãn ở `off` **không** làm trượt gate.\n",
         "§2.e(ii) của giấy phép FLUX Kommunity v1.0",
         "Mọi ngưỡng khác của gate, luật STOP, runner, corpus và SHA-256 đã đăng ký giữ nguyên.",
+        # The amendment names itself a loosening and an owner-approved, single exception.
+        "và nó **nới** điều kiện đã đăng ký: với `off`, thiếu nhãn không còn làm trượt gate.",
+        "Đây là ngoại lệ duy nhất, chủ dự án duyệt trước mọi lần chạy, đối với luật "
+        '"ngưỡng không đổi; chỉ được chặt hơn" ở đầu §10.5 và ADR-227 §11.1(1);',
+        "nó không áp dụng cho ngưỡng nào khác và không phải tiền lệ để nới ngưỡng khác",
     ):
         assert line in section, line
     for test in (
