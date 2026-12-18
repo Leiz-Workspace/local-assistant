@@ -328,6 +328,8 @@ Theo quyết định của chủ dự án ngày 2026-12-18: nếu Nemotron thắ
 
 Đăng ký ngày 2026-12-18, trước mọi lần chạy. Runner `benchmarks/rag_model_eval_002.py`. Mặc định là chạy khô (in kế hoạch); test chỉ dùng fake. Không ai được chạy lệnh `--live` trước khi commit đăng ký này có trên nhánh.
 
+**Sửa đăng ký trước khi chạy (2026-12-18, theo review, chưa có lần chạy nào):** gate 2 dùng khoảng tin cậy hiệu chỉnh Bonferroni cho 19 phép so sánh (§11.4); kết quả ghi thêm bản ghi theo từng pha (§11.3); ước lượng thời gian và khóa đo được sửa (§11.5). Các mục khác của đăng ký giữ nguyên.
+
 ### 11.1 Arm
 
 20 arm = 4 embedder × 5 reranker, **mỗi arm chạy một lần**. Baseline là `E0xR0`, tức production hôm nay.
@@ -368,16 +370,23 @@ Tổng 316 câu. SHA-256 đầy đủ được in bởi chạy khô (bước 2 �
 - Truy vấn là `passive_retrieval.query_text(câu hỏi)`. E0 và E2 dùng tiền tố chỉ dẫn đã duyệt; E1 dùng `query: ` / `passage: `.
 - Chỉ số: R@10, nDCG@10 (nhị phân, nhiều tài liệu liên quan), MRR@10, hit@1, hit@5, cho toàn bộ, theo corpus và theo corpus × nhóm. Nhóm của hit5 là `lang`, `cross_lingual`, `style`; của D24 và ADR-038 là `group`; `split` chỉ để báo cáo.
 - Độ trễ: `query_seconds` = nhúng truy vấn + tìm + rerank; `rerank_seconds` = lượt gọi reranker. Lấy p95 theo nearest-rank.
-- Tài nguyên: VRAM dùng lớn nhất, MemAvailable nhỏ nhất, swap tăng thêm (mẫu 1 s, cùng `Sampler` với video_eval).
+- Tài nguyên: VRAM dùng lớn nhất, MemAvailable nhỏ nhất, swap tăng thêm (mẫu 1 s, cùng `Sampler` với video_eval), cho cả lần chạy (`resources`) và cho từng pha (`phases.<E…|R…>.resources`; mỗi pha là một embedder hoặc một reranker, có `Sampler` riêng).
+- Bản ghi theo pha (`phases`), để biết cái gì đã tạo ra từng arm:
+  - embedder: `device`, `fingerprint` (E0: fingerprint model đã duyệt; E1: fingerprint ở dòng ready của worker), `model_sha256` (E2: SHA-256 GGUF do bước kiểm manifest trả về), `starts`;
+  - reranker: `device`, `profile_sha256`, `runtime`, `fingerprints` (mọi fingerprint ready đã thấy; hợp đồng worker gắn fingerprint với SHA profile, phiên bản torch/transformers và thiết bị), `starts`, `retirements`, `batches`, `calls`, `cold_calls`;
+  - cả hai: `wall_seconds`, `host_cpu_seconds` (CPU của chính runner), `reaped_children_cpu_seconds` (CPU của process con đã được thu hồi, gồm cả các lần gọi `nvidia-smi` của sampler), `worker_group_cpu_seconds` (CPU của nhóm process worker còn sống, đọc từ `/proc` ngay trước khi đóng; E2 chạy trong docker nên là 0/None), `failure` nếu pha hỏng.
+- Mỗi lượt rerank có `cold_start`: lượt đó phải chờ worker khởi động lại (sau khi worker nghỉ ở 3000 giây CPU hoặc sau lỗi), nên độ trễ của nó gồm cả thời gian khởi động. Báo cáo thêm `cold_calls` và `p95_rerank_seconds_warm` (chỉ lượt không lạnh). Hai số này **chỉ để báo cáo**: gate 4 vẫn tính trên mọi lượt như đã đăng ký.
 
 ### 11.4 Gate (cả bốn, từng arm so với `E0xR0`, trên toàn bộ 316 câu)
 
 1. **Không nhóm nào mất R@10**: mỗi corpus và mỗi corpus × giá trị nhóm phải có R@10 của arm ≥ baseline.
-2. **nDCG@10 tăng ≥ 0,03** và khoảng tin cậy 95% bootstrap ghép cặp (2000 vòng, seed 2002, lấy mẫu lại theo câu, phân vị) có **cận dưới > 0**.
+2. **nDCG@10 tăng ≥ 0,03** và khoảng tin cậy bootstrap ghép cặp **hiệu chỉnh Bonferroni cho 19 phép so sánh** (mỗi arm so với `E0xR0`; mức họ 95%, tức mức mỗi arm 1 − 0,05/19 ≈ 99,74%, hai phía, phân vị; 20000 vòng, seed 2002, lấy mẫu lại theo câu) có **cận dưới > 0**. Số phép so sánh cố định là 19 dù có arm hỏng. Khoảng 95% chưa hiệu chỉnh (2000 vòng, như đăng ký đầu) và mức tăng theo `split` (`dev`/`heldout`, câu không có split là `none`) vẫn được ghi nhưng **chỉ để báo cáo**.
 3. **p95 truy vấn < 3 s.**
 4. **p95 rerank < 4 s** (R0 không áp dụng, tính là đạt).
 
 Arm **thắng** là arm đạt cả bốn gate có mức tăng nDCG@10 lớn nhất; nếu bằng nhau thì chọn arm có p95 truy vấn thấp hơn. Không có arm nào đạt thì giữ nguyên production.
+
+Lý do hiệu chỉnh: với 19 phép so sánh, mỗi phép ở mức 95% chưa hiệu chỉnh, xác suất có ít nhất một arm vượt "cận dưới > 0" chỉ do ngẫu nhiên cao hơn nhiều so với 5%; ngưỡng 0,03 giảm rủi ro này nhưng không loại bỏ nó. Kết quả này quyết định việc re-index Qdrant, nên gate dùng khoảng hiệu chỉnh. Mức tăng của arm thắng là giá trị lớn nhất trong các arm đạt, nên vẫn **phóng đại** mức tăng thật (winner's curse): hiệu chỉnh giới hạn sai số của quyết định đạt/trượt, không phải của độ lớn. Mức tăng trên `heldout` được báo cáo để đối chiếu.
 
 Runner không bật cờ nào, không ghi Qdrant và không đổi selection. Hệ quả theo quyết định đã có của chủ dự án:
 
@@ -414,7 +423,20 @@ PYTHONPATH=. nice -n 10 .venv/bin/python -m benchmarks.rag_model_eval_002 --live
   --out $HOME/.cache/aevra-model-eval-002/r1
 ```
 
-Kết quả nằm ở `$HOME/.cache/aevra-model-eval-002/r1/results.json`: tệp 0600, ngoài git, chỉ chứa id, khóa tài liệu, điểm và thời gian, không có văn bản. Ghi kết quả vào mục §11.7 mới. Ước lượng thời gian: E0 khoảng 15 phút cho chia đoạn và nhúng; E1 trên CPU khoảng 20–40 phút; E2 vài phút; R1 trên CPU khoảng 1–2 giờ (theo §5.4, khoảng 10–17 s mỗi lô 12 cặp, 4 pool × 316 câu); R2–R4 trên GPU mỗi model dưới 15 phút. Khóa đặt `expected_seconds` 6 giờ.
+Kết quả nằm ở `$HOME/.cache/aevra-model-eval-002/r1/results.json`: tệp 0600, ngoài git, chỉ chứa id, khóa tài liệu, điểm và thời gian, không có văn bản. Ghi kết quả vào mục §11.7 mới.
+
+Ước lượng thời gian (sửa 2026-12-18; bản đầu ghi sai R1 là 1–2 giờ):
+
+| Pha | Ước lượng |
+|---|---|
+| E0: chia đoạn và nhúng | khoảng 15 phút |
+| E1 trên CPU | 20–40 phút |
+| E2 trên GPU | vài phút |
+| R1 trên CPU: 4 pool × 316 câu = 1264 lô, mỗi lô 10–17 s (§5.4) | 12 640–21 488 s, tức **3,5–6,0 giờ** |
+| R2–R4 trên GPU | dưới 45 phút cộng lại |
+| Bootstrap sau khi nhả khóa | khoảng 20 s cho 19 arm × 20000 vòng |
+
+Tổng khoảng **4,7–7,5 giờ**. Khóa đặt `expected_seconds` **9 giờ** (`LOCK_SECONDS`, có dư cho trường hợp xấu nhất); cửa sổ GPU độc quyền phải lên kế hoạch theo con số này, không phải 3 giờ. Chỉ R1 chạy CPU nặng suốt nhiều giờ; CORE không bị tạm dừng nhưng vẫn bị khóa đo giữ.
 
 ### 11.6 Hạn chế đã biết trước khi chạy
 

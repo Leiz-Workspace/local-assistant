@@ -150,7 +150,7 @@ def test_gain_threshold_boundary(gain, passes):
         }
     )
     report, _ = ev.evaluate(rows, ["E0xR0", "E2xR0"])
-    assert report["E2xR0"]["gates"]["ndcg@10_gain_ci_above_zero"] is passes
+    assert report["E2xR0"]["gates"]["ndcg@10_gain_family_ci_above_zero"] is passes
 
 
 def test_an_interval_touching_zero_fails():
@@ -164,7 +164,77 @@ def test_an_interval_touching_zero_fails():
     report, _ = ev.evaluate(rows, ["E0xR0", "E2xR0"])
     assert report["E2xR0"]["ndcg@10_gain"] == pytest.approx(0.05)
     assert report["E2xR0"]["ndcg@10_gain_ci95"][0] == 0.0
-    assert report["E2xR0"]["gates"]["ndcg@10_gain_ci_above_zero"] is False
+    assert report["E2xR0"]["gates"]["ndcg@10_gain_family_ci_above_zero"] is False
+
+
+def test_the_gain_gate_uses_the_bonferroni_family_interval():
+    """Review 2026-12-18: 19 comparisons; an arm that clears only the uncorrected 95% fails."""
+    rows = rows_for(
+        {
+            "E0xR0": lambda i: arm_row(1.0, 0.5),
+            "E2xR0": lambda i: arm_row(1.0, 0.4 if i < 12 else 0.6),
+        }
+    )
+    report, winner = ev.evaluate(rows, ["E0xR0", "E2xR0"])
+    arm = report["E2xR0"]
+    assert arm["ndcg@10_gain"] == pytest.approx(0.04)
+    assert arm["ndcg@10_gain_ci95"][0] > 0
+    assert arm["ndcg@10_gain_ci_family"][0] <= 0
+    assert arm["gates"]["ndcg@10_gain_family_ci_above_zero"] is False
+    assert winner is None
+    # The family interval contains the 95% one; the baseline has none.
+    low, high = arm["ndcg@10_gain_ci95"]
+    family_low, family_high = arm["ndcg@10_gain_ci_family"]
+    assert family_low <= low and high <= family_high
+    assert report["E0xR0"]["ndcg@10_gain_ci_family"] == [None, None]
+
+
+def test_paired_bootstrap_default_level_is_the_registered_95_percent():
+    diffs = [((i * 7) % 11 - 5) / 10 for i in range(30)]
+    gain, (low, high) = ev.paired_bootstrap(diffs)
+    rng = ev.random.Random(ev.SEED)
+    means = sorted(
+        sum(diffs[rng.randrange(30)] for _ in range(30)) / 30 for _ in range(ev.ROUNDS)
+    )
+    assert (low, high) == (means[50], means[1949])
+    assert ev.FAMILY_ALPHA == pytest.approx(0.05 / 19)
+    assert ev.FAMILY_COMPARISONS == len(ev.arm_names()) - 1
+
+
+def test_gain_by_split_is_reported_per_split():
+    rows = rows_for(
+        {
+            "E0xR0": lambda i: arm_row(1.0, 0.5),
+            "E2xR0": lambda i: arm_row(1.0, 0.6),
+        },
+        count=4,
+    )
+    rows[0]["groups"]["split"] = "heldout"
+    del rows[1]["groups"]["split"]
+    report, _ = ev.evaluate(rows, ["E0xR0", "E2xR0"])
+    split = report["E2xR0"]["ndcg@10_gain_by_split"]
+    assert set(split) == {"dev", "heldout", "none"}
+    assert split["dev"]["questions"] == 2 and split["heldout"]["questions"] == 1
+    assert split["heldout"]["gain"] == pytest.approx(0.1)
+
+
+def test_warm_rerank_p95_and_cold_calls_are_reported_beside_the_gate():
+    rows = rows_for(
+        {
+            "E0xR0": lambda i: arm_row(1.0, 0.5),
+            "E0xR1": lambda i: dict(
+                arm_row(1.0, 0.6, query=1.0, rerank=9.0 if i < 3 else 1.0),
+                cold_start=i < 3,
+            ),
+        }
+    )
+    report, _ = ev.evaluate(rows, ["E0xR0", "E0xR1"])
+    arm = report["E0xR1"]
+    assert arm["cold_calls"] == 3
+    assert arm["p95_rerank_seconds"] == 9.0
+    assert arm["p95_rerank_seconds_warm"] == 1.0
+    # The registered gate still uses every call.
+    assert arm["gates"]["p95_rerank_under_4s"] is False
 
 
 @pytest.mark.parametrize(
@@ -340,6 +410,118 @@ def test_cancelling_the_run_closes_the_worker():
     assert worker.closed
 
 
+class StartingReranker(FakeReranker):
+    """A worker that restarts (like a retirement) before every ``every``-th call."""
+
+    def __init__(self, every=2, **kwargs):
+        super().__init__(prefer="beta", **kwargs)
+        self.every, self.starts, self.retirements = every, 1, 0
+        self.device, self.fingerprint = "cuda", "a" * 64
+        self.profile_sha256, self.runtime, self.batches = "c" * 64, "rt", 0
+
+    async def score_with_tokens(self, query, texts):
+        if self.calls and self.calls % self.every == 0:
+            self.starts += 1
+            self.retirements += 1
+            self.fingerprint = "b" * 64
+        result = await super().score_with_tokens(query, texts)
+        self.batches += 1
+        return result
+
+
+class PhaseWatch:
+    def __init__(self, name, seen):
+        self.name, self.seen = name, seen
+
+    def __enter__(self):
+        self.seen.append(("enter", self.name))
+        return self
+
+    def __exit__(self, *exc):
+        self.seen.append(("exit", self.name))
+        return False
+
+    def record(self):
+        return dict(phase=self.name)
+
+
+def test_phases_record_what_produced_each_arm_and_its_cost():
+    """Review 2026-12-18: fingerprints, device, starts, retirements, cold calls, CPU, peaks."""
+    worker = StartingReranker()
+    embed, rerank, made = factories(
+        failing=("E2",), rerankers={"llama-nemotron-rerank-1b-v2": worker}
+    )
+    seen, phases = [], {}
+    rows, _, failures = asyncio.run(
+        ev.run(
+            [CORPUS],
+            embed,
+            rerank,
+            phases=phases,
+            phase_watch=lambda name: PhaseWatch(name, seen),
+        )
+    )
+    assert set(phases) == {"E0", "E1@2048", "E2", "R1", "R2", "R3", "R4"}
+    assert ("enter", "R3") in seen and ("exit", "R3") in seen
+    e0 = phases["E0"]
+    assert e0["kind"] == "embedder" and e0["device"] == "cpu"
+    assert e0["resources"] == {"phase": "E0"} and e0["wall_seconds"] >= 0
+    assert e0["host_cpu_seconds"] >= 0 and e0["reaped_children_cpu_seconds"] >= 0
+    assert phases["E2"]["failure"] == "embed_arm_unavailable" == failures["E2"]
+    assert phases["E2"]["resources"] == {"phase": "E2"}
+    r3 = phases["R3"]
+    # 2 questions x 3 embedders = 6 calls; a restart before calls 3 and 5.
+    assert r3["calls"] == 6 and r3["cold_calls"] == 2
+    assert r3["starts"] == 3 and r3["retirements"] == 2 and r3["batches"] == 6
+    assert r3["fingerprints"] == ["a" * 64, "b" * 64]
+    assert r3["device"] == "cuda" and r3["profile_sha256"] == "c" * 64
+    assert r3["resources"] == {"phase": "R3"}
+    cold = [
+        row["arms"][f"{e}xR3"]["cold_start"]
+        for row in rows
+        for e in ("E0", "E1@2048", "E1@1024")
+    ]
+    assert sum(cold) == 2
+    # Fakes without these attributes still record a phase.
+    assert phases["R1"]["cold_calls"] == 0 and phases["R1"]["fingerprints"] == []
+
+
+def test_a_reranker_that_cannot_load_still_records_its_phase():
+    embed, rerank, _ = factories(
+        rerankers={"qwen3-vl-reranker-2b": FakeReranker(prewarm=False)}
+    )
+    phases = {}
+    asyncio.run(ev.run([CORPUS], embed, rerank, phases=phases))
+    assert phases["R2"]["failure"] == "rerank_prewarm_failed"
+    assert phases["R2"]["calls"] == 0 and phases["R2"]["resources"] is None
+
+
+def test_group_cpu_seconds_sums_the_group_from_proc(tmp_path):
+    def stat(pid, pgrp, utime, stime, cutime=0, cstime=0, name="uv run"):
+        rest = ["S", "1", str(pgrp), "1", "0", "-1", "0", "0", "0", "0", "0"]
+        rest += [str(utime), str(stime), str(cutime), str(cstime), "20", "0"]
+        directory = tmp_path / str(pid)
+        directory.mkdir()
+        (directory / "stat").write_text(f"{pid} ({name}) " + " ".join(rest))
+
+    stat(100, 100, 50, 10)
+    stat(101, 100, 200, 40, 5, 5, name="py (x) y")
+    stat(102, 999, 1000, 1000)
+    (tmp_path / "self").mkdir()
+    (tmp_path / "103").mkdir()  # vanished between listing and reading
+    ticks = ev.clock_ticks()
+    assert ev.group_cpu_seconds(100, proc=tmp_path) == pytest.approx(310 / ticks)
+    assert ev.group_cpu_seconds(None, proc=tmp_path) is None
+    assert ev.group_cpu_seconds(0, proc=tmp_path) is None
+    assert ev.group_cpu_seconds(4242, proc=tmp_path) == 0
+
+
+def test_lock_covers_the_worst_case_run_time():
+    # ADR-224 §11.5: R1 alone is 1264 CPU batches x 10-17 s = 3.5-6.0 h; total up to ~7.5 h.
+    assert 4 * 316 * 17 + (15 + 40 + 10 + 45) * 60 <= ev.LOCK_SECONDS
+    assert ev.LOCK_SECONDS <= 12 * 3600
+
+
 # Corpora.
 
 
@@ -482,6 +664,10 @@ def test_live_run_holds_the_lock_and_writes_results(tmp_path, capsys):
     results = json.loads((out / "results.json").read_text())
     assert (out / "results.json").stat().st_mode & 0o777 == 0o600
     assert results["resources"]["peak_gpu_used_mib"] == 1
+    assert Lock.last.args[3] == ev.LOCK_SECONDS == results["registered"]["lock_seconds"]
+    assert set(results["phases"]) == {"E0", "E1@2048", "E2", "R1", "R2", "R3", "R4"}
+    assert results["phases"]["R1"]["resources"]["peak_gpu_used_mib"] == 1
+    assert results["registered"]["gates"]["family_bootstrap"]["comparisons"] == 19
     assert set(results["report"]) == set(ev.arm_names())
     assert "find beta" not in (out / "results.json").read_text()
     printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])

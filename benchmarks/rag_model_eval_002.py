@@ -23,31 +23,37 @@ p95 query = query encode + search + rerank, p95 rerank = the reranker call.
 Gates (all four, every arm against E0 x R0, over the pooled questions):
 
 1. no group loses R@10 (every corpus and every corpus x group value: arm >= baseline);
-2. nDCG@10 mean gain >= 0.03 and its paired bootstrap 95% interval (2000 rounds, seed 2002,
-   resampling questions) excludes 0 (lower bound > 0);
+2. nDCG@10 mean gain >= 0.03 and its paired bootstrap interval, Bonferroni-corrected for the
+   19 comparisons (family level 95%: per-arm level 1 - 0.05/19, 20000 rounds, seed 2002,
+   resampling questions), has a lower bound > 0. The uncorrected 95% interval (2000 rounds)
+   and the gain per split are reported only;
 3. p95 query < 3 s; 4. p95 rerank < 4 s (R0: not applicable, passes).
 
 The best passing arm (largest nDCG@10 gain; ties to the lower p95 query) is reported as the
-winner. Nothing switches a flag or writes Qdrant: a Nemotron re-index into a parallel
+winner. Its gain is the maximum over the passing arms, so it overstates the true gain (winner's
+curse); the corrected interval bounds the error of the pass/fail decision, not of the size. Nothing switches a flag or writes Qdrant: a Nemotron re-index into a parallel
 collection follows only from the owner's standing decision after this report.
 
 Default is a dry run (plan, corpus hashes, arms, gates). ``--live`` needs 8 GiB of free VRAM
 next to the (idle, not paused) CORE, holds the ADR-228 CORE measurement lock for the whole
-run, samples GPU memory, MemAvailable and swap, and writes
-raw rows (ids, document keys, scores, timings; never question or passage text) to a new
-directory outside git.
+run, samples GPU memory, MemAvailable and swap (whole run and per phase), records per phase
+(one embedder or reranker) its device, fingerprints, worker starts, retirements, cold calls,
+wall and CPU seconds, and writes raw rows (ids, document keys, scores, timings; never question
+or passage text) to a new directory outside git.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import math
 import os
 import random
+import resource
 import shutil
 import sys
 import time
@@ -83,11 +89,16 @@ K = 10
 SEED = 2002
 ROUNDS = 2000
 MIN_GAIN = 0.03
+# Gate 2 is corrected for the comparisons of every registered arm against the baseline.
+FAMILY_COMPARISONS = 19
+FAMILY_ALPHA = 0.05 / FAMILY_COMPARISONS
+FAMILY_ROUNDS = 20000
 P95_QUERY_SECONDS = 3.0
 P95_RERANK_SECONDS = 4.0
 HIT5_GROUPS = ("lang", "cross_lingual", "style")
 RERANK_SECONDS = 120.0
-LOCK_SECONDS = 6 * 3600
+# Worst case about 7.5 h (ADR-224 §11.5: R1 on the CPU alone 3.5-6.0 h), plus a margin.
+LOCK_SECONDS = 9 * 3600
 # E2 (4B Q8_0, about 4.5 GiB) and the largest GPU reranker (R2, 2B bf16) run one at a time
 # next to an idle CORE, which is never paused: the run needs this much free VRAM to start.
 MIN_FREE_GPU_MIB = 8192
@@ -301,8 +312,8 @@ def mean(values):
     return sum(values) / len(values) if values else None
 
 
-def paired_bootstrap(diffs, seed=SEED, rounds=ROUNDS):
-    """Mean and percentile 95% interval of the mean of paired differences."""
+def paired_bootstrap(diffs, seed=SEED, rounds=ROUNDS, alpha=0.05):
+    """Mean and two-sided percentile (1 - alpha) interval of the mean of paired differences."""
     if not diffs:
         return None, (None, None)
     rng = random.Random(seed)
@@ -310,9 +321,22 @@ def paired_bootstrap(diffs, seed=SEED, rounds=ROUNDS):
     means = sorted(
         sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(rounds)
     )
-    low = means[int(0.025 * rounds)]
-    high = means[min(rounds - 1, int(math.ceil(0.975 * rounds)) - 1)]
+    low = means[int(alpha / 2 * rounds)]
+    high = means[min(rounds - 1, int(math.ceil((1 - alpha / 2) * rounds)) - 1)]
     return sum(diffs) / n, (low, high)
+
+
+def gain_by_split(rows, diffs):
+    """Report-only mean gain per split value (questions without a split: "none")."""
+    sums = {}
+    for row, diff in zip(rows, diffs):
+        split = str(row["groups"].get("split", "none"))
+        total, count = sums.get(split, (0.0, 0))
+        sums[split] = (total + diff, count + 1)
+    return {
+        split: dict(gain=total / count, questions=count)
+        for split, (total, count) in sorted(sums.items())
+    }
 
 
 def group_keys(row):
@@ -355,19 +379,29 @@ def evaluate(rows, arms, baseline=BASELINE):
             for row in rows
         ]
         gain, interval = paired_bootstrap(diffs)
+        family = (None, None)
+        if arm != baseline:
+            _, family = paired_bootstrap(
+                diffs, rounds=FAMILY_ROUNDS, alpha=FAMILY_ALPHA
+            )
         query_p95 = nearest_rank([v["query_seconds"] for v in values], 0.95)
         reranked = [
             v["rerank_seconds"] for v in values if v["rerank_seconds"] is not None
         ]
         rerank_p95 = nearest_rank(reranked, 0.95)
+        warm = [
+            v["rerank_seconds"]
+            for v in values
+            if v["rerank_seconds"] is not None and not v.get("cold_start")
+        ]
         has_rerank = not arm.endswith("xR0")
         gates = {
             "no_group_loses_r@10": not losses,
-            "ndcg@10_gain_ci_above_zero": arm != baseline
+            "ndcg@10_gain_family_ci_above_zero": arm != baseline
             and gain is not None
             and gain >= MIN_GAIN - EPSILON
-            and interval[0] is not None
-            and interval[0] > 0,
+            and family[0] is not None
+            and family[0] > 0,
             "p95_query_under_3s": query_p95 is not None
             and query_p95 < P95_QUERY_SECONDS,
             "p95_rerank_under_4s": (not has_rerank)
@@ -379,8 +413,12 @@ def evaluate(rows, arms, baseline=BASELINE):
             "group_losses": losses,
             "ndcg@10_gain": gain,
             "ndcg@10_gain_ci95": list(interval),
+            "ndcg@10_gain_ci_family": list(family),
+            "ndcg@10_gain_by_split": gain_by_split(rows, diffs),
             "p95_query_seconds": query_p95,
             "p95_rerank_seconds": rerank_p95,
+            "p95_rerank_seconds_warm": nearest_rank(warm, 0.95),
+            "cold_calls": sum(bool(v.get("cold_start")) for v in values),
             "rerank_outcomes": outcome_counts(values),
             "gates": gates,
             "passed": all(gates.values()),
@@ -427,8 +465,12 @@ def slice_unit(vector, dims):
     return [v / norm for v in head]
 
 
-async def embed_all(arm, corpora, clock=time.monotonic):
-    """Passage vectors per corpus and per-query (vector, seconds) for one embedder arm."""
+async def embed_all(arm, corpora, clock=time.monotonic, stats=None):
+    """Passage vectors per corpus and per-query (vector, seconds) for one embedder arm.
+
+    ``stats`` (a dict) receives the arm's identity and its worker group's CPU seconds, read
+    just before the arm is closed.
+    """
     await arm.start()
     passages, queries = {}, {}
     try:
@@ -444,8 +486,111 @@ async def embed_all(arm, corpora, clock=time.monotonic):
                 [vector], _ = await arm.encode("query", [query_text(query["text"])])
                 queries[query["id"]] = (vector, clock() - started)
     finally:
+        if stats is not None:
+            stats.update(embedder_identity(arm))
+            stats["worker_group_cpu_seconds"] = group_cpu_seconds(arm_pid(arm))
         await arm.close()
     return passages, queries
+
+
+# Per-phase records (one embedder or one reranker): what produced the arm and what it cost.
+
+
+def clock_ticks():
+    try:
+        return os.sysconf("SC_CLK_TCK")
+    except (ValueError, OSError):
+        return 100
+
+
+def group_cpu_seconds(pgid, proc=Path("/proc")):
+    """User+system CPU seconds of the live processes of one process group (and their reaped
+    children), from /proc; None without a group. Workers run in their own session, so the
+    group is the worker's uv launcher and its Python process."""
+    if type(pgid) is not int or pgid <= 0:
+        return None
+    ticks = 0
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            if int(fields[2]) != pgid:
+                continue
+            ticks += sum(int(value) for value in fields[11:15])
+        except (OSError, IndexError, ValueError):
+            continue
+    return ticks / clock_ticks()
+
+
+def cpu_mark():
+    """CPU seconds of this process and of its reaped children (os-level rusage)."""
+    own = resource.getrusage(resource.RUSAGE_SELF)
+    kids = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return own.ru_utime + own.ru_stime, kids.ru_utime + kids.ru_stime
+
+
+def arm_pid(arm):
+    """The worker group leader of an embedder arm or reranker, or None (E2 runs in docker)."""
+    process = getattr(arm, "process", None)
+    if process is None:
+        process = getattr(getattr(arm, "worker", None), "process", None)
+    pid = getattr(process, "pid", None)
+    return pid if type(pid) is int else None
+
+
+def embedder_identity(arm):
+    """Device and fingerprint of an embedder arm (E0: approved model fingerprint; E1: the
+    worker's ready fingerprint; E2: the pinned GGUF SHA-256 its manifest check returned)."""
+    worker = getattr(arm, "worker", None)
+    fingerprint = getattr(arm, "fingerprint", None) or getattr(worker, "model", None)
+    manifest = getattr(arm, "manifest", None)
+    spec = getattr(arm, "spec", None)
+    model_sha256 = None
+    if isinstance(manifest, dict) and spec is not None:
+        model_sha256 = manifest.get("files", {}).get(getattr(spec, "model_file", None))
+    device = getattr(arm, "device", None)
+    if device is None:
+        device = "cuda" if spec is not None else "cpu"
+    return dict(
+        fingerprint=fingerprint if isinstance(fingerprint, str) else None,
+        model_sha256=model_sha256,
+        device=device,
+        starts=getattr(worker, "starts", None),
+    )
+
+
+class NoWatch:
+    """The phase sampler when none is given: records nothing."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def record(self):
+        return None
+
+
+@contextlib.contextmanager
+def phase_record(stats, watch, clock):
+    """Record wall time, CPU marks and the phase sampler's extremes into ``stats`` on every
+    exit (failure and cancellation included). Reaped children include the samplers'
+    nvidia-smi probes; a worker killed with its group is counted in
+    ``worker_group_cpu_seconds`` (read before the kill), not here."""
+    started, (own, kids) = clock(), cpu_mark()
+    try:
+        with watch:
+            yield
+    finally:
+        own_now, kids_now = cpu_mark()
+        stats.update(
+            wall_seconds=clock() - started,
+            host_cpu_seconds=own_now - own,
+            reaped_children_cpu_seconds=kids_now - kids,
+            resources=watch.record(),
+        )
 
 
 def query_text(text):
@@ -478,24 +623,41 @@ async def rerank_one(worker, query, texts, clock=time.monotonic):
     return scores, outcome, clock() - started
 
 
-async def run(corpora, embed_factory, rerank_factory, clock=time.monotonic):
+async def run(
+    corpora,
+    embed_factory,
+    rerank_factory,
+    clock=time.monotonic,
+    *,
+    phases=None,
+    phase_watch=None,
+):
     """All embedders, then all rerankers over every embedder's pool.
 
     Returns (rows, arms measured, failures). An embedder or reranker that cannot start is a
     failure of its arms only (recorded, not retried: one run per arm); the baseline E0 must
-    work or the run stops.
+    work or the run stops. ``phases`` (a dict) receives one record per embedder and
+    reranker; ``phase_watch(name)`` returns a fresh resource sampler for that phase.
     """
     vectors, failures = {}, {}
+    phases = {} if phases is None else phases
+    phase_watch = phase_watch or (lambda name: NoWatch())
     for name in EMBEDDERS:
         if name == "E1@1024":
             continue
         LOGGER.info("eval002_embed arm=%s", name)
+        stats = dict(kind="embedder")
+        phases[name] = stats
         try:
-            vectors[name] = await embed_all(embed_factory(name), corpora, clock)
+            with phase_record(stats, phase_watch(name), clock):
+                vectors[name] = await embed_all(
+                    embed_factory(name), corpora, clock, stats
+                )
         except asyncio.CancelledError:
             raise
         except Exception as error:
             failures[name] = str(getattr(error, "code", type(error).__name__))[:64]
+            stats["failure"] = failures[name]
             LOGGER.warning("eval002_embed_failed arm=%s code=%s", name, failures[name])
             continue
         if name == "E1@2048":
@@ -537,22 +699,38 @@ async def run(corpora, embed_factory, rerank_factory, clock=time.monotonic):
             continue
         LOGGER.info("eval002_rerank arm=%s", reranker)
         worker = rerank_factory(model)
+        stats = dict(kind="reranker", model=model, cold_calls=0, calls=0)
+        phases[reranker] = stats
+        fingerprints = set()
         try:
-            # Load before the first measured call, so no call pays the start.
-            if not await worker.prewarm():
-                failures[reranker] = "rerank_prewarm_failed"
-                continue
-            rerankers.append(reranker)
-            for row in rows:
-                corpus, query = by_id[(row["corpus"], row["id"])]
-                for embedder in embedders:
-                    row["arms"][f"{embedder}x{reranker}"] = await rerank_arm(
-                        worker,
-                        corpus,
-                        query,
-                        dense[(row["id"], embedder)],
-                        row["arms"][f"{embedder}xR0"],
-                        clock,
+            with phase_record(stats, phase_watch(reranker), clock):
+                try:
+                    # Load before the first measured call, so no call pays the start.
+                    if not await worker.prewarm():
+                        failures[reranker] = "rerank_prewarm_failed"
+                        stats["failure"] = failures[reranker]
+                        continue
+                    fingerprints.add(getattr(worker, "fingerprint", None))
+                    rerankers.append(reranker)
+                    for row in rows:
+                        corpus, query = by_id[(row["corpus"], row["id"])]
+                        for embedder in embedders:
+                            result = await rerank_arm(
+                                worker,
+                                corpus,
+                                query,
+                                dense[(row["id"], embedder)],
+                                row["arms"][f"{embedder}xR0"],
+                                clock,
+                            )
+                            row["arms"][f"{embedder}x{reranker}"] = result
+                            stats["calls"] += 1
+                            stats["cold_calls"] += result["cold_start"]
+                            fingerprints.add(getattr(worker, "fingerprint", None))
+                finally:
+                    stats.update(reranker_identity(worker, fingerprints))
+                    stats["worker_group_cpu_seconds"] = group_cpu_seconds(
+                        arm_pid(worker)
                     )
         finally:
             await worker.close()
@@ -563,9 +741,12 @@ async def run(corpora, embed_factory, rerank_factory, clock=time.monotonic):
 async def rerank_arm(worker, corpus, query, order, dense_arm, clock):
     head = order[:CANDIDATES]
     texts = [corpus["passages"][i]["text"] for i in head]
+    starts = getattr(worker, "starts", 0)
     scores, outcome, seconds = await rerank_one(
         worker, query_text(query["text"]), texts, clock
     )
+    # The call paid a worker start (after a retirement or a fault), so its latency includes it.
+    cold = getattr(worker, "starts", 0) != starts
     if scores is not None and len(scores) == len(head):
         new = reranked_order(order, scores)
     else:
@@ -581,6 +762,21 @@ async def rerank_arm(worker, corpus, query, order, dense_arm, clock):
         rerank_seconds=seconds,
         rerank_scores=scores,
         outcome=outcome,
+        cold_start=cold,
+    )
+
+
+def reranker_identity(worker, fingerprints):
+    """What produced a reranker's arms: profile, device, ready fingerprints (bound to the
+    profile, runtime versions and device by the worker contract), starts and retirements."""
+    return dict(
+        device=getattr(worker, "device", None),
+        profile_sha256=getattr(worker, "profile_sha256", None),
+        runtime=getattr(worker, "runtime", None),
+        fingerprints=sorted(f for f in fingerprints if isinstance(f, str)),
+        starts=getattr(worker, "starts", None),
+        retirements=getattr(worker, "retirements", None),
+        batches=getattr(worker, "batches", None),
     )
 
 
@@ -698,11 +894,33 @@ def main(
         gates=dict(
             no_group_loses_r_at_10=True,
             ndcg_at_10_min_gain=MIN_GAIN,
-            bootstrap=dict(rounds=ROUNDS, seed=SEED, interval="percentile 95%"),
+            bootstrap=dict(
+                rounds=ROUNDS, seed=SEED, interval="percentile 95%", gate=False
+            ),
+            family_bootstrap=dict(
+                rounds=FAMILY_ROUNDS,
+                seed=SEED,
+                comparisons=FAMILY_COMPARISONS,
+                interval="percentile, Bonferroni 1 - 0.05/19",
+                gate=True,
+            ),
             p95_query_seconds=P95_QUERY_SECONDS,
             p95_rerank_seconds=P95_RERANK_SECONDS,
         ),
         device=args.device,
+        lock_seconds=LOCK_SECONDS,
+        phase_records=[
+            "device",
+            "fingerprint(s)",
+            "starts",
+            "retirements",
+            "cold_calls",
+            "wall_seconds",
+            "host_cpu_seconds",
+            "reaped_children_cpu_seconds",
+            "worker_group_cpu_seconds",
+            "resources",
+        ],
     )
     if not args.live:
         print(json.dumps(registered, ensure_ascii=False, indent=2))
@@ -733,12 +951,23 @@ def main(
     args.out.mkdir(parents=True, mode=0o700)
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     stop, rows, arms, failures, resources = None, [], [], {}, None
+    phases = {}
     try:
-        with sampler(args.gpu) as watch:
-            rows, arms, failures = asyncio.run(
-                go(args, embed_factory, rerank_factory, corpora_loader)
-            )
-        resources = watch.record()
+        watch = sampler(args.gpu)
+        try:
+            with watch:
+                rows, arms, failures = asyncio.run(
+                    go(
+                        args,
+                        embed_factory,
+                        rerank_factory,
+                        corpora_loader,
+                        phases=phases,
+                        phase_watch=lambda name: sampler(args.gpu),
+                    )
+                )
+        finally:
+            resources = watch.record()
     except RunRefused as refused:
         stop = refused.code
     finally:
@@ -749,6 +978,7 @@ def main(
         started=started,
         finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         resources=resources,
+        phases=phases,
         stopped=stop,
         failures=failures,
         report=report,
@@ -773,13 +1003,27 @@ def main(
     return 0 if stop is None else 3
 
 
-async def go(args, embed_factory, rerank_factory, corpora_loader):
+async def go(
+    args,
+    embed_factory,
+    rerank_factory,
+    corpora_loader,
+    *,
+    phases=None,
+    phase_watch=None,
+):
     embed_factory = embed_factory or default_embed_factory(args)
     rerank_factory = rerank_factory or default_rerank_factory(args)
     if corpora_loader is None:
         corpora_loader = load_corpora
     corpora = await corpora_loader(args.state_dir)
-    return await run(corpora, embed_factory, rerank_factory)
+    return await run(
+        corpora,
+        embed_factory,
+        rerank_factory,
+        phases=phases,
+        phase_watch=phase_watch,
+    )
 
 
 async def load_corpora(state_dir):
