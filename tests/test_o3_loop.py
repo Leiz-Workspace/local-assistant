@@ -10,7 +10,12 @@ import pytest
 import apps.harness.inference as inference_module
 from apps.harness.inference import ProductInference
 from src.application.services import context_composer
-from src.application.services.agent_loop import AgentError, AgentLoop
+from src.application.services.agent_loop import (
+    AgentError,
+    AgentLoop,
+    has_call_markup,
+    strip_call_markup,
+)
 
 MESSAGES = [{"role": "user", "content": "Tìm hạn hợp đồng trong hai tệp đã giữ"}]
 
@@ -567,3 +572,217 @@ async def test_continue_logs_the_preamble_length_only(core, caplog):
     chars = len("Tôi sẽ tìm trong hai tệp.")
     assert f"agent_call_preamble engine=o3 step=0 chars={chars}" in caplog.text
     assert "Tôi sẽ tìm" not in caplog.text
+
+
+# --- ADR-222 §12.5: raw tool-call markup in the stop step -------------------------------------
+
+XML_CALL = (
+    "<tool_call>\n<function=file.search>\n<parameter=query>\nhạn\n</parameter>\n"
+    "</function>\n</tool_call>"
+)
+
+
+@pytest.mark.asyncio
+async def test_markup_only_stop_goes_to_answer_path(core, caplog):
+    """A stop step that is only markup ends with no text, so the route answers itself."""
+    caplog.set_level(logging.INFO)
+    core["replies"].append(answer_reply(XML_CALL + "\n"))
+    result = await o3_loop(core["inference"], Registry(core["executed"])).run(MESSAGES)
+    assert result.answer == "" and result.final_text is False
+    assert result.exit == "markup" and result.decision == "answer"
+    assert core["executed"] == [] and len(core["bodies"]) == 1
+    assert "agent_call_markup engine=o3 step=0 stripped=1" in caplog.text
+    assert "agent_call_answer" not in caplog.text
+    assert "hạn" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_prose_then_markup_keeps_prose(core):
+    core["replies"].append(answer_reply("Hạn là ngày 15.\n\n" + XML_CALL))
+    result = await o3_loop(core["inference"], Registry(core["executed"])).run(MESSAGES)
+    assert result.answer == "Hạn là ngày 15."
+    assert result.final_text is True and result.exit == "final_text"
+
+
+@pytest.mark.asyncio
+async def test_unterminated_markup_stripped(core):
+    text = (
+        "Tôi sẽ sửa tệp.\n<tool_call>\n<function=code.run>\n<parameter=code>\nprint(1)"
+    )
+    core["replies"].append(answer_reply(text))
+    result = await o3_loop(core["inference"], Registry(core["executed"])).run(MESSAGES)
+    assert result.answer == "Tôi sẽ sửa tệp." and result.exit == "final_text"
+
+
+@pytest.mark.asyncio
+async def test_json_markup_stripped(core):
+    text = '<tool_call>\n{"name": "file.search", "arguments": {"query": "hạn"}}\n</tool_call>'
+    core["replies"].append(answer_reply(text))
+    result = await o3_loop(core["inference"], Registry(core["executed"])).run(MESSAGES)
+    assert result.answer == "" and result.exit == "markup"
+
+
+@pytest.mark.asyncio
+async def test_fenced_markup_untouched(core):
+    text = "Ví dụ một lệnh gọi:\n```xml\n" + XML_CALL + "\n```\nHết."
+    core["replies"].append(answer_reply(text))
+    result = await o3_loop(core["inference"], Registry(core["executed"])).run(MESSAGES)
+    assert result.answer == text and result.exit == "final_text"
+
+
+@pytest.mark.asyncio
+async def test_inline_mention_untouched(core, caplog):
+    caplog.set_level(logging.INFO)
+    text = "Mô hình dùng thẻ <tool_call> và </tool_call> để gọi công cụ."
+    core["replies"].append(answer_reply(text))
+    result = await o3_loop(core["inference"], Registry(core["executed"])).run(MESSAGES)
+    assert result.answer == text and result.final_text is True
+    assert "agent_call_markup" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_normal_answer_bytes_unchanged(core):
+    text = (
+        "  Hạn là **30/6**.\n\n- a\n\n\n\n- b <function=x>\n```\n<tool_call>{\n```\n "
+    )
+    core["replies"].append(answer_reply(text))
+    result = await o3_loop(core["inference"], Registry(core["executed"])).run(MESSAGES)
+    assert result.answer == text and result.exit == "final_text"
+
+
+def test_strip_call_markup_cases():
+    assert strip_call_markup("A\n<function=web.search>\n<parameter=q>\nx\n") == "A"
+    assert (
+        strip_call_markup("A\n\n" + XML_CALL + "\n\n\nB\n</function>\n" + XML_CALL)
+        == "A\n\nB"
+    )
+    assert (
+        strip_call_markup('Xem <tool_call>{"name":"x"}</tool_call> nhé') == "Xem  nhé"
+    )
+    assert not has_call_markup("A\n</tool_call>\nB")
+    assert has_call_markup("<function=a.b>\n<parameter=x>\n1\n</parameter>")
+
+
+class O3Script:
+    """A scripted O3 model: each step returns (text, calls)."""
+
+    def __init__(self, steps):
+        self.steps = list(steps)
+
+    async def agent_call(self, conversation, *, tools, thinking, **options):
+        step = self.steps.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        text, calls = step
+        return text, calls, {}
+
+
+class O2Script:
+    def __init__(self, actions):
+        self.actions = list(actions)
+
+    async def action(self, messages, *, catalog=(), **options):
+        return json.dumps(self.actions.pop(0), ensure_ascii=False)
+
+
+class Repeatable(Registry):
+    repeatable_tools = frozenset({"file.search"})
+
+
+class Cut(Exception):
+    partial = '{"action": {"answer": {"text": "Hạn'
+
+
+def search(query="hạn"):
+    return [{"name": "file.search", "arguments": {"query": query}}]
+
+
+def o2_call(query="hạn"):
+    return {"action": {"call": {"tool": "file.search", "args": {"query": query}}}}
+
+
+@pytest.mark.asyncio
+async def test_exit_tag_per_exit():
+    """Every O3 and O2 exit names itself; the O2 answer keeps the default tag."""
+    run = [{"role": "user", "content": "Tìm hạn"}]
+
+    async def o3(steps, registry=None, **options):
+        loop = AgentLoop(
+            O3Script(steps),
+            registry or Registry([]),
+            mode="auto",
+            engine="o3",
+            decision_only=True,
+            **options,
+        )
+        return await loop.run(run)
+
+    assert (await o3([("Hạn là 15.", [])])).exit == "final_text"
+    assert (await o3([(XML_CALL, [])])).exit == "markup"
+    assert (await o3([("", search())], max_steps=1)).exit == "budget"
+    repeat = await o3([("", search()), ("", search()), ("", search())], Repeatable([]))
+    assert repeat.exit == "repeat" and repeat.answer == ""
+    for partial in ('{"action": {"answer": {"text": "Hạn', "<tool_call>"):
+        Cut.partial = partial
+        cut = await o3([Cut()], incomplete=(Cut,))
+        assert cut.exit == "incomplete" and cut.final_text is False
+
+    async def o2(actions, registry=None, **options):
+        loop = AgentLoop(
+            O2Script(actions),
+            registry or Registry([]),
+            mode="auto",
+            decision_only=True,
+            **options,
+        )
+        return await loop.run(run)
+
+    answered = await o2([{"action": {"answer": {"text": "Hạn là 15."}}}])
+    assert answered.exit == "answer"
+    assert (await o2([o2_call()], max_steps=1)).exit == "budget"
+    repeated = await o2([o2_call(), o2_call(), o2_call()], Repeatable([]))
+    assert repeated.exit == "repeat"
+
+
+# --- route: flag off, the markup never reaches the client -------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/chat/stream", "/chat"])
+def test_flag_off_markup_never_streamed(auth_settings, tmp_path, monkeypatch, path):
+    from apps.harness.assistant_flags import AGENT_FILE_CODE_ENV
+    from tests.test_agent_create_tools import agent_client
+    from tests.test_harness_chat_stream import frames
+    from tests.test_product_harness import PREFIX, bearer
+
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    monkeypatch.setenv("ASSISTANT_AGENT_ENGINE", "o3")
+    client, inference = agent_client(tmp_path, monkeypatch, [], image=False)
+    agent_calls = []
+
+    async def agent_call(conversation, *, tools, thinking, **options):
+        agent_calls.append(len(tools))
+        return XML_CALL, [], {}
+
+    inference.agent_call = agent_call
+    with client:
+        response = client.post(
+            PREFIX + path,
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Tạo file Word báo cáo"}]},
+        )
+    assert response.status_code == 200, response.text
+    assert agent_calls == [agent_calls[0]]
+    # The answer comes from the measured answer path, not from the loop's markup.
+    assert len(inference.calls) == 1
+    assert "<tool_call>" not in response.text and "<function=" not in response.text
+    if path == "/chat":
+        content = response.json()["result"]["choices"][0]["message"]["content"]
+        assert content == "fixture answer"
+    else:
+        deltas = [
+            choice.get("delta", {}).get("content") or ""
+            for event, data in frames(response.text)
+            if event == "message" and data not in (None, "[DONE]")
+            for choice in json.loads(data).get("choices", [])
+        ]
+        assert "".join(deltas) == "fixture"
