@@ -290,8 +290,11 @@ def test_not_recorded_as_proposal(auth_settings, tmp_path, monkeypatch):
     assert stored == []
 
 
-def test_absent_flag_off_or_o2(auth_settings, tmp_path, monkeypatch):
-    """Flag off: no outline run. The O2 engine (no agent_call) runs none either."""
+def test_absent_flag_off_or_no_files(auth_settings, tmp_path, monkeypatch):
+    """Flag off: no outline run; the O2 engine (no agent_call) runs none either.
+
+    A turn with no Office input runs none: test_absent_without_office_input_or_runner.
+    """
     runner, seen, _, _ = outline_turn(auth_settings, tmp_path, monkeypatch, flag=False)
     assert runner.calls == [] and all("host_outline" not in o for o, _ in seen)
     (tmp_path / "o2").mkdir()
