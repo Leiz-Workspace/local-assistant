@@ -1,0 +1,29 @@
+{
+  "description": "ADR-221 D6/D6b hybrid collection: dense + app-side BM25 sparse vectors, chunker v2, beside the approved _v1 collection. Derived from configs/embedding-selected.json at load time; that file is not changed.",
+  "schema": "retrieval-hybrid-v2",
+  "chunker": "structured-chunks-v2",
+  "collection_suffix": "_v2",
+  "sparse": {
+    "name": "bm25",
+    "version": "la-bm25-hash-v1",
+    "k1": 1.2,
+    "b": 0.75,
+    "avgdl": 256,
+    "bigrams": true,
+    "max_query_terms": 32,
+    "idf": "per_owner_query_time",
+    "terms_field": "bm25_terms"
+  },
+  "sparse_vectors": {
+    "bm25": {
+      "index": {
+        "on_disk": false
+      }
+    }
+  },
+  "fusion": {
+    "method": "rrf",
+    "prefetch_limit": 50
+  },
+  "source_text_in_payload": false
+}
