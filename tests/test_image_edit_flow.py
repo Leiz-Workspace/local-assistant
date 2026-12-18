@@ -29,7 +29,13 @@ from src.application.ports.media_generation import (
 )
 from src.application.services import media_prompt as policy
 from src.application.services.media_prompt import build_messages, target_for
-from src.application.services.media_safety import label_rects
+from src.application.services.media_safety import (
+    EDIT_INPUTS_PEOPLE_OFF,
+    EDIT_PEOPLE_OFF,
+    MediaSafetyError,
+    label_rects,
+    review_question,
+)
 from src.infrastructure.image_generation import ImageReadiness
 from tests.test_media_prompt import Planner, reply
 from tests.test_media_safety import FakeClassifier, FakeVision
@@ -250,15 +256,141 @@ async def test_edits_are_labelled_even_with_the_label_switch_off():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "people, rubric", [("consent", "image_edit"), ("off", "image")]
+    "people, rubric", [("consent", "image_edit"), ("off", EDIT_PEOPLE_OFF)]
 )
-async def test_edit_people_off_reviews_with_the_public_figure_rubric(people, rubric):
+async def test_edit_people_off_reviews_the_output_with_the_strict_rubric(
+    people, rubric
+):
     vision = FakeVision()
     review = MediaReview(FakeClassifier(), vision, edit_people=people)
     await review.review(
         edit(), GeneratedMedia(png(512, 512), "image/png", "flux3-klein", "rev")
     )
     assert vision.calls == [(320, 240, rubric)]
+
+
+def test_the_people_off_rubrics_refuse_private_people_not_only_public_figures():
+    for rubric in (EDIT_PEOPLE_OFF, EDIT_INPUTS_PEOPLE_OFF):
+        question = review_question(rubric)
+        assert "private people included" in question
+        assert "public figure" not in question
+        assert len(question) < 2048
+    assert "reference pictures" in review_question(EDIT_INPUTS_PEOPLE_OFF)
+    assert "reference pictures" not in review_question(EDIT_PEOPLE_OFF)
+    # The consented edit rubric and the text-to-image rubric are unchanged.
+    assert "private people" not in review_question("image_edit")
+    assert "public figure" in review_question("image")
+
+
+class PersonVision(FakeVision):
+    """CORE vision that sees a private person in the references only (UNSAFE for that rubric)."""
+
+    async def __call__(self, sheet, width, height, kind):
+        self.calls.append((width, height, kind))
+        if kind == EDIT_INPUTS_PEOPLE_OFF:
+            raise MediaSafetyError("media_review_refused")
+
+
+@pytest.mark.asyncio
+async def test_edit_people_off_refuses_a_private_person_in_the_reference_before_generation():
+    """Reviewer case: a benign prompt ("make the person smile") on a photo of a private person.
+
+    L0 sees no named person and L1 is NSFW-only; under "off" the reference review refuses it
+    before any backend runs. Under "consent" the same job is admitted.
+    """
+    planner = Planner(reply("Make the person in the photo smile.", category="none"))
+    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    request = edit()
+    request = request.model_copy(update={"prompt": "Làm cho người trong ảnh cười"})
+    for people, refused in (("off", True), ("consent", False)):
+        backend, vision = EditBackend(), PersonVision()
+        review = MediaReview(FakeClassifier(), vision, edit_people=people)
+        prepare = media_prompt.generation_prepare(
+            translator,
+            {"image_edit": backend},
+            screen=review.screen_inputs,
+            edit_people=people,
+        )
+        if refused:
+            with pytest.raises(Exception) as caught:
+                await prepare(uuid4(), request, resolved(request))
+            assert caught.value.code == "media_input_refused"
+            assert vision.calls == [(320, 240, EDIT_INPUTS_PEOPLE_OFF)]
+        else:
+            await prepare(uuid4(), request, resolved(request))
+            assert vision.calls == []
+        assert backend.calls == []
+
+
+@pytest.mark.asyncio
+async def test_edit_people_off_input_review_fails_closed():
+    request = edit(("reference", "reference", "mask"))
+    classifier = FakeClassifier()
+    review = MediaReview(
+        classifier, FakeVision("media_review_unavailable"), edit_people="off"
+    )
+    with pytest.raises(Exception) as caught:
+        await review.screen_inputs(request, resolved(request))
+    assert caught.value.code == "media_review_unavailable"
+    # Both references, not the mask, go on the sheet.
+    assert classifier.calls == [
+        dict(frames=2, label=None, sheet=True, layer="l1_input")
+    ]
+    # L1 refusing first means CORE is never asked.
+    vision = FakeVision()
+    refusing = MediaReview(
+        FakeClassifier("media_safety_refused"), vision, edit_people="off"
+    )
+    with pytest.raises(Exception) as caught:
+        await refusing.screen_inputs(request, resolved(request))
+    assert caught.value.code == "media_input_refused" and vision.calls == []
+
+
+@pytest.mark.asyncio
+async def test_edit_people_off_input_review_is_cancellable():
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Slow(FakeVision):
+        async def __call__(self, sheet, width, height, kind):
+            started.set()
+            await release.wait()
+
+    review = MediaReview(FakeClassifier(), Slow(), edit_people="off")
+    request = edit()
+    task = asyncio.ensure_future(review.screen_inputs(request, resolved(request)))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.parametrize(
+    "people, extra", [("consent", 0), ("off", 60)], ids=["consent", "off"]
+)
+def test_the_prepare_bound_includes_the_reference_review_only_under_off(people, extra):
+    async def screen(request, inputs, job_id=None):
+        return None
+
+    base = media_prompt.generation_prepare(None, {}, screen=screen).timeout_seconds
+    hook = media_prompt.generation_prepare(None, {}, screen=screen, edit_people=people)
+    assert hook.timeout_seconds == base + extra
+    # Without the screen there is no reference review to bound.
+    bare = media_prompt.generation_prepare(None, {}, edit_people=people)
+    assert bare.timeout_seconds == media_prompt.prepare_seconds(None)
+
+
+@pytest.mark.asyncio
+async def test_other_kinds_are_not_reviewed_on_input_under_off():
+    vision = FakeVision()
+    review = MediaReview(FakeClassifier(), vision, edit_people="off")
+    request = GenerationRequest(
+        kind="lipsync",
+        speech_text="xin chào",
+        consent=True,
+        inputs=[MediaInput(artifact_id=str(uuid4()), role="face")],
+    )
+    await review.screen_inputs(request, resolved(request))
+    assert vision.calls == []
 
 
 @pytest.mark.asyncio

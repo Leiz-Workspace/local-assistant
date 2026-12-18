@@ -18,7 +18,10 @@ process-group kill and reap, bounded receipt, PNG verification) and changes four
 With ASSISTANT_IMAGE_EDIT=1 the same backend also serves ``image_edit`` jobs (ADR-227 WP14):
 one to ``max_references`` host-resolved reference images (written into the private job
 directory as ref0..), an optional mask composited on the host (image_edit_compose), and the
-visible AI label on every edit. The text-to-image request bytes are unchanged.
+visible AI label on every edit. The text-to-image request bytes are unchanged. Every reference
+is downscaled on the host to at most a 1 MP token canvas before it is written, and an edit runs
+in a shared mode only when that mode carries a measured ``edit_max_references``; otherwise it
+needs an exclusive mode and grant (ADR-227 §9.2.1).
 """
 
 import asyncio
@@ -98,6 +101,13 @@ ENVELOPE_BYTES = 16 * 1024
 MODE_KEYS = frozenset(
     {"residency", "max_pixels", "min_free_mib", "min_available_mib", "timeout_seconds"}
 )
+# Optional key of a shared mode: the most references an edit may condition on in that mode
+# beside CORE. Text-to-image measurements (IMG-001) say nothing about edits, whose transformer
+# sequence grows with every reference, so without this key a shared mode never serves an edit
+# and edits wait for an exclusive mode (ADR-227 §9.2.1). Only a measured shared edit run may
+# set it.
+EDIT_REFERENCES_KEY = "edit_max_references"
+MAX_EDIT_REFERENCES = 10
 MIN_PIXELS = 256 * 256
 MAX_PIXELS = 1024 * 1024
 # ADR-226: MemAvailable must never fall below 5 GiB, so no floor may be set under it.
@@ -115,7 +125,14 @@ def bounded_int(value, low, high):
 
 def parse_mode(entry):
     """Validate one envelope mode entry; None when anything is missing or out of range."""
-    if not isinstance(entry, dict) or set(entry) != MODE_KEYS:
+    if not isinstance(entry, dict) or not (
+        MODE_KEYS <= set(entry) <= MODE_KEYS | {EDIT_REFERENCES_KEY}
+    ):
+        return None
+    if EDIT_REFERENCES_KEY in entry and (
+        entry.get("residency") != "shared"
+        or not bounded_int(entry[EDIT_REFERENCES_KEY], 1, MAX_EDIT_REFERENCES)
+    ):
         return None
     if (
         entry["residency"] not in RESIDENCIES
@@ -182,11 +199,12 @@ def nsfw_present(nsfw_dir, manifest=NSFW_MANIFEST):
     )
 
 
-def choose_mode(gpus, modes, pixels, exclusive, devices=DEVICES):
+def choose_mode(gpus, modes, pixels, exclusive, devices=DEVICES, references=0):
     """Pick the first mode (fastest first) that fits the size, the residency and free VRAM.
 
-    Shared modes run beside CORE; exclusive modes only while an exclusive grant is held.
-    Returns a DevicePlan or None.
+    Shared modes run beside CORE; exclusive modes only while an exclusive grant is held. An
+    edit (``references`` > 0) runs in a shared mode only when that mode carries a measured
+    ``edit_max_references`` covering it. Returns a DevicePlan or None.
     """
     if not gpus:
         return None
@@ -196,6 +214,12 @@ def choose_mode(gpus, modes, pixels, exclusive, devices=DEVICES):
         if mode is None or pixels > mode["max_pixels"]:
             continue
         if mode["residency"] == "exclusive" and not exclusive:
+            continue
+        if (
+            references
+            and mode["residency"] == "shared"
+            and references > mode.get(EDIT_REFERENCES_KEY, 0)
+        ):
             continue
         if free >= mode["min_free_mib"]:
             return DevicePlan(device, index, free)
@@ -404,8 +428,10 @@ class FluxImageBackend(LocalImageBackend):
         self.late_releases.add(late)
         late.add_done_callback(self.late_releases.discard)
 
-    async def plan_flux(self, pixels, kind="image"):
+    async def plan_flux(self, pixels, kind="image", references=0):
         """Choose a GPU mode, holding the voice lease and, if needed, an exclusive grant.
+
+        ``references`` is the reference count of an edit (0 for text to image); see choose_mode.
 
         Returns (plan, lease, grant). Raises image_busy (voice holds the GPU),
         image_exclusive_required (only an exclusive mode fits and no grant is available) or
@@ -420,7 +446,12 @@ class FluxImageBackend(LocalImageBackend):
                 raise GenerationError("image_busy")
         try:
             plan = choose_mode(
-                await self.gpu_probe(), self.modes, pixels, False, self.devices
+                await self.gpu_probe(),
+                self.modes,
+                pixels,
+                False,
+                self.devices,
+                references,
             )
             if plan is not None:
                 return plan, lease, None
@@ -437,7 +468,12 @@ class FluxImageBackend(LocalImageBackend):
                 raise GenerationError("image_exclusive_required")
             LOGGER.info("image_gpu_exclusive_granted")
             plan = choose_mode(
-                await self.gpu_probe(), self.modes, pixels, True, self.devices
+                await self.gpu_probe(),
+                self.modes,
+                pixels,
+                True,
+                self.devices,
+                references,
             )
             if plan is None:
                 raise GenerationError("image_vram_insufficient")
@@ -524,11 +560,20 @@ class FluxImageBackend(LocalImageBackend):
                 await asyncio.to_thread(
                     check_mask, references[0], mask, request.width, request.height
                 )
+            # Every reference is conditioned on at most a 1 MP canvas, the size EDIT-001
+            # measures; larger uploads are downscaled here, before any GPU is planned.
+            written = references
+            if references:
+                from src.infrastructure.image_edit_compose import bound_references
+
+                written = await asyncio.to_thread(bound_references, references)
             command = self.uv()
-            plan, lease, grant = await self.plan_flux(pixels, request.kind)
+            plan, lease, grant = await self.plan_flux(
+                pixels, request.kind, len(references)
+            )
             try:
                 content, body, seed, receipt = await self.run_job(
-                    command, request, plan, False, references
+                    command, request, plan, False, written
                 )
             finally:
                 # After run_job returns or raises the worker group is already killed and reaped.

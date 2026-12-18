@@ -55,6 +55,9 @@ IDS = [
     "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b",
 ]
 FLUX3_SHARED = dict(SHARED, max_pixels=768 * 768)
+# A shared mode a (future) measured shared edit run admitted edits on; without the key a shared
+# mode serves text to image only.
+FLUX3_SHARED_EDIT = dict(FLUX3_SHARED, edit_max_references=10)
 
 
 def make_flux3_model(root):
@@ -116,7 +119,7 @@ def layout(tmp_path):
         manifest=manifest,
         envelope=write_envelope(
             tmp_path / "envelope.json",
-            {"cuda-encoder-cpu": FLUX3_SHARED, "cuda": EXCLUSIVE},
+            {"cuda-encoder-cpu": FLUX3_SHARED_EDIT, "cuda": EXCLUSIVE},
         ),
         safety=safety,
         safety_manifest=manifest_path(safety),
@@ -464,7 +467,13 @@ async def test_flux2_edit_adds_references_only_for_edits(tmp_path, killed):
     paths = dict(
         model=model,
         manifest=manifest,
-        envelope=write_flux2_envelope(tmp_path / "envelope.json"),
+        envelope=write_flux2_envelope(
+            tmp_path / "envelope.json",
+            {
+                "cuda-sequential": dict(SHARED, edit_max_references=4),
+                "cuda-offload": EXCLUSIVE,
+            },
+        ),
         safety=safety,
         safety_manifest=manifest_path(safety),
         nsfw=nsfw,
@@ -501,6 +510,159 @@ async def test_flux2_edit_adds_references_only_for_edits(tmp_path, killed):
     assert body["references"] == 2 and "--input-dir" in seen["argv"]
     assert media.model_id == flux.MODEL_ID and media.details["ai_label"] is True
     assert rgb_of(media.content) == labelled_rgb(512, 512, (9, 9, 9))
+
+
+@pytest.mark.asyncio
+async def test_an_edit_never_runs_beside_core_on_a_text_to_image_shared_mode(
+    layout, killed
+):
+    """IMG-001 shared modes measure text to image only; an edit needs an exclusive grant."""
+    write_envelope(
+        layout["envelope"], {"cuda-encoder-cpu": FLUX3_SHARED, "cuda": EXCLUSIVE}
+    )
+    request = edit_request(["reference"] * 10)
+    refs = [pattern_png(32, 32, seed) for seed in range(10)]
+    idle = FakeSpawner(hang({}))
+    with pytest.raises(GenerationError) as caught:
+        await backend_for(layout, idle, gpus=((0, 24000),)).generate(
+            request, inputs=resolved(request, refs)
+        )
+    assert caught.value.code == "image_exclusive_required" and not idle.calls
+    # Text to image of the same size still runs in the shared mode.
+    shared = FakeSpawner(
+        worker_writes(solid_png(512, 512, (1, 1, 1)), width=512, height=512)
+    )
+    media = await backend_for(layout, shared).generate(
+        GenerationRequest(kind="image", prompt=PROMPT, width=512, height=512)
+    )
+    assert media.details["device"] == "cuda-encoder-cpu"
+    # With a grant the edit runs in the exclusive mode.
+    broker = FakeBroker()
+    spawn = FakeSpawner(
+        worker_writes(
+            solid_png(512, 512, (2, 2, 2)), width=512, height=512, device="cuda"
+        )
+    )
+    media = await backend_for(
+        layout, spawn, gpus=((0, 16000),), exclusive_broker=broker
+    ).generate(request, inputs=resolved(request, refs))
+    assert media.details["device"] == "cuda"
+    assert broker.events == [("acquire", "image_edit"), ("release", True)]
+
+
+@pytest.mark.parametrize(
+    "references, shared",
+    [(1, True), (2, True), (3, False), (10, False)],
+    ids=["one", "at-limit", "over-limit", "ten"],
+)
+def test_a_shared_mode_admits_edits_only_up_to_its_measured_references(
+    references, shared
+):
+    modes = {
+        "cuda-encoder-cpu": dict(FLUX3_SHARED, edit_max_references=2),
+        "cuda": EXCLUSIVE,
+    }
+    plan = flux.choose_mode(
+        ((0, 24000),), modes, 512 * 512, False, flux3.DEVICES, references
+    )
+    assert (plan is not None) is shared
+    # Text to image ignores the key.
+    assert flux.choose_mode(((0, 24000),), modes, 512 * 512, False, flux3.DEVICES)
+
+
+@pytest.mark.parametrize(
+    "mode, valid",
+    [
+        (dict(SHARED, edit_max_references=1), True),
+        (dict(SHARED, edit_max_references=10), True),
+        (dict(SHARED, edit_max_references=0), False),
+        (dict(SHARED, edit_max_references=11), False),
+        (dict(SHARED, edit_max_references=True), False),
+        (dict(SHARED, edit_max_references="4"), False),
+        (dict(EXCLUSIVE, edit_max_references=4), False),
+        (dict(SHARED, other=1), False),
+    ],
+    ids=["one", "ten", "zero", "eleven", "bool", "string", "exclusive", "unknown-key"],
+)
+def test_the_edit_reference_key_is_validated(mode, valid):
+    assert (flux.parse_mode(mode) is not None) is valid
+
+
+@pytest.mark.parametrize(
+    "size, target",
+    [
+        ((1024, 1024), None),
+        ((1024, 768), None),
+        ((1020, 1020), None),
+        ((64, 64), None),
+        ((1025, 1024), "fit"),
+        ((1023, 1025), "fit"),
+        ((4032, 3024), "fit"),
+        ((2304, 1728), "fit"),
+        ((20000, 16), None),
+        ((40000, 64), "fit"),
+    ],
+    ids=[
+        "1mp",
+        "1024x768",
+        "grid-1mp",
+        "small",
+        "one-over",
+        "canvas-over",
+        "12mp",
+        "4mp",
+        "thin-strip",
+        "strip",
+    ],
+)
+def test_reference_target_caps_the_token_canvas_at_one_megapixel(size, target):
+    result = compose.reference_target(*size)
+    if target is None:
+        assert result is None
+        return
+    width, height = result
+    assert compose.canvas_pixels(width, height) <= compose.REFERENCE_MAX_PIXELS
+    assert width <= size[0] and height <= size[1]
+    if min(size) >= 256:
+        assert abs(width / height - size[0] / size[1]) < 0.01
+        # Not shrunk more than the canvas rounding needs.
+        assert (
+            compose.canvas_pixels(width, height) > 0.95 * compose.REFERENCE_MAX_PIXELS
+        )
+
+
+def test_bound_reference_keeps_small_bytes_and_passes_unreadable_ones():
+    small = pattern_png(64, 48, fmt="JPEG")
+    assert compose.bound_reference(small) is small
+    assert compose.bound_reference(b"not an image") == b"not an image"
+    large = pattern_png(2304, 1728, fmt="WEBP")
+    bounded = compose.bound_reference(large)
+    with Image.open(io.BytesIO(bounded)) as image:
+        assert image.format == "PNG" and image.size == compose.reference_target(
+            2304, 1728
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_large_upload_is_written_downscaled_to_a_1_mp_canvas(layout, killed):
+    """The web UI sends one reference up to 20 MP; the worker never sees more than 1 MP."""
+    big = pattern_png(2304, 1728, fmt="JPEG")
+    small = pattern_png(64, 64, 5)
+    request = edit_request(["reference", "reference"])
+    seen = {}
+    spawn = FakeSpawner(
+        worker_writes(solid_png(512, 512, (3, 3, 3)), width=512, height=512, seen=seen)
+    )
+    media = await backend_for(layout, spawn).generate(
+        request, inputs=resolved(request, [big, small])
+    )
+    with Image.open(io.BytesIO(seen["inputs"]["ref0"])) as image:
+        size = image.size
+    assert size == compose.reference_target(2304, 1728)
+    assert compose.canvas_pixels(*size) <= compose.REFERENCE_MAX_PIXELS
+    assert seen["inputs"]["ref1"] == small
+    assert media.details["references"] == 2
+    assert not any(layout["temp"].iterdir())
 
 
 @pytest.mark.asyncio

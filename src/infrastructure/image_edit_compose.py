@@ -13,11 +13,18 @@ normalizer, masks are PNG, every side is checked against the request before any 
 """
 
 import io
+import math
 
 from src.application.ports.media_generation import GenerationError
 from src.application.services.media_safety import label_rects
 
 MASK_THRESHOLD = 128
+# Largest canvas one reference is conditioned on: its sides rounded up to the 16 px token grid
+# must fit 1024 x 1024 (4096 tokens). diffusers keeps a single FLUX 3 reference whole up to a
+# 4 MP canvas, which EDIT-001 never measures, so the host downscales larger references first
+# (ADR-227 §9.2.1). Corpus references (at most 1024 x 1024, multiples of 64) are unchanged.
+REFERENCE_MAX_PIXELS = 1024 * 1024
+TOKEN_GRID = 16
 # Every image handled here is at most the request size (1024 x 1024) or an upload reference.
 MAX_DECODE_PIXELS = 50_000_000
 REFERENCE_FORMATS = ("PNG", "JPEG", "WEBP")
@@ -44,6 +51,51 @@ def image_size(data, formats=REFERENCE_FORMATS):
             return image.size
     except ValueError:
         return None
+
+
+def canvas_pixels(width, height, grid=TOKEN_GRID):
+    """Return the pixels of the token-grid canvas of a width x height picture."""
+    return (-(-width // grid) * grid) * (-(-height // grid) * grid)
+
+
+def reference_target(width, height, max_pixels=REFERENCE_MAX_PIXELS):
+    """Return the downscaled (width, height) of a reference, or None when its canvas fits.
+
+    The aspect ratio is kept; the scale backs off by 0.5 % until the rounded canvas fits.
+    """
+    if canvas_pixels(width, height) <= max_pixels:
+        return None
+    scale = math.sqrt(max_pixels / (width * height))
+    while True:
+        target = (max(1, int(width * scale)), max(1, int(height * scale)))
+        if canvas_pixels(*target) <= max_pixels:
+            return target
+        scale *= 0.995
+
+
+def bound_reference(data, max_pixels=REFERENCE_MAX_PIXELS):
+    """Return the reference bytes unchanged when they fit, else an RGB PNG downscaled to fit.
+
+    Bytes whose header cannot be read are returned as they are: the worker refuses them.
+    """
+    from PIL import Image
+
+    size = image_size(data)
+    if size is None:
+        return data
+    target = reference_target(*size, max_pixels=max_pixels)
+    if target is None:
+        return data
+    try:
+        image = rgb(data, REFERENCE_FORMATS)
+        return encode(image.resize(target, Image.Resampling.LANCZOS))
+    except (ValueError, OSError):
+        raise GenerationError("image_request_invalid") from None
+
+
+def bound_references(references, max_pixels=REFERENCE_MAX_PIXELS):
+    """Apply bound_reference to every reference, in order."""
+    return tuple(bound_reference(data, max_pixels) for data in references)
 
 
 def check_mask(reference, mask, width, height):

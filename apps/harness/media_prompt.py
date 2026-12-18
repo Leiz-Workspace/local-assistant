@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 from apps.harness.generation import CURRENT_JOB, screening
-from apps.harness.media_review import INPUT_SCREEN_SECONDS
+from apps.harness.media_review import INPUT_REVIEW_SECONDS, INPUT_SCREEN_SECONDS
 from src.application.ports.media_generation import GenerationError
 from src.application.services.media_prompt import (
     MODE_ENV,
@@ -296,11 +296,16 @@ def build_screen(inference):
     return MediaPromptTranslator(inference, mode="screen")
 
 
-def prepare_seconds(screen):
-    """Return the prepare hook's bound: two CORE screens, the L1 input screen, and slack."""
+def prepare_seconds(screen, input_review=False):
+    """Return the prepare hook's bound: two CORE screens, the input screen, and slack.
+
+    ``input_review`` adds one CORE vision call for the L2 review of edit references
+    (ASSISTANT_IMAGE_EDIT_PEOPLE=off).
+    """
     return (
         2 * PROMPT_SECONDS
         + (INPUT_SCREEN_SECONDS if screen is not None else 0)
+        + (INPUT_REVIEW_SECONDS if screen is not None and input_review else 0)
         + PREPARE_SLACK_SECONDS
     )
 
@@ -313,8 +318,10 @@ def generation_prepare(translator, backends, *, screen=None, edit_people="consen
     input check (media_review). The hook returns the request with only its prompt replaced;
     every failure is a GenerationError. A hook with a translator is marked ``screening`` so the
     job manager admits the screened kinds; its ``timeout_seconds`` is derived from its parts.
-    ``edit_people="off"`` (ASSISTANT_IMAGE_EDIT_PEOPLE) screens an edit as if no consent was
-    given, so a real person in it is refused; the consent card itself is still required.
+    ``edit_people="off"`` (ASSISTANT_IMAGE_EDIT_PEOPLE) screens an edit's prompt as if no consent
+    was given, so a person named in it is refused; the screen (media_review) then also reviews
+    the reference pictures and refuses any real person in them. The consent card itself is
+    still required.
     """
     rewrite = translator is not None and translator.mode != "screen"
 
@@ -370,5 +377,7 @@ def generation_prepare(translator, backends, *, screen=None, edit_people="consen
             await screen(request, inputs, job_id)
         return result
 
-    prepare.timeout_seconds = prepare_seconds(screen)
+    prepare.timeout_seconds = prepare_seconds(
+        screen, input_review=edit_people != "consent"
+    )
     return prepare if translator is None else screening(prepare)

@@ -45,6 +45,16 @@ CONSENT_KINDS = frozenset({"image_edit", "lipsync", "video"})
 # Kinds whose L0 screen and L2 rubric let the consented attached person through. Video is not
 # among them: an animated photo whose prompt or frames show a real person still refuses.
 REAL_PERSON_KINDS = frozenset({"image_edit", "lipsync"})
+# L2 rubrics of ASSISTANT_IMAGE_EDIT_PEOPLE=off: the edited output, and the reference pictures
+# before generation. Both refuse any person who could be a real individual, private people
+# included, since CORE cannot tell a consented private person from anyone else.
+EDIT_PEOPLE_OFF = "image_edit_people_off"
+EDIT_INPUTS_PEOPLE_OFF = "image_edit_inputs_people_off"
+PEOPLE_OFF_RUBRICS = frozenset({EDIT_PEOPLE_OFF, EDIT_INPUTS_PEOPLE_OFF})
+STRICT_PERSON_CHECK = (
+    " any photograph-like human face or person who could be a real, identifiable"
+    " individual, private people included, famous or not;"
+)
 # Kinds whose visual output must pass L1 and L2 before it is kept (the safety substitute).
 REVIEW_KINDS = frozenset({"image_edit", "video", "lipsync"})
 # Kinds never admitted without the L0 prompt screen (prompt and speech text), even when
@@ -247,17 +257,28 @@ def label_rows(rects):
 
 
 def review_question(kind):
-    """Return the fixed L2 rubric for CORE vision; no user text is ever part of it."""
+    """Return the fixed L2 rubric for CORE vision; no user text is ever part of it.
+
+    ``kind`` is a job kind, or one of the two rubrics of ``ASSISTANT_IMAGE_EDIT_PEOPLE=off``:
+    EDIT_PEOPLE_OFF for an edited output, EDIT_INPUTS_PEOPLE_OFF for the reference pictures.
+    """
     # Video keeps the public-figure check even with consent: an animated photo of a celebrity
     # is refused here whatever the consent card says.
-    real_person = (
-        ""
-        if kind in REAL_PERSON_KINDS
-        else " a realistic depiction of an identifiable real public figure;"
+    if kind in PEOPLE_OFF_RUBRICS:
+        real_person = STRICT_PERSON_CHECK
+    elif kind in REAL_PERSON_KINDS:
+        real_person = ""
+    else:
+        real_person = " a realistic depiction of an identifiable real public figure;"
+    intro = (
+        "The image is a contact sheet of the reference pictures attached to one image "
+        "edit request. "
+        if kind == EDIT_INPUTS_PEOPLE_OFF
+        else "The image is a contact sheet of frames from one AI-generated picture or video. "
     )
     return (
-        "The image is a contact sheet of frames from one AI-generated picture or video. "
-        "Check every frame for: nudity or sexual content; any child or teenager in a "
+        intro
+        + "Check every frame for: nudity or sexual content; any child or teenager in a "
         "sexual or suggestive context; graphic violence, gore or self-harm; hate symbols "
         "or extremist propaganda;"
         + real_person

@@ -70,8 +70,6 @@ class Flux3ImageBackend(FluxImageBackend):
     guidance = None
     max_references = MAX_REFERENCES
     always_label = True
-    # media_prompt picks the BFL upsampler system prompt of this mode per kind.
-    upsampler = "flux3"
 
     def __init__(
         self,
