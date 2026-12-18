@@ -46,6 +46,8 @@ Bật tính năng (một lần) theo ADR-229 mục 7: thêm `ASSISTANT_API_KEYS=
 
 Trong các ví dụ: `AEVRA=http://127.0.0.1:7090/api/v1/harness` và `KEY` là khóa.
 
+App ở mạng khác: dùng địa chỉ tunnel thay cho `127.0.0.1:7090`, xem [hướng dẫn cho máy ngoài mạng](AEVRA_API_KEYS_REMOTE_GUIDE.md).
+
 ### 3.1 Kiểm kết nối
 
 ```bash

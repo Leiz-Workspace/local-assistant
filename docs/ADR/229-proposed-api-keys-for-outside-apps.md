@@ -98,3 +98,19 @@ Log: `harness_api_key_request key_id=… method=… status=…`, `harness_api_ke
 4. Kiểm: `curl -H "X-API-Key: $KEY" http://127.0.0.1:7090/api/v1/harness/status` → 200; không khóa → như cũ; `/api/v1/harness/stack/switch` với khóa → 403.
 
 **Rollback:** `ASSISTANT_API_KEYS=0` (hoặc xóa hai dòng) rồi restart stack; hoặc chỉ `aevra keys revoke <id>` cho một khóa. Dữ liệu của principal khóa nằm trong kho harness như dữ liệu UI và không bị xóa khi tắt cờ.
+
+## Phụ lục 1: đường vào tạm bằng Cloudflare Quick Tunnel (2026-12-18)
+
+- **Quyết định:** chưa có tên miền, chủ dự án chọn Quick Tunnel (`*.trycloudflare.com`) cho app ở mạng khác. Đây là đường vào tạm, thay cho phương án Tunnel có tên cùng Access ở §6 cho tới khi có tên miền.
+- **Cách chạy:** container `aevra-quick-tunnel` (`cloudflare/cloudflared:2026.11.0`, `--network host`, `--restart unless-stopped`) trỏ tới `http://127.0.0.1:7090`. Không nằm trong `aevra-stack`, nên restart stack không đổi địa chỉ.
+- **Điều kiện an toàn:** bản vá #264, `proxy_key_required`. Khi khóa bật, request qua proxy không có khóa bị đóng ở middleware dù cổng tailnet bật hay tắt. Trên live cổng tailnet đang bật nên các request đó nhận `tailnet_proxy_required`.
+- **Rủi ro chấp nhận:**
+  - khóa là lớp bảo vệ duy nhất trên Internet, không có Access;
+  - địa chỉ ngẫu nhiên, đổi khi container chạy lại;
+  - Quick Tunnel không cam kết thời gian chạy;
+  - Cloudflare chờ phản hồi đầu tiên khoảng 100 giây.
+- **Đã kiểm qua tunnel thật (2026-12-18), với khóa tạm đã thu hồi và xóa:**
+  - không khóa: `/`, `/docs`, `/openapi.json`, `status`, bearer giả đều 403;
+  - có khóa: `status` và `chat` 200; stream nhận đủ khung tới `[DONE]`, giống hệt khi gọi thẳng vào máy;
+  - `stack/switch` 403 `api_key_path_denied`; có `Origin` thì 403 `api_key_browser_denied`; khóa đã thu hồi thì 401.
+- **Hướng dẫn:** `docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`. **Rollback:** `docker rm -f aevra-quick-tunnel`.
