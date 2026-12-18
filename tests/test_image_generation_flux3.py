@@ -348,14 +348,12 @@ def test_factory_builds_the_flux3_backend(layout):
 def test_flux3_backend_declares_its_model_and_limits(layout):
     backend = backend_for(layout, FakeSpawner(hang({})))
     assert backend.readiness().ready
-    assert (backend.model_id, backend.max_references, backend.always_label) == (
-        "flux3-klein",
-        10,
-        True,
-    )
+    assert (backend.model_id, backend.max_references) == ("flux3-klein", 10)
     assert backend.prompt_language == "any" and backend.kinds == {"image", "image_edit"}
     assert backend.request_size() == (768, 768)
-    assert FluxImageBackend.max_references == 4 and not FluxImageBackend.always_label
+    assert FluxImageBackend.max_references == 4
+    # O5 (ADR-227 §7): no backend paints the AI label; the media review owns it.
+    assert not hasattr(backend, "always_label")
 
 
 def test_flux3_readiness_follows_its_prerequisites(layout):
@@ -369,7 +367,7 @@ def test_flux3_readiness_follows_its_prerequisites(layout):
 
 
 @pytest.mark.asyncio
-async def test_flux3_text_to_image_body_and_label(layout, killed, caplog):
+async def test_flux3_text_to_image_body_and_no_backend_label(layout, killed, caplog):
     caplog.set_level("DEBUG")
     output = solid_png(768, 768, (20, 120, 220))
     spawn = FakeSpawner(worker_writes(output, width=768, height=768))
@@ -384,11 +382,13 @@ async def test_flux3_text_to_image_body_and_label(layout, killed, caplog):
     assert "--input-dir" not in argv and argv[-1] == "cuda-encoder-cpu"
     assert argv[argv.index("--model-dir") + 1] == str(layout["model"])
     assert kwargs["env"]["HF_HUB_OFFLINE"] == "1"
-    assert media.model_id == "flux3-klein" and media.details["ai_label"] is True
+    assert media.model_id == "flux3-klein" and "ai_label" not in media.details
     assert "guidance" not in {k for k, v in media.details.items() if v is not None}
-    assert rgb_of(media.content) == labelled_rgb(768, 768, (20, 120, 220))
+    # O5: the output follows ASSISTANT_MEDIA_AI_LABEL (off by default); the backend paints
+    # nothing and adds no text chunk, the media review labels it when the mode asks for it.
+    assert media.content == output
     with Image.open(io.BytesIO(media.content)) as image:
-        assert image.text.get(compose.AI_TEXT_KEY) == compose.AI_TEXT_VALUE
+        assert compose.AI_TEXT_KEY not in image.text
     assert "PRIVATE-PROMPT" not in caplog.text
     assert not any(layout["temp"].iterdir())
 
@@ -408,7 +408,7 @@ async def test_flux3_1024_is_exclusive_only_without_a_broker(layout):
 
 
 @pytest.mark.asyncio
-async def test_flux3_edit_writes_private_references_and_labels_the_result(
+async def test_flux3_edit_writes_private_references_and_leaves_the_label_to_review(
     layout, killed
 ):
     refs = [pattern_png(64, 64, seed) for seed in range(3)]
@@ -423,8 +423,8 @@ async def test_flux3_edit_writes_private_references_and_labels_the_result(
     assert seen["inputs"] == {f"ref{i}": refs[i] for i in range(3)}
     assert set(seen["modes"].values()) == {"0o600"} and seen["dir_mode"] == "0o700"
     assert media.details["references"] == 3 and media.details["masked"] is False
-    assert media.details["ai_label"] is True
-    assert rgb_of(media.content) == labelled_rgb(512, 512, (200, 10, 10))
+    # Edits are no longer always labelled (O5): the review labels them by the label mode.
+    assert "ai_label" not in media.details and media.content == output
     # The private job directory with the references is gone.
     assert not any(layout["temp"].iterdir())
 
@@ -508,8 +508,8 @@ async def test_flux2_edit_adds_references_only_for_edits(tmp_path, killed):
         "references",
     }
     assert body["references"] == 2 and "--input-dir" in seen["argv"]
-    assert media.model_id == flux.MODEL_ID and media.details["ai_label"] is True
-    assert rgb_of(media.content) == labelled_rgb(512, 512, (9, 9, 9))
+    assert media.model_id == flux.MODEL_ID and "ai_label" not in media.details
+    assert rgb_of(media.content) == bytes((9, 9, 9)) * (512 * 512)
 
 
 @pytest.mark.asyncio
@@ -683,17 +683,12 @@ async def test_masked_edit_keeps_every_pixel_outside_the_mask(layout, killed):
         result = image.convert("RGB")
     with Image.open(io.BytesIO(reference)) as image:
         original = image.convert("RGB")
-    rects = label_rects(256, 256)
-    x0, y0 = min(r[0][0] for r in rects), min(r[0][1] for r in rects)
-    for y in range(0, 256, 7):
-        for x in range(0, 256, 5):
-            if x >= x0 and y >= y0:
-                continue
+    # No label corner is skipped: the backend paints none (O5), so outside the mask every
+    # pixel is the reference's, the label corner included.
+    for y in range(0, 256, 3):
+        for x in range(0, 256, 3):
             expected = (250, 0, 250) if x < 128 else original.getpixel((x, y))
             assert result.getpixel((x, y)) == expected, (x, y)
-    # The label is painted last, over kept and generated pixels alike.
-    (bx0, by0, _, _), color = rects[0]
-    assert result.getpixel((bx0, by0)) == tuple(color)
 
 
 @pytest.mark.parametrize(

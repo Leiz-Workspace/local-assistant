@@ -244,14 +244,46 @@ async def test_edit_people_off_screens_the_edit_without_the_consent_allowance(
 
 
 @pytest.mark.asyncio
-async def test_edits_are_labelled_even_with_the_label_switch_off():
+@pytest.mark.parametrize("mode", ["off", False])
+async def test_edits_follow_the_label_mode_and_are_unlabelled_when_off(mode):
+    """O5 (ADR-227 §7): edits are no longer always labelled; off paints and writes nothing."""
+    written = []
+
+    async def disclosure(content, mime_type, source_type):
+        written.append(source_type)
+        return content
+
     classifier, vision = FakeClassifier(), FakeVision()
-    review = MediaReview(classifier, vision, label=False)
+    review = MediaReview(classifier, vision, label=mode, disclosure=disclosure)
     result = GeneratedMedia(png(512, 512), "image/png", "flux3-klein", "rev")
-    await review.review(edit(), result)
-    assert classifier.calls[-1]["label"] == label_rects(512, 512)
-    await review.review(GenerationRequest(kind="image", prompt="x"), result)
+    assert await review.review(edit(), result) is result
     assert classifier.calls[-1]["label"] is None
+    await review.review(GenerationRequest(kind="image", prompt="x"), result)
+    assert classifier.calls[-1]["label"] is None and written == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode, painted", [("metadata", False), ("visible", True), (True, True)]
+)
+async def test_edits_are_labelled_like_every_kind_when_the_mode_is_on(mode, painted):
+    """metadata writes the composite disclosure on an edit; visible also paints the box."""
+    written = []
+
+    async def disclosure(content, mime_type, source_type):
+        written.append((mime_type, source_type))
+        return content + b"|xmp"
+
+    classifier, vision = FakeClassifier(), FakeVision()
+    review = MediaReview(classifier, vision, label=mode, disclosure=disclosure)
+    result = GeneratedMedia(png(512, 512), "image/png", "flux3-klein", "rev")
+    kept = await review.review(edit(), result)
+    assert kept.content.endswith(b"|xmp")
+    expected = label_rects(512, 512) if painted else None
+    assert classifier.calls[-1]["label"] == expected
+    await review.review(GenerationRequest(kind="image", prompt="x"), result)
+    assert classifier.calls[-1]["label"] == expected
+    assert written == [("image/png", "composite"), ("image/png", "trained")]
 
 
 @pytest.mark.asyncio

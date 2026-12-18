@@ -62,7 +62,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     lifespan=lifespan,
     title="Local Assistant",
-    version="0.1.0",
+    version="1.0.1",
     description="Local-first Personal AI Backend",
     docs_url="/docs",
     redoc_url=None,

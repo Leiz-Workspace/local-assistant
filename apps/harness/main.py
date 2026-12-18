@@ -39,7 +39,7 @@ from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
 from apps.harness import assistant_flags, media_flags, media_prompt
-from apps.harness.media_review import build_media_review, media_label_enabled
+from apps.harness.media_review import build_media_review, media_label_mode
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
@@ -295,6 +295,9 @@ def compose(
         deployment = verify_deployment()
         # A bad ADR-210 flag value stops startup, like ASSISTANT_AGENT_LOOP (ADR-210 §5.9).
         assistant_flags.read_all()
+        # ADR-227 §7 (O5): ASSISTANT_MEDIA_AI_LABEL is off|metadata|visible (unset: off); any
+        # other value, or a label without ASSISTANT_MEDIA_SAFETY=1, stops startup here.
+        label_mode = media_label_mode()
         # ADR-211 §10.2: the decision layer loads in the background only with its flag on;
         # off, nothing is imported or read and /status reports "off".
         decision = None
@@ -611,7 +614,7 @@ def compose(
                 video_backend, app.state.video_readiness = create_video_backend(
                     image_backend=image_backend,
                     gpu_coordinator=None if voice is None else voice.admission,
-                    label=media_label_enabled(),
+                    label=label_mode == "visible",
                 )
                 if video_backend is not None:
                     media_backends["video"] = video_backend
@@ -629,7 +632,7 @@ def compose(
                     gpu_coordinator=None if voice is None else voice.admission,
                     video_backend=video_backend,
                     speech_backend=speech_backend,
-                    label=media_label_enabled(),
+                    label=label_mode == "visible",
                 )
                 if lipsync_backend is not None:
                     media_backends["lipsync"] = lipsync_backend
@@ -761,7 +764,7 @@ def compose(
 
     app = FastAPI(
         title="Aevra",
-        version="0.1.0",
+        version="1.0.1",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -814,7 +817,15 @@ def compose(
         )
         LOGGER.warning("product_browser_request_denied code=%s", code)
         return JSONResponse(
-            {"error": {"message": code, "code": code, "type": "invalid_request_error"}},
+            {
+                "error": {
+                    "message": code,
+                    "code": code,
+                    "type": "server_error"
+                    if error.status_code >= 500
+                    else "invalid_request_error",
+                }
+            },
             status_code=error.status_code,
         )
 

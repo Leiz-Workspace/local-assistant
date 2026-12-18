@@ -10,7 +10,9 @@ lease, exclusive broker seam, edit inputs and host mask compositing) with these 
 - the step-distilled model runs 16 steps without guidance, two stages in one worker
   (scripts/image_generation_worker_flux3.py);
 - an edit takes up to ten reference images;
-- every output carries the visible AI label and an AI text chunk (FLUX Kommunity License).
+- like FLUX.2 it paints no AI label: owner decision O5 (ADR-227 §7, §13.1) reads FLUX Kommunity
+  License §2.e(ii) as leaving disclosure to applicable law, so outputs follow
+  ASSISTANT_MEDIA_AI_LABEL (off by default) and are labelled only by the media review.
 
 The envelope (configs/image-envelope-flux3-klein.json) is unmeasured until the IMG-001 FLUX 3
 arm runs in an exclusive GPU window, so readiness refuses with image_envelope_unmeasured. The
@@ -69,7 +71,6 @@ class Flux3ImageBackend(FluxImageBackend):
     steps = STEPS
     guidance = None
     max_references = MAX_REFERENCES
-    always_label = True
 
     def __init__(
         self,

@@ -7,7 +7,8 @@
  * is one POST /generations of kind image_edit with the artifact as the first reference, the
  * owner's consent card (required for every edit: the picture may show a real person) and a size
  * derived from the picture. The job is then followed through GET /generations/{id}; the edited
- * PNG is kept as a new artifact and always carries the visible "AI" label.
+ * PNG is kept as a new artifact; its AI label follows the host setting ASSISTANT_MEDIA_AI_LABEL
+ * (off by default, owner decision O5), so the UI promises no label.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -22,7 +23,7 @@ export const MAX_SIDE = 1024;
 export const POLL_MS = 2000;
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 
-export const CONSENT_TEXT = "Tôi có quyền dùng ảnh này và mọi khuôn mặt trong ảnh; kết quả sẽ mang nhãn \"AI\".";
+export const CONSENT_TEXT = "Tôi có quyền dùng ảnh này và mọi khuôn mặt trong ảnh.";
 
 export const STATE_TEXT = Object.freeze({
   created: "Đã nhận yêu cầu sửa ảnh",

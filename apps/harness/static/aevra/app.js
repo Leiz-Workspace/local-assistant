@@ -1933,7 +1933,7 @@ async function editImage(artifact, trigger) {
     body: h("div", { class: "edit-image-form" },
       h("label", { class: "field" }, h("span", { text: "Cần sửa gì (tiếng Việt hoặc tiếng Anh)" }), field),
       h("label", { class: "checkbox-row" }, consent, h("span", { text: EDIT_CONSENT_TEXT })),
-      h("p", { class: "muted", text: "Ảnh gốc giữ nguyên; kết quả là ảnh mới mang nhãn \"AI\"." })),
+      h("p", { class: "muted", text: "Ảnh gốc giữ nguyên; kết quả là một ảnh mới." })),
     actions: [{ label: "Hủy", value: null, role: "cancel" }, { label: "Sửa ảnh", tone: "primary", submit: true, value: () => ({ prompt: field.value, consent: consent.checked }) }],
   });
   if (!answer) return;
@@ -1949,7 +1949,7 @@ async function editImage(artifact, trigger) {
     const client = { post, get: (path) => api(path, { cache: "no-store" }) };
     const view = await runEdit(client, built.body, { sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)), onState: (step) => announce(step.text) });
     if (view.state === "succeeded" && view.artifactId) {
-      toast("Đã sửa xong; ảnh mới mang nhãn AI.", "info");
+      toast("Đã sửa xong; đã lưu thành ảnh mới.", "info");
       previewPanel.open({ id: view.artifactId, name: view.name, size: view.size, media_type: "image/png" }, trigger);
     } else if (view.state === "failed") {
       toast(editErrorText(view.code, ERRORS), "error", 8000);

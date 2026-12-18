@@ -16,8 +16,11 @@ Layers (each one refuses on doubt; a refused output is never stored or shown):
   show a real person.
 - Every kind in ``SCREEN_KINDS`` is admitted only when the L0 screen is wired, whether or not
   translation is on (screen-only CORE call, ``media_prompt`` target ``check``).
-- Visible AI label: a dark box with the letters "AI" in the bottom-right corner, drawn as plain
-  rectangles (``label_rects``) so the host can paint raw rgb24 frames and the worker PNGs alike.
+- Visible AI label (``ASSISTANT_MEDIA_AI_LABEL=visible``; off by default since the owner
+  decision O5 of 2026-12-18): a dark box with the letters "AI" in the bottom-right corner, drawn
+  as plain rectangles (``label_rects``) so the host can paint raw rgb24 frames and the worker
+  PNGs alike. The machine-readable disclosure (modes metadata and visible) is written by
+  src/infrastructure/media_disclosure.py; a failed write is ``media_label_write_failed``.
 """
 
 import json
@@ -77,6 +80,7 @@ CODES = frozenset(
         "media_review_unavailable",
         "media_input_refused",
         "media_label_missing",
+        "media_label_write_failed",
     }
 )
 LABEL_TEXT = "AI"

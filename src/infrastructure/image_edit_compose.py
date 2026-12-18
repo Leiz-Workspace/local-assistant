@@ -1,12 +1,15 @@
-"""Host-side mask compositing and the visible AI label for edited and FLUX 3 images (ADR-227 WP14).
+"""Host-side mask compositing for edited images, and the AI label painter of the EDIT-001 runner.
 
 The model never decides which pixels an inpainting edit keeps. With a mask, the host takes the
 model's output only where the mask is white (value >= 128) and the first reference everywhere
-else, so outside the mask the result equals the reference pixel for pixel (except under the AI
-label, which is always painted last). The label uses the same rectangles as media_review and the
-video backends (media_safety.label_rects), so painting it twice changes nothing. The PNG also
-carries a text chunk saying it is AI-generated; the visible label is the binding one, because a
-later re-encode (the media_review worker) may drop the chunk.
+else, so outside the mask the result equals the reference pixel for pixel (ADR-227 WP14).
+
+The app paints no label here: since owner decision O5 (ADR-227 §7) an edit follows
+ASSISTANT_MEDIA_AI_LABEL like every other kind, and the media review paints the visible label
+(mode visible, after compositing, so outside the mask only the label corner differs) and writes
+the metadata. ``label_png`` stays for the registered EDIT-001 runner (benchmarks/edit_eval.py),
+which runs bare workers; it uses the same rectangles as media_review and the video backends
+(media_safety.label_rects), so painting it twice changes nothing, and adds a PNG text chunk.
 
 All decoding is bounded: references are PNG, JPEG or WEBP already accepted by the upload
 normalizer, masks are PNG, every side is checked against the request before any full decode.
