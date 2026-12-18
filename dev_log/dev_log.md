@@ -8974,3 +8974,19 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - reindex nền sang `_v2`, cần chủ dự án cho tạo collection trên Qdrant thật;
   - đo §8.2, cần đăng ký bộ đo trước.
   - Sắp xếp theo cosine ở đường thụ động sẽ được tính khi thiết kế phép đo.
+
+## 2026-12-18 — LLM thuần cho khóa và "Try it out" trên Swagger của tunnel (ADR-229 Phụ lục 4)
+
+- **Chủ dự án:** "Làm cả hai".
+- **LLM thuần:** `POST /v1/chat/completions` (route dạng OpenAI của web UI) mở cho khóa:
+  - chỉ stream, không tool, không agent, không trí nhớ;
+  - giữ slot model của khóa;
+  - bị chặn khi chế độ full-core bật.
+  - Dùng được SDK OpenAI: `base_url=<tunnel>/v1`.
+- **Swagger qua tunnel:**
+  - có Try it out; CSP `connect-src 'self'`; hai file CDN ghim bằng SRI sha384.
+  - Khóa nhận `Origin` chỉ khi cờ docs bật, `Origin` bằng `https://<Host>` (đã kiểm: Quick Tunnel giữ nguyên `Host`), và không có cookie phiên Aevra.
+- **Kiểm:**
+  - 87 test khóa. Kiểm đột biến 5 trường hợp, đều bị test bắt.
+  - Bộ khóa, tailnet, product harness, stack guard, api docs: 1001 passed, 1 skipped. Ruff sạch.
+- **Tài liệu:** hướng dẫn mục 2.2, 2.4, 3.9 (curl, SDK OpenAI Python và Node), ADR Phụ lục 4, runbook.
