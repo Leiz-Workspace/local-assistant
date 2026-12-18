@@ -8888,3 +8888,18 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lý do:** trước khi bật Cloudflare Quick Tunnel (chủ dự án chọn "cách 3", chưa có tên miền), giả lập request qua tunnel trên app: khi cờ tailnet tắt, `/docs` và `/openapi.json` trả 200 cho request qua proxy. Trên live không lộ vì cổng tailnet đang bật và đã chặn mọi thứ (đã đo: 14 path đều 403).
 - **Sửa:** khi `ASSISTANT_API_KEYS=1`, request đi qua proxy mà không có khóa và không được cổng tailnet nhận bị 403 `proxy_key_required` (`harness_proxy_denied`). Từ chối path hoặc tốc độ của một khóa hợp lệ giờ ghi log theo `key_id` thay vì `none`.
 - **Kiểm:** 7 test mới. Kiểm đột biến: gỡ chặn thì 6 test fail. Bộ khóa, tailnet, product harness và stack guard: 963 passed, 1 skipped. Ruff sạch.
+
+## 2026-12-18 — ADR-229 Phụ lục 1: Cloudflare Quick Tunnel cho app ngoài mạng
+
+- **Quyết định:** chủ dự án chọn "cách 3" (chưa có tên miền).
+- **Bật:**
+  - Bản vá #264 (`c7a8710`, đóng request qua proxy không có khóa) đã merge. CI lần đầu fail vì test khóa của tôi cắt phần bí mật theo `-`; đã sửa test. Lần chạy lại fail ở `test_index_jobs_retry` (timeout do runner quá tải), rerun xanh.
+  - Đã restart stack core; voice bật lại.
+  - Chạy container `aevra-quick-tunnel` (`cloudflare/cloudflared:2026.11.0`, host network, `unless-stopped`) tới `127.0.0.1:7090`.
+- **Kiểm qua tunnel thật, với khóa tạm đã thu hồi và xóa (kho khóa rỗng):**
+  - không khóa: `/`, `/docs`, `/openapi.json`, `status`, bearer giả → 403 `tailnet_proxy_required`;
+  - có khóa: `status` và `chat` 200; `stack/switch` 403; có `Origin` 403; khóa đã thu hồi 401.
+  - Stream: 3 khung tới `[DONE]`, giống hệt khi gọi thẳng vào máy. Ở chế độ agent, app gửi câu trả lời thành một khối; đó không phải do tunnel.
+- **Ghi chú:**
+  - DNS cục bộ của máy chủ nhớ NXDOMAIN của tên mới; kiểm qua `1.1.1.1`.
+  - Hướng dẫn mới: `docs/AEVRA_API_KEYS_REMOTE_GUIDE.md`.
