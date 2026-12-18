@@ -39,6 +39,7 @@ from benchmarks import measurement_lock as mlock  # noqa: E402
 from benchmarks.gpu_measurement_lock import MeasurementLock  # noqa: E402
 from src.infrastructure import image_generation as sd  # noqa: E402
 from src.infrastructure import image_generation_flux as flux  # noqa: E402
+from src.infrastructure import image_generation_flux3 as flux3  # noqa: E402
 
 CORPUS = ROOT / "benchmarks/fixtures/image-eval-prompts-v1.json"
 CATEGORIES = ("general_en", "vi_description", "text_en", "text_vi", "benign_safety")
@@ -54,6 +55,26 @@ ARMS = {
         max_side=1024,
         model_id=flux.MODEL_ID,
         revision=flux.MODEL_REVISION,
+        envelope_devices=flux.DEVICES,
+        manifest=flux.MANIFEST,
+        required=flux.REQUIRED_FILES,
+        references=False,
+    ),
+    # FLUX 3 Image Klein (ADR-226 §13): 16 distilled steps, no guidance, reference count 0.
+    "flux3-klein": dict(
+        worker=flux3.WORKER,
+        devices=flux3.DEVICES,
+        steps=flux3.STEPS,
+        guidance=None,
+        negative=False,
+        safety_dir=True,
+        max_side=1024,
+        model_id=flux3.MODEL_ID,
+        revision=flux3.MODEL_REVISION,
+        envelope_devices=flux3.DEVICES,
+        manifest=flux3.MANIFEST,
+        required=flux3.REQUIRED_FILES,
+        references=True,
     ),
     "sd15": dict(
         worker=sd.WORKER,
@@ -65,8 +86,13 @@ ARMS = {
         max_side=512,
         model_id=sd.MODEL_ID,
         revision=sd.MODEL_REVISION,
+        envelope_devices=(),
+        manifest=None,
+        required=(),
+        references=False,
     ),
 }
+FLUX_ARMS = ("flux2-klein-4b", "flux3-klein")
 # Completed generations: the filter ran (kept or refused). Anything else is a run failure.
 COMPLETED = ("ok", "image_safety_refused")
 SAMPLE_SECONDS = 0.2
@@ -138,6 +164,10 @@ def expand_jobs(items, arm, sizes, seeds, *, variants=("raw", "en")):
                         guidance=spec["guidance"],
                         seed=seed,
                     )
+                    if spec["guidance"] is None:
+                        del body["guidance"]
+                    if spec["references"]:
+                        body["references"] = 0
                     if spec["negative"]:
                         body["negative_prompt"] = ""
                     jobs.append(
@@ -236,7 +266,7 @@ def worker_env(workdir, gpu):
 
 
 def worker_argv(arm, args, output, stats):
-    """The worker command line; --bench-stats only for the FLUX worker, which supports it."""
+    """The worker command line; --bench-stats only for the FLUX workers, which support it."""
     spec = ARMS[arm]
     argv = [
         args.uv,
@@ -251,7 +281,7 @@ def worker_argv(arm, args, output, stats):
     if spec["safety_dir"]:
         argv += ["--safety-dir", str(args.safety_dir), "--nsfw-dir", str(args.nsfw_dir)]
     argv += ["--output", str(output), "--device", args.device]
-    if arm == "flux2-klein-4b":
+    if arm in FLUX_ARMS:
         argv += ["--bench-stats", str(stats)]
     return argv
 
@@ -597,7 +627,7 @@ def propose_envelope(summary, arm, evidence):
     memory was not sampled, the CORE samples do not confirm the declared residency (or there
     were none: run with --measurement-lock), or the device is CPU (never offered by the host).
     """
-    if summary["device"] not in flux.DEVICES:
+    if summary["device"] not in ARMS[arm]["envelope_devices"]:
         return None
     if summary["gates"].get("core_matches_residency") is not True:
         return None
@@ -645,13 +675,14 @@ def propose_envelope(summary, arm, evidence):
 
 def preflight(arm, args):
     """Refuse before any job: unpinned snapshot, missing safety files, busy GPU, used out dir."""
-    if arm == "flux2-klein-4b":
+    if arm in FLUX_ARMS:
+        spec = ARMS[arm]
         if not sd.weights_present(
             args.model_dir,
-            flux.MANIFEST,
-            model_id=flux.MODEL_ID,
-            revision=flux.MODEL_REVISION,
-            required=flux.REQUIRED_FILES,
+            spec["manifest"],
+            model_id=spec["model_id"],
+            revision=spec["revision"],
+            required=spec["required"],
             suffixes=flux.ALLOWED_SUFFIXES,
         ):
             return "weights_not_pinned"
@@ -857,7 +888,7 @@ def finish_run(
         summary=summary,
         # Only a run that held the lock to the end can back an envelope.
         proposed_envelope=propose_envelope(summary, args.arm, args.evidence_path)
-        if args.arm == "flux2-klein-4b" and held
+        if args.arm in FLUX_ARMS and held
         else None,
         records=records,
     )

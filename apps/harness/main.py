@@ -579,13 +579,19 @@ def compose(
                     product.admission.pause_gate = gpu_admission.core_paused
                 app.state.gpu_admission = gpu_admission
                 app.state.image_backend = image_backend
+                # ADR-224 §9: a reranker with ASSISTANT_RAG_RERANK_DEVICE=gpu-lease takes its
+                # short lease from this admission; with the rerank flag off nothing reads it.
+                if getattr(app.state, "index_service", None) is not None:
+                    app.state.index_service.gpu_coordinator = gpu_admission
                 # Port v2 kinds (image_edit, video, lipsync, speech) are admitted only when
                 # their flag is 1 and a backend is wired (ADR-227); none is wired yet.
                 # Prompt translation + L0 (ASSISTANT_MEDIA_PROMPT_TRANSLATE) and the output
                 # safety substitute (ASSISTANT_MEDIA_SAFETY) are off by default; then both
                 # are None and the job manager and /image behave exactly as before.
                 media_translator = media_prompt.build_translator(product.inference)
-                media_safety = build_media_review()
+                # Real people in edits (ASSISTANT_IMAGE_EDIT_PEOPLE): "consent" by default.
+                edit_people = media_flags.edit_people()
+                media_safety = build_media_review(edit_people=edit_people)
                 app.state.media_prompt = media_translator
                 app.state.media_review = media_safety
                 # With the safety substitute on and translation off, generation jobs still
@@ -599,6 +605,13 @@ def compose(
                 media_backends = (
                     {} if image_backend is None else {"image": image_backend}
                 )
+                enabled_kinds = media_flags.enabled_kinds()
+                # Image edit (ADR-227 WP14) uses the same FLUX backend, only with
+                # ASSISTANT_IMAGE_EDIT=1; SD 1.5 cannot edit, so the kind stays unavailable.
+                if "image_edit" in enabled_kinds and "image_edit" in getattr(
+                    image_backend, "kinds", ()
+                ):
+                    media_backends["image_edit"] = image_backend
                 # Video (ADR-227 WP15) stays off unless ASSISTANT_VIDEO_GENERATION_ENABLED=1
                 # and the pinned Wan2.2 files, worker lock, uv and the FFmpeg sandbox are all
                 # present; with the flag off only the flag is read and nothing is wired.
@@ -630,7 +643,7 @@ def compose(
                 jobs = GenerationJobs(
                     product.admission,
                     backends=media_backends or None,
-                    enabled_kinds=media_flags.enabled_kinds(),
+                    enabled_kinds=enabled_kinds,
                     store=app.state.artifact_store,
                     prepare=None
                     if media_translator is None and media_safety is None
@@ -640,6 +653,7 @@ def compose(
                         screen=None
                         if media_safety is None
                         else media_safety.screen_inputs,
+                        edit_people=edit_people,
                     ),
                     review=None if media_safety is None else media_safety.review,
                 )

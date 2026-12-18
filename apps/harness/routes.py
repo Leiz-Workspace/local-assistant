@@ -845,6 +845,22 @@ def image_capability(app, generation, tools):
     )
 
 
+def image_edit_capability(generation):
+    """The /status image_edit block, or {} when no edit backend is wired (the flag is off)."""
+    backends = getattr(generation, "backends", None) or {}
+    backend = backends.get("image_edit")
+    if backend is None:
+        return {}
+    limit = getattr(backend, "max_references", 1)
+    return dict(
+        available=bool(generation.available("image_edit")),
+        model=str(getattr(backend, "model_id", "")),
+        max_references=limit if type(limit) is int and 1 <= limit <= 10 else 1,
+        mask=True,
+        consent_required=True,
+    )
+
+
 def artifact_capabilities(app):
     """Report whether the disk artifact store is open and its per-owner limits (ADR-202)."""
     from src.infrastructure import artifact_store
@@ -1764,6 +1780,10 @@ async def status(request: Request):
     if exclusive:
         # ADR-228 adds its fields to the same block; with both flags on the keys do not overlap.
         extra["gpu"] = {**extra.get("gpu", {}), **exclusive["gpu"]}
+    edit = image_edit_capability(generation)
+    if edit:
+        # ADR-227 WP14: present only while an edit backend is wired (ASSISTANT_IMAGE_EDIT=1).
+        extra["image_edit"] = edit
     return dict(
         schema_version=1,
         product="Aevra",

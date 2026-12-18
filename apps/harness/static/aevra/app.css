@@ -109,6 +109,8 @@ select, textarea, input[type="text"], input[type="number"], input[type="search"]
 ::placeholder { color: var(--muted); opacity: 1; }
 .field { display: grid; gap: 6px; color: var(--muted); margin: 0 0 14px; }
 .field > span { font-weight: 600; color: var(--text); }
+.edit-image-form .checkbox-row { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; }
+.edit-image-form .checkbox-row input { margin-top: 3px; }
 .toggle { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 14px; cursor: pointer; }
 .toggle input { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--accent); }
 .toggle span { display: grid; }

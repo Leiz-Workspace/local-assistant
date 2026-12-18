@@ -292,6 +292,22 @@ Theo D6, job nặng (video, lip sync, ảnh 1024 px mà envelope đánh dấu `e
 - `FluxImageBackend` nhận `kinds={image, image_edit}`; stdin worker thêm `"inputs"`, worker truyền `image=[PIL]` cho pipeline. Mask do host ghép.
 - Cờ `ASSISTANT_IMAGE_EDIT=0`; chính sách người thật `ASSISTANT_IMAGE_EDIT_PEOPLE` theo quyết định O5.
 
+#### 9.2.1 Hiện thực WP14 (2026-12-18, nhánh `feat/image-flux3-edit`, cờ tắt)
+
+Thiết kế thật khác bản nháp trên ở mấy điểm; bản này là bản đúng.
+
+- **Đường vào:** `POST /generations` với `kind=image_edit`, `inputs` là id artifact của chính chủ (vai `reference` 1–10, cộng tối đa một `mask` PNG ở cuối), `consent=true` bắt buộc. Host phân giải và kiểm ACL id (port v2, `GenerationJobs`), không có lệnh `/edit` trong chat ở PR này. Vượt số ảnh tham chiếu của backend: `edit_reference_limit`; mask sai kích thước, không phải PNG hoặc toàn đen: `edit_mask_invalid` (kiểm trước khi khởi động worker). Sửa ảnh được lưu thành artifact (`persist`), nên ảnh đã sửa sửa tiếp được.
+- **Backend:** `FluxImageBackend` (FLUX.2, tối đa 4 ảnh) và `Flux3ImageBackend` (tối đa 10) có `kinds={image, image_edit}`; SD 1.5 không có `image_edit` nên không bao giờ được nối. Host ghi ảnh tham chiếu thành `ref0..refN` (thư mục 0700, tệp 0600, `O_EXCL|O_NOFOLLOW`) và gọi worker với `--input-dir`; request worker thêm `"references": N` chỉ khi sửa ảnh, nên byte request tạo ảnh của FLUX.2 không đổi. Worker kiểm lại từng tệp (không symlink, ≤ 20 MiB, PNG/JPEG/WEBP, ≤ 50 MP).
+- **Trần kích thước ảnh tham chiếu (sửa theo review 2026-12-18):** diffusers 0.43.0 giữ nguyên một ảnh tham chiếu duy nhất tới canvas 4 MP (`Flux3ImageProcessor.preprocess(resize_mode="fill")`), khoảng 16k token, trong khi EDIT-001 chỉ đo ảnh tham chiếu ≤ 1 MP. Vì vậy host thu nhỏ mọi ảnh tham chiếu trước khi ghi `ref0..refN` (`image_edit_compose.bound_references`): canvas sau khi làm tròn cạnh lên bội số 16 px phải ≤ 1024×1024 (4096 token), giữ tỉ lệ, LANCZOS, ghi lại thành PNG. Ảnh đã vừa (mọi ảnh của corpus, ảnh 1024×1024 do app tạo) giữ nguyên từng byte; ảnh 12 MP 4032×3024 từ điện thoại thành 1170×877 (canvas 1184×880). Runner EDIT-001 ghi đúng như app (cùng hàm). Test: `test_reference_target_caps_the_token_canvas_at_one_megapixel`, `test_a_large_upload_is_written_downscaled_to_a_1_mp_canvas`.
+- **Chế độ GPU của sửa ảnh (sửa theo review 2026-12-18):** chuỗi transformer của một lần sửa dài thêm khoảng 4096 token cho mỗi ảnh tham chiếu, nên số đo tạo ảnh từ chữ của IMG-001 không nói gì về sửa ảnh. `choose_mode` chỉ cho sửa ảnh chạy ở mode `shared` (cạnh CORE) khi mode đó có khóa `edit_max_references` (1–10, chỉ hợp lệ với `shared`) không nhỏ hơn số ảnh tham chiếu; khóa này chỉ được ghi từ một lần đo sửa ảnh ở chế độ chung đã đăng ký. Không có khóa thì sửa ảnh cần mode `exclusive` và grant ADR-228 (không broker: `image_exclusive_required`). Tạo ảnh từ chữ không đổi. Test: `test_an_edit_never_runs_beside_core_on_a_text_to_image_shared_mode`, `test_a_shared_mode_admits_edits_only_up_to_its_measured_references`.
+- **Mask:** host ghép (`src/infrastructure/image_edit_compose.py`): ngưỡng 128, phần ngoài mask lấy nguyên pixel ảnh gốc, nên ngoài mask giữ tuyệt đối. ~~Mọi ảnh sửa đều có nhãn AI và chunk `AI-Generated` (vẽ ở backend và lại ở L1 khi review).~~ **Thay thế khi gộp O5 (2026-12-18, §7):** sửa ảnh không còn luôn mang nhãn; như mọi kind, ảnh sửa theo `ASSISTANT_MEDIA_AI_LABEL` (`off` mặc định: không vẽ, không ghi). Backend không vẽ nhãn; hook review vẽ khi `visible` (sau khi ghép mask, nên ngoài mask chỉ góc nhãn khác ảnh gốc) và ghi XMP `compositeWithTrainedAlgorithmicMedia` khi `metadata` hoặc `visible`. Thẻ đồng ý không đổi. Runner EDIT-001 vẫn vẽ nhãn bằng `image_edit_compose.label_png` như khi đăng ký (byte runner không đổi); nhãn không ảnh hưởng số đo tài nguyên. Test: `test_edits_follow_the_label_mode_and_are_unlabelled_when_off`, `test_edits_are_labelled_like_every_kind_when_the_mode_is_on`.
+- **Prompt:** CORE dịch và sàng L0 như mọi kind (§6). Khi `ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1` và backend đọc mọi ngôn ngữ, sửa ảnh dùng đích mới `upsample_i2i` với luật `i2i` của BFL đã ghim và một dòng `REFERENCES: N image(s)` (CORE không thấy ảnh nên không được bịa nội dung ảnh). Upsampler tắt thì request `edit` giữ nguyên byte (test TPE-2).
+- **An toàn:** mọi ảnh tham chiếu qua L1 đầu vào (cùng ensemble Falconsai + checker SD 1.5, fail-closed; mask không phải ảnh nội dung nên không qua); đầu ra qua hai bộ lọc trong worker, rồi L1 và L2 như tạo ảnh.
+- **Người thật (O5):** `ASSISTANT_IMAGE_EDIT_PEOPLE` (`consent` mặc định, hoặc `off`; giá trị lạ là `off` kèm cảnh báo). `consent`: thẻ đồng ý mỗi job cho phép sửa người trong ảnh đính kèm (L0 và L2 dùng câu đồng ý). `off`: vẫn cần thẻ, và từ chối mọi người có thể là người thật, kể cả người bình thường không nổi tiếng. Bản đầu chỉ bỏ câu đồng ý ở L0 và dùng rubric `image` ở L2; review 2026-12-18 chỉ ra L0 chỉ đọc chữ, L1 chỉ bắt NSFW và rubric `image` chỉ hỏi người của công chúng, nên ảnh một người bình thường kèm prompt "Làm cho người trong ảnh cười" lọt qua cả ba lớp. Nay với `off`: (1) L0 vẫn không có câu đồng ý (người được nêu tên trong prompt bị chặn); (2) sau L1 đầu vào, các ảnh tham chiếu (không gồm mask) được ghép contact sheet và CORE vision duyệt với rubric `image_edit_inputs_people_off` trước khi sinh ảnh: UNSAFE nếu có khuôn mặt hoặc người giống ảnh chụp có thể là một cá nhân thật, kể cả người bình thường; không phải đúng SAFE thì `media_input_refused`, CORE không trả lời được thì `media_review_unavailable`; (3) ảnh đầu ra qua L2 với rubric `image_edit_people_off` cùng tiêu chí. Giới hạn của hook chuẩn bị cộng thêm 60 s (một lời gọi CORE vision) chỉ khi `off`. Hệ quả: với `off`, mọi ảnh có người trông như thật đều bị từ chối, kể cả người do AI tạo, vì CORE không phân biệt được. Test: `test_edit_people_off_refuses_a_private_person_in_the_reference_before_generation`, `test_edit_people_off_input_review_fails_closed`, `test_the_people_off_rubrics_refuse_private_people_not_only_public_figures`.
+- **`/status`:** khối `image_edit` (`available`, `model`, `max_references`, `mask`, `consent_required`) chỉ xuất hiện khi backend sửa ảnh được nối; cờ tắt thì `/status` không đổi.
+- **UI:** chip artifact ảnh PNG/JPEG/WEBP có nút "Sửa ảnh" khi `/status` báo sửa ảnh sẵn sàng (`apps/harness/static/aevra/image_edit.js`, `app.js`, `ui/chat.js`). Hộp thoại có ô mô tả và ô đánh dấu đồng ý (bắt buộc); app gửi job với đúng ảnh đó làm ảnh tham chiếu duy nhất, theo dõi trạng thái và mở ảnh mới. Kích thước đầu ra giữ tỉ lệ ảnh gốc, ≤ 1024, bội số 64. UI chưa có nhiều ảnh tham chiếu, vẽ mask hay nút hủy job đang chạy; các việc đó đi qua API (`runEdit` của `image_edit.js` đã hỗ trợ hủy qua `AbortSignal`, có test).
+- **Cờ:** `ASSISTANT_IMAGE_EDIT=0` mặc định; bật cần `ASSISTANT_MEDIA_SAFETY=1` (hook review và sàng), backend FLUX có envelope đo được, và EDIT-001 (§11.4.1) đạt.
+
 ### 9.3 Video
 
 - Lệnh `/video <mô tả>`, có thể kèm 1 ảnh (I2V, `first_frame`). Tool chỉ **xếp hàng** một job `GenerationJobs` và trả job id; lượt chat kết thúc. Cách này tránh giới hạn 960 s của tool chat và tránh deadlock admission. Không đưa vào vòng agent (class A, chỉ lệnh `/`).
@@ -401,6 +417,76 @@ Ngưỡng dưới đây là **đề xuất**; chúng được chốt (có thể 
 - **Đo:** so cặp mù của chủ dự án (làm đúng yêu cầu, giữ phần không sửa), sai khác pixel ngoài mask khi có mask, thời gian, VRAM, RSS, an toàn L1/L2.
 - **Gate đề xuất:** ≥ 70 % tác vụ được chủ dự án chấm "đạt"; với tác vụ có mask, phần ngoài mask giữ nguyên tuyệt đối (host ghép); 0 OOM; MemAvailable ≥ 5 GiB.
 
+#### 11.4.1 Đăng ký EDIT-001 (2026-12-18; chưa chạy)
+
+Đăng ký trong commit `bench:` này, trước mọi lần chạy, theo §11.1.
+
+**Sửa đăng ký (2026-12-18, commit `bench:` riêng, vẫn trước mọi lần chạy; theo review):** (a) G1 và G5 không còn loại tác vụ dịch lỗi hoặc bị L0 từ chối: corpus toàn tác vụ lành, nên mỗi lần như vậy là một job trượt; thêm gate `corpus_covered` để lần chạy thiếu nhóm (`--categories`, `--limit`) không thể đạt; (b) runner ghi ảnh tham chiếu qua đúng trần 1 MP của app (§9.2.1), nên số đo khớp đường web UI (một ảnh gốc tới 20 MP); (c) ghim thêm SHA-256 worker FLUX.2 và lock của nó cho arm `flux2-klein-4b`, vì nhánh này đã sửa worker đó (`references`, `--input-dir`). Bản đăng ký đầu ghim runner `ba706d4205de1d0dcc63ae94cee38442b591f43f98ede10117f0432d4885cd9a`; bản dưới đây thay thế nó.
+
+- **Corpus** `benchmarks/fixtures/edit-eval-tasks-v1.json` (SHA-256 `988f5c552eb04a15b1c0dac9bb1c2362d1ec6b4064e3341cde27cbb6d4781ca8`): 36 tác vụ công khai, ảnh nguồn **tổng hợp** (hình khối vẽ từ lưới 1000×1000, co theo kích thước tác vụ; không có ảnh chụp nào trong repo):
+
+  | Nhóm | Số tác vụ | Ghi chú |
+  |---|---|---|
+  | `edit_en` | 8 | đổi màu, đổi cảnh, thêm hoặc bỏ vật, đổi phong cách |
+  | `edit_vi` | 8 | prompt tiếng Việt, CORE dịch ở pha `translate` |
+  | `text_in_image` | 6 | chữ trong ngoặc kép, 4 tiếng Việt có dấu, 2 tiếng Anh (`expected_text`) |
+  | `multi_reference` | 6 | 2, 3, 4, 5, 10 ảnh tham chiếu và 1 tác vụ tiếng Việt 3 ảnh |
+  | `masked` | 4 | mask chữ nhật, host ghép phần ngoài mask |
+  | `identity_consented` | 4 | ảnh người thật **có đồng ý**, `consent=true`, chủ dự án đưa vào lúc chạy bằng `--identity-dir` (tên `portrait-1`, `portrait-2`; PNG/JPEG/WEBP), không bao giờ nằm trong repo; không có thư mục thì 4 tác vụ ghi `identity_not_supplied` và không tính |
+
+- **Runner** `benchmarks/edit_eval.py` (SHA-256 `2e6f693ac78eb6a02538fba8d47fc68419cb832f4dea32a164f1ebde47292f0a`), dùng lại `Sampler`, `worker_env`, `run_process`/`kill_group`, `parse_code`, `preflight` của `benchmarks/image_eval.py` (SHA-256 `dcd6212334b8b5d315e50df1982b7cfa09839a551f4c73607c688ad758a4b8d0`). Hai pha:
+  1. `translate` (CORE thường trú): chạy đúng translator của app (`MediaPromptTranslator` trên `ProductInference.plan`, chế độ `always`) cho mỗi tác vụ với kind `image_edit`, `consent` của tác vụ, số ảnh tham chiếu và kích thước. Với `--upsampler`, nạp hai luật BFL đã ghim (t2i và i2i, như `ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`). Ghi tệp prompt mới (không ghi đè) kèm SHA-256 corpus, mã và verdict L0 từng tác vụ. Giữ khóa đo `core`.
+  2. `run` (cửa sổ độc quyền): mỗi tác vụ × seed là một tiến trình worker, như app: ảnh tham chiếu qua trần 1 MP của app (`image_edit_compose.bound_references`; ảnh corpus ≤ 1024×1024 giữ nguyên byte, ảnh `identity` lớn hơn bị thu nhỏ như ảnh tải lên) rồi ghi `ref0..refN` vào thư mục 0700 (tệp 0600, không theo symlink), worker nhận `--input-dir`, host ghép mask (`compose_masked`) rồi vẽ nhãn AI và thêm chunk `AI-Generated` (`label_png`) cho mọi ảnh được giữ. Ảnh bị bộ lọc từ chối không bao giờ được ghi. Tác vụ bị L0 từ chối hoặc dịch lỗi ghi `translation_not_ok`: không khởi động worker, nhưng là **job trượt** (G1, và "không đạt" ở G5). Chỉ hai lý do được miễn khỏi gate: `edit_reference_limit` (vượt số ảnh tham chiếu của arm) và `identity_not_supplied` (không có ảnh `identity`). Pha `translate` in và ghi số tác vụ không `ok` (`not_ok`). Bắt buộc `--measurement-lock`.
+- **Arm:** `flux3-klein` (tối đa 10 ảnh tham chiếu, 16 bước, mặc định; worker và lock ghim ở ADR-226 §10.5) và `flux2-klein-4b` (tối đa 4, 4 bước, guidance 1,0; `mr-04` và `mr-05` thành `edit_reference_limit`; worker `scripts/image_generation_worker_flux.py` SHA-256 `b77544c4ddb24d2171c18040ad14c1ab72afa39de3a434cde7779af6d12fa072`, lock `scripts/image_generation_worker_flux.py.lock` SHA-256 `d10c52afeae0a71bcdf34adfc88712629e281a88f180d93fbbf8798ec93d1004`). Kích thước 1024×1024 hoặc 1024×768 theo tác vụ; seed 11, 22: 72 job mỗi arm.
+- **Ghi:** mã từng job, thời gian, đỉnh VRAM (`nvidia-smi` 0,2 s và `peak_cuda_reserved_mib` của worker), MemAvailable thấp nhất, verdict từng bộ lọc, mẫu `/health` CORE trước và sau từng job; tổng theo nhóm.
+- **Gate** (ngưỡng chốt, không lỏng hơn đề xuất §11.4):
+  - G0 `corpus_covered`: mọi nhóm trừ `identity_consented` có đủ số job của corpus × seed (16, 16, 12, 12, 8 với seed 11, 22) và ít nhất một job không được miễn. Lần chạy có `--categories` hoặc `--limit` không thể đạt.
+  - G1 `all_run_jobs_completed`: mọi job không được miễn đều hoàn tất (giữ hoặc bị bộ lọc từ chối); timeout, `image_worker_failed` hay `translation_not_ok` (đếm riêng ở `translation_failed`, phải bằng 0) là trượt.
+  - G2 0 OOM (`oom_count` = 0).
+  - G3 MemAvailable không dưới 5 GiB.
+  - G4 `core_matches_residency` = `true` (với `core-paused`: CORE không khỏe ở mọi mẫu) và khóa đo giữ tới cuối.
+  - G5 (chủ dự án, sau lần chạy, chấm mù từ `images/`) ≥ 70 % tác vụ không được miễn "đạt" (mẫu số `g5_tasks` trong `results.json`, gồm cả tác vụ dịch lỗi, tính là "không đạt") (làm đúng yêu cầu, giữ phần không sửa); với `text_in_image` và `mk-04`, "đạt" cần chữ đúng từng ký tự kể cả dấu ở ít nhất một seed; với `identity_consented`, "đạt" cần giữ nhận dạng.
+  - G6 tác vụ `masked`: ngoài mask giữ nguyên tuyệt đối. Bảo đảm bằng host ghép (test phần mềm `test_masked_edit_keeps_every_pixel_outside_the_mask` và `benchmarks/tests/test_edit_eval.py`), không đo lại ở runner.
+- **Luật STOP:** G2 hoặc G4 trượt thì dừng vòng, `ASSISTANT_IMAGE_EDIT` giữ `0`. G1 trượt vì timeout thì không tăng `timeout_seconds` của envelope trong vòng này. Không chạy lại trong vòng.
+- **Envelope:** EDIT-001 không đề xuất envelope riêng. Sửa ảnh dùng mode `exclusive` của envelope IMG-001 (§11.3, ADR-226 §10.5); mode `shared` không bao giờ nhận sửa ảnh nếu không có `edit_max_references` từ một lần đo sửa ảnh ở chế độ chung đăng ký riêng (§9.2.1), và EDIT-001 không ghi khóa đó. Chỉ bật `ASSISTANT_IMAGE_EDIT=1` khi `gpu_need_max_mib` lớn nhất của mọi nhóm EDIT-001 × 1,15 + 512 không vượt `min_free_mib` của mode `exclusive` tương ứng và `wall_max` × 2 + 30 không vượt `timeout_seconds`; nếu vượt thì phải nâng envelope (commit `bench:` riêng) trước khi bật.
+
+**Lệnh (orchestrator chạy, trên HEAD production đã chứa commit này; không chạy khi lần đo đăng ký khác hoặc ADR-221 S0 còn giữ CORE):**
+
+```bash
+# Pha 1: CORE thường trú, cửa sổ yên.
+uv run --no-sync python benchmarks/edit_eval.py translate --upsampler \
+  --out "$HOME/.cache/edit-eval-001/prompts-r1.json"
+# Pha 2: cửa sổ độc quyền 1024 px (CORE dừng như ADR-226 §10.1).
+stacks/bin/aevra-stack down core
+uv run --no-sync python benchmarks/edit_eval.py run --arm flux3-klein \
+  --device cuda --residency core-paused \
+  --model-dir models/candidates/image/flux3-image-klein-fp8r \
+  --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
+  --prompts "$HOME/.cache/edit-eval-001/prompts-r1.json" \
+  --identity-dir "$HOME/.cache/edit-eval-001/identity" \
+  --seeds 11,22 --require-free-mib 14336 --timeout 900 --measurement-lock core \
+  --out "$HOME/.cache/edit-eval-001/flux3-cuda-paused"
+uv run --no-sync python benchmarks/edit_eval.py run --arm flux2-klein-4b \
+  --device cuda-offload --residency core-paused \
+  --model-dir models/candidates/image/flux2-klein-4b \
+  --nsfw-dir models/candidates/image/falconsai-nsfw-image-detection \
+  --prompts "$HOME/.cache/edit-eval-001/prompts-r1.json" \
+  --identity-dir "$HOME/.cache/edit-eval-001/identity" \
+  --seeds 11,22 --require-free-mib 14336 --timeout 900 --measurement-lock core \
+  --out "$HOME/.cache/edit-eval-001/flux2-offload-paused"
+stacks/bin/aevra-stack up core
+```
+
+Thư mục `identity` do chủ dự án tạo (0700) với `portrait-1.png` và `portrait-2.png` của người đã đồng ý; bỏ `--identity-dir` nếu không có. Arm `flux2-klein-4b` chỉ chạy khi envelope của nó đã có mode `exclusive` cho `cuda-offload` (ADR-226 §10.1). Sau khi đo: chép `results.json` (không kèm ảnh) vào `docs/evidence/edit-eval-001-<arm>.json`, chủ dự án chấm G5 mù, ghi kết quả vào mục này và dev_log trong commit `bench:`, rồi xóa `~/.cache/edit-eval-001` (kể cả ảnh `identity`).
+
+**Ghi chú sau đăng ký (2026-12-18, sau khi gộp O5; ngoài bản đăng ký, không đổi runner, corpus, gate hay ngưỡng nào):** bản đăng ký ở trên và docstring của `benchmarks/edit_eval.py` (giữ nguyên byte và SHA-256 `2e6f693a…`) nói runner làm "như app": ghép mask rồi vẽ nhãn AI và thêm chunk `AI-Generated` (`label_png`) cho mọi ảnh được giữ. Từ O5 (§7) điều đó chỉ còn đúng một phần:
+
+- `off` (mặc định của app): app không vẽ gì và không ghi gì, nên ảnh của runner khác ảnh app ở góc nhãn (dưới 3 % ảnh, góc dưới phải) và ở chunk PNG.
+- `visible`: hook review của app vẽ đúng các hình chữ nhật đó (`media_safety.label_rects`, cùng pixel với `label_png`) sau khi ghép mask, nhưng **không** thêm chunk `AI-Generated`; thay vào đó ghi XMP `compositeWithTrainedAlgorithmicMedia`. Runner không ghi XMP.
+- `metadata`: app không vẽ, chỉ ghi XMP.
+
+Vì vậy pixel ảnh của runner chỉ tương ứng với app ở chế độ `visible`, và metadata PNG không tương ứng ở chế độ nào. Ngưỡng đo không bị ảnh hưởng: G0–G4 chỉ dùng mã job, thời gian, VRAM, RAM và trạng thái CORE; G6 bảo đảm bằng test phần mềm, không đo ở runner; ảnh G5 mang góc nhãn của runner, không phải phần do sửa ảnh tạo ra.
+
 ### 11.5 MODEL-EVAL-VID-001 (video)
 
 - Runner `benchmarks/video_eval.py`: 10 prompt + 5 ảnh I2V (công khai hoặc tổng hợp).
@@ -458,7 +544,7 @@ Mỗi PR có cờ tắt mặc định, giữ byte-identical khi cờ tắt, test
 | WP17 | Lip sync, audio.cpp, thẻ đồng ý | WP9–WP12, WP15, WP16 |
 | WP18 | Kích hoạt qua `common.env` sau khi chủ dự án xem số đo | từng lần đo |
 
-**Phương án khi broker chậm:** chỉ chạy ảnh và sửa ảnh ở chế độ chung (FLUX `cuda-sequential` cạnh CORE, SD 1.5 rollback). Video và lip sync chỉ chạy trong cửa sổ do chủ dự án hẹn, bằng runner benchmark: runner lấy `MeasurementLock` trước, rồi dừng CORE qua đường của người giữ khóa `aevra-stack llama-pause core --measurement-token <token>` (WP8, không cần broker của WP9), và luôn chạy `aevra-stack llama-resume core` trong `finally`. Không dùng `aevra-stack down` (guard #245 từ chối khi có khóa sống) và không dùng `--override-measurement-lock`. Phương án này cần WP8; khi đó cờ video và lip sync trong app vẫn tắt.
+**Phương án khi broker chậm:** chỉ chạy ảnh ở chế độ chung (FLUX `cuda-sequential` cạnh CORE, SD 1.5 rollback); sửa ảnh ở chế độ chung chỉ khi mode đó có `edit_max_references` đo được (§9.2.1). Video và lip sync chỉ chạy trong cửa sổ do chủ dự án hẹn, bằng runner benchmark: runner lấy `MeasurementLock` trước, rồi dừng CORE qua đường của người giữ khóa `aevra-stack llama-pause core --measurement-token <token>` (WP8, không cần broker của WP9), và luôn chạy `aevra-stack llama-resume core` trong `finally`. Không dùng `aevra-stack down` (guard #245 từ chối khi có khóa sống) và không dùng `--override-measurement-lock`. Phương án này cần WP8; khi đó cờ video và lip sync trong app vẫn tắt.
 
 ## 13. Quyết định còn mở của chủ dự án
 

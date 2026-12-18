@@ -1,0 +1,100 @@
+{
+  "model_id": "flux3-klein",
+  "source": "https://huggingface.co/black-forest-labs/flux-3-image-klein",
+  "revision": "3b767ff9b5261d71645e2ec49d87d298d955238d",
+  "license": "FLUX Kommunity License v1.0 (LICENSE.md sha256 100a3a5af8f1a2943dca0d127671bcaa93ad894a63330825219f1a0a44451f22; owner accepted 2026-12-18; content filtering per Section 2.e(i) mandatory; AI disclosure per Section 2.e(ii) only to the extent required by applicable law, implemented as the ASSISTANT_MEDIA_AI_LABEL flag (off default, owner enables when sharing))",
+  "status": "owner_accepted_2026-12-18_downloaded_unmeasured",
+  "local_dir": "models/image/flux3-image-klein-fp8r",
+  "variant": "fp8r transformer (variants/fp8r, per-row fp32 scales) + bf16 Qwen3-VL text encoder + VAE; safetensors only, no pup upsampler weights",
+  "safety_checker": "post-filter: SD 1.5 StableDiffusionSafetyChecker from configs/image-model-selected.json and Falconsai NSFW (configs/image-filter-falconsai-nsfw.json), both required",
+  "files": {
+    "config.json": {
+      "bytes": 828,
+      "sha256": "c4fc638a9618e8ddc25f013c009be4d2aa9bd631d89dcf45149a377dd472c67d"
+    },
+    "manifest.json": {
+      "bytes": 582,
+      "sha256": "e6e1d78fe913eebe33bf2be8da985113a877aaa42e3af2525a0685d34435e11d"
+    },
+    "modular_model_index.json": {
+      "bytes": 2115,
+      "sha256": "7628112b0d8caade9f408def94c9e9d24346068fec2f6c87eb568924d78ea48c"
+    },
+    "text_encoder/chat_template.json": {
+      "bytes": 5502,
+      "sha256": "6f8a6a55027e3da5160105556cda5dd69f6423f1c32645f6730d32de7773d0c4"
+    },
+    "text_encoder/config.json": {
+      "bytes": 1505,
+      "sha256": "edac7703329133edfc53e46ac0081835144c99d7eebf28b71c732694d435224d"
+    },
+    "text_encoder/generation_config.json": {
+      "bytes": 269,
+      "sha256": "8469742d1fce0de951c8909b26a2c0c0d8490837ce476efb114da9e0cefc4d44"
+    },
+    "text_encoder/merges.txt": {
+      "bytes": 1671839,
+      "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+    },
+    "text_encoder/model-00001-of-00002.safetensors": {
+      "bytes": 4967229296,
+      "sha256": "30a01a0556622645a3cce87b655bbbbbc1f170c196099f1b666c93202c3339a9"
+    },
+    "text_encoder/model-00002-of-00002.safetensors": {
+      "bytes": 3908490048,
+      "sha256": "046296a2a387efb43b0c997d5833c789604d168834f6e0d3064bf7bb13d002a6"
+    },
+    "text_encoder/model.safetensors.index.json": {
+      "bytes": 64742,
+      "sha256": "58a7841d7bff2548dd91577d216274a83cf1b500bc6a534b809d6c1b1707cf2b"
+    },
+    "text_encoder/preprocessor_config.json": {
+      "bytes": 390,
+      "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+    },
+    "text_encoder/tokenizer.json": {
+      "bytes": 7032403,
+      "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7"
+    },
+    "text_encoder/tokenizer_config.json": {
+      "bytes": 10868,
+      "sha256": "c2da771801886ad9ae98181793ffd3dfb7f1af30f6f7c6a4e15d7dbba52e2399"
+    },
+    "text_encoder/video_preprocessor_config.json": {
+      "bytes": 385,
+      "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+    },
+    "text_encoder/vocab.json": {
+      "bytes": 2776833,
+      "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+    },
+    "transformer/config.json": {
+      "bytes": 436,
+      "sha256": "e748b382508f3171d1f4039688b23d1f809aebe4507b3ed5a29bca01b4b58877"
+    },
+    "vae/config.json": {
+      "bytes": 808,
+      "sha256": "66564b3cd3f3f3ce5ce3cd4df72f1de883b242c7f338e27d420fe5ddcb0a6ed9"
+    },
+    "vae/diffusion_pytorch_model.safetensors": {
+      "bytes": 336213556,
+      "sha256": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"
+    },
+    "variants/fp8r/config.json": {
+      "bytes": 830,
+      "sha256": "3f8fdaf707b6f4de023f35d253db58077bfb36df746331fcec93fc570a744811"
+    },
+    "variants/fp8r/hf_quant_config.json": {
+      "bytes": 1438,
+      "sha256": "6179a2d069688ca3331966910cf1968f56bca81c8266ff3a3c3537a108260631"
+    },
+    "variants/fp8r/manifest.json": {
+      "bytes": 1872,
+      "sha256": "cc8ca26b9f9c7b59167c0ca3f77d5a13a95d5c8008af8e5f9d6f98efb2d6e65b"
+    },
+    "variants/fp8r/model.safetensors": {
+      "bytes": 6270949144,
+      "sha256": "30054053f630725b488aead9a81b422793cee18027856a16bd17b902ad612018"
+    }
+  }
+}

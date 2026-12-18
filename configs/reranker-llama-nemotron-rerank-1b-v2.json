@@ -1,0 +1,61 @@
+{
+  "description": "ADR-224 §9 (MODEL-EVAL-002 arm R3): nvidia/llama-nemotron-rerank-1b-v2 cross-encoder (bidirectional Llama 3.2 1B, mean pooling, one logit). Remote code llama_bidirectional_model.py reviewed and pinned, never executed; the runtime rebuilds it from transformers' Llama layers. OpenMDW-1.1, Built with Llama: Llama 3.2 Community License terms accepted by the owner (2026-12-18). Behind ASSISTANT_RAG_RERANK=0; evaluation profile.",
+  "id": "llama-nemotron-rerank-1b-v2",
+  "kind": "nemotron_rerank",
+  "runtime": "transformers-4.57",
+  "repository": "nvidia/llama-nemotron-rerank-1b-v2",
+  "revision": "828765652b05bd439c9789d2a6d093db1caa1443",
+  "license": "openmdw-1.1; llama-3.2-community (Built with Llama)",
+  "directory": "models/candidates/rag/llama-nemotron-rerank-1b-v2",
+  "dtype": "bfloat16",
+  "devices": [
+    "cpu",
+    "cuda"
+  ],
+  "memory_bytes": 7516192768,
+  "max_pair_tokens": 2048,
+  "max_candidates": 12,
+  "micro_batch": 4,
+  "threads": 2,
+  "scoring": "sigmoid_of_single_logit",
+  "reviewed_remote_code": [
+    "llama_bidirectional_model.py"
+  ],
+  "artifacts": [
+    {
+      "local": "LICENSE",
+      "bytes": 2794,
+      "sha256": "a836632f7e55486e80b880ab7568ac598ba94f235370b56f0b695aa979e8af88"
+    },
+    {
+      "local": "config.json",
+      "bytes": 1311,
+      "sha256": "34d45f095f896f950db008c19e2bb4c935fc2866f71212c0cd26022eb1167d7b"
+    },
+    {
+      "local": "llama_bidirectional_model.py",
+      "bytes": 14409,
+      "sha256": "f0911d5b1ff55fed248a0f10a9a5dea5af3e61425b0d00617404688a3b4b3196"
+    },
+    {
+      "local": "model.safetensors",
+      "bytes": 2471649792,
+      "sha256": "7d60ff24db62fe6a639c4c6f4aeac3a3b32ed20939ab72a0be4b019c2219e5e0"
+    },
+    {
+      "local": "special_tokens_map.json",
+      "bytes": 449,
+      "sha256": "03d62862d41de30db9e05cb4865de4f36c48ab3032327139fcdfacc5798a4828"
+    },
+    {
+      "local": "tokenizer.json",
+      "bytes": 9085657,
+      "sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4"
+    },
+    {
+      "local": "tokenizer_config.json",
+      "bytes": 50532,
+      "sha256": "c201a1b5b69f8692cb614d087de6b5f40f691d06a2033f9ee78dc58e6f391080"
+    }
+  ]
+}

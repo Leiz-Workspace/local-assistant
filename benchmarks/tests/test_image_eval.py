@@ -822,3 +822,109 @@ def test_a_timed_out_worker_group_is_gone_before_the_next_job(tmp_path):
     assert returncode is None
     with pytest.raises(ProcessLookupError):
         os.killpg(seen[0], 0)
+
+
+# --- FLUX 3 Image Klein arm (ADR-226 §13) -----------------------------------------------------
+
+
+def test_the_flux3_arm_sends_the_flux3_worker_body_and_devices():
+    items, _ = image_eval.load_corpus()
+    jobs = image_eval.expand_jobs(items[:2], "flux3-klein", [768, 1024], [11])
+    body = jobs[0]["body"]
+    # The FLUX 3 worker refuses any other field set (no guidance, reference count 0).
+    assert set(body) == {"prompt", "width", "height", "steps", "seed", "references"}
+    assert (body["steps"], body["references"]) == (16, 0)
+    spec = image_eval.ARMS["flux3-klein"]
+    assert spec["devices"] == ("cuda", "cuda-encoder-cpu")
+    assert spec["worker"].name == "image_generation_worker_flux3.py"
+    assert spec["model_id"] == "flux3-klein" and len(spec["revision"]) == 40
+
+
+def test_the_flux3_body_is_what_the_flux3_worker_accepts():
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location(
+        "flux3_worker_for_eval", image_eval.flux3.WORKER
+    )
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    items, _ = image_eval.load_corpus()
+    for job in image_eval.expand_jobs(items[:3], "flux3-klein", [1024], [11]):
+        stream = io.StringIO(json.dumps(job["body"], ensure_ascii=False))
+        assert worker.read_request(stream)["references"] == 0
+
+
+def test_a_flux3_run_records_its_arm_and_proposes_a_flux3_envelope(tmp_path, pinned):
+    out = tmp_path / "out"
+    seen = []
+    runner = fake_runner(["ok", "ok"])
+
+    def recording(argv, env, body, timeout):
+        seen.append((argv, body))
+        return runner(argv, env, body, timeout)
+
+    assert (
+        image_eval.main(
+            [
+                "--arm=flux3-klein",
+                "--device=cuda",
+                "--residency=core-paused",
+                f"--model-dir={tmp_path}",
+                "--sizes=1024",
+                "--seeds=11",
+                "--categories=general_en",
+                "--limit=2",
+                "--uv=/opt/fake/uv",
+                "--measurement-lock=core",
+                "--evidence-path=docs/evidence/image-eval-flux3.json",
+                f"--out={out}",
+            ],
+            runner=recording,
+            sampler=FakeSampler,
+            lock_factory=FakeLock,
+            health=healthy(False),
+        )
+        == 0
+    )
+    argv, body = seen[0]
+    assert argv[argv.index("--script") + 1].endswith("image_generation_worker_flux3.py")
+    assert "--bench-stats" in argv and "guidance" not in body
+    result = json.loads((out / "results.json").read_text())
+    assert result["arm"] == "flux3-klein" and result["model_id"] == "flux3-klein"
+    envelope = result["proposed_envelope"]
+    assert envelope["model_id"] == "flux3-klein"
+    assert envelope["modes"]["cuda"]["residency"] == "exclusive"
+    path = tmp_path / "envelope.json"
+    path.write_text(json.dumps(envelope))
+    flux3 = image_eval.flux3
+    assert (
+        image_eval.flux.load_envelope(
+            path, flux3.MODEL_ID, flux3.MODEL_REVISION, flux3.DEVICES
+        )["modes"]["cuda"]
+        == envelope["modes"]["cuda"]
+    )
+
+
+def test_a_flux2_device_never_gets_a_flux3_envelope():
+    summary = image_eval.summarize(
+        [record(1024, "ok")], device="cuda-sequential", residency="core-paused"
+    )
+    summary["gates"]["core_matches_residency"] = True
+    assert image_eval.propose_envelope(summary, "flux3-klein", "e") is None
+    assert image_eval.propose_envelope(summary, "flux2-klein-4b", "e") is not None
+
+
+def test_flux3_preflight_checks_the_flux3_manifest(tmp_path, monkeypatch):
+    calls = []
+
+    def present(path, manifest, **options):
+        calls.append((manifest, options.get("model_id")))
+        return False
+
+    monkeypatch.setattr(image_eval.sd, "weights_present", present)
+    args = type(
+        "Args", (), dict(model_dir=tmp_path, device="cuda", out=tmp_path / "o")
+    )()
+    assert image_eval.preflight("flux3-klein", args) == "weights_not_pinned"
+    assert calls == [(image_eval.flux3.MANIFEST, "flux3-klein")]
