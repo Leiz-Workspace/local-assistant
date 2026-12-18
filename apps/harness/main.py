@@ -658,7 +658,15 @@ def compose(
         )
         LOGGER.warning("product_browser_request_denied code=%s", code)
         return JSONResponse(
-            {"error": {"message": code, "code": code, "type": "invalid_request_error"}},
+            {
+                "error": {
+                    "message": code,
+                    "code": code,
+                    "type": "server_error"
+                    if error.status_code >= 500
+                    else "invalid_request_error",
+                }
+            },
             status_code=error.status_code,
         )
 

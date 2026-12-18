@@ -173,3 +173,8 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
   - Mỗi endpoint ghi rõ lỗi 401, 403 và 429.
   - Try it out mở sẵn. Ô chọn server lặp ở từng endpoint bị ẩn bằng CSS, vì mọi lời gọi đều tới chính địa chỉ của trang.
   - Chỉ đổi phần mô tả. Allowlist, middleware và CSP giữ nguyên.
+- **`stream: false` (owner yêu cầu, cùng ngày):**
+  - `POST /v1/chat/completions`: bỏ trống `stream`, hoặc `null`/`false`, thì trả một JSON `chat.completion` như OpenAI. Server gom các khung stream của model trong cùng admission và cùng hạn 120 giây. `stream` không phải boolean thì 422 `invalid_stream`; mã `stream_required` không còn.
+  - Lượt hỏng ở chế độ này trả một lỗi duy nhất, không kèm phần câu dở: 502 `incomplete_completion`, 503 `inference_unavailable` hoặc mã binding, 504 `inference_timeout`. Lỗi 5xx có `type: server_error`.
+  - Chat agent: `ChatInput` thêm `stream` (StrictBool, tùy chọn). `/chat/stream` nhận `false` thì trả JSON của `/chat`; `/chat` nhận `true` thì trả stream. Bỏ trống thì mỗi route giữ dạng của mình.
+  - Web UI không đổi, vì UI luôn gửi `stream: true`.
