@@ -5,6 +5,7 @@ into the sandbox by descriptor; the sandbox may write only into a fresh private 
 whose single result is read back without following links, against the worker receipt and a byte
 cap. Cancellation and timeouts retire the whole sandbox PID namespace before returning. Review
 frames of a finished MP4 come from the VID-1 sampler with its ``review`` profile (<= 8 frames).
+``disclose`` writes the fixed AI disclosure tags into a reviewed MP4 or WAV by stream copy.
 """
 
 import asyncio
@@ -22,11 +23,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.infrastructure.media_mux_worker import (
+    DISCLOSE_OUTPUTS,
     ERRORS as WORKER_ERRORS,
     MAX_FACE_SOURCE_BYTES,
     MAX_MP4_BYTES,
     MAX_SOURCE_BYTES,
     OUTPUTS,
+    check_disclose_spec,
     check_face_spec,
     check_mux_spec,
     check_wav_spec,
@@ -38,10 +41,19 @@ LOGGER = logging.getLogger(__name__)
 JOB_DIR_ENV = "ASSISTANT_MEDIA_JOB_DIR"
 # Media jobs live on disk, never in the small /tmp tmpfs; refuse below the 40 GB floor + 2 GB.
 DISK_FLOOR_BYTES = 42 * 1024**3
+# The disclose step stages one reviewed output (<= 48 MiB) and its stream copy: it keeps the
+# 40 GiB floor of / (ADR-227 §4.1) but not the 2 GiB margin sized for raw frames.
+DISCLOSE_FLOOR_BYTES = 40 * 1024**3 + 256 * 1024**2
+DISCLOSE_TOOLS = ("/usr/bin/bwrap", "/usr/bin/ffmpeg", "/usr/bin/ffprobe")
 MUX_WALL_SECONDS = 600
 PROBE_WALL_SECONDS = 180
 WAV_WALL_SECONDS = 180
 FACE_WALL_SECONDS = 600
+# A stream copy of <= 48 MiB plus two probes; small so the 420 s review bound always holds.
+DISCLOSE_WALL_SECONDS = 60
+# A stream copy only adds the fixed tags (and moves moov to the front): a small slack suffices.
+DISCLOSE_SLACK_BYTES = 64 * 1024
+DISCLOSE_MODES = {"video/mp4": "disclose_mp4", "audio/wav": "disclose_wav"}
 POLL_SECONDS = 0.2
 MAX_RECEIPT_BYTES = 64 * 1024
 MAX_AUDIO_INPUT_BYTES = 64 * 1024**2
@@ -121,6 +133,37 @@ def default_work_root(environ=None):
     if value:
         return Path(value)
     return Path.home() / ".cache" / "aevra" / "media-jobs"
+
+
+def free_bytes_near(path):
+    """Return the free bytes of the filesystem that holds path, or of its nearest existing parent."""
+    path = Path(path)
+    for candidate in (path, *path.parents):
+        if candidate.exists():
+            return shutil.disk_usage(candidate).free
+    return 0
+
+
+def disclose_readiness(environ=None, *, tools=DISCLOSE_TOOLS, free_bytes=None):
+    """Return (ready, reason) of the MP4/WAV disclosure step, for the startup log only.
+
+    Reasons: "ready", "label_mux_unavailable" (bwrap, ffmpeg or ffprobe missing) and
+    "label_disk_low" (the media job directory is below DISCLOSE_FLOOR_BYTES). Jobs still check
+    both again and refuse with media_label_write_failed; this only gives the operator an early sign.
+    """
+    if not all(os.path.isfile(path) and os.access(path, os.X_OK) for path in tools):
+        return False, "label_mux_unavailable"
+    try:
+        free = (
+            free_bytes_near(default_work_root(environ))
+            if free_bytes is None
+            else free_bytes
+        )
+    except OSError:
+        free = 0
+    if free < DISCLOSE_FLOOR_BYTES:
+        return False, "label_disk_low"
+    return True, "ready"
 
 
 def private_dir(path):
@@ -312,10 +355,20 @@ def parse_receipt(data, mode):
             if type(code) is str and code in WORKER_ERRORS
             else "media_result_invalid"
         )
-    expected = (
-        {"mode", "sample_rate", "channels", "samples", "duration", "bytes", "sha256"}
-        if mode == "wav"
-        else {
+    if mode in DISCLOSE_OUTPUTS:
+        expected = {"mode", "source_type", "streams", "bytes", "sha256"}
+    elif mode == "wav":
+        expected = {
+            "mode",
+            "sample_rate",
+            "channels",
+            "samples",
+            "duration",
+            "bytes",
+            "sha256",
+        }
+    else:
+        expected = {
             "mode",
             "width",
             "height",
@@ -326,7 +379,6 @@ def parse_receipt(data, mode):
             "bytes",
             "sha256",
         }
-    )
     if set(value) != expected or value["mode"] != mode:
         raise MediaMuxError("media_result_invalid")
     if type(value["bytes"]) is not int or type(value["sha256"]) is not str:
@@ -361,20 +413,32 @@ class MediaMux:
         probe_seconds=PROBE_WALL_SECONDS,
         wav_seconds=WAV_WALL_SECONDS,
         face_seconds=FACE_WALL_SECONDS,
+        disclose_seconds=DISCLOSE_WALL_SECONDS,
         launcher=run_cancellable,
     ):
         """Bind configuration only; nothing is created or started until a job runs."""
         self.work_root = Path(work_root) if work_root else default_work_root()
         self.threads, self.min_free = threads, min_free_bytes
         self.seconds = dict(
-            mux=mux_seconds, probe=probe_seconds, wav=wav_seconds, face=face_seconds
+            mux=mux_seconds,
+            probe=probe_seconds,
+            wav=wav_seconds,
+            face=face_seconds,
+            disclose_mp4=disclose_seconds,
+            disclose_wav=disclose_seconds,
         )
         self.launcher = launcher
 
-    def check_disk(self, rootfd):
+    def floor(self, mode):
+        """Return the free-space floor of one job mode; a disclose job needs only the base floor."""
+        if mode in DISCLOSE_MODES.values():
+            return min(self.min_free, DISCLOSE_FLOOR_BYTES)
+        return self.min_free
+
+    def check_disk(self, rootfd, floor=None):
         """Refuse a job when the work root's filesystem is below the free-space floor."""
         info = os.fstatvfs(rootfd)
-        if info.f_bavail * info.f_frsize < self.min_free:
+        if info.f_bavail * info.f_frsize < (self.min_free if floor is None else floor):
             raise MediaMuxError("media_disk_insufficient")
 
     def run_job(self, spec, binds, limit, cancel):
@@ -385,7 +449,7 @@ class MediaMux:
         outfd = None
         started = time.monotonic()
         try:
-            self.check_disk(rootfd)
+            self.check_disk(rootfd, self.floor(mode))
             outdir = Path(tempfile.mkdtemp(prefix="mux-", dir=self.work_root))
             outfd = os.open(
                 outdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -539,6 +603,43 @@ class MediaMux:
                 cancel,
             )
         return MuxResult(content, receipt)
+
+    def disclose_sync(self, content, mime_type, source_type, cancel):
+        """Stream-copy one reviewed MP4 or WAV with the fixed AI disclosure tags (ADR-227 §7)."""
+        mode = DISCLOSE_MODES.get(mime_type)
+        if mode is None or type(content) is not bytes or not content:
+            raise MediaMuxError("media_input_invalid")
+        limit = min(MAX_MP4_BYTES, len(content) + DISCLOSE_SLACK_BYTES)
+        try:
+            worker = check_disclose_spec(
+                dict(
+                    mode=mode,
+                    source_type=source_type,
+                    threads=min(self.threads, 2),
+                    max_bytes=limit,
+                )
+            )
+        except ValueError:
+            raise MediaMuxError("media_spec_invalid") from None
+        if len(content) > MAX_MP4_BYTES:
+            raise MediaMuxError("media_input_invalid")
+        rootfd = private_dir(self.work_root)
+        os.close(rootfd)
+        # Staged on disk under the private work root, never in the small /tmp tmpfs.
+        with tempfile.TemporaryFile(dir=self.work_root) as staged:
+            staged.write(content)
+            staged.flush()
+            staged.seek(0)
+            receipt, output = self.run_job(
+                worker, [("--ro-bind-data", staged.fileno(), "source")], limit, cancel
+            )
+        if receipt["source_type"] != source_type:
+            raise MediaMuxError("media_result_invalid")
+        return MuxResult(output, receipt)
+
+    async def disclose(self, content, mime_type, source_type):
+        """Write the machine-readable AI disclosure into an MP4 or WAV in the sandbox."""
+        return await joined(self.disclose_sync, content, mime_type, source_type)
 
     async def mux(self, frames_path, audio_path, spec):
         """Encode frames (and audio) into a validated MP4; cancellation retires the sandbox first."""

@@ -413,6 +413,7 @@
    "kb_failed": 502,
    "kb_query_invalid": 422,
    "kb_unavailable": 503,
+   "media_label_write_failed": 503,
    "media_prompt_failed": 503,
    "media_prompt_refused": 422,
    "media_review_refused": 422,

@@ -199,6 +199,7 @@ export const ERRORS = {
   media_input_refused: "Ảnh hoặc video đầu vào bị bộ lọc an toàn chặn nên không tạo gì.",
   media_consent_required: "Cần đánh dấu \"Tôi có quyền dùng khuôn mặt và giọng nói này\" trước khi sửa ảnh hoặc ghép khẩu hình.",
   media_label_missing: "Kết quả thiếu nhãn \"AI\" bắt buộc nên không được lưu.",
+  media_label_write_failed: "Host không ghi được siêu dữ liệu đánh dấu nội dung AI vào tệp (đang bật ASSISTANT_MEDIA_AI_LABEL) nên kết quả không được giữ.",
   generation_review_timeout: "Kiểm tra an toàn kết quả quá thời gian cho phép nên kết quả không được giữ.",
   generation_review_invalid: "Bước kiểm tra an toàn trả về kết quả không hợp lệ nên kết quả không được giữ.",
   agent_timeout: "Aevra làm quá thời gian cho phép của một lượt; hãy chia nhỏ yêu cầu rồi thử lại.",
