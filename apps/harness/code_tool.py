@@ -53,6 +53,14 @@ END_OF_OUTPUT = "end of program output"
 PROGRAM_LABEL = re.compile(
     r"^(?=[ \t]*(?:code\.run:|Input files:|Files:|stdout:|stderr \(last lines\):"
     r"|- \"|- \d+ other entries|- output stream refused|- no file kept"
+    r"|end of program output))",
+    re.MULTILINE | re.IGNORECASE,
+)
+# ADR-222 §12.2: the files layout adds the host-names line; the data layout keeps its
+# measured labels (§12.1), since it never writes that line.
+FILE_PROGRAM_LABEL = re.compile(
+    r"^(?=[ \t]*(?:code\.run:|Input files:|Files:|stdout:|stderr \(last lines\):"
+    r"|- \"|- \d+ other entries|- output stream refused|- no file kept"
     r"|- output names are chosen by the host|end of program output))",
     re.MULTILINE | re.IGNORECASE,
 )
@@ -86,6 +94,12 @@ WRITE_ATTRIBUTES = frozenset(
 )
 COPY_CALLS = frozenset({"copy", "copy2", "copyfile", "copytree", "copyfileobj", "move"})
 WRITE_MODE = re.compile(r"[wax+]")
+# A constant that reads as an open mode ("w", "rb", "a+"), not a member or path name.
+MODE_STRING = re.compile(r"[rwxabtU+]{1,4}")
+# Modules whose ``open(path, mode)`` takes the mode second, like the builtin.
+MODULE_OPENS = frozenset({"builtins", "io", "codecs", "os", "gzip", "bz2", "lzma"})
+# DataFrame writers that return text instead of writing when they get no target.
+TEXT_WRITERS = {"to_csv": "path_or_buf", "to_excel": "excel_writer"}
 WRITES_FALLBACK = re.compile(
     r"\bsave\b|savefig|to_excel|to_csv|write_bytes|write_text"
     r"|\bopen\s*\([^)]*['\"][^'\"]*[wax+][^'\"]*['\"]"
@@ -123,15 +137,55 @@ def writing_mode(value, default_writes=False):
     return True
 
 
+def open_writes(node):
+    """True when an ``open`` call may write.
+
+    ``open(path, mode)`` and ``io.open``/``os.open``/``gzip.open``… read the mode second.
+    Any other ``x.open(...)`` is ``Path.open(mode)`` only when its mode is a keyword or a
+    constant shaped like a mode; ``ZipFile.open(member)`` and ``Image.open(path)`` read.
+    """
+    func = node.func
+    if isinstance(func, ast.Name) or (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id in MODULE_OPENS
+    ):
+        return writing_mode(mode_argument(node, 1))
+    for keyword in node.keywords:
+        if keyword.arg == "mode":
+            return writing_mode(keyword.value)
+    first = node.args[0] if node.args else None
+    if (
+        isinstance(first, ast.Constant)
+        and isinstance(first.value, str)
+        and MODE_STRING.fullmatch(first.value)
+    ):
+        return WRITE_MODE.search(first.value) is not None
+    return False
+
+
+def text_writer_call(node):
+    """True for ``df.to_csv(...)``/``df.to_excel(...)`` given no target (returns text)."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    target = TEXT_WRITERS.get(node.func.attr)
+    if target is None:
+        return False
+    values = [*node.args[:1]] + [
+        keyword.value for keyword in node.keywords if keyword.arg in {target, None}
+    ]
+    return all(
+        isinstance(value, ast.Constant) and value.value is None for value in values
+    )
+
+
 def call_writes(node, shutil_names):
     """True when one call writes a file (open/ZipFile write modes, shutil copies, getattr)."""
     name = call_name(node)
     if isinstance(node.func, ast.Name) and node.func.id in shutil_names:
         return True
     if name == "open":
-        # open(path, mode) and Path(...).open(mode).
-        position = 1 if isinstance(node.func, ast.Name) else 0
-        return writing_mode(mode_argument(node, position))
+        return open_writes(node)
     if name == "ZipFile":
         return writing_mode(mode_argument(node, 1))
     if name in COPY_CALLS:
@@ -153,9 +207,10 @@ def program_writes(code):
     """True when a program may write a file (ADR-222 §12.3), over the full code.
 
     Any ``save`` reference (``ao.save``, ``s = ao.save``, ``from aevra_office import
-    save``), ``savefig``, ``to_excel``, ``to_csv``, ``write_bytes``, ``write_text``,
-    ``open`` or ``ZipFile`` with a write mode, ``shutil`` copies and moves, and a
-    ``getattr`` of a write attribute. A program that does not parse falls back to a regex.
+    save``), ``savefig``, ``to_excel``, ``to_csv`` (not a call given no target, which
+    returns text), ``write_bytes``, ``write_text``, ``open`` or ``ZipFile`` with a write
+    mode, ``shutil`` copies and moves, and a ``getattr`` of a write attribute. A program
+    that does not parse falls back to a regex.
     """
     if not isinstance(code, str):
         return False
@@ -171,7 +226,11 @@ def program_writes(code):
                 for alias in node.names
                 if alias.name in COPY_CALLS
             }
+    # The callee of ``df.to_csv()`` with no target writes nothing (it returns text).
+    text_only = {id(node.func) for node in ast.walk(tree) if text_writer_call(node)}
     for node in ast.walk(tree):
+        if id(node) in text_only:
+            continue
         if isinstance(node, ast.Attribute) and node.attr in WRITE_ATTRIBUTES:
             return True
         if isinstance(node, ast.Name) and node.id in WRITE_ATTRIBUTES:
@@ -340,9 +399,9 @@ def quoted(name):
     return json.dumps(name[:DISPLAY_NAME_CHARS], ensure_ascii=False)
 
 
-def quote_program_labels(text):
+def quote_program_labels(text, file_mode=False):
     """Quote program lines that start like a host label of the observation, so they read as data."""
-    return PROGRAM_LABEL.sub(QUOTED_LINE, text)
+    return (FILE_PROGRAM_LABEL if file_mode else PROGRAM_LABEL).sub(QUOTED_LINE, text)
 
 
 def observation_text(result, listed, outcomes, file_mode=False):
@@ -409,7 +468,7 @@ def observation_text(result, listed, outcomes, file_mode=False):
     if stderr.strip():
         tail += [
             "stderr (last lines):",
-            quote_program_labels(utf8_tail(stderr, STDERR_TAIL)),
+            quote_program_labels(utf8_tail(stderr, STDERR_TAIL), file_mode),
         ]
     tail.append(END_OF_OUTPUT)
     stdout = result.stdout.decode("utf-8", "replace")
@@ -421,7 +480,7 @@ def observation_text(result, listed, outcomes, file_mode=False):
     body = ""
     while stdout and room > 0:
         body = quote_program_labels(
-            head_and_tail(stdout, room, STDOUT_HEAD, STDOUT_TAIL)
+            head_and_tail(stdout, room, STDOUT_HEAD, STDOUT_TAIL), file_mode
         )
         excess = len(body.encode("utf-8")) - (OBSERVATION_BYTES - fixed)
         if excess <= 0:
@@ -533,28 +592,34 @@ async def keep_output(
     }
 
 
-def host_names(files, chosen, user_texts, known):
+def host_names(files, chosen, user_texts, known, outputs=()):
     """Rename every output with the host's name (ADR-222 §12.2); return [(program, host, bytes)].
 
     ``taken`` holds the mounted input names, the names the conversation already holds and
-    the names chosen earlier in this run, so two outputs never share a name.
+    the names chosen earlier in this run, so two outputs never share a name. ``outputs``
+    are the turn's earlier output names, stored or refused; with this run's names, no host
+    name contains another output's name or sits inside one.
     """
     taken = [item.name for item in chosen] + [
         name for name in known or () if isinstance(name, str)
     ]
+    others = [name for name in outputs or () if isinstance(name, str)]
     named = []
     for program, content in files:
-        name, _ = host_output_name(program, chosen, user_texts, taken)
+        name, _ = host_output_name(program, chosen, user_texts, taken, others)
         taken.append(name)
+        others.append(name)
         named.append((program, name, content))
     return named
 
 
-def scrubbed(result, named):
+def scrubbed(result, named, keep=()):
     """The run result with every renamed program name in stdout and stderr replaced.
 
     One pass over an alternation of the names, longest first, so a replacement is never
-    replaced again; exact byte matches only.
+    replaced again; exact byte matches only. ``keep`` are names that exist (the mounted
+    inputs, names the conversation holds): they match as themselves, so a renamed program
+    name inside one ("report.docx" in "Q3 report.docx") is left alone.
     """
     pairs = {
         program.encode("utf-8"): name.encode("utf-8")
@@ -563,6 +628,9 @@ def scrubbed(result, named):
     }
     if not pairs:
         return result
+    for name in keep or ():
+        if isinstance(name, str) and name:
+            pairs.setdefault(name.encode("utf-8"), name.encode("utf-8"))
     pattern = re.compile(
         b"|".join(re.escape(key) for key in sorted(pairs, key=len, reverse=True))
     )
@@ -669,6 +737,7 @@ async def run_code_tool(
     file_mode=False,
     user_texts=(),
     known=(),
+    outputs=(),
 ):
     """Run one code.run call; infrastructure failures raise CodeRunError with a finite code.
 
@@ -677,7 +746,8 @@ async def run_code_tool(
     ``file_mode`` (ADR-222) every input is mounted read-only in the working directory under
     its listed name, and an output that carries an input's name is never kept. In that
     layout the host also names every output (``user_texts``: the raw user messages,
-    ``known``: names the conversation holds) and a failed run keeps no file (§12.9 H6).
+    ``known``: names the conversation holds, ``outputs``: the turn's earlier output names,
+    stored or refused) and a failed run keeps no file (§12.9 H6).
     """
     by_id = {item.id: item for item in inputs}
     if file_mode:
@@ -698,8 +768,12 @@ async def run_code_tool(
     files = [item for item in result.files if item[0] not in names]
     outcomes = []
     if file_mode:
-        named = host_names(files[:MAX_RUN_ARTIFACTS], chosen, user_texts, known)
-        result = scrubbed(result, named)
+        named = host_names(
+            files[:MAX_RUN_ARTIFACTS], chosen, user_texts, known, outputs
+        )
+        result = scrubbed(
+            result, named, [item.name for item in chosen] + list(known or ())
+        )
         failed = run_failed(result)
         for program, name, content in named:
             if failed:
