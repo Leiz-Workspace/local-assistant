@@ -892,6 +892,33 @@ async def test_flag_off_routes_answer_disabled_and_status_has_no_gpu_block(
 
 
 @pytest.mark.asyncio
+async def test_telemetry_and_exclusive_jobs_share_one_status_gpu_block(
+    tmp_path, monkeypatch, auth_settings
+):
+    from test_harness_voice_composition import UI, build, client, pair
+
+    runtime = tmp_path / "run"
+    runtime.mkdir(mode=0o700)
+    (runtime / gpu_broker.DIRECTORY_NAME).mkdir(mode=0o700)
+    monkeypatch.setenv("ASSISTANT_GPU_EXCLUSIVE_JOBS", "1")
+    monkeypatch.setenv("ASSISTANT_GPU_TELEMETRY", "1")
+    monkeypatch.delenv("ASSISTANT_GPU_TELEMETRY_NVML", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
+    app, _, _ = build(tmp_path, monkeypatch, voice=False)
+    async with app.router.lifespan_context(app), client(app) as http:
+        await pair(http, auth_settings)
+        response = await http.get("/api/v1/harness/status", headers=UI)
+        assert response.status_code == 200, response.text
+        block = response.json()["gpu"]
+        # ADR-223 telemetry fields and ADR-228 exclusive-job fields live side by side.
+        assert block["telemetry"] == "nvml" and block["available"] is False
+        assert block["reason"] == "nvml_not_configured"
+        assert block["exclusive_jobs"] is True and block["mode"] == "shared"
+
+
+@pytest.mark.asyncio
 async def test_flag_on_routes_run_the_card_flow_and_block_a_switch(
     tmp_path, monkeypatch, auth_settings
 ):
