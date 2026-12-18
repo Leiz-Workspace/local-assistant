@@ -141,8 +141,8 @@ def open_writes(node):
     """True when an ``open`` call may write.
 
     ``open(path, mode)`` and ``io.open``/``os.open``/``gzip.open``… read the mode second.
-    Any other ``x.open(...)`` is ``Path.open(mode)`` only when its mode is a keyword or a
-    constant shaped like a mode; ``ZipFile.open(member)`` and ``Image.open(path)`` read.
+    Any other ``x.open(...)`` writes only when its mode is a keyword or a first or second
+    constant shaped like a write mode; ``ZipFile.open(member)`` and ``Image.open(path)`` read.
     """
     func = node.func
     if isinstance(func, ast.Name) or (
@@ -154,13 +154,16 @@ def open_writes(node):
     for keyword in node.keywords:
         if keyword.arg == "mode":
             return writing_mode(keyword.value)
-    first = node.args[0] if node.args else None
-    if (
-        isinstance(first, ast.Constant)
-        and isinstance(first.value, str)
-        and MODE_STRING.fullmatch(first.value)
-    ):
-        return WRITE_MODE.search(first.value) is not None
+    # Path.open(mode) reads its mode first; tarfile.open(name, mode), ZipFile.open(member,
+    # mode) and wave.open(path, mode) read it second. Only mode-shaped constants count.
+    for value in node.args[:2]:
+        if (
+            isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+            and MODE_STRING.fullmatch(value.value)
+            and WRITE_MODE.search(value.value)
+        ):
+            return True
     return False
 
 
