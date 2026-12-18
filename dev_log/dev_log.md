@@ -8693,3 +8693,52 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Với mã trước khi sửa (chép tạm bản `HEAD` vào worktree rồi chép lại), 16 trong các test mới trượt; test dấu thời gian là test ghim biên, vốn đã qua.
   - Kiểm nhẹ trên 4 thư mục còn `MANIFEST.json` dưới `<main>/models/candidates` (qwen3-asr-1.7b, flux2-klein-4b, ovisocr3, ovisocr3-gguf): chỉ liệt kê tệp, không băm, không có tệp thừa nào, nên `verify` chặt hơn không làm hỏng mục đã tải. Không chạy `verify` băm lại vì đang có benchmark S0 trên máy; lệnh để orchestrator chạy: `uv run --no-sync python scripts/fetch_model.py --models-root /home/korosaki-ryukai/Workspace/Server/ai/models verify qwen3-asr-1.7b flux2-klein-4b ovisocr3 ovisocr3-gguf`.
   - Test, cùng lệnh: 5 bộ gói **838 passed, 2 skipped** (`test_fetch_model.py` 73, `test_gpu_telemetry.py` 55); TPE-2 + harness **533 passed, 1 skipped**. Ruff check/format sạch trên 4 tệp Python đã đổi. Đã xóa `$HOME/.cache/pt-infra1`. Không dùng GPU, không tải gì.
+
+## 2026-12-18 — ADR-221 PR 5b: chunker `structured-chunks-v2` (chưa đổi hành vi live)
+
+- **Phạm vi:** "CI xanh rồi tiếp tục đi". Đã merge PR 5a (#253, `d84768a`). PR 5b nằm trên nhánh `feat/adr221-pr5b-chunker-v2`.
+  - Chỉ đổi phần mềm và chạy một phép đo chỉ đọc trên thư viện thật.
+  - Không gọi CORE, không restart dịch vụ, không chạm Qdrant.
+  - Chunker mặc định vẫn là v1.
+- **Thay đổi:**
+  - `src/application/services/document_chunks_v2.py`, chọn bằng `HarnessIndexService(chunker=...)`.
+  - Chồng lấn 15% (số đăng ký trước).
+  - Ưu tiên cắt ở đầu trang/slide/sheet/đề mục, rồi dòng trống, cuối dòng, cuối câu, khoảng trắng. Không chồng lấn qua đầu section.
+  - Số trang/slide/sheet và các đề mục cha (locator vị trí) đi vào chunk; chữ của tiêu đề và tên sheet chỉ ở phía host (`hit["meta"]`).
+  - Hợp đồng ingestion nhận cả hai chunker.
+  - `passage_edges` xử lý chunk chồng lấn.
+  - Service v2 bị từ chối trên collection `_v1`.
+  - Lệch có chủ ý so với ADR §4.6 (không dùng `chunk_sources.py`, metadata dựng lại thay vì lưu trong journal), lý do ghi ở ADR.
+- **Đo trên thư viện thật** (`scripts/chunker_reject_report.py --preflight`, chỉ đọc, chỉ in số tổng hợp):
+  - 18 tệp; v1 và v2 có số tệp bị từ chối ở từng mức như nhau; không tệp nào chạm `MAX_CHUNKS`.
+  - v2 nhiều chunk hơn khoảng 10–18%. Chi tiết ở ADR-221 §4.6.
+  - Lần chạy đầu trùng lúc CI tự host chạy trên cùng máy, làm 2 test đo thời gian của `test_check_runner` thất bại trên #253. Chạy lại khi máy rảnh thì xanh.
+- **Review đối kháng:** 3 vòng, mỗi vòng có người kiểm lại để bác bỏ từng phát hiện. Mọi phát hiện được xác nhận đều đã sửa và có test hồi quy.
+  - Vòng 1:
+    - dòng `#` trong khối code bị coi là đề mục;
+    - nhãn đề mục lấy theo đầu chunk;
+    - BOM che đề mục đầu;
+    - dòng chân trang nhận nhầm là dấu trang;
+    - v2 vào chung collection `_v1` sẽ chiếm kết quả của v1;
+    - script báo cáo sập khi có tệp lỗi (và in UUID), sập khi manifest hỏng, ánh xạ lỗi preflight lệch.
+  - Vòng 2:
+    - dấu slide bị bỏ khi slide mở đầu bằng xuống dòng;
+    - dòng mục lục "Trang 40" che các dấu thật;
+    - nhận nhầm khối code (backtick inline, docx, khối code trong danh sách);
+    - `_mark` vẫn ghi hàng v2;
+    - `files_unreadable` luôn bằng 0;
+    - log preflight lộ `job_id`.
+  - Vòng 3:
+    - khối code trong danh sách không đóng theo mục;
+    - dấu trùng số thay dấu thật;
+    - vòng thử lại vô tận của IndexJobs và việc constructor dời hàng v1, nên chuyển sang chặn từ constructor;
+    - thư mục owner không đọc được bị bỏ im lặng.
+- **Kiểm thử (phần mềm, encoder/vector giả):**
+  - Test mới: `tests/test_document_chunks_v2.py`, `tests/test_harness_index_chunker_v2.py`, `tests/test_chunker_reject_report.py`.
+  - Bộ rộng (test harness, index_jobs, ingestion, passive, RAG, chunks, guard, cùng `benchmarks/tests`, `-n 4`): 4808 passed, 24 skipped, 1 failed. Lỗi duy nhất là `test_main_voice_integration`, cần dữ liệu `data/backups/...` bị gitignore, không có trong worktree.
+  - Lần chạy trước đó có thêm 4 lỗi do chính test mới: `main()` hạ logger `src` xuống CRITICAL cho cả process. Test giờ khôi phục mức log.
+  - Ruff check và format sạch.
+- **Hạn chế:**
+  - Metadata (trang, đề mục) suy từ văn bản đã dựng, nên vẫn có thể sai khi nội dung tệp có dòng giống hệt dấu section ở cuối tài liệu.
+  - Kết quả của hai chunk chồng lấn có thể trùng nhau; việc khử trùng thuộc PR 6.
+  - `hit["meta"]` chưa hiện cho model; việc này cần TPE-2 nếu đưa vào byte của model.
