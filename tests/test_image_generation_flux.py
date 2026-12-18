@@ -233,7 +233,8 @@ class FakeBroker:
         ("sd15", "sd15"),
         ("flux2-klein-4b", "flux2-klein-4b"),
         ("FLUX2-KLEIN-4B", None),
-        ("flux3-klein", None),
+        ("flux3-klein", "flux3-klein"),
+        ("flux3", None),
         (" sd15", None),
     ],
 )
@@ -266,12 +267,12 @@ def test_factory_builds_the_sd15_backend_exactly_as_before_by_default(tmp_path):
 
 def test_factory_refuses_an_unknown_model_only_when_generation_is_on():
     backend, readiness = create_image_backend(
-        environ={base.FLAG: "1", base.MODEL_KEY: "flux3-klein", "PATH": "/usr/bin"}
+        environ={base.FLAG: "1", base.MODEL_KEY: "flux4-klein", "PATH": "/usr/bin"}
     )
     assert backend is None
     assert readiness == base.ImageReadiness(False, "image_model_invalid")
     backend, readiness = create_image_backend(
-        environ={base.MODEL_KEY: "flux3-klein", "PATH": "/usr/bin"}
+        environ={base.MODEL_KEY: "flux4-klein", "PATH": "/usr/bin"}
     )
     assert readiness.reason == "image_generation_disabled"
 
