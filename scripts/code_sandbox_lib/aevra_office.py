@@ -1230,7 +1230,7 @@ def _document_class():
                 raise TypeError(
                     "d[i] takes a block number; to search use ao.find(d, text)"
                 )
-            position = _index(key, len(elements), "block")
+            position = _resolve(self, key, "block")
             return Block(position, self, elements[position])
 
         @property
