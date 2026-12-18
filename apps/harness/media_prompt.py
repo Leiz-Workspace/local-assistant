@@ -10,7 +10,8 @@
   owner's own words (A/B arm of MODEL-EVAL-IMG-001 only); the screen still decides.
 
 ``ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`` writes text-to-image prompts for a multilingual (FLUX)
-backend with BFL's published upsampler rules (system_prompts.json, pinned by SHA-256).
+backend with BFL's published upsampler rules (system_prompts.json, pinned by SHA-256), and edit
+prompts for a multilingual edit backend (FLUX 3) with the same file's i2i rules.
 
 With ``ASSISTANT_MEDIA_SAFETY=1`` and translation off, generation jobs still get the L0 screen:
 ``build_screen`` returns a screen-only translator (target ``check``) whose call returns only the
@@ -31,7 +32,7 @@ import time
 from pathlib import Path
 
 from apps.harness.generation import CURRENT_JOB, screening
-from apps.harness.media_review import INPUT_SCREEN_SECONDS
+from apps.harness.media_review import INPUT_REVIEW_SECONDS, INPUT_SCREEN_SECONDS
 from src.application.ports.media_generation import GenerationError
 from src.application.services.media_prompt import (
     MODE_ENV,
@@ -79,10 +80,16 @@ def read_flags(environ=None):
 
 
 def load_upsampler(paths=UPSAMPLER_PATHS):
-    """Return BFL's t2i upsampler rules from the first pinned copy, or None.
+    """Return BFL's t2i upsampler rules from the first pinned copy, or None."""
+    modes = load_upsampler_modes(paths)
+    return None if modes is None else modes["t2i"]
+
+
+def load_upsampler_modes(paths=UPSAMPLER_PATHS):
+    """Return {"t2i": text, "i2i": text} from the first pinned copy, or None.
 
     The file must be a regular non-symlink file of the pinned size and SHA-256 holding a JSON
-    object whose t2i entry is text. Nothing else in the file is used.
+    object whose t2i and i2i entries are text. The bbox variants are not used.
     """
     for path in paths:
         try:
@@ -105,8 +112,12 @@ def load_upsampler(paths=UPSAMPLER_PATHS):
             value = json.loads(data)
         except ValueError:
             continue
-        if isinstance(value, dict) and isinstance(value.get("t2i"), str):
-            return value["t2i"]
+        if (
+            isinstance(value, dict)
+            and isinstance(value.get("t2i"), str)
+            and isinstance(value.get("i2i"), str)
+        ):
+            return {"t2i": value["t2i"], "i2i": value["i2i"]}
     return None
 
 
@@ -125,14 +136,24 @@ def backend_words(backend):
 class MediaPromptTranslator:
     """Own one CORE call per media request: English prompt plus L0 verdict, counts-only audit."""
 
-    def __init__(self, inference, *, mode="always", upsampler=None, clock=None):
+    def __init__(
+        self,
+        inference,
+        *,
+        mode="always",
+        upsampler=None,
+        upsampler_i2i=None,
+        clock=None,
+    ):
         """Bind the product inference (``plan``), the mode and the optional upsampler rules.
 
         ``mode="screen"`` asks only for the L0 verdict (target ``check``) and never rewrites.
+        ``upsampler_i2i`` (BFL's edit rules) is used only for edits of a multilingual backend.
         """
         if mode not in ("always", "backend", "screen"):
             raise ValueError("media_prompt_mode")
         self.inference, self.mode, self.upsampler = inference, mode, upsampler
+        self.upsampler_i2i = upsampler_i2i
         self.clock = clock
 
     async def prepare_text(
@@ -145,8 +166,12 @@ class MediaPromptTranslator:
         width=None,
         height=None,
         job_id=None,
+        references=None,
     ):
-        """Return a PromptOutcome for the owner's words, or raise MediaPromptError."""
+        """Return a PromptOutcome for the owner's words, or raise MediaPromptError.
+
+        ``references`` is the edit's reference image count (the i2i upsampler names them).
+        """
         started = time.monotonic()
         code, category, outcome, target = "media_prompt_failed", None, None, "none"
         language = kind_language(backend)
@@ -155,20 +180,26 @@ class MediaPromptTranslator:
         try:
             source = source_text(text)
             target = target_for(
-                kind, prompt_language=language, upsampler=self.upsampler is not None
+                kind,
+                prompt_language=language,
+                upsampler=self.upsampler is not None,
+                upsampler_i2i=self.upsampler_i2i is not None,
             )
             if self.mode == "screen" and target != "screen":
                 target = "check"
             words = backend_words(backend)
+            rules = self.upsampler_i2i if target == "upsample_i2i" else self.upsampler
+            options = {} if target != "upsample_i2i" else {"references": references}
             messages = build_messages(
                 target,
                 source,
                 kind=kind,
                 consent=consent,
-                upsampler_text=self.upsampler,
+                upsampler_text=rules,
                 width=width,
                 height=height,
                 words=words,
+                **options,
             )
             raw = await self.ask(messages)
             outcome = parse_reply(
@@ -236,15 +267,20 @@ def build_translator(inference, environ=None, *, upsampler_paths=UPSAMPLER_PATHS
     if mode == "off" or inference is None or not hasattr(inference, "plan"):
         LOGGER.info("media_prompt_translation enabled=no mode=%s", mode)
         return None
-    upsampler = load_upsampler(upsampler_paths) if upsample else None
-    if upsample and upsampler is None:
+    modes = load_upsampler_modes(upsampler_paths) if upsample else None
+    if upsample and modes is None:
         LOGGER.warning("media_prompt_upsampler_unavailable")
     LOGGER.info(
         "media_prompt_translation enabled=yes mode=%s upsampler=%s",
         mode,
-        "yes" if upsampler else "no",
+        "yes" if modes else "no",
     )
-    return MediaPromptTranslator(inference, mode=mode, upsampler=upsampler)
+    return MediaPromptTranslator(
+        inference,
+        mode=mode,
+        upsampler=None if modes is None else modes["t2i"],
+        upsampler_i2i=None if modes is None else modes["i2i"],
+    )
 
 
 def build_screen(inference):
@@ -260,16 +296,21 @@ def build_screen(inference):
     return MediaPromptTranslator(inference, mode="screen")
 
 
-def prepare_seconds(screen):
-    """Return the prepare hook's bound: two CORE screens, the L1 input screen, and slack."""
+def prepare_seconds(screen, input_review=False):
+    """Return the prepare hook's bound: two CORE screens, the input screen, and slack.
+
+    ``input_review`` adds one CORE vision call for the L2 review of edit references
+    (ASSISTANT_IMAGE_EDIT_PEOPLE=off).
+    """
     return (
         2 * PROMPT_SECONDS
         + (INPUT_SCREEN_SECONDS if screen is not None else 0)
+        + (INPUT_REVIEW_SECONDS if screen is not None and input_review else 0)
         + PREPARE_SLACK_SECONDS
     )
 
 
-def generation_prepare(translator, backends, *, screen=None):
+def generation_prepare(translator, backends, *, screen=None, edit_people="consent"):
     """Return the GenerationJobs prepare hook: consent, L0 translate/screen, then L1 input screen.
 
     ``translator`` is a MediaPromptTranslator (``always``/``backend`` rewrite the prompt,
@@ -277,6 +318,10 @@ def generation_prepare(translator, backends, *, screen=None):
     input check (media_review). The hook returns the request with only its prompt replaced;
     every failure is a GenerationError. A hook with a translator is marked ``screening`` so the
     job manager admits the screened kinds; its ``timeout_seconds`` is derived from its parts.
+    ``edit_people="off"`` (ASSISTANT_IMAGE_EDIT_PEOPLE) screens an edit's prompt as if no consent
+    was given, so a person named in it is refused; the screen (media_review) then also reviews
+    the reference pictures and refuses any real person in them. The consent card itself is
+    still required.
     """
     rewrite = translator is not None and translator.mode != "screen"
 
@@ -297,16 +342,25 @@ def generation_prepare(translator, backends, *, screen=None):
             raise GenerationError(code)
         backend = backends.get(request.kind)
         result = request
+        consent = request.consent
+        options = {}
+        if request.kind == "image_edit":
+            if edit_people != "consent":
+                consent = False
+            options["references"] = sum(
+                item.role == "reference" for item in request.inputs
+            )
         try:
             if translator is not None and request.prompt is not None:
                 outcome = await translator.prepare_text(
                     request.prompt,
                     kind=request.kind,
                     backend=backend,
-                    consent=request.consent,
+                    consent=consent,
                     width=request.width,
                     height=request.height,
                     job_id=job_id,
+                    **options,
                 )
                 if rewrite:
                     result = request.model_copy(update={"prompt": outcome.prompt})
@@ -323,5 +377,7 @@ def generation_prepare(translator, backends, *, screen=None):
             await screen(request, inputs, job_id)
         return result
 
-    prepare.timeout_seconds = prepare_seconds(screen)
+    prepare.timeout_seconds = prepare_seconds(
+        screen, input_review=edit_people != "consent"
+    )
     return prepare if translator is None else screening(prepare)

@@ -292,8 +292,8 @@ def test_inputs_are_canonical_artifact_ids_never_paths_or_urls(value):
         MediaInput(artifact_id=value, role="reference")
 
 
-def test_inputs_refuse_extra_fields_duplicates_and_more_than_four():
-    """Inputs carry no path field, never repeat an id and are at most four."""
+def test_inputs_refuse_extra_fields_duplicates_and_more_than_eleven():
+    """Inputs carry no path field, never repeat an id and are at most eleven (10 + mask)."""
     identifier = str(uuid4())
     with pytest.raises(ValidationError):
         MediaInput.model_validate(
@@ -315,23 +315,60 @@ def test_inputs_refuse_extra_fields_duplicates_and_more_than_four():
             speech_text="xin chào",
             inputs=[media_input(uuid4(), "face") for _ in range(5)],
         )
+    with pytest.raises(ValidationError):
+        GenerationRequest(
+            kind="image_edit",
+            prompt="fixture",
+            inputs=[media_input(uuid4(), "reference") for _ in range(12)],
+        )
 
 
-def test_image_edit_needs_one_or_two_reference_images():
-    """Edit keeps the image envelope and takes 1-2 references, nothing else."""
+def test_image_edit_takes_one_to_ten_references_and_one_trailing_mask():
+    """Edit keeps the image envelope: 1-10 references, at most one mask, listed last."""
     one = GenerationRequest(
         kind="image_edit",
         prompt="fixture",
         inputs=[media_input(uuid4(), "reference")],
     )
     assert one.width == 512 and len(one.inputs) == 1
+    ten = GenerationRequest(
+        kind="image_edit",
+        prompt="fixture",
+        inputs=[media_input(uuid4(), "reference") for _ in range(10)]
+        + [media_input(uuid4(), "mask")],
+    )
+    assert [item.role for item in ten.inputs][-1] == "mask" and len(ten.inputs) == 11
     for inputs in (
         [],
-        [media_input(uuid4(), "reference") for _ in range(3)],
+        [media_input(uuid4(), "reference") for _ in range(11)],
         [media_input(uuid4(), "first_frame")],
+        [media_input(uuid4(), "mask")],
+        [media_input(uuid4(), "mask"), media_input(uuid4(), "reference")],
+        [media_input(uuid4(), "reference")]
+        + [media_input(uuid4(), "mask") for _ in range(2)],
     ):
         with pytest.raises(ValidationError):
             GenerationRequest(kind="image_edit", prompt="fixture", inputs=inputs)
+
+
+@pytest.mark.parametrize(
+    "kind, roles, extra",
+    [
+        ("video", ["mask"], {"seconds": 2, "fps": 16}),
+        ("lipsync", ["face", "mask"], {"speech_text": "x", "consent": True}),
+        ("image", ["mask"], {}),
+    ],
+)
+def test_mask_role_is_refused_outside_image_edit(kind, roles, extra):
+    """Only an edit takes a mask; every other kind refuses the role."""
+    body = {"prompt": "x"} if kind != "lipsync" else {}
+    with pytest.raises(ValidationError):
+        GenerationRequest(
+            kind=kind,
+            inputs=[media_input(uuid4(), role) for role in roles],
+            **body,
+            **extra,
+        )
 
 
 @pytest.mark.parametrize(

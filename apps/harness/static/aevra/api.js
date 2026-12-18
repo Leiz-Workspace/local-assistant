@@ -198,6 +198,8 @@ export const ERRORS = {
   media_review_unavailable: "CORE chưa xem lại được kết quả (đang bận, chưa khởi động lại hoặc trả lời sai định dạng) nên kết quả không được giữ.",
   media_input_refused: "Ảnh hoặc video đầu vào bị bộ lọc an toàn chặn nên không tạo gì.",
   media_consent_required: "Cần đánh dấu \"Tôi có quyền dùng khuôn mặt và giọng nói này\" trước khi sửa ảnh hoặc ghép khẩu hình.",
+  edit_reference_limit: "Mô hình ảnh hiện tại không nhận nhiều ảnh tham chiếu đến vậy.",
+  edit_mask_invalid: "Mặt nạ phải là PNG cùng kích thước với ảnh gốc và có vùng trắng để sửa.",
   media_label_missing: "Kết quả thiếu nhãn \"AI\" bắt buộc nên không được lưu.",
   media_label_write_failed: "Host không ghi được siêu dữ liệu đánh dấu nội dung AI vào tệp (đang bật ASSISTANT_MEDIA_AI_LABEL) nên kết quả không được giữ.",
   generation_review_timeout: "Kiểm tra an toàn kết quả quá thời gian cho phép nên kết quả không được giữ.",
