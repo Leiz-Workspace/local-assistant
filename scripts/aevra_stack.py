@@ -238,6 +238,7 @@ TAILNET_LOGIN = re.compile(r"[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
 API_KEYS_KEY = "ASSISTANT_API_KEYS"
 API_KEYS_FILE_KEY = "ASSISTANT_API_KEYS_FILE"
 API_KEYS_BYTES = 262144
+API_KEYS_DOCS_KEY = "ASSISTANT_API_KEYS_DOCS"
 # The Google connector (ADR-213 section 16): only 0, 1 or unset; anything else, empty included,
 # stops the app at start (apps/harness/connector_routes.py), so every preflight refuses it. When it
 # is 1, the app reads these private files at start and leaves the connector off (503) if one is
@@ -639,6 +640,9 @@ def app_value_refusals(common):
 
 def api_key_refusals(common):
     """Refuse ADR-229 values the app stops at start on; refusals name the key, never a value."""
+    docs = common.get(API_KEYS_DOCS_KEY)
+    if docs is not None and docs not in P5_FLAG_VALUES:
+        return [Refusal("api_keys_docs_flag_invalid", {"key": API_KEYS_DOCS_KEY})]
     value = common.get(API_KEYS_KEY)
     if value is not None and value not in P5_FLAG_VALUES:
         return [Refusal("api_keys_flag_invalid", {"key": API_KEYS_KEY})]
