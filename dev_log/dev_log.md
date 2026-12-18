@@ -9550,3 +9550,19 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - OCR, commit chạy cố định (ADR-225 §8.2): bản đầu đòi mọi `meta.head` "chứa commit đính chính này". `production` squash-merge nên commit của nhánh không nằm trong lịch sử của nó, và một arm chạy lại sau mã thoát 3 vào ngày khác từ checkout đã đi tiếp sẽ mang head khác. Nay chọn trước một commit C (đỉnh nhánh nếu chạy trước merge, commit squash-merge nếu chạy sau), ghi vào §9, kiểm theo nội dung (ADR-225 tại C có §8.2; mười tệp của bảng §8 tại C khớp SHA), chạy mọi arm và mọi lần chạy lại từ một worktree tách riêng ở C với cây sạch; trước `score` mọi `meta.head` phải bằng C, khác thì lần chạy không đạt điều kiện đăng ký.
   - OCR, mức khẳng định (ADR-225 trạng thái, §8.1, §8.2, §9; dev_log): bỏ khẳng định rằng lần chạy đó chưa từng được chấm và rằng mọi điểm sửa chỉ đến từ đầu vào giả của review. Thay bằng điều có ghi chép: không có `report.json` trong `$HOME/.cache/ocr-eval-r1`, không có ghi chép chấm nào, và không có ghi chép nào cho biết đầu ra thô hay log có được xem trước khi viết bản đăng ký lại (khoảng 26 phút sau khi tệp `nemotron_full` ghi xong).
   - Test sau sửa theo review (cùng lệnh, `-n 2`, basetemp đã xóa): năm tệp OCR + RAG ở trên **201 passed** (OCR 128: thêm `test_r1b_pins_one_run_commit_checked_by_content_not_ancestry`, `test_first_registration_run_claims_stay_within_the_record`; RAG 73: thêm `test_measurement_lock_release_is_logged_before_the_bootstrap`, `test_core_stopped_validity_covers_the_lock_window_not_the_after_snapshot`, `test_core_stopped_analysis_covers_the_modules_the_live_path_calls`). Ruff sạch. Lệnh `docker events`/`journalctl` trong §11.5.1 chưa được chạy thử trên máy này (đang có lần đo GPU); chỉ kiểm phần mềm.
+
+## 2026-12-19 — ADR-222 r3: PR-A đã merge; PR-B/C/D (cờ tắt) sẵn sàng
+
+- **Duyệt:** chủ dự án duyệt theo khuyến nghị ngày 2026-12-18 (ADR-222 §12.17).
+- **PR-A:** đã merge ngày 2026-12-18 (#268, `871aac4`). Đây là thay đổi production: bỏ markup `<tool_call>` thô ở bước dừng O3 và gắn `exit` cho mọi lối thoát vòng lặp. Replay offline trên S0: 14/363 lượt sẽ thêm một lệnh gọi answer.
+- **PR-B/C/D gộp một PR, cờ `ASSISTANT_AGENT_FILE_CODE` tắt:**
+  - host đặt tên đầu ra; host quyết câu trả lời và đệm câu trả lời trên lượt files layout;
+  - bộ chặn chặt chỉ trên lượt files layout;
+  - lối thoát `run_cap`;
+  - thu hẹp web/memory (INJ-1); rào chữ ẩn Office (INJ-2); ghi chú nhiệm vụ (INJ-4); dàn ý do host chạy (N1);
+  - facade `aevra_office` (Block, AoDocument, AoWorkbook), lưu trung thực, helper N2, setter N3;
+  - kiểm đầu ra H6/H7/S5b; mô tả `FILE_CODE_API` dưới 1000 byte.
+- **Lệch thiết kế, xác minh mục 8, giới hạn:** ghi ở ADR-222 §12.18. Lệch đáng chú ý nhất: luật chặt không áp trên lượt data layout cờ bật (theo bảng §12.3).
+- **Test** (chỉ phần mềm): cụm tập trung sau khi gộp `production` `a6deacb` được 1288 passed, 2 skipped. Lệnh: `PYTHONHASHSEED=0 nice -n 10 ../ai/.venv/bin/python -m pytest … -n 4 -p no:cacheprovider --basetemp=$HOME/.cache/pt-r3-m2`, basetemp đã xóa. Ruff sạch.
+- Trong cửa sổ GPU của phiên model (2026-12-18 tối tới 2026-12-19 04:30) không chạy test, không push, không đụng stack.
+- **Tiếp theo:** PR-E đăng ký đo r3 (§12.16), rồi chạy một lần dưới khóa đo. Chưa có lần đo r3 nào.
