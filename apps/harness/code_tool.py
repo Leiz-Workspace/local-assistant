@@ -7,7 +7,9 @@ logger: audit lines carry ids, counts, sizes, media types and finite codes.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import dataclasses
 import json
 import logging
 import re
@@ -15,6 +17,7 @@ import unicodedata
 from functools import partial
 
 from src.application.services.assistant_prompt import QUOTED_LINE
+from src.application.services.output_naming import host_output_name
 from src.application.services.tool_registry import CODE_CHARS, ToolResult
 from src.infrastructure.artifact_store import (
     MAX_RUN_ARTIFACTS,
@@ -49,7 +52,7 @@ END_OF_OUTPUT = "end of program output"
 PROGRAM_LABEL = re.compile(
     r"^(?=[ \t]*(?:code\.run:|Input files:|Files:|stdout:|stderr \(last lines\):"
     r"|- \"|- \d+ other entries|- output stream refused|- no file kept"
-    r"|end of program output))",
+    r"|- output names are chosen by the host|end of program output))",
     re.MULTILINE | re.IGNORECASE,
 )
 DATA_NOTE = (
@@ -68,10 +71,115 @@ NO_FILE_KEPT_NOTE = (
     "program and run it again, or tell the user no file was created. Không có tệp nào "
     "được giữ."
 )
+# ADR-222 §12.2: in the files layout the host names every output; the model reads this
+# after the Files: list, so it answers with those names.
+HOST_NAMES_NOTE = "- output names are chosen by the host; use the names listed above"
 # Statuses after which the program ran but did not finish cleanly (agent_loop code_failed).
 FAILED_STATUSES = frozenset(
     {"error", "timeout", "cpu_limit", "memory_limit", "output_limit", "cancelled"}
 )
+# ADR-222 §12.3: the write signal of a program, for the answer policy only (not a security
+# control). Attribute or name references that write a file.
+WRITE_ATTRIBUTES = frozenset(
+    {"save", "savefig", "to_excel", "to_csv", "write_bytes", "write_text"}
+)
+COPY_CALLS = frozenset({"copy", "copy2", "copyfile", "copytree", "copyfileobj", "move"})
+WRITE_MODE = re.compile(r"[wax+]")
+WRITES_FALLBACK = re.compile(
+    r"\bsave\b|savefig|to_excel|to_csv|write_bytes|write_text"
+    r"|\bopen\s*\([^)]*['\"][^'\"]*[wax+][^'\"]*['\"]"
+    r"|\bshutil\s*\.\s*(?:copy\w*|move)\b"
+    r"|ZipFile\s*\([^)]*['\"][wax]['\"]"
+)
+
+
+def call_name(node):
+    """The called name of an ast.Call: ``f`` for ``f()``, ``attr`` for ``x.attr()``."""
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def mode_argument(node, position):
+    """The mode argument of a call (positional ``position`` or ``mode=``), else None."""
+    for keyword in node.keywords:
+        if keyword.arg == "mode":
+            return keyword.value
+    if len(node.args) > position:
+        return node.args[position]
+    return None
+
+
+def writing_mode(value, default_writes=False):
+    """True when a mode argument may write: a constant with w/a/x/+, or not a constant."""
+    if value is None:
+        return default_writes
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        return WRITE_MODE.search(value.value) is not None
+    return True
+
+
+def call_writes(node, shutil_names):
+    """True when one call writes a file (open/ZipFile write modes, shutil copies, getattr)."""
+    name = call_name(node)
+    if isinstance(node.func, ast.Name) and node.func.id in shutil_names:
+        return True
+    if name == "open":
+        # open(path, mode) and Path(...).open(mode).
+        position = 1 if isinstance(node.func, ast.Name) else 0
+        return writing_mode(mode_argument(node, position))
+    if name == "ZipFile":
+        return writing_mode(mode_argument(node, 1))
+    if name in COPY_CALLS:
+        func = node.func
+        return isinstance(func, ast.Attribute) and (
+            isinstance(func.value, ast.Name) and func.value.id == "shutil"
+        )
+    if name == "getattr" and len(node.args) >= 2:
+        target = node.args[1]
+        return not (
+            isinstance(target, ast.Constant)
+            and isinstance(target.value, str)
+            and target.value not in WRITE_ATTRIBUTES
+        )
+    return False
+
+
+def program_writes(code):
+    """True when a program may write a file (ADR-222 §12.3), over the full code.
+
+    Any ``save`` reference (``ao.save``, ``s = ao.save``, ``from aevra_office import
+    save``), ``savefig``, ``to_excel``, ``to_csv``, ``write_bytes``, ``write_text``,
+    ``open`` or ``ZipFile`` with a write mode, ``shutil`` copies and moves, and a
+    ``getattr`` of a write attribute. A program that does not parse falls back to a regex.
+    """
+    if not isinstance(code, str):
+        return False
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return WRITES_FALLBACK.search(code) is not None
+    shutil_names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "shutil":
+            shutil_names |= {
+                alias.asname or alias.name
+                for alias in node.names
+                if alias.name in COPY_CALLS
+            }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in WRITE_ATTRIBUTES:
+            return True
+        if isinstance(node, ast.Name) and node.id in WRITE_ATTRIBUTES:
+            return True
+        if isinstance(node, ast.alias) and node.name.rsplit(".", 1)[-1] == "save":
+            return True
+        if isinstance(node, ast.Call) and call_writes(node, shutil_names):
+            return True
+    return False
 
 
 def file_code_args(args, inputs=()):
@@ -287,6 +395,8 @@ def observation_text(result, listed, outcomes, file_mode=False):
             )
         if result.output_code:
             lines.append(f"- output stream refused: {result.output_code}")
+        if file_mode and outcomes:
+            lines.append(HOST_NAMES_NOTE)
         if file_mode and any(item["state"] == "stored" for item in outcomes):
             lines.append(FILE_KEPT_NOTE)
         if outcomes and not any(item["state"] == "stored" for item in outcomes):
@@ -356,6 +466,9 @@ def display_file(outcome):
     }
     if outcome.get("reason"):
         row["reason"] = outcome["reason"]
+    if isinstance(outcome.get("program_name"), str):
+        # ADR-222 §12.2: the owner's card keeps the name the program wrote beside the host's.
+        row["program_name"] = outcome["program_name"][:DISPLAY_NAME_CHARS]
     return row
 
 
@@ -406,6 +519,55 @@ async def keep_output(store, owner, run_id, name, content, office):
     }
 
 
+def host_names(files, chosen, user_texts, known):
+    """Rename every output with the host's name (ADR-222 §12.2); return [(program, host, bytes)].
+
+    ``taken`` holds the mounted input names, the names the conversation already holds and
+    the names chosen earlier in this run, so two outputs never share a name.
+    """
+    taken = [item.name for item in chosen] + [
+        name for name in known or () if isinstance(name, str)
+    ]
+    named = []
+    for program, content in files:
+        name, _ = host_output_name(program, chosen, user_texts, taken)
+        taken.append(name)
+        named.append((program, name, content))
+    return named
+
+
+def scrubbed(result, named):
+    """The run result with every renamed program name in stdout and stderr replaced.
+
+    One pass over an alternation of the names, longest first, so a replacement is never
+    replaced again; exact byte matches only.
+    """
+    pairs = {
+        program.encode("utf-8"): name.encode("utf-8")
+        for program, name, _ in named
+        if program != name and program
+    }
+    if not pairs:
+        return result
+    pattern = re.compile(
+        b"|".join(re.escape(key) for key in sorted(pairs, key=len, reverse=True))
+    )
+
+    def swap(match):
+        return pairs[match.group(0)]
+
+    return dataclasses.replace(
+        result,
+        stdout=pattern.sub(swap, result.stdout),
+        stderr=pattern.sub(swap, result.stderr),
+    )
+
+
+def run_failed(result):
+    """True when the program did not finish cleanly (status or exit code, ADR-222 H6)."""
+    return result.status != "completed" or result.exit_code != 0
+
+
 async def run_code_tool(
     runner,
     store,
@@ -416,13 +578,17 @@ async def run_code_tool(
     office=None,
     inputs=(),
     file_mode=False,
+    user_texts=(),
+    known=(),
 ):
     """Run one code.run call; infrastructure failures raise CodeRunError with a finite code.
 
     ``inputs`` are this turn's code inputs (code_intent.CodeInput); ``files`` may name only
     their ids, so a program reads exactly the files the host listed for this request. With
     ``file_mode`` (ADR-222) every input is mounted read-only in the working directory under
-    its listed name, and an output that carries an input's name is never kept.
+    its listed name, and an output that carries an input's name is never kept. In that
+    layout the host also names every output (``user_texts``: the raw user messages,
+    ``known``: names the conversation holds) and a failed run keeps no file (§12.9 H6).
     """
     by_id = {item.id: item for item in inputs}
     if file_mode:
@@ -442,8 +608,34 @@ async def run_code_tool(
     names = {name for name, _ in inputs} if file_mode else set()
     files = [item for item in result.files if item[0] not in names]
     outcomes = []
-    for name, content in files[:MAX_RUN_ARTIFACTS]:
-        outcomes.append(await keep_output(store, owner, run_id, name, content, office))
+    if file_mode:
+        named = host_names(files[:MAX_RUN_ARTIFACTS], chosen, user_texts, known)
+        result = scrubbed(result, named)
+        failed = run_failed(result)
+        for program, name, content in named:
+            if failed:
+                outcome = {
+                    "name": name,
+                    "state": "rejected",
+                    "code": "output_rejected",
+                    "reason": "program_failed",
+                }
+            else:
+                outcome = await keep_output(store, owner, run_id, name, content, office)
+            outcome["program_name"] = program
+            outcomes.append(outcome)
+        if named:
+            LOGGER.info(
+                "code_output_renamed run_id=%s renamed=%d files=%d",
+                run_id,
+                sum(1 for program, name, _ in named if program != name),
+                len(named),
+            )
+    else:
+        for name, content in files[:MAX_RUN_ARTIFACTS]:
+            outcomes.append(
+                await keep_output(store, owner, run_id, name, content, office)
+            )
     stored = tuple(outcome["row"] for outcome in outcomes if "row" in outcome)
     LOGGER.info(
         "code_tool_finished run_id=%s status=%s inputs=%d files=%d stored=%d "
@@ -458,8 +650,12 @@ async def run_code_tool(
         ),
         ",".join(sorted({o["reason"] for o in outcomes if o.get("reason")}) or ["-"]),
     )
+    display = display_record(code, result, outcomes)
+    if file_mode:
+        # ADR-222 §12.3: the write signal of the answer policy (files layout only).
+        display["writes"] = program_writes(code)
     return ToolResult(
         observation_text(result, listed, outcomes, file_mode),
         stored,
-        display=display_record(code, result, outcomes),
+        display=display,
     )
