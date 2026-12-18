@@ -28,7 +28,7 @@ from apps.api.core.model_config import ModelConfigError
 from apps.api.runtime.presets import CONTEXT_SIZE
 from apps.api.voice_identity import Actor
 from apps.api.voice_routes import local_browser
-from apps.harness import tailnet
+from apps.harness import api_keys, tailnet
 from apps.harness.assets import ASSETS, PIN, VERSION
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.routes import ClosingStreamingResponse
@@ -292,6 +292,8 @@ def register_browser(app, *, asset_root=ASSETS):
     shell = product_assets()
     # ADR-220: None unless ASSISTANT_TAILNET_ACCESS=1; an invalid value stops the app here.
     remote_access = tailnet.load()
+    # ADR-229: None unless ASSISTANT_API_KEYS=1; an invalid value or key file stops the app here.
+    key_access = api_keys.load()
     # The bearer-authenticated pairing route lives in the harness API router.
     app.state.browser_sessions = sessions
 
@@ -335,11 +337,57 @@ def register_browser(app, *, asset_root=ASSETS):
         )
         return response
 
+    async def key_boundary(request, call_next):
+        """Admit an outside app's `aevra-` key to the allowlisted API as the key's own principal."""
+        record, slot = None, False
+        try:
+            record = key_access.admit(request)
+            if request.method == "POST" and request.url.path in api_keys.MODEL_PATHS:
+                key_access.limits.enter(record)
+                slot = True
+            request.state.ui_owner = record.principal
+            request.state.api_key_id = record.key_id
+            response = await call_next(request)
+        except HTTPException as error:
+            if slot:
+                key_access.limits.leave(record)
+            response = JSONResponse(
+                {"detail": error.detail},
+                status_code=error.status_code,
+                headers=error.headers,
+            )
+        except BaseException:
+            if slot:
+                key_access.limits.leave(record)
+            raise
+        else:
+            if slot:
+                # The slot is held until a streamed answer ends, not when its headers are sent.
+                response.body_iterator = api_keys.released(
+                    response.body_iterator, key_access, record
+                )
+        LOGGER.info(
+            "harness_api_key_request key_id=%s method=%s status=%d",
+            getattr(request.state, "api_key_id", None) or "none",
+            request.method,
+            response.status_code,
+        )
+        return response
+
     @app.middleware("http")
     async def browser_boundary(request, call_next):
         """Keep browser policy separate from existing bearer routes and add restrictive response headers."""
+        if key_access is not None and api_keys.presented(request):
+            return await key_boundary(request, call_next)
         if remote_access is not None and tailnet.proxied(request):
             return await tailnet_boundary(request, call_next)
+        if key_access is not None and tailnet.proxied(request):
+            # ADR-229: with keys on, a public tunnel may front this app; anything it forwards
+            # without a key (pages, /docs, /openapi.json, bearer routes) is closed here.
+            LOGGER.warning("harness_proxy_denied")
+            return JSONResponse(
+                {"detail": {"code": "proxy_key_required"}}, status_code=403
+            )
         api_request = request.url.path.startswith("/api/v1/harness")
         if (
             request.url.path.startswith("/api/") and not api_request
