@@ -294,6 +294,9 @@ def register_browser(app, *, asset_root=ASSETS):
     remote_access = tailnet.load()
     # ADR-229: None unless ASSISTANT_API_KEYS=1; an invalid value or key file stops the app here.
     key_access = api_keys.load()
+    # ADR-229 appendix 3: the flag is checked always, so an invalid value stops the app here too.
+    key_docs = api_keys.docs_requested() and key_access is not None
+    key_docs_cache = {}
     # The bearer-authenticated pairing route lives in the harness API router.
     app.state.browser_sessions = sessions
 
@@ -337,6 +340,17 @@ def register_browser(app, *, asset_root=ASSETS):
         )
         return response
 
+    def key_docs_response(request):
+        """Serve the read-only Swagger page or schema of the key surface only (ADR-229 appendix 3)."""
+        from apps.harness.api_docs import docs_page
+
+        if "schema" not in key_docs_cache:
+            key_docs_cache["schema"] = api_keys.key_schema(request.app.openapi())
+        LOGGER.info("harness_key_docs_served path=%s", request.url.path)
+        if request.url.path == "/openapi.json":
+            return JSONResponse(key_docs_cache["schema"], headers=SECURITY)
+        return docs_page(key_docs_cache["schema"], SECURITY)
+
     async def key_boundary(request, call_next):
         """Admit an outside app's `aevra-` key to the allowlisted API as the key's own principal."""
         record, slot = None, False
@@ -379,6 +393,13 @@ def register_browser(app, *, asset_root=ASSETS):
         """Keep browser policy separate from existing bearer routes and add restrictive response headers."""
         if key_access is not None and api_keys.presented(request):
             return await key_boundary(request, call_next)
+        if (
+            key_docs
+            and request.method == "GET"
+            and request.url.path in api_keys.DOCS_PATHS
+            and tailnet.proxied(request)
+        ):
+            return key_docs_response(request)
         if remote_access is not None and tailnet.proxied(request):
             return await tailnet_boundary(request, call_next)
         if key_access is not None and tailnet.proxied(request):
