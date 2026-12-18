@@ -3265,6 +3265,23 @@ async def run_agent_registry(
     derived = decision_history_policy(options.get("history_policy"), messages)
     if derived is not None:
         options["decision_history_policy"] = derived
+    if file_inputs:
+        # ADR-222 §12.6 INJ-4: the files task note closes every O3 agent step (O2 decision
+        # requests whitelist their composer context and never carry it).
+        options["files_note"] = True
+        if agent_engine_of(service) == "o3":
+            # §12.7 N1: the host's own ao.inspect run over the user's Office files, before
+            # the first proposal; never a step, never counted, outputs discarded.
+            from apps.harness.code_tool import host_outline
+
+            outline = await host_outline(
+                code_runner_of(request.app) if request is not None else None,
+                artifact_store,
+                owner,
+                file_inputs,
+            )
+            if outline is not None:
+                options["host_outline"] = outline
 
     # The loop only decides (ADR-203 §15): the reply is written afterwards on the normal
     # answer path, so any answer variant means "no tool", and a decision call that did not

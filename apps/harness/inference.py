@@ -1546,6 +1546,8 @@ class ProductInference:
         usage=None,
         decision_meter=None,
         passive_note=None,
+        files_note=False,
+        host_outline=None,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
 
@@ -1562,6 +1564,8 @@ class ProductInference:
         ``decision_meter`` ({"content", "host"}) records the decision's tool-block tokens
         as ``report["decision_usage"]``. ``passive_note`` is the evidence index of the
         passive-retrieval block (ADR-216 §5.4); None, the default, changes no byte.
+        ``files_note`` and ``host_outline`` (ADR-222 §12.6, §12.7) reach the composer only
+        when set, on flag-on files-layout agent steps.
         """
         config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
@@ -1600,6 +1604,10 @@ class ProductInference:
                 extra["layout"] = True
             if passive_note is not None:
                 extra["passive_note"] = passive_note
+            if files_note is True:
+                extra["files_note"] = True
+            if host_outline is not None:
+                extra["host_outline"] = host_outline
             fitted, report = await compose_context(
                 messages,
                 count_tokens=count,
@@ -1987,6 +1995,8 @@ class ProductInference:
         compact=None,
         turn_tools=(),
         max_output_tokens=None,
+        files_note=False,
+        host_outline=None,
         **_,
     ):
         """One O3 agent step at the harness_agent seal site (ADR-212 §5.1).
@@ -2007,6 +2017,11 @@ class ProductInference:
             extra["compact"] = compact
         if turn_tools:
             extra["turn_tools"] = turn_tools
+        # ADR-222 §12.6/§12.7: the files task note and the host outline, only when given.
+        if files_note is True:
+            extra["files_note"] = True
+        if host_outline is not None:
+            extra["host_outline"] = host_outline
         # A call step keeps the measured fast plan (thinking off, bounded output); a stop
         # step writes the final answer, so it takes the user's own preset and reasoning
         # budget. Both keep the decision policy bytes (identity False, ADR-206).
