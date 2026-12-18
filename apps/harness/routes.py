@@ -19,6 +19,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StringConstraints,
     model_validator,
 )
@@ -597,6 +598,9 @@ class ChatInput(Contract):
     messages: list[ChatMessage] = Field(min_length=1, max_length=256)
     # Balanced (thinking on) when a client sends no preset, matching the web default (QĐ-1).
     preset: Literal["fast", "balanced", "deep", "auto", "unlimited"] = "balanced"
+    # ADR-229: false asks /chat/stream for /chat's one JSON reply, true asks /chat for the
+    # stream; omitted keeps each route's own form.
+    stream: StrictBool | None = None
     context_strategy: Literal["evidence-first", "recent-turns", "strict"] = (
         "evidence-first"
     )
@@ -3684,6 +3688,8 @@ def authorize_skill(service, owner, body, installed):
 @router.post("/chat")
 async def chat(body: ChatInput, request: Request):
     """Complete CLI chat under the same CORE admission and context policy as specialist runs."""
+    if body.stream:
+        return await chat_stream(body, request)
     owner, service = await owner_service(request)
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)
@@ -4204,6 +4210,8 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
 @router.post("/chat/stream")
 async def chat_stream(body: ChatInput, request: Request):
     """Stream one chat turn with the /chat options; [DONE] only after a verified complete answer."""
+    if body.stream is False:
+        return await chat(body, request)
     owner, service = await owner_service(request)
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)

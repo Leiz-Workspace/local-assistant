@@ -604,7 +604,7 @@ LLM_BODY = {
 }
 
 
-def test_a_key_reaches_the_plain_model_stream_only_and_without_tools(
+def test_a_key_reaches_the_plain_model_whole_or_streamed_and_without_tools(
     auth_settings, tmp_path, monkeypatch, key_file
 ):
     """ADR-229 appendix 4: the web UI's OpenAI-shaped route, no agent, under the key slot."""
@@ -629,8 +629,28 @@ def test_a_key_reaches_the_plain_model_stream_only_and_without_tools(
             assert frames[-1] == "data: [DONE]"
             assert any('"delta"' in frame for frame in frames[:-1])
         assert len(entered) == 2
+        for change in ({"stream": False}, {"stream": None}):
+            body = {**LLM_BODY, **change}
+            if change["stream"] is None:
+                body.pop("stream")
+            response = client.post(api_keys.LLM_PATH, headers=bearer(key), json=body)
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"].startswith("application/json")
+            whole = response.json()
+            assert whole["object"] == "chat.completion"
+            assert whole["choices"][0]["message"] == {
+                "role": "assistant",
+                "content": "fixture",
+            }
+            assert whole["choices"][0]["finish_reason"] == "stop"
+            assert set(whole["usage"]) == {
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+            }
+        assert len(entered) == 4
         for change, code in (
-            ({"stream": False}, "stream_required"),
+            ({"stream": "yes"}, "invalid_stream"),
             ({"tools": [{"type": "function"}]}, "browser_tools_not_supported"),
             ({"max_tokens": 100000}, "invalid_output_budget"),
         ):
