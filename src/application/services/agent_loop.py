@@ -132,7 +132,8 @@ class AgentResult:
     # skips the second answer call. False for O2 and for every fallback path.
     final_text: bool = False
     # Which exit ended the loop (ADR-222 §12.3): O3 "final_text", "repeat", "budget",
-    # "incomplete" or "markup"; O2 "repeat" or "budget". Every other exit keeps "answer".
+    # "incomplete", "markup" or "run_cap"; O2 "repeat" or "budget". Every other exit keeps
+    # "answer".
     exit: str = "answer"
 
 
@@ -1114,29 +1115,53 @@ def next_catalog(
 MAX_REPEATED_RUNS = 8
 
 
+def repeated_runs(action_history, name):
+    """The executed steps of one tool in the turn's history."""
+    return sum(
+        1
+        for item in action_history
+        if item.get("tool") == name and item.get("state") in EXECUTED
+    )
+
+
+def run_cap_reached(catalog, action_history, repeatable):
+    """True when a repeatable tool spent MAX_REPEATED_RUNS and nothing is left to offer.
+
+    ADR-222 §12.5 ``run_cap``: the loop then ends without a zero-tool ``agent_call``.
+    Without repeatable tools (the flag off) this is never True.
+    """
+    return (
+        bool(repeatable)
+        and not catalog
+        and any(
+            repeated_runs(action_history, name) >= MAX_REPEATED_RUNS
+            for name in repeatable
+        )
+    )
+
+
 def keep_repeatable(catalog, narrowed, action_history, repeatable=frozenset()):
     """Return ``narrowed`` plus the repeatable tools of ``catalog`` that may run again.
 
     A repeatable tool (``ToolRegistry.repeatable_tools``) stays offered after it completed,
     so inspect, edit and check can be separate runs, while fewer than MAX_REPEATED_RUNS
-    executed and fewer than two failed. Each call still passes the pair repeat guard, so an
-    identical program never runs twice. Without repeatable tools nothing changes.
+    executed and fewer than two infrastructure failures happened. A step in state
+    ``failed`` is such a failure (the tool itself could not run); a program that ran and
+    raised is a ``completed`` step with ``code_failed`` and counts only as a run. Each call
+    still passes the pair repeat guard, so an identical program never runs twice. Without
+    repeatable tools nothing changes.
     """
     if not repeatable:
         return narrowed
     names = {item["name"] for item in narrowed}
     for name in repeatable:
-        runs = sum(
-            1
-            for item in action_history
-            if item.get("tool") == name and item.get("state") in EXECUTED
-        )
-        failed = sum(
+        runs = repeated_runs(action_history, name)
+        infra_failed = sum(
             1
             for item in action_history
             if item.get("tool") == name and item.get("state") == "failed"
         )
-        if runs < MAX_REPEATED_RUNS and failed < 2:
+        if runs < MAX_REPEATED_RUNS and infra_failed < 2:
             names.add(name)
     return tuple(item for item in catalog if item["name"] in names)
 
@@ -1702,6 +1727,26 @@ class AgentLoop:
                 catalog = tuple(
                     item for item in catalog if item["name"] != "memory.remember"
                 )
+            if run_cap_reached(catalog, action_history, self.repeatable()):
+                # ADR-222 §12.5: the files-layout run cap is spent and nothing else is
+                # offered; the route answers (or the host writes) from the results.
+                logger.info(
+                    "agent_run_cap engine=o3 step=%d steps=%d",
+                    index,
+                    len(action_history),
+                )
+                await self._o3_memory_exit(
+                    index,
+                    deadline,
+                    observations,
+                    steps,
+                    action_history,
+                    on_event,
+                    host_history,
+                )
+                note_unmade(observations, action_history, requested, alternatives)
+                note_unread(observations, action_history, owner_urls)
+                return AgentResult("", steps, observations, artifacts, exit="run_cap")
             offered = {item["name"] for item in catalog}
             logger.info(
                 "agent_action_catalog engine=o3 step=%d tools=%s",
