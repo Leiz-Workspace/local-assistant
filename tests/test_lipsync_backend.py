@@ -110,6 +110,46 @@ def write_config(directory, value):
     return path
 
 
+BUILD_FLAGS = (
+    "-G",
+    "Ninja",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_C_COMPILER=/usr/bin/gcc-13",
+    "-DCMAKE_CXX_COMPILER=/usr/bin/g++-13",
+    "-DCMAKE_CUDA_COMPILER=/usr/bin/nvcc",
+    "-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13",
+    "-DCMAKE_CUDA_ARCHITECTURES=89-real",
+    "-DENGINE_ENABLE_CUDA=ON",
+    "-DENGINE_ENABLE_CUDA_GRAPHS=ON",
+    "-DENGINE_ENABLE_NATIVE_CPU=OFF",
+    "-DGGML_AVX=ON",
+    "-DGGML_AVX2=ON",
+    "-DGGML_FMA=ON",
+    "-DGGML_F16C=ON",
+    "-DGGML_BMI2=ON",
+    "-DGGML_AVX512=OFF",
+    "-DGGML_CUDA_NCCL=OFF",
+    "-DGGML_CUDA_CUDNN_CONV2D=OFF",
+    "-DENGINE_ENABLE_OPENMP=ON",
+    "-DAUDIOCPP_MODEL_SET=custom",
+    "-DAUDIOCPP_MODELS=latentsync",
+    "-DAUDIOCPP_DEPLOYMENT_BUILD=ON",
+    "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF",
+    "-DAUDIOCPP_STATIC_ESPEAK=OFF",
+    "-DAUDIOCPP_BUILD_C_API=OFF",
+    "-DENGINE_BUILD_TESTS=OFF",
+    "-DENGINE_BUILD_EXAMPLES=OFF",
+)
+BUILD_NEEDED = (
+    "libc.so.6",
+    "libcublas.so.12",
+    "libcudart.so.12",
+    "libcuda.so.1",
+    "libgcc_s.so.1",
+    "libgomp.so.1",
+    "libm.so.6",
+    "libstdc++.so.6",
+)
 BUILD_FILES = {
     "audiocpp_cli": b"#!/bin/sh\nexit 0\n",
     "libggml-cuda.so": b"\x7fELF fake library",
@@ -128,12 +168,20 @@ def make_build(root, files=BUILD_FILES, **receipt_over):
         os.chmod(path, 0o755 if name == "audiocpp_cli" else 0o644)
         table[name] = dict(bytes=len(data), sha256=sha(data))
     receipt = dict(
-        schema=1,
+        schema=2,
         repository="https://github.com/0xShug0/audio.cpp",
         commit=COMMIT,
         backend="cuda",
         cuda_architectures="89",
         model_set="latentsync",
+        build_type="Release",
+        configure=list(BUILD_FLAGS),
+        toolchain=dict(
+            cmake="cmake version 4.2.3",
+            nvcc="Build cuda_12.4.r12.4/compiler.34097967_0",
+            cxx="g++-13 (Ubuntu 13.4.0-10ubuntu1.1) 13.4.0",
+        ),
+        needed=list(BUILD_NEEDED),
         files=table,
     )
     receipt.update(receipt_over)
@@ -145,6 +193,11 @@ def make_build(root, files=BUILD_FILES, **receipt_over):
 @pytest.fixture
 def layout(tmp_path):
     """Lay out configs/, a sparse pinned GGUF under models/candidates/lipsync and a build."""
+    return make_layout(tmp_path)
+
+
+def make_layout(tmp_path):
+    """Build the stand-in layout (also used by benchmarks/tests/test_lipsync_smoke.py)."""
     models = tmp_path / "models"
     directory = models / "candidates" / "lipsync" / "fixture-gguf"
     directory.mkdir(parents=True)
@@ -452,11 +505,76 @@ def test_the_committed_config_pins_the_planned_files():
     assert config.request["fps"] == 25 and config.envelope["measured"] is False
     assert config.envelope["threads"] <= 4
     assert config.revision == "937b95aa9851+audiocpp-cc4fc23255d8"
-    # The build script pins the same commit.
+    # The build script pins the same commit and the flags the receipt check requires.
     script = (ROOT / "scripts" / "build_audio_cpp.sh").read_text("utf-8")
     assert f'COMMIT="{COMMIT}"' in script
-    assert "FETCHCONTENT_FULLY_DISCONNECTED=ON" in script
-    assert "--unshare-net" in script
+    assert "--unshare-net" in script and "--dev /dev" in script
+    assert 'CUDA_VISIBLE_DEVICES ""' in script and "nice -n 10" in script
+    assert "-DENGINE_ENABLE_NATIVE_CPU=OFF" in script
+    assert "ARCHITECTURES=native" not in script
+    # The dry run prints the exact configure flags; they match the receipt fixture and carry
+    # every flag the app requires of a build.
+    printed = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts" / "build_audio_cpp.sh"), "--dry-run"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+        env={"HOME": "/home/fixture", "PATH": "/usr/bin:/bin"},
+    ).stdout
+    configure = next(
+        line for line in printed.splitlines() if line.startswith("configure:")
+    ).split()
+    assert configure[1:3] == ["bwrap", "--dev-bind"]
+    # The operator's environment (CFLAGS, CXXFLAGS, CUDAHOSTCXX, ...) never reaches CMake, and
+    # every configure drops a cache a previous configure left behind.
+    compile_line = next(
+        line for line in printed.splitlines() if line.startswith("compile:")
+    ).split()
+    for line in (configure, compile_line):
+        prefix = line[: line.index("--")]
+        assert "--clearenv" in prefix and "--unshare-net" in prefix
+        assert prefix[prefix.index("--clearenv") + 1 :].count("--setenv") == 4
+        assert ["--setenv", "PATH", "/usr/bin:/bin"] == prefix[
+            prefix.index("PATH") - 1 : prefix.index("PATH") + 2
+        ]
+    assert configure[configure.index("--") + 1 : configure.index("--") + 4] == [
+        "cmake",
+        "--fresh",
+        "-S",
+    ]
+    flags = configure[configure.index("-B") + 2 :]
+    assert tuple(flags) == BUILD_FLAGS
+    assert all(flag in flags for flag in module.required_flags(config))
+    assert (
+        f"src-{COMMIT}" in printed
+        and f"/home/fixture/.cache/aevra/audio-cpp/{COMMIT}" in printed
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--jobs", "5"],
+        ["--jobs", "0"],
+        ["--jobs", "4x"],
+        ["--jobs"],
+        ["--cuda-arch", "native"],
+        ["--cuda-arch", "8"],
+        ["--cuda-arch"],
+        ["--offline"],
+    ],
+)
+def test_the_build_script_refuses_bad_arguments_before_any_work(argv, tmp_path):
+    completed = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts" / "build_audio_cpp.sh"), *argv, "--dry-run"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+    )
+    assert completed.returncode == 2 and completed.stdout == ""
+    assert list(tmp_path.iterdir()) == []
 
 
 def mutate(value, path, new):
@@ -575,6 +693,26 @@ def test_the_build_must_match_its_receipt(layout, tmp_path):
     assert runtime_bin(config, layout["build"], full=True) is None
 
 
+RECEIPT_CHANGES = {
+    "receipt_schema_1": lambda receipt: receipt.update(schema=1),
+    "receipt_debug": lambda receipt: receipt.update(build_type="Debug"),
+    "receipt_no_cuda_flag": lambda receipt: receipt["configure"].remove(
+        "-DENGINE_ENABLE_CUDA=ON"
+    ),
+    "receipt_wrong_arch_flag": lambda receipt: receipt.update(
+        configure=[
+            "-DCMAKE_CUDA_ARCHITECTURES=86-real" if "ARCHITECTURES" in flag else flag
+            for flag in receipt["configure"]
+        ]
+    ),
+    "receipt_flag_not_text": lambda receipt: receipt["configure"].append(7),
+    "receipt_toolchain_extra": lambda receipt: receipt["toolchain"].update(cc="x"),
+    "receipt_needed_path": lambda receipt: receipt["needed"].append("/tmp/libx.so"),
+    "receipt_needed_empty": lambda receipt: receipt.update(needed=[]),
+    "receipt_extra_key": lambda receipt: receipt.update(source="elsewhere"),
+}
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -588,6 +726,15 @@ def test_the_build_must_match_its_receipt(layout, tmp_path):
         "receipt_missing",
         "not_executable",
         "dir_writable",
+        "receipt_schema_1",
+        "receipt_debug",
+        "receipt_no_cuda_flag",
+        "receipt_wrong_arch_flag",
+        "receipt_flag_not_text",
+        "receipt_toolchain_extra",
+        "receipt_needed_path",
+        "receipt_needed_empty",
+        "receipt_extra_key",
     ],
 )
 def test_runtime_refuses_every_tampered_build(layout, change):
@@ -604,6 +751,10 @@ def test_runtime_refuses_every_tampered_build(layout, change):
         target.write_bytes(BUILD_FILES["libggml-cuda.so"])
         (build / "bin" / "libggml-cuda.so").unlink()
         (build / "bin" / "libggml-cuda.so").symlink_to(target)
+    elif change in RECEIPT_CHANGES:
+        receipt = json.loads((build / "BUILD.json").read_text())
+        RECEIPT_CHANGES[change](receipt)
+        (build / "BUILD.json").write_text(json.dumps(receipt))
     elif change.startswith("receipt_"):
         if change == "receipt_missing":
             (build / "BUILD.json").unlink()
@@ -638,6 +789,317 @@ def test_verify_tool_reports_model_and_build(layout, capsys):
     os.chmod(layout["build"] / "bin" / "audiocpp_cli", 0o775)
     records = tool.verify(config, layout["models"], layout["build"])
     assert [record["ok"] for record in records] == [True, False]
+
+
+# Output of the pinned binary (cc4fc232, Release, CUDA sm_89) in the GPU-free probe sandbox.
+REAL_VERSION = (
+    "audio.cpp dev\ngit: cc4fc23 2026-12-17\n"
+    "build: Release, gcc 13.4.0, Linux x86_64\nbackends: cpu,cuda\n"
+)
+REAL_LOADERS = (
+    "registered_loaders=3\nlatentsync: gen (offline)\n"
+    "marblenet_vad: vad (offline)\nsilero_vad: vad (offline|streaming)\n"
+)
+REAL_INSPECT = (
+    "family=latentsync\nvariant=LatentSync 1.6\n"
+    "model_root=/tmp/audiocpp-gguf/cd3c0f6587a3d74a\nsupported_tasks=1\n"
+    "task=gen modes=offline\nsupports_speaker_reference=false\n"
+    "supports_style_condition=false\nsupports_timestamps=false\nlanguages=auto\n"
+    "configs=2\n"
+    "config=detector_config:/tmp/audiocpp-gguf/cd3c0f6587a3d74a/detector_config.json\n"
+    "config=landmark_config:/tmp/audiocpp-gguf/cd3c0f6587a3d74a/landmark_config.json\n"
+    "weights=1\nweight=weights:/model/latentsync.gguf\n"
+)
+
+
+class ProbeRunner:
+    """Stand in for subprocess.run: answer each probe by its CLI flag, record the calls."""
+
+    def __init__(self, outputs=None, returncode=0, raises=None):
+        self.outputs = dict(
+            version=REAL_VERSION, loaders=REAL_LOADERS, inspect=REAL_INSPECT
+        )
+        self.outputs.update(outputs or {})
+        self.returncode, self.raises, self.calls = returncode, raises, []
+
+    def __call__(self, command, **options):
+        self.calls.append((command, options))
+        if self.raises is not None:
+            raise self.raises
+        tail = command[command.index("/opt/audiocpp/audiocpp_cli") + 1 :]
+        kind = {
+            "--version": "version",
+            "--list-loaders": "loaders",
+            "--inspect": "inspect",
+            "--list-devices": "devices",
+        }[tail[0]]
+        text = self.outputs.get(kind, "")
+        return subprocess.CompletedProcess(command, self.returncode, text.encode(), b"")
+
+
+def gguf_layout(layout):
+    """Write a complete stand-in LatentSync header into the pinned fixture GGUF."""
+    header = gguf_bytes(latentsync_metadata())
+    with open(layout["gguf"], "r+b") as stream:
+        stream.write(header)
+    layout["config"]["model"]["sha256"] = sha(layout["gguf"].read_bytes())
+    write_config(layout["configs"], layout["config"])
+
+
+def test_cli_checks_pass_on_the_real_binary_output(layout):
+    from scripts import lipsync_model_verify as tool
+
+    gguf_layout(layout)
+    config = config_of(layout)
+    runner = ProbeRunner()
+    records = tool.cli_records(config, layout["gguf"], layout["build"] / "bin", runner)
+    assert [record["part"] for record in records] == [
+        "gguf_header",
+        "cli_version",
+        "cli_loaders",
+        "cli_inspect",
+    ]
+    assert all(record["ok"] for record in records), records
+    assert records[1]["output"][1] == "git: cc4fc23 2026-12-17"
+    for command, options in runner.calls:
+        assert options["env"] == {} and options["timeout"] == tool.PROBE_SECONDS
+        assert "--dev-bind" not in command
+
+
+@pytest.mark.parametrize(
+    "outputs, failed",
+    [
+        (dict(version=REAL_VERSION.replace("cc4fc23", "deadbee")), "cli_version"),
+        (dict(version=REAL_VERSION.replace("cpu,cuda", "cpu")), "cli_version"),
+        (dict(version="audio.cpp dev\n"), "cli_version"),
+        (dict(loaders=REAL_LOADERS.replace("latentsync", "qwen3_tts")), "cli_loaders"),
+        (
+            dict(loaders=REAL_LOADERS + "kokoro: tts (offline)\n"),
+            "cli_loaders",
+        ),
+        (
+            dict(inspect=REAL_INSPECT.replace("family=latentsync", "family=x")),
+            "cli_inspect",
+        ),
+        (
+            dict(
+                inspect=REAL_INSPECT.replace("config=landmark_config", "config=other")
+            ),
+            "cli_inspect",
+        ),
+        (
+            dict(inspect=REAL_INSPECT.replace("modes=offline", "modes=streaming")),
+            "cli_inspect",
+        ),
+    ],
+)
+def test_cli_checks_fail_on_wrong_output(layout, outputs, failed):
+    from scripts import lipsync_model_verify as tool
+
+    gguf_layout(layout)
+    records = tool.cli_records(
+        config_of(layout), layout["gguf"], layout["build"] / "bin", ProbeRunner(outputs)
+    )
+    assert [record["part"] for record in records if not record["ok"]] == [failed]
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [
+        ProbeRunner(returncode=1),
+        ProbeRunner(raises=subprocess.TimeoutExpired("bwrap", 60)),
+        ProbeRunner(raises=FileNotFoundError("bwrap")),
+    ],
+)
+def test_cli_checks_fail_on_exit_timeout_and_launch_errors(layout, runner):
+    from scripts import lipsync_model_verify as tool
+
+    records = tool.cli_records(
+        config_of(layout), layout["gguf"], layout["build"] / "bin", runner
+    )
+    # The sparse fixture GGUF has no header, and no probe can pass.
+    assert not any(record["ok"] for record in records)
+    assert records[0] == dict(part="gguf_header", ok=False, reason="gguf_magic")
+
+
+def test_the_device_probe_needs_nodes_and_cuda_in_its_output(layout):
+    from scripts import lipsync_model_verify as tool
+
+    bin_dir = layout["build"] / "bin"
+    record = tool.gpu_record(layout["gguf"], bin_dir, 0, devices=lambda index: None)
+    assert record == dict(part="cli_devices", ok=False, reason="device_nodes_missing")
+    nodes = lambda index: ("/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm")  # noqa: E731
+    runner = ProbeRunner(dict(devices='{"devices":[{"name":"CUDA0"}]}'))
+    record = tool.gpu_record(layout["gguf"], bin_dir, 0, devices=nodes, runner=runner)
+    assert record["ok"] is True
+    command = runner.calls[0][0]
+    assert "--dev-bind" in command and "/sys" in command
+    record = tool.gpu_record(
+        layout["gguf"],
+        bin_dir,
+        0,
+        devices=nodes,
+        runner=ProbeRunner(dict(devices="[]")),
+    )
+    assert record["ok"] is False
+
+
+class VerifyLock:
+    """Record the device probe's lock; refuse with a code when told."""
+
+    def __init__(self, refuse=None):
+        self.refuse, self.calls, self.released = refuse, [], False
+
+    def __call__(self, stack, *, owner, purpose, expected_seconds):
+        self.calls.append((stack, owner, expected_seconds))
+        return self
+
+    def acquire(self):
+        from benchmarks.measurement_lock import MeasurementLockRefused
+
+        if self.refuse:
+            raise MeasurementLockRefused(self.refuse)
+
+    def release(self):
+        self.released = True
+
+
+def core_sample(ok):
+    from benchmarks import measurement_lock as mlock
+
+    return mlock.HealthSample(
+        "core", ok, 200 if ok else None, "ok" if ok else "refused", 1, "t"
+    )
+
+
+DEVICE_NODES = ("/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm")
+
+
+def test_the_device_probe_runs_only_under_the_lock_with_core_down(layout):
+    from scripts import lipsync_model_verify as tool
+
+    bin_dir = layout["build"] / "bin"
+    lock = VerifyLock()
+    runner = ProbeRunner(dict(devices='{"devices":[{"name":"CUDA0"}]}'))
+    record = tool.guarded_gpu_record(
+        layout["gguf"],
+        bin_dir,
+        0,
+        lock_factory=lock,
+        health=lambda: core_sample(False),
+        devices=lambda index: DEVICE_NODES,
+        runner=runner,
+    )
+    assert record["ok"] is True and len(runner.calls) == 1
+    assert lock.calls == [("core", "lipsync-verify", tool.PROBE_SECONDS + 60)]
+    assert lock.released
+
+
+@pytest.mark.parametrize(
+    "refuse, core_up, reason",
+    [
+        (None, True, "core_not_paused"),
+        ("core_paused", False, "core_paused"),
+        ("measurement_lock_held", False, "measurement_lock_held"),
+    ],
+)
+def test_the_device_probe_refuses_before_any_device_node(
+    layout, refuse, core_up, reason
+):
+    from scripts import lipsync_model_verify as tool
+
+    looked_up, runner, lock = [], ProbeRunner(), VerifyLock(refuse)
+    record = tool.guarded_gpu_record(
+        layout["gguf"],
+        layout["build"] / "bin",
+        0,
+        lock_factory=lock,
+        health=lambda: core_sample(core_up),
+        devices=lambda index: looked_up.append(index) or DEVICE_NODES,
+        runner=runner,
+    )
+    assert record == dict(part="cli_devices", ok=False, reason=reason)
+    assert runner.calls == [] and looked_up == []
+    # A refused acquire holds nothing; a taken lock is always released.
+    assert lock.released is (refuse is None)
+
+
+def test_the_device_probe_releases_the_lock_when_the_probe_raises(layout):
+    from scripts import lipsync_model_verify as tool
+
+    lock = VerifyLock()
+
+    def broken(index):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        tool.guarded_gpu_record(
+            layout["gguf"],
+            layout["build"] / "bin",
+            0,
+            lock_factory=lock,
+            health=lambda: core_sample(False),
+            devices=broken,
+        )
+    assert lock.released
+
+
+def test_verify_main_gpu_probe_refuses_while_core_answers(layout, monkeypatch, capsys):
+    from scripts import lipsync_model_verify as tool
+
+    gguf_layout(layout)
+    monkeypatch.setattr(tool.lipsync, "CONFIG_DIR", layout["configs"])
+    argv = [
+        "--models-root",
+        str(layout["models"]),
+        "--runtime-dir",
+        str(layout["build"]),
+        "--gpu-probe",
+    ]
+    runner, lock = ProbeRunner(), VerifyLock()
+    code = tool.main(
+        argv, runner=runner, lock_factory=lock, health=lambda: core_sample(True)
+    )
+    assert code == 1 and runner.calls == [] and lock.released
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[-1] == dict(part="cli_devices", ok=False, reason="core_not_paused")
+
+
+def test_verify_main_runs_the_cli_parts_only_after_the_hashes_pass(
+    layout, monkeypatch, capsys
+):
+    from scripts import lipsync_model_verify as tool
+
+    gguf_layout(layout)
+    monkeypatch.setattr(tool.lipsync, "CONFIG_DIR", layout["configs"])
+    argv = [
+        "--models-root",
+        str(layout["models"]),
+        "--runtime-dir",
+        str(layout["build"]),
+        "--cli",
+    ]
+    runner = ProbeRunner()
+    assert tool.main(argv, runner=runner) == 0
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [line["part"] for line in lines] == [
+        "model",
+        "audio_cpp",
+        "gguf_header",
+        "cli_version",
+        "cli_loaders",
+        "cli_inspect",
+    ]
+    os.chmod(layout["build"] / "bin" / "audiocpp_cli", 0o775)
+    runner = ProbeRunner()
+    assert tool.main(argv, runner=runner) == 1
+    assert runner.calls == []
+    assert [
+        json.loads(line)["part"] for line in capsys.readouterr().out.splitlines()
+    ] == [
+        "model",
+        "audio_cpp",
+    ]
 
 
 def test_readiness_reports_each_missing_prerequisite_in_order(layout):
@@ -782,6 +1244,10 @@ def test_the_sandbox_command_is_fixed_and_isolated(tmp_path):
     assert command[command.index("/out") - 2] == "--bind"
     devices = [command[i + 1] for i, item in enumerate(command) if item == "--dev-bind"]
     assert devices == ["/dev/nvidia0", "/dev/nvidiactl"]
+    # The CUDA driver reads PCI/NUMA topology: /sys is bound read-only, only with a GPU.
+    assert command[command.index("/sys") - 1] == "--ro-bind"
+    assert command[command.index("/tmp") - 1] == "--tmpfs"
+    assert command[command.index("--chdir") + 1] == "/out"
     env = {
         command[i + 1]: command[i + 2]
         for i, item in enumerate(command)
@@ -805,6 +1271,193 @@ def test_the_sandbox_command_is_fixed_and_isolated(tmp_path):
     # Only fixed sandbox paths and host-fixed numbers reach the CLI.
     tail = command[command.index("/opt/audiocpp/audiocpp_cli") :]
     assert not any(str(tmp_path) in item for item in tail)
+
+
+def setenv_of(command):
+    return {
+        command[i + 1]: command[i + 2]
+        for i, item in enumerate(command)
+        if item == "--setenv"
+    }
+
+
+@pytest.mark.parametrize("kind", ["version", "inspect", "loaders"])
+def test_cpu_probes_never_see_a_gpu(tmp_path, kind):
+    command = module.probe_command(
+        bin_dir=tmp_path / "bin", model=tmp_path / "m.gguf", kind=kind
+    )
+    assert command[:3] == ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent"]
+    assert "--dev-bind" not in command and "/sys" not in command
+    assert command[command.index("--dev") + 1] == "/dev"
+    assert setenv_of(command)["CUDA_VISIBLE_DEVICES"] == ""
+    assert "--clearenv" in command and "--cpu=60" in command
+    tail = command[command.index("/opt/audiocpp/audiocpp_cli") + 1 :]
+    assert tail == list(module.PROBES[kind])
+    assert "--task" not in tail and "--backend" not in tail
+
+
+def test_the_device_probe_binds_the_job_nodes_and_needs_them(tmp_path):
+    nodes = ("/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm")
+    command = module.probe_command(
+        bin_dir=tmp_path / "bin",
+        model=tmp_path / "m.gguf",
+        kind="devices",
+        devices=nodes,
+        gpu_index=0,
+    )
+    assert [
+        command[i + 1] for i, item in enumerate(command) if item == "--dev-bind"
+    ] == list(nodes)
+    assert setenv_of(command)["CUDA_VISIBLE_DEVICES"] == "0"
+    assert command[-2:] == ["--list-devices", "--json"]
+    with pytest.raises(ValueError):
+        module.probe_command(bin_dir="b", model="m", kind="devices")
+    with pytest.raises(ValueError):
+        module.probe_command(bin_dir="b", model="m", kind="version", devices=nodes)
+    with pytest.raises(ValueError):
+        module.probe_command(bin_dir="b", model="m", kind="--task")
+
+
+# ---------------------------------------------------------------- GGUF header
+
+GGUF_TYPES = {str: 8, int: 4}
+
+
+def gguf_bytes(metadata, tensors=None, *, magic=b"GGUF", version=3, tail=b""):
+    """Encode a GGUF v3 header with string, u32, string-array and u8-array values only."""
+
+    def text(value):
+        data = value.encode()
+        return len(data).to_bytes(8, "little") + data
+
+    def value_of(item):
+        if isinstance(item, str):
+            return (8).to_bytes(4, "little") + text(item)
+        if isinstance(item, int):
+            return (4).to_bytes(4, "little") + item.to_bytes(4, "little")
+        if isinstance(item, bytes):
+            return (
+                (9).to_bytes(4, "little")
+                + (0).to_bytes(4, "little")
+                + len(item).to_bytes(8, "little")
+                + item
+            )
+        return (
+            (9).to_bytes(4, "little")
+            + (8).to_bytes(4, "little")
+            + len(item).to_bytes(8, "little")
+            + b"".join(text(entry) for entry in item)
+        )
+
+    names = metadata.get("audiocpp.tensor_names", [])
+    body = magic + version.to_bytes(4, "little")
+    body += (len(names) if tensors is None else tensors).to_bytes(8, "little")
+    body += len(metadata).to_bytes(8, "little")
+    for key, item in metadata.items():
+        body += text(key) + value_of(item)
+    return body + tail
+
+
+def latentsync_metadata(**over):
+    names = [
+        "weights/face.mask",
+        "weights/face.scrfd.conv.weight",
+        "weights/face.landmarks.layers.0.conv.weight",
+        "weights/unet.conv_in.weight",
+        "weights/vae.encoder.conv_in.weight",
+        "weights/vae.decoder.conv_in.weight",
+        "weights/whisper.encoder.conv1.weight",
+    ]
+    metadata = {
+        "general.architecture": "audiocpp",
+        "audiocpp.model_spec.version": 1,
+        "audiocpp.model_spec.family": "latentsync",
+        "audiocpp.tensor_names": names,
+        "audiocpp.embedded_files.names": [
+            "detector_config.json",
+            "landmark_config.json",
+        ],
+        "audiocpp.embedded_files.data": b"{}{}",
+    }
+    metadata.update(over)
+    return metadata
+
+
+def test_the_gguf_header_check_accepts_a_complete_package(tmp_path):
+    path = tmp_path / "ok.gguf"
+    path.write_bytes(gguf_bytes(latentsync_metadata(), tail=b"\x00" * 4096))
+    summary = module.check_latentsync_gguf(path)
+    assert summary["version"] == 3 and summary["tensors"] == 7
+    assert set(summary["groups"]) == set(module.LATENTSYNC_TENSOR_GROUPS)
+    assert summary["embedded"] == ["detector_config.json", "landmark_config.json"]
+
+
+@pytest.mark.parametrize(
+    "content, reason",
+    [
+        (gguf_bytes(latentsync_metadata(), magic=b"GGML"), "gguf_magic"),
+        (gguf_bytes(latentsync_metadata(), version=2), "gguf_version"),
+        (gguf_bytes(latentsync_metadata())[:-3], "gguf_truncated"),
+        (gguf_bytes(latentsync_metadata(), tensors=8), "gguf_tensor_names"),
+        (
+            gguf_bytes(latentsync_metadata(**{"audiocpp.model_spec.family": "x"})),
+            "gguf_family",
+        ),
+        (
+            gguf_bytes(
+                latentsync_metadata(
+                    **{"audiocpp.tensor_names": ["weights/face.mask"] * 7}
+                )
+            ),
+            "gguf_missing_tensors",
+        ),
+        (
+            gguf_bytes(
+                latentsync_metadata(
+                    **{"audiocpp.embedded_files.names": ["detector_config.json"]}
+                )
+            ),
+            "gguf_missing_configs",
+        ),
+        (b"GGUF" + (3).to_bytes(4, "little"), "gguf_truncated"),
+        (
+            b"GGUF"
+            + (3).to_bytes(4, "little")
+            + (0).to_bytes(8, "little")
+            + (1).to_bytes(8, "little")
+            + (2**62).to_bytes(8, "little"),
+            "gguf_truncated",
+        ),
+    ],
+)
+def test_the_gguf_header_check_refuses_bad_packages(tmp_path, content, reason):
+    path = tmp_path / "bad.gguf"
+    path.write_bytes(content)
+    with pytest.raises(ValueError) as error:
+        module.check_latentsync_gguf(path)
+    assert str(error.value) == reason
+
+
+def test_the_gguf_header_is_bounded_and_never_follows_a_link(tmp_path):
+    path = tmp_path / "ok.gguf"
+    path.write_bytes(gguf_bytes(latentsync_metadata()))
+    link = tmp_path / "link.gguf"
+    link.symlink_to(path)
+    with pytest.raises(OSError):
+        module.check_latentsync_gguf(link)
+    # A header longer than the read bound is truncated, never read in full.
+    big = latentsync_metadata(**{"audiocpp.embedded_files.data": b"x" * 4096})
+    (tmp_path / "big.gguf").write_bytes(gguf_bytes(big))
+    with pytest.raises(ValueError):
+        module.gguf_header(tmp_path / "big.gguf", limit=1024)
+    nested = gguf_bytes(latentsync_metadata())
+    # Swap the u8 array's element type for "array": nested arrays are refused.
+    marker = (9).to_bytes(4, "little") + (0).to_bytes(4, "little")
+    (tmp_path / "nested.gguf").write_bytes(
+        nested.replace(marker, (9).to_bytes(4, "little") * 2, 1)
+    )
+    with pytest.raises(ValueError):
+        module.check_latentsync_gguf(tmp_path / "nested.gguf")
 
 
 def test_nvidia_devices_requires_the_control_nodes(monkeypatch):
@@ -1463,6 +2116,13 @@ options = dict(
 )
 assert args[args.index("--model") + 1] == "/model/latentsync.gguf"
 assert open("/model/latentsync.gguf", "rb").read(4) == b"GGUF"
+import os, shutil
+# The real CLI spawns "ffmpeg" by name and unpacks the GGUF's configs under /tmp.
+assert shutil.which("ffmpeg") == "/usr/bin/ffmpeg"
+os.makedirs("/tmp/audiocpp-gguf/fixture")
+with open("/tmp/audiocpp-gguf/fixture/detector_config.json", "w") as stream:
+    stream.write("{}")
+assert args[args.index("--threads") + 1] == os.environ["OMP_NUM_THREADS"]
 fps = int(options["fps"])
 probe = subprocess.run(
     ["/usr/bin/ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
@@ -1600,6 +2260,41 @@ async def test_real_sandbox_cancellation_retires_the_namespace(layout, tmp_path)
     assert time.monotonic() - started < 15
     assert not any(entry.name.startswith("lipsync-") for entry in job_dirs(layout))
     assert not cli_running()
+
+
+PROBE_CLI = r"""#!/usr/bin/python3 -IS
+import os, sys
+# The GPU-free probes see no NVIDIA node, no GPU, no /sys and no network, and can write /tmp.
+assert not [name for name in os.listdir("/dev") if name.startswith("nvidia")]
+assert os.environ["CUDA_VISIBLE_DEVICES"] == "" and not os.path.exists("/sys/bus")
+os.makedirs("/tmp/audiocpp-gguf/fixture")
+import socket
+try:
+    socket.create_connection(("192.0.2.1", 53), timeout=1)
+    sys.exit(8)
+except OSError:
+    pass
+outputs = {"--version": VERSION, "--list-loaders": LOADERS, "--inspect": INSPECT}
+sys.stdout.write(outputs[sys.argv[1]])
+"""
+
+
+@needs_real
+def test_real_probe_sandbox_hides_the_gpu(layout):
+    from scripts import lipsync_model_verify as tool
+
+    gguf_layout(layout)
+    cli = (
+        PROBE_CLI.replace("VERSION", repr(REAL_VERSION))
+        .replace("LOADERS", repr(REAL_LOADERS))
+        .replace("INSPECT", repr(REAL_INSPECT))
+    )
+    shutil.rmtree(layout["build"])
+    make_build(layout["build"], files={"audiocpp_cli": cli.encode()})
+    records = tool.cli_records(
+        config_of(layout), layout["gguf"], layout["build"] / "bin"
+    )
+    assert all(record["ok"] for record in records), records
 
 
 # ---------------------------------------------------------------- wiring and texts
