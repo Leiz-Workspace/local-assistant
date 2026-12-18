@@ -164,6 +164,15 @@ INBOUND = {
     "apps/harness/browser.py": {"/v1/chat/completions": 2},
     "apps/api/routes/chat.py": {"/completions": 1},
 }
+# Senders to a separate non-CORE llama-server; they never reach CORE and hold no seal.
+# The OCR-2 engine (ADR-225) posts only the registered fixed prompt and a page image to the
+# on-demand OvisOCR3 server, whose base URL comes from ocr_engine.ovisocr3_url (loopback only).
+NON_CORE = {
+    "apps/api/services/document_ocr.py": (
+        {"/v1/chat/completions": 1},
+        ("src.application.services.ocr_engine", "ovisocr3_url"),
+    ),
+}
 # A function that posts a template-rendering route but receives an already sealed body.
 SEALED_BY_CALLER = {
     ("src/infrastructure/inference/structured_profile.py", "_complete_native"): (
@@ -356,7 +365,7 @@ def test_vendored_route_table_matches_the_runtime_source_when_present():
 def test_content_routes_appear_only_in_allowlisted_builders_that_seal():
     found = scan()
     holders = {path for path, (routes, _, _, _) in found.items() if routes}
-    assert holders == set(BUILDERS) | set(INBOUND)
+    assert holders == set(BUILDERS) | set(INBOUND) | set(NON_CORE)
     for path, (routes, seals) in BUILDERS.items():
         assert found[path][0] == routes, path
         assert found[path][1] == seals, path
@@ -372,6 +381,15 @@ def test_content_routes_appear_only_in_allowlisted_builders_that_seal():
         ) in imports, path
     for path, routes in INBOUND.items():
         assert found[path][0] == routes and found[path][1] == 0, path
+    for path, (routes, base_url) in NON_CORE.items():
+        assert found[path][0] == routes and found[path][1] == 0, path
+        imports = {
+            (node.module, alias.name)
+            for node in ast.walk(found[path][3])
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+        assert base_url in imports, path
 
 
 def test_every_function_posting_a_template_route_seals_its_body():

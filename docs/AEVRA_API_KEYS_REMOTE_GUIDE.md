@@ -1,0 +1,337 @@
+# Hướng dẫn kết nối Aevra bằng khóa `aevra-…`
+
+Tài liệu dành cho người viết app gọi Aevra từ máy khác, qua Internet. App tự có giao diện riêng, còn Aevra đóng vai trò bộ não phía sau: chat, đọc file, tạo tài liệu, ghi nhớ.
+
+## 1. Bạn cần hai thứ
+
+Chủ máy chủ Aevra sẽ gửi cho bạn:
+
+| Thứ | Ví dụ | Ghi chú |
+|---|---|---|
+| Địa chỉ gốc | `https://<tên>.trycloudflare.com/api/v1/harness` | Có thể đổi; đặt trong cấu hình, không viết cứng trong code |
+| Khóa | `aevra-1a2b3c4d5e6f-…` | Bí mật như mật khẩu; chỉ lưu ở server của app |
+
+Các ví dụ dưới đây dùng:
+
+```bash
+export AEVRA="https://<tên>.trycloudflare.com/api/v1/harness"
+export AEVRA_API_KEY="aevra-…"
+```
+
+## 2. Kết nối
+
+### 2.1 Gửi khóa
+
+Mỗi request kèm **một** trong hai header:
+
+```
+X-API-Key: aevra-…
+Authorization: Bearer aevra-…
+```
+
+### 2.2 Chỉ gọi từ server của app
+
+Không gọi từ trình duyệt hay app di động. Request có header `Origin` hoặc `Cookie` bị từ chối (`403 api_key_browser_denied`). Luồng đúng:
+
+```
+Người dùng → giao diện app → server của app (giữ khóa) → Aevra
+```
+
+### 2.3 Kiểm kết nối
+
+```bash
+curl -s -H "X-API-Key: $AEVRA_API_KEY" "$AEVRA/status"
+```
+
+Nhận `200` kèm JSON mô tả các khả năng hiện có là đã kết nối được.
+
+| Kết quả | Nghĩa |
+|---|---|
+| `401 api_key_invalid` | Khóa sai, đã thu hồi hoặc hết hạn |
+| `403 tailnet_proxy_required` hoặc `403 proxy_key_required` | Request tới nơi nhưng **không kèm khóa**: kiểm lại header |
+| Không phân giải được tên miền, lỗi `530` hoặc `1033` | Địa chỉ gốc đã đổi: xin địa chỉ mới từ chủ máy chủ |
+
+## 3. Các chức năng
+
+| Nhóm | Endpoint | Dùng để |
+|---|---|---|
+| Chat | `POST /chat/stream`, `POST /chat` | Hỏi đáp. Aevra tự dùng tool (tìm web, tính toán, đọc file, tạo tài liệu…) |
+| File đính kèm | `POST /attachments/extract`, `GET /files`, `GET /files/{id}`, `DELETE /files/{id}` | Gửi PDF, ảnh, Word, Excel, văn bản cho Aevra đọc |
+| Tài liệu Aevra tạo | `GET /artifacts`, `GET /artifacts/{id}`, `GET /artifacts/{id}/content`, `DELETE /artifacts/{id}` | Tải về file Aevra làm ra (Markdown, Word, Excel…) |
+| Trí nhớ | `GET /memory`, `POST /memory/entries`, `PATCH /memory/entries/{id}`, `DELETE /memory/entries/{id}`, `GET /memory/changes`, `POST /memory/changes/{id}/undo`, `POST /memory/proposals/{id}/accept`, `POST /memory/proposals/{id}/reject`, `POST /memory/reset` | Điều Aevra nhớ về người dùng qua các lượt |
+| Thẻ duyệt | `GET /approvals`, `GET /approvals/{id}`, `GET /approvals/{id}/events`, `POST /approvals/{id}/decision` | Duyệt hành động cần người xác nhận |
+| Thông tin | `GET /status`, `GET /models` | Khả năng và model hiện có |
+
+**Dữ liệu tách riêng theo khóa.** File, tài liệu, trí nhớ và thẻ duyệt của một khóa chỉ khóa đó thấy. Không khóa nào tới được dữ liệu, thư mục hay tài khoản Google của chủ máy chủ. Mọi endpoint không có trong bảng trả `403 api_key_path_denied`.
+
+### 3.1 Chat dạng stream (khuyên dùng)
+
+```bash
+curl -N "$AEVRA/chat/stream" \
+  -H "X-API-Key: $AEVRA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"preset":"balanced","messages":[{"role":"user","content":"Tóm tắt ý chính của Luật Đất đai 2024"}]}'
+```
+
+Body:
+
+| Trường | Bắt buộc | Ý nghĩa |
+|---|---|---|
+| `messages` | có | Toàn bộ hội thoại, cũ trước mới sau, tối đa 256 tin. `role` là `system`, `user` hoặc `assistant` |
+| `preset` | không | `fast` (nhanh, không suy luận), `balanced` (mặc định, có suy luận), `deep` (suy luận sâu, lâu hơn) |
+| `attachments` | không | Tối đa 4 file đã trích theo mục 3.4 |
+| `conversation_id`, `turn_id` | không | UUID của app để đối chiếu log; không đi vào prompt |
+
+Phản hồi là Server-Sent Events. Mỗi khung gồm một dòng `event:` (có thể không có) và một dòng `data:`; các khung cách nhau bằng một dòng trống.
+
+| Khung | Nghĩa |
+|---|---|
+| `data: {"choices":[{"delta":{"content":"…"}}]}` (không có `event:`) | Một phần câu trả lời; nối các phần theo thứ tự |
+| `event: status` | Trạng thái chờ, ví dụ `{"state":"waiting"}` khi model đang bận với lượt khác |
+| `event: tool_call`, `event: tool_result`, `event: plan.update` | Aevra đang dùng tool, kết quả tool, bước kế hoạch; có thể hiện cho người dùng xem tiến trình |
+| `event: artifact` | Aevra vừa tạo một tài liệu: `{"id", "name", "media_type", "size", …}` (xem mục 3.5) |
+| `event: context`, `event: notice` | Mức dùng ngữ cảnh, thông báo |
+| `event: error` | Lượt bị lỗi |
+| `data: [DONE]` | Lượt kết thúc. Kết nối đóng mà chưa có `[DONE]` thì coi lượt đó là hỏng |
+
+App nên bỏ qua những `event:` không dùng tới, kể cả các loại mới thêm sau này.
+
+- **Dừng một lượt:** đóng kết nối stream; Aevra sẽ hủy lượt đó.
+- **Câu trả lời có thể về thành một khối:** khi Aevra dùng tool, câu trả lời thường tới thành một phần lớn ngay trước `[DONE]` thay vì từng chữ.
+
+### 3.2 Chat một lần
+
+`POST /chat` nhận cùng body với mục 3.1 và trả về câu trả lời hoàn chỉnh:
+
+```json
+{"result": {"choices": [{"message": {"role": "assistant", "content": "…"}, "finish_reason": "stop"}]}, "context": {}}
+```
+
+Đường kết nối qua Cloudflare chỉ chờ khoảng **100 giây** cho tới phản hồi đầu tiên. Khi model đang bận hoặc câu hỏi dài, `/chat` sẽ nhận lỗi `524` dù Aevra vẫn đang xử lý. Ngoài các câu ngắn với `preset: "fast"`, hãy dùng `/chat/stream`: stream gửi phản hồi ngay nên không bị cắt.
+
+### 3.3 Hội thoại nhiều lượt
+
+Aevra **không lưu hội thoại** giúp app. Mỗi lượt phải gửi lại toàn bộ `messages`, kể cả các câu trả lời trước của `assistant`. Thứ duy nhất Aevra giữ qua các lượt là trí nhớ (mục 3.6).
+
+### 3.4 Gửi file
+
+Gửi nội dung thô của file. Tên file đặt trong header `X-Aevra-Filename`; tên có dấu thì mã hóa phần trăm.
+
+```bash
+curl -s "$AEVRA/attachments/extract" \
+  -H "X-API-Key: $AEVRA_API_KEY" \
+  -H "X-Aevra-Filename: hop-dong.pdf" -H "Content-Type: application/pdf" \
+  --data-binary @hop-dong.pdf
+```
+
+Kết quả có `name`, `content` (văn bản đã trích), `file_id`, `page_count`, `truncated`… Đưa ba trường `name`, `content`, `file_id` vào lượt chat:
+
+```json
+{"preset": "balanced",
+ "messages": [{"role": "user", "content": "Giá trị hợp đồng là bao nhiêu?"}],
+ "attachments": [{"name": "hop-dong.pdf", "content": "<content>", "file_id": "<file_id>"}]}
+```
+
+`content` của mỗi file tối đa 65 536 ký tự. Văn bản dài hơn chỉ được trích phần đầu, kèm `truncated: true`.
+
+- `GET /files`: danh sách file đã gửi, kèm `used_bytes` và `quota_bytes`.
+- `GET /files/{id}`: thông tin một file.
+- `DELETE /files/{id}`: xóa một file.
+
+### 3.5 Tài liệu Aevra tạo
+
+Khi người dùng nhờ "tạo file…", stream có `event: artifact` mang `id` của tài liệu.
+
+```bash
+curl -s -H "X-API-Key: $AEVRA_API_KEY" "$AEVRA/artifacts"                     # danh sách: {"items": [...]}
+curl -s -H "X-API-Key: $AEVRA_API_KEY" "$AEVRA/artifacts/<id>"                # thông tin
+curl -s -H "X-API-Key: $AEVRA_API_KEY" -OJ "$AEVRA/artifacts/<id>/content"    # tải file
+curl -s -X DELETE -H "X-API-Key: $AEVRA_API_KEY" "$AEVRA/artifacts/<id>"      # xóa
+```
+
+`/content` trả về file với `Content-Type` đúng loại. Header `Content-Disposition` mang tên file, dạng `filename*=UTF-8''…` với tên có dấu.
+
+### 3.6 Trí nhớ
+
+Aevra tự ghi nhớ những điều quan trọng trong các lượt chat. App cũng có thể đọc, thêm, sửa, xóa:
+
+```bash
+# Xem: entries, summary, proposals (đề xuất chờ duyệt), limits
+curl -s -H "X-API-Key: $AEVRA_API_KEY" "$AEVRA/memory"
+
+# Thêm. kind: about_user | preference | project | fact; mỗi mục tối đa 500 ký tự, tổng 200 mục
+curl -s "$AEVRA/memory/entries" -H "X-API-Key: $AEVRA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"Người dùng thích câu trả lời ngắn gọn.","kind":"preference"}'
+
+# Sửa: gửi kèm rev hiện tại của mục
+curl -s -X PATCH "$AEVRA/memory/entries/<id>" -H "X-API-Key: $AEVRA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"Người dùng thích câu trả lời rất ngắn.","rev":1}'
+
+# Xóa một mục
+curl -s -X DELETE "$AEVRA/memory/entries/<id>" -H "X-API-Key: $AEVRA_API_KEY"
+
+# Xóa hết (phải gửi đúng chữ "reset")
+curl -s "$AEVRA/memory/reset" -H "X-API-Key: $AEVRA_API_KEY" -H "Content-Type: application/json" -d '{"confirm":"reset"}'
+```
+
+- `GET /memory/changes`: nhật ký thay đổi.
+- `POST /memory/changes/{id}/undo`: hoàn tác một thay đổi.
+- `POST /memory/proposals/{id}/accept` hoặc `.../reject`: nhận hoặc bỏ một đề xuất ghi nhớ.
+
+Mỗi khóa có **một** bộ trí nhớ. Nếu app phục vụ nhiều người dùng, tất cả dùng chung bộ trí nhớ đó. Muốn tách riêng, xin chủ máy chủ cấp mỗi người dùng một khóa, hoặc không đưa thông tin riêng tư vào trí nhớ.
+
+### 3.7 Thẻ duyệt
+
+Một số hành động cần người xác nhận trước khi Aevra thực hiện. Hiện những hành động đó chủ yếu là thao tác trên thư mục và tài khoản của chủ máy chủ, vốn không mở cho khóa, nên thẻ duyệt hiếm khi xuất hiện. Khi có thẻ:
+
+1. `GET /approvals` → danh sách thẻ, mỗi thẻ có `request_id`, `kind`, `state`, `expires_at`.
+2. `GET /approvals/{id}` → nội dung để hiện cho người dùng, kèm `scope_digest` và `review_nonce`.
+3. `POST /approvals/{id}/decision` với body `{"decision":"approve"|"reject","scope_digest":"…","review_nonce":"…"}`.
+
+### 3.8 Thông tin hệ thống
+
+- `GET /status`: các khả năng đang bật (tool, tìm web, tạo tài liệu, trí nhớ…). Trường `busy` cho biết model có đang bận không.
+- `GET /models`: model đang chạy.
+
+## 4. Ví dụ mã
+
+### Python (httpx)
+
+```python
+import json
+import os
+from urllib.parse import quote
+
+import httpx
+
+AEVRA = os.environ["AEVRA"]
+HEADERS = {"X-API-Key": os.environ["AEVRA_API_KEY"]}
+
+
+def ask(messages, preset="balanced", attachments=()):
+    """Stream one turn; return (answer text, artifacts created)."""
+    parts, artifacts, event = [], [], None
+    body = {"preset": preset, "messages": messages, "attachments": list(attachments)}
+    with httpx.stream(
+        "POST", f"{AEVRA}/chat/stream", headers=HEADERS, json=body,
+        timeout=httpx.Timeout(30, read=600),
+    ) as response:
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if not line:
+                event = None
+            elif line.startswith("event:"):
+                event = line[6:].strip()
+            elif line == "data: [DONE]":
+                return "".join(parts), artifacts
+            elif line.startswith("data:"):
+                frame = json.loads(line[5:])
+                if event == "artifact":
+                    artifacts.append(frame)
+                elif event == "error":
+                    raise RuntimeError(frame)
+                elif event is None:
+                    for choice in frame.get("choices", []):
+                        parts.append(choice.get("delta", {}).get("content") or "")
+    raise RuntimeError("turn_incomplete")
+
+
+def attach(path, media_type):
+    """Send one file for extraction; return the attachment for a chat turn."""
+    with open(path, "rb") as handle:
+        response = httpx.post(
+            f"{AEVRA}/attachments/extract", content=handle.read(), timeout=300,
+            headers={**HEADERS, "Content-Type": media_type,
+                     "X-Aevra-Filename": quote(os.path.basename(path))},
+        )
+    response.raise_for_status()
+    item = response.json()
+    return {"name": item["name"], "content": item["content"], "file_id": item["file_id"]}
+
+
+def download(artifact_id, folder="."):
+    """Save one artifact Aevra created; return the local path."""
+    meta = httpx.get(f"{AEVRA}/artifacts/{artifact_id}", headers=HEADERS).json()
+    target = os.path.join(folder, os.path.basename(meta["name"]))
+    with httpx.stream("GET", f"{AEVRA}/artifacts/{artifact_id}/content", headers=HEADERS) as response:
+        response.raise_for_status()
+        with open(target, "wb") as handle:
+            for chunk in response.iter_bytes():
+                handle.write(chunk)
+    return target
+
+
+history = [{"role": "user", "content": "Xin chào, bạn giúp được gì?"}]
+answer, _ = ask(history)
+history.append({"role": "assistant", "content": answer})
+```
+
+### JavaScript (Node 18+, phía server)
+
+```javascript
+const AEVRA = process.env.AEVRA;
+const KEY = process.env.AEVRA_API_KEY;
+
+export async function ask(messages, preset = "balanced") {
+  const response = await fetch(`${AEVRA}/chat/stream`, {
+    method: "POST",
+    headers: { "X-API-Key": KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ preset, messages }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail?.code ?? `http_${response.status}`);
+  }
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let answer = "";
+  const artifacts = [];
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let cut;
+    while ((cut = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      const event = block.match(/^event: *(.*)$/m)?.[1];
+      const data = block.match(/^data: *(.*)$/m)?.[1];
+      if (data === undefined) continue;
+      if (data === "[DONE]") return { answer, artifacts };
+      const frame = JSON.parse(data);
+      if (event === "artifact") artifacts.push(frame);
+      else if (event === "error") throw new Error(JSON.stringify(frame));
+      else if (!event) answer += frame.choices?.[0]?.delta?.content ?? "";
+    }
+  }
+  throw new Error("turn_incomplete");
+}
+```
+
+## 5. Lỗi
+
+Lỗi do Aevra trả có dạng `{"detail": {"code": "…"}}`. Các lỗi `524`, `530` và `1033` do Cloudflare trả về, ở dạng trang HTML.
+
+| HTTP | `code` | Nghĩa và cách xử lý |
+|---|---|---|
+| 401 | `api_key_invalid` | Khóa sai, đã thu hồi, hết hạn, hoặc gửi hai khóa cùng lúc |
+| 403 | `api_key_path_denied` | Endpoint không mở cho khóa (không có trong bảng ở mục 3) |
+| 403 | `api_key_browser_denied` | Request có `Origin` hoặc `Cookie`: hãy gọi từ server, không từ trình duyệt |
+| 403 | `tailnet_proxy_required`, `proxy_key_required` | Request không kèm khóa |
+| 429 | `api_key_rate_limited` | Quá số request mỗi phút; chờ đúng số giây trong header `Retry-After` |
+| 429 | `api_key_busy` | Khóa đã dùng hết số lượt chat chạy cùng lúc; chờ lượt trước xong |
+| 503 | `api_keys_unavailable` | Lỗi phía máy chủ; báo chủ máy chủ |
+| 413, 415, 422 | `request_limit`, `json_required`, lỗi kiểm dữ liệu | Body quá lớn, sai kiểu nội dung, hoặc sai trường |
+| 524 | (Cloudflare) | Hơn khoảng 100 giây chưa có phản hồi; dùng `/chat/stream` |
+| 530, 1033 | (Cloudflare) | Địa chỉ gốc không còn hoạt động; xin địa chỉ mới |
+
+## 6. Giới hạn cần biết
+
+- **Một GPU dùng chung.** Lượt chat xếp hàng cùng người dùng khác, và stream báo `event: status` trong lúc chờ. Đặt thời gian chờ đọc dài, khoảng 10 phút.
+- **Giới hạn theo khóa.** Mặc định 30 request mỗi phút và 2 lượt chat chạy cùng lúc. Cần nhiều hơn thì hỏi chủ máy chủ.
+- **Địa chỉ gốc có thể đổi** khi máy chủ khởi động lại. Đọc địa chỉ từ cấu hình; khi gặp `530` hoặc `1033` thì thử lại hoặc báo lỗi rõ ràng.
+- **Chưa có:** giao diện web, voice, tạo ảnh và video, kết nối Google, chạy code trong thư mục dự án, và API dạng OpenAI hay Anthropic. App gọi HTTP trực tiếp như trong tài liệu này.
+
+## 7. Bảo mật
+
+- Lưu khóa trong biến môi trường hoặc kho bí mật của server app. Không commit vào git, không gửi xuống trình duyệt hay app di động.
+- Trên Internet, khóa là lớp bảo vệ duy nhất. Nghi lộ khóa thì báo ngay chủ máy chủ để đổi khóa; dữ liệu gắn với khóa vẫn được giữ nguyên.
+- Mỗi app nên có khóa riêng, và tách khóa cho môi trường dev và prod.
+- Aevra chỉ ghi log id khóa, method và mã trạng thái, không ghi khóa, câu hỏi hay câu trả lời.
