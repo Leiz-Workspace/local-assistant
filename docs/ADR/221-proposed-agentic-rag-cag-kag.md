@@ -319,12 +319,19 @@ Một hàm thuần `retrieval_intent(latest, scope, project, attachments)` trả
     - **Metadata.** Chỉ số và locator vị trí đi vào chunk: `structure.section` = loại và khoảng số trang/slide/sheet, `section_path` = các đề mục cha dạng `#text&char=<offset>`. Phần chữ (tiêu đề, tên sheet) chỉ trả ở phía host (`view.meta`, `hit["meta"]`), không vào payload. Payload Qdrant vốn là danh sách cho phép, `structure` chỉ vào dưới dạng digest.
       - Lệch so với dòng "metadata nằm trong journal": journal có trần 4 MiB, nên metadata được dựng lại từ văn bản trích đã cache, không lưu theo từng chunk.
       - Chunk mang tên đề mục của phần chiếm nhiều nhất trong nó.
-      - Dòng `#` trong khối code Markdown không tính là đề mục.
-      - Dấu trang phải đứng sau dòng trống, có nội dung ở dòng ngay sau, và số phải tăng dần, nên dòng chân trang "Trang N" không bị nhận nhầm.
+      - Dòng `#` trong khối code Markdown không tính là đề mục, kể cả khối code trong mục danh sách (khối đó đóng khi mục kết thúc).
+      - Dấu trang/slide/sheet phải mở đầu văn bản hoặc đứng sau dòng trống. Dấu trang PDF còn phải có nội dung ngay dòng sau, nên dòng chân trang "Trang N" không bị nhận nhầm. Trong các dấu ứng viên, chỉ giữ dãy dài nhất có số tăng dần (khi trùng số thì giữ dấu đến trước), nên một dòng mục lục hay tiêu đề chạy "Trang 40" không che các dấu thật.
     - **Hợp đồng ingestion.** Nhận cả hai chunker. Định danh chunk và `chunker_version` của payload theo chunker của view. Tổng văn bản các chunk v2 được vượt `MAX_SOURCE_BYTES` thêm một phần chồng lấn cho mỗi chunk.
-    - **Chặn.** Index v2 vào collection `_v1` bị từ chối (`index_binding_conflict`): search Qdrant không lọc theo generation hay chunker, nên điểm v2 sẽ chiếm kết quả của v1. v2 đi với collection `_v2` ở PR 5c.
+    - **Chặn.** Tạo service với chunker khác v1 trên collection `_v1` bị từ chối ngay từ constructor (`ValueError("chunker_collection")`), trước khi journal được mở; `_start` và `_mark` cũng từ chối (`index_binding_conflict`). Lý do: search Qdrant không lọc theo generation hay chunker, nên điểm v2 sẽ chiếm kết quả của v1. v2 đi với collection `_v2` ở PR 5c.
     - **`passage_edges`** xử lý được chunk chồng lấn; kết quả với v1 không đổi.
-    - **Tỷ lệ từ chối theo mức (thư viện thật):** xem mục 8.x bên dưới.
+    - **Tỷ lệ từ chối theo mức, thư viện thật (2026-12-18):** đo bằng `scripts/chunker_reject_report.py --preflight` (chỉ đọc, đếm token bằng tokenizer Qwen offline). Phạm vi: 18 tệp có thể index (5 pdf, 5 xlsx, 4 docx, 2 md, 1 csv, 1 txt).
+      - Ở mỗi mức 2048/1536/1024/768/512, v1 và v2 có số tệp quá 512 token như nhau: 4/3/2/2/0.
+      - 2 tệp không có văn bản (`index_source_empty`) ở cả hai chunker.
+      - Không tệp nào chạm `MAX_CHUNKS` hay `chunk_row_too_large`.
+      - Kết quả thang giống hệt nhau: 12 tệp nhận ở 2048, 1 tệp ở 1536, 1 tệp ở 1024, 2 tệp ở 512.
+      - Tổng số chunk khi qua ở từng mức, v1 → v2: 2048: 12 → 12, 1536: 37 → 43, 1024: 435 → 515, 768: 576 → 675, 512: 864 → 954. v2 nhiều hơn khoảng 10–18%, do chồng lấn.
+      - Chưa đổi `MAX_CHUNKS`: thư viện thật không cần.
+      - Đây là phép đo phần mềm (số chunk và số tệp bị từ chối), không phải chất lượng truy hồi. Chất lượng do PR 5c/8.2 đo.
 - **Vệ sinh kết quả:** cắt đúng `top_k` sau rerank, khử trùng theo `(file_id, vùng byte)`, giới hạn số đoạn mỗi tệp (đa dạng nguồn), thêm tên tệp và trang vào mỗi dòng, có dòng báo rỗng. Scope > 16 tệp được truy vấn theo lô ≤ 16 ID (hoặc cắt theo một thứ hạng đăng ký trước) rồi gộp. Mục đích là không còn đoạn bị tầng cắt 16 KiB và bước nén bỏ mất, và không còn lỗi 422.
 - **Reranker:** Qwen3-Reranker-0.6B trên CPU, một worker thường trú, chấm **một lần mỗi vòng** trên tập ứng viên đã gộp từ mọi câu hỏi con (10–12 cặp), không chấm riêng từng câu hỏi con.
   - Đã đo: p50 khoảng 2,1 s cho 10 cặp và 1,6 GiB RSS (d27-t02), nhưng trên tài liệu chỉ 256 byte (`docs/ADR/038-frozen-retrieval-baseline-and-reranker-evaluation.md:12`). Chunk live tới 2048 byte, khoảng 512 token (`harness_index.py:54`); chi phí mỗi cặp tăng ít nhất tuyến tính theo độ dài. Một request với worker mới đi từ dense 5,61 s lên rerank 8,90 s (`dev_log/dev_log.md:2672`). **Độ trễ rerank ở độ dài chunk thật: chưa đo.**

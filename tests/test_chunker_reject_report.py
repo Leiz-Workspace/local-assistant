@@ -160,7 +160,13 @@ def test_main_keeps_library_logs_out_of_stderr(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(report_module, "report", noisy)
     monkeypatch.setattr(logging.root, "handlers", [])
-    assert report_module.main(["--state-dir", str(state)]) == 0
+    library = logging.getLogger("src")
+    level = library.level
+    try:
+        assert report_module.main(["--state-dir", str(state)]) == 0
+    finally:
+        # main() quiets the "src" loggers for the process; later tests assert on them.
+        library.setLevel(level)
     captured = capsys.readouterr()
     assert str(OWNER) not in captured.err + captured.out
 
