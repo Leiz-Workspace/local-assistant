@@ -46,7 +46,7 @@ FLAG = "ASSISTANT_IMAGE_GENERATION_ENABLED"
 # backend, built exactly as before. Any other value leaves image generation unavailable.
 MODEL_KEY = "ASSISTANT_IMAGE_MODEL"
 DEFAULT_MODEL = "sd15"
-IMAGE_MODELS = ("sd15", "flux2-klein-4b")
+IMAGE_MODELS = ("sd15", "flux2-klein-4b", "flux3-klein")
 MIB = 1024 * 1024
 MANIFEST = ROOT / "configs/image-model-selected.json"
 MANIFEST_BYTES = 64 * 1024
@@ -114,6 +114,8 @@ CODES = WORKER_CODES | {
     "image_memory_insufficient",
     "image_exclusive_required",
 }
+# Codes only the FLUX edit path (image_edit generation jobs, never /image) adds (ADR-227 WP14).
+EDIT_CODES = frozenset({"edit_reference_limit", "edit_mask_invalid"})
 READINESS_REASONS = (
     "image_generation_disabled",
     "image_model_invalid",
@@ -448,6 +450,19 @@ def verify_png(data, width, height):
         raise GenerationError("image_output_invalid") from None
 
 
+def write_references(directory, references):
+    """Write each reference's bytes as ref0, ref1, ... into a new private directory."""
+    os.mkdir(directory, 0o700)
+    for index, content in enumerate(references):
+        descriptor = os.open(
+            Path(directory) / f"ref{index}",
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+
+
 def load_output(path, width, height):
     """Read and verify the output file in one worker thread call."""
     data = read_output(path)
@@ -633,7 +648,7 @@ class LocalImageBackend:
             CUDA_VISIBLE_DEVICES="" if plan.gpu_index is None else str(plan.gpu_index),
         )
 
-    def argv(self, command, plan, output):
+    def argv(self, command, plan, output, input_dir=None):
         """Return the fixed worker command line; only host-chosen values appear in it."""
         return (
             command,
@@ -670,12 +685,17 @@ class LocalImageBackend:
         """Return the MemAvailable floor of the chosen device."""
         return MIN_AVAILABLE_MIB[plan.device]
 
-    async def run_worker(self, command, plan, output, body, workdir):
+    async def run_worker(self, command, plan, output, body, workdir, input_dir=None):
         """Run one worker under its device bound; kill and reap its process group on any exit."""
         child = work = None
+        argv = (
+            self.argv(command, plan, output)
+            if input_dir is None
+            else self.argv(command, plan, output, input_dir=input_dir)
+        )
         launch = asyncio.ensure_future(
             self.spawn(
-                *self.argv(command, plan, output),
+                *argv,
                 cwd=str(self.root),
                 env=self.child_env(plan, workdir),
                 stdin=asyncio.subprocess.PIPE,
@@ -706,8 +726,12 @@ class LocalImageBackend:
             # Shielded like the other joins so repeated cancellation cannot skip it.
             await join_task(asyncio.ensure_future(wait_group_gone(child)))
 
-    async def run_job(self, command, request, plan, gpu_denied):
-        """Check RAM for the chosen device, run the worker and verify its PNG; return its parts."""
+    async def run_job(self, command, request, plan, gpu_denied, references=()):
+        """Check RAM for the chosen device, run the worker and verify its PNG; return its parts.
+
+        ``references`` (FLUX edits only) are the reference images' bytes, written as
+        ``inputs/ref0``.. into the private job directory; the worker gets that directory only.
+        """
         available = self.memory_probe()
         if available is None or available < self.memory_floor_mib(plan):
             LOGGER.warning(
@@ -720,7 +744,10 @@ class LocalImageBackend:
                 "image_busy" if gpu_denied else "image_memory_insufficient"
             )
         seed = request.seed if request.seed is not None else self.randbelow(2**32)
-        body = self.request_body(request, plan, seed)
+        if references:
+            body = self.request_body(request, plan, seed, references=len(references))
+        else:
+            body = self.request_body(request, plan, seed)
         encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -738,8 +765,15 @@ class LocalImageBackend:
         try:
             os.chmod(workdir, 0o700)
             output = Path(workdir) / "image.png"
+            input_dir = None
+            if references:
+                input_dir = Path(workdir) / "inputs"
+                try:
+                    await asyncio.to_thread(write_references, input_dir, references)
+                except OSError:
+                    raise GenerationError("image_worker_failed") from None
             stdout, returncode = await self.run_worker(
-                command, plan, output, encoded, workdir
+                command, plan, output, encoded, workdir, input_dir
             )
             receipt = parse_receipt(stdout, returncode, request, plan.device)
             content = await asyncio.to_thread(
@@ -807,8 +841,9 @@ def create_image_backend(environ=None, **options):
     """Build the backend only when its readiness passes; otherwise return None and the reason.
 
     ASSISTANT_IMAGE_MODEL picks the backend (ADR-226). Unset, empty or "sd15" builds the
-    ADR-204 SD 1.5 backend exactly as before; "flux2-klein-4b" builds the FLUX backend; any
-    other value, with the generation flag on, leaves image generation unavailable.
+    ADR-204 SD 1.5 backend exactly as before; "flux2-klein-4b" builds the FLUX.2 backend,
+    "flux3-klein" the FLUX 3 Image Klein backend; any other value, with the generation flag on,
+    leaves image generation unavailable.
     """
     source = os.environ if environ is None else environ
     model = selected_model(source)
@@ -824,6 +859,10 @@ def create_image_backend(environ=None, **options):
         from src.infrastructure.image_generation_flux import FluxImageBackend
 
         backend = FluxImageBackend(environ=environ, **options)
+    elif model == "flux3-klein":
+        from src.infrastructure.image_generation_flux3 import Flux3ImageBackend
+
+        backend = Flux3ImageBackend(environ=environ, **options)
     else:
         backend = LocalImageBackend(environ=environ, **options)
     readiness = backend.readiness()

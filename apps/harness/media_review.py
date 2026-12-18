@@ -14,8 +14,13 @@ With it on:
   (media_prompt.generation_prepare);
 - the L0 prompt screen always runs before generation: a screen-only CORE call when translation
   is off (media_prompt.build_screen); the screened kinds are never admitted without it;
-- a visible "AI" label is painted on images (``ASSISTANT_MEDIA_AI_LABEL``, on unless set to 0);
-  video backends must paint it on raw frames before the mux and report ``ai_label: true``.
+- a visible "AI" label is painted on images (``ASSISTANT_MEDIA_AI_LABEL``, on unless set to 0;
+  edits are always labelled, ADR-227 WP14); video backends must paint it on raw frames before
+  the mux and report ``ai_label: true``;
+- an edit mask (role ``mask``) is a black and white control image, not a picture: it is not
+  screened, and the host keeps the reference outside it (image_edit_compose);
+- with ``ASSISTANT_IMAGE_EDIT_PEOPLE=off`` the L2 rubric of an edit keeps the real public figure
+  check that a consented edit otherwise skips.
 
 Audit lines (``media_safety_verdict``) carry layer, counts and codes only.
 """
@@ -125,12 +130,14 @@ class MediaReview:
         label=True,
         core_review_image=False,
         sampler=None,
+        edit_people="consent",
     ):
         """Bind the L1 classifier, the L2 reviewer, the label switch and an optional frame sampler."""
         self.classifier = classifier
         self.vision = vision if vision is not None else CoreVisionReviewer()
         self.label, self.core_review_image = label, core_review_image
         self.sampler = sampler
+        self.edit_people = edit_people
 
     def needs_core_review(self, kind):
         """Return whether L2 runs for this kind: edits, video, lip sync, and t2i when switched on."""
@@ -140,10 +147,15 @@ class MediaReview:
         """Run L2 on the contact sheet the classifier produced."""
         started = time.monotonic()
         code = None
+        # Without the people allowance an edit is reviewed with the text-to-image rubric,
+        # which refuses an identifiable real public figure.
+        rubric = (
+            "image" if kind == "image_edit" and self.edit_people != "consent" else kind
+        )
         try:
             if classification.sheet is None or classification.sheet_size is None:
                 raise MediaSafetyError("media_review_unavailable")
-            await self.vision(classification.sheet, *classification.sheet_size, kind)
+            await self.vision(classification.sheet, *classification.sheet_size, rubric)
         except MediaSafetyError as error:
             code = error.code
             raise
@@ -157,7 +169,7 @@ class MediaReview:
         size = png_size(content)
         if size is None:
             raise MediaSafetyError("media_safety_unavailable")
-        rects = label_rects(*size) if self.label else None
+        rects = label_rects(*size) if self.label or kind == "image_edit" else None
         review = self.needs_core_review(kind)
         result = await self.classifier.classify(
             [content],
@@ -242,7 +254,12 @@ class MediaReview:
         return replace(media, content=content)
 
     async def input_frames(self, item):
-        """Return the frames of one input to screen: the picture, or a face video's first frame."""
+        """Return the frames of one input to screen: the picture, or a face video's first frame.
+
+        An edit mask is a control image, not shown in the result, and is not screened.
+        """
+        if getattr(item, "role", None) == "mask":
+            return []
         if item.media_type in IMAGE_INPUT_TYPES:
             return [item.content]
         if item.media_type == "video/mp4":
@@ -297,7 +314,9 @@ def media_label_enabled(environ=None):
     return flag(os.environ if environ is None else environ, LABEL_ENV, True)
 
 
-def build_media_review(environ=None, *, classifier=None, vision=None, sampler=None):
+def build_media_review(
+    environ=None, *, classifier=None, vision=None, sampler=None, edit_people="consent"
+):
     """Return a MediaReview when ASSISTANT_MEDIA_SAFETY=1, else None (nothing changes)."""
     source = os.environ if environ is None else environ
     if not flag(source, SAFETY_ENV, False):
@@ -322,4 +341,5 @@ def build_media_review(environ=None, *, classifier=None, vision=None, sampler=No
         label=label,
         core_review_image=core_image,
         sampler=sampler,
+        edit_people=edit_people,
     )

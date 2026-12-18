@@ -255,7 +255,9 @@ APP_FLAGS = {
     "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
     # ADR-226: the image model; unset or empty is sd15, any other value leaves images off.
-    "ASSISTANT_IMAGE_MODEL": frozenset({"", "sd15", "flux2-klein-4b"}),
+    "ASSISTANT_IMAGE_MODEL": frozenset({"", "sd15", "flux2-klein-4b", "flux3-klein"}),
+    # ADR-227 WP14: real people in edits; empty is "consent" (the card on every edit).
+    "ASSISTANT_IMAGE_EDIT_PEOPLE": frozenset({"", "consent", "off"}),
     # ADR-228 exclusive GPU jobs; llama-pause also requires exactly "1".
     "ASSISTANT_GPU_EXCLUSIVE_JOBS": frozenset({"", "0", "1"}),
 }

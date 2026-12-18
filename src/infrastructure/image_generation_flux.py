@@ -14,6 +14,11 @@ process-group kill and reap, bounded receipt, PNG verification) and changes four
 - there is no CPU fallback. A mode marked "exclusive" (CORE must leave the GPU) runs only when
   an exclusive broker grants the GPU; without one the job is refused with
   image_exclusive_required, and the live stack is never paused from here.
+
+With ASSISTANT_IMAGE_EDIT=1 the same backend also serves ``image_edit`` jobs (ADR-227 WP14):
+one to ``max_references`` host-resolved reference images (written into the private job
+directory as ref0..), an optional mask composited on the host (image_edit_compose), and the
+visible AI label on every edit. The text-to-image request bytes are unchanged.
 """
 
 import asyncio
@@ -26,6 +31,7 @@ from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
     GenerationRequest,
+    ResolvedInput,
 )
 from src.infrastructure.image_generation import (
     MANIFEST as SAFETY_MANIFEST,
@@ -122,7 +128,7 @@ def parse_mode(entry):
     return dict(entry)
 
 
-def load_envelope(path, model_id=MODEL_ID, revision=MODEL_REVISION):
+def load_envelope(path, model_id=MODEL_ID, revision=MODEL_REVISION, devices=DEVICES):
     """Read the measured resource envelope; None when absent, oversized or malformed.
 
     Returns {"status": "unmeasured"} or {"status": "measured", "evidence": str, "modes": {...}}.
@@ -152,7 +158,7 @@ def load_envelope(path, model_id=MODEL_ID, revision=MODEL_REVISION):
         or ".." in evidence.split("/")
         or not isinstance(modes, dict)
         or not modes
-        or not set(modes) <= set(DEVICES)
+        or not set(modes) <= set(devices)
     ):
         return None
     parsed = {}
@@ -176,7 +182,7 @@ def nsfw_present(nsfw_dir, manifest=NSFW_MANIFEST):
     )
 
 
-def choose_mode(gpus, modes, pixels, exclusive):
+def choose_mode(gpus, modes, pixels, exclusive, devices=DEVICES):
     """Pick the first mode (fastest first) that fits the size, the residency and free VRAM.
 
     Shared modes run beside CORE; exclusive modes only while an exclusive grant is held.
@@ -185,7 +191,7 @@ def choose_mode(gpus, modes, pixels, exclusive):
     if not gpus:
         return None
     index, free = max(gpus, key=lambda item: (item[1], -item[0]))
-    for device in DEVICES:
+    for device in devices:
         mode = modes.get(device)
         if mode is None or pixels > mode["max_pixels"]:
             continue
@@ -211,6 +217,17 @@ class FluxImageBackend(LocalImageBackend):
     model_label = "FLUX.2 [klein] 4B"
     # The Qwen3 text encoder is multilingual, so the description is sent as written.
     prompt_language = "any"
+    model_repository = MODEL_REPOSITORY
+    required_files = REQUIRED_FILES
+    devices = DEVICES
+    steps = STEPS
+    guidance = GUIDANCE
+    # Kinds this backend can serve; main wires image_edit only with ASSISTANT_IMAGE_EDIT=1.
+    kinds = frozenset({"image", "image_edit"})
+    # FLUX.2 [klein] 4B conditions on one to four reference images.
+    max_references = 4
+    # Label every output, not only edits (FLUX 3: FLUX Kommunity License obligation).
+    always_label = False
 
     def __init__(
         self,
@@ -252,16 +269,20 @@ class FluxImageBackend(LocalImageBackend):
         envelope = None
         if not flag_enabled(self.environ):
             reason = "image_generation_disabled"
-        elif (envelope := load_envelope(self.envelope_path)) is None:
+        elif (
+            envelope := load_envelope(
+                self.envelope_path, self.model_id, self.model_revision, self.devices
+            )
+        ) is None:
             reason = "image_envelope_invalid"
         elif envelope["status"] != "measured":
             reason = "image_envelope_unmeasured"
         elif not weights_present(
             self.model_dir,
             self.manifest,
-            model_id=MODEL_ID,
-            revision=MODEL_REVISION,
-            required=REQUIRED_FILES,
+            model_id=self.model_id,
+            revision=self.model_revision,
+            required=self.required_files,
             suffixes=ALLOWED_SUFFIXES,
         ):
             reason = "image_weights_missing"
@@ -306,9 +327,9 @@ class FluxImageBackend(LocalImageBackend):
         """Return the measured MemAvailable floor of the chosen mode."""
         return self.modes[plan.device]["min_available_mib"]
 
-    def argv(self, command, plan, output):
-        """Return the fixed worker command line; only host-chosen values appear in it."""
-        return (
+    def argv(self, command, plan, output, input_dir=None):
+        """Return the fixed worker command line; an edit adds the private reference directory."""
+        argv = (
             command,
             "run",
             "--offline",
@@ -326,17 +347,26 @@ class FluxImageBackend(LocalImageBackend):
             "--device",
             plan.device,
         )
+        if input_dir is not None:
+            argv += ("--input-dir", str(input_dir))
+        return argv
 
-    def request_body(self, request, plan, seed):
-        """Build the exact worker request; steps and guidance are fixed for the distilled model."""
-        return dict(
+    def request_body(self, request, plan, seed, references=0):
+        """Build the exact worker request; steps and guidance are fixed for the distilled model.
+
+        Text to image keeps the ADR-226 fields exactly; an edit adds the reference count.
+        """
+        body = dict(
             prompt=request.prompt,
             width=request.width,
             height=request.height,
-            steps=STEPS,
-            guidance=GUIDANCE,
+            steps=self.steps,
+            guidance=self.guidance,
             seed=seed,
         )
+        if references:
+            body["references"] = references
+        return body
 
     async def release_grant(self, grant):
         """Return an exclusive grant to the broker; a broker failure is logged, not raised."""
@@ -352,13 +382,13 @@ class FluxImageBackend(LocalImageBackend):
         except Exception:
             LOGGER.error("image_gpu_exclusive_release_failed")
 
-    async def acquire_grant(self):
+    async def acquire_grant(self, kind="image"):
         """Ask the broker for a grant without ever losing one to a cancellation.
 
         The broker call runs as its own task. If the caller is cancelled while it waits, the
         task is left to finish and any grant it then returns is released straight away.
         """
-        task = asyncio.ensure_future(self.exclusive_broker.acquire("image"))
+        task = asyncio.ensure_future(self.exclusive_broker.acquire(kind))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -374,7 +404,7 @@ class FluxImageBackend(LocalImageBackend):
         self.late_releases.add(late)
         late.add_done_callback(self.late_releases.discard)
 
-    async def plan_flux(self, pixels):
+    async def plan_flux(self, pixels, kind="image"):
         """Choose a GPU mode, holding the voice lease and, if needed, an exclusive grant.
 
         Returns (plan, lease, grant). Raises image_busy (voice holds the GPU),
@@ -386,10 +416,12 @@ class FluxImageBackend(LocalImageBackend):
         if self.gpu_coordinator is not None:
             lease = self.gpu_coordinator.try_image_lease()
             if lease is None:
-                LOGGER.info("image_gpu_lease_unavailable model=%s", MODEL_ID)
+                LOGGER.info("image_gpu_lease_unavailable model=%s", self.model_id)
                 raise GenerationError("image_busy")
         try:
-            plan = choose_mode(await self.gpu_probe(), self.modes, pixels, False)
+            plan = choose_mode(
+                await self.gpu_probe(), self.modes, pixels, False, self.devices
+            )
             if plan is not None:
                 return plan, lease, None
             exclusive_fits = any(
@@ -400,11 +432,13 @@ class FluxImageBackend(LocalImageBackend):
                 raise GenerationError("image_vram_insufficient")
             if self.exclusive_broker is None:
                 raise GenerationError("image_exclusive_required")
-            grant = await self.acquire_grant()
+            grant = await self.acquire_grant(kind)
             if grant is None:
                 raise GenerationError("image_exclusive_required")
             LOGGER.info("image_gpu_exclusive_granted")
-            plan = choose_mode(await self.gpu_probe(), self.modes, pixels, True)
+            plan = choose_mode(
+                await self.gpu_probe(), self.modes, pixels, True, self.devices
+            )
             if plan is None:
                 raise GenerationError("image_vram_insufficient")
             return plan, lease, grant
@@ -419,14 +453,60 @@ class FluxImageBackend(LocalImageBackend):
         if grant is not None:
             await join_task(asyncio.ensure_future(self.release_grant(grant)))
 
-    async def generate(self, request: GenerationRequest) -> GeneratedMedia:
-        """Generate one verified PNG or raise a finite GenerationError; cancellation kills the worker."""
+    def edit_inputs(self, request, inputs):
+        """Return (reference bytes, mask bytes or None) of an edit; text to image takes none.
+
+        The inputs must be the host-resolved ones of the request, in its order. More references
+        than this model takes are refused with edit_reference_limit.
+        """
+        inputs = tuple(inputs or ())
+        if request.kind != "image_edit":
+            if inputs:
+                raise GenerationError("image_request_invalid")
+            return (), None
+        if len(inputs) != len(request.inputs) or any(
+            type(item) is not ResolvedInput or item.role != wanted.role
+            for item, wanted in zip(inputs, request.inputs)
+        ):
+            raise GenerationError("image_request_invalid")
+        references = tuple(item.content for item in inputs if item.role == "reference")
+        masks = [item.content for item in inputs if item.role == "mask"]
+        if not 1 <= len(references) <= self.max_references or len(masks) > 1:
+            raise GenerationError("edit_reference_limit")
+        return references, (masks[0] if masks else None)
+
+    async def finish_output(self, content, request, references, mask):
+        """Composite a masked edit on the host, then paint the AI label when due."""
+        from src.infrastructure import image_edit_compose
+
+        if mask is not None:
+            content = await asyncio.to_thread(
+                image_edit_compose.compose_masked,
+                content,
+                references[0],
+                mask,
+                request.width,
+                request.height,
+            )
+        if self.always_label or request.kind == "image_edit":
+            content = await asyncio.to_thread(image_edit_compose.label_png, content)
+        return content
+
+    async def generate(
+        self, request: GenerationRequest, *, inputs=(), progress=None
+    ) -> GeneratedMedia:
+        """Generate one verified PNG or raise a finite GenerationError; cancellation kills the worker.
+
+        ``inputs`` are the resolved references (and mask) of an ``image_edit`` request;
+        ``progress`` is accepted for the v2 port and not used (one opaque worker step).
+        """
         if (
             not isinstance(request, GenerationRequest)
-            or request.kind != "image"
+            or request.kind not in self.kinds
             or request.width * request.height > MAX_PIXELS
         ):
             raise GenerationError("image_request_invalid")
+        references, mask = self.edit_inputs(request, inputs)
         if self.admission.locked():
             raise GenerationError("image_busy")
         async with self.admission:
@@ -438,28 +518,40 @@ class FluxImageBackend(LocalImageBackend):
             if pixels > self.max_pixels(exclusive=True):
                 # Larger than any measured size: refused before any probe or launch.
                 raise GenerationError("image_request_invalid")
+            if mask is not None:
+                from src.infrastructure.image_edit_compose import check_mask
+
+                await asyncio.to_thread(
+                    check_mask, references[0], mask, request.width, request.height
+                )
             command = self.uv()
-            plan, lease, grant = await self.plan_flux(pixels)
+            plan, lease, grant = await self.plan_flux(pixels, request.kind)
             try:
                 content, body, seed, receipt = await self.run_job(
-                    command, request, plan, False
+                    command, request, plan, False, references
                 )
             finally:
                 # After run_job returns or raises the worker group is already killed and reaped.
                 await self.join_release(grant)
                 self.release_lease(lease)
+        content = await self.finish_output(content, request, references, mask)
+        details = dict(
+            width=request.width,
+            height=request.height,
+            steps=body["steps"],
+            guidance=self.guidance,
+            seed=seed,
+            device=plan.device,
+            seconds=round(float(receipt["seconds"]), 3),
+        )
+        if request.kind == "image_edit":
+            details.update(references=len(references), masked=mask is not None)
+        if self.always_label or request.kind == "image_edit":
+            details["ai_label"] = True
         return GeneratedMedia(
             content,
             "image/png",
-            MODEL_ID,
-            MODEL_REVISION,
-            details=dict(
-                width=request.width,
-                height=request.height,
-                steps=body["steps"],
-                guidance=GUIDANCE,
-                seed=seed,
-                device=plan.device,
-                seconds=round(float(receipt["seconds"]), 3),
-            ),
+            self.model_id,
+            self.model_revision,
+            details=details,
         )
