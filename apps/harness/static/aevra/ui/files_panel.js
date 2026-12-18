@@ -1,11 +1,12 @@
 /**
- * Index state of kept files (ADR-209 §10.2): the badge labels and Index button of the composer
- * chips and the project page's file rows, and the poll backoff. The "Tệp và RAG" panel that listed
- * /index/files was removed at the owner's request (2026-12-17); a file is indexed from its chip,
- * from its project row (assigning a file to a project starts its index), or by auto-index when on.
+ * Index state of kept files (ADR-209 §10.2, ADR-221 §4.3): the badge labels and the Index or
+ * "Thử lại" button of the composer chips and the project page's file rows, and the poll backoff.
+ * A file is indexed from its chip, from its project row (assigning a file to a project starts its
+ * index), or by auto-index when it is on. With auto-index on (rag.auto_index from /status) a
+ * deferred or failed file offers "Thử lại"; with it off every restartable state keeps "Index".
  * Built with h() only, so it stays strict-CSP compatible.
  */
-import { describe, indexFile } from "../api.js";
+import { describe, fileIndexStatus, indexFile } from "../api.js";
 import { h } from "./dom.js";
 
 export const INDEX_LABELS = {
@@ -20,6 +21,19 @@ export const INDEX_LABELS = {
 };
 // States the owner can (re)start with the Index button.
 export const INDEXABLE = new Set(["unindexed", "failed", "deferred", "cancelled", "stale"]);
+// States whose button reads "Thử lại" while auto-index is on: an index was tried and did not finish.
+export const RETRYABLE = new Set(["failed", "deferred"]);
+// Whether the server runs auto-index (ASSISTANT_RAG_AUTO_INDEX): off until /status says so.
+let autoIndex = false;
+
+/** Record the server's auto-index switch (status.rag.auto_index); only `true` turns it on. */
+export function setAutoIndex(value) {
+  autoIndex = value === true;
+}
+
+export function autoIndexOn() {
+  return autoIndex;
+}
 // States a poll waits on; every other state is settled.
 export const PENDING = new Set(["queued", "indexing"]);
 export const POLL_MIN_MS = 2000;
@@ -64,24 +78,40 @@ export function indexErrorText(error) {
 }
 
 /**
- * The Index button of one file, or null when its state does not allow one. `disabled` keeps the
- * button visible but inert while the server cannot index.
+ * The Index button of one file ("Thử lại" for a deferred or failed file while auto-index is on),
+ * or null when its state does not allow one. `disabled` keeps the button visible but inert while
+ * the server cannot index.
  */
 export function indexButton(fileId, name, state, onIndex, { disabled = false } = {}) {
   if (!canIndex(state) || !ITEM_ID.test(String(fileId || ""))) return null;
+  const retry = autoIndex && RETRYABLE.has(indexState(state));
   return h("button", {
     type: "button",
     class: "chip-link rag-index",
-    text: "Index",
-    "aria-label": `Index tệp ${name}`,
+    text: retry ? "Thử lại" : "Index",
+    "aria-label": retry ? `Thử lại index tệp ${name}` : `Index tệp ${name}`,
     disabled: disabled === true,
     title: disabled === true ? "RAG chưa sẵn sàng trên máy chủ" : null,
     on: { click: () => onIndex(fileId) },
   });
 }
 
-/** Start indexing one file without waiting; returns the journal state the server reported. */
+/**
+ * Start indexing one file without waiting; returns the journal state the server reported. With
+ * auto-index on, the server may already be retrying a deferred or failed file whose badge is not
+ * polled, so its current state is read first and a file that is no longer restartable is not
+ * indexed again.
+ */
 export async function startIndex(fileId) {
+  if (autoIndex) {
+    let current = null;
+    try {
+      current = indexState((await fileIndexStatus(fileId))?.state);
+    } catch {
+      // The index request below reports any real error.
+    }
+    if (current !== null && !canIndex(current)) return current;
+  }
   const row = await indexFile(fileId);
   return indexState(row?.state || "queued");
 }

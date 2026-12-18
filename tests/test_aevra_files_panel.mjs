@@ -5,7 +5,7 @@ import { byClass, byTag } from "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
 const panel = await import(`${AEVRA}/ui/files_panel.js`);
-const { INDEX_LABELS, INDEXABLE, NOT_READY_HINT, POLL_MAX_MS, POLL_MIN_MS, badgeNode, canIndex, indexBadge, indexButton, indexErrorText, indexState, nextPollDelay } = panel;
+const { INDEX_LABELS, INDEXABLE, NOT_READY_HINT, POLL_MAX_MS, POLL_MIN_MS, RETRYABLE, autoIndexOn, badgeNode, canIndex, indexBadge, indexButton, indexErrorText, indexState, nextPollDelay, setAutoIndex, startIndex } = panel;
 const { PANELS } = await import(`${AEVRA}/ui/panels.js`);
 
 const FILE = "00000000-0000-4000-8000-0000000000c1";
@@ -41,7 +41,7 @@ test("labels are Vietnamese with full diacritics and cover every state", () => {
 test("the Index button is offered only for restartable states", () => {
   assert.deepEqual([...INDEXABLE].sort(), ["cancelled", "deferred", "failed", "stale", "unindexed"]);
   for (const state of ["queued", "indexing", "active"]) assert.equal(canIndex(state), false);
-  const button = indexButton(FILE, "báo cáo.pdf", "failed", () => {});
+  const button = indexButton(FILE, "báo cáo.pdf", "unindexed", () => {});
   assert.equal(button.getAttribute("aria-label"), "Index tệp báo cáo.pdf");
   assert.equal(indexButton(FILE, "a", "active", () => {}), null);
   assert.equal(indexButton("not-an-id", "a", "failed", () => {}), null);
@@ -96,4 +96,101 @@ test("a kept file that is no longer on a chip can still be indexed from its proj
   const button = indexButton(FILE, "a.pdf", "failed", async () => calls.push({ started: true }));
   assert.ok(button);
   assert.equal(button.disabled, false);
+});
+
+test("a deferred or failed file offers Thử lại; other restartable states keep Index (ADR-221 PR 2)", (t) => {
+  t.after(() => setAutoIndex(false));
+  setAutoIndex(true);
+  assert.deepEqual([...RETRYABLE].sort(), ["deferred", "failed"]);
+  for (const state of ["failed", "deferred"]) {
+    const button = indexButton(FILE, "báo cáo.pdf", state, () => {});
+    assert.equal(button.textContent, "Thử lại", state);
+    assert.equal(button.getAttribute("aria-label"), "Thử lại index tệp báo cáo.pdf", state);
+  }
+  for (const state of ["unindexed", "cancelled", "stale"]) {
+    const button = indexButton(FILE, "a.pdf", state, () => {});
+    assert.equal(button.textContent, "Index", state);
+    assert.equal(button.getAttribute("aria-label"), "Index tệp a.pdf", state);
+  }
+  // No button at all for pending or finished states, and an unknown state reads as unindexed.
+  for (const state of ["queued", "indexing", "active"]) assert.equal(indexButton(FILE, "a.pdf", state, () => {}), null, state);
+  assert.equal(indexButton(FILE, "a.pdf", "weird", () => {}).textContent, "Index");
+});
+
+test("Thử lại starts the same index request and stays inert while the server cannot index", async (t) => {
+  t.after(() => setAutoIndex(false));
+  setAutoIndex(true);
+  const started = [];
+  const button = indexButton(FILE, "a.pdf", "deferred", (id) => started.push(id));
+  button.click();
+  assert.deepEqual(started, [FILE]);
+  const inert = indexButton(OTHER, "b.pdf", "failed", (id) => started.push(id), { disabled: true });
+  assert.equal(inert.textContent, "Thử lại");
+  inert.click();
+  assert.deepEqual(started, [FILE]);
+  // The chip and the project row both build their button with indexButton, so both read Thử lại.
+  const { readFile } = await import("node:fs/promises");
+  const composer = await readFile(new URL(`${AEVRA}/ui/composer.js`, import.meta.url), "utf8");
+  const app = await readFile(new URL(`${AEVRA}/app.js`, import.meta.url), "utf8");
+  assert.match(composer, /indexButton\(attachment\.fileId, attachment\.name, attachment\.indexState/);
+  assert.match(app, /indexButton\(id, fileNames\[position\], indexStates\.get\(id\)/);
+  assert.doesNotMatch(app + composer, /Tệp và RAG panel/);
+});
+
+test("with auto-index off every restartable state keeps the Index label (flag-off parity)", () => {
+  setAutoIndex(false);
+  assert.equal(autoIndexOn(), false);
+  for (const state of ["failed", "deferred", "unindexed", "cancelled", "stale"]) {
+    const button = indexButton(FILE, "báo cáo.pdf", state, () => {});
+    assert.equal(button.textContent, "Index", state);
+    assert.equal(button.getAttribute("aria-label"), "Index tệp báo cáo.pdf", state);
+  }
+  // Only the exact value true turns the label on.
+  for (const value of [1, "true", "1", null, undefined, {}]) {
+    setAutoIndex(value);
+    assert.equal(autoIndexOn(), false, String(value));
+    assert.equal(indexButton(FILE, "a.pdf", "failed", () => {}).textContent, "Index");
+  }
+});
+
+test("the app learns the auto-index switch from /status before drawing Thử lại", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const app = await readFile(new URL(`${AEVRA}/app.js`, import.meta.url), "utf8");
+  const apply = app.slice(app.indexOf("function applyStatus"), app.indexOf("function loadAttachmentCapabilities"));
+  assert.match(apply, /setAutoIndex\(status\?\.rag\?\.auto_index === true\)/);
+});
+
+test("with auto-index off Thử lại/Index posts at once without a status read", async () => {
+  setAutoIndex(false);
+  const calls = serve({ "POST /index": { file_id: FILE, state: "queued" } });
+  assert.equal(await startIndex(FILE), "queued");
+  assert.deepEqual(calls.map((call) => `${call.method} ${call.path}`), ["POST /index"]);
+});
+
+test("with auto-index on, a file the server already retries is not indexed twice", async (t) => {
+  t.after(() => setAutoIndex(false));
+  setAutoIndex(true);
+  for (const current of ["queued", "indexing", "active"]) {
+    const calls = serve({ [`GET /index/status/${FILE}`]: { file_id: FILE, state: current }, "POST /index": { file_id: FILE, state: "queued" } });
+    assert.equal(await startIndex(FILE), current, current);
+    assert.deepEqual(calls.map((call) => `${call.method} ${call.path}`), [`GET /index/status/${FILE}`], current);
+  }
+  // Still deferred or failed: the retry request is sent.
+  for (const current of ["deferred", "failed"]) {
+    const calls = serve({ [`GET /index/status/${FILE}`]: { file_id: FILE, state: current }, "POST /index": { file_id: FILE, state: "queued" } });
+    assert.equal(await startIndex(FILE), "queued", current);
+    assert.deepEqual(calls.map((call) => `${call.method} ${call.path}`), [`GET /index/status/${FILE}`, "POST /index"], current);
+    assert.deepEqual(calls[1].body, { file_id: FILE, wait: false });
+  }
+});
+
+test("a failed status read never blocks Thử lại; the index request reports real errors", async (t) => {
+  t.after(() => setAutoIndex(false));
+  setAutoIndex(true);
+  const calls = serve({ "POST /index": { file_id: FILE, state: "queued" } });
+  // GET /index/status answers 404 here.
+  assert.equal(await startIndex(FILE), "queued");
+  assert.deepEqual(calls.map((call) => `${call.method} ${call.path}`), [`GET /index/status/${FILE}`, "POST /index"]);
+  serve({});
+  await assert.rejects(startIndex(FILE));
 });

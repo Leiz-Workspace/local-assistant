@@ -20,7 +20,7 @@ import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
 import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
-import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, nextPollDelay, startIndex } from "./ui/files_panel.js";
+import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, nextPollDelay, setAutoIndex, startIndex } from "./ui/files_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
@@ -526,7 +526,7 @@ async function showProject(id) {
         h("p", { class: "muted", text: "Tệp đã giữ trong chat được gán vào dự án sẽ được tra cứu cùng lượt hỏi của mọi hội thoại trong dự án." }),
         files.length ? h("ul", { class: "project-file-list" }, files.map((id, position) => h("li", {},
           h("span", { text: fileNames[position] }),
-          // The Tệp và RAG panel is gone (2026-12-17): a project file shows its index state here.
+          // A project file shows its index state here, with Index or "Thử lại" (ADR-221 §4.3).
           indexStates.has(id) ? badgeNode(indexStates.get(id)) : null,
           indexStates.has(id) ? indexButton(id, fileNames[position], indexStates.get(id), () => indexProjectFile(id, fileNames[position])) : null,
           h("button", { type: "button", class: "icon-button small", title: "Bỏ tệp khỏi dự án", "aria-label": `Bỏ ${fileNames[position]} khỏi dự án`, on: { click: () => removeProjectFile(project, id) } }, icon("close"))))) : h("p", { class: "muted empty-list", text: "Chưa có tệp nào được gán vào dự án." }),
@@ -1816,6 +1816,8 @@ function applyStatus(status) {
   composer.setToolCapabilities(status?.chat_tools || null);
   voice.setCapabilities(status?.voice || null);
   state.memoryStatus = status?.memory && typeof status.memory === "object" ? status.memory : null;
+  // "Thử lại" and the state check before it apply only while the server runs auto-index.
+  setAutoIndex(status?.rag?.auto_index === true);
   loadIndexStates(status?.rag);
   // Learn whether a voice group is already resident (for example after a reload); this never loads a model.
   if (voice.available) voice.refresh();
