@@ -2094,8 +2094,12 @@ def file_notice(agent, answer):
         # Flag off (live code.run for data and charts): only a turn whose output the host
         # refused can carry a notice, so a correct computation answer is never changed.
         return None
-    # ADR-222 §12.4: the strict reading only with the flag on.
-    notice = file_claim_notice(answer, files, strict=assistant_flags.agent_file_code())
+    # ADR-222 §12.4 with §12.3: the strict reading only on flag-on files-layout turns; a
+    # flag-on data-layout turn (charts, computations) keeps the r2 reading.
+    strict = assistant_flags.agent_file_code() and bool(
+        getattr(agent, "file_layout", False)
+    )
+    notice = file_claim_notice(answer, files, strict=strict)
     if notice is not None:
         LOGGER.warning(
             "file_claim_guard_fired rule=%s rejected=%d stored=%d",
