@@ -23,6 +23,7 @@ from src.application.services.file_claim_guard import (
     neutralise_notice_lines,
 )
 from src.application.services.file_turn_answer import (
+    decide_guarded,
     host_answer,
     status_line,
     turn_facts,
@@ -152,6 +153,9 @@ def test_scrub_without_renames_keeps_the_result():
         "df.to_csv(**options)",
         "write = df.to_csv",
         "df.to_excel('x.xlsx')",
+        "import tarfile\ntarfile.open('out.tar', 'w')",
+        "z.open('word/document.xml', 'w')",
+        "import wave\nwave.open('a.wav', 'wb')",
     ],
 )
 def test_writes_still_count(code):
@@ -167,6 +171,8 @@ def test_writes_still_count(code):
         "print(df.to_csv())",
         "print(df.to_csv(None, index=False))",
         "z.open(member, 'r')",
+        "import tarfile\ntarfile.open('in.tar')",
+        "import tarfile\ntarfile.open('in.tar', 'r:gz')",
     ],
 )
 def test_reads_are_not_writes(code):
@@ -302,6 +308,41 @@ def test_host_text_counts_a_stored_name_that_holds_a_refused_one():
     )
     assert '`"bang.xlsx"` và 1 tệp khác' in host_answer(turn)
     assert status_line(turn).startswith('> Tệp mới: `"bang.xlsx"` và 1 tệp khác')
+
+
+def test_answer_naming_an_input_that_holds_a_renamed_name_is_kept():
+    turn = turn_facts(
+        [
+            SimpleNamespace(
+                tool="code.run",
+                state="completed",
+                display={
+                    "status": "completed",
+                    "exit_code": 0,
+                    "stderr": "",
+                    "writes": True,
+                    "files": [
+                        {
+                            "name": "Q3 report - bản sửa.docx",
+                            "program_name": "report.docx",
+                            "state": "stored",
+                            "artifact_id": "a",
+                        }
+                    ],
+                },
+            )
+        ],
+        file_layout=True,
+        exit="final_text",
+        upload_unchanged=True,
+        inputs=["Q3 report.docx"],
+    )
+    kept = decide_guarded('Đã đọc "Q3 report.docx" và sửa lỗi chính tả.', turn)
+    assert kept.policy == "appended"
+    assert kept.text.startswith('Đã đọc "Q3 report.docx"')
+    # The renamed program name on its own still replaces the answer.
+    replaced = decide_guarded('Đã lưu "report.docx".', turn)
+    assert replaced.policy == "replaced"
 
 
 # --- grep fence ---------------------------------------------------------------------------

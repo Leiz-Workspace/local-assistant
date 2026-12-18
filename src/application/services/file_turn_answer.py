@@ -329,7 +329,7 @@ def decide_guarded(text, facts):
     """Apply the guarded rules (§12.3) to the model's answer text.
 
     With a stored file the answer is replaced by template B when it names a refused-only
-    output or a renamed program name outside the stored host names, when
+    output or a renamed program name outside the stored, input and known names, when
     ``named_not_stored`` fires, when it is empty or only markup, or after a non-final exit;
     otherwise it is kept with the status block. With nothing stored the text is kept, the
     status line follows and the strict claim notice is appended when it fires. Forged
@@ -339,11 +339,13 @@ def decide_guarded(text, facts):
     body = strip_call_markup(raw) if has_call_markup(raw) else raw
     if facts.stored:
         notice = file_claim_notice(body, facts.files, strict=True)
+        # Names that exist: a refused or renamed name inside one of them is not named.
+        existing = (*facts.stored, *facts.files.inputs, *facts.files.known)
         if (
             not body.strip()
             or facts.exit in NON_FINAL_EXITS
             or any(
-                named(raw, name, facts.stored)
+                named(raw, name, existing)
                 for name in (*facts.refused_only, *facts.renamed)
             )
             or (notice is not None and notice.rule == "named_not_stored")
