@@ -532,16 +532,21 @@ async def test_a_release_before_pr5a_still_reads_every_primary_row(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_later_chunker_never_claims_rows_without_a_chunker(
-    tmp_path, monkeypatch
-):
-    from src.application.services import harness_index
-
+async def test_a_later_chunker_never_claims_rows_without_a_chunker(tmp_path):
     row = legacy_row()
     write_journal(tmp_path, {row["key"]: row})
-    monkeypatch.setattr(harness_index, "CHUNK_VERSION", "structured-chunks-v2")
     assert row_binding(row)["chunker"] == "structured-chunks-v1"
-    v1, _, _, _ = services(tmp_path)
+    v1 = HarnessIndexService(
+        Library({FILE: FITTING}),
+        tmp_path / "state",
+        selection=V1,
+        encoder=Encoder(),
+        vectors=Collection(),
+        namespace_id=OWNER,
+    )
+    # A later chunker on the same collection (the constructor refuses that pairing for
+    # indexing; the journal semantics are what is checked here).
+    v1.chunker = "structured-chunks-v2"
     assert v1._binding()["chunker"] == "structured-chunks-v2"
     assert await v1.journal.get(OWNER, FILE) is None
     assert v1.active_ids(OWNER, [FILE]) == ()

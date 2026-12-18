@@ -14,9 +14,12 @@ from src.application.services.document_chunks import (
     ChunkSource,
     canonical,
 )
+from src.application.services.document_chunks_v2 import CHUNKER_V2, source_limit
 from src.application.services.file_storage_policy import StoragePolicyError
 
 logger = logging.getLogger(__name__)
+# Chunkers a view may name (ADR-221 §4.6); each writes its own generations.
+CHUNKERS = (CHUNK_VERSION, CHUNKER_V2)
 HEX64 = re.compile(r"[0-9a-f]{64}")
 CONTRACT_FAULTS = (
     KeyError,
@@ -165,7 +168,7 @@ def _plan_ingestion(row, owner_id, namespace_id, view, model, collection):
     ):
         raise ValueError("access")
     if (
-        view["chunker"] != CHUNK_VERSION
+        view["chunker"] not in CHUNKERS
         or type(view["max_bytes"]) is not int
         or not 256 <= view["max_bytes"] <= 8192
     ):
@@ -177,12 +180,19 @@ def _plan_ingestion(row, owner_id, namespace_id, view, model, collection):
         or len(chunks) + len(empty) > MAX_CHUNKS
     ):
         raise ValueError("chunks")
+    chunker = view["chunker"]
     identity = dict(
         source.identity(),
         sha256=sha,
         processor=source.processor,
-        chunker=CHUNK_VERSION,
+        chunker=chunker,
         max_bytes=view["max_bytes"],
+    )
+    # v2 chunks overlap, so their summed text may pass the source bound by one overlap each.
+    limit = (
+        MAX_SOURCE_BYTES
+        if chunker == CHUNK_VERSION
+        else source_limit(view["max_bytes"])
     )
     seen, total = set(), 0
     for chunk in chunks:
@@ -204,7 +214,7 @@ def _plan_ingestion(row, owner_id, namespace_id, view, model, collection):
         if size > view["max_bytes"]:
             raise ValueError("chunk_bytes")
         total += size
-        if total > MAX_SOURCE_BYTES:
+        if total > limit:
             raise StoragePolicyError("ingestion_limits_exceeded", 413)
         if chunk_id in seen or chunk_id != "chk_" + digest(
             dict(identity=identity, chunk=content)
@@ -228,7 +238,7 @@ def _plan_ingestion(row, owner_id, namespace_id, view, model, collection):
             file_id=str(file_id),
             source_sha256=sha,
             chunk_id=chunk["id"],
-            chunker_version=CHUNK_VERSION,
+            chunker_version=chunker,
             processor=source.processor,
             model_fingerprint=model,
             index_generation=generation,

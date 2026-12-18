@@ -27,8 +27,13 @@ from src.application.services.document_chunks import (
     build_chunks,
     text_unit,
 )
+from src.application.services.document_chunks_v2 import CHUNKER_V2, build_chunks_v2
 from src.application.services.file_storage_policy import StoragePolicyError
-from src.application.services.ingestion_contract import digest, plan_ingestion
+from src.application.services.ingestion_contract import (
+    CHUNKERS,
+    digest,
+    plan_ingestion,
+)
 from src.application.services.passage_guard import REPAIR_BYTES
 from src.infrastructure.qdrant_retrieval import QdrantRetrieval, search_options
 from src.infrastructure.qwen_query import QwenQueryEmbedding
@@ -173,9 +178,15 @@ class _CacheMiss(Exception):
 
 
 class _View(dict):
-    """A chunk view; ``truncated`` stays outside the dict because the plan digests the dict."""
+    """A chunk view; attributes stay outside the dict because the plan digests the dict.
+
+    ``meta`` holds, per chunk of a structured-chunks-v2 view, the host-side metadata text
+    (page/slide/sheet, sheet name, nearest heading) that never enters a chunk or payload.
+    """
 
     truncated = False
+    suffix = ""
+    meta = None
 
 
 def _retrieve(task):
@@ -221,14 +232,22 @@ def row_binding(row):
     }
 
 
-def selection_binding(selection):
+def _v1_collection(selection):
+    """Whether a selection names a `_v1` collection (the live one, pinned by D22)."""
+    try:
+        return str(selection["collection"]["collection_name"]).endswith("_v1")
+    except (KeyError, TypeError):
+        return False
+
+
+def selection_binding(selection, chunker=CHUNK_VERSION):
     """The binding (collection, model, chunker) an approved selection indexes with, or None."""
     if selection is None:
         return None
     collection = selection["collection"]
     return {
         **{key: collection[key] for key in BINDING_KEYS},
-        "chunker": CHUNK_VERSION,
+        "chunker": chunker,
     }
 
 
@@ -579,12 +598,32 @@ class BindingJournal:
 
 
 def _adjacent(first, second):
-    """Whether ``second`` continues ``first`` in the same text field (one span each)."""
+    """Whether ``second`` continues ``first`` in the same text field (one span each).
+
+    structured-chunks-v1 chunks meet end to start; structured-chunks-v2 chunks may overlap,
+    so ``second`` may start inside ``first`` (but after its start).
+    """
     return (
         first.get("kind") == second.get("kind") == "text"
         and first.get("locator") == second.get("locator")
-        and first["spans"][0]["end"] == second["spans"][0]["start"]
+        and first["spans"][0]["start"]
+        < second["spans"][0]["start"]
+        <= first["spans"][0]["end"]
     )
+
+
+def _before(previous, chunk):
+    """The text of ``previous`` that precedes ``chunk`` (all of it when they do not overlap)."""
+    return previous["text"][
+        : chunk["spans"][0]["start"] - previous["spans"][0]["start"]
+    ]
+
+
+def _after(chunk, following):
+    """The text of ``following`` past the end of ``chunk`` (all of it when they do not overlap)."""
+    return following["text"][
+        chunk["spans"][0]["end"] - following["spans"][0]["start"] :
+    ]
 
 
 def _edge(part):
@@ -612,16 +651,18 @@ def passage_edges(chunks, index):
         "locator"
     )
 
+    before = None if previous is None else _before(previous, chunk)
+    after = None if following is None else _after(chunk, following)
     if chunk["spans"][0]["start"] == 0 or text.startswith("\n"):
         lead = ""
     elif previous is None:
         lead = None
-    elif previous["text"].endswith("\n"):
+    elif before.endswith("\n"):
         lead = ""
-    elif "\n" in previous["text"]:
-        lead = _edge(previous["text"].rsplit("\n", 1)[1])
+    elif "\n" in before:
+        lead = _edge(before.rsplit("\n", 1)[1])
     elif previous["spans"][0]["start"] == 0:
-        lead = _edge(previous["text"])
+        lead = _edge(before)
     else:
         lead = None
 
@@ -629,14 +670,14 @@ def passage_edges(chunks, index):
         tail = ""
     elif following is None:
         tail = None
-    elif following["text"].startswith("\n"):
+    elif after.startswith("\n"):
         tail = ""
-    elif "\n" in following["text"]:
-        tail = _edge(following["text"].split("\n", 1)[0])
+    elif "\n" in after:
+        tail = _edge(after.split("\n", 1)[0])
     elif index + 2 >= len(chunks) or chunks[index + 2].get("locator") != chunk.get(
         "locator"
     ):
-        tail = _edge(following["text"])
+        tail = _edge(after)
     else:
         tail = None
     return lead, tail
@@ -804,6 +845,9 @@ class HarnessRetrievalService:
                     "score": candidate["score"],
                     "text": chunk["text"],
                 }
+                meta = getattr(view, "meta", None)
+                if meta is not None:
+                    found["meta"] = dict(meta[position])
                 if context is True and chunk.get("kind") == "text":
                     found["lead"], found["tail"] = passage_edges(
                         view["chunks"], position
@@ -829,13 +873,23 @@ class HarnessIndexService:
         slot=None,
         preflight=None,
         journal_store=None,
+        chunker=CHUNK_VERSION,
     ):
+        if chunker not in CHUNKERS:
+            raise ValueError("chunker")
+        if chunker != CHUNK_VERSION and _v1_collection(selection):
+            # Refused before the journal opens: a v2 primary binding would move the live
+            # v1 rows out of journal.json (see _check_collection).
+            raise ValueError("chunker_collection")
+        # structured-chunks-v1 (live) or structured-chunks-v2 (ADR-221 §4.6, PR 5b); the
+        # chunker is part of the binding, so v2 rows never replace v1 rows (PR 5a).
+        self.chunker = chunker
         self.store = store
         if journal_store is None:
             # This service's binding is the primary one: its rows keep the journal.json
             # format of releases before PR 5a (IngestionJournal).
             try:
-                primary = selection_binding(selection)
+                primary = selection_binding(selection, chunker)
             except (KeyError, TypeError):
                 # An incomplete selection fails where a binding is needed, as before.
                 primary = None
@@ -888,7 +942,7 @@ class HarnessIndexService:
 
     def _binding(self):
         """Return the collection, model and chunker the current selection indexes with, if any."""
-        return selection_binding(self.selection)
+        return selection_binding(self.selection, self.chunker)
 
     @property
     def journal(self):
@@ -1145,7 +1199,7 @@ class HarnessIndexService:
                 "file_id": str(file_id),
                 "sha256": row["sha256"],
                 "processor": processor,
-                "chunker": CHUNK_VERSION,
+                "chunker": self.chunker,
                 "max_bytes": max_bytes,
                 "span_unit": "unicode_code_points",
                 "content_trust": "untrusted",
@@ -1161,23 +1215,23 @@ class HarnessIndexService:
             }
         )
         view.truncated = truncated
+        view.suffix = suffix
         return view
 
     def _make_view(self, owner, row, max_bytes=DEFAULT_CHUNK_BYTES, *, sandboxed=True):
         view = self._text_view(owner, row, max_bytes, sandboxed=sandboxed)
         file_id = _file_uuid(row["id"])
-        unit = text_unit(f"file:{file_id}#text", view.pop("_text"))
-        built = build_chunks(
-            ChunkSource(
-                owner,
-                self.namespace_id,
-                file_id,
-                row["sha256"],
-                view["processor"],
-            ),
-            [unit],
-            view["max_bytes"],
+        source = ChunkSource(
+            owner, self.namespace_id, file_id, row["sha256"], view["processor"]
         )
+        text = view.pop("_text")
+        if view["chunker"] == CHUNKER_V2:
+            built, view.meta = build_chunks_v2(
+                source, text, view.suffix, view["max_bytes"]
+            )
+        else:
+            unit = text_unit(f"file:{file_id}#text", text)
+            built = build_chunks(source, [unit], view["max_bytes"])
         view.update(chunks=built["chunks"], empty_sources=built["empty_sources"])
         return view
 
@@ -1216,10 +1270,27 @@ class HarnessIndexService:
             task.add_done_callback(_retrieve)
             raise
 
+    def _check_collection(self, binding):
+        """Refuse a chunker other than v1 on a `_v1` collection before anything is written.
+
+        Qdrant search filters neither on generation nor on chunker, so points of another
+        chunker in the live `_v1` collection (pinned by the D22 contract) would take the top
+        results from v1 search. A new chunker indexes into its own collection (ADR-221 §4.6:
+        `_v2`, PR 5c).
+        """
+        if (
+            binding is not None
+            and self.chunker != CHUNK_VERSION
+            and str(binding["collection_name"]).endswith("_v1")
+        ):
+            # The constructor already refuses this; a chunker changed afterwards lands here.
+            raise HarnessIndexError("index_binding_conflict", 409)
+
     async def _mark(self, owner, file_id, state, keep, **fields):
         """Set a row's state unless it is in ``keep``; return the effective state."""
         if not isinstance(owner, UUID) or not isinstance(file_id, UUID):
             raise HarnessIndexError("index_input_invalid")
+        self._check_collection(self._binding())
         current = await self.journal.get(owner, file_id)
         if current is not None and current.get("state") in keep:
             return current["state"]
@@ -1339,6 +1410,7 @@ class HarnessIndexService:
         (queued row, task, plan).
         """
         binding = self._binding()
+        self._check_collection(binding)
         existing = await self.journal.get(owner, file_id)
         sized = self._sized(owner, file_id, existing, row, binding)
         for size in self._ladder(sized, row, binding):
