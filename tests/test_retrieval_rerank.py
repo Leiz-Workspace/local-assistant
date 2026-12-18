@@ -4,13 +4,14 @@ import asyncio
 import contextlib
 import logging
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
 from apps.harness import routes
 from src.application.services import passive_retrieval as pr
 from src.application.services import retrieval_rerank as rr
+from src.application.services import tool_retrieval_guard
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_index import (
     HarnessIndexService,
@@ -330,7 +331,12 @@ async def indexed(tmp_path, texts, stale=()):
     index = HarnessIndexService(
         store,
         str(tmp_path / "index"),
-        selection={"collection": {"model_fingerprint": "a" * 64}},
+        selection={
+            "collection": {
+                "collection_name": "rerank_test_v1",
+                "model_fingerprint": "a" * 64,
+            }
+        },
         namespace_id=OWNER,
     )
     candidates = []
@@ -557,3 +563,80 @@ async def test_route_uses_rerank_order_only_after_a_successful_rerank(
     )
     block = result["evidence"][-1].decode()
     assert block.split("\n")[1].endswith(first)
+
+
+class GuardedRouteRetrieval(RouteRetrieval):
+    """A retrieval reached through the ADR-221 tool guard (any extra option accepted)."""
+
+    def __init__(self, hits, reranking, reranked):
+        super().__init__(hits, reranking, reranked)
+        self.calls = []
+
+    @contextlib.asynccontextmanager
+    async def operation(self, owner, query, *, top_k=5, file_ids=None, **options):
+        self.calls.append(list(file_ids or ()))
+        payload = {"hits": self.hits, "content_trust": "untrusted"}
+        if self.reranked is not None:
+            payload["reranked"] = self.reranked
+        yield payload, ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reranking", "reranked", "first"),
+    [
+        (False, None, "chunk=a):"),
+        (True, False, "chunk=a):"),
+        (False, True, "chunk=a):"),
+        (True, True, "chunk=b):"),
+    ],
+)
+async def test_route_with_the_tool_guard_keeps_the_rerank_order_too(
+    monkeypatch, reranking, reranked, first
+):
+    monkeypatch.setenv("ASSISTANT_RAG_PASSIVE", "1")
+    monkeypatch.setenv(tool_retrieval_guard.TOOL_GUARD_ENV, "1")
+    retrieval = GuardedRouteRetrieval(ROUTE_HITS, reranking, reranked)
+    result = await routes.with_passive_retrieval(
+        route_request(retrieval), OWNER, body_for(), {"evidence": []}
+    )
+    assert len(retrieval.calls) == 1
+    block = result["evidence"][-1].decode()
+    assert block.split("\n")[1].endswith(first)
+
+
+@pytest.mark.asyncio
+async def test_passive_hits_reports_a_rerank_only_for_a_single_call():
+    retrieval = GuardedRouteRetrieval(ROUTE_HITS, True, True)
+    status = {}
+    hits = await tool_retrieval_guard.passive_hits(
+        retrieval,
+        OWNER,
+        "q",
+        top_k=4,
+        file_ids=[uuid4()],
+        wait=4.0,
+        extra={},
+        status=status,
+    )
+    assert hits == ROUTE_HITS and status == {"reranked": True}
+    # A scope over 16 ids is batched and merged by cosine score: never "reranked".
+    status = {}
+    hits = await tool_retrieval_guard.passive_hits(
+        retrieval,
+        OWNER,
+        "q",
+        top_k=4,
+        file_ids=[uuid4() for _ in range(17)],
+        wait=4.0,
+        extra={},
+        status=status,
+    )
+    assert len(retrieval.calls) == 3 and status == {"reranked": False}
+    assert [h["chunk_id"] for h in hits] == ["a", "b"]
+    # Without ``status`` the call is exactly as before.
+    retrieval.reranked = False
+    hits = await tool_retrieval_guard.passive_hits(
+        retrieval, OWNER, "q", top_k=4, file_ids=[uuid4()], wait=4.0, extra={}
+    )
+    assert hits == ROUTE_HITS
