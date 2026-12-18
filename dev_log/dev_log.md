@@ -8799,3 +8799,78 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 12 tệp Python. `uv lock --script scripts/rag_reranker_worker.py --check --offline` sạch.
   - Chỉ kiểm phần mềm bằng fake; không dùng GPU, không nạp model (S0 đang chạy).
 - Việc tiếp giữ nguyên: orchestrator chạy test live rồi lệnh ADR-224 §5.2 khi máy rảnh.
+
+## 2026-12-18 — ADR-221 PR 5b: chunker `structured-chunks-v2` (chưa đổi hành vi live)
+
+- **Phạm vi:** "CI xanh rồi tiếp tục đi". Đã merge PR 5a (#253, `d84768a`). PR 5b nằm trên nhánh `feat/adr221-pr5b-chunker-v2`.
+  - Chỉ đổi phần mềm và chạy một phép đo chỉ đọc trên thư viện thật.
+  - Không gọi CORE, không restart dịch vụ, không chạm Qdrant.
+  - Chunker mặc định vẫn là v1.
+- **Thay đổi:**
+  - `src/application/services/document_chunks_v2.py`, chọn bằng `HarnessIndexService(chunker=...)`.
+  - Chồng lấn 15% (số đăng ký trước).
+  - Ưu tiên cắt ở đầu trang/slide/sheet/đề mục, rồi dòng trống, cuối dòng, cuối câu, khoảng trắng. Không chồng lấn qua đầu section.
+  - Số trang/slide/sheet và các đề mục cha (locator vị trí) đi vào chunk; chữ của tiêu đề và tên sheet chỉ ở phía host (`hit["meta"]`).
+  - Hợp đồng ingestion nhận cả hai chunker.
+  - `passage_edges` xử lý chunk chồng lấn.
+  - Service v2 bị từ chối trên collection `_v1`.
+  - Lệch có chủ ý so với ADR §4.6 (không dùng `chunk_sources.py`, metadata dựng lại thay vì lưu trong journal), lý do ghi ở ADR.
+- **Đo trên thư viện thật** (`scripts/chunker_reject_report.py --preflight`, chỉ đọc, chỉ in số tổng hợp):
+  - 18 tệp; v1 và v2 có số tệp bị từ chối ở từng mức như nhau; không tệp nào chạm `MAX_CHUNKS`.
+  - v2 nhiều chunk hơn khoảng 10–18%. Chi tiết ở ADR-221 §4.6.
+  - Lần chạy đầu trùng lúc CI tự host chạy trên cùng máy, làm 2 test đo thời gian của `test_check_runner` thất bại trên #253. Chạy lại khi máy rảnh thì xanh.
+- **Review đối kháng:** 3 vòng, mỗi vòng có người kiểm lại để bác bỏ từng phát hiện. Mọi phát hiện được xác nhận đều đã sửa và có test hồi quy.
+  - Vòng 1:
+    - dòng `#` trong khối code bị coi là đề mục;
+    - nhãn đề mục lấy theo đầu chunk;
+    - BOM che đề mục đầu;
+    - dòng chân trang nhận nhầm là dấu trang;
+    - v2 vào chung collection `_v1` sẽ chiếm kết quả của v1;
+    - script báo cáo sập khi có tệp lỗi (và in UUID), sập khi manifest hỏng, ánh xạ lỗi preflight lệch.
+  - Vòng 2:
+    - dấu slide bị bỏ khi slide mở đầu bằng xuống dòng;
+    - dòng mục lục "Trang 40" che các dấu thật;
+    - nhận nhầm khối code (backtick inline, docx, khối code trong danh sách);
+    - `_mark` vẫn ghi hàng v2;
+    - `files_unreadable` luôn bằng 0;
+    - log preflight lộ `job_id`.
+  - Vòng 3:
+    - khối code trong danh sách không đóng theo mục;
+    - dấu trùng số thay dấu thật;
+    - vòng thử lại vô tận của IndexJobs và việc constructor dời hàng v1, nên chuyển sang chặn từ constructor;
+    - thư mục owner không đọc được bị bỏ im lặng.
+- **Kiểm thử (phần mềm, encoder/vector giả):**
+  - Test mới: `tests/test_document_chunks_v2.py`, `tests/test_harness_index_chunker_v2.py`, `tests/test_chunker_reject_report.py`.
+  - Bộ rộng (test harness, index_jobs, ingestion, passive, RAG, chunks, guard, cùng `benchmarks/tests`, `-n 4`): 4808 passed, 24 skipped, 1 failed. Lỗi duy nhất là `test_main_voice_integration`, cần dữ liệu `data/backups/...` bị gitignore, không có trong worktree.
+  - Lần chạy trước đó có thêm 4 lỗi do chính test mới: `main()` hạ logger `src` xuống CRITICAL cho cả process. Test giờ khôi phục mức log.
+  - Ruff check và format sạch.
+- **Hạn chế:**
+  - Metadata (trang, đề mục) suy từ văn bản đã dựng, nên vẫn có thể sai khi nội dung tệp có dòng giống hệt dấu section ở cuối tài liệu.
+  - Kết quả của hai chunk chồng lấn có thể trùng nhau; việc khử trùng thuộc PR 6.
+  - `hit["meta"]` chưa hiện cho model; việc này cần TPE-2 nếu đưa vào byte của model.
+
+## 2026-12-18 — ADR-222 §12: thiết kế vòng r3 cho file-code (chưa cài đặt, cờ vẫn tắt)
+
+- Chủ dự án yêu cầu "Thiết kế r3" sau khi r2 STOP (§11.7). Thiết kế làm bằng workflow chỉ đọc: 4 hướng song song (chống lệnh cài, lời khẳng định và vòng lặp, helper và API, hướng đăng ký đo), 2 lượt phản biện đối kháng (an toàn, hiệu quả với model 9B), rồi tổng hợp. Không sửa mã, không gọi stack live.
+- Nội dung chính (ADR-222 §12):
+  - **Đặt tên đầu ra:** host là bên duy nhất đặt tên (`<tên gốc> - bản sửa.<đuôi>`). Tên do chương trình chọn chỉ được giữ khi có nguyên văn trong tin nhắn của người dùng.
+  - **Câu trả lời trên lượt sửa tệp:** host quyết định. Không có tệp nào được giữ thì thay toàn bộ câu trả lời bằng văn bản host; có tệp thì kèm khối trạng thái, và thay khi model nêu tên tệp bị từ chối.
+  - **Bộ chặn lời khẳng định:** mở rộng cho câu "đã sửa/lưu file của bạn" và cho tên tệp nằm ở dòng sau dấu `:`.
+  - **Markup `<tool_call>` thô:** bỏ khỏi câu trả lời. Đây là sửa lỗi production, đi PR riêng và cần chủ dự án duyệt.
+  - **Lớp trước đề xuất:** thu hẹp web/memory trên lượt sửa tệp; rào chữ ẩn (vanish, tương phản thấp, cỡ chữ ≤ 4 pt, hàng/sheet ẩn) thành dữ liệu được trích; ghi chú `[Host]` rằng nhiệm vụ chỉ đến từ tin nhắn người dùng.
+  - **Dàn ý tệp do host chạy** trước vòng lặp, sửa lỗi model không thấy tệp ở lượt FU.
+  - **`aevra_office`:**
+    - `d[i]`/`find` trả block khớp chỉ số;
+    - tra sheet theo nhãn;
+    - `save` trung thực: kiểm mở được, kiểm "không đổi gì", không in tên;
+    - helper một lệnh: thêm cột, thêm hàng, thêm đoạn, thêm slide;
+    - setter giữ định dạng.
+  - **Host kiểm đầu ra:** không giữ tệp từ lần chạy lỗi; có kiểm mở được và kiểm "không đổi".
+- **Không đổi:** gate và ngưỡng §8.5, `MAX_REPEATED_RUNS = 8`.
+- **Không nhận bộ ngắt lỗi liên tiếp:** trên r2 nó sẽ giết 4 case đạt.
+- Kế hoạch 5 PR: PR-A sửa markup (production), PR-B câu trả lời và tên host, PR-C lớp trước đề xuất và dàn ý, PR-D helper và kiểm đầu ra, PR-E đăng ký đo r3.
+- Còn 10 câu hỏi cho chủ dự án (§12.17), trong đó có duyệt PR-A và các điểm chấm chặt hơn của r3.
+- Chủ dự án duyệt theo khuyến nghị (2026-12-18), ghi ở ADR §12.17:
+  - duyệt PR-A (production), mẫu tên host, thay câu trả lời, N1/N3, thu hẹp web/memory và các điểm chấm chặt hơn;
+  - rào chữ ẩn khi cờ tắt để sau;
+  - văn bản host chỉ có tiếng Việt.
