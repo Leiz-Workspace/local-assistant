@@ -1292,12 +1292,16 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
         if getattr(retrieval, "passage_context", False) is True
         else {}
     )
+    # ADR-224: only a retrieval that reranks (ASSISTANT_RAG_RERANK=1) gets the longer
+    # budget and the reranked order; otherwise both are exactly as before.
+    reranking = getattr(retrieval, "reranking", False) is True
     try:
-        async with asyncio.timeout(passive_retrieval.SEARCH_SECONDS):
+        async with asyncio.timeout(passive_retrieval.search_seconds(reranking)):
             if tool_retrieval_guard.tool_guard_enabled():
                 # ADR-221 PR 4: the admission is waited for within this same timeout, and
                 # only a scope over 16 ids changes (batches merged by score); the hits of
                 # a smaller scope reach floor_hits exactly as with the switch off.
+                status = {}
                 hits = await tool_retrieval_guard.passive_hits(
                     retrieval,
                     owner,
@@ -1306,8 +1310,14 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
                     file_ids=list(scope),
                     wait=passive_retrieval.SEARCH_SECONDS,
                     extra=extra,
+                    status=status,
                 )
-                selection = passive_retrieval.floor_hits(hits)
+                # ADR-224: the reranked order is kept only for a single reranked call;
+                # batches of a larger scope are merged by cosine score as before.
+                if reranking and status.get("reranked") is True:
+                    selection = passive_retrieval.floor_hits(hits, ranked=True)
+                else:
+                    selection = passive_retrieval.floor_hits(hits)
             else:
                 async with retrieval.operation(
                     owner,
@@ -1316,7 +1326,12 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
                     file_ids=list(scope),
                     **extra,
                 ) as (payload, _):
-                    selection = passive_retrieval.floor_hits(payload.get("hits"))
+                    if reranking and payload.get("reranked") is True:
+                        selection = passive_retrieval.floor_hits(
+                            payload.get("hits"), ranked=True
+                        )
+                    else:
+                        selection = passive_retrieval.floor_hits(payload.get("hits"))
     except TimeoutError:
         LOGGER.info("rag_passive_skipped owner_id=%s code=timeout", owner)
         return options
