@@ -112,3 +112,49 @@ async def test_function_block_after_prose_on_same_line_stripped():
     result = await o3_answer(text)
     assert "<function=" not in result.answer
     assert "<parameter=" not in result.answer
+
+
+# --- fixes for the review's further shapes ------------------------------------------------
+
+
+def test_fence_line_with_info_string_does_not_close_fence():
+    """A ```py line inside a ``` block opens nothing and closes nothing (CommonMark)."""
+    text = '```\n```py\n<tool_call>{"name": "x"}</tool_call>\n```\nHết.'
+    assert strip_call_markup(text) == text
+
+
+def test_json_array_call_stripped():
+    text = (
+        'Xong.\n<tool_call>\n[{"name": "file.search", "arguments": {}}]\n</tool_call>'
+    )
+    assert has_call_markup(text)
+    assert strip_call_markup(text) == "Xong."
+
+
+def test_lone_trailing_tool_call_line_stripped():
+    text = "Tôi sẽ tìm trong tệp.\n<tool_call>\n"
+    assert has_call_markup(text)
+    assert strip_call_markup(text) == "Tôi sẽ tìm trong tệp."
+    assert not has_call_markup("Mô hình dùng thẻ <tool_call>")
+
+
+def test_markup_in_other_case_stripped():
+    text = "<TOOL_CALL>\n<Function=web.search>\n<parameter=query>\nabc\n</parameter>\n</Function>\n</TOOL_CALL>"
+    assert has_call_markup(text)
+    assert strip_call_markup(text) == ""
+
+
+def test_code_span_never_crosses_a_line():
+    """A stray backtick before a real call cannot pair with one after it and hide the call."""
+    text = (
+        "Chạy `code.run\n<tool_call>\n<function=code.run>\n<parameter=code>\nprint(1)\n"
+        "</parameter>\n</function>\n</tool_call>\nvà `x` xong."
+    )
+    assert strip_call_markup(text) == "Chạy `code.run\n\nvà `x` xong."
+
+
+def test_double_backtick_span_and_unmatched_backtick():
+    kept = "Dạng ``<tool_call>{`x`}</tool_call>`` là ví dụ."
+    assert strip_call_markup(kept) == kept
+    text = 'Giá ` 5. <tool_call>{"name": "x"}</tool_call> hết'
+    assert strip_call_markup(text) == "Giá ` 5.  hết"

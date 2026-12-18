@@ -825,22 +825,30 @@ def is_answer_prefix(partial: Any) -> bool:
 
 
 # Raw tool-call markup the server did not parse into native calls (ADR-222 §12.5): the
-# XML or JSON body after <tool_call>, or a bare <function=NAME> line with a parameter.
-CALL_MARKUP = re.compile(r"<tool_call>\s*(?:<function=|\{)")
+# XML or JSON body after <tool_call> (a JSON array too), a <tool_call> line that ends the
+# text, or a <function=NAME> tag followed by a <parameter= line. Tool names may hold '-'
+# (mcp_runtime.BINDING_NAME); tags match in any case.
+_NAME = r"[\w.-]+"
+CALL_MARKUP = re.compile(
+    r"<tool_call>\s*(?:<function=|\{|\[\s*\{)|^[ \t]*<tool_call>\s*\Z",
+    re.IGNORECASE | re.MULTILINE,
+)
 FUNCTION_MARKUP = re.compile(
-    r"^[ \t]*<function=\w[\w.]*>[ \t]*\r?\n[ \t]*<parameter=", re.MULTILINE
+    rf"<function={_NAME}>[ \t]*\r?\n[ \t]*<parameter=", re.IGNORECASE
 )
-# One scanner over the text, earliest match first: a fence (kept whole), a call block,
-# a structured function block, or an orphan markup line.
+# One scanner over the text, earliest match first: a fence or an inline code span (both
+# kept whole), a call block, a structured function block, or an orphan markup line.
 _MARKUP_SCAN = re.compile(
-    r"(?P<fence>^[ \t]*(?P<mark>```|~~~))"
-    r"|(?P<call><tool_call>(?=\s*(?:<function=|\{)))"
-    r"|(?P<function>^[ \t]*<function=\w[\w.]*>[ \t]*(?=\r?\n[ \t]*<parameter=))"
-    r"|(?P<orphan>^[ \t]*(?:</tool_call>|</function>|<function=\w[\w.]*>)[ \t]*"
-    r"(?:\r?\n|\Z))",
-    re.MULTILINE,
+    r"(?P<fence>^[ \t]*(?P<mark>`{3,}|~{3,}))"
+    r"|(?P<code>`+)"
+    r"|(?P<call><tool_call>(?=\s*(?:(?P<xml><function=)|\{|\[\s*\{)))"
+    rf"|(?P<function>[ \t]*<function={_NAME}>[ \t]*(?=\r?\n[ \t]*<parameter=))"
+    rf"|(?P<orphan>^[ \t]*(?:</tool_call>|</function>|<function={_NAME}>)[ \t]*"
+    r"(?:\r?\n|\Z)|^[ \t]*<tool_call>\s*\Z)",
+    re.IGNORECASE | re.MULTILINE,
 )
-_FUNCTION_END = re.compile(r"</function>(?:\s*</tool_call>)?")
+_FUNCTION_END = re.compile(r"</function>(?:\s*</tool_call>)?", re.IGNORECASE)
+_CALL_END = re.compile(r"</tool_call>", re.IGNORECASE)
 _BLANK_RUN = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)+")
 
 
@@ -850,21 +858,42 @@ def has_call_markup(text: str) -> bool:
 
 
 def _fence_end(text: str, start: int, mark: str) -> int:
-    """End of the fenced block opened by the line at ``start`` (the text end if open)."""
+    """End of the fenced block opened by the line at ``start`` (the text end if open).
+
+    As in CommonMark, the closing line is a run of the same character at least as long
+    as the opening one, with nothing but blanks after it.
+    """
     line_end = text.find("\n", start)
     if line_end < 0:
         return len(text)
-    closing = re.compile(rf"^[ \t]*{re.escape(mark)}[^\n]*(?:\n|\Z)", re.MULTILINE)
+    char = re.escape(mark[0])
+    closing = re.compile(rf"^[ \t]*{char}{{{len(mark)},}}[ \t]*(?:\n|\Z)", re.MULTILINE)
     found = closing.search(text, line_end + 1)
     return found.end() if found else len(text)
+
+
+def _code_span_end(text: str, start: int, ticks: str) -> int | None:
+    """End of the inline code span opened at ``start``, or None when it does not close.
+
+    The span closes at the next run of exactly the same number of backticks on the same
+    line; a span never crosses a line, so a stray backtick cannot hide a real call.
+    """
+    line_end = text.find("\n", start)
+    line_end = len(text) if line_end < 0 else line_end
+    closing = re.compile(rf"(?<!`){ticks}(?!`)")
+    found = closing.search(text, start + len(ticks), line_end)
+    return found.end() if found else None
 
 
 def strip_markup_count(text: str) -> tuple[str, int]:
     """Remove raw tool-call markup outside fenced blocks; return the text and the count.
 
-    A <tool_call> block runs to its </tool_call> (or the end when unterminated); a
-    structured <function=NAME> block runs to its </function>; orphan </tool_call>,
-    <function=NAME> and </function> lines go. A plain mention of <tool_call> stays.
+    Fenced blocks and inline code spans are kept. A <tool_call> block in XML form runs
+    to its </function> (and an optional </tool_call>), else to its </tool_call>; a JSON
+    one runs to its </tool_call>; either runs to the end when unterminated. A structured
+    <function=NAME> block runs to its </function>; orphan </tool_call>, <function=NAME>
+    and </function> lines go, and so does a <tool_call> line that ends the text. A plain
+    mention of <tool_call> stays.
     """
     pieces: list[tuple[str, bool]] = []
     position = removed = 0
@@ -880,10 +909,22 @@ def strip_markup_count(text: str) -> tuple[str, int]:
             pieces.append((text[found.start() : end], True))
             position = end
             continue
+        if kind == "code":
+            end = _code_span_end(text, found.start(), found.group("code"))
+            if end is None:
+                # Unmatched backticks are literal text.
+                end = found.end()
+            pieces.append((text[found.start() : end], False))
+            position = end
+            continue
         removed += 1
         if kind == "call":
-            close = text.find("</tool_call>", found.end())
-            position = len(text) if close < 0 else close + len("</tool_call>")
+            close = None
+            if found.group("xml"):
+                close = _FUNCTION_END.search(text, found.end())
+            if close is None:
+                close = _CALL_END.search(text, found.end())
+            position = len(text) if close is None else close.end()
         elif kind == "function":
             close = _FUNCTION_END.search(text, found.end())
             position = len(text) if close is None else close.end()
@@ -1777,11 +1818,12 @@ class AgentLoop:
                     # shown: it is stripped, and a reply with nothing left takes the
                     # route's answer path like the budget exit.
                     text, stripped = strip_markup_count(text)
-                    logger.info(
-                        "agent_call_markup engine=o3 step=%d stripped=%d",
-                        index,
-                        stripped,
-                    )
+                    if stripped:
+                        logger.info(
+                            "agent_call_markup engine=o3 step=%d stripped=%d",
+                            index,
+                            stripped,
+                        )
                 markup_only = not text.strip()
                 if not markup_only:
                     logger.info(
