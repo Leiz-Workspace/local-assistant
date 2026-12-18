@@ -8928,6 +8928,52 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Kiểm:**
   - Test: khóa, tailnet, product harness, stack guard, api docs: 997 passed, 1 skipped. Ruff sạch.
   - Kiểm đột biến: 3 lỗi cố ý đều bị test bắt.
+## 2026-12-18 — Tag v1.0.1, restart CORE, ADR-221 PR 5c-1: collection `_v2` lai (chưa nối vào app)
+
+- **Yêu cầu:** "Làm cả 3 đi nhanh lên": tạo tag `v1.0.1`, khởi động lại app live, làm ADR-221 PR 5c.
+- **Tag và release `v1.0.1`:** tag có chú thích trên `388b717` (#261). Run CI `50244340934` xanh. Release có `.deb`, `.deb` Electron, script cài, tarball và SHA256SUMS.
+- **Restart CORE:**
+  - Đã báo session AI Local, và session đó trả lời không đang đo live.
+  - Không có `measurement.lock` và không có runner benchmark nào đang chạy.
+  - `git pull --ff-only` thư mục chính (0379ab2 → 388b717), rồi `aevra-stack down core` và `up core`.
+  - `/openapi.json` báo version `1.0.1`. Venv của `ai/` không bị sync lại: app chạy bằng `uv run --no-sync`, và pull chỉ đổi dòng version.
+- **PR 5c-1 (D6, D6b):**
+  - **Sparse phía app:** `src/application/services/sparse_terms.py`, phiên bản `la-bm25-hash-v1`.
+    - Từ là `\w+` sau NFC và casefold, cộng cặp từ kề nhau. Chỉ số là SHA-256 có salt, 32 bit.
+    - BM25 TF với k1=1,2, b=0,75 và avgdl cố định 256.
+    - Truy vấn tối đa 32 từ.
+  - **Selection `_v2`:** dựng bằng `hybrid_selection()` từ selection `_v1` đã duyệt (tệp duyệt không đổi) và `configs/retrieval-hybrid-v2.json`.
+    - Hợp đồng D22 nhận `_v2` chỉ khi đúng schema ghim, so bằng JSON chuẩn hoá.
+    - Plan `_v2` bắt buộc chunker v2. Service `_v2` bắt buộc chunker v2 và journal store dùng chung.
+  - **`QdrantIngestion` cho `_v2`:**
+    - tạo collection có sparse `bm25`, metadata `local-assistant-ingestion-v2`;
+    - ghi vector sparse cùng `bm25_terms` (chỉ số đã băm, không có chữ);
+    - kiểm lại cả vector sparse khi verify.
+  - **`QdrantRetrieval` trên `_v2`:**
+    - IDF theo owner, đếm bằng `/points/count` dưới filter tenant;
+    - RRF qua hai prefetch, mỗi prefetch mang đúng filter của truy vấn ngoài;
+    - `score` là cosine dense do host tính lại, hit giữ thứ tự hợp nhất;
+    - không còn từ nào của owner thì chỉ dùng dense.
+  - Đường `_v1` không đổi: request vẫn đúng dạng cũ, không có lần đếm nào.
+- **Review đối kháng:** 4 chiều (đúng đắn, cô lập tenant, hợp đồng, test), mỗi chiều có người kiểm để bác bỏ.
+  - **Xác nhận và đã sửa:**
+    - df > N do race giữa các lần đếm làm search lỗi 503; giờ N được nâng.
+    - Prefetch 40 thấp hơn giới hạn ngoài 50; giờ ghim 50.
+    - `fused_score` rò khỏi adapter, trái ADR; giờ đã bỏ.
+    - So pin bằng `==` để lọt `50.0` và `0`; giờ so bằng JSON chuẩn hoá.
+    - `asyncio.gather` không huỷ các lần đếm còn lại khi một lần lỗi; giờ dùng `TaskGroup`.
+    - Thêm test cho các lỗ hổng: cosine và thứ tự ở mức adapter, giá trị IDF, các assert có thể qua khi kết quả rỗng.
+  - **Bác bỏ:** đường thụ động sắp lại theo cosine là thiết kế đã duyệt (ADR §4.6), không phải lỗi.
+- **Kiểm thử (phần mềm, Qdrant giả `tests/fake_qdrant.py`):**
+  - Test mới: `tests/test_sparse_terms.py` và `tests/test_hybrid_collection_v2.py` (38 test).
+  - Bộ rộng (harness, index_jobs, ingestion, passive, RAG, retrieval, qdrant, chunks, guard, cùng `benchmarks/tests`, `-n 4`): 5148 passed, 24 skipped, 1 failed. Lỗi duy nhất là `test_main_voice_integration`, thiếu dữ liệu `data/backups/...` bị gitignore.
+  - Lần chạy rộng đầu bị treo vì lỗi của chính PR này: `HarnessRetrievalService` đọc `self.index.vectors.hybrid`, mà fake `Index` của `test_tool_retrieval_guard.py` không có `vectors`. Lệnh đó ném lỗi ngay sau khi lấy admission, và vòng chờ của test quay mãi.
+  - Đã sửa: cờ hybrid giờ đọc từ adapter retrieval bằng `getattr` an toàn (`_hybrid()`).
+- **Chưa làm (PR 5c-2):**
+  - nối vào app sau `ASSISTANT_RAG_HYBRID`;
+  - reindex nền sang `_v2`, cần chủ dự án cho tạo collection trên Qdrant thật;
+  - đo §8.2, cần đăng ký bộ đo trước.
+  - Sắp xếp theo cosine ở đường thụ động sẽ được tính khi thiết kế phép đo.
 
 ## 2026-12-18 — CI: giảm worker pytest trên Home Server từ 6 xuống 3
 
