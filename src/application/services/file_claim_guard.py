@@ -576,13 +576,22 @@ def file_claim(sentence, known, refused):
     return bool(strong) and FILE_NOUN.search(text) is not None
 
 
-def named(text, name):
-    """True when the answer names ``name`` as a whole name (folded comparison)."""
+def named(text, name, outside=()):
+    """True when the answer names ``name`` as a whole name (folded comparison).
+
+    Occurrences inside one of the ``outside`` names (longer names the answer may write, such
+    as stored host names) do not count.
+    """
     target = fold_name(name)
     if not target:
         return False
+    folded = fold_name(text)
+    masks = {fold_name(other) for other in outside or () if isinstance(other, str)}
+    masks = sorted((mask for mask in masks if mask and mask != target), key=len)
+    for mask in reversed(masks):
+        folded = folded.replace(mask, "\n")
     pattern = r"(?<![\w.-])" + re.escape(target) + r"(?![\w])"
-    return re.search(pattern, fold_name(text)) is not None
+    return re.search(pattern, folded) is not None
 
 
 def reason_text(code, reason):
@@ -658,10 +667,24 @@ USER_FILE_CLAIM = re.compile(
     r"spreadsheet|presentation|deck)\b"
 )
 NOTICE_SPOOF = "(trích) "
+# Markdown that may open a rendered line before its text: quotes, emphasis, headings,
+# "-", "*" and "+" bullets, "1." and "2)" list items, and invisible characters.
 SPOOF_LEAD = re.compile(
-    r"^[\s>*_#~`\-\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]*"
+    r"^(?:[\s>*_#~`+\-\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
+    r"|\d+[.)])*"
 )
 NOTICE_HEAD_FOLDED = "thong bao cua he thong"
+# Folded openings of host-written lines a model line may not imitate: the notice head and
+# the guarded answer's status block ("> Tệp mới: …", "> Lượt này không tạo tệp mới nào.").
+# Words may also touch, as when a zero-width character stood for the space.
+HOST_LINE_HEAD = re.compile(
+    "|".join(
+        " ?".join(phrase.split())
+        for phrase in (NOTICE_HEAD_FOLDED, "tep moi :", "luot nay khong tao tep moi")
+    )
+)
+# Line breaks as the web renderer reads them (markdown.js turns \r\n and a lone \r to \n).
+RENDERED_BREAK = re.compile(r"(\r\n?|\n)")
 
 
 def strict_text(answer):
@@ -724,16 +747,23 @@ def user_file_claim(sentence):
     return False
 
 
-def neutralise_notice_lines(text):
-    """Prefix ``(trích) `` to every model line that opens like the host notice (§12.3).
+def visible(line):
+    """The line without format characters (zero-width, bidi, soft hyphen)."""
+    return "".join(char for char in line if unicodedata.category(char) != "Cf")
 
-    The host's own notice is appended afterwards, so only a forged one is quoted.
+
+def neutralise_notice_lines(text):
+    """Prefix ``(trích) `` to every model line that opens like a host line (§12.3).
+
+    Host lines are the notice head and the status block. Lines split at every break the web
+    renders (LF, CRLF and a lone CR) and keep their own breaks. The host's notice and status
+    block are appended afterwards, so only a forged one is quoted.
     """
-    lines = str(text or "").split("\n")
-    for index, line in enumerate(lines):
-        if fold(SPOOF_LEAD.sub("", line)).startswith(NOTICE_HEAD_FOLDED):
-            lines[index] = NOTICE_SPOOF + line
-    return "\n".join(lines)
+    parts = RENDERED_BREAK.split(str(text or ""))
+    for index in range(0, len(parts), 2):
+        if HOST_LINE_HEAD.match(fold(SPOOF_LEAD.sub("", visible(parts[index])))):
+            parts[index] = NOTICE_SPOOF + parts[index]
+    return "".join(parts)
 
 
 def file_claim_notice(answer, files, strict=False):
