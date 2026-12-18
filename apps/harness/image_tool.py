@@ -58,6 +58,39 @@ def backend_ready(backend):
         return False
 
 
+def model_label(backend):
+    """Return the backend's display name for the evidence; SD 1.5 when it names none."""
+    value = getattr(backend, "model_label", None)
+    return value if isinstance(value, str) and value else MODEL_LABEL
+
+
+def multilingual(backend):
+    """Report whether the backend's text encoder takes the description as written (ADR-226).
+
+    Only a backend that says exactly so skips the English rewrite; SD 1.5 and unknown
+    backends keep it.
+    """
+    return getattr(backend, "prompt_language", "english") == "any"
+
+
+def request_size(backend):
+    """Return the (width, height) the backend asks /image to use, or None for the default."""
+    method = getattr(backend, "request_size", None)
+    if not callable(method):
+        return None
+    try:
+        value = method()
+    except Exception:
+        return None
+    if (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and all(type(side) is int for side in value)
+    ):
+        return value
+    return None
+
+
 def slug(text):
     """Return an ASCII file-name slug of the prompt: diacritics dropped, words joined by hyphens."""
     folded = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D"))
@@ -190,9 +223,15 @@ async def create_image(tools, owner, call, run_id):
     if backend is None or store is None:
         raise CreationFailure("image_unavailable")
     prompt = image_prompt(call.argument)
-    english = await english_prompt(tools, prompt)
+    english = prompt if multilingual(backend) else await english_prompt(tools, prompt)
+    size = request_size(backend)
     try:
-        request = GenerationRequest(kind="image", prompt=english)
+        if size is None:
+            request = GenerationRequest(kind="image", prompt=english)
+        else:
+            request = GenerationRequest(
+                kind="image", prompt=english, width=size[0], height=size[1]
+            )
     except ValueError:
         raise CreationFailure("tool_arguments_invalid") from None
     try:
@@ -230,7 +269,7 @@ async def create_image(tools, owner, call, run_id):
     details = media.details if isinstance(media.details, dict) else {}
     lines = [
         f"Host đã tạo một ảnh PNG qua /image (công cụ {TOOL_NAME}, lớp A, chỉ tạo tệp mới) "
-        f"bằng mô hình {MODEL_LABEL} chạy cục bộ trên máy chủ, bộ lọc an toàn đang bật.",
+        f"bằng mô hình {model_label(backend)} chạy cục bộ trên máy chủ, bộ lọc an toàn đang bật.",
         f'Tệp: "{row["name"]}" (artifact {row["id"]}, {row["size"]} byte, '
         f"SHA-256 {row['sha256']}).",
     ]

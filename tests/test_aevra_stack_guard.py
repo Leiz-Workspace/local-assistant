@@ -4389,6 +4389,9 @@ def test_agent_loop_edited_during_the_llama_wait_fails_before_the_app(layout, ca
         ),
         ("ASSISTANT_WEB_FETCH_ENABLED=false", "ASSISTANT_WEB_FETCH_ENABLED"),
         ("ASSISTANT_KEEP_UPLOADS=", "ASSISTANT_KEEP_UPLOADS"),
+        ("ASSISTANT_IMAGE_MODEL=flux", "ASSISTANT_IMAGE_MODEL"),
+        ("ASSISTANT_IMAGE_MODEL=FLUX2-KLEIN-4B", "ASSISTANT_IMAGE_MODEL"),
+        ("ASSISTANT_IMAGE_MODEL=flux3-klein", "ASSISTANT_IMAGE_MODEL"),
     ],
 )
 def test_features_refuse_app_flags_the_app_would_read_as_off(layout, line, key):
@@ -4405,6 +4408,13 @@ def test_features_accept_plain_app_flag_values(layout):
         "ASSISTANT_WEB_FETCH_ENABLED=0",
         "ASSISTANT_KEEP_UPLOADS=1",
     )
+    assert feature_lines(layout) == []
+
+
+@pytest.mark.parametrize("value", ["", "sd15", "flux2-klein-4b"])
+def test_features_accept_each_image_model(layout, value):
+    """ADR-226: the image model selector accepts only its known values (empty means sd15)."""
+    set_common(layout, f"ASSISTANT_IMAGE_MODEL={value}")
     assert feature_lines(layout) == []
 
 

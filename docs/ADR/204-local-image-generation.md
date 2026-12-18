@@ -155,3 +155,13 @@ Quyết định của chủ dự án ngày 2026-12-17, ghi đầy đủ ở `doc
 - **Sửa đổi 2026-12-03 (prompt tiếng Anh):** được tổng quát hóa thành chính sách dịch cho mọi backend media (ADR-227 §6): host luôn dịch mô tả tiếng Việt bằng CORE, trước mọi lần tạm dừng. Riêng đường SD 1.5 giữ đúng schema `{"prompt"}`, đúng trần ASCII và 80 từ, và đúng byte gửi model như hiện tại; chữ cần xuất hiện trong ảnh được giữ nguyên văn trong ngoặc kép với các backend khác.
 - **Bộ lọc an toàn (§2, §3):** `StableDiffusionSafetyChecker` trở thành một phần của lớp L2 trong cơ chế an toàn năm lớp L0–L4 (ADR-227 §7), dùng chung cho mọi backend, ghép với `Falconsai/nsfw_image_detection`. Với SD 1.5, hành vi fail-closed hiện tại không đổi.
 - **§9 Acceptance:** các model mới đi theo quy tắc đăng ký trước ở ADR-227 §11.1, không theo bảng §9 này.
+
+## Amendment 2026-12-17: image model selector (ADR-226)
+
+`ASSISTANT_IMAGE_MODEL` now chooses the backend. Unset, empty or `sd15` builds this ADR's SD 1.5 backend exactly as before: same class, same worker request, same evidence. `flux2-klein-4b` builds the FLUX.2 [klein] 4B backend of ADR-226 instead. That backend keeps sections 3 and 6 of this ADR (isolation, finite codes, a fail-closed safety checker: this snapshot's checker run as a post-filter, together with the NSFW classifier of BFL's FLUX.2 reference code), but replaces sections 4 and 5 for its own jobs:
+
+- device modes, VRAM and RAM floors, sizes and worker bounds come from a measured envelope;
+- there is no CPU fallback;
+- a mode that needs CORE off the GPU is refused with `image_exclusive_required` until an exclusive GPU broker exists.
+
+Any other value, with generation on, reports `image_model_invalid`.
