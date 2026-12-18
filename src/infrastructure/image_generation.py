@@ -42,6 +42,11 @@ MODEL_DIR = ROOT / "models/image/stable-diffusion-v1-5"
 MODEL_ID = "stable-diffusion-v1-5"
 MODEL_REVISION = "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"
 FLAG = "ASSISTANT_IMAGE_GENERATION_ENABLED"
+# Which local image model serves jobs (ADR-226): unset or empty means "sd15", the ADR-204
+# backend, built exactly as before. Any other value leaves image generation unavailable.
+MODEL_KEY = "ASSISTANT_IMAGE_MODEL"
+DEFAULT_MODEL = "sd15"
+IMAGE_MODELS = ("sd15", "flux2-klein-4b", "flux3-klein")
 MIB = 1024 * 1024
 MANIFEST = ROOT / "configs/image-model-selected.json"
 MANIFEST_BYTES = 64 * 1024
@@ -100,17 +105,24 @@ WORKER_CODES = frozenset(
         "image_worker_failed",
     }
 )
-# Every code this adapter raises.
+# Every code the image adapters raise (image_exclusive_required only from FLUX, ADR-226).
 CODES = WORKER_CODES | {
     "image_timeout",
     "image_output_invalid",
     "image_unavailable",
     "image_busy",
     "image_memory_insufficient",
+    "image_exclusive_required",
 }
+# Codes only the FLUX edit path (image_edit generation jobs, never /image) adds (ADR-227 WP14).
+EDIT_CODES = frozenset({"edit_reference_limit", "edit_mask_invalid"})
 READINESS_REASONS = (
     "image_generation_disabled",
+    "image_model_invalid",
+    "image_envelope_invalid",
+    "image_envelope_unmeasured",
     "image_weights_missing",
+    "image_safety_weights_missing",
     "image_worker_missing",
     "uv_missing",
 )
@@ -139,14 +151,33 @@ def flag_enabled(environ=None):
     return source.get(FLAG, "0") == "1"
 
 
+def selected_model(environ=None):
+    """Return the configured image model key, "sd15" when unset or empty, None when unknown."""
+    source = os.environ if environ is None else environ
+    value = source.get(MODEL_KEY, "")
+    if value == "":
+        return DEFAULT_MODEL
+    return value if value in IMAGE_MODELS else None
+
+
 def regular_file(path, low, high):
     """Report whether path is a regular non-symlink file whose size lies in [low, high]."""
     info = os.lstat(path)
     return stat.S_ISREG(info.st_mode) and low <= info.st_size <= high
 
 
-def load_manifest(path):
-    """Read the pinned snapshot manifest; None when it is absent, oversized or malformed."""
+def load_manifest(
+    path,
+    model_id=MODEL_ID,
+    revision=MODEL_REVISION,
+    required=REQUIRED_FILES,
+    suffixes=None,
+):
+    """Read the pinned snapshot manifest; None when it is absent, oversized or malformed.
+
+    ``suffixes``, when given, is the only file endings the manifest may list (for example
+    safetensors and JSON, so no pickle checkpoint can ever be pinned).
+    """
     try:
         if not regular_file(path, 2, MANIFEST_BYTES):
             return None
@@ -156,10 +187,10 @@ def load_manifest(path):
         return None
     if (
         not isinstance(value, dict)
-        or value.get("model_id") != MODEL_ID
-        or value.get("revision") != MODEL_REVISION
+        or value.get("model_id") != model_id
+        or value.get("revision") != revision
         or not isinstance(value.get("files"), dict)
-        or not set(REQUIRED_FILES) <= set(value["files"])
+        or not set(required) <= set(value["files"])
     ):
         return None
     files = {}
@@ -169,6 +200,7 @@ def load_manifest(path):
             not parts
             or relative.startswith("/")
             or any(part in ("", ".", "..") for part in parts)
+            or (suffixes is not None and not relative.endswith(tuple(suffixes)))
             or not isinstance(entry, dict)
             or type(entry.get("bytes")) is not int
             or entry["bytes"] <= 0
@@ -193,14 +225,15 @@ def file_matches(path, size, digest):
     return len(data) == size and hashlib.sha256(data).hexdigest() == digest
 
 
-def weights_present(model_dir, manifest=MANIFEST):
+def weights_present(model_dir, manifest=MANIFEST, **pins):
     """Check the snapshot against the pinned manifest (configs/image-model-selected.json).
 
     Every listed file must be a regular file reached without symlinks with exactly the pinned
     size; model_index.json, configs and tokenizer files must also match their pinned SHA-256.
     The large safetensors are size-checked only, so this stays cheap enough to run per job.
+    ``pins`` (model_id, revision, required, suffixes) select another model's manifest rules.
     """
-    files = load_manifest(manifest)
+    files = load_manifest(manifest, **pins)
     if files is None:
         return False
     model_dir = Path(model_dir)
@@ -417,6 +450,19 @@ def verify_png(data, width, height):
         raise GenerationError("image_output_invalid") from None
 
 
+def write_references(directory, references):
+    """Write each reference's bytes as ref0, ref1, ... into a new private directory."""
+    os.mkdir(directory, 0o700)
+    for index, content in enumerate(references):
+        descriptor = os.open(
+            Path(directory) / f"ref{index}",
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+
+
 def load_output(path, width, height):
     """Read and verify the output file in one worker thread call."""
     data = read_output(path)
@@ -430,6 +476,11 @@ class LocalImageBackend:
     # The whole-job bound (longest worker bound plus probe and verify slack); the job manager
     # and the /image chat tool use it as their outer bound.
     timeout_seconds = TOTAL_SECONDS
+    model_id = MODEL_ID
+    model_revision = MODEL_REVISION
+    # Shown in the /image evidence. "english": SD 1.5's CLIP needs the English rewrite.
+    model_label = "Stable Diffusion 1.5"
+    prompt_language = "english"
 
     def __init__(
         self,
@@ -465,8 +516,9 @@ class LocalImageBackend:
         self.memory_probe = (
             memory_probe if memory_probe is not None else available_memory_mib
         )
-        # Optional object with try_image_lease() -> lease | None and release_image_lease(lease),
-        # shared with voice; None (voice disabled) keeps the probe-only device choice.
+        # Optional GPU admission shared with voice: the ADR-204 try_image_lease() and
+        # release_image_lease(lease) pair, or the generic short lease try_lease("short") and
+        # release_lease(lease) (ADR-228); None (voice disabled) keeps the probe-only device choice.
         self.gpu_coordinator = gpu_coordinator
         self.admission = asyncio.Lock()
 
@@ -531,7 +583,7 @@ class LocalImageBackend:
         """
         if self.gpu_coordinator is None:
             return choose_device(await self.gpu_probe()), None, False
-        lease = self.gpu_coordinator.try_image_lease()
+        lease = self.take_lease()
         if lease is None:
             LOGGER.info("image_gpu_lease_unavailable device=cpu")
             return DevicePlan("cpu"), None, True
@@ -546,12 +598,29 @@ class LocalImageBackend:
         LOGGER.info("image_gpu_lease_acquired")
         return plan, lease, False
 
+    def take_lease(self):
+        """Ask the coordinator for a short lease without waiting; None means CPU only.
+
+        A short lease is refused while voice is resident, guarded inference runs, another job
+        holds the GPU, or CORE is paused for an exclusive job (ADR-228).
+        """
+        take = getattr(self.gpu_coordinator, "try_image_lease", None)
+        if take is not None:
+            # The ADR-204 name, kept by HarnessGPUAdmission over the same short lease, so the
+            # audit lines stay those of ADR-204.
+            return take()
+        return self.gpu_coordinator.try_lease("short")
+
     def release_lease(self, lease):
         """Return a held GPU lease to the coordinator; a coordinator failure is logged, not raised."""
         if lease is None:
             return
         try:
-            self.gpu_coordinator.release_image_lease(lease)
+            give = getattr(self.gpu_coordinator, "release_image_lease", None)
+            if give is not None:
+                give(lease)
+            else:
+                self.gpu_coordinator.release_lease(lease)
             LOGGER.info("image_gpu_lease_released")
         except Exception:
             LOGGER.error("image_gpu_lease_release_failed")
@@ -579,7 +648,7 @@ class LocalImageBackend:
             CUDA_VISIBLE_DEVICES="" if plan.gpu_index is None else str(plan.gpu_index),
         )
 
-    def argv(self, command, plan, output):
+    def argv(self, command, plan, output, input_dir=None):
         """Return the fixed worker command line; only host-chosen values appear in it."""
         return (
             command,
@@ -608,12 +677,25 @@ class LocalImageBackend:
             seed=seed,
         )
 
-    async def run_worker(self, command, plan, output, body, workdir):
+    def worker_seconds(self, plan):
+        """Return the worker bound of the chosen device."""
+        return DEVICE_TIMEOUTS[plan.device]
+
+    def memory_floor_mib(self, plan):
+        """Return the MemAvailable floor of the chosen device."""
+        return MIN_AVAILABLE_MIB[plan.device]
+
+    async def run_worker(self, command, plan, output, body, workdir, input_dir=None):
         """Run one worker under its device bound; kill and reap its process group on any exit."""
         child = work = None
+        argv = (
+            self.argv(command, plan, output)
+            if input_dir is None
+            else self.argv(command, plan, output, input_dir=input_dir)
+        )
         launch = asyncio.ensure_future(
             self.spawn(
-                *self.argv(command, plan, output),
+                *argv,
                 cwd=str(self.root),
                 env=self.child_env(plan, workdir),
                 stdin=asyncio.subprocess.PIPE,
@@ -631,7 +713,7 @@ class LocalImageBackend:
             work = asyncio.ensure_future(exchange(child, body))
             try:
                 stdout = await asyncio.wait_for(
-                    asyncio.shield(work), DEVICE_TIMEOUTS[plan.device]
+                    asyncio.shield(work), self.worker_seconds(plan)
                 )
             except (TimeoutError, asyncio.TimeoutError):
                 raise GenerationError("image_timeout") from None
@@ -644,10 +726,14 @@ class LocalImageBackend:
             # Shielded like the other joins so repeated cancellation cannot skip it.
             await join_task(asyncio.ensure_future(wait_group_gone(child)))
 
-    async def run_job(self, command, request, plan, gpu_denied):
-        """Check RAM for the chosen device, run the worker and verify its PNG; return its parts."""
+    async def run_job(self, command, request, plan, gpu_denied, references=()):
+        """Check RAM for the chosen device, run the worker and verify its PNG; return its parts.
+
+        ``references`` (FLUX edits only) are the reference images' bytes, written as
+        ``inputs/ref0``.. into the private job directory; the worker gets that directory only.
+        """
         available = self.memory_probe()
-        if available is None or available < MIN_AVAILABLE_MIB[plan.device]:
+        if available is None or available < self.memory_floor_mib(plan):
             LOGGER.warning(
                 "image_generation_refused reason=%s device=%s available_mib=%s",
                 "gpu_busy" if gpu_denied else "memory",
@@ -658,7 +744,10 @@ class LocalImageBackend:
                 "image_busy" if gpu_denied else "image_memory_insufficient"
             )
         seed = request.seed if request.seed is not None else self.randbelow(2**32)
-        body = self.request_body(request, plan, seed)
+        if references:
+            body = self.request_body(request, plan, seed, references=len(references))
+        else:
+            body = self.request_body(request, plan, seed)
         encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -676,8 +765,15 @@ class LocalImageBackend:
         try:
             os.chmod(workdir, 0o700)
             output = Path(workdir) / "image.png"
+            input_dir = None
+            if references:
+                input_dir = Path(workdir) / "inputs"
+                try:
+                    await asyncio.to_thread(write_references, input_dir, references)
+                except OSError:
+                    raise GenerationError("image_worker_failed") from None
             stdout, returncode = await self.run_worker(
-                command, plan, output, encoded, workdir
+                command, plan, output, encoded, workdir, input_dir
             )
             receipt = parse_receipt(stdout, returncode, request, plan.device)
             content = await asyncio.to_thread(
@@ -742,8 +838,33 @@ class LocalImageBackend:
 
 
 def create_image_backend(environ=None, **options):
-    """Build the backend only when its readiness passes; otherwise return None and the reason."""
-    backend = LocalImageBackend(environ=environ, **options)
+    """Build the backend only when its readiness passes; otherwise return None and the reason.
+
+    ASSISTANT_IMAGE_MODEL picks the backend (ADR-226). Unset, empty or "sd15" builds the
+    ADR-204 SD 1.5 backend exactly as before; "flux2-klein-4b" builds the FLUX.2 backend,
+    "flux3-klein" the FLUX 3 Image Klein backend; any other value, with the generation flag on,
+    leaves image generation unavailable.
+    """
+    source = os.environ if environ is None else environ
+    model = selected_model(source)
+    if model is None and flag_enabled(source):
+        readiness = ImageReadiness(False, "image_model_invalid")
+        LOGGER.info(
+            "image_generation_readiness ready=%s reason=%s",
+            readiness.ready,
+            readiness.reason,
+        )
+        return None, readiness
+    if model == "flux2-klein-4b":
+        from src.infrastructure.image_generation_flux import FluxImageBackend
+
+        backend = FluxImageBackend(environ=environ, **options)
+    elif model == "flux3-klein":
+        from src.infrastructure.image_generation_flux3 import Flux3ImageBackend
+
+        backend = Flux3ImageBackend(environ=environ, **options)
+    else:
+        backend = LocalImageBackend(environ=environ, **options)
     readiness = backend.readiness()
     LOGGER.info(
         "image_generation_readiness ready=%s reason=%s",

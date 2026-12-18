@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "workers": {
+    "video": {
+      "argv": ["/opt/aevra-workers/video/run", "--job-dir", "{job_dir}"],
+      "max_seconds": 1500,
+      "mem_floor_mib": 2048
+    },
+    "lipsync": {
+      "argv": ["/opt/aevra-workers/lipsync/run", "--job-dir", "{job_dir}"],
+      "max_seconds": 900,
+      "mem_floor_mib": 2048
+    }
+  }
+}

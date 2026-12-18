@@ -1,0 +1,68 @@
+{
+  "description": "ADR-224 \u00a710 (MODEL-EVAL-002 arm E1): nvidia/Nemotron-3-Embed-1B-BF16, query:/passage: prefixes, bidirectional mean pooling, 2048 dimensions and the MRL 1024 slice. Evaluation only: no Qdrant write, production keeps Qwen3-Embedding-0.6B (ASSISTANT_RAG_EMBEDDER=qwen3-0.6b). OpenMDW-1.1.",
+  "id": "nemotron-3-embed-1b",
+  "kind": "nemotron_mean_pool",
+  "repository": "nvidia/Nemotron-3-Embed-1B-BF16",
+  "revision": "0cdc5d16d358570653f9cbc2cff1f15cdf47cbdb",
+  "license": "openmdw-1.1",
+  "directory": "models/candidates/rag/nemotron-3-embed-1b-bf16",
+  "dtype": "bfloat16",
+  "devices": [
+    "cpu",
+    "cuda"
+  ],
+  "memory_bytes": 6442450944,
+  "dimensions": [
+    2048,
+    1024
+  ],
+  "prefixes": {
+    "query": "query: ",
+    "passage": "passage: "
+  },
+  "max_tokens": 2048,
+  "micro_batch": 4,
+  "threads": 2,
+  "artifacts": [
+    {
+      "local": "1_Pooling/config.json",
+      "bytes": 298,
+      "sha256": "6dcf44c2f7e7878ac0ee2e992c8e7d1f6812e12724b00d1d0cb0fa3336f07f0d"
+    },
+    {
+      "local": "LICENSE",
+      "bytes": 2796,
+      "sha256": "5ae76a0d16eef67e28c81bfdb0b3c8687d14e9b57094090151e7541aac457ae9"
+    },
+    {
+      "local": "config.json",
+      "bytes": 1117,
+      "sha256": "56964141409866da7ce7d2d88b5b20c44558f5e916b318ad3abd2c694b2cb5f7"
+    },
+    {
+      "local": "config_sentence_transformers.json",
+      "bytes": 261,
+      "sha256": "dc2bc223baa9e5eedd8593d1d4230210681001e7dec73ac53d89697df97079ee"
+    },
+    {
+      "local": "model.safetensors",
+      "bytes": 2281852472,
+      "sha256": "f959c3b04e66b42de280bfb97c140cb7e0bfe25e3ecb0b4464c68a8436b2d04f"
+    },
+    {
+      "local": "modules.json",
+      "bytes": 350,
+      "sha256": "21ddb3037a55ebf4549eb5c1dc44c3f28f10b56ec7f1335c92fd90e5b30d88ac"
+    },
+    {
+      "local": "tokenizer.json",
+      "bytes": 17077678,
+      "sha256": "797410dfb649a5b9ba92bc4fef7dbf4022d00e73de6867c4ac199a8846439421"
+    },
+    {
+      "local": "tokenizer_config.json",
+      "bytes": 21139,
+      "sha256": "7bbb77c55282bc679b86d21a1b3953ed8d5d63aaf75f10800c20596eab30b980"
+    }
+  ]
+}

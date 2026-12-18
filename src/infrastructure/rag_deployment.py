@@ -28,6 +28,10 @@ from uuid import UUID
 
 from src.application.services.ingestion_contract import validate_model_contract
 from src.infrastructure.qdrant_ingestion import QdrantIngestion
+from src.infrastructure.rag_embedder_arms import (
+    EmbedderNotDeployed,
+    require_deployable_embedder,
+)
 from src.infrastructure.qwen_embedding import QwenEmbedding, model_artifacts_present
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -184,6 +188,12 @@ def approved_selection():
     The approval record binds the exact selected bytes, including ``status``; any other status
     would need a new owner approval, so ``selected_not_deployed`` is the deployable state.
     """
+    # ADR-224 §10: only the approved embedder is deployable; another ASSISTANT_RAG_EMBEDDER
+    # keeps RAG off instead of searching or writing with a model the collection was not built by.
+    try:
+        require_deployable_embedder()
+    except EmbedderNotDeployed:
+        raise RagConfigurationError(EmbedderNotDeployed.code) from None
     selected_path = ROOT / "configs/embedding-selected.json"
     try:
         selected_bytes = selected_path.read_bytes()

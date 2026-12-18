@@ -10,6 +10,7 @@ from uuid import UUID, uuid5
 import httpx
 import numpy as np
 
+from src.application.services import sparse_terms
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.infrastructure.qwen_embedding import validate_encoding
 
@@ -29,8 +30,12 @@ FIELDS = (
 )
 
 
-def vector_payload(point, state="pending"):
-    """Allowlist scope and content/provenance digests without copying structured source rows into payload."""
+def vector_payload(point, state="pending", *, hybrid=False):
+    """Allowlist scope and content/provenance digests without copying structured source rows into payload.
+
+    A hybrid `_v2` point also carries its hashed term indices (never text) for per-owner
+    document-frequency counts (ADR-221 D6b).
+    """
     source = json.loads(point.payload_json)
     result = {name: source[name] for name in FIELDS}
     result.update(
@@ -39,7 +44,36 @@ def vector_payload(point, state="pending"):
         provenance_sha256=hashlib.sha256(point.payload_json.encode()).hexdigest(),
         quality_present=bool(source["quality"]),
     )
+    if hybrid:
+        result[sparse_terms.TERMS_FIELD] = sparse_terms.document_terms(
+            sparse_terms.document_vector(point.text)
+        )
     return result
+
+
+def point_vectors(point, vector, *, hybrid=False):
+    """The named vectors of one point: dense, plus the app-side BM25 sparse vector on `_v2`."""
+    vectors = dict(dense=list(vector))
+    if hybrid:
+        vectors[sparse_terms.SPARSE_NAME] = sparse_terms.document_vector(point.text)
+    return vectors
+
+
+def sparse_matches(actual, expected):
+    """Compare a stored sparse vector with the expected one (float32 storage tolerance)."""
+    if not isinstance(actual, dict):
+        return False
+    indices, values = actual.get("indices"), actual.get("values")
+    if not isinstance(indices, list) or not isinstance(values, list):
+        return False
+    pairs = sorted(zip(indices, values, strict=True))
+    if [index for index, _ in pairs] != expected["indices"]:
+        return False
+    stored = np.asarray([value for _, value in pairs], dtype=np.float64)
+    return bool(
+        np.isfinite(stored).all()
+        and np.allclose(stored, expected["values"], atol=1e-5, rtol=1e-5)
+    )
 
 
 def generation_scope(plan):
@@ -71,9 +105,13 @@ class QdrantIngestion:
         self.config = selection["collection"]
         self.model = self.config["model_fingerprint"]
         self.logical_name = self.config["collection_name"]
+        # The hybrid `_v2` collection (ADR-221 D6, D6b); its schema is checked by the D22
+        # contract (validate_model_contract) before a deployment builds this adapter.
+        self.hybrid = "hybrid" in self.config
+        suffix = "_v2" if self.hybrid else "_v1"
         if (
             not re.fullmatch(r"[0-9a-f]{64}", self.model)
-            or self.logical_name != f"la_chunks_{self.model}_v1"
+            or self.logical_name != f"la_chunks_{self.model}{suffix}"
         ):
             raise ValueError("qdrant_model_contract")
         self.name = physical_name or self.logical_name
@@ -87,6 +125,11 @@ class QdrantIngestion:
             owner_id=str(owner_id),
             model_fingerprint=self.model,
         )
+        if self.hybrid:
+            self.metadata.update(
+                application="local-assistant-ingestion-v2",
+                sparse_version=sparse_terms.SPARSE_VERSION,
+            )
         if client is None and (not isinstance(api_key, str) or not api_key.strip()):
             raise ValueError("qdrant_credential_required")
         self._owned_client = client is None
@@ -141,11 +184,26 @@ class QdrantIngestion:
                     vectors["dense"].get(key) != value
                     for key, value in self.config["create"]["vectors"]["dense"].items()
                 )
+                or self.hybrid
+                and not self._sparse_owned(config["params"].get("sparse_vectors"))
             ):
                 raise ValueError("collection_identity")
         except (ValueError, KeyError, TypeError, AttributeError):
             raise StoragePolicyError("ingestion_collection_not_owned", 409) from None
         return result
+
+    @staticmethod
+    def _sparse_owned(sparse):
+        """The `_v2` sparse schema: exactly bm25, in memory, with no server-side IDF modifier."""
+        if not isinstance(sparse, dict) or set(sparse) != {sparse_terms.SPARSE_NAME}:
+            return False
+        config = sparse[sparse_terms.SPARSE_NAME]
+        index = (config.get("index") or {}) if isinstance(config, dict) else None
+        return (
+            isinstance(index, dict)
+            and index.get("on_disk", False) is False
+            and config.get("modifier") in (None, "none")
+        )
 
     async def ensure(self):
         """Create or reconcile only a matching owned collection and verify required payload indexes."""
@@ -218,7 +276,13 @@ class QdrantIngestion:
         if await self.owned() is None:
             raise StoragePolicyError("ingestion_collection_missing", 503)
         expected = {
-            str(point.point_id): (vector_payload(point, state), vector)
+            str(point.point_id): (
+                vector_payload(point, state, hybrid=self.hybrid),
+                vector,
+                point_vectors(point, (), hybrid=self.hybrid).get(
+                    sparse_terms.SPARSE_NAME
+                ),
+            )
             for point, vector in zip(plan.points, batch.vectors, strict=True)
         }
         seen, offset, pages = set(), None, 0
@@ -243,13 +307,17 @@ class QdrantIngestion:
                     raise StoragePolicyError(
                         "ingestion_vector_verification_failed", 503
                     )
-                payload, vector = expected[identifier]
+                payload, vector, sparse = expected[identifier]
                 actual = np.asarray(item["vector"]["dense"], dtype=np.float32)
                 if (
                     item["payload"] != payload
                     or actual.shape != (1024,)
                     or not np.isfinite(actual).all()
                     or not np.allclose(actual, vector, atol=2e-5, rtol=2e-5)
+                    or self.hybrid
+                    and not sparse_matches(
+                        item["vector"].get(sparse_terms.SPARSE_NAME), sparse
+                    )
                 ):
                     raise StoragePolicyError(
                         "ingestion_vector_verification_failed", 503
@@ -291,8 +359,8 @@ class QdrantIngestion:
             points = [
                 dict(
                     id=str(point.point_id),
-                    vector=dict(dense=list(vector)),
-                    payload=vector_payload(point),
+                    vector=point_vectors(point, vector, hybrid=self.hybrid),
+                    payload=vector_payload(point, hybrid=self.hybrid),
                 )
                 for point, vector in zip(
                     plan.points[start : start + 4],

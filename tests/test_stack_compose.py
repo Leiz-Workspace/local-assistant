@@ -132,6 +132,28 @@ def test_llama_runs_the_full_b4_flag_set_on_loopback_8080(profile):
     assert len(command) == 2 * (len(B4_FLAGS) + 3) + len(B4_SWITCHES)
 
 
+@pytest.mark.parametrize("profile", PROFILES)
+def test_llama_pause_and_resume_keep_the_b4_container(profile):
+    """ADR-228: llama-pause stops and llama-resume restarts the same container, never a new one.
+
+    The stack holds llama only, so stopping it leaves the native app unit untouched; restart "no"
+    keeps a paused llama down even when dockerd restarts; the pause's stop timeout equals the
+    grace period; and resume's ``up --no-recreate`` keeps the B4 command it was created with.
+    """
+    config = merged(profile, "aevra-llama")
+    assert aevra_stack.LLAMA == "aevra-llama" == config["container_name"]
+    assert set(load(stack_file(profile))["services"]) == {aevra_stack.LLAMA}
+    assert config["restart"] == "no"
+    assert config["stop_grace_period"] == f"{aevra_stack.LLAMA_STOP_SECONDS}s"
+    start = int(config["healthcheck"]["start_period"].rstrip("s"))
+    assert start <= aevra_stack.WAIT_SECONDS
+    source = (ROOT / "scripts/aevra_stack.py").read_text()
+    resume = source[source.index("    def llama_resume(") :]
+    resume = resume[: resume.index("\n    def ", 10)]
+    assert '"--no-recreate"' in resume and '"--no-deps"' in resume
+    assert "--force-recreate" not in resume and "--remove-orphans" not in resume
+
+
 @pytest.mark.parametrize(
     "path", [BASE, stack_file("core"), stack_file("unrestricted")], ids=str
 )

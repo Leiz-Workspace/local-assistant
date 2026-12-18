@@ -123,3 +123,58 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
 - **`GET|POST /runs`, `GET|DELETE /runs/{id}`:** run nền cần `workspace_id` của chủ, nên khóa không tạo được run nào, và danh sách luôn rỗng.
 - **`GET /instructions`:** khóa không ghi được, nên kết quả luôn rỗng, mà phản hồi lại chứa đường dẫn tệp trên máy chủ (tên user, id principal).
 - **`POST /memory/remember`:** đã ngừng dùng (410).
+
+## Phụ lục 3: Swagger của bề mặt khóa qua proxy (2026-12-18, tạm thời)
+
+- **Yêu cầu:** chủ dự án muốn xem `/docs` qua tunnel: "Giờ tạm thời cho phép đi, tách app ra thì điều chỉnh sau". Trước đó `/docs` chỉ mở trên loopback, và qua proxy bị đóng.
+- **Quyết định:** cờ `ASSISTANT_API_KEYS_DOCS`, mặc định tắt, chỉ có tác dụng khi `ASSISTANT_API_KEYS=1`. Giá trị khác `1`, `0` hoặc rỗng làm app dừng khi khởi động; preflight báo `api_keys_docs_flag_invalid`. Khi cờ bật:
+  - `GET /docs` và `GET /openapi.json` **đi qua proxy** (tunnel hoặc tailnet) được trả từ middleware, trước cổng tailnet và trước luật `proxy_key_required`;
+  - nội dung là bản sao spec lọc xuống đúng allowlist của khóa (`api_keys.key_schema`): chỉ giữ các schema component được tham chiếu tới, và khai báo `X-API-Key` là cách xác thực duy nhất (`AevraKey`).
+- **Giữ nguyên:**
+  - Trang dùng lại Swagger chỉ đọc có sẵn: sandbox, `connect-src 'none'`, không có "Try it out". Luật từ chối `Origin` của khóa không đổi.
+  - Mọi method và path khác qua proxy vẫn bị đóng.
+  - `/docs` trên loopback (`ASSISTANT_API_DOCS`) vẫn hiện spec đầy đủ.
+- **Rủi ro chấp nhận:** ai có địa chỉ tunnel đều đọc được danh sách endpoint của khóa, không cần khóa. Đó cũng chính là nội dung hướng dẫn mô tả; không lộ endpoint nào khác.
+- **Kiểm:**
+  - Test: spec qua proxy khớp đúng 25 quy tắc của allowlist, với cờ tailnet bật hoặc tắt; các path ẩn không xuất hiện; header CSP sandbox có mặt; cờ tắt thì vẫn đóng; method khác bị 403; cờ không có tác dụng khi khóa tắt; preflight khớp với app.
+  - Kiểm đột biến: bỏ lọc, bỏ điều kiện "khóa phải bật", hoặc nới method đều làm test fail.
+- **Rollback:** `ASSISTANT_API_KEYS_DOCS=0`, rồi restart stack.
+- **Khi tách bản public:** chuyển trang này sang bản public, hoặc bỏ đi.
+
+## Phụ lục 4: LLM thuần cho khóa và "Try it out" trên Swagger của tunnel (2026-12-18)
+
+- **Yêu cầu:** chủ dự án chọn "Làm cả hai" sau hai câu hỏi: vì sao Swagger không có "Try it out", và dùng LLM thuần thì vào endpoint nào.
+- **LLM thuần:**
+  - `POST /v1/chat/completions` được mở cho khóa. Đây là route dạng OpenAI có sẵn của web UI:
+    - chỉ stream, văn bản, không tool, `max_tokens` 512–4096;
+    - xếp hàng chung (admission), 120 giây mỗi lượt;
+    - không agent, không trí nhớ.
+  - Route này giữ một slot model của khóa cho tới khi stream kết thúc (`MODEL_PATHS`).
+  - Nếu chế độ proxy llama đầy đủ (`Aevra_WEB_FULL_CORE`) bật, khóa bị 403 `api_key_path_denied`, vì chế độ đó chuyển tiếp tool và mọi trường.
+  - SDK OpenAI dùng được: `base_url=<tunnel>/v1`, khóa đặt vào `api_key`.
+- **Try it out:**
+  - Khi `ASSISTANT_API_KEYS_DOCS=1`, trang Swagger qua proxy là trang riêng (`api_docs.key_docs_page`):
+    - bật Try it out;
+    - CSP `connect-src 'self'`, không framing;
+    - hai file Swagger trên CDN bị ghim bằng SRI sha384, tính từ bản 5.17.14 trên jsDelivr.
+  - Luật khóa từ chối trình duyệt có đúng một ngoại lệ, chỉ khi cờ docs bật: `Origin` phải bằng đúng `https://<Host>` mà proxy chuyển tới, và request không mang cookie phiên của Aevra. Cookie khác của trang, như `__cf_bm` của Cloudflare, được bỏ qua.
+  - Đã kiểm: Quick Tunnel giữ nguyên `Host` công khai.
+  - Mọi `Origin` khác vẫn bị 403 `api_key_browser_denied`: trang khác, `http://`, khác cổng, `null`, có cookie Aevra, hoặc có cookie mà không có `Origin`.
+- **Rủi ro chấp nhận:**
+  - Khóa được dán vào trang trong trình duyệt. Nếu CDN bị chiếm, SRI chặn file bị sửa; mất khóa thì đổi khóa (`rotate`).
+  - Trang khác không gửi được `Origin` của tunnel, nên không lợi dụng được ngoại lệ này.
+- **Kiểm:**
+  - Test: LLM qua loopback và tunnel; lỗi `stream_required`, `browser_tools_not_supported`, `invalid_output_budget`; method khác 403; không có khóa thì `proxy_key_required`; full-core 403; ma trận `Origin` và cookie khi cờ docs tắt và bật.
+  - Kiểm đột biến 5 trường hợp, đều bị test bắt: nhận mọi `Origin`, bỏ kiểm cookie Aevra, ngoại lệ không cần cờ docs, bỏ chặn full-core, LLM không giữ slot.
+- **Rollback:** `ASSISTANT_API_KEYS_DOCS=0` tắt cả trang lẫn ngoại lệ `Origin`. Muốn đóng LLM thuần thì cần sửa allowlist.
+- **Bổ sung sau khi owner dùng thử (cùng ngày):** trang Swagger được sửa để thử được ngay.
+  - Endpoint chia 7 nhóm theo việc, theo thứ tự trong `DOCS_TAGS`.
+  - Mọi body JSON có mẫu. `POST /attachments/extract` có body `application/octet-stream` (nút chọn file) và header bắt buộc `X-Aevra-Filename`.
+  - Mỗi endpoint ghi rõ lỗi 401, 403 và 429.
+  - Try it out mở sẵn. Ô chọn server lặp ở từng endpoint bị ẩn bằng CSS, vì mọi lời gọi đều tới chính địa chỉ của trang.
+  - Chỉ đổi phần mô tả. Allowlist, middleware và CSP giữ nguyên.
+- **`stream: false` (owner yêu cầu, cùng ngày):**
+  - `POST /v1/chat/completions`: bỏ trống `stream`, hoặc `null`/`false`, thì trả một JSON `chat.completion` như OpenAI. Server gom các khung stream của model trong cùng admission và cùng hạn 120 giây. `stream` không phải boolean thì 422 `invalid_stream`; mã `stream_required` không còn.
+  - Lượt hỏng ở chế độ này trả một lỗi duy nhất, không kèm phần câu dở: 502 `incomplete_completion`, 503 `inference_unavailable` hoặc mã binding, 504 `inference_timeout`. Lỗi 5xx có `type: server_error`.
+  - Chat agent: `ChatInput` thêm `stream` (StrictBool, tùy chọn). `/chat/stream` nhận `false` thì trả JSON của `/chat`; `/chat` nhận `true` thì trả stream. Bỏ trống thì mỗi route giữ dạng của mình.
+  - Web UI không đổi, vì UI luôn gửi `stream: true`.

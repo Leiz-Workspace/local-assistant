@@ -32,6 +32,7 @@ from apps.harness import api_keys, tailnet
 from apps.harness.assets import ASSETS, PIN, VERSION
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.routes import ClosingStreamingResponse
+from apps.harness.service import CorePausedError
 from apps.branding.identity import brand_index, resource
 from src.application.services.special_literals import (
     SpecialLiteralsStale,
@@ -294,6 +295,9 @@ def register_browser(app, *, asset_root=ASSETS):
     remote_access = tailnet.load()
     # ADR-229: None unless ASSISTANT_API_KEYS=1; an invalid value or key file stops the app here.
     key_access = api_keys.load()
+    # ADR-229 appendix 3: the flag is checked always, so an invalid value stops the app here too.
+    key_docs = api_keys.docs_requested() and key_access is not None
+    key_docs_cache = {}
     # The bearer-authenticated pairing route lives in the harness API router.
     app.state.browser_sessions = sessions
 
@@ -337,11 +341,27 @@ def register_browser(app, *, asset_root=ASSETS):
         )
         return response
 
+    def key_docs_response(request):
+        """Serve the Swagger page or schema of the key surface only (ADR-229 appendices 3 and 4)."""
+        from apps.harness.api_docs import key_docs_page
+
+        if "schema" not in key_docs_cache:
+            key_docs_cache["schema"] = api_keys.key_schema(request.app.openapi())
+        LOGGER.info("harness_key_docs_served path=%s", request.url.path)
+        if request.url.path == "/openapi.json":
+            return JSONResponse(key_docs_cache["schema"], headers=SECURITY)
+        return key_docs_page(key_docs_cache["schema"], SECURITY)
+
     async def key_boundary(request, call_next):
         """Admit an outside app's `aevra-` key to the allowlisted API as the key's own principal."""
         record, slot = None, False
         try:
-            record = key_access.admit(request)
+            record = key_access.admit(
+                request, docs_origin=key_docs, session_cookie=COOKIE
+            )
+            if request.url.path == api_keys.LLM_PATH and full_core():
+                # The full llama proxy forwards tools and every field; keys never reach it.
+                api_keys.deny(403, "api_key_path_denied")
             if request.method == "POST" and request.url.path in api_keys.MODEL_PATHS:
                 key_access.limits.enter(record)
                 slot = True
@@ -379,6 +399,13 @@ def register_browser(app, *, asset_root=ASSETS):
         """Keep browser policy separate from existing bearer routes and add restrictive response headers."""
         if key_access is not None and api_keys.presented(request):
             return await key_boundary(request, call_next)
+        if (
+            key_docs
+            and request.method == "GET"
+            and request.url.path in api_keys.DOCS_PATHS
+            and tailnet.proxied(request)
+        ):
+            return key_docs_response(request)
         if remote_access is not None and tailnet.proxied(request):
             return await tailnet_boundary(request, call_next)
         if key_access is not None and tailnet.proxied(request):
@@ -754,6 +781,79 @@ def register_browser(app, *, asset_root=ASSETS):
             raise HTTPException(422, detail={"code": "invalid_stream_lookup"})
         return []
 
+    async def whole_completion(request, normalized, max_tokens):
+        """Answer one non-stream chat.completion under the same admission and 120 s deadline."""
+        service = request.app.state.product_harness
+        deadline = asyncio.get_running_loop().time() + UI_STREAM_SECONDS
+        acquired = False
+        parts, finish, timings, head = [], None, None, {}
+        try:
+            async with asyncio.timeout_at(deadline):
+                await service.admission.acquire()
+            acquired = True
+            async with contextlib.aclosing(
+                service.inference.stream(
+                    normalized, max_tokens=max_tokens, deadline=deadline
+                )
+            ) as chunks:
+                async for chunk in chunks:
+                    for line in chunk.decode().splitlines():
+                        if not line.startswith("data: ") or line == "data: [DONE]":
+                            continue
+                        event = json.loads(line[6:])
+                        for key in ("id", "created", "system_fingerprint"):
+                            head.setdefault(key, event.get(key))
+                        if isinstance(event.get("timings"), dict):
+                            timings = event["timings"]
+                        for choice in event.get("choices") or []:
+                            delta = choice.get("delta") or {}
+                            if isinstance(delta.get("content"), str):
+                                parts.append(delta["content"])
+                            if choice.get("finish_reason") is not None:
+                                finish = choice["finish_reason"]
+        except IncompleteCompletion:
+            LOGGER.warning("harness_ui_whole_incomplete")
+            raise HTTPException(502, detail={"code": "incomplete_completion"}) from None
+        except TimeoutError:
+            LOGGER.warning("harness_ui_whole_failed code=inference_timeout")
+            raise HTTPException(504, detail={"code": "inference_timeout"}) from None
+        except SpecialLiteralsStale as error:
+            LOGGER.warning("harness_ui_whole_failed code=%s", error.code)
+            raise HTTPException(503, detail={"code": error.code}) from None
+        except (asyncio.CancelledError, HTTPException):
+            raise
+        except Exception:
+            LOGGER.warning("harness_ui_whole_failed code=inference_unavailable")
+            raise HTTPException(503, detail={"code": "inference_unavailable"}) from None
+        finally:
+            if acquired:
+                service.admission.release()
+        timings = timings or {}
+        prompt = int(timings.get("prompt_n") or 0) + int(timings.get("cache_n") or 0)
+        completion = int(timings.get("predicted_n") or 0)
+        return JSONResponse(
+            {
+                "id": head.get("id") or f"chatcmpl-{secrets.token_urlsafe(24)}",
+                "object": "chat.completion",
+                "created": head.get("created") or int(time.time()),
+                "model": active_model()["model_id"],
+                "system_fingerprint": head.get("system_fingerprint"),
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "".join(parts)},
+                        "finish_reason": finish or "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": prompt,
+                    "completion_tokens": completion,
+                    "total_tokens": prompt + completion,
+                },
+            },
+            headers=SECURITY,
+        )
+
     @app.post("/" + "v1/chat/completions")
     async def chat(request: Request):
         """Translate product chat, or proxy full llama UI chat when explicitly enabled."""
@@ -793,12 +893,16 @@ def register_browser(app, *, asset_root=ASSETS):
             max_tokens = 4096
         if type(max_tokens) is not int or not 512 <= max_tokens <= 4096:
             raise HTTPException(422, detail={"code": "invalid_output_budget"})
-        if body.get("stream") is not True:
-            raise HTTPException(422, detail={"code": "stream_required"})
+        # OpenAI semantics: no "stream" (or null/false) asks for one whole JSON answer.
+        stream = body.get("stream")
+        if stream is not None and not isinstance(stream, bool):
+            raise HTTPException(422, detail={"code": "invalid_stream"})
         try:
             require_current_binding()
         except SpecialLiteralsStale as error:
             raise HTTPException(503, detail={"code": error.code}) from None
+        if not stream:
+            return await whole_completion(request, normalized, max_tokens)
 
         async def events():
             """Stream real deltas under shared admission and turn failures into safe SSE errors."""
@@ -832,6 +936,12 @@ def register_browser(app, *, asset_root=ASSETS):
                 yield (
                     b'data: {"error":{"code":"special_literals_stale",'
                     b'"message":"Local inference is refused for this model."}}\n\n'
+                )
+            except CorePausedError:
+                LOGGER.warning("harness_ui_stream_failed code=core_paused")
+                yield (
+                    b'data: {"error":{"code":"core_paused",'
+                    b'"message":"The local model is paused for a GPU job; try again later."}}\n\n'
                 )
             except Exception:
                 LOGGER.warning("harness_ui_stream_failed")

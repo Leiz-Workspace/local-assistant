@@ -1,0 +1,137 @@
+"""Check /image with a FLUX-like backend (ADR-226): no English rewrite, its label and size; SD unchanged."""
+
+import pytest
+from test_chat_tool_image import EnglishPlanner, FakeBackend, run, tools_for
+
+from apps.harness import image_tool
+from src.infrastructure.artifact_store import ArtifactStore
+from src.infrastructure.image_generation import LocalImageBackend
+from src.infrastructure.image_generation_flux import FluxImageBackend
+
+
+class FluxLikeBackend(FakeBackend):
+    """A fake backend that declares a multilingual encoder, a label and a request size."""
+
+    prompt_language = "any"
+    model_label = "FLUX.2 [klein] 4B"
+
+    def __init__(self, *, size=(768, 768), **options):
+        super().__init__(**options)
+        self.size = size
+
+    def request_size(self):
+        return self.size
+
+
+@pytest.mark.asyncio
+async def test_flux_backend_gets_the_vietnamese_description_as_written(tmp_path):
+    planner = EnglishPlanner()
+    backend = FluxLikeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(
+        tools_for(backend=backend, store=store, planner=planner),
+        'Biển hiệu quán ghi "Phở bò Hà Nội"',
+    )
+    assert outcome.state == "done"
+    assert planner.calls == []
+    (call,) = backend.calls
+    assert call.prompt == 'Biển hiệu quán ghi "Phở bò Hà Nội"'
+    assert (call.width, call.height) == (768, 768)
+    text = outcome.evidence.decode()
+    assert "bằng mô hình FLUX.2 [klein] 4B chạy cục bộ" in text
+    assert "chỉ hiểu tiếng Anh" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "size", [None, (768,), ("768", 768), (768.0, 768.0), [768, 768], (True, 768)]
+)
+async def test_a_malformed_request_size_keeps_the_default(tmp_path, size):
+    backend = FluxLikeBackend(size=size)
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(tools_for(backend=backend, store=store), "a red bicycle")
+    assert outcome.state == "done"
+    assert (backend.calls[-1].width, backend.calls[-1].height) == (512, 512)
+
+
+@pytest.mark.asyncio
+async def test_a_request_size_outside_the_schema_is_refused(tmp_path):
+    backend = FluxLikeBackend(size=(2048, 2048))
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(tools_for(backend=backend, store=store), "a red bicycle")
+    assert outcome.state == "failed" and outcome.code == "tool_arguments_invalid"
+    assert backend.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_raising_request_size_keeps_the_default(tmp_path):
+    class Broken(FluxLikeBackend):
+        def request_size(self):
+            raise RuntimeError("PRIVATE")
+
+    backend = Broken()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(tools_for(backend=backend, store=store), "a red bicycle")
+    assert outcome.state == "done" and backend.calls[-1].width == 512
+
+
+@pytest.mark.asyncio
+async def test_sd15_and_unlabelled_backends_keep_the_rewrite_and_evidence(tmp_path):
+    """The ADR-204 path is unchanged: rewrite through CORE, 512x512, the same label."""
+    planner = EnglishPlanner()
+    backend = FakeBackend()
+    store = ArtifactStore(tmp_path / "state")
+    outcome = await run(
+        tools_for(backend=backend, store=store, planner=planner),
+        "Hồ nước lúc bình minh",
+    )
+    assert outcome.state == "done" and len(planner.calls) == 1
+    assert backend.calls[-1].prompt == "a calm lake at sunrise, watercolor"
+    assert (backend.calls[-1].width, backend.calls[-1].height) == (512, 512)
+    assert "bằng mô hình Stable Diffusion 1.5 chạy cục bộ" in outcome.evidence.decode()
+
+
+def test_real_backends_declare_their_prompt_language_and_label():
+    sd = LocalImageBackend(environ={})
+    assert image_tool.model_label(sd) == image_tool.MODEL_LABEL
+    assert not image_tool.multilingual(sd) and image_tool.request_size(sd) is None
+    fx = FluxImageBackend(environ={})
+    assert (
+        image_tool.multilingual(fx)
+        and image_tool.model_label(fx) == "FLUX.2 [klein] 4B"
+    )
+    # Not ready (no measured envelope): no size is offered, so the default applies.
+    assert image_tool.request_size(fx) is None
+    assert image_tool.model_label(object()) == "Stable Diffusion 1.5"
+    assert not image_tool.multilingual(type("B", (), {"prompt_language": "ANY"})())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [(FluxLikeBackend(), (768, 768)), (FluxLikeBackend(size=None), (512, 512))],
+)
+async def test_the_media_translator_gets_the_backend_request_size(
+    tmp_path, backend, expected
+):
+    """ADR-226 + ADR-227 WP5: the translator path keeps the FLUX request size."""
+
+    class Translator:
+        def __init__(self):
+            self.calls = []
+
+        async def prepare_text(self, text, **options):
+            self.calls.append(options)
+            return type("Outcome", (), {"prompt": text})()
+
+    translator = Translator()
+    planner = EnglishPlanner()
+    tools = tools_for(
+        backend=backend, store=ArtifactStore(tmp_path / "state"), planner=planner
+    )
+    tools.app.state.media_prompt = translator
+    outcome = await run(tools, "Biển hiệu quán phở")
+    assert outcome.state == "done" and planner.calls == []
+    (options,) = translator.calls
+    assert (options["width"], options["height"]) == expected
+    assert (backend.calls[-1].width, backend.calls[-1].height) == expected

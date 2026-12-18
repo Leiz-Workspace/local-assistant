@@ -507,7 +507,7 @@ def test_browser_pairing_cookie_acl_and_real_stream(product_client):
             "stream": True,
         },
     )
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     assert "data: [DONE]" in response.text and "fixture" in response.text
     assert len(inference.calls) == 1
     response = client.post(
@@ -560,7 +560,7 @@ def test_browser_chat_error_mappings(product_client):
     pair(client, settings)
     user = [{"role": "user", "content": "Hello"}]
     cases = [
-        ({"messages": user, "stream": False}, 422, "stream_required"),
+        ({"messages": user, "stream": "yes"}, 422, "invalid_stream"),
         (
             {"messages": user, "stream": True, "max_tokens": 256},
             422,
@@ -1142,6 +1142,43 @@ def test_browser_truncated_stream_reports_incomplete_completion(
         assert len(events) == 2 and "[DONE]" not in response.text
         assert "inference_unavailable" not in response.text
         assert "harness_ui_stream_incomplete" in caplog.text
+        assert not app.state.product_harness.admission.locked()
+
+
+class BrokenStreamInference(FixtureInference):
+    """Fail inside the model stream with a plain error."""
+
+    async def stream(self, messages, **options):
+        self.calls.append((messages, options))
+        yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+        raise RuntimeError("upstream closed")
+
+
+@pytest.mark.parametrize(
+    "inference,status,code,kind",
+    [
+        (TruncatedStreamInference, 502, "incomplete_completion", "server_error"),
+        (BrokenStreamInference, 503, "inference_unavailable", "server_error"),
+    ],
+)
+def test_browser_whole_answer_failures_keep_their_code_and_free_the_slot(
+    auth_settings, tmp_path, inference, status, code, kind
+):
+    """stream false: a failed turn is one OpenAI-shaped error, never a partial answer, and the slot is freed."""
+    app = compose(FastAPI(), inference=inference(), asset_root=fixture_assets(tmp_path))
+    with TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    ) as client:
+        pair(client, auth_settings)
+        response = client.post(
+            "/v1/chat/completions",
+            headers=UI_HEADERS,
+            json={"messages": [{"role": "user", "content": "Hi"}], "stream": False},
+        )
+        assert response.status_code == status
+        assert response.json()["error"]["code"] == code
+        assert response.json()["error"]["type"] == kind
+        assert "partial" not in response.text
         assert not app.state.product_harness.admission.locked()
 
 

@@ -59,6 +59,8 @@ GOOGLE_CALLBACK = "/api/v1/harness/connectors/google/callback"
 # pairing mint and voice (microphone and GPU work stay on the server's own screen).
 LOOPBACK_ONLY_API = (
     "/api/v1/harness/stack/switch",
+    # ADR-228 §5: a GPU job pauses CORE on the host, like a stack switch stops it.
+    "/api/v1/harness/gpu/jobs",
     "/api/v1/harness/ui-pairings",
     "/api/v1/harness/voice/",
 )
