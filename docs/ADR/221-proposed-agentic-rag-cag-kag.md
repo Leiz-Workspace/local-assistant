@@ -552,6 +552,25 @@ Mọi prompt trích xuất gửi CORE đều là byte prompt mới, nên cần T
 ### 7.2 Migration
 
 - **Journal theo binding là điều kiện tiên quyết (PR 5a).** Hôm nay journal giữ **một hàng mỗi tệp** (khóa `f"{owner}:{file_id}"`, `journal.put(queued, replace=True)`, `harness_index.py:820-837`), và `operation` bỏ mọi ứng viên có `generation` khác hàng journal (`:375-381`). `generation` digest tên collection và kích thước chunk (`:792-794`). Vì vậy, nếu reindex một tệp sang `_v2` (hoặc chunker v2) mà không đổi schema, tìm trên `_v1` sẽ không còn trả gì cho tệp đó, kể cả khi `ASSISTANT_RAG_HYBRID=0`. PR 5a đổi khóa journal thành `(owner, file, binding collection/chunker)` và thêm test: sau khi một tệp được index vào `_v2`, tìm trên `_v1` vẫn trả hit cho tệp đó.
+  - **Đã làm (PR 5a, 2026-12-18, chưa đổi hành vi live):**
+    - **Khóa.** Binding gồm `collection_name`, `model_fingerprint` và `chunker`. Trong bộ nhớ, mỗi binding giữ một hàng riêng cho mỗi tệp ở khóa `owner:file|<binding id>` (digest 32 hex của binding). Trường `key` trong hàng vẫn là `owner:file`.
+    - **Dùng chung store.** `HarnessIndexService.journal` là view của binding hiện tại. Tham số `journal_store=` cho service của binding khác (PR 5c) dùng chung store với service chính.
+    - **Trên đĩa (rollback mã).** Binding chính là binding của service mở store.
+      - `journal.json` giữ đúng định dạng của các bản trước PR 5a: mỗi tệp một hàng của binding chính, ở khóa trần.
+      - Hàng của binding khác nằm trong `journal-bindings.json`, cùng với hàng không ghi binding mà hàng của binding chính đã thay chỗ.
+      - Hệ quả: bản trước PR 5a vẫn đọc và đếm đúng, journal không lớn gấp đôi, mỗi tệp vẫn có trần 4 MiB.
+      - Khi nạp, hai tệp được gộp theo binding; nếu trùng, hàng có `updated_at` mới hơn thắng, nên chuyển ngược rồi tiến lại vẫn đúng.
+      - Đổi binding chính thì lần ghi kế tiếp chuyển các hàng về đúng tệp.
+      - Thứ tự ghi: `journal-bindings.json` trước, vẫn giữ các hàng đang chuyển sang `journal.json` (khi đổi binding chính); rồi `journal.json`; rồi `journal-bindings.json` bỏ các hàng đó. Ở mỗi bước, mọi hàng đều có trên đĩa; hỏng giữa chừng thì lần nạp sau giữ hàng mới hơn. Vì có lúc `journal-bindings.json` giữ tạm hàng của mọi binding, trần của tệp này là 8 MiB; `journal.json` vẫn 4 MiB.
+    - **Hàng live hiện có.** Hàng không ghi chunker được coi là `structured-chunks-v1`. Đây là tên cố định, không theo hằng số `CHUNK_VERSION` có thể đổi về sau. Vì vậy 4 hàng live vẫn `active` và không phải index lại.
+    - **Hàng không ghi binding.** Hàng loại này hiện ở mọi binding (`binding_unverified`) cho tới khi một hàng có binding và cùng generation thay nó.
+    - **Tệp chỉ có hàng ở binding khác.** Báo như trước PR 5a, không bao giờ `active`:
+      - có điểm ở binding khác thì báo `stale`/`namespace_rebound`. `--rebind-stale` vẫn cho chip "Index cũ" và tệp được xếp hàng lại;
+      - hàng mới nhất là deferred/failed/cancelled thì giữ trạng thái và mã lỗi, nên vòng thử lại vẫn nhặt được.
+    - **Script provision.** Script không đổi: nó vẫn đọc `journal.json`.
+    - **Gợi ý cỡ chunk.** Gợi ý lấy từ binding khác khi cùng model và chunker, kể cả khi job đã ghi dấu queued trước.
+    - **Hiệu năng.** `status` và `retry_candidates` chạy tuyến tính nhờ chỉ mục theo tệp.
+    - **Hạn chế.** Hợp đồng model D22 vẫn ghim tên `la_chunks_{model}_v1`, nên PR 5c phải mở rộng hợp đồng. Test giả lập `_v2` bằng cách nới hợp đồng ngay trong test.
 - **Collection `_v2` song song.** `_v1` giữ nguyên, tiếp tục phục vụ khi `ASSISTANT_RAG_HYBRID` tắt.
 - **Reindex** chạy bằng job nền sẵn có, chỉ khi CORE rảnh. Thời gian chưa đo, phải đo trên thư viện thật ở PR 5c.
 - **Chunker v2** là generation mới, ghi vào hàng journal riêng của binding mới. Journal ghi `chunker`, `size`, `generation`. Hàng của v1 không đổi (sau PR 5a).
