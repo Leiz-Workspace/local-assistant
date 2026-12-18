@@ -1,4 +1,4 @@
-"""LIP-001 smoke (not registered): one sandboxed audio.cpp LatentSync run with the CLI log kept.
+"""LIP-001 r0 smoke (registered in ADR-227 §11.6a, not a gate): one sandboxed LatentSync run.
 
 The first real run of the pinned audio.cpp build on this host. It uses the app's own pieces: the
 voice is normalized and the face video becomes the silent 25 fps reference in the FFmpeg sandbox
@@ -7,10 +7,11 @@ voice is normalized and the face video becomes the silent 25 fps reference in th
 (lipsync.audiocpp_command) with two diagnostic flags appended: --log (framework progress and
 timing) and --metrics (wall time and RTF). stdout and stderr go to <out>/cli.log. While the CLI
 runs it samples GPU memory used and MemAvailable/swap (video_eval.Sampler). The CLI's frame
-sidecar is checked like a job (lipsync.parse_metadata); the raw frames are deleted with the job
-directory unless --keep-frames moves them to <out>. There is no AI label and no MP4 here: the
-registered runner (benchmarks/lipsync_eval.py) does the full job. <out>/smoke.json records codes,
-sizes, timings and the SHA-256 of the inputs only.
+sidecar is checked like a job (lipsync.parse_metadata); the raw frames are always deleted with the
+job directory and never leave it: they carry no AI label and no review, so the tool has no option
+to keep them (the owner's rule allows lip sync of a real person only with a visible AI label; the
+registered runner benchmarks/lipsync_eval.py does the full labelled, reviewed job). <out> holds
+only cli.log and smoke.json, which records codes, sizes, timings and the SHA-256 of the inputs.
 
 The tool never starts, stops or pauses a service. CORE must already be down with no ADR-228
 pause record (for example `stacks/bin/aevra-stack down core`, then `up core` afterwards): it takes
@@ -18,6 +19,12 @@ the CORE measurement lock (benchmarks/gpu_measurement_lock.py, which refuses cor
 the whole run and refuses core_not_paused while CORE answers. Faces and voices are the
 operator's consented private files; they never enter the repository. --dry-run prints the plan
 and the sandbox command shape and touches nothing else.
+
+Exit codes (ADR-227 §11.6a): 0 ok; 2 refused before the CLI ran (files, inputs, out dir, lock,
+CORE answering, device nodes, voice or face the backend refuses, disk floor); 3 the CLI ran and
+failed (worker_failed, timeout, output_invalid); 130 interrupted (Ctrl-C, code interrupted, or
+SIGTERM, code cancelled). Every exit after the lock is taken writes smoke.json with the fields
+computed so far, including job_dir_removed and core_down_after once a job directory existed.
 
     uv run --no-sync python -m benchmarks.lipsync_smoke --face F.mp4 --voice V.wav --out DIR
 """
@@ -45,6 +52,7 @@ from src.application.ports.media_generation import GenerationError  # noqa: E402
 from src.infrastructure import lipsync  # noqa: E402
 
 EVAL_ID = "MODEL-EVAL-LIP-001-smoke"
+ROUND = "r0"
 SEED = 20261218
 MAX_FACE_BYTES = 48 * 1024 * 1024
 MAX_VOICE_BYTES = 16 * 1024 * 1024
@@ -89,7 +97,6 @@ def parse_args(argv):
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--models-root", type=Path, default=lipsync.MODELS_ROOT)
     parser.add_argument("--runtime-dir", type=Path, default=None)
-    parser.add_argument("--keep-frames", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if not args.dry_run and None in (args.face, args.voice, args.out):
@@ -125,7 +132,9 @@ def plan(config, args):
     )
     return dict(
         eval=EVAL_ID,
-        registered=False,
+        round=ROUND,
+        registered=True,
+        gate=False,
         model_revision=config.revision,
         runtime_commit=config.runtime["commit"],
         request=config.request,
@@ -172,13 +181,27 @@ def sha256(data):
 
 
 def smoke(
-    args, backend, config, inputs, files, *, runner, sampler, health, cancel, devices
+    args,
+    backend,
+    config,
+    inputs,
+    files,
+    *,
+    runner,
+    sampler,
+    health,
+    cancel,
+    devices,
+    record=None,
 ):
-    """Prepare, run and check one job; return the record (the job directory is always removed)."""
+    """Prepare, run and check one job into ``record`` (shared with the caller, so an exception
+    still leaves every field computed so far); return it. The job directory is always removed.
+    """
     face, voice = inputs
     model, bin_dir = files
     mux = backend.media_mux(config)
-    record = dict(core_down_before=core_down(health()))
+    record = {} if record is None else record
+    record.update(core_down_before=core_down(health()), job_dir_removed=True)
     if not record["core_down_before"]:
         raise SmokeRefused("core_not_paused")
     try:
@@ -197,6 +220,7 @@ def smoke(
         workdir = backend.make_job_dir(frame_bytes * window[1])
     except GenerationError as error:
         raise SmokeRefused(error.code) from None
+    record["job_dir_removed"] = False
     record.update(
         width=width,
         height=height,
@@ -247,9 +271,6 @@ def smoke(
                 record["code"] = "output_invalid"
             else:
                 record.update(frames=frames, frames_bytes=size)
-                if args.keep_frames:
-                    for name in (lipsync.FRAMES_NAME, lipsync.METADATA_NAME):
-                        shutil.move(job_out / name, args.out / name)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
         record["job_dir_removed"] = not workdir.exists()
@@ -313,8 +334,10 @@ def main(
     cancel = threading.Event()
     previous = signal.signal(signal.SIGTERM, lambda *_: cancel.set())
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    record = {}
+    exit_code = None
     try:
-        record = smoke(
+        smoke(
             args,
             backend,
             config,
@@ -325,17 +348,22 @@ def main(
             health=health,
             cancel=cancel,
             devices=devices,
+            record=record,
         )
     except SmokeRefused as refused:
-        record = dict(code=refused.code)
+        # Every SmokeRefused is raised before the CLI starts.
+        record["code"] = refused.code
+        exit_code = 2
     except KeyboardInterrupt:
-        record = dict(code="interrupted")
+        record["code"] = "interrupted"
     finally:
         signal.signal(signal.SIGTERM, previous)
         lock.release()
     result = dict(
         eval=EVAL_ID,
-        registered=False,
+        round=ROUND,
+        registered=True,
+        gate=False,
         model_revision=config.revision,
         runtime_commit=config.runtime["commit"],
         seed=args.seed,
@@ -356,7 +384,9 @@ def main(
         stream.write("\n")
     ok = record.get("code") == "ok"
     print(json.dumps(dict(ok=ok, **record), ensure_ascii=False))
-    if record.get("code") == "interrupted":
+    if exit_code is not None:
+        return exit_code
+    if record.get("code") in ("interrupted", "cancelled"):
         return 130
     return 0 if ok else 3
 

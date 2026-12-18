@@ -154,7 +154,8 @@ def test_dry_run_prints_the_plan_and_touches_nothing(layout, capsys, tmp_path):
     )
     assert code == 0 and Lock.instances == []
     plan = json.loads(capsys.readouterr().out)
-    assert plan["registered"] is False and plan["seed"] == tool.SEED
+    assert plan["registered"] is True and plan["gate"] is False
+    assert plan["round"] == "r0" and plan["seed"] == tool.SEED
     assert plan["command"][-2:] == ["--log", "--metrics"]
     assert "--dev-bind" in plan["command"] and "/sys" in plan["command"]
     assert not layout["jobs"].exists()
@@ -165,7 +166,8 @@ def test_a_smoke_run_records_the_cli_and_cleans_up(layout, files, tmp_path, caps
     code, out, runner = run(layout, files, tmp_path)
     assert code == 0
     result = json.loads((out / "smoke.json").read_text())
-    assert result["code"] == "ok" and result["registered"] is False
+    assert result["code"] == "ok" and result["registered"] is True
+    assert result["round"] == "r0" and result["gate"] is False
     assert result["frames"] == 52 and result["frames_bytes"] == 52 * FRAME_BYTES
     assert (result["width"], result["height"]) == (REF_W, REF_H)
     assert result["window"] == list(lipsync.frame_window(2.0, 25, 16))
@@ -173,7 +175,7 @@ def test_a_smoke_run_records_the_cli_and_cleans_up(layout, files, tmp_path, caps
     assert result["core_down_before"] and result["core_down_after"]
     assert result["face_sha256"] == tool.sha256(MP4)
     assert (out / "cli.log").read_bytes() == b"session.wall_ms=1\n"
-    assert not (out / lipsync.FRAMES_NAME).exists()
+    assert sorted(p.name for p in out.iterdir()) == ["cli.log", "smoke.json"]
     assert jobs_left(layout) == []
     lock = Lock.instances[-1]
     assert lock.acquired and lock.released and lock.stack == "core"
@@ -194,33 +196,40 @@ def stat_mode(path):
     return os.stat(path).st_mode & 0o777
 
 
-def test_keep_frames_moves_the_raw_frames_out(layout, files, tmp_path):
-    code, out, _ = run(layout, files, tmp_path, "--keep-frames")
-    assert code == 0
-    assert (out / lipsync.FRAMES_NAME).stat().st_size == 52 * FRAME_BYTES
-    assert json.loads((out / lipsync.METADATA_NAME).read_text())["frames"] == 52
-    assert jobs_left(layout) == []
+def test_there_is_no_way_to_keep_the_unlabelled_frames(layout, files, tmp_path, capsys):
+    # The raw frames carry no AI label and no review; the owner's rule forbids keeping them.
+    Lock.instances.clear()
+    with pytest.raises(SystemExit) as exited:
+        run(layout, files, tmp_path, "--keep-frames")
+    assert exited.value.code == 2 and Lock.instances == []
+    assert not (tmp_path / "smoke-out").exists() and jobs_left(layout) == []
+    assert "keep" not in capsys.readouterr().out
+    source = Path(tool.__file__).read_text(encoding="utf-8")
+    assert "shutil.move" not in source and "keep_frames" not in source
 
 
 @pytest.mark.parametrize(
-    "runner, expected",
+    "runner, expected, exit_code",
     [
-        (Runner(returncode=1), "worker_failed"),
-        (Runner(raises=subprocess.TimeoutExpired("bwrap", 1500)), "timeout"),
-        (Runner(raises=MediaMuxError("media_mux_cancelled")), "cancelled"),
-        (Runner(raises=OSError("bwrap missing")), "worker_failed"),
-        (Runner(frames=500), "output_invalid"),
-        (Runner(extra_bytes=3), "output_invalid"),
+        (Runner(returncode=1), "worker_failed", 3),
+        (Runner(raises=subprocess.TimeoutExpired("bwrap", 1500)), "timeout", 3),
+        (Runner(raises=MediaMuxError("media_mux_cancelled")), "cancelled", 130),
+        (Runner(raises=OSError("bwrap missing")), "worker_failed", 3),
+        (Runner(frames=500), "output_invalid", 3),
+        (Runner(extra_bytes=3), "output_invalid", 3),
     ],
+    ids=["exit1", "timeout", "sigterm", "launch", "frames", "bytes"],
 )
 def test_worker_failures_are_codes_and_always_clean_up(
-    layout, files, tmp_path, runner, expected
+    layout, files, tmp_path, runner, expected, exit_code
 ):
     Lock.instances.clear()
     code, out, runner = run(layout, files, tmp_path, runner=runner)
-    assert code == 3
+    assert code == exit_code
     result = json.loads((out / "smoke.json").read_text())
-    assert result["code"] == expected and result["job_dir_removed"]
+    assert result["code"] == expected and result["job_dir_removed"] is True
+    assert result["core_down_after"] is True
+    assert not (out / lipsync.FRAMES_NAME).exists()
     assert jobs_left(layout) == [] and Lock.instances[-1].released
 
 
@@ -232,7 +241,11 @@ def test_an_interrupt_retires_the_run_releases_the_lock_and_exits_130(
         layout, files, tmp_path, runner=Runner(raises=KeyboardInterrupt())
     )
     assert code == 130
-    assert json.loads((out / "smoke.json").read_text())["code"] == "interrupted"
+    result = json.loads((out / "smoke.json").read_text())
+    assert result["code"] == "interrupted"
+    # The fields smoke() computed before and in its finally survive the interrupt.
+    assert result["job_dir_removed"] is True and result["core_down_after"] is True
+    assert result["core_down_before"] is True and result["width"] == REF_W
     assert jobs_left(layout) == [] and Lock.instances[-1].released
 
 
@@ -240,15 +253,17 @@ def test_core_up_refuses_before_any_work(layout, files, tmp_path):
     Lock.instances.clear()
     runner = Runner()
     code, out, _ = run(layout, files, tmp_path, health=Health(up_at={1}), runner=runner)
-    assert code == 3 and runner.calls == []
-    assert json.loads((out / "smoke.json").read_text())["code"] == "core_not_paused"
+    assert code == 2 and runner.calls == []
+    result = json.loads((out / "smoke.json").read_text())
+    assert result["code"] == "core_not_paused" and result["core_down_before"] is False
+    assert result["job_dir_removed"] is True
     assert Lock.instances[-1].released and jobs_left(layout) == []
 
 
 def test_missing_device_nodes_refuse_before_the_job_dir(layout, files, tmp_path):
     runner = Runner()
     code, out, _ = run(layout, files, tmp_path, runner=runner, devices=lambda i: None)
-    assert code == 3 and runner.calls == []
+    assert code == 2 and runner.calls == []
     assert (
         json.loads((out / "smoke.json").read_text())["code"] == "device_nodes_missing"
     )
@@ -295,7 +310,30 @@ def test_a_voice_the_backend_refuses_is_a_finite_code(layout, files, tmp_path):
     short = tmp_path / "short.wav"
     short.write_bytes(wav_of(0.2))
     code, out, runner = run(layout, (face, short), tmp_path)
-    assert code == 3 and runner.calls == []
+    assert code == 2 and runner.calls == []
     assert (
         json.loads((out / "smoke.json").read_text())["code"] == "lipsync_audio_invalid"
     )
+
+
+def test_a_disk_refusal_is_exit_2_and_leaves_no_job_dir(layout, files, tmp_path):
+    from src.application.ports.media_generation import GenerationError
+
+    backend = backend_for(layout)
+
+    def full(_bytes):
+        raise GenerationError("lipsync_disk_insufficient")
+
+    backend.make_job_dir = full
+    runner = Runner()
+    code, out, _ = run(
+        layout,
+        files,
+        tmp_path,
+        runner=runner,
+        backend_factory=lambda args, environ: backend,
+    )
+    assert code == 2 and runner.calls == []
+    result = json.loads((out / "smoke.json").read_text())
+    assert result["code"] == "lipsync_disk_insufficient"
+    assert result["job_dir_removed"] is True and jobs_left(layout) == []
