@@ -1,0 +1,88 @@
+{
+  "description": "ADR-224 §9 (MODEL-EVAL-002 arm R2): Qwen3-VL-Reranker-2B, text only, in its sentence-transformers CrossEncoder formulation (additional_chat_templates/reranker.jinja, default prompt as the instruction, 1_LogitScore yes minus no). Behind ASSISTANT_RAG_RERANK=0 and ASSISTANT_RAG_RERANK_MODEL; evaluation profile, no production model change.",
+  "id": "qwen3-vl-reranker-2b",
+  "kind": "qwen3_vl_yes_no",
+  "runtime": "transformers-4.57",
+  "repository": "Qwen/Qwen3-VL-Reranker-2B",
+  "revision": "4bd860ac4f15ad1897a214615cccc700f8f71818",
+  "license": "apache-2.0",
+  "directory": "models/candidates/rag/qwen3-vl-reranker-2b",
+  "dtype": "bfloat16",
+  "devices": [
+    "cpu",
+    "cuda"
+  ],
+  "memory_bytes": 8589934592,
+  "max_pair_tokens": 1536,
+  "max_candidates": 12,
+  "micro_batch": 4,
+  "threads": 2,
+  "scoring": "sigmoid_of_yes_minus_no_logit",
+  "instruction": "Retrieve text relevant to the user's query.",
+  "class_token_ids": {
+    "no": 2152,
+    "yes": 9693
+  },
+  "artifacts": [
+    {
+      "local": "1_LogitScore/config.json",
+      "bytes": 57,
+      "sha256": "73e3156450564d8a98b7e47bcf5aace0f29600828b51937da545571e84db3ff3"
+    },
+    {
+      "local": "added_tokens.json",
+      "bytes": 707,
+      "sha256": "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680"
+    },
+    {
+      "local": "additional_chat_templates/reranker.jinja",
+      "bytes": 2443,
+      "sha256": "47c758cb74d7f1e20e22483949a5ba4c8c1f4515126ad173da1c63211f472aa7"
+    },
+    {
+      "local": "chat_template.jinja",
+      "bytes": 5292,
+      "sha256": "3636d0f0bd6bef02654cdffdc447b79cb2cef8ab02cc75267345946291a489e4"
+    },
+    {
+      "local": "config.json",
+      "bytes": 1652,
+      "sha256": "82d38a8f803e38e13986fdd622114a6fec12a834adbd3cee9253d757a257d23d"
+    },
+    {
+      "local": "config_sentence_transformers.json",
+      "bytes": 294,
+      "sha256": "5583a19d9f4d7e6e91f44b1181b107de6f7f887822bfc3d9e8286f0f8ac579f2"
+    },
+    {
+      "local": "merges.txt",
+      "bytes": 1671853,
+      "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+    },
+    {
+      "local": "model.safetensors",
+      "bytes": 4255140312,
+      "sha256": "466ec01961061e9d7f804b4fb1625fb6f406106cd1567e026096d4736fa9d5b9"
+    },
+    {
+      "local": "special_tokens_map.json",
+      "bytes": 613,
+      "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd"
+    },
+    {
+      "local": "tokenizer.json",
+      "bytes": 11422654,
+      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+    },
+    {
+      "local": "tokenizer_config.json",
+      "bytes": 5445,
+      "sha256": "81ec7bb9530159b326c0bef1d0b6c33d392090524014ea3f0123a3c1eb9c2af5"
+    },
+    {
+      "local": "vocab.json",
+      "bytes": 2776833,
+      "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+    }
+  ]
+}

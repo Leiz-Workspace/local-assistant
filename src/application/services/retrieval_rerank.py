@@ -37,8 +37,20 @@ MIN_CANDIDATES = 2
 BREAKER_FAULTS = 3
 BREAKER_SECONDS = 300.0
 REFUSAL_CODES = frozenset({"rerank_token_limit", "rerank_input_invalid"})
-# Outcomes that say nothing about the worker's health: neither a fault nor a success.
-NEUTRAL_CODES = frozenset({"skipped", "rerank_busy", "rerank_breaker_open"})
+# Outcomes that say nothing about the worker's health: neither a fault nor a success. A
+# refused GPU lease (ADR-224 §9.3: voice or an image job holds the GPU) is one of them, and
+# so is a batch that found no resident CUDA worker (§9.5: its start runs in the background,
+# or a cooldown after a worker that scored nothing).
+NEUTRAL_CODES = frozenset(
+    {
+        "skipped",
+        "rerank_busy",
+        "rerank_breaker_open",
+        "rerank_gpu_unavailable",
+        "rerank_gpu_starting",
+        "rerank_gpu_cooldown",
+    }
+)
 LOGGER = logging.getLogger(__name__)
 
 

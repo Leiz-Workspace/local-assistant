@@ -1,4 +1,11 @@
-"""Serve Stage A reranker pair scores from one resident credential-free bounded CPU worker (ADR-224)."""
+"""Serve Stage A reranker pair scores from one resident credential-free bounded worker (ADR-224).
+
+This file is also the shared entry point of the other uv environments
+(``rag_reranker_worker_cuda.py``, ``rag_reranker_worker_tf5.py``,
+``rag_reranker_worker_tf5_cuda.py``): they pin other torch/transformers builds and call
+``main`` here. The host chooses the device (``RAG_RERANK_DEVICE``, CPU by default) and the
+address-space cap (``RAG_RERANK_MEMORY_BYTES``, equal to the profile's ``memory_bytes``).
+"""
 # /// script
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["torch==2.10.0+cpu", "transformers==4.57.6", "numpy==2.5.4", "httpx==0.28.1", "typing-extensions==4.15.0"]
@@ -41,6 +48,8 @@ MEMORY_BYTES = 5 * 1024**3
 # 10 s request can use at the profile's maximum of 16 threads).
 CPU_SECONDS = 3600
 RETIRE_CPU_SECONDS = 3000
+MEMORY_ENV = "RAG_RERANK_MEMORY_BYTES"
+MAX_MEMORY_BYTES = 16 * 1024**3
 REFUSALS = ("rerank_input_invalid", "rerank_token_limit")
 
 
@@ -128,21 +137,64 @@ def serve(out, source, model, clock=cpu_seconds, retire_at=RETIRE_CPU_SECONDS):
             return 0
 
 
+def memory_limit(environ=None):
+    """The address-space cap the host asked for (the default when unset); None if invalid."""
+    environ = os.environ if environ is None else environ
+    value = environ.get(MEMORY_ENV)
+    if value is None:
+        return MEMORY_BYTES
+    if not value.isdigit() or not 1024**3 <= int(value) <= MAX_MEMORY_BYTES:
+        return None
+    return int(value)
+
+
+def requested_device(environ=None):
+    """ "cpu" (default) or "cuda"; None for anything else."""
+    environ = os.environ if environ is None else environ
+    device = environ.get("RAG_RERANK_DEVICE") or "cpu"
+    return device if device in ("cpu", "cuda") else None
+
+
+def device_allowed(device, environ=None):
+    """A CPU worker needs an empty GPU list; a CUDA worker exactly one device index."""
+    environ = os.environ if environ is None else environ
+    visible = environ.get("CUDA_VISIBLE_DEVICES")
+    if device == "cpu":
+        return visible == ""
+    return device == "cuda" and visible is not None and visible.isdigit()
+
+
 def main():
-    """Load once, announce readiness bound to the profile, then serve line requests."""
-    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+    """Load once, announce readiness bound to the profile, then serve line requests.
+
+    The CPU worker runs under RLIMIT_AS (the profile's ``memory_bytes``). A CUDA worker maps
+    the driver's large virtual ranges, so it runs without RLIMIT_AS; the host admits it only
+    under a GPU lease and with the same available-memory preflight.
+    """
+    device = requested_device()
+    limit = memory_limit()
+    if device != "cuda":
+        cap = MEMORY_BYTES if limit is None else limit
+        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS + 1))
     out = private_stdout()
     try:
-        # The host always clears the GPU list; a worker started any other way stays off it.
-        if os.environ.get("CUDA_VISIBLE_DEVICES") != "":
-            raise ValueError("reranker_cpu_runtime_required")
+        # The host clears the GPU list for a CPU worker and names one device for a CUDA
+        # worker; a worker started any other way refuses before importing a model.
+        if device is None or limit is None or not device_allowed(device):
+            raise ValueError("reranker_runtime_required")
         from scripts.qwen_ingestion_encoder import supervise_parent
-        from scripts.rag_reranker_runtime import create_reranker, load_profile
+        from scripts.rag_reranker_runtime import (
+            create_reranker,
+            load_profile,
+            profile_memory_bytes,
+        )
 
         supervise_parent()
         profile, profile_sha256 = load_profile()
-        model = create_reranker(profile, profile_sha256)
+        if profile_memory_bytes(profile) != limit:
+            raise ValueError("reranker_memory_mismatch")
+        model = create_reranker(profile, profile_sha256, device=device)
     except Exception:
         logger.warning("rag_rerank_worker_start_failed")
         send(out, dict(error="rerank_unavailable"))
@@ -155,6 +207,7 @@ def main():
             kind=profile["kind"],
             fingerprint=model.fingerprint,
             max_tokens=model.max_tokens,
+            device=device,
         ),
     )
     logger.info("rag_rerank_worker_ready fingerprint=%s", model.fingerprint[:12])

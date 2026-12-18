@@ -1,0 +1,77 @@
+{
+  "description": "ADR-224 §9 (MODEL-EVAL-002 arm R4): nvidia/Nemotron-3.5-Rerank-1B-BF16, text path (bidirectional Ministral3, mean pooling, float32 2_Dense head of the CrossEncoder). Remote code model.py reviewed and pinned, never executed. Needs the transformers 5.20 worker. OpenMDW-1.1. Behind ASSISTANT_RAG_RERANK=0; evaluation profile.",
+  "id": "nemotron-3.5-rerank-1b",
+  "kind": "nemotron_mistral3_rerank",
+  "runtime": "transformers-5.20",
+  "repository": "nvidia/Nemotron-3.5-Rerank-1B-BF16",
+  "revision": "d92998e5f2759b9668c592dc1a7bd41fc8448ef6",
+  "license": "openmdw-1.1",
+  "directory": "models/candidates/rag/nemotron-3.5-rerank-1b-bf16",
+  "weights": "model-00001-of-00001.safetensors",
+  "dtype": "bfloat16",
+  "devices": [
+    "cpu",
+    "cuda"
+  ],
+  "memory_bytes": 7516192768,
+  "max_pair_tokens": 2048,
+  "max_candidates": 12,
+  "micro_batch": 4,
+  "threads": 2,
+  "scoring": "sigmoid_of_single_logit",
+  "reviewed_remote_code": [
+    "model.py"
+  ],
+  "artifacts": [
+    {
+      "local": "2_Dense/config.json",
+      "bytes": 204,
+      "sha256": "97128205b87a5635b3d313aaf854afa2fa3dcc53e56595ff48165944574c2517"
+    },
+    {
+      "local": "2_Dense/model.safetensors",
+      "bytes": 8312,
+      "sha256": "416466f8d28306d98691c3344e2132144d7c8963a17af8930de6fe21c34b3dc4"
+    },
+    {
+      "local": "LICENSE",
+      "bytes": 2796,
+      "sha256": "5ae76a0d16eef67e28c81bfdb0b3c8687d14e9b57094090151e7541aac457ae9"
+    },
+    {
+      "local": "chat_template.jinja",
+      "bytes": 4608,
+      "sha256": "f2fb4bb2c72df2255ca5b7047d8dc38842302fed3860b67ec161144cb71e39e3"
+    },
+    {
+      "local": "config.json",
+      "bytes": 3071,
+      "sha256": "06697acce7666dafd7f1877d399a6783fdc01607ae1a0b5574f087bb38e83d60"
+    },
+    {
+      "local": "config_sentence_transformers.json",
+      "bytes": 186,
+      "sha256": "9e040fde77575f8b68e8ad5fa518406e6ecc32cd952e97caaca355fbe5694b63"
+    },
+    {
+      "local": "model-00001-of-00001.safetensors",
+      "bytes": 3109475696,
+      "sha256": "ffc7b90154df177bc29f4612fe006d399d548adcbb5f5eb97ec8b133c060c29f"
+    },
+    {
+      "local": "model.py",
+      "bytes": 1641,
+      "sha256": "2eacda8f8c3a7420dbbee4c81ad4d5541b3e0ec357036cd9062071e938a3a376"
+    },
+    {
+      "local": "tokenizer.json",
+      "bytes": 17077723,
+      "sha256": "541bd0794d6befaeb1c68899c51ee47ff082898ab3cd9f45b6a7edafb2d3757e"
+    },
+    {
+      "local": "tokenizer_config.json",
+      "bytes": 21263,
+      "sha256": "384291712b80958e8c039a8c8afc318a11b0a7d7231f082381050f9a0ea6cad0"
+    }
+  ]
+}
