@@ -1115,3 +1115,38 @@ Nguyên tắc:
 10. Chấp nhận r3 có thể trượt gate 4, 5 hoặc 7.
 
 Thay đổi kế hoạch PR khi cài đặt: PR-B, PR-C và PR-D có thể gộp vào một PR `feat:` (cùng sau cờ, nhiều commit tách theo phần) để giảm số lần chạy CI trên runner đang tải nặng. PR-A vẫn tách riêng vì là thay đổi production.
+
+### 12.18 Ghi chú hiện thực (PR-A đã merge; PR-B/C/D gộp một PR, cờ tắt)
+
+- **PR-A** merge vào `production` ngày 2026-12-18 (#268, `871aac4`), CI xanh sau ba lần chạy lại vì máy tải nặng. Replay offline trên S0 (ADR-221): 14/363 lượt chỉ còn markup và sẽ thêm một lệnh gọi answer (T0-forced 10, K0 2, T0-nat 2). Trên r2: 8/64, khớp §11.7. Lệch thiết kế:
+  - `strip_call_markup` bỏ cả khối `<function=…>` + `<parameter=…>` tới `</function>` hoặc hết chữ;
+  - markup trong khối code thụt 4 dấu cách **không** được coi là code: trong Markdown đó thường là chữ của mục danh sách, coi là code sẽ để markup thật lọt ra.
+- **PR-B/C/D gộp một PR `feat:`** (theo ghi chú cuối §12.17), mỗi phần là các commit riêng. Khi cờ tắt, byte production không đổi; có ghim hash vàng trên 16 tệp `corpus_r2`, cùng test TPE-2 và golden capabilities.
+- **Lệch thiết kế đã nhận:**
+  1. **Sửa test r2.** §12.4 đòi `tests/test_file_code_r2.py` xanh mà không sửa. Nhưng các test route của file đó chạy với cờ bật ở files layout, đúng phần r3 đổi theo thiết kế. Đã sửa 7 test (10 case) sang hành vi mới: câu trả lời và tên do host đặt. Helper `o3_turn` stub `host_outline`, vì N1 chạy một chương trình trước vòng lặp. Các test cờ tắt giữ nguyên.
+  2. **Phạm vi bộ chặn chặt.** §12.4 nói "chỉ khi cờ bật", còn bảng §12.3 ghi lượt data layout giữ byte r2. Bên cài đặt chọn §12.3: luật chặt chỉ áp trên lượt files layout cờ bật. Lượt cờ bật vẽ biểu đồ hay tính toán giữ cách đọc của r2. Có test ghim (`test_flag_on_data_layout_keeps_the_r2_claim_reading`). Đây là lựa chọn hẹp hơn; chủ dự án có thể đổi lại.
+  3. **Câu chính sách files layout** không còn bảo model "lưu tên mới". Nay câu nói host đặt tên bản sao, bản gốc giữ nguyên, dài dưới 400 byte.
+  4. **Mã lỗi chế độ mở.** Mã worker `output_unreadable`/`output_no_change` không thêm vào bản đồ `STATUS` công khai, vì sẽ đổi golden capabilities và chữ trạng thái tiếng Việt. Host trả `output_rejected` kèm lý do `unreadable`/`no_change`.
+  5. **Dấu chữ ẩn chỉ trích dẫn khi cờ bật.** `quote_host_markers` đọc cờ từ `apps.harness.assistant_flags`, import trong hàm. Khi cờ tắt, dữ liệu có dòng `[Chữ ẩn`, `┆`, `thông báo của hệ thống` giữ nguyên byte.
+  6. **Ghi chú tệp và dàn ý chỉ tới O3.** Request quyết định của O2 chỉ mang ngữ cảnh trong whitelist. N1 chỉ chạy khi engine là `o3`, thêm khoảng 1–3 s cho mỗi lượt files layout cờ bật có đầu vào .docx/.xlsx/.pptx.
+  7. **Chỉ mục RAG giữ reader không đánh dấu.** Chunk và nhãn sheet không đổi. Đính kèm, `file.read_range`/`outline`/`grep` và `/read` dùng reader đánh dấu khi cờ bật.
+  8. **Dòng thật bắt đầu bằng `Tệp mới:`** trong chữ model cũng bị gắn `(trích)`. Trông lạ nhưng không mất gì.
+  9. **`x.open(var)` với mode là biến** không còn tính là ghi. Nếu sót một lần ghi, câu trả lời của model được giữ và vẫn qua bộ chặn chặt.
+- **Xác minh §12.17 mục 8:**
+  - (a) Ghi chú tệp nằm ở cuối phần composer: `agent_call` → `prepare` → `compose_context`; seal request CORE chỉ trung hòa literal đặc biệt.
+  - (b) **Không có cache phía server.** `/attachments/extract` chạy một lần lúc tải lên; web client giữ `content` trong tin nhắn và gửi lại cho lượt đó, kể cả khi regenerate hay sửa (`app.js` khoảng dòng 778). Hệ quả: tệp tải lên lúc cờ tắt sẽ không có rào chữ ẩn nếu sau đó mới bật cờ.
+  - (c) Web client chỉ gửi chữ người dùng gõ trong `role=user`; đính kèm đi ở trường riêng. Vì vậy luật giữ tên người dùng không bao giờ thấy chữ trong tệp. Client API khác web vẫn có thể gửi bất kỳ thứ gì.
+  - (d) Tín hiệu connector và `turn_bindings` chỉ đọc tin `role=user` cuối (`latest_user_text`).
+  - Runner dùng chung artifact store hay Qdrant với production hay không: kiểm ở PR-E (runner r3), chưa kiểm ở đây.
+- **Giới hạn đã biết (chưa sửa):**
+  - `file.search` và `knowledge.search` vẫn trả chữ ẩn không rào, vì chỉ mục RAG không đánh dấu.
+  - Lỗ phát hiện: màu theme/indexed, tô nền kiểu bảng, nền layout/master, offset của shape nhóm chưa được giải. Chữ trắng trên nền kiểu bảng bị coi là ẩn; nó được rào, không bị bỏ.
+  - Sau khi xóa một khối, `int(Block)` giữ số cũ.
+  - Bộ lọc stdout so byte chính xác. Chương trình in tên ở dạng escape vẫn cho model thấy tên nó chọn.
+  - Phiên bản lxml trong sandbox và trên host khác nhau.
+  - Văn bản host chỉ có tiếng Việt (§12.17 mục 9).
+- **Kiểm phần mềm** (không phải đo chất lượng model):
+  - Ba review đối kháng (đúng sai, an toàn, thiết kế); mọi phát hiện đã nhận đều có test.
+  - Cụm test tập trung sau khi gộp `production` `a6deacb`: 1288 passed, 2 skipped (test nhánh đổi, đính kèm, office, TPE-2, chat stream, product harness, `core_request_registry`, `special_literals_layer1`).
+  - Full suite trước đó trong worktree: 126 failed, đều do môi trường (dữ liệu oracle coding, dữ liệu TTS, live e2e, chế độ 664 của browser worker trong worktree).
+  - JS 659/0. Ruff sạch trên 51 tệp Python.

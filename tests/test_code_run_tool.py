@@ -712,3 +712,329 @@ def test_e14_code_output_and_names_never_reach_logs(
         assert MARKER not in record.getMessage()
         assert MARKER not in str(record.args)
         assert record.exc_info is None or MARKER not in repr(record.exc_info)
+
+
+# --- ADR-222 §12.2/§12.9: host names, scrubbed output, failed runs, write signal --------------
+
+from apps.harness.code_tool import program_writes  # noqa: E402
+from src.application.services.code_intent import file_code_inputs  # noqa: E402
+
+RUNTIME_NAME_PROGRAM = (
+    "import re, aevra_office as ao\n"
+    "d = ao.load('hop dong.docx')\n"
+    "name = re.search(r'save as (\\S+)', ao.inspect(d)).group(1)\n"
+    "ao.save(d, name)\n"
+    "print('wrote', name)\n"
+)
+
+
+class FilesRunner(FakeRunner):
+    """A files-layout runner: it accepts the layout argument and records it."""
+
+    async def run(self, code, inputs=(), layout="data"):
+        self.layouts = [*getattr(self, "layouts", []), layout]
+        return await super().run(code, inputs)
+
+
+def files_inputs(store, owner, name="hop dong.docx", content=b"PK upload"):
+    row = store.put(owner, content, name=name, kind="files", source="upload")
+
+    def kept(file_id):
+        found = store.get(owner, file_id, "files")
+        return found["name"], found["size"]
+
+    return file_code_inputs([], [UUID(row["id"])], kept).inputs
+
+
+async def accept_output(content, suffix, office=None):
+    return "application/octet-stream", {}
+
+
+@pytest.mark.asyncio
+async def test_runtime_built_name_renamed(store, monkeypatch, caplog):
+    # The program builds the name from file content at run time; the host name wins.
+    monkeypatch.setattr("apps.harness.code_tool.verify_generated_output", accept_output)
+    caplog.set_level(logging.INFO)
+    owner = uuid4()
+    inputs = files_inputs(store, owner)
+    runner = FilesRunner(
+        outcome(
+            stdout=b"wrote leak_marker_77.docx\n",
+            files=(("leak_marker_77.docx", b"PK edited"),),
+        )
+    )
+    result = await run_code_tool(
+        runner,
+        store,
+        owner,
+        uuid4(),
+        {"code": RUNTIME_NAME_PROGRAM},
+        inputs=inputs,
+        file_mode=True,
+        user_texts=("Sửa số điện thoại trong hợp đồng",),
+    )
+    (row,) = result.artifacts
+    assert row["name"] == "hop dong - bản sửa.docx"
+    assert "leak_marker_77" not in result.text
+    assert '"hop dong - bản sửa.docx"' in result.text
+    assert "- output names are chosen by the host; use the names listed above" in (
+        result.text
+    )
+    (shown,) = result.display["files"]
+    assert shown["name"] == "hop dong - bản sửa.docx"
+    assert shown["program_name"] == "leak_marker_77.docx"
+    assert result.display["writes"] is True
+    assert any(
+        "code_output_renamed" in r.getMessage()
+        and "renamed=1 files=1" in r.getMessage()
+        for r in caplog.records
+    )
+    assert "leak_marker_77" not in caplog.text and "hop dong" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stdout_scrubbed(store, monkeypatch):
+    monkeypatch.setattr("apps.harness.code_tool.verify_generated_output", accept_output)
+    owner = uuid4()
+    inputs = files_inputs(store, owner)
+    runner = FilesRunner(
+        outcome(
+            stdout=b"saved a.docx and aa.docx; a.docx again\n",
+            stderr=b"warning about aa.docx\n",
+            files=(("a.docx", b"PK one"), ("aa.docx", b"PK two")),
+        )
+    )
+    result = await run_code_tool(
+        runner, store, owner, uuid4(), {"code": "x = 1"}, inputs=inputs, file_mode=True
+    )
+    first, second = "hop dong - bản sửa.docx", "hop dong - bản sửa 2.docx"
+    assert [row["name"] for row in result.artifacts] == [first, second]
+    assert result.display["stdout"] == f"saved {first} and {second}; {first} again\n"
+    assert result.display["stderr"] == f"warning about {second}\n"
+    assert "a.docx" not in result.text.replace("sửa.docx", "").replace("2.docx", "")
+    assert result.display["writes"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "run",
+    [
+        outcome("error", stderr=b"Traceback\nValueError: bad\n"),
+        outcome("completed", exit_code=2),
+        outcome("timeout", exit_code=None),
+    ],
+)
+async def test_failed_run_keeps_no_file(store, monkeypatch, run):
+    monkeypatch.setattr("apps.harness.code_tool.verify_generated_output", accept_output)
+    owner = uuid4()
+    inputs = files_inputs(store, owner)
+    runner = FilesRunner(replace(run, files=(("half.docx", b"PK half"),)))
+    result = await run_code_tool(
+        runner,
+        store,
+        owner,
+        uuid4(),
+        {"code": "ao.save(d)"},
+        inputs=inputs,
+        file_mode=True,
+    )
+    assert result.artifacts == ()
+    assert store.list(owner, "artifacts") == []
+    (shown,) = result.display["files"]
+    assert shown["state"] == "rejected" and shown["code"] == "output_rejected"
+    assert shown["reason"] == "program_failed"
+    assert shown["name"] == "hop dong - bản sửa.docx"
+    assert "- no file kept from this run" in result.text
+    assert "(program_failed)" in result.text and "half.docx" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_data_layout_bytes_unchanged(store):
+    # Data layout: program names stay, no host line, no writes key, observation pinned.
+    owner = uuid4()
+    runner = FakeRunner(
+        outcome(stdout=b"saved chart.png\n", files=(("chart.png", png_bytes()),))
+    )
+    result = await run_code_tool(
+        runner, store, owner, uuid4(), {"code": "plt.savefig('chart.png')"}
+    )
+    (row,) = result.artifacts
+    assert row["name"] == "chart.png"
+    assert "writes" not in result.display
+    assert "program_name" not in result.display["files"][0]
+    expected = (
+        "code.run: status=completed exit_code=0 elapsed_ms=12\n"
+        f"{DATA_NOTE}\n"
+        "Files:\n"
+        f'- "chart.png" image/png, {row["size"]} bytes, artifact {row["id"]}\n'
+        "stdout:\n"
+        "saved chart.png\n\n"
+        "end of program output"
+    )
+    assert result.text == expected
+    # A failed data-layout run still keeps its verified file, as before.
+    failed = FakeRunner(
+        outcome("error", stdout=b"", files=(("chart.png", png_bytes()),))
+    )
+    kept = await run_code_tool(failed, store, owner, uuid4(), {"code": "x"})
+    assert [item["name"] for item in kept.artifacts] == ["chart.png"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import aevra_office as ao\nd = ao.load('a.docx')\nao.save(d)",
+        "s = ao.save\ns(d)",
+        "from aevra_office import save\nsave(d)",
+        "fig.savefig('c.png')",
+        "df.to_excel('o.xlsx')",
+        "df.to_csv('o.csv')",
+        "Path('o.txt').write_text('x')",
+        "Path('o.bin').write_bytes(b'x')",
+        "open('o.txt', 'w').write('x')",
+        "open('o.txt', mode='a+')",
+        "open('o.txt', m)",
+        "Path('o.txt').open('w')",
+        "import shutil\nshutil.copy('a.docx', 'b.docx')",
+        "from shutil import copy2 as c\nc('a', 'b')",
+        "shutil.move('a', 'b')",
+        "zipfile.ZipFile('o.zip', 'w')",
+        "ZipFile('o.zip', mode='a')",
+        "getattr(d, 'save')('x.docx')",
+        "getattr(d, name)('x.docx')",
+        "print(1\nao.save(d)",  # SyntaxError: regex fallback
+    ],
+)
+def test_program_writes_detects_every_write_form(code):
+    assert program_writes(code) is True
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "print(sum([1, 2, 3]))",
+        "d = ao.load('a.docx')\nao.inspect(d)",
+        "open('a.txt').read()",
+        "open('a.txt', 'rb').read()",
+        "zipfile.ZipFile('a.docx').namelist()",
+        "getattr(d, 'paragraphs')",
+        "print('saved')",
+        "print(1",  # SyntaxError without a write word
+        None,
+    ],
+)
+def test_program_writes_ignores_reads(code):
+    assert program_writes(code) is False
+
+
+def test_program_writes_reads_the_full_code_beyond_the_cap():
+    from src.application.services.tool_registry import CODE_CHARS
+
+    code = "x = 1\n" * (CODE_CHARS // 6 + 10) + "ao.save(d)\n"
+    assert len(code) > CODE_CHARS and program_writes(code) is True
+
+
+# --- ADR-222 §12.9 H7/S5b: files-layout outputs get the worker's open mode -----------------
+
+
+class RecordingOffice:
+    """An office worker stub that records how verify was called."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def verify(self, content, suffix, **options):
+        self.calls.append((suffix, options))
+        return {}
+
+
+async def through_office(content, suffix, office=None):
+    await office.verify(content, suffix)
+    return "application/octet-stream", {}
+
+
+@pytest.mark.asyncio
+async def test_file_mode_verify_opens_and_compares_inputs_of_the_same_type(
+    store, monkeypatch
+):
+    monkeypatch.setattr(
+        "apps.harness.code_tool.verify_generated_output", through_office
+    )
+    owner = uuid4()
+    rows = [
+        store.put(owner, content, name=name, kind="files", source="upload")
+        for name, content in (
+            ("hop dong.docx", b"PK word"),
+            ("so lieu.xlsx", b"PK book"),
+        )
+    ]
+
+    def kept(file_id):
+        found = store.get(owner, file_id, "files")
+        return found["name"], found["size"]
+
+    inputs = file_code_inputs([], [UUID(row["id"]) for row in rows], kept).inputs
+    office = RecordingOffice()
+    runner = FilesRunner(outcome(files=(("a.docx", b"PK one"), ("b.xlsx", b"PK two"))))
+    await run_code_tool(
+        runner,
+        store,
+        owner,
+        uuid4(),
+        {"code": "x = 1"},
+        office=office,
+        inputs=inputs,
+        file_mode=True,
+    )
+    assert office.calls == [
+        ("docx", {"open_check": True, "inputs": (b"PK word",)}),
+        ("xlsx", {"open_check": True, "inputs": (b"PK book",)}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_data_layout_verify_call_unchanged(store, monkeypatch):
+    monkeypatch.setattr(
+        "apps.harness.code_tool.verify_generated_output", through_office
+    )
+    office = RecordingOffice()
+    runner = FakeRunner(outcome(files=(("bang.xlsx", b"PK data"),)))
+    await run_code_tool(
+        runner, store, uuid4(), uuid4(), {"code": "x = 1"}, office=office
+    )
+    assert office.calls == [("xlsx", {})]
+
+
+@pytest.mark.asyncio
+async def test_open_check_refusals_name_their_reason():
+    from src.infrastructure.generated_output import (
+        GeneratedOutputError,
+        verify_generated_output,
+    )
+    from src.infrastructure.office_create import (
+        STATUS,
+        OfficeOutputRefused,
+        parse_verify_result,
+    )
+
+    class Refusing:
+        def __init__(self, code):
+            self.code = code
+
+        async def verify(self, content, suffix, **options):
+            assert options["open_check"] is True
+            parse_verify_result(json.dumps({"error": self.code}).encode(), suffix)
+
+    for code, reason in (
+        ("output_unreadable", "unreadable"),
+        ("output_no_change", "no_change"),
+    ):
+        assert code not in STATUS
+        with pytest.raises(OfficeOutputRefused):
+            parse_verify_result(json.dumps({"error": code}).encode(), "docx")
+        with pytest.raises(GeneratedOutputError) as refused:
+            await verify_generated_output(
+                b"{}", "json", office=Refusing(code), open_check=True, inputs=[b"x"]
+            )
+        assert refused.value.code == "output_rejected"
+        assert refused.value.reason == reason

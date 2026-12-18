@@ -30,11 +30,17 @@ ERRORS = {
 }
 
 
-def process_xlsx(source, operation="read", plan=None):
-    """Use only retained source and anonymous metadata FDs, never raw text in argv or environment."""
+def process_xlsx(source, operation="read", plan=None, mark_hidden=False):
+    """Use only retained source and anonymous metadata FDs, never raw text in argv or environment.
+
+    ``mark_hidden`` (reads only, ADR-222 §12.6) asks the worker to mark hidden cells and
+    sheets; the default request payload stays ``{}``.
+    """
     if operation not in ("read", "display", "rewrite"):
         raise StoragePolicyError("invalid_xlsx_operation", 422)
     payload = validate_plan(plan).model_dump() if operation == "rewrite" else {}
+    if operation != "rewrite" and mark_hidden is True:
+        payload = {"mark_hidden": True}
     metadata = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8"
     )

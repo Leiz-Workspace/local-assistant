@@ -278,6 +278,9 @@ class CodeInput:
     # The artifact store kind of a kept input: an upload ("files") or, in the files layout,
     # a file an earlier code.run of the same turn produced ("artifacts", ADR-222).
     kind: str = "files"
+    # ADR-222 §12.7: True for a file from an earlier message (not this turn's attachment);
+    # it only words the host outline's header and never takes part in equality.
+    earlier: bool = field(default=False, compare=False)
 
     @property
     def inline(self):
@@ -515,7 +518,9 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
             FILE_CODE_NAME_BYTES,
         )
         taken.add(label)
-        inputs.append(CodeInput(identifier, label, int(size), file_id, data))
+        inputs.append(
+            CodeInput(identifier, label, int(size), file_id, data, earlier=not current)
+        )
         if current:
             turn += 1
         else:

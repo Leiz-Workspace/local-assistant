@@ -29,11 +29,17 @@ ERRORS = {
 }
 
 
-def process_docx(source, operation="read", plan=None):
-    """Use only retained source and anonymous metadata FDs, never raw text in argv or environment."""
+def process_docx(source, operation="read", plan=None, mark_hidden=False):
+    """Use only retained source and anonymous metadata FDs, never raw text in argv or environment.
+
+    ``mark_hidden`` (reads only, ADR-222 §12.6) asks the worker to keep hidden text out of
+    paragraph text and report it separately; the default request payload stays ``{}``.
+    """
     if operation not in ("read", "rewrite"):
         raise StoragePolicyError("invalid_docx_operation", 422)
     payload = validate_plan(plan).model_dump() if operation == "rewrite" else {}
+    if operation == "read" and mark_hidden is True:
+        payload = {"mark_hidden": True}
     metadata = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8"
     )

@@ -167,6 +167,8 @@ export const ERRORS = {
   output_rejected: "Tệp tạo ra không qua được bước kiểm tra an toàn.",
   // ADR-222 §10: the host's notice after an answer that named a file the turn never stored.
   file_claim_unverified: "Máy chủ đã kiểm tra: tệp mà câu trả lời nhắc tới không được tạo trong lượt này (xem thông báo cuối câu trả lời).",
+  // ADR-222 §12.3: on a file-editing turn the host wrote or checked the answer's file facts.
+  file_turn_host_answer: "Máy chủ đã kiểm tra tệp của lượt này: phần về tệp mới và tệp gốc trong câu trả lời do máy chủ viết.",
   output_limits_exceeded: "Tệp tạo ra vượt giới hạn kích thước.",
   create_unavailable: "Máy chủ chưa bật công cụ tạo tệp (thiếu sandbox hoặc thư viện).",
   create_failed: "Không tạo được tệp.",
