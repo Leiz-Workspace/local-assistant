@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "qwen3.6-35b-a3b-gguf",
+  "download_id": "D5",
+  "subsystem": "llm",
+  "repository": "unsloth/Qwen3.6-35B-A3B-GGUF",
+  "revision": "a483e9e6cbd595906af30beda3187c2663a1118c",
+  "revision_note": null,
+  "license": "apache-2.0",
+  "gated": false,
+  "include": [
+    "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+    "mmproj-F16.gguf"
+  ],
+  "target": "candidates/llm/qwen3.6-35b-a3b-gguf",
+  "expected_bytes": 23259739840,
+  "convert_once": false,
+  "convert_once_files": [],
+  "files": [
+    {
+      "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+      "bytes": 22360456160,
+      "sha256": "707a55a8a4397ecde44de0c499d3e68c1ad1d240d1da65826b4949d1043f4450"
+    },
+    {
+      "file": "mmproj-F16.gguf",
+      "bytes": 899283680,
+      "sha256": "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+    }
+  ]
+}
