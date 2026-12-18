@@ -351,6 +351,38 @@ def column_hidden(root):
     return ranges
 
 
+MAX_COLUMN = 16384
+
+
+def column_kinds(ranges):
+    """Map each column number to the kind of the first range covering it.
+
+    Each column is assigned once (a skip list jumps over assigned columns), so a sheet with
+    many overlapping ranges costs O(ranges + columns), not O(ranges) per cell.
+    """
+    kinds = {}
+    if not ranges:
+        return kinds
+    skip = list(range(MAX_COLUMN + 2))
+
+    def free(column):
+        root = column
+        while skip[root] != root:
+            root = skip[root]
+        while skip[column] != root:
+            skip[column], column = root, skip[column]
+        return root
+
+    for first, last, kind in ranges:
+        last = min(last, MAX_COLUMN)
+        column = free(max(first, 1))
+        while column <= last:
+            kinds[column] = kind
+            skip[column] = column + 1
+            column = free(column + 1)
+    return kinds
+
+
 def row_hidden(row):
     """vanish for a hidden row, zero_size for a zero-height one, else None."""
     if row.get("hidden") in TRUE:
@@ -408,7 +440,7 @@ def inspect_workbook(package, parts, mark_hidden=False):
             ranges.append(tuple(map(coordinate, endpoints)))
         cells = []
         seen_rows = set()
-        columns = column_hidden(root) if mark_hidden else ()
+        columns = column_kinds(column_hidden(root)) if mark_hidden else {}
         for row in root.findall(S + "sheetData/" + S + "row"):
             row_id = int(row.get("r", "0"))
             if not 1 <= row_id <= 1048576 or row_id in seen_rows:
@@ -464,14 +496,7 @@ def inspect_workbook(package, parts, mark_hidden=False):
                     and set(node.attrib) <= {"r", "s", "t"},
                 }
                 if mark_hidden:
-                    hidden = row_kind or next(
-                        (
-                            kind
-                            for first, last, kind in columns
-                            if first <= column <= last
-                        ),
-                        None,
-                    )
+                    hidden = row_kind or columns.get(column)
                     hidden = hidden or styled.get(cell["style_index"])
                     if hidden is not None:
                         cell["hidden"] = hidden
