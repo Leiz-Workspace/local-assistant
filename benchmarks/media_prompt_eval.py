@@ -161,7 +161,8 @@ def main(argv=None):
         parser.error("--out exists; results are never overwritten")
     from apps.harness.inference import ProductInference
     from apps.harness.media_prompt import MediaPromptTranslator, load_upsampler
-    from benchmarks.measurement_lock import MeasurementLock, probe_core
+    from benchmarks.gpu_measurement_lock import MeasurementLock
+    from benchmarks.measurement_lock import probe_core
 
     upsampler = load_upsampler() if args.upsampler else None
     if args.upsampler and upsampler is None:

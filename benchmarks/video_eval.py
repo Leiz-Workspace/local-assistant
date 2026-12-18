@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from benchmarks import measurement_lock as mlock  # noqa: E402
+from benchmarks.gpu_measurement_lock import MeasurementLock  # noqa: E402
 from src.application.ports.media_generation import (  # noqa: E402
     GenerationError,
     GenerationRequest,
@@ -607,7 +608,7 @@ def main(
     backend_factory=default_backend,
     image_factory=default_image,
     review_factory=default_review,
-    lock_factory=mlock.MeasurementLock,
+    lock_factory=MeasurementLock,
     health=mlock.probe_core,
     sampler=Sampler,
     gpu_total=gpu_total_mib,
