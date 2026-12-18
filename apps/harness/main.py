@@ -662,7 +662,7 @@ def compose(
 
     app = FastAPI(
         title="Aevra",
-        version="0.1.0",
+        version="1.0.1",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -715,7 +715,15 @@ def compose(
         )
         LOGGER.warning("product_browser_request_denied code=%s", code)
         return JSONResponse(
-            {"error": {"message": code, "code": code, "type": "invalid_request_error"}},
+            {
+                "error": {
+                    "message": code,
+                    "code": code,
+                    "type": "server_error"
+                    if error.status_code >= 500
+                    else "invalid_request_error",
+                }
+            },
             status_code=error.status_code,
         )
 
