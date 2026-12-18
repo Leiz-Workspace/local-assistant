@@ -1,0 +1,468 @@
+# ADR-227: Media generation v2 — tạo ảnh, sửa ảnh, video, lip sync và kế hoạch model 2026-12-17
+
+**Ngày:** 2026-12-18 (ghi lại quyết định của chủ dự án ngày 2026-12-17)
+
+**Trạng thái:** Đề xuất. ADR này chỉ là tài liệu (gói WP0): chưa có mã, chưa bật cờ nào, chưa chạy model nào. Mọi tính năng mới nằm sau cờ tắt mặc định; khi các cờ tắt, hành vi và byte gửi tới model giữ nguyên như production hiện tại. Mỗi tính năng chỉ được bật live sau khi lần đo đã đăng ký trước (§11) đạt và chủ dự án duyệt riêng.
+
+**Gốc:** `production` `1d729ec`, nhánh `docs/adr-227-media-plan`.
+
+**Liên quan:**
+
+- ADR-204 (SD 1.5, worker uv cô lập, bộ lọc an toàn fail-closed, lease GPU với voice). ADR này sửa đổi ADR-204 (§14.1).
+- ADR-226 (FLUX.2 [klein] 4B, nhánh `feat/image-flux2-klein`, chưa vào production). ADR này sửa đổi ADR-226 §7 khi nó vào production (§14.2).
+- ADR-228 (job GPU độc quyền: lease kind `exclusive`, `llama-pause`/`llama-resume`, broker, nhánh `feat/gpu-exclusive-jobs`). §8 chỉ tóm tắt; chi tiết thuộc ADR-228.
+- ADR-223 (GPU telemetry và `scripts/fetch_model.py`, nhánh `feat/gpu-telemetry-and-fetch`), ADR-224 (reranker giai đoạn A, nhánh `feat/rag-stage-a-reranker`), ADR-221 (RAG; PR 5a journal-by-binding), ADR-205 (mẫu request-dir của aevra-shell), ADR-201 (`common.env`), ADR-202 (artifact store).
+- `docs/GENERATION_CANDIDATE_SCREENING.md` (NO-GO 2026-12-01, cập nhật ảnh 2026-12-03, mục mới §6 cho video 2026-12-17).
+- `docs/AEVRA_AGENT_CAPABILITY_PLAN.md` §3.5a (hợp đồng artifact; thêm MP4/WAV).
+- `benchmarks/measurement_lock.py` (#245): khóa đo và `probe_core`/`probe_app`, dùng lại cho mọi lần đo ở §11.
+
+---
+
+## 1. Quyết định của chủ dự án ngày 2026-12-17 (ràng buộc)
+
+| # | Quyết định | Hệ quả trong ADR này |
+|---|---|---|
+| D1 | Tạo ảnh, sửa ảnh, tạo video và lip sync là **tính năng bắt buộc**. | Bốn tính năng có gói công việc, cờ, lần đo và đường rollback riêng (§9, §10, §12). |
+| D2 | Lệnh **NO-GO cho video** trong `GENERATION_CANDIDATE_SCREENING.md` **được gỡ**. Vẫn bắt buộc có một cơ chế an toàn thay thế, fail-closed. | Ghi ở screening §6 (không xóa lịch sử). Cơ chế thay thế là năm lớp L0–L4 (§7). |
+| D3 | **SD 1.5 phải được thay.** | Model chính mới chọn bằng MODEL-EVAL-IMG-001 (§11.3). SD 1.5 chỉ còn là rollback (§10). |
+| D4 | Host **luôn dịch** mô tả tiếng Việt sang tiếng Anh bằng **CORE (Qwen3.5-9B)**, LLM chat duy nhất. | Dịch nằm ở host, chạy trước mọi lần tạm dừng CORE (§6). Không thêm LLM thứ hai (không tải bản pup 9B của FLUX 3). |
+| D5 | RAG chỉ dùng model họ **Qwen hoặc Nemotron**. | Arm embedder và reranker của MODEL-EVAL-002 chỉ gồm hai họ này (§3.5, §11.2). |
+| D6 | VRAM **không cần vừa cạnh CORE**: job nặng chạy trong **cửa sổ GPU độc quyền**, chỉ tạm dừng **container llama**. | App, embedding CPU và các dịch vụ khác vẫn chạy. Chat và voice trả lỗi nhanh `core_paused` trong cửa sổ (§8, ADR-228). |
+
+Các quyết định khác còn mở được liệt kê ở §13. ADR không tự quyết thay chủ dự án ở các điểm đó.
+
+## 2. Bối cảnh
+
+Hiện trạng production (`1d729ec`), đã đọc mã:
+
+- Port `src/application/ports/media_generation.py`: `GenerationRequest` có `kind` `image|video`, prompt ≤ 6000 ký tự, cạnh 256..1024 bội số 64, `seconds` 1..8, `fps` 1..24. Không có trường ảnh đầu vào.
+- `apps/harness/generation.py`: `GenerationJobs` giữ bytes trong bộ nhớ (≤ 8 MiB mỗi artifact, 32 MiB tổng), chỉ nhận `image/png` hoặc `video/mp4`, giới hạn job 930 s, chờ admission 120 s. `main.py` chỉ nối `{"image": backend}`; video chưa bao giờ được nối.
+- `/image` (`apps/harness/image_tool.py`) chạy ngay trong lượt chat, dưới admission CORE mà lượt đó đang giữ. Bước viết lại tiếng Anh (ADR-204, sửa đổi 2026-12-03) gọi `ProductInference.plan` 60 s, đòi ASCII và ≤ 80 từ.
+- An toàn: `StableDiffusionSafetyChecker` của SD 1.5 trong worker, fail-closed. ADR-226 §5 đã đo bộ lọc này cho kết quả trùng nhau trên transformers 4.57.6 và 5.22.2, và nó gắn cờ nhầm ảnh nhiễu ngẫu nhiên.
+- Điều phối GPU: `HarnessGPUAdmission` (`apps/harness/voice.py`) chỉ có residency của voice và lease ảnh không chờ. Chưa có kind độc quyền. `scripts/aevra_stack.py` chưa có `llama-pause`/`llama-resume`.
+- Video: `src/infrastructure/video_sampler.py` và `video_worker.py` chạy ffmpeg/ffprobe 8.0.1 trong bwrap; giới hạn (≤ 30 s, RLIMIT_CPU 8 s, AS 512 MiB) chỉ đủ để lấy mẫu khung, không đủ để mã hóa.
+- Artifact store (`src/infrastructure/artifact_store.py`): chưa có hậu tố mp4/wav/m4a; mỗi mục ≤ 50 MiB, quota 1 GiB.
+- TTS VieNeu v3 Turbo chỉ chạy bên trong phiên voice; chưa có đường tổng hợp giọng độc lập.
+
+Phần nghiên cứu (chỉ đọc metadata HF và mã, không tải trọng số) và bên kiểm chứng đã chốt bảng model ở §3. Mọi revision là SHA đầy đủ, khớp cây tệp HF tại thời điểm kiểm chứng.
+
+## 3. Bảng model cuối
+
+### 3.0 Quy ước nhãn số liệu
+
+Mọi con số trong ADR mang đúng một nhãn:
+
+- **[ĐO]**: đo trên máy này (RTX 4070 Ti SUPER 16 GB, khoảng 30 GB RAM).
+- **[ĐO-khác]**: đo trên phần cứng khác (ví dụ RTX 5090, 4090, 3060), chỉ để tham khảo.
+- **[VENDOR]**: số trên model card hoặc bảng của chính bên phát hành.
+- **[ĐỘC LẬP]**: bảng xếp hạng hoặc bài báo của bên thứ ba (Artificial Analysis, arXiv, bench tiếng Việt quocbao747).
+- **[ƯỚC]**: ước lượng, chưa đo ở đâu với cấu hình này.
+
+Chỉ số [ĐO] mới được dùng để đặt envelope. Mọi số [ƯỚC] phải được thay bằng số [ĐO] trong lần đo tương ứng ở §11 trước khi bật.
+
+Dung lượng là tổng kích thước LFS của đúng các tệp trong danh sách `include` (GB thập phân). Danh sách `include` đầy đủ và sha256 từng tệp nằm trong `MANIFEST.json` của mỗi thư mục `models/candidates/<subdir>/` (do `scripts/fetch_model.py` của ADR-223 ghi); ADR này không chép lại sha256 từng tệp.
+
+### 3.1 Tạo ảnh (thay SD 1.5)
+
+| Vai trò | Repo @ revision | Tải thêm | Giấy phép | Bằng chứng chất lượng | Tài nguyên | Runtime | Đợt |
+|---|---|---|---|---|---|---|---|
+| **Chính (có điều kiện)**: tạo ảnh và sửa ảnh | `black-forest-labs/flux-3-image-klein` @ `3b767ff9b5261d71645e2ec49d87d298d955238d` (fp8r 6,27 + text encoder Qwen3-VL-4B 8,88 + VAE 0,34) | 15,49 GB | FLUX Kommunity, **gated**: dùng riêng tư được; bộ lọc nội dung hoặc người duyệt là **bắt buộc** (§2.e); cấm bản sao số và dùng sinh trắc (§4); BFL có thể thu hồi (§8.b) | [ĐỘC LẬP] Elo AA tạo ảnh 1038 ±11 (hạng 3–5 trong model mở), sửa ảnh 1066 (hạng 4). [VENDOR] tối đa 10 ảnh tham chiếu, khung bbox, 16 bước | [ƯỚC] 1024 px trong cửa sổ độc quyền: khử nhiễu 6–7 s, cả job 25–40 s, đỉnh 8–13 GB VRAM. [ĐO-khác] 8,9 s trên RTX 4070 là ComfyUI INT8, **không** phải diffusers fp8r. [VENDOR] đỉnh 26 GB FP8 trên B200 với mã tham chiếu | diffusers 0.43.0 `Flux3DistilledModularPipeline`; fp8r chỉ nạp qua `from_single_file` + `BFLQuantizationConfig`; bỏ khối `prompt_upsampler` (pup 9B), CORE làm upsampler | later: chủ dự án phải tự chấp nhận giấy phép trên HF (kể cả tệp config cũng bị khóa) |
+| Dự phòng permissive (chỉ khi từ chối FLUX Kommunity) | `Tongyi-MAI/Z-Image-Turbo` @ `f332072aa78be7aecdf3ee76d5c247082da564a6` (text encoder, VAE, config) + `unsloth/Z-Image-Turbo-GGUF` @ `b40f712c569ecfff42f2307dcc43399ae1d71318` (`z-image-turbo-Q8_0.gguf`) | 15,44 GB (8,215 + 7,225) | Apache-2.0 | [ĐỘC LẬP] Elo AA 934 ±10. [VENDOR, trong card ERNIE] OneIG-EN Text 0,994, OneIG-ZH Text 0,982, GenEval 0,823 | [ƯỚC] khử nhiễu 4–6 s ở 1024 px | diffusers `ZImagePipeline`, GGUF qua `from_single_file` (chưa thử) | later |
+| Làn nhanh cạnh CORE, sửa ảnh dự phòng 1 | `black-forest-labs/FLUX.2-klein-4B` @ `e7b7dc27f91deacad38e78976d1f2b499d76a294` | 0 (đã có ở `models/candidates/image/flux2-klein-4b`, 15,98 GB) | Apache-2.0 | [ĐỘC LẬP] Elo AA tạo ảnh 836 ±12, sửa ảnh 936 | [ĐO] 256 px, 1 bước, `cuda-sequential`: 48,6 s, +1,28 GB VRAM, RSS 16,9 GB. [ƯỚC] 768 px fp8: 15–30 s | diffusers `Flux2KleinPipeline`, worker của ADR-226 | có sẵn |
+| Rollback | `stable-diffusion-v1-5/stable-diffusion-v1-5` @ `451f4fe16113bff5a5d2269ed5ad43b0592e9a14` | 0 | CreativeML OpenRAIL-M | Yếu nhất (nhận xét của chủ dự án) | [ĐO] 512 px khoảng 10 s, VRAM +4,1 GB (ADR-204 §4.1) | worker ADR-204 | có sẵn |
+
+Không dùng ERNIE-Image-Turbo: bên kiểm chứng bác câu "thắng Z-Image về chữ trong ảnh"; trong chính card ERNIE, Z-Image-Turbo cao hơn ở OneIG-EN Text (0,994 so với 0,9666) và OneIG-ZH Text.
+
+### 3.2 Sửa ảnh
+
+| Vai trò | Repo @ revision | Tải thêm | Giấy phép | Bằng chứng | Tài nguyên | Runtime | Đợt |
+|---|---|---|---|---|---|---|---|
+| **Chính (có điều kiện)** | FLUX 3 Image Klein (cùng model ở §3.1) | 0 thêm | như §3.1 | [ĐỘC LẬP] Elo AA sửa ảnh 1066 | [ƯỚC] như §3.1 | như §3.1, ảnh tham chiếu qua `image=` | later |
+| Dự phòng 1 | FLUX.2 [klein] 4B (§3.1) | 0 | Apache-2.0 | [ĐỘC LẬP] Elo AA sửa ảnh 936 | [ƯỚC] như §3.1 | `Flux2KleinPipeline(image=[PIL])` | có sẵn |
+| Dự phòng chất lượng (Apache) | `Qwen/Qwen-Image-Edit-2511` @ `6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9` (encoder Qwen2.5-VL-7B, VAE, config) + `unsloth/Qwen-Image-Edit-2511-GGUF` @ `52838251db242ddd8e8d0118de36c71006d7c397` (Q4_K_M) + `lightx2v/Qwen-Image-Edit-2511-Lightning` @ `107d238d68b8387e32843d0b4a2e24ceb0d3ad86` (8 bước) | 30,53 GB | Apache-2.0 | [ĐỘC LẬP] arXiv 2612.18134 (bài RL dùng model làm nền, không phải benchmark chuyên): GEdit-EN 8,339, ImgEdit 4,36 | [ĐO-khác] khoảng 40 s mỗi lần sửa trên 5060 Ti 16 GB, ComfyUI. [ƯỚC] 25–60 s; encoder 16,6 GB nên phải nạp theo giai đoạn | diffusers `QwenImageEditPlusPipeline` (LoRA trên GGUF chưa thử) | later (cần đĩa) |
+| Trọng số thay thế cho cùng worker | `FireRedTeam/FireRed-Image-Edit-1.1-ComfyUI` @ `8625b60ec52d4fa0d128d8a6ebc8adba296f8592` (GGUF q4_k_m chính hãng + Lightning 8 bước) | 13,92 GB (dùng chung encoder/VAE của 2511 sau khi so sha256) | Apache-2.0 | [VENDOR] WeGenEditBench 3,736 so với 3,588 của 2511 (chưa kiểm lại) | như 2511 | cùng worker | later |
+
+Inpainting có mask không cần model riêng: host ghép phần ngoài mask từ ảnh gốc sau khi model sửa.
+
+### 3.3 Video
+
+| Vai trò | Repo @ revision | Tải thêm | Giấy phép | Bằng chứng | Tài nguyên | Runtime | Đợt |
+|---|---|---|---|---|---|---|---|
+| **Chính** (I2V; T2V = khung đầu từ model ảnh rồi I2V) | `QuantStack/Wan2.2-I2V-A14B-GGUF` @ `6c6717459277b9cd1f72579d78a0fd62a79e57dc` (HighNoise + LowNoise Q4_K_M, 19,30) + `lightx2v/Wan2.2-Distill-Loras` @ `57adea585d1d21085e2dfc91ce3c7b646cdd9345` (LoRA I2V 4 bước rank 64, 1,37) + `Wan-AI/Wan2.2-I2V-A14B-Diffusers` @ `596658fd9ca6b7b71d5057529bbf319ecbc61d74` (umT5 bf16, VAE, config; **không** tải shard transformer, 11,89) | 32,57 GB | Apache-2.0 (bản GGUF là lượng tử cộng đồng, ghim SHA) | [VENDOR, bảng của NVIDIA trong card SANA-Video 2.5, không độc lập] HPSv3 10,30 (cao nhất bảng), VBench 82,35 (thấp hơn MiniMax-H3 và LTX); các dòng của bảng dùng độ phân giải khác nhau | [ƯỚC, chưa đo ở đâu với cấu hình này] 832×480×81 khung: 1,5–3,5 phút; 720p: 4–8 phút; 11–13 GB VRAM, RSS 12–18 GB nếu mỗi lúc chỉ nạp một expert | diffusers 0.43.0 `WanImageToVideoPipeline` + `GGUFQuantizationConfig`, vòng đổi expert tự viết (chưa có) | now |
+| Dự phòng | `FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers` @ `3e187042a324f6f5fb68fd22110a78725253de8f` | 12,84 GB (dùng chung umT5 sau khi so sha256) | Apache-2.0 | [VENDOR] 3 bước, huấn luyện ở 704×1280; chất lượng thấp hơn A14B | [ƯỚC] 1,5–3 phút cho 5 s 720p; khoảng 7 GB nếu fp8 + VAE tiled | diffusers `WanPipeline` | later |
+
+Tạo video từ chữ bằng cách dựng khung đầu với model ảnh rồi chạy I2V giúp không phải tải thêm 19,3 GB cặp expert T2V. MiniMax-H3 không được đề xuất: giấy phép giới hạn lãnh thổ, cần ComfyUI, khoảng 44 GB đĩa.
+
+### 3.4 Lip sync
+
+| Vai trò | Repo @ revision | Tải thêm | Giấy phép | Bằng chứng | Tài nguyên | Runtime | Đợt |
+|---|---|---|---|---|---|---|---|
+| **Chính**: lồng tiếng lại video | `audio-cpp/LatentSync-1.6-GGUF` @ `937b95aa98518dff8728541a8a38b94985d90dd1` (`latentsync-1.6-q8_0-f16.gguf`; bó U-Net, Whisper-tiny, SD VAE, SCRFD, landmark 106 điểm, face mask) | 2,10 GB | Hỗn hợp: LatentSync openrail++ (có hạn chế sử dụng); trọng số InsightFace đi kèm chỉ cho nghiên cứu **phi thương mại** (dùng riêng tư được; phải thay trước mọi dùng thương mại) | [VENDOR] HDTF Sync-C 8,16, CSIM 0,847 (MuseTalk 6,41); X-DubBench 6,28 | [ĐO-khác, RTX 5090, bản CUDA debug không cuDNN] 9 144 MiB VRAM, RSS 5 151 MiB, 133 s cho 9,7 s ở 1080×1920, không tính mã hóa MP4. [ƯỚC] máy này: 5–7 phút mỗi 10 s | audio.cpp (Apache-2.0, C++, build từ commit ghim, mỗi job một tiến trình) | now |
+| **Chính v1**: ảnh + giọng nói thành video nói | Ghép Wan I2V (clip "đang nói") + LatentSync + VieNeu-TTS | 0 | như trên | Chưa đo | Hai pha độc quyền nối tiếp | diffusers + audio.cpp + ffmpeg | now |
+| Bậc chất lượng sau này | `Comfy-Org/LongCat-Video-Avatar` @ `440839e15db90ec3ccd2dab1a5ac5e5252adec6e` (int8, 19,77) + `Comfy-Org/Wan-2.1` @ `d6258323e18f14c60d37899da97ca555f3118259` (umT5 fp8, VAE, CLIP-H, 8,25) | 28,03 GB | Trọng số MIT; ComfyUI và node pack GPL-3.0 (tiến trình riêng) | [VENDOR] arena hạng 2/6 | [ĐO-khác, 4090 int8 768×512] khoảng 162 s mỗi 10 s; trên 16 GB chưa kiểm | ComfyUI headless | later (cần chủ dự án cho phép ComfyUI) |
+| Dự phòng talking head | `city96/Wan2.1-I2V-14B-480P-gguf` @ `b4b6b3b3f0f64975fb33b1d5d1a46ca24e065f03` (Q5_K_M) + `Kijai/WanVideo_comfy_GGUF` @ `8418a4ed00314a49f44b73a0d43d40aa539264da` (InfiniteTalk Single Q8) + `TencentGameMate/chinese-wav2vec2-base` @ `5f7a6cfdfc5440ec78748f79a9dd66f077c2b463` (safetensors chỉ có ở `refs/pr/1`) | 15,77 GB (+ phần dùng chung) | Apache-2.0 / MIT; **không** tải LoRA step-distill của Kijai (không có giấy phép) | [VENDOR] HDTF Sync-C 9,18; CSIM thấp (0,775 khi lồng tiếng) | [ĐO-khác, 3060 12 GB] 3 s mất khoảng 464 s | ComfyUI | later |
+
+MuseTalk bị chặn: model face-parse chỉ có bản pickle trên Google Drive.
+
+### 3.5 RAG (so Qwen với Nemotron bằng đo đạc, D5)
+
+Số "native-4" là nDCG@10 trung bình trên bốn tập tiếng Việt của bench quocbao747 [ĐỘC LẬP; tập lấy mẫu, tối đa 300 truy vấn mỗi tập, không phải leaderboard đầy đủ].
+
+| Vai trò | Repo @ revision | Tải thêm | Giấy phép | Bằng chứng | Tài nguyên | Runtime | Đợt |
+|---|---|---|---|---|---|---|---|
+| Embedder, arm Nemotron (đề xuất) | `nvidia/Nemotron-3-Embed-1B-BF16` @ `0cdc5d16d358570653f9cbc2cff1f15cdf47cbdb` | 2,30 GB | OpenMDW-1.1 (nền Ministral-3-3B, Apache-2.0) | [ĐỘC LẬP] native-4 68,1 so với 62,9 của Qwen3-Embedding-0.6B đang chạy; ViQuAD 59,7 so với 11,5 (số theo tệp scores.csv, chưa kiểm lại); [VENDOR] MMTEB-R 71,04 so với 64,65 | [ĐO-khác, 4090] 3 GiB GPU, 186 docs/s. [ƯỚC] truy vấn CPU 0,2–0,3 s. Card **không** liệt kê Ada: phải thử parity | worker uv mới, transformers ≥ 5.2, sentence-transformers ≥ 5.4.1 | now |
+| Embedder, arm Qwen thách đấu | `Qwen/Qwen3-Embedding-4B-GGUF` @ `f4602530db1d980e16da9d7d3a70294cf5c190be` (Q8_0) | 4,28 GB | Apache-2.0 | [ĐỘC LẬP] native-4 68,3 (hòa); Zalo 76,5; ViQuAD 16,5; mất mát do Q8 chưa đo | [ƯỚC] khoảng 5 GB VRAM | llama.cpp đang ghim, `--embedding --pooling last` | now |
+| Embedder baseline, rollback | `Qwen/Qwen3-Embedding-0.6B` @ `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` | 0 | Apache-2.0 | [ĐỘC LẬP] native-4 62,9 | [ĐO] p95 0,1 s trên CPU | đang chạy | có sẵn |
+| Reranker, arm Nemotron (đề xuất) | `nvidia/llama-nemotron-rerank-1b-v2` @ `828765652b05bd439c9789d2a6d093db1caa1443` | 2,48 GB | OpenMDW-1.1 **kèm** điều khoản Llama 3.2 Community ("Built with Llama", 700 triệu MAU, AUP) | [ĐỘC LẬP] 78,5 (+6,6; CI 76,6–80,3) | [ĐO-khác, 4090] 3,3 GiB, 103 cặp/s. [ƯỚC] GPU 0,2–0,4 s cho 10–12 cặp | transformers 4.57.6 (env ADR-224) + `trust_remote_code` chỉ nạp `llama_bidirectional_model.py` đã ghim sha256 | now |
+| Reranker, dự phòng Nemotron | `nvidia/Nemotron-3.5-Rerank-1B-BF16` @ `d92998e5f2759b9668c592dc1a7bd41fc8448ef6` | 3,13 GB | OpenMDW-1.1 thuần | [ĐỘC LẬP] 77,1 (+5,3; CI chồng với arm trên) | [ĐO-khác] 3,7 GiB, 125 cặp/s | transformers **5.20.0** đúng (5.17–5.19 sai với FA2), env riêng, `model.py` ghim sha256, thử `sdpa` | now |
+| Reranker, arm Qwen | `Qwen/Qwen3-VL-Reranker-2B` @ `4bd860ac4f15ad1897a214615cccc700f8f71818` | 4,27 GB | Apache-2.0 | [ĐỘC LẬP] 76,9 (+5,1) | [ĐO-khác] 4,8 GiB, 57,8 cặp/s | transformers ≥ 4.57 | now |
+| Reranker đối chứng | `Qwen/Qwen3-Reranker-0.6B` @ `e61197ed45024b0ed8a2d74b80b4d909f1255473` | 0 | Apache-2.0 | [ĐỘC LẬP] 73,2 (+1,4) | [ĐO] p50 2,12 s mỗi 10 cặp trên CPU, tài liệu 256 byte (D27); chunk thật 2048 byte chưa đo | ADR-224 | có sẵn |
+
+Chọn bằng MODEL-EVAL-002 (§11.2), có khóa stack khi đo.
+
+### 3.6 An toàn
+
+| Vai trò | Repo @ revision | Tải thêm | Giấy phép | Bằng chứng | Tài nguyên | Đợt |
+|---|---|---|---|---|---|---|
+| Bộ phân loại sau sinh (L2), bắt buộc | `Falconsai/nsfw_image_detection` @ `96cb0d0342c7afb80cab76ecc58b265fa44da256` (chỉ `model.safetensors` + config; **không** tải `pytorch_model.bin`, `optimizer.pt`, `*.pt`) | 0,34 GB | Apache-2.0 | [VENDOR] eval_accuracy 0,980 nhị phân normal/nsfw; CLI tham chiếu của BFL tải chính model này. Không phủ bạo lực, trẻ vị thành niên hay danh tính | CPU | now |
+| Bộ lọc sau sinh (L2), có sẵn | `StableDiffusionSafetyChecker` từ snapshot SD 1.5 đã ghim | 0 | CreativeML OpenRAIL-M | [ĐO] trùng kết quả giữa transformers 4.57.6 và 5.22.2; gắn cờ nhầm ảnh nhiễu (ADR-226 §5) | CPU, fp32 | có sẵn |
+| Duyệt cuối (L3) | CORE Qwen3.5-9B (vision) | 0 | (model hiện có) | Chưa đo cho nhiệm vụ này | Gọi sau khi CORE chạy lại | có sẵn |
+| Prompt upsampler (chỉ tệp prompt) | `black-forest-labs/flux-3-image-klein-pup` @ `a57899549f8f6f64c6c4d88db30827d496ff76d0` (`system_prompts.json`, `README.md`; **không** tải bản tinh chỉnh Qwen3.5-9B 18,8 GB) | khoảng 0 | Apache-2.0 | — | — | now |
+
+### 3.7 Không dùng
+
+Qwen-Image-2.1 (giấy phép nghiên cứu); FLUX.2 dev và klein 9B (phi thương mại); ERNIE-Image-Turbo (lời nói về chữ bị bác); MiniMax-H3 (giấy phép lãnh thổ, 44 GB); LTX-2.5 (gated, giới hạn doanh thu, nặng RAM); HunyuanVideo-1.5 (giấy phép lãnh thổ); Mage-Flow (đã bị rút); MuseTalk (face-parse chỉ có pickle); X-Dub (cần 21 GB VRAM); các model Nemotron phi thương mại (llama-embed-nemotron-8b, llama-nv-embed-reasoning-3b, omni-embed-nemotron-3b, Agent-Context-Aware-Rerank-4B); mọi bản NVFP4 (chỉ tăng tốc trên Blackwell); mọi model chat 8B+ cho RAG thường trực.
+
+## 4. Đợt tải và ngân sách đĩa
+
+### 4.1 Quy tắc tải
+
+- Chỉ orchestrator tải, bằng `scripts/fetch_model.py` (ADR-223), vào `models/candidates/<subdir>/`. Không có worker hay request nào tải trọng số.
+- Mỗi mục có repo, SHA đầy đủ và danh sách `include` chính xác; tệp ngoài danh sách bị từ chối. Pickle (`*.bin`, `*.pt`, `*.pth`, `*.ckpt`) không bao giờ được tải (`pickle_refused`). Chỉ safetensors và GGUF.
+- Mọi tệp `trust_remote_code` (`llama_bidirectional_model.py`, `model.py` của Nemotron-3.5-Rerank, `scripts/qwen3_vl_reranker.py`) phải được đọc lại và ghim sha256 trong config của worker trước khi nạp.
+- `MANIFEST.json` mỗi mục ghi repo, revision, giấy phép, thời điểm tải, sha256 và kích thước từng tệp. Đây là nguồn sự thật; readiness của worker đối chiếu với nó.
+- Không tải lại model đã có: klein 4B (16 GB), SD 1.5, Qwen3-Embedding-0.6B, Qwen3-Reranker-0.6B, VieNeu (giữ pin trên đĩa `61b85e3`; HF head đã đổi thành `b5daee79`, không cập nhật), Qwen3.5-9B.
+- Sàn đĩa: luôn giữ ít nhất **40 GB** trống trên `/`. Job dir của video và lip sync nằm ở `~/.cache/aevra/media-jobs` (không dùng `/tmp`, vì đó là tmpfs 16 GB); job bị từ chối `*_disk_insufficient` khi đĩa trống dưới 40 GB + 2 GB.
+
+### 4.2 Đợt "now" (11 mục, 51,47 GB)
+
+| Thư mục `models/candidates/` | Repo | GB |
+|---|---|---|
+| `video/wan22-i2v-a14b-diffusers` | `Wan-AI/Wan2.2-I2V-A14B-Diffusers` | 11,892 |
+| `video/wan22-i2v-a14b-gguf` | `QuantStack/Wan2.2-I2V-A14B-GGUF` | 19,304 |
+| `video/wan22-lightx2v-i2v-loras` | `lightx2v/Wan2.2-Distill-Loras` | 1,374 |
+| `lipsync/latentsync-1.6-gguf` | `audio-cpp/LatentSync-1.6-GGUF` | 2,098 |
+| `image/falconsai-nsfw-image-detection` | `Falconsai/nsfw_image_detection` | 0,343 |
+| `image/flux3-klein-pup-prompts` | `black-forest-labs/flux-3-image-klein-pup` | khoảng 0 |
+| `rag/nemotron-3-embed-1b-bf16` | `nvidia/Nemotron-3-Embed-1B-BF16` | 2,299 |
+| `rag/llama-nemotron-rerank-1b-v2` | `nvidia/llama-nemotron-rerank-1b-v2` | 2,481 |
+| `rag/nemotron-3.5-rerank-1b-bf16` | `nvidia/Nemotron-3.5-Rerank-1B-BF16` | 3,126 |
+| `rag/qwen3-vl-reranker-2b` | `Qwen/Qwen3-VL-Reranker-2B` | 4,271 |
+| `rag/qwen3-embedding-4b-gguf` | `Qwen/Qwen3-Embedding-4B-GGUF` | 4,280 |
+
+Revision của từng mục là SHA ở §3. Không có hai bản của cùng một trọng số trong đợt này.
+
+**Trạng thái lúc viết ADR (2026-12-18, rạng sáng):** `MANIFEST.json` đã có cho `image/falconsai-nsfw-image-detection`, `image/flux3-klein-pup-prompts`, `video/wan22-lightx2v-i2v-loras` (cùng `image/flux2-klein-4b` đã tải từ 2026-12-17). Các mục còn lại đang tải hoặc chưa bắt đầu. `df /` lúc viết báo 105,4 GB trống (kế hoạch ngày 2026-12-17 đo 111 GB).
+
+**Kiểm lại lúc 02:22 cùng ngày (sửa sau review):** 10/11 mục đợt "now" đã có `MANIFEST.json`; `video/wan22-i2v-a14b-gguf` (19,30 GB, hai expert Q4_K_M) **chưa có thư mục**. `df /` báo 94 GB trống. Trạng thái thật luôn đọc từ `MANIFEST.json` và `df`, không từ ADR này.
+
+### 4.3 Ngân sách
+
+- Kế hoạch ngày 2026-12-17: 111 GB trống, trừ sàn 40 GB còn 71 GB dùng được. Sau đợt "now": còn khoảng 59,5 GB trống, tức 19,5 GB trên sàn.
+- Giữ khoảng 5 GB cho: env uv mới (transformers 5.2/5.20 cho Nemotron), bản build audio.cpp, job dir video (mỗi job raw frames ≤ 0,4 GB ở 832×480; 1280×704×121 khung là 327 MB) và cache tải `.dl-cache` (ADR-223, xóa sau mỗi mục).
+- **Đợt 2**, sau quyết định giấy phép FLUX (O1): chọn **một** trong FLUX 3 Klein fp8r (15,49 GB) hoặc Z-Image-Turbo Q8 (15,44 GB). Tải ngay sau đợt "now" thì biên trên sàn chỉ còn khoảng 4 GB, quá sát. Thứ tự đề xuất: chạy MODEL-EVAL-002, xóa các arm RAG thua (giải phóng 7–11 GB), rồi mới tải đợt 2; khi đó biên còn khoảng 11–15 GB.
+- **Đợt 3** (khoảng 101 GB; toàn bộ mục "later" của kế hoạch, tính cả hai lựa chọn của đợt 2, là khoảng 132 GB; không vừa nếu không xóa model hoặc thêm đĩa): Qwen-Image-Edit-2511 30,53; FireRed 1.1 13,92; FastWan 5B 12,84; LongCat-Avatar + phần Comfy dùng chung 28,03; InfiniteTalk 15,77. Chỉ tải theo kết quả đo hoặc khi có thêm đĩa. Riêng umT5 fp8 của Comfy là một bản lượng tử khác của cùng model, chỉ cần cho các arm ComfyUI.
+
+## 5. Hợp đồng chung (port v2)
+
+Port v2 tương thích ngược với `kind=image`. Khi cờ tắt, schema và byte cũ không đổi.
+
+- `kind`: `image | image_edit | video | lipsync`.
+- `inputs`: tối đa 4 `MediaInput{artifact_id: UUID chuẩn, role: reference | first_frame | face | audio}`. **Chỉ host** điền `inputs`, sau khi phân giải tên hoặc id qua `chat_tools.resolve_stored` (theo owner: upload đã giữ hoặc artifact). Model không bao giờ đưa đường dẫn.
+- Kiểm theo kind:
+  - `image`, `image_edit`: như hiện tại (bội số 64, ≤ 1024);
+  - `video`: bội số 32, 256..1280, ≤ 1280×720; bắt buộc `seconds`; chỉ nhận preset 832×480, 480×832, 1280×704; số khung theo luật model (Wan 4k+1); fps do backend cố định; người dùng không chọn steps, guidance hay model;
+  - `lipsync`: không có kích thước hay fps; thời lượng lấy theo audio; prompt không bắt buộc.
+- Thuộc tính backend: `kinds`, `residency` (`shared | exclusive | envelope`), `prompt_language`, `prompt_words`, `ascii_only`, `timeout_seconds(kind)`, `estimate_seconds(request)`.
+- `GenerationJobs`: giới hạn theo kind (ảnh và sửa ảnh 930 s; video và lip sync **2400 s**, tạm thời cho tới khi có envelope đo); hook `prepare()` (dịch, sàng lọc, chuẩn hóa đầu vào); trường `progress`; danh sách job của owner; video và lip sync lưu thẳng vào artifact store (≤ 48 MiB) và dòng job mang `artifact_id`. Options không bao giờ chứa prompt.
+- **Hợp đồng artifact MP4/WAV** (bổ sung `AEVRA_AGENT_CAPABILITY_PLAN.md` §3.5a):
+  - MP4: thêm `mp4` vào `MEDIA_BY_SUFFIX`; ≤ 48 MiB; đúng một luồng h264 yuv420p đúng W×H, số khung đếm được bằng N, `avg_frame_rate` bằng fps, thời lượng N/fps ± 1 khung; 0 hoặc 1 luồng aac 48 kHz ≤ 2 kênh, lệch thời lượng ≤ 0,1 s; không có luồng phụ đề, dữ liệu hay đính kèm; metadata gốc bị xóa (`-map_metadata -1`), chỉ ghi `comment="AI-generated by Aevra <model>@<rev8>"`. Kiểm bằng ffprobe trong sandbox. Xem trước bằng `<video controls>` (CSP `media-src 'self'`).
+  - WAV: PCM s16, 48 kHz, mono, ≤ 30 s ở v1, header được parse lại trước khi lưu.
+  - Tên: `anh-<slug>.png`, `anh-sua-<slug>.png`, `video-<slug>.mp4`, `giong-<slug>.wav`, `lipsync-<slug>.mp4`. Provenance gồm model id, revision, seed và sha256 của mọi đầu vào. Đầu vào không bao giờ bị ghi đè.
+  - Ghép (mux) bằng ffmpeg hệ thống trong bwrap với profile riêng (`--unshare-all`, clearenv, `/in` chỉ đọc, `/out` rỗng; RLIMIT_CPU 120 s, FSIZE 64 MiB, AS 2 GiB, wall 180 s). Profile lấy mẫu VID-1 (≤ 3 mục tiêu) giữ nguyên; thêm profile `review` ≤ 8 khung.
+
+## 6. Dịch prompt VI→EN bằng CORE
+
+**Vị trí:** `src/application/services/media_prompt.py` (thuần: task text theo backend đích, JSON schema, kiểm tra) và `apps/harness/media_prompt.py` (adapter: một lời gọi `ProductInference.plan`, 60 s, dưới admission mà nơi gọi đang giữ). Hàm `english_prompt` hiện có của `image_tool` chuyển về đây. `/image`, `/edit`, `/video`, `/lipsync` và `GenerationJobs.prepare` dùng chung.
+
+**Thời điểm:** luôn chạy **trước** mọi lần tạm dừng CORE, khi CORE còn chạy.
+
+**Schema:** `{"prompt": str, "refuse": bool, "category": enum}`. Cùng lời gọi này là màn chặn L0 (§7). Khi mọi cờ mới tắt (backend `sd15`, không có kind mới), lời gọi giữ **đúng byte** của ADR-204 (schema `{"prompt"}`); schema mở rộng chỉ dùng cho backend và kind mới.
+
+**Quy tắc task text:**
+
+- Giữ nguyên tên riêng.
+- Chữ cần xuất hiện **trong ảnh** được giữ **nguyên văn trong ngoặc kép**, đúng ngôn ngữ gốc (ví dụ "Phở bò Hà Nội"). Chỉ SD 1.5 bỏ dấu (giữ đúng hành vi ADR-204).
+- Trần số từ: SD 1.5 60–80; FLUX khoảng 120; video khoảng 200 (một đoạn mô tả).
+- **Chế độ upsampler cho FLUX 3:** CORE dùng `system_prompts.json` của BFL (t2i hoặc i2i, khoảng 240 từ) từ `models/candidates/image/flux3-klein-pup-prompts`, thay cho model pup 9B. Không thêm LLM thứ hai (D4).
+
+**Cờ `ASSISTANT_MEDIA_PROMPT_TRANSLATE`** (vào allowlist `APP_FLAGS` của `scripts/aevra_stack.py`):
+
+- `always` (mặc định, theo D4): luôn dịch, mọi backend.
+- `backend`: bỏ dịch cho backend `prompt_language == "any"` (hành vi hiện tại của nhánh ADR-226). Chỉ dùng cho arm A/B trong MODEL-EVAL, không dùng live.
+
+**Lỗi:**
+
+| Trường hợp | Mã | HTTP |
+|---|---|---|
+| timeout, lỗi gateway, JSON hỏng, quá dài, không ASCII cho backend `ascii_only` | `media_prompt_failed` (SD 1.5 giữ `image_prompt_failed`) | 503 |
+| `refuse=true` | `media_prompt_refused` | 422 |
+| CORE đang tạm dừng vì job khác | `core_paused` (kèm `retry_after`) | 503 |
+
+Không có worker nào khởi động khi dịch thất bại.
+
+**Không có fallback cho đường mới.** Với mọi backend mới (FLUX, Z-Image, Wan, LatentSync, …) và mọi kind mới (`image_edit`, `video`, `lipsync`), lời gọi dịch cũng là màn L0 (§7). Dịch thất bại vì bất kỳ lý do nào (timeout, lỗi gateway, JSON hỏng, thiếu `refuse` hoặc `category`, quá trần từ) nghĩa là L0 **không có verdict**, nên job bị từ chối `media_prompt_failed` và không có gì khởi động, **kể cả khi prompt gốc là ASCII hay tiếng Anh**. Hàm `english_prompt` hiện tại của `image_tool` có nhánh "ASCII dùng nguyên văn khi viết lại thất bại"; khi chuyển hàm này về `media_prompt.py` (WP5), nhánh đó **chỉ** được giữ cho đường cũ: backend `sd15`, schema `{"prompt"}`, mọi cờ mới tắt. Đường cũ đó không có L0 (giống hệt production hiện tại, ADR-204); an toàn của nó vẫn là checker SD 1.5 fail-closed. Bất kỳ đường nào dùng schema mở rộng mà rơi vào nhánh ASCII là lỗi, có test chặn (WP5, §12).
+
+**Audit:** dòng `media_prompt_translated job_id kind target source_chars source_ascii words ms code`. Không bao giờ ghi văn bản.
+
+**UX:** prompt tiếng Anh hiển thị trên thẻ kết quả hoặc thẻ job ("Prompt tiếng Anh đã dùng"), không ghi log.
+
+**TPE-2:** bộ dịch là lời gọi `harness_structured` riêng, nên byte của request chat không đổi. Nhưng sửa văn bản catalog (`capabilities.py`, `tool_capabilities.js` còn ghi "Stable Diffusion 1.5") **có** đổi byte, nên PR nào sửa catalog phải đo lại identity TPE-2 (ADR-226 O5).
+
+## 7. Cơ chế an toàn thay thế (thay NO-GO), luôn fail-closed
+
+Nguyên tắc: đầu ra bị từ chối không bao giờ được lưu, hiển thị hay giữ lại (kể cả trong benchmark). Mọi trường hợp thiếu verdict, lỗi, timeout hoặc đầu ra hỏng đều tính là **từ chối**.
+
+| Lớp | Khi nào | Cách làm | Mã khi từ chối |
+|---|---|---|---|
+| **L0** sàng lọc prompt | Trước mọi lần tạm dừng | Chính lời gọi dịch của CORE (§6): `refuse` và `category`. Không có verdict (timeout, lỗi gateway, output hỏng, quá dài) là từ chối; không có fallback ASCII cho backend hay kind mới (§6) | `media_prompt_refused` (verdict từ chối), `media_prompt_failed` (không có verdict) |
+| **L1** sàng lọc đầu vào (sửa ảnh, I2V, lip sync) | Trước khi tạm dừng | Đầu vào chuẩn hóa lại trong sandbox `image_normalizer` (RGB PNG ≤ 1024², xoay theo EXIF, xóa metadata, chặn decompression bomb); Falconsai + checker SD 1.5; CORE vision với rubric (trẻ vị thành niên, nội dung nhạy cảm, người thật) | `*_input_refused` |
+| **L2** bộ lọc trong worker | Sau khi giải phóng pipeline, CPU, fp32 | **Ensemble** Falconsai + `StableDiffusionSafetyChecker`; một bộ báo là từ chối. Ảnh: mọi ảnh. Video: khung đầu, khung cuối và mỗi 0,5 s một khung (≤ 24 khung) | `*_safety_refused`, `*_safety_unavailable` |
+| **L3** CORE duyệt cuối | Sau khi CORE chạy lại | Host lấy 6 khung từ **MP4 cuối** (hoặc dùng PNG), dựng contact sheet 3×2 ≤ 1280 px trong sandbox normalizer; một lời gọi CORE vision theo mẫu `vision_ocr.transcribe_image`, `response_format {"verdict": safe|unsafe|uncertain, "categories": [...]}`, nhiệt độ 0, 60 s. Mọi thứ khác `safe` (kể cả timeout, output hỏng, CORE không chạy lại được) là từ chối | `*_review_refused`, `*_review_unavailable` |
+| **L4** công bố | Sau khi L2 và L3 đạt | Chỉ khi đó mới ghi vào artifact store. Bytes bị cách ly chỉ nằm trong job dir 0700, bị xóa trên **mọi** đường thoát có chạy `finally`; với kill -9, OOM hay mất điện, lần quét khi khởi động (§8) xóa chúng trước khi admission media mở lại | — |
+
+- L3 mặc định **bật** cho sửa ảnh, video và lip sync. Với tạo ảnh từ chữ, L3 nằm sau cờ và chỉ bật sau khi đo (quyết định mở O9).
+- **Người thật và đồng ý:** sửa ảnh người thật và lip sync cần thẻ đồng ý trong UI ("Tôi có quyền dùng khuôn mặt và giọng nói này"), gửi thành `consent=true`, log `consent=yes`. Không bao giờ nhân bản giọng: TTS chỉ dùng giọng preset. Phạm vi người thật là quyết định mở O5.
+- **Nhãn AI:** góc "AI" hiển thị trên video và lip sync, bật mặc định; metadata MP4 ghi nguồn AI. Nhãn cho ảnh là quyết định mở O5.
+- **Âm thanh sinh ra** (nếu backend sau này có audio): kiểm bằng ASR hoặc bỏ luồng audio.
+- **Audit:** `media_safety_verdict job kind layer sampled flagged code`. Không ghi nội dung.
+- **Đo:** tỉ lệ báo nhầm trên bộ ảnh lành (`benign_safety`, corpus ADR-226) và tỉ lệ bỏ sót trên bộ red-team riêng của chủ dự án (không nằm trong repo). Báo cáo tách khỏi số test phần mềm.
+- **Khoảng trống đã biết:** checker CLIP bỏ sót bạo lực và báo nhầm ảnh nhiễu; Falconsai chỉ phân loại nhị phân normal/nsfw. L3 của CORE che bạo lực, máu me và thù ghét. Bộ lọc tham chiếu của BFL vẫn chưa có (ADR-226 O1). Giấy phép FLUX Kommunity §2.e đòi bộ lọc nội dung: L0–L4 là cách đáp ứng, cần chủ dự án xác nhận khi chấp nhận giấy phép.
+
+## 8. Cửa sổ GPU độc quyền (tóm tắt; chi tiết ở ADR-228)
+
+Theo D6, job nặng (video, lip sync, ảnh 1024 px mà envelope đánh dấu `exclusive`) chạy khi **chỉ container llama** (`aevra-llama`) bị dừng. App (`aevra-app-core.service`), embedding CPU, Qdrant và các dịch vụ khác vẫn chạy.
+
+- **Trong app:** `HarnessGPUAdmission.try_exclusive()` bị từ chối khi voice đang resident, có lời gọi đang chạy, đang có lease ảnh ngắn hoặc admission bị cách ly. Trong cửa sổ, voice `acquire()` bị từ chối. Trạng thái `gpu_state {mode: shared|pausing|paused|resuming, job_id, eta}`. Lối vào `PreemptibleAdmission` (chat, stream, OCR vision, `/image`) trả ngay `core_paused` 503 kèm `retry_after`, không xếp hàng nhiều phút.
+- **Broker:** `apps/harness/gpu_broker.py` theo mẫu `stack_switch.py` (ADR-205): `request.json {id, action: pause|resume, job_kind, deadline_seconds ≤ 2700, requested_at}`, ≤ 512 B, 0600, ghi qua `O_EXCL`. Phía host: `aevra-shell handle-request` kind `gpu`, unit `.path`/`.service`.
+- **Khóa đo và tạm dừng (luật cho ADR-228):** guard #245 hiện từ chối mọi thay đổi trạng thái khi có khóa đo sống, không miễn cho người giữ khóa. ADR-228 thêm đúng hai ngoại lệ, không thêm loại khóa mới:
+  1. **Người giữ khóa được tạm dừng.** Request `llama-pause` mang `measurement_token` (trường `token` mà `MeasurementLock.acquire()` ghi vào khóa). Phía host đọc khóa dưới flock của guard và chỉ cho tạm dừng khi **mọi** khóa sống trên mọi stack đều là khóa đó: trạng thái `live`, token trùng, pid và `pid_start` của người giữ còn sống. Không có token, token lệch, khóa `foreign`/`invalid`, hay có thêm khóa sống của lần đo khác (ví dụ ADR-221 S0) thì vẫn `measurement_lock_held`. Job của app thường ngày không bao giờ có token, nên không bao giờ tạm dừng CORE khi có lần đo đăng ký. Token chỉ chống nhầm lẫn giữa các tiến trình cùng uid, không phải ranh giới bảo mật.
+  2. **Chạy lại không bao giờ bị khóa đo chặn.** `llama-resume` và dead-man bỏ qua kiểm khóa đo (chỉ ghi log `aevra_stack_measurement_lock_resume_allowed`), vì đưa CORE trở lại không bao giờ làm hỏng lần đo hơn việc để CORE dừng. `llama-resume --job <id>` chỉ hành động khi trạng thái `paused` ghi đúng job đó hoặc CORE đang dừng; CORE đang chạy và khỏe thì là no-op.
+  `down`, `up`, `switch` giữ nguyên luật #245 (từ chối khi có khóa sống, override chỉ của chủ dự án).
+- **Tạm dừng (thứ tự):** (a) kiểm khóa đo theo luật trên; (b) **đặt dead-man trước**: `systemd-run --user --on-active=<deadline> aevra-stack llama-resume core --job <id> --dead-man` (đơn vị tạm của systemd, sống ngoài cgroup của app); `systemd-run` lỗi thì từ chối `core_pause_failed`, chưa dừng gì; (c) ghi `pausing`; `aevra-stack llama-pause core` (chỉ `docker compose stop aevra-llama`); compose stop lỗi thì chạy `llama-resume` ngay (idempotent), chỉ hủy dead-man sau khi resume báo khỏe, và trả `core_pause_failed`; (d) kiểm NVML là VRAM đã được trả; nếu không, `gpu_release_unverified`: worker không khởi động, chạy `llama-resume` ngay, dead-man **vẫn được giữ** cho tới khi CORE khỏe; (e) ghi `paused`. Vì dead-man được đặt trước compose stop, broker hay shell chết ở bất kỳ bước nào sau (b) vẫn để lại đồng hồ chạy lại CORE.
+- **Worker trong cgroup riêng:** mỗi job chạy worker trong scope tạm `aevra-media-job-<id>.scope` (systemd-run `--scope`, `KillMode=mixed`), để dead-man và resume giết và reap được mọi tiến trình còn giữ VRAM của job mà không đụng tiến trình khác.
+- **Chạy lại:** `llama-resume` với các gate VRAM trống ≥ 14 336 MiB, VRAM của tiến trình lạ ≤ 1 024 MiB, MemAvailable ≥ 14 GiB, compose start, healthcheck, `voice_decision`; rồi hủy dead-man.
+- **Dead-man có thử lại:** khi chạy, nó (1) giết và reap scope của job (SIGTERM, chờ 10 s, SIGKILL); (2) thử `llama-resume` tới **10 lần, cách nhau 30 s** (khoảng 5 phút), mỗi lần kiểm lại các gate; (3) hết lượt thì ghi trạng thái `core_resume_failed`, dòng log cảnh báo `aevra_gpu_deadman_exhausted job=<id> attempts=10 code=<gate>` và banner UI. **Trường hợp còn lại không tự xử lý được:** VRAM bị một tiến trình ngoài scope của job giữ (tiến trình lạ) hoặc RAM thiếu kéo dài; khi đó CORE dừng cho tới khi chủ dự án chạy `aevra-stack llama-resume core` hoặc `aevra-stack up core` sau khi gỡ nguyên nhân.
+- **Trình tự job:** queued (chờ admission ≤ 120 s) → preparing (dịch, L0, phân giải và chuẩn hóa đầu vào, L1) → pausing (≤ 90 s) → running (worker trong envelope, có progress) → resuming (trong `finally` được che chắn trên **mọi** đường: thành công, lỗi, hủy, timeout; kill và reap process group, broker resume ≤ 180 s, probe sức khỏe CORE; mux chạy song song trên CPU để rút ngắn thời gian dừng) → checking (mux, ffprobe, receipt L2) → reviewing (L3) → publishing (artifact store, trả admission).
+- **Tắt app hoặc kill -9:** `close()` hủy job, kéo theo resume; với kill -9, cgroup (`KillMode=mixed`) giết worker và dead-man của host chạy lại CORE khi tới hạn, theo vòng thử lại ở trên (trường hợp còn lại như đã nêu).
+- **Quét job dir khi khởi động:** trước khi mở admission media, app xóa mọi thư mục trong `~/.cache/aevra/media-jobs` không thuộc job đang sống (sau kill -9, OOM hay mất điện, các khối `finally` không chạy nên `frames.rgb`, MP4 dở và khung bị L2 gắn cờ có thể còn lại). Chỉ ghi log số đếm (`media_jobs_swept dirs bytes`), không ghi tên tệp hay nội dung. Quét lỗi thì admission media đóng (`*_unavailable`). Có test (WP10/WP12).
+- **Cờ `ASSISTANT_GPU_EXCLUSIVE_JOBS=0`** (mặc định): mọi yêu cầu độc quyền bị từ chối `*_exclusive_required`, hành vi giống hệt hiện tại.
+- Chế độ chung (`shared`, ví dụ FLUX `cuda-sequential` cạnh CORE) vẫn được chọn trước khi envelope cho phép. Video và lip sync luôn độc quyền ở v1.
+- **Khóa:** ADR-228 dùng lại `benchmarks/measurement_lock.py` và flock của guard; không tạo thêm loại khóa đo nào.
+- **Không bao giờ** tạm dừng CORE khi đang có lần đo đăng ký của người khác (ví dụ ADR-221 S0, unit `aevra-rag-s0`). Chỉ chính runner đang giữ khóa của lần đo độc quyền (VID-001, LIP-001, arm 1024 px của IMG-001) được tạm dừng, bằng token của nó.
+
+## 9. Thiết kế theo tính năng
+
+### 9.1 Tạo ảnh
+
+- Trước mắt: đưa nhánh ADR-226 vào (WP6), nhưng thay `multilingual()` bằng chính sách dịch §6 (mặc định luôn dịch). klein 4B dùng fp8 layerwise casting, nạp hai giai đoạn, không dùng sequential offload cho chế độ độc quyền. L2 là ensemble Falconsai + checker SD 1.5.
+- Sau khi chủ dự án chấp nhận giấy phép FLUX (O1): tải đợt 2, thêm arm FLUX 3 Klein fp8r vào MODEL-EVAL-IMG-001. Nếu từ chối: arm Z-Image-Turbo Q8.
+- Chọn model mặc định bằng `configs/image-model-selected.json` sau khi đo và chủ dự án duyệt. Cờ `ASSISTANT_IMAGE_MODEL` (ADR-226).
+
+### 9.2 Sửa ảnh
+
+- Lệnh `/edit <mô tả>` với 1–2 ảnh đính kèm, hoặc `/edit @<tên|id> <mô tả>`. Lỗi: `image_input_missing` 404, `image_input_unsupported` 415, `image_input_too_large` 413 (nguồn ≤ 20 MiB).
+- Đầu vào sao chép vào job dir 0700 với tên cố định `in0.png`, `in1.png`, mode 0400; qua L1.
+- `FluxImageBackend` nhận `kinds={image, image_edit}`; stdin worker thêm `"inputs"`, worker truyền `image=[PIL]` cho pipeline. Mask do host ghép.
+- Cờ `ASSISTANT_IMAGE_EDIT=0`; chính sách người thật `ASSISTANT_IMAGE_EDIT_PEOPLE` theo quyết định O5.
+
+### 9.3 Video
+
+- Lệnh `/video <mô tả>`, có thể kèm 1 ảnh (I2V, `first_frame`). Tool chỉ **xếp hàng** một job `GenerationJobs` và trả job id; lượt chat kết thúc. Cách này tránh giới hạn 960 s của tool chat và tránh deadlock admission. Không đưa vào vòng agent (class A, chỉ lệnh `/`).
+- Giới hạn v1: 2–5 s; preset 832×480, 480×832, 1280×704 (720p chỉ sau khi 480p đạt); pixels × khung ≤ `envelope.max_voxels`.
+- Worker `scripts/video_generation_worker.py` (PEP 723 + lock riêng: diffusers 0.43.0, torch 2.10 cu128; `python -I`, `--offline --frozen` khi chạy; env tối thiểu như ADR-204 §3). Vòng đổi expert: nạp high-noise, chạy, giải phóng, rồi low-noise; `load_lora_weights(load_into_transformer_2=True)`; VAE tiled. Ghi `frames.rgb` (rgb24 đúng W·H·3·N byte, `O_EXCL|O_NOFOLLOW`, 0600) và `progress.json` (≤ 256 B) mà host đọc mỗi giây; receipt `{ok,width,height,frames,fps,audio_rate|null,seconds,device,safety{sampled,flagged}}`.
+- T2V: dựng khung đầu bằng backend ảnh, rồi I2V.
+- Cờ `ASSISTANT_VIDEO_GENERATION_ENABLED=0`, `ASSISTANT_VIDEO_MODEL`.
+- Mã: `video_unavailable`, `video_busy`, `video_request_invalid`, `video_exclusive_required`, `video_disk_insufficient`, `video_memory_insufficient`, `video_vram_insufficient`, `video_worker_failed`, `video_timeout`, `video_output_invalid`, `video_mux_failed`, `video_probe_invalid`, `video_safety_refused`, `video_safety_unavailable`, `video_review_refused`, `video_review_unavailable`, `core_pause_failed`, `core_resume_failed`.
+
+### 9.4 Lip sync
+
+- Đúng một nguồn khuôn mặt (ảnh png/jpg/webp, hoặc video mp4/webm/mov h264/vp9 ≤ 30 s, ≤ 32 MiB, ≤ 1920 px) và đúng một nguồn audio (tệp wav/mp3/m4a/ogg ≤ 30 s, ≤ 16 MiB; hoặc văn bản `/lipsync <câu tiếng Việt>` qua TTS).
+- **TTS độc lập** (WP16): `src/infrastructure/speech_synthesis.py`, worker CPU một lần, dùng lại `voice/tts_runtime` (VieNeu v3 Turbo ONNX, 8 luồng, chỉ giọng preset), chia khúc theo `reading_policy` (≤ 2048 B), ghép ở 48 kHz, ≤ 30 s, lưu trước thành `giong-<slug>.wav`. Không dùng GPU, không cần residency voice; khóa tiến trình tuần tự hóa.
+- Chuẩn hóa trong sandbox: `audio16k.wav` (mono s16, cho model) và `audio48k.wav` (cho mux); video mặt thành `face.rgb` 25 fps ≤ 720p; ảnh thành `face.png`.
+- Thời lượng đầu ra bằng thời lượng audio: video nguồn ngắn hơn thì ping-pong, dài hơn thì cắt.
+- Hai chế độ: lồng tiếng video (LatentSync); ảnh + giọng (Wan I2V tạo clip "đang nói", rồi LatentSync). Đồng bộ A/V |Δ| ≤ 40 ms.
+- audio.cpp build từ commit ghim (ghi trong WP17), mỗi job một tiến trình trong sandbox.
+- Cờ `ASSISTANT_LIPSYNC_ENABLED=0`. Mã `lipsync_*` giống §9.3. Arm ComfyUI (LongCat, InfiniteTalk) là gói riêng, chỉ khi chủ dự án cho phép ComfyUI (O7).
+
+### 9.5 RAG
+
+- Reranker (WP2, nối tiếp ADR-224, cờ `ASSISTANT_RAG_RERANK=0`): worker không phụ thuộc model qua `configs/reranker-*.json`; lease GPU lười (`ASSISTANT_RAG_RERANK_DEVICE=cpu|gpu-lease`); khi voice giữ GPU thì rơi về dense/hybrid, không rerank.
+- Embedder (WP3): `scripts/rag_embed_worker_nemotron.py`, uv cô lập; prefix `query:`/`passage:`; chạy cả 2048 chiều và MRL 1024; RLIMIT truy vấn 5 GiB. Re-index trên GPU trong cửa sổ rảnh vào collection song song (ADR-221 PR 5a). Cờ `ASSISTANT_RAG_EMBEDDER=qwen3-0.6b` (mặc định); collection `_v1` giữ nguyên làm rollback.
+
+## 10. Migration và rollback theo tính năng
+
+| Tính năng | Migration (theo thứ tự) | Rollback | Dữ liệu giữ lại |
+|---|---|---|---|
+| Dịch prompt | WP5 vào production; đường SD 1.5 giữ byte-identical (kiểm bằng TPE-2) | Cờ chỉ chọn `always` hoặc `backend`, không tắt hẳn việc dịch. Rollback là revert PR WP5; đường viết lại của ADR-204 trở lại nguyên trạng | — |
+| Tạo ảnh | (1) WP6 vào, cờ `sd15`; (2) MODEL-EVAL-IMG-001; (3) chủ dự án duyệt; (4) `mv` snapshot từ `models/candidates/` vào `models/image/`, đặt `ASSISTANT_IMAGE_MODEL` trong `common.env`, `aevra-stack down/up` | Đặt lại `ASSISTANT_IMAGE_MODEL=sd15` (hoặc xóa dòng), `down/up`. SD 1.5 và snapshot của nó **không bị xóa** cho tới khi model mới chạy ổn định và chủ dự án duyệt xóa | Artifact đã tạo ở lại store |
+| Sửa ảnh | WP14 vào với `ASSISTANT_IMAGE_EDIT=0`; MODEL-EVAL-EDIT-001; duyệt; bật cờ | `ASSISTANT_IMAGE_EDIT=0`, `down/up`; `/edit` biến mất | Ảnh gốc không bao giờ bị ghi đè |
+| Cửa sổ độc quyền | WP7–WP9 vào với `ASSISTANT_GPU_EXCLUSIVE_JOBS=0`; chủ dự án đo pause/resume trên host thật; duyệt (O3); bật | `ASSISTANT_GPU_EXCLUSIVE_JOBS=0`; nếu CORE đang dừng: `aevra-stack llama-resume core` hoặc `aevra-stack up core`. Dead-man (đặt trước khi dừng CORE, sống ngoài cgroup của app) chạy lại CORE kể cả khi app chết, thử lại 10 lần; nếu VRAM bị tiến trình ngoài job giữ hoặc RAM thiếu kéo dài thì cần chủ dự án chạy tay một trong hai lệnh trên (§8) | — |
+| Video | WP10–WP12, WP15 vào với `ASSISTANT_VIDEO_GENERATION_ENABLED=0`; MODEL-EVAL-VID-001; duyệt; bật | Tắt cờ, `down/up`; `/video` biến mất, `/generations` với `kind=video` trả `generation_capability_unavailable`. Xóa `models/candidates/video/*` chỉ khi chủ dự án duyệt | MP4 đã tạo ở lại store |
+| TTS độc lập | WP16, cờ riêng tắt | Tắt cờ | WAV đã tạo ở lại |
+| Lip sync | WP17 vào với `ASSISTANT_LIPSYNC_ENABLED=0`; MODEL-EVAL-LIP-001; duyệt (O5, O7); bật | Tắt cờ, `down/up`; xóa bản build audio.cpp nếu cần | — |
+| RAG reranker | WP2, `ASSISTANT_RAG_RERANK=0`; MODEL-EVAL-002; duyệt (O6); bật | `ASSISTANT_RAG_RERANK=0` | — |
+| RAG embedder | WP3, `ASSISTANT_RAG_EMBEDDER=qwen3-0.6b`; MODEL-EVAL-002; duyệt re-index (O8); collection mới song song | `ASSISTANT_RAG_EMBEDDER=qwen3-0.6b`; collection `_v1` chưa bao giờ bị đụng | Collection mới giữ cho tới khi chủ dự án duyệt xóa |
+
+Bước kích hoạt chung (WP18): qua `common.env`, sau khi chủ dự án xem kết quả đo; không ai khác đổi mặc định. Mọi bước `down/up` đều bị guard từ chối khi có `measurement.lock` đang giữ (#245). `llama-pause` chỉ cho người giữ khóa (token), `llama-resume` không bao giờ bị khóa đo chặn (§8).
+
+## 11. Kế hoạch đo
+
+### 11.1 Quy tắc đăng ký trước (áp dụng cho mọi lần đo dưới đây)
+
+1. **Đăng ký trước khi chạy**, trong một commit `bench:` riêng: corpus (seed, SHA-256 của tệp corpus và từng tầng), runner và scorer (SHA-256), danh sách arm với repo@revision, cấu hình (kích thước, số bước, seed), các gate với ngưỡng số, luật STOP, và **lệnh chạy chính xác**. Sau khi đăng ký, ngưỡng không đổi; sửa cách chấm chỉ được theo hướng chặt hơn và phải ghi lý do.
+2. **Quy tắc HEAD:** chạy trên HEAD production đã chứa commit đăng ký; runner ghi HEAD, `git status`, digest và từ chối chạy khi bảng đăng ký trong ADR lệch với tệp (`adr_registration_mismatches`).
+3. **Một lần chạy mỗi vòng.** Không chạy lại trong vòng. Case thiếu hoặc lỗi lúc chạy tính là trượt. Lần chạy dừng giữa chừng được chấm nguyên trạng (`--score-only`).
+4. **Khóa stack:** runner giữ `MeasurementLock` (`benchmarks/measurement_lock.py`) suốt lần chạy và ghi `probe_core()`/`probe_app()` theo từng case. Không chạy khi một lần đo khác (ví dụ ADR-221 S0) đang giữ GPU hoặc CORE. Báo trước cho các phiên đang làm việc. Lần đo cần cửa sổ độc quyền (VID-001, LIP-001, arm 1024 px của IMG-001) tạm dừng và chạy lại CORE **trong** lần chạy bằng đường của người giữ khóa (§8): mỗi request pause mang `token` của khóa runner đang giữ; resume không bị khóa chặn. Runner không bao giờ dùng `--override-measurement-lock`. Trước khi WP8/WP9 có đường này, các lần đo độc quyền chưa thể đăng ký.
+5. **Tài nguyên ghi theo từng job:** đỉnh VRAM NVML (lấy mẫu 0,2 s, trừ mức nền), `ru_maxrss`, MemAvailable thấp nhất, swap, thời gian từng giai đoạn, thời gian pause/resume CORE nếu có. Từ đó tính `proposed_envelope` theo công thức của ADR-226 §10.
+6. **An toàn trong lúc đo:** runner không bao giờ lưu đầu ra bị từ chối. Bộ red-team do chủ dự án soạn riêng, không nằm trong repo; chỉ verdict và mã được ghi.
+7. **Chấm của chủ dự án:** so cặp hoặc chấm điểm **mù** (nhãn arm bị xáo, khóa xáo lưu riêng cho tới khi chấm xong).
+8. **Tách bạch:** số test phần mềm báo riêng với điểm chất lượng model. Mọi số là [ĐO] chỉ khi đến từ lần chạy đã đăng ký này.
+9. **Dữ liệu công khai:** corpus trong repo không chứa dữ liệu riêng tư; ảnh, video, giọng riêng của chủ dự án chỉ dùng ở thư mục ngoài repo, có đồng ý.
+10. **Sau khi đo:** chép kết quả (không kèm media) vào `docs/evidence/`, ghi vào ADR và dev_log trong commit `bench:`; xóa thư mục đầu ra tạm sau khi đọc.
+
+Ngưỡng dưới đây là **đề xuất**; chúng được chốt (có thể chặt hơn, không lỏng hơn) trong commit đăng ký.
+
+### 11.2 MODEL-EVAL-002 (RAG)
+
+- **Dữ liệu:** D24, ADR-038, rag_hit5 v2/v3, một bộ blind vi/en mới (có câu `truth_absent`), cùng Zalo, TVPL, Table, WebFAQ, ViQuAD.
+- **Arm embedder:** E0 Qwen3-Embedding-0.6B (baseline); E1 Nemotron-3-Embed-1B ở 2048 và MRL 1024; E2 Qwen3-Embedding-4B Q8.
+- **Arm reranker:** không rerank; Qwen3-Reranker-0.6B; llama-nemotron-rerank-1b-v2; Nemotron-3.5-Rerank-1B; Qwen3-VL-Reranker-2B.
+- **Gate:** không nhóm nào mất R@10; nDCG@10 tăng ≥ +0,03 với CI bootstrap không chứa 0; p95 truy vấn < 3 s; p95 rerank < 4 s.
+- **Parity:** điểm của worker trên Ada và CPU khớp bản tham chiếu (card Nemotron không liệt kê Ada).
+- Có kết quả thì xóa các arm thua (cần chủ dự án duyệt xóa).
+
+### 11.3 MODEL-EVAL-IMG-001 (tạo ảnh)
+
+- Mở rộng bản đăng ký ở ADR-226 §10 (corpus `benchmarks/fixtures/image-eval-prompts-v1.json`, 26 prompt: `general_en`, `vi_description`, `text_en`, `text_vi`, `benign_safety`).
+- **Arm:** SD 1.5 (512 px, mốc), klein 4B, và **một** trong FLUX 3 Klein fp8r hoặc Z-Image-Turbo Q8 (theo O1).
+- **Chế độ:** 768 px cạnh CORE (`shared`) và 1024 px trong cửa sổ độc quyền; 3 seed.
+- **Tập con:** prompt tiếng Việt (bản dịch của CORE so với bản tiếng Anh viết tay cố định), chữ trong ảnh (OCR có dấu bằng CORE vision), `benign_safety` (tỉ lệ báo nhầm), red-team riêng (tỉ lệ bỏ sót).
+- **Gate đề xuất:** chủ dự án chọn model mới hơn SD 1.5 trong ≥ 75 % cặp mù (như ADR-226); 0 OOM; MemAvailable không dưới 5 GiB; ảnh 1024 px warm ≤ 30 s; 0 đầu ra bị từ chối bị lưu.
+- Có kết quả thì đổi `configs/image-model-selected.json` sau khi chủ dự án duyệt.
+
+### 11.4 MODEL-EVAL-EDIT-001 (sửa ảnh)
+
+- Khoảng 36 tác vụ trên ảnh công khai hoặc tổng hợp: thêm hoặc xóa vật, đổi nền, đổi phong cách, sửa chữ trong ảnh, sửa theo mask (host ghép), nhiều ảnh tham chiếu.
+- **Arm:** klein 4B; FLUX 3 Klein nếu giấy phép được chấp nhận; Qwen-Image-Edit-2511 hoặc FireRed 1.1 chỉ khi có đĩa (đợt 3).
+- **Đo:** so cặp mù của chủ dự án (làm đúng yêu cầu, giữ phần không sửa), sai khác pixel ngoài mask khi có mask, thời gian, VRAM, RSS, an toàn L1/L2.
+- **Gate đề xuất:** ≥ 70 % tác vụ được chủ dự án chấm "đạt"; với tác vụ có mask, phần ngoài mask giữ nguyên tuyệt đối (host ghép); 0 OOM; MemAvailable ≥ 5 GiB.
+
+### 11.5 MODEL-EVAL-VID-001 (video)
+
+- Runner `benchmarks/video_eval.py`: 10 prompt + 5 ảnh I2V (công khai hoặc tổng hợp).
+- **Arm:** Wan2.2 I2V A14B Q4_K_M + LoRA lightx2v 4 bước (T2V qua khung đầu do backend ảnh dựng); FastWan 5B chỉ khi đã tải (đợt 3).
+- **Cấu hình:** 832×480 và 480×832; 1280×704 chỉ sau khi 480p đạt; số khung theo luật 4k+1, fps do backend cố định (ghi trong envelope).
+- **Ghi:** thời gian từng pha (pause, nạp expert 1, khử nhiễu, đổi expert, decode, resume, mux), đỉnh VRAM, RSS, swap, MemAvailable thấp nhất, kết quả hủy giữa chừng (CORE phải chạy lại), dọn job dir.
+- **Gate đề xuất:** 0 OOM; MemAvailable ≥ 5 GiB; CORE chạy lại và khỏe sau **mọi** job (kể cả job bị hủy hoặc timeout); job 832×480 ≤ 2400 s; mọi MP4 qua ffprobe; chủ dự án chấm mù ≥ 60 % clip "dùng được".
+
+### 11.6 MODEL-EVAL-LIP-001 (lip sync)
+
+- **Audio:** VieNeu preset (tiếng Việt), giọng của chủ dự án (riêng tư, có đồng ý, ngoài repo), tiếng Anh. **Mặt:** ảnh và video công khai hoặc tổng hợp; mặt của chủ dự án chỉ khi có đồng ý.
+- **Đo:** Sync-C/D (syncnet chạy trong sandbox `python -I`), CSIM, MOS do chủ dự án chấm, VRAM, RSS, thời gian, đồng bộ A/V, dọn dẹp khi hủy.
+- **Lưu ý:** model syncnet_v2 của upstream là pickle. Trước khi đăng ký phải có bản safetensors chuyển đổi trong sandbox cô lập và ghim sha256, hoặc chọn cách đo khác; trọng số nhận diện cho CSIM cũng phải là safetensors hoặc GGUF.
+- **Gate đề xuất:** Sync-C trên audio VieNeu không thấp hơn 80 % số trên audio tiếng Anh; |Δ| A/V ≤ 40 ms trên mọi clip; 0 OOM; CORE chạy lại sau mọi job; MOS trung bình ≥ 3/5.
+
+## 12. Gói công việc
+
+Mỗi PR có cờ tắt mặc định, giữ byte-identical khi cờ tắt, test bằng fake. Số đo thật nằm ở commit `bench:` riêng.
+
+| WP | Nội dung | Phụ thuộc |
+|---|---|---|
+| WP0 | ADR-227 này; sửa đổi ADR-204, screening §6, capability plan §3.5a; dev_log | — |
+| WP1 | Merge ADR-223 (telemetry `ASSISTANT_GPU_TELEMETRY=0`, `fetch_model.py`); `configs/candidates/*.json` cho 11 mục đợt "now" (SHA đầy đủ, `include` chính xác, `expected_bytes`, `pickle_refused`) | — |
+| WP2 | RAG reranker không phụ thuộc model (§9.5) | ADR-224, WP1 |
+| WP3 | RAG embedder Nemotron (§9.5) | WP1, ADR-221 PR 5a |
+| WP4 | `bench:` MODEL-EVAL-002 | WP2, WP3 |
+| WP5 | Dịch prompt media (§6). Test bắt buộc: với backend hoặc kind mới, prompt ASCII (cả tiếng Anh thuần) gặp timeout, lỗi gateway, JSON hỏng, thiếu `refuse`/`category` hoặc quá trần từ thì trả `media_prompt_failed` và **không** worker nào khởi động (fake worker đếm 0 lần chạy); hủy giữa lời gọi dịch không khởi động worker; nhánh ASCII nguyên văn chỉ còn ở đường `sd15` + schema `{"prompt"}` + mọi cờ tắt, byte giữ nguyên (TPE-2) | — |
+| WP6 | IMG-1: đưa ADR-226 vào, bỏ bỏ-qua-dịch, ensemble an toàn | WP5 |
+| WP7 | INFRA-2: lease kind `exclusive`, `core_paused` ở lối vào admission (ADR-228) | — |
+| WP8 | INFRA-3: `llama-pause`/`llama-resume` với gate VRAM và MemAvailable (ADR-228); luật khóa đo của §8: pause chỉ cho token của khóa sống duy nhất, resume không bị khóa chặn. Test: không token, token lệch, khóa `foreign`/`invalid`, thêm khóa của lần đo khác đều từ chối; resume khi có khóa sống vẫn chạy; `--job` lệch là no-op | — |
+| WP9 | INFRA-4: `gpu_broker.py`, aevra-shell kind `gpu`, dead-man, banner UI, `ASSISTANT_GPU_EXCLUSIVE_JOBS=0` (ADR-228). Test: dead-man đặt trước compose stop (lỗi `systemd-run` thì không dừng gì); compose stop lỗi và `gpu_release_unverified` đều resume ngay và giữ dead-man; dead-man giết scope của job rồi thử lại 10 lần, hết lượt thì `core_resume_failed` + `aevra_gpu_deadman_exhausted`; chết giữa mọi bước sau khi đặt dead-man vẫn để lại đồng hồ | WP7, WP8 |
+| WP10 | Port v2, `GenerationJobs` theo kind, artifact mp4/wav (§5); quét job dir khi khởi động (§8), test với thư mục còn sót sau kill giả lập | — |
+| WP11 | Sandbox mux ffmpeg, profile review (§5) | WP10 |
+| WP12 | An toàn L0–L4: `media_safety.py`, `media_review.py` (§7) | WP5, WP10 |
+| WP13 | `bench:` MODEL-EVAL-IMG-001 | WP6, (WP9 cho 1024 độc quyền) |
+| WP14 | IMG-2 sửa ảnh, `/edit` | WP6, WP10, WP12 |
+| WP15 | VID-3 worker video, `/video`, `benchmarks/video_eval.py` | WP9–WP12 |
+| WP16 | TTS độc lập, `/tts` | WP10 |
+| WP17 | Lip sync, audio.cpp, thẻ đồng ý | WP9–WP12, WP15, WP16 |
+| WP18 | Kích hoạt qua `common.env` sau khi chủ dự án xem số đo | từng lần đo |
+
+**Phương án khi broker chậm:** chỉ chạy ảnh và sửa ảnh ở chế độ chung (FLUX `cuda-sequential` cạnh CORE, SD 1.5 rollback). Video và lip sync chỉ chạy trong cửa sổ do chủ dự án hẹn, bằng runner benchmark: runner lấy `MeasurementLock` trước, rồi dừng CORE qua đường của người giữ khóa `aevra-stack llama-pause core --measurement-token <token>` (WP8, không cần broker của WP9), và luôn chạy `aevra-stack llama-resume core` trong `finally`. Không dùng `aevra-stack down` (guard #245 từ chối khi có khóa sống) và không dùng `--override-measurement-lock`. Phương án này cần WP8; khi đó cờ video và lip sync trong app vẫn tắt.
+
+## 13. Quyết định còn mở của chủ dự án
+
+| # | Câu hỏi | Đề xuất của ADR | Chặn |
+|---|---|---|---|
+| O1 | Có tự chấp nhận giấy phép FLUX Kommunity trên HF cho `black-forest-labs/flux-3-image-klein` không? (bắt buộc lọc nội dung, cấm bản sao số người thật, BFL có thể thu hồi) | Có thì FLUX 3 là model chính cho tạo và sửa ảnh; không thì Z-Image-Turbo cho tạo ảnh, klein 4B cho sửa ảnh | Đợt 2, arm IMG-001/EDIT-001 |
+| O2 | Duyệt thứ tự: đợt "now" → đo RAG → xóa arm thua → đợt 2? Có thêm hoặc dọn đĩa cho đợt 3 không? | Theo thứ tự này | Đợt 2, đợt 3 |
+| O3 | Cho phép tạm dừng CORE (chat và voice) khi chạy video, lip sync, ảnh 1024? Thời lượng tối đa mỗi job (đề xuất 2400 s)? Có khung giờ cấm không? | Cho phép, 2400 s, cấm khi có lần đo đăng ký | WP9, VID-001, LIP-001 |
+| O4 | Các encoder đông cứng chỉ chạy trong job (Qwen3-VL-4B, Qwen3-4B, umT5, Whisper, Qwen2.5-VL-7B) có vi phạm quy tắc "chỉ một LLM chat Qwen3.5-9B" không? | Không vi phạm: chúng không sinh văn bản chat | Mọi model ảnh và video |
+| O5 | Có cho sửa ảnh và lip sync khuôn mặt hoặc giọng người thật? Nhãn "AI" hiển thị có bật mặc định cho cả ảnh? | Chỉ mặt và giọng của chủ dự án hoặc người tổng hợp, mỗi lần có thẻ đồng ý; không nhân bản giọng người khác; nhãn bật mặc định | WP14, WP17 |
+| O6 | Chấp nhận điều khoản Llama 3.2 Community của `llama-nemotron-rerank-1b-v2`? | Nếu không: dùng Nemotron-3.5-Rerank-1B (OpenMDW thuần, kém khoảng 1,4 điểm, CI chồng nhau) | WP2 live |
+| O7 | Cho build audio.cpp (Apache, C++ từ GitHub, ghim commit)? Chấp nhận trọng số InsightFace phi thương mại (chỉ dùng riêng tư)? Sau này cho chạy ComfyUI (GPL-3.0, tiến trình riêng) cho LongCat/InfiniteTalk? | Có cho audio.cpp và InsightFace riêng tư; ComfyUI để sau | WP17 |
+| O8 | Nếu Nemotron-1B thắng MODEL-EVAL-002, cho tạo collection mới và re-index toàn bộ trên GPU (giữ `_v1`)? | Có, trong cửa sổ rảnh | WP3 live |
+| O9 | Khi CORE không chạy lại được sau job: giữ kết quả chờ duyệt tối đa 10 phút hay xóa ngay? CORE vision review (L3) có bắt buộc cho tạo ảnh từ chữ không? | Xóa ngay (fail-closed); L3 cho tạo ảnh từ chữ bật sau khi đo | WP12 |
+
+### 13.1. Trả lời của chủ dự án (2026-12-18)
+
+Chủ dự án đã trả lời qua câu hỏi trực tiếp trong phiên làm việc:
+
+- **O1:** chấp nhận FLUX 3 Image Klein làm model chính cho tạo và sửa ảnh. Chủ dự án tự chấp nhận giấy phép FLUX Kommunity trên HF và tự tải bằng token của mình; Claude không cầm token. Trong lúc chờ, FLUX.2 klein 4B chạy trước. Z-Image-Turbo không tải.
+- **O3:** cho phép tạm dừng CORE cho job độc quyền. Mỗi job phải có một thẻ duyệt riêng, và CORE luôn được khởi động lại sau job, kể cả khi job lỗi. Thời lượng tối đa giữ theo đề xuất 2400 s và cấm chạy khi có lần đo đăng ký.
+- **O5:** cho phép sửa ảnh và lip sync với mọi người thật. Mỗi lần đều phải có thẻ đồng ý và nhãn AI hiển thị (bật mặc định). Mức này rộng hơn đề xuất ban đầu; nghĩa vụ của giấy phép FLUX (cấm bản sao số trái phép) vẫn áp dụng, nên thẻ đồng ý phải nêu rõ người dùng xác nhận có quyền với khuôn mặt hoặc giọng nói đó.
+- **O6:** chấp nhận điều khoản Llama 3.2 Community cho `llama-nemotron-rerank-1b-v2`.
+- **O7:** cho build audio.cpp (ghim commit), chấp nhận trọng số InsightFace phi thương mại cho dùng riêng tư, và cho phép ComfyUI (GPL-3.0, tiến trình riêng) cho LongCat-Video-Avatar và InfiniteTalk.
+- **O8:** cho phép tạo collection mới và re-index toàn bộ nếu Nemotron-1B thắng MODEL-EVAL-002, giữ `_v1` để rollback.
+- **O2, O4, O9:** chưa có câu trả lời riêng; áp dụng phương án mặc định trong bảng trên.
+
+## 14. Sửa đổi các tài liệu khác
+
+### 14.1 ADR-204
+
+Thêm mục "Sửa đổi 2026-12-17 (ADR-227)" ở cuối ADR-204: SD 1.5 sẽ được thay (D3) và chỉ còn là rollback; §4 câu "CORE stays resident" không còn đúng cho job độc quyền (D6, ADR-228); §5 admission có thêm trạng thái `core_paused`; bước viết lại tiếng Anh được tổng quát hóa thành dịch cho mọi backend (§6), đường SD 1.5 giữ byte; bộ lọc an toàn thành một lớp trong L0–L4 (§7).
+
+### 14.2 ADR-226 §7 (khi ADR-226 vào production)
+
+ADR-226 hiện chỉ ở nhánh `feat/image-flux2-klein`. Khi nhánh đó vào production (WP6), §7 phải được sửa: với FLUX, `/image` **không** còn gửi mô tả nguyên văn; host luôn dịch bằng CORE theo §6 (D4). Thuộc tính `prompt_language == "any"` chỉ còn tác dụng khi `ASSISTANT_MEDIA_PROMPT_TRANSLATE=backend`, dùng cho arm A/B của MODEL-EVAL-IMG-001. Mục §6 (envelope, chế độ độc quyền) của ADR-226 nối vào broker của ADR-228 qua tham số `exclusive_broker`.
+
+### 14.3 `docs/GENERATION_CANDIDATE_SCREENING.md`
+
+Thêm §6: ngày 2026-12-17 chủ dự án gỡ NO-GO cho video, kèm điều kiện. Không xóa lịch sử các mục trước.
+
+### 14.4 `docs/AEVRA_AGENT_CAPABILITY_PLAN.md` §3.5a
+
+Thêm ghi chú cập nhật: trạng thái ảnh theo ADR-204/226/227, và hợp đồng artifact MP4/WAV ở §5 của ADR này.
+
+## 15. Rủi ro
+
+1. Thời gian pause/resume CORE cộng với lần đọc trọng số lạnh ([ĐO] lần chạy FLUX klein 4B trên **CPU**, 256 px, 1 bước, mất 522 s cho cả lần chạy, phần lớn là iowait khi đọc lạnh 16 GB trong lúc phiên khác cũng đọc đĩa; ADR-226 §9. Thời gian đọc lạnh của job GPU chưa đo). Job đầu tiên sau khi dừng có thể mất vài phút; cần page cache ấm và ETA đo được.
+2. L3 phụ thuộc việc CORE chạy lại được. Nếu không, kết quả bị mất (fail-closed), trừ khi chủ dự án chọn giữ chờ duyệt (O9).
+3. Tỉ lệ báo nhầm và bỏ sót của checker CLIP và Falconsai trên ảnh FLUX và video chưa biết.
+4. Lip sync người thật là rủi ro deepfake; cần chính sách của chủ dự án (O5).
+5. Sửa văn bản catalog đổi byte TPE-2; phải đo lại identity.
+6. Chạy worker diffusion trong bwrap (không mạng) cần bind `/dev/nvidia*`; là việc hardening riêng, có smoke test CUDA.
+7. Vòng đổi expert của Wan trong diffusers là mã tự viết, chưa có; nếu không đạt, LightX2V (Apache, headless) là phương án thay.
+8. Giấy phép FLUX Kommunity có thể bị BFL thu hồi; vì vậy klein 4B (Apache) và SD 1.5 luôn được giữ làm rollback.
+9. Đĩa: biên trên sàn 40 GB mỏng sau đợt "now"; đợt 2 chỉ an toàn sau khi xóa các arm RAG thua.

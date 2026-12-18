@@ -144,3 +144,14 @@ Software tests use fake processes and fake PNGs only; they say nothing about ima
 ## Amendment 2026-12-03: English prompts
 
 SD 1.5's CLIP text encoder only understands English; Vietnamese descriptions produced unrelated pictures on the live web UI. `/image` and `image.generate` now send any non-ASCII description to CORE once (`ProductInference.plan`, schema `{"prompt": string}`, 60 s) to rewrite it as a short English prompt, drop diacritics from place names and check that it is ASCII and at most 80 words. Any failure ends with `image_prompt_failed` (503); the raw text is never sent to the image model. ASCII requests skip the rewrite. The evidence shows the English prompt and tells the answer model not to write Markdown image links (the UI shows the artifact card).
+
+## Sửa đổi 2026-12-17 (ADR-227)
+
+Quyết định của chủ dự án ngày 2026-12-17, ghi đầy đủ ở `docs/ADR/227-proposed-media-generation-v2.md` §1. Nội dung ở trên giữ nguyên làm lịch sử; các điểm sau thay đổi cách đọc:
+
+- **Trạng thái và §1:** SD 1.5 **phải được thay** (ADR-227 D3). Model chính mới được chọn bằng MODEL-EVAL-IMG-001 (ADR-227 §11.3) và chủ dự án duyệt. Cho tới lúc đó SD 1.5 vẫn là backend mặc định (`ASSISTANT_IMAGE_MODEL` unset hoặc `sd15`); sau đó SD 1.5 chỉ còn là **rollback**, snapshot và lock của nó không bị xóa cho tới khi chủ dự án duyệt.
+- **§4, câu "CORE stays resident on the GPU":** không còn đúng cho job độc quyền. Theo ADR-227 D6, job nặng (ảnh 1024 px theo envelope, sửa ảnh, video, lip sync) được phép chạy trong cửa sổ GPU độc quyền, khi chỉ container llama bị tạm dừng (ADR-228). Job SD 1.5 vẫn chạy ở chế độ chung như mô tả ở §4.
+- **§5 Admission:** thêm trạng thái `core_paused`. Khi CORE đang tạm dừng vì job khác, lối vào admission (chat, `/image`) trả ngay `core_paused` 503 kèm `retry_after` thay vì xếp hàng (ADR-228). Khi `ASSISTANT_GPU_EXCLUSIVE_JOBS=0` (mặc định) hành vi §5 và §5.1 giữ nguyên.
+- **Sửa đổi 2026-12-03 (prompt tiếng Anh):** được tổng quát hóa thành chính sách dịch cho mọi backend media (ADR-227 §6): host luôn dịch mô tả tiếng Việt bằng CORE, trước mọi lần tạm dừng. Riêng đường SD 1.5 giữ đúng schema `{"prompt"}`, đúng trần ASCII và 80 từ, và đúng byte gửi model như hiện tại; chữ cần xuất hiện trong ảnh được giữ nguyên văn trong ngoặc kép với các backend khác.
+- **Bộ lọc an toàn (§2, §3):** `StableDiffusionSafetyChecker` trở thành một phần của lớp L2 trong cơ chế an toàn năm lớp L0–L4 (ADR-227 §7), dùng chung cho mọi backend, ghép với `Falconsai/nsfw_image_detection`. Với SD 1.5, hành vi fail-closed hiện tại không đổi.
+- **§9 Acceptance:** các model mới đi theo quy tắc đăng ký trước ở ADR-227 §11.1, không theo bảng §9 này.
