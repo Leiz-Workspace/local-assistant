@@ -10,6 +10,6 @@ async def health():
     return {
         "service": "shldd-backend",
         "status": "ok",
-        "version": "0.1.0",
+        "version": "1.0.1",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
