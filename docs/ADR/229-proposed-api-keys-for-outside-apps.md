@@ -167,3 +167,9 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
   - Test: LLM qua loopback và tunnel; lỗi `stream_required`, `browser_tools_not_supported`, `invalid_output_budget`; method khác 403; không có khóa thì `proxy_key_required`; full-core 403; ma trận `Origin` và cookie khi cờ docs tắt và bật.
   - Kiểm đột biến 5 trường hợp, đều bị test bắt: nhận mọi `Origin`, bỏ kiểm cookie Aevra, ngoại lệ không cần cờ docs, bỏ chặn full-core, LLM không giữ slot.
 - **Rollback:** `ASSISTANT_API_KEYS_DOCS=0` tắt cả trang lẫn ngoại lệ `Origin`. Muốn đóng LLM thuần thì cần sửa allowlist.
+- **Bổ sung sau khi owner dùng thử (cùng ngày):** trang Swagger được sửa để thử được ngay.
+  - Endpoint chia 7 nhóm theo việc, theo thứ tự trong `DOCS_TAGS`.
+  - Mọi body JSON có mẫu. `POST /attachments/extract` có body `application/octet-stream` (nút chọn file) và header bắt buộc `X-Aevra-Filename`.
+  - Mỗi endpoint ghi rõ lỗi 401, 403 và 429.
+  - Try it out mở sẵn. Ô chọn server lặp ở từng endpoint bị ẩn bằng CSS, vì mọi lời gọi đều tới chính địa chỉ của trang.
+  - Chỉ đổi phần mô tả. Allowlist, middleware và CSP giữ nguyên.
