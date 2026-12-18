@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "model_id": "latentsync-1.6",
+  "name": "LatentSync 1.6 for audio.cpp (GGUF Q8 U-Net, F16 rest)",
+  "license": "LatentSync code Apache-2.0; ByteDance weights openrail++; the bundled InsightFace SCRFD and 106-point landmark weights are non-commercial research only (private local use)",
+  "model": {
+    "repository": "audio-cpp/LatentSync-1.6-GGUF",
+    "revision": "937b95aa98518dff8728541a8a38b94985d90dd1",
+    "dir": "latentsync-1.6-gguf",
+    "file": "latentsync-1.6-q8_0-f16.gguf",
+    "bytes": 2097768128,
+    "sha256": "a1bf72c22ab9fe24202f4d4ecff7e9d8076957b111844dd256d5b90e8c53e4a0"
+  },
+  "runtime": {
+    "repository": "https://github.com/0xShug0/audio.cpp",
+    "commit": "cc4fc23255d8184e4d1ce1a4a20fe79a17cc8ae4",
+    "backend": "cuda",
+    "cuda_architectures": "89",
+    "binary": "audiocpp_cli"
+  },
+  "request": {
+    "num_inference_steps": 20,
+    "guidance_scale": 1.5,
+    "cache_interval": 3,
+    "frames_per_chunk": 16,
+    "fps": 25
+  },
+  "talk": {
+    "sizes": [[832, 480], [480, 832]],
+    "seconds": 3,
+    "fps": 16,
+    "prompt": "A person looks into the camera and talks naturally, with small head movements, natural blinking and a steady camera. The whole face stays visible, evenly lit and in focus."
+  },
+  "envelope": {
+    "measured": false,
+    "max_audio_seconds": 30,
+    "max_long_side": 1280,
+    "max_short_side": 720,
+    "min_free_vram_mib": 10240,
+    "min_available_mib": 12288,
+    "worker_seconds": 1500,
+    "threads": 4
+  }
+}

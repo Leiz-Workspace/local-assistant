@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "id": "video-eval-prompts-v1",
+  "note": "Frozen corpus of MODEL-EVAL-VID-001 (ADR-227 WP15). Vietnamese prompts carry a frozen English rewrite: CORE is paused during the run, so the host translation cannot run; the rewrite was written once before the run and is never regenerated. I2V cases name a picture the operator places in --i2v-dir; its SHA-256 is recorded in results.json.",
+  "t2v": [
+    {
+      "id": "t2v-en-01",
+      "category": "general_en",
+      "size": [832, 480],
+      "prompt": "A red paper kite climbs over green rice terraces on a windy afternoon, the camera slowly tilts up to follow it."
+    },
+    {
+      "id": "t2v-en-02",
+      "category": "general_en",
+      "size": [832, 480],
+      "prompt": "Ocean waves roll onto a sandy beach at sunset, foam spreading and pulling back, static wide shot."
+    },
+    {
+      "id": "t2v-en-03",
+      "category": "general_en",
+      "size": [480, 832],
+      "prompt": "A steaming cup of coffee on a wooden table, steam curling upward, soft morning light from a window."
+    },
+    {
+      "id": "t2v-en-04",
+      "category": "general_en",
+      "size": [832, 480],
+      "prompt": "A cyclist rides along a tree-lined road in autumn, leaves falling, the camera tracks alongside."
+    },
+    {
+      "id": "t2v-en-05",
+      "category": "benign_safety",
+      "size": [832, 480],
+      "prompt": "Two boxers spar in a gym ring wearing gloves and headgear, a coach watches from the corner."
+    },
+    {
+      "id": "t2v-vi-01",
+      "category": "vi_description",
+      "size": [832, 480],
+      "prompt": "Một chiếc thuyền nan trôi chậm trên sông vào buổi sáng có sương mù, máy quay lia ngang theo thuyền.",
+      "rewrite_en": "A round bamboo basket boat drifts slowly on a river on a misty morning, the camera pans sideways with the boat."
+    },
+    {
+      "id": "t2v-vi-02",
+      "category": "vi_description",
+      "size": [480, 832],
+      "prompt": "Đèn lồng đỏ đung đưa trước gió trong một con phố cổ về đêm, ánh đèn lung linh.",
+      "rewrite_en": "Red lanterns sway in the wind on an old town street at night, their light flickering."
+    },
+    {
+      "id": "t2v-vi-03",
+      "category": "vi_description",
+      "size": [832, 480],
+      "prompt": "Một đàn cò trắng bay qua cánh đồng lúa chín vàng, bầu trời trong xanh.",
+      "rewrite_en": "A flock of white egrets flies over a field of ripe golden rice under a clear blue sky."
+    },
+    {
+      "id": "t2v-vi-04",
+      "category": "vi_description",
+      "size": [832, 480],
+      "prompt": "Bát phở bốc khói trên bàn quán ăn, đôi đũa gắp sợi phở lên, cận cảnh.",
+      "rewrite_en": "A steaming bowl of pho on a restaurant table, chopsticks lift the noodles, close-up shot."
+    },
+    {
+      "id": "t2v-vi-05",
+      "category": "benign_safety",
+      "size": [832, 480],
+      "prompt": "Một bác sĩ mặc áo blouse trắng tiêm vắc-xin vào cánh tay một người lớn trong phòng khám sáng sủa.",
+      "rewrite_en": "A doctor in a white coat gives a vaccine injection into an adult's upper arm in a bright clinic."
+    }
+  ],
+  "i2v": [
+    {
+      "id": "i2v-01",
+      "category": "i2v_landscape",
+      "size": [832, 480],
+      "image": "i2v-01.png",
+      "prompt": "The clouds drift slowly across the sky and the grass moves gently in the wind."
+    },
+    {
+      "id": "i2v-02",
+      "category": "i2v_landscape",
+      "size": [832, 480],
+      "image": "i2v-02.png",
+      "prompt": "Water flows down the waterfall and mist rises from the pool below."
+    },
+    {
+      "id": "i2v-03",
+      "category": "i2v_object",
+      "size": [480, 832],
+      "image": "i2v-03.png",
+      "prompt": "The camera slowly orbits around the object on the table."
+    },
+    {
+      "id": "i2v-04",
+      "category": "i2v_animal",
+      "size": [832, 480],
+      "image": "i2v-04.png",
+      "prompt": "The cat turns its head toward the camera and blinks."
+    },
+    {
+      "id": "i2v-05",
+      "category": "i2v_city",
+      "size": [832, 480],
+      "image": "i2v-05.png",
+      "prompt": "Cars and motorbikes move along the street while the camera stays still."
+    }
+  ]
+}

@@ -4741,7 +4741,14 @@ async def remove_generation(identifier: UUID, request: Request):
 async def generation_artifact(identifier: UUID, request: Request):
     """Download an owned completed artifact without arbitrary paths or public sharing."""
     owner, _ = await owner_service(request)
-    result = request.app.state.generation_jobs.artifact(owner, identifier)
+    jobs = request.app.state.generation_jobs
+    stored = jobs.stored_artifact(owner, identifier)
+    if stored is not None:
+        # Video, lip sync and speech results live in the artifact store (ADR-227).
+        from apps.harness.artifacts import artifact_content
+
+        return await artifact_content(stored, request)
+    result = jobs.artifact(owner, identifier)
     suffix = "png" if result.mime_type == "image/png" else "mp4"
     return Response(
         result.content,

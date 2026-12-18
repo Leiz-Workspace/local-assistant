@@ -30,6 +30,13 @@ ERRORS = frozenset(
         "video_invalid_result",
     }
 )
+# Sampling profiles: "chat" is the VID-1 chat path (1-3 targets, 32 MiB source); "review" is the
+# media generation v2 safety review of a finished MP4 (1-8 targets, 48 MiB source, ADR-227).
+# The worker's RLIMIT_FSIZE follows the output bound (8 MiB chat, 16 MiB review).
+PROFILES = {
+    "chat": dict(targets=3, source=MAX_SOURCE, output=MAX_OUTPUT),
+    "review": dict(targets=8, source=48 * 1024**2, output=12 * 1024**2),
+}
 VIDEO_CODECS = {"h264", "vp9", "ffv1"}
 AUDIO_CODECS = {"aac", "opus", "pcm_s16le"}
 
@@ -48,11 +55,19 @@ class VideoError(Exception):
         logger.warning("video_rejected code=%s", self.code)
 
 
-def schedule(targets):
-    """Require one to three unique increasing millisecond targets without accepting booleans or arbitrary iterables."""
+def profile_limits(profile):
+    """Return the limits of a known sampling profile; anything else is an invalid input."""
+    if type(profile) is not str or profile not in PROFILES:
+        raise VideoError("video_invalid_input")
+    return PROFILES[profile]
+
+
+def schedule(targets, profile="chat"):
+    """Require unique increasing millisecond targets (1-3, or 1-8 for review) without accepting booleans or arbitrary iterables."""
+    limit = profile_limits(profile)["targets"]
     if (
         type(targets) is not tuple
-        or not 1 <= len(targets) <= 3
+        or not 1 <= len(targets) <= limit
         or any(type(v) is not int or not 0 <= v <= 30000 for v in targets)
         or list(targets) != sorted(set(targets))
     ):
@@ -60,10 +75,10 @@ def schedule(targets):
     return targets
 
 
-def video_input(raw, targets):
+def video_input(raw, targets, profile="chat"):
     """Admit bounded explicit immutable bytes and a complete fixed schedule without opening a user location."""
-    schedule(targets)
-    if type(raw) is not bytes or not 1 <= len(raw) <= MAX_SOURCE:
+    schedule(targets, profile)
+    if type(raw) is not bytes or not 1 <= len(raw) <= PROFILES[profile]["source"]:
         raise VideoError("video_invalid_input")
     logger.info("video_input_admitted bytes=%d frames=%d", len(raw), len(targets))
     return digest(raw)
@@ -76,10 +91,10 @@ def integer(value, lower, upper):
     return value
 
 
-def resolve_video(value, source_sha, targets):
+def resolve_video(value, source_sha, targets, profile="chat"):
     """Verify exact response shape, source binding, decoded rational timestamps and canonical normalized PNGs before publication."""
     try:
-        schedule(targets)
+        schedule(targets, profile)
         if (
             type(value) is not dict
             or set(value) != {"source_sha256", "metadata", "frames", "processor"}
