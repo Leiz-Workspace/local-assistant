@@ -249,12 +249,20 @@ class Selection:
         return not self.hits
 
 
-def floor_hits(hits, tau=PASSIVE_MIN_SCORE, width=RELATIVE_WIDTH) -> Selection:
+def floor_hits(
+    hits, tau=PASSIVE_MIN_SCORE, width=RELATIVE_WIDTH, *, ranked=False
+) -> Selection:
     """S1 far floor and S2 relative cut (ADR-216 §5.1-5.2), best first, at most MAX_HITS.
 
     No block unless the best valid score s1 reaches ``tau``; then a hit is kept when its
     score reaches max(tau, s1 - width). Both comparisons use ``at_least``.
+
+    ``ranked`` (ADR-224, only when the search reports a successful rerank): the S1 and S2
+    decisions stay on the cosine ``score`` exactly as above, but the kept hits keep the
+    given (reranked) order, so the MAX_HITS cut and the [Rn] numbering follow the rerank.
     """
+    if ranked:
+        return _floor_in_order(hits, tau, width)
     ranked = candidates(hits)
     if not ranked:
         return Selection((), 0, 0, None)
@@ -264,6 +272,37 @@ def floor_hits(hits, tau=PASSIVE_MIN_SCORE, width=RELATIVE_WIDTH) -> Selection:
     bound = max(tau, top1 - width)
     kept = [hit for hit in ranked if at_least(hit["score"], bound)]
     return Selection(tuple(kept[:MAX_HITS]), len(ranked), len(ranked) - len(kept), top1)
+
+
+def _floor_in_order(hits, tau, width) -> Selection:
+    """``floor_hits`` with the same S1/S2 decisions over the hits in their given order."""
+    ordered = [
+        hit
+        for hit in hits or ()
+        if isinstance(hit, dict)
+        and valid_score(hit.get("score"))
+        and isinstance(hit.get("text"), str)
+        and hit["text"].strip()
+    ]
+    if not ordered:
+        return Selection((), 0, 0, None)
+    top1 = float(max(hit["score"] for hit in ordered))
+    if not at_least(top1, tau):
+        return Selection((), len(ordered), 0, top1)
+    bound = max(tau, top1 - width)
+    kept = [hit for hit in ordered if at_least(hit["score"], bound)]
+    return Selection(
+        tuple(kept[:MAX_HITS]), len(ordered), len(ordered) - len(kept), top1
+    )
+
+
+def search_seconds(reranking=False) -> float:
+    """The passive search budget: SEARCH_SECONDS, plus the rerank budget when it runs."""
+    if not reranking:
+        return SEARCH_SECONDS
+    from src.application.services.retrieval_rerank import RERANK_SECONDS
+
+    return SEARCH_SECONDS + RERANK_SECONDS
 
 
 def audit_top1(top1) -> float:
