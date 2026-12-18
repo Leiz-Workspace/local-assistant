@@ -1330,3 +1330,21 @@ def test_registered_file_digests_match_the_adr():
             name
         )
     assert TRUTH_SHA256 in adr
+
+
+def test_official_r1b_run_repeats_the_registered_commands_in_a_new_directory():
+    """ADR-225 §8.2 (owner, 2026-12-18): the official run is r1b; only OUT differs from §8."""
+    import re
+
+    adr = (
+        runner.ROOT / "docs/ADR/225-proposed-document-ocr-model-eval-006.md"
+    ).read_text(encoding="utf-8")
+    blocks = re.findall(r"^```\n(OUT=.*?)^```$", adr, re.M | re.S)
+    assert len(blocks) == 2
+    registered, official = (block.splitlines() for block in blocks)
+    assert registered[0] == "OUT=$HOME/.cache/ocr-eval-r1"
+    assert official[0] == "OUT=$HOME/.cache/ocr-eval-r1b"
+    assert registered[1:] == official[1:]
+    assert official[-1].endswith("$OUT/report.json $OUT/*_*.json")
+    assert "~~trước mọi lần chạy thật~~" in adr
+    assert "2cd1f49" in adr and "Chạy lại, ghi rõ" in adr

@@ -8728,7 +8728,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Ruff `check --isolated --select E4,E7,E9,F` và `format --check` sạch trên 15 tệp Python mới hoặc đã sửa.
 - Chỉ kiểm phần mềm, chưa đo chất lượng model.
 
-## 2026-12-17 — ADR-225: đăng ký lại bộ chấm OCR r1 sau review (vẫn chưa chạy thật)
+## 2026-12-17 — ADR-225: đăng ký lại bộ chấm OCR r1 sau review (~~vẫn chưa chạy thật~~)
+
+- **Đính chính 2026-12-18:** câu gạch ở tiêu đề là sai. Lúc 23:03–23:22 +0700 ngày 2026-12-17, trước commit này, đã có một lần chạy 5 arm trên bản đăng ký đầu `2cd1f49` (không được chấm). Xem ADR-225 §8.2 và mục dev_log ngày 2026-12-18 về sửa đăng ký OCR/RAG trước khi chạy.
 
 - Review dựng đầu vào giả có chủ đích và tìm ra 4 cách bộ chấm báo gate đạt khi thiếu bằng chứng:
   - lỗi ở lần lặp 1 và 2 bị bỏ qua (G3), và p95 chỉ tính trên request thành công (G4);
@@ -9522,3 +9524,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Kiểm** (chỉ phần mềm; không GPU, không docker, không gọi 8080/7090, không chạy full suite):
   - Lệnh: `PYTHONPATH=.:tests nice -n 10 …/ai/.venv/bin/python -m pytest -n 4 -p no:cacheprovider --basetemp=$HOME/.cache/pt-o67` (đã xóa basetemp) trên `tests/test_image_*.py`, `tests/test_media_*.py`, capabilities golden, stack guard, core request registry, special literals layer1, `benchmarks/tests/test_image_eval.py`, `benchmarks/tests/test_edit_eval.py`.
   - Kết quả: **1685 passed, 5 skipped**; `test_the_adr_registrations_name_the_current_files` qua với SHA-256 mới. Ruff check/format sạch trên tệp `.py` đã đổi.
+
+## 2026-12-18 — Sửa đăng ký trước khi chạy: MODEL-EVAL-006 r1b (ADR-225 §8.2) và MODEL-EVAL-002 khi CORE tắt (ADR-224 §11.5.1)
+
+- **Duyệt:** chủ dự án trả lời ngày 2026-12-18 khoảng 23:30 +0700 (AskUserQuestion): OCR = "Chạy lại, ghi rõ"; RAG = "Đo khi CORE tắt". Mỗi mục một commit `bench:` riêng, làm trước lần chạy. Nhánh `bench/ocr-rag-prerun-amendments` (worktree `ai-amend`, gốc `origin/production` `871aac4`).
+- **OCR (ADR-225 §8.2):**
+  - Công bố: ngày 2026-12-17, khoảng 23:03–23:22 +0700, một lần chạy 5 arm (`tesseract_vie_eng`, `ovisocr3_q8`, `ovisocr3_q6`, `ovisocr3_bf16`, `nemotron_full`; mỗi arm 69 dòng, 0 lỗi) cộng một lần thử A2 bị ngắt đã được làm trên bản đăng ký đầu (head `2cd1f49`), trước commit đăng ký lại. Lần chạy đó không bao giờ được chấm. Thư mục `$HOME/.cache/ocr-eval-r1` giữ nguyên làm lịch sử; khi viết đính chính chỉ đọc `meta`, số dòng, số lỗi và số lần lặp.
+  - Câu "trước mọi lần chạy thật" ở phần trạng thái và §8.1 của ADR-225, và ở tiêu đề mục dev_log 2026-12-17 phía trên, được gạch và đính chính có ngày.
+  - Lần chạy chính thức: một lần chạy mới duy nhất theo §8/§8.1 hiện tại, `OUT=$HOME/.cache/ocr-eval-r1b`; mọi lệnh đăng ký giữ nguyên trừ `OUT`. Arm, prompt, corpus, bộ chấm, ngưỡng không đổi. Điều kiện C1 giữ nguyên (CORE thường trú, rảnh, voice tắt; arm GPU cần ≥ 6144 MiB trống cạnh CORE; mã thoát 3 ghi nguyên như vậy). Chỉ chấm `$OUT/*_*.json`; `score` không kiểm `meta.head`, nên không được trộn tệp cũ.
+  - Không tệp đăng ký nào đổi; bảng SHA-256 ở §8 giữ nguyên.

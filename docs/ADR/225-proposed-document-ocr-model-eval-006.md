@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đề xuất. Phần đánh giá là code benchmark offline. Khung OCR-2 nằm sau `ASSISTANT_OCR_ENGINE`, mặc định `core_vlm`, chưa nối vào route nào của sản phẩm. Bản đăng ký vòng r1 (§3 đến §8) được khóa lần đầu trong commit đầu của nhánh `bench/ocr-eval-ovisocr3`. Sau review ngày 2026-12-17 (bộ chấm có thể báo đạt khi thiếu bằng chứng), bản đăng ký được **làm lại** trong commit thứ hai, vẫn trước mọi lần chạy đo thật: các điểm đổi ghi ở §8.1. Chỉ bản đăng ký mới có hiệu lực. Kết quả ghi ở §9.
+**Trạng thái:** Đề xuất. Phần đánh giá là code benchmark offline. Khung OCR-2 nằm sau `ASSISTANT_OCR_ENGINE`, mặc định `core_vlm`, chưa nối vào route nào của sản phẩm. Bản đăng ký vòng r1 (§3 đến §8) được khóa lần đầu trong commit đầu của nhánh `bench/ocr-eval-ovisocr3`. Sau review ngày 2026-12-17 (bộ chấm có thể báo đạt khi thiếu bằng chứng), bản đăng ký được **làm lại** trong commit thứ hai, ~~vẫn trước mọi lần chạy đo thật~~: các điểm đổi ghi ở §8.1. **Đính chính 2026-12-18:** câu gạch là sai; một lần chạy 5 arm đã được làm trên bản đăng ký đầu (`2cd1f49`) lúc 23:03–23:22 +0700 ngày 2026-12-17, trước commit đăng ký lại, và không được chấm (§8.2). Chỉ bản đăng ký mới có hiệu lực, và lần chạy chính thức là lần chạy mới r1b ở §8.2. Kết quả ghi ở §9.
 
 **Gốc:** `production` `d193eb0`.
 
@@ -200,9 +200,9 @@ SHA-256 các tệp đăng ký (commit đăng ký; test `test_registered_file_dig
 | `src/application/services/ocr_markup.py` | `be435b79a62e9df1f18f6650c866a166b2559cba171ed656d6f9a2583ed9ea51` |
 | `src/application/services/ocr_engine.py` | `81d2a2d7a20d13137bcd1a9c6244496df8660711f416b635a4910dab340bdc69` |
 
-### 8.1 Đăng ký lại sau review (2026-12-17, trước mọi lần chạy thật)
+### 8.1 Đăng ký lại sau review (2026-12-17, ~~trước mọi lần chạy thật~~; đính chính 2026-12-18 ở §8.2)
 
-Review đã dựng đầu vào giả có chủ đích và cho thấy bản đăng ký đầu có thể báo gate đạt khi thiếu bằng chứng hoặc khi bằng chứng tệ hơn. Chưa có lần chạy thật nào, nên bộ chấm được sửa và đăng ký lại. Bảng trên là digest mới. Digest của bản đầu (commit `2cd1f49`) chỉ còn giá trị lịch sử:
+Review đã dựng đầu vào giả có chủ đích và cho thấy bản đăng ký đầu có thể báo gate đạt khi thiếu bằng chứng hoặc khi bằng chứng tệ hơn. ~~Chưa có lần chạy thật nào, nên bộ chấm được sửa và đăng ký lại.~~ **Đính chính 2026-12-18:** câu gạch là sai. Lúc viết đăng ký lại (commit tác giả 23:40 +0700 ngày 2026-12-17) đã có một lần chạy 5 arm trên bản đăng ký đầu (§8.2). Lần chạy đó chưa bao giờ được chấm (không có `report.json`), và các điểm sửa ở dưới đều đến từ đầu vào giả của review; nhưng nó là một lần chạy thật và phải được công bố. Bộ chấm được sửa và đăng ký lại. Bảng trên là digest mới. Digest của bản đầu (commit `2cd1f49`) chỉ còn giá trị lịch sử:
 
 - `benchmarks/ocr_eval/corpus.py`: `4d59f2ed4f5f0c2f9b9f3d3c5d0a1fe9e8b6286acc5720d9cc9429014f6ff699`
 - `benchmarks/ocr_eval/metrics.py`: `8251d37e0a5d943c6fc300bc83a187888ebb2fe356dbde282129e862c23ad7db`
@@ -226,9 +226,55 @@ Những điểm thay đổi:
 
 Corpus, chỉ số chữ, các arm, ngưỡng số và lệnh chạy không đổi. Digest ground truth giữ nguyên `e8eb26d2…`.
 
+### 8.2 Đính chính: lần chạy trên bản đăng ký đầu, và lần chạy chính thức r1b (sửa trước khi chạy, 2026-12-18)
+
+**Duyệt:** chủ dự án trả lời ngày 2026-12-18 khoảng 23:30 +0700, chọn "Chạy lại, ghi rõ". Đây là sửa trước lần chạy chính thức, làm trong commit `bench:` riêng, trước khi chạy.
+
+**Điều đã xảy ra (công bố đầy đủ).** Ngày 2026-12-17, khoảng 23:03–23:22 +0700, ngay sau commit đăng ký đầu `2cd1f49` (23:03:18 +0700) và trước commit đăng ký lại (tác giả 23:40:09 +0700), một lần chạy thật đã được làm trên bản đăng ký đầu:
+
+| Arm | Dòng | Lỗi | Ghi chú |
+|---|---|---|---|
+| `tesseract_vie_eng` | 69 | 0 | bắt đầu 23:03:24 +0700 |
+| `ovisocr3_q8` | 69 | 0 | |
+| `ovisocr3_q6` | 69 | 0 | |
+| `ovisocr3_bf16` | 69 | 0 | |
+| `nemotron_full` | 69 | 0 | tệp ghi xong 23:14:33 +0700 |
+| `core_vlm_product` (A2) | – | – | có thử lúc khoảng 23:22 +0700 rồi bị ngắt: chỉ còn log rỗng, không có tệp kết quả |
+
+- `meta.head` của cả 5 tệp là `2cd1f49f8719be32587f628dce0b193f1bf97d2f`, cùng digest corpus `e8eb26d2…`. `core_vlm_legacy` (A3) không được chạy.
+- Lần chạy đó **không bao giờ được chấm**: không có `report.json`, không gate nào được tính. Khi viết đính chính này, chỉ `meta` (head, giờ bắt đầu, digest corpus), số dòng, số lỗi và số lần lặp được đọc; không đọc chữ, bảng, latency hay VRAM của các dòng.
+- Thư mục `$HOME/.cache/ocr-eval-r1` được giữ **nguyên vẹn** làm lịch sử. Không xóa, không sửa, không chấm, không trộn với lần chạy mới.
+- Lần chạy đó không hợp lệ theo bản đăng ký hiện tại vì hai lý do: (1) nó được làm trước bản đăng ký lại; (2) ba tệp ảnh hưởng tới số đo đã đổi sau đó (`gpu.py`: VRAM không quan sát được là `null`; `llama_server.py`: `docker rm -f` ở mọi đường thoát; `hf_worker.py`: ghim SHA-256 tệp Nemotron, VRAM `null`), nên đầu ra của nó không phải đầu ra của mã đã đăng ký.
+- Câu "trước mọi lần chạy thật" ở phần trạng thái, ở tiêu đề và thân §8.1, và ở dev_log ngày 2026-12-17 là sai. Câu gốc được giữ ở dạng gạch, kèm đính chính có ngày.
+
+**Lần chạy chính thức r1b.** Một lần chạy mới duy nhất, theo đúng bản đăng ký §8/§8.1 hiện tại, vào thư mục mới `OUT=$HOME/.cache/ocr-eval-r1b`:
+
+- Arm, prompt, corpus (dựng lại tất định vào `$OUT/corpus`, digest ground truth phải vẫn là `e8eb26d2…`), chỉ số, bộ chấm, gate, ngưỡng và bảng SHA-256 ở §8 **không đổi**. Mọi lệnh đăng ký giữ nguyên từng chữ, chỉ khác dòng `OUT=`.
+- Điều kiện CORE/VRAM giữ như §6: C1, tức CORE thường trú và rảnh, voice tắt. Arm GPU chỉ khởi động khi `nvidia-smi` báo trống **≥ 6144 MiB** cạnh CORE; ngân sách mỗi arm ≤ 4096 MiB. Mã thoát 3 (bước kiểm GPU từ chối) được ghi **nguyên như vậy** vào §9; arm đó chỉ được chạy lại đúng lệnh ấy trong cửa sổ độc quyền của orchestrator, cùng `$OUT`, và việc chạy lại cũng được ghi.
+- Chỉ chấm `$OUT/*_*.json` của thư mục mới. `score` chỉ kiểm digest corpus (`corpus_truth_sha256`), không kiểm `meta.head`; mà đầu ra cũ có cùng digest corpus. Vì vậy bộ chấm **không tự phát hiện** nếu trộn tệp cũ, và việc tách thư mục là điều kiện bắt buộc: không sao chép, không liên kết, không truyền bất kỳ tệp nào của `$HOME/.cache/ocr-eval-r1` vào lệnh `score`.
+- Trước lệnh `score`, kiểm rằng mọi tệp `$OUT/*_*.json` có cùng `meta.head` với checkout đã chạy, và head đó chứa commit đính chính này. Head ghi vào §9.
+- `$OUT` không được tồn tại trước lệnh `corpus`. Runner không ghi đè tệp đầu ra nào.
+
+Chạy như §8: từ worktree, `PYTHONPATH=.:tests`, Python của app `.venv`, các arm GPU lần lượt.
+
+```
+OUT=$HOME/.cache/ocr-eval-r1b
+python benchmarks/scripts/ocr_eval_r1.py corpus $OUT/corpus
+python benchmarks/scripts/ocr_eval_r1.py run --arm tesseract_vie_eng --corpus $OUT/corpus --out $OUT/tesseract_vie_eng.json
+python benchmarks/scripts/ocr_eval_r1.py run --arm core_vlm_product  --corpus $OUT/corpus --out $OUT/core_vlm_product.json
+python benchmarks/scripts/ocr_eval_r1.py run --arm core_vlm_legacy   --corpus $OUT/corpus --out $OUT/core_vlm_legacy.json
+python benchmarks/scripts/ocr_eval_r1.py run --arm ovisocr3_q8       --corpus $OUT/corpus --out $OUT/ovisocr3_q8.json
+python benchmarks/scripts/ocr_eval_r1.py run --arm ovisocr3_q6       --corpus $OUT/corpus --out $OUT/ovisocr3_q6.json
+python benchmarks/scripts/ocr_eval_r1.py hf  --arm ovisocr3_bf16     --corpus $OUT/corpus --out $OUT/ovisocr3_bf16.json
+python benchmarks/scripts/ocr_eval_r1.py hf  --arm nemotron_full     --corpus $OUT/corpus --out $OUT/nemotron_full.json
+python benchmarks/scripts/ocr_eval_r1.py score --corpus $OUT/corpus --out $OUT/report.json $OUT/*_*.json
+```
+
+Không tệp đăng ký nào đổi trong lần sửa này: bảng SHA-256 ở §8 và `test_registered_file_digests_match_the_adr` giữ nguyên.
+
 ## 9. Kết quả
 
-Chưa chạy.
+~~Chưa chạy.~~ Chưa có lần chạy chính thức (r1b, §8.2). Lần chạy ngày 2026-12-17 trên bản đăng ký đầu (§8.2) không được chấm và không phải kết quả của MODEL-EVAL-006.
 
 ## 10. Khung OCR-2: chọn engine sau cờ (chưa bật)
 
