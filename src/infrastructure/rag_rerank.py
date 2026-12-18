@@ -19,6 +19,13 @@ last reply carries ``"retire": true`` and it exits. The host returns that reply'
 reaps the worker and starts a replacement in the background, outside any request. While a
 batch or a (re)start is in progress ``busy`` is true, so the retrieval hook can keep the
 dense order at once instead of queueing behind it (retrieval_rerank ``rerank_busy``).
+
+Model arms (ADR-224 §9): ASSISTANT_RAG_RERANK_MODEL picks a pinned profile from RERANK_MODELS
+(default ``qwen3-reranker-0.6b``, the profile above); the profile's ``runtime`` picks the
+isolated uv environment (``WORKERS``). ASSISTANT_RAG_RERANK_DEVICE=gpu-lease
+(default ``cpu``) runs the worker on the GPU only while it holds a short GPU lease
+(``LeasedReranker``); a refused lease keeps the dense order (``rerank_gpu_unavailable``) or,
+with ASSISTANT_RAG_RERANK_GPU_FALLBACK=cpu, scores on the CPU worker.
 """
 
 import asyncio
@@ -59,6 +66,33 @@ RETRY_SECONDS = 60.0
 WORKER_MEMORY_BYTES = 5 * 1024**3
 MIN_AVAILABLE_MEMORY_BYTES = WORKER_MEMORY_BYTES + 512 * 1024**2
 IDLE_ENV = "ASSISTANT_RAG_RERANK_IDLE_SECONDS"
+MODEL_ENV = "ASSISTANT_RAG_RERANK_MODEL"
+DEVICE_ENV = "ASSISTANT_RAG_RERANK_DEVICE"
+GPU_FALLBACK_ENV = "ASSISTANT_RAG_RERANK_GPU_FALLBACK"
+GPU_IDLE_ENV = "ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS"
+DEFAULT_MODEL = "qwen3-reranker-0.6b"
+# Model id -> pinned profile (configs/reranker-<id>.json; the default keeps its ADR-224 name,
+# whose SHA-256 ADR-224 §2.2 pins).
+RERANK_MODELS = {
+    "qwen3-reranker-0.6b": "configs/reranker-stage-a-qwen3-0.6b.json",
+    "qwen3-vl-reranker-2b": "configs/reranker-qwen3-vl-reranker-2b.json",
+    "llama-nemotron-rerank-1b-v2": "configs/reranker-llama-nemotron-rerank-1b-v2.json",
+    "nemotron-3.5-rerank-1b": "configs/reranker-nemotron-3.5-rerank-1b.json",
+}
+DEVICE_MODES = ("cpu", "gpu-lease")
+GPU_FALLBACKS = ("none", "cpu")
+# (profile runtime, device) -> isolated uv script. Each pins its own torch/transformers.
+WORKERS = {
+    ("transformers-4.57", "cpu"): ROOT / "scripts/rag_reranker_worker.py",
+    ("transformers-4.57", "cuda"): ROOT / "scripts/rag_reranker_worker_cuda.py",
+    ("transformers-5.20", "cpu"): ROOT / "scripts/rag_reranker_worker_tf5.py",
+    ("transformers-5.20", "cuda"): ROOT / "scripts/rag_reranker_worker_tf5_cuda.py",
+}
+# A GPU worker holds the short lease for its whole life, so it stops soon after the last
+# batch and gives the GPU back to voice; a CUDA start also needs more time (load + copy).
+GPU_IDLE_SECONDS = 30.0
+GPU_START_SECONDS = 240.0
+GPU_INDEX = 0
 REFUSALS = ("rerank_input_invalid", "rerank_token_limit")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 KIND = re.compile(r"[a-z0-9_]{1,64}")
@@ -102,8 +136,95 @@ def profile_identity(path=PROFILE):
     return hashlib.sha256(raw).hexdigest(), tokens, threads, kind, candidates
 
 
-def worker_environment(threads, *, profile=None, model_dir=None):
-    """Return the credential-free offline CPU environment with exact parent supervision."""
+def setting(environ, name, allowed, default):
+    """Read one enumerated setting; anything else logs and uses the default."""
+    value = environ.get(name)
+    if value is None or value == "":
+        return default
+    if value not in allowed:
+        logger.warning("rag_rerank_setting_invalid name=%s", name)
+        return default
+    return value
+
+
+def model_setting(environ=None):
+    """ASSISTANT_RAG_RERANK_MODEL: a known model id, or None for an unknown one (fail closed)."""
+    environ = os.environ if environ is None else environ
+    value = environ.get(MODEL_ENV) or DEFAULT_MODEL
+    if value not in RERANK_MODELS:
+        logger.warning("rag_rerank_model_unknown")
+        return None
+    return value
+
+
+def device_setting(environ=None):
+    """ASSISTANT_RAG_RERANK_DEVICE: "cpu" (default) or "gpu-lease"."""
+    environ = os.environ if environ is None else environ
+    return setting(environ, DEVICE_ENV, DEVICE_MODES, "cpu")
+
+
+def gpu_fallback_setting(environ=None):
+    """ASSISTANT_RAG_RERANK_GPU_FALLBACK: "none" (default: keep the dense order) or "cpu"."""
+    environ = os.environ if environ is None else environ
+    return setting(environ, GPU_FALLBACK_ENV, GPU_FALLBACKS, "none")
+
+
+def gpu_idle_setting(environ=None):
+    """Idle seconds before a GPU worker stops and returns its lease (1..600, default 30)."""
+    environ = os.environ if environ is None else environ
+    value = environ.get(GPU_IDLE_ENV)
+    if value is None:
+        return GPU_IDLE_SECONDS
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = -1.0
+    if not 1 <= seconds <= 600:
+        logger.warning("rag_rerank_setting_invalid name=%s", GPU_IDLE_ENV)
+        return GPU_IDLE_SECONDS
+    return seconds
+
+
+def model_profile(model_id):
+    """The committed profile path of one model id."""
+    return ROOT / RERANK_MODELS[model_id]
+
+
+def profile_runtime(path=PROFILE):
+    """Return (runtime, memory_bytes, devices) of a profile, bounded like the worker checks."""
+    profile = json.loads(Path(path).read_bytes())
+    if not isinstance(profile, dict):
+        raise ValueError("reranker_profile_invalid")
+    runtime = profile.get("runtime", "transformers-4.57")
+    memory = profile.get("memory_bytes", WORKER_MEMORY_BYTES)
+    devices = profile.get("devices", ["cpu"])
+    if (
+        not isinstance(devices, list)
+        or "cpu" not in devices
+        or not set(devices) <= {"cpu", "cuda"}
+        or type(memory) is not int
+        or not 1024**3 <= memory <= 16 * 1024**3
+        or (runtime, "cpu") not in WORKERS
+    ):
+        raise ValueError("reranker_profile_invalid")
+    return runtime, memory, tuple(devices)
+
+
+def worker_environment(
+    threads,
+    *,
+    profile=None,
+    model_dir=None,
+    device="cpu",
+    gpu_index=None,
+    memory_bytes=None,
+):
+    """Return the credential-free offline environment with exact parent supervision.
+
+    A CPU worker gets an empty GPU list; a CUDA worker exactly ``gpu_index``.
+    """
+    if device not in ("cpu", "cuda") or (device == "cuda") != (gpu_index is not None):
+        raise ValueError("rerank_device_invalid")
     env = dict(
         PATH=os.environ.get("PATH", "/usr/bin:/bin"),
         LANG="C.UTF-8",
@@ -116,7 +237,7 @@ def worker_environment(threads, *, profile=None, model_dir=None):
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",
         HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
-        CUDA_VISIBLE_DEVICES="",
+        CUDA_VISIBLE_DEVICES="" if gpu_index is None else str(int(gpu_index)),
         UV_CACHE_DIR=str(Path.home() / ".cache/uv"),
         UV_PYTHON_DOWNLOADS="never",
         QWEN_INGESTION_PARENT_PID=str(os.getpid()),
@@ -129,6 +250,11 @@ def worker_environment(threads, *, profile=None, model_dir=None):
         env["RAG_RERANK_PROFILE"] = str(profile)
     if model_dir is not None:
         env["RAG_RERANK_MODEL_DIR"] = str(model_dir)
+    if device == "cuda":
+        env["RAG_RERANK_DEVICE"] = "cuda"
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+    if memory_bytes is not None:
+        env["RAG_RERANK_MEMORY_BYTES"] = str(int(memory_bytes))
     return env
 
 
@@ -200,18 +326,35 @@ class RerankWorker:
         start_seconds=START_SECONDS,
         idle_seconds=None,
         retry_seconds=RETRY_SECONDS,
-        min_available_bytes=MIN_AVAILABLE_MEMORY_BYTES,
+        min_available_bytes=None,
         memory=available_memory_bytes,
+        device="cpu",
+        gpu_index=None,
+        on_stopped=None,
+        restart_on_retire=True,
     ):
-        """Pin the profile bytes now; nothing is started until the first use."""
+        """Pin the profile bytes now; nothing is started until the first use.
+
+        ``device`` "cuda" needs ``gpu_index`` and a profile that allows CUDA; such a worker is
+        owned by a ``LeasedReranker``, which passes ``on_stopped`` (called once per stopped
+        worker process, to return the GPU lease) and ``restart_on_retire=False``.
+        """
         self.profile = None if profile is None else Path(profile)
+        path = PROFILE if profile is None else profile
         (
             self.profile_sha256,
             self.max_tokens,
             self.threads,
             self.kind,
             self.max_candidates,
-        ) = profile_identity(PROFILE if profile is None else profile)
+        ) = profile_identity(path)
+        self.runtime, self.memory_bytes, devices = profile_runtime(path)
+        if device not in devices or (device == "cuda") != (gpu_index is not None):
+            raise ValueError("reranker_device_unavailable")
+        self.device, self.gpu_index = device, gpu_index
+        self.worker = WORKERS[(self.runtime, device)]
+        self.on_stopped = on_stopped
+        self.restart_on_retire = restart_on_retire
         self.model_dir = model_dir
         self.argv = argv
         self.request_seconds = request_seconds
@@ -220,7 +363,11 @@ class RerankWorker:
             idle_seconds_setting() if idle_seconds is None else idle_seconds
         )
         self.retry_seconds = retry_seconds
-        self.min_available_bytes = min_available_bytes
+        self.min_available_bytes = (
+            self.memory_bytes + 512 * 1024**2
+            if min_available_bytes is None
+            else min_available_bytes
+        )
         self.memory = memory
         self.lock = asyncio.Lock()
         self.process = None
@@ -235,6 +382,9 @@ class RerankWorker:
         self._sequence = 0
         self._last_used = 0.0
         self._signalled = weakref.WeakSet()
+        self._reported = weakref.WeakSet()
+        # Called before a worker process is spawned; raises to refuse (LeasedReranker).
+        self.start_gate = None
 
     @property
     def busy(self):
@@ -344,14 +494,22 @@ class RerankWorker:
         command = shutil.which("uv")
         if not command:
             raise OSError("rerank_worker_runtime")
-        return [command, "run", "--offline", "--frozen", "--script", str(WORKER)]
+        return [command, "run", "--offline", "--frozen", "--script", str(self.worker)]
 
     def _ready_valid(self, message):
         return (
             isinstance(message, dict)
             and set(message)
-            == {"ready", "profile_sha256", "kind", "fingerprint", "max_tokens"}
+            == {
+                "ready",
+                "profile_sha256",
+                "kind",
+                "fingerprint",
+                "max_tokens",
+                "device",
+            }
             and message["ready"] == PROTOCOL
+            and message["device"] == self.device
             and message["profile_sha256"] == self.profile_sha256
             and message["kind"] == self.kind
             and isinstance(message["fingerprint"], str)
@@ -367,6 +525,8 @@ class RerankWorker:
         loop = asyncio.get_running_loop()
         started = loop.time()
         self._memory_preflight()
+        if self.start_gate is not None:
+            self.start_gate()
         child, reason = None, "runtime"
         try:
             launch = asyncio.ensure_future(
@@ -374,7 +534,12 @@ class RerankWorker:
                     *self._command(),
                     cwd=ROOT,
                     env=worker_environment(
-                        self.threads, profile=self.profile, model_dir=self.model_dir
+                        self.threads,
+                        profile=self.profile,
+                        model_dir=self.model_dir,
+                        device=self.device,
+                        gpu_index=self.gpu_index,
+                        memory_bytes=self.memory_bytes,
                     ),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
@@ -480,7 +645,11 @@ class RerankWorker:
         self.retirements += 1
         logger.info("rag_rerank_worker_retired retirements=%d", self.retirements)
         await self._kill(child, "retired")
-        if self.closed or (self._starting is not None and not self._starting.done()):
+        if (
+            self.closed
+            or not self.restart_on_retire
+            or (self._starting is not None and not self._starting.done())
+        ):
             return
         starting = self._starting = asyncio.create_task(self._start())
         starting.add_done_callback(_retrieve)
@@ -522,3 +691,182 @@ class RerankWorker:
         except Exception:
             logger.warning("rag_rerank_worker_join_failed")
         logger.info("rag_rerank_worker_stopped reason=%s", reason)
+        self._stopped(child)
+
+    def _stopped(self, child):
+        """Tell the owner (once per process) that a worker process is gone."""
+        if self.on_stopped is None or child in self._reported:
+            return
+        self._reported.add(child)
+        try:
+            self.on_stopped()
+        except Exception:
+            logger.error("rag_rerank_worker_stop_callback_failed")
+
+
+def _take_short_lease(coordinator):
+    """A short GPU lease without waiting, or None (no coordinator, refused, or it failed)."""
+    if coordinator is None:
+        return None
+    try:
+        return coordinator.try_lease("short")
+    except Exception:
+        logger.error("rag_rerank_gpu_lease_failed")
+        return None
+
+
+class LeasedReranker:
+    """Score on the GPU only while a short GPU lease is held (ASSISTANT_RAG_RERANK_DEVICE=gpu-lease).
+
+    The CUDA worker's life is bound to one lease: the lease is taken just before the worker
+    process is spawned (``start_gate``) and returned when the process stops (idle after
+    ``ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS``, timeout, fault, cancellation, retirement or
+    shutdown), so voice can take the GPU again soon after the last batch. A refused lease
+    (voice resident, an image job, CORE paused, no coordinator) never waits: the batch goes
+    to the CPU worker when ``fallback`` is "cpu", else it fails with
+    ``rerank_gpu_unavailable`` and the retrieval hook keeps the dense order (a neutral
+    outcome for the breaker).
+    """
+
+    def __init__(
+        self,
+        profile,
+        coordinator,
+        *,
+        fallback="none",
+        model_dir=None,
+        gpu_index=GPU_INDEX,
+        idle_seconds=None,
+        gpu_worker=None,
+        cpu_worker=None,
+    ):
+        self.coordinator = coordinator
+        self.lease = None
+        self.closed = False
+        self.leases = 0
+        self.refusals = 0
+        self.gpu = (
+            RerankWorker(
+                profile=profile,
+                model_dir=model_dir,
+                device="cuda",
+                gpu_index=gpu_index,
+                start_seconds=GPU_START_SECONDS,
+                idle_seconds=gpu_idle_setting()
+                if idle_seconds is None
+                else idle_seconds,
+                on_stopped=self._release,
+                restart_on_retire=False,
+            )
+            if gpu_worker is None
+            else gpu_worker
+        )
+        self.gpu.on_stopped = self._release
+        self.gpu.restart_on_retire = False
+        self.gpu.start_gate = self._gate
+        if cpu_worker is None and fallback == "cpu":
+            cpu_worker = RerankWorker(profile=profile, model_dir=model_dir)
+        self.cpu = cpu_worker
+        self.max_candidates = self.gpu.max_candidates
+
+    def admission(self):
+        """The GPU coordinator now (a callable is read lazily: it is wired after startup)."""
+        coordinator = self.coordinator
+        return coordinator() if callable(coordinator) else coordinator
+
+    @property
+    def busy(self):
+        return self.gpu.busy or (self.cpu is not None and self.cpu.busy)
+
+    @property
+    def pid(self):
+        return self.gpu.pid
+
+    def _gate(self):
+        """Called by the GPU worker before it spawns a process: hold a lease or refuse."""
+        if self.lease is not None:
+            return
+        lease = _take_short_lease(self.admission())
+        if lease is None:
+            self.refusals += 1
+            logger.info("rag_rerank_gpu_lease_refused")
+            raise StoragePolicyError("rerank_gpu_unavailable", 503)
+        self.lease = lease
+        self.leases += 1
+        logger.info("rag_rerank_gpu_lease_acquired")
+
+    def _release(self):
+        """Return the held lease once; a coordinator fault is logged, never raised."""
+        lease, self.lease = self.lease, None
+        if lease is None:
+            return
+        try:
+            self.admission().release_lease(lease)
+            logger.info("rag_rerank_gpu_lease_released")
+        except Exception:
+            logger.error("rag_rerank_gpu_lease_release_failed")
+
+    def _idle_gpu(self):
+        starting = self.gpu._starting
+        return self.gpu.process is None and (starting is None or starting.done())
+
+    async def score(self, query, documents):
+        scores, _ = await self.score_with_tokens(query, documents)
+        return scores
+
+    async def score_with_tokens(self, query, documents):
+        """GPU scores under a lease; the CPU fallback or ``rerank_gpu_unavailable`` otherwise."""
+        if self.closed:
+            raise StoragePolicyError("rerank_unavailable", 503)
+        try:
+            return await self.gpu.score_with_tokens(query, documents)
+        except StoragePolicyError as error:
+            if error.code != "rerank_gpu_unavailable" or self.cpu is None:
+                raise
+        finally:
+            # A start that failed before a process existed never reported a stop.
+            if self._idle_gpu():
+                self._release()
+        logger.info("rag_rerank_gpu_fallback device=cpu")
+        return await self.cpu.score_with_tokens(query, documents)
+
+    async def prewarm(self):
+        """Nothing is pre-warmed on the GPU (it would hold a lease); the CPU fallback may be."""
+        if self.cpu is not None:
+            return await self.cpu.prewarm()
+        return False
+
+    async def close(self):
+        self.closed = True
+        try:
+            await self.gpu.close()
+        finally:
+            self._release()
+            if self.cpu is not None:
+                await self.cpu.close()
+
+
+def build_reranker(environ=None, *, coordinator=None):
+    """The reranker ASSISTANT_RAG_RERANK_MODEL and _DEVICE select, or None (fail closed).
+
+    Called only when ASSISTANT_RAG_RERANK=1. ``coordinator`` is the GPU admission, or a
+    callable returning it, for the gpu-lease device.
+    """
+    environ = os.environ if environ is None else environ
+    model = model_setting(environ)
+    if model is None:
+        return None
+    path = model_profile(model)
+    profile = None if model == DEFAULT_MODEL else path
+    try:
+        if device_setting(environ) == "gpu-lease":
+            return LeasedReranker(
+                path, coordinator, fallback=gpu_fallback_setting(environ)
+            )
+        return RerankWorker(profile=profile)
+    except (OSError, ValueError) as error:
+        code = str(error)
+        if not re.fullmatch(r"reranker_[a-z_]{1,48}", code):
+            code = "reranker_profile_invalid"
+        logger.warning("rag_rerank_unavailable code=%s", code)
+        return None

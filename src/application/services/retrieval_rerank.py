@@ -37,8 +37,11 @@ MIN_CANDIDATES = 2
 BREAKER_FAULTS = 3
 BREAKER_SECONDS = 300.0
 REFUSAL_CODES = frozenset({"rerank_token_limit", "rerank_input_invalid"})
-# Outcomes that say nothing about the worker's health: neither a fault nor a success.
-NEUTRAL_CODES = frozenset({"skipped", "rerank_busy", "rerank_breaker_open"})
+# Outcomes that say nothing about the worker's health: neither a fault nor a success. A
+# refused GPU lease (ADR-224 §9.3: voice or an image job holds the GPU) is one of them.
+NEUTRAL_CODES = frozenset(
+    {"skipped", "rerank_busy", "rerank_breaker_open", "rerank_gpu_unavailable"}
+)
 LOGGER = logging.getLogger(__name__)
 
 

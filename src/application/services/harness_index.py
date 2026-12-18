@@ -1113,14 +1113,14 @@ class HarnessIndexService:
         Created lazily without starting a worker; with the flag off nothing is created.
         """
         if getattr(self, "_reranker", None) is None and rerank_enabled():
-            from src.infrastructure.rag_rerank import RerankWorker
+            from src.infrastructure.rag_rerank import build_reranker
 
-            try:
-                self._reranker = RerankWorker()
-            except (OSError, ValueError):
-                # An unreadable profile leaves search on the dense order (fail open).
-                LOGGER.warning("rag_rerank_unavailable code=reranker_profile_invalid")
-                return None
+            # ASSISTANT_RAG_RERANK_MODEL / _DEVICE pick the pinned profile and device (ADR-224
+            # §9); an unknown model or unreadable profile is None: search keeps the dense
+            # order (fail open). The GPU admission is read when a GPU worker would start.
+            self._reranker = build_reranker(
+                coordinator=lambda: getattr(self, "gpu_coordinator", None)
+            )
         return getattr(self, "_reranker", None)
 
     async def close(self):

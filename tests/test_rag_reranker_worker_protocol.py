@@ -172,6 +172,8 @@ class _Out(io.BytesIO):
 
 def _main_harness(monkeypatch, cuda):
     """Run worker.main without touching real limits, stdout or the parent watch."""
+    monkeypatch.delenv(worker.MEMORY_ENV, raising=False)
+    monkeypatch.delenv("RAG_RERANK_DEVICE", raising=False)
     limits, out = [], _Out()
     monkeypatch.setattr(
         worker.resource, "setrlimit", lambda kind, value: limits.append((kind, value))
@@ -211,11 +213,12 @@ def test_main_reserved_kind_fails_closed_without_a_ready_line(monkeypatch, tmp_p
     monkeypatch.setattr(qwen_ingestion_encoder, "supervise_parent", lambda: None)
     profile = json.loads(runtime.PROFILE.read_text())
     path = tmp_path / "p.json"
-    path.write_text(
-        json.dumps(
-            {**profile, "kind": "nemotron_rerank", "scoring": "sigmoid_of_single_logit"}
-        )
+    profile.update(
+        kind="llama_cpp_rerank",
+        runtime="llama-server",
+        scoring=runtime.SCORING["llama_cpp_rerank"],
     )
+    path.write_text(json.dumps(profile))
     monkeypatch.setenv(runtime.PROFILE_ENV, str(path))
     assert worker.main() == 1
     assert json.loads(out.getvalue()) == {"error": "rerank_unavailable"}
@@ -228,7 +231,13 @@ def test_main_announces_ready_bound_to_the_profile(monkeypatch):
     monkeypatch.setattr(qwen_ingestion_encoder, "supervise_parent", lambda: None)
     monkeypatch.delenv(runtime.PROFILE_ENV, raising=False)
     model = SimpleNamespace(fingerprint="f" * 64, max_tokens=1536)
-    monkeypatch.setattr(runtime, "create_reranker", lambda profile, digest: model)
+    calls = []
+
+    def create(profile, digest, device):
+        calls.append(device)
+        return model
+
+    monkeypatch.setattr(runtime, "create_reranker", create)
     monkeypatch.setattr(worker.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"")))
     assert worker.main() == 0
     ready = json.loads(out.getvalue().splitlines()[0])
@@ -238,7 +247,9 @@ def test_main_announces_ready_bound_to_the_profile(monkeypatch):
         "kind": "qwen3_yes_no",
         "fingerprint": "f" * 64,
         "max_tokens": 1536,
+        "device": "cpu",
     }
+    assert calls == ["cpu"]
 
 
 # Runtime: profile, scores, inputs and batches.
@@ -310,7 +321,9 @@ def test_profile_without_safetensors_is_refused(tmp_path):
 def test_reserved_kinds_validate_but_fail_closed(tmp_path, kind):
     """A later wave can commit a Nemotron or llama.cpp profile; it refuses to load until then."""
     profile = json.loads(runtime.PROFILE.read_text())
-    profile.update(kind=kind, scoring=runtime.SCORING[kind])
+    profile.update(
+        kind=kind, scoring=runtime.SCORING[kind], runtime=runtime.RUNTIMES[kind]
+    )
     if kind == "llama_cpp_rerank":
         profile["artifacts"] = [
             {"local": "Qwen3-Reranker-4B-Q8_0.gguf", "bytes": 1, "sha256": "0" * 64}
