@@ -8734,3 +8734,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Không nhận bộ ngắt lỗi liên tiếp:** trên r2 nó sẽ giết 4 case đạt.
 - Kế hoạch 5 PR: PR-A sửa markup (production), PR-B câu trả lời và tên host, PR-C lớp trước đề xuất và dàn ý, PR-D helper và kiểm đầu ra, PR-E đăng ký đo r3.
 - Còn 10 câu hỏi cho chủ dự án (§12.17), trong đó có duyệt PR-A và các điểm chấm chặt hơn của r3.
+- Chủ dự án duyệt theo khuyến nghị (2026-12-18), ghi ở ADR §12.17:
+  - duyệt PR-A (production), mẫu tên host, thay câu trả lời, N1/N3, thu hẹp web/memory và các điểm chấm chặt hơn;
+  - rào chữ ẩn khi cờ tắt để sau;
+  - văn bản host chỉ có tiếng Việt.
