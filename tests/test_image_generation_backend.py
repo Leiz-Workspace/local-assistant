@@ -291,7 +291,11 @@ def test_readiness_reports_each_missing_prerequisite_in_order(layout):
     assert backend_for(layout, spawn).readiness().reason == "image_weights_missing"
     assert set(module.READINESS_REASONS) == {
         "image_generation_disabled",
+        "image_model_invalid",
+        "image_envelope_invalid",
+        "image_envelope_unmeasured",
         "image_weights_missing",
+        "image_safety_weights_missing",
         "image_worker_missing",
         "uv_missing",
     }

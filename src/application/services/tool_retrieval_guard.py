@@ -174,21 +174,30 @@ async def batched_hits(
     return merge_hits(groups), len(batches)
 
 
-async def passive_hits(retrieval, owner, query, *, top_k, file_ids, wait, extra):
+async def passive_hits(
+    retrieval, owner, query, *, top_k, file_ids, wait, extra, status=None
+):
     """The raw hits of the passive search; only a scope over 16 ids changes.
 
     A scope of at most MAX_BATCH_IDS ids makes the one call of the switch off (``extra``
     as given, plus ``wait`` when declared) and returns its hits untouched, so floor_hits
     and the block see the same list. A larger scope is searched in batches and merged by
     score with only repeated (file_id, chunk_id) removed, never repeated text.
+
+    ``status`` (optional dict) receives ``reranked``: True only when the single call's
+    payload reports a successful rerank (ADR-224); a batched scope is never reranked.
     """
     options = dict(extra)
+    if status is not None:
+        status["reranked"] = False
     if getattr(retrieval, "admission_wait", False) is True:
         options["wait"] = wait
     if len(file_ids) <= MAX_BATCH_IDS:
         async with retrieval.operation(
             owner, query, top_k=top_k, file_ids=list(file_ids), **options
         ) as (payload, _):
+            if status is not None:
+                status["reranked"] = payload.get("reranked") is True
             return payload.get("hits")
     batches = scope_batches(file_ids)
     groups = await _batch_groups(retrieval, owner, query, top_k, batches, options)

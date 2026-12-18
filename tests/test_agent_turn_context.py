@@ -590,6 +590,54 @@ def test_stream_no_tool_turn_streams_the_normal_answer_with_the_preset(
     assert "evidence" not in options
 
 
+@pytest.mark.parametrize(
+    "path,stream,streamed",
+    [
+        ("/chat/stream", False, False),
+        ("/chat", True, True),
+        ("/chat/stream", None, True),
+        ("/chat", None, False),
+        ("/chat", False, False),
+        ("/chat/stream", True, True),
+    ],
+)
+def test_the_stream_field_picks_the_reply_form_on_either_chat_route(
+    auth_settings, tmp_path, monkeypatch, path, stream, streamed
+):
+    """ADR-229: "stream" false gives /chat's JSON and true gives the stream; omitted keeps the route's."""
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("Chào bạn.")], documents=False
+    )
+    extra = {} if stream is None else {"stream": stream}
+    with client:
+        response = client.post(
+            PREFIX + path,
+            headers=bearer(auth_settings),
+            json=chat_body("Chào", preset="balanced", **extra),
+        )
+    assert response.status_code == 200, response.text
+    if streamed:
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert frames(response.text)[-1] == ("message", "[DONE]")
+    else:
+        assert response.headers["content-type"].startswith("application/json")
+        choices = response.json()["result"]["choices"]
+        assert choices[0]["message"]["content"]
+    assert len(inference.calls) == 1
+
+
+def test_the_stream_field_must_be_a_boolean(auth_settings, tmp_path, monkeypatch):
+    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    with client:
+        response = client.post(
+            PREFIX + "/chat",
+            headers=bearer(auth_settings),
+            json=chat_body("Chào", stream="yes"),
+        )
+    assert response.status_code == 422
+    assert inference.calls == []
+
+
 def test_stream_tool_turn_streams_the_answer_with_results_as_evidence(
     auth_settings, tmp_path, monkeypatch
 ):

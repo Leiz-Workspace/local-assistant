@@ -232,7 +232,9 @@ export function createChatView(handlers) {
       h("span", { class: "artifact-actions" },
         h("button", { type: "button", class: "chip-action", dataset: { act: "download" }, "aria-label": `Tải về ${artifact.name}`, on: { click: () => handlers.onDownload?.(artifact) } }, icon("download"), h("span", { text: "Tải về" })),
         kind ? h("button", { type: "button", class: "chip-action", dataset: { act: "preview" }, "aria-label": `Xem trước ${artifact.name}`, "aria-controls": "preview-panel", on: { click: (event) => handlers.onPreview?.(artifact, event.currentTarget) } }, icon("eye"), h("span", { text: "Xem trước" })) : null,
-        handlers.canOpen?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "open" }, "aria-label": `Mở ${artifact.name} bằng ứng dụng`, on: { click: (event) => handlers.onOpen?.(artifact, event.currentTarget) } }, icon("external"), h("span", { text: "Mở bằng ứng dụng" })) : null));
+        handlers.canOpen?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "open" }, "aria-label": `Mở ${artifact.name} bằng ứng dụng`, on: { click: (event) => handlers.onOpen?.(artifact, event.currentTarget) } }, icon("external"), h("span", { text: "Mở bằng ứng dụng" })) : null,
+        // ADR-227 WP14: only while /status reports an edit backend (ASSISTANT_IMAGE_EDIT=1).
+        handlers.canEdit?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "edit-image" }, "aria-label": `Sửa ảnh ${artifact.name}`, on: { click: (event) => handlers.onEditImage?.(artifact, event.currentTarget) } }, icon("edit"), h("span", { text: "Sửa ảnh" })) : null));
   }
 
   /**

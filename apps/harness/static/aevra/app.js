@@ -1,4 +1,4 @@
-import { agentStepView, approveConnectorAction, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
+import { agentStepView, approveConnectorAction, artifactContentUrl, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
 import { isConnectorAction } from "./connector_tools.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
@@ -18,12 +18,14 @@ import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolR
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
-import { announce, confirmDialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
+import { announce, confirmDialog, dialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
+import { CONSENT_TEXT as EDIT_CONSENT_TEXT, PROMPT_CHARS as EDIT_PROMPT_CHARS, canEdit, editCapability, editErrorText, editRequest, runEdit } from "./image_edit.js";
 import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
 import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, nextPollDelay, setAutoIndex, startIndex } from "./ui/files_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
+import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
 
 const DRAFT = "draft";
 const state = {
@@ -54,6 +56,9 @@ const connection = { web: false, core: null, profile: null };
 let stackProfile = null;
 // The stack switch this page requested or found running ({id, target}), until it finishes (ADR-205).
 let switching = null;
+// ADR-228 §5: the last GET /gpu/state (disabled while the flag is off) and its poll.
+let gpuState = GPU_DISABLED;
+const gpuPoll = { timer: 0, on: false, busy: new Set() };
 
 loadSettings();
 
@@ -126,6 +131,9 @@ const chatView = createChatView({
   canOpen: (artifact) => canOpenInApp(artifact),
   onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
+  // ADR-227 WP14: offered only while /status reports an edit backend.
+  canEdit: (artifact) => canEdit(artifact, imageEditCapability),
+  onEditImage: (artifact, trigger) => editImage(artifact, trigger),
   onMemoryApproval: (id, callId, choice) => decideMemoryApproval(id, callId, choice),
   onConnectorApproval: (id, callId, choice) => decideConnectorApproval(id, callId, choice),
   onMemoryUndo: (id, changeId) => undoMemory(id, changeId),
@@ -256,8 +264,11 @@ const sidebar = createSidebar({
   onMoveToProject: (conversation) => moveToProject(conversation),
 });
 
+// ADR-228 §5: the CORE-paused banner and the exclusive GPU job cards; hidden while the flag is off.
+const gpuStrip = h("div", { class: "gpu-strip", role: "status", "aria-live": "polite", hidden: true });
 const main = h("main", { class: "main" },
   h("header", { class: "topbar" }, menuButton, h("div", { class: "heading" }, title, subtitle), h("div", { class: "topbar-actions" }, profileChip, statusChip, conversationMenu)),
+  gpuStrip,
   h("div", { class: "workspace" }, chatHost, previewPanel.node, panelHost));
 document.getElementById("app").replaceChildren(sidebar.node, sidebar.backdrop, main, dropOverlay);
 
@@ -307,6 +318,11 @@ function writable(conversation) {
   const lock = conversation ? profileLock(conversation, stackProfile) : null;
   if (lock) {
     toast(lockNote(lock), "error");
+    return false;
+  }
+  const paused = composerPauseNote(gpuState);
+  if (paused) {
+    toast(paused, "error");
     return false;
   }
   return true;
@@ -688,7 +704,7 @@ function renderChat({ reveal = false } = {}) {
   const lock = state.active ? profileLock(state.active.conversation, stackProfile) : null;
   contextController.sync();
   chatView.render({ conversation: state.active?.conversation || null, nodes: state.active?.nodes || new Map(), path, streamingId: stream?.messageId || null, busy: isBusy(id), locked: Boolean(lock), reveal, compact: contextController.compactView() });
-  composer.setReadOnly(lock ? lockNote(lock) : null);
+  composer.setReadOnly(lock ? lockNote(lock) : composerPauseNote(gpuState));
   const lastAssistant = [...path].reverse().find((message) => message.role === "assistant" && message.context);
   // A stopped answer has no usage frame; estimate its tokens because it is sent as history.
   const usage = lastAssistant?.usage || (lastAssistant ? { completion_tokens: estimateTokens(lastAssistant.content) } : null);
@@ -1801,6 +1817,150 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// --- exclusive GPU jobs (ADR-228 §5) ------------------------------------------------------------
+const gpuClient = { get: (path) => api(path, { cache: "no-store" }), post };
+
+function startGpuPoll() {
+  if (gpuPoll.on) return;
+  gpuPoll.on = true;
+  refreshGpu();
+}
+
+function stopGpuPoll() {
+  gpuPoll.on = false;
+  clearTimeout(gpuPoll.timer);
+  gpuPoll.timer = 0;
+  applyGpuState(GPU_DISABLED);
+}
+
+async function refreshGpu() {
+  clearTimeout(gpuPoll.timer);
+  gpuPoll.timer = 0;
+  if (!gpuPoll.on) return;
+  let next = GPU_DISABLED;
+  try {
+    next = normalizeGpuState(await api("/gpu/state", { cache: "no-store" }));
+  } catch {
+    // Keep the last known state: a paused CORE must not unlock the composer on a failed poll.
+    next = gpuState;
+  }
+  if (!gpuPoll.on) return;
+  applyGpuState(next);
+  gpuPoll.timer = window.setTimeout(refreshGpu, nextGpuPoll(gpuState) || 5000);
+}
+
+function applyGpuState(next) {
+  const wasPaused = corePaused(gpuState);
+  gpuState = next;
+  renderGpu();
+  if (wasPaused !== corePaused(gpuState)) {
+    // The composer note and the voice button follow the pause.
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  }
+}
+
+function renderGpu() {
+  const banner = gpuBanner(gpuState);
+  const cards = gpuState.enabled ? visibleJobs(gpuState) : [];
+  gpuStrip.hidden = !banner && !cards.length;
+  const nodes = [];
+  if (banner) nodes.push(h("p", { class: "gpu-banner", dataset: { tone: banner.tone }, text: banner.text }));
+  for (const job of cards) {
+    const view = gpuJobView(job);
+    const busy = gpuPoll.busy.has(job.id);
+    const buttons = [];
+    if (view.review) buttons.push(h("button", { type: "button", class: "primary", disabled: busy, text: "Xem và duyệt", on: { click: () => reviewJob(job) } }));
+    if (view.cancel) buttons.push(h("button", { type: "button", class: "danger", disabled: busy, text: view.review ? "Bỏ" : "Hủy tác vụ", on: { click: () => cancelJob(job) } }));
+    nodes.push(h("div", { class: "gpu-job", dataset: { tone: view.tone } }, h("strong", { text: view.title }), h("span", { text: view.line }), ...(buttons.length ? [h("span", { class: "gpu-job-actions" }, ...buttons)] : [])));
+  }
+  gpuStrip.replaceChildren(...nodes);
+}
+
+async function gpuAction(job, action) {
+  if (gpuPoll.busy.has(job.id)) return;
+  gpuPoll.busy.add(job.id);
+  renderGpu();
+  try {
+    await action();
+  } catch (error) {
+    toast(error?.code ? gpuErrorText(error.code) : describe(error), "error");
+  } finally {
+    gpuPoll.busy.delete(job.id);
+    refreshGpu();
+  }
+}
+
+function reviewJob(job) {
+  return gpuAction(job, async () => {
+    const review = await reviewGpuJob(gpuClient, job);
+    const approved = await confirmDialog(approvalDialog(review));
+    await decideGpuJob(gpuClient, job, review, approved ? "approve" : "reject");
+    announce(approved ? "Đã đồng ý; tác vụ GPU vào hàng chờ." : "Đã từ chối; không có gì chạy.");
+  });
+}
+
+function cancelJob(job) {
+  return gpuAction(job, async () => {
+    await cancelGpuJob(gpuClient, job);
+    announce("Đã gửi yêu cầu hủy; CORE sẽ chạy lại khi worker dừng.");
+  });
+}
+
+// Image edit (ADR-227 WP14): null until /status carries an available image_edit block.
+let imageEditCapability = null;
+const editingImages = new Set();
+
+/** The picture's natural size, read from the same-origin content route; 512 x 512 when unknown. */
+function imageNaturalSize(artifact) {
+  return new Promise((resolve) => {
+    const url = artifactContentUrl(artifact.id);
+    if (!url) return resolve({ width: 512, height: 512 });
+    const image = new Image();
+    image.decoding = "async";
+    image.onload = () => resolve({ width: image.naturalWidth || 512, height: image.naturalHeight || 512 });
+    image.onerror = () => resolve({ width: 512, height: 512 });
+    image.src = url;
+  });
+}
+
+/** "Sửa ảnh": ask for the change and the consent card, start one image_edit job and follow it. */
+async function editImage(artifact, trigger) {
+  if (!canEdit(artifact, imageEditCapability) || editingImages.has(artifact.id)) return;
+  const field = h("textarea", { rows: 4, maxlength: EDIT_PROMPT_CHARS, autofocus: true, placeholder: "Ví dụ: đổi nền thành bãi biển lúc hoàng hôn, giữ nguyên người" });
+  const consent = h("input", { type: "checkbox", name: "edit-consent" });
+  const answer = await dialog({
+    title: `Sửa ảnh ${artifact.name}`,
+    body: h("div", { class: "edit-image-form" },
+      h("label", { class: "field" }, h("span", { text: "Cần sửa gì (tiếng Việt hoặc tiếng Anh)" }), field),
+      h("label", { class: "checkbox-row" }, consent, h("span", { text: EDIT_CONSENT_TEXT })),
+      h("p", { class: "muted", text: "Ảnh gốc giữ nguyên; kết quả là một ảnh mới." })),
+    actions: [{ label: "Hủy", value: null, role: "cancel" }, { label: "Sửa ảnh", tone: "primary", submit: true, value: () => ({ prompt: field.value, consent: consent.checked }) }],
+  });
+  if (!answer) return;
+  editingImages.add(artifact.id);
+  try {
+    const size = await imageNaturalSize(artifact);
+    const built = editRequest({ prompt: answer.prompt, references: [artifact.id], width: size.width, height: size.height, consent: answer.consent, capability: imageEditCapability });
+    if (built.error) {
+      toast(editErrorText(built.error, ERRORS), "error");
+      return;
+    }
+    announce("Đã gửi yêu cầu sửa ảnh.");
+    const client = { post, get: (path) => api(path, { cache: "no-store" }) };
+    const view = await runEdit(client, built.body, { sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)), onState: (step) => announce(step.text) });
+    if (view.state === "succeeded" && view.artifactId) {
+      toast("Đã sửa xong; đã lưu thành ảnh mới.", "info");
+      previewPanel.open({ id: view.artifactId, name: view.name, size: view.size, media_type: "image/png" }, trigger);
+    } else if (view.state === "failed") {
+      toast(editErrorText(view.code, ERRORS), "error", 8000);
+    }
+  } catch (error) {
+    toast(error?.code ? editErrorText(error.code, ERRORS) : describe(error), "error", 8000);
+  } finally {
+    editingImages.delete(artifact.id);
+  }
+}
+
 // The composer offers PDF and image input only after /status says the server supports it.
 let attachmentsKnown = false;
 let statusLoad = null;
@@ -1812,9 +1972,16 @@ function applyStatus(status) {
     if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
   }
   attachmentsKnown = Boolean(status?.attachments);
+  const edit = editCapability(status);
+  if (Boolean(edit) !== Boolean(imageEditCapability)) {
+    imageEditCapability = edit;
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  } else imageEditCapability = edit;
   composer.setAttachmentCapabilities(status?.attachments || null);
   composer.setToolCapabilities(status?.chat_tools || null);
   voice.setCapabilities(status?.voice || null);
+  if (status?.gpu?.exclusive_jobs === true) startGpuPoll();
+  else stopGpuPoll();
   state.memoryStatus = status?.memory && typeof status.memory === "object" ? status.memory : null;
   // "Thử lại" and the state check before it apply only while the server runs auto-index.
   setAutoIndex(status?.rag?.auto_index === true);

@@ -19,6 +19,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StringConstraints,
     model_validator,
 )
@@ -36,7 +37,7 @@ from apps.harness.inference import (
 )
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
-from apps.harness.service import HarnessError
+from apps.harness.service import CorePausedError, HarnessError
 from src.application.services.agent_loop import (
     EXECUTED,
     AgentError,
@@ -178,6 +179,9 @@ PRIVATE_VALIDATION = {
     # ADR-208: draft usage and compaction bodies carry conversation text.
     "/api/v1/harness/context/usage": "invalid_context_request",
     "/api/v1/harness/context/compact": "compact_input_invalid",
+    # ADR-228 §5: exclusive GPU job requests and their approval decisions.
+    "/api/v1/harness/gpu/jobs": "gpu_job_request_invalid",
+    "/api/v1/harness/gpu/jobs/{identifier}/decision": "gpu_job_request_invalid",
 }
 # Validator codes a body may fail with; the first one named in an error message wins.
 VALIDATION_CODES = (
@@ -606,6 +610,9 @@ class ChatInput(Contract):
     messages: list[ChatMessage] = Field(min_length=1, max_length=256)
     # Balanced (thinking on) when a client sends no preset, matching the web default (QĐ-1).
     preset: Literal["fast", "balanced", "deep", "auto", "unlimited"] = "balanced"
+    # ADR-229: false asks /chat/stream for /chat's one JSON reply, true asks /chat for the
+    # stream; omitted keeps each route's own form.
+    stream: StrictBool | None = None
     context_strategy: Literal["evidence-first", "recent-turns", "strict"] = (
         "evidence-first"
     )
@@ -844,6 +851,22 @@ def image_capability(app, generation, tools):
         enabled=enabled,
         reason="configured" if enabled else reason,
         chat=tools["enabled"] and tools["tools"].get("image") is True,
+    )
+
+
+def image_edit_capability(generation):
+    """The /status image_edit block, or {} when no edit backend is wired (the flag is off)."""
+    backends = getattr(generation, "backends", None) or {}
+    backend = backends.get("image_edit")
+    if backend is None:
+        return {}
+    limit = getattr(backend, "max_references", 1)
+    return dict(
+        available=bool(generation.available("image_edit")),
+        model=str(getattr(backend, "model_id", "")),
+        max_references=limit if type(limit) is int and 1 <= limit <= 10 else 1,
+        mask=True,
+        consent_required=True,
     )
 
 
@@ -1297,12 +1320,16 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
         if getattr(retrieval, "passage_context", False) is True
         else {}
     )
+    # ADR-224: only a retrieval that reranks (ASSISTANT_RAG_RERANK=1) gets the longer
+    # budget and the reranked order; otherwise both are exactly as before.
+    reranking = getattr(retrieval, "reranking", False) is True
     try:
-        async with asyncio.timeout(passive_retrieval.SEARCH_SECONDS):
+        async with asyncio.timeout(passive_retrieval.search_seconds(reranking)):
             if tool_retrieval_guard.tool_guard_enabled():
                 # ADR-221 PR 4: the admission is waited for within this same timeout, and
                 # only a scope over 16 ids changes (batches merged by score); the hits of
                 # a smaller scope reach floor_hits exactly as with the switch off.
+                status = {}
                 hits = await tool_retrieval_guard.passive_hits(
                     retrieval,
                     owner,
@@ -1311,8 +1338,14 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
                     file_ids=list(scope),
                     wait=passive_retrieval.SEARCH_SECONDS,
                     extra=extra,
+                    status=status,
                 )
-                selection = passive_retrieval.floor_hits(hits)
+                # ADR-224: the reranked order is kept only for a single reranked call;
+                # batches of a larger scope are merged by cosine score as before.
+                if reranking and status.get("reranked") is True:
+                    selection = passive_retrieval.floor_hits(hits, ranked=True)
+                else:
+                    selection = passive_retrieval.floor_hits(hits)
             else:
                 async with retrieval.operation(
                     owner,
@@ -1321,7 +1354,12 @@ async def with_passive_retrieval(request, owner, body, options, *, searched=Fals
                     file_ids=list(scope),
                     **extra,
                 ) as (payload, _):
-                    selection = passive_retrieval.floor_hits(payload.get("hits"))
+                    if reranking and payload.get("reranked") is True:
+                        selection = passive_retrieval.floor_hits(
+                            payload.get("hits"), ranked=True
+                        )
+                    else:
+                        selection = passive_retrieval.floor_hits(payload.get("hits"))
     except TimeoutError:
         LOGGER.info("rag_passive_skipped owner_id=%s code=timeout", owner)
         return options
@@ -1747,6 +1785,14 @@ async def status(request: Request):
         from apps.harness.gpu_telemetry import telemetry_for
 
         extra["gpu"] = await telemetry_for(request.app).report()
+    exclusive = gpu_capability(request.app)
+    if exclusive:
+        # ADR-228 adds its fields to the same block; with both flags on the keys do not overlap.
+        extra["gpu"] = {**extra.get("gpu", {}), **exclusive["gpu"]}
+    edit = image_edit_capability(generation)
+    if edit:
+        # ADR-227 WP14: present only while an edit backend is wired (ASSISTANT_IMAGE_EDIT=1).
+        extra["image_edit"] = edit
     return dict(
         schema_version=1,
         product="Aevra",
@@ -1792,6 +1838,23 @@ async def status(request: Request):
         **service_capabilities(request.app, service.tools_authorized),
         memory=memory_capability(request.app, service, owner),
         **extra,
+    )
+
+
+def gpu_capability(app):
+    """The /status gpu block (ADR-228 §5), present only with ASSISTANT_GPU_EXCLUSIVE_JOBS=1."""
+    jobs = getattr(app.state, "gpu_jobs", None)
+    if jobs is None:
+        return {}
+    snapshot = jobs.gpu.snapshot()
+    return dict(
+        gpu=dict(
+            exclusive_jobs=True,
+            mode=snapshot["mode"],
+            retry_after=snapshot["retry_after"],
+            broker=stack_switch.available(jobs.directory),
+            approvals=jobs.approvals is not None,
+        )
     )
 
 
@@ -3847,6 +3910,8 @@ def authorize_skill(service, owner, body, installed):
 @router.post("/chat")
 async def chat(body: ChatInput, request: Request):
     """Complete CLI chat under the same CORE admission and context policy as specialist runs."""
+    if body.stream:
+        return await chat_stream(body, request)
     owner, service = await owner_service(request)
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)
@@ -4126,6 +4191,7 @@ STREAM_MESSAGES = {
     "stream_limit": "The answer exceeded the stream size limit.",
     "skill_operation_denied": "The skill is no longer authorized.",
     "inference_busy": "Another request is still using the local model.",
+    "core_paused": "The local model is paused for a GPU job; try again later.",
     "stream_timeout": "The answer took too long and was stopped.",
     "tool_timeout": "The tool took too long and was stopped.",
     "tool_busy": "The tool is busy or rate limited; try again shortly.",
@@ -4200,6 +4266,8 @@ def stream_error_code(error, policy, started=False):
     client's history-policy fault; later faults come from CORE or the transport.
     """
     if isinstance(error, ContextError):
+        return error.code
+    if isinstance(error, CorePausedError):
         return error.code
     if isinstance(error, SpecialLiteralsStale):
         return "special_literals_stale"
@@ -4504,6 +4572,8 @@ async def buffered_answer_frames(stream, agent, facts, meter):
 @router.post("/chat/stream")
 async def chat_stream(body: ChatInput, request: Request):
     """Stream one chat turn with the /chat options; [DONE] only after a verified complete answer."""
+    if body.stream is False:
+        return await chat(body, request)
     owner, service = await owner_service(request)
     require_current_binding()
     options, installed = chat_options(body, owner, service, request)
@@ -4764,6 +4834,13 @@ async def request_stack_switch(body: StackSwitchInput, request: Request):
         raise stack_switch_refused("profile_already_active", body.profile)
     if service.admission.locked():
         raise stack_switch_refused("stack_busy", body.profile)
+    gpu_jobs = getattr(request.app.state, "gpu_jobs", None)
+    if gpu_jobs is not None:
+        # ADR-228 §5: never switch away under an exclusive GPU job or a paused CORE.
+        if gpu_jobs.busy():
+            raise stack_switch_refused("gpu_job_active", body.profile)
+        if gpu_jobs.gpu.host_paused() is not None:
+            raise stack_switch_refused("core_paused", body.profile)
     # A request.json the host handler left for over two minutes is removed first, so a
     # handler that was not running does not block every later request. pending() uses the
     # same age rule as the GET, so a stale request is never reported as switch_pending.
@@ -4984,7 +5061,14 @@ async def remove_generation(identifier: UUID, request: Request):
 async def generation_artifact(identifier: UUID, request: Request):
     """Download an owned completed artifact without arbitrary paths or public sharing."""
     owner, _ = await owner_service(request)
-    result = request.app.state.generation_jobs.artifact(owner, identifier)
+    jobs = request.app.state.generation_jobs
+    stored = jobs.stored_artifact(owner, identifier)
+    if stored is not None:
+        # Video, lip sync and speech results live in the artifact store (ADR-227).
+        from apps.harness.artifacts import artifact_content
+
+        return await artifact_content(stored, request)
+    result = jobs.artifact(owner, identifier)
     suffix = "png" if result.mime_type == "image/png" else "mp4"
     return Response(
         result.content,

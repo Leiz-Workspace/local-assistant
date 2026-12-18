@@ -32,6 +32,19 @@ LOGGER = logging.getLogger(__name__)
 ACCESS_ENV = "ASSISTANT_API_KEYS"
 FILE_ENV = "ASSISTANT_API_KEYS_FILE"
 FLAG_VALUES = frozenset({"", "0", "1"})
+# ADR-229 appendix 3: a read-only Swagger page of the key surface only, served through a proxy.
+DOCS_ENV = "ASSISTANT_API_KEYS_DOCS"
+DOCS_PATHS = frozenset({"/docs", "/openapi.json"})
+SECURITY_SCHEMES = {
+    "AevraKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "An aevra- key; `Authorization: Bearer aevra-...` is accepted too.",
+    }
+}
+SAMPLE_ID = "00000000-0000-4000-8000-000000000000"
+OPERATIONS = frozenset({"get", "post", "put", "patch", "delete"})
 PREFIX = "aevra-"
 # aevra-<12 hex key id>-<43 base64url chars = 32 random bytes>
 KEY = re.compile(r"aevra-([0-9a-f]{12})-([A-Za-z0-9_-]{43})")
@@ -46,6 +59,8 @@ DEFAULT_CONCURRENCY = 2
 MAX_CONCURRENCY = 8
 WINDOW_SECONDS = 60.0
 API = "/api/v1/harness"
+# ADR-229 appendix 4: the plain model, no agent or tools; the web UI's own OpenAI-shaped route.
+LLM_PATH = "/v1/chat/completions"
 UUID_PART = r"[0-9a-fA-F-]{36}"
 # The harness routes a key may reach, by method. Each one resolves the owner from the request
 # and reads or writes only that owner's records; everything else (stack control, pairing,
@@ -78,10 +93,11 @@ ALLOWED = (
     ("GET", rf"{API}/artifacts/{UUID_PART}"),
     ("GET", rf"{API}/artifacts/{UUID_PART}/content"),
     ("DELETE", rf"{API}/artifacts/{UUID_PART}"),
+    ("POST", LLM_PATH),
 )
 RULES = tuple((method, re.compile(pattern)) for method, pattern in ALLOWED)
 # Turns that hold the single model slot; the per-key concurrency limit counts these only.
-MODEL_PATHS = frozenset({f"{API}/chat", f"{API}/chat/stream"})
+MODEL_PATHS = frozenset({f"{API}/chat", f"{API}/chat/stream", LLM_PATH})
 
 
 @dataclass(frozen=True)
@@ -353,12 +369,22 @@ class KeyAccess:
         self.store = store
         self.limits = limits or Limits()
 
-    def admit(self, request):
-        """Return the key record or raise 401, 403, 429 or 503 before any route runs."""
+    def admit(self, request, *, docs_origin=False, session_cookie=None):
+        """Return the key record or raise 401, 403, 429 or 503 before any route runs.
+
+        Keys are for an app's own server, so a browser request is refused. The one exception
+        (ADR-229 appendix 4, with the key Swagger on) is the Swagger page itself: Origin equal
+        to the forwarded host and no Aevra session cookie.
+        """
         key = credential(request)
         if "origin" in request.headers or "cookie" in request.headers:
-            # Keys are for an app's own server; a browser page must never hold one.
-            deny(403, "api_key_browser_denied")
+            page = (
+                docs_origin
+                and same_origin(request)
+                and (session_cookie is None or session_cookie not in request.cookies)
+            )
+            if not page:
+                deny(403, "api_key_browser_denied")
         try:
             record = self.store.find(key)
         except (OSError, ValueError):
@@ -396,6 +422,256 @@ def load(environ=None):
         sum(1 for row in records if not row.revoked and not row.expired()),
     )
     return KeyAccess(store)
+
+
+LLM_OPERATION = {
+    "summary": "Plain model chat (OpenAI-shaped, no agent or tools)",
+    "description": "`stream: false` (or no `stream`) returns one `chat.completion` JSON; "
+    "the answer is in `choices[0].message.content`. `stream: true` sends "
+    "`data: {choices: [{delta: {content}}]}` frames and ends with `data: [DONE]`. "
+    "`max_tokens` is 512 to 4096 (default 4096); text messages only; each turn has "
+    "120 seconds, waiting for the GPU included.",
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "required": ["messages"],
+                    "properties": {
+                        "messages": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 256,
+                            "items": {
+                                "type": "object",
+                                "required": ["role", "content"],
+                                "properties": {
+                                    "role": {
+                                        "type": "string",
+                                        "enum": ["system", "user", "assistant"],
+                                    },
+                                    "content": {"type": "string"},
+                                },
+                            },
+                        },
+                        "stream": {"type": "boolean", "default": False},
+                        "max_tokens": {
+                            "type": "integer",
+                            "minimum": 512,
+                            "maximum": 4096,
+                        },
+                    },
+                },
+                "example": {
+                    "stream": False,
+                    "max_tokens": 512,
+                    "messages": [{"role": "user", "content": "Xin chào"}],
+                },
+            }
+        },
+    },
+    "responses": {
+        "200": {
+            "description": "One chat.completion JSON, or Server-Sent Events when "
+            "`stream` is true",
+            "content": {"application/json": {}, "text/event-stream": {}},
+        }
+    },
+}
+
+
+def same_origin(request):
+    """True when a browser Origin names exactly the public HTTPS host the proxy forwarded."""
+    origin, host = request.headers.get("origin"), request.headers.get("host", "")
+    return bool(host) and origin == f"https://{host}"
+
+
+def docs_requested(environ=None):
+    """Read the key Swagger opt-in; unset, empty or 0 is off, anything but 1 stops startup."""
+    source = os.environ if environ is None else environ
+    value = source.get(DOCS_ENV, "0")
+    if value not in FLAG_VALUES:
+        raise RuntimeError("api_keys_docs_flag_invalid")
+    return value == "1"
+
+
+def references(node):
+    """Yield every component schema name a JSON fragment refers to."""
+    if isinstance(node, dict):
+        target = node.get("$ref")
+        if isinstance(target, str) and target.startswith("#/components/schemas/"):
+            yield target.rsplit("/", 1)[1]
+        for value in node.values():
+            yield from references(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from references(value)
+
+
+# The Swagger page groups the key surface by task, in this order, with a ready body per write.
+DOCS_TAGS = (
+    ("1. Bắt đầu", "Bấm **Authorize**, dán khóa `aevra-…`, rồi thử `GET /status`."),
+    (
+        "2. Chat",
+        'Chat với Aevra (agent, tool, trí nhớ, tài liệu). `"stream": false` trả '
+        "một JSON có sẵn cả câu; `true` trả stream.",
+    ),
+    (
+        "3. LLM thuần",
+        "Model trả lời trực tiếp theo định dạng chat completions chuẩn, không tool, "
+        'không trí nhớ. `"stream": false` trả một JSON có sẵn cả câu.',
+    ),
+    (
+        "4. Gửi file",
+        "Gửi file để trích văn bản, rồi đưa vào lượt chat; xem và xóa file.",
+    ),
+    ("5. Tài liệu Aevra tạo", "Tài liệu Aevra tạo trong lượt chat: xem, tải, xóa."),
+    ("6. Trí nhớ", "Đọc, thêm, sửa, xóa trí nhớ của khóa."),
+    ("7. Thẻ duyệt", "Thẻ chờ người xác nhận trước khi Aevra làm một việc."),
+)
+DOCS_TAG_PREFIXES = (
+    (f"{API}/status", 0),
+    (f"{API}/models", 0),
+    (f"{API}/chat", 1),
+    (LLM_PATH, 2),
+    (f"{API}/attachments", 3),
+    (f"{API}/files", 3),
+    (f"{API}/artifacts", 4),
+    (f"{API}/memory", 5),
+    (f"{API}/approvals", 6),
+)
+CHAT_EXAMPLE = {
+    "preset": "fast",
+    "messages": [{"role": "user", "content": "Xin chào, bạn là ai?"}],
+}
+DOCS_EXAMPLES = {
+    ("post", f"{API}/chat"): CHAT_EXAMPLE,
+    ("post", f"{API}/chat/stream"): CHAT_EXAMPLE,
+    ("post", f"{API}/memory/entries"): {
+        "text": "Người dùng thích câu trả lời ngắn gọn.",
+        "kind": "preference",
+    },
+    ("patch", f"{API}/memory/entries/{{entry_id}}"): {
+        "text": "Người dùng thích câu trả lời rất ngắn.",
+        "rev": 1,
+    },
+    ("post", f"{API}/memory/reset"): {"confirm": "reset"},
+    ("post", f"{API}/approvals/{{request_id}}/decision"): {
+        "decision": "approve",
+        "scope_digest": "<scope_digest from GET /approvals/{request_id}>",
+        "review_nonce": "<review_nonce from GET /approvals/{request_id}>",
+    },
+}
+# The upload route reads the raw body, so its schema carries no body until the page adds one.
+UPLOAD_OPERATION = {
+    "description": "Chọn file, điền tên file kèm đuôi (pdf, docx, xlsx, png, txt…). "
+    "Kết quả có `name`, `content`, `file_id` để đưa vào `attachments` của lượt chat.",
+    "parameters": [
+        {
+            "name": "X-Aevra-Filename",
+            "in": "header",
+            "required": True,
+            "description": "Tên file kèm đuôi; tên có dấu thì mã hóa phần trăm.",
+            "schema": {"type": "string"},
+            "example": "tai-lieu.pdf",
+        }
+    ],
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/octet-stream": {
+                "schema": {"type": "string", "format": "binary"}
+            }
+        },
+    },
+}
+DOCS_ERRORS = {
+    "401": {"description": "`api_key_invalid`: khóa sai, đã thu hồi hoặc hết hạn."},
+    "403": {
+        "description": "`tailnet_proxy_required` hoặc `proxy_key_required`: chưa gửi "
+        "khóa (bấm Authorize). `api_key_path_denied`: endpoint không mở cho khóa."
+    },
+    "429": {
+        "description": "`api_key_rate_limited` (chờ theo `Retry-After`) hoặc "
+        "`api_key_busy` (khóa đang có lượt chat khác)."
+    },
+}
+DOCS_DESCRIPTION = (
+    "Các endpoint một khóa `aevra-` gọi được. Thử ngay trên trang này:\n\n"
+    "1. Bấm **Authorize**, dán khóa vào ô `AevraKey`, bấm **Authorize** rồi **Close**. "
+    "Khóa chỉ nằm trong tab này, đóng tab là mất.\n"
+    "2. Mở một endpoint, sửa body mẫu nếu cần, bấm **Execute**.\n\n"
+    "Request từ trang này chạy thật trên Aevra bằng khóa của bạn. App thật phải gọi từ "
+    "server và gửi khóa trong header `X-API-Key`; xem docs/AEVRA_API_KEYS_REMOTE_GUIDE.md."
+)
+
+
+def tag_index(template):
+    """Return the position in DOCS_TAGS of the task group one documented path belongs to."""
+    for prefix, index in DOCS_TAG_PREFIXES:
+        if template == prefix or template.startswith(prefix + "/"):
+            return index
+    return 0
+
+
+def document(method, template, operation):
+    """Add the group, a ready body and the key errors to one documented operation."""
+    operation["tags"] = [DOCS_TAGS[tag_index(template)][0]]
+    if template == LLM_PATH and method == "post":
+        operation.update(LLM_OPERATION)
+    if method == "post" and template == f"{API}/attachments/extract":
+        operation.update(UPLOAD_OPERATION)
+    example = DOCS_EXAMPLES.get((method, template))
+    body = operation.get("requestBody", {}).get("content", {}).get("application/json")
+    if example is not None and body is not None:
+        body["example"] = example
+    responses = operation.setdefault("responses", {})
+    for status, error in DOCS_ERRORS.items():
+        responses.setdefault(status, error)
+
+
+def key_schema(schema):
+    """Copy an OpenAPI schema down to the key allowlist, with the key header as its only security."""
+    source = json.loads(json.dumps(schema))
+    paths = {}
+    for template, operations in source.get("paths", {}).items():
+        concrete = re.sub(r"\{[^}]+\}", SAMPLE_ID, template)
+        kept = {
+            method: operation
+            for method, operation in operations.items()
+            if method in OPERATIONS and allowed(method.upper(), concrete)
+        }
+        for method, operation in kept.items():
+            operation.pop("security", None)
+            document(method, template, operation)
+        if kept:
+            paths[template] = kept
+    paths = dict(sorted(paths.items(), key=lambda item: tag_index(item[0])))
+    available = source.get("components", {}).get("schemas", {})
+    used, pending = set(), list(references(paths))
+    while pending:
+        name = pending.pop()
+        if name in used or name not in available:
+            continue
+        used.add(name)
+        pending.extend(references(available[name]))
+    return {
+        "openapi": source.get("openapi", "3.1.0"),
+        "info": {
+            "title": "Aevra API for aevra- keys",
+            "version": source.get("info", {}).get("version", ""),
+            "description": DOCS_DESCRIPTION,
+        },
+        "servers": [{"url": "/", "description": "Địa chỉ Aevra của trang này"}],
+        "tags": [{"name": name, "description": text} for name, text in DOCS_TAGS],
+        "paths": paths,
+        "components": {
+            "schemas": {name: available[name] for name in sorted(used)},
+            "securitySchemes": SECURITY_SCHEMES,
+        },
+        "security": [{"AevraKey": []}],
+    }
 
 
 async def released(iterator, access, record):

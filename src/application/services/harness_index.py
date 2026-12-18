@@ -35,6 +35,11 @@ from src.application.services.ingestion_contract import (
     plan_ingestion,
 )
 from src.application.services.passage_guard import REPAIR_BYTES
+from src.application.services.retrieval_rerank import (
+    RerankBreaker,
+    rerank_enabled,
+    rerank_hits,
+)
 from src.infrastructure.qdrant_retrieval import QdrantRetrieval, search_options
 from src.infrastructure.qwen_query import QwenQueryEmbedding
 
@@ -238,6 +243,14 @@ def _v1_collection(selection):
         return str(selection["collection"]["collection_name"]).endswith("_v1")
     except (KeyError, TypeError):
         return False
+
+
+def _hybrid_chunker(selection):
+    """The chunker a hybrid `_v2` selection pins (ADR-221 D6), or None for any other selection."""
+    try:
+        return selection["collection"]["hybrid"]["chunker"]
+    except (KeyError, TypeError):
+        return None
 
 
 def selection_binding(selection, chunker=CHUNK_VERSION):
@@ -723,11 +736,30 @@ class HarnessRetrievalService:
         self.vectors = QdrantRetrieval(index.vectors)
         # One resident query worker per index service, shared by every retrieval view.
         self.encoder = index.query_encoder()
+        # ADR-224: None unless ASSISTANT_RAG_RERANK=1 when the service is built.
+        reranker = getattr(index, "reranker", None)
+        self.reranker = reranker() if rerank_enabled() and callable(reranker) else None
+        # One breaker per worker: the passive and the tool retrieval views share it.
+        shared = getattr(index, "rerank_breaker", None)
+        shared = shared() if callable(shared) else None
+        self.rerank_breaker = (
+            shared if isinstance(shared, RerankBreaker) else RerankBreaker()
+        )
         self.closing = False
         self._admission = asyncio.Lock()
 
     async def shutdown(self):
         self.closing = True
+
+    @property
+    def reranking(self):
+        """Whether search results pass the Stage A reranker (ADR-224)."""
+        return getattr(self, "reranker", None) is not None
+
+    def _hybrid(self):
+        """Whether the search adapter wraps a hybrid `_v2` collection (never raises)."""
+        adapter = getattr(self.vectors, "vectors", None)
+        return getattr(adapter, "hybrid", False) is True
 
     @asynccontextmanager
     async def operation(
@@ -784,6 +816,8 @@ class HarnessRetrievalService:
             vector = await self.encoder.encode(query)
             candidates = []
             for batch in batches:
+                # Query text goes only to a hybrid `_v2` collection (ADR-221 D6b).
+                extra = {"query_text": query} if self._hybrid() else {}
                 candidates.extend(
                     await self.vectors.search(
                         owner,
@@ -791,6 +825,7 @@ class HarnessRetrievalService:
                         vector,
                         top_k=top_k,
                         file_ids=batch,
+                        **extra,
                     )
                 )
             hits = []
@@ -853,7 +888,30 @@ class HarnessRetrievalService:
                         view["chunks"], position
                     )
                 hits.append(found)
-            yield {"hits": hits, "content_trust": "untrusted"}, ()
+            reranker = getattr(self, "reranker", None)
+            if reranker is None:
+                yield {"hits": hits, "content_trust": "untrusted"}, ()
+            else:
+                # After every hit passed the owner, digest and generation fences above; a
+                # failed rerank keeps this order (retrieval_rerank.rerank_hits). This runs
+                # inside the admission, as the encode and search do: a concurrent search on
+                # this view is refused (retrieval_busy, 429; the passive path then skips its
+                # block) for up to RERANK_SECONDS longer. A view whose rerank would queue
+                # behind the other view's batch keeps the dense order (rerank_busy) instead.
+                hits, outcome = await rerank_hits(
+                    reranker,
+                    query,
+                    hits,
+                    breaker=getattr(self, "rerank_breaker", None),
+                )
+                yield (
+                    {
+                        "hits": hits,
+                        "content_trust": "untrusted",
+                        "reranked": outcome == "reranked",
+                    },
+                    (),
+                )
         finally:
             self._admission.release()
 
@@ -880,6 +938,11 @@ class HarnessIndexService:
         if chunker != CHUNK_VERSION and _v1_collection(selection):
             # Refused before the journal opens: a v2 primary binding would move the live
             # v1 rows out of journal.json (see _check_collection).
+            raise ValueError("chunker_collection")
+        pinned = _hybrid_chunker(selection)
+        if pinned is not None and (chunker != pinned or journal_store is None):
+            # A `_v2` service indexes with the chunker its collection pins, and it is never
+            # the primary binding: it shares the store the live `_v1` service opened.
             raise ValueError("chunker_collection")
         # structured-chunks-v1 (live) or structured-chunks-v2 (ADR-221 §4.6, PR 5b); the
         # chunker is part of the binding, so v2 rows never replace v1 rows (PR 5a).
@@ -930,6 +993,7 @@ class HarnessIndexService:
         self._closing = False
         self._retrieval = None
         self._query_encoder = None
+        self._reranker = None
 
     @property
     def ready(self):
@@ -1112,6 +1176,28 @@ class HarnessIndexService:
             )
         return self._query_encoder
 
+    def rerank_breaker(self):
+        """Return the one RerankBreaker that every retrieval view of this index shares."""
+        if getattr(self, "_rerank_breaker", None) is None:
+            self._rerank_breaker = RerankBreaker()
+        return self._rerank_breaker
+
+    def reranker(self):
+        """Return the shared rerank worker owner when ASSISTANT_RAG_RERANK=1, else None.
+
+        Created lazily without starting a worker; with the flag off nothing is created.
+        """
+        if getattr(self, "_reranker", None) is None and rerank_enabled():
+            from src.infrastructure.rag_rerank import build_reranker
+
+            # ASSISTANT_RAG_RERANK_MODEL / _DEVICE pick the pinned profile and device (ADR-224
+            # §9); an unknown model or unreadable profile is None: search keeps the dense
+            # order (fail open). The GPU admission is read when a GPU worker would start.
+            self._reranker = build_reranker(
+                coordinator=lambda: getattr(self, "gpu_coordinator", None)
+            )
+        return getattr(self, "_reranker", None)
+
     async def close(self):
         self._closing = True
         tasks = list(self._tasks.values())
@@ -1126,6 +1212,8 @@ class HarnessIndexService:
         if self._query_encoder is not None:
             # Kill and reap the resident query worker with the service.
             await self._query_encoder.close()
+        if getattr(self, "_reranker", None) is not None:
+            await self._reranker.close()
 
     def _source(self, owner, file_id):
         """Project an ArtifactStore manifest into the ingestion contract without trusting JSON fields."""
@@ -1278,10 +1366,12 @@ class HarnessIndexService:
         results from v1 search. A new chunker indexes into its own collection (ADR-221 §4.6:
         `_v2`, PR 5c).
         """
-        if (
-            binding is not None
-            and self.chunker != CHUNK_VERSION
+        pinned = _hybrid_chunker(self.selection)
+        if binding is not None and (
+            self.chunker != CHUNK_VERSION
             and str(binding["collection_name"]).endswith("_v1")
+            or pinned is not None
+            and self.chunker != pinned
         ):
             # The constructor already refuses this; a chunker changed afterwards lands here.
             raise HarnessIndexError("index_binding_conflict", 409)
