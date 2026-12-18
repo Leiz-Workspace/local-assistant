@@ -1348,3 +1348,40 @@ def test_official_r1b_run_repeats_the_registered_commands_in_a_new_directory():
     assert official[-1].endswith("$OUT/report.json $OUT/*_*.json")
     assert "~~trước mọi lần chạy thật~~" in adr
     assert "2cd1f49" in adr and "Chạy lại, ghi rõ" in adr
+
+
+def test_r1b_pins_one_run_commit_checked_by_content_not_ancestry():
+    """Review 2026-12-18: production squash-merges, so §8.2 pins one commit C, not an ancestor."""
+    adr = (
+        runner.ROOT / "docs/ADR/225-proposed-document-ocr-model-eval-006.md"
+    ).read_text(encoding="utf-8")
+    section = adr.split("### 8.2 ", 1)[1].split("\n## ", 1)[0]
+    rule = section.split("**Commit chạy cố định", 1)[1].split("\n```", 1)[0]
+    assert "git worktree add --detach" in rule
+    assert "`meta.head` của mọi tệp `$OUT/*_*.json` bằng đúng C" in rule
+    assert "không theo quan hệ tổ tiên" in rule
+    assert "`test_registered_file_digests_match_the_adr` qua tại C" in rule
+    assert "mọi lần chạy lại sau mã thoát 3" in rule
+    assert "`git status --porcelain` rỗng" in rule
+    assert "**không đạt điều kiện đăng ký**" in rule
+    assert "Trước lệnh `score`, kiểm rằng mọi tệp" not in section
+    # The runner records the checkout's HEAD per output file; that is what the rule compares.
+    meta = runner.base_meta(
+        "tesseract_vie_eng", {"round": "r1", "truth_sha256": "x"}, 3
+    )
+    assert meta["head"] == runner.git_head()
+
+
+def test_first_registration_run_claims_stay_within_the_record():
+    """Review 2026-12-18: nothing records that the 2026-12-17 outputs were never scored or seen."""
+    adr = (
+        runner.ROOT / "docs/ADR/225-proposed-document-ocr-model-eval-006.md"
+    ).read_text(encoding="utf-8")
+    log = (runner.ROOT / "dev_log/dev_log.md").read_text(encoding="utf-8")
+    for text in (adr, log):
+        assert "Lần chạy đó không bao giờ được chấm" not in text
+        assert "chưa bao giờ được chấm (không có `report.json`)" not in text
+        assert "đều đến từ đầu vào giả của review" not in text
+        assert "(không được chấm)" not in text
+    assert "**không bao giờ được chấm**" not in adr
+    assert "không khẳng định bản đăng ký lại độc lập với lần chạy đó" in adr
