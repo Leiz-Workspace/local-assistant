@@ -1086,6 +1086,7 @@ def test_deleted_block_raises():
     ao.delete_block(d, 0)
     # A Block keeps meaning its element: the helpers resolve it where it is now.
     assert note.index == 4 and table.index == 1 and int(note) == 5
+    assert d[note] == 4 and d[note].text == "Ghi chú cuối."
     assert ao.copy_block(d, table, after=note) == [5]
     assert d[-1].kind == "T"
     ao.delete_block(d, note)
