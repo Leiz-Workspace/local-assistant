@@ -176,14 +176,15 @@ class HarnessFileTools:
     def _read_sections(self, kind, row, suffix, start, end):
         """Read whole sheets or slides and report whether the last shown one was cut partway."""
         from apps.harness import office_text
-        from apps.harness.attachments import OFFICE_READERS, SOURCE_POLICY
+        from apps.harness.attachments import SOURCE_POLICY, office_reader
         from src.infrastructure.file_verifier import verify_file
 
         _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
         with stream:
             verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
             stream.seek(0)
-            reader, render = OFFICE_READERS[suffix]
+            # ADR-222 §12.6: with the flag on, hidden text is fenced as in attachments.
+            reader, render = office_reader(suffix)
             sections = render(reader(stream))
         selected = [
             section
@@ -299,7 +300,11 @@ class HarnessFileTools:
             _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
             with stream:
                 from src.infrastructure.file_verifier import verify_file
-                from apps.harness.attachments import SOURCE_POLICY, OFFICE_READERS
+                from apps.harness.attachments import (
+                    OFFICE_READERS,
+                    SOURCE_POLICY,
+                    office_reader,
+                )
 
                 verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
                 stream.seek(0)
@@ -307,9 +312,8 @@ class HarnessFileTools:
                 # scan or the item cap stopped before the end of the file.
                 more = False
                 if suffix in OFFICE_READERS:
-                    sections = OFFICE_READERS[suffix][1](
-                        OFFICE_READERS[suffix][0](stream)
-                    )
+                    reader, render = office_reader(suffix)
+                    sections = render(reader(stream))
                     entries = [
                         (number, f"{number}: {name or 'section'} ({len(lines)} lines)")
                         for number, name, lines in sections[:MAX_OUTLINE_ITEMS]
@@ -367,7 +371,11 @@ class HarnessFileTools:
         Returns the total match count and whether the scan stopped before the end. A line
         counts once however often the pattern occurs in it.
         """
-        from apps.harness.attachments import OFFICE_READERS, SOURCE_POLICY
+        from apps.harness.attachments import (
+            OFFICE_READERS,
+            SOURCE_POLICY,
+            office_reader,
+        )
         from src.infrastructure.file_verifier import verify_file
 
         suffix = row["name"].rsplit(".", 1)[-1].lower()
@@ -402,7 +410,7 @@ class HarnessFileTools:
             if suffix == "pdf":
                 return total, self._scan_pdf(stream, visit, SOURCE_POLICY)
             if suffix in OFFICE_READERS:
-                reader, render = OFFICE_READERS[suffix]
+                reader, render = office_reader(suffix)
                 sections = render(reader(stream))
                 if suffix == "docx":
                     lines = [line for line in sections[0][2] if line.strip()]

@@ -74,7 +74,14 @@ def main():
             source.seek(0)
             with zipfile.ZipFile(source) as package:
                 parts = workbook_parts(package)
-                view = inspect_workbook(package, parts)
+                # ADR-222 §12.6: a read or display read marks hidden cells and sheets only
+                # for exactly {"mark_hidden": true}; any other payload reads unmarked.
+                view = inspect_workbook(
+                    package,
+                    parts,
+                    mark_hidden=operation != "rewrite"
+                    and payload == {"mark_hidden": True},
+                )
                 if operation == "rewrite":
                     data = rewrite_workbook(package, parts, view, payload)
                 else:

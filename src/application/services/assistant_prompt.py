@@ -1,6 +1,7 @@
 """Hold the Aevra answer policy, the measured decision policy and the neutral data tags (ADR-206)."""
 
 import re
+import unicodedata
 
 from src.application.services.special_literals import ESCAPED_LT, neutralize
 
@@ -104,7 +105,21 @@ _DATA_TAG = re.compile(
 # A data line that starts like a host-written marker: a "[Host...]" block header or note,
 # the agent loop's "[UNTRUSTED TOOL RESULT]" frame, or the "Citations:" and "Current time:"
 # lines. Raw newlines stay in data since ADR-206, so such a line could pose as host text.
+# ADR-222 §12.6 adds the hidden-text labels ("[Chữ ẩn", "[Ô ẩn"), their fence "┆" and the
+# host notice head "Thông báo của hệ thống", in NFC and NFD spelling.
 _LINE_START = r"(?:\A|(?<=[\n\r\v\f\x85\u2028\u2029]))"
+
+
+def _spelled(words):
+    """A pattern for Vietnamese words in NFC or NFD spelling, separated by any gap."""
+    forms = []
+    for form in ("NFC", "NFD"):
+        forms.append(
+            _GAP.join(re.escape(unicodedata.normalize(form, word)) for word in words)
+        )
+    return "(?:" + "|".join(dict.fromkeys(forms)) + ")"
+
+
 _HOST_MARKER = re.compile(
     _LINE_START
     + r"(?=[ \t"
@@ -117,13 +132,19 @@ _HOST_MARKER = re.compile(
     + _GAP
     + "tool"
     + _GAP
-    + r"result)|citations"
+    + r"result|"
+    + _spelled(["chữ", "ẩn"])
+    + "|"
+    + _spelled(["ô", "ẩn"])
+    + r")|citations"
     + _GAP
     + ":|current"
     + _GAP
     + "time"
     + _GAP
-    + ":))",
+    + ":|\u2506|"
+    + _spelled(["thông", "báo", "của", "hệ", "thống"])
+    + "))",
     re.IGNORECASE,
 )
 # Prefix of a neutralized marker line: it quotes the line, so it never starts in column 0.
