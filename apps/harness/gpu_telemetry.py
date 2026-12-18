@@ -399,12 +399,19 @@ def lease_state(app):
     admission = getattr(voice, "admission", None)
     if admission is None:
         return None
-    return dict(
+    short = getattr(admission, "image_lease", None)
+    rerank = short is not None and getattr(short, "holder", None) == "rag_rerank"
+    state = dict(
         voice_resident=getattr(admission, "residency", None) is not None,
         voice_calls=len(getattr(admission, "calls", None) or ()),
-        image=getattr(admission, "image_lease", None) is not None,
+        image=short is not None and not rerank,
         quarantined=bool(getattr(admission, "poisoned", False)),
     )
+    if rerank:
+        # Only while the ADR-224 GPU reranker holds the short lease, so the block is
+        # byte-identical whenever ASSISTANT_RAG_RERANK_DEVICE is not gpu-lease.
+        state["rag_rerank"] = True
+    return state
 
 
 class GPUTelemetry:

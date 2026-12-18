@@ -93,6 +93,14 @@ WORKERS = {
 GPU_IDLE_SECONDS = 30.0
 GPU_START_SECONDS = 240.0
 GPU_INDEX = 0
+# A CUDA worker that idles out without scoring one batch (queries sparser than the idle
+# period) blocks the next background start this long, so sparse traffic does not keep
+# taking the lease for nothing (ADR-224 §9.5).
+GPU_COOLDOWN_SECONDS = 300.0
+# CUDA context, activations of one micro-batch and allocator slack on top of the weights.
+GPU_VRAM_MARGIN_MIB = 2048
+# Names the short lease in the GPU admission (/status, voice refusal log).
+LEASE_HOLDER = "rag_rerank"
 REFUSALS = ("rerank_input_invalid", "rerank_token_limit")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 KIND = re.compile(r"[a-z0-9_]{1,64}")
@@ -375,6 +383,7 @@ class RerankWorker:
         self.closed = False
         self.starts = 0
         self.retirements = 0
+        self.batches = 0
         self.fingerprint = None
         self._starting = None
         self._idle = None
@@ -385,6 +394,9 @@ class RerankWorker:
         self._reported = weakref.WeakSet()
         # Called before a worker process is spawned; raises to refuse (LeasedReranker).
         self.start_gate = None
+        # Called when a start ends without a ready worker, also when no process was ever
+        # spawned (on_stopped is per process, so it cannot report that case).
+        self.on_start_failed = None
 
     @property
     def busy(self):
@@ -402,8 +414,18 @@ class RerankWorker:
         scores, _ = await self.score_with_tokens(query, documents)
         return scores
 
-    async def score_with_tokens(self, query, documents):
-        """Return (scores, exact pair token counts) for one query and its passages."""
+    @property
+    def resident(self):
+        """Whether a ready worker process is running now (a batch would not pay a start)."""
+        child = self.process
+        return child is not None and self.ready and child.returncode is None
+
+    async def score_with_tokens(self, query, documents, *, start=True):
+        """Return (scores, exact pair token counts) for one query and its passages.
+
+        ``start`` False never waits for a worker start: without a resident worker the batch
+        fails at once with ``rerank_not_resident`` (``LeasedReranker`` starts it elsewhere).
+        """
         if (
             not isinstance(query, str)
             or not isinstance(documents, (list, tuple))
@@ -415,6 +437,8 @@ class RerankWorker:
         async with self.lock:
             if self.closed:
                 raise StoragePolicyError("rerank_unavailable", 503)
+            if not start and not self.resident:
+                raise StoragePolicyError("rerank_not_resident", 503)
             child = await self._ensure()
             return await self._request(child, query, list(documents))
 
@@ -519,7 +543,22 @@ class RerankWorker:
         )
 
     async def _start(self):
-        """Spawn the worker in its own session and wait for a ready line bound to the profile."""
+        """Spawn the worker in its own session and wait for a ready line bound to the profile.
+
+        Any exit without a ready worker (refusal, fault, cancellation) calls
+        ``on_start_failed`` after the process, if any, was killed and reaped.
+        """
+        try:
+            return await self._spawn_ready()
+        except BaseException:
+            if self.on_start_failed is not None and self.process is None:
+                try:
+                    self.on_start_failed()
+                except Exception:
+                    logger.error("rag_rerank_worker_start_callback_failed")
+            raise
+
+    async def _spawn_ready(self):
         if self.closed:
             raise StoragePolicyError("rerank_unavailable", 503)
         loop = asyncio.get_running_loop()
@@ -632,6 +671,7 @@ class RerankWorker:
             await self._kill(child, "invalid_reply")
             raise StoragePolicyError("rerank_reply_invalid", 503) from None
         self._last_used = loop.time()
+        self.batches += 1
         if retire:
             await self._retire(child)
         return scores, tokens
@@ -709,23 +749,52 @@ def _take_short_lease(coordinator):
     if coordinator is None:
         return None
     try:
-        return coordinator.try_lease("short")
+        return coordinator.try_lease("short", holder=LEASE_HOLDER)
     except Exception:
         logger.error("rag_rerank_gpu_lease_failed")
         return None
 
 
+def profile_min_free_vram_mib(path):
+    """Free VRAM a CUDA start needs: the pinned safetensors bytes plus GPU_VRAM_MARGIN_MIB."""
+    profile = json.loads(Path(path).read_bytes())
+    artifacts = profile.get("artifacts") if isinstance(profile, dict) else None
+    if not isinstance(artifacts, list):
+        raise ValueError("reranker_profile_invalid")
+    total = 0
+    for item in artifacts:
+        if not isinstance(item, dict) or type(item.get("bytes")) is not int:
+            raise ValueError("reranker_profile_invalid")
+        if str(item.get("local", "")).endswith(".safetensors"):
+            total += item["bytes"]
+    return math.ceil(total / 1024**2) + GPU_VRAM_MARGIN_MIB
+
+
+async def default_gpu_probe():
+    """Per-GPU (index, free MiB) from nvidia-smi through the video backend's bounded probe."""
+    from src.infrastructure.video_generation import WanVideoBackend
+
+    return await WanVideoBackend(environ=os.environ).probe_gpus()
+
+
 class LeasedReranker:
     """Score on the GPU only while a short GPU lease is held (ASSISTANT_RAG_RERANK_DEVICE=gpu-lease).
 
-    The CUDA worker's life is bound to one lease: the lease is taken just before the worker
-    process is spawned (``start_gate``) and returned when the process stops (idle after
-    ``ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS``, timeout, fault, cancellation, retirement or
-    shutdown), so voice can take the GPU again soon after the last batch. A refused lease
-    (voice resident, an image job, CORE paused, no coordinator) never waits: the batch goes
-    to the CPU worker when ``fallback`` is "cpu", else it fails with
-    ``rerank_gpu_unavailable`` and the retrieval hook keeps the dense order (a neutral
-    outcome for the breaker).
+    A batch is scored on the GPU only when a CUDA worker is already resident; a query never
+    waits for a CUDA start (ADR-224 §9.5). Without a resident worker the batch goes to the CPU
+    worker when ``fallback`` is "cpu", else it fails at once with a neutral code and the
+    retrieval hook keeps the dense order:
+
+    - ``rerank_gpu_starting``: a start was begun in the background (or is running);
+    - ``rerank_gpu_unavailable``: the lease was refused (voice resident, an image job, CORE
+      paused, no coordinator) or the free VRAM is under the profile's need;
+    - ``rerank_gpu_cooldown``: the last CUDA worker stopped without scoring one batch (sparse
+      traffic), so no start for GPU_COOLDOWN_SECONDS.
+
+    The lease is taken before the background start and returned when the worker process stops
+    (idle after ``ASSISTANT_RAG_RERANK_GPU_IDLE_SECONDS``, timeout, fault, cancellation,
+    retirement, shutdown) or when the start ends without a worker. A failed background start is
+    reported once, as its fault code, by the next query (so the breaker sees it).
     """
 
     def __init__(
@@ -739,12 +808,16 @@ class LeasedReranker:
         idle_seconds=None,
         gpu_worker=None,
         cpu_worker=None,
+        gpu_probe=None,
+        min_free_vram_mib=None,
+        cooldown_seconds=GPU_COOLDOWN_SECONDS,
     ):
         self.coordinator = coordinator
         self.lease = None
         self.closed = False
         self.leases = 0
         self.refusals = 0
+        self.cooldowns = 0
         self.gpu = (
             RerankWorker(
                 profile=profile,
@@ -762,12 +835,25 @@ class LeasedReranker:
             else gpu_worker
         )
         self.gpu.on_stopped = self._release
+        self.gpu.on_start_failed = self._start_failed
         self.gpu.restart_on_retire = False
         self.gpu.start_gate = self._gate
         if cpu_worker is None and fallback == "cpu":
             cpu_worker = RerankWorker(profile=profile, model_dir=model_dir)
         self.cpu = cpu_worker
         self.max_candidates = self.gpu.max_candidates
+        self.gpu_index = gpu_index
+        self.gpu_probe = default_gpu_probe if gpu_probe is None else gpu_probe
+        self.min_free_vram_mib = (
+            profile_min_free_vram_mib(profile)
+            if min_free_vram_mib is None
+            else min_free_vram_mib
+        )
+        self.cooldown_seconds = cooldown_seconds
+        self._warming = None
+        self._start_fault = None
+        self._served = None
+        self._cool_until = None
 
     def admission(self):
         """The GPU coordinator now (a callable is read lazily: it is wired after startup)."""
@@ -775,15 +861,23 @@ class LeasedReranker:
         return coordinator() if callable(coordinator) else coordinator
 
     @property
+    def warming(self):
+        """Whether a background CUDA start is in progress."""
+        return self._warming is not None and not self._warming.done()
+
+    @property
     def busy(self):
-        return self.gpu.busy or (self.cpu is not None and self.cpu.busy)
+        """Whether a batch now would queue: on the CPU fallback while no GPU worker is resident."""
+        if self.cpu is not None and not self.gpu.resident:
+            return self.cpu.busy
+        return self.gpu.busy
 
     @property
     def pid(self):
         return self.gpu.pid
 
     def _gate(self):
-        """Called by the GPU worker before it spawns a process: hold a lease or refuse."""
+        """Called before a CUDA process is spawned: hold a lease or refuse."""
         if self.lease is not None:
             return
         lease = _take_short_lease(self.admission())
@@ -796,7 +890,20 @@ class LeasedReranker:
         logger.info("rag_rerank_gpu_lease_acquired")
 
     def _release(self):
-        """Return the held lease once; a coordinator fault is logged, never raised."""
+        """Return the held lease once; a coordinator fault is logged, never raised.
+
+        A CUDA worker that stopped without scoring one batch starts the cooldown.
+        """
+        started, self._served = self._served, None
+        served = None if started is None else self.gpu.batches - started
+        if served == 0 and self.cooldown_seconds > 0 and not self.closed:
+            self.cooldowns += 1
+            self._cool_until = asyncio.get_running_loop().time() + self.cooldown_seconds
+            logger.info(
+                "rag_rerank_gpu_cooldown seconds=%.0f cooldowns=%d",
+                self.cooldown_seconds,
+                self.cooldowns,
+            )
         lease, self.lease = self.lease, None
         if lease is None:
             return
@@ -805,6 +912,11 @@ class LeasedReranker:
             logger.info("rag_rerank_gpu_lease_released")
         except Exception:
             logger.error("rag_rerank_gpu_lease_release_failed")
+
+    def _start_failed(self):
+        """A CUDA start ended without a process: return the lease (no stop will report it)."""
+        if self.gpu.process is None:
+            self._release()
 
     def _idle_gpu(self):
         starting = self.gpu._starting
@@ -815,20 +927,95 @@ class LeasedReranker:
         return scores
 
     async def score_with_tokens(self, query, documents):
-        """GPU scores under a lease; the CPU fallback or ``rerank_gpu_unavailable`` otherwise."""
+        """GPU scores from a resident worker; else the CPU fallback or a neutral refusal."""
         if self.closed:
             raise StoragePolicyError("rerank_unavailable", 503)
+        if self.gpu.resident:
+            try:
+                return await self.gpu.score_with_tokens(query, documents, start=False)
+            except StoragePolicyError as error:
+                if error.code != "rerank_not_resident":
+                    raise
+        fault, self._start_fault = self._start_fault, None
         try:
-            return await self.gpu.score_with_tokens(query, documents)
+            code = self._begin_start()
         except StoragePolicyError as error:
             if error.code != "rerank_gpu_unavailable" or self.cpu is None:
                 raise
+            code = error.code
+        if self.cpu is not None:
+            logger.info("rag_rerank_gpu_fallback device=cpu code=%s", code)
+            return await self.cpu.score_with_tokens(query, documents)
+        if fault is not None:
+            raise StoragePolicyError(fault, 503)
+        raise StoragePolicyError(code, 503)
+
+    def _begin_start(self):
+        """Begin a background CUDA start (lease first); return the neutral code for this batch.
+
+        Raises ``rerank_gpu_unavailable`` (lease refused), ``rerank_memory_*`` (RAM preflight)
+        or ``rerank_unavailable`` (a failed start is not retried for RETRY_SECONDS).
+        """
+        if self.warming:
+            return "rerank_gpu_starting"
+        loop = asyncio.get_running_loop()
+        if self._cool_until is not None:
+            if loop.time() < self._cool_until:
+                return "rerank_gpu_cooldown"
+            self._cool_until = None
+        gpu = self.gpu
+        if (
+            gpu._failed_at is not None
+            and loop.time() - gpu._failed_at < gpu.retry_seconds
+        ):
+            raise StoragePolicyError("rerank_unavailable", 503)
+        gpu._memory_preflight()
+        self._gate()
+        self._warming = asyncio.create_task(self._warm())
+        self._warming.add_done_callback(_retrieve)
+        return "rerank_gpu_starting"
+
+    async def _vram_ok(self):
+        """Whether the GPU has the profile's free VRAM now (a probe failure means no)."""
+        try:
+            gpus = await self.gpu_probe()
+        except Exception:
+            gpus = []
+        free = dict(gpus or ()).get(self.gpu_index)
+        if free is None or free < self.min_free_vram_mib:
+            logger.info(
+                "rag_rerank_gpu_vram_refused free_mib=%s need_mib=%d",
+                free,
+                self.min_free_vram_mib,
+            )
+            return False
+        return True
+
+    async def _warm(self):
+        """Background start under the held lease; a fault is kept for the next query."""
+        code = None
+        try:
+            if not await self._vram_ok():
+                self.refusals += 1
+                return
+            async with self.gpu.lock:
+                if self.closed or self.gpu.closed:
+                    return
+                await self.gpu._ensure()
+                # Batches scored by this worker = gpu.batches minus this mark.
+                self._served = self.gpu.batches
+        except StoragePolicyError as error:
+            code = error.code
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            code = "rerank_unavailable"
         finally:
-            # A start that failed before a process existed never reported a stop.
             if self._idle_gpu():
                 self._release()
-        logger.info("rag_rerank_gpu_fallback device=cpu")
-        return await self.cpu.score_with_tokens(query, documents)
+        if code is not None and code != "rerank_gpu_unavailable" and not self.closed:
+            self._start_fault = code
+            logger.warning("rag_rerank_gpu_start_failed code=%s", code)
 
     async def prewarm(self):
         """Nothing is pre-warmed on the GPU (it would hold a lease); the CPU fallback may be."""
@@ -838,7 +1025,11 @@ class LeasedReranker:
 
     async def close(self):
         self.closed = True
+        warming, self._warming = self._warming, None
         try:
+            if warming is not None and not warming.done():
+                warming.cancel()
+                await asyncio.wait([warming])
             await self.gpu.close()
         finally:
             self._release()

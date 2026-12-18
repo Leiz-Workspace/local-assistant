@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,8 +27,9 @@ class Admission:
         self.free, self.fail = free, fail
         self.short = None
         self.taken = self.released = 0
+        self.holders = []
 
-    def try_lease(self, kind="short"):
+    def try_lease(self, kind="short", *, holder=None):
         assert kind == "short"
         if self.fail:
             raise RuntimeError("boom")
@@ -35,6 +37,7 @@ class Admission:
             return None
         self.short = object()
         self.taken += 1
+        self.holders.append(holder)
         return self.short
 
     def release_lease(self, lease):
@@ -213,18 +216,49 @@ def test_build_reranker_selects_arms_and_fails_closed():
     assert module.build_reranker({module.DEVICE_ENV: "gpu-lease"}) is None
 
 
-# The leased GPU worker.
+# The leased GPU worker (ADR-224 §9.3, §9.5: a query never waits for a CUDA start).
+
+
+async def roomy_gpu():
+    return [(0, 65536)]
+
+
+def leased(tmp_path, admission, mode="ok", *, worker=None, **options):
+    options.setdefault("gpu_probe", roomy_gpu)
+    return LeasedReranker(
+        ARM,
+        admission,
+        gpu_worker=gpu_worker(tmp_path, mode) if worker is None else worker,
+        **options,
+    )
+
+
+async def cold(reranker, code="rerank_gpu_starting"):
+    """One batch without a resident worker: the neutral code, then wait for the start."""
+    with pytest.raises(StoragePolicyError) as error:
+        await reranker.score("alpha", DOCS)
+    assert error.value.code == code
+    warming = reranker._warming
+    if warming is not None:
+        await asyncio.wait([warming])
+
+
+async def warm(reranker):
+    await cold(reranker)
+    assert reranker.gpu.resident
 
 
 @pytest.mark.asyncio
 async def test_lease_is_held_while_the_gpu_worker_lives_and_returned_at_idle(tmp_path):
     admission = Admission()
-    reranker = LeasedReranker(
-        ARM, admission, gpu_worker=gpu_worker(tmp_path, idle_seconds=1.5)
+    reranker = leased(
+        tmp_path, admission, worker=gpu_worker(tmp_path, idle_seconds=1.5)
     )
+    await warm(reranker)
+    assert admission.taken == 1 and reranker.lease is admission.short
+    assert admission.holders == ["rag_rerank"]
     scores, tokens = await reranker.score_with_tokens("alpha beta", DOCS)
     assert scores == [pytest.approx(2 / 3), 0.0, pytest.approx(2 / 3)]
-    assert admission.taken == 1 and reranker.lease is admission.short
     [env] = records(tmp_path)
     assert env["CUDA_VISIBLE_DEVICES"] == "0" and env["RAG_RERANK_DEVICE"] == "cuda"
     assert env["RAG_RERANK_MEMORY_BYTES"] == str(7 * 1024**3)
@@ -236,17 +270,78 @@ async def test_lease_is_held_while_the_gpu_worker_lives_and_returned_at_idle(tmp
     assert (
         admission.released == 1 and admission.short is None and reranker.lease is None
     )
-    # The next batch takes a new lease for a new worker.
-    await reranker.score("alpha", DOCS)
-    assert admission.taken == 2 and reranker.pid != pid
+    # The worker scored, so no cooldown: the next batch begins a new start and lease.
+    await warm(reranker)
+    assert admission.taken == 2 and reranker.pid != pid and reranker.cooldowns == 0
     await reranker.close()
     assert admission.released == 2 and admission.short is None
 
 
 @pytest.mark.asyncio
+async def test_cold_start_slower_than_the_hook_budget_is_neutral(tmp_path):
+    """Review 2026-12-18: a cold CUDA start never turns into rerank_timeout faults."""
+    admission = Admission()
+    reranker = leased(
+        tmp_path,
+        admission,
+        worker=gpu_worker(tmp_path, "slow_ready", idle_seconds=0.5),
+    )
+    hits = [{"chunk_id": str(i), "text": text} for i, text in enumerate(DOCS)]
+    breaker = rr.RerankBreaker(faults=1)
+    started = time.monotonic()
+    ranked, outcome = await rr.rerank_hits(
+        reranker, "alpha", hits, seconds=0.2, breaker=breaker
+    )
+    assert outcome == "rerank_gpu_starting" and ranked == hits
+    assert time.monotonic() - started < 0.2
+    assert not breaker.open() and admission.short is not None
+    # Queries during the start are neutral too (busy or starting), never a fault.
+    for _ in range(3):
+        _, outcome = await rr.rerank_hits(
+            reranker, "alpha", hits, seconds=0.2, breaker=breaker
+        )
+        assert outcome in ("rerank_busy", "rerank_gpu_starting")
+    assert not breaker.open() and admission.taken == 1
+    await asyncio.wait([reranker._warming])
+    _, outcome = await rr.rerank_hits(
+        reranker, "alpha", hits, seconds=2.0, breaker=breaker
+    )
+    assert outcome == "reranked"
+    # The lease goes back at idle.
+    assert await wait_for(lambda: admission.short is None, seconds=10.0)
+    assert admission.released == 1
+    await reranker.close()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_scored_nothing_starts_a_cooldown(tmp_path):
+    """Queries sparser than the idle period stop taking the lease for nothing."""
+    admission = Admission()
+    reranker = leased(
+        tmp_path,
+        admission,
+        worker=gpu_worker(tmp_path, idle_seconds=0.3),
+        cooldown_seconds=0.8,
+    )
+    await warm(reranker)
+    assert await wait_for(lambda: admission.short is None)
+    assert reranker.cooldowns == 1
+    hits = [{"chunk_id": str(i), "text": text} for i, text in enumerate(DOCS)]
+    breaker = rr.RerankBreaker(faults=1)
+    _, outcome = await rr.rerank_hits(reranker, "alpha", hits, breaker=breaker)
+    assert outcome == "rerank_gpu_cooldown" and not breaker.open()
+    assert admission.taken == 1 and len(records(tmp_path)) == 1
+    await asyncio.sleep(0.9)
+    await warm(reranker)
+    assert admission.taken == 2
+    await reranker.close()
+    assert admission.short is None
+
+
+@pytest.mark.asyncio
 async def test_refused_lease_keeps_the_dense_order_without_spawning(tmp_path):
     admission = Admission(free=False)
-    reranker = LeasedReranker(ARM, admission, gpu_worker=gpu_worker(tmp_path))
+    reranker = leased(tmp_path, admission)
     with pytest.raises(StoragePolicyError) as error:
         await reranker.score("alpha", DOCS)
     assert error.value.code == "rerank_gpu_unavailable"
@@ -259,14 +354,43 @@ async def test_refused_lease_keeps_the_dense_order_without_spawning(tmp_path):
     assert not breaker.open()
     # No start backoff either: the lease is asked for again on the next batch.
     admission.free = True
+    await warm(reranker)
     assert len(await reranker.score("alpha", DOCS)) == 3
     await reranker.close()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["short", "empty", "raises"])
+async def test_too_little_free_vram_returns_the_lease_without_spawning(tmp_path, probe):
+    async def gpu_probe():
+        if probe == "raises":
+            raise OSError("nvidia-smi")
+        return [] if probe == "empty" else [(0, 1000), (1, 65536)]
+
+    admission = Admission()
+    reranker = leased(tmp_path, admission, gpu_probe=gpu_probe)
+    await cold(reranker)
+    assert records(tmp_path) == [] and reranker.refusals == 1
+    assert admission.taken == 1 and admission.short is None
+    # Neutral: the next batch reports no fault and tries again.
+    await cold(reranker)
+    assert admission.taken == 2 and reranker.refusals == 2
+    await reranker.close()
+
+
+def test_min_free_vram_is_the_pinned_weights_plus_the_margin():
+    weights = 2471649792
+    assert module.profile_min_free_vram_mib(ARM) == (
+        -(-weights // 1024**2) + module.GPU_VRAM_MARGIN_MIB
+    )
+    for model in ("qwen3-vl-reranker-2b", "nemotron-3.5-rerank-1b"):
+        assert module.profile_min_free_vram_mib(module.model_profile(model)) > 4096
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("coordinator", [None, Admission(fail=True)])
 async def test_missing_or_failing_admission_is_a_refusal(tmp_path, coordinator):
-    reranker = LeasedReranker(ARM, coordinator, gpu_worker=gpu_worker(tmp_path))
+    reranker = leased(tmp_path, coordinator)
     with pytest.raises(StoragePolicyError) as error:
         await reranker.score("alpha", DOCS)
     assert error.value.code == "rerank_gpu_unavailable"
@@ -277,12 +401,11 @@ async def test_missing_or_failing_admission_is_a_refusal(tmp_path, coordinator):
 @pytest.mark.asyncio
 async def test_admission_is_read_lazily(tmp_path):
     holder = {"admission": None}
-    reranker = LeasedReranker(
-        ARM, lambda: holder["admission"], gpu_worker=gpu_worker(tmp_path)
-    )
+    reranker = leased(tmp_path, lambda: holder["admission"])
     with pytest.raises(StoragePolicyError):
         await reranker.score("alpha", DOCS)
     holder["admission"] = Admission()
+    await warm(reranker)
     assert len(await reranker.score("alpha", DOCS)) == 3
     await reranker.close()
     assert holder["admission"].short is None
@@ -291,12 +414,7 @@ async def test_admission_is_read_lazily(tmp_path):
 @pytest.mark.asyncio
 async def test_cpu_fallback_scores_when_the_lease_is_refused(tmp_path):
     admission = Admission(free=False)
-    reranker = LeasedReranker(
-        ARM,
-        admission,
-        gpu_worker=gpu_worker(tmp_path),
-        cpu_worker=cpu_worker(tmp_path),
-    )
+    reranker = leased(tmp_path, admission, cpu_worker=cpu_worker(tmp_path))
     assert len(await reranker.score("alpha", DOCS)) == 3
     assert records(tmp_path) == []
     [env] = records(tmp_path / "cpu")
@@ -306,19 +424,41 @@ async def test_cpu_fallback_scores_when_the_lease_is_refused(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_cpu_fallback_scores_while_the_gpu_worker_starts(tmp_path):
+    admission = Admission()
+    reranker = leased(
+        tmp_path,
+        admission,
+        worker=gpu_worker(tmp_path, "slow_ready"),
+        cpu_worker=cpu_worker(tmp_path),
+    )
+    assert len(await reranker.score("alpha", DOCS)) == 3
+    assert reranker.warming and admission.taken == 1
+    # The GPU start does not make the CPU fallback look busy.
+    assert not reranker.busy
+    await asyncio.wait([reranker._warming])
+    gpu_requests = tmp_path / "requests"
+    assert len(await reranker.score("alpha", DOCS)) == 3
+    assert gpu_requests.exists()
+    await reranker.close()
+    assert admission.short is None
+
+
+@pytest.mark.asyncio
 async def test_timeout_kills_the_gpu_worker_and_returns_the_lease(tmp_path):
     admission = Admission()
-    reranker = LeasedReranker(
-        ARM,
+    reranker = leased(
+        tmp_path,
         admission,
-        gpu_worker=gpu_worker(tmp_path, "hang_once", request_seconds=0.3),
+        worker=gpu_worker(tmp_path, "hang_once", request_seconds=0.3),
     )
+    await warm(reranker)
     with pytest.raises(StoragePolicyError) as error:
         await reranker.score("alpha", DOCS)
     assert error.value.code == "rerank_timeout"
     assert admission.short is None and admission.released == 1
-    assert len(await reranker.score("alpha", DOCS)) == 3
-    assert admission.taken == 2
+    # The worker that timed out scored nothing: the cooldown applies.
+    await cold(reranker, "rerank_gpu_cooldown")
     await reranker.close()
     assert admission.short is None
 
@@ -326,9 +466,12 @@ async def test_timeout_kills_the_gpu_worker_and_returns_the_lease(tmp_path):
 @pytest.mark.asyncio
 async def test_cancelled_batch_kills_the_worker_and_returns_the_lease(tmp_path):
     admission = Admission()
-    reranker = LeasedReranker(
-        ARM, admission, gpu_worker=gpu_worker(tmp_path, "hang_once", request_seconds=30)
+    reranker = leased(
+        tmp_path,
+        admission,
+        worker=gpu_worker(tmp_path, "hang_once", request_seconds=30),
     )
+    await warm(reranker)
     task = asyncio.create_task(reranker.score("alpha", DOCS))
     assert await wait_for(lambda: (tmp_path / "requests").exists())
     task.cancel()
@@ -340,13 +483,19 @@ async def test_cancelled_batch_kills_the_worker_and_returns_the_lease(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["start_error", "bad_device", "bad_identity"])
-async def test_failed_gpu_start_returns_the_lease(tmp_path, mode):
+async def test_failed_gpu_start_returns_the_lease_and_is_reported_once(tmp_path, mode):
     admission = Admission()
-    reranker = LeasedReranker(ARM, admission, gpu_worker=gpu_worker(tmp_path, mode))
-    with pytest.raises(StoragePolicyError) as error:
-        await reranker.score("alpha", DOCS)
-    assert error.value.code == "rerank_unavailable"
+    reranker = leased(tmp_path, admission, mode)
+    await cold(reranker)
     assert admission.taken == 1 and admission.short is None
+    hits = [{"chunk_id": str(i), "text": text} for i, text in enumerate(DOCS)]
+    breaker = rr.RerankBreaker(faults=2)
+    # The failed background start is a fault of the next query; the retry window another.
+    _, outcome = await rr.rerank_hits(reranker, "alpha", hits, breaker=breaker)
+    assert outcome == "rerank_unavailable" and not breaker.open()
+    _, outcome = await rr.rerank_hits(reranker, "alpha", hits, breaker=breaker)
+    assert outcome == "rerank_unavailable" and breaker.open()
+    assert admission.taken == 1
     await reranker.close()
 
 
@@ -355,18 +504,65 @@ async def test_spawn_failure_before_a_process_returns_the_lease(tmp_path):
     admission = Admission()
     worker = gpu_worker(tmp_path)
     worker.argv = [str(tmp_path / "missing-binary")]
-    reranker = LeasedReranker(ARM, admission, gpu_worker=worker)
-    with pytest.raises(StoragePolicyError):
-        await reranker.score("alpha", DOCS)
+    reranker = leased(tmp_path, admission, worker=worker)
+    await cold(reranker)
     assert admission.taken == 1 and admission.short is None
+    with pytest.raises(StoragePolicyError) as error:
+        await reranker.score("alpha", DOCS)
+    assert error.value.code == "rerank_unavailable"
     await reranker.close()
+
+
+@pytest.mark.asyncio
+async def test_slow_spawn_failure_after_a_cancelled_caller_returns_the_lease(
+    tmp_path, monkeypatch
+):
+    """Review 2026-12-18: no stop is reported when no process exists; the lease still returns."""
+    admission = Admission()
+    reranker = leased(tmp_path, admission)
+
+    async def slow_fail(*args, **kwargs):
+        await asyncio.sleep(0.3)
+        raise OSError("exec failed")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", slow_fail)
+    # A caller of the GPU worker itself (start=True), cancelled while it spawns.
+    task = asyncio.create_task(reranker.gpu.score("alpha", DOCS))
+    await asyncio.sleep(0.1)
+    assert admission.short is not None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await wait_for(lambda: admission.short is None, seconds=3.0)
+    assert admission.taken == 1 and admission.released == 1
+    await reranker.close()
+
+
+@pytest.mark.asyncio
+async def test_start_failed_hook_runs_once_without_a_process(tmp_path, monkeypatch):
+    calls = []
+    worker = gpu_worker(tmp_path, retry_seconds=0)
+    worker.on_start_failed = lambda: calls.append(worker.process)
+
+    async def fail(*args, **kwargs):
+        raise OSError("exec failed")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail)
+    with pytest.raises(StoragePolicyError):
+        await worker.score("alpha", DOCS)
+    assert calls == [None]
+    monkeypatch.undo()
+    # A ready start never calls it.
+    assert len(await worker.score("alpha", DOCS)) == 3
+    await worker.close()
+    assert calls == [None]
 
 
 @pytest.mark.asyncio
 async def test_memory_preflight_refusal_takes_no_lease(tmp_path):
     admission = Admission()
-    reranker = LeasedReranker(
-        ARM, admission, gpu_worker=gpu_worker(tmp_path, memory=lambda: 1024**3)
+    reranker = leased(
+        tmp_path, admission, worker=gpu_worker(tmp_path, memory=lambda: 1024**3)
     )
     with pytest.raises(StoragePolicyError) as error:
         await reranker.score("alpha", DOCS)
@@ -378,14 +574,15 @@ async def test_memory_preflight_refusal_takes_no_lease(tmp_path):
 @pytest.mark.asyncio
 async def test_retiring_gpu_worker_is_not_restarted_and_returns_the_lease(tmp_path):
     admission = Admission()
-    reranker = LeasedReranker(
-        ARM, admission, gpu_worker=gpu_worker(tmp_path, "retire_once")
-    )
+    reranker = leased(tmp_path, admission, "retire_once")
+    await warm(reranker)
     assert len(await reranker.score("alpha", DOCS)) == 3
     await asyncio.sleep(0.1)
     assert reranker.pid is None and reranker.gpu.starts == 1
     assert reranker.gpu._starting is None or reranker.gpu._starting.done()
     assert admission.short is None and admission.released == 1
+    # It scored before it retired: no cooldown, a new start on the next batch.
+    await warm(reranker)
     assert len(await reranker.score("alpha", DOCS)) == 3
     assert admission.taken == 2
     await reranker.close()
@@ -394,7 +591,8 @@ async def test_retiring_gpu_worker_is_not_restarted_and_returns_the_lease(tmp_pa
 @pytest.mark.asyncio
 async def test_busy_reflects_the_gpu_batch_and_close_refuses(tmp_path):
     admission = Admission()
-    reranker = LeasedReranker(ARM, admission, gpu_worker=gpu_worker(tmp_path, "slow"))
+    reranker = leased(tmp_path, admission, "slow")
+    await warm(reranker)
     task = asyncio.create_task(reranker.score("alpha", DOCS))
     assert await wait_for(lambda: reranker.busy)
     await task
@@ -405,6 +603,21 @@ async def test_busy_reflects_the_gpu_batch_and_close_refuses(tmp_path):
     with pytest.raises(StoragePolicyError) as error:
         await reranker.score("alpha", DOCS)
     assert error.value.code == "rerank_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_close_during_a_background_start_returns_the_lease(tmp_path):
+    admission = Admission()
+    reranker = leased(tmp_path, admission, "never_ready")
+    with pytest.raises(StoragePolicyError):
+        await reranker.score("alpha", DOCS)
+    assert await wait_for(lambda: reranker.pid is not None)
+    pid = reranker.pid
+    await reranker.close()
+    assert admission.short is None and admission.released == 1
+    assert reranker.pid is None and not reranker.warming
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 def test_index_service_builds_the_selected_reranker(monkeypatch):

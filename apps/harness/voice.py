@@ -117,7 +117,13 @@ class HarnessGPUAdmission(GPUAdmission):
     def acquire(self):
         """Refuse voice residency while an image GPU job holds the lease, else defer to the parent."""
         if self.short is not None:
-            LOGGER.warning("gpu_residency_denied reason=image_job")
+            # A short lease is an image job's unless its holder names another borrower
+            # (the ADR-224 §9.3 GPU reranker).
+            holder = getattr(self.short, "holder", None)
+            LOGGER.warning(
+                "gpu_residency_denied reason=%s",
+                "rag_rerank" if holder == "rag_rerank" else "image_job",
+            )
             raise AdmissionBusy("gpu_busy")
         return super().acquire()
 
