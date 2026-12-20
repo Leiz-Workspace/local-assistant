@@ -313,10 +313,25 @@ def test_real_flux3_manifest_pins_every_loaded_file_and_no_upsampler():
     assert document["local_dir"] == "models/image/flux3-image-klein-fp8r"
 
 
-def test_real_flux3_envelope_is_unmeasured_and_the_worker_lock_matches_flux2():
+def test_real_flux3_envelope_is_exclusive_only_and_the_worker_lock_matches_flux2():
+    # IMG-001 (ADR-226 §10.6): run A gave the exclusive cuda mode; run B was refused.
+    evidence = "docs/evidence/image-eval-001-flux3-klein-cuda-paused.json"
     assert flux.load_envelope(
         flux3.ENVELOPE, flux3.MODEL_ID, flux3.MODEL_REVISION, flux3.DEVICES
-    ) == {"status": "unmeasured"}
+    ) == {
+        "status": "measured",
+        "evidence": evidence,
+        "modes": {
+            "cuda": {
+                "residency": "exclusive",
+                "max_pixels": 1048576,
+                "min_free_mib": 14336,
+                "min_available_mib": 7936,
+                "timeout_seconds": 141,
+            }
+        },
+    }
+    assert (ROOT / evidence).is_file()
     lock = flux3.WORKER_LOCK.read_text()
     for name, version in (
         ("diffusers", "0.43.0"),
@@ -342,12 +357,14 @@ def test_flux3_envelope_refuses_flux2_device_names(tmp_path):
 
 
 def test_factory_builds_the_flux3_backend(layout):
+    # The shipped envelope is measured (ADR-226 §10.6), so readiness passes it and stops at
+    # the snapshot. An absent model_dir keeps this independent of the host's models/image/.
     backend, readiness = create_image_backend(
         environ={base.FLAG: "1", base.MODEL_KEY: "flux3-klein", "PATH": "/usr/bin"},
         which=lambda name, path=None: UV,
+        model_dir=layout["root"] / "absent",
     )
-    # The shipped envelope is unmeasured, so nothing is ready yet.
-    assert backend is None and readiness.reason == "image_envelope_unmeasured"
+    assert backend is None and readiness.reason == "image_weights_missing"
     off, readiness = create_image_backend(
         environ={base.MODEL_KEY: "flux3-klein", "PATH": "/usr/bin"}
     )
