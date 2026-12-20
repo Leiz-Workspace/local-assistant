@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đề xuất. Phần đánh giá là code benchmark offline. Khung OCR-2 nằm sau `ASSISTANT_OCR_ENGINE`, mặc định `core_vlm`, chưa nối vào route nào của sản phẩm. Bản đăng ký vòng r1 (§3 đến §8) được khóa lần đầu trong commit đầu của nhánh `bench/ocr-eval-ovisocr3`. Sau review ngày 2026-12-17 (bộ chấm có thể báo đạt khi thiếu bằng chứng), bản đăng ký được **làm lại** trong commit thứ hai, ~~vẫn trước mọi lần chạy đo thật~~: các điểm đổi ghi ở §8.1. **Đính chính 2026-12-18:** câu gạch là sai; một lần chạy 5 arm đã được làm trên bản đăng ký đầu (`2cd1f49`) lúc 23:03–23:22 +0700 ngày 2026-12-17, trước commit đăng ký lại, và không có `report.json` hay ghi chép chấm nào (§8.2). Chỉ bản đăng ký mới có hiệu lực, và lần chạy chính thức là lần chạy mới r1b ở §8.2. Kết quả ghi ở §9.
+**Trạng thái:** Đề xuất. Phần đánh giá là code benchmark offline. Khung OCR-2 nằm sau `ASSISTANT_OCR_ENGINE`, mặc định `core_vlm`, chưa nối vào route nào của sản phẩm. Bản đăng ký vòng r1 (§3 đến §8) được khóa lần đầu trong commit đầu của nhánh `bench/ocr-eval-ovisocr3`. Sau review ngày 2026-12-17 (bộ chấm có thể báo đạt khi thiếu bằng chứng), bản đăng ký được **làm lại** trong commit thứ hai, ~~vẫn trước mọi lần chạy đo thật~~: các điểm đổi ghi ở §8.1. **Đính chính 2026-12-18:** câu gạch là sai; một lần chạy 5 arm đã được làm trên bản đăng ký đầu (`2cd1f49`) lúc 23:03–23:22 +0700 ngày 2026-12-17, trước commit đăng ký lại, và không có `report.json` hay ghi chép chấm nào (§8.2). Chỉ bản đăng ký mới có hiệu lực, và lần chạy chính thức là lần chạy mới r1b ở §8.2. Kết quả ghi ở §9. **Cập nhật 2026-12-19:** r1b đã chạy ở commit `a6deacb`; cả ba ứng viên `fail`, giữ A2 (CORE VLM), không đổi model OCR (§9).
 
 **Gốc:** `production` `d193eb0`.
 
@@ -275,7 +275,148 @@ Không tệp đăng ký nào đổi trong lần sửa này: bảng SHA-256 ở �
 
 ## 9. Kết quả
 
-~~Chưa chạy.~~ Chưa có lần chạy chính thức (r1b, §8.2). Lần chạy ngày 2026-12-17 trên bản đăng ký đầu (§8.2) không có `report.json` hay ghi chép chấm nào, và không phải kết quả của MODEL-EVAL-006.
+~~Chưa chạy.~~ ~~Chưa có lần chạy chính thức (r1b, §8.2).~~ **Cập nhật 2026-12-19:** lần chạy chính thức r1b đã chạy ngày 2026-12-19, ghi ở §9.1–§9.7. Lần chạy ngày 2026-12-17 trên bản đăng ký đầu (§8.2) không có `report.json` hay ghi chép chấm nào, và không phải kết quả của MODEL-EVAL-006.
+
+### 9.1 Commit chạy, worktree và thư mục (r1b, 2026-12-19, giờ +0700)
+
+- **C = `a6deacb47351e14fa689081d868b11cca3846f9a`**: commit squash-merge của PR #278 (nhánh `bench/ocr-rag-prerun-amendments`) trên `production`, 2026-12-19 01:58:47 +0700. Lần chạy làm sau merge, nên C là commit squash-merge, đúng §8.2.
+- C thỏa §8.2:
+  - (a) `docs/ADR/225-proposed-document-ocr-model-eval-006.md` tại C có §8.2, kể cả gạch đầu dòng "Commit chạy cố định" (`git show C:<tệp>`).
+  - (b) Mười tệp của bảng SHA-256 ở §8 tại C khớp đúng bảng. Đối chiếu bằng SHA-256 trực tiếp trước lần chạy, và đối chiếu lại khi viết mục này: cả 10 khớp. Test `test_registered_file_digests_match_the_adr` không được chạy lại trong cửa sổ đo; nó đã qua trên nhánh trước merge (dev_log 2026-12-18).
+- Worktree cố định `ai-ocr-r1b`, tách ở C (`--detach`), không checkout gì khác. Driver kiểm HEAD = C (`git rev-parse HEAD`) và cây sạch (`git status --porcelain` rỗng) trước mỗi lệnh của lần chạy đầu và trước bốn lần chạy lại. Trước lệnh `score` cuối, `excl.sh` chỉ kiểm cây sạch và `meta.head` của 7 tệp, không kiểm `git rev-parse HEAD`; reflog của worktree chỉ có một mục (`a6deacb`, 2026-12-19 01:59:36 +0700), nên HEAD không đổi. Không có dòng `ABORT` nào trong `~/.cache/ocr-r1b-driver/driver.log`. Khi viết mục này, worktree vẫn ở C và sạch.
+- Lệnh chạy là đúng các lệnh ở §8.2, từng chữ, `PYTHONPATH=.:tests`, Python của app `.venv`, `OUT=$HOME/.cache/ocr-eval-r1b`. `$OUT` chưa tồn tại trước lệnh `corpus` (driver kiểm và sẽ dừng nếu có).
+- Corpus: 23 trang, `truth_sha256 = e8eb26d292efff469d1aa3b36e1accc375759183bb3de5d165bfc95c3b180777`, đúng digest đăng ký.
+- `meta.head` của cả 7 tệp `$OUT/*_*.json` đều là C. Đã kiểm trước lệnh `score`.
+- Thư mục cũ `$HOME/.cache/ocr-eval-r1` **không bị đụng**: mọi tệp vẫn mang mtime ngày 2026-12-17 (muộn nhất 23:22:19), vẫn không có `report.json`. Không tệp nào của nó được sao chép, liên kết hay truyền vào `score`. Lệnh `score` chỉ nhận `$OUT/*_*.json` của thư mục r1b (7 tệp).
+
+### 9.2 Diễn biến lần chạy
+
+Log: `~/.cache/ocr-r1b-driver/driver.log` và log từng arm cùng thư mục.
+
+**Điều kiện C1 (§6).** Trước mỗi arm của lần chạy đầu (02:03–02:09), driver ghi VRAM, số tiến trình voice và số slot llama đang bận: CORE thường trú và rảnh (`slots_busy=0`), không có tiến trình voice nào (`voice_procs=0`). Stack đang chạy ở cấu hình bật được voice (`aevra_stack_up voice=on`) nhưng không có worker voice thường trú. Cấu hình stack không được đổi, vì §6 cấm. Vậy "voice tắt" ở đây nghĩa là không có tiến trình voice nào lúc đo, không phải voice bị tắt trong cấu hình.
+
+| Bước | Giờ | Mã thoát | GPU trước bước (dùng / trống) |
+|---|---|---|---|
+| `corpus` | 02:03:49–02:03:50 | 0 | 9399 / 6542 MiB |
+| `tesseract_vie_eng` | 02:03:50–02:04:09 | 0 | 9399 / 6542 MiB |
+| `core_vlm_product` (A2) | 02:04:10–02:06:54 | 0 | 9399 / 6542 MiB |
+| `core_vlm_legacy` (A3) | 02:06:55–02:09:15 | 0 | 9926 / 6015 MiB |
+| `ovisocr3_q8` | 02:09:15–02:09:17 | **3** | 9926 / 6015 MiB |
+| `ovisocr3_q6` | 02:09:17–02:09:19 | **3** | 9926 / 6015 MiB |
+| `ovisocr3_bf16` | 02:09:19 | **3** | 9926 / 6015 MiB |
+| `nemotron_full` | 02:09:19 | **3** | 9926 / 6015 MiB |
+
+- Sau hai arm CORE, VRAM đã dùng tăng từ 9399 lên 9926 MiB, nên chỉ còn 6015 MiB trống.
+- **Mã thoát 3, ghi nguyên như vậy (§8.2).** Cả bốn arm GPU bị bước kiểm GPU từ chối với cùng một dòng: `GPU preflight refused: gpu_free_below_gate free_mib=6015 gate_mib=6144`. Không arm nào ghi tệp đầu ra.
+
+**Lỗi của driver: chấm sớm (công bố).**
+
+- Driver của orchestrator chỉ kiểm rằng mọi `meta.head` bằng C, không kiểm đủ 7 tệp. Vì vậy, lúc 02:09:19–02:09:20, nó chạy lệnh `score` đã đăng ký trên 3 arm đã xong (`core_vlm_legacy`, `core_vlm_product`, `tesseract_vie_eng`), tạo `$OUT/report.json` (bảng ở `score.log`). Đăng ký muốn chỉ chấm một lần, sau khi mọi arm xong.
+- Orchestrator đã thấy hai dòng của bảng chấm sớm này (`core_vlm_product` và `tesseract_vie_eng`) ở cuối log, tức thấy số của A2 trước khi các ứng viên chạy.
+- Ảnh hưởng: không có gì để chỉnh theo các số đó. Lệnh chạy lại, arm, bộ chấm và ngưỡng đều đã đăng ký và ghim SHA-256, và bốn lần chạy lại dùng đúng các lệnh đó. Ba tệp arm được chấm sớm không bị sửa sau đó.
+- Runner không ghi đè đầu ra, nên báo cáo sớm được đổi tên thành `$OUT/report-partial.json` (`mv -n`, 02:16:01) trước lệnh `score` cuối. Tên mới không khớp mẫu `*_*.json`, nên không lọt vào lệnh `score` cuối. Tệp được giữ làm bằng chứng. Nó chỉ có `summaries` của 3 arm, `gates` rỗng, và **không phải** kết quả của r1b.
+
+**Chạy lại trong cửa sổ độc quyền của orchestrator (§8.2).**
+
+- 02:10:27 bắt đầu. 02:10:29 `aevra-stack down core`, mã 0.
+- Một wrapper giữ khóa đo core (`benchmarks/gpu_measurement_lock.MeasurementLock`, owner `ocr-eval-r1b`, purpose "MODEL-EVAL-006 r1b GPU arms rerun after exit 3, CORE stopped (ADR-225 §8.2)") trong suốt bốn lệnh. Khóa được nhả lúc 02:16:00.
+- Đúng bốn lệnh đã đăng ký, cùng `$OUT`, từ worktree ở C. Trước mỗi lệnh, driver kiểm lại HEAD và cây sạch, rồi chỉ ghi VRAM dùng / trống (không ghi `voice_procs` hay `slots_busy`). Trước khi chạy, driver cũng kiểm rằng bốn tệp đầu ra chưa tồn tại.
+
+| Arm | Giờ | Mã thoát | GPU trước bước (dùng / trống) |
+|---|---|---|---|
+| `ovisocr3_q8` | 02:10:30–02:11:12 | 0 | 627 / 15314 MiB |
+| `ovisocr3_q6` | 02:11:12–02:11:52 | 0 | 623 / 15318 MiB |
+| `ovisocr3_bf16` | 02:11:52–02:14:13 | 0 | 623 / 15319 MiB |
+| `nemotron_full` | 02:14:14–02:16:00 | 0 | 620 / 15321 MiB |
+
+- **CORE dừng từ 02:10:27 (app core dừng; `down core` trả mã 0 lúc 02:10:29) tới 02:17:07.** Lệnh `aevra-stack up core` lúc 02:16:00 **lỗi**, mã 3: `aevra_stack_refused command=up code=uv_missing`, vì PATH của unit systemd chạy wrapper không có `~/.local/bin`. CORE được hook `ExecStopPost` của unit khôi phục: `up core` từ 02:16:01, app core khởi động lúc 02:17:04, unit kết thúc lúc 02:17:07.
+- Lệnh `score` cuối chạy lúc 02:16:01, mã 0, trên 7 tệp, mọi `meta.head` = C. Kết quả ở `$OUT/report.json`, bảng ở `~/.cache/ocr-r1b-driver/score-final.log`.
+
+### 9.3 Chỉ số (lần 0 cho chất lượng; 3 lần lặp cho latency)
+
+Số làm tròn theo bảng mà bộ chấm in ra (`score-final.log`). Số đầy đủ dùng cho gate ở §9.4.
+
+| Arm | CER | CER bỏ dấu | WER | Dấu đúng | TEDS SP | TEDS-struct SP | TEDS span | TEDS-struct span | Rỗng | Bịa | Lỗi | p50 s | p95 s | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A1 `tesseract_vie_eng` | 0.1134 | 0.1062 | 0.1431 | 1067/1185 | 0.000 | 0.000 | 0.000 | 0.000 | 0 | 1 | 0 | 0.22 | 0.36 | n/a |
+| A2 `core_vlm_product` | 0.0022 | 0.0015 | 0.0068 | 1175/1185 | 0.926 | 0.926 | 0.926 | 0.926 | 0 | 0 | 0 | 2.07 | 4.26 | n/a |
+| A3 `core_vlm_legacy` | 0.0342 | 0.0321 | 0.0441 | 1156/1185 | 0.891 | 0.901 | 0.907 | 0.907 | 0 | 4 | 0 | 1.87 | 3.10 | n/a |
+| A4 `ovisocr3_q8` | 0.0046 | 0.0016 | 0.0190 | 1157/1185 | 0.893 | 0.893 | 0.989 | 0.989 | 0 | 1 | 0 | 0.38 | 0.85 | 1696 |
+| A5 `ovisocr3_q6` | 0.0049 | 0.0013 | 0.0204 | 1155/1185 | 0.893 | 0.893 | 0.989 | 0.989 | 0 | 2 | 0 | 0.36 | 0.77 | 1524 |
+| A6 `ovisocr3_bf16` | 0.0044 | 0.0013 | 0.0190 | 1157/1185 | 0.893 | 0.893 | 0.989 | 0.989 | 0 | 2 | 0 | 1.60 | 4.03 | 2714 |
+| A7 `nemotron_full` | 0.0077 | 0.0060 | 0.0115 | 1174/1185 | 0.860 | 0.865 | 0.978 | 0.983 | 0 | 2 | 0 | 0.67 | 1.47 | 2348 |
+
+SP = dạng sản phẩm (§4.2, số của G2). Mọi arm: 69/69 dòng, 0 dòng thiếu, 0 lỗi ở cả 3 lần lặp, 0 trang bị cắt theo bộ chấm (`truncated = 0`), `latency_n = 69`, 23/23 trang cho đầu ra giống nhau ở cả 3 lần. Riêng A7, worker Nemotron luôn ghi `finish_reason = "stop"` (`benchmarks/ocr_eval/hf_worker.py`), nên `truncated` không quan sát được cho arm này; trang `21_blank_white` sinh đúng 4096 token mới (= `max_new_tokens`) ở cả 3 lần lặp, tức chạm giới hạn. Kết luận không đổi vì G3 đã trượt ở trang này. Ba arm OvisOCR3 có `finish_reason` thật (A6 tính từ token kết thúc trong `hf_worker.py`; A4, A5 lấy từ server, `arms.py`): cả 69 dòng mỗi arm là `stop`, nhiều nhất 314 token mới.
+
+Trang bịa (lần 0):
+
+| Arm | Trang bịa |
+|---|---|
+| A1 | `11_merged_table_scan` (13 từ liền không có trong ground truth) |
+| A2 | không có |
+| A3 | `10_merged_table`, `21_blank_white`, `22_blank_scan`, `23_blank_phone` |
+| A4 | `21_blank_white` |
+| A5 | `21_blank_white`, `23_blank_phone` |
+| A6 | `21_blank_white`, `23_blank_phone` |
+| A7 | `21_blank_white`, `23_blank_phone` |
+
+Số phụ (chỉ báo cáo, không phải gate):
+
+| Arm | Word F1 | `grid` | `cells_found` | latency max s | VRAM đỉnh toàn GPU MiB | mẫu VRAM khớp PID | `load_s` | `warmup_s` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A1 | 0.8700 | 0.0000 | 0.4043 | 0.373 | – | – | – | – |
+| A2 | 0.9946 | 0.8413 | 1.0 | 5.301 | – | – | – | – |
+| A3 | 0.9910 | 0.9333 | 1.0 | 4.866 | – | – | – | – |
+| A4 | 0.9830 | 1.0 | 1.0 | 0.986 | 2326 | 142/142 | 2.041 | 0.151 |
+| A5 | 0.9821 | 1.0 | 1.0 | 0.892 | 2159 | 133/133 | 1.978 | 0.146 |
+| A6 | 0.9830 | 1.0 | 1.0 | 4.362 | 3340 | 554/580 | 6.871 | 0.934 |
+| A7 | 0.9906 | 0.9421 | 1.0 | 14.416 | 2974 | 418/445 | 6.939 | 11.017 |
+
+- A7 mất 14.4 s cho trang `21_blank_white` ở cả 3 lần lặp (14.416124 / 14.399641 / 14.398639 s), mỗi lần sinh đủ 4096 token mới, đúng giới hạn `max_new_tokens`. Trang này là `latency_max_s` của nó. Ba mẫu này không làm đổi p95 (chỉ số 95% của 69 mẫu nằm dưới ba mẫu lớn nhất; p95 = 1.470754 s là mẫu lớn thứ tư).
+- Nối tiếp bench 2026-12-08 (`legacy9`, 9 trang, 575 từ có dấu): A2 CER 0.002126, 571/575; A7 0.001823, 570/575; A1 0.058323, 540/575; A4 0.003038, 567/575; A5 0.003645, 565/575; A6 0.003038, 567/575. Ba số đầu trùng với bench cũ ở mức làm tròn của §1.
+
+### 9.4 Gate (§7)
+
+Ngưỡng tính từ A2 và A6 của §9.3. `reasons` của báo cáo rỗng ở cả ba ứng viên, tức không gate nào chưa kết luận vì thiếu dữ liệu. Phép đối chiếu tiền xử lý của §5 khớp: `prompt_tokens` lần 0 của A4 và A5 bằng của A6 ở 23/23 trang.
+
+| Gate | Ngưỡng | A4 `ovisocr3_q8` | A5 `ovisocr3_q6` | A7 `nemotron_full` |
+|---|---|---|---|---|
+| G1 dấu | ≥ 0.991561 − 0.005 = 0.986561 | 0.976371: **trượt** | 0.974684: **trượt** | 0.990717: đạt |
+| G2 bảng (TEDS SP; TEDS-struct SP) | ≥ 0.926331; ≥ 0.926331 | 0.893199; 0.893199: **trượt** | 0.893199; 0.893199: **trượt** | 0.860135; 0.864639: **trượt** |
+| G3 rỗng/bịa | 0 lỗi, 0 thiếu, 0 rỗng, 0 bịa | bịa 1 trang trắng: **trượt** | bịa 2 trang trắng: **trượt** | bịa 2 trang trắng: **trượt** |
+| G4 latency p95 | < 4.260757 s, n = 69 cả hai bên | 0.850358 s: đạt (*) | 0.768682 s: đạt (*) | 1.470754 s: đạt (*) |
+| G5 VRAM tiến trình | ≤ 2560 MiB, đã quan sát | 1696: đạt | 1524: đạt | 2348: đạt |
+| G6 CER | ≤ 0.002212 + 0.005 = 0.007212 | 0.004571: đạt | 0.004866: đạt | 0.007667: **trượt** |
+| G7 lượng tử hóa | dấu ≥ 0.976371 − 0.005 = 0.971371; CER ≤ 0.004423 + 0.005 = 0.009423 | 0.976371; 0.004571: đạt | 0.974684; 0.004866: đạt | – |
+| **Kết luận** | | **`fail`** | **`fail`** | **`fail`** |
+
+(*) Xem §9.5.
+
+- A4 và A5 đạt G7: bản GGUF giữ được chất lượng của BF16. Nhưng chính OvisOCR3 (cả BF16) kém A2 về dấu (1157 so với 1175 từ đúng dấu trên 1185), về bảng dạng sản phẩm, và bịa trên trang trắng.
+- A7 đạt G1 nhưng trượt G2, G3 và G6.
+- Trên TEDS có span (không phải gate), OvisOCR3 đạt 0.989 và Nemotron 0.978, cao hơn A2 (0.926). Lợi thế này mất khi bảng về dạng lưới không span của `VisionResult` (§4.2).
+- A6 có VRAM đỉnh 2714 MiB, trên 2560 MiB nhưng trong ngân sách 4096 MiB. A6 không phải ứng viên, nên G5 không áp cho nó.
+
+### 9.5 Giới hạn điều kiện đo của G4 và G5
+
+- p95 của ba ứng viên được đo trong cửa sổ độc quyền, khi CORE đã dừng và GPU gần trống (khoảng 15314–15321 MiB trống, `driver.log`). p95 của A2 được đo khi CORE thường trú và rảnh (C1). Hai bên **không cùng điều kiện**.
+- Cả bốn arm GPU (A4–A7, gồm tham chiếu A6 của G7) đều chạy khi CORE dừng, không theo C1; chỉ tesseract, A2, A3 chạy ở C1.
+- Vì vậy "đạt" ở G4 là kết quả của bộ chấm trên số đo này, không phải bằng chứng rằng ứng viên nhanh hơn A2 khi chạy cạnh CORE. Kết luận không đổi, vì cả ba ứng viên đã trượt ở các gate khác.
+- G5 đo VRAM theo PID của arm, nên số đỉnh không phụ thuộc CORE. Nhưng lần chạy không chứng minh arm vừa được cạnh CORE: ngay trước lần thử cạnh CORE chỉ còn 6015 MiB trống, dưới ngưỡng 6144 MiB của §6.
+
+### 9.6 Kết luận
+
+- Không ứng viên nào đạt `pass_r1`. Không có vòng r2 cho OvisOCR3 (Q8, Q6) hay Nemotron-3.5-Parse từ lần chạy này.
+- **Giữ A2**: OCR ảnh và trang quét tiếp tục đi qua CORE VLM (`core_vlm_product`, đường `transcribe_image`). **Không đổi model OCR.**
+- `ASSISTANT_OCR_ENGINE` giữ mặc định `core_vlm`. Khung OCR-2 (§10) vẫn chưa nối vào route nào, cờ không bật.
+- Đây là kết quả trên corpus tổng hợp 23 trang (§11). Nó đủ để giữ engine hiện tại, không đủ để khẳng định chất lượng trên tài liệu thật.
+
+### 9.7 Tệp bằng chứng (máy chủ, không commit)
+
+- `~/.cache/ocr-eval-r1b/`: `corpus/`, 7 tệp arm, `report.json` (chấm cuối, 7 arm), `report-partial.json` (chấm sớm do lỗi driver, 3 arm, không dùng).
+- `~/.cache/ocr-r1b-driver/`: `driver.log`, `driver.sh`, `excl.sh`, `excl-arms.sh`, `hold_lock.py`, log từng arm (`*.log`, `excl-*.log`), `score.log` (chấm sớm), `score-final.log`, `stack.log`.
+- Journal `systemd --user`: unit `aevra-ocr-excl-rag-20261219.service` bắt đầu 02:10:27, tiến trình chính thoát 02:16:01, unit kết thúc 02:17:07; trong đó `aevra-app-core.service` dừng 02:10:27 và khởi động lại 02:17:04 (trong pha `ExecStopPost`).
+- Với hai arm Transformers, `meta.started` trong tệp kết quả là giờ kết thúc (02:14:13, 02:16:00), không phải giờ bắt đầu; giờ ở §9.2 lấy từ `driver.log`.
 
 ## 10. Khung OCR-2: chọn engine sau cờ (chưa bật)
 

@@ -162,12 +162,15 @@ jobs:
           # Older revisions have no benchmarks/tests; pass only directories that exist.
           dirs=()
           for d in tests benchmarks/tests; do [ -d "$d" ] && dirs+=("$d"); done
-          # Parallel workers when the revision has pytest-xdist: 6 on the Home Server (a runner
-          # instance may use 8 CPUs), 2 on a GitHub-hosted runner. Whole files stay on one worker
-          # (--dist loadfile), so module fixtures are built once.
+          # Parallel workers when the revision has pytest-xdist: 3 on the Home Server, 2 on a
+          # GitHub-hosted runner. Three runner instances share the Home Server with the desktop,
+          # the live Aevra stack and Claude sessions; at 6 workers each (up to 18) memory
+          # pressure made systemd-oomd kill the desktop session and timing tests time out
+          # (2026-12-18). Whole files stay on one worker (--dist loadfile), so module fixtures
+          # are built once.
           parallel=()
           if uv run --no-sync python -c 'import xdist' 2>/dev/null; then
-            workers=6; [ "$RUNNER_KIND" = github-hosted ] && workers=2
+            workers=3; [ "$RUNNER_KIND" = github-hosted ] && workers=2
             # A worker that exits on the per-test timeout below has its file rescheduled; two
             # restarts bound one hanging test to three timeouts before the run stops.
             parallel=(-n "$workers" --dist loadfile --max-worker-restart=2)
