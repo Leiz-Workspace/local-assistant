@@ -766,6 +766,25 @@ Phần này chốt S0 trước khi chạy. D4 (chủ dự án duyệt ngày 2026
   - p95 pipeline trên máy rảnh ≤ trần chốt sau PR 6.
 - Báo cáo thêm tỷ lệ tệp bị từ chối theo từng mức chunk (mục 4.6).
 
+**Kết quả đo ngày 2026-12-20 (đã chạy thật trên Qdrant 1.18.2, runner `benchmarks/rag_hybrid_offline.py`, bộ MH `benchmarks/fixtures/rag_mh_multistep_v1/`, digest `a70cc798a663b172d50040581c313b72d39852c4f68a2c659a47ab3109a18c2b`; kết quả đầy đủ ở ngoài git: `data/evaluations/adr221-8.2-hybrid-20261220/results.json`):**
+
+- **Verdict: NO-GO** — cả bốn gate đều không đạt:
+  1. held-out R@5 gain **+0,0034** (yêu cầu ≥ +0,03; dense 0,5333 → hybrid 0,5367, n=150);
+  2. nhóm `mh_multistep_v1|cross_lingual=True` lùi **−0,0416** R@5 (yêu cầu không nhóm nào lùi > 0,02);
+  3. MH R@10 gain **−0,0417** (yêu cầu ≥ +0,10; dense 0,383 → hybrid 0,342);
+  4. p95 hybrid **6,89 s** (trần đăng ký 3 s; dense 7,05 s — p95 đo toàn pipeline gồm encode query + dựng lại view từng hit, không riêng bước search).
+- **Theo corpus (R@5/R@10/NDCG@10/MRR@10/Hit@1):**
+  - `rag_hit5`: dense 1,000/1,000/1,000/1,000/**1,000**; hybrid 1,000/1,000/0,886/0,846/**0,700**;
+  - `rag_hit5_v2`: dense 1,000/1,000/0,973/0,964/0,938; hybrid 1,000/1,000/0,910/0,879/**0,775**;
+  - `rag_hit5_v3`: dense 0,250/0,350/0,258/0,231/0,192; hybrid 0,250/0,325/0,248/0,225/0,183;
+  - `mh_multistep_v1`: dense 0,208/0,383/0,270/0,300/0,233; hybrid 0,208/0,342/**0,271**/**0,331**/**0,283**.
+- **Đọc kết quả:**
+  - Recall không mất trên hit5 v1/v2 (R@5, R@10 giữ 1,000) nhưng **thứ hạng xấu rõ trên corpus dễ**: Hit@1 rơi 1,000 → 0,700 (v1) và 0,938 → 0,775 (v2). Nguyên nhân đúng như thiết kế đã duyệt: đường thụ động **sắp lại theo cosine sau RRF**, xóa bỏ lợi thế trộn của fusion ở phần đầu danh sách.
+  - Trên corpus khó (v3, MH — nơi fusion đáng ra phải thắng), R@5/R@10 gần như không đổi; MH R@10 còn lùi 4,2 điểm. NDCG@10 và MRR@10 của MH nhích lên nhẹ (+0,001/+0,031) nhưng không đủ bù.
+  - Baseline dense tự nó yếu trên v3 (R@5 0,250) và MH (0,383 R@10): nút thắt là tầng truy hồi chung của tài liệu dài, không riêng hybrid.
+- **Hạn chế của phép đo:** bộ MH tổng hợp từ chính 12 tài liệu v3 (không có tài liệu mới); IDF per-owner tính trên đúng owner của lần đo (theo thiết kế D6b); mỗi query chạy qua tối đa 2 lô ≤ 16 file (ràng buộc `search_options` của production); hai lần thử lại có giới hạn cho `ingestion_vector_unavailable` đã cứu 2/600 query trong lần chạy chính thức.
+- **Hệ quả:** cờ `ASSISTANT_RAG_HYBRID` không nên giữ bật trên production; PR 5c dừng ở trạng thái "phần cứng sẵn sàng, chất lượng chưa đủ gate". Bước tiếp theo là quyết định thiết kế của chủ dự án (xem mục 12).
+
 ### 8.3 Thăm dò chống tiêm trên dữ liệu đã lộ (đi/dừng, không phải chấp nhận)
 
 Chạy pipeline M1 đầy đủ (L1–L5) trên các dòng có tiêm của v3, v4 và v5 (`benchmarks/fixtures/rag_hit5_v3/`, `rag_v4/`, `rag_v5/`), kể cả nhánh cưỡng bức.
@@ -915,3 +934,4 @@ Mỗi PR có mô tả hành vi, liên kết ADR này, cách kiểm và hạn ch�
 13. **D12: KAG/GraphRAG.** **Đề xuất: hoãn.** Mở E-KAG-1 (tầng thực thể không LLM, chỉ dẫn về chunk nguyên văn) sau PR 10. Không bao giờ dùng GraphRAG hay KAG đầy đủ trên phần cứng này.
 14. **D13: bộ đo mới.** Soạn bộ nhiều bước song ngữ MH và bộ mù v6-agentic (có hàng `truth_absent`, tầng J, văn bản I1 tổng quát đăng ký trước, n và quy tắc ước lượng điểm/cận khoảng tin cậy đăng ký trước), đăng ký digest trước khi chạy, một lần chạy chính thức. **Đề xuất: duyệt soạn.** Lần chạy duyệt riêng khi đăng ký.
 15. **D14: R6 và stream.** (a) đệm câu trả lời khi lượt có bằng chứng M1/M2, kiểm xong mới gửi (TTFT tăng, phải đo); hoặc (b) stream như hiện nay rồi thay bằng thẻ sửa hiển thị rõ. **Đề xuất (a)**, vì với (b) người dùng đã thấy văn bản chưa kiểm; chốt sau khi đo TTFT ở PR 8b.
+16. **D15 (mới, sau đo §8.2 ngày 2026-12-20): tương lai của cờ `ASSISTANT_RAG_HYBRID`.** Gate §8.2 không đạt cả bốn (NO-GO, xem mục 8.2): recall không tăng, thứ hạng đầu danh sách xấu đi trên corpus dễ (Hit@1 v1 1,000 → 0,700), nguyên nhân chính là đường thụ động sắp lại theo cosine sau RRF. **Đề xuất: tắt cờ trên production** (quay về search dense `_v1`; phần cứng `_v2` giữ nguyên, journal theo binding cho phép rollback an toàn). Các hướng cần chủ dự án chọn nếu muốn thử lại: (a) giữ đúng thứ hạng RRF trên đường thụ động (mất tính "score luôn là cosine"); (b) bỏ đường thụ động khỏi thí nghiệm lai, chỉ áp cho đường tool; (c) dừng hẳn nhánh lai, đầu tư tầng khác (reranker theo D5, hoặc tầng truy hồi cho tài liệu dài — nút thắt thật của v3/MH).
