@@ -9,20 +9,18 @@ thresholds and STOP/VOID semantics. None of this measures model quality.
 
 import hashlib
 import io
-import sys
-from pathlib import Path
 
 import pytest
 
 from benchmarks.file_code import corpus_r3, scorer, scorer_r3
 
-sys.path.insert(0, str(Path.home() / ".cache" / "claude-r3-scorer-scratch"))
-
 CASES = {case.case_id: case for case in corpus_r3.cases()}
 
-# The scratch oracle bytes (built with plain python-docx/openpyxl/python-pptx, no helper
-# library) prove every registered check accepts a correct edit and rejects the original.
-from oracle_bytes_r3 import ORACLES  # noqa: E402
+# Reference bytes for every registered edit case, built here with plain python-docx,
+# openpyxl and python-pptx (no helper library): they prove every registered check accepts
+# a correct edit and rejects the original. The joint check against the oracle step's
+# ``oracle_r3.edit_program`` belongs to that step's registration test, as in r1/r2.
+from benchmarks.tests.test_file_code_r3_scorer_oracles import ORACLES  # noqa: E402
 
 # --- structural checks --------------------------------------------------------------------------
 
