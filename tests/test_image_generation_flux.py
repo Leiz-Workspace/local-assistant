@@ -348,9 +348,23 @@ def test_real_reference_filter_manifest_pins_the_bfl_classifier():
     assert files["model.safetensors"][0] == 343223968
 
 
-def test_real_envelope_is_unmeasured_until_the_benchmark_fills_it():
-    """Shipped default: no measured envelope, so the FLUX backend cannot be ready yet."""
-    assert flux.load_envelope(flux.ENVELOPE) == {"status": "unmeasured"}
+def test_real_envelope_holds_only_the_measured_shared_mode():
+    """IMG-001 (ADR-226 §10.6) filled the envelope from run B only; A has no results."""
+    evidence = "docs/evidence/image-eval-001-flux2-klein-4b-sequential-resident.json"
+    assert flux.load_envelope(flux.ENVELOPE) == {
+        "status": "measured",
+        "evidence": evidence,
+        "modes": {
+            "cuda-sequential": {
+                "residency": "shared",
+                "max_pixels": 1048576,
+                "min_free_mib": 3840,
+                "min_available_mib": 7936,
+                "timeout_seconds": 147,
+            }
+        },
+    }
+    assert (ROOT / evidence).is_file()
 
 
 def test_worker_lock_pins_a_diffusers_with_the_klein_pipeline():

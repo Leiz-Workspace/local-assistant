@@ -14,11 +14,11 @@ lease, exclusive broker seam, edit inputs and host mask compositing) with these 
   License §2.e(ii) as leaving disclosure to applicable law, so outputs follow
   ASSISTANT_MEDIA_AI_LABEL (off by default) and are labelled only by the media review.
 
-The envelope (configs/image-envelope-flux3-klein.json) is unmeasured until the IMG-001 FLUX 3
-arm runs in an exclusive GPU window, so readiness refuses with image_envelope_unmeasured. The
-intended envelope is exclusive-only at 1024 px; a shared 768 px mode beside CORE exists only if
-the measurement allows it. Without an exclusive broker an exclusive-only size is refused with
-image_exclusive_required (ADR-228 §5.8 bridge pending), and the live stack is never paused here.
+The envelope (configs/image-envelope-flux3-klein.json) was measured by IMG-001 (ADR-226
+§10.6): it holds only the exclusive cuda mode up to 1024 px; the shared cuda-encoder-cpu run
+beside CORE was refused before its first job, so there is no shared mode. Without an exclusive
+broker every job is refused with image_exclusive_required (ADR-228 §5.8 bridge pending), and the
+live stack is never paused here.
 """
 
 from src.infrastructure.image_generation import ROOT
