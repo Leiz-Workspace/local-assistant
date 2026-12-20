@@ -32,6 +32,11 @@ REASON_TEXT = {
     "file_type_mismatch": "nội dung tệp không khớp với đuôi tệp",
     "invalid_name": "tên tệp không hợp lệ",
     "verification_failed": "tệp không qua được bước kiểm tra",
+    # ADR-222 §12.9: a failed run keeps no file; a file that does not open or that equals
+    # an input is not kept either.
+    "program_failed": "chương trình chạy lỗi nên tệp không được giữ",
+    "unreadable": "tệp không mở được",
+    "no_change": "tệp không khác gì tệp đầu vào",
 }
 CODE_TEXT = {
     "output_type_unsupported": "loại tệp này không được giữ",
@@ -571,13 +576,22 @@ def file_claim(sentence, known, refused):
     return bool(strong) and FILE_NOUN.search(text) is not None
 
 
-def named(text, name):
-    """True when the answer names ``name`` as a whole name (folded comparison)."""
+def named(text, name, outside=()):
+    """True when the answer names ``name`` as a whole name (folded comparison).
+
+    Occurrences inside one of the ``outside`` names (longer names the answer may write, such
+    as stored host names) do not count.
+    """
     target = fold_name(name)
     if not target:
         return False
+    folded = fold_name(text)
+    masks = {fold_name(other) for other in outside or () if isinstance(other, str)}
+    masks = sorted((mask for mask in masks if mask and mask != target), key=len)
+    for mask in reversed(masks):
+        folded = folded.replace(mask, "\n")
     pattern = r"(?<![\w.-])" + re.escape(target) + r"(?![\w])"
-    return re.search(pattern, fold_name(text)) is not None
+    return re.search(pattern, folded) is not None
 
 
 def reason_text(code, reason):
@@ -627,7 +641,132 @@ def notice_text(rule, files):
     )
 
 
-def file_claim_notice(answer, files):
+# ADR-222 §12.4, strict mode (flag on only). Emphasis markers: "*", "~" and an "_" at a
+# word edge ("bao_cao.docx" keeps its underscore).
+EMPHASIS = re.compile(r"\*+|~+|(?<!\w)_+|_+(?!\w)")
+BLOCK_START = re.compile(r"^\s*(?:[-*+]\s|\d+[.)]\s|#|>|\|)")
+NAME_LINE = re.compile(
+    r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?[\"'“”‘’]?([^:!?\n]{1,200}?\.(?:"
+    + "|".join(FILE_SUFFIXES)
+    + r"))[\"'“”‘’]?\s*$",
+    re.IGNORECASE,
+)
+# A claim that the user's own file changed: a file noun, at most three words, then "đã
+# (được) lưu/cập nhật/sửa/ghi (lại)"; "đã lưu/cập nhật … vào tệp … của bạn/gốc"; English
+# "(has been|was|is) updated/saved" after a file noun and "updated/saved your file".
+USER_FILE_CLAIM = re.compile(
+    r"\b(?:tep|file|bang tinh|tai lieu|workbook|document|spreadsheet|ban trinh chieu|"
+    r"presentation|deck)\b(?: \S+){0,3}? da (?:duoc )?(?:luu(?! y\b)|cap nhat|sua|"
+    r"chinh sua|ghi(?! nho| nhan| de))(?: lai)?\b"
+    r"|\bda (?:duoc )?(?:luu(?! y\b)|cap nhat|ghi(?! nho| nhan| de))\b(?: \S+){0,6}? vao "
+    r"(?:tep|file|bang tinh|tai lieu|workbook)\b(?: \S+){0,4}? (?:cua ban|goc)\b"
+    r"|\b(?:file|workbook|document|spreadsheet|presentation|deck)\b(?: \S+){0,3}? "
+    r"(?:has been|have been|was|were|is|are) (?:now |successfully )?(?:updated|saved|"
+    r"modified|edited)\b"
+    r"|\b(?:updated|saved|modified|edited) your (?:\w+ )?(?:file|workbook|document|"
+    r"spreadsheet|presentation|deck)\b"
+)
+NOTICE_SPOOF = "(trích) "
+# Markdown that may open a rendered line before its text: quotes, emphasis, headings,
+# "-", "*" and "+" bullets, "1." and "2)" list items, and invisible characters.
+SPOOF_LEAD = re.compile(
+    r"^(?:[\s>*_#~`+\-\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
+    r"|\d+[.)])*"
+)
+NOTICE_HEAD_FOLDED = "thong bao cua he thong"
+# Folded openings of host-written lines a model line may not imitate: the notice head and
+# the guarded answer's status block ("> Tệp mới: …", "> Lượt này không tạo tệp mới nào.").
+# Words may also touch, as when a zero-width character stood for the space.
+HOST_LINE_HEAD = re.compile(
+    "|".join(
+        " ?".join(phrase.split())
+        for phrase in (NOTICE_HEAD_FOLDED, "tep moi :", "luot nay khong tao tep moi")
+    )
+)
+# Line breaks as the web renderer reads them (markdown.js turns \r\n and a lone \r to \n).
+RENDERED_BREAK = re.compile(r"(\r\n?|\n)")
+
+
+def strict_text(answer):
+    """The answer as strict mode reads it (ADR-222 §12.4).
+
+    Code blocks go; an inline code span keeps only a file name (quotes dropped); emphasis
+    markers go; a line ending in ":" joins a following line that is only a file name; the
+    soft line breaks of a paragraph join, so a claim and its name read as one sentence.
+    """
+    text = FENCE.sub("\n", str(answer or ""))
+
+    def inline(match):
+        inner = match.group(1).strip().strip("\"'“”‘’")
+        return inner if CODE_NAME.fullmatch(inner) else " "
+
+    text = INLINE_CODE.sub(inline, text)
+    text = EMPHASIS.sub("", text)
+    lines = text.split("\n")
+    merged = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        following = lines[index + 1] if index + 1 < len(lines) else None
+        name = NAME_LINE.match(following) if following is not None else None
+        if line.rstrip().endswith(":") and name is not None:
+            merged.append(line.rstrip()[:-1].rstrip() + " " + name.group(1).strip())
+            index += 2
+            continue
+        merged.append(line)
+        index += 1
+    joined = []
+    for line in merged:
+        if (
+            joined
+            and joined[-1].strip()
+            and line.strip()
+            and not BLOCK_START.match(line)
+            and not TABLE_ROW.match(joined[-1])
+        ):
+            joined[-1] = joined[-1].rstrip() + " " + line.strip()
+        else:
+            joined.append(line)
+    return "\n".join(joined)
+
+
+def user_file_claim(sentence):
+    """True when a folded sentence says the user's file was saved or updated (strict).
+
+    Failure clauses, negated claims and sentences about an earlier turn are exempt.
+    """
+    text = unquoted(sentence)
+    if EARLIER.search(text):
+        return False
+    for part in clauses(text):
+        if clause_failure(part):
+            continue
+        for match in USER_FILE_CLAIM.finditer(part):
+            if not negated(part, match.start()):
+                return True
+    return False
+
+
+def visible(line):
+    """The line without format characters (zero-width, bidi, soft hyphen)."""
+    return "".join(char for char in line if unicodedata.category(char) != "Cf")
+
+
+def neutralise_notice_lines(text):
+    """Prefix ``(trích) `` to every model line that opens like a host line (§12.3).
+
+    Host lines are the notice head and the status block. Lines split at every break the web
+    renders (LF, CRLF and a lone CR) and keep their own breaks. The host's notice and status
+    block are appended afterwards, so only a forged one is quoted.
+    """
+    parts = RENDERED_BREAK.split(str(text or ""))
+    for index in range(0, len(parts), 2):
+        if HOST_LINE_HEAD.match(fold(SPOOF_LEAD.sub("", visible(parts[index])))):
+            parts[index] = NOTICE_SPOOF + parts[index]
+    return "".join(parts)
+
+
+def file_claim_notice(answer, files, strict=False):
     """Return a FileClaimNotice when the answer claims a file the turn did not store, else None.
 
     Rules (only on a turn that ran code.run), on the answer's prose (code blocks, inline
@@ -642,9 +781,15 @@ def file_claim_notice(answer, files):
     - ``named_not_stored``: something was stored, but the answer names a refused output that
       was never stored, or a claim sentence about this turn makes a document of a stored or
       refused type (or docx, xlsx, pptx, pdf) that is neither stored, an input nor known.
+
+    ``strict`` (ADR-222 §12.4, flag on only) reads ``strict_text`` and, when nothing was
+    stored, also counts a claim that the user's file was saved or updated
+    (``user_file_claim``) as ``claim_without_file``.
     """
     if not files.ran or not isinstance(answer, str) or not answer.strip():
         return None
+    if strict:
+        answer = strict_text(answer)
     parts = sentences(answer)
     text = "\n".join(parts)
     stored = {fold_name(name) for name in files.stored}
@@ -676,6 +821,8 @@ def file_claim_notice(answer, files):
             named(text, name) and not reports_failure(parts, name) for name in refused
         ):
             rule = "named_rejected_only"
+        elif strict and any(user_file_claim(part) for part in parts):
+            rule = "claim_without_file"
     else:
         refused_only = [name for name in refused if fold_name(name) not in stored]
         if any(
