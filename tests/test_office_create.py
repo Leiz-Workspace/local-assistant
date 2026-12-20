@@ -631,3 +631,106 @@ async def test_a_chat_tool_waits_a_bounded_time_for_the_worker_slot():
     with pytest.raises(OfficeWorkerError):
         await refusing.acquire()
     assert office_create.SLOT_WAIT_SECONDS > office_create.CONVERT_SECONDS
+
+
+# --- ADR-222 §12.9: the open mode of files-layout outputs (H7, S5b) --------------------------
+
+
+def rewritten(data, name, change):
+    """The package with one member's bytes changed."""
+    output = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(data)) as source,
+        zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target,
+    ):
+        for item in source.infolist():
+            raw = source.read(item)
+            target.writestr(item, change(raw) if item.filename == name else raw)
+    return output.getvalue()
+
+
+def unloadable_xlsx():
+    """An xlsx the output checks accept but openpyxl cannot load (a text in a number cell)."""
+    book = xlsx_bytes({"Data": [[1]]})
+    return rewritten(
+        book,
+        "xl/worksheets/sheet1.xml",
+        lambda raw: raw.replace(b"<v>1</v>", b"<v>abc</v>"),
+    )
+
+
+def docx_with(text):
+    document = Document()
+    document.add_paragraph(text)
+    output = io.BytesIO()
+    document.save(output)
+    return output.getvalue()
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_open_mode_rejects_unloadable_xlsx():
+    content = unloadable_xlsx()
+    with pytest.raises(Exception):
+        load_workbook(io.BytesIO(content))
+    worker = OfficeWorker()
+    # The data layout keeps the old verify: such a file is still accepted there.
+    checks = await worker.verify(content, "xlsx")
+    assert checks["sheets"] == 1
+    with pytest.raises(OfficeWorkerError) as refused:
+        await worker.verify(content, "xlsx", open_check=True)
+    # No public code is added: output_rejected with the reason.
+    assert refused.value.code == "output_rejected"
+    assert refused.value.reason == "unreadable"
+    assert (await worker.verify(xlsx_bytes({"Data": [[1]]}), "xlsx", open_check=True))[
+        "sheets"
+    ] == 1
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_same_content_no_change():
+    original = docx_with("Biên bản họp")
+    # python-docx re-writes an unchanged document with other ZIP bytes; C14N parts match.
+    again = io.BytesIO()
+    reopened = Document(io.BytesIO(original))
+    reopened.core_properties.title = "chỉ đổi thuộc tính"
+    reopened.save(again)
+    assert again.getvalue() != original
+    worker = OfficeWorker()
+    for unchanged in (original, again.getvalue()):
+        with pytest.raises(OfficeWorkerError) as refused:
+            await worker.verify(unchanged, "docx", open_check=True, inputs=[original])
+        assert refused.value.code == "output_rejected"
+        assert refused.value.reason == "no_change"
+    edited = docx_with("Biên bản họp (sửa)")
+    checks = await worker.verify(
+        edited, "docx", open_check=True, inputs=[docx_with("khác"), original]
+    )
+    assert checks["paragraphs"] == 1
+    # No input to compare with, or another type: accepted.
+    assert await worker.verify(original, "docx", open_check=True)
+    assert await worker.verify(original, "docx", open_check=True, inputs=[b"PK"])
+
+
+@pytest.mark.asyncio
+async def test_non_open_mode_unchanged(monkeypatch):
+    calls = []
+
+    async def run(self, arguments, source, seconds, suffix, timeout_code, parse=None):
+        calls.append((list(arguments), source.read()))
+        return {}
+
+    monkeypatch.setattr(OfficeWorker, "run", run)
+    worker = OfficeWorker()
+    content = xlsx_bytes({"Data": [[1]]})
+    await worker.verify(content, "xlsx")
+    await worker.verify(b"%PDF-1.4 x", "pdf", open_check=True, inputs=[b"%PDF"])
+    assert calls == [(["verify", "xlsx"], content), (["verify", "pdf"], b"%PDF-1.4 x")]
+    calls.clear()
+    await worker.verify(content, "xlsx", open_check=True, inputs=[b"one", "two", b""])
+    arguments, payload = calls[0]
+    assert arguments == ["verify", "xlsx", "open"]
+    from src.infrastructure.office_create_worker import read_frames
+
+    assert read_frames(io.BytesIO(payload)) == (content, [b"one"])

@@ -39,9 +39,11 @@ from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import CorePausedError, HarnessError
 from src.application.services.agent_loop import (
+    EXECUTED,
     AgentError,
     AgentLoop,
     ToolObservation,
+    effective_effect,
 )
 from src.application.services.phase5_planning import (
     Phase5Error,
@@ -100,6 +102,13 @@ from src.application.services.file_claim_guard import (
     file_claim_notice,
     known_names,
     turn_files,
+)
+from src.application.services.file_turn_answer import (
+    answer_policy,
+    decide_guarded,
+    fixed_answer,
+    notice_event,
+    turn_facts,
 )
 from src.application.services.harness_index import INDEX_TYPES, HarnessIndexError
 from src.application.services.harness_instructions import (
@@ -2148,7 +2157,12 @@ def file_notice(agent, answer):
         # Flag off (live code.run for data and charts): only a turn whose output the host
         # refused can carry a notice, so a correct computation answer is never changed.
         return None
-    notice = file_claim_notice(answer, files)
+    # ADR-222 §12.4 with §12.3: the strict reading only on flag-on files-layout turns; a
+    # flag-on data-layout turn (charts, computations) keeps the r2 reading.
+    strict = assistant_flags.agent_file_code() and bool(
+        getattr(agent, "file_layout", False)
+    )
+    notice = file_claim_notice(answer, files, strict=strict)
     if notice is not None:
         LOGGER.warning(
             "file_claim_guard_fired rule=%s rejected=%d stored=%d",
@@ -2157,6 +2171,57 @@ def file_notice(agent, answer):
             len(files.stored),
         )
     return notice
+
+
+def file_turn_plan(agent):
+    """(facts, fixed) of a flag-on files-layout turn the host answers or guards, else None.
+
+    ``fixed`` is (text, notice policy) when the visible answer does not depend on the
+    model (no answer call is made), else None (ADR-222 §12.3). None keeps the r2 path.
+    """
+    if (
+        not getattr(agent, "file_layout", False)
+        or not assistant_flags.agent_file_code()
+    ):
+        return None
+    facts = turn_facts(
+        getattr(agent, "observations", ()),
+        getattr(agent, "artifacts", ()),
+        file_layout=True,
+        exit=getattr(agent, "exit", "answer"),
+        side_effects=getattr(agent, "side_effects", ()),
+        upload_unchanged=getattr(agent, "upload_unchanged", False),
+        inputs=getattr(agent, "file_inputs", ()),
+        known=getattr(agent, "file_known", ()),
+    )
+    policy = answer_policy(facts, True)
+    if policy == "pass":
+        return None
+    return facts, fixed_answer(facts, policy)
+
+
+def host_answer_event(policy, facts, notice=None):
+    """The ``file_turn_host_answer`` notice payload; the audit line carries counts only."""
+    LOGGER.info(
+        "file_turn_host_answer policy=%s exit=%s runs=%d failed=%d stored=%d "
+        "rejected=%d rule=%s",
+        policy,
+        facts.exit,
+        facts.runs,
+        facts.failed,
+        len(facts.stored),
+        len(facts.rejected),
+        getattr(notice, "rule", None) or "-",
+    )
+    return notice_event(policy, facts, notice)
+
+
+def host_text_frames(text, event):
+    """A host-decided answer as one content delta, then its ``event: notice`` frame."""
+    return [
+        chat_tools.sse({"choices": [{"delta": {"content": text}}]}),
+        chat_tools.sse(event, event="notice"),
+    ]
 
 
 def notice_frames(notice):
@@ -3108,6 +3173,17 @@ async def run_agent_registry(
     # flag off, or no file) the measured data inputs are built exactly as before.
     file_inputs = turn_file_code_inputs(request, owner, body)
     inputs = file_inputs or turn_code_inputs(request, owner, body)
+    file_naming = {}
+    if file_inputs:
+        # ADR-222 §12.2: the raw user messages and the names the conversation holds name
+        # the outputs; read only on a files-layout turn, so other turns never change.
+        file_naming = {
+            "file_user_texts": raw_user_texts(messages),
+            "file_known": known_files_or_none(request, owner, body),
+            # §12.6 INJ-1: web and memory tools only on the user's own latest request.
+            "file_latest": latest,
+            "file_memory_requested": memory_intent(latest),
+        }
     # ADR-210 §6.1 (B): the turn's skill catalog, only with ASSISTANT_SKILL_CATALOG=1 and a
     # visible skill; §9.1: the transform sources, only with ASSISTANT_AGENT_TRANSFORM_TOOLS=1
     # and a ready tool. With both flags off neither exists and no request changes.
@@ -3230,6 +3306,8 @@ async def run_agent_registry(
         # ADR-222: the user's files mounted read-only in code.run's working directory.
         file_code=bool(file_inputs),
         workspace_tools=workspace_run,
+        # ADR-222 §12.2: the inputs of the host's output names (files layout only).
+        **file_naming,
         route=route,
         # ADR-211 §6.1: creation tools withheld under a source edit/overwrite/convert.
         withheld_create=withheld,
@@ -3257,6 +3335,23 @@ async def run_agent_registry(
     derived = decision_history_policy(options.get("history_policy"), messages)
     if derived is not None:
         options["decision_history_policy"] = derived
+    if file_inputs:
+        # ADR-222 §12.6 INJ-4: the files task note closes every O3 agent step (O2 decision
+        # requests whitelist their composer context and never carry it).
+        options["files_note"] = True
+        if agent_engine_of(service) == "o3":
+            # §12.7 N1: the host's own ao.inspect run over the user's Office files, before
+            # the first proposal; never a step, never counted, outputs discarded.
+            from apps.harness.code_tool import host_outline
+
+            outline = await host_outline(
+                code_runner_of(request.app) if request is not None else None,
+                artifact_store,
+                owner,
+                file_inputs,
+            )
+            if outline is not None:
+                options["host_outline"] = outline
 
     # The loop only decides (ADR-203 §15): the reply is written afterwards on the normal
     # answer path, so any answer variant means "no tool", and a decision call that did not
@@ -3367,6 +3462,13 @@ async def run_agent_registry(
                 result.file_known = turn_known_files(request, owner, body)
             except Exception:
                 LOGGER.warning("file_claim_known_failed")
+        # ADR-222 §12.3: the files-layout facts the host's answer policy reads.
+        result.file_layout = bool(file_inputs)
+        if file_inputs:
+            result.side_effects = turn_side_effects(registry, result.observations)
+            result.upload_unchanged = await asyncio.to_thread(
+                uploads_unchanged, artifact_store, owner, file_inputs
+            )
         return result
     except AgentError as error:
         failure = HarnessError(error.code, error.status)
@@ -3375,6 +3477,67 @@ async def run_agent_registry(
             # A step stopped for approval: /chat reports it, with any pending request.
             failure.agent_steps = steps
         raise failure from None
+
+
+def raw_user_texts(messages):
+    """The raw text of every ``role=user`` message (never attachment text, ADR-222 §12.2)."""
+    return tuple(
+        item["content"]
+        for item in messages
+        if isinstance(item, dict)
+        and item.get("role") == "user"
+        and isinstance(item.get("content"), str)
+    )
+
+
+def known_files_or_none(request, owner, body):
+    """``turn_known_files`` for the host's output names; empty when it cannot be read."""
+    try:
+        return tuple(turn_known_files(request, owner, body))
+    except Exception:
+        LOGGER.warning("file_naming_known_failed")
+        return ()
+
+
+def turn_side_effects(registry, observations):
+    """(tool, state, effect) of every executed tool other than code.run (ADR-222 §12.3)."""
+    effects = []
+    for observation in observations or ():
+        tool = getattr(observation, "tool", None)
+        state = getattr(observation, "state", None)
+        if not isinstance(tool, str) or tool == "code.run" or state not in EXECUTED:
+            continue
+        try:
+            spec = registry.get(tool)
+            effect = effective_effect(spec) if spec is not None else "X"
+        except Exception:
+            effect = "X"
+        effects.append((tool, state, effect))
+    return tuple(effects)
+
+
+def uploads_unchanged(store, owner, inputs):
+    """True when every kept upload of the turn still hashes to its recorded SHA-256.
+
+    Any read failure counts as changed, so the host never says the original is kept on a
+    guess. Inline attachments live only in the request and cannot change.
+    """
+    if store is None:
+        return False
+    for item in inputs or ():
+        if getattr(item, "kind", "files") != "files" or item.file_id is None:
+            continue
+        try:
+            row, stream = store.open(owner, item.file_id, "files")
+            digest = hashlib.sha256()
+            with stream:
+                for block in iter(lambda: stream.read(1 << 20), b""):
+                    digest.update(block)
+        except Exception:
+            return False
+        if not isinstance(row, dict) or digest.hexdigest() != row.get("sha256"):
+            return False
+    return True
 
 
 # Results of executed steps the final answer may read (a rejected repeat is not a result).
@@ -3821,10 +3984,14 @@ async def answer_chat(
                     )
                     # The user-visible answer comes from the normal answer path with the
                     # user's preset; the loop's results are its evidence (ADR-203 §14).
+                    # ADR-222 §12.3: on a flag-on files-layout turn the host may answer
+                    # itself (``fixed``) or check the answer (``plan``).
+                    plan = file_turn_plan(agent)
+                    fixed = plan[1] if plan is not None else None
                     direct = loop_wrote_answer(agent)
                     final = (
                         None
-                        if direct
+                        if direct or fixed is not None
                         else with_summary_deadline(
                             await with_passive_retrieval(
                                 request,
@@ -3837,14 +4004,28 @@ async def answer_chat(
                         )
                     )
                     authorize_skill(service, owner, body, installed)
-                    if direct:
+                    if fixed is not None:
+                        result, context = host_completion(fixed[0]), {}
+                    elif direct:
                         result, context = loop_completion(agent), {}
                     else:
                         result, context = await service.inference.complete(
                             [message.model_dump() for message in body.messages],
                             **final,
                         )
-                    notice = file_notice(agent, completion_text(result))
+                    host_event = None
+                    if fixed is not None:
+                        notice = None
+                        host_event = host_answer_event(fixed[1], plan[0])
+                    elif plan is not None:
+                        notice = None
+                        decision = decide_guarded(completion_text(result), plan[0])
+                        result = with_completion_text(result, decision.text)
+                        host_event = host_answer_event(
+                            decision.policy, plan[0], decision.notice
+                        )
+                    else:
+                        notice = file_notice(agent, completion_text(result))
                     if notice is not None:
                         result = with_completion_notice(result, notice)
                     authorize_skill(service, owner, body, installed)
@@ -3869,6 +4050,8 @@ async def answer_chat(
                         reply["artifacts"] = list(agent.artifacts)
                     if notice is not None:
                         reply["host_notice"] = notice.event()
+                    if host_event is not None:
+                        reply["host_notice"] = host_event
                     events = memory_events_of(agent)
                     if events:
                         reply["memory_events"] = events
@@ -3941,6 +4124,32 @@ def completion_text(result):
     except (KeyError, IndexError, TypeError):
         return ""
     return content if isinstance(content, str) else ""
+
+
+def host_completion(text):
+    """The /chat result of a host-written answer (ADR-222 §12.3), in the OpenAI shape."""
+    return {
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "finish_reason": "stop",
+            }
+        ],
+        "local_assistant": {"status": "PASS", "host_answer": True},
+    }
+
+
+def with_completion_text(result, text):
+    """A copy of the completion whose answer text is ``text``."""
+    try:
+        choice = dict(result["choices"][0])
+        message = dict(choice["message"])
+    except (KeyError, IndexError, TypeError):
+        return host_completion(text)
+    message["content"] = text
+    choice["message"] = message
+    return {**result, "choices": [choice, *result["choices"][1:]]}
 
 
 def with_completion_notice(result, notice):
@@ -4193,14 +4402,31 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
         agent = task.result()
         if holder is not None:
             holder["agent"] = agent
-        if loop_wrote_answer(agent):
-            # ADR-212 section 6: the loop wrote the answer. Stream it in the product frame
-            # shapes (text, then finish), with no second answer call.
-            yield chat_tools.sse({"choices": [{"delta": {"content": agent.answer}}]})
-            notice = file_notice(agent, agent.answer)
-            if notice is not None:
-                for frame in notice_frames(notice):
-                    yield frame
+        plan = file_turn_plan(agent)
+        fixed = plan[1] if plan is not None else None
+        if fixed is not None or loop_wrote_answer(agent):
+            # ADR-212 section 6: the loop wrote the answer, or (ADR-222 §12.3) the host
+            # did. Stream it in the product frame shapes (text, then finish), with no
+            # second answer call.
+            if fixed is not None:
+                frames = host_text_frames(
+                    fixed[0], host_answer_event(fixed[1], plan[0])
+                )
+            elif plan is not None:
+                decision = decide_guarded(agent.answer, plan[0])
+                frames = host_text_frames(
+                    decision.text,
+                    host_answer_event(decision.policy, plan[0], decision.notice),
+                )
+            else:
+                frames = [
+                    chat_tools.sse({"choices": [{"delta": {"content": agent.answer}}]})
+                ]
+                notice = file_notice(agent, agent.answer)
+                if notice is not None:
+                    frames += notice_frames(notice)
+            for frame in frames:
+                yield frame
             yield chat_tools.sse({"choices": [{"finish_reason": "stop"}]})
             authorize_skill(service, owner, body, installed)
             LOGGER.info(
@@ -4223,6 +4449,34 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             )
         )
         authorize_skill(service, owner, body, installed)
+        if plan is not None:
+            # ADR-222 §12.3: a flag-on files-layout turn's answer is buffered and shown
+            # once the host checked it.
+            async with contextlib.aclosing(
+                buffered_answer_frames(
+                    service.inference.stream(
+                        [message.model_dump() for message in body.messages],
+                        product=True,
+                        **final,
+                    ),
+                    agent,
+                    plan[0],
+                    meter,
+                )
+            ) as chunks:
+                async for chunk in chunks:
+                    if chunk == b"data: [DONE]\n\n":
+                        authorize_skill(service, owner, body, installed)
+                        LOGGER.info(
+                            "product_chat_stream_completed owner_id=%s attachments=%d skill=%s agent_steps=%d agent_decision=%s",
+                            owner,
+                            len(body.attachments),
+                            body.skill is not None,
+                            len(agent.steps),
+                            agent.decision,
+                        )
+                    yield chunk
+            return
         # ADR-222 §10: on a turn that ran code.run the streamed answer is kept, so the
         # file-claim guard can append its notice before [DONE].
         guarded = turn_files(getattr(agent, "observations", ())).ran
@@ -4267,6 +4521,52 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
         if not task.cancelled():
             # Mark a failure as retrieved; when it matters it was already raised above.
             task.exception()
+
+
+ERROR_FRAME = b"event: error\n"
+
+
+async def buffered_answer_frames(stream, agent, facts, meter):
+    """Buffer a files-layout answer stream and release it once the host checked it.
+
+    Content deltas are kept; every other frame is held in order. At [DONE] the checked
+    answer goes out as one content delta, then the held frames, the host notice and
+    [DONE]. An error frame drops the buffer, so a half answer is never shown; closing this
+    generator closes ``stream`` (the caller's ``aclosing`` releases admission).
+    """
+    written, held = [], []
+    async with contextlib.aclosing(stream) as chunks:
+        async for chunk in chunks:
+            if isinstance(chunk, (bytes, bytearray)) and bytes(chunk).startswith(
+                ERROR_FRAME
+            ):
+                yield chunk
+                return
+            if chunk == b"data: [DONE]\n\n":
+                decision = decide_guarded("".join(written), facts)
+                yield chat_tools.sse(
+                    {"choices": [{"delta": {"content": decision.text}}]}
+                )
+                for frame in held:
+                    yield frame
+                yield chat_tools.sse(
+                    host_answer_event(decision.policy, facts, decision.notice),
+                    event="notice",
+                )
+                yield chunk
+                return
+            text = stream_delta_text(chunk)
+            if text:
+                written.append(text)
+                continue
+            chunk = with_usage_decision(chunk, meter.get("decision"))
+            chunk = with_usage_router(chunk, meter.get("router"))
+            if agent.decision != "answer":
+                chunk = with_agent_decision(chunk, agent.decision)
+            held.append(chunk)
+    # The stream ended without [DONE]: no answer is shown, only the frames it held.
+    for frame in held:
+        yield frame
 
 
 @router.post("/chat/stream")

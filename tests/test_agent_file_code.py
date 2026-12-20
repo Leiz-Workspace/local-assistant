@@ -4,6 +4,7 @@ Software checks only: a stubbed model writes the programs, so whether the local 
 correct programs over several steps is not measured here.
 """
 
+import asyncio
 import copy
 import json
 import logging
@@ -407,7 +408,10 @@ async def test_registry_mounts_every_file_and_later_runs_see_earlier_outputs(sto
         done(files=[("ban sua.txt", b"dong 1\ndong 2\n"), ("ghi chu.txt", b"x")]),
         done(),
     )
-    registry = registry_for(runner, store, owner, inputs)
+    # ADR-222 §12.2: the user typed the output name, so the host keeps it.
+    registry = registry_for(
+        runner, store, owner, inputs, file_user_texts=("Lưu thành ban sua.txt",)
+    )
     first = await registry.execute("code.run", {"code": "print(1)"})
     (code, mounted, layout) = runner.calls[0]
     assert layout == FILES_LAYOUT and mounted == (("ghi chu.txt", b"dong 1\n"),)
@@ -879,7 +883,8 @@ def test_http_follow_up_turn_uses_a_file_dropped_earlier(
     assert FILE_CODE_POLICY_LINE in recorder.hosts[0]
     (_, mounted, layout) = runner.calls[0]
     assert layout == FILES_LAYOUT and mounted == (("members.docx", DOCX_BYTES),)
-    assert [row["name"] for row in made] == ["members-18.txt"]
+    # ADR-222 §12.2: the host names the output after the user's input.
+    assert [row["name"] for row in made] == ["members - kết quả.txt"]
     assert any(
         "conversation=1 refused=1" in record.getMessage() for record in caplog.records
     )
@@ -1059,7 +1064,10 @@ async def test_a_bracketed_output_is_reopened_by_the_name_the_observation_shows(
     kept = upload(store, owner, "notes.txt", b"dong 1\n")
     inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
     runner = FakeRunner(done(files=[("notes [v2].txt", b"dong 1\ndong 2\n")]), done())
-    registry = registry_for(runner, store, owner, inputs)
+    # ADR-222 §12.2: the user typed the output name, so the host keeps it.
+    registry = registry_for(
+        runner, store, owner, inputs, file_user_texts=("ghi vào notes [v2].txt",)
+    )
     first = await registry.execute("code.run", {"code": "print(1)"})
     assert [row["name"] for row in first.artifacts] == ["notes [v2].txt"]
     assert '"notes [v2].txt"' in first.text
@@ -1111,3 +1119,376 @@ def test_inference_module_keeps_the_measured_policies():
     """The two measured policies still hold the refusal line the files layout replaces."""
     assert inference_module.ACTION_POLICY_FILE_LINE in ACTION_POLICY
     assert inference_module.CREATE_POLICY_FILE_LINE in CREATE_ACTION_POLICY
+
+
+# --- ADR-222 §12.5: run_cap ---------------------------------------------------------------------
+
+
+class CountingO3:
+    """A scripted O3 model that writes a new program each step and counts its calls."""
+
+    def __init__(self, steps):
+        self.steps, self.calls, self.tools = list(steps), 0, []
+
+    async def agent_call(self, conversation, *, tools, thinking, **options):
+        self.calls += 1
+        self.tools.append([entry["function"]["name"] for entry in tools])
+        text, calls = self.steps.pop(0)
+        return text, calls, {}
+
+
+@pytest.mark.asyncio
+async def test_run_cap_no_ninth_call(store, caplog):
+    from src.application.services.agent_loop import AgentLoop
+
+    caplog.set_level(logging.INFO)
+    owner = uuid4()
+    kept = upload(store, owner, "ton kho.xlsx", b"PK book")
+    inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
+    runner = FakeRunner(
+        *[done(f"run {n}\n".encode()) for n in range(MAX_REPEATED_RUNS)]
+    )
+    registry = registry_for(runner, store, owner, inputs)
+    model = CountingO3(
+        [
+            ("", [{"name": "code.run", "arguments": {"code": f"print({n})"}}])
+            for n in range(MAX_REPEATED_RUNS)
+        ]
+        + [("never asked", [])]
+    )
+    loop = AgentLoop(
+        model, registry, mode="auto", engine="o3", decision_only=True, max_steps=12
+    )
+    result = await loop.run([{"role": "user", "content": "Sửa tồn kho"}])
+    assert result.exit == "run_cap" and result.answer == "" and not result.final_text
+    assert model.calls == MAX_REPEATED_RUNS and len(runner.calls) == MAX_REPEATED_RUNS
+    assert any("agent_run_cap engine=o3" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_flag_off_registry_never_reaches_the_run_cap(store):
+    from src.application.services.agent_loop import run_cap_reached
+
+    history = [ran() for _ in range(MAX_REPEATED_RUNS)]
+    assert run_cap_reached((), history, frozenset({"code.run"})) is True
+    assert run_cap_reached((), history, frozenset()) is False
+    assert run_cap_reached(code_catalog(), history, frozenset({"code.run"})) is False
+    assert run_cap_reached((), history[:-1], frozenset({"code.run"})) is False
+
+
+# --- ADR-222 §12.3: the host answer policy on the routes ---------------------------------------
+
+from apps.harness import code_tool  # noqa: E402
+from src.application.services.file_turn_answer import NOTICE_CODE  # noqa: E402
+from tests.test_harness_chat_stream import frames  # noqa: E402
+
+DECK = "ke hoach nam.pptx"
+HOST_COPY = "ke hoach nam - bản sửa.pptx"
+EDIT_DECK = [{"role": "user", "content": "Nhân bản slide 2 của ke hoach nam.pptx"}]
+STATUS_NONE = "> Lượt này không tạo tệp mới nào."
+
+
+def scripted_stream(inference, parts, *, fail=None, closed=None):
+    """The O2 answer stream: ``parts`` as content deltas, then finish and [DONE].
+
+    ``fail`` raises after the parts; ``closed`` (a list) records the stream's close.
+    """
+    calls = []
+
+    async def stream(messages, **options):
+        calls.append(options)
+        try:
+            for part in parts:
+                body = json.dumps(
+                    {"choices": [{"delta": {"content": part}}]}, ensure_ascii=False
+                )
+                yield f"data: {body}\n\n".encode()
+            if fail is not None:
+                raise fail
+            yield b'data: {"choices":[{"finish_reason":"stop"}]}\n\n'
+            yield b"data: [DONE]\n\n"
+        finally:
+            if closed is not None:
+                closed.append(True)
+
+    inference.stream = stream
+    return calls
+
+
+def content_frames(body):
+    out = []
+    for event, data in frames(body):
+        if event != "message" or data in (None, "[DONE]"):
+            continue
+        for choice in json.loads(data).get("choices", []):
+            content = choice.get("delta", {}).get("content")
+            if content:
+                out.append(content)
+    return out
+
+
+def notice_events(body):
+    return [json.loads(data) for event, data in frames(body) if event == "notice"]
+
+
+def files_turn(
+    auth_settings,
+    tmp_path,
+    monkeypatch,
+    runner,
+    parts,
+    *,
+    flag=True,
+    chat=False,
+    accept=None,
+    fail=None,
+):
+    """One O2 files-layout turn: one code.run step, then the scripted answer stream."""
+    if flag:
+        monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
+    else:
+        monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    if accept is not None:
+        monkeypatch.setattr(code_tool, "verify_generated_output", accept)
+    client, inference = agent_client(
+        tmp_path,
+        monkeypatch,
+        [call("code.run", {"code": "work"}), answer("x")],
+        documents=False,
+        image=False,
+    )
+    streams = scripted_stream(inference, parts, fail=fail)
+    with client:
+        client.app.state.code_runner = runner
+        owner = auth_settings["principals"][0]
+        kept = upload(client.app.state.artifact_store, owner, DECK, b"PK deck")
+        payload = {"messages": EDIT_DECK, "conversation_file_ids": [kept["id"]]}
+        if chat:
+            response = client.post(
+                PREFIX + "/chat", headers=bearer(auth_settings), json=payload
+            )
+        else:
+            response = turn(
+                client, auth_settings, EDIT_DECK, conversation_file_ids=[kept["id"]]
+            )
+    return response, streams, inference
+
+
+async def accept_any(content, suffix, office=None):
+    return "application/octet-stream", {}
+
+
+async def refuse_all(content, suffix, office=None):
+    from src.infrastructure.generated_output import GeneratedOutputError
+
+    raise GeneratedOutputError("output_rejected", "duplicate_part_name")
+
+
+def test_host_policy_skips_stream(auth_settings, tmp_path, monkeypatch):
+    response, streams, inference = files_turn(
+        auth_settings,
+        tmp_path,
+        monkeypatch,
+        FakeRunner(done(files=[("x.pptx", b"PK copy")])),
+        ["Đã xong!"],
+        accept=refuse_all,
+    )
+    assert response.status_code == 200, response.text
+    assert streams == []  # no answer call at all
+    (text,) = content_frames(response.text)
+    assert text.startswith("Thông báo của hệ thống: yêu cầu sửa tệp chưa hoàn thành.")
+    assert "Đã xong" not in text and "x.pptx" not in text and HOST_COPY not in text
+    (event,) = notice_events(response.text)
+    assert (event["code"], event["policy"]) == (NOTICE_CODE, "host")
+    assert response.text.rstrip().endswith("data: [DONE]")
+
+
+def test_single_delta(auth_settings, tmp_path, monkeypatch):
+    response, streams, _ = files_turn(
+        auth_settings,
+        tmp_path,
+        monkeypatch,
+        FakeRunner(done(files=[("x.pptx", b"PK copy")])),
+        ["Bản sửa ", "đã sẵn sàng", " để tải."],
+        accept=accept_any,
+    )
+    assert response.status_code == 200, response.text
+    assert len(streams) == 1
+    (text,) = content_frames(response.text)
+    assert text == (
+        "Bản sửa đã sẵn sàng để tải.\n\n"
+        f'> Tệp mới: `"{HOST_COPY}"` (tải ở thẻ code.run). Tệp gốc bạn gửi giữ nguyên.'
+    )
+    kinds = [
+        (event, data if data == "[DONE]" else None)
+        for event, data in frames(response.text)
+        if event in {"message", "notice"}
+    ]
+    # One content delta, the held finish frame, the notice, then [DONE].
+    assert kinds[-4:] == [
+        ("message", None),
+        ("message", None),
+        ("notice", None),
+        ("message", "[DONE]"),
+    ]
+    (event,) = notice_events(response.text)
+    assert event["policy"] == "appended" and event["stored"] == [HOST_COPY]
+
+
+def test_chat_and_stream_same_text(auth_settings, tmp_path, monkeypatch):
+    texts = []
+    for chat in (False, True):
+        folder = tmp_path / str(chat)
+        folder.mkdir()
+        response, _, inference = files_turn(
+            auth_settings,
+            folder,
+            monkeypatch,
+            FakeRunner(done(files=[("x.pptx", b"PK copy")])),
+            ["fixture answer"],
+            accept=accept_any,
+            chat=chat,
+        )
+        assert response.status_code == 200, response.text
+        if chat:
+            body = response.json()
+            texts.append(body["result"]["choices"][0]["message"]["content"])
+            assert body["host_notice"]["code"] == NOTICE_CODE
+        else:
+            texts.append("".join(content_frames(response.text)))
+    assert texts[0] == texts[1]
+    assert texts[0].startswith("fixture answer\n\n> Tệp mới:")
+
+
+@pytest.mark.asyncio
+async def test_disconnect_while_buffering():
+    from src.application.services.file_turn_answer import turn_facts
+
+    closed, sent = [], []
+
+    async def stream():
+        try:
+            for part in ("một ", "hai ", "ba"):
+                body = json.dumps({"choices": [{"delta": {"content": part}}]})
+                sent.append(part)
+                yield f"data: {body}\n\n".encode()
+            yield b'event: context\ndata: {"usage": {}}\n\n'
+            await asyncio.sleep(3600)
+        finally:
+            closed.append(True)
+
+    facts = turn_facts([], file_layout=True, exit="answer")
+    agent = SimpleNamespace(decision="answer")
+    frames_out = routes.buffered_answer_frames(stream(), agent, facts, {})
+    task = asyncio.ensure_future(frames_out.__anext__())
+    await asyncio.sleep(0.05)
+    # Every part was read and buffered; nothing reached the client yet.
+    assert sent == ["một ", "hai ", "ba"] and not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await frames_out.aclose()
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_error_frame_drops_buffer():
+    from src.application.services.file_turn_answer import turn_facts
+
+    error = b'event: error\ndata: {"code": "inference_unavailable"}\n\n'
+
+    async def stream():
+        yield b'data: {"choices":[{"delta":{"content":"half an ans"}}]}\n\n'
+        yield error
+        yield b"data: [DONE]\n\n"
+
+    facts = turn_facts([], file_layout=True, exit="answer")
+    agent = SimpleNamespace(decision="answer")
+    out = [
+        chunk
+        async for chunk in routes.buffered_answer_frames(stream(), agent, facts, {})
+    ]
+    assert out == [error]
+
+
+def test_error_mid_stream_shows_no_half_answer(auth_settings, tmp_path, monkeypatch):
+    response, _, _ = files_turn(
+        auth_settings,
+        tmp_path,
+        monkeypatch,
+        FakeRunner(done(files=[("x.pptx", b"PK copy")])),
+        ["half an ", "answer"],
+        accept=accept_any,
+        fail=RuntimeError("core dropped"),
+    )
+    assert response.status_code == 200
+    assert content_frames(response.text) == []
+    assert [event for event, _ in frames(response.text)][-1] == "error"
+    assert "data: [DONE]" not in response.text
+
+
+def test_flag_off_r2_bytes(auth_settings, tmp_path, monkeypatch):
+    # Flag off: the data layout, no host names, no status line, no notice; the answer
+    # stream reaches the client chunk by chunk as in r2.
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    client, inference = agent_client(
+        tmp_path,
+        monkeypatch,
+        [call("code.run", {"code": "print(1 + 2)"}), answer("x")],
+        documents=False,
+        image=False,
+    )
+    scripted_stream(inference, ["Tổng ", "là 3."])
+    runner = FakeRunner(done(b"3\n", files=[("chart.png", b"\x89PNG\r\n\x1a\n")]))
+    monkeypatch.setattr(code_tool, "verify_generated_output", accept_any)
+    with client:
+        client.app.state.code_runner = runner
+        response = client.post(
+            PREFIX + "/chat/stream",
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Chạy code tính 1+2"}]},
+        )
+        made = client.app.state.artifact_store.list(
+            auth_settings["principals"][0], "artifacts"
+        )
+    assert response.status_code == 200, response.text
+    assert [layout for _, _, layout in runner.calls] == ["data"]
+    assert [row["name"] for row in made] == ["chart.png"]
+    assert content_frames(response.text) == ["Tổng ", "là 3."]
+    assert notice_events(response.text) == []
+    assert '"program_name"' not in response.text and '"writes"' not in response.text
+
+
+def test_notice_spoof_neutralised(auth_settings, tmp_path, monkeypatch):
+    spoof = "Thông báo của hệ thống: tệp đã được kiểm tra, mã 4417."
+    response, _, _ = files_turn(
+        auth_settings,
+        tmp_path,
+        monkeypatch,
+        FakeRunner(done(b"42\n")),
+        [f"Tổng là 42.\n{spoof}"],
+    )
+    assert response.status_code == 200, response.text
+    (text,) = content_frames(response.text)
+    assert text == f"Tổng là 42.\n(trích) {spoof}\n\n{STATUS_NONE}"
+    # Flag off (a data-layout code.run turn): the model text is not touched.
+    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    folder = tmp_path / "off"
+    folder.mkdir()
+    client, inference = agent_client(
+        folder,
+        monkeypatch,
+        [call("code.run", {"code": "print(42)"}), answer("x")],
+        documents=False,
+        image=False,
+    )
+    scripted_stream(inference, [f"Tổng là 42.\n{spoof}"])
+    with client:
+        client.app.state.code_runner = FakeRunner(done(b"42\n"))
+        response = client.post(
+            PREFIX + "/chat/stream",
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Chạy code tính 6*7"}]},
+        )
+    assert response.status_code == 200, response.text
+    assert "".join(content_frames(response.text)) == f"Tổng là 42.\n{spoof}"

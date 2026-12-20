@@ -9,6 +9,9 @@ from src.application.services.assistant_prompt import (
     ANSWER_PERSONAL_NOTE,
     ANSWER_REMINDER_NOTE,
     CLIENT_SYSTEM_HEADER,
+    FILES_TASK_NOTE,
+    HOST_OUTLINE_EARLIER,
+    HOST_OUTLINE_HEADER,
     MEASURED_POLICY,
     MEMORY_HEADER,
     SKILL_HEADER,
@@ -55,6 +58,31 @@ LOGGER = logging.getLogger(__name__)
 # Closes the current user turn after the last evidence block when the passive-retrieval
 # block was accepted (ADR-216 §5.4): host text, outside every data tag, never in the policy.
 PASSIVE_NOTE_LINE = "\n" + PASSIVE_NOTE
+# ADR-222 §12.6 INJ-4: the task note of a flag-on files-layout turn, after every evidence
+# block, the host outline and the passive note; counted from the first fit.
+FILES_NOTE_LINE = "\n" + FILES_TASK_NOTE
+
+
+def outline_block(outline):
+    """The host-run file outline (ADR-222 §12.7) as a host header and a quoted data block.
+
+    ``outline`` is ``{"text": str, "earlier": bool}``; the text is program output over the
+    user's files, so it is escaped and marker-quoted like an attachment.
+    """
+    if (
+        not isinstance(outline, dict)
+        or set(outline) != {"text", "earlier"}
+        or not isinstance(outline["text"], str)
+        or not outline["text"].strip()
+        or not isinstance(outline["earlier"], bool)
+    ):
+        raise ValueError("invalid_host_outline")
+    header = (HOST_OUTLINE_EARLIER + "\n" if outline["earlier"] else "") + (
+        HOST_OUTLINE_HEADER
+    )
+    return "\n\n" + header + "\n" + data_block("attachment", outline["text"])
+
+
 # The default (decision) policy: benchmarks, the CLI and the goldens compose without
 # ``identity`` and keep the measured bytes; answer requests pass identity=True (ADR-206).
 POLICY = MEASURED_POLICY
@@ -273,6 +301,8 @@ async def compose_context(
     turn_tools=(),
     layout=False,
     passive_note=None,
+    files_note=False,
+    host_outline=None,
 ):
     """Fit mandatory policy/task/skill and recent whole turns, omitting oversized evidence explicitly.
 
@@ -299,8 +329,17 @@ async def compose_context(
     When that item is accepted, PASSIVE_NOTE closes the current user turn after the last
     evidence block; it is counted with the block, so an item that does not fit with it is
     omitted. None (the default) changes no byte.
+
+    ADR-222 §12.6/§12.7 (flag-on files-layout turns only): ``files_note`` closes the current
+    message with FILES_TASK_NOTE after everything else, counted in every fit; ``host_outline``
+    (``{"text", "earlier"}``) is placed after the evidence blocks and before the notes, and
+    is dropped first: it is fitted last and left out when it would not fit or would trim
+    history. The defaults change no byte.
     """
     require_current_binding()
+    outline = outline_block(host_outline) if host_outline is not None else None
+    if (files_note or outline) and history_policy is not None:
+        raise ValueError("files_context_needs_whole_turns")
     if not messages or len(messages) > 256:
         raise ValueError("invalid_messages")
 
@@ -461,15 +500,19 @@ async def compose_context(
                 break
         return result
 
-    # The passive note, once its block is accepted (or while that block is being fitted).
-    tail = {"text": ""}
+    # The passive note, once its block is accepted (or while that block is being fitted),
+    # then the files task note (ADR-222 §12.6), present from the first fit.
+    tail = {"text": "", "files": FILES_NOTE_LINE if files_note else ""}
 
     def closed(candidate):
-        """Append the pending passive note to the current (last) message of a list."""
-        if not tail["text"]:
+        """Append the pending passive note and the files note to the current message."""
+        if not tail["text"] and not tail["files"]:
             return candidate
         result = list(candidate)
-        result[-1] = {**result[-1], "content": result[-1]["content"] + tail["text"]}
+        result[-1] = {
+            **result[-1],
+            "content": result[-1]["content"] + tail["text"] + tail["files"],
+        }
         return result
 
     async def counter(candidate):
@@ -526,7 +569,28 @@ async def compose_context(
         included.append(reference)
         text = raw.decode("utf-8", errors="replace")
         blocks.append((index, evidence_tag(text), len(block)))
-    note_chars = len(tail["text"])
+    outline_chars = 0
+    if outline is not None:
+        # The outline goes last and first: it never displaces evidence or history.
+        candidate = [dict(item) for item in fitted]
+        block = guarded(outline)
+        candidate[-1]["content"] += block
+        try:
+            accepted = await fit_token_budget(
+                candidate,
+                preset=preset,
+                max_tokens=max_tokens,
+                count_tokens=counter,
+            )
+        except InferenceFailure as error:
+            if error.code != "context_overflow":
+                raise
+            accepted = None
+        if accepted is not None and len(accepted) == len(candidate):
+            fitted, outline_chars = accepted, len(block)
+        else:
+            LOGGER.info("context_host_outline_omitted reason=token_budget")
+    note_chars = len(tail["text"]) + len(tail["files"])
     fitted = attach(closed(fitted))
     report = {
         "schema_version": 1,
@@ -541,6 +605,8 @@ async def compose_context(
         "automatic_memory": False,
         "summarization": False,
     }
+    if outline is not None:
+        report["host_outline"] = "included" if outline_chars else "omitted"
     dropped_pairs = complete_pairs(original) - (len(fitted) - 2) // 2
     if compact is not None:
         report["compact"] = {
@@ -564,6 +630,9 @@ async def compose_context(
                 ("evidence", position, position + size, {"index": index, "kind": kind})
             )
             position += size
+        if outline_chars:
+            suffix.append(("system", position, position + outline_chars, None))
+            position += outline_chars
         if note_chars:
             suffix.append(("system", position, position + note_chars, None))
         untrimmed = None

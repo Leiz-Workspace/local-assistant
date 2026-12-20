@@ -125,6 +125,10 @@ def validate_plan(payload):
     return plan
 
 
+# Why a reader does not see a cell or sheet (ADR-222 §12.6); only on marked reads.
+HiddenKind = Literal["vanish", "low_contrast", "tiny", "zero_size"]
+
+
 class CellView(StrictModel):
     """Expose lexical source values and formulas without evaluating or trusting cached results."""
 
@@ -142,6 +146,8 @@ class CellView(StrictModel):
         max_length=32,
         pattern=r"^(?:\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}(?::\d{2})?)?|\d{1,9}:\d{2}(?::\d{2})?)$",
     )
+    # Only on a read with mark_hidden, and only on a cell no reader sees.
+    hidden: HiddenKind | None = None
 
 
 class SheetView(StrictModel):
@@ -151,6 +157,8 @@ class SheetView(StrictModel):
     name: str
     cells: list[CellView] = Field(max_length=50000)
     merged_ranges: list[str] = Field(max_length=10000)
+    # Only on a read with mark_hidden: "vanish" for a hidden or very hidden sheet.
+    hidden: HiddenKind | None = None
 
 
 class WorkbookView(StrictModel):
@@ -212,9 +220,14 @@ def validate_view(payload):
     except (ValidationError, ValueError, UnicodeError, InvalidOperation, OverflowError):
         raise StoragePolicyError("xlsx_processing_unavailable", 503) from None
     dumped = view.model_dump()
-    # The native read view keeps its exact shape: "display" appears only where it was set.
-    for sheet in dumped["sheets"]:
+    # The native read view keeps its exact shape: "display" appears only where it was set,
+    # a cell's "hidden" only on a hidden cell and a sheet's only on a marked read.
+    for model, sheet in zip(view.sheets, dumped["sheets"]):
+        if "hidden" not in model.model_fields_set:
+            del sheet["hidden"]
         for cell in sheet["cells"]:
             if cell["display"] is None:
                 del cell["display"]
+            if cell["hidden"] is None:
+                del cell["hidden"]
     return dumped

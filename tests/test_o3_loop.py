@@ -786,3 +786,21 @@ def test_flag_off_markup_never_streamed(auth_settings, tmp_path, monkeypatch, pa
             for choice in json.loads(data).get("choices", [])
         ]
         assert "".join(deltas) == "fixture"
+
+
+def test_code_failed_not_counted_as_infra_failure():
+    """A program that ran and raised is a run, not an infrastructure failure (keep_repeatable)."""
+    from src.application.services.agent_loop import keep_repeatable
+
+    catalog = [{"name": "code.run", "effect": "C"}]
+    raised = {
+        "tool": "code.run",
+        "args": {"code": "x"},
+        "state": "completed",
+        "code_failed": True,
+    }
+    infra = {"tool": "code.run", "args": {"code": "y"}, "state": "failed"}
+    repeatable = frozenset({"code.run"})
+    assert keep_repeatable(catalog, (), [raised] * 5, repeatable) == tuple(catalog)
+    assert keep_repeatable(catalog, (), [infra], repeatable) == tuple(catalog)
+    assert keep_repeatable(catalog, (), [infra, infra], repeatable) == ()

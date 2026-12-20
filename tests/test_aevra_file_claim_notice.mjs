@@ -23,11 +23,42 @@ function sse(event, value) {
 }
 
 test("the notice code has its Vietnamese text and every refusal reason has words", () => {
-  assert.deepEqual([...HOST_NOTICES], ["file_claim_unverified"]);
+  assert.deepEqual([...HOST_NOTICES], ["file_claim_unverified", "file_turn_host_answer"]);
   assert.match(ERRORS.file_claim_unverified, /không được tạo/);
+  assert.match(ERRORS.file_turn_host_answer, /máy chủ viết/);
   assert.deepEqual(Object.keys(OUTPUT_REASONS).sort(), [
-    "active_content", "duplicate_part_name", "file_type_mismatch", "formula_refused", "invalid_name", "invalid_package", "verification_failed",
+    "active_content", "duplicate_part_name", "file_type_mismatch", "formula_refused", "invalid_name", "invalid_package", "no_change", "program_failed", "unreadable", "verification_failed",
   ]);
+});
+
+test("a refused output of a failed run shows its program_failed reason (ADR-222 §12.9)", () => {
+  const files = [{ ...REFUSED, reason: "program_failed", program_name: "x.pptx" }];
+  const run = normalizeCodeRun({ ...RUN, status: "error", exit_code: 1, files, writes: true });
+  assert.equal(run.files[0].reason, "program_failed");
+  // The host's name is shown; the program's own name never reaches the card record.
+  assert.equal("program_name" in run.files[0], false);
+  const model = codeRunModel({ ...RUN, files }, (code) => ERRORS[code]);
+  assert.match(model.files[0].text, /chạy lỗi/);
+});
+
+test("the host answer notice reaches onNotice; host text is marked by the event code only", async () => {
+  const notice = { kind: "host_notice", code: "file_turn_host_answer", policy: "host", exit: "answer", runs: 1, failed: 0, stored: [], rejected: [], rule: null };
+  nextBody = [
+    sse(null, { choices: [{ delta: { content: "Thông báo của hệ thống: yêu cầu sửa tệp chưa hoàn thành." } }] }),
+    sse(null, { choices: [{ finish_reason: "stop" }] }),
+    sse("notice", notice),
+    sse(null, "[DONE]"),
+  ].join("");
+  const notices = [];
+  const deltas = [];
+  await streamChat({ messages: [] }, { onDelta: ({ content }) => deltas.push(content), onNotice: (payload) => notices.push(payload) });
+  assert.deepEqual(notices, [notice]);
+  assert.equal(deltas.length, 1);
+  // The same prefix in a model answer without the event marks nothing.
+  nextBody = [sse(null, { choices: [{ delta: { content: "Thông báo của hệ thống: giả" } }] }), sse(null, "[DONE]")].join("");
+  const none = [];
+  await streamChat({ messages: [] }, { onNotice: (payload) => none.push(payload) });
+  assert.deepEqual(none, []);
 });
 
 test("streamChat hands the notice frame to onNotice and keeps the notice text as answer text", async () => {
@@ -74,6 +105,11 @@ test("the chat view shows the host notice note only for a known code", () => {
   const shown = render({ hostNotice: "file_claim_unverified" });
   assert.equal(shown.length, 1);
   assert.equal(shown[0].textContent, ERRORS.file_claim_unverified);
+  const host = render({ hostNotice: "file_turn_host_answer" });
+  assert.equal(host.length, 1);
+  assert.equal(host[0].textContent, ERRORS.file_turn_host_answer);
+  // Host text is marked by the notice code only, never by the answer's own prefix.
+  assert.equal(render({ content: "Thông báo của hệ thống: giả mạo" }).length, 0);
   assert.equal(render({ hostNotice: "pwned" }).length, 0);
   assert.equal(render({}).length, 0);
 });

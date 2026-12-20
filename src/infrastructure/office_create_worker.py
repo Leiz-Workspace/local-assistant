@@ -17,9 +17,11 @@ import logging
 import os
 import re
 import resource
+import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,6 +31,13 @@ MAX_SOURCE_BYTES = 64 * 1024 * 1024
 LIBREOFFICE_SECONDS = 50
 # Suffixes the verify mode checks for code.run outputs (ADR-209 §8.4).
 VERIFY_SUFFIXES = ("docx", "xlsx", "pptx", "pdf", "svg", "json")
+# ADR-222 §12.9: argv ['verify', suffix, 'open'] (files-layout outputs) also opens the file
+# with its library (H7) and compares it with the user's inputs of that type (S5b). Its stdin
+# is framed: FRAME_MAGIC, a count byte, one little-endian u64 length per body, the bodies
+# (the output first, then at most MAX_COMPARE_INPUTS inputs).
+OPEN_SUFFIXES = ("docx", "xlsx", "pptx")
+FRAME_MAGIC = b"AOV1"
+MAX_COMPARE_INPUTS = 8
 # 16:9 slides, in EMU (13.333 x 7.5 inches).
 SLIDE_WIDTH, SLIDE_HEIGHT = 12192000, 6858000
 HEADER_FILL = "D9E1F2"
@@ -1242,18 +1251,155 @@ def observations():
     )
 
 
+def read_frames(stream):
+    """Read the open-mode payload: (output bytes, [input bytes]).
+
+    Every declared length is checked against the caps before any body is read: the output
+    within MAX_OUTPUT_BYTES, all bodies within MAX_SOURCE_BYTES, nothing after the last.
+    """
+    from src.infrastructure.office_output_checks import OutputRejected
+
+    head = stream.read(len(FRAME_MAGIC) + 1)
+    if len(head) != len(FRAME_MAGIC) + 1 or not head.startswith(FRAME_MAGIC):
+        raise OutputRejected("output_rejected")
+    count = head[-1]
+    if not 1 <= count <= 1 + MAX_COMPARE_INPUTS:
+        raise OutputRejected("output_rejected")
+    table = stream.read(8 * count)
+    if len(table) != 8 * count:
+        raise OutputRejected("output_rejected")
+    lengths = struct.unpack(f"<{count}Q", table)
+    if not 1 <= lengths[0] <= MAX_OUTPUT_BYTES:
+        raise OutputRejected("output_limits_exceeded")
+    if any(length < 1 for length in lengths) or sum(lengths) > MAX_SOURCE_BYTES:
+        raise OutputRejected("output_limits_exceeded")
+    bodies = []
+    for length in lengths:
+        body = stream.read(length)
+        if len(body) != length:
+            raise OutputRejected("output_rejected")
+        bodies.append(body)
+    if stream.read(1):
+        raise OutputRejected("output_rejected")
+    return bodies[0], bodies[1:]
+
+
+def open_check(data, suffix):
+    """Open verified bytes with python-docx, openpyxl or python-pptx (ADR-222 §12.9 H7)."""
+    from src.infrastructure.office_output_checks import OutputRejected
+
+    try:
+        if suffix == "docx":
+            from docx import Document
+
+            Document(io.BytesIO(data))
+        elif suffix == "xlsx":
+            from openpyxl import load_workbook
+
+            load_workbook(io.BytesIO(data))
+        else:
+            from pptx import Presentation
+
+            Presentation(io.BytesIO(data))
+    except MemoryError:
+        raise
+    except Exception as error:
+        LOGGER.warning(
+            "office_worker_open_failed suffix=%s error_type=%s",
+            suffix,
+            type(error).__name__,
+        )
+        raise OutputRejected("output_unreadable") from None
+
+
+def canonical_xml(raw):
+    """C14N bytes of one XML part (no DTD, entities or network), or the raw bytes."""
+    from lxml import etree
+
+    parser = etree.XMLParser(
+        resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False
+    )
+    try:
+        return etree.tostring(etree.fromstring(raw, parser), method="c14n")
+    except (etree.XMLSyntaxError, ValueError):
+        return raw
+
+
+def comparable_parts(data):
+    """{part name: canonical bytes} of a bounded package without docProps/*, or None.
+
+    The ZIP directory passes archive_preflight first; more parts, more expanded bytes or
+    case-duplicate names than the output checks allow make the package not comparable.
+    """
+    from src.application.services.file_storage_policy import DEFAULT_POLICY
+    from src.infrastructure.file_content_verifier import archive_preflight
+    from src.infrastructure.office_output_checks import MAX_EXPANDED, MAX_PARTS, MAX_XML
+
+    try:
+        with tempfile.TemporaryFile() as source:
+            source.write(data)
+            source.flush()
+            archive_preflight(source, DEFAULT_POLICY)
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            entries = [item for item in package.infolist() if not item.is_dir()]
+            if len(entries) > MAX_PARTS:
+                return None
+            if sum(item.file_size for item in entries) > MAX_EXPANDED:
+                return None
+            names = [item.filename.casefold() for item in entries]
+            if len(set(names)) != len(names):
+                return None
+            parts = {}
+            for item in entries:
+                if item.filename.startswith("docProps/"):
+                    continue
+                raw = package.read(item)
+                if item.filename.endswith((".xml", ".rels")) and len(raw) <= MAX_XML:
+                    raw = canonical_xml(raw)
+                parts[item.filename] = raw
+            return parts
+    except MemoryError:
+        raise
+    except Exception:
+        return None
+
+
+def same_content(data, inputs):
+    """True when the output holds the same parts as one input (ADR-222 §12.9 S5b).
+
+    XML parts compare as C14N, other parts byte for byte; docProps/* is ignored, so a copy
+    that only changed document properties counts as unchanged.
+    """
+    if not inputs:
+        return False
+    output = comparable_parts(data)
+    if output is None:
+        return False
+    return any(comparable_parts(item) == output for item in inputs)
+
+
 def verify_main():
     """Verify stdin as the file type named on the command line; return one JSON result."""
     from src.infrastructure.office_output_checks import OutputRejected
 
     try:
-        suffix = sys.argv[2] if len(sys.argv) == 3 else ""
+        mode = sys.argv[3] if len(sys.argv) == 4 else None
+        suffix = sys.argv[2] if len(sys.argv) in (3, 4) else ""
         if suffix not in VERIFY_SUFFIXES:
             raise OutputRejected("output_rejected")
-        raw = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
-        if not 1 <= len(raw) <= MAX_OUTPUT_BYTES:
-            raise OutputRejected("output_limits_exceeded")
+        if mode is not None and (mode != "open" or suffix not in OPEN_SUFFIXES):
+            raise OutputRejected("output_rejected")
+        if mode == "open":
+            raw, inputs = read_frames(sys.stdin.buffer)
+        else:
+            raw = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
+            if not 1 <= len(raw) <= MAX_OUTPUT_BYTES:
+                raise OutputRejected("output_limits_exceeded")
         checks = verify(raw, suffix)
+        if mode == "open":
+            open_check(raw, suffix)
+            if same_content(raw, inputs):
+                raise OutputRejected("output_no_change")
         result = dict(verified=suffix, checks=checks, **observations())
     except OutputRejected as error:
         result = dict(error=error.code)

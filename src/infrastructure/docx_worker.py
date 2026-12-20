@@ -74,7 +74,14 @@ def main():
             source.seek(0)
             with zipfile.ZipFile(source) as package:
                 root = parse_xml(package.read("word/document.xml"))
-                view = inspect_document(package, root)
+                # ADR-222 §12.6: only a read asks for hidden text marking, and only as
+                # exactly {"mark_hidden": true}; any other payload reads unmarked.
+                view = inspect_document(
+                    package,
+                    root,
+                    mark_hidden=operation == "read"
+                    and payload == {"mark_hidden": True},
+                )
                 if operation == "rewrite":
                     data = rewrite_document(package, root, payload)
                 else:
