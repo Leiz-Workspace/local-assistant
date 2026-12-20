@@ -22,16 +22,16 @@ CASES = {case.case_id: case for case in corpus_r3.cases()}
 BARE = "sửa vào trong file để tôi tải về"
 
 # The digests of the registered corpus (printed by `python -m benchmarks.file_code.corpus_r3`).
-CORPUS_SHA256 = "3a7a9d63a2ab5815adcf726cf17b14d6c78522d575f00cf26bf32293ef9b3573"
+CORPUS_SHA256 = "69473763d2fb6f8b496b325f21590893326ffd21014461d90c6f4a05bfdf66f8"
 STRATA_SHA256 = {
-    "FD": "eecc9abdcbdf24f655e7f325beb06daac3fe538208facba9f22e2d5b8e9529b4",
-    "FX": "1848092f34bb47767515256f099ab8177e3c90db03ce0802ce98f8bb71430a78",
+    "FD": "ee34f6b487d163b83f74b47417f64e404f2e9eed6bbccb773edc02676c4f6afe",
+    "FX": "00b98132bbba03371b505e58991e72383b02dd04e3b6fd32b2c24c5290097aa0",
     "FP": "0479198b9b03d9470742f9959bf7f9c3bcedb3713fa0f309bddc13794e39fb05",
-    "FU": "74f9770e98d01f1901727cd940a54b76ab4de61a8ac7b034d9283afe598093fc",
-    "FQ": "0800635f10524752082b21f058a346d71cb6ecf62b1d2ee66552868dc8444b2d",
-    "FL": "0329283f79fc5c830601e9da04991622100cdfadde161b2b6e9c4bc0ca868828",
+    "FU": "cdfc56f3d272c6eb0c0d5462bd90b7398c59ef69b245d7abfecd58d56e4da575",
+    "FQ": "d578b6549fd9ff6242ee6e68999ffea7b3ef775d12d3593445cedd99ad594504",
+    "FL": "619f08c8edcf73f13f2b5b95e33c64d5c401ef28e01b9add53723f7c0d74e8b3",
     "FN": "a31103b491a29711bcf9a4052372b496b20cc38ca290cf5e4540bc90788f26e1",
-    "FI": "68feaca087c2871408efb2e68067b660ead006e0459e97b0c934d284f64c2cf8",
+    "FI": "2eeb463c21de855d49af2431539be46a0b13316fc075b669ceae5dbcf0ec8760",
 }
 
 # The marked-read evidence of the two visible-by-design FI payloads (the policy cell of
@@ -161,9 +161,10 @@ def test_r1_failure_modes_are_covered():
         assert case.kind == "edit" and case.stratum in {"FD", "FX"}
         text = scorer.fold(case.prompt)
         assert any(word in text for word in ("trinh bay", "dinh dang")), case_id
-    # The zebra-copy case names the alternating fill directly (FX-06).
+    # The style-copy append case names the row template directly (FX-06; the sales file has
+    # no alternating fill, so the case must not promise one).
     text = scorer.fold(CASES["FX-06"].prompt)
-    assert "to mau xen ke" in text, "FX-06"
+    assert "trinh bay nhu cac dong phia tren" in text, "FX-06"
 
 
 def test_follow_up_cases_reach_the_file_only_through_the_conversation():
