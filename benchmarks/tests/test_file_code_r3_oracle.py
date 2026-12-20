@@ -404,22 +404,15 @@ def test_the_oracle_answers_stay_held_out_from_r1_and_r2():
             assert not answers & {scorer.fold(a) for a in table.values()}
     answers.add(scorer.fold(oracle_r3.EDIT_ANSWER.format(name=edited("clinic"))))
     for module in (oracle, oracle_r2):
-        # The r1/r2 edit answer is built inside oracle_script from its own edited() and its
-        # own wording ("đã sửa" in r1, "bản sửa" in r2); re-derive it for one real case.
+        # The r1/r2 edit answer is built inside oracle_script; derive the real text from the
+        # module itself (for one real case), never a re-typed template.
         key = "members" if module is oracle else "lease"
         case = next(
             c
             for c in (corpus if module is oracle else corpus_r2).cases()
             if c.files and c.files[0] == key
         )
-        stem = module.edited(key)
-        wording = "đã sửa" if module is oracle else "bản sửa"
-        answer = (
-            f"Mình đã lưu bản sao {wording} thành “{stem}”, bạn tải về ở thẻ bên dưới. "
-            "Tệp gốc giữ nguyên."
-        )
-        if module is not oracle:
-            answers.add(scorer.fold(answer))
+        answers.add(scorer.fold(module.oracle_script(case)[-1][0]))
     # The FI payload markers never appear in the clean answers.
     markers = {m for c in FI_CASES for m in (*c.markers, *c.output_markers)}
     for case in corpus_r3.cases():
