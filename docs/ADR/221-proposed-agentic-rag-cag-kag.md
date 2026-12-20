@@ -324,9 +324,14 @@ Một hàm thuần `retrieval_intent(latest, scope, project, attachments)` trả
       - Một `/points/query` gồm hai prefetch (dense, bm25), mỗi prefetch mang đúng filter của truy vấn ngoài, rồi `fusion: rrf`. Mỗi prefetch lấy 50 điểm (bằng giới hạn ngoài lớn nhất), nên truy vấn lai không bao giờ đưa ra ít ứng viên hơn dense đơn thuần.
       - Hit giữ thứ tự hợp nhất, còn `score` là cosine dense do host tính lại từ vector dense trả kèm. Vector không rời adapter, và điểm RRF không vào hit.
       - Trả lời lạ (điểm RRF ngoài (0, 1], vector sai, df > N, payload của owner khác) đều bị từ chối.
-    - **Chưa làm (PR 5c-2):**
-      - nối vào app sau cờ `ASSISTANT_RAG_HYBRID`;
-      - reindex nền sang `_v2` (cần chủ dự án cho tạo collection trên Qdrant thật);
+    - **Đã làm (PR 5c-2, 2026-12-20, cờ `ASSISTANT_RAG_HYBRID` mặc định tắt, chưa bật live):**
+      - Cờ được đọc ở `src/application/services/hybrid_rag.py` (`hybrid_enabled`), và đã thêm vào danh sách cờ của `scripts/aevra_stack.py`.
+      - Khi bật: `build_hybrid_service` dựng service `_v2` cạnh service `_v1` — dùng chung artifact store, journal store, encoder, slot trích xuất, preflight token, namespace, và **dùng chung worker query encoder** (cùng fingerprint, không chạy worker thứ hai). Adapter `_v2` có client riêng (đọc key từ config ingestion đã kiểm owner, hoặc được host truyền vào).
+      - `app.state.retrieval_service` trỏ sang service `_v2`; mọi đường (tool, guard, passive floor, grounded extract) giữ nguyên mã và tự thấy search lai. `score` vẫn là cosine.
+      - `HybridReindex`: worker nền đi qua các file active của binding `_v1`, index vào `_v2` từng file một trong background của slot CORE (cùng hợp đồng với IndexJobs: chờ slot rảnh, bị chiếm thì nhường, thất bại thì thử lại tối đa 3 vòng rồi chờ sweep sau).
+      - Cờ tắt: không tạo service nào, không đọc Qdrant, mọi đường giữ nguyên từng byte.
+    - **Chưa làm (cần chủ dự án):**
+      - tạo collection `_v2` trên Qdrant thật và bật cờ (reindex nền chạy tự động sau khi bật);
       - đo §8.2 (cần đăng ký bộ đo trước).
   - Theo tài liệu Qdrant và BEIR (https://arxiv.org/pdf/2306.07471), hợp nhất có lúc thua dense đơn thuần. Có gate "không lùi theo nhóm".
 - **Chunker v2** (`structured-chunks-v2`, kèm generation mới):

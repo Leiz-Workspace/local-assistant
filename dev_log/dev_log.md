@@ -9560,3 +9560,21 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - `test-python` dùng `-n 3` trên Home Server; runner GitHub-hosted vẫn `-n 2`.
   - Chủ dự án đặt thêm `MemoryHigh` cho `system-ghrunners.slice`. Việc này cần sudo, chủ dự án tự chạy, nên không nằm trong repo.
 - **Đánh đổi:** một lần chạy `test-python` lâu hơn (trước khoảng 520 s với 6 worker), vẫn dưới `timeout-minutes: 45`.
+
+## 2026-12-20 — ADR-221 PR 5c-2: nối collection `_v2` lai vào app (cờ `ASSISTANT_RAG_HYBRID` tắt)
+
+- **Phạm vi:** nối phần cứng của PR 5c-1 vào app. Không bật cờ live, không chạm Qdrant thật, không restart CORE.
+- **Thay đổi:**
+  - `src/application/services/hybrid_rag.py` (mới): đọc cờ `ASSISTANT_RAG_HYBRID`, dựng service `_v2`, worker reindex nền.
+  - `apps/harness/main.py`: sau khi dựng service `_v1`, nếu cờ bật thì dựng service `_v2` (dùng chung store, journal store, encoder, slot, preflight, namespace và worker query encoder; adapter `_v2` có client riêng) và trỏ `retrieval_service` sang nó; dựng `HybridReindex` và start.
+  - `scripts/aevra_stack.py`: thêm `ASSISTANT_RAG_HYBRID` vào danh sách cờ.
+  - Cờ tắt: không tạo service nào, không đọc Qdrant, mọi đường giữ nguyên.
+  - Cờ bật: `HybridReindex` đi qua các file active của binding `_v1` và index vào `_v2` từng file một, trong background của slot CORE (chờ slot rảnh; AdmissionBusy thì thử lại; thất bại tối đa 3 vòng rồi đợi sweep sau; mỗi vòng quét lại nhật ký). Audit chỉ mang id và trạng thái.
+- **Kiểm thử (phần mềm, Qdrant giả):**
+  - `tests/test_hybrid_wiring.py` (6 test): cờ, dựng service dùng chung (journal store, query encoder, encoder, namespace, chunker, selection `_v2`), từ chối khi primary chưa sẵn sàng hoặc selection lệch ghim hoặc thiếu key, worker lấp `_v2` từ các hàng active của `_v1` (không re-queue file đã active, `_v1` không đổi), thử lại rồi từ bỏ, huỷ khi đang chạy.
+  - Bộ rộng (harness, index_jobs, ingestion, passive, RAG, retrieval, qdrant, chunks, guard, hybrid): 2786 passed, 6 skipped, 0 failed.
+  - Lỗi thật gặp khi viết: worker truyền chuỗi vào `index()` cần UUID; `asyncio.Event` tạo ngoài loop khiến waiter không bao giờ được đánh thức. Cả hai đã sửa và bị test bắt.
+- **Hạn chế:**
+  - `_v2` chưa có trên Qdrant thật: bật cờ khi collection chưa tồn tại thì service dựng xong nhưng `ensure()` của index đầu tiên sẽ tạo nó (đúng schema ghim).
+  - Chưa đo chất lượng (§8.2); chưa đăng ký bộ đo.
+  - Đường passive vẫn sắp lại theo cosine (thiết kế đã duyệt ở 5c-1).
