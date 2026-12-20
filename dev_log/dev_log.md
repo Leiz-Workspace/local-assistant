@@ -9550,3 +9550,13 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - OCR, commit chạy cố định (ADR-225 §8.2): bản đầu đòi mọi `meta.head` "chứa commit đính chính này". `production` squash-merge nên commit của nhánh không nằm trong lịch sử của nó, và một arm chạy lại sau mã thoát 3 vào ngày khác từ checkout đã đi tiếp sẽ mang head khác. Nay chọn trước một commit C (đỉnh nhánh nếu chạy trước merge, commit squash-merge nếu chạy sau), ghi vào §9, kiểm theo nội dung (ADR-225 tại C có §8.2; mười tệp của bảng §8 tại C khớp SHA), chạy mọi arm và mọi lần chạy lại từ một worktree tách riêng ở C với cây sạch; trước `score` mọi `meta.head` phải bằng C, khác thì lần chạy không đạt điều kiện đăng ký.
   - OCR, mức khẳng định (ADR-225 trạng thái, §8.1, §8.2, §9; dev_log): bỏ khẳng định rằng lần chạy đó chưa từng được chấm và rằng mọi điểm sửa chỉ đến từ đầu vào giả của review. Thay bằng điều có ghi chép: không có `report.json` trong `$HOME/.cache/ocr-eval-r1`, không có ghi chép chấm nào, và không có ghi chép nào cho biết đầu ra thô hay log có được xem trước khi viết bản đăng ký lại (khoảng 26 phút sau khi tệp `nemotron_full` ghi xong).
   - Test sau sửa theo review (cùng lệnh, `-n 2`, basetemp đã xóa): năm tệp OCR + RAG ở trên **201 passed** (OCR 128: thêm `test_r1b_pins_one_run_commit_checked_by_content_not_ancestry`, `test_first_registration_run_claims_stay_within_the_record`; RAG 73: thêm `test_measurement_lock_release_is_logged_before_the_bootstrap`, `test_core_stopped_validity_covers_the_lock_window_not_the_after_snapshot`, `test_core_stopped_analysis_covers_the_modules_the_live_path_calls`). Ruff sạch. Lệnh `docker events`/`journalctl` trong §11.5.1 chưa được chạy thử trên máy này (đang có lần đo GPU); chỉ kiểm phần mềm.
+## 2026-12-18 — CI: giảm worker pytest trên Home Server từ 6 xuống 3
+
+- **Nguyên nhân:**
+  - `systemd-oomd` giết GNOME Shell và dbus lúc 15:56, và app Claude lúc 16:35 (scope 5,1 GB), vì áp lực bộ nhớ trong `user@1000.service` vượt 69–75% (ngưỡng 50%) quá 20 giây.
+  - Cùng lúc có 3 runner CI, mỗi runner pytest `-n 6` (tới 18 worker), cùng pytest của các session Claude, app Aevra live và LibreOffice.
+  - Cũng trong khoảng đó, CI của #266 và của chính `production` (`3a55973`) lỗi ở các test đo thời gian và giới hạn tài nguyên.
+- **Thay đổi:**
+  - `test-python` dùng `-n 3` trên Home Server; runner GitHub-hosted vẫn `-n 2`.
+  - Chủ dự án đặt thêm `MemoryHigh` cho `system-ghrunners.slice`. Việc này cần sudo, chủ dự án tự chạy, nên không nằm trong repo.
+- **Đánh đổi:** một lần chạy `test-python` lâu hơn (trước khoảng 520 s với 6 worker), vẫn dưới `timeout-minutes: 45`.
