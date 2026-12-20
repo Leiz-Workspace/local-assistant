@@ -103,6 +103,14 @@ def test_worker_environment_is_cpu_only_offline_and_credential_free(monkeypatch)
     assert env["RAG_RERANK_MODEL_DIR"] == "/m"
 
 
+def test_worker_environment_profile_path_is_absolute(tmp_path, monkeypatch):
+    # A relative RAG_RERANK_PROFILE left the worker on its default stage-a profile:
+    # MODEL-EVAL-002 r1's R4 prewarm failed on exactly that (ADR-224 §11.7).
+    monkeypatch.chdir(tmp_path)
+    env = module.worker_environment(2, profile="configs/x.json")
+    assert env["RAG_RERANK_PROFILE"] == str((tmp_path / "configs/x.json").resolve())
+
+
 @pytest.mark.parametrize(
     ("value", "seconds"),
     [(None, 1800.0), ("0", 0.0), ("12.5", 12.5), ("-1", 1800.0), ("x", 1800.0)],

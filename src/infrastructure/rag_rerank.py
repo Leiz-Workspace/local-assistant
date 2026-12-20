@@ -255,7 +255,9 @@ def worker_environment(
         .split()[19],
     )
     if profile is not None:
-        env["RAG_RERANK_PROFILE"] = str(profile)
+        # Absolute: the worker's own PROFILE default is the committed stage-a file, and a
+        # relative path would silently fall back to it when the child resolves it elsewhere.
+        env["RAG_RERANK_PROFILE"] = str(Path(profile).resolve())
     if model_dir is not None:
         env["RAG_RERANK_MODEL_DIR"] = str(model_dir)
     if device == "cuda":
