@@ -46,8 +46,14 @@ def main():
                 raise StoragePolicyError("pptx_limits_exceeded", 413)
             verify_ooxml(source, "pptx", DEFAULT_POLICY)
             source.seek(0)
+            # ADR-222 §12.6: a marked read binds exactly {"mark_hidden": true} as its
+            # request; without a request file the read is unmarked, as before.
+            mark_hidden = False
+            if os.path.exists("/request.json"):
+                with open("/request.json", "rb") as request:
+                    mark_hidden = json.loads(request.read(64)) == {"mark_hidden": True}
             with zipfile.ZipFile(source) as package:
-                view = read_presentation(package)
+                view = read_presentation(package, mark_hidden=mark_hidden)
         data = json.dumps(view, ensure_ascii=False, separators=(",", ":")).encode(
             "utf-8"
         )

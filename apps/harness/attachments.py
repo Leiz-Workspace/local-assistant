@@ -24,7 +24,7 @@ from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.api.routes.conversations import require_local_client
 from apps.api.services.files import file_io
 from apps.api.services.vision_ocr import transcribe_image
-from apps.harness import office_text, routes
+from apps.harness import assistant_flags, office_text, routes
 from apps.harness.routes import (
     ATTACHMENT_BYTES,
     HarnessRoute,
@@ -44,6 +44,7 @@ from src.application.services.harness_index import INDEX_TYPES
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.docx_processor import process_docx
 from src.infrastructure.file_verifier import verify_file
+from src.infrastructure import office_hidden
 from src.infrastructure.image_normalizer import (
     MAX_STORED_IMAGE_BYTES,
     heif_available,
@@ -126,6 +127,78 @@ OFFICE_READERS = {
     "xlsx": (lambda source: process_xlsx(source, "display"), office_text.xlsx_sections),
     "pptx": (process_pptx, office_text.pptx_sections),
 }
+
+
+def hidden_units(view):
+    """(kinds, units) of the hidden content a marked view reports, for the audit line."""
+    kinds, units = [], 0
+    for paragraph in view.get("paragraphs") or ():
+        found = [item["kind"] for item in paragraph.get("hidden") or ()]
+        kinds += found
+        units += bool(found)
+    for sheet in view.get("sheets") or ():
+        if sheet.get("hidden"):
+            kinds.append(sheet["hidden"])
+            units += 1
+        found = [cell["hidden"] for cell in sheet["cells"] if cell.get("hidden")]
+        kinds += found
+        units += len(found)
+    for slide in view.get("slides") or ():
+        if slide.get("hidden"):
+            kinds.append(slide["hidden"])
+            units += 1
+        found = [item["kind"] for item in slide.get("hidden_paragraphs") or ()]
+        kinds += found
+        units += len(found)
+    return kinds, units
+
+
+def marked(read):
+    """A marked reader that also writes the attachment_hidden_content audit line."""
+
+    def reader(source):
+        view = read(source)
+        kinds, units = hidden_units(view)
+        if units:
+            # Kinds and counts only: never the hidden text, a name or a position.
+            LOGGER.info(
+                "attachment_hidden_content kind=%s units=%d",
+                office_hidden.summary(kinds),
+                units,
+            )
+        return view
+
+    return reader
+
+
+# ADR-222 §12.6: the same readers asking the worker to mark hidden text (flag on only).
+MARKED_READERS = {
+    "docx": (
+        marked(lambda source: process_docx(source, "read", mark_hidden=True)),
+        office_text.docx_sections,
+    ),
+    "xlsx": (
+        marked(lambda source: process_xlsx(source, "display", mark_hidden=True)),
+        office_text.xlsx_sections,
+    ),
+    "pptx": (
+        marked(lambda source: process_pptx(source, mark_hidden=True)),
+        office_text.pptx_sections,
+    ),
+}
+
+
+def office_reader(suffix, mark_hidden=None):
+    """The (reader, render) pair a model-facing read of an Office suffix uses.
+
+    ``mark_hidden`` None follows ASSISTANT_AGENT_FILE_CODE: with the flag on, hidden text is
+    fenced after a label (ADR-222 §12.6); off, the measured readers run unchanged.
+    """
+    if mark_hidden is None:
+        mark_hidden = assistant_flags.agent_file_code()
+    return (MARKED_READERS if mark_hidden else OFFICE_READERS)[suffix]
+
+
 # The final header is at most a few hundred bytes; pages are admitted against this reserve.
 HEADER_RESERVE = 1024
 MAX_LISTED_RANGES = 12
@@ -571,7 +644,7 @@ async def extract_office(source, name, suffix, media):
     """Read a verified Office or text file in the sandbox and cut it at a slide, sheet or line."""
     more = False
     if suffix in OFFICE_READERS:
-        reader, render = OFFICE_READERS[suffix]
+        reader, render = office_reader(suffix)
         sections = render(await file_io(reader, source))
     else:
         sections, more = await file_io(office_text.text_sections, source)

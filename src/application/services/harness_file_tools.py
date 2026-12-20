@@ -85,12 +85,13 @@ def _bounded(text: str, limit: int = MAX_OUTPUT_BYTES) -> tuple[str, bool]:
     return raw[:room].decode("utf-8", "ignore") + marker, True
 
 
-def _snippet(text, haystack, found, fold, head, tail):
+def _snippet(text, haystack, found, fold, head, tail, fence=""):
     """Show at most MAX_MATCH_CHARS of a matching line, centred near the match.
 
     head/tail say whether text starts at the start or reaches the end of its line; a cut side
     is marked with an ellipsis. Case folding can change lengths, so the match position in the
-    original text is found by bisection over folded prefix lengths.
+    original text is found by bisection over folded prefix lengths. A line that starts with
+    ``fence`` (hidden text, ADR-222 §12.6) keeps it in front when its start is cut.
     """
     if len(haystack) == len(text):
         index = found
@@ -104,6 +105,8 @@ def _snippet(text, haystack, found, fold, head, tail):
     window = text[begin : begin + MAX_MATCH_CHARS]
     prefix = "…" if begin > 0 or not head else ""
     suffix = "…" if begin + MAX_MATCH_CHARS < len(text) or not tail else ""
+    if fence and begin > 0 and text.startswith(fence):
+        prefix = fence + prefix
     return prefix + " ".join(window.split()) + suffix
 
 
@@ -176,14 +179,15 @@ class HarnessFileTools:
     def _read_sections(self, kind, row, suffix, start, end):
         """Read whole sheets or slides and report whether the last shown one was cut partway."""
         from apps.harness import office_text
-        from apps.harness.attachments import OFFICE_READERS, SOURCE_POLICY
+        from apps.harness.attachments import SOURCE_POLICY, office_reader
         from src.infrastructure.file_verifier import verify_file
 
         _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
         with stream:
             verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
             stream.seek(0)
-            reader, render = OFFICE_READERS[suffix]
+            # ADR-222 §12.6: with the flag on, hidden text is fenced as in attachments.
+            reader, render = office_reader(suffix)
             sections = render(reader(stream))
         selected = [
             section
@@ -299,7 +303,11 @@ class HarnessFileTools:
             _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
             with stream:
                 from src.infrastructure.file_verifier import verify_file
-                from apps.harness.attachments import SOURCE_POLICY, OFFICE_READERS
+                from apps.harness.attachments import (
+                    OFFICE_READERS,
+                    SOURCE_POLICY,
+                    office_reader,
+                )
 
                 verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
                 stream.seek(0)
@@ -307,9 +315,8 @@ class HarnessFileTools:
                 # scan or the item cap stopped before the end of the file.
                 more = False
                 if suffix in OFFICE_READERS:
-                    sections = OFFICE_READERS[suffix][1](
-                        OFFICE_READERS[suffix][0](stream)
-                    )
+                    reader, render = office_reader(suffix)
+                    sections = render(reader(stream))
                     entries = [
                         (number, f"{number}: {name or 'section'} ({len(lines)} lines)")
                         for number, name, lines in sections[:MAX_OUTLINE_ITEMS]
@@ -367,11 +374,19 @@ class HarnessFileTools:
         Returns the total match count and whether the scan stopped before the end. A line
         counts once however often the pattern occurs in it.
         """
-        from apps.harness.attachments import OFFICE_READERS, SOURCE_POLICY
+        from apps.harness.attachments import (
+            OFFICE_READERS,
+            SOURCE_POLICY,
+            office_reader,
+        )
         from src.infrastructure.file_verifier import verify_file
+
+        from apps.harness.office_text import FENCE
 
         suffix = row["name"].rsplit(".", 1)[-1].lower()
         total = 0
+        # ADR-222 §12.6: a marked Office read fences hidden lines; a cut line keeps it.
+        fence = ""
 
         def fold(text):
             return text if case_sensitive else text.casefold()
@@ -387,9 +402,8 @@ class HarnessFileTools:
             total += 1
             if len(matches) < max_matches:
                 label = f"[{number}]" if unit == "line" else f"[{unit}:{number}]"
-                matches.append(
-                    f"{label} {_snippet(text, haystack, found, fold, head, tail)}"
-                )
+                snippet = _snippet(text, haystack, found, fold, head, tail, fence)
+                matches.append(f"{label} {snippet}")
             return True
 
         def visit(unit, number, line):
@@ -402,7 +416,9 @@ class HarnessFileTools:
             if suffix == "pdf":
                 return total, self._scan_pdf(stream, visit, SOURCE_POLICY)
             if suffix in OFFICE_READERS:
-                reader, render = OFFICE_READERS[suffix]
+                reader, render = office_reader(suffix)
+                if (reader, render) != OFFICE_READERS[suffix]:
+                    fence = FENCE
                 sections = render(reader(stream))
                 if suffix == "docx":
                     lines = [line for line in sections[0][2] if line.strip()]

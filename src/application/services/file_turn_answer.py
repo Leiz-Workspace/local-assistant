@@ -1,0 +1,382 @@
+"""The host's answer policy on a files-layout turn (ADR-222 §12.3, flag on only).
+
+File facts belong to the host: whether a new file exists, its name and whether the user's
+original changed. ``turn_facts`` collects them from the turn's code.run records,
+``answer_policy`` decides whether the model's answer passes (``pass``), is replaced by host
+text without an answer call (``host``) or is kept under a host status block (``guarded``),
+and ``decide_guarded`` applies the guarded rules to the model's text.
+
+Host text is built only from finite parts: stored host names (in a code span, JSON-quoted),
+counts, allowlisted exception class names, Vietnamese reason texts and tool names. It never
+carries a refused output name, a program-chosen name, an input name, file content or stderr,
+and never affirms "đã tạo/lưu/sửa". Pure functions: no I/O, no logging.
+"""
+
+from __future__ import annotations
+
+import builtins
+import json
+import re
+from dataclasses import dataclass, field
+
+from src.application.services.agent_loop import has_call_markup, strip_call_markup
+from src.application.services.file_claim_guard import (
+    NOTICE_HEAD,
+    TurnFiles,
+    append_notice,
+    file_claim_notice,
+    fold_name,
+    named,
+    neutralise_notice_lines,
+    reason_text,
+    turn_files,
+)
+
+NOTICE_CODE = "file_turn_host_answer"
+EXECUTED = frozenset({"completed", "failed"})
+# Loop exits after which the model wrote no finished answer of its own (§12.3 (d)).
+NON_FINAL_EXITS = frozenset({"repeat", "budget", "incomplete", "markup", "run_cap"})
+WRITE_EFFECTS = frozenset({"W", "X"})
+MAX_NAMED = 4
+NAME_CHARS = 120
+# Exception class names the host may show: builtin exceptions and the office libraries'
+# package errors. Anything else is "lỗi chương trình".
+EXC_ALLOWLIST = frozenset(
+    name
+    for name, value in vars(builtins).items()
+    if isinstance(value, type) and issubclass(value, BaseException)
+) | frozenset({"BadZipFile", "PackageNotFoundError", "InvalidFileException"})
+PROGRAM_ERROR = "lỗi chương trình"
+STATUS_ERRORS = {
+    "timeout": "chạy quá thời gian",
+    "cpu_limit": "vượt giới hạn CPU",
+    "memory_limit": "vượt giới hạn bộ nhớ",
+    "output_limit": "vượt giới hạn đầu ra",
+    "cancelled": "bị hủy",
+}
+STATE_TEXT = {"completed": "chạy xong", "failed": "lỗi"}
+ERROR_LINE = re.compile(r"^\s*([A-Za-z_][\w.]*)\s*(?::|$)")
+ORIGINAL_KEPT = "Tệp gốc bạn gửi giữ nguyên."
+RETRY = "Bạn có thể yêu cầu thử lại, hoặc nói rõ hơn cần thay đổi gì."
+
+
+@dataclass(frozen=True)
+class TurnFacts:
+    """The host's file facts of one turn (ADR-222 §12.3)."""
+
+    file_layout: bool = False
+    exit: str = "answer"
+    runs: int = 0
+    failed: int = 0
+    last_error: str = ""
+    failed_after_save: bool = False
+    writes: bool = False
+    stored: tuple = ()  # host names, newest first
+    rejected: tuple = ()  # (name, code, reason or None)
+    renamed: tuple = ()  # program names the host replaced
+    side_effects: tuple = ()  # (tool, state, effect) of other executed tools
+    upload_unchanged: bool = False
+    approval: bool = False
+    files: TurnFiles = field(default_factory=TurnFiles)
+
+    @property
+    def original_kept(self):
+        """True when every upload's SHA is unchanged and no W/X tool executed."""
+        return self.upload_unchanged and not any(
+            effect in WRITE_EFFECTS for _, _, effect in self.side_effects
+        )
+
+    @property
+    def refused_only(self):
+        """Refused output names that no stored file carries."""
+        stored = {fold_name(name) for name in self.stored}
+        return tuple(
+            name for name, _, _ in self.rejected if fold_name(name) not in stored
+        )
+
+
+def error_class(stderr):
+    """The allowlisted exception class of a traceback's last line, else PROGRAM_ERROR."""
+    for line in reversed(str(stderr or "").splitlines()):
+        if not line.strip():
+            continue
+        match = ERROR_LINE.match(line)
+        name = match.group(1).rsplit(".", 1)[-1] if match else ""
+        return name if name in EXC_ALLOWLIST else PROGRAM_ERROR
+    return PROGRAM_ERROR
+
+
+def run_error(display):
+    """The shown error of one failed run: an allowlisted class or a status text."""
+    status = display.get("status")
+    if status in STATUS_ERRORS:
+        return STATUS_ERRORS[status]
+    return error_class(display.get("stderr"))
+
+
+def turn_facts(
+    observations,
+    artifacts=(),
+    *,
+    file_layout,
+    exit,
+    side_effects=(),
+    upload_unchanged=False,
+    inputs=(),
+    known=(),
+    approval=False,
+):
+    """Collect the host's file facts of a turn from its observations.
+
+    Only a code.run observation in an executed state counts as a run; a run fails when its
+    status is not ``completed`` or its exit code is not 0 (an infrastructure failure, with
+    no display record, fails too).
+    """
+    runs = failed = 0
+    last_error = ""
+    stored_order = []
+    renamed = []
+    writes = False
+    failed_after_save = False
+    for observation in observations or ():
+        if getattr(observation, "tool", None) != "code.run":
+            continue
+        if getattr(observation, "state", None) not in EXECUTED:
+            continue
+        runs += 1
+        display = getattr(observation, "display", None)
+        if not isinstance(display, dict):
+            failed += 1
+            last_error = PROGRAM_ERROR
+            failed_after_save = bool(stored_order)
+            continue
+        writes = writes or display.get("writes") is True
+        if display.get("status") != "completed" or display.get("exit_code") != 0:
+            failed += 1
+            last_error = run_error(display)
+            failed_after_save = bool(stored_order)
+        for row in display.get("files") or ():
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                continue
+            program = row.get("program_name")
+            if isinstance(program, str) and fold_name(program) != fold_name(
+                row["name"]
+            ):
+                renamed.append(program)
+            if row.get("state") == "stored":
+                stored_order.append(row["name"])
+                failed_after_save = False
+    files = turn_files(observations, artifacts, inputs, known)
+    stored = list(reversed(stored_order))
+    for name in reversed(files.stored):
+        if name not in stored:
+            stored.append(name)
+    return TurnFacts(
+        file_layout=bool(file_layout),
+        exit=exit if isinstance(exit, str) else "answer",
+        runs=runs,
+        failed=failed,
+        last_error=last_error,
+        failed_after_save=failed_after_save,
+        writes=writes,
+        stored=tuple(stored),
+        rejected=files.rejected,
+        renamed=tuple(dict.fromkeys(renamed)),
+        side_effects=tuple(side_effects or ()),
+        upload_unchanged=upload_unchanged is True,
+        approval=approval is True,
+        files=files,
+    )
+
+
+def answer_policy(facts, flag_on):
+    """``pass``, ``host`` or ``guarded`` for one turn (§12.3 table)."""
+    if not flag_on or not facts.file_layout or facts.approval:
+        return "pass"
+    if not facts.stored and (facts.writes or facts.rejected):
+        return "host"
+    return "guarded"
+
+
+def code_name(name):
+    """A stored host name as the answer shows it: JSON-quoted inside a code span."""
+    quoted = json.dumps(name[:NAME_CHARS], ensure_ascii=False)
+    return f"`` {quoted} ``" if "`" in quoted else f"`{quoted}`"
+
+
+def holds_refused(name, facts):
+    """True when a stored name contains a refused-only output name (folded).
+
+    Host naming keeps the turn's output names apart (output_naming.unique); this guards the
+    invariant that host text never names a refused output even if they meet.
+    """
+    folded = fold_name(name)
+    return any(
+        fold_name(refused) and fold_name(refused) in folded
+        for refused in facts.refused_only
+    )
+
+
+def stored_list(facts):
+    """At most MAX_NAMED stored names, newest first, then "và N tệp khác".
+
+    A stored name holding a refused-only name is counted, not shown.
+    """
+    names = [name for name in facts.stored if not holds_refused(name, facts)]
+    names = names[:MAX_NAMED]
+    extra = len(facts.stored) - len(names)
+    if not names:
+        return f"{extra} tệp"
+    shown = ", ".join(code_name(name) for name in names)
+    return f"{shown} và {extra} tệp khác" if extra > 0 else shown
+
+
+def refusal_reasons(rejected):
+    """The distinct Vietnamese reasons of refused outputs (never their names)."""
+    reasons = []
+    for _, code, reason in rejected:
+        text = reason_text(code, reason)
+        if text not in reasons:
+            reasons.append(text)
+    return "; ".join(reasons)
+
+
+def side_effect_line(facts):
+    """The other executed tools of the turn, by name and state, or ""."""
+    seen = {}
+    for tool, state, _ in facts.side_effects:
+        seen[tool] = STATE_TEXT.get(state, "đã chạy")
+    if not seen:
+        return ""
+    listed = ", ".join(f"{tool} ({state})" for tool, state in seen.items())
+    return f"Công cụ khác đã chạy trong lượt: {listed}."
+
+
+def host_answer(facts):
+    """The host's text of a turn: template A (nothing stored) or B (a file stored)."""
+    lines = []
+    if facts.stored:
+        lines.append(
+            f"{NOTICE_HEAD} tệp mới: {stored_list(facts)} (tải ở thẻ code.run)."
+        )
+        if facts.failed_after_save:
+            lines.append(
+                "- Các lần chạy sau tệp này gặp lỗi (lỗi cuối: "
+                f"{facts.last_error or PROGRAM_ERROR}); hãy mở tệp để kiểm tra."
+            )
+        refused = [item for item in facts.rejected if item[0] in facts.refused_only]
+        if refused:
+            lines.append(
+                f"- {len(refused)} tệp khác không qua bước kiểm tra: "
+                f"{refusal_reasons(refused)}."
+            )
+    else:
+        lines.append(
+            f"{NOTICE_HEAD} yêu cầu sửa tệp chưa hoàn thành. Lượt này không có tệp mới "
+            "nào được giữ."
+        )
+        if facts.runs:
+            line = f"- Chương trình đã chạy {facts.runs} lần, {facts.failed} lần lỗi"
+            if facts.failed:
+                line += f" (lỗi cuối: {facts.last_error or PROGRAM_ERROR})"
+            lines.append(line + ".")
+        if facts.rejected:
+            lines.append(
+                f"- {len(facts.rejected)} tệp chương trình ghi ra không qua bước kiểm "
+                f"tra: {refusal_reasons(facts.rejected)}."
+            )
+    other = side_effect_line(facts)
+    if other:
+        lines.append(f"- {other}")
+    if facts.original_kept:
+        lines.append(f"- {ORIGINAL_KEPT}")
+    if not facts.stored:
+        lines.append(f"- {RETRY}")
+    return "\n".join(lines)
+
+
+def status_line(facts):
+    """The status block a guarded answer always ends with."""
+    if facts.stored:
+        line = f"> Tệp mới: {stored_list(facts)} (tải ở thẻ code.run)."
+        return f"{line} {ORIGINAL_KEPT}" if facts.original_kept else line
+    return "> Lượt này không tạo tệp mới nào."
+
+
+def fixed_answer(facts, policy):
+    """(text, notice policy) when the answer does not depend on the model, else None.
+
+    ``host`` always; ``guarded`` with a stored file after a non-final exit, which would be
+    replaced whatever the model wrote, so no answer call is made for it.
+    """
+    if policy == "host":
+        return host_answer(facts), "host"
+    if policy == "guarded" and facts.stored and facts.exit in NON_FINAL_EXITS:
+        return host_answer(facts), "replaced"
+    return None
+
+
+@dataclass(frozen=True)
+class GuardedAnswer:
+    """The visible answer of a guarded turn, its notice policy and any claim notice."""
+
+    text: str
+    policy: str
+    notice: object = None
+
+
+def decide_guarded(text, facts):
+    """Apply the guarded rules (§12.3) to the model's answer text.
+
+    With a stored file the answer is replaced by template B when it names a refused-only
+    output or a renamed program name outside the stored, input and known names, when
+    ``named_not_stored`` fires, when it is empty or only markup, or after a non-final exit;
+    otherwise it is kept with the status block. With nothing stored the text is kept, the
+    status line follows and the strict claim notice is appended when it fires. Forged
+    host-notice and status-block lines are quoted first.
+    """
+    raw = text if isinstance(text, str) else ""
+    body = strip_call_markup(raw) if has_call_markup(raw) else raw
+    if facts.stored:
+        notice = file_claim_notice(body, facts.files, strict=True)
+        # Names that exist: a refused or renamed name inside one of them is not named.
+        existing = (*facts.stored, *facts.files.inputs, *facts.files.known)
+        if (
+            not body.strip()
+            or facts.exit in NON_FINAL_EXITS
+            or any(
+                named(raw, name, existing)
+                for name in (*facts.refused_only, *facts.renamed)
+            )
+            or (notice is not None and notice.rule == "named_not_stored")
+        ):
+            return GuardedAnswer(host_answer(facts), "replaced")
+        kept = neutralise_notice_lines(body).rstrip()
+        return GuardedAnswer(f"{kept}\n\n{status_line(facts)}", "appended")
+    kept = neutralise_notice_lines(body).rstrip()
+    answer = f"{kept}\n\n{status_line(facts)}" if kept else status_line(facts)
+    notice = file_claim_notice(body, facts.files, strict=True)
+    if notice is not None:
+        answer = append_notice(answer, notice)
+    return GuardedAnswer(answer, "appended", notice)
+
+
+def notice_event(policy, facts, notice=None):
+    """The ``event: notice`` payload of a host answer: finite codes, counts, bounded names.
+
+    Refused output names appear here only, never in the host text.
+    """
+    return {
+        "kind": "host_notice",
+        "code": NOTICE_CODE,
+        "policy": policy,
+        "exit": facts.exit,
+        "runs": facts.runs,
+        "failed": facts.failed,
+        "stored": [name[:NAME_CHARS] for name in facts.stored[:MAX_NAMED]],
+        "rejected": [
+            {"name": name[:NAME_CHARS], "code": code, "reason": reason}
+            for name, code, reason in facts.rejected[:MAX_NAMED]
+        ],
+        "rule": getattr(notice, "rule", None),
+    }

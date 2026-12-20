@@ -1456,9 +1456,10 @@ def read_pdf(stream, first, last, budget, policy):
 def read_office(stream, suffix, first, last, budget):
     """Read lines of a DOCX, or sheets of an XLSX, or slides of a PPTX, through the sandboxed readers."""
     from apps.harness import office_text
-    from apps.harness.attachments import OFFICE_READERS
+    from apps.harness.attachments import office_reader
 
-    reader, render = OFFICE_READERS[suffix]
+    # ADR-222 §12.6: with the flag on, hidden text is fenced as in attachments.
+    reader, render = office_reader(suffix)
     sections = render(reader(stream))
     if suffix == "docx":
         lines = [line for line in sections[0][2] if line.strip()]
