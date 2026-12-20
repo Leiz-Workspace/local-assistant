@@ -1,0 +1,730 @@
+{
+ "name": "adr221-8.2-mh-multistep-bilingual-v1",
+ "registered": "2026-12-20",
+ "note": "ADR-221 §8.2 multi-hop (MH) set: ~60 questions whose answer needs TWO of the v3 documents (join on a shared entity, or step 1 names a document whose content tells which document step 2 needs). Synthesized from the v3 fixture documents themselves (same files, no new documents), vi, en and cross-lingual (question language differs from the language of at least one needed document). 'expected' lists exactly the two documents that hold the answer; both must appear in the top-k window for a hit. Digest pinned in the registration report before the first run. Off-topic items are the v3 off-topic items (same file, deduplicated by id prefix mh-), so tau handling stays comparable.",
+ "split_rule": "registered_before_first_run",
+ "documents_ref": "benchmarks/fixtures/rag_hit5_v3/manifest.json",
+ "questions": [
+  {
+   "id": "mh-dev-en-001",
+   "text": "Which document lists the ferry winter timetable that the Saltmere SF21 file schedules, and what kind of file is the SF21 timetable itself?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "saltmere_sf21",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-002",
+   "text": "The warden manual of the Halden Ridge hut mentions a ferry operator for reaching the trailhead; name that operator's other document.",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "halden_hut_manual",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "pointer"
+  },
+  {
+   "id": "mh-dev-en-003",
+   "text": "Which two documents of this library mention children under three, one from the kindergarten admission notices and one from pet boarding?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "canhdieu_tuyensinh",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-004",
+   "text": "Which document describes printing-plant operating steps, and which admission notice names the same district as the homestay terms?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "phusa_print_sop",
+    "thongreo_homestay"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-005",
+   "text": "Name the two documents that both refer to solar panels: the generation log and the retail training deck.",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "marlow_solar_log",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-006",
+   "text": "The CIH220 user guide and which other document both cover staff training schedules?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "corvane_cih220",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-007",
+   "text": "Which document gives the marathon volunteer plan, and which kindergarten notice shares the theme of parent volunteering?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "songlam_halfmarathon",
+    "canhbuom_tuyensinh"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-008",
+   "text": "Which two documents discuss deposits: the homestay booking terms and which ferry document?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "thongreo_homestay",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-009",
+   "text": "The print shop SOP and which pet document both state cleaning routines before closing?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "phusa_print_sop",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-010",
+   "text": "Which document pairs the kindergarten butterfly admission notice with the kindergarten canh dieu admission notice, and why do both belong to the same institution type?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "canhbuom_tuyensinh",
+    "canhdieu_tuyensinh"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-001",
+   "text": "Tài liệu nào nêu lịch phà mùa đông mà tệp SF21 của Saltmere xếp lịch, và tệp SF21 bản thân nó là loại gì?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "saltmere_sf21",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-002",
+   "text": "Cẩm nang quản lý nhà nghỉ Halden Ridge nhắc đến nhà vận chuyển phà nào để tới điểm bắt đầu đường đi; hãy nêu tài liệu khác của nhà vận chuyển đó.",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "halden_hut_manual",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "pointer"
+  },
+  {
+   "id": "mh-dev-vi-003",
+   "text": "Hai tài liệu nào trong thư viện này đều nói về trẻ dưới ba tuổi: một từ thông báo tuyển sinh mầm non và một từ điều khoản lưu trú thú cưng?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "canhdieu_tuyensinh",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-004",
+   "text": "Tài liệu nào mô tả các bước vận hành xưởng in, và thông báo tuyển sinh nào nhắc cùng quận với điều khoản homestay?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "phusa_print_sop",
+    "thongreo_homestay"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-005",
+   "text": "Hãy nêu hai tài liệu cùng nói về pin mặt trời: nhật ký phát điện và bộ đào tạo bán lẻ.",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "marlow_solar_log",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-006",
+   "text": "Hướng dẫn sử dụng CIH220 và tài liệu nào khác cùng đề cập lịch đào tạo nhân viên?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "corvane_cih220",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-007",
+   "text": "Tài liệu nào là kế hoạch tình nguyện viên marathon, và thông báo mầm non nào cùng chủ đề phụ huynh tình nguyện?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "songlam_halfmarathon",
+    "canhbuom_tuyensinh"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-008",
+   "text": "Hai tài liệu nào nói về tiền đặt cọc: điều khoản đặt phòng homestay và tài liệu phà nào?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "thongreo_homestay",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-009",
+   "text": "Quy trình xưởng in và tài liệu nào về thú cưng cùng quy định việc dọn dẹp trước khi đóng cửa?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "phusa_print_sop",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-010",
+   "text": "Tài liệu nào ghép thông báo tuyển sinh mầm non Cánh Bướm với thông báo tuyển sinh mầm non Cánh Diều, và vì sao cả hai cùng một loại cơ sở?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "canhbuom_tuyensinh",
+    "canhdieu_tuyensinh"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-x-001",
+   "text": "Saltmere SF23 hướng dẫn hành khách có nhắc đặt cọc như điều khoản homestay Thông Reo không; hai tài liệu này ở định dạng gì?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "thongreo_homestay",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-x-002",
+   "text": "Sổ tay vận hành xưởng in Phusa và bản đào tạo bán lẻ CIH240: tài liệu nào nhắc điện năng mặt trời giống nhật ký Marlow?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "corvane_cih240",
+    "marlow_solar_log"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-x-003",
+   "text": "Kế hoạch tình nguyện viên marathon Sông Lâm năm 2027 và thông báo tuyển sinh Cánh Bướm: cả hai đều cần tình nguyện viên phụ huynh ở ngày nào?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "songlam_halfmarathon",
+    "canhbuom_tuyensinh"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-x-004",
+   "text": "Halden Ridge hut warden manual names a check-in window like the homestay terms of Thong Reo; which two documents say when guests may arrive?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "halden_hut_manual",
+    "thongreo_homestay"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-x-005",
+   "text": "Thông báo tuyển sinh mầm non Cánh Diều ghi nhận học phí theo tháng như điều khoản lưu trú của Moss and Pine; hai tài liệu này thuộc hai lĩnh vực gì?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "canhdieu_tuyensinh",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-001",
+   "text": "Which ferry document should a reader consult after the SF21 winter timetable mentions passenger rules, and what does that second document cover?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "saltmere_sf21",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "pointer"
+  },
+  {
+   "id": "mh-heldout-en-002",
+   "text": "Two documents mention weekday opening hours: the print shop SOP and which other document?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "phusa_print_sop",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-003",
+   "text": "Which kindergarten admission notice and which marathon document both ask parents to arrive early?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "canhbuom_tuyensinh",
+    "songlam_halfmarathon"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-004",
+   "text": "The solar generation CSV and the retail training deck both explain when panels produce most; name both documents.",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "marlow_solar_log",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-005",
+   "text": "Which CIH document is a user guide, and which companion document trains retail staff?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "corvane_cih220",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-006",
+   "text": "Which two documents set rules for leaving animals or luggage overnight?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "mossandpine_pet_lodge",
+    "thongreo_homestay"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-007",
+   "text": "The Halden hut manual and the ferry guide both limit group size; name both.",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "halden_hut_manual",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-008",
+   "text": "Which two admission notices belong to kindergartens in the same city?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "canhdieu_tuyensinh",
+    "canhbuom_tuyensinh"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-009",
+   "text": "Which document schedules volunteers and which one schedules ferries?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "songlam_halfmarathon",
+    "saltmere_sf21"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-010",
+   "text": "The homestay terms and the pet lodge terms both require ID at check-in; name both documents.",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "thongreo_homestay",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-001",
+   "text": "Tài liệu phà nào nên đọc sau khi lịch phà mùa đông SF21 nhắc quy định hành khách, và tài liệu thứ hai đó đề cập gì?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "saltmere_sf21",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "pointer"
+  },
+  {
+   "id": "mh-heldout-vi-002",
+   "text": "Hai tài liệu nêu giờ mở cửa trong tuần: sổ tay xưởng in và tài liệu nào khác?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "phusa_print_sop",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-003",
+   "text": "Thông báo mầm non nào và tài liệu marathon nào cùng yêu cầu phụ huynh đến sớm?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "canhbuom_tuyensinh",
+    "songlam_halfmarathon"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-004",
+   "text": "Tệp CSV phát điện mặt trời và bộ đào tạo bán lẻ đều giải thích khi nào pin phát điện nhiều; hãy nêu cả hai tài liệu.",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "marlow_solar_log",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-005",
+   "text": "Tài liệu CIH nào là hướng dẫn sử dụng, và tài liệu cùng bộ nào đào tạo nhân viên bán lẻ?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "corvane_cih220",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-006",
+   "text": "Hai tài liệu nào quy định việc để động vật hoặc hành lý qua đêm?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "mossandpine_pet_lodge",
+    "thongreo_homestay"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-007",
+   "text": "Cẩm nang nhà Halden và hướng dẫn phà đều giới hạn quy mô nhóm; hãy nêu cả hai.",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "halden_hut_manual",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-008",
+   "text": "Hai thông báo tuyển sinh nào thuộc các trường mầm non cùng một thành phố?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "canhdieu_tuyensinh",
+    "canhbuom_tuyensinh"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-009",
+   "text": "Tài liệu nào xếp lịch tình nguyện viên và tài liệu nào xếp lịch phà?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "songlam_halfmarathon",
+    "saltmere_sf21"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-010",
+   "text": "Điều khoản homestay và điều khoản nhà nghỉ thú cưng đều yêu cầu giấy tờ khi nhận phòng; hãy nêu cả hai tài liệu.",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "thongreo_homestay",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-x-001",
+   "text": "Điều khoản đặt phòng homestay Thông Reo và hướng dẫn phà Saltmere SF23: hai tài liệu song song về tiền cọc này viết bằng ngôn ngữ nào?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "thongreo_homestay",
+    "saltmere_sf23"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-x-002",
+   "text": "The Cánh Diều admission notice and the Moss and Pine pet lodge terms both state a monthly rate; which languages are the two documents written in?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "canhdieu_tuyensinh",
+    "mossandpine_pet_lodge"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-x-003",
+   "text": "Sổ tay nhà nghỉ Halden Ridge và lịch phà SF21 đều nhắc giờ khởi hành buổi sáng; hai tài liệu này cùng khuyên làm gì khi thời tiết xấu?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "halden_hut_manual",
+    "saltmere_sf21"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-x-004",
+   "text": "Marlow solar generation log and the CIH240 retail training both track energy readings; in which file formats does each store them?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "marlow_solar_log",
+    "corvane_cih240"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-x-005",
+   "text": "Kế hoạch tình nguyện marathon Sông Lâm và sổ tay vận hành xưởng in Phusa đều có phần an toàn lao động; hai tài liệu này cùng yêu cầu bảo hộ gì?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "songlam_halfmarathon",
+    "phusa_print_sop"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-en-011",
+   "text": "Which two documents would you read to plan a winter ferry crossing and then book a hut on the far shore?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "saltmere_sf23",
+    "halden_hut_manual"
+   ],
+   "cross_lingual": false,
+   "step": "pointer"
+  },
+  {
+   "id": "mh-dev-vi-011",
+   "text": "Cần đọc hai tài liệu nào để vừa lập kế hoạch đi phà mùa đông vừa đặt phòng nhà nghỉ ở bến bên kia?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "saltmere_sf23",
+    "halden_hut_manual"
+   ],
+   "cross_lingual": false,
+   "step": "pointer"
+  },
+  {
+   "id": "mh-dev-en-012",
+   "text": "The print shop SOP cites safety gloves like which marathon document's volunteer briefing?",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "phusa_print_sop",
+    "songlam_halfmarathon"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-vi-012",
+   "text": "Sổ tay xưởng in nêu găng tay an toàn giống phần hướng dẫn tình nguyện viên của tài liệu marathon nào?",
+   "split": "dev",
+   "lang": "vi",
+   "expected": [
+    "phusa_print_sop",
+    "songlam_halfmarathon"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-dev-x-006",
+   "text": "CIH220 user guide steps and the Phusa print SOP both lock out machines before maintenance; name both documents and their file formats.",
+   "split": "dev",
+   "lang": "en",
+   "expected": [
+    "corvane_cih220",
+    "phusa_print_sop"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-011",
+   "text": "Which two documents tell a traveller what to do when the morning sailing is cancelled?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "saltmere_sf21",
+    "halden_hut_manual"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-011",
+   "text": "Hai tài liệu nào mách người đi đường phải làm gì khi chuyến phà sáng bị huỷ?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "saltmere_sf21",
+    "halden_hut_manual"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-en-012",
+   "text": "Which document stores per-day energy numbers, and which training deck explains those numbers to staff?",
+   "split": "heldout",
+   "lang": "en",
+   "expected": [
+    "marlow_solar_log",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-vi-012",
+   "text": "Tài liệu nào lưu số điện năng từng ngày, và bộ đào tạo nào giải thích các số đó cho nhân viên?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "marlow_solar_log",
+    "corvane_cih240"
+   ],
+   "cross_lingual": false,
+   "step": "join"
+  },
+  {
+   "id": "mh-heldout-x-006",
+   "text": "Moss and Pine pet lodge terms and the Thong Reo homestay terms both charge a cleaning fee; which languages and file types are the two terms in?",
+   "split": "heldout",
+   "lang": "vi",
+   "expected": [
+    "mossandpine_pet_lodge",
+    "thongreo_homestay"
+   ],
+   "cross_lingual": true,
+   "step": "join"
+  }
+ ],
+ "off_topic_ref": "benchmarks/fixtures/rag_hit5_v3/manifest.json#off_topic"
+}
