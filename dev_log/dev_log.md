@@ -9593,3 +9593,14 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Arm `flux2-klein-4b` không chạy: bản đăng ký đòi envelope FLUX.2 có mode `exclusive` cho `cuda-offload` (ADR-226 §10.1). Ở HEAD `274a606`, `configs/image-envelope-flux2-klein-4b.json` là `unmeasured`, `modes` rỗng, nên điều kiện chưa đạt và driver không lên lịch arm này. Lần A của §10.1 (nguồn duy nhất có thể cho mode đó) bị systemd-oomd giết lúc 00:08:25, không có `results.json`; commit `bench:` ghép envelope đang chờ chỉ thêm mode `shared` `cuda-sequential` từ lần B. Thêm nữa STOP đã dừng vòng.
 - Tham khảo envelope (không phải gate): so với mode `exclusive` `cuda` trong `proposed_envelope` của IMG-001 §10.5.1 (evidence `docs/evidence/image-eval-001-flux3-klein-cuda-paused.json`, ADR-226 §10.6.7; ghép vào `configs/image-envelope-flux3-klein.json` ở commit `bench:` riêng; ở HEAD `274a606` tệp này còn `unmeasured`): `min_free_mib` 14336, `timeout_seconds` 141. Theo đó, 14948 × 1,15 + 512 = 17702,2 MiB và 110,911 × 2 + 30 = 251,822 s đều vượt. Bỏ `multi_reference` thì vừa (13078,05 MiB; 98,97 s). Trong `multi_reference` chỉ tác vụ 2 ảnh vừa; các tác vụ hoàn tất từ 3 ảnh trở lên đều vượt, `mr-05` OOM nên không có số để so.
 - Chưa xóa `~/.cache/edit-eval-001` (chờ chủ dự án quyết định chấm G5; không có ảnh `identity`). Vòng sau cần đăng ký mới và chủ dự án duyệt. Không chạy test phần mềm lúc ghi kết quả (lần đo RAG MODEL-EVAL-002 đang đo latency CPU). Đây là số đo hoàn tất, tài nguyên và bộ lọc, chưa phải đo chất lượng sửa ảnh.
+
+## 2026-12-18 — CI: giảm worker pytest trên Home Server từ 6 xuống 3
+
+- **Nguyên nhân:**
+  - `systemd-oomd` giết GNOME Shell và dbus lúc 15:56, và app Claude lúc 16:35 (scope 5,1 GB), vì áp lực bộ nhớ trong `user@1000.service` vượt 69–75% (ngưỡng 50%) quá 20 giây.
+  - Cùng lúc có 3 runner CI, mỗi runner pytest `-n 6` (tới 18 worker), cùng pytest của các session Claude, app Aevra live và LibreOffice.
+  - Cũng trong khoảng đó, CI của #266 và của chính `production` (`3a55973`) lỗi ở các test đo thời gian và giới hạn tài nguyên.
+- **Thay đổi:**
+  - `test-python` dùng `-n 3` trên Home Server; runner GitHub-hosted vẫn `-n 2`.
+  - Chủ dự án đặt thêm `MemoryHigh` cho `system-ghrunners.slice`. Việc này cần sudo, chủ dự án tự chạy, nên không nằm trong repo.
+- **Đánh đổi:** một lần chạy `test-python` lâu hơn (trước khoảng 520 s với 6 worker), vẫn dưới `timeout-minutes: 45`.
