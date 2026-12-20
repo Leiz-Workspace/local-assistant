@@ -78,6 +78,12 @@ from apps.harness.gpu_routes import router as gpu_router
 from src.infrastructure.lipsync import create_lipsync_backend
 from src.infrastructure.speech_synthesis import create_speech_backend
 from src.infrastructure.video_generation import create_video_backend
+from src.application.services.document_chunks_v2 import CHUNKER_V2
+from src.application.services.hybrid_rag import (
+    HybridReindex,
+    build_hybrid_service,
+    hybrid_enabled,
+)
 from src.infrastructure.rag_deployment import create_harness_rag
 from src.infrastructure.qwen_query_worker import prewarm_enabled
 from src.infrastructure.qwen_token_preflight import preflight_plan_async
@@ -473,6 +479,26 @@ def compose(
                     and app.state.index_service.ready
                     else None
                 )
+                # Hybrid `_v2` (ADR-221 PR 5c-2): off by default; nothing below runs and
+                # every path above keeps its pre-hybrid shape. On, the second service
+                # indexes into `la_chunks_<model>_v2` (chunker v2, dense + BM25) and
+                # retrieval goes through it; `_v1` keeps its rows and its collection.
+                app.state.hybrid_service = None
+                if (
+                    hybrid_enabled()
+                    and app.state.index_service is not None
+                    and app.state.index_service.ready
+                ):
+                    app.state.hybrid_service = build_hybrid_service(
+                        app.state.index_service, readiness.namespace_id
+                    )
+                    if app.state.hybrid_service is not None:
+                        app.state.retrieval_service = HarnessRetrievalService(
+                            app.state.hybrid_service
+                        )
+                        LOGGER.info("hybrid_service_enabled chunker=%s", CHUNKER_V2)
+                    else:
+                        LOGGER.warning("hybrid_service_refused")
                 if (
                     base_retrieval is not None
                     and app.state.index_service is not None
@@ -562,6 +588,16 @@ def compose(
                     # earlier process left deferred are retried while CORE is idle
                     # (ADR-221 §4.3); with the switch off this does nothing.
                     index_jobs.start()
+                # The `_v2` fill worker (ADR-221 PR 5c-2): walks files active under `_v1`
+                # and indexes them into `_v2` while the CORE slot is idle. With the hybrid
+                # flag off there is no `_v2` service and nothing starts.
+                if app.state.hybrid_service is not None:
+                    app.state.hybrid_reindex = HybridReindex(
+                        app.state.index_service,
+                        app.state.hybrid_service,
+                        product.admission,
+                    )
+                    app.state.hybrid_reindex.start()
                 # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
                 # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
                 # With voice composed, image GPU jobs take a lease from the voice admission;

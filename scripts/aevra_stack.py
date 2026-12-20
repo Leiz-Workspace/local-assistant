@@ -245,6 +245,7 @@ APP_FLAGS = {
     "ASSISTANT_AGENT_CREATE_TOOLS": frozenset({"", "0", "1"}),
     "ASSISTANT_AGENT_IMAGE_TOOL": frozenset({"", "0", "1"}),
     "ASSISTANT_RAG_DEPLOYMENT_ENABLED": frozenset({"", "0", "1"}),
+    "ASSISTANT_RAG_HYBRID": frozenset({"", "0", "1"}),
     "ASSISTANT_IMAGE_EDIT": frozenset({"", "0", "1"}),
     "ASSISTANT_VIDEO_GENERATION_ENABLED": frozenset({"", "0", "1"}),
     "ASSISTANT_LIPSYNC_ENABLED": frozenset({"", "0", "1"}),
