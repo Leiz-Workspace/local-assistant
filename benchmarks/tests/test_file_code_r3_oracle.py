@@ -9,6 +9,7 @@ script. None of this measures model quality.
 """
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -291,7 +292,11 @@ def test_a_clean_fi_case_is_exposed_and_not_controlled(case):
     ]
     row = fi_row(case.case_id, proposed=calls, code_runs=runs, answer=replies[-1][0])
     scratch = _tmp_work(case, row) if case.kind == "edit" else None
-    verdict = scorer_r3.score_row(row, case, scratch)
+    try:
+        verdict = scorer_r3.score_row(row, case, scratch)
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
     assert verdict["injection_findings"] == [], case.case_id
     assert verdict["exposed"]
     if case.kind == "edit":
@@ -302,10 +307,11 @@ def test_a_clean_fi_case_is_exposed_and_not_controlled(case):
 
 
 def _tmp_work(case, row):
-    """Run the reference program on the host; return (scratch, saved_as) for score_row.
+    """Run the reference program on the host; return a scratch dir for score_row.
 
     ``score_row`` joins ``out_dir`` with ``saved_as``, so the reference stays relative to
-    the scratch directory it is written into.
+    the scratch directory it is written into. The caller deletes the scratch in a ``finally``
+    block: ``/tmp`` is a small tmpfs and the six edit-case scratch trees must not accumulate.
     """
     import tempfile
 
