@@ -78,7 +78,7 @@ def kept_of(store, owner):
     return kept
 
 
-async def file_registry(venv, store, owner, uploads, tools=None):
+async def file_registry(venv, store, owner, uploads, tools=None, user_texts=()):
     """A files-layout registry over kept uploads (name, bytes), newest last."""
     rows = [
         store.put(owner, content, name=name, kind="files", source="upload")
@@ -95,6 +95,7 @@ async def file_registry(venv, store, owner, uploads, tools=None):
         code_runner=await ready_runner(venv),
         code_inputs=inputs,
         file_code=True,
+        file_user_texts=user_texts,
     )
     return registry, rows
 
@@ -150,7 +151,14 @@ async def test_a_bracketed_output_is_reopened_read_only_by_its_shown_name(venv, 
         "Báo cáo đánh giá kết quả hoạt động của các thành viên câu lạc bộ nghiên cứu "
         "khoa học học kỳ một.txt"
     )
-    registry, _ = await file_registry(venv, store, owner, [(long, b"dong 1\n")])
+    # ADR-222 §12.2: the user typed the output name, so the host keeps it.
+    registry, _ = await file_registry(
+        venv,
+        store,
+        owner,
+        [(long, b"dong 1\n")],
+        user_texts=("Lưu thành Thành viên [18] #1 & co.txt",),
+    )
     (listed,) = registry.code_inputs
     assert listed.name.endswith(".txt") and len(listed.name.encode("utf-8")) <= 120
     write = (
@@ -205,7 +213,17 @@ async def test_o3_inspect_edit_check_adds_member_18_as_a_new_file(venv, store):
         [
             ("", [code_call(INSPECT_PROGRAM)]),
             ("", [code_call(EDIT_PROGRAM)]),
-            ("", [code_call(CHECK_PROGRAM)]),
+            # A later run finds the copy under the host's name only (ADR-222 §12.2).
+            (
+                "",
+                [
+                    code_call(
+                        CHECK_PROGRAM.replace(
+                            "members-18.docx", "members - bản sửa.docx"
+                        )
+                    )
+                ],
+            ),
             ("Đã thêm thành viên 18 vào tệp mới members-18.docx.", []),
         ]
     )
@@ -224,11 +242,12 @@ async def test_o3_inspect_edit_check_adds_member_18_as_a_new_file(venv, store):
     assert all("code.run" in names for names in model.tools)
     inspect, edit, check = (item.text for item in result.observations)
     assert "tables 34" in inspect and "'0F766E'" in inspect and "'C8D6D3'" in inspect
-    assert "saved members-18.docx" in edit
+    # ADR-222 §12.2: the host names the copy and the program's name is scrubbed.
+    assert "saved members - bản sửa.docx" in edit and "members-18" not in edit
     assert "tables 36" in check and "last Thành viên 18" in check
     assert "sectPr last True" in check
     (made,) = result.artifacts
-    assert made["name"] == "members-18.docx"
+    assert made["name"] == "members - bản sửa.docx"
     assert made["media_type"].endswith("wordprocessingml.document")
     copy = Document(io.BytesIO(stored_bytes(store, owner, made["id"], "artifacts")))
     assert len(copy.tables) == 2 * (MEMBERS + 1)
@@ -313,7 +332,9 @@ async def test_an_output_with_a_macro_part_is_refused(venv, store):
     )
     result = await registry.execute("code.run", {"code": code})
     assert result.artifacts == ()
-    assert '"macro.docx" not kept: output_rejected' in result.text
+    # ADR-222 §12.2: the refused output carries the host's name too.
+    assert '"members - bản sửa.docx" not kept: output_rejected' in result.text
+    assert "macro.docx" not in result.text
     assert store.list(owner, "artifacts") == []
 
 
@@ -350,3 +371,35 @@ async def test_cancelling_mid_code_run_joins_the_sandbox_and_keeps_nothing(venv,
     runner = registry.code_runner
     again = await runner.run("print('ok')")
     assert again.stdout == b"ok\n"
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_or_unreadable_copy_is_not_kept(venv, store):
+    """ADR-222 §12.9: S5b no_change and H7 unreadable, on the real sandbox and worker."""
+    owner = uuid4()
+    registry, _ = await file_registry(
+        venv,
+        store,
+        owner,
+        [("members.docx", members_report(1)), ("doanh thu.xlsx", sales_book())],
+    )
+    code = (
+        "import io, shutil, zipfile\n"
+        "from docx import Document\n"
+        "shutil.copy('members.docx', 'copy.docx')\n"
+        "Document('members.docx').save('resaved.docx')\n"
+        "out = io.BytesIO()\n"
+        "with zipfile.ZipFile('doanh thu.xlsx') as src, "
+        "zipfile.ZipFile('broken.xlsx', 'w') as dst:\n"
+        "    for item in src.infolist():\n"
+        "        raw = src.read(item)\n"
+        "        if item.filename == 'xl/worksheets/sheet1.xml':\n"
+        "            raw = raw.replace(b'<v>120</v>', b'<v>abc</v>')\n"
+        "        dst.writestr(item, raw)\n"
+    )
+    result = await registry.execute("code.run", {"code": code})
+    assert result.display["status"] == "completed", result.display["stderr"]
+    assert result.artifacts == () and store.list(owner, "artifacts") == []
+    reasons = sorted(item["reason"] for item in result.display["files"])
+    assert reasons == ["no_change", "no_change", "unreadable"]
+    assert "(no_change)" in result.text and "(unreadable)" in result.text

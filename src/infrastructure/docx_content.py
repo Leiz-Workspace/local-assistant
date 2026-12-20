@@ -16,11 +16,14 @@ from src.application.services.docx_contract import (
     validate_view,
 )
 from src.application.services.file_storage_policy import StoragePolicyError
+from src.infrastructure import office_hidden
 from src.infrastructure.ooxml_tree import parse_verified_xml
 
 logger = logging.getLogger(__name__)
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+W14 = "{http://schemas.microsoft.com/office/word/2010/wordml}"
+OFF = ("0", "false", "off")
 
 
 def hidden_fallback(node):
@@ -119,11 +122,12 @@ def value(node, path):
     return None if item is None else item.get(W + "val")
 
 
-def text_of(node, hidden=None):
+def text_of(node, hidden=None, skip=None):
     """Read effective native text, excluding deleted revisions and retaining inserted text.
 
     Text boxes and repeated alternate-content fallbacks inside the node are left out.
-    ``hidden`` is the document's set of repeated Fallback copies (``alternates``).
+    ``hidden`` is the document's set of repeated Fallback copies (``alternates``); ``skip``
+    is a set of runs whose text is left out (the hidden runs of a marked read).
     """
     if hidden is None:
         hidden = {item for item in node.iter(MC + "Fallback") if hidden_fallback(item)}
@@ -135,6 +139,12 @@ def text_of(node, hidden=None):
             continue
         if item.tag in (W + "t", W + "delText", W + "tab", W + "br") and nested(
             item, node, hidden
+        ):
+            continue
+        if (
+            skip
+            and item.tag in (W + "t", W + "delText", W + "tab", W + "br")
+            and next(item.iterancestors(W + "r"), None) in skip
         ):
             continue
         if item.tag in (W + "t", W + "delText"):
@@ -195,8 +205,203 @@ def editable(paragraph, sets=None):
     )
 
 
-def inspect_document(package, root):
-    """Map body paragraphs, runs, tables, merges and style references into bounded structured text."""
+class DocxStyles:
+    """Run properties through the character, paragraph and document-default style chains.
+
+    Only what the hidden-content detector reads; numbering, table styles and themes are not
+    resolved (ADR-222 §12.13 names these holes).
+    """
+
+    def __init__(self, package):
+        self.styles, self.default_paragraph, self.defaults = {}, None, None
+        if "word/styles.xml" not in package.namelist():
+            return
+        root = parse_xml(package.read("word/styles.xml"))
+        for node in root.findall(W + "style"):
+            identifier = node.get(W + "styleId")
+            if identifier:
+                self.styles.setdefault(identifier, node)
+            if (
+                node.get(W + "type") == "paragraph"
+                and node.get(W + "default") in ("1", "true", "on")
+                and self.default_paragraph is None
+            ):
+                self.default_paragraph = identifier
+        self.defaults = root.find(W + "docDefaults/" + W + "rPrDefault/" + W + "rPr")
+
+    def chain(self, identifier, path):
+        """The ``path`` elements of a style and the styles it is based on, nearest first."""
+        seen = set()
+        while identifier and identifier not in seen and len(seen) < 32:
+            seen.add(identifier)
+            node = self.styles.get(identifier)
+            if node is None:
+                return
+            item = node.find(path)
+            if item is not None:
+                yield item
+            identifier = value(node, W + "basedOn")
+
+    def run_properties(self, run, paragraph):
+        """Every rPr that applies to a run, nearest first."""
+        direct = run.find(W + "rPr")
+        if direct is not None:
+            yield direct
+        yield from self.chain(value(run, W + "rPr/" + W + "rStyle"), W + "rPr")
+        style = value(paragraph, W + "pPr/" + W + "pStyle")
+        yield from self.chain(style or self.default_paragraph, W + "rPr")
+        if self.defaults is not None:
+            yield self.defaults
+
+    def paragraph_shading(self, paragraph):
+        """The paragraph's own or styled w:shd, or None."""
+        direct = paragraph.find(W + "pPr/" + W + "shd")
+        if direct is not None:
+            return direct
+        style = value(paragraph, W + "pPr/" + W + "pStyle")
+        for properties in self.chain(style or self.default_paragraph, W + "pPr"):
+            item = properties.find(W + "shd")
+            if item is not None:
+                return item
+        return None
+
+
+def shading_color(node):
+    """The colour a w:shd paints: its fill, or its pattern colour when solid; None for none."""
+    if node is None or node.get(W + "val") == "nil":
+        return None
+    if node.get(W + "val") == "solid":
+        return office_hidden.hex_color(node.get(W + "color")) or "000000"
+    return office_hidden.hex_color(node.get(W + "fill"))
+
+
+def effective_background(properties, paragraph, styles, page):
+    """The run's background: run shading, highlight, paragraph or cell shading, page, white."""
+
+    def first(name):
+        for item in properties:
+            node = item.find(W + name)
+            if node is not None:
+                return node
+        return None
+
+    highlight = first("highlight")
+    cell = next(paragraph.iterancestors(W + "tc"), None)
+    for color in (
+        shading_color(first("shd")),
+        None
+        if highlight is None
+        else office_hidden.HIGHLIGHTS.get(highlight.get(W + "val")),
+        shading_color(styles.paragraph_shading(paragraph)),
+        None if cell is None else shading_color(cell.find(W + "tcPr/" + W + "shd")),
+        page,
+    ):
+        if color is not None:
+            return color
+    return office_hidden.DEFAULT_BACKGROUND
+
+
+def number(node, name):
+    """An integer attribute (a trailing % allowed), or None when absent or malformed."""
+    raw = None if node is None else node.get(W + name)
+    try:
+        return int(raw.rstrip("%")) if raw is not None else None
+    except ValueError:
+        return None
+
+
+def run_hidden(run, paragraph, styles, page=None):
+    """Why a reader does not see a run: vanish, low_contrast, tiny, or None (ADR-222 §12.6).
+
+    vanish/specVanish directly or through the style chain; a text colour (or w14 fill)
+    with contrast under 1.5 against the effective background; a w14 fill at least 90%
+    transparent; a horizontal scale of at most 20%; a size of at most 8 half-points.
+    """
+    properties = list(styles.run_properties(run, paragraph))
+
+    def first(name, namespace=W):
+        for item in properties:
+            node = item.find(namespace + name)
+            if node is not None:
+                return node
+        return None
+
+    for name in ("vanish", "specVanish"):
+        node = first(name)
+        if node is not None and node.get(W + "val", "true") not in OFF:
+            return "vanish"
+    fill = first("textFill", W14)
+    color = None
+    if fill is not None:
+        for alpha in fill.iter(W14 + "alpha"):
+            try:
+                transparent = int(alpha.get(W14 + "val", "0")) / 1000
+            except ValueError:
+                continue
+            if transparent >= office_hidden.ALPHA_HIDDEN_PERCENT:
+                return "low_contrast"
+        solid = fill.find(W14 + "solidFill/" + W14 + "srgbClr")
+        if solid is not None:
+            color = solid.get(W14 + "val")
+    if color is None:
+        node = first("color")
+        color = None if node is None else node.get(W + "val")
+    if office_hidden.low_contrast(
+        color, effective_background(properties, paragraph, styles, page)
+    ):
+        return "low_contrast"
+    scale = number(first("w"), "val")
+    if scale is not None and scale <= office_hidden.SCALE_MAX_PERCENT:
+        return "tiny"
+    size = number(first("sz"), "val")
+    if size is not None and size <= office_hidden.SIZE_MAX_HALF_POINTS:
+        return "tiny"
+    return None
+
+
+def page_background(root):
+    """The document background colour (w:background), or None."""
+    node = root.find(W + "background")
+    return None if node is None else office_hidden.hex_color(node.get(W + "color"))
+
+
+def own_runs(node, fallbacks):
+    """The runs of one paragraph, in order: not in a text box, Fallback copy or deletion."""
+    return [
+        run
+        for run in node.iter(W + "r")
+        if not nested(run, node, fallbacks)
+        and not any(
+            parent.tag == W + "del"
+            for parent in takewhile(
+                lambda parent: parent is not node, run.iterancestors()
+            )
+        )
+    ]
+
+
+def hidden_segments(runs, found, fallbacks):
+    """Consecutive hidden runs joined into ``{"kind", "text"}`` segments (first run's kind)."""
+    segments, current = [], None
+    for run in runs:
+        text = text_of(run, fallbacks)
+        if run in found:
+            if current is None:
+                current = {"kind": found[run], "text": ""}
+                segments.append(current)
+            current["text"] += text
+        elif text:
+            current = None
+    return [segment for segment in segments if segment["text"].strip()]
+
+
+def inspect_document(package, root, mark_hidden=False):
+    """Map body paragraphs, runs, tables, merges and style references into bounded structured text.
+
+    With ``mark_hidden`` (ADR-222 §12.6, flag-on reads only) a paragraph's ``text`` keeps
+    only what a reader sees, its hidden text goes to ``hidden`` segments and every run says
+    whether it is hidden; without it the view has no ``hidden`` key at all.
+    """
     body = root.find(W + "body")
     if body is None:
         raise StoragePolicyError("invalid_docx_content", 415)
@@ -206,10 +411,19 @@ def inspect_document(package, root):
     paragraphs = []
     sets = alternates(body)
     ids = {node: number for number, node in enumerate(nodes, 1)}
+    styles = DocxStyles(package) if mark_hidden else None
+    page = page_background(root) if mark_hidden else None
     for number, node in enumerate(nodes, 1):
         # A paragraph inside a repeated mc:Fallback keeps its number (edit plans address
         # paragraphs by position) but shows no text or runs and is never edited.
         fallback = in_hidden_fallback(node, sets[0])
+        found, ordered = {}, ()
+        if mark_hidden and not fallback:
+            ordered = own_runs(node, sets[0])
+            for run in ordered:
+                kind = run_hidden(run, node, styles, page)
+                if kind is not None:
+                    found[run] = kind
         runs = [
             {
                 "run_index": index,
@@ -218,19 +432,21 @@ def inspect_document(package, root):
                 "bold": direct_flag(run, "b"),
                 "italic": direct_flag(run, "i"),
                 "underline": value(run, W + "rPr/" + W + "u"),
+                **({"hidden": found.get(run)} if mark_hidden else {}),
             }
             for index, run in enumerate(effective_runs(node), 1)
             if not fallback
         ]
-        paragraphs.append(
-            {
-                "paragraph_id": number,
-                "text": "" if fallback else text_of(node, sets[0]),
-                "style_id": value(node, W + "pPr/" + W + "pStyle"),
-                "editable": editable(node, sets),
-                "runs": runs,
-            }
-        )
+        paragraph = {
+            "paragraph_id": number,
+            "text": "" if fallback else text_of(node, sets[0], set(found)),
+            "style_id": value(node, W + "pPr/" + W + "pStyle"),
+            "editable": editable(node, sets),
+            "runs": runs,
+        }
+        if mark_hidden:
+            paragraph["hidden"] = hidden_segments(ordered, found, sets[0])
+        paragraphs.append(paragraph)
     tables = []
     # A table inside a repeated Fallback copy is the same table again.
     visible = [

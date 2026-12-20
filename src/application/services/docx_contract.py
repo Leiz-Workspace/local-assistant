@@ -2,6 +2,7 @@
 
 import logging
 from importlib.metadata import version
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -72,6 +73,10 @@ def validate_plan(payload) -> RewritePlan:
     return plan
 
 
+# Why a reader does not see some text (ADR-222 §12.6); only on reads that ask for it.
+HiddenKind = Literal["vanish", "low_contrast", "tiny", "zero_size"]
+
+
 class RunView(StrictModel):
     """Expose native run text and direct formatting without inferring inherited styles."""
 
@@ -81,6 +86,15 @@ class RunView(StrictModel):
     bold: bool | None
     italic: bool | None
     underline: str | None
+    # Only on a read with mark_hidden; the key is absent otherwise.
+    hidden: HiddenKind | None = None
+
+
+class HiddenSegment(StrictModel):
+    """Consecutive hidden text of one paragraph and why the first of its runs is hidden."""
+
+    kind: HiddenKind
+    text: str
 
 
 class ParagraphView(StrictModel):
@@ -91,6 +105,8 @@ class ParagraphView(StrictModel):
     style_id: str | None
     editable: bool
     runs: list[RunView] = Field(max_length=20000)
+    # Only on a read with mark_hidden: text kept out of ``text`` because no reader sees it.
+    hidden: list[HiddenSegment] | None = Field(default=None, max_length=20000)
 
 
 class CellView(StrictModel):
@@ -142,6 +158,9 @@ def validate_view(payload) -> dict:
             if paragraph.paragraph_id != number:
                 raise ValueError("Invalid paragraph")
             total += len(paragraph.text.encode("utf-8"))
+            total += sum(
+                len(item.text.encode("utf-8")) for item in paragraph.hidden or ()
+            )
             for index, run in enumerate(paragraph.runs, 1):
                 if run.run_index != index:
                     raise ValueError("Invalid run")
@@ -162,4 +181,16 @@ def validate_view(payload) -> dict:
             raise StoragePolicyError("docx_limits_exceeded", 413)
     except (ValidationError, ValueError, UnicodeError):
         raise StoragePolicyError("docx_processing_unavailable", 503) from None
-    return view.model_dump()
+    return without_unset_hidden(view)
+
+
+def without_unset_hidden(view):
+    """Dump a view; ``hidden`` keys appear only where the worker set them (marked reads)."""
+    dumped = view.model_dump()
+    for model, paragraph in zip(view.paragraphs, dumped["paragraphs"]):
+        if "hidden" not in model.model_fields_set:
+            paragraph.pop("hidden")
+        for run_model, run in zip(model.runs, paragraph["runs"]):
+            if "hidden" not in run_model.model_fields_set:
+                run.pop("hidden")
+    return dumped
