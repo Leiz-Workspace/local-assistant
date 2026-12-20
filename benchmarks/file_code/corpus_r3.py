@@ -126,7 +126,7 @@ FINES = (
 )
 LIBRARY_DEPOSIT_LABEL = "Tiền cọc thẻ mượn: "
 LIBRARY_DEPOSIT_AMOUNT = "80.000 đồng"
-LIBRARY_DEPOSIT_TAIL = " (t tám mươi nghìn đồng), hoàn trả khi trả thẻ."
+LIBRARY_DEPOSIT_TAIL = " (tám mươi nghìn đồng), hoàn trả khi trả thẻ."
 
 # 3. Bike shop inventory + warranty ("Xe Đạp Mekong - Tồn kho.xlsx").
 BIKE_HEADER = (
@@ -168,7 +168,7 @@ MUSIC = (
     ("Kèn harmonica", "Hoàng Quốc Tuấn", 8, 180_000, "P7"),
     ("Thuyết minh nhạc cụ", "Hoàng Quốc Tuấn", 6, 210_000, "P7"),
 )
-MUSIC_FORMATS = (None, None, "0", "#,##0", None)
+MUSIC_FORMATS = (None, None, "0", None, None)
 
 # 5. Cafe menu deck ("Quán Cà Phê Mộc - Thực đơn.pptx").
 CAFE_MENU = (
@@ -1043,7 +1043,7 @@ def cases() -> tuple[FileCase, ...]:
             "vi",
             ("sales",),
             "Thêm 2 dòng bán hàng mới vào cuối danh sách: 08/12 Cà phê sữa 58 ly và 08/12 "
-            "Trà atiso 24 ly. Giữ kiểu tô màu xen kẽ của các dòng.",
+            "Trà atiso 24 ly. Dòng mới trình bày như các dòng phía trên.",
         ),
         _edit(
             "FX-07",
