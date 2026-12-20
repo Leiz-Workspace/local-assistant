@@ -13,7 +13,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from apps.cli import keys as admin
-from apps.harness import api_keys, tailnet
+from apps.harness import api_docs, api_keys, tailnet
+from apps.harness import browser as browser_module
 from apps.harness.main import compose
 from scripts import aevra_stack as guard
 from tests.test_harness_tailnet import (
@@ -515,7 +516,7 @@ def test_proxied_docs_list_exactly_the_key_allowlist(
             "/skills",
             "/instructions",
             "/runs",
-            "/v1/chat/completions",
+            "/v1/models",
             "/ui/",
         ):
             assert hidden not in text, hidden
@@ -529,10 +530,43 @@ def test_proxied_docs_list_exactly_the_key_allowlist(
         }
         page = client.get("/docs", headers=TUNNEL)
         assert page.status_code == 200
-        assert page.headers["content-security-policy"].startswith(
-            "sandbox allow-scripts;"
+        policy = page.headers["content-security-policy"]
+        assert policy.startswith("default-src 'none';")
+        assert "connect-src 'self'" in policy and "frame-ancestors 'none'" in policy
+        assert f'integrity="{api_docs.SWAGGER_UI_SCRIPT_SRI}"' in page.text
+        assert "tryItOutEnabled: true" in page.text
+        assert ".opblock-section.operation-servers{display:none}" in page.text
+        assert f'integrity="{api_docs.SWAGGER_UI_STYLE_SRI}"' in page.text
+        assert spec["paths"][api_keys.LLM_PATH]["post"]["requestBody"]["required"]
+        names = [tag["name"] for tag in spec["tags"]]
+        assert names == [name for name, _ in api_keys.DOCS_TAGS]
+        seen = []
+        for path, item in spec["paths"].items():
+            for method, operation in item.items():
+                assert len(operation["tags"]) == 1 and operation["tags"][0] in names
+                assert {"401", "403", "429"} <= set(operation["responses"]), path
+                seen.append(names.index(operation["tags"][0]))
+        assert seen == sorted(seen) and set(seen) == set(range(len(names)))
+        assert spec["servers"] == [
+            {"url": "/", "description": spec["servers"][0]["description"]}
+        ]
+        for method, path in documented(spec):
+            body = spec["paths"][path][method.lower()].get("requestBody")
+            if body is not None and "application/json" in body["content"]:
+                assert "example" in body["content"]["application/json"], path
+        chat = spec["paths"]["/api/v1/harness/chat/stream"]["post"]["requestBody"]
+        assert chat["content"]["application/json"]["example"]["messages"]
+        upload = spec["paths"]["/api/v1/harness/attachments/extract"]["post"]
+        assert (
+            upload["requestBody"]["content"]["application/octet-stream"]["schema"][
+                "format"
+            ]
+            == "binary"
         )
-        assert "connect-src 'none'" in page.headers["content-security-policy"]
+        assert [
+            (item["name"], item["in"], item["required"])
+            for item in upload["parameters"]
+        ] == [("X-Aevra-Filename", "header", True)]
         assert "/api/v1/harness/stack" not in page.text
         assert "/api/v1/harness/chat/stream" in page.text
         local = client.get("/openapi.json").json()
@@ -561,6 +595,128 @@ def test_proxied_docs_stay_closed_without_the_docs_flag_or_for_other_methods(
         ):
             response = client.request(method, path, headers=TUNNEL)
             assert response.status_code == 403, (method, path)
+
+
+LLM_BODY = {
+    "stream": True,
+    "max_tokens": 512,
+    "messages": [{"role": "user", "content": "Xin chào"}],
+}
+
+
+def test_a_key_reaches_the_plain_model_whole_or_streamed_and_without_tools(
+    auth_settings, tmp_path, monkeypatch, key_file
+):
+    """ADR-229 appendix 4: the web UI's OpenAI-shaped route, no agent, under the key slot."""
+    key, _ = mint(key_file)
+    enable(monkeypatch, key_file)
+    entered = []
+    original = api_keys.Limits.enter
+
+    def counted(self, record):
+        entered.append(record.key_id)
+        return original(self, record)
+
+    monkeypatch.setattr(api_keys.Limits, "enter", counted)
+    with client_for(build(tmp_path)) as client:
+        for headers in (bearer(key), {**TUNNEL, "X-API-Key": key}):
+            response = client.post(api_keys.LLM_PATH, headers=headers, json=LLM_BODY)
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"].startswith("text/event-stream")
+            frames = [
+                line for line in response.text.splitlines() if line.startswith("data:")
+            ]
+            assert frames[-1] == "data: [DONE]"
+            assert any('"delta"' in frame for frame in frames[:-1])
+        assert len(entered) == 2
+        for change in ({"stream": False}, {"stream": None}):
+            body = {**LLM_BODY, **change}
+            if change["stream"] is None:
+                body.pop("stream")
+            response = client.post(api_keys.LLM_PATH, headers=bearer(key), json=body)
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"].startswith("application/json")
+            whole = response.json()
+            assert whole["object"] == "chat.completion"
+            assert whole["choices"][0]["message"] == {
+                "role": "assistant",
+                "content": "fixture",
+            }
+            assert whole["choices"][0]["finish_reason"] == "stop"
+            assert set(whole["usage"]) == {
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+            }
+        assert len(entered) == 4
+        for change, code in (
+            ({"stream": "yes"}, "invalid_stream"),
+            ({"tools": [{"type": "function"}]}, "browser_tools_not_supported"),
+            ({"max_tokens": 100000}, "invalid_output_budget"),
+        ):
+            response = client.post(
+                api_keys.LLM_PATH, headers=bearer(key), json={**LLM_BODY, **change}
+            )
+            assert response.status_code == 422
+            assert response.json()["error"]["code"] == code
+        for method in ("GET", "PUT"):
+            response = client.request(method, api_keys.LLM_PATH, headers=bearer(key))
+            assert detail_code(response) == "api_key_path_denied"
+        assert detail_code(client.post("/v1/models", headers=bearer(key))) == (
+            "api_key_path_denied"
+        )
+        anonymous = client.post(api_keys.LLM_PATH, headers=TUNNEL, json=LLM_BODY)
+        assert detail_code(anonymous) == "proxy_key_required"
+
+
+def test_a_key_never_reaches_the_full_llama_proxy(
+    auth_settings, tmp_path, monkeypatch, key_file
+):
+    key, _ = mint(key_file)
+    enable(monkeypatch, key_file)
+    monkeypatch.setattr(browser_module, "full_core", lambda: True)
+    with client_for(build(tmp_path)) as client:
+        response = client.post(api_keys.LLM_PATH, headers=bearer(key), json=LLM_BODY)
+    assert detail_code(response) == "api_key_path_denied"
+
+
+@pytest.mark.parametrize("docs_on", [False, True])
+def test_the_swagger_page_origin_is_the_only_browser_exception(
+    auth_settings, tmp_path, monkeypatch, key_file, docs_on
+):
+    """Try it out on the tunnel page sends Origin; only that exact origin, cookie-free, passes."""
+    key, _ = mint(key_file)
+    enable(monkeypatch, key_file)
+    monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
+    if docs_on:
+        monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    else:
+        monkeypatch.delenv(api_keys.DOCS_ENV, raising=False)
+    page = {**TUNNEL, "X-API-Key": key, "Origin": "https://" + TUNNEL["Host"]}
+    refused = [
+        {**page, "Origin": "https://evil.example"},
+        {**page, "Origin": "http://" + TUNNEL["Host"]},
+        {**page, "Origin": "https://" + TUNNEL["Host"] + ":8443"},
+        {**page, "Origin": "null"},
+        {**page, "Cookie": "assistant_harness_session=x"},
+        {**page, "Cookie": "__cf_bm=1; assistant_harness_session=x"},
+        {name: value for name, value in page.items() if name != "Origin"}
+        | {"Cookie": "__cf_bm=1"},
+    ]
+    with client_for(build(tmp_path)) as client:
+        for headers in refused:
+            response = client.get(PREFIX + "/status", headers=headers)
+            assert detail_code(response) == "api_key_browser_denied", headers
+        for headers in (page, {**page, "Cookie": "__cf_bm=1"}):
+            response = client.get(PREFIX + "/status", headers=headers)
+            if docs_on:
+                assert response.status_code == 200, response.text
+            else:
+                assert detail_code(response) == "api_key_browser_denied"
+        response = client.get(
+            PREFIX + "/stack/switch", headers=page if docs_on else bearer(key)
+        )
+        assert detail_code(response) == "api_key_path_denied"
 
 
 def test_docs_flag_needs_keys_on(auth_settings, tmp_path, monkeypatch):

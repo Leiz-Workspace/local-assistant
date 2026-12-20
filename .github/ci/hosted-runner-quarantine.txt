@@ -2,3 +2,18 @@
 # They run in the non-blocking test-python-quarantine job, never silently dropped.
 # Remove an entry once the underlying intermittent failure is fixed.
 # The list may be empty; the quarantine job then selects no test and reports success.
+# 2026-12-18: these pass locally (16/16) and failed only while several CI jobs shared the
+# Home Server runner host (load 30-68). Root cause is timing bounds tuned for an idle host.
+tests/test_skill_library.py::test_scan_limit  # 50 ms scan budget; hit scan_limit after 7 of 64 skills on a loaded runner (PR #255, 2026-12-18)
+tests/test_skill_library.py::test_roots_and_precedence_user_workspace_claude  # 50 ms scan budget returns scan_limit on a loaded runner (PR #257, 2026-12-18)
+tests/test_skill_library.py::test_read_file_traversal  # 50 ms scan budget returns skill_scan_limit before the symlink check on a loaded runner (PR #257, 2026-12-18)
+tests/test_check_runner.py::test_actual_hard_cpu_limit_terminates_a_soft_signal_ignoring_program  # wall bound 6 s took 6.99 s on a loaded runner (PR #256, 2026-12-18)
+tests/test_harness_artifact_preview.py::test_pdf_page_renders_to_png_and_is_cached  # PDF render returned 504 (timeout) on a loaded runner (PR #257, 2026-12-18)
+tests/test_mcp_bundled_servers.py::test_nested_symlink_farms_are_refused_quickly  # 2 s bound took 2.9 s on a loaded runner (PR #258, 2026-12-18)
+tests/test_code_sandbox_escape.py::test_e5_growing_list_hits_the_limit  # sandbox wall timeout fires before the memory limit on a loaded runner (PR #251, #258 twice, 2026-12-18)
+tests/integration/test_checkpoint_http.py::test_actual_tcp_two_independent_cli_approvals_restore_exact_source  # httpx ReadTimeout on a loaded runner (PR #258, 2026-12-18)
+tests/test_checkpoint_patch_service.py::test_capture_cancellation_joins_before_closing_source_pin  # cancellation join timing assertion on a loaded runner (PR #258, 2026-12-18)
+tests/test_harness_history.py::test_actual_process_loss_recovery_never_replays_task  # fixture_startup_timeout on a loaded runner (PR #259, #260, 2026-12-18)
+tests/integration/test_check_process_recovery.py::test_actual_sigkill_retains_uncertain_history_without_old_grants  # controlled child did not acknowledge its stage in time on a loaded runner (PR #259, 2026-12-18)
+tests/test_agent_memory_auto.py::test_a_full_memory_fails_with_capacity  # hung past the 300 s per-test timeout on a loaded runner (PR #256, 2026-12-18)
+tests/test_live_publisher_research.py::test_deadline_joins_dependency_cleanup_before_failure  # deadline join timing assertion on a loaded runner (PR #259, 2026-12-18)

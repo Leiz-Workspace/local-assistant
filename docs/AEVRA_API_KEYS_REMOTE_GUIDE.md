@@ -31,7 +31,7 @@ Authorization: Bearer aevra-…
 
 ### 2.2 Chỉ gọi từ server của app
 
-Không gọi từ trình duyệt hay app di động. Request có header `Origin` hoặc `Cookie` bị từ chối (`403 api_key_browser_denied`). Luồng đúng:
+Không gọi từ trình duyệt hay app di động. Request có header `Origin` hoặc `Cookie` bị từ chối (`403 api_key_browser_denied`); ngoại lệ duy nhất là nút "Try it out" trên chính trang Swagger (mục 2.4). Luồng đúng:
 
 ```
 Người dùng → giao diện app → server của app (giữ khóa) → Aevra
@@ -60,15 +60,25 @@ Bỏ phần `/api/v1/harness` khỏi địa chỉ gốc rồi mở bằng trình
 | `https://<tên>.trycloudflare.com/docs` | Trang Swagger: các endpoint khóa được dùng, kèm request và response |
 | `https://<tên>.trycloudflare.com/openapi.json` | Cùng nội dung ở dạng OpenAPI, để nhập vào Postman, Insomnia hoặc sinh code client |
 
-- **Trang chỉ để đọc, không có nút "Try it out".** Trình duyệt luôn gửi `Origin`, mà khóa không nhận request có `Origin` (mục 2.2).
-- **Muốn gọi thử:** nhập `/openapi.json` vào Postman hoặc Insomnia, rồi đặt header `X-API-Key` một lần ở phần Authorization (kiểu API Key). Spec đã khai báo sẵn cách xác thực này với tên `AevraKey`.
-- **Xem trang không cần khóa.** Trang chỉ liệt kê những gì tài liệu này mô tả, và mọi lời gọi thật vẫn phải có khóa.
+**Gọi thử ngay trên trang:**
+
+1. Bấm **Authorize** ở đầu trang, dán khóa vào ô `AevraKey (apiKey)`, bấm **Authorize** lần nữa rồi **Close**. Ổ khóa cạnh mỗi endpoint chuyển sang khóa đóng.
+2. Mở một endpoint, sửa body mẫu nếu cần, rồi bấm **Execute**. Ô nhập đã mở sẵn, không cần bấm Try it out.
+
+Endpoint được chia nhóm theo việc: Bắt đầu, Chat, LLM thuần, Gửi file, Tài liệu Aevra tạo, Trí nhớ, Thẻ duyệt. Mọi endpoint ghi body đều có sẵn body mẫu. Mục `POST /attachments/extract` có nút chọn file và ô `X-Aevra-Filename` để điền tên file. Nếu Execute trả 403 `tailnet_proxy_required`, nghĩa là chưa Authorize.
+
+Khóa chỉ nằm trong tab đang mở: tải lại trang là mất, và không được lưu trên máy. Với `/chat/stream` và `/v1/chat/completions`, Swagger chờ hết stream rồi mới hiện kết quả.
+
+- **Gọi thử bằng công cụ khác:** nhập `/openapi.json` vào Postman hoặc Insomnia, rồi đặt `X-API-Key` một lần ở phần Authorization (kiểu API Key).
+- **Xem trang không cần khóa.** Trang chỉ liệt kê những gì tài liệu này mô tả; mọi lời gọi thật vẫn phải có khóa.
+- Chỉ dán khóa vào trang Swagger của **đúng** địa chỉ Aevra chủ máy chủ gửi, không dán vào trang nào khác.
 
 ## 3. Các chức năng
 
 | Nhóm | Endpoint | Dùng để |
 |---|---|---|
 | Chat | `POST /chat/stream`, `POST /chat` | Hỏi đáp. Aevra tự dùng tool (tìm web, tính toán, đọc file, tạo tài liệu…) |
+| LLM thuần | `POST /v1/chat/completions` (**không** có `/api/v1/harness` phía trước) | Gọi thẳng model, dạng OpenAI: không agent, không tool, không trí nhớ (mục 3.9) |
 | File đính kèm | `POST /attachments/extract`, `GET /files`, `GET /files/{id}`, `DELETE /files/{id}` | Gửi PDF, ảnh, Word, Excel, văn bản cho Aevra đọc |
 | Tài liệu Aevra tạo | `GET /artifacts`, `GET /artifacts/{id}`, `GET /artifacts/{id}/content`, `DELETE /artifacts/{id}` | Tải về file Aevra làm ra (Markdown, Word, Excel…) |
 | Trí nhớ | `GET /memory`, `POST /memory/entries`, `PATCH /memory/entries/{id}`, `DELETE /memory/entries/{id}`, `GET /memory/changes`, `POST /memory/changes/{id}/undo`, `POST /memory/proposals/{id}/accept`, `POST /memory/proposals/{id}/reject`, `POST /memory/reset` | Điều Aevra nhớ về người dùng qua các lượt |
@@ -91,6 +101,7 @@ Body:
 |---|---|---|
 | `messages` | có | Toàn bộ hội thoại, cũ trước mới sau, tối đa 256 tin. `role` là `system`, `user` hoặc `assistant` |
 | `preset` | không | `fast` (nhanh, không suy luận), `balanced` (mặc định, có suy luận), `deep` (suy luận sâu, lâu hơn) |
+| `stream` | không | `false`: trả một JSON có sẵn cả câu (như mục 3.2); `true`: trả stream. Bỏ trống thì `/chat/stream` trả stream, `/chat` trả JSON |
 | `attachments` | không | Tối đa 4 file đã trích theo mục 3.4 |
 | `conversation_id`, `turn_id` | không | UUID của app để đối chiếu log; không đi vào prompt |
 
@@ -113,7 +124,7 @@ App nên bỏ qua những `event:` không dùng tới, kể cả các loại m�
 
 ### 3.2 Chat một lần
 
-`POST /chat` nhận cùng body với mục 3.1 và trả về câu trả lời hoàn chỉnh:
+`POST /chat` nhận cùng body với mục 3.1 và trả về câu trả lời hoàn chỉnh. Gửi `"stream": false` tới `/chat/stream` cũng được kết quả này; ngược lại, gửi `"stream": true` tới `/chat` thì nhận stream như mục 3.1:
 
 ```json
 {"result": {"choices": [{"message": {"role": "assistant", "content": "…"}, "finish_reason": "stop"}]}, "context": {}}
@@ -204,6 +215,73 @@ Một số hành động cần người xác nhận trước khi Aevra thực hi
 
 - `GET /status`: các khả năng đang bật (tool, tìm web, tạo tài liệu, trí nhớ…). Trường `busy` cho biết model có đang bận không.
 - `GET /models`: model đang chạy.
+
+### 3.9 LLM thuần (dạng OpenAI)
+
+Dùng khi chỉ cần model trả lời, không cần agent, tool hay trí nhớ: dịch, tóm tắt văn bản đã có sẵn, viết lại câu, phân loại. Endpoint nằm ở gốc tunnel, **không** có `/api/v1/harness` phía trước.
+
+"Dạng OpenAI" chỉ là **định dạng** request và response: đó là định dạng chat completions mà phần lớn thư viện và công cụ AI đều hiểu. Model chạy trên máy chủ Aevra; không có gì được gửi tới OpenAI.
+
+Trả một lần (`"stream": false`, hoặc bỏ trống `stream`):
+
+```bash
+curl -s "https://<tên>.trycloudflare.com/v1/chat/completions" \
+  -H "X-API-Key: $AEVRA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"stream":false,"max_tokens":1024,"messages":[{"role":"system","content":"Bạn là trợ lý dịch thuật."},{"role":"user","content":"Dịch sang tiếng Anh: Xin chào"}]}'
+```
+
+```json
+{"id": "chatcmpl-…", "object": "chat.completion", "created": 1797597423, "model": "qwen3.5-9b-core",
+ "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
+ "usage": {"prompt_tokens": 40, "completion_tokens": 2, "total_tokens": 42}}
+```
+
+Stream (`"stream": true`, dùng `curl -N`): các khung `data: {"choices":[{"delta":{"content":"…"}}]}` nối theo thứ tự thành câu trả lời, kết thúc bằng `data: [DONE]`.
+
+| Trường | Bắt buộc | Ý nghĩa |
+|---|---|---|
+| `messages` | có | 1 đến 256 tin, `role` là `system`, `user` hoặc `assistant`, nội dung chỉ là văn bản |
+| `stream` | không | `false` hoặc bỏ trống: một JSON có sẵn cả câu ở `choices[0].message.content`. `true`: stream |
+| `max_tokens` | không | 512 đến 4096, mặc định 4096 |
+| `model` | không | Bỏ trống, hoặc đúng `qwen3.5-9b-core` |
+
+- **Lỗi khi đang stream:** đến dưới dạng `data: {"error":{"code":"…","message":"…"}}`.
+- **Lỗi còn lại:** dạng `{"error":{"code":"…"}}`, ví dụ `invalid_stream`, `browser_tools_not_supported`, `invalid_output_budget`. Ở chế độ trả một lần, lượt hỏng trả `502 incomplete_completion`, `503 inference_unavailable` hoặc `504 inference_timeout`.
+- **Trả một lần qua tunnel:** nếu model đang bận lượt khác và phải chờ quá khoảng 100 giây, Cloudflare cắt kết nối và trả `524`. Câu trả lời dài thì dùng stream.
+- **Thời gian:** mỗi lượt có tối đa **120 giây**, tính cả thời gian chờ GPU.
+- **Hội thoại:** không lưu; mỗi lượt gửi lại toàn bộ `messages`.
+- **Không có:** tool, function calling, ảnh, trí nhớ, file, tài liệu.
+
+**Dùng SDK OpenAI.** Đặt `base_url` là gốc tunnel cộng `/v1`; khóa `aevra-…` đặt vào `api_key` (SDK sẽ gửi nó dạng `Authorization: Bearer`):
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="https://<tên>.trycloudflare.com/v1", api_key=os.environ["AEVRA_API_KEY"])
+stream = client.chat.completions.create(
+    model="qwen3.5-9b-core",
+    messages=[{"role": "user", "content": "Tóm tắt trong một câu: ..."}],
+    max_tokens=1024,
+    stream=True,
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="")
+```
+
+```javascript
+import OpenAI from "openai";
+
+const client = new OpenAI({ baseURL: "https://<tên>.trycloudflare.com/v1", apiKey: process.env.AEVRA_API_KEY });
+const stream = await client.chat.completions.create({
+  model: "qwen3.5-9b-core",
+  messages: [{ role: "user", content: "Xin chào" }],
+  max_tokens: 1024,
+  stream: true,
+});
+for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.content ?? "");
+```
+
+Lượt LLM thuần tính chung vào số lượt chạy cùng lúc của khóa, như `/chat`.
 
 ## 4. Ví dụ mã
 
@@ -340,7 +418,7 @@ Lỗi do Aevra trả có dạng `{"detail": {"code": "…"}}`. Các lỗi `524`,
 - **Một GPU dùng chung.** Lượt chat xếp hàng cùng người dùng khác, và stream báo `event: status` trong lúc chờ. Đặt thời gian chờ đọc dài, khoảng 10 phút.
 - **Giới hạn theo khóa.** Mặc định 30 request mỗi phút và 2 lượt chat chạy cùng lúc. Cần nhiều hơn thì hỏi chủ máy chủ.
 - **Địa chỉ gốc có thể đổi** khi máy chủ khởi động lại. Đọc địa chỉ từ cấu hình; khi gặp `530` hoặc `1033` thì thử lại hoặc báo lỗi rõ ràng.
-- **Chưa có:** giao diện web, voice, tạo ảnh và video, kết nối Google, chạy code trong thư mục dự án, và API dạng OpenAI hay Anthropic. App gọi HTTP trực tiếp như trong tài liệu này.
+- **Chưa có:** giao diện web, voice, tạo ảnh và video, kết nối Google, chạy code trong thư mục dự án, và API dạng Anthropic. Dạng OpenAI chỉ có cho LLM thuần (mục 3.9).
 
 ## 7. Bảo mật
 

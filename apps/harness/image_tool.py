@@ -14,12 +14,14 @@ import unicodedata
 
 from apps.api.services.files import file_io
 from apps.harness.document_tools import CreationFailure
-from apps.harness.generation import job_seconds
+from apps.harness.generation import REVIEW_SECONDS, job_seconds
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
     GenerationRequest,
 )
+from src.application.services.media_prompt import MediaPromptError
+from src.application.services.media_safety import MediaSafetyError
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.image_generation import CODES, MAX_PNG_BYTES, PNG_SIGNATURE
 
@@ -56,6 +58,39 @@ def backend_ready(backend):
         return backend.readiness().ready is True
     except Exception:
         return False
+
+
+def model_label(backend):
+    """Return the backend's display name for the evidence; SD 1.5 when it names none."""
+    value = getattr(backend, "model_label", None)
+    return value if isinstance(value, str) and value else MODEL_LABEL
+
+
+def multilingual(backend):
+    """Report whether the backend's text encoder takes the description as written (ADR-226).
+
+    Only a backend that says exactly so skips the English rewrite; SD 1.5 and unknown
+    backends keep it.
+    """
+    return getattr(backend, "prompt_language", "english") == "any"
+
+
+def request_size(backend):
+    """Return the (width, height) the backend asks /image to use, or None for the default."""
+    method = getattr(backend, "request_size", None)
+    if not callable(method):
+        return None
+    try:
+        value = method()
+    except Exception:
+        return None
+    if (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and all(type(side) is int for side in value)
+    ):
+        return value
+    return None
 
 
 def slug(text):
@@ -152,6 +187,29 @@ async def rewrite_prompt(tools, text):
     return prompt
 
 
+async def translated_prompt(translator, text, backend, size=None):
+    """ADR-227 WP5 path (ASSISTANT_MEDIA_PROMPT_TRANSLATE on): one CORE call, prompt plus L0 verdict."""
+    width, height = (512, 512) if size is None else size
+    try:
+        outcome = await translator.prepare_text(
+            text, kind="image", backend=backend, width=width, height=height
+        )
+    except MediaPromptError as error:
+        raise CreationFailure(error.code) from None
+    return outcome.prompt
+
+
+async def reviewed_media(review, media):
+    """ADR-227 WP12 path (ASSISTANT_MEDIA_SAFETY=1): classifiers, optional CORE review, AI label."""
+    try:
+        async with asyncio.timeout(REVIEW_SECONDS):
+            return checked_media(await review.review_image(media))
+    except TimeoutError:
+        raise CreationFailure("media_safety_unavailable") from None
+    except MediaSafetyError as error:
+        raise CreationFailure(error.code) from None
+
+
 def checked_media(media):
     """Accept only a bounded PNG with provenance from the backend."""
     if (
@@ -190,9 +248,22 @@ async def create_image(tools, owner, call, run_id):
     if backend is None or store is None:
         raise CreationFailure("image_unavailable")
     prompt = image_prompt(call.argument)
-    english = await english_prompt(tools, prompt)
+    translator = getattr(tools.app.state, "media_prompt", None)
+    review = getattr(tools.app.state, "media_review", None)
+    size = request_size(backend)
+    if translator is None:
+        english = (
+            prompt if multilingual(backend) else await english_prompt(tools, prompt)
+        )
+    else:
+        english = await translated_prompt(translator, prompt, backend, size)
     try:
-        request = GenerationRequest(kind="image", prompt=english)
+        if size is None:
+            request = GenerationRequest(kind="image", prompt=english)
+        else:
+            request = GenerationRequest(
+                kind="image", prompt=english, width=size[0], height=size[1]
+            )
     except ValueError:
         raise CreationFailure("tool_arguments_invalid") from None
     try:
@@ -205,6 +276,8 @@ async def create_image(tools, owner, call, run_id):
         raise CreationFailure(
             error.code if error.code in CODES else "image_worker_failed"
         ) from None
+    if review is not None:
+        media = await reviewed_media(review, media)
     try:
         # Off the event loop: the write, its syncs and any eviction must not stall other streams.
         row = await file_io(
@@ -230,13 +303,26 @@ async def create_image(tools, owner, call, run_id):
     details = media.details if isinstance(media.details, dict) else {}
     lines = [
         f"Host đã tạo một ảnh PNG qua /image (công cụ {TOOL_NAME}, lớp A, chỉ tạo tệp mới) "
-        f"bằng mô hình {MODEL_LABEL} chạy cục bộ trên máy chủ, bộ lọc an toàn đang bật.",
+        f"bằng mô hình {model_label(backend)} chạy cục bộ trên máy chủ, bộ lọc an toàn đang bật.",
         f'Tệp: "{row["name"]}" (artifact {row["id"]}, {row["size"]} byte, '
         f"SHA-256 {row['sha256']}).",
     ]
     summary = detail_lines(details)
     if summary:
         lines.append(summary)
+    if review is not None:
+        label = getattr(review, "label", "off")
+        lines.append(
+            "Ảnh đã qua hai bộ lọc an toàn của host"
+            + (
+                ' và có nhãn "AI" hiển thị ở góc dưới bên phải, kèm siêu dữ liệu XMP '
+                "đánh dấu nội dung do AI tạo."
+                if label == "visible"
+                else " và có siêu dữ liệu XMP đánh dấu nội dung do AI tạo."
+                if label == "metadata"
+                else "."
+            )
+        )
     if english != prompt:
         lines.append(
             "Mô hình ảnh chỉ hiểu tiếng Anh nên host đã chuyển mô tả thành prompt: "

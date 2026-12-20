@@ -54,18 +54,17 @@ async def test_missing_adapter_never_starts_work(kind):
     await jobs.close()
 
 
-@pytest.mark.parametrize("kind", ["image", "video"])
 @pytest.mark.asyncio
-async def test_job_artifact_ownership_receipt_and_removal(kind):
-    """Retain exact metadata/digests and prevent cross-owner artifact access."""
+async def test_job_artifact_ownership_receipt_and_removal():
+    """Retain exact metadata/digests and prevent cross-owner artifact access.
+
+    Video is store-backed since port v2 (ADR-227); tests/test_media_generation_v2.py covers it.
+    """
+    kind = "image"
     owner = uuid4()
     backend = FixtureBackend()
     jobs = GenerationJobs(asyncio.Lock(), backends={kind: backend})
-    request = GenerationRequest(
-        kind=kind,
-        prompt="fixture",
-        **({"seconds": 2, "fps": 12} if kind == "video" else {}),
-    )
+    request = GenerationRequest(kind=kind, prompt="fixture")
     identifier = UUID(jobs.start(owner, request)["id"])
     await jobs.tasks[identifier]
     row = jobs.get(owner, identifier)
