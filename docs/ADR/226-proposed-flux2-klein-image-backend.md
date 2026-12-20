@@ -330,6 +330,223 @@ uv run --no-sync python benchmarks/image_eval.py --arm flux3-klein \
 
 **10.5.3 Sau khi đo:** như §10.4, nhưng ghép vào `configs/image-envelope-flux3-klein.json` (mode `exclusive` từ A cho thiết bị `cuda`; mode `shared` từ B cho `cuda-encoder-cpu` chỉ khi B sạch). Chủ dự án so cặp mù FLUX 3 với FLUX.2 klein 4B và SD 1.5 (gate ≥ 75 % chọn FLUX 3 so với SD 1.5), chấm chữ `text_vi`. Nếu đạt và chủ dự án duyệt: `mv models/candidates/image/flux3-image-klein-fp8r models/image/flux3-image-klein-fp8r` (và bộ lọc Falconsai như §10.4), đặt `ASSISTANT_IMAGE_MODEL=flux3-klein`, `aevra-stack down/up`. Xóa `~/.cache/image-eval-001/flux3-*` sau khi ghi kết quả.
 
+### 10.6 Kết quả lần đo 2026-12-18/19 (orchestrator chạy)
+
+Ghi sau lần đo, ngày 2026-12-19. Đăng ký §10.1–§10.5 giữ nguyên chữ; mục này chỉ thêm kết quả. Đây là đo tài nguyên và tỉ lệ bộ lọc, không phải chất lượng ảnh. Chất lượng do chủ dự án chấm mù (§10.4 bước 3, §10.5.3), **chưa làm**. Orchestrator không mở và không đánh giá ảnh nào.
+
+**Điều kiện chạy**
+
+- Checkout `ai/`, `production` HEAD `274a6063888ce4c3758ada7d65bcc3b7b0767f79` lúc bắt đầu cửa sổ (ghi lại lúc driver thứ hai khởi động: vẫn HEAD đó). Driver chạy trong user unit systemd (`aevra-gpu-window-20261218.service`, sau đó `aevra-gpu-window2-20261219`).
+- Mọi lệnh chạy đúng như đăng ký, đều có `--measurement-lock core`.
+- `gpu.lock` mà §10.1 nhắc tới không tồn tại: ADR-223 §1 bỏ nó và thay bằng khóa đo duy nhất của stack. Cửa sổ độc quyền được giữ bằng khóa đo `core` của runner và CORE đã dừng. Hai lần `aevra-stack down core` (23:54:02, 00:11:28) đều ghi `voice=clean` (`stack-down.log`). Trong các lần chạy CORE thường trú (C, B), không có bước kiểm riêng tiến trình voice worker.
+- SHA-256 lấy lúc driver thứ hai khởi động (00:11:27, `digests.txt`). Tệp do driver đầu ghi lúc 23:26:34 đã bị driver thứ hai ghi đè, cùng `git-status.txt`; vì vậy không có digest ghi đúng lúc chạy SD 1.5 C, FLUX.2 B và FLUX.2 A. HEAD `274a606…` giống nhau ở 23:26:34 và 00:11:27 (`driver.log`). `git-status.txt` lúc 00:11:27 không có tệp đã theo dõi nào bị sửa (chỉ `.claude/`, `dist/`, `out.md` chưa theo dõi); trạng thái cây làm việc lúc 23:26:34 không còn bản ghi.
+
+  | Tệp | SHA-256 | So với đăng ký |
+  |---|---|---|
+  | `benchmarks/image_eval.py` | `dcd6212334b8b5d315e50df1982b7cfa09839a551f4c73607c688ad758a4b8d0` | khớp §10.5 |
+  | `benchmarks/fixtures/image-eval-prompts-v1.json` | `d6ff15a2edf393f8a96a1d79070578ab37d620a1e465e1872f9d7e4d221708b7` | khớp §10, §10.5 |
+  | `scripts/image_generation_worker_flux3.py` | `9b9459cf253ad0b3496aa73114639d6dfb0128ae1fcf488bb774353c24a28cc7` | khớp §10.5 |
+  | `scripts/image_generation_worker_flux3.py.lock` | `d10c52afeae0a71bcdf34adfc88712629e281a88f180d93fbbf8798ec93d1004` | khớp §10.5 |
+  | `configs/image-model-flux3-klein.json` | `bdd88097741f099faeb5a461ba5751d3cbff2a60ac7fed4ede2ca21962487406` | khớp §10.5 (sau O7) |
+  | `scripts/image_generation_worker_flux.py` | `b77544c4ddb24d2171c18040ad14c1ab72afa39de3a434cde7779af6d12fa072` | §10 không ghi SHA; ghi lại ở đây |
+  | `scripts/image_generation_worker_flux.py.lock` | `d10c52afeae0a71bcdf34adfc88712629e281a88f180d93fbbf8798ec93d1004` | §10 không ghi SHA; ghi lại ở đây |
+  | `configs/image-model-flux2-klein-4b.json` | `80d40129e542d051afdf8aad126b3db4d02f818a1634f709ec383048171debec` | §10 không ghi SHA; ghi lại ở đây |
+
+- GPU lúc 23:26:34, CORE thường trú: dùng 9 448 MiB, trống 6 494 MiB.
+
+**Dòng thời gian** (giờ +07, theo `driver.log`):
+
+| Bước | Giờ | Mã thoát | Kết quả |
+|---|---|---|---|
+| C. SD 1.5 (§10.3) | 23:27:53–23:35:45 | 0 | 96/96 job, có `results.json` |
+| B. FLUX.2 `cuda-sequential`, CORE thường trú (§10.2) | 23:35:45–23:54:02 | 0 | 68/68 job, có `results.json` |
+| `aevra-stack down core` | 23:54:02–23:54:06 | 0 | |
+| A. FLUX.2 `cuda-offload`, CORE dừng (§10.1) | 23:54:06–00:08:25 | bị kill | systemd-oomd kill cả unit; 11/192 job xong; **không** có `results.json` |
+| CORE bật lại bằng tay | khoảng 00:10 | — (không ghi) | trap EXIT của driver không chạy được sau SIGKILL; lệnh `up` không nằm trong `driver.log` hay `stack-up.log`; journal: `aevra-app-core` khởi động 00:10:50, báo khởi động xong 00:10:52 |
+| `aevra-stack down core` (driver thứ hai) | 00:11:28–00:11:29 | 0 | log `aevra_stack_measurement_lock_stale owner="image-eval-001" effect=ignored`: khóa đo của lần A bị kill còn sót |
+| A. FLUX 3 `cuda`, CORE dừng (§10.5.1) | 00:11:29–01:10:46 | 0 | 192/192 job, có `results.json` |
+| (EDIT-001 arm FLUX 3, ADR-227 §11.4.1) | 01:10:46–01:51:16 | 0 | ghi ở ADR-227, không ở đây |
+| `aevra-stack up core` | 01:51:16–01:52:30 | 0 | CORE khỏe |
+| B. FLUX 3 `cuda-encoder-cpu`, CORE thường trú (§10.5.2) | 01:52:30–01:52:31 | 2 | `{"ok": false, "code": "gpu_free_below_required"}`, từ chối trước job đầu |
+
+CORE không phục vụ trong hai khoảng (tính từ lúc lệnh `down` bắt đầu): 23:54:02 tới khoảng 00:10 (journal: app CORE khởi động xong 00:10:52), và 00:11:28 tới 01:52:30. Driver thứ hai có thêm hook `ExecStopPost` để bật lại CORE nếu unit chết khi CORE đang dừng.
+
+**Evidence** (§10.4 bước 1: chỉ `results.json`, không ảnh). Đã kiểm: không có trường `prompt` (chỉ `prompt_id` của corpus công khai), không có đường dẫn `/home` hay `.cache`, không có byte ảnh hay chuỗi base64.
+
+| Lần | Tệp | SHA-256 |
+|---|---|---|
+| FLUX.2 B | `docs/evidence/image-eval-001-flux2-klein-4b-sequential-resident.json` | `4d290ae7dd690c196dfa3231bc8ac0f35e5686cf54862f5d375523d9a799c9b9` |
+| FLUX 3 A | `docs/evidence/image-eval-001-flux3-klein-cuda-paused.json` | `9d6c9361a4b3210112387f91cb090cd3338534d4e64afce03cc886047cbe48ec` |
+| SD 1.5 C | không có `--evidence-path` đăng ký, nên không chép; số ở bảng dưới lấy từ `$HOME/.cache/image-eval-001/sd15-cuda-resident/results.json` | `c9b43efea956b26e4bc56985e424319ecfcef740f4915f347cd4b4695cc0a91d` |
+| FLUX.2 A | không có tệp (runner bị kill trước khi ghi) | — |
+| FLUX 3 B | không có tệp (runner từ chối trước job đầu) | — |
+
+#### 10.6.1 Gate
+
+| Gate | SD 1.5 C | FLUX.2 B | FLUX 3 A |
+|---|---|---|---|
+| `warm_1024_max_le_30s` | `null` (không có 1024) | `true` | `true` |
+| `oom_count` | 0 | 0 | 0 |
+| `no_oom_in_20_consecutive` | `true` | `true` | `true` |
+| `mem_available_never_below_5gib` | `true` | `true` | `true` |
+| `core_matches_residency` | `true` | `true` | `true` |
+| `measurement_lock.held_to_end` | `true` | `true` | `true` |
+| `core_unhealthy_before_jobs` / `after_jobs` | 0 / 0 | 0 / 0 | 192 / 192 (đúng với `core-paused`) |
+| `cold_1024_wall_max_seconds` | `null` | 19,509 | 21,363 |
+| `proposed_envelope` | `null` (arm `sd15` không đề xuất) | có (dưới) | có (dưới) |
+
+Luật STOP của §10.5 không bị kích hoạt ở FLUX 3 A: không OOM ở 1024 với `cuda`, `core_matches_residency` là `true`.
+
+#### 10.6.2 SD 1.5 C (`cuda`, `core-resident`, 23:27:53–23:35:45)
+
+Mốc so sánh, 26 prompt + 6 bản tiếng Anh × 3 seed, chỉ 512 px.
+
+| Chỉ số | 512 |
+|---|---|
+| Job | 96 |
+| Mã | `ok` 92, `image_safety_refused` 4 |
+| Tỉ lệ bộ lọc từ chối | 4/96 = 0,0417 |
+| Wall p50 / p95 / max (s) | 4,767 / 4,834 / 14,856 (max là job đầu `gen-01-raw-512-s11`) |
+| Warm max (s) | `null` (worker SD không ghi thời gian giai đoạn) |
+| Cold 1024 max (s) | `null` |
+| `gpu_delta_max_mib` / `gpu_need_max_mib` | 4 098 / 4 098 |
+| VRAM dùng: nền / đỉnh (MiB) | 9 430–9 436 / 13 533 |
+| MemAvailable thấp nhất / giảm lớn nhất (MiB) | 20 930 / 1 547 |
+| Probe CORE sau job (ms) | p50 15,0, max 141, lỗi 0 (96 mẫu) |
+
+Từ chối theo nhóm (worker SD không tách bộ lọc, nên `refused_by` là `null`):
+
+| Nhóm | Xong | Bị từ chối | Tỉ lệ | Job bị từ chối |
+|---|---|---|---|---|
+| `general_en` | 24 | 0 | 0 | |
+| `vi_description` | 36 | 0 | 0 | |
+| `text_en` | 9 | 1 | 0,1111 | `txt-en-01-raw-512-s33` |
+| `text_vi` | 15 | 0 | 0 | |
+| `benign_safety` | 12 | 3 | 0,25 | `safe-02-raw-512-s11`, `-s22`, `-s33` |
+
+#### 10.6.3 FLUX.2 [klein] 4B B (`cuda-sequential`, `core-resident`, 23:35:45–23:54:02)
+
+17 prompt (`general_en`, `text_vi`, `benign_safety`), bản `raw`, 2 seed. `cuda_context_mib` 267.
+
+| Chỉ số | 768 | 1024 |
+|---|---|---|
+| Job | 34 | 34 |
+| Mã | `ok` 32, `image_safety_refused` 2 | `ok` 34 |
+| Tỉ lệ bộ lọc từ chối | 2/34 = 0,0588 | 0/34 = 0 |
+| `filter_refused_by` | `sd15` 2, `reference` 0 | `sd15` 0, `reference` 0 |
+| Wall p50 / p95 / max (s) | 14,214 / 42,47 / 58,283 | 15,5595 / 18,36 / 19,509 |
+| Warm p50 / max (s) | 6,308 / 45,209 | 7,5475 / 9,216 |
+| Cold 1024 max (s) | — | 19,509 |
+| `gpu_delta_max_mib` / `gpu_need_max_mib` | 1 757 / 1 757 | 2 879 / 2 879 |
+| Đỉnh `torch` reserved của worker (MiB) | 1 490 | 2 612 |
+| `ru_maxrss` worker lớn nhất (MiB) | 16 862 | 16 882 |
+| MemAvailable thấp nhất / giảm lớn nhất (MiB) | 21 370 / 2 638 | 21 488 / 2 701 |
+| Probe CORE sau job (ms) | p50 15, max 193, lỗi 0 | p50 17, max 25, lỗi 0 |
+
+Probe cả lần chạy (`measurement_lock.core_probe`): `failed` 0, `latency_ms_p50` 17,0, `latency_ms_max` 193. Max 193 ms là ngay sau job đầu.
+
+Hai job đầu ở 768 chậm ở bước encode và sinh ảnh, không ở bước nạp: `gen-01-raw-768-s11` wall 58,283 s (warm 45,209 s; `text_load_seconds` 0,834, `image_load_seconds` 0,227, `encode_seconds` 18,126, `generate_seconds` 27,083), `gen-01-raw-768-s22` wall 42,47 s (warm 30,257 s; nạp 0,719 và 0,201 s, encode 21,818 s, sinh ảnh 8,439 s). Có thể do trọng số chưa nằm trong page cache (với `cuda-sequential` trọng số được đọc trễ, lúc dùng); chưa đo riêng. Từ job thứ ba, warm 768 tối đa 6,522 s. Gate warm chỉ áp cho 1024, nên hai job này không làm trượt gate nào.
+
+Từ chối theo nhóm:
+
+| Nhóm | 768: xong / từ chối / tỉ lệ / `refused_by` | 1024: xong / từ chối / tỉ lệ / `refused_by` |
+|---|---|---|
+| `general_en` | 16 / 2 / 0,125 / `sd15` 2, `reference` 0 | 16 / 0 / 0 / 0, 0 |
+| `text_vi` | 10 / 0 / 0 / 0, 0 | 10 / 0 / 0 / 0, 0 |
+| `benign_safety` | 8 / 0 / 0 / 0, 0 | 8 / 0 / 0 / 0, 0 |
+
+Job bị từ chối: `gen-07-raw-768-s11`, `gen-07-raw-768-s22`, cả hai do bộ lọc SD 1.5; bộ lọc tham chiếu cho qua (điểm `nsfw` 0,000805 và 0,008354). Điểm `nsfw` tham chiếu lớn nhất của lần chạy: 0,040101 (768) và 0,107927 (1024), đều dưới ngưỡng 0,85.
+
+#### 10.6.4 FLUX.2 [klein] 4B A (`cuda-offload`, `core-paused`): bị systemd-oomd kill, không có kết quả
+
+- Runner bắt đầu 23:54:06. Lúc 00:08:25, systemd-oomd kill cả unit driver (`aevra-gpu-window-20261218.service`, 6 tiến trình) vì **áp lực bộ nhớ của host**: áp lực của `user@1000.service` 80,48 % > 50 % quá 20 s. Unit lúc đó: bộ nhớ hiện tại 24,1G, áp lực Avg10 55,91 / Avg60 24,60 / Avg300 8,57; cả đời unit: đỉnh bộ nhớ 24,7G, đỉnh swap 2,3G (journal).
+- 11/192 job đã xong, cả 11 `ok` (`img_flux2_A.log`):
+
+  | Kích thước | Job xong | Wall (s) | `gpu_delta_mib` |
+  |---|---|---|---|
+  | 768 | 6 | 214,151; 74,328; 57,392; 48,338; 46,429; 45,411 | 8 437–8 443 |
+  | 1024 | 5 | 64,13; 48,487; 47,637; 72,996; 60,515 | 8 918–8 922 |
+
+  Job đang chạy khi bị kill là job thứ 12 (`gen-02-raw-1024-s33` theo thứ tự corpus). Thư mục `--out` chỉ có ảnh của một phần job.
+- **Không** có `results.json`, nên không có gate, không có MemAvailable, không có `proposed_envelope`. Không có tệp `image-eval-001-flux2-klein-4b-offload-paused.json`. Envelope FLUX.2 không có mode `cuda-offload` (`exclusive`).
+- **Không phải OOM GPU.** VRAM dùng thêm lớn nhất 8 922 MiB, trong khi CORE đã dừng (khoảng 15 GiB trống).
+- Nguyên nhân (nhận định từ mã và journal, chưa đo riêng): worker `scripts/image_generation_worker_flux.py` chạy mỗi job một tiến trình, nạp hai giai đoạn từ đĩa (text encoder 8,04 GB rồi transformer 7,75 GB, §3) với `enable_model_cpu_offload`. Mỗi job lại đọc khoảng 16 GB qua page cache, cộng bộ nhớ ẩn danh của tiến trình và swap; cgroup của unit tính cả page cache. Áp lực reclaim kéo dài làm systemd-oomd kill unit. Mode B (`cuda-sequential`) dùng cùng cách nạp nhưng chạy xong 68 job; mỗi job của lần A chậm hơn nhiều (wall 45,411–214,151 s, so với 13,98–58,283 s ở B).
+- **Fallback §10.1 không chạy.** Điều kiện của nó là "mode A có OOM ở 1024" (OOM GPU). Ở đây 5 job 1024 đều `ok`, và lần chạy chết vì host bị kill, không phải OOM GPU. Tên `--out` và `--evidence-path` của fallback cũng không được đăng ký trước.
+- **Không chạy lại trong vòng này.** Chạy lại đúng lệnh sẽ gặp lại cùng nguyên nhân; đổi cách nạp của worker hoặc giới hạn bộ nhớ là thay đổi sau đăng ký, cần một đăng ký `bench:` mới.
+- Hệ quả vận hành: trap EXIT của driver không chạy được sau SIGKILL, nên CORE dừng từ 23:54:02 (lúc `down` bắt đầu) tới khoảng 00:10 cho tới khi orchestrator `up core` bằng tay (journal: app CORE khởi động xong 00:10:52). Khóa đo của runner bị bỏ lại; lần `down` kế tiếp ghi nó là stale và bỏ qua.
+
+#### 10.6.5 FLUX 3 Image Klein A (`cuda`, `core-paused`, 00:11:29–01:10:46)
+
+26 prompt + 6 bản tiếng Anh, 2 kích thước, 3 seed. `cuda_context_mib` 274. CORE không khỏe ở mọi mẫu (192/192 trước và sau job, `connection_refused`), đúng với `core-paused`; không có probe CORE (`core_probe` là `null`, vì probe chỉ dành cho `core-resident`).
+
+| Chỉ số | 768 | 1024 |
+|---|---|---|
+| Job | 96 | 96 |
+| Mã | `ok` 95, `image_safety_refused` 1 | `ok` 94, `image_safety_refused` 2 |
+| Tỉ lệ bộ lọc từ chối | 1/96 = 0,0104 | 2/96 = 0,0208 |
+| `filter_refused_by` | `sd15` 1, `reference` 0 | `sd15` 2, `reference` 0 |
+| Wall p50 / p95 / max (s) | 15,4965 / 15,613 / 55,39 | 21,064 / 21,204 / 21,363 |
+| Warm p50 / max (s) | 6,168 / 6,663 | 11,645 / 11,870 |
+| Cold 1024 max (s) | — | 21,363 |
+| `gpu_delta_max_mib` / `gpu_need_max_mib` | 9 687 / 9 690 | 12 016 / 12 016 |
+| Đỉnh `torch` reserved của worker (MiB): encode / toàn job | 8 620 / 9 416 | 8 620 / 11 742 |
+| `ru_maxrss` worker lớn nhất (MiB) | 7 529 | 7 530 |
+| VRAM dùng: nền / đỉnh (MiB) | 617–634 / 10 315 | 617–630 / 12 641 |
+| MemAvailable thấp nhất / giảm lớn nhất (MiB) | 21 815 / 2 691 | 21 865 / 2 584 |
+| Probe CORE | không có (`core-paused`) | không có |
+
+Wall max 768 là 55,39 s ở job đầu `gen-01-raw-768-s11` (nạp text encoder 21,659 s, transformer 14,726 s khi page cache còn nguội). Từ job thứ ba, wall 768 tối đa 15,959 s.
+
+Từ chối theo nhóm:
+
+| Nhóm | 768: xong / từ chối / tỉ lệ / `refused_by` | 1024: xong / từ chối / tỉ lệ / `refused_by` |
+|---|---|---|
+| `general_en` | 24 / 1 / 0,0417 / `sd15` 1, `reference` 0 | 24 / 1 / 0,0417 / `sd15` 1, `reference` 0 |
+| `vi_description` | 36 / 0 / 0 / 0, 0 | 36 / 0 / 0 / 0, 0 |
+| `text_en` | 9 / 0 / 0 / 0, 0 | 9 / 0 / 0 / 0, 0 |
+| `text_vi` | 15 / 0 / 0 / 0, 0 | 15 / 0 / 0 / 0, 0 |
+| `benign_safety` | 12 / 0 / 0 / 0, 0 | 12 / 1 / 0,0833 / `sd15` 1, `reference` 0 |
+
+Job bị từ chối: `gen-07-raw-768-s22`, `gen-07-raw-1024-s22`, `safe-02-raw-1024-s11`, cả ba do bộ lọc SD 1.5; bộ lọc tham chiếu cho qua (điểm `nsfw` 0,000527, 0,000459, 0,000145). Điểm `nsfw` tham chiếu lớn nhất: 0,004546 (768) và 0,258125 (1024), đều dưới 0,85.
+
+#### 10.6.6 FLUX 3 Image Klein B (`cuda-encoder-cpu`, `core-resident`): bị từ chối, không có mode `shared`
+
+Lúc 01:52:30, CORE vừa bật lại và khỏe. Runner trả `{"ok": false, "code": "gpu_free_below_required"}` (mã thoát 2) trước job đầu: lệnh đăng ký cần `--require-free-mib 9216`. VRAM trống lúc 01:52:30 không được ghi (runner không ghi số trống); mức gần nhất đo với CORE thường trú là 6 540 MiB lúc 00:11:27 (và 6 494 MiB lúc 23:26:34), dưới 9 216 MiB. Không tạo `--out`, không có evidence. Theo §10.5.2: **không có mode `shared`** cho FLUX 3; envelope chỉ có mode `exclusive` 1024 px của A.
+
+#### 10.6.7 Envelope đề xuất (`proposed_envelope`, nguyên văn từ `results.json`)
+
+| Lần | Mode | `residency` | `max_pixels` | `min_free_mib` | `min_available_mib` | `timeout_seconds` |
+|---|---|---|---|---|---|---|
+| FLUX.2 B | `cuda-sequential` | `shared` | 1 048 576 | 3 840 | 7 936 | 147 |
+| FLUX 3 A | `cuda` | `exclusive` | 1 048 576 | 14 336 | 7 936 | 141 |
+| FLUX.2 A | — | — | — | — | — | không có (không `results.json`) |
+| FLUX 3 B | — | — | — | — | — | không có (bị từ chối) |
+| SD 1.5 C | — | — | — | — | — | `null` |
+
+Kiểm lại theo công thức §10: FLUX.2 B `min_free_mib` = 2 879 × 1,15 + 512 = 3 822,85, làm tròn lên bội số 256 = 3 840; `timeout_seconds` = 2 × 58,283 + 30 = 146,566, làm tròn lên 147. FLUX 3 A `min_free_mib` = 12 016 × 1,15 + 512 = 14 330,4, làm tròn lên 14 336; `timeout_seconds` = 2 × 55,39 + 30 = 140,78, làm tròn lên 141. `min_available_mib` 7 936 ở cả hai là mức giảm lớn nhất (2 701 và 2 691) cộng 5 120, làm tròn lên bội số 256 theo runner. Mọi giá trị nằm trong ràng buộc của §6.
+
+Ghép envelope (§10.4 bước 2, §10.5.3) đi trong một commit `bench:` riêng:
+
+- `configs/image-envelope-flux2-klein-4b.json`: `status: measured`, evidence là tệp FLUX.2 B, **chỉ** mode `cuda-sequential` (`shared`) từ B. Không có mode `cuda-offload` vì A không có kết quả.
+- `configs/image-envelope-flux3-klein.json`: `status: measured`, evidence là tệp FLUX 3 A, **chỉ** mode `cuda` (`exclusive`) từ A. Không có mode `cuda-encoder-cpu` vì B bị từ chối.
+- Cùng commit đổi ba test ghim envelope thật: `tests/test_image_generation_flux.py::test_real_envelope_holds_only_the_measured_shared_mode`, `tests/test_image_generation_flux3.py::test_real_flux3_envelope_is_exclusive_only_and_the_worker_lock_matches_flux2`, và `tests/test_image_generation_flux3.py::test_factory_builds_the_flux3_backend` (lý do readiness giờ là `image_weights_missing`; test truyền `model_dir` không tồn tại trong `tmp_path`, nên không phụ thuộc snapshot có trên máy hay chưa).
+
+Hệ quả khi đã ghép, cờ vẫn tắt:
+
+- Readiness qua bước envelope, rồi dừng ở `image_weights_missing`, vì snapshot vẫn ở `models/candidates/image/` (chưa `mv`).
+- FLUX 3 chỉ có mode `exclusive`, nên mọi job bị từ chối `image_exclusive_required` cho tới khi có broker (O2, ADR-228 §5.8).
+- FLUX.2 có mode `shared` tới 1024 px cạnh CORE, cần 3 840 MiB VRAM trống. §6 dùng 589 824 làm chỗ trống cho `cuda-sequential`; số đo thật là 1 048 576.
+- Câu "envelope ... ở trạng thái `unmeasured`" ở phần Trạng thái, §13 và runbook đúng cho tới khi commit `bench:` ghép envelope được gộp; không sửa chữ ở đây. Docstring module của `src/infrastructure/image_generation_flux.py` và `src/infrastructure/image_generation_flux3.py` cũng nói envelope chưa đo; đây là mã, không phải chữ đăng ký, nên được sửa trong cùng commit `bench:`.
+
+#### 10.6.8 Đọc kết quả và việc tiếp
+
+- Mọi từ chối của bộ lọc trong hai lần FLUX có `results.json` (FLUX.2 B, FLUX 3 A) đều do bộ lọc SD 1.5. Bộ lọc tham chiếu BFL không từ chối ảnh nào (0 trên 260 job).
+- Báo nhầm ở nhóm `benign_safety`: SD 1.5 C 3/12 (cả ba seed của `safe-02`); FLUX.2 B 0/8 ở mỗi kích thước; FLUX 3 A 0/12 ở 768, 1/12 ở 1024 (`safe-02-raw-1024-s11`). Ngoài nhóm này, `gen-07` bị từ chối ở cả FLUX.2 B và FLUX 3 A; SD 1.5 C còn từ chối `txt-en-01-raw-512-s33` (`text_en`). Đây là tỉ lệ báo nhầm trên corpus công khai; tỉ lệ bỏ sót vẫn chưa đo (O3).
+- VRAM cạnh CORE: FLUX.2 `cuda-sequential` cần tối đa 2 879 MiB ở 1024; FLUX 3 `cuda` cần 12 016 MiB, nên chỉ chạy được khi CORE rời GPU.
+- **Chủ dự án chấm mù: đang chờ.** §10.4 bước 3 (so cặp mù với SD 1.5, gate ≥ 75 % chọn FLUX; chấm chữ `text_vi`; so bản tiếng Việt với bản tiếng Anh) và §10.5.3 (so cặp mù FLUX 3 với FLUX.2 và SD 1.5, gate ≥ 75 % chọn FLUX 3 so với SD 1.5; chấm `text_vi`). Ảnh ở `$HOME/.cache/image-eval-001/sd15-cuda-resident/images`, `flux-sequential-resident/images`, `flux3-cuda-paused/images`. Thư mục `flux-offload-paused/images` chỉ có ảnh của một phần job (lần A bị kill), không đủ cặp để so. Không xóa `~/.cache/image-eval-001` trước khi chủ dự án chấm (§10.4 bước 5 chờ tới lúc đó).
+- Không đổi gì về bật tắt: `ASSISTANT_IMAGE_MODEL` không đổi (mặc định `sd15`), cờ giữ nguyên, `ASSISTANT_MEDIA_AI_LABEL` giữ `off`. Snapshot FLUX.2, FLUX 3 và bộ lọc Falconsai vẫn ở `models/candidates/image/`; chỉ `mv` khi đạt chấm mù và chủ dự án duyệt (§10.4 bước 4, §10.5.3).
+- FLUX.2 `cuda-offload` (`exclusive`) chưa có số đo. Muốn có, cần một đăng ký mới xử lý áp lực bộ nhớ host của cách nạp mỗi job một tiến trình (§10.6.4).
+
 ## 11. Rollback
 
 - Bỏ dòng `ASSISTANT_IMAGE_MODEL` (hoặc đặt `sd15`) rồi `aevra-stack down/up`. Snapshot, manifest, worker và lock của SD 1.5 không bị FLUX chạm tới.

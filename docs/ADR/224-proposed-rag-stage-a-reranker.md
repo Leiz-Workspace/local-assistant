@@ -560,6 +560,49 @@ fi
 - Liên quan đo ở mức tài liệu, và corpus là corpus tổng hợp đã commit. Không có bộ công khai.
 - (2026-12-18, §11.5.1) Lần chạy làm khi CORE đã dừng: latency là latency khi CORE dừng, và VRAM đo được không chứng minh arm GPU vừa cạnh CORE.
 
+### 11.7 Kết quả MODEL-EVAL-002 r1 (2026-12-19)
+
+**Commit chạy.** `a6deacb47351e14fa689081d868b11cca3846f9a` (squash-merge PR #278 trên `production`), checkout chính `/home/korosaki-ryukai/Workspace/Server/ai`, chỉ có tệp chưa theo dõi (`.claude/`, `dist/`, `out.md`). SHA-256 runner `5cf7b978964c337bec368bc61c34548923329c5a11d33bcf4715af79781b3e7f`.
+
+**Bước 0–2 (02:17:19–02:17:26 +0700).** Bốn `uv sync --frozen --script` và `docker image inspect` OK. Parity bước 1: `1 passed, 1 skipped in 5.41s` — test tf5 (`test_transformers_5_20_arms_match_their_references`) bị skip "worker environment not cached offline", vì bước 0 đồng bộ `scripts/rag_reranker_worker_tf5_cuda.py` chứ không đồng bộ `scripts/rag_reranker_worker_tf5.py` (env CPU của nó chưa có trong cache; `uv sync --offline` không dựng được). Chạy khô bước 2 OK. So SHA-256 12 tệp (bảng 11 tệp ở §11.5.1 + runner) **12/12 khớp**, ghi ở `$HOME/.cache/rag-eval002-driver/scope-sha-check.txt`. Chạy bù sau lần chạy (04:32–04:33, sau khi đồng bộ tf5): parity **2 passed** — không đổi kết quả lần chạy, chỉ chứng minh parity phần mềm tf5 giữ ở commit này.
+
+**Điều kiện CORE dừng (bằng chứng và quy tắc hiệu lực §11.5.1).**
+
+| Thời điểm (hh:mm:ss +0700) | Sự kiện |
+|---|---|
+| 02:17:26 | `down core` OK; 02:17:27 `since` = 1797621451; ảnh chụp trước: `active: none`, app `inactive`, không container, GPU trống 15318 MiB |
+| 02:17:32,385 | `measurement_lock_acquired` (pid 3473426, `expected_seconds` 32400) |
+| 04:29:46,316 | `measurement_lock_released` (T_nhả) |
+| 04:29:54 | `results.json` ghi xong (started 02:17:32, finished 04:29:54) |
+| 04:29:54–04:30:54 | hook `ExecStopPost` chạy `up core`, khoẻ lại 04:30:52 |
+
+- Quy tắc 1: ảnh chụp trước sạch → đạt. Quy tắc 2: `docker events` của `aevra-llama` trong [since, T_nhả] rỗng (0 dòng) và journal `aevra-app-core` rỗng (0 dòng), lệnh cả hai trả mã 0 → đạt, không có `up` nào trong cửa sổ giữ khóa.
+- **Lỗi driver (công bố).** Sau khi runner thoát, driver dừng ở `wait $!` (`set -u`, bash 5.3 không đặt `$!` cho process substitution) và bước 3c không chạy lúc đó. Bằng chứng được thu **sau** (04:31:05) theo cùng lệnh đăng ký: `r1-exited.txt` lấy từ mtime của `results.json` (04:29:54, có ghi chú `r1-exited.note`); hai lệnh bằng chứng trả mã 0. Kiểm chứng lệnh truy hồi có tác dụng: cùng truy vấn kéo dài tới "bây giờ" thấy đúng sự kiện `create`/`start`/`healthy` của 04:30:36–04:30:52 và dòng journal khởi động app 04:30:52. Không có `r1-stack-after.json` (không thể dựng lại; theo quy tắc 4 chỉ để báo cáo). Kết luận: lần chạy **hợp lệ** theo quy tắc 1–4.
+
+**Kết quả.** `{"ok": true, "winner": null, "failures": {...}}` — **không arm nào thắng**. Kết quả ở `$HOME/.cache/aevra-model-eval-002/r1/results.json` (0600, ngoài git).
+
+| Arm | nDCG@10 | gain vs E0xR0 | CI family 95 % | p95 truy vấn (s) | p95 rerank (s) | Gate |
+|---|---:|---:|---|---:|---:|---|
+| E0xR0 (baseline) | 0.9763 | 0 | [0, 0] | 0.154 | – | trượt (CI) |
+| E0xR1 | 0.9848 | +0.0085 | [−0.0076, 0.0257] | 15.87 | 15.73 | trượt (CI, p95) |
+| E0xR2 | 0.9883 | +0.0120 | [−0.0040, 0.0295] | 0.461 | 0.322 | trượt (CI) |
+| E0xR3 | 0.9830 | +0.0067 | [−0.0100, 0.0239] | 0.316 | 0.173 | trượt (CI) |
+| E2xR0 | 0.9727 | −0.0036 | [−0.0195, 0.0121] | 0.037 | – | trượt (CI) |
+| E2xR1 | 0.9860 | +0.0097 | [−0.0070, 0.0272] | 15.91 | 15.88 | trượt (CI, p95) |
+| E2xR2 | 0.9860 | +0.0097 | [−0.0073, 0.0277] | 0.347 | 0.322 | trượt (CI) |
+| E2xR3 | 0.9848 | +0.0085 | [−0.0082, 0.0264] | 0.202 | 0.172 | trượt (CI) |
+
+- Gate §11.4: `no_group_loses_r@10` **đạt ở mọi arm**; `ndcg@10_gain_family_ci_above_zero` **trượt ở mọi arm** (Bonferroni 19 so sánh, 2000 vòng bootstrap, seed 2002); p95 3 s/4 s chỉ trượt ở R1 (CPU, đúng như §11.6 dự đoán); `p95_rerank_under_4s` đạt ở R2, R3. Baseline gần trần (r@10 1.0 mọi corpus), dư địa tăng rất hẹp.
+- Không đo được: **E1@2048/E1@1024** (mọi arm E1) và **E0xR4/E2xR4**. Nguyên nhân gốc, xác nhận bằng cách dựng lại lỗi trong môi trường worker cô lập:
+  - **E1@2048** `embed_arm_unavailable` (wall 5.1 s): `scripts/rag_embed_worker_nemotron.py:170` `from transformers.modeling_utils import no_init_weights` — **`transformers` 5.20.0 đã bỏ `no_init_weights`**, nên worker chết lúc nạp trước khi kịp trả `ready`. Lỗi phần mềm của worker (defect), không phải môi trường. Arm E1 vì vậy chưa từng được đo; `derived` MRL 1024 cũng không có.
+  - **R4** `rerank_prewarm_failed` (wall 6.7 s, `rag_rerank_worker_start_failed reason=identity`): worker tf5-cuda nhận `RAG_RERANK_PROFILE` **đường dẫn tương đối** `configs/reranker-nemotron-3.5-rerank-1b.json` (`benchmarks/rag_model_eval_002.py:843`, `model_profile(model)` trả đường dẫn tương đối trong khi cwd của worker con do uv spawn có thể khác), nên worker rơi về profile mặc định `reranker-stage-a-qwen3-0.6b.json`; `ready` mang `profile_sha256`/`kind` khác profile host đã ghim, `_ready_valid` từ chối → `rerank_ready_invalid` → prewarm thất bại. (Tái hiện: cùng env, đúng đường dẫn tuyệt đối → `reranker_artifacts_verified`; sai đường dẫn → `reason=identity`.) Lỗi phần mềm của runner (defect), không phải model. R4 chưa từng được đo.
+- Tài nguyên: đỉnh GPU cả lần chạy 11 289 MiB (E2, container riêng; nền ~620 MiB) — khi CORE dừng, không chứng minh vừa cạnh CORE (§11.5.1); E2 đỉnh pha 11 289 MiB so sàn §9.5 (tổng safetensors + 2048 MiB) đạt mục đích chẩn đoán; `min_mem_available_mib` 20 166, `swap_growth_mib` 0. R1 (CPU, Qwen3-0.6B): wall 6809.7 s, 5 lần khởi động, 4 lần nghỉ hưu; CPU worker nhóm 1495.9 s.
+- Thời gian: 2 giờ 12 phút (ước lượng 4,7–7,5 giờ ở §11.5 vì E1 (R1 trên pool 2048-chunk) và R4 không chạy; R1 chiếm 6809.7 s trong tổng).
+
+**Kết luận theo đăng ký.** `winner` rỗng → không ghép envelope, không bật cờ nào (`ASSISTANT_RAG_RERANK`, `ASSISTANT_RAG_EMBEDDER` giữ không đặt), không re-index Qdrant. Baseline E0xR0 (Qwen3-Embedding-0.6B CPU) vẫn là triển khai hiện hành. Ba arm reranker còn lại (R2, R3, R1-GPU-tiny) cho gain dương nhỏ (+0.007…+0.012 nDCG@10) nhưng không quá CI family; R1 trượt p95 đúng như dự đoán §11.6.
+
+**Việc vòng sau (đề xuất, cần chủ dự án duyệt; không làm trong vòng này).** Sửa hai defect: (1) `rag_embed_worker_nemotron.py` dựng model mà không dùng `no_init_weights` (hoặc ghim transformers có tên đó); (2) `default_rerank_factory` truyền đường dẫn profile **tuyệt đối** vào `RAG_RERANK_PROFILE` (hoặc đặt `cwd` cho worker con). Sau khi sửa, chạy lại một vòng mới theo đúng §11.1 (đăng ký mới, chủ dự án duyệt). Vì baseline đã gần trần (r@10 = 1.0), một corpus khó hơn (câu hỏi dài, tài liệu gây nhiễu gần chủ đề) nên được cân nhắc cho vòng mới.
+
 ## 12. Sửa theo review 2026-12-18 (nhánh `feat/rag-model-arms`)
 
 | Phát hiện | Mức | Xử lý |
