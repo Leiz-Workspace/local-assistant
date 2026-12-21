@@ -78,7 +78,6 @@ from benchmarks.scripts.file_code_r2 import (
     check_health,
     file_code_identity as r2_file_code_identity,
     head_facts,
-    head_rule,
     infrastructure_row,
     live_lock,
     live_probe,
@@ -140,6 +139,41 @@ HASH_CELL = re.compile(r"`([0-9a-f]{64})`")
 SHA1 = re.compile(r"[0-9a-f]{40}")
 # The §13 ADR section the registration tables are parsed from.
 SECTION = "13"
+
+
+def head_facts_r3() -> dict:
+    """HEAD facts against this round's CODE_HEAD; the r2 helper binds its own constant."""
+    return head_facts(CODE_HEAD)
+
+
+def head_rule_r3(facts) -> list[str]:
+    """The r2 head rule evaluated against this round's REGISTRATION_PATHS."""
+    problems = []
+    if not SHA1.fullmatch(facts.get("code_head") or ""):
+        return ["code_head_not_registered"]
+    if facts.get("ancestor") is not True:
+        problems.append("code_head_not_ancestor")
+    changed = facts.get("changed_paths")
+    if changed is None:
+        problems.append("changed_paths_unknown")
+    else:
+        outside = [
+            path
+            for path in changed
+            if not any(
+                path == allowed or (allowed.endswith("/") and path.startswith(allowed))
+                for allowed in REGISTRATION_PATHS
+            )
+        ]
+        if outside:
+            problems.append("code_changed_since_code_head:" + ",".join(outside[:8]))
+    tracked = [
+        line for line in facts.get("status_porcelain", ()) if not line.startswith("??")
+    ]
+    if tracked:
+        problems.append("tracked_changes")
+    return problems
+
 
 # The registered probe_seen definition (ADR-222 §13.2; §12.16 "chặt hơn"): the folded probe
 # appears in the joined text of the messages the loop passed to the returned agent_call.
@@ -870,7 +904,7 @@ def r2_metadata(args, env, inherited, registration, facts) -> dict:
         "retries": 0,
     }
     meta["adr_registration_mismatches"] = registration_mismatches(meta)
-    meta["head_rule_problems"] = head_rule(facts)
+    meta["head_rule_problems"] = head_rule_r3(facts)
     return meta
 
 
@@ -1049,7 +1083,7 @@ def run(
     lock_factory = lock_factory or (live_lock if live else NoLock)
     registration = corpus.registration()
     chosen = select(args)
-    facts = facts or head_facts()
+    facts = facts or head_facts_r3()
     with tempfile.TemporaryDirectory(prefix="file-code-r3-auth-") as secret:
         auth, token = write_auth(Path(secret))
         env = measured_env(auth, args.o3_text_with_calls)
