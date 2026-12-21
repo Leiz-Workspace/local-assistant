@@ -1216,7 +1216,7 @@ Thay đổi kế hoạch PR khi cài đặt: PR-B, PR-C và PR-D có thể gộp
 
 ### 13.3 Lệnh chạy và quy tắc HEAD
 
-- `CODE_HEAD` điền bởi orchestrator (commit `bench:` riêng) là **SHA squash của `production` sau khi PR-E merge** (SHA của `a7c566a…` hay commit sau; điền trước khi chạy). Lần chạy refuses khi HEAD không là hậu duệ của `CODE_HEAD`, khi có thay đổi track bên ngoài `REGISTRATION_PATHS` (docs/, dev_log/, các tệp r3 và test đăng ký), hay khi có thay đổi track nào (`tracked_changes`), và khi digest lệch §13.1 hay `stale_roles` khác rỗng. Luật HEAD và cơ chế blanking y như §11.3.
+- `CODE_HEAD` điền bởi orchestrator (commit `bench:` riêng) là **SHA squash của `production` sau khi PR-E merge**: `1c1e99744e861cdf033d90b12d58cc7f1cdf6fd9` (production, squash của #287; orchestrator đã điền vào hằng `CODE_HEAD` của runner). Lần chạy refuses khi HEAD không là hậu duệ của `CODE_HEAD`, khi có thay đổi track bên ngoài `REGISTRATION_PATHS` (docs/, dev_log/, các tệp r3 và test đăng ký), hay khi có thay đổi track nào (`tracked_changes`), và khi digest lệch §13.1 hay `stale_roles` khác rỗng. Luật HEAD và cơ chế blanking y như §11.3.
 - Lệnh chạy thật (một lần duy nhất):
 
 ```bash

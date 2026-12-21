@@ -1071,7 +1071,7 @@ def test_the_plan_mode_prints_the_digests(capsys):
     printed = json.loads(capsys.readouterr().out)
     assert printed["corpus_sha256"] == corpus_r3.registration()["corpus_sha256"]
     assert printed["cases"] == [case.case_id for case in corpus_r3.cases()]
-    assert printed["code_head"] == ""
+    assert runner.SHA1.fullmatch(printed["code_head"]) or printed["code_head"] == ""
 
 
 # --- the dry run on the real sandbox (offline: scripted model, no CORE) --------------------------
