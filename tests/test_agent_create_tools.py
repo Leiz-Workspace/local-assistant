@@ -587,6 +587,8 @@ def test_creation_after_read_is_not_widened_for_other_tools():
         "time.now",
         # ADR-209 §7.6: the file the user asked for may be made from a program's output.
         "code.run",
+        # ADR-230: the edit-plan tool after a read, like code.run.
+        "file.edit_plan",
     }
     catalog = entries() + [
         {"name": "file.search", "effect": "R"},

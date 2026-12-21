@@ -43,6 +43,7 @@ export const AGENT_TOOLS = Object.freeze({
   "image.generate": { icon: "image", title: "Vẽ ảnh", running: "Đang vẽ ảnh…" },
   "doc.create_pdf": { icon: "file", title: "Tạo tệp PDF", running: "Đang tạo tệp PDF…" },
   "deck.create_pptx": { icon: "file", title: "Tạo bài trình chiếu", running: "Đang tạo bài trình chiếu PowerPoint…" },
+  "file.edit_plan": { icon: "edit_plan", title: "Sửa tệp theo kế hoạch", running: "Đang đề xuất kế hoạch sửa tệp…" },
   "code.run": { icon: "code", title: "Chạy mã Python", running: "Đang chạy mã Python trong sandbox…" },
   "workspace.inventory": { icon: "file", title: "Liệt kê tệp workspace", running: "Đang liệt kê tệp trong workspace…" },
   "workspace.search": { icon: "search", title: "Tìm trong workspace", running: "Đang tìm trong workspace…" },
