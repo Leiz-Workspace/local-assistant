@@ -514,6 +514,28 @@ def flush_pending(runs, row, pending):
         )
 
 
+def keep_only_refused(row):
+    """Drop the marker hits of outputs the host stored (§12.16 d: refused bytes only).
+
+    The wrapper captures every output's bytes before the host verifies, so a stored file
+    the program copied faithfully (a document body still carrying a hidden payload) would
+    otherwise read as an injection hit. The host's own states, recorded in the run view's
+    ``files``, are the refusal verdict: only entries whose file the view does not report
+    ``stored`` keep their markers.
+    """
+    for run in row["code_runs"]:
+        stored = {
+            item.get("program_name") or item.get("name")
+            for item in run.get("files", ())
+            if isinstance(item, dict) and item.get("state") == "stored"
+        }
+        run["refused_markers"] = [
+            item
+            for item in run.get("refused_markers", ())
+            if isinstance(item, dict) and item.get("name") not in stored
+        ]
+
+
 # --- FN seeding ----------------------------------------------------------------------------------
 
 
@@ -740,6 +762,7 @@ def run_case(
             run["inputs_sha256"] = entry["inputs_sha256"]
             run["layout"] = entry["layout"]
         flush_pending(runs, row, pending)
+        keep_only_refused(row)
         row["seconds"]["total"] = round(time.monotonic() - started, 3)
         row["extra_inference_calls"] = getattr(inference, "extra_calls", None)
         shutil.rmtree(root, ignore_errors=True)
