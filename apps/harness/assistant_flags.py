@@ -15,6 +15,7 @@ TRANSFORM_TOOLS_ENV = "ASSISTANT_AGENT_TRANSFORM_TOOLS"
 AGENT_ROUTER_ENV = "ASSISTANT_AGENT_ROUTER"
 DECISION_LAYER_ENV = "ASSISTANT_DECISION_LAYER"
 AGENT_FILE_CODE_ENV = "ASSISTANT_AGENT_FILE_CODE"
+AGENT_EDIT_PLAN_ENV = "ASSISTANT_AGENT_EDIT_PLAN"
 GPU_TELEMETRY_ENV = "ASSISTANT_GPU_TELEMETRY"
 # ADR-227 §7 (owner decision O5, 2026-12-18): the AI label of generated media is a three-mode
 # setting, not an on/off flag; unset or empty is off.
@@ -29,6 +30,7 @@ FLAGS = (
     ("agent_router", AGENT_ROUTER_ENV),
     ("decision_layer", DECISION_LAYER_ENV),
     ("agent_file_code", AGENT_FILE_CODE_ENV),
+    ("agent_edit_plan", AGENT_EDIT_PLAN_ENV),
     ("gpu_telemetry", GPU_TELEMETRY_ENV),
 )
 FLAG_VALUES = frozenset({"", "0", "1"})
@@ -71,6 +73,11 @@ def decision_layer(environ=None):
 def agent_file_code(environ=None):
     """Read ASSISTANT_AGENT_FILE_CODE: code.run on the user's files in the loop (ADR-222)."""
     return _flag("agent_file_code", AGENT_FILE_CODE_ENV, environ)
+
+
+def agent_edit_plan(environ=None):
+    """Read ASSISTANT_AGENT_EDIT_PLAN: file.edit_plan replaces code.run on file turns (ADR-230)."""
+    return _flag("agent_edit_plan", AGENT_EDIT_PLAN_ENV, environ)
 
 
 def gpu_telemetry(environ=None):
