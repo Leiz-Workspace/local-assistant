@@ -96,7 +96,7 @@ TOKEN_ENV = "FILE_CODE_R3_TOKEN"
 # The production commit that carries the r3 code under test; filled by the orchestrator before
 # the registration is pushed (ADR-222 §13.2, the r2 §11.3 pattern). A live run refuses while
 # it is no SHA. Empty here so the registered digest does not change when it is filled.
-CODE_HEAD = ""
+CODE_HEAD = "1c1e99744e861cdf033d90b12d58cc7f1cdf6fd9"
 CODE_HEAD_LINE = re.compile(r'^CODE_HEAD = "[^"\n]*"$', re.MULTILINE)
 # Paths a commit after CODE_HEAD may change without changing the code under test.
 REGISTRATION_PATHS = (
