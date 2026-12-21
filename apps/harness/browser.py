@@ -139,15 +139,31 @@ class BrowserSessions:
             hashlib.sha256(request.cookies.get(COOKIE, "").encode()).hexdigest(), None
         )
 
-    def owner(self, request):
+    def owner(self, request, key_access=None):
         """Return the principal of the presented, still valid browser session."""
-        return self.actor(request).principal
+        return self.actor(request, key_access).principal
 
-    def actor(self, request):
-        """Revalidate both cookie expiry and the original digest binding against current app authentication."""
+    def actor(self, request, key_access=None):
+        """Revalidate expiry and the digest binding against the auth file or the key store."""
         self.prune()
         value = request.cookies.get(COOKIE, "")
         row = self.sessions.get(hashlib.sha256(value.encode()).hexdigest())
+        if row is not None and key_access is not None:
+            # ADR-229 appendix 5: a key session binds the key's digest; it stays valid only
+            # while the key file still holds an active record with that digest and principal.
+            try:
+                active = any(
+                    entry.digest == row[1]
+                    and entry.principal == row[0]
+                    and not entry.revoked
+                    and not entry.expired()
+                    for entry in key_access.store.records()
+                )
+            except (OSError, ValueError):
+                active = False
+            if not active or len(request.headers.getlist("cookie")) > 1:
+                raise HTTPException(401, detail={"code": "ui_session_required"})
+            return Actor(row[0], row[1])
         try:
             principals = load_principals(Path(os.environ["ASSISTANT_AUTH_FILE"]))
             valid = row is not None and principals.get(row[1]) == row[0]
@@ -320,7 +336,7 @@ def register_browser(app, *, asset_root=ASSETS):
                     or request.headers.get("x-harness-ui") != "1"
                 ):
                     raise HTTPException(403, detail={"code": "ui_csrf_required"})
-                actor = sessions.actor(request)
+                actor = sessions.actor(request, key_access)
                 request.state.ui_actor = actor
                 request.state.ui_owner = actor.principal
             request.state.tailnet_origin = origin
@@ -441,7 +457,7 @@ def register_browser(app, *, asset_root=ASSETS):
                         or request.headers.get("x-harness-ui") != "1"
                     ):
                         raise HTTPException(403, detail={"code": "ui_csrf_required"})
-                    actor = sessions.actor(request)
+                    actor = sessions.actor(request, key_access)
                     request.state.ui_actor = actor
                     request.state.ui_owner = actor.principal
             else:
@@ -472,6 +488,7 @@ def register_browser(app, *, asset_root=ASSETS):
                     "/harness-bridge.js",
                     "/ui/pairings",
                     "/ui/session/bootstrap",
+                    "/ui/session/key",
                     "/healthz",
                     # Name and icon only; browsers fetch the manifest without cookies.
                     "/aevra/manifest.webmanifest",
@@ -481,7 +498,7 @@ def register_browser(app, *, asset_root=ASSETS):
                     and request.url.path not in shell
                     and not request.url.path.startswith("/aevra/brand/")
                 ):
-                    request.state.ui_owner = sessions.owner(request)
+                    request.state.ui_owner = sessions.owner(request, key_access)
             response = await call_next(request)
         except HTTPException as error:
             response = JSONResponse(
@@ -630,6 +647,45 @@ def register_browser(app, *, asset_root=ASSETS):
         token = sessions.create_session(owner, digest)
         response = JSONResponse({"authenticated": True})
         set_session_cookie(response, token, secure=remote)
+        return response
+
+    @app.post("/ui/session/key")
+    async def key_session(request: Request):
+        """Exchange an `aevra-` key, sent once in the body, for a UI session cookie (ADR-229 appendix 5).
+
+        Reachable only through the tailnet proxy: the loopback UI pairs from the desktop, and a
+        tunnel without Tailscale headers never reaches this boundary. The key is verified against
+        the digest store and never stored, logged or kept in the browser.
+        """
+        if remote_access is None or not tailnet.proxied(request):
+            raise HTTPException(403, detail={"code": "local_session_required"})
+        if key_access is None:
+            raise HTTPException(403, detail={"code": "api_keys_disabled"})
+        body = await bounded_json(request, 1024)
+        if set(body) != {"key"} or not isinstance(body["key"], str):
+            raise HTTPException(422, detail={"code": "invalid_key_session"})
+        try:
+            record = key_access.store.find(body["key"])
+        except (OSError, ValueError):
+            LOGGER.error("harness_api_keys_unavailable")
+            raise HTTPException(503, detail={"code": "api_keys_unavailable"}) from None
+        if record is None or record.revoked or record.expired():
+            LOGGER.warning(
+                "harness_key_session_denied key_id=%s",
+                getattr(record, "key_id", None) or "unknown",
+            )
+            raise HTTPException(401, detail={"code": "api_key_invalid"})
+        sessions.revoke(request)
+        # The digest binds this session to that key: actor() revalidates it against the
+        # key store, so revoking the key revokes the UI session within 30 minutes.
+        token = sessions.create_session(record.principal, record.digest)
+        response = JSONResponse({"authenticated": True, "key_id": record.key_id})
+        set_session_cookie(
+            response,
+            token,
+            secure=getattr(request.state, "tailnet_origin", None) is not None,
+        )
+        LOGGER.info("harness_key_session_created key_id=%s", record.key_id)
         return response
 
     @app.post("/ui/pairings")
