@@ -429,7 +429,9 @@ LLM_OPERATION = {
     "description": "`stream: false` (or no `stream`) returns one `chat.completion` JSON; "
     "the answer is in `choices[0].message.content`. `stream: true` sends "
     "`data: {choices: [{delta: {content}}]}` frames and ends with `data: [DONE]`. "
-    "`max_tokens` is 512 to 4096 (default 4096); text messages only; each turn has "
+    "`max_tokens` is 512 to 4096 (default 4096); `preset` picks the reasoning depth — "
+    "`fast` (default, thinking off), `balanced` (thinking, 1024-token budget), "
+    "`deep` (thinking, 8192-token budget); text messages only; each turn has "
     "120 seconds, waiting for the GPU included.",
     "requestBody": {
         "required": True,
@@ -456,6 +458,11 @@ LLM_OPERATION = {
                             },
                         },
                         "stream": {"type": "boolean", "default": False},
+                        "preset": {
+                            "type": "string",
+                            "enum": ["fast", "balanced", "deep"],
+                            "default": "fast",
+                        },
                         "max_tokens": {
                             "type": "integer",
                             "minimum": 512,
@@ -465,6 +472,7 @@ LLM_OPERATION = {
                 },
                 "example": {
                     "stream": False,
+                    "preset": "balanced",
                     "max_tokens": 512,
                     "messages": [{"role": "user", "content": "Xin chào"}],
                 },
