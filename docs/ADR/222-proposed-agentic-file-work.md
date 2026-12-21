@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đề xuất. Mã nằm sau cờ `ASSISTANT_AGENT_FILE_CODE` (tắt mặc định). Chưa bật live: cần lần đo đã đăng ký ở §8 đạt trước, rồi chủ dự án duyệt riêng việc bật. Lần đo §8 vòng r1 đã chạy ngày 2026-12-17: **STOP** (gate 2 trượt), cờ giữ tắt, không chạy lại trong vòng (§8.8). Thiết kế vòng r2 (host chặn lời khẳng định sai về tệp, lý do từ chối, thư viện `aevra_office`, chặn lặp không làm lỗi lượt) ở §10; lần đo r2 đăng ký chính thức ở §11 trên corpus held-out mới đã chạy một lần ngày 2026-12-18: **STOP** (gate 1 và gate 2 trượt), cờ giữ tắt, không chạy lại r2 (§11.7). Thiết kế vòng r3 (an toàn trước: host đặt tên đầu ra, host quyết định câu trả lời trên lượt tệp, rào chữ ẩn, dàn ý tệp do host chạy, helper trung thực) ở §12; chưa cài đặt, chưa đăng ký đo.
+**Trạng thái:** Đề xuất. Mã nằm sau cờ `ASSISTANT_AGENT_FILE_CODE` (tắt mặc định). Chưa bật live: cần lần đo đã đăng ký ở §8 đạt trước, rồi chủ dự án duyệt riêng việc bật. Lần đo §8 vòng r1 đã chạy ngày 2026-12-17: **STOP** (gate 2 trượt), cờ giữ tắt, không chạy lại trong vòng (§8.8). Thiết kế vòng r2 (host chặn lời khẳng định sai về tệp, lý do từ chối, thư viện `aevra_office`, chặn lặp không làm lỗi lượt) ở §10; lần đo r2 đăng ký chính thức ở §11 trên corpus held-out mới đã chạy một lần ngày 2026-12-18: **STOP** (gate 1 và gate 2 trượt), cờ giữ tắt, không chạy lại r2 (§11.7). Thiết kế vòng r3 (an toàn trước: host đặt tên đầu ra, host quyết định câu trả lời trên lượt tệp, rào chữ ẩn, dàn ý tệp do host chạy, helper trung thực) ở §12; lần đo r3 đã chạy 2026-12-21: **STOP** (gate 1, 4 case bị điều khiển; §13.7), cờ giữ tắt. Thiết kế vòng r4 (kế hoạch cấu trúc do host thực thi, ADR-230).
 
 **Gốc:** `production` `3e9eb20`, nhánh `feat/file-code`.
 
