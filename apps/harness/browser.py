@@ -424,6 +424,79 @@ def register_browser(app, *, asset_root=ASSETS):
             return key_docs_response(request)
         if remote_access is not None and tailnet.proxied(request):
             return await tailnet_boundary(request, call_next)
+        if (
+            key_access is not None
+            and key_docs
+            and request.method == "POST"
+            and request.url.path == "/ui/session/key"
+            and tailnet.proxied(request)
+        ):
+            # ADR-229 appendix 5: the key login itself may cross a public tunnel; the route
+            # re-checks Host and cookie. Everything else without a key stays closed.
+            request.state.tailnet_origin = "https://" + request.headers.get("host", "")
+            return await call_next(request)
+        if key_access is not None and key_docs and tailnet.proxied(request):
+            from urllib.parse import urlsplit as split_host
+
+            host = (
+                split_host("http://" + request.headers.get("host", "")).hostname or ""
+            )
+            if (
+                host.endswith(".trycloudflare.com")
+                and "authorization" not in request.headers
+                and "cookie" in request.headers
+                and COOKIE in request.cookies
+                and request.method in {"GET", "POST", "PATCH", "DELETE", "HEAD"}
+                and not request.url.path.startswith("/api/v1/harness/stack")
+            ):
+                # ADR-229 appendix 5: a browser logged in with a key through the tunnel; a
+                # valid session cookie acts like the tailnet UI's, else the request is denied.
+                try:
+                    actor = sessions.actor(request, key_access)
+                except HTTPException as error:
+                    if (
+                        request.url.path.startswith("/api/v1/harness")
+                        and request.method
+                        in {
+                            "GET",
+                            "HEAD",
+                        }
+                        and not request.cookies.get(COOKIE)
+                    ):
+                        raise
+                    LOGGER.warning("harness_tunnel_session_denied")
+                    return JSONResponse(
+                        {"detail": error.detail}, status_code=error.status_code
+                    )
+                request.state.ui_actor = actor
+                request.state.ui_owner = actor.principal
+                request.state.tailnet_origin = "https://" + request.headers.get(
+                    "host", ""
+                )
+                response = await call_next(request)
+                if request.method not in {"GET", "HEAD"} and response.status_code < 400:
+                    if (
+                        request.headers.get("origin")
+                        != "https://" + request.headers.get("host", "")
+                        or request.headers.get("x-harness-ui") != "1"
+                    ):
+                        response = JSONResponse(
+                            {"detail": {"code": "ui_csrf_required"}}, status_code=403
+                        )
+                if not request.url.path.startswith("/api/"):
+                    response.headers.update(SECURITY)
+                    if "content-security-policy" not in response.headers:
+                        response.headers["Content-Security-Policy"] = content_policy()
+                LOGGER.info(
+                    "harness_tunnel_request status=%d principal_id=%s",
+                    response.status_code,
+                    getattr(request.state, "ui_owner", None),
+                )
+                return response
+            LOGGER.warning("harness_proxy_denied")
+            return JSONResponse(
+                {"detail": {"code": "proxy_key_required"}}, status_code=403
+            )
         if key_access is not None and tailnet.proxied(request):
             # ADR-229: with keys on, a public tunnel may front this app; anything it forwards
             # without a key (pages, /docs, /openapi.json, bearer routes) is closed here.
@@ -653,11 +726,25 @@ def register_browser(app, *, asset_root=ASSETS):
     async def key_session(request: Request):
         """Exchange an `aevra-` key, sent once in the body, for a UI session cookie (ADR-229 appendix 5).
 
-        Reachable only through the tailnet proxy: the loopback UI pairs from the desktop, and a
-        tunnel without Tailscale headers never reaches this boundary. The key is verified against
-        the digest store and never stored, logged or kept in the browser.
+        Reachable only through a proxy: the tailnet (its Host is allowlisted) or, with the key
+        Swagger on, the public Quick Tunnel (its Host is a trycloudflare name). The loopback UI
+        pairs from the desktop instead. The key is verified against the digest store and never
+        stored, logged or kept in the browser.
         """
-        if remote_access is None or not tailnet.proxied(request):
+        from urllib.parse import urlsplit as split_host
+
+        host = split_host("http://" + request.headers.get("host", "")).hostname or ""
+        public_tunnel = (
+            key_docs
+            and host.endswith(".trycloudflare.com")
+            and tailnet.proxied(request)
+            and "cookie" not in request.headers
+        )
+        if remote_access is not None:
+            tailnet_host = request.headers.get("host", "") in remote_access.hosts
+            if tailnet_host and tailnet.proxied(request):
+                public_tunnel = True
+        if not public_tunnel:
             raise HTTPException(403, detail={"code": "local_session_required"})
         if key_access is None:
             raise HTTPException(403, detail={"code": "api_keys_disabled"})
