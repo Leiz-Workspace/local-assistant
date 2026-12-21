@@ -49,6 +49,8 @@ __all__ = [
     "move_slide",
     "swap_slides",
     "delete_slide",
+    "set_number_format",
+    "set_slide_lines",
 ]
 
 # The library versions the facade and the setter patches are written against: the code venv
@@ -3308,6 +3310,56 @@ _MODULE_HINTS = {
     "remove_slide": "ao.delete_slide(prs, i)",
     "reorder_slides": "ao.move_slide(prs, old, new) or ao.swap_slides(prs, i, j)",
 }
+
+# One bounded A1 cell or area the set_number_format helper accepts.
+_A1_AREA_CELL = re.compile(
+    r"[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?$"
+)
+
+
+def set_number_format(ws, area, fmt):
+    """Apply ``fmt`` to every cell of an A1 area on ``ws`` (ADR-230 executor).
+
+    ``area``: one bounded area like ``"D2:D14"`` (a single cell also works). ``fmt``: the
+    number format string; a formula-like format (leading ``=``) is refused. Returns the
+    number of cells changed.
+    """
+    from openpyxl.utils import range_boundaries
+
+    ws = _sheet_arg(ws, "set_number_format")
+    if isinstance(fmt, str) and fmt.startswith("="):
+        raise ValueError("a number format is not a formula; drop the leading '='")
+    if not isinstance(area, str) or not _A1_AREA_CELL.fullmatch(area):
+        raise ValueError(
+            f"set_number_format needs an A1 area like 'D2:D14', got {area!r}"
+        )
+    first, last = area.split(":", 1) if ":" in area else (area, area)
+    left, top, right, bottom = range_boundaries(f"{first}:{last}")
+    if left > right:
+        left, right = right, left
+    if top > bottom:
+        top, bottom = bottom, top
+    cells = 0
+    for row in range(top, bottom + 1):
+        for column in range(left, right + 1):
+            ws.cell(row=row, column=column).number_format = fmt
+            cells += 1
+    return cells
+
+
+def set_slide_lines(prs, index, lines):
+    """Replace the body text of one slide with ``lines``, keeping each line's format (ADR-230).
+
+    ``prs`` is the loaded Presentation; ``index`` a slide number from 0. ``lines`` is a list
+    of strings (or ``(level, text)`` pairs); every line becomes one paragraph formatted like
+    the frame's first paragraph and run. The body shape is the BODY/OBJECT/SUBTITLE
+    placeholder first, else the fullest text shape (the same one ``ao.inspect`` prints).
+    """
+    frame = _body_shape(
+        prs.slides[_index(index, len(prs.slides._sldIdLst), "slide")]
+    ).text_frame
+    _set_pptx_lines(frame, lines)
+    return index
 
 
 def __getattr__(name):

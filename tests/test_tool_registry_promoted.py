@@ -40,12 +40,13 @@ def creation_names(tools):
 def test_promoted_names_are_pinned():
     assert PROMOTED_ITEMS == (
         "file.search",
+        "file.edit_plan",
         "code.run",
         "workspace.inventory",
         "workspace.search",
         "workspace.read",
     )
-    assert WORKSPACE_TOOLS == PROMOTED_ITEMS[2:]
+    assert WORKSPACE_TOOLS == PROMOTED_ITEMS[3:]
     assert CODE_RUN_SECONDS == 120
 
 

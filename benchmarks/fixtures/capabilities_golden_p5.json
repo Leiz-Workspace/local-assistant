@@ -61,6 +61,7 @@
   ],
   "tool_registry.PROMOTED_ITEMS": [
    "file.search",
+   "file.edit_plan",
    "code.run",
    "workspace.inventory",
    "workspace.search",
@@ -86,7 +87,8 @@
    "doc.create_pdf"
   ],
   "inference.CODE_TOOL_NAMES": [
-   "code.run"
+   "code.run",
+   "file.edit_plan"
   ],
   "inference.DOCUMENT_CREATE_TOOLS": [
    "deck.create_pptx",
@@ -106,6 +108,7 @@
    "file.convert": [],
    "file.create_csv": [],
    "file.create_md": [],
+   "file.edit_plan": [],
    "file.grep": [
     "file.read_range"
    ],
@@ -142,6 +145,7 @@
   "agent_loop.CREATE_AFTER": [
    "calc",
    "code.run",
+   "file.edit_plan",
    "file.grep",
    "file.outline",
    "file.read_range",
@@ -151,6 +155,7 @@
    "web.search"
   ],
   "agent_loop.CODE_AFTER": [
+   "file.edit_plan",
    "file.grep",
    "file.outline",
    "file.read_range",
@@ -178,6 +183,7 @@
   },
   "agent_loop.DATA_READS": [
    "code.run",
+   "file.edit_plan",
    "file.grep",
    "file.outline",
    "file.read_range",
@@ -540,6 +546,7 @@
    "file.convert",
    "file.create_csv",
    "file.create_md",
+   "file.edit_plan",
    "file.grep",
    "file.outline",
    "file.read_range",
@@ -1404,6 +1411,23 @@
      [
       "running",
       "Đang tạo bài trình chiếu PowerPoint…"
+     ]
+    ]
+   ],
+   [
+    "file.edit_plan",
+    [
+     [
+      "icon",
+      "edit_plan"
+     ],
+     [
+      "title",
+      "Sửa tệp theo kế hoạch"
+     ],
+     [
+      "running",
+      "Đang đề xuất kế hoạch sửa tệp…"
      ]
     ]
    ],

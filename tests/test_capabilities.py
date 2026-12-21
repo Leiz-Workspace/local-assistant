@@ -137,7 +137,7 @@ def test_inference_and_loop_constants_are_derived():
     assert inference.FORMAT_TOOL_NAMES == capabilities.format_rule_names()
     assert inference.FORMAT_TOOL_NAMES == {"doc.create_pdf", "deck.create_pptx"}
     assert inference.CODE_TOOL_NAMES == frozenset(capabilities.names(effect="C"))
-    assert inference.CODE_TOOL_NAMES == {"code.run"}
+    assert inference.CODE_TOOL_NAMES == {"code.run", "file.edit_plan"}
     assert agent_loop.FOLLOW_UPS == capabilities.follow_ups()
     assert agent_loop.CREATE_AFTER == capabilities.after("create")
     assert agent_loop.CODE_AFTER == capabilities.after("code")
