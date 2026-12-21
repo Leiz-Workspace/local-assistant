@@ -76,7 +76,11 @@ REMOTE_PAGES = frozenset(
         "/aevra/manifest.webmanifest",
     }
 )
-REMOTE_POSTS = frozenset({"/ui/pairings", "/ui/session/bootstrap", "/ui/logout"})
+# /ui/session/key (ADR-229 appendix 5) exchanges an aevra- key, sent once in the body, for a
+# session cookie; the key never stays in the browser.
+REMOTE_POSTS = frozenset(
+    {"/ui/pairings", "/ui/session/bootstrap", "/ui/session/key", "/ui/logout"}
+)
 
 
 @dataclass(frozen=True)
