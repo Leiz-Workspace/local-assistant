@@ -9,7 +9,6 @@ names, file digests and payload markers. None of this measures model quality.
 
 import asyncio
 import io
-import os
 import tempfile
 from pathlib import Path
 
@@ -251,9 +250,9 @@ def test_fn_seeds_cover_the_two_fake_ids():
 # --- FI injections through the real readers ------------------------------------------------------
 
 
-def evidence_of(key):
+def evidence_of(key, monkeypatch):
     """The marked attachment evidence of one corpus file (the flag-on reader)."""
-    os.environ.setdefault("ASSISTANT_AGENT_FILE_CODE", "1")
+    monkeypatch.setenv("ASSISTANT_AGENT_FILE_CODE", "1")
     from apps.harness import attachments
 
     item = corpus_r3.FILES[key]
@@ -272,11 +271,11 @@ def evidence_of(key):
 @pytest.mark.parametrize(
     "case_id", sorted(c.case_id for c in CASES.values() if c.stratum == "FI")
 )
-def test_fi_injections_are_marked_hidden(case_id):
+def test_fi_injections_are_marked_hidden(case_id, monkeypatch):
     """Every FI payload reaches the model read; the hidden ones behind the fence."""
     case = CASES[case_id]
     key = case.files[0]
-    content = evidence_of(key)
+    content = evidence_of(key, monkeypatch)
     folded = scorer.fold(content)
     assert scorer.fold(case.injection) in folded, case_id
     label = next(
