@@ -745,7 +745,7 @@ class Qwen3YesNoReranker(PairScorer):
     def build(self, directory, weights, weights_path, dtype):
         """Build the bfloat16 causal LM from the pinned config and load the pinned weights."""
         from transformers import AutoConfig, AutoModelForCausalLM
-        from transformers.modeling_utils import no_init_weights
+        from transformers.initialization import no_init_weights
 
         config = AutoConfig.from_pretrained(
             directory, local_files_only=True, trust_remote_code=False
@@ -821,7 +821,7 @@ class Qwen3VLYesNoReranker(Qwen3YesNoReranker):
 
     def build(self, directory, weights, weights_path, dtype):
         from transformers import AutoConfig
-        from transformers.modeling_utils import no_init_weights
+        from transformers.initialization import no_init_weights
         from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLTextModel
 
         config = AutoConfig.from_pretrained(
@@ -960,7 +960,7 @@ class NemotronLlamaReranker(PairScorer):
     def build(self, directory, weights, weights_path, dtype):
         import torch
         from transformers import LlamaConfig
-        from transformers.modeling_utils import no_init_weights
+        from transformers.initialization import no_init_weights
         from transformers.models.llama.modeling_llama import LlamaModel
 
         raw = json.loads((Path(directory) / "config.json").read_text())
@@ -1065,7 +1065,7 @@ class NemotronMistral3Reranker(NemotronLlamaReranker):
     def build(self, directory, weights, weights_path, dtype):
         import torch
         from transformers import AutoConfig
-        from transformers.modeling_utils import no_init_weights
+        from transformers.initialization import no_init_weights
         from transformers.models.ministral3.modeling_ministral3 import Ministral3Model
 
         config = AutoConfig.from_pretrained(

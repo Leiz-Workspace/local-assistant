@@ -1,5 +1,6 @@
 """ADR-220: the tailnet browser boundary is off by default and admits only the local tailscale serve path."""
 
+import argparse
 import contextlib
 import json
 import logging
@@ -9,8 +10,9 @@ from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from apps.harness import tailnet
+from apps.harness import api_keys, tailnet
 from apps.harness.main import compose
+from apps.cli import keys as admin
 from scripts import aevra_stack as guard
 from tests.test_product_harness import FixtureInference, fixture_assets
 
@@ -94,6 +96,29 @@ def client(auth_settings, tmp_path, monkeypatch):
             )
 
         yield make
+
+
+@pytest.fixture
+def key_file(tmp_path):
+    """One key file path per test, mirroring the keys suite's fixture."""
+    return tmp_path / "keys" / "api-keys.json"
+
+
+def mint(path, **values):
+    """Create one key through the CLI code path and return (key, record); mirrors the keys tests."""
+    args = argparse.Namespace(
+        file=None,
+        name=values.get("name", "partner-app"),
+        expires_days=values.get("expires_days"),
+        rate=values.get("rate", api_keys.DEFAULT_RATE),
+        concurrency=values.get("concurrency", api_keys.DEFAULT_CONCURRENCY),
+        keys_json=False,
+    )
+    text = admin.create(path, args)
+    key = text.split("\n", 1)[0]
+    key_id = api_keys.KEY.fullmatch(key).group(1)
+    record = next(row for row in admin.read_records(path) if row.key_id == key_id)
+    return key, record
 
 
 def session_cookie(response):
@@ -283,6 +308,154 @@ def test_flag_off_refuses_the_proxy_path(client, monkeypatch, auth_settings):
 
 
 # --- flag on: the proxy path -------------------------------------------------------------------
+
+
+def key_ui_session(remote, monkeypatch, key):
+    """Exchange an aevra- key, once in the body, for a UI session cookie; return the cookie header."""
+    response = remote.post("/ui/session/key", headers=remote_ui(), json={"key": key})
+    assert response.status_code == 200, response.text
+    value, attributes = session_cookie(response)
+    assert "secure" in attributes and "httponly" in attributes
+    assert "samesite=strict" in attributes
+    return {"Cookie": f"assistant_harness_session={value}"}
+
+
+def test_a_key_browser_logs_in_and_chats(
+    client, monkeypatch, auth_settings, key_file, caplog
+):
+    """ADR-229 appendix 5: a tailnet browser exchanges one key for a UI session and chats."""
+    key, record = mint(key_file)
+    enable(monkeypatch)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "1")
+    monkeypatch.setenv(api_keys.FILE_ENV, str(key_file))
+    remote = client()
+    assert (
+        remote.get("/", headers=proxy_headers(Sec_Fetch_Site="none")).status_code == 200
+    )
+    cookie = key_ui_session(remote, monkeypatch, key)
+    status = remote.get(PREFIX + "/status", headers={**remote_ui(), **cookie})
+    assert status.status_code == 200
+    body = {"messages": [{"role": "user", "content": "Hi"}]}
+    chat = remote.post(PREFIX + "/chat", headers={**remote_ui(), **cookie}, json=body)
+    assert chat.status_code == 200
+    assert record.name not in caplog.text and key not in caplog.text
+    # Wrong key: 401, and no cookie is issued.
+    failed = remote.post(
+        "/ui/session/key",
+        headers=remote_ui(),
+        json={"key": "aevra-" + "0" * 12 + "-" + "A" * 43},
+    )
+    assert failed.status_code == 401
+    assert failed.json()["error"]["code"] == "api_key_invalid"
+    # The loopback pairing path stays closed to this route.
+    assert (
+        remote.post(
+            "/ui/session/key", headers={"X-Harness-UI": "1"}, json={"key": key}
+        ).status_code
+        == 403
+    )
+
+
+def test_revoking_the_key_ends_its_ui_session(client, monkeypatch, key_file):
+    """A key session revalidates against the key store: revoke the key, the UI session dies."""
+    key, record = mint(key_file)
+    enable(monkeypatch)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "1")
+    monkeypatch.setenv(api_keys.FILE_ENV, str(key_file))
+    remote = client()
+    cookie = key_ui_session(remote, monkeypatch, key)
+    assert (
+        remote.get(PREFIX + "/status", headers={**remote_ui(), **cookie}).status_code
+        == 200
+    )
+    admin.rotate(key_file, argparse.Namespace(id=record.key_id))
+    response = remote.get(PREFIX + "/status", headers={**remote_ui(), **cookie})
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "ui_session_required"
+
+
+def test_a_public_tunnel_logs_in_only_with_the_docs_flag(
+    client, monkeypatch, key_file, auth_settings, tmp_path
+):
+    """The Quick Tunnel (trycloudflare Host) accepts the key login only while the docs flag is on."""
+    key, _ = mint(key_file)
+    enable(monkeypatch)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "1")
+    monkeypatch.setenv(api_keys.FILE_ENV, str(key_file))
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
+    assets = fixture_assets(tmp_path)
+    from apps.harness.main import compose as compose_app
+
+    app = compose_app(FastAPI(), inference=FixtureInference(), asset_root=assets)
+    with TestClient(app, base_url=LOCAL, client=("127.0.0.1", 49003)) as tunnel:
+        host = "random-words-here.trycloudflare.com"
+        headers = {
+            "Host": host,
+            "X-Forwarded-For": "203.0.113.9",
+            "X-Forwarded-Host": host,
+            "X-Forwarded-Proto": "https",
+            "Origin": "https://" + host,
+            "X-Harness-UI": "1",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        r = tunnel.post("/ui/session/key", headers=headers, json={"key": key})
+        assert r.status_code == 200, r.text
+        cookie = {
+            "Cookie": "assistant_harness_session="
+            + r.cookies["assistant_harness_session"]
+        }
+        st = tunnel.get(
+            "/api/v1/harness/status",
+            headers={**headers, **cookie},
+        )
+        assert st.status_code == 200
+    monkeypatch.setenv(api_keys.DOCS_ENV, "0")
+    app = compose_app(FastAPI(), inference=FixtureInference(), asset_root=assets)
+    with TestClient(app, base_url=LOCAL, client=("127.0.0.1", 49003)) as tunnel:
+        headers = {
+            "Host": "random-words-here.trycloudflare.com",
+            "X-Forwarded-For": "203.0.113.9",
+            "X-Forwarded-Host": "random-words-here.trycloudflare.com",
+            "X-Forwarded-Proto": "https",
+            "Origin": "https://random-words-here.trycloudflare.com",
+            "X-Harness-UI": "1",
+        }
+        r = tunnel.post("/ui/session/key", headers=headers, json={"key": key})
+        assert r.status_code == 403
+
+
+def test_a_loopback_caller_cannot_mint_a_key_session(
+    client, monkeypatch, key_file, auth_settings, tmp_path
+):
+    """A loopback caller cannot mint a key session; only a proxied browser can."""
+    key, _ = mint(key_file)
+    enable(monkeypatch)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "1")
+    monkeypatch.setenv(api_keys.FILE_ENV, str(key_file))
+    assets = tmp_path / "assets"
+    if not assets.exists():
+        fixture_assets(tmp_path)
+    app = compose(FastAPI(), inference=FixtureInference(), asset_root=assets)
+    with TestClient(app, base_url=LOCAL, client=("127.0.0.1", 49002)) as loopback:
+        response = loopback.post("/ui/session/key", json={"key": key})
+        # The loopback page boundary demands the UI CSRF headers first; either refusal keeps
+        # a loopback caller from minting a key session.
+        assert response.status_code == 403
+        assert response.json()["detail"]["code"] in {
+            "local_session_required",
+            "ui_csrf_required",
+        }
+        headed = loopback.post(
+            "/ui/session/key",
+            headers={
+                "Origin": "http://127.0.0.1:7090",
+                "X-Harness-UI": "1",
+            },
+            json={"key": key},
+        )
+        assert headed.status_code == 403
+        assert "local_session_required" in headed.text
 
 
 def test_allowlisted_tailnet_browser_bootstraps_and_chats(

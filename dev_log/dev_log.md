@@ -9605,6 +9605,33 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Chủ dự án đặt thêm `MemoryHigh` cho `system-ghrunners.slice`. Việc này cần sudo, chủ dự án tự chạy, nên không nằm trong repo.
 - **Đánh đổi:** một lần chạy `test-python` lâu hơn (trước khoảng 520 s với 6 worker), vẫn dưới `timeout-minutes: 45`.
 
+## 2026-12-20 — ADR-221 PR 5c-2: nối collection `_v2` lai vào app (cờ `ASSISTANT_RAG_HYBRID` tắt)
+
+- **Phạm vi:** nối phần cứng của PR 5c-1 vào app. Không bật cờ live, không chạm Qdrant thật, không restart CORE.
+- **Thay đổi:**
+  - `src/application/services/hybrid_rag.py` (mới): đọc cờ `ASSISTANT_RAG_HYBRID`, dựng service `_v2`, worker reindex nền.
+  - `apps/harness/main.py`: sau khi dựng service `_v1`, nếu cờ bật thì dựng service `_v2` (dùng chung store, journal store, encoder, slot, preflight, namespace và worker query encoder; adapter `_v2` có client riêng) và trỏ `retrieval_service` sang nó; dựng `HybridReindex` và start.
+  - `scripts/aevra_stack.py`: thêm `ASSISTANT_RAG_HYBRID` vào danh sách cờ.
+  - Cờ tắt: không tạo service nào, không đọc Qdrant, mọi đường giữ nguyên.
+  - Cờ bật: `HybridReindex` đi qua các file active của binding `_v1` và index vào `_v2` từng file một, trong background của slot CORE (chờ slot rảnh; AdmissionBusy thì thử lại; thất bại tối đa 3 vòng rồi đợi sweep sau; mỗi vòng quét lại nhật ký). Audit chỉ mang id và trạng thái.
+- **Kiểm thử (phần mềm, Qdrant giả):**
+  - `tests/test_hybrid_wiring.py` (6 test): cờ, dựng service dùng chung (journal store, query encoder, encoder, namespace, chunker, selection `_v2`), từ chối khi primary chưa sẵn sàng hoặc selection lệch ghim hoặc thiếu key, worker lấp `_v2` từ các hàng active của `_v1` (không re-queue file đã active, `_v1` không đổi), thử lại rồi từ bỏ, huỷ khi đang chạy.
+  - Bộ rộng (harness, index_jobs, ingestion, passive, RAG, retrieval, qdrant, chunks, guard, hybrid): 2786 passed, 6 skipped, 0 failed.
+  - Lỗi thật gặp khi viết: worker truyền chuỗi vào `index()` cần UUID; `asyncio.Event` tạo ngoài loop khiến waiter không bao giờ được đánh thức. Cả hai đã sửa và bị test bắt.
+- **Hạn chế:**
+  - `_v2` chưa có trên Qdrant thật: bật cờ khi collection chưa tồn tại thì service dựng xong nhưng `ensure()` của index đầu tiên sẽ tạo nó (đúng schema ghim).
+  - Chưa đo chất lượng (§8.2); chưa đăng ký bộ đo.
+  - Đường passive vẫn sắp lại theo cosine (thiết kế đã duyệt ở 5c-1).
+
+## 2026-12-20 — ADR-221 §8.2: đo offline dense `_v1` so với hybrid `_v2` — NO-GO
+
+- **Bộ đo (đăng ký trước khi chạy):** runner `benchmarks/rag_hybrid_offline.py` (không chạy trong CI); corpus = hit5 v1/v2/v3 (40+80+120 câu) + bộ MH mới `benchmarks/fixtures/rag_mh_multistep_v1/` (60 câu, 2 tệp mỗi câu, vi/en/chéo ngôn ngữ, dev 30/held-out 30, tổng hợp từ 12 tài liệu v3; digest `a70cc798a663b172d50040581c313b72d39852c4f68a2c659a47ab3109a18c2b`). Hai arm: `dense_v1` (selection `_v1`, chunker v1, search dense) và `hybrid_v2` (selection `_v2`, chunker v2, search RRF + BM25 app-side IDF per-owner). Mỗi arm index 25 tài liệu vào collection thăm dò riêng `la_d25_probe_<uuid>` trên Qdrant thật 1.18.2 dưới owner benchmark vứt đi, xoá sạch sau khi chạy; 2 collection còn lại trên Qdrant là của app.
+- **Kết quả (kết quả đầy đủ ngoài git: `data/evaluations/adr221-8.2-hybrid-20261220/results.json`):** **NO-GO, cả 4 gate trượt** — held-out R@5 gain +0,0034 (cần ≥ +0,03); nhóm `mh|cross_lingual=True` lùi −0,0416 (cho phép −0,02); MH R@10 gain −0,0417 (cần ≥ +0,10); p95 hybrid 6,89 s (trần 3 s; dense 7,05 s). Chi tiết theo corpus ở ADR-221 §8.2.
+- **Đọc chính:** recall không mất (hit5 giữ 1,000) nhưng thứ hạng đầu xấu rõ (Hit@1 v1 1,000→0,700, v2 0,938→0,775) — đúng như thiết kế đã duyệt: đường thụ động sắp lại theo cosine sau RRF nên mất lợi thế fusion. Trên corpus khó (v3, MH) hybrid không cải thiện được recall; dense baseline tự nó đã yếu ở đó (R@5 v3 0,250, MH R@10 0,383) — nút thắt là tầng truy hồi cho tài liệu dài, không phải thiếu fusion.
+- **Lỗi thật gặp khi dựng runner (đều đã sửa):** thiếu `namespace_id` UUID cho service benchmark (422 `invalid_artifact_request`); manifest MH không có `documents` (mượn tài liệu v3 qua `documents_ref`); scope 25 file vượt giới hạn 16 ID mỗi search của `search_options` (dùng `file_id_batches`, 2 lô ≤ 16, đúng đường rag_scope 48 của §4.5); service `_v2` không được mở journal riêng (guard `chunker_collection` — phải chia sẻ `IngestionJournal`); và một spike Qdrant thật (một request count trong TaskGroup 33 count IDF vượt timeout 15 s khi máy có tải khác) làm run chết giữa chừng — runner có retry có giới hạn (3 lần, chỉ `ingestion_vector_unavailable`, backoff 5/10 s), lần chạy chính thức cứu 2/600 query.
+- **Thời gian chạy chính thức:** dense 1618,9 s (p95 7,05 s), hybrid 1631,4 s (p95 6,89 s), tổng ~54 phút; timeout 5400 s.
+- **Hệ quả / đề xuất:** cờ `ASSISTANT_RAG_HYBRID` đang bật trên production nên chủ dự án quyết tường minh (ADR-221 mục 12, D15 mới): đề xuất tắt về dense `_v1` (rollback an toàn nhờ journal theo binding); nếu thử lại thì (a) giữ thứ hạng RRF trên đường thụ động, (b) hoặc chỉ áp hybrid cho đường tool, (c) hoặc dừng nhánh lai và đầu tư reranker (D5) / tầng truy hồi tài liệu dài. Phần cứng `_v2` (hợp đồng, adapter, wiring, reindex nền) giữ nguyên, không phải bỏ.
+
 ## 2026-12-19 — ADR-222 r3: PR-A đã merge; PR-B/C/D (cờ tắt) sẵn sàng
 
 - **Duyệt:** chủ dự án duyệt theo khuyến nghị ngày 2026-12-18 (ADR-222 §12.17).

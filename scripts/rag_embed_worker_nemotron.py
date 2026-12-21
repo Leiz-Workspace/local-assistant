@@ -167,7 +167,7 @@ class NemotronEmbedder:
 
     def __init__(self, profile, profile_sha256, directory, device="cpu"):
         from transformers import AutoConfig
-        from transformers.modeling_utils import no_init_weights
+        from transformers.initialization import no_init_weights
         from transformers.models.ministral3.modeling_ministral3 import Ministral3Model
 
         from scripts import rag_reranker_runtime as rt
