@@ -336,6 +336,10 @@ def register_browser(app, *, asset_root=ASSETS):
             cookie_ok = (
                 COOKIE in request.cookies and "authorization" not in request.headers
             )
+            login_page = request.method in {"GET", "HEAD"} and request.url.path in {
+                "/aevra-key-login/",
+                "/aevra-key-login.js",
+            }
             if (
                 not known
                 and not (
@@ -344,12 +348,15 @@ def register_browser(app, *, asset_root=ASSETS):
                     and "cookie" not in request.headers
                 )
                 and not cookie_ok
+                and not login_page
             ):
                 LOGGER.warning("harness_proxy_denied")
                 return JSONResponse(
                     {"detail": {"code": "proxy_key_required"}}, status_code=403
                 )
-            if cookie_ok:
+            if cookie_ok and not (
+                request.method == "POST" and request.url.path == "/ui/session/key"
+            ):
                 try:
                     actor = sessions.actor(request, key_access)
                 except HTTPException as error:
@@ -623,6 +630,8 @@ def register_browser(app, *, asset_root=ASSETS):
                     "/",
                     "/pair/",
                     "/harness-pair.js",
+                    "/aevra-key-login/",
+                    "/aevra-key-login.js",
                     "/aevra-app/",
                     "/harness-bridge.js",
                     "/ui/pairings",
@@ -700,6 +709,16 @@ def register_browser(app, *, asset_root=ASSETS):
     async def pairing_script():
         """Serve the owned one-use pairing script."""
         return FileResponse(STATIC / "pair.js", media_type="text/javascript")
+
+    @app.get("/aevra-key-login/", include_in_schema=False)
+    async def key_login_page():
+        """Serve the fixed key login page (ADR-229 appendix 5); it sends one POST and leaves."""
+        return FileResponse(STATIC / "key-login.html", media_type="text/html")
+
+    @app.get("/aevra-key-login.js", include_in_schema=False)
+    async def key_login_script():
+        """Serve the fixed login script; the key is typed once and never stored."""
+        return FileResponse(STATIC / "key-login.js", media_type="text/javascript")
 
     @app.get("/harness-bridge.js")
     async def bridge_script():
@@ -804,7 +823,9 @@ def register_browser(app, *, asset_root=ASSETS):
             key_docs
             and host.endswith(".trycloudflare.com")
             and tailnet.proxied(request)
-            and "cookie" not in request.headers
+            # A retry from the login page may carry the expired session; the route
+            # revokes it below and re-issues.
+            and len(request.headers.getlist("cookie")) <= 1
         )
         if remote_access is not None:
             tailnet_host = request.headers.get("host", "") in remote_access.hosts
@@ -990,7 +1011,7 @@ def register_browser(app, *, asset_root=ASSETS):
             raise HTTPException(422, detail={"code": "invalid_stream_lookup"})
         return []
 
-    async def whole_completion(request, normalized, max_tokens):
+    async def whole_completion(request, normalized, max_tokens, preset="fast"):
         """Answer one non-stream chat.completion under the same admission and 120 s deadline."""
         service = request.app.state.product_harness
         deadline = asyncio.get_running_loop().time() + UI_STREAM_SECONDS
@@ -1002,7 +1023,7 @@ def register_browser(app, *, asset_root=ASSETS):
             acquired = True
             async with contextlib.aclosing(
                 service.inference.stream(
-                    normalized, max_tokens=max_tokens, deadline=deadline
+                    normalized, max_tokens=max_tokens, preset=preset, deadline=deadline
                 )
             ) as chunks:
                 async for chunk in chunks:
@@ -1102,6 +1123,10 @@ def register_browser(app, *, asset_root=ASSETS):
             max_tokens = 4096
         if type(max_tokens) is not int or not 512 <= max_tokens <= 4096:
             raise HTTPException(422, detail={"code": "invalid_output_budget"})
+        # The caller may pick the reasoning depth; the pinned UI keeps its fast default.
+        preset = body.get("preset", "fast")
+        if preset not in ("fast", "balanced", "deep"):
+            raise HTTPException(422, detail={"code": "invalid_preset"})
         # OpenAI semantics: no "stream" (or null/false) asks for one whole JSON answer.
         stream = body.get("stream")
         if stream is not None and not isinstance(stream, bool):
@@ -1111,7 +1136,7 @@ def register_browser(app, *, asset_root=ASSETS):
         except SpecialLiteralsStale as error:
             raise HTTPException(503, detail={"code": error.code}) from None
         if not stream:
-            return await whole_completion(request, normalized, max_tokens)
+            return await whole_completion(request, normalized, max_tokens, preset)
 
         async def events():
             """Stream real deltas under shared admission and turn failures into safe SSE errors."""
@@ -1129,7 +1154,10 @@ def register_browser(app, *, asset_root=ASSETS):
                 acquired = True
                 async with contextlib.aclosing(
                     service.inference.stream(
-                        normalized, max_tokens=max_tokens, deadline=deadline
+                        normalized,
+                        max_tokens=max_tokens,
+                        preset=preset,
+                        deadline=deadline,
                     )
                 ) as chunks:
                     async for chunk in chunks:

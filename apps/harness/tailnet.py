@@ -70,6 +70,8 @@ REMOTE_PAGES = frozenset(
         "/aevra-app/",
         "/pair/",
         "/harness-pair.js",
+        "/aevra-key-login/",
+        "/aevra-key-login.js",
         "/healthz",
         "/aevra/brand.js",
         "/aevra/brand.css",

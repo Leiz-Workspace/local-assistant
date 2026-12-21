@@ -374,6 +374,32 @@ def test_revoking_the_key_ends_its_ui_session(client, monkeypatch, key_file):
     assert response.json()["detail"]["code"] == "ui_session_required"
 
 
+def test_the_login_page_serves_through_the_tunnel_and_loopback(
+    client, monkeypatch, key_file, tmp_path
+):
+    """The fixed key login page and script are served on the tunnel and loopback paths (appendix 5)."""
+    key, _ = mint(key_file)
+    enable(monkeypatch)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "1")
+    monkeypatch.setenv(api_keys.FILE_ENV, str(key_file))
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    remote = client()
+    for path in ("/aevra-key-login/", "/aevra-key-login.js"):
+        page = remote.get(path, headers=proxy_headers())
+        assert page.status_code == 200, path
+    # A tunnel browser logs in from the page flow: POST then a UI page fetch with the cookie.
+    headers = remote_ui()
+    r = remote.post("/ui/session/key", headers=headers, json={"key": key})
+    assert r.status_code == 200
+    cookie = {
+        "Cookie": "assistant_harness_session=" + r.cookies["assistant_harness_session"]
+    }
+    assert (
+        remote.get("/aevra-app/", headers={**proxy_headers(), **cookie}).status_code
+        == 200
+    )
+
+
 def test_a_public_tunnel_logs_in_only_with_the_docs_flag(
     client, monkeypatch, key_file, auth_settings, tmp_path
 ):
