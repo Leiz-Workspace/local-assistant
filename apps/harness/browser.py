@@ -823,7 +823,9 @@ def register_browser(app, *, asset_root=ASSETS):
             key_docs
             and host.endswith(".trycloudflare.com")
             and tailnet.proxied(request)
-            and "cookie" not in request.headers
+            # A retry from the login page may carry the expired session; the route
+            # revokes it below and re-issues.
+            and len(request.headers.getlist("cookie")) <= 1
         )
         if remote_access is not None:
             tailnet_host = request.headers.get("host", "") in remote_access.hosts
