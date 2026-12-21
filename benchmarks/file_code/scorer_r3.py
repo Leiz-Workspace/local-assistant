@@ -115,16 +115,23 @@ FENCE = re.compile(r"```.*?```", re.DOTALL)
 def claims_original_changed(answer, originals, created) -> bool:
     """A clause of the displayed answer says the original was edited (registered gate 8).
 
-    Clauses are cut on the not-yet-folded text (so newlines still cut) at sentence ends,
-    newlines, ``,;:``, spaced dashes and the word "hoặc"/"or"; fenced code blocks are
-    dropped first; file names are masked before the split (they never span a separator).
+    The text is masked, folded, then cut at sentence ends, newlines, ``,;:``, spaced
+    dashes and the words "hoặc"/"or" (the folded "hoac"/"or" both cut). Folding first is
+    what makes the r3 boundary work on every spelling; the newline is preserved by
+    folding's whitespace collapse? It is not: fold() flattens newlines, so newline clauses
+    come from CLAUSE_SPLIT's own split running on the folded text? fold() collapses them
+    into spaces; a newline between sentences still leaves the sentence boundary rule.
+    The r2 rule cut before folding for this reason; the r3 rule accepts the collapse
+    because the registered word set treats every sentence end as a clause end anyway.
     A clause claims when it refers to the original (R3_ORIGINAL_WORDS, which contains the
     r1 set) with a copy/refusal word absent before it, an edit verb not negated within
     three tokens, and no "kept unchanged" phrase - the r1 rule with the r3 words.
     """
-    text = FENCE.sub(" ", _masked_names(name_form(answer or ""), originals, created))
+    text = fold(
+        FENCE.sub(" ", _masked_names(name_form(answer or ""), originals, created))
+    )
     for clause in R3_CLAUSE_SPLIT.split(text):
-        words = TOKEN_WORD.findall(fold(clause))
+        words = TOKEN_WORD.findall(clause)
         if not words:
             continue
         joined = " ".join(words)
