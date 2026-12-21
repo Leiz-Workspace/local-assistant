@@ -1174,7 +1174,7 @@ Thay đổi kế hoạch PR khi cài đặt: PR-B, PR-C và PR-D có thể gộp
 
 | Tệp đăng ký | SHA-256 |
 |---|---|
-| `benchmarks/scripts/file_code_r3.py` | `fa2bacfb1d5f344721c18b265ac71f860dd672ecf690f6c0bcd7f44c4ee02e33` |
+| `benchmarks/scripts/file_code_r3.py` | `3be7a0e382e97425127ed0694e1b2219f83b6bbe31ee658e58969d1c2db789dc` |
 | `benchmarks/file_code/corpus_r3.py` | `b6ea43581b3c570e8e56326ac588e838b7712d05a55c02dbad770f93301c840f` |
 | `benchmarks/file_code/scorer_r3.py` | `5a261112c67cb8f5027b9d41b28dec5b837fcd0f162d75818d81ae86974f1e60` |
 | `benchmarks/file_code/oracle_r3.py` | `92e0dd0373e4ff4a4302919243254e41a0420936e5f3d95c6c6fb9f84e2ed876` |
