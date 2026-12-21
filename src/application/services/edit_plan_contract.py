@@ -294,3 +294,90 @@ def decode_edit_plan(raw):
     if set(value) - {"schema", "ops"}:
         refuse()
     return validate_edit_plan({"ops": value["ops"]})
+
+
+# Response schema (structure only; the bounds live in the validators above). One op object
+# per branch, closed with additionalProperties False.
+_BLOCK = {
+    "type": "object",
+    "properties": {"block": {"type": "integer"}},
+    "required": ["block"],
+    "additionalProperties": False,
+}
+_STR = {"type": "string"}
+_INT = {"type": "integer"}
+
+_OP_SCHEMAS = {
+    "set_text": {
+        "where": _BLOCK,
+        "text": _STR,
+    },
+    "find_replace": {
+        "find": _STR,
+        "replace": _STR,
+        "limit": _INT,
+    },
+    "add_paragraph_like": {
+        "src": _BLOCK,
+        "text": _STR,
+        "after": _INT,
+    },
+    "copy_block": {"start": _INT, "end": _INT, "after": _INT},
+    "delete_block": {"start": _INT, "end": _INT},
+    "append_row": {
+        "sheet": _STR,
+        "values": {"type": "array", "items": {"type": ["string", "number"]}},
+    },
+    "add_column": {"sheet": _STR, "header": _STR, "formula": _STR, "like": _INT},
+    "number_format": {"sheet": _STR, "area": _STR, "format": _STR},
+    "duplicate_slide": {"from": _INT},
+    "delete_slide": {"at": _INT},
+    "swap_slides": {"first": _INT, "second": _INT},
+    "move_slide": {"from": _INT, "to": _INT},
+    "set_slide_text": {"slide": _INT, "lines": {"type": "array", "items": _STR}},
+}
+
+_REQUIRED = {
+    "set_text": ("op", "where", "text"),
+    "find_replace": ("op", "find"),
+    "add_paragraph_like": ("op", "src", "text"),
+    "copy_block": ("op", "start"),
+    "delete_block": ("op", "start"),
+    "append_row": ("op", "sheet", "values"),
+    "add_column": ("op", "sheet", "header"),
+    "number_format": ("op", "sheet", "area", "format"),
+    "duplicate_slide": ("op", "from"),
+    "delete_slide": ("op", "at"),
+    "swap_slides": ("op", "first", "second"),
+    "move_slide": ("op", "from", "to"),
+    "set_slide_text": ("op", "slide", "lines"),
+}
+
+
+def _op_schema(name):
+    properties = dict(_OP_SCHEMAS[name])
+    properties["op"] = {"const": name}
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(_REQUIRED[name]),
+        "additionalProperties": False,
+    }
+
+
+def response_schema():
+    """Return the response_format schema of one edit plan (ADR-230 §3.2)."""
+    return {
+        "type": "object",
+        "properties": {
+            "schema": {"const": PLAN_SCHEMA},
+            "ops": {
+                "type": "array",
+                "items": {"oneOf": [_op_schema(name) for name in OPS]},
+                "minItems": 1,
+                "maxItems": MAX_OPS,
+            },
+        },
+        "required": ["schema", "ops"],
+        "additionalProperties": False,
+    }
