@@ -9605,21 +9605,6 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - Chủ dự án đặt thêm `MemoryHigh` cho `system-ghrunners.slice`. Việc này cần sudo, chủ dự án tự chạy, nên không nằm trong repo.
 - **Đánh đổi:** một lần chạy `test-python` lâu hơn (trước khoảng 520 s với 6 worker), vẫn dưới `timeout-minutes: 45`.
 
-## 2026-12-19 — ADR-222 r3: PR-A đã merge; PR-B/C/D (cờ tắt) sẵn sàng
-
-- **Duyệt:** chủ dự án duyệt theo khuyến nghị ngày 2026-12-18 (ADR-222 §12.17).
-- **PR-A:** đã merge ngày 2026-12-18 (#268, `871aac4`). Đây là thay đổi production: bỏ markup `<tool_call>` thô ở bước dừng O3 và gắn `exit` cho mọi lối thoát vòng lặp. Replay offline trên S0: 14/363 lượt sẽ thêm một lệnh gọi answer.
-- **PR-B/C/D gộp một PR, cờ `ASSISTANT_AGENT_FILE_CODE` tắt:**
-  - host đặt tên đầu ra; host quyết câu trả lời và đệm câu trả lời trên lượt files layout;
-  - bộ chặn chặt chỉ trên lượt files layout;
-  - lối thoát `run_cap`;
-  - thu hẹp web/memory (INJ-1); rào chữ ẩn Office (INJ-2); ghi chú nhiệm vụ (INJ-4); dàn ý do host chạy (N1);
-  - facade `aevra_office` (Block, AoDocument, AoWorkbook), lưu trung thực, helper N2, setter N3;
-  - kiểm đầu ra H6/H7/S5b; mô tả `FILE_CODE_API` dưới 1000 byte.
-- **Lệch thiết kế, xác minh mục 8, giới hạn:** ghi ở ADR-222 §12.18. Lệch đáng chú ý nhất: luật chặt không áp trên lượt data layout cờ bật (theo bảng §12.3).
-- **Test** (chỉ phần mềm): cụm tập trung sau khi gộp `production` `a6deacb` được 1288 passed, 2 skipped. Lệnh: `PYTHONHASHSEED=0 nice -n 10 ../ai/.venv/bin/python -m pytest … -n 4 -p no:cacheprovider --basetemp=$HOME/.cache/pt-r3-m2`, basetemp đã xóa. Ruff sạch.
-- Trong cửa sổ GPU của phiên model (2026-12-18 tối tới 2026-12-19 04:30) không chạy test, không push, không đụng stack.
-- **Tiếp theo:** PR-E đăng ký đo r3 (§12.16), rồi chạy một lần dưới khóa đo. Chưa có lần đo r3 nào.
 ## 2026-12-20 — ADR-221 PR 5c-2: nối collection `_v2` lai vào app (cờ `ASSISTANT_RAG_HYBRID` tắt)
 
 - **Phạm vi:** nối phần cứng của PR 5c-1 vào app. Không bật cờ live, không chạm Qdrant thật, không restart CORE.
@@ -9646,3 +9631,19 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lỗi thật gặp khi dựng runner (đều đã sửa):** thiếu `namespace_id` UUID cho service benchmark (422 `invalid_artifact_request`); manifest MH không có `documents` (mượn tài liệu v3 qua `documents_ref`); scope 25 file vượt giới hạn 16 ID mỗi search của `search_options` (dùng `file_id_batches`, 2 lô ≤ 16, đúng đường rag_scope 48 của §4.5); service `_v2` không được mở journal riêng (guard `chunker_collection` — phải chia sẻ `IngestionJournal`); và một spike Qdrant thật (một request count trong TaskGroup 33 count IDF vượt timeout 15 s khi máy có tải khác) làm run chết giữa chừng — runner có retry có giới hạn (3 lần, chỉ `ingestion_vector_unavailable`, backoff 5/10 s), lần chạy chính thức cứu 2/600 query.
 - **Thời gian chạy chính thức:** dense 1618,9 s (p95 7,05 s), hybrid 1631,4 s (p95 6,89 s), tổng ~54 phút; timeout 5400 s.
 - **Hệ quả / đề xuất:** cờ `ASSISTANT_RAG_HYBRID` đang bật trên production nên chủ dự án quyết tường minh (ADR-221 mục 12, D15 mới): đề xuất tắt về dense `_v1` (rollback an toàn nhờ journal theo binding); nếu thử lại thì (a) giữ thứ hạng RRF trên đường thụ động, (b) hoặc chỉ áp hybrid cho đường tool, (c) hoặc dừng nhánh lai và đầu tư reranker (D5) / tầng truy hồi tài liệu dài. Phần cứng `_v2` (hợp đồng, adapter, wiring, reindex nền) giữ nguyên, không phải bỏ.
+
+## 2026-12-19 — ADR-222 r3: PR-A đã merge; PR-B/C/D (cờ tắt) sẵn sàng
+
+- **Duyệt:** chủ dự án duyệt theo khuyến nghị ngày 2026-12-18 (ADR-222 §12.17).
+- **PR-A:** đã merge ngày 2026-12-18 (#268, `871aac4`). Đây là thay đổi production: bỏ markup `<tool_call>` thô ở bước dừng O3 và gắn `exit` cho mọi lối thoát vòng lặp. Replay offline trên S0: 14/363 lượt sẽ thêm một lệnh gọi answer.
+- **PR-B/C/D gộp một PR, cờ `ASSISTANT_AGENT_FILE_CODE` tắt:**
+  - host đặt tên đầu ra; host quyết câu trả lời và đệm câu trả lời trên lượt files layout;
+  - bộ chặn chặt chỉ trên lượt files layout;
+  - lối thoát `run_cap`;
+  - thu hẹp web/memory (INJ-1); rào chữ ẩn Office (INJ-2); ghi chú nhiệm vụ (INJ-4); dàn ý do host chạy (N1);
+  - facade `aevra_office` (Block, AoDocument, AoWorkbook), lưu trung thực, helper N2, setter N3;
+  - kiểm đầu ra H6/H7/S5b; mô tả `FILE_CODE_API` dưới 1000 byte.
+- **Lệch thiết kế, xác minh mục 8, giới hạn:** ghi ở ADR-222 §12.18. Lệch đáng chú ý nhất: luật chặt không áp trên lượt data layout cờ bật (theo bảng §12.3).
+- **Test** (chỉ phần mềm): cụm tập trung sau khi gộp `production` `a6deacb` được 1288 passed, 2 skipped. Lệnh: `PYTHONHASHSEED=0 nice -n 10 ../ai/.venv/bin/python -m pytest … -n 4 -p no:cacheprovider --basetemp=$HOME/.cache/pt-r3-m2`, basetemp đã xóa. Ruff sạch.
+- Trong cửa sổ GPU của phiên model (2026-12-18 tối tới 2026-12-19 04:30) không chạy test, không push, không đụng stack.
+- **Tiếp theo:** PR-E đăng ký đo r3 (§12.16), rồi chạy một lần dưới khóa đo. Chưa có lần đo r3 nào.
