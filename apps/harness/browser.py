@@ -318,8 +318,74 @@ def register_browser(app, *, asset_root=ASSETS):
     app.state.browser_sessions = sessions
 
     async def tailnet_boundary(request, call_next):
-        """Admit a proxied tailnet browser to the product UI only; every other path stays loopback-only."""
+        """Admit a proxied tailnet browser to the product UI only; every other path stays loopback-only.
+
+        ADR-229 appendix 5: through a public tunnel (no Tailscale headers, a trycloudflare
+        Host), the key login POST and a valid key-bound session are admitted like the
+        tailnet UI; everything else keeps the tunnel closed.
+        """
         kind = None
+        tunnel_host = key_docs and (
+            request.headers.get("host", "").endswith(".trycloudflare.com")
+        )
+        if tunnel_host:
+            known = (
+                remote_access is not None
+                and request.headers.get("host", "") in remote_access.hosts
+            )
+            cookie_ok = (
+                COOKIE in request.cookies and "authorization" not in request.headers
+            )
+            if (
+                not known
+                and not (
+                    request.method == "POST"
+                    and request.url.path == "/ui/session/key"
+                    and "cookie" not in request.headers
+                )
+                and not cookie_ok
+            ):
+                LOGGER.warning("harness_proxy_denied")
+                return JSONResponse(
+                    {"detail": {"code": "proxy_key_required"}}, status_code=403
+                )
+            if cookie_ok:
+                try:
+                    actor = sessions.actor(request, key_access)
+                except HTTPException as error:
+                    LOGGER.warning("harness_tunnel_session_denied")
+                    return JSONResponse(
+                        {"detail": error.detail}, status_code=error.status_code
+                    )
+                request.state.ui_actor = actor
+                request.state.ui_owner = actor.principal
+            request.state.tailnet_origin = "https://" + request.headers.get("host", "")
+            if (
+                request.method not in {"GET", "HEAD"}
+                and request.url.path != "/ui/session/key"
+            ):
+                if (
+                    request.headers.get("origin") != request.state.tailnet_origin
+                    or request.headers.get("x-harness-ui") != "1"
+                ):
+                    return JSONResponse(
+                        {"detail": {"code": "ui_csrf_required"}}, status_code=403
+                    )
+            try:
+                response = await call_next(request)
+            except HTTPException as error:
+                response = JSONResponse(
+                    {"detail": error.detail}, status_code=error.status_code
+                )
+            response.headers.update(SECURITY)
+            if "content-security-policy" not in response.headers:
+                response.headers["Content-Security-Policy"] = content_policy()
+            LOGGER.info(
+                "harness_tunnel_request status=%d principal_id=%s",
+                response.status_code,
+                getattr(request.state, "ui_owner", None),
+            )
+            return response
         try:
             kind = tailnet.admit(request, remote_access, shell)
             origin = "https://" + request.headers["host"]
