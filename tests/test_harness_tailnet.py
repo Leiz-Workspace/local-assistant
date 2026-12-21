@@ -374,6 +374,57 @@ def test_revoking_the_key_ends_its_ui_session(client, monkeypatch, key_file):
     assert response.json()["detail"]["code"] == "ui_session_required"
 
 
+def test_a_public_tunnel_logs_in_only_with_the_docs_flag(
+    client, monkeypatch, key_file, auth_settings, tmp_path
+):
+    """The Quick Tunnel (trycloudflare Host) accepts the key login only while the docs flag is on."""
+    key, _ = mint(key_file)
+    enable(monkeypatch)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "1")
+    monkeypatch.setenv(api_keys.FILE_ENV, str(key_file))
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
+    assets = fixture_assets(tmp_path)
+    from apps.harness.main import compose as compose_app
+
+    app = compose_app(FastAPI(), inference=FixtureInference(), asset_root=assets)
+    with TestClient(app, base_url=LOCAL, client=("127.0.0.1", 49003)) as tunnel:
+        host = "random-words-here.trycloudflare.com"
+        headers = {
+            "Host": host,
+            "X-Forwarded-For": "203.0.113.9",
+            "X-Forwarded-Host": host,
+            "X-Forwarded-Proto": "https",
+            "Origin": "https://" + host,
+            "X-Harness-UI": "1",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        r = tunnel.post("/ui/session/key", headers=headers, json={"key": key})
+        assert r.status_code == 200, r.text
+        cookie = {
+            "Cookie": "assistant_harness_session="
+            + r.cookies["assistant_harness_session"]
+        }
+        st = tunnel.get(
+            "/api/v1/harness/status",
+            headers={**headers, **cookie},
+        )
+        assert st.status_code == 200
+    monkeypatch.setenv(api_keys.DOCS_ENV, "0")
+    app = compose_app(FastAPI(), inference=FixtureInference(), asset_root=assets)
+    with TestClient(app, base_url=LOCAL, client=("127.0.0.1", 49003)) as tunnel:
+        headers = {
+            "Host": "random-words-here.trycloudflare.com",
+            "X-Forwarded-For": "203.0.113.9",
+            "X-Forwarded-Host": "random-words-here.trycloudflare.com",
+            "X-Forwarded-Proto": "https",
+            "Origin": "https://random-words-here.trycloudflare.com",
+            "X-Harness-UI": "1",
+        }
+        r = tunnel.post("/ui/session/key", headers=headers, json={"key": key})
+        assert r.status_code == 403
+
+
 def test_a_loopback_caller_cannot_mint_a_key_session(
     client, monkeypatch, key_file, auth_settings, tmp_path
 ):
