@@ -321,3 +321,37 @@ def test_real_existing_speech_qualification_excludes_reference_and_common_corpus
         public_request("qwen3-asr-0.6b", "predict", [case])["cases"][0]["id"]
         == "qualification-jfk"
     )
+
+
+def test_third_registered_candidate_is_accepted_with_its_own_bounds(tmp_path):
+    """The 1.7B arm shares the qwen runtime source and its registered, larger resource bounds."""
+    import json
+    import re
+
+    from scripts.asr_evaluation_runner import CANDIDATE_BOUNDS, sandbox_command
+    from scripts.asr_evaluation_worker import CANDIDATES
+
+    assert "qwen3-asr-1.7b" in CANDIDATES
+    config = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "configs/asr-evaluation-candidates.json"
+        ).read_text()
+    )
+    arm = next(row for row in config["candidates"] if row["id"] == "qwen3-asr-1.7b")
+    assert arm["revision"] == "7278e1e70fe206f11671096ffdd38061171dd6e5"
+    assert len(arm["artifacts"]) == 10
+    bounds = CANDIDATE_BOUNDS["qwen3-asr-1.7b"]
+    assert bounds["as_bytes"] == 16 * 1024**3
+    assert bounds["cpu_seconds"] == 3600 and bounds["wall_seconds"] == 2700
+
+    for name in ["runtime-source/qwen-backend-source", "prediction-inputs", "model"]:
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "venv").symlink_to(Path(sys.prefix))
+    prepare_runtime_identity(tmp_path)
+    command = sandbox_command("qwen3-asr-1.7b", tmp_path / "model", tmp_path)
+    text = " ".join(str(part) for part in command)
+    assert f"--as={16 * 1024**3}" in text
+    assert "--cpu=3600:3601" in text
+    assert "qwen-backend-source" in text
+    assert re.search(r"qwen3-asr-1\.7b", text) is None
