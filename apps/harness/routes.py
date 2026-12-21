@@ -3304,7 +3304,9 @@ async def run_agent_registry(
         # The data files code.run may read: "files" admits only their ids (ADR-209 §7.1).
         code_inputs=inputs,
         # ADR-222: the user's files mounted read-only in code.run's working directory.
+        # ADR-230: with the edit-plan flag on, file.edit_plan replaces code.run there.
         file_code=bool(file_inputs),
+        file_edit=assistant_flags.agent_edit_plan() and bool(file_inputs),
         workspace_tools=workspace_run,
         # ADR-222 §12.2: the inputs of the host's output names (files layout only).
         **file_naming,

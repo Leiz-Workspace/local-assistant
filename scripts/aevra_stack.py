@@ -280,6 +280,8 @@ P5_FLAGS = {
     "ASSISTANT_DECISION_LAYER": "decision_layer_flag_invalid",
     # ADR-222: code.run on the user's files in the agent loop.
     "ASSISTANT_AGENT_FILE_CODE": "agent_file_code_flag_invalid",
+    # ADR-230: file.edit_plan replaces code.run on files-layout turns.
+    "ASSISTANT_AGENT_EDIT_PLAN": "agent_edit_plan_flag_invalid",
     # ADR-223: the read-only GPU telemetry block on /status.
     "ASSISTANT_GPU_TELEMETRY": "gpu_telemetry_flag_invalid",
 }

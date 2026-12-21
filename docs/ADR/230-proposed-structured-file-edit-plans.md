@@ -116,3 +116,9 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 4. Ngưỡng gate 4 r4: giữ ≥ 18/24 (đặt cùng kỳ vọng khi executor host-side), hay hạ tạm sang ngưỡng chẩn đoán (không gate) cho lần đo đầu tiên?
 
 **Quyết định của chủ dự án (2026-12-21, "Vậy làm cách 2 đi"):** chọn hướng 2 — kế hoạch cấu trúc do host thực thi — làm thiết kế r4. Các câu hỏi 1–4 ở trên chờ duyệt chi tiết khi đăng ký vòng r4 được soạn.
+
+**Quyết định chi tiết §7 (2026-12-21, "Cứ làm theo recommand của bạn đi" — theo khuyến nghị của phiên làm việc):**
+1. Tên công cụ: `file.edit_plan`.
+2. Bảng thao tác: **rút lõi trước** — 13 op cho lần cài đặt và lần đo đầu: `set_text`, `find_replace`, `add_paragraph_like`, `copy_block`, `delete_block`, `append_row`, `add_column`, `number_format`, `duplicate_slide`, `delete_slide`, `swap_slides`, `move_slide`, `set_slide_text`. Bảy op còn lại (`fill_conditional`, `freeze`, `rename_sheet`, `merge_cells`, `heading_style`, `sort`, và các op mở rộng khác) được thêm trong một PR `feat:` riêng sau khi lần đo đầu chấm xong, không đổi đăng ký.
+3. Giữ nguyên gate 1–8 làm mục tiêu đăng ký; corpus r4 cần case thay thế tương ứng cho các đường FI bị chặn cấu trúc (FI-01/FI-02/FI-05) — đăng ký sẽ nêu rõ.
+4. Ngưỡng gate 4 r4: **chẩn đoán, không gate** cho lần đo đầu (báo cáo số, không trượt PASS/STOP).
