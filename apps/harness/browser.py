@@ -336,6 +336,10 @@ def register_browser(app, *, asset_root=ASSETS):
             cookie_ok = (
                 COOKIE in request.cookies and "authorization" not in request.headers
             )
+            login_page = request.method in {"GET", "HEAD"} and request.url.path in {
+                "/aevra-key-login/",
+                "/aevra-key-login.js",
+            }
             if (
                 not known
                 and not (
@@ -344,6 +348,7 @@ def register_browser(app, *, asset_root=ASSETS):
                     and "cookie" not in request.headers
                 )
                 and not cookie_ok
+                and not login_page
             ):
                 LOGGER.warning("harness_proxy_denied")
                 return JSONResponse(
@@ -623,6 +628,8 @@ def register_browser(app, *, asset_root=ASSETS):
                     "/",
                     "/pair/",
                     "/harness-pair.js",
+                    "/aevra-key-login/",
+                    "/aevra-key-login.js",
                     "/aevra-app/",
                     "/harness-bridge.js",
                     "/ui/pairings",
@@ -700,6 +707,16 @@ def register_browser(app, *, asset_root=ASSETS):
     async def pairing_script():
         """Serve the owned one-use pairing script."""
         return FileResponse(STATIC / "pair.js", media_type="text/javascript")
+
+    @app.get("/aevra-key-login/", include_in_schema=False)
+    async def key_login_page():
+        """Serve the fixed key login page (ADR-229 appendix 5); it sends one POST and leaves."""
+        return FileResponse(STATIC / "key-login.html", media_type="text/html")
+
+    @app.get("/aevra-key-login.js", include_in_schema=False)
+    async def key_login_script():
+        """Serve the fixed login script; the key is typed once and never stored."""
+        return FileResponse(STATIC / "key-login.js", media_type="text/javascript")
 
     @app.get("/harness-bridge.js")
     async def bridge_script():
