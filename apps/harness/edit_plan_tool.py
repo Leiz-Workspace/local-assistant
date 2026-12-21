@@ -21,6 +21,7 @@ from src.application.services.edit_plan_contract import (
     response_schema,
 )
 from src.application.services.output_naming import host_output_name
+from src.application.services.tool_registry import ToolResult
 from src.infrastructure.code_sandbox import FILES_LAYOUT, CodePolicy
 
 LOGGER = logging.getLogger(__name__)
@@ -252,15 +253,20 @@ async def keep(
     )
     if outcome.get("state") != "stored":
         raise EditPlanError(outcome.get("reason", "output_rejected"), 502)
-    return {
-        "artifact_id": outcome["id"],
-        "name": outcome["name"],
-        "media_type": outcome["media_type"],
-        "size": outcome["size"],
-        "tool": TOOL,
-        "source": resolved["name"],
-        "ops": len(ops),
-    }
+    row = outcome["row"]
+    return ToolResult(
+        f'Host đã áp dụng kế hoạch sửa trên "{resolved["name"]}" ({len(ops)} thao tác) và '
+        f'lưu bản sao mới "{outcome["name"]}".',
+        (row,),
+        display={
+            "tool": TOOL,
+            "source": resolved["name"],
+            "ops": len(ops),
+            "files": [
+                {"name": outcome["name"], "state": "stored", "program_name": None}
+            ],
+        },
+    )
 
 
 def outline_of(resolved):

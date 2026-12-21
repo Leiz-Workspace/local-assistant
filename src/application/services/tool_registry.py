@@ -171,6 +171,8 @@ CODE_DESCRIPTION = capabilities.BY_ID["code.run"].description
 # ADR-222: the loop timeout allowance when code.run works on the user's files: inspect, edit
 # and check take several runs, each bounded by the sandbox's own 30 s wall clock.
 FILE_CODE_RUN_SECONDS = 240
+# ADR-230: the loop allowance when file.edit_plan replaces code.run on a file turn.
+EDIT_PLAN_RUN_SECONDS = 240
 # ADR-222 §12.6 INJ-1: on a files-layout turn the web tools are offered only when the user's
 # latest message asks for the web (an http(s) URL or one of these folded phrases), and
 # memory.remember only when that message asks to remember. "google" names the web unless it
@@ -372,6 +374,12 @@ ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
         {"file_id": UUID_TEXT, "request": _text(REQUEST_CHARS)},
         ("file_id", "request"),
     ),
+    # ADR-230: one source by its mounted name plus an optional request; the plan is a
+    # separate typed call, so the static schema stays this small.
+    "file.edit_plan": _object_args(
+        {"source": _text(REQUEST_CHARS), "request": _text(REQUEST_CHARS)},
+        ("source",),
+    ),
 }
 
 
@@ -441,6 +449,18 @@ def file_code_description(inputs):
 def file_code_args_schema():
     """Return the files-layout code.run schema: the program only (every input is mounted)."""
     return args_schema("code.run")
+
+
+def edit_plan_description():
+    """The files-layout file.edit_plan description: the host validates and executes (ADR-230)."""
+    from apps.harness.edit_plan_tool import description as edit_plan_description_text
+
+    return edit_plan_description_text()
+
+
+def edit_plan_args_schema():
+    """Return the file.edit_plan schema: one mounted source by name, optional request."""
+    return args_schema("file.edit_plan")
 
 
 def skill_args_schema(identifier):
@@ -829,6 +849,7 @@ class ToolRegistry:
         code_requested=False,
         code_inputs=(),
         file_code=False,
+        file_edit=False,
         file_user_texts=(),
         file_known=(),
         file_latest=None,
@@ -875,6 +896,9 @@ class ToolRegistry:
         # ADR-222: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files,
         # code.run is offered on the turn and mounts every input in its working directory.
         self.file_code = file_code is True and bool(self.code_inputs)
+        # ADR-230: with ASSISTANT_AGENT_EDIT_PLAN=1 the files layout offers file.edit_plan
+        # instead of code.run; a files-layout code.run with both flags on is never offered.
+        self.file_edit = file_edit is True and self.file_code
         if self.file_code:
             self.code_requested = True
         # Files earlier code.run steps of this turn stored, newest first; later runs find
@@ -1205,7 +1229,7 @@ class ToolRegistry:
         """Return the PROMOTED_ITEMS this turn places (ADR-209 §7.4)."""
         promoted = set()
         if self.code_requested and getattr(self.code_runner, "ready", False) is True:
-            promoted.add("code.run")
+            promoted.add("file.edit_plan" if self.file_edit else "code.run")
         if self.rag_scope and self.retrieval is not None:
             promoted.add("file.search")
         if self.workspace_tools is not None:
@@ -1891,9 +1915,11 @@ class ToolRegistry:
         return getattr(self.tools, "office", None)
 
     def _code_spec(self):
-        """Build the code.run entry (effect C, ADR-209 §7.1), or None without a ready runner."""
+        """Build the code.run or (ADR-230) file.edit_plan entry, or None without a ready runner."""
         if getattr(self.code_runner, "ready", False) is not True or self.store is None:
             return None
+        if self.file_edit:
+            return self._edit_plan_spec()
 
         async def execute_code(args):
             from apps.harness.code_tool import run_code_tool
@@ -1944,6 +1970,38 @@ class ToolRegistry:
             execute_code,
             code_run_args_schema(item.id for item in self.code_inputs),
             inputs=self.code_inputs,
+        )
+
+    def _edit_plan_spec(self):
+        """Build the file.edit_plan entry for this turn's mounted files (ADR-230 §3)."""
+
+        async def execute_edit(args):
+            from apps.harness import edit_plan_tool
+
+            result = await edit_plan_tool.run_edit_plan(
+                self.tools,
+                self.code_runner,
+                self.store,
+                self.owner,
+                self.run_id,
+                args,
+                office=self._office(),
+                inputs=self.file_inputs_now(),
+                user_texts=self.file_user_texts,
+                known=(*self.file_known, *(item.name for item in self.file_outputs)),
+                outputs=tuple(self.file_output_names),
+            )
+            self.note_file_outputs(result)
+            return result
+
+        return ToolSpec(
+            "file.edit_plan",
+            "C",
+            edit_plan_description(),
+            execute_edit,
+            edit_plan_args_schema(),
+            inputs=self.code_inputs,
+            file_mode=True,
         )
 
     def _workspace_spec(self, name):
@@ -2014,16 +2072,20 @@ class ToolRegistry:
                 taken.add(item.name)
 
     def code_seconds(self):
-        """Return the code.run allowance for the loop timeout when it is offered, or 0."""
-        if "code.run" not in self._specs:
-            return 0
-        return FILE_CODE_RUN_SECONDS if self.file_code else CODE_RUN_SECONDS
+        """Return the code allowance for the loop timeout when it is offered, or 0."""
+        if "code.run" in self._specs:
+            return FILE_CODE_RUN_SECONDS if self.file_code else CODE_RUN_SECONDS
+        if "file.edit_plan" in self._specs:
+            return EDIT_PLAN_RUN_SECONDS
+        return 0
 
     @property
     def repeatable_tools(self):
-        """Tools the loop keeps offering after they ran (ADR-222): code.run in the files layout."""
+        """Tools the loop keeps offering after they ran (ADR-222, ADR-230)."""
         if self.file_code and "code.run" in self._specs:
             return frozenset({"code.run"})
+        if self.file_edit and "file.edit_plan" in self._specs:
+            return frozenset({"file.edit_plan"})
         return frozenset()
 
     def creation_seconds(self):
