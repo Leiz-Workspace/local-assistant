@@ -622,6 +622,42 @@ def test_browser_chat_error_mappings(product_client):
     assert inference.calls == []
 
 
+@pytest.mark.parametrize(
+    ("preset", "thinking"), [("fast", False), ("balanced", True), ("deep", True)]
+)
+def test_browser_chat_preset_reaches_inference(product_client, preset, thinking):
+    """The plain endpoint forwards the chosen preset; an unknown one is refused before any call (ADR-229)."""
+    client, inference, settings, _ = product_client
+    pair(client, settings)
+    from apps.api.runtime.presets import get_preset
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers={**UI_HEADERS, "Content-Type": "application/json"},
+        json={
+            "messages": [{"role": "user", "content": "Hello"}],
+            "stream": True,
+            "preset": preset,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert "fixture" in response.text
+    assert len(inference.calls) == 1
+    assert inference.calls[0][1]["preset"] == preset
+    assert get_preset(preset).thinking is thinking
+    rejected = client.post(
+        "/v1/chat/completions",
+        headers=UI_HEADERS,
+        json={
+            "messages": [{"role": "user", "content": "Hello"}],
+            "preset": "unlimited",
+        },
+    )
+    assert rejected.status_code == 422
+    assert rejected.json()["error"]["code"] == "invalid_preset"
+    assert len(inference.calls) == 1
+
+
 class FailingStreamInference(FixtureInference):
     """Send one real chunk, then fail the way the gateway does when the stream exceeds its byte limit."""
 

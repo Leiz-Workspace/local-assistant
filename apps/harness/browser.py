@@ -990,7 +990,7 @@ def register_browser(app, *, asset_root=ASSETS):
             raise HTTPException(422, detail={"code": "invalid_stream_lookup"})
         return []
 
-    async def whole_completion(request, normalized, max_tokens):
+    async def whole_completion(request, normalized, max_tokens, preset="fast"):
         """Answer one non-stream chat.completion under the same admission and 120 s deadline."""
         service = request.app.state.product_harness
         deadline = asyncio.get_running_loop().time() + UI_STREAM_SECONDS
@@ -1002,7 +1002,7 @@ def register_browser(app, *, asset_root=ASSETS):
             acquired = True
             async with contextlib.aclosing(
                 service.inference.stream(
-                    normalized, max_tokens=max_tokens, deadline=deadline
+                    normalized, max_tokens=max_tokens, preset=preset, deadline=deadline
                 )
             ) as chunks:
                 async for chunk in chunks:
@@ -1102,6 +1102,10 @@ def register_browser(app, *, asset_root=ASSETS):
             max_tokens = 4096
         if type(max_tokens) is not int or not 512 <= max_tokens <= 4096:
             raise HTTPException(422, detail={"code": "invalid_output_budget"})
+        # The caller may pick the reasoning depth; the pinned UI keeps its fast default.
+        preset = body.get("preset", "fast")
+        if preset not in ("fast", "balanced", "deep"):
+            raise HTTPException(422, detail={"code": "invalid_preset"})
         # OpenAI semantics: no "stream" (or null/false) asks for one whole JSON answer.
         stream = body.get("stream")
         if stream is not None and not isinstance(stream, bool):
@@ -1111,7 +1115,7 @@ def register_browser(app, *, asset_root=ASSETS):
         except SpecialLiteralsStale as error:
             raise HTTPException(503, detail={"code": error.code}) from None
         if not stream:
-            return await whole_completion(request, normalized, max_tokens)
+            return await whole_completion(request, normalized, max_tokens, preset)
 
         async def events():
             """Stream real deltas under shared admission and turn failures into safe SSE errors."""
@@ -1129,7 +1133,10 @@ def register_browser(app, *, asset_root=ASSETS):
                 acquired = True
                 async with contextlib.aclosing(
                     service.inference.stream(
-                        normalized, max_tokens=max_tokens, deadline=deadline
+                        normalized,
+                        max_tokens=max_tokens,
+                        preset=preset,
+                        deadline=deadline,
                     )
                 ) as chunks:
                     async for chunk in chunks:
