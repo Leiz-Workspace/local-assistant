@@ -354,7 +354,9 @@ def register_browser(app, *, asset_root=ASSETS):
                 return JSONResponse(
                     {"detail": {"code": "proxy_key_required"}}, status_code=403
                 )
-            if cookie_ok:
+            if cookie_ok and not (
+                request.method == "POST" and request.url.path == "/ui/session/key"
+            ):
                 try:
                     actor = sessions.actor(request, key_access)
                 except HTTPException as error:
