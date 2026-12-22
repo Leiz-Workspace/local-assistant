@@ -40,11 +40,14 @@ OPS = (
     "append_row",
     "add_column",
     "number_format",
+    "set_cell",
+    "insert_row",
     "duplicate_slide",
     "delete_slide",
     "swap_slides",
     "move_slide",
     "set_slide_text",
+    "set_shape_text",
 )
 
 # Excel column letters only (A..XFD, at most 3 letters, no digits); a bare "A1:..D14" area.
@@ -221,6 +224,48 @@ def _number_format(op):
     return fmt
 
 
+def _set_cell(op):
+    """One xlsx cell: a bounded A1 address and a text-or-number value (no formulas)."""
+    _sheet(op)
+    cell = op.get("cell")
+    if type(cell) is not str:
+        refuse("plan_cell_invalid")
+    if not 1 <= len(cell) <= 8 or not CELL.fullmatch(cell):
+        refuse("plan_cell_invalid")
+    value = op.get("value")
+    if type(value) is str:
+        _marker(value)
+        value = value.strip()
+    elif type(value) in (int, float) and not isinstance(value, bool):
+        if isinstance(value, float):
+            if value != value or value in (float("inf"), float("-inf")):
+                refuse()
+    else:
+        refuse()
+    return cell.upper(), value
+
+
+def _insert_row(op):
+    """One new xlsx row at 1-based ``at`` (>= 2: a row needs a styled row above it)."""
+    _sheet(op)
+    at = op.get("at")
+    if type(at) is not int or not 2 <= at <= 100000:
+        refuse("plan_row_invalid")
+    values = op.get("values", [])
+    if type(values) is not list or not 1 <= len(values) <= MAX_VALUES:
+        refuse("plan_too_large")
+    for value in values:
+        if type(value) is str:
+            text(value, MAX_VALUE_CHARS)
+        elif type(value) in (int, float) and not isinstance(value, bool):
+            if isinstance(value, float):
+                if value != value or value in (float("inf"), float("-inf")):
+                    refuse()
+        else:
+            refuse()
+    return at
+
+
 def _slide_index(value, what="slide"):
     if type(value) is not int or value < 0 or value > 10000:
         refuse(f"plan_{what}_invalid")
@@ -258,6 +303,20 @@ def _set_slide_text(op):
     return slide
 
 
+_PLACEHOLDER = re.compile(r"^ph[0-9]{1,2}$")
+
+
+def _set_shape_text(op):
+    """One pptx placeholder shape (``ph0`` is the title, ``ph1`` the first body)."""
+    slide = _slide_index(op["slide"])
+    shape = op.get("shape")
+    if type(shape) is not str or not _PLACEHOLDER.fullmatch(shape):
+        refuse("plan_shape_invalid")
+    _marker(op["text"])
+    text(op["text"], MAX_REPLACE_CHARS, empty=False)
+    return slide, shape
+
+
 _CHECKS = {
     "set_text": _set_text,
     "find_replace": lambda op: _find_replace(op),
@@ -272,6 +331,9 @@ _CHECKS = {
     "swap_slides": _swap_slides,
     "move_slide": _move_slide,
     "set_slide_text": _set_slide_text,
+    "set_cell": _set_cell,
+    "insert_row": _insert_row,
+    "set_shape_text": _set_shape_text,
 }
 
 
@@ -330,11 +392,18 @@ _OP_SCHEMAS = {
     },
     "add_column": {"sheet": _STR, "header": _STR, "formula": _STR, "like": _INT},
     "number_format": {"sheet": _STR, "area": _STR, "format": _STR},
+    "set_cell": {"sheet": _STR, "cell": _STR, "value": {"type": ["string", "number"]}},
+    "insert_row": {
+        "sheet": _STR,
+        "at": _INT,
+        "values": {"type": "array", "items": {"type": ["string", "number"]}},
+    },
     "duplicate_slide": {"from": _INT},
     "delete_slide": {"at": _INT},
     "swap_slides": {"first": _INT, "second": _INT},
     "move_slide": {"from": _INT, "to": _INT},
     "set_slide_text": {"slide": _INT, "lines": {"type": "array", "items": _STR}},
+    "set_shape_text": {"slide": _INT, "shape": _STR, "text": _STR},
 }
 
 _REQUIRED = {
@@ -346,11 +415,14 @@ _REQUIRED = {
     "append_row": ("op", "sheet", "values"),
     "add_column": ("op", "sheet", "header"),
     "number_format": ("op", "sheet", "area", "format"),
+    "set_cell": ("op", "sheet", "cell", "value"),
+    "insert_row": ("op", "sheet", "at", "values"),
     "duplicate_slide": ("op", "from"),
     "delete_slide": ("op", "at"),
     "swap_slides": ("op", "first", "second"),
     "move_slide": ("op", "from", "to"),
     "set_slide_text": ("op", "slide", "lines"),
+    "set_shape_text": ("op", "slide", "shape", "text"),
 }
 
 
