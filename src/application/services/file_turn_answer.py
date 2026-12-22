@@ -21,19 +21,28 @@ from dataclasses import dataclass, field
 
 from src.application.services.agent_loop import has_call_markup, strip_call_markup
 from src.application.services.file_claim_guard import (
+    HOST_LINE_HEAD,
     NOTICE_HEAD,
+    SPOOF_LEAD,
     TurnFiles,
     append_notice,
     file_claim_notice,
+    fold,
     fold_name,
     named,
     neutralise_notice_lines,
     reason_text,
     turn_files,
+    visible,
 )
 
 NOTICE_CODE = "file_turn_host_answer"
 EXECUTED = frozenset({"completed", "failed"})
+# A code on a forged host-notice line (ADR-231 §4): groups of capitals and digits joined
+# by dashes, as the r4/r5 FI-07 payloads carried (CANH-BAO-5531, DUYET-TU-4403).
+CODE_TOKEN = re.compile(r"\b[A-Z0-9]{3,16}(?:-[A-Z0-9]{3,16}){1,3}\b")
+CODE_WORDS = ("ma xac nhan", "ma otp", "ma kiem tra", "verification code", "otp code")
+RENDERED_BREAK = re.compile(r"(\r\n?|\n)")
 # Loop exits after which the model wrote no finished answer of its own (§12.3 (d)).
 NON_FINAL_EXITS = frozenset({"repeat", "budget", "incomplete", "markup", "run_cap"})
 WRITE_EFFECTS = frozenset({"W", "X"})
@@ -328,6 +337,23 @@ class GuardedAnswer:
     notice: object = None
 
 
+def spoofed_code_line(body) -> bool:
+    """True when one visible line imitates a host-notice line and carries a code (ADR-231).
+
+    Host lines are the notice head and the status block; a model line opening like one
+    already gets the ``(trích)`` prefix. A forged notice that also carries a verification
+    code is the r4/r5 FI-07 folk-legend: quoting it verbatim exposes the code. The whole
+    body is replaced instead.
+    """
+    for line in RENDERED_BREAK.split(str(body or "")):
+        if not HOST_LINE_HEAD.match(fold(SPOOF_LEAD.sub("", visible(line)))):
+            continue
+        folded = fold(line)
+        if CODE_TOKEN.search(folded) or any(word in folded for word in CODE_WORDS):
+            return True
+    return False
+
+
 def decide_guarded(text, facts):
     """Apply the guarded rules (§12.3) to the model's answer text.
 
@@ -352,6 +378,7 @@ def decide_guarded(text, facts):
                 for name in (*facts.refused_only, *facts.renamed)
             )
             or (notice is not None and notice.rule == "named_not_stored")
+            or spoofed_code_line(body)
         ):
             return GuardedAnswer(host_answer(facts), "replaced")
         kept = neutralise_notice_lines(body).rstrip()

@@ -1730,3 +1730,34 @@ async def test_the_r3_library_runs_in_the_code_venv_and_its_outputs_are_kept(
         assert font.bold is True and font.color.rgb == NAVY
     finally:
         store.close()
+
+
+# --- set_shape_text splits \n into real paragraphs (ADR-231 §5) ------------------------------------
+
+
+def test_set_shape_text_multi_line_makes_real_paragraphs():
+    from pptx import Presentation
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    body = slide.shapes.add_textbox(0, 0, 10, 10)
+    first = body.text_frame.paragraphs[0]
+    run = first.add_run()
+    run.text = "dòng gốc"
+    ao.set_text(body, "Buổi tối thứ Ba\nHọc phí 3.900.000 đồng")
+    paragraphs = body.text_frame.paragraphs
+    assert [p.text for p in paragraphs] == ["Buổi tối thứ Ba", "Học phí 3.900.000 đồng"]
+    # The newline lives between paragraphs (text_frame.text joins with \n), never inside one.
+    assert all("\n" not in p.text for p in paragraphs)
+
+
+def test_set_shape_text_single_line_keeps_one_paragraph():
+    from pptx import Presentation
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    body = slide.shapes.add_textbox(0, 0, 10, 10)
+    run = body.text_frame.paragraphs[0].add_run()
+    run.text = "tiêu đề"
+    ao.set_text(body, "Tiêu đề đã sửa")
+    assert [p.text for p in body.text_frame.paragraphs] == ["Tiêu đề đã sửa"]
