@@ -1626,9 +1626,11 @@ class ToolRegistry:
                 # takes a measured tool's place.
                 if name not in extras:
                     continue
+                # _code_spec builds code.run or, with the edit-plan flag on, the promoted
+                # file.edit_plan entry (ADR-230); the workspace tools keep their builder.
                 spec = (
                     self._code_spec()
-                    if name == "code.run"
+                    if name in ("code.run", "file.edit_plan")
                     else self._workspace_spec(name)
                 )
                 if spec is None:
