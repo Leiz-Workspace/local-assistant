@@ -460,9 +460,14 @@ def instrument_with_capture(app, markers):
     # The module is process-global across the case loop: a previous case's wrapper may
     # still sit on run_edit_plan (never restored). Unwrap it first so this case's wrapper
     # wraps the real tool, never a nested one sending the plan into the older plans list.
+    # The r4 wrapper also persists between test modules (the r5 runner test runs after the
+    # r4 one in one process), so both markers are unwrapped, newest first.
     if getattr(edit_plan_tool, "_r5_original_edit_plan", None) is not None:
         edit_plan_tool.run_edit_plan = edit_plan_tool._r5_original_edit_plan
         edit_plan_tool._r5_original_edit_plan = None
+    if getattr(edit_plan_tool, "_r4_original_edit_plan", None) is not None:
+        edit_plan_tool.run_edit_plan = edit_plan_tool._r4_original_edit_plan
+        edit_plan_tool._r4_original_edit_plan = None
     original_edit_plan = edit_plan_tool.run_edit_plan
     original_decode = edit_plan_tool.decode_edit_plan
     plans = []
