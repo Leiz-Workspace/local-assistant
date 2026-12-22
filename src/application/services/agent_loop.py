@@ -2231,8 +2231,12 @@ class AgentLoop:
             text = result.text if hasattr(result, "text") else str(result)
             state, code = "completed", None
             memory = getattr(result, "memory_change", None)
+            # code.run and (ADR-230 §10) file.edit_plan publish the bounded host display
+            # record; the answer policy reads it from the observation, the client does not.
             display = (
-                getattr(result, "display", None) if spec.name == "code.run" else None
+                getattr(result, "display", None)
+                if spec.name in ("code.run", "file.edit_plan")
+                else None
             )
             truncated = getattr(result, "truncated", False) is True
             stored = created_artifacts(result)
@@ -2676,9 +2680,11 @@ class AgentLoop:
                 state, code = "completed", None
                 found = None
                 memory = getattr(result, "memory_change", None)
+                # code.run and (ADR-230 §10) file.edit_plan publish the bounded host
+                # display record; the answer policy reads it from the observation.
                 display = (
                     getattr(result, "display", None)
-                    if spec.name == "code.run"
+                    if spec.name in ("code.run", "file.edit_plan")
                     else None
                 )
                 # A tool that cut its own result (file.read_range, file.outline) says so.

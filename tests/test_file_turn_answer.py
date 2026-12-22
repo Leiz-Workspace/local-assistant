@@ -50,6 +50,18 @@ def run(status="completed", exit_code=0, files=(), stderr="", writes=True):
     return SimpleNamespace(tool="code.run", state="completed", display=display)
 
 
+def plan_run(state="completed", files=(), code=None, display=True):
+    """A file.edit_plan observation: the host executes it; its display has no run status."""
+    return SimpleNamespace(
+        tool="file.edit_plan",
+        state=state,
+        code=code,
+        display={"tool": "file.edit_plan", "writes": True, "files": list(files)}
+        if display
+        else None,
+    )
+
+
 def stored(name=HOST, program=PROGRAM):
     return {
         "name": name,
@@ -95,6 +107,8 @@ def test_policy_truth_table():
         "refused_only": (True, True, False, False, True, False, "host"),
         "stored": (True, True, True, True, False, False, "guarded"),
         "stored_and_refused": (True, True, True, True, True, False, "guarded"),
+        # ADR-230 §10: a failed edit plan is a run the host must report (r4 §8.1 gap).
+        "failed_plan": (True, True, False, False, False, False, "host"),
         "computation": (True, True, False, False, False, False, "guarded"),
     }
     for name, (
@@ -111,9 +125,16 @@ def test_policy_truth_table():
             files.append(stored())
         if rejected:
             files.append(refused(name="other - bản sửa.docx", program="o.docx"))
-        found = facts(
-            [run(files=files, writes=writes)], file_layout=layout, approval=approval
-        )
+        if name == "failed_plan":
+            found = facts(
+                [plan_run(state="failed", code="plan_formula_invalid", display=False)],
+                file_layout=layout,
+                approval=approval,
+            )
+        else:
+            found = facts(
+                [run(files=files, writes=writes)], file_layout=layout, approval=approval
+            )
         assert answer_policy(found, flag) == want, name
     # No code.run at all on a files-layout turn (a question about the file): guarded.
     assert answer_policy(facts([]), True) == "guarded"

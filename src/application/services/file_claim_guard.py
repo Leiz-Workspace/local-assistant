@@ -349,10 +349,10 @@ class FileClaimNotice:
 
 
 def turn_files(observations, artifacts=(), inputs=(), known=()):
-    """Collect the code.run outcomes of a turn from its observations and stored artifacts."""
+    """Collect the code.run/file.edit_plan outcomes of a turn from observations and artifacts."""
     ran, stored, rejected = False, [], []
     for observation in observations or ():
-        if getattr(observation, "tool", None) != "code.run":
+        if getattr(observation, "tool", None) not in ("code.run", "file.edit_plan"):
             continue
         ran = True
         display = getattr(observation, "display", None)
