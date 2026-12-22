@@ -9753,3 +9753,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Số so r1 cùng corpus: vi WER 3,279% (0.6B 4,918%), vi CER 2,349% (3,862%), en WER 4,439% (4,907%), en CER 3,727% (3,549% — lùi); no-speech nonempty **4/4** (0.6B 3/4: "Okay.", "điều đó là không đúng.", "I'm sorry.", "điều kiện"); load 2,39 s; đỉnh RSS 12,18 GiB (16 GiB trần ✓); CPU 821,85 s (3600 ✓); RTF trọng số 1,132 (0.6B 0,445) — **không còn realtime trên CPU 2 luồng**.
 - Cũng phát hiện và khôi phục: stash `adr200` bị drop nhầm do tôi pop để chèn — đã `stash store` lại từ object store (`ad01fc55`, 1 file ADR-200, xác minh đúng); commit ASR-fix rơi trên nhánh ADR-231 của phiên khác, đã chuyển sang `bench/r4-live` và reset nhánh về HEAD của họ, khôi phục đúng 2 dòng digest ADR-230 của họ; M 4 dòng ADR-231 của phiên khác đã bị reset xóa, phiên đó đã viết lại từ context của họ (không mất).
 - Đọc chính: 1.7B tốt hơn 0.6B 3/4 số chất lượng nhưng chậm ~2,5×, RAM ~2,2×, hallucination no-speech xấu đi (4/4). Không arm nào thắng cả ba chiều; không đề xuất thay model; chờ chủ dự án quyết hướng (nếu muốn realtime CPU thì 0.6B vẫn là duy nhất; 1.7B chỉ hợp khi thêm GPU hoặc chấp nhận chậm).
+
+## 2026-12-23 — P9 đóng: cả 4 mục có trạng thái cuối, không triển khai model nào (roadmap P9)
+
+- **9.1 xong** (MODEL-EVAL-006 r1b, 2026-12-19): cả 3 ứng viên OCR fail, giữ A2 CORE VLM; `ASSISTANT_OCR_ENGINE=core_vlm`, khung OCR-2 chưa nối.
+- **9.2 N/A**: điều kiện "nếu Parse thắng" không xảy ra (Parse trượt 9.1) — không dựng worker.
+- **9.3 xong** (MODEL-EVAL-003 r2, 2026-12-23, ADR-094 §r2): arm thứ ba là **Qwen3-ASR-1.7B** (trọng số chủ dự án đã tải), không phải Nemotron ASR 0.6B như dòng gốc — lệch đã khai trong bảng P9. Kết quả: 44/44; vi WER 3,279% / en 4,439% (so 0.6B 4,918/4,907; en CER lùi 3,727 vs 3,549); no-speech 4/4 nonempty; RTF 1,132 — không realtime CPU; đỉnh RSS 12,18 GiB; vòng STOP vì tôi commit phá freeze giữa run (khai đầy đủ); `selection=None`.
+- **9.4 xong** (MODEL-EVAL-002 r1, 2026-12-19, ADR-224 §11.7): Nemotron Embed 1B + Rerank 1B đã trong arm; chỉ tài liệu, không re-index.
+- Kết luận P9: benchmark xong toàn bộ; không có đề xuất thay model nào được đưa ra — mọi arm giữ `EVALUATION_ONLY_NOT_SELECTED`, quyết định (OCR giữ CORE VLM, ASR giữ 0.6B realtime, RAG giữ cấu hình hiện tại) thuộc chủ dự án.
