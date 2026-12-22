@@ -117,10 +117,12 @@ def test_brand_resource_denies_tampering_and_path_escape(tmp_path, monkeypatch):
 def test_terminal_logo_and_cli_name_need_no_credentials(capsys, tmp_path):
     """Render the supplied dragon in portable ASCII and expose exact logo metadata in JSON mode."""
     logo = identity.terminal_logo()
-    assert logo.endswith("Aevra") and all(ord(char) < 128 for char in logo)
+    # The wordmark carries the brand-red SGR span; the art itself stays plain ASCII.
+    assert logo.endswith("\x1b[38;2;224;32;32mAevra\x1b[0m")
+    art = "\n".join(logo.splitlines()[:-1])
+    assert all(ord(char) < 128 for char in art)
     assert len(logo.splitlines()) > 8
     # The colored logo is an opaque disc: an alpha-only rendering would be mostly "@".
-    art = "".join(logo.splitlines()[:-1])
     assert len(set(art) - {" "}) >= 5 and art.count("@") < len(art) // 4
     assert cli.main(["--token-file", str(tmp_path / "missing"), "logo"]) == 0
     assert "Aevra" in capsys.readouterr().out
