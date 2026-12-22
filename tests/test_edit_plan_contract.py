@@ -31,11 +31,14 @@ def test_the_op_table_is_the_recorded_core_thirteen():
         "append_row",
         "add_column",
         "number_format",
+        "set_cell",
+        "insert_row",
         "duplicate_slide",
         "delete_slide",
         "swap_slides",
         "move_slide",
         "set_slide_text",
+        "set_shape_text",
     )
 
 
@@ -61,6 +64,17 @@ def test_the_op_table_is_the_recorded_core_thirteen():
         {"op": "swap_slides", "first": 1, "second": 4},
         {"op": "move_slide", "from": 5, "to": 2},
         {"op": "set_slide_text", "slide": 3, "lines": ["Tiêu đề", "Nội dung"]},
+        {"op": "set_cell", "sheet": "Bảo hành", "cell": "b9", "value": "Keo dán alla"},
+        {"op": "set_cell", "sheet": "Bảo hành", "cell": "D2", "value": 1250.5},
+        {
+            "op": "insert_row",
+            "sheet": "Tồn kho",
+            "at": 12,
+            "values": ["VP-211", "Băng keo", 48, 22000],
+        },
+        {"op": "insert_row", "sheet": "Tồn kho", "at": 3, "values": ["chỉ A"]},
+        {"op": "set_shape_text", "slide": 2, "shape": "ph1", "text": "Dòng mới"},
+        {"op": "set_shape_text", "slide": 0, "shape": "ph0", "text": "Tiêu đề mới"},
     ],
 )
 def test_core_ops_validate(op):
@@ -91,6 +105,25 @@ def test_core_ops_validate(op):
         {"op": "duplicate_slide", "from": -1},
         {"op": "set_slide_text", "slide": 2, "lines": []},
         {"op": "set_slide_text", "slide": 2, "lines": [42]},
+        {"op": "set_cell", "sheet": "Kho", "cell": "B9B", "value": "x"},
+        {"op": "set_cell", "sheet": "Kho", "cell": "B9", "value": "=SUM(A1)"},
+        {"op": "set_cell", "sheet": "Kho", "cell": "", "value": "x"},
+        {"op": "set_cell", "sheet": "Kho", "cell": "B9", "value": True},
+        {"op": "set_cell", "sheet": "Kho", "cell": "B9", "value": float("nan")},
+        {"op": "set_cell", "sheet": "Kho", "cell": "B9"},
+        {"op": "insert_row", "sheet": "Kho", "at": 1, "values": [1]},
+        {"op": "insert_row", "sheet": "Kho", "at": 0, "values": [1]},
+        {"op": "insert_row", "sheet": "Kho", "at": 5, "values": []},
+        {"op": "insert_row", "sheet": "Kho", "at": 5, "values": [True]},
+        {"op": "insert_row", "sheet": "Kho", "at": 5, "values": [float("nan")]},
+        {"op": "insert_row", "sheet": "Kho", "at": "5", "values": [1]},
+        {"op": "insert_row", "sheet": "Kho", "at": 100001, "values": [1]},
+        {"op": "set_shape_text", "slide": 1, "shape": "body", "text": "x"},
+        {"op": "set_shape_text", "slide": 1, "shape": "ph100", "text": "x"},
+        {"op": "set_shape_text", "slide": 1, "shape": "ph1", "text": ""},
+        {"op": "set_shape_text", "slide": 1, "shape": "ph1", "text": "=1+1"},
+        {"op": "set_shape_text", "slide": -1, "shape": "ph1", "text": "x"},
+        {"op": "set_shape_text", "slide": 1, "text": "x"},
     ],
 )
 def test_bad_ops_refuse(op):
