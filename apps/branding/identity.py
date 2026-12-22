@@ -91,7 +91,9 @@ def terminal_logo(width=38):
         for y in range(width // 2)
     ]
     LOGGER.info("aevra_terminal_logo_rendered")
-    return "\n".join(rows).strip("\n") + "\nAevra"
+    # The wordmark wears the dragon's own red (the icon's dominant color); a
+    # plain reset ends the span so a pipe or file never carries the escape.
+    return "\n".join(rows).strip("\n") + "\n\x1b[38;2;224;32;32mAevra\x1b[0m"
 
 
 def brand_index(html):

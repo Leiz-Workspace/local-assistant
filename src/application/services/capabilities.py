@@ -530,6 +530,22 @@ CAPABILITIES: tuple[Capability, ...] = (
         plan_budget=True,
     ),
     _tool(
+        "file.edit_plan",
+        None,
+        "C",
+        "compute",
+        UiText("edit_plan", "Sửa tệp theo kế hoạch", "Đang đề xuất kế hoạch sửa tệp…"),
+        slot="promoted",
+        description=(
+            "Đề xuất kế hoạch sửa tệp có cấu trúc cho một tệp của hội thoại; host kiểm và "
+            "thực thi. Propose one structured edit plan for a conversation file; the host "
+            "validates and executes it."
+        ),
+        follow_ups=(),
+        after=("create", "code"),
+        plan_budget=True,
+    ),
+    _tool(
         "code.run",
         None,
         "C",
@@ -648,6 +664,7 @@ READ_ORDER: tuple[str, ...] = (
     "file.search",
     "memory.remember",
     "skill.load",
+    "file.edit_plan",
     "code.run",
     "workspace.inventory",
     "workspace.search",
