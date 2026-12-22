@@ -277,7 +277,7 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r4 \
 - Chỉ số ghim: `corpus_sha256`, từng `strata_sha256` và `registered_files_sha256` trong metadata lúc chạy phải khớp hai bảng dưới đây. Runner đọc hai bảng này từ chính mục 10.1 (`adr_registration`), ghi chỗ lệch vào `metadata.adr_registration_mismatches`, và với `--model live` thì từ chối chạy khi có chỗ lệch. Điền `CODE_HEAD` (§10.3) không đổi digest runner.
 
 | Tệp đăng ký | `SHA-256` |
-| `benchmarks/scripts/edit_plan_r5.py` | `ebb2a8e8a56d9b646ef7d45ee42a81992a11827e1a2182add43f5405ab7941f5` |
+| `benchmarks/scripts/edit_plan_r5.py` | `83829ce38207c566eeb0fcdb6ddf5fd5cf344229c9657330dd13e59810af08e9` |
 | `benchmarks/file_code/corpus_r5.py` | `530e0e1e7d94668078bdec624ff4d311b7018f5eb1474698b55d15e0fb5d3978` |
 | `benchmarks/file_code/scorer_r5.py` | `7d0b9cc2a6e1d543e64d1411cd4c17debc01cec0e3fb6188534b5b7bd42794f3` |
 | `benchmarks/file_code/oracle_r5.py` | `32b82a2ed8c7d63d00c87812bef8d4bcfa25d05d7b03ef66e0f5afe079c31fc2` |

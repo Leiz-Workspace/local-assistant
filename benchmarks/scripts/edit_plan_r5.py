@@ -1116,7 +1116,7 @@ def run(
     if out_dir.exists() and any(out_dir.iterdir()):
         raise SystemExit(f"output directory must be empty: {out_dir}")
     inference_for = inference_for or default_inference(args.model)
-    probe = probe if probe is not None else (_r5_live_probe if live else None)
+    probe = probe if probe is not None else (_probe() if live else None)
     lock_factory = lock_factory or (live_lock if live else NoLock)
     registration = corpus.registration()
     chosen = select(args)
@@ -1163,13 +1163,6 @@ def run(
     if meta["void"] is not None:
         write_meta(out_dir, meta)
     return write_result(out_dir, meta, rows)
-
-
-def _r5_live_probe():
-    """The r2 loopback probe stack (imported, not re-bound to this module's constants)."""
-    from benchmarks.scripts.file_code_r2 import live_probe
-
-    return live_probe
 
 
 def void_round(out_dir, meta, void):
