@@ -1857,6 +1857,13 @@ def _set_docx_paragraphs(container, text):
 
 
 def _set_pptx_frame(frame, text):
+    lines = str(text).split("\n")
+    if len(lines) > 1:
+        # The planner prompt promises "one line per \n"; a single run would keep the
+        # "\n" literal inside one paragraph, so multi-line text becomes real paragraphs.
+        _set_pptx_lines(frame, lines)
+        return list(frame.paragraphs)[0].runs[0]._r
+    text = str(text)
     paragraphs = list(frame.paragraphs)
     first = paragraphs[0]
     for extra in paragraphs[1:]:

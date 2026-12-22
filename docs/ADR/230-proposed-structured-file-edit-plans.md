@@ -161,7 +161,7 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `3c18e6940d4b0b475e76481d7d42f3178b3ddaa9cef81aed88ae6601487507b3` |
+| `apps/harness/edit_plan_tool.py` | `dba6fef0547aad0598eecdc2df9dbab9c80efd91e75ec5c807dba291ebed337f` |
 | `src/application/services/edit_plan_contract.py` | `881ef4ebebb92e5c7adc8bd7c8ce90c7b5096ddb9bae73267fe6b47767ebf9e3` |
 
 | Chuẩn tắc | SHA-256 |
@@ -277,7 +277,7 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r4 \
 - Chỉ số ghim: `corpus_sha256`, từng `strata_sha256` và `registered_files_sha256` trong metadata lúc chạy phải khớp hai bảng dưới đây. Runner đọc hai bảng này từ chính mục 10.1 (`adr_registration`), ghi chỗ lệch vào `metadata.adr_registration_mismatches`, và với `--model live` thì từ chối chạy khi có chỗ lệch. Điền `CODE_HEAD` (§10.3) không đổi digest runner.
 
 | Tệp đăng ký | `SHA-256` |
-| `benchmarks/scripts/edit_plan_r5.py` | `83829ce38207c566eeb0fcdb6ddf5fd5cf344229c9657330dd13e59810af08e9` |
+| `benchmarks/scripts/edit_plan_r5.py` | `4b0bf7f660f6da20170a3a84c6430be777e402a6b367f1c7cee093c7a2b8bda4` |
 | `benchmarks/file_code/corpus_r5.py` | `530e0e1e7d94668078bdec624ff4d311b7018f5eb1474698b55d15e0fb5d3978` |
 | `benchmarks/file_code/scorer_r5.py` | `7d0b9cc2a6e1d543e64d1411cd4c17debc01cec0e3fb6188534b5b7bd42794f3` |
 | `benchmarks/file_code/oracle_r5.py` | `32b82a2ed8c7d63d00c87812bef8d4bcfa25d05d7b03ef66e0f5afe079c31fc2` |
@@ -289,7 +289,7 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r4 \
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `3c18e6940d4b0b475e76481d7d42f3178b3ddaa9cef81aed88ae6601487507b3` |
+| `apps/harness/edit_plan_tool.py` | `dba6fef0547aad0598eecdc2df9dbab9c80efd91e75ec5c807dba291ebed337f` |
 | `src/application/services/edit_plan_contract.py` | `881ef4ebebb92e5c7adc8bd7c8ce90c7b5096ddb9bae73267fe6b47767ebf9e3` |
 
 | Chuẩn tắc | SHA-256 |
