@@ -81,7 +81,7 @@ ADR_PATH = "docs/ADR/230-proposed-structured-file-edit-plans.md"
 TOKEN_ENV = "EDIT_PLAN_R4_TOKEN"
 # The production commit that carries the r4 code under test; filled by the orchestrator before
 # the registration is pushed. Empty here so the registered digest does not change when filled.
-CODE_HEAD = ""
+CODE_HEAD = "978bb112f31243421e225038fad677526ab371a7"
 CODE_HEAD_LINE = re.compile(r'^CODE_HEAD = "[^"\n]*"$', re.MULTILINE)
 REGISTRATION_PATHS = (
     "docs/",
