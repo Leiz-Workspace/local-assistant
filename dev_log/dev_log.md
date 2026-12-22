@@ -9761,4 +9761,3 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **9.3 xong** (MODEL-EVAL-003 r2, 2026-12-23, ADR-094 §r2): arm thứ ba là **Qwen3-ASR-1.7B** (trọng số chủ dự án đã tải), không phải Nemotron ASR 0.6B như dòng gốc — lệch đã khai trong bảng P9. Kết quả: 44/44; vi WER 3,279% / en 4,439% (so 0.6B 4,918/4,907; en CER lùi 3,727 vs 3,549); no-speech 4/4 nonempty; RTF 1,132 — không realtime CPU; đỉnh RSS 12,18 GiB; vòng STOP vì tôi commit phá freeze giữa run (khai đầy đủ); `selection=None`.
 - **9.4 xong** (MODEL-EVAL-002 r1, 2026-12-19, ADR-224 §11.7): Nemotron Embed 1B + Rerank 1B đã trong arm; chỉ tài liệu, không re-index.
 - Kết luận P9: benchmark xong toàn bộ; không có đề xuất thay model nào được đưa ra — mọi arm giữ `EVALUATION_ONLY_NOT_SELECTED`, quyết định (OCR giữ CORE VLM, ASR giữ 0.6B realtime, RAG giữ cấu hình hiện tại) thuộc chủ dự án.
-=======
