@@ -46,16 +46,23 @@ def public_request(candidate, mode, cases):
     return request
 
 
+CANDIDATE_BOUNDS = {
+    "qwen3-asr-0.6b": dict(as_bytes=8589934592, cpu_seconds=1200, wall_seconds=900),
+    "qwen3-asr-1.7b": dict(as_bytes=17179869184, cpu_seconds=3600, wall_seconds=2700),
+    "whisper-small-ct2": dict(as_bytes=8589934592, cpu_seconds=1200, wall_seconds=900),
+}
+
+
 def sandbox_command(candidate, model, root=ROOT):
     """Mount only the selected official model/source and reference-free samples with CPU/memory/time/namespace bounds and private runtime tmpfs."""
-    if candidate not in {"qwen3-asr-0.6b", "whisper-small-ct2"}:
+    if candidate not in {"qwen3-asr-0.6b", "qwen3-asr-1.7b", "whisper-small-ct2"}:
         raise ValueError("asr_candidate")
     source = (
         root
         / "runtime-source"
         / (
             "qwen-backend-source"
-            if candidate == "qwen3-asr-0.6b"
+            if candidate in {"qwen3-asr-0.6b", "qwen3-asr-1.7b"}
             else "faster-whisper-source"
         )
     )
@@ -140,13 +147,17 @@ def sandbox_command(candidate, model, root=ROOT):
     )
     for key, value in environment.items():
         command.extend(["--setenv", key, value])
+    # Registered bounds per arm (ADR-094 D68 for the two 0.6B-class arms; the 1.7B arm's
+    # registration sets its own larger bounds before its first run: fp32 weights are
+    # ~3.4x bigger, so the 8 GiB address space of the 0.6B arms does not fit).
+    bounds = CANDIDATE_BOUNDS[candidate]
     return command + [
         "--remount-ro",
         "/",
         "--",
         "/usr/bin/prlimit",
-        "--as=8589934592",
-        "--cpu=1200:1201",
+        f"--as={bounds['as_bytes']}",
+        f"--cpu={bounds['cpu_seconds']}:{bounds['cpu_seconds'] + 1}",
         "--nofile=128",
         "--fsize=16777216",
         "--core=0",
@@ -369,7 +380,11 @@ def evaluate(candidate, mode, output):
     save_bytes(
         output / "core-before.json", (json.dumps(before, indent=2) + "\n").encode()
     )
-    metadata, stdout, stderr = run_worker(sandbox_command(candidate, model), request)
+    metadata, stdout, stderr = run_worker(
+        sandbox_command(candidate, model),
+        request,
+        timeout=CANDIDATE_BOUNDS[candidate]["wall_seconds"],
+    )
     save_bytes(output / "worker.stdout.jsonl", stdout)
     save_bytes(output / "worker.stderr.log", stderr)
     events = [json.loads(line) for line in stdout.splitlines()]
@@ -417,7 +432,9 @@ def main():
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--candidate", choices=["qwen3-asr-0.6b", "whisper-small-ct2"], required=True
+        "--candidate",
+        choices=["qwen3-asr-0.6b", "qwen3-asr-1.7b", "whisper-small-ct2"],
+        required=True,
     )
     parser.add_argument(
         "--mode", choices=["imports", "load", "smoke", "predict"], required=True

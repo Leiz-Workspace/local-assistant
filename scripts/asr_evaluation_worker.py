@@ -13,7 +13,8 @@ import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-CANDIDATES = {"qwen3-asr-0.6b", "whisper-small-ct2"}
+CANDIDATES = {"qwen3-asr-0.6b", "qwen3-asr-1.7b", "whisper-small-ct2"}
+QWEN_CANDIDATES = {"qwen3-asr-0.6b", "qwen3-asr-1.7b"}
 
 
 def validate_request(request):
@@ -108,7 +109,7 @@ class Runtime:
         """Measure import and load separately while retaining concrete versions and avoiding optional model factories."""
         started = time.perf_counter()
         self.candidate = candidate
-        if candidate == "qwen3-asr-0.6b":
+        if candidate in QWEN_CANDIDATES:
             import torch
             from qwen_asr.core.transformers_backend import (
                 Qwen3ASRForConditionalGeneration,
@@ -151,7 +152,7 @@ class Runtime:
         self.load_seconds = None
         self.execution = None
         if load:
-            if candidate == "qwen3-asr-0.6b":
+            if candidate in QWEN_CANDIDATES:
                 self.model = (
                     model_class.from_pretrained(
                         "/model",
@@ -196,7 +197,7 @@ class Runtime:
     def transcribe(self, waveform, language):
         """Materialize the entire bounded inference output, retain raw decoding and identify potential generation-limit exhaustion."""
         started = time.perf_counter()
-        if self.candidate == "qwen3-asr-0.6b":
+        if self.candidate in QWEN_CANDIDATES:
             name = {"vi_vn": "Vietnamese", "en_us": "English"}[language]
             with self.torch.inference_mode():
                 inputs = self.processor(

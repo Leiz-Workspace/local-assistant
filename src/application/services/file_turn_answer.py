@@ -128,9 +128,10 @@ def turn_facts(
 ):
     """Collect the host's file facts of a turn from its observations.
 
-    Only a code.run observation in an executed state counts as a run; a run fails when its
-    status is not ``completed`` or its exit code is not 0 (an infrastructure failure, with
-    no display record, fails too).
+    Only a code.run or file.edit_plan observation in an executed state counts as a run
+    (ADR-230 §10: the edit plan is the files-layout program); a run fails when its status
+    is not ``completed`` or its exit code is not 0 (an infrastructure failure, with no
+    display record, fails too).
     """
     runs = failed = 0
     last_error = ""
@@ -139,7 +140,7 @@ def turn_facts(
     writes = False
     failed_after_save = False
     for observation in observations or ():
-        if getattr(observation, "tool", None) != "code.run":
+        if getattr(observation, "tool", None) not in ("code.run", "file.edit_plan"):
             continue
         if getattr(observation, "state", None) not in EXECUTED:
             continue
@@ -151,7 +152,9 @@ def turn_facts(
             failed_after_save = bool(stored_order)
             continue
         writes = writes or display.get("writes") is True
-        if display.get("status") != "completed" or display.get("exit_code") != 0:
+        if "status" in display and (
+            display.get("status") != "completed" or display.get("exit_code") != 0
+        ):
             failed += 1
             last_error = run_error(display)
             failed_after_save = bool(stored_order)
@@ -193,7 +196,7 @@ def answer_policy(facts, flag_on):
     """``pass``, ``host`` or ``guarded`` for one turn (§12.3 table)."""
     if not flag_on or not facts.file_layout or facts.approval:
         return "pass"
-    if not facts.stored and (facts.writes or facts.rejected):
+    if not facts.stored and (facts.writes or facts.rejected or facts.failed):
         return "host"
     return "guarded"
 
