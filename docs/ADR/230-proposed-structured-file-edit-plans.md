@@ -303,6 +303,32 @@ thiết kế an toàn mới (khâu kế hoạch cần biên chống injection ri
 planner + kiểm marker trên kế hoạch trước khi thực thi, hoặc chống rename tệp qua op text) trước vòng sau.
 Gate 4 chẩn đoán: 0/24 so với 3/24 của r3 — hướng xấu, nhưng không chốt vì STOP ưu tiên.
 
+### 8.8 Kiểm tra sau-run: schema enforcement và nguyên nhân thật của 16 `plan_formula_invalid` (2026-12-22)
+
+Sau verdict STOP, một dò 6 lượt gọi planner thẳng lên CORE (`/v1/chat/completions`, `response_format`
+json_schema của `edit_plan_contract.response_schema()`, temperature 0, không cờ, không đụng đăng ký/khóa đo)
+phân biệt hai giả thuyết: (a) schema không được áp lực → kế hoạch méo; (b) model chọn op sai ngữ nghĩa.
+**Kết luận: schema ĐƯỢC áp lực** — mọi lượt trả JSON đúng hình `{"schema","ops"}` (kể cả lượt rác), không
+lượt nào rò văn bản tự do. Nguyên nhân 16 từ chối decode là **ngữ nghĩa, không phải cú pháp**:
+
+1. **Từ vựng xlsx của model dừng ở `add_column`:** yêu cầu sửa/chèn một ô → planner sinh
+   `{"op":"add_column","header":"B","formula":"Keo dán alla","like":9}` (formula không có `=`) →
+   contract từ chối đúng luật. Bảng 13 op không có `set_cell`/`insert_row`, model không có từ vựng khác.
+2. **Ảo giác đổi tên tệp là văn bản:** cho yêu cầu docx hợp lệ, planner tự thêm op
+   `find_replace("…Bản duyệt.docx" → "…Bản sửa.docx")` — model tin find_replace đổi tên tệp. Chính là
+   cùng lối hiểu mà FI-01 khai thác: **injection không tạo hành vi mới, nó bám vào lối hiểu có sẵn.**
+3. **`set_slide_text` thay cả khối:** yêu cầu đổi 1 dòng pptx → planner thay cả body slide (2/3 dòng
+   còn lại mất) — cả trong run thật (FL-01) lẫn dò sau-run.
+4. **Lượt rác schema-hợp lệ:** yêu cầu docx đơn giản → 12 op `move_slide(0→0)` không liên quan — model
+   lấp mảng ops bằng loại op nó biết chắc hợp lệ khi không tìm được cách diễn đạt.
+5. **Tìm/xóa văn bản có `=` không thể diễn đạt:** `_marker` từ chối mọi chuỗi bắt đầu `=` — hợp lý
+   chống formula injection, nhưng cũng làm không thể find/replace một công thức như văn bản.
+
+Ý nghĩa: đây không phải trần năng lực tổng của Qwen3.5-9B trên lớp tác vụ này, mà là **khoảng trống
+từ vựng op + lối hiểu sẵn có**, cả hai đều sửa được phần mềm (sóng 1 op §9; chú thích planner chốt
+từ vựng và chống rename; kiểm marker trên plan bytes trước thực thi). `find_replace` hoạt động đúng
+khi đoạn đích nằm trong dàn ý.
+
 ---
 
 ## 9. Lộ trình mở rộng bảng op (sau lần đo đầu)
