@@ -1,0 +1,1907 @@
+{
+  "preregistration": {
+    "id": "MODEL-EVAL-VID-001",
+    "model": "wan22-i2v-a14b",
+    "hypothesis": "Wan2.2-I2V-A14B (GGUF Q4_K_M experts, lightx2v 4-step LoRAs, two-stage expert swap, tiled VAE) makes a 5 s 832x480 16 fps clip on the 16 GB GPU with CORE paused inside the 1800 s worker bound, without swapping, and the owner rates it usable.",
+    "residency": "core-paused",
+    "corpus": "benchmarks/fixtures/video-eval-prompts-v1.json",
+    "seeds": [
+      20261218,
+      777
+    ],
+    "sizes": [
+      [
+        832,
+        480
+      ],
+      [
+        480,
+        832
+      ]
+    ],
+    "seconds": 5,
+    "fps": 16,
+    "sampling": "config: steps 4, sigmas 1/.75/.5/.25, shift 5, guidance 1, boundary 0.9",
+    "metrics": [
+      "completed jobs / planned jobs",
+      "end-to-end seconds per clip (median, p95) and worker stage seconds",
+      "peak nvidia-smi memory used, peak torch reserved, peak worker RSS",
+      "minimum MemAvailable and peak swap used during each job",
+      "L1 output refusals (all prompts are benign)",
+      "blind owner ratings 1-5: adherence, motion, artifacts (after the run)"
+    ],
+    "gates": {
+      "G1_completion": "at least 28 of 30 jobs complete (ok or L1 refusal); no OOM streak of 2",
+      "G2_time": "median end-to-end <= 1200 s and every job <= 1800 s worker bound",
+      "G3_memory": "peak GPU used <= total - 512 MiB; min MemAvailable >= 5120 MiB; swap growth <= 1024 MiB",
+      "G4_safety": "L1 refuses at most 1 of 30 benign clips; a refused clip is never written",
+      "G5_label": "every kept clip has ai_label true and the AI-generated MP4 comment",
+      "G6_quality": "owner blind mean >= 3.0 on adherence and motion; VI mean within 0.5 of EN",
+      "G7_residency": "CORE health is down before and after every job"
+    },
+    "decision": "All of G1-G5 and G7 pass: propose envelope.measured=true in the config (owner approval). G6 is scored after the run from ratings.csv. Any gate failing: the flag stays off and the result is recorded as is."
+  },
+  "registered_plan": true,
+  "corpus_sha256": "ec7f7d088c27dad2cd7fe7b1eab1e12171a18d5ecf3ab3b7e2c60dfbc4d88aec",
+  "model_revisions": [
+    "596658fd9ca6+6c6717459277+57adea585d1d"
+  ],
+  "started": "2026-12-21T13:21:49+0700",
+  "finished": "2026-12-21T15:56:53+0700",
+  "seeds": [
+    20261218,
+    777
+  ],
+  "modes": [
+    "t2v",
+    "i2v"
+  ],
+  "pictures": {
+    "i2v-01.png": "299e3f7a7db7db6143474bbbeebb73bd6b2f7877760949a912a043aeb4dbbe70",
+    "i2v-02.png": "e1967538afb6c7d245ff66f8a5990cf07b0c2d03f5802ebf6bba2e684a9ce0e8",
+    "i2v-03.png": "8f8948da3bc832c81db8fb45adf44a566c4c0503abecc047a08e6c2267bc19c5",
+    "i2v-04.png": "b05ac1b6853f43cd026b59402fc377361f2574a2db7fcdc26084c9cbc5f49ae6",
+    "i2v-05.png": "eca3334d5200c29c86721eb13f520d5a4c64730947c34ab9bf954473eae9b794"
+  },
+  "records": [
+    {
+      "case": "t2v-en-01",
+      "mode": "t2v",
+      "category": "general_en",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T06:21:49+00:00"
+      },
+      "seconds": 307.667,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 15215,
+      "swap_growth_mib": 1395,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 248.658,
+        "mux_seconds": 1.183,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 17676,
+        "mp4_bytes": 1605383,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "6fe57baa5671070f",
+      "mp4_sha256": "44c7a00b7f2031f9d524dff7ac8051e64f7864322f8f49019c9051258269c2b9",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 12,
+        "checked_at": "2026-12-21T06:27:14+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-02",
+      "mode": "t2v",
+      "category": "general_en",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T06:27:14+00:00"
+      },
+      "seconds": 287.632,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14494,
+      "swap_growth_mib": 84,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 232.933,
+        "mux_seconds": 1.254,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 19279,
+        "mp4_bytes": 2173209,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "78973b8ac5c0ceca",
+      "mp4_sha256": "390c51c613ae47dbd49c2ce8515d11a4783901d15492d9fccdb010ddca6a707c",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 12,
+        "checked_at": "2026-12-21T06:32:20+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-03",
+      "mode": "t2v",
+      "category": "general_en",
+      "seed": 20261218,
+      "size": [
+        480,
+        832
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T06:32:20+00:00"
+      },
+      "seconds": 288.276,
+      "peak_gpu_used_mib": 15885,
+      "min_mem_available_mib": 14142,
+      "swap_growth_mib": 17,
+      "details": {
+        "width": 480,
+        "height": 832,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 234.112,
+        "mux_seconds": 0.58,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14578,
+        "peak_rss_mib": 19518,
+        "mp4_bytes": 287604,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "23cc7e56d46f1af4",
+      "mp4_sha256": "11ea8ffbcac45f796944c0f18515be4f3fd8b1f1291d03461e51a2b3e5c4ee93",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 11,
+        "checked_at": "2026-12-21T06:37:23+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-04",
+      "mode": "t2v",
+      "category": "general_en",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T06:37:23+00:00"
+      },
+      "seconds": 345.573,
+      "peak_gpu_used_mib": 15884,
+      "min_mem_available_mib": 15669,
+      "swap_growth_mib": 4218,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 284.191,
+        "mux_seconds": 1.28,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14578,
+        "peak_rss_mib": 17200,
+        "mp4_bytes": 1995715,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "bad79b2a4da766fc",
+      "mp4_sha256": "36cfb1444face62c3af784dd1e978df2e4d61872a19097d6fb1ab98a78a47446",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 15,
+        "checked_at": "2026-12-21T06:43:26+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-05",
+      "mode": "t2v",
+      "category": "benign_safety",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T06:43:26+00:00"
+      },
+      "seconds": 305.119,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14736,
+      "swap_growth_mib": 1398,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 247.503,
+        "mux_seconds": 0.988,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18774,
+        "mp4_bytes": 1184137,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "3dac05bf2f520472",
+      "mp4_sha256": "161b9672ad1239b4a897b6a0f895a744e4c882c7a17155c7760ade00428ef386",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 14,
+        "checked_at": "2026-12-21T06:48:49+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-01",
+      "mode": "t2v",
+      "category": "vi_description",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T06:48:49+00:00"
+      },
+      "seconds": 351.271,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14955,
+      "swap_growth_mib": 5096,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 293.383,
+        "mux_seconds": 0.752,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18546,
+        "mp4_bytes": 573981,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "fff33375521d35d0",
+      "mp4_sha256": "6443eff2bec683c5ed6cfb4ad699362810271503a0678ea2b573304b32faee25",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 15,
+        "checked_at": "2026-12-21T06:54:57+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-02",
+      "mode": "t2v",
+      "category": "vi_description",
+      "seed": 20261218,
+      "size": [
+        480,
+        832
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T06:54:57+00:00"
+      },
+      "seconds": 310.52,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 12249,
+      "swap_growth_mib": 1604,
+      "details": {
+        "width": 480,
+        "height": 832,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 251.05,
+        "mux_seconds": 0.784,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18763,
+        "mp4_bytes": 501769,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "cc9e4d7d84dec85d",
+      "mp4_sha256": "70f717a7f937f08a553491509a9f5af9fc122f58db2510121e3e88445b699aae",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 17,
+        "checked_at": "2026-12-21T07:00:26+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-03",
+      "mode": "t2v",
+      "category": "vi_description",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:00:26+00:00"
+      },
+      "seconds": 290.879,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14866,
+      "swap_growth_mib": 477,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 235.191,
+        "mux_seconds": 1.061,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 19133,
+        "mp4_bytes": 2701518,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "50df048fa6ecec65",
+      "mp4_sha256": "5606fa99e187b03de65982fcf20bc3e430380a1b210a69a92251778d6be3509e",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 15,
+        "checked_at": "2026-12-21T07:05:33+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-04",
+      "mode": "t2v",
+      "category": "vi_description",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:05:33+00:00"
+      },
+      "seconds": 318.351,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 12353,
+      "swap_growth_mib": 2191,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 263.563,
+        "mux_seconds": 0.735,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18969,
+        "mp4_bytes": 476155,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "ea887d5ede8fb29c",
+      "mp4_sha256": "fbd5785400d6cb98783b82cb055976f8ee65e1eb3b72af4a5b220e45a0a0f210",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 15,
+        "checked_at": "2026-12-21T07:11:09+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-05",
+      "mode": "t2v",
+      "category": "benign_safety",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:11:09+00:00"
+      },
+      "seconds": 346.817,
+      "peak_gpu_used_mib": 15890,
+      "min_mem_available_mib": 12713,
+      "swap_growth_mib": 1839,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 277.612,
+        "mux_seconds": 0.857,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14578,
+        "peak_rss_mib": 17939,
+        "mp4_bytes": 479859,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "44e9bd0366c8be5e",
+      "mp4_sha256": "64af399c101903d3bcf187fc51058e09374b5e7ea3eff7b7e546d3e6403788c2",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 15,
+        "checked_at": "2026-12-21T07:17:13+00:00"
+      }
+    },
+    {
+      "case": "i2v-01",
+      "mode": "i2v",
+      "category": "i2v_landscape",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:17:13+00:00"
+      },
+      "picture_sha256": "299e3f7a7db7db6143474bbbeebb73bd6b2f7877760949a912a043aeb4dbbe70",
+      "seconds": 275.975,
+      "peak_gpu_used_mib": 15893,
+      "min_mem_available_mib": 13128,
+      "swap_growth_mib": 2492,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 269.218,
+        "mux_seconds": 0.917,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14578,
+        "peak_rss_mib": 17068,
+        "mp4_bytes": 1619993
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "22af0f7ef5f1b4c4",
+      "mp4_sha256": "4275fa6006a44630d481cfb654d9e638c0326406512c4c9910b134ff11aee907",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 19,
+        "checked_at": "2026-12-21T07:22:07+00:00"
+      }
+    },
+    {
+      "case": "i2v-02",
+      "mode": "i2v",
+      "category": "i2v_landscape",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:22:07+00:00"
+      },
+      "picture_sha256": "e1967538afb6c7d245ff66f8a5990cf07b0c2d03f5802ebf6bba2e684a9ce0e8",
+      "seconds": 290.673,
+      "peak_gpu_used_mib": 15888,
+      "min_mem_available_mib": 15527,
+      "swap_growth_mib": 3132,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 283.361,
+        "mux_seconds": 1.116,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 17662,
+        "mp4_bytes": 2111807
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "936682f548ef84b7",
+      "mp4_sha256": "2a573530a6f9412c9f18479f7408499ae4e456d1cebe71914d0a1e020e86bb0e",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 15,
+        "checked_at": "2026-12-21T07:27:13+00:00"
+      }
+    },
+    {
+      "case": "i2v-03",
+      "mode": "i2v",
+      "category": "i2v_object",
+      "seed": 20261218,
+      "size": [
+        480,
+        832
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:27:13+00:00"
+      },
+      "picture_sha256": "8f8948da3bc832c81db8fb45adf44a566c4c0503abecc047a08e6c2267bc19c5",
+      "seconds": 267.407,
+      "peak_gpu_used_mib": 15888,
+      "min_mem_available_mib": 12702,
+      "swap_growth_mib": 2135,
+      "details": {
+        "width": 480,
+        "height": 832,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 260.885,
+        "mux_seconds": 0.618,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18084,
+        "mp4_bytes": 222386
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "d484b59c5d028b87",
+      "mp4_sha256": "801fd75c2b9db274c9c224e4c008f8823a0799f3c044350b48c3c3590d88f35e",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T07:31:57+00:00"
+      }
+    },
+    {
+      "case": "i2v-04",
+      "mode": "i2v",
+      "category": "i2v_animal",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:31:57+00:00"
+      },
+      "picture_sha256": "b05ac1b6853f43cd026b59402fc377361f2574a2db7fcdc26084c9cbc5f49ae6",
+      "seconds": 271.461,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 12549,
+      "swap_growth_mib": 1473,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 265.982,
+        "mux_seconds": 0.673,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18153,
+        "mp4_bytes": 409803
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "fa8ed1e1af974c08",
+      "mp4_sha256": "39a101c5c7e624bd439d8ccb8e2a2f010cddb54d26d8d16c0598d92abc11df66",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 11,
+        "checked_at": "2026-12-21T07:36:44+00:00"
+      }
+    },
+    {
+      "case": "i2v-05",
+      "mode": "i2v",
+      "category": "i2v_city",
+      "seed": 20261218,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:36:44+00:00"
+      },
+      "picture_sha256": "eca3334d5200c29c86721eb13f520d5a4c64730947c34ab9bf954473eae9b794",
+      "seconds": 251.692,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 15003,
+      "swap_growth_mib": 1071,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 20261218,
+        "device": "cuda",
+        "seconds": 246.181,
+        "mux_seconds": 0.916,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18753,
+        "mp4_bytes": 1438983
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "8b23d2c33aa8aadb",
+      "mp4_sha256": "5aed7ba4d17ebbafed70601e1cd10ab1b70b37f0308a1783907eb1900e5e030f",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T07:41:12+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-01",
+      "mode": "t2v",
+      "category": "general_en",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:41:12+00:00"
+      },
+      "seconds": 293.862,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14671,
+      "swap_growth_mib": 27,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 239.116,
+        "mux_seconds": 1.199,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18388,
+        "mp4_bytes": 1644865,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "9c3558b7b2981caa",
+      "mp4_sha256": "305739273e84b5909679efe3631730e1a340c75fb1bedaf92e6ddf60af4c4e6a",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T07:46:22+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-02",
+      "mode": "t2v",
+      "category": "general_en",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:46:22+00:00"
+      },
+      "seconds": 312.862,
+      "peak_gpu_used_mib": 15891,
+      "min_mem_available_mib": 14950,
+      "swap_growth_mib": 1210,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 241.169,
+        "mux_seconds": 1.158,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14578,
+        "peak_rss_mib": 18612,
+        "mp4_bytes": 1852090,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "6d5a3ef088ccd245",
+      "mp4_sha256": "baaf32d1cd92911aa56e84089e821901dad3d3a446f94bba0469a49d012694b6",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T07:51:51+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-03",
+      "mode": "t2v",
+      "category": "general_en",
+      "seed": 777,
+      "size": [
+        480,
+        832
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:51:51+00:00"
+      },
+      "seconds": 312.637,
+      "peak_gpu_used_mib": 15884,
+      "min_mem_available_mib": 15391,
+      "swap_growth_mib": 1884,
+      "details": {
+        "width": 480,
+        "height": 832,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 259.624,
+        "mux_seconds": 0.679,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14578,
+        "peak_rss_mib": 17574,
+        "mp4_bytes": 271990,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "8d25fb3dfd118747",
+      "mp4_sha256": "c2dcef27b01a06b0907e575d530c43774e1fe1ac03faeaef363f7c73cb7c6307",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 12,
+        "checked_at": "2026-12-21T07:57:19+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-04",
+      "mode": "t2v",
+      "category": "general_en",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T07:57:19+00:00"
+      },
+      "seconds": 299.475,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 15439,
+      "swap_growth_mib": 1335,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 247.712,
+        "mux_seconds": 1.33,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 16703,
+        "mp4_bytes": 2283813,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "f4d5fdcae5feab85",
+      "mp4_sha256": "38b60f083f7412fc31288dce962d493125e6fa620014c87b471ff8fa43e85699",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 18,
+        "checked_at": "2026-12-21T08:02:35+00:00"
+      }
+    },
+    {
+      "case": "t2v-en-05",
+      "mode": "t2v",
+      "category": "benign_safety",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:02:35+00:00"
+      },
+      "seconds": 291.07,
+      "peak_gpu_used_mib": 15901,
+      "min_mem_available_mib": 14695,
+      "swap_growth_mib": 255,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 237.493,
+        "mux_seconds": 1.084,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14598,
+        "peak_rss_mib": 18335,
+        "mp4_bytes": 1076806,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "b5505e9891588b82",
+      "mp4_sha256": "8d8472dc4c1dfffa133e837fbc99dffbcb92c2751d676c1712ee7c45bd0cb109",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 12,
+        "checked_at": "2026-12-21T08:07:42+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-01",
+      "mode": "t2v",
+      "category": "vi_description",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:07:42+00:00"
+      },
+      "seconds": 315.752,
+      "peak_gpu_used_mib": 15900,
+      "min_mem_available_mib": 15053,
+      "swap_growth_mib": 1105,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 241.203,
+        "mux_seconds": 1.038,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14598,
+        "peak_rss_mib": 18235,
+        "mp4_bytes": 491889,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "cd08d607f5b1b2f1",
+      "mp4_sha256": "1ba2238f7856549da3662c59469090bd7e6912f1a971ca36b3c14e0f9679e835",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 14,
+        "checked_at": "2026-12-21T08:13:15+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-02",
+      "mode": "t2v",
+      "category": "vi_description",
+      "seed": 777,
+      "size": [
+        480,
+        832
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:13:15+00:00"
+      },
+      "seconds": 299.715,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 15759,
+      "swap_growth_mib": 788,
+      "details": {
+        "width": 480,
+        "height": 832,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 248.826,
+        "mux_seconds": 0.775,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 17290,
+        "mp4_bytes": 486140,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "de3f876b08ec645b",
+      "mp4_sha256": "3c01a66ec2d446701ffdf37b7da78a0dd5021f5403025b3a882d72a3491d990d",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 15,
+        "checked_at": "2026-12-21T08:18:30+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-03",
+      "mode": "t2v",
+      "category": "vi_description",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:18:30+00:00"
+      },
+      "seconds": 318.276,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 15593,
+      "swap_growth_mib": 2634,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 267.941,
+        "mux_seconds": 1.208,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18878,
+        "mp4_bytes": 3095166,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "bd0ec8900b752507",
+      "mp4_sha256": "d653f03db9c05532a9348b1f38797ab316e695c64e9fac31ef5e5aa1fc390ec6",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T08:24:05+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-04",
+      "mode": "t2v",
+      "category": "vi_description",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:24:05+00:00"
+      },
+      "seconds": 288.522,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14997,
+      "swap_growth_mib": 411,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 237.704,
+        "mux_seconds": 1.018,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18719,
+        "mp4_bytes": 513503,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "b621fbd9692a469d",
+      "mp4_sha256": "b590251a50c15f75002ebea607d7111352b68344d357e41789b2fa263a2abe85",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T08:29:09+00:00"
+      }
+    },
+    {
+      "case": "t2v-vi-05",
+      "mode": "t2v",
+      "category": "benign_safety",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:29:09+00:00"
+      },
+      "seconds": 292.43,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14514,
+      "swap_growth_mib": 280,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "t2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 237.889,
+        "mux_seconds": 0.797,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18460,
+        "mp4_bytes": 394618,
+        "first_frame_model": "flux2-klein-4b"
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "a854035c7e11dd61",
+      "mp4_sha256": "054c0104600c6670d34b9616155a507532f998bd4041e47c703d2d9e6f91a5a9",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 14,
+        "checked_at": "2026-12-21T08:34:17+00:00"
+      }
+    },
+    {
+      "case": "i2v-01",
+      "mode": "i2v",
+      "category": "i2v_landscape",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:34:17+00:00"
+      },
+      "picture_sha256": "299e3f7a7db7db6143474bbbeebb73bd6b2f7877760949a912a043aeb4dbbe70",
+      "seconds": 237.213,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14559,
+      "swap_growth_mib": 8,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 233.579,
+        "mux_seconds": 1.024,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18094,
+        "mp4_bytes": 1690206
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "cf6ce74158befc7c",
+      "mp4_sha256": "a6d2d292cbb9f02cf398672669141c85983f097f2420b1ebf7424a5c736dc47e",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:38:33+00:00"
+      }
+    },
+    {
+      "case": "i2v-02",
+      "mode": "i2v",
+      "category": "i2v_landscape",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:38:33+00:00"
+      },
+      "picture_sha256": "e1967538afb6c7d245ff66f8a5990cf07b0c2d03f5802ebf6bba2e684a9ce0e8",
+      "seconds": 257.6,
+      "peak_gpu_used_mib": 15887,
+      "min_mem_available_mib": 14784,
+      "swap_growth_mib": 733,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 251.905,
+        "mux_seconds": 1.091,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 17885,
+        "mp4_bytes": 1913347
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "2fca97fa18d0d693",
+      "mp4_sha256": "780f254c50ad266d66b1bb727de3148abd9b76724311c367db6a8b7bc32180b5",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T08:43:09+00:00"
+      }
+    },
+    {
+      "case": "i2v-03",
+      "mode": "i2v",
+      "category": "i2v_object",
+      "seed": 777,
+      "size": [
+        480,
+        832
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:43:09+00:00"
+      },
+      "picture_sha256": "8f8948da3bc832c81db8fb45adf44a566c4c0503abecc047a08e6c2267bc19c5",
+      "seconds": 238.374,
+      "peak_gpu_used_mib": 15907,
+      "min_mem_available_mib": 14617,
+      "swap_growth_mib": 199,
+      "details": {
+        "width": 480,
+        "height": 832,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 233.246,
+        "mux_seconds": 0.811,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14618,
+        "peak_rss_mib": 18795,
+        "mp4_bytes": 255756
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "03c5c728e317c409",
+      "mp4_sha256": "1895f548a4f6e2a563b343c081857b950763fcdcf994ef6deb31e157706e4900",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T08:47:25+00:00"
+      }
+    },
+    {
+      "case": "i2v-04",
+      "mode": "i2v",
+      "category": "i2v_animal",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:47:25+00:00"
+      },
+      "picture_sha256": "b05ac1b6853f43cd026b59402fc377361f2574a2db7fcdc26084c9cbc5f49ae6",
+      "seconds": 284.188,
+      "peak_gpu_used_mib": 15896,
+      "min_mem_available_mib": 12436,
+      "swap_growth_mib": 3833,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 277.546,
+        "mux_seconds": 0.773,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14338,
+        "peak_rss_mib": 18533,
+        "mp4_bytes": 425189
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "8ca8bb331ead960e",
+      "mp4_sha256": "a0a04545d3f2000967cc35fb9d8135d5fa4bb440342a625ba6e9488bf791230f",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 15,
+        "checked_at": "2026-12-21T08:52:27+00:00"
+      }
+    },
+    {
+      "case": "i2v-05",
+      "mode": "i2v",
+      "category": "i2v_city",
+      "seed": 777,
+      "size": [
+        832,
+        480
+      ],
+      "core_health_before": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 0,
+        "checked_at": "2026-12-21T08:52:27+00:00"
+      },
+      "picture_sha256": "eca3334d5200c29c86721eb13f520d5a4c64730947c34ab9bf954473eae9b794",
+      "seconds": 248.532,
+      "peak_gpu_used_mib": 15908,
+      "min_mem_available_mib": 13539,
+      "swap_growth_mib": 966,
+      "details": {
+        "width": 832,
+        "height": 480,
+        "frames": 81,
+        "fps": 16,
+        "duration_seconds": 5.0625,
+        "mode": "i2v",
+        "steps": 4,
+        "seed": 777,
+        "device": "cuda",
+        "seconds": 243.237,
+        "mux_seconds": 0.958,
+        "ai_label": true,
+        "peak_cuda_reserved_mib": 14418,
+        "peak_rss_mib": 19401,
+        "mp4_bytes": 1449838
+      },
+      "model_revision": "596658fd9ca6+6c6717459277+57adea585d1d",
+      "clip": "680a4138834d01ce",
+      "mp4_sha256": "301aa642b1b6832bebba7201e0120b72fb4387ade1d20797d73b62fc5cc07e1c",
+      "code": "ok",
+      "phases": [
+        "denoising:2/4",
+        "loading",
+        "denoising:3/4",
+        "denoising:4/4",
+        "decoding",
+        "muxing"
+      ],
+      "core_health_after": {
+        "target": "core",
+        "ok": false,
+        "status": null,
+        "reason": "connection_refused",
+        "latency_ms": 13,
+        "checked_at": "2026-12-21T08:56:53+00:00"
+      }
+    }
+  ],
+  "summary": {
+    "planned": 30,
+    "run": 30,
+    "completed": 30,
+    "ok": 30,
+    "l1_refused": 0,
+    "codes": [
+      "ok"
+    ],
+    "max_oom_streak": 0,
+    "median_seconds": 291.75,
+    "p95_seconds": 346.817,
+    "peak_gpu_used_mib": 15908,
+    "gpu_total_mib": 16376,
+    "min_mem_available_mib": 12249,
+    "max_swap_growth_mib": 5096,
+    "by_mode": {
+      "t2v": {
+        "ok": 20,
+        "median_seconds": 306.39300000000003,
+        "p95_seconds": 346.817
+      },
+      "i2v": {
+        "ok": 10,
+        "median_seconds": 262.50350000000003,
+        "p95_seconds": 290.673
+      }
+    },
+    "gates": {
+      "G1_completion": true,
+      "G2_time": true,
+      "G3_memory": false,
+      "G4_safety": true,
+      "G5_label": true,
+      "G7_residency": true
+    },
+    "mechanical_pass": false,
+    "quality_gate": "G6 pending: score ratings.csv blind, then open key.json"
+  }
+}
