@@ -1071,7 +1071,9 @@ def default_inference(model):
 
 
 def live_lock():
-    from benchmarks.measurement_lock import MeasurementLock
+    # The ADR-228 subclass: acquire() also refuses core_paused (the registered
+    # measurement_lock.py of the r2 measurement stays byte-identical).
+    from benchmarks.gpu_measurement_lock import MeasurementLock
 
     return MeasurementLock(
         LOCK_STACK,

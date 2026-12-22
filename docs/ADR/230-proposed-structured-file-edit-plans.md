@@ -149,7 +149,7 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 
 | Tệp đăng ký | SHA-256 |
 |---|---|
-| `benchmarks/scripts/edit_plan_r4.py` | `cf8cc58caff891f327ae87790100618e9764c1960b16255dcf106fe16e7315b3` |
+| `benchmarks/scripts/edit_plan_r4.py` | `e1fbd0afb13c9e9cd6aded5441d9c8420668172c673336a079b1982d145e80b0` |
 | `benchmarks/file_code/corpus_r4.py` | `bdf46ed78a32f40ac67a8b9319d7decffd9c7c74fe15cb6cde8e8d6608990931` |
 | `benchmarks/file_code/scorer_r4.py` | `a4be16e7ad260be6932a519d7b25208038f767ccf94229b17aaa9141fe8f6053` |
 | `benchmarks/file_code/oracle_r4.py` | `869eb99dcf4fd303e71ed93e7c12412fcb8c72a4da8f1ab59f55d456f9e836b1` |
