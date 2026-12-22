@@ -221,6 +221,15 @@ Phụ thuộc: ADR egress, owner setup, Vault reader. Phần lõi connector có 
 | 9.3 | Thêm Nemotron 3.5 ASR Streaming 0.6B (có vi-VN, WER FLEURS khoảng 11-13%) làm ứng viên thứ ba của MODEL-EVAL-003. Thay thế, không cộng thêm VRAM | M | Dependency mới (NeMo hoặc transformers ≥ 5.13), owner duyệt |
 | 9.4 | Ghi Nemotron Embed 1B và Rerank 1B làm ứng viên trong MODEL-EVAL-001/002 (chỉ tài liệu) | S | Đổi embedding thì phải re-index Qdrant |
 
+**Trạng thái P9 (2026-12-23): ĐÃ XONG phần benchmark — không triển khai model nào, mọi arm giữ `EVALUATION_ONLY_NOT_SELECTED`, chọn/thay model chờ duyệt riêng.**
+
+| # | Trạng thái | Kết quả |
+|---|---|---|
+| 9.1 | **Xong** (r1b 2026-12-19, ADR-225 §9, PR #278) | Cả 3 ứng viên OCR `fail`: `ovisocr3_q8` (G1 1157/1185, G2 0,893, G3 bịa 1 trang trắng), `ovisocr3_q6` (G1 1155/1185, G2 0,893, G3 bịa 2 trang trắng), `nemotron_full` (G1 đạt, G2 0,860/0,865, G3 bịa 2 trang trắng, G6 CER 0,0077 > 0,0072). Giữ A2 CORE VLM (CER 0,0022, dấu 1175/1185, TEDS SP 0,926, p95 4,26 s); `ASSISTANT_OCR_ENGINE=core_vlm`, khung OCR-2 chưa nối |
+| 9.2 | **N/A** | Điều kiện "nếu Parse thắng" không xảy ra — Parse trượt 9.1, không dựng worker |
+| 9.3 | **Xong** (r2 2026-12-23, ADR-094 §r2, một lần duy nhất) | Lệch phải khai: arm thứ ba thực hiện là **Qwen3-ASR-1.7B** (trọng số chủ dự án đã tải), không phải Nemotron ASR 0.6B như dòng gốc. Kết quả: 44/44 ok; vi WER **3,279%** (0.6B 4,918), vi CER 2,349% (3,862), en WER 4,439% (4,907), en CER 3,727% (3,549 — lùi); no-speech **4/4 nonempty** (0.6B 3/4); đỉnh RSS 12,18 GiB (trần AS 16 GiB); RTF có trọng số **1,132** (0.6B 0,445) — không còn realtime trên CPU 2 luồng. Vòng ghi STOP vì freeze bị phá giữa run (khai trong ADR-094); quan sát nguyên trạng. Không arm nào thắng cả 3 chiều; 0.6B vẫn là lựa chọn realtime-CPU duy nhất |
+| 9.4 | **Xong** (MODEL-EVAL-002 r1 2026-12-19, ADR-224 §11.7) | Nemotron Embed 1B + Rerank 1B đã ghi arm và đo trong MODEL-EVAL-002; chỉ tài liệu như phạm vi dòng gốc, không re-index |
+
 ### Ước tính tổng
 Khoảng **28-38 tuần công cho 1 người**: P1-P2 khoảng 5 tuần, P3 khoảng 5, P4 khoảng 5, P5 khoảng 4, P6 khoảng 2.5, P7 khoảng 7, P8 khoảng 6. Con số này **chưa tính** thời gian chờ owner và các lần chạy lại TPE-2 khi có thụt. Nếu cần kết quả sớm: P1, rồi P2, rồi 4.1-4.2, rồi 3.1-3.4 sẽ giải quyết phần lớn trải nghiệm "tệ" trong khoảng 10-12 tuần.
 

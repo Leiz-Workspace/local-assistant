@@ -227,7 +227,12 @@ def run_worker(command, request, timeout=900):
 
 def core_snapshot():
     """Verify the original CORE process and literal text recovery while recording RSS RAM separately from NVIDIA process allocation VRAM."""
-    pid = 37256
+    matches = subprocess.check_output(
+        ["pgrep", "-f", "llama-server.*--alias qwen3.5-9b-core"], text=True
+    ).split()
+    if len(matches) != 1:
+        raise ValueError("asr_core_pid_ambiguous")
+    pid = int(matches[0])
     raw = Path(f"/proc/{pid}/stat").read_text()
     fields = raw.rsplit(")", 1)[1].split()
     command_sha = digest(f"/proc/{pid}/cmdline")
