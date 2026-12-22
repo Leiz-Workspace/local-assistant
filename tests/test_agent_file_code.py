@@ -384,6 +384,106 @@ def test_code_run_is_offered_on_a_turn_with_files_and_not_without(store):
     assert "code.run" not in [e["name"] for e in not_ready.catalog()]
 
 
+@pytest.mark.asyncio
+async def test_edit_plan_observations_carry_the_host_display(monkeypatch, store):
+    """ADR-230 §10: a completed plan keeps its display (writes) in the observation; a
+    refused plan is a failed step with its finite code. The answer policy reads the
+    display from the observation, so the loop must not drop it (the r4 §8.1 gap)."""
+    from src.application.services.agent_loop import AgentLoop
+    from tests.test_agent_create_tools import answer, call
+
+    owner = uuid4()
+    kept = upload(store, owner, "ke hoach.pptx", b"PK deck")
+    inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
+    registry = registry_for(
+        FakeRunner(), store, owner, inputs, file_edit=True, file_user_texts=()
+    )
+    assert "code.run" not in [e["name"] for e in registry.catalog()]
+    assert "file.edit_plan" in [e["name"] for e in registry.catalog()]
+    from apps.harness import edit_plan_tool
+    from src.application.services.tool_registry import ToolResult
+
+    async def stored_plan(tools, runner_arg, store_arg, run_owner, run_id, args, **kw):
+        return ToolResult(
+            'Host đã áp dụng kế hoạch sửa trên "ke hoach.pptx" (1 thao tác).',
+            (),
+            display={
+                "tool": "file.edit_plan",
+                "writes": True,
+                "source": "ke hoach.pptx",
+                "ops": 1,
+                "files": [{"name": "ke hoach - bản sửa.pptx", "state": "stored"}],
+            },
+        )
+
+    monkeypatch.setattr(edit_plan_tool, "run_edit_plan", stored_plan)
+    model = O2Model(
+        [
+            call("file.edit_plan", {"source": "ke hoach.pptx", "request": "x"}),
+            answer("Xong."),
+        ]
+    )
+    loop_result = await AgentLoop(model, registry, decision_only=True).run(
+        [{"role": "user", "content": "Sửa ke hoach.pptx"}]
+    )
+    (observation,) = [
+        item for item in loop_result.observations if item.tool == "file.edit_plan"
+    ]
+    assert observation.state == "completed" and observation.display is not None
+    assert observation.display["writes"] is True
+    assert observation.display["files"] == [
+        {"name": "ke hoach - bản sửa.pptx", "state": "stored"}
+    ]
+    from src.application.services.file_turn_answer import answer_policy, turn_facts
+
+    facts = turn_facts(
+        loop_result.observations,
+        file_layout=True,
+        exit="final_text",
+        inputs=("ke hoach.pptx",),
+    )
+    assert answer_policy(facts, True) == "guarded"
+
+
+@pytest.mark.asyncio
+async def test_edit_plan_refusal_is_a_failed_step_with_its_finite_code(
+    monkeypatch, store
+):
+    from src.application.services.agent_loop import AgentLoop
+    from tests.test_agent_create_tools import answer, call
+
+    owner = uuid4()
+    kept = upload(store, owner, "ke hoach.pptx", b"PK deck")
+    inputs = file_code_inputs([], [UUID(kept["id"])], kept_of(store, owner)).inputs
+    registry = registry_for(FakeRunner(), store, owner, inputs, file_edit=True)
+    from apps.harness import edit_plan_tool
+
+    class PlanError(Exception):
+        code = "plan_formula_invalid"
+
+    async def refused_plan(tools, runner_arg, store_arg, run_owner, run_id, args, **kw):
+        raise PlanError("plan_formula_invalid")
+
+    monkeypatch.setattr(edit_plan_tool, "run_edit_plan", refused_plan)
+    model = O2Model(
+        [
+            call("file.edit_plan", {"source": "ke hoach.pptx", "request": "x"}),
+            answer("Xong."),
+        ]
+    )
+    loop_result = await AgentLoop(model, registry, decision_only=True).run(
+        [{"role": "user", "content": "Sửa ke hoach.pptx"}]
+    )
+    (observation,) = [
+        item for item in loop_result.observations if item.tool == "file.edit_plan"
+    ]
+    assert (observation.state, observation.code, observation.display) == (
+        "failed",
+        "plan_formula_invalid",
+        None,
+    )
+
+
 def test_file_code_args_accept_the_program_and_listed_files_only():
     inputs = (CodeInput("abc", "members.docx", 3),)
     assert file_code_args({"code": "print(1)"}, inputs) == "print(1)"
