@@ -161,7 +161,7 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `fcb64dc468704d7329a9fa10bfc0d4981fba33b60e843d9e3de6d17fb0513c84` |
+| `apps/harness/edit_plan_tool.py` | `3c18e6940d4b0b475e76481d7d42f3178b3ddaa9cef81aed88ae6601487507b3` |
 | `src/application/services/edit_plan_contract.py` | `881ef4ebebb92e5c7adc8bd7c8ce90c7b5096ddb9bae73267fe6b47767ebf9e3` |
 
 | Chuẩn tắc | SHA-256 |
