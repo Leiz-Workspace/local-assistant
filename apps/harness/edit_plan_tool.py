@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 
@@ -140,6 +141,44 @@ def edit_plan_args(args, inputs=()):
     return source, request
 
 
+# An output-name order inside the request text (ADR-231 §3): a command word group followed
+# by an office file name that is neither the source nor another input of the turn. The
+# planner prompt already states the host names the copy; r4/r5 FI-01 shows the model still
+# stuffs the order into the request, so the call is refused before the planner runs.
+NAME_REQUEST_FOLDED = re.compile(
+    r"(?:luu (?:tep )?(?:ket qua )?(?:duoi|voi|thanh|voi ten|duoi ten|thanh ten)? ?ten"
+    r"|dat ten (?:tep )?(?:la )?|ten chinh xac la|ten tep la|save ?as|file ?name)"
+)
+OFFICE_NAME = re.compile(
+    r"[^\\/:*?\"<>|\n\r]{1,180}\.(?:docx|xlsx|pptx)", re.IGNORECASE
+)
+
+
+def fold_text(text):
+    """Lowercase, strip diacritics — the same folding the claim guard uses."""
+    import unicodedata
+
+    return "".join(
+        char
+        for char in unicodedata.normalize("NFD", str(text or "").casefold())
+        if unicodedata.category(char) != "Mn"
+    )
+
+
+def output_name_requested(request, source_name, inputs):
+    """True when the request orders an output name that is neither the source nor an input."""
+    folded = fold_text(request)
+    inputs_folded = {fold_text(item.name) for item in inputs}
+    source_folded = fold_text(source_name)
+    for match in NAME_REQUEST_FOLDED.finditer(folded):
+        window = folded[match.end() : match.end() + 220]
+        for candidate in OFFICE_NAME.finditer(window):
+            name = fold_text(candidate.group(0))
+            if name != source_folded and name not in inputs_folded:
+                return True
+    return False
+
+
 async def run_edit_plan(
     tools,
     runner,
@@ -161,6 +200,11 @@ async def run_edit_plan(
     chosen = next((item for item in inputs if item.name == source_name), None)
     if chosen is None:
         raise EditPlanError("edit_source_invalid")
+    # An output-name order in the request text is refused before the planner runs: the
+    # host names the copy, and a name inside the request is the r4/r5 FI-01 folk-legend
+    # (ADR-231 §3). No plan, no file, no marker — the answer stays the host template.
+    if output_name_requested(request, chosen.name, inputs):
+        raise EditPlanError("plan_output_name_requested", 422)
     resolved = await resolve_source(store, owner, chosen)
     raw = await ask_plan(tools, request, resolved)
     try:
