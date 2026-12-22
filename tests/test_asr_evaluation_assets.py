@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.asr_evaluation_assets import (
+    MAX_ARTIFACT,
     AssetError,
     allowed_url,
     fetch,
@@ -138,7 +139,7 @@ def test_symlink_locations_are_not_followed_into_existing_data(tmp_path, kind):
         ("/model.bin", 1, "a" * 64),
         ("model.bin", True, "a" * 64),
         ("model.bin", 0, "a" * 64),
-        ("model.bin", 2 * 1024**3 + 1, "a" * 64),
+        ("model.bin", MAX_ARTIFACT + 1, "a" * 64),
         ("model.bin", 1, "invalid"),
     ],
 )

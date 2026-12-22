@@ -14,8 +14,13 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 ROOT = Path("data/backups/d68-asr-evaluation").resolve()
 PLAN = Path("configs/asr-evaluation-candidates.json")
-REPOSITORIES = {"Qwen/Qwen3-ASR-0.6B", "Systran/faster-whisper-small", "google/fleurs"}
-MAX_ARTIFACT = 2 * 1024**3
+REPOSITORIES = {
+    "Qwen/Qwen3-ASR-0.6B",
+    "Qwen/Qwen3-ASR-1.7B",
+    "Systran/faster-whisper-small",
+    "google/fleurs",
+}
+MAX_ARTIFACT = 4 * 1024**3
 
 
 class AssetError(Exception):
