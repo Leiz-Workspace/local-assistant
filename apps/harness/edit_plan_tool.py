@@ -321,6 +321,9 @@ async def keep(
         (row,),
         display={
             "tool": TOOL,
+            # ADR-222 §12.3: the write signal of the answer policy (files layout only);
+            # the edit plan is a host write of a new copy.
+            "writes": True,
             "source": resolved["name"],
             "ops": len(ops),
             "files": [
