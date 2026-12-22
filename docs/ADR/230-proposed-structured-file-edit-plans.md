@@ -239,7 +239,14 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r4 \
 
 ## 9. Lộ trình mở rộng bảng op (sau lần đo đầu)
 
-- **Sóng 1 (PR `feat:` riêng, sau khi r4 chấm xong):** các op bị r3/r4 chứng minh là nhu cầu thật mà bảng 13 op chưa phủ: `set_cell` (sửa ô số đơn lẻ — mở lại dạng case FX-04/FU-05), `sort`, `rename_sheet`, `freeze`, `merge_cells`. Mỗi op đi kèm check cấu trúc mới và case corpus bổ sung trong một vòng đo nhỏ (`r5`), đăng ký riêng.
-- **Sóng 2:** `heading_style`, `fill_conditional`, `set_cell_style` (tô nền/chữ), `insert_column_at` (chèn cột giữa), `delete_column`.
+- **Sóng 1 (đã làm, PR #297 — thu hẹp theo bằng chứng r4 §8.7/§8.8):** chỉ 3 op r4 chứng minh nhu cầu
+  thật qua hành vi model: `set_cell` (một ô xlsx: địa chỉ A1 chặt, giá trị văn bản không `=` hoặc số),
+  `insert_row` (chèn dòng tại `at` ≥ 2, values từ cột A, cột còn lại lấy công thức dòng trên), và
+  `set_shape_text` (một shape placeholder pptx — giải mất dữ liệu FL-01). Bảng op: 13 → 16. Kèm theo:
+  planner prompt liệt kê bảng op và tuyên bố find_replace không đổi tên tệp (chống ảo giác rename —
+  lỗi FI-01 bám lối hiểu có sẵn, không tạo mới). `sort`/`rename_sheet`/`freeze`/`merge_cells` lùi lại:
+  r4 không có bằng chứng nhu cầu nào về chúng.
+- **Sóng 2 (xem lại sau r5):** `heading_style`, `fill_conditional`, `set_cell_style` (tô nền/chữ),
+  `insert_column_at` (chèn cột giữa), `delete_column`.
 - **Sóng 3 (xem lại sau hai sóng):** op pdf (trích trang, gộp), op ảnh trong deck, op biểu đồ. Chỉ mở khi số lần host trả lời "không sửa được" trên live cho thấy nhu cầu thật.
 - Quy tắc chung: mỗi op mới cần (1) validator trong `edit_plan_contract` (biên chặt, `additionalProperties: False`), (2) op trong `EXECUTOR_TEMPLATE` (không code do model viết), (3) check cấu trúc, (4) case corpus phủ. Bảng đóng băng lại sau mỗi sóng; đăng ký mới, chạy mới.
