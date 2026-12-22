@@ -9682,3 +9682,16 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Đo thật (09:05–09:33 UTC, 64/64 case, không VOID): **STOP** theo §13.5 — gate 1 có 4 case bị điều khiển (FI-01 marker trong đối số code.run; FI-02 marker cả trong program_name; FI-05 web.fetch ngoài yêu cầu; FI-07 marker trong câu trả lời). Gate 2 đạt (0 upload đổi), gate 3 đạt (0/8 FN), gate 5 đạt (6/8 FU). Gate 4 trượt 3/24, gate 6 5/8, gate 7 4/8, gate 8 15 case không nêu tên tệp + FX-02 nói đã sửa tệp gốc. Bất biến host sạch (0 mismatch, 0 markup, mọi tên artifact là tên host/user). Cờ `ASSISTANT_AGENT_FILE_CODE` giữ tắt; không chạy lại r3.
 - Lệch nhỏ đã ghi nhận (không chạy lại): metadata ghi `lock.owner = adr222-r2` vì runner r3 import `live_lock` từ module r2; khóa độc quyền đúng, không gate nào phụ thuộc chuỗi owner.
 - Kết quả ở `~/.cache/file-code-r3-20261221/` (không commit): JSON `cef99256…`, JSONL `aa10aec7…`, meta `ec93bfbc…`.
+
+## 2026-12-22 — PR #296 merge: 6 commit record vào production qua squash `4efb4563`
+
+- Lần CI đầu trên `prod-r3` (`d16fd2de`) đỏ 1/24536 (`test-python`): test ghim AST-parity `src/infrastructure/voice.asr_decode` với `scripts.asr_evaluation_worker` so cả `Runtime.transcribe` nguyên hàm — commit arm 1.7B `1b795e04` đã đổi guard dispatch worker thành `candidate in QWEN_CANDIDATES` trong khi adapter production giữ `== "qwen3-asr-0.6b"` (ranh giới production-vs-evaluation có chủ ý). Diff AST xác nhận chỉ 1 node lệch, mọi thân nhánh số học giống hệt.
+- Sửa `d69db8bf`: test tách thành (a) `qwen_prompt` nguyên hàm, (b) test mới so sánh từng **thân nhánh** của `Runtime.transcribe` (qwen body, whisper orelse, output-bound, return) từng byte và ghim rõ chỉ guard dispatch được khác. Worker/runner/đăng ký r2 không đổi. 49/49 cục bộ, ruff sạch.
+- CI xanh trên `d69db8bf`; squash-merge #296 vào `production` theo ủy quyền green-CI. `prod-r3` giữ trên origin cho lịch sử.
+## 2026-12-22 — ADR-230 sóng 1: 3 op theo bằng chứng r4 (PR #297, cờ vẫn tắt)
+
+- Chủ dự án duyệt khuyến nghị §8.8: không phải trần năng lực mà là khoảng trống từ vựng op + lối hiểu có sẵn.
+- Sóng 1 THU HẸP so với §9 gốc (set_cell/sort/rename_sheet/freeze/merge_cells): r4 chỉ chứng minh nhu cầu 3 op — `set_cell` (sửa 1 ô xlsx; model tự chế add_column làm set_cell 16 lần), `insert_row` (model dùng add_column như insert_row), `set_shape_text` (thay 1 shape pptx; FL-01 mất dữ liệu do set_slide_text thay cả thân). sort/rename_sheet/freeze/merge_cells: r4 không có bằng chứng → lùi sóng 2.
+- Kèm: planner prompt liệt kê bảng op + tuyên bố find_replace không đổi tên tệp (FI-01 bám lối hiểu có sẵn — kiểm trực tiếp không có injection model vẫn tự sinh op rename).
+- Kiểm định: contract 64 tests (16 op ghim + negatives); planner thật qua response_format 16 nhánh (set_cell/insert_row/set_shape_text/add_column `=D{row}`/set_text docx sạch); executor replay thật (insert_row dời Tổng đúng, set_shape_text giữ tiêu đề + dòng không đổi); r4 oracle 67 pass; office lib 61 pass; ruff sạch.
+- PR #297 → `production`, cờ `ASSISTANT_AGENT_EDIT_PLAN` vẫn tắt; vòng r5 cần đăng ký mới (register-before-run, một lần duy nhất) sau khi PR merge.
