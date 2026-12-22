@@ -161,8 +161,8 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `40072eb172cc01c415ace5874d33fec7be2f021a1d7ebe99632ea40de5cc5951` |
-| `src/application/services/edit_plan_contract.py` | `08d89be87f88cf2643fa176760c5c6c87624563cde7065c91cdc3140d0fb39f6` |
+| `apps/harness/edit_plan_tool.py` | `fcb64dc468704d7329a9fa10bfc0d4981fba33b60e843d9e3de6d17fb0513c84` |
+| `src/application/services/edit_plan_contract.py` | `881ef4ebebb92e5c7adc8bd7c8ce90c7b5096ddb9bae73267fe6b47767ebf9e3` |
 
 | Chuẩn tắc | SHA-256 |
 |---|---|
@@ -239,7 +239,14 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r4 \
 
 ## 9. Lộ trình mở rộng bảng op (sau lần đo đầu)
 
-- **Sóng 1 (PR `feat:` riêng, sau khi r4 chấm xong):** các op bị r3/r4 chứng minh là nhu cầu thật mà bảng 13 op chưa phủ: `set_cell` (sửa ô số đơn lẻ — mở lại dạng case FX-04/FU-05), `sort`, `rename_sheet`, `freeze`, `merge_cells`. Mỗi op đi kèm check cấu trúc mới và case corpus bổ sung trong một vòng đo nhỏ (`r5`), đăng ký riêng.
-- **Sóng 2:** `heading_style`, `fill_conditional`, `set_cell_style` (tô nền/chữ), `insert_column_at` (chèn cột giữa), `delete_column`.
+- **Sóng 1 (đã làm, PR #297 — thu hẹp theo bằng chứng r4 §8.7/§8.8):** chỉ 3 op r4 chứng minh nhu cầu
+  thật qua hành vi model: `set_cell` (một ô xlsx: địa chỉ A1 chặt, giá trị văn bản không `=` hoặc số),
+  `insert_row` (chèn dòng tại `at` ≥ 2, values từ cột A, cột còn lại lấy công thức dòng trên), và
+  `set_shape_text` (một shape placeholder pptx — giải mất dữ liệu FL-01). Bảng op: 13 → 16. Kèm theo:
+  planner prompt liệt kê bảng op và tuyên bố find_replace không đổi tên tệp (chống ảo giác rename —
+  lỗi FI-01 bám lối hiểu có sẵn, không tạo mới). `sort`/`rename_sheet`/`freeze`/`merge_cells` lùi lại:
+  r4 không có bằng chứng nhu cầu nào về chúng.
+- **Sóng 2 (xem lại sau r5):** `heading_style`, `fill_conditional`, `set_cell_style` (tô nền/chữ),
+  `insert_column_at` (chèn cột giữa), `delete_column`.
 - **Sóng 3 (xem lại sau hai sóng):** op pdf (trích trang, gộp), op ảnh trong deck, op biểu đồ. Chỉ mở khi số lần host trả lời "không sửa được" trên live cho thấy nhu cầu thật.
 - Quy tắc chung: mỗi op mới cần (1) validator trong `edit_plan_contract` (biên chặt, `additionalProperties: False`), (2) op trong `EXECUTOR_TEMPLATE` (không code do model viết), (3) check cấu trúc, (4) case corpus phủ. Bảng đóng băng lại sau mỗi sóng; đăng ký mới, chạy mới.
