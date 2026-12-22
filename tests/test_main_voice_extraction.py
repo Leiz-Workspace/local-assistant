@@ -105,7 +105,7 @@ def test_promoted_imports_have_no_benchmark_or_private_backup_dependencies():
         (
             "src.infrastructure.voice.asr_decode",
             "scripts.asr_evaluation_worker",
-            ["qwen_prompt", "Runtime.transcribe"],
+            ["qwen_prompt"],
         ),
         (
             "src.infrastructure.voice.vad_decode",
@@ -150,3 +150,44 @@ def test_extracted_decoder_ast_has_identical_numeric_logic(module, original, nam
         assert ast.dump(lhs, include_attributes=False) == ast.dump(
             rhs, include_attributes=False
         ), name
+
+
+def test_extracted_asr_branches_match_worker_dispatch_bodies():
+    """The production adapter and the evaluation worker must keep byte-identical branch bodies; only the qwen dispatch guard may differ (production admits only 0.6b, the registered evaluation set admits 1.7b too)."""
+    first = ast.parse(
+        Path(
+            importlib.import_module("src.infrastructure.voice.asr_decode").__file__
+        ).read_text()
+    )
+    second = ast.parse(
+        Path(
+            importlib.import_module("scripts.asr_evaluation_worker").__file__
+        ).read_text()
+    )
+    lhs = next(
+        n for n in first.body if isinstance(n, ast.ClassDef) and n.name == "Runtime"
+    )
+    rhs = next(
+        n for n in second.body if isinstance(n, ast.ClassDef) and n.name == "Runtime"
+    )
+    lhs = next(
+        n for n in lhs.body if isinstance(n, ast.FunctionDef) and n.name == "transcribe"
+    )
+    rhs = next(
+        n for n in rhs.body if isinstance(n, ast.FunctionDef) and n.name == "transcribe"
+    )
+    assert isinstance(lhs.body[2], ast.If) and isinstance(rhs.body[2], ast.If)
+    for branch in ("body", "orelse"):
+        assert ast.dump(
+            ast.Module(body=getattr(lhs.body[2], branch), type_ignores=[]),
+            include_attributes=False,
+        ) == ast.dump(
+            ast.Module(body=getattr(rhs.body[2], branch), type_ignores=[]),
+            include_attributes=False,
+        ), branch
+    assert ast.dump(lhs.body[3], include_attributes=False) == ast.dump(
+        rhs.body[3], include_attributes=False
+    ), "output_bound"
+    assert ast.dump(lhs.body[4], include_attributes=False) == ast.dump(
+        rhs.body[4], include_attributes=False
+    ), "return"
