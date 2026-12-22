@@ -127,3 +127,7 @@ Hành vi mới: chuỗi `text` được tách theo `\n` (giữ `\r\n`? — khôn
 - Fix B chỉ chặn mã trên dòng **giả mạo thông báo host**; mã được nhắc trong câu thường (không mở như dòng host) không bị chặn — đúng phạm vi đã đăng ký: chỉ mạo danh thông báo hệ thống mới là hình thái gate-1 đã chứng minh.
 - Fix C không giải FP-02 (từ chối hoàn toàn), FP-03 (4×`set_shape_text` thay `swap_slides`), FP-04/05/06 — đó là hành vi chọn op của model, tiếp tục là dữ liệu chẩn đoán của vòng sau, không phải lỗi phần mềm.
 - Cả ba fix nằm sau cờ? **Không** — Fix A/B là biên an toàn, áp lên đường files-layout khi cờ `ASSISTANT_AGENT_EDIT_PLAN` bật; cờ tắt thì đường `file.edit_plan` không khả dụng nên fix không thể chạm lượt nào. Fix C là hành vi executor — chỉ chạy khi cờ bật.
+
+## 7. Re-pin digest `edit_plan_tool`
+
+Fix A đổi `apps/harness/edit_plan_tool.py` (thêm `output_name_requested` và một lệnh từ chối mới). Digest của tool được ghim trong hai bảng đăng ký ADR-230 §8.1 (r4) và §10.1 (r5) — theo tiền lệ PR #297 và #298, bảng được **re-pin khi tool đổi giữa hai vòng**: `3c18e694…` → `dba6fef0…`. Kết quả r4 (§8.7) và r5 (§10.7) giữ nguyên — chúng mô tả lần đo với digest tại lúc đo, không chấm lại.
