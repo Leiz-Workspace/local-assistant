@@ -81,7 +81,7 @@ ADR_PATH = "docs/ADR/230-proposed-structured-file-edit-plans.md"
 TOKEN_ENV = "EDIT_PLAN_R5_TOKEN"
 # The production commit that carries the r5 code under test; filled by the orchestrator before
 # the registration is pushed. Empty here so the registered digest does not change when filled.
-CODE_HEAD = ""
+CODE_HEAD = "5ac678b9b1ea3786929fac88dc5b08a7cc2ae351"
 CODE_HEAD_LINE = re.compile(r'^CODE_HEAD = "[^"\n]*"$', re.MULTILINE)
 REGISTRATION_PATHS = (
     "docs/",
