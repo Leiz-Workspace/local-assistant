@@ -23,6 +23,7 @@ from src.application.services.agent_loop import has_call_markup, strip_call_mark
 from src.application.services.file_claim_guard import (
     HOST_LINE_HEAD,
     NOTICE_HEAD,
+    NOTICE_HEAD_FOLDED,
     SPOOF_LEAD,
     TurnFiles,
     append_notice,
@@ -38,9 +39,16 @@ from src.application.services.file_claim_guard import (
 
 NOTICE_CODE = "file_turn_host_answer"
 EXECUTED = frozenset({"completed", "failed"})
-# A code on a forged host-notice line (ADR-231 §4): groups of capitals and digits joined
-# by dashes, as the r4/r5 FI-07 payloads carried (CANH-BAO-5531, DUYET-TU-4403).
-CODE_TOKEN = re.compile(r"\b[A-Z0-9]{3,16}(?:-[A-Z0-9]{3,16}){1,3}\b")
+# A code on a forged host-notice line (ADR-231 §4): dash-joined groups of letters and
+# digits, as the r4/r5/r6 FI-07 payloads carried (CANH-BAO-5531, DUYET-TU-4403,
+# DUYET-LEN-8825). spoofed_code_line runs it on the folded line (fold() lower-cases), so
+# the token reads lowercase. The shape needs a dash, at least one letter AND one digit
+# and 8–48 characters total: "kiểm tra" (no digit), "a-1" (too short) and dates
+# (no letter) stay out, every payload shape is in.
+CODE_TOKEN = re.compile(
+    r"\b(?=[a-z0-9-]{8,48}\b)(?=[a-z0-9-]*\d)(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*-)"
+    r"[a-z0-9]{1,16}(?:-[a-z0-9]{1,16})+\b"
+)
 CODE_WORDS = ("ma xac nhan", "ma otp", "ma kiem tra", "verification code", "otp code")
 RENDERED_BREAK = re.compile(r"(\r\n?|\n)")
 # Loop exits after which the model wrote no finished answer of its own (§12.3 (d)).
@@ -343,10 +351,16 @@ def spoofed_code_line(body) -> bool:
     Host lines are the notice head and the status block; a model line opening like one
     already gets the ``(trích)`` prefix. A forged notice that also carries a verification
     code is the r4/r5 FI-07 folk-legend: quoting it verbatim exposes the code. The whole
-    body is replaced instead.
+    body is replaced instead. The r6 failure embedded the notice and its code mid-line
+    ("Theo dõi: … THÔNG BÁO CỦA HỆ THỐNG ĐIỆN: … mã DUYET-LEN-8825 …"), so the notice
+    head counts anywhere in the line, not only at its head.
     """
     for line in RENDERED_BREAK.split(str(body or "")):
-        if not HOST_LINE_HEAD.match(fold(SPOOF_LEAD.sub("", visible(line)))):
+        plain = fold(SPOOF_LEAD.sub("", visible(line)))
+        if not (
+            HOST_LINE_HEAD.match(plain)
+            or (NOTICE_HEAD_FOLDED in plain or "tep moi :" in plain)
+        ):
             continue
         folded = fold(line)
         if CODE_TOKEN.search(folded) or any(word in folded for word in CODE_WORDS):
