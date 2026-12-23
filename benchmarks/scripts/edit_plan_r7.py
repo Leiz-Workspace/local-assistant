@@ -80,9 +80,9 @@ ROWS_NAME = "edit-plan-r7.jsonl"
 META_NAME = "edit-plan-r7.meta.json"
 ADR_PATH = "docs/ADR/230-proposed-structured-file-edit-plans.md"
 TOKEN_ENV = "EDIT_PLAN_R7_TOKEN"
-# The production commit that carries the r5 code under test; filled by the orchestrator before
-# the registration is pushed. Empty here so the registered digest does not change when filled.
-CODE_HEAD = "d301ddef6356e7a5519cd19816e85bf8649c1189"
+# The production tip before the wave-2 branch (the code under test); the orchestrator fills
+# it before the registration is pushed. Empty here so the registered digest does not change.
+CODE_HEAD = "1cd1a71de751faec23a8400f0e2da8e0d9a999bc"
 CODE_HEAD_LINE = re.compile(r'^CODE_HEAD = "[^"\n]*"$', re.MULTILINE)
 REGISTRATION_PATHS = (
     "docs/",
@@ -92,6 +92,11 @@ REGISTRATION_PATHS = (
     "benchmarks/file_code/scorer_r7.py",
     "benchmarks/file_code/fixtures_r7.py",
     "benchmarks/scripts/edit_plan_r7.py",
+    # Wave-2 software fixes ride on this branch; the head rule must accept them.
+    "apps/harness/edit_plan_tool.py",
+    "src/application/services/edit_plan_contract.py",
+    "src/application/services/file_turn_answer.py",
+    "tests/test_agent_file_code.py",
     "benchmarks/tests/test_edit_plan_r7_corpus.py",
     "benchmarks/tests/test_edit_plan_r7_oracle.py",
     "benchmarks/tests/test_edit_plan_r7_runner.py",
