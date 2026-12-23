@@ -664,7 +664,7 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 
 | Giá trị | Giá trị |
 | --- | --- |
-| CODE_HEAD | `R7_CODE_HEAD_PLACEHOLDER` |
+| CODE_HEAD | `95971d26f9217922a1228fc084aa1f00a372c70e` |
 
 ### 13.3 Lệnh chạy và quy tắc HEAD
 
