@@ -1731,7 +1731,7 @@ def test_planner_prompt_states_the_value_rules():
     assert "Số ghi số" in text
     assert "dùng ký tự \\n thật sự" in text
     assert '"…"' in text and '"..."' in text
-    assert 'formula": "=SUM(D2:D12)' in text
+    assert '"=SUM(D2:D12)"' in text
 
 
 def test_planner_retry_asks_once_more_on_a_shape_failure():

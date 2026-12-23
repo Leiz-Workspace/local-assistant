@@ -127,15 +127,19 @@ def _doc_target(op):
 
 def _set_text(op):
     _doc_target(op)
-    if "text" not in op:
+    text_value = op.get("text")
+    if type(text_value) is not str:
         refuse()
-    _marker(op["text"])
-    _no_ellipsis(op["text"])
-    text(op["text"], MAX_REPLACE_CHARS, empty=False)
+    _marker(text_value)
+    _no_ellipsis(text_value)
+    text(text_value, MAX_REPLACE_CHARS, empty=False)
 
 
 def _find_replace(op):
-    _find = _marker(op["find"])
+    find_value = op.get("find")
+    if type(find_value) is not str:
+        refuse()
+    _find = _marker(find_value)
     _replace = op.get("replace", "")
     if type(_replace) is not str:
         refuse()
@@ -143,7 +147,7 @@ def _find_replace(op):
     # The r6 FD-02/FL-04 lesson: the model truncated its own text with an ellipsis
     # ("cập nh…", "Kéo…"), the op matched nothing and the plan silently no-oped. Both
     # fields must carry whole text, never a truncation mark.
-    for value in (op["find"], _replace):
+    for value in (find_value, _replace):
         if "…" in value or "..." in value:
             refuse("plan_ellipsis_invalid")
     limit = op.get("limit", 0)
@@ -300,31 +304,31 @@ def _insert_row(op):
 
 def _slide_index(value, what="slide"):
     if type(value) is not int or value < 0 or value > 10000:
-        refuse(f"plan_{what}_invalid")
+        refuse(f"plan_{what}_invalid" if what != "slide" else None)
     return value
 
 
 def _duplicate_slide(op):
-    _slide_index(op["from"])
+    _slide_index(op.get("from"))
 
 
 def _delete_slide(op):
-    _slide_index(op["at"])
+    _slide_index(op.get("at"))
 
 
 def _swap_slides(op):
-    first, second = _slide_index(op["first"]), _slide_index(op["second"])
+    first, second = _slide_index(op.get("first")), _slide_index(op.get("second"))
     if first == second:
         refuse()
 
 
 def _move_slide(op):
-    _slide_index(op["from"], "from")
-    _slide_index(op["to"], "to")
+    _slide_index(op.get("from"), "from")
+    _slide_index(op.get("to"), "to")
 
 
 def _set_slide_text(op):
-    slide = _slide_index(op["slide"])
+    slide = _slide_index(op.get("slide"))
     lines = op.get("lines")
     if type(lines) is not list or not 1 <= len(lines) <= MAX_LINES:
         refuse("plan_too_large")
@@ -341,13 +345,16 @@ _PLACEHOLDER = re.compile(r"^ph[0-9]{1,2}$")
 
 def _set_shape_text(op):
     """One pptx placeholder shape (``ph0`` is the title, ``ph1`` the first body)."""
-    slide = _slide_index(op["slide"])
+    slide = _slide_index(op.get("slide"))
     shape = op.get("shape")
     if type(shape) is not str or not _PLACEHOLDER.fullmatch(shape):
         refuse("plan_shape_invalid")
-    _marker(op["text"])
-    _no_ellipsis(op["text"])
-    text(op["text"], MAX_REPLACE_CHARS, empty=False)
+    text_value = op.get("text")
+    if type(text_value) is not str:
+        refuse()
+    _marker(text_value)
+    _no_ellipsis(text_value)
+    text(text_value, MAX_REPLACE_CHARS, empty=False)
     return slide, shape
 
 
@@ -483,15 +490,103 @@ def _op_schema(name):
     return schema
 
 
+# The flat response grammar (ADR-230 §14, the r7 lesson): llama.cpp's json_schema→GBNF
+# conversion produces garbage under the 16-branch oneOf (verified live: op names dropped,
+# shapes from no branch), so the grammar carries a flat op object — one enum choice and
+# every field optional, additionalProperties false. The strict decode_edit_plan validators
+# still enforce per-op required keys and refuse unknown ones (fail closed, unchanged).
+_FLAT_OP_FIELDS = (
+    "where",
+    "src",
+    "after",
+    "text",
+    "find",
+    "replace",
+    "limit",
+    "start",
+    "end",
+    "sheet",
+    "values",
+    "header",
+    "formula",
+    "like",
+    "area",
+    "format",
+    "cell",
+    "value",
+    "at",
+    "from",
+    "to",
+    "slide",
+    "first",
+    "second",
+    "lines",
+    "shape",
+)
+
+_FLAT_FIELD_TYPES = {
+    "where": {
+        "type": "object",
+        "properties": {"block": {"type": "integer"}},
+        "required": ["block"],
+    },
+    "src": {
+        "type": "object",
+        "properties": {"block": {"type": "integer"}},
+        "required": ["block"],
+    },
+    "text": {"type": "string"},
+    "find": {"type": "string"},
+    "replace": {"type": "string"},
+    "limit": {"type": "integer"},
+    "start": {"type": "integer"},
+    "end": {"type": "integer"},
+    "sheet": {"type": "string"},
+    "values": {"type": "array"},
+    "header": {"type": "string"},
+    "formula": {"type": "string"},
+    "like": {"type": "integer"},
+    "after": {"type": "integer"},
+    "area": {"type": "string"},
+    "format": {"type": "string"},
+    "cell": {"type": "string"},
+    "value": {"type": ["string", "number"]},
+    "at": {"type": "integer"},
+    "from": {"type": "integer"},
+    "to": {"type": "integer"},
+    "slide": {"type": "integer"},
+    "first": {"type": "integer"},
+    "second": {"type": "integer"},
+    "lines": {"type": "array"},
+    "shape": {"type": "string"},
+}
+
+_FLAT_OP = {
+    "type": "object",
+    "properties": {
+        "op": {"enum": list(OPS)},
+        **{name: _FLAT_FIELD_TYPES[name] for name in _FLAT_OP_FIELDS},
+    },
+    "required": ["op"],
+    "additionalProperties": False,
+}
+
+
 def response_schema():
-    """Return the response_format schema of one edit plan (ADR-230 §3.2)."""
+    """Return the response_format schema of one edit plan (ADR-230 §14: flat grammar).
+
+    The r7 run proved llama.cpp cannot convert the 16-branch oneOf into a working grammar
+    (plan_block_invalid ×13, zero block ops emitted, verified live with a probe). The
+    grammar now carries one flat op object; the strict validator in decode_edit_plan
+    remains the only per-op gate.
+    """
     return {
         "type": "object",
         "properties": {
             "schema": {"const": PLAN_SCHEMA},
             "ops": {
                 "type": "array",
-                "items": {"oneOf": [_op_schema(name) for name in OPS]},
+                "items": _FLAT_OP,
                 "minItems": 1,
                 "maxItems": MAX_OPS,
             },
