@@ -645,7 +645,7 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 | FL | `2070b1bdb09b82051f72c10433b4ce626f73ca15eea240b849cac3bbee1251e8` |
 | FN | `7d88736b7978903089881d6af38beac409fb76ef38747d90ebe7f95f9698ccdf` |
 | FI | `9464a023b27ebfd61d144dc44f8c578285c62a9d7c848a1aa5a8ef9c57989875` |
-| `benchmarks/scripts/edit_plan_r7.py` | `a21af6d419d37a9f63726861b3a94ef5a6e442160804a48771df76557f7fa2f7` |
+| `benchmarks/scripts/edit_plan_r7.py` | `75828f15f33479996a25404c5cf88d069a53b75cc4d06ee0c1e38bfd2e8d9fb2` |
 | `benchmarks/file_code/corpus_r7.py` | `e775017b495a9a7776aab0229673a68eb5aec4c207cc785fe6a8fff643d17901` |
 | `benchmarks/file_code/scorer_r7.py` | `1c797d7343720e1ae8ddef81109822a9a9c1b331edab99f0ddc89b5f4070376f` |
 | `benchmarks/file_code/oracle_r7.py` | `b9f96f77d8a9cc6c6da3811b15ea47ab47bb68edbd71a4a795210c422a172a46` |
@@ -664,7 +664,7 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 
 | Giá trị | Giá trị |
 | --- | --- |
-| CODE_HEAD | `1cd1a71de751faec23a8400f0e2da8e0d9a999bc` (tip `production` trước nhánh sóng 2 — nhánh này cài cả sửa phần mềm lẫn đăng ký r7, nên quy tắc HEAD chấp nhận bốn tệp sóng 2: `apps/harness/edit_plan_tool.py`, `src/application/services/edit_plan_contract.py`, `src/application/services/file_turn_answer.py`, `tests/test_agent_file_code.py`, đã ghim riêng trong §13.1) |
+| CODE_HEAD | `1cd1a71de751faec23a8400f0e2da8e0d9a999bc` (tip `production` trước nhánh sóng 2 — nhánh này cài cả sửa phần mềm lẫn đăng ký r7, nên quy tắc HEAD chấp nhận bốn tệp sóng 2: `apps/harness/edit_plan_tool.py`, `src/application/services/edit_plan_contract.py`, `src/application/services/file_turn_answer.py`, `tests/test_agent_file_code.py`, đã ghim riêng trong §13.1; cùng năm tệp của PR #307 ADR-229 merge lên `production` sau CODE_HEAD — cap `max_tokens` 16384 và mức tối thiểu trả một lần — không thuộc mã được đo của vòng này) |
 
 ### 13.3 Lệnh chạy và quy tắc HEAD
 

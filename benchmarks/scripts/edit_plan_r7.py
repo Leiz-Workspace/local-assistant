@@ -97,6 +97,13 @@ REGISTRATION_PATHS = (
     "src/application/services/edit_plan_contract.py",
     "src/application/services/file_turn_answer.py",
     "tests/test_agent_file_code.py",
+    # The ADR-229 key-LLM cap raise (#307) rides on production between CODE_HEAD and the run;
+    # its five files are pinned by their own ADR, not this registration.
+    "apps/harness/api_keys.py",
+    "apps/harness/browser.py",
+    "tests/test_harness_api_keys.py",
+    "docs/ADR/229-proposed-api-keys-for-outside-apps.md",
+    "docs/AEVRA_API_KEYS_REMOTE_GUIDE.md",
     "benchmarks/tests/test_edit_plan_r7_corpus.py",
     "benchmarks/tests/test_edit_plan_r7_oracle.py",
     "benchmarks/tests/test_edit_plan_r7_runner.py",
