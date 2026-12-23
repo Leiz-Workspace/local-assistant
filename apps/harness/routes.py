@@ -2193,6 +2193,7 @@ def file_turn_plan(agent):
         upload_unchanged=getattr(agent, "upload_unchanged", False),
         inputs=getattr(agent, "file_inputs", ()),
         known=getattr(agent, "file_known", ()),
+        edit_asked=getattr(agent, "edit_expected", False),
     )
     policy = answer_policy(facts, True)
     if policy == "pass":
@@ -3466,6 +3467,8 @@ async def run_agent_registry(
                 LOGGER.warning("file_claim_known_failed")
         # ADR-222 §12.3: the files-layout facts the host's answer policy reads.
         result.file_layout = bool(file_inputs)
+        # ADR-230 §16: an asked edit that never ran is never shown as done.
+        result.edit_expected = getattr(registry, "edit_expected", False) is True
         if file_inputs:
             result.side_effects = turn_side_effects(registry, result.observations)
             result.upload_unchanged = await asyncio.to_thread(

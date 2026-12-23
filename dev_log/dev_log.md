@@ -9852,3 +9852,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lỗi nặng nhất:** FU-02 và FU-06 báo đã sửa và đã lưu nhưng không gọi tool, không có tệp nào.
 - FX-05: `set_cell` sau `insert_row` ghi đè ô vừa chèn vì địa chỉ theo dàn ý ban đầu; xlsx chưa được quy đổi như docx.
 - Cờ `ASSISTANT_AGENT_EDIT_PLAN` giữ tắt. Bốn đề xuất cho sóng sau ở ADR-230 §15.7, chờ chủ dự án duyệt.
+
+## 2026-12-23 — ADR-230 §16 sóng 5: bốn đề xuất đã duyệt, đăng ký r10
+
+- Chủ dự án duyệt bốn đề xuất của §15.7 và duyệt đo r10. Làm tiếp trong cùng nhánh và PR của sóng 4.
+- **Đã làm:** nhắc một lần khi yêu cầu sửa mà không gọi tool, thay câu báo khống bằng thông báo chưa sửa; số hàng xlsx theo dàn ý ban đầu; sửa tên bản sao viết sai; bộ chấm r10 đọc số in đậm. Chi tiết và phần rộng hơn đề xuất ở ADR-230 §16.0.
+- **Ngoài đề xuất:** đối chiếu cụm gõ không dấu với tệp; bỏ lời dặn "find ngắn nhất" trong prompt planner.
+- **Lượt dev trên mã cuối** (corpus đã lộ, không đăng ký): gate 4 23/24 và 23/24, FU 8/8 cả hai, FQ 8/8 và 6/8 (7/8 theo bộ chấm r10), FL 8/8 và 7/8, gate 8 không vi phạm.
+- **Lỗi test có từ trước:** runner r7–r9 không gỡ lớp bọc r6, nên dry-run hỏng khi chạy nhiều vòng trong một tiến trình (tái hiện được ở `4cb98a8a`). Lượt đo thật chỉ nạp một vòng nên không bị ảnh hưởng. Sửa bằng fixture khôi phục trong `benchmarks/tests/conftest.py`; runner đã ghim giữ nguyên.
+- **Test:** runner r4–r10 216 pass; oracle và corpus r4–r10 628 pass/14 skip; r1–r3 518 pass/1 skip; sóng 5, contract, agent_file_code, corpus r10 244 pass; agent loop, câu trả lời, registry, stream, thư viện office 269 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
