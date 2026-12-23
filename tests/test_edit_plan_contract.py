@@ -7,7 +7,9 @@ import pytest
 from src.application.services.edit_plan_contract import (
     MAX_OPS,
     OPS,
+    _REQUIRED,
     decode_edit_plan,
+    response_schema,
     validate_edit_plan,
 )
 from src.application.services.office_plan_contract import OfficePlanError
@@ -169,3 +171,57 @@ def test_decode_reads_the_envelope_only():
     ):
         with pytest.raises(OfficePlanError):
             decode_edit_plan(raw)
+
+
+def test_the_response_grammar_is_flat_no_oneof():
+    """ADR-230 §14 (the r7 lesson): llama.cpp's json_schema→GBNF breaks under the
+    16-branch oneOf (plan_block_invalid ×13, zero block ops); the grammar is one flat
+    op object with an op enum, and the strict validators stay the only per-op gate."""
+    schema = response_schema()
+    items = schema["properties"]["ops"]["items"]
+    assert "oneOf" not in items
+    assert items["required"] == ["op"]
+    assert items["additionalProperties"] is False
+    assert items["properties"]["op"]["enum"] == list(OPS)
+    # Every per-op field is optional in the grammar; the validator still enforces them.
+    for name in OPS:
+        for field in _REQUIRED[name]:
+            if field != "op" and field not in items["properties"]:
+                raise AssertionError(
+                    f"{name} field {field} missing from the flat grammar"
+                )
+    # The strict decode still refuses a plan without the per-op required keys.
+    with pytest.raises(OfficePlanError):
+        decode_edit_plan(json.dumps(envelope({"op": "set_text", "text": "x"})).encode())
+
+
+def test_the_flat_grammar_keeps_the_strict_per_op_refusals():
+    """Every refusal code from the r7 taxonomy still fires under the flat grammar."""
+    bad = (
+        (
+            {"op": "set_text", "where": {"block": "2"}, "text": "x"},
+            "plan_block_invalid",
+        ),
+        ({"op": "delete_block", "value": 11}, "plan_block_invalid"),
+        ({"op": "find_replace", "find": "a…"}, "plan_ellipsis_invalid"),
+        (
+            {"op": "set_shape_text", "slide": 0, "shape": "phX", "text": "t"},
+            "plan_shape_invalid",
+        ),
+        (
+            {
+                "op": "set_cell",
+                "sheet": "S",
+                "cell": "B9",
+                "value": 1,
+                "formula": "=A1",
+            },
+            "plan_invalid",
+        ),
+        ({"op": "move_slide", "from": 1}, "plan_to_invalid"),
+        ({"op": "no_such_op", "start": 1}, "plan_op_unknown"),
+    )
+    for op, code in bad:
+        with pytest.raises(OfficePlanError) as caught:
+            validate_edit_plan(plan([op]))
+        assert caught.value.code == code, (op, caught.value.code, code)
