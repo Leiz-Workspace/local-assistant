@@ -92,6 +92,9 @@ REGISTRATION_PATHS = (
     "benchmarks/file_code/scorer_r8.py",
     "benchmarks/file_code/fixtures_r8.py",
     "benchmarks/scripts/edit_plan_r8.py",
+    # The r7 runner reverted to its registered bytes during wave 3 (its recording_decode
+    # fix moved to r8); the squash still lists the revert as a change to this path.
+    "benchmarks/scripts/edit_plan_r7.py",
     # Wave-3 software fixes ride on this branch; the head rule must accept them.
     # scorer.py stays byte-identical to r1 (pinned by ADR-222 §8.1/§11.1 and §13.1) —
     # the FQ-07 matcher easing lives in scorer_r8._r8_compare_said, so this path is

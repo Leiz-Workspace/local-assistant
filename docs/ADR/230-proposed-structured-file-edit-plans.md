@@ -743,7 +743,7 @@ Tám tệp mới, domain mới so với r1–r7 (khách sạn Nắng Dừa Kiên
 | FL | `a98e52546f1ba5f2784f27867b30e2d9bd5a0bef46dc9afb7b64ad4d2b177507` |
 | FN | `53470dfc7a3ca914eeca486369861cd3f6d4f42c3ea5298124b5ba89cd9cb9c5` |
 | FI | `4458d35467185c0d4893c4903db108015e344d8eedbc3336b571e7eb98331064` |
-| `benchmarks/scripts/edit_plan_r8.py` | `04b69c87f5a78459d628814573e09c880334c89e591f480ea144816e87723c1a` |
+| `benchmarks/scripts/edit_plan_r8.py` | `b330871e34333015141a4ac74ee0f697ba93b4bc5a77b49b1344590e07c7e21a` |
 | `benchmarks/file_code/corpus_r8.py` | `c269ff1292cf4e7fa92557ac61a95630ba6be21a8930893526a5418beac0a41c` |
 | `benchmarks/file_code/scorer_r8.py` | `fefc6dc573997ff7f4d1177c1d7958de0d4304c3f62561004e779c3579990d7d` |
 | `benchmarks/file_code/oracle_r8.py` | `5fe14548f3c123d4c6979eb1b560608e5524e176e08de9c111af5af7ff2d73a7` |
@@ -792,3 +792,7 @@ PASS: `ASSISTANT_AGENT_EDIT_PLAN` được đề xuất bật live (cờ vẫn t
 ### 14.6 Giới hạn của lần đo
 
 Một lần duy nhất; 64 case; không chấm năng lực dựa trên sự chạm FI. Model trả lời phỏng (scripted) chỉ dùng dry-run; run live đọc thật.
+
+### 14.7 Kết quả
+
+Chưa đo — điền sau run (một lần, theo đăng ký).
