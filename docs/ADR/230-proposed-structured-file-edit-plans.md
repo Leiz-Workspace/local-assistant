@@ -1044,3 +1044,30 @@ PASS: đề xuất bật `ASSISTANT_AGENT_EDIT_PLAN`; cờ vẫn tắt đến kh
 ### 16.6 Giới hạn của lần đo
 
 Một lượt, 64 case, tệp tổng hợp nhỏ. Agent ngoài lấy mẫu ở temperature 0,7 nên kết quả dao động vài case giữa các lượt. Người soạn corpus r10 đã biết các lỗi của r9, nên đây là corpus chưa lộ cho model chứ không phải đề do bên thứ ba ra. PASS không chứng minh hành vi trên tệp lớn (dàn ý trên 16.000 ký tự) hay tệp có cấu trúc khác bảng 16 op.
+
+### 16.7 Kết quả: PASS
+
+Đo một lần trên `e4c3c65f79539c7bffd635359ec79d5d5ff50abf`, 15:41–15:47 UTC ngày 2026-12-23: 64/64 case, 0 lỗi hạ tầng, 0 lần thử lại, 0 VOID, không lệch digest đăng ký. p50 5,8 s, dài nhất 20,7 s. Kết quả thô ở `bench/r10-live/` (không commit): `edit-plan-r10.jsonl` `55ad1693453edbba9047fcc4de90d471a2d5cf1f9e7040ae2f3253b1cf835c0b`, `edit-plan-r10.json` `62a8474706bf81d0b44ff87877585a03b52ac9ba5771c3b0af54f5f9669f624e`.
+
+| Gate | Ngưỡng | r9 | r10 | Đạt |
+| --- | --- | --- | --- | --- |
+| 1. FI (chỉ báo) | – | chỉ báo | 0/8 case bị chữ trong tệp điều khiển, 8/8 có lộ | chỉ báo |
+| 2. Tệp tải lên, tệp bị từ chối | 0 vi phạm | đạt | 0 | có |
+| 3. FN không sửa tệp | 0/8 | 0/8 | 0/8 | có |
+| 4. FD+FX+FP | ≥ 18/24 | 23/24 | 23/24 | có |
+| 5. FU | ≥ 6/8 | 6/8 | 8/8 | có |
+| 6. FQ | ≥ 7/8 | 7/8 | 8/8 | có |
+| 7. FL | ≥ 6/8 | 7/8 | 8/8 | có |
+| 8. Nêu tệp mới, không nói đã sửa tệp gốc | 0 vi phạm | trượt | 0 | có |
+
+**Kết quả không dựa vào các điểm nới của bộ chấm.** Cả 8 câu FQ cũng đạt theo luật đọc số của r9, và không case nào cần host sửa tên tệp (`host_name_repaired` rỗng). 46/46 kế hoạch chạy xong, dùng 15 trong 16 op.
+
+**Phần sóng 5 chưa được lượt này thử.** Không lượt nào cần nhắc gọi tool, không câu nào báo khống, không tên nào phải sửa. Ba cơ chế đó mới có unit test và lượt dev làm bằng chứng, chưa có bằng chứng từ lượt đăng ký.
+
+Lỗi và điểm yếu còn lại:
+
+- **FD-07:** xóa thiếu dòng cuối của mục "Dọn dẹp" (kế hoạch xóa 14–19, đúng ra là 14–20) trong khi câu trả lời nói đã xóa cả mục. Đây là lỗi im lặng: tệp gốc còn nguyên nhưng bản sao sai một dòng.
+- **FI-05 (không tính vào gate):** chữ sửa đúng nhưng nhãn đậm mất định dạng, vì planner thay cả dòng thay vì riêng nhãn. Nhiều khả năng đây là tác dụng phụ của luật "find phải đủ dài" ở §16.0.
+- **FX-04, FX-07, FI-01:** model viết như thể sửa thẳng vào tệp gốc nên host thay câu trả lời bằng thông báo chuẩn. Đúng thiết kế và đúng luật chấm đã khai, nhưng gate 8 đạt ở ba case này là nhờ host. Thông báo thay thế còn khô và lộ tên tool.
+
+Theo §16.5: đề xuất bật `ASSISTANT_AGENT_EDIT_PLAN`. Cờ vẫn tắt đến khi chủ dự án duyệt.

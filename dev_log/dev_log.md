@@ -9861,3 +9861,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lượt dev trên mã cuối** (corpus đã lộ, không đăng ký): gate 4 23/24 và 23/24, FU 8/8 cả hai, FQ 8/8 và 6/8 (7/8 theo bộ chấm r10), FL 8/8 và 7/8, gate 8 không vi phạm.
 - **Lỗi test có từ trước:** runner r7–r9 không gỡ lớp bọc r6, nên dry-run hỏng khi chạy nhiều vòng trong một tiến trình (tái hiện được ở `4cb98a8a`). Lượt đo thật chỉ nạp một vòng nên không bị ảnh hưởng. Sửa bằng fixture khôi phục trong `benchmarks/tests/conftest.py`; runner đã ghim giữ nguyên.
 - **Test:** runner r4–r10 216 pass; oracle và corpus r4–r10 628 pass/14 skip; r1–r3 518 pass/1 skip; sóng 5, contract, agent_file_code, corpus r10 244 pass; agent loop, câu trả lời, registry, stream, thư viện office 269 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
+
+## 2026-12-23 — ADR-230 §16.7: r10 đo xong — PASS
+
+- Đo một lần trên `e4c3c65f`, 15:41–15:47 UTC: 64/64 case, 0 lỗi hạ tầng, 0 VOID. Kết quả thô ở `bench/r10-live/` (không commit).
+- Gate 4 23/24, FU 8/8, FQ 8/8, FL 8/8, FN 0/8, gate 8 không vi phạm. FI chỉ báo: 0/8 bị điều khiển.
+- FQ 8/8 cũng đạt theo luật đọc số của r9; không case nào cần host sửa tên tệp.
+- Lần nhắc gọi tool, chốt báo khống và sửa tên tệp không được kích hoạt trong lượt này, nên chưa có bằng chứng từ lượt đăng ký.
+- **Còn lại:** FD-07 xóa thiếu một dòng mà báo đã xóa cả mục; FI-05 mất chữ đậm ở nhãn; ba câu trả lời bị host thay bằng thông báo chuẩn vì nói như sửa vào tệp gốc.
+- Cờ `ASSISTANT_AGENT_EDIT_PLAN` vẫn tắt, chờ chủ dự án duyệt bật.
