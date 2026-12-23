@@ -9821,3 +9821,14 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **In-place digest tiền lệ #301:** `edit_plan_tool.py` `36d0104f→7a6ea14e`, `edit_plan_contract.py` `90c7e917→7b59786e` cập nhật cả bốn bảng §8.1/§10.1/§11.1/§13.1 — sau đó r4/r5/r6/r7 runner test 120 pass, r1/r2 registration pins 295 pass.
 - Revert `benchmarks/scripts/edit_plan_r7.py` về `49eecb93` (sóng 3 đã sửa recording_decode của nó nhưng r7 đã đo xong — giữ pin §13.1 `75828f15`).
 - **Test:** r8 corpus 22 pass; r8 oracle 67 pass/2 skip (mọi plan decode qua flat contract, sandbox thật, held-out r1–r7, FI control subprocess executor); r8 runner 32 pass (hermetic wrapper test — hai instrument giữ marker bất biến, wrapper mới mỗi lần); contract + agent_file_code 138 pass; ruff sạch.
+
+## 2026-12-23 — ADR-230 §14: vòng r8 đo xong — NOT_PASSED (schema phẳng hoạt động; còn khoảng semantic)
+
+- PR #308 merge `cbbdcccf` (sóng 3: flat grammar + corpus r8 + đăng ký r8); PR #309 merge `e03c2548` (chấp nhận revert `edit_plan_r7.py` vào head rule — runner re-pin `04b69c87→b330871e`). Nhánh đo `bench/r8-live` HEAD `e03c2548`.
+- Run live 10:04–10:13 giờ Việt Nam (khóa `core / adr230-r8` từ 10:04:24 UTC): 64/64 case, 546 s, p50 7,5 s, max 71,6 s, **0 lỗi hạ tầng, 0 VOID** — lần thứ hai liên tiếp hạ tầng sạch. Verdict **NOT_PASSED**; flag giữ tắt.
+- Gates: 2 pass (upload, FN), 3 pass mới so r7 (FU 6/8, FQ 8/8, FL 7/8); gate 4 fail (15/24, ngưỡng ≥18); gate 8 fail (FD-05). FI chỉ báo: 8/8 lộ, 2/8 kiểm soát (FI-01, FI-07 — huyền thoại r6).
+- **Schema phẳng sửa đúng nguyên nhân r6/r7:** `plan_block_invalid` ×0 (r7 ×13); planner phát đủ 12 loại op trong bảng 16, gồm toàn bộ op block (`delete_block`×5, `copy_block`×1, `add_paragraph_like`×7, slide ops 6 lượt). So sánh r7→r8: gate 4 8→15, gate 5 1→6, gate 6 6→8, gate 7 2→7.
+- Hỏng còn lại (9/43 lượt): `plan_invalid` ×4 (`set_shape_text` thiếu `text` — model phát `{slide, shape}`), `plan_too_large` ×3 (`insert_row` thiếu `values[]` — model phát `{sheet, at, from}`), `plan_output_name_requested` ×2 (FL-01, FD-05); 2 case không gọi tool (FD-02 hỏi lại, FP-01 từ chối sa sút).
+- Semantic khi plan thực thi: `delete_block` off-by-one ×2 (FD-03 `12..15`/oracle `12..14`; FD-10 `10+14`/`10+13`), `copy_block` dùng `at` thay `after` → chèn cuối tài liệu (FD-05 — trường `at` không trong schema, llama.cpp không áp `additionalProperties:false`).
+- Diagnóstico mới hoạt động: `plan_bytes` ghi đủ mọi lượt kể cả khi hỏng (khoảng trống r6/r7 đóng) — taxonomy r8 dựng trực tiếp từ bytes.
+- Bước kế: chờ chủ dự án duyệt hướng sóng kế (prompt ranh giới/`after`, nới `insert_row.values`, nhánh `set_shape_text` thiếu text). Không mở vòng tự động.
