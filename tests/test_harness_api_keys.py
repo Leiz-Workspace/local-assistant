@@ -653,6 +653,15 @@ def test_a_key_reaches_the_plain_model_whole_or_streamed_and_without_tools(
             ({"stream": "yes"}, "invalid_stream"),
             ({"tools": [{"type": "function"}]}, "browser_tools_not_supported"),
             ({"max_tokens": 100000}, "invalid_output_budget"),
+            ({"max_tokens": 511}, "invalid_output_budget"),
+            (
+                {"stream": False, "preset": "balanced", "max_tokens": 512},
+                "invalid_output_budget",
+            ),
+            (
+                {"stream": False, "preset": "deep", "max_tokens": 4096},
+                "invalid_output_budget",
+            ),
         ):
             response = client.post(
                 api_keys.LLM_PATH, headers=bearer(key), json={**LLM_BODY, **change}
