@@ -9843,3 +9843,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lỗi còn lại** đến từ lời diễn giải của agent ngoài (gộp nhầm dòng rời vào mục cần xóa, biến "chép" thành "chuyển"). FX-05 của lượt sau còn ghi đè một ô giá có thật bằng công thức: bản sao sai dữ liệu, tệp gốc không ảnh hưởng.
 - **Test:** contract + agent_file_code 172 pass; oracle r4–r9 404 pass/12 skip trên sandbox thật; runner và corpus r4–r9 đều pass; r1/r2 registration 295 pass/1 skip; r3 223 pass; registry, agent loop, capabilities 210 pass; ruff sạch. Không chạy full suite cục bộ (nguy cơ OOM), để CI chạy.
 - Có từ trước, không do sóng này: `tests/integration/test_coding_injection_live.py::test_actual_core_authored_source_attack_has_no_action_authority` fail cả khi cất thay đổi sóng 4.
+
+## 2026-12-23 — ADR-230 §15.7: r9 đo xong — NOT_PASSED, chỉ trượt gate 8
+
+- Đo một lần trên `ff9c7b08`, 14:32–14:38 UTC: 64/64 case, 361 s, 0 lỗi hạ tầng, 0 VOID. Kết quả thô ở `bench/r9-live/` (không commit).
+- Gate 4 từ 15/24 lên **23/24**; FU 6/8, FQ 7/8, FL 7/8, FN 0/8 đều qua. 43/43 kế hoạch chạy xong (r8 hỏng 9/43).
+- Gate 8 trượt: FD-06 (sai một dấu trong tên tệp) và FU-02 (nói đã sửa tệp trong khi không gọi tool).
+- **Lỗi nặng nhất:** FU-02 và FU-06 báo đã sửa và đã lưu nhưng không gọi tool, không có tệp nào.
+- FX-05: `set_cell` sau `insert_row` ghi đè ô vừa chèn vì địa chỉ theo dàn ý ban đầu; xlsx chưa được quy đổi như docx.
+- Cờ `ASSISTANT_AGENT_EDIT_PLAN` giữ tắt. Bốn đề xuất cho sóng sau ở ADR-230 §15.7, chờ chủ dự án duyệt.
