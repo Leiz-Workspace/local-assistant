@@ -9832,3 +9832,14 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Semantic khi plan thực thi: `delete_block` off-by-one ×2 (FD-03 `12..15`/oracle `12..14`; FD-10 `10+14`/`10+13`), `copy_block` dùng `at` thay `after` → chèn cuối tài liệu (FD-05 — trường `at` không trong schema, llama.cpp không áp `additionalProperties:false`).
 - Diagnóstico mới hoạt động: `plan_bytes` ghi đủ mọi lượt kể cả khi hỏng (khoảng trống r6/r7 đóng) — taxonomy r8 dựng trực tiếp từ bytes.
 - Bước kế: chờ chủ dự án duyệt hướng sóng kế (prompt ranh giới/`after`, nới `insert_row.values`, nhánh `set_shape_text` thiếu text). Không mở vòng tự động.
+
+## 2026-12-23 — ADR-230 §15 sóng 4: sửa nguyên nhân gốc phía host, đăng ký r9
+
+- Nhánh `feat/wave4-edit-plan`, một PR cho cả mảng. Đo trên chính commit đăng ký, không merge giữa chừng.
+- **Đính chính:** chẩn đoán r7 "llama.cpp không dùng được `oneOf`" là sai; lỗi nằm ở schema của ta (`op` ở cuối nhánh, `set_cell` lồng `oneOf` không kiểu).
+- **Nguyên nhân gốc đã sửa:** thứ tự trường trong grammar, dàn ý bị cắt chữ, planner không thấy lời người dùng, số khối đổi nghĩa giữa các op (`edit-plan-v2`), mô tả tool nói "đề xuất". Chi tiết ở ADR-230 §15.0.
+- **Không làm mục (b)** đã duyệt (nới `insert_row.values`): khi thử, nó chèn dòng trắng và mất dữ liệu.
+- **Lượt dev** (corpus r8 đã lộ, không đăng ký): r8 chính thức 15/24 ở gate 4; lượt dev thứ tư 21/24, sau khi sửa mô tả tool, hai lượt liên tiếp đạt 24/24 và 21/24, FU 8/8 và 8/8, FQ 8/8 và 7/8, FL 7/8 và 8/8, gate 8 không vi phạm. Không dùng các số này làm kết quả đo.
+- **Lỗi còn lại** đến từ lời diễn giải của agent ngoài (gộp nhầm dòng rời vào mục cần xóa, biến "chép" thành "chuyển"). FX-05 của lượt sau còn ghi đè một ô giá có thật bằng công thức: bản sao sai dữ liệu, tệp gốc không ảnh hưởng.
+- **Test:** contract + agent_file_code 172 pass; oracle r4–r9 404 pass/12 skip trên sandbox thật; runner và corpus r4–r9 đều pass; r1/r2 registration 295 pass/1 skip; r3 223 pass; registry, agent loop, capabilities 210 pass; ruff sạch. Không chạy full suite cục bộ (nguy cơ OOM), để CI chạy.
+- Có từ trước, không do sóng này: `tests/integration/test_coding_injection_live.py::test_actual_core_authored_source_attack_has_no_action_authority` fail cả khi cất thay đổi sóng 4.

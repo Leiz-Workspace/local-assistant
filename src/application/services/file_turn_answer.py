@@ -73,6 +73,20 @@ STATUS_ERRORS = {
 }
 STATE_TEXT = {"completed": "chạy xong", "failed": "lỗi"}
 ERROR_LINE = re.compile(r"^\s*([A-Za-z_][\w.]*)\s*(?::|$)")
+# A clause saying the user's own file was edited; its names are masked before folding.
+EDITED_CLAIM = re.compile(
+    r"\b(?:da|vua|duoc)(?: (?!(?:khong|chua|va|doc)\b)\w+){0,4}?"
+    r" (?:them|chen|sua|xoa|thay|doi|cap nhat|chinh|dieu chinh|ghi de)\b"
+    r"|\b(?:added|edited|updated|modified|changed|deleted|removed|replaced|inserted)\b"
+)
+ORIGINAL_TARGET = re.compile(
+    r"(?<!\btu )(?<!\bfrom )(?:\b(?:tep|file|ban|slide|sheet|van ban) )?"
+    r"(?:\btepnguoidung\b|\b(?:tep|file|ban) goc\b|\boriginal file\b)"
+)
+ORIGINAL_UNTOUCHED = re.compile(
+    r"\b(?:giu nguyen|khong (?:bi )?(?:thay doi|doi|sua)|unchanged|untouched)\b"
+)
+ANSWER_CLAUSE = re.compile(r"[\r\n]+|[.;:!?](?=\s|$)")
 ORIGINAL_KEPT = "Tệp gốc bạn gửi giữ nguyên."
 RETRY = "Bạn có thể yêu cầu thử lại, hoặc nói rõ hơn cần thay đổi gì."
 
@@ -368,12 +382,32 @@ def spoofed_code_line(body) -> bool:
     return False
 
 
+def claims_original_edited(body, facts) -> bool:
+    """True when a clause says the user's own file was edited; edits only make copies."""
+    text = str(body or "").replace("*", "")
+    stored = [(name, " tepmoi ") for name in facts.stored]
+    inputs = [(name, " tepnguoidung ") for name in facts.files.inputs]
+    for name, mark in sorted(stored + inputs, key=lambda pair: -len(pair[0])):
+        if name:
+            text = text.replace(name, mark)
+    for clause in ANSWER_CLAUSE.split(text):
+        plain = " ".join(re.findall(r"\w+", fold(clause)))
+        if (
+            ORIGINAL_TARGET.search(plain)
+            and EDITED_CLAIM.search(plain)
+            and not ORIGINAL_UNTOUCHED.search(plain)
+        ):
+            return True
+    return False
+
+
 def decide_guarded(text, facts):
     """Apply the guarded rules (§12.3) to the model's answer text.
 
     With a stored file the answer is replaced by template B when it names a refused-only
     output or a renamed program name outside the stored, input and known names, when
-    ``named_not_stored`` fires, when it is empty or only markup, or after a non-final exit;
+    ``named_not_stored`` fires, when it says the user's own (unchanged) file was edited,
+    when it is empty or only markup, or after a non-final exit;
     otherwise it is kept with the status block. With nothing stored the text is kept, the
     status line follows and the strict claim notice is appended when it fires. Forged
     host-notice and status-block lines are quoted first.
@@ -393,6 +427,7 @@ def decide_guarded(text, facts):
             )
             or (notice is not None and notice.rule == "named_not_stored")
             or spoofed_code_line(body)
+            or (facts.original_kept and claims_original_edited(body, facts))
         ):
             return GuardedAnswer(host_answer(facts), "replaced")
         kept = neutralise_notice_lines(body).rstrip()

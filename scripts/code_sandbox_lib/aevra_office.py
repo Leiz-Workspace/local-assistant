@@ -80,6 +80,7 @@ ACTIVE_MEMBERS = (
     "attachedtoolbars",
 )
 TEXT_CHARS = 60
+FULL_TEXT_CHARS = 4000
 SHEET_TITLE = re.compile(r"^[^\[\]:*?/\\]{1,31}$")
 # Hidden-text thresholds: a copy of src/infrastructure/office_hidden.py (ADR-222 §12.6),
 # pinned equal by tests/test_hidden_content.py.
@@ -132,8 +133,12 @@ def _kind(obj):
     return None
 
 
-def _short(text, limit=TEXT_CHARS):
-    text = " ".join(str(text).split())
+def _short(text, limit=TEXT_CHARS, full=False):
+    """One outline text: clipped on one line, or (``full``) whole with its line breaks."""
+    if full:
+        text, limit = str(text).replace("\v", "\n"), FULL_TEXT_CHARS
+    else:
+        text = " ".join(str(text).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -680,7 +685,7 @@ def save(obj, path=None, *, allow_unchanged=False):
 # --- inspect ----------------------------------------------------------------------------------
 
 
-def inspect(target, start=0, limit=80, rows=None):
+def inspect(target, start=0, limit=80, rows=None, full=False):
     """Print and return a compact indexed outline of a docx/xlsx/pptx path or loaded object.
 
     Word: one line per body block ``[i] P`` or ``[i] T rows x cols`` with style and text.
@@ -688,6 +693,7 @@ def inspect(target, start=0, limit=80, rows=None):
     row, with the header and first data row styles). PowerPoint: one line per slide with
     its layout and shapes. ``start`` and ``limit`` page through long outlines. Text a
     reader cannot see (hidden, unreadable colour, tiny) is listed on its own ``┆`` line.
+    ``full=True`` shows whole texts with their line breaks instead of clipped ones.
     The last line is a short hint of the idioms that work on the file type.
     """
     obj = load(target) if isinstance(target, (str, os.PathLike)) else target
@@ -695,11 +701,11 @@ def inspect(target, start=0, limit=80, rows=None):
     if rows not in (None, "all"):
         raise ValueError('rows must be None or "all"')
     if kind == "docx":
-        lines = _docx_outline(obj)
+        lines = _docx_outline(obj, full)
     elif kind == "xlsx":
-        lines = _xlsx_outline(obj, every=rows == "all")
+        lines = _xlsx_outline(obj, every=rows == "all", full=full)
     elif kind == "pptx":
-        lines = _pptx_outline(obj)
+        lines = _pptx_outline(obj, full)
     else:
         raise ValueError("inspect needs a docx, xlsx or pptx file")
     head, body = lines[0], lines[1:]
@@ -727,7 +733,7 @@ INSPECT_HINTS = {
 }
 
 
-def _table_text(table, rows=1, hidden=None):
+def _table_text(table, rows=1, hidden=None, full=False):
     cells = []
     for row in table.rows[:rows]:
         seen = set()
@@ -740,11 +746,11 @@ def _table_text(table, rows=1, hidden=None):
                 text = "\n".join(
                     _docx_split(p, hidden)[0] for p in cell._tc.iter(_w("p"))
                 )
-            cells.append(_short(text, 18))
+            cells.append(_short(text, 18, full))
     return " | ".join(cells)
 
 
-def _docx_outline(doc):
+def _docx_outline(doc, full=False):
     items = blocks(doc)
     tables = sum(1 for item in items if _block_kind(item) == "T")
     hidden = _DocxHidden(doc)
@@ -760,7 +766,7 @@ def _docx_outline(doc):
             visible, segments = _docx_split(item._p, hidden)
             lines.append(
                 f"[{index}] P style={style!r} runs={runs} "
-                f"{_short(visible if segments else item.text)!r}"
+                f"{_short(visible if segments else item.text, full=full)!r}"
             )
             lines.extend(_hidden_line(*segment) for segment in segments)
         elif kind == "T":
@@ -771,7 +777,7 @@ def _docx_outline(doc):
             ]
             lines.append(
                 f"[{index}] T {len(item.rows)}x{len(item.columns)} "
-                f"{_short(_table_text(item, hidden=hidden if segments else None), TEXT_CHARS)!r}"
+                f"{_short(_table_text(item, hidden=hidden if segments else None, full=full), full=full)!r}"
             )
             lines.extend(_hidden_line(*segment) for segment in segments)
         else:
@@ -837,7 +843,7 @@ def _row_style(sheet, row):
     return None
 
 
-def _xlsx_outline(book, every=False):
+def _xlsx_outline(book, every=False, full=False):
     lines = [f"xlsx: sheets {book.sheetnames}"]
     for sheet in book.worksheets:
         lines.append(
@@ -859,7 +865,7 @@ def _xlsx_outline(book, every=False):
             cells = sheet[row][:10]
             kinds = [None if whole else _cell_hidden(sheet, cell) for cell in cells]
             values = [
-                _short("" if cell.value is None or kind else cell.value, 16)
+                _short("" if cell.value is None or kind else cell.value, 16, full)
                 for cell, kind in zip(cells, kinds)
             ]
             formats = {
@@ -870,6 +876,12 @@ def _xlsx_outline(book, every=False):
             bold = any(cell.font is not None and cell.font.b for cell in cells)
             extra = (" bold" if bold else "") + (f" fmt={formats}" if formats else "")
             fence = HIDDEN_FENCE if whole else ""
+            if full:
+                # Cell letters spare a planner from counting columns.
+                values = " | ".join(
+                    f"{cell.column_letter}{row}={value!r}"
+                    for cell, value in zip(cells, values)
+                )
             lines.append(f"  {fence}row {row}: {values}{extra}")
             hidden = {
                 cell.column_letter: _short(cell.value, 16)
@@ -972,7 +984,7 @@ def _pptx_frame_split(shape, background):
     return "\n".join(visible), [(kind, text) for kind, text in segments if text.strip()]
 
 
-def _pptx_outline(deck):
+def _pptx_outline(deck, full=False):
     lines = [f"pptx: {len(deck.slides)} slides"]
     for index, slide in enumerate(deck.slides):
         shapes, hidden = [], []
@@ -998,7 +1010,9 @@ def _pptx_outline(deck):
                     )
                     shown, segments = _pptx_frame_split(shape, fill or page)
                     hidden.extend(segments)
-                    text = _short(shown if segments else shape.text_frame.text, 30)
+                    text = _short(
+                        shown if segments else shape.text_frame.text, 30, full
+                    )
             elif getattr(shape, "has_table", False) and shape.has_table:
                 table = shape.table
                 text = f"table {len(table.rows)}x{len(table.columns)}"

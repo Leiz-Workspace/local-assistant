@@ -7,6 +7,7 @@ import pytest
 from src.application.services.edit_plan_contract import (
     MAX_OPS,
     OPS,
+    SUFFIX_OPS,
     _REQUIRED,
     decode_edit_plan,
     response_schema,
@@ -77,6 +78,7 @@ def test_the_op_table_is_the_recorded_core_thirteen():
         {"op": "insert_row", "sheet": "Tồn kho", "at": 3, "values": ["chỉ A"]},
         {"op": "set_shape_text", "slide": 2, "shape": "ph1", "text": "Dòng mới"},
         {"op": "set_shape_text", "slide": 0, "shape": "ph0", "text": "Tiêu đề mới"},
+        {"op": "set_shape_text", "slide": 1, "shape": "ph1", "text": "Một\ndòng\nnữa"},
     ],
 )
 def test_core_ops_validate(op):
@@ -115,10 +117,12 @@ def test_core_ops_validate(op):
         {"op": "set_cell", "sheet": "Kho", "cell": "B9"},
         {"op": "insert_row", "sheet": "Kho", "at": 1, "values": [1]},
         {"op": "insert_row", "sheet": "Kho", "at": 0, "values": [1]},
-        {"op": "insert_row", "sheet": "Kho", "at": 5, "values": []},
         {"op": "insert_row", "sheet": "Kho", "at": 5, "values": [True]},
         {"op": "insert_row", "sheet": "Kho", "at": 5, "values": [float("nan")]},
+        {"op": "insert_row", "sheet": "Kho", "at": 5, "values": [1, float("nan")]},
         {"op": "insert_row", "sheet": "Kho", "at": "5", "values": [1]},
+        {"op": "insert_row", "sheet": "Kho", "at": 5, "values": []},
+        {"op": "insert_row", "sheet": "Kho", "at": 5, "from": 4},
         {"op": "insert_row", "sheet": "Kho", "at": 100001, "values": [1]},
         {"op": "set_shape_text", "slide": 1, "shape": "body", "text": "x"},
         {"op": "set_shape_text", "slide": 1, "shape": "ph100", "text": "x"},
@@ -126,6 +130,7 @@ def test_core_ops_validate(op):
         {"op": "set_shape_text", "slide": 1, "shape": "ph1", "text": "=1+1"},
         {"op": "set_shape_text", "slide": -1, "shape": "ph1", "text": "x"},
         {"op": "set_shape_text", "slide": 1, "text": "x"},
+        {"op": "set_shape_text", "slide": 1, "shape": "ph1"},
     ],
 )
 def test_bad_ops_refuse(op):
@@ -173,26 +178,28 @@ def test_decode_reads_the_envelope_only():
             decode_edit_plan(raw)
 
 
-def test_the_response_grammar_is_flat_no_oneof():
-    """ADR-230 §14 (the r7 lesson): llama.cpp's json_schema→GBNF breaks under the
-    16-branch oneOf (plan_block_invalid ×13, zero block ops); the grammar is one flat
-    op object with an op enum, and the strict validators stay the only per-op gate."""
-    schema = response_schema()
-    items = schema["properties"]["ops"]["items"]
-    assert "oneOf" not in items
-    assert items["required"] == ["op"]
-    assert items["additionalProperties"] is False
-    assert items["properties"]["op"]["enum"] == list(OPS)
-    # Every per-op field is optional in the grammar; the validator still enforces them.
-    for name in OPS:
-        for field in _REQUIRED[name]:
-            if field != "op" and field not in items["properties"]:
-                raise AssertionError(
-                    f"{name} field {field} missing from the flat grammar"
-                )
-    # The strict decode still refuses a plan without the per-op required keys.
-    with pytest.raises(OfficePlanError):
-        decode_edit_plan(json.dumps(envelope({"op": "set_text", "text": "x"})).encode())
+def test_each_file_type_offers_only_its_own_closed_operations():
+    """The grammar requires every needed field and no operation of another file type."""
+    assert set().union(*SUFFIX_OPS.values()) == set(OPS)
+    for suffix, names in (*SUFFIX_OPS.items(), (None, OPS)):
+        items = response_schema(suffix)["properties"]["ops"]["items"]
+        assert set(items) == {"anyOf"}
+        seen = set()
+        for branch in items["anyOf"]:
+            # llama.cpp reads a combinator beside properties as "any object" (r7).
+            assert set(branch) == {
+                "type",
+                "properties",
+                "required",
+                "additionalProperties",
+            }
+            assert next(iter(branch["properties"])) == "op"
+            assert branch["additionalProperties"] is False
+            name = branch["properties"]["op"]["const"]
+            assert set(_REQUIRED[name]) <= set(branch["required"])
+            assert set(branch["required"]) <= set(branch["properties"])
+            seen.add(name)
+        assert seen == set(names)
 
 
 def test_the_flat_grammar_keeps_the_strict_per_op_refusals():
@@ -225,3 +232,97 @@ def test_the_flat_grammar_keeps_the_strict_per_op_refusals():
         with pytest.raises(OfficePlanError) as caught:
             validate_edit_plan(plan([op]))
         assert caught.value.code == code, (op, caught.value.code, code)
+
+
+def test_the_prompt_lists_fields_in_the_grammar_order():
+    """llama.cpp emits properties in declaration order; r8 lost values/text to a mismatch."""
+    import re
+
+    from apps.harness.edit_plan_tool import OP_LINES
+
+    assert set(OP_LINES) == set(OPS)
+    for branch in response_schema()["properties"]["ops"]["items"]["anyOf"]:
+        name = branch["properties"]["op"]["const"]
+        listed = re.findall(r"[a-z]+", OP_LINES[name].split(" — ")[0])
+        order = [field for field in branch["properties"] if field in listed]
+        assert [field for field in listed if field in order] == order, name
+        assert set(branch["required"]) <= set(listed), name
+
+
+def _run_blocks(ops, blocks):
+    """Apply sequential block operations to a list, as the executor does to a document."""
+    blocks = list(blocks)
+    for op in ops:
+        if op["op"] == "set_text":
+            blocks[op["where"]["block"]] = op["text"]
+        elif op["op"] == "add_paragraph_like":
+            blocks.insert(op["after"] + 1, op["text"])
+        elif op["op"] == "copy_block":
+            part = blocks[op["start"] : op["end"] + 1]
+            blocks[op["after"] + 1 : op["after"] + 1] = part
+        elif op["op"] == "delete_block":
+            del blocks[op["start"] : op["end"] + 1]
+    return "".join(blocks)
+
+
+def _add(src, text, **fields):
+    return {"op": "add_paragraph_like", "src": {"block": src}, "text": text, **fields}
+
+
+def _delete(start, **fields):
+    return {"op": "delete_block", "start": start, **fields}
+
+
+@pytest.mark.parametrize(
+    ("ops", "expected"),
+    [
+        ([_delete(1), _delete(4)], "acdf"),
+        ([_delete(4), _delete(1)], "acdf"),
+        ([_delete(1, end=3), _delete(2)], "aef"),
+        ([_delete(1), _add(4, "X")], "acdeXf"),
+        ([_add(1, "X"), _add(1, "Y"), _delete(2)], "abXYdef"),
+        ([_delete(1), _add(1, "X")], "aXcdef"),
+        ([_add(0, "X", after=5)], "abcdefX"),
+        ([{"op": "copy_block", "start": 1, "end": 2, "after": 4}], "abcdebcf"),
+        ([_add(0, "X"), {"op": "copy_block", "start": 1, "after": 3}], "aXbcdbef"),
+        ([{"op": "copy_block", "start": 3, "after": 1}, _delete(3)], "abdcef"),
+        ([_delete(0), {"op": "set_text", "where": {"block": 2}, "text": "Z"}], "bZdef"),
+    ],
+)
+def test_v2_block_numbers_always_mean_the_outline(ops, expected):
+    raw = json.dumps({"schema": "edit-plan-v2", "ops": ops}).encode()
+    assert _run_blocks(decode_edit_plan(raw), "abcdef") == expected
+
+
+def test_v1_block_numbers_stay_sequential():
+    ops = [_delete(1), _delete(4)]
+    raw = json.dumps({"schema": "edit-plan-v1", "ops": ops}).encode()
+    assert decode_edit_plan(raw) == ops
+
+
+def test_v2_leaves_other_operations_alone_and_refuses_a_split_copy():
+    ops = [{"op": "delete_slide", "at": 1}, {"op": "delete_slide", "at": 2}]
+    raw = json.dumps({"schema": "edit-plan-v2", "ops": ops}).encode()
+    assert decode_edit_plan(raw) == ops
+    ops = [_add(1, "X"), {"op": "copy_block", "start": 1, "end": 2, "after": 4}]
+    with pytest.raises(OfficePlanError):
+        decode_edit_plan(json.dumps({"schema": "edit-plan-v2", "ops": ops}).encode())
+
+
+@pytest.mark.parametrize(
+    ("op", "code"),
+    [
+        (
+            {"op": "insert_row", "sheet": "Kho", "at": 9, "from": 8},
+            "plan_row_values_missing",
+        ),
+        (
+            {"op": "set_shape_text", "slide": 3, "shape": "ph1"},
+            "plan_shape_text_missing",
+        ),
+    ],
+)
+def test_a_missing_field_refuses_with_its_own_code(op, code):
+    with pytest.raises(OfficePlanError) as caught:
+        validate_edit_plan(plan([op]))
+    assert caught.value.code == code
