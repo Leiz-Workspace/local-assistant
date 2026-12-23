@@ -1118,10 +1118,10 @@ def register_browser(app, *, asset_root=ASSETS):
             if not isinstance(content, str) or not content.strip():
                 raise HTTPException(422, detail={"code": "text_only"})
             normalized.append({"role": message["role"], "content": content})
-        max_tokens = body.get("max_tokens", 4096)
+        max_tokens = body.get("max_tokens", 16384)
         if max_tokens is None or max_tokens in (-1, 0):
-            max_tokens = 4096
-        if type(max_tokens) is not int or not 512 <= max_tokens <= 4096:
+            max_tokens = 16384
+        if type(max_tokens) is not int or not 512 <= max_tokens <= 16384:
             raise HTTPException(422, detail={"code": "invalid_output_budget"})
         # The caller may pick the reasoning depth; the pinned UI keeps its fast default.
         preset = body.get("preset", "fast")
@@ -1131,6 +1131,14 @@ def register_browser(app, *, asset_root=ASSETS):
         stream = body.get("stream")
         if stream is not None and not isinstance(stream, bool):
             raise HTTPException(422, detail={"code": "invalid_stream"})
+        # A whole answer must leave room for the preset's thinking budget plus the
+        # answer reserve (ANSWER_RESERVE); a stream just cuts thinking at the cap.
+        if not stream and preset in ("balanced", "deep"):
+            from apps.api.runtime.presets import ANSWER_RESERVE, get_preset
+
+            minimum = get_preset(preset).reasoning_budget + ANSWER_RESERVE
+            if max_tokens < minimum:
+                raise HTTPException(422, detail={"code": "invalid_output_budget"})
         try:
             require_current_binding()
         except SpecialLiteralsStale as error:
