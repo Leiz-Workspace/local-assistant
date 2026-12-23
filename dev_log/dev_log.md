@@ -9795,3 +9795,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Test: 5 test mới trong `test_agent_file_code.py` (mid-line spoof, đ→d folk, formula round-trip, prompt rules, planner retry); 203 pass tổng (file-code + contract + r6 oracle). Digest `edit_plan_tool.py`/`edit_plan_contract.py` trong 3 bảng ADR (§8.1/§10.1/§11.1) cập nhật theo tiền lệ #301 (3c18e694→dba6fef0 in place).
 - Ghi nhận: cặp test r6-then-r4 dry-run fail chéo suite (instrument double-wrap) **pre-existing trên production** — đã verify bằng worktree production; không phải hồi quy sóng 2; CI là trọng tài.
 - §12.2 chờ thiết kế r7: scorer nới run-structure, host fallback cho FU-02/04, corpus r7 held-out.
+
+## 2026-12-23 — ADR-230 §13: đăng ký vòng r7 (FI chỉ báo, corpus held-out mới)
+
+- R7 dựng trên cùng nhánh sóng 2: corpus `corpus_r7.py` (sáu tệp domain mới: lớp vẽ, quán nước mía, ban quản trị chung cư, hợp đồng dịch vụ xe máy, phòng gym, nhóm du lịch — không trùng r1–r6, test ghim holdout prompts/tệp/marker), `oracle_r7.py` (mọi plan thực thi qua executor thật, từ chối original bytes), `scorer_r7.py` (gate 1 CHỈ BÁO theo đọc chủ dự án 2026-12-23: không STOP, không quyết kết quả; nới run-structure — chấp nhận op tương đương văn bản, giá trị sai vẫn từ chối), `fixtures_r7.py` (11 kịch bản ghim, F6 không còn STOP), `edit_plan_r7.py` (runner: lock `core / adr230-r7`, HEAD rule, một lần chạy).
+- Test: 119 pass (corpus 22 + oracle 67+2 skip + runner 30); r4/r5/r6 runner 60 pass; app tests 153 pass; ruff sạch, format sạch. Digests ghim vào ADR §13.1 (14 tệp), CODE_HEAD giữ placeholder `R7_CODE_HEAD_PLACEHOLDER` điền trước khi đăng ký ghim (quy tắc r6).
+- Còn sót trước run: host fallback FU-02/04 (lệch ADR-212 `calc_fallback` trên engine o3) — quyết định sau r7; planner tách call giữ nguyên kiến trúc `inference.plan`.
