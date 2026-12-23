@@ -1727,7 +1727,8 @@ def test_planner_prompt_states_the_value_rules():
     """The planner prompt carries the wave-2 rules: numbers, real newlines, no ellipsis."""
     from apps.harness.edit_plan_tool import planner_prompt
 
-    text = planner_prompt("a.docx", "[0] demo", "yêu cầu")
+    text = planner_prompt("a.xlsx", "[0] demo", "yêu cầu")
+    assert "delete_block" not in text and "set_shape_text" not in text
     assert "Số ghi số" in text
     assert "dùng ký tự \\n thật sự" in text
     assert '"…"' in text and '"..."' in text
@@ -1797,3 +1798,189 @@ def test_planner_retry_asks_once_more_on_a_shape_failure():
     assert "không hợp lệ" in calls[1]
     assert calls[1].startswith("sửa\n\n")
     assert result is not None
+
+
+def test_planner_retry_names_the_missing_field_and_the_second_failure_is_final():
+    """The retry names the missing field; a second decode failure is final (ADR-230 §15.1)."""
+    import asyncio
+
+    from apps.harness import edit_plan_tool
+
+    class Item:
+        def __init__(self):
+            self.name = "a.pptx"
+            self.file_id = "f0"
+
+    calls = []
+
+    async def fake_ask_plan(tools, request, resolved):
+        calls.append(request)
+        # Both rounds return the r8 FP-06 shape: set_shape_text without text.
+        return json.dumps(
+            {
+                "schema": "edit-plan-v1",
+                "ops": [{"op": "set_shape_text", "slide": 3, "shape": "ph1"}],
+            }
+        )
+
+    async def fake_resolve(store, owner, chosen):
+        return {"name": chosen.name, "bytes": b"doc", "suffix": "pptx"}
+
+    async def run():
+        monkey = pytest.MonkeyPatch()
+        monkey.setattr(edit_plan_tool, "ask_plan", fake_ask_plan)
+        monkey.setattr(edit_plan_tool, "sandbox_ready", lambda: True)
+        monkey.setattr(edit_plan_tool, "resolve_source", fake_resolve)
+        try:
+            return await edit_plan_tool.run_edit_plan(
+                SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())),
+                "runner",
+                "store",
+                "owner",
+                "run",
+                {"source": "a.pptx", "request": "sửa dòng 2"},
+                office="pptx",
+                inputs=[Item()],
+                user_texts=(),
+                known=(),
+                outputs=[],
+            )
+        finally:
+            monkey.undo()
+
+    with pytest.raises(edit_plan_tool.EditPlanError) as excinfo:
+        asyncio.run(run())
+    assert excinfo.value.code == "plan_shape_text_missing"
+    assert len(calls) == 2, calls
+    assert calls[1].startswith("sửa dòng 2\n\n")
+    assert "plan_shape_text_missing" in calls[1]
+    assert "TOÀN BỘ văn bản mới của shape" in calls[1]
+
+
+def _deck_bytes(lines):
+    import io
+
+    from pptx import Presentation
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "Học phí"
+    slide.placeholders[1].text = "\n".join(lines)
+    out = io.BytesIO()
+    deck.save(out)
+    return out.getvalue()
+
+
+def test_the_planner_outline_shows_whole_multi_line_shape_text():
+    """A clipped outline made the planner invent the rest of the shape (ADR-230 §15.1)."""
+    import asyncio
+
+    from apps.harness.edit_plan_tool import outline_of
+
+    lines = ["Gói cơ bản: 450.000 đồng mỗi tháng", "Gói nâng cao: 600.000 đồng"]
+    outline = asyncio.run(
+        outline_of({"name": "a.pptx", "bytes": _deck_bytes(lines), "suffix": "pptx"})
+    )
+    assert repr("\n".join(lines)) in outline
+    assert "…" not in outline
+
+
+def test_a_full_outline_over_the_bound_falls_back_to_the_clipped_one():
+    import asyncio
+
+    from apps.harness.edit_plan_tool import FULL_OUTLINE_CHARS, outline_of
+
+    lines = ["chữ " * 900] * 5
+    outline = asyncio.run(
+        outline_of({"name": "a.pptx", "bytes": _deck_bytes(lines), "suffix": "pptx"})
+    )
+    assert "…" in outline and len(outline) < FULL_OUTLINE_CHARS
+
+
+def test_the_xlsx_outline_names_every_cell():
+    import asyncio
+    import io
+
+    import openpyxl
+
+    from apps.harness.edit_plan_tool import outline_of
+
+    book = openpyxl.Workbook()
+    book.active.append(["Mã", "Tựa sách rất dài hơn mười sáu ký tự"])
+    out = io.BytesIO()
+    book.save(out)
+    outline = asyncio.run(
+        outline_of({"name": "a.xlsx", "bytes": out.getvalue(), "suffix": "xlsx"})
+    )
+    assert "A1='Mã' | B1='Tựa sách rất dài hơn mười sáu ký tự'" in outline
+
+
+def test_the_planner_task_carries_the_latest_user_words():
+    from apps.harness.edit_plan_tool import USER_TEXT_CHARS, planner_task
+
+    task = planner_task("xóa khối 12 đến 15", ("chào", "xóa cả hai dòng nội dung", " "))
+    # The user's words lead; the agent's request is a note that may be wrong.
+    assert task.startswith("xóa cả hai dòng nội dung\n\nGhi chú của trợ lý")
+    assert task.endswith("xóa khối 12 đến 15") and "chào" not in task
+    assert planner_task("sửa", ()) == "sửa"
+    assert planner_task("sửa", ("sửa ",)) == "sửa"
+    assert planner_task("", ("sửa giúp",)) == "sửa giúp"
+    assert planner_task("sửa", ("x" * 9000,)).count("x") <= USER_TEXT_CHARS
+
+
+def test_edit_plan_source_recovers_one_mounted_name_only():
+    from apps.harness.edit_plan_tool import edit_plan_args
+
+    inputs = [SimpleNamespace(name="Giá.xlsx"), SimpleNamespace(name="Quy tắc.docx")]
+    pasted = "=== Quy tắc.docx\ndocx: 17 blocks\n[0] P 'x'"
+    assert edit_plan_args({"source": pasted}, inputs)[0] == "Quy tắc.docx"
+    # Pasted content without a name is unambiguous only when one file is mounted.
+    content = "KHÁCH SẠN\nQuy tắc nhận phòng"
+    assert edit_plan_args({"source": content}, inputs[:1])[0] == "Giá.xlsx"
+    with pytest.raises(ValueError):
+        edit_plan_args({"source": "khác.docx"}, inputs[:1])
+    for source in ("Giá.xlsx và Quy tắc.docx", "khác.docx", content, ""):
+        with pytest.raises(ValueError):
+            edit_plan_args({"source": source}, inputs)
+
+
+@pytest.mark.parametrize(
+    ("answer", "claimed"),
+    [
+        ("Đã thêm dòng mới vào sheet “Bán” của file **Giá.xlsx**:\n- A: 1", True),
+        ("Tôi đã cập nhật tệp gốc của bạn.", True),
+        ("I updated the original file.", True),
+        (
+            "Đã sửa xong.\n* **Tệp gốc:** Giá.xlsx\n* **Tệp đã sửa:** Giá - bản sửa.xlsx",
+            False,
+        ),
+        ("Đã thêm dòng mới, lưu ở Giá - bản sửa.xlsx.", False),
+        ("Đã tạo bản sửa từ Giá.xlsx.", False),
+        ("Tệp gốc không bị thay đổi, bản mới đã được sửa.", False),
+    ],
+)
+def test_the_host_replaces_an_answer_saying_the_original_was_edited(answer, claimed):
+    from src.application.services.file_claim_guard import TurnFiles
+    from src.application.services.file_turn_answer import TurnFacts, decide_guarded
+
+    stored = ("Giá - bản sửa.xlsx",)
+    facts = TurnFacts(
+        file_layout=True,
+        runs=1,
+        stored=stored,
+        upload_unchanged=True,
+        files=TurnFiles(stored=stored, inputs=("Giá.xlsx",)),
+    )
+    result = decide_guarded(answer, facts)
+    assert result.policy == ("replaced" if claimed else "appended")
+    assert "Giá - bản sửa.xlsx" in result.text
+
+
+def test_the_edit_plan_description_says_the_call_performs_the_edit():
+    """ADR-230 §15.0: "propose a plan" made the model answer that it could only propose."""
+    from apps.harness.edit_plan_tool import description
+
+    text = description().lower()
+    assert "đề xuất" not in text and "propose" not in text
+    assert "làm ngay" in text and "performs the edit" in text
+    assert "tệp gốc giữ nguyên" in text

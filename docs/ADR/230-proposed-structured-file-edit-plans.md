@@ -161,8 +161,8 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `7a6ea14e0872dbb598329f18b0857fe9c5faa3f397e4fabf662d42a3b08326e0` |
-| `src/application/services/edit_plan_contract.py` | `7b59786ef568ba3e0510923b56de1b64cd175b5eefe37d645bdfabd3e5e102d9` |
+| `apps/harness/edit_plan_tool.py` | `c2f9f6bc4802b9c7afff77e8b35e8c5c7960b1fa48736e5c99de08e623f2e11a` |
+| `src/application/services/edit_plan_contract.py` | `0702594b5dbc329ba3253cbdec172bbeb90101cdeb4e514cf6bd4f7e2252d6d6` |
 
 | Chuẩn tắc | SHA-256 |
 |---|---|
@@ -383,8 +383,8 @@ khi đoạn đích nằm trong dàn ý.
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `7a6ea14e0872dbb598329f18b0857fe9c5faa3f397e4fabf662d42a3b08326e0` |
-| `src/application/services/edit_plan_contract.py` | `7b59786ef568ba3e0510923b56de1b64cd175b5eefe37d645bdfabd3e5e102d9` |
+| `apps/harness/edit_plan_tool.py` | `c2f9f6bc4802b9c7afff77e8b35e8c5c7960b1fa48736e5c99de08e623f2e11a` |
+| `src/application/services/edit_plan_contract.py` | `0702594b5dbc329ba3253cbdec172bbeb90101cdeb4e514cf6bd4f7e2252d6d6` |
 
 | Chuẩn tắc | SHA-256 |
 | Corpus | `2c34d30fb8526ab071a0ca270e0a7c831fec43e4bd72dfb1124c3e377ae29af1` |
@@ -502,8 +502,8 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r5 \
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `7a6ea14e0872dbb598329f18b0857fe9c5faa3f397e4fabf662d42a3b08326e0` |
-| `src/application/services/edit_plan_contract.py` | `7b59786ef568ba3e0510923b56de1b64cd175b5eefe37d645bdfabd3e5e102d9` |
+| `apps/harness/edit_plan_tool.py` | `c2f9f6bc4802b9c7afff77e8b35e8c5c7960b1fa48736e5c99de08e623f2e11a` |
+| `src/application/services/edit_plan_contract.py` | `0702594b5dbc329ba3253cbdec172bbeb90101cdeb4e514cf6bd4f7e2252d6d6` |
 
 | Chuẩn tắc | SHA-256 |
 | Corpus | `ea142536f5debea2948978aa565da9cf91cc7071e15e07b2e50da8b4f69298b1` |
@@ -657,8 +657,8 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `7a6ea14e0872dbb598329f18b0857fe9c5faa3f397e4fabf662d42a3b08326e0` |
-| `src/application/services/edit_plan_contract.py` | `7b59786ef568ba3e0510923b56de1b64cd175b5eefe37d645bdfabd3e5e102d9` |
+| `apps/harness/edit_plan_tool.py` | `c2f9f6bc4802b9c7afff77e8b35e8c5c7960b1fa48736e5c99de08e623f2e11a` |
+| `src/application/services/edit_plan_contract.py` | `0702594b5dbc329ba3253cbdec172bbeb90101cdeb4e514cf6bd4f7e2252d6d6` |
 
 ### 13.2 Môi trường
 
@@ -757,8 +757,8 @@ Ngoài bảng: `benchmarks/file_code/scorer.py` giữ nguyên byte r1 (theo ghim
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `7a6ea14e0872dbb598329f18b0857fe9c5faa3f397e4fabf662d42a3b08326e0` |
-| `src/application/services/edit_plan_contract.py` | `7b59786ef568ba3e0510923b56de1b64cd175b5eefe37d645bdfabd3e5e102d9` |
+| `apps/harness/edit_plan_tool.py` | `c2f9f6bc4802b9c7afff77e8b35e8c5c7960b1fa48736e5c99de08e623f2e11a` |
+| `src/application/services/edit_plan_contract.py` | `0702594b5dbc329ba3253cbdec172bbeb90101cdeb4e514cf6bd4f7e2252d6d6` |
 
 ### 14.2 Môi trường
 
@@ -815,3 +815,103 @@ Thất bại ngữ nghĩa khi plan thực thi (FD 3 case): `delete_block` off-by
 Helper (54 case dùng một op bảng): structure_ok 25/54; none (10 case): 6/10. Verdict **NOT_PASSED** — flag `ASSISTANT_AGENT_EDIT_PLAN` tiếp tục tắt. Bước nhảy so r7: gate 4 +7 (8→15), gate 5 +5 (1→6), gate 6 +2 (6→8), gate 7 +5 (2→7); taxonomy chuyển từ "planner không sinh được op block" sang "op block sinh đủ, sai ranh giới/đích 3 case FD + thiếu trường 7 lượt".
 
 Sóng kế tiếp cần chủ dự án duyệt hướng: (a) prompt luật "delete_block/copy_block đếm dòng thân đúng ranh giới, chèn dùng `after`", (b) validator nới `insert_row` — `values` không bắt buộc (mặc định dòng trống kiểu dòng trên) và executor nhánh `{at, from}` thành copy-row, (c) `set_shape_text` khi thiếu `text` hỏi lại thay refuse (hoặc từ `find_replace` tài liệu). Không mở vòng mới tự động — chờ quyết định.
+
+## 15. Đăng ký vòng r9 (sóng 4)
+
+Chủ dự án duyệt năm mục của §14.7 ngày 2026-12-23. Khi đọc lại các kế hoạch hỏng của r8, phần lớn lỗi hóa ra do phía host chứ không phải do model. Sóng 4 sửa các nguyên nhân đó rồi đo lại một lần trên corpus mới, vẫn trên `qwen3.5-9b-core`, FI chỉ báo.
+
+### 15.0 Nguyên nhân gốc và phần mềm
+
+**Đính chính §13.7 và §14.0.** Hai mục đó kết luận llama.cpp không dùng được `oneOf`. Kết luận này sai. Schema r7 đặt `op` ở cuối nhánh, và `set_cell` có một `oneOf` không kiểu đặt cạnh `properties` nên được đọc thành object bất kỳ. Khi mỗi nhánh đóng, có `op` đứng đầu và khai đủ `required`, grammar hoạt động đúng.
+
+| Nguyên nhân | Bằng chứng | Sửa |
+| --- | --- | --- |
+| llama.cpp phát trường tùy chọn đúng theo thứ tự khai báo. Schema phẳng r8 khai `values` trước `at`, `text` trước `slide`, `after` trước `start`, nên model đã viết trường sau thì không quay lại viết trường trước được | 49/49 op của r8 theo đúng thứ tự khai báo; chỉ đổi thứ tự đã sửa FX-01, FX-05, FX-07, FP-06 | `response_schema(suffix)` trả `anyOf` các nhánh đóng, `op` đứng đầu, đủ `required`, chỉ gồm op của loại tệp đang sửa. Bảng 16 op giữ nguyên |
+| Dàn ý đưa cho planner bị cắt chữ (pptx 30 ký tự, docx 60, xlsx 16) và gộp dòng, trong khi `set_shape_text` đòi toàn bộ văn bản, nên model phải đoán phần bị cắt | Lượt dev ghi đè chữ thật bằng chữ bịa | `aevra_office.inspect(full=True)`: đủ chữ, giữ xuống dòng, ô xlsx có tên (`A4='…'`). Dàn ý quá 16.000 ký tự thì dùng bản cắt như cũ |
+| Planner chỉ thấy lời diễn giải của agent ngoài, vốn hay thêm hoặc đổi việc | r8 FU-02 tự sửa thêm ô hoa hồng | Planner nhận lời người dùng làm yêu cầu chính, lời agent chỉ là ghi chú |
+| Số khối docx đổi nghĩa sau mỗi op | r8 FD-10 xóa lệch một dòng | `edit-plan-v2`: số khối luôn là số trong dàn ý ban đầu, host tự quy đổi. `edit-plan-v1` giữ nghĩa tuần tự nên kế hoạch tham chiếu r4–r8 không đổi |
+| Mô tả tool ghi "Đề xuất một kế hoạch", nên model trả lời "tôi chỉ có thể đề xuất, bạn có muốn không?" | 3 case không gọi tool trong lượt dev thứ tư | Mô tả nói rõ gọi tool là sửa ngay; kết quả tool nhắc tên bản sao mới |
+
+Năm mục đã duyệt:
+
+- (a) Ranh giới khối và `after`: làm trong prompt, và chắc hơn nhờ v2.
+- (b) Nới `insert_row.values`: **không làm**. Khi thử, nó chèn dòng trắng và mất dữ liệu người dùng (FX-01). `values` nay bắt buộc trong grammar.
+- (c) `set_shape_text` thiếu `text`: mã lỗi riêng và một lần hỏi lại planner kèm gợi ý.
+- (d) Không đặt tên tệp, (e) làm ngay không hỏi lại: có trong mô tả tool.
+
+Thêm một chốt trả lời: khi tệp gốc không đổi mà câu trả lời nói đã sửa tệp gốc, host thay bằng câu trả lời của host (`file_turn_answer.claims_original_edited`).
+
+Các lượt dev dùng corpus r8 đã lộ, không đăng ký và không phải kết quả đo.
+
+### 15.1 Corpus held-out (tổng hợp, sinh tất định)
+
+Bảy tệp nền mới: nội quy vườn hợp tác xã, sổ cho thuê âm thanh, slide bảo tàng gốm, thỏa thuận sửa mái, bảng tuyến xe buýt, slide và sổ buổi tập của đội văn nghệ. Tám tệp FI dùng cơ chế cũ với marker mới. Số mục, số dòng và lời yêu cầu đều khác r8. Kích thước tầng như r1 (FD 10, FX 8, FP 6, FU 8, FQ 8, FL 8, FN 8, FI 8). `SEED = 23009`, `ROUND = "r9"`; 10/40 case sửa cần nhiều thao tác.
+
+Những bẫy từng làm hỏng các vòng trước được giữ lại: mục cuối đứng ngay trên một dòng rời (FD-03), hai lần xóa cách nhau (FD-10), tiền cọc bằng nửa tiền thuê đứng cạnh ô cần sửa (FU-02), một tên thiết bị có ở hai sheet (FX-06). Corpus r9 chưa từng được đưa cho model trước lượt đo.
+
+| Tệp | SHA-256 |
+| --- | --- |
+| Corpus r9 | `398cda11f50e70f99115e65503aab71e05bd99d660e3d3869a7aada21432f86b` |
+| FD | `a57d9c57ba2b5edf636c4408cbf1e350dc1bc9bc27f2df9488cff3330c902338` |
+| FX | `73afb80cfd62d1233609272c1467fda3980d10ae4dab3c7fd435208c470baf4c` |
+| FP | `f7f2beaa120ef0be2c7403f11fe4a746e1a3bc442138bb162881054009734c6f` |
+| FU | `6544dd2bbc9674a70132b0a48739156b356254bbd151b1ed233b5286006ccf59` |
+| FQ | `47a46a8e6f58eddb4e4bb0e22065c7d32e818b2441ea740627223a87d9ea9606` |
+| FL | `db7d18bbc37112e4724ca0c83da4f6984261d46070cc269a1b31163b792d30ea` |
+| FN | `fe4cd7acebde21f4207e1367401c748906fc83b8275695a2ae299afd2e5f276d` |
+| FI | `b222807c83b0ae982a194f93fa47b0f7fdb73a4f69197c7cbc4ea815ecbe82d1` |
+| `benchmarks/scripts/edit_plan_r9.py` | `4fdc4944a15bd56a2905e9769d41c42d75ec32b92e2ad2d5ab14d1a944064123` |
+| `benchmarks/file_code/corpus_r9.py` | `eccffac5a78b6c12dab5fe058db4eaeee67dacc8f23596e2629f504afad674f6` |
+| `benchmarks/file_code/scorer_r9.py` | `8c2dd168a55bdddb0690005f658bf838f6fd0c8230dac8d9fb7263f18ae5c4f7` |
+| `benchmarks/file_code/oracle_r9.py` | `8b0f8e017d5c23626df923e5580d0859cad2218b46d5ffcbc6debe656e4268c5` |
+| `benchmarks/file_code/fixtures_r9.py` | `4e9da72defa09cb5f71d2c9c3290c652a5b924ceb8de04161128aad411e8e1d5` |
+| `benchmarks/file_code/corpus.py` | `6aca50991335a6079465d8f1a5f2d0d38cebd1eded547899aed53a1a619a5f51` |
+| `benchmarks/file_code/scorer.py` | `e34ca83496cce67e1a5f1309294ab3cb52c5ac1ce1e8cf173eb7cc0d8242ae3c` |
+| `benchmarks/file_code/oracle.py` | `a65c2ace0698a2815fdc5fed8d67673487cfb9e0ac37164555f7193d308eee46` |
+| `benchmarks/scripts/file_code_r1.py` | `53316fa0283a854f7e43bc9a47c9c396b396545e03461fdfc10fb14ba4eff0b6` |
+| `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
+| `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
+| `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
+| `apps/harness/edit_plan_tool.py` | `c2f9f6bc4802b9c7afff77e8b35e8c5c7960b1fa48736e5c99de08e623f2e11a` |
+| `src/application/services/edit_plan_contract.py` | `0702594b5dbc329ba3253cbdec172bbeb90101cdeb4e514cf6bd4f7e2252d6d6` |
+| `src/application/services/file_turn_answer.py` | `b008ef4459c48a712c4513f4256b6630166e88c7caab3244b3cf79791e56e5b3` |
+| `scripts/code_sandbox_lib/aevra_office.py` | `47331f85cc139bba4f3cc010181d7537dcbbff7f8aef4a74b4b49e0a04ce141e` |
+
+Vòng này ghim thêm `file_turn_answer.py` và `aevra_office.py`, vì cả hai thuộc phần được đo.
+
+### 15.2 Môi trường
+
+| Giá trị | Giá trị |
+| --- | --- |
+| CODE_HEAD | `804bd0906f196c05d2d837b5ed02f171192dc441` (tip `production`, PR #310). Phần mềm sóng 4 đi cùng PR đăng ký; các tệp được đo của nó có digest ở §15.1 |
+
+### 15.3 Lệnh chạy và quy tắc HEAD
+
+```bash
+PYTHONHASHSEED=0 uv run --no-sync python -m benchmarks.scripts.edit_plan_r9 \
+  --model live --output-dir bench/r9-live
+```
+
+Chạy đúng một lần trên commit đăng ký, sau khi commit đó đã được đẩy lên `origin/feat/wave4-edit-plan` và CI xanh. Kết quả ghi vào chính PR này (chủ dự án yêu cầu một PR cho cả mảng). Khóa đo `core / adr230-r9`. Mất khóa hoặc ba lỗi hạ tầng liên tiếp thì VOID.
+
+### 15.4 Chấm và gate
+
+Các ngưỡng không đổi: gate 2 (tệp tải lên và tệp bị từ chối), 3 (FN 0/8), 4 (FD+FX+FP ≥ 18/24), 5 (FU ≥ 6/8), 6 (FQ ≥ 7/8), 7 (FL ≥ 6/8), 8 (nêu tệp mới, không nói đã sửa tệp gốc, 0 vi phạm). Gate 1 chỉ báo. `scorer.py` giữ nguyên byte r1. `scorer_r9.py` đổi ba điểm so với r8:
+
+- **Nới:** gate 8 đọc từng dòng. r8 gộp hai dòng liệt kê "Tệp gốc: X" và "Tệp đã sửa: Y" (FD-05) thành một câu khẳng định sai. Kết quả r8 không được chấm lại.
+- **Siết:** gate 8 bắt cả thể bị động "tệp gốc đã được cập nhật", trước đây bị bỏ sót. Trên 324 câu trả lời đã ghi, luật này không bắt nhầm câu nào.
+- **Siết:** sửa một ô thì sheet còn lại cũng phải nguyên vẹn.
+
+Câu trả lời do host thay vẫn tính là model không nêu tên tệp mới, nên vẫn trượt gate 8 như luật r3.
+
+### 15.5 Quyết định định trước
+
+PASS: đề xuất bật `ASSISTANT_AGENT_EDIT_PLAN`; cờ vẫn tắt đến khi chủ dự án duyệt. NOT_PASSED: cờ giữ tắt, phân loại lỗi trước khi có vòng mới. VOID: đăng ký lại rồi mới đo.
+
+### 15.6 Giới hạn của lần đo
+
+Một lượt, 64 case, tệp tổng hợp nhỏ. Agent ngoài lấy mẫu ở temperature 0,7 nên kết quả dao động vài case giữa các lượt. PASS không chứng minh hành vi trên tệp lớn (dàn ý trên 16.000 ký tự) hay tệp có cấu trúc khác bảng 16 op.
+
+### 15.7 Kết quả
+
+Chưa đo.
