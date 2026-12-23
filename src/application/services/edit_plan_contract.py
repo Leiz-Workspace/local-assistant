@@ -87,6 +87,12 @@ def _marker(value):
     return text(value, MAX_VALUE_CHARS, empty=False)
 
 
+def _no_ellipsis(value):
+    """A plan text field is whole text: no truncation mark (the r6 FD-02/FL-04 lesson)."""
+    if "…" in value or "..." in value:
+        refuse("plan_ellipsis_invalid")
+
+
 def validate_edit_plan(value):
     """Validate one whole edit plan; return it unchanged when every operation passes."""
     keys(value, ("ops",))
@@ -124,6 +130,7 @@ def _set_text(op):
     if "text" not in op:
         refuse()
     _marker(op["text"])
+    _no_ellipsis(op["text"])
     text(op["text"], MAX_REPLACE_CHARS, empty=False)
 
 
@@ -133,6 +140,12 @@ def _find_replace(op):
     if type(_replace) is not str:
         refuse()
     text(_replace, MAX_REPLACE_CHARS)
+    # The r6 FD-02/FL-04 lesson: the model truncated its own text with an ellipsis
+    # ("cập nh…", "Kéo…"), the op matched nothing and the plan silently no-oped. Both
+    # fields must carry whole text, never a truncation mark.
+    for value in (op["find"], _replace):
+        if "…" in value or "..." in value:
+            refuse("plan_ellipsis_invalid")
     limit = op.get("limit", 0)
     if type(limit) is not int or limit < 0 or limit > 1000:
         refuse("plan_limit_invalid")
@@ -147,6 +160,8 @@ def _like_block(op):
     block = src["block"]
     if type(block) is not int or block < 0 or block > 100000:
         refuse("plan_block_invalid")
+    if type(op.get("text")) is str:
+        _no_ellipsis(op["text"])
     after = op.get("after", src["block"])
     if type(after) is not int or after < -1 or after > 100000:
         refuse("plan_block_invalid")
@@ -188,6 +203,7 @@ def _append_row(op):
         refuse("plan_too_large")
     for value in values:
         if type(value) is str:
+            _no_ellipsis(value)
             text(value, MAX_VALUE_CHARS)
         elif type(value) in (int, float) and not isinstance(value, bool):
             if isinstance(value, float):
@@ -225,16 +241,31 @@ def _number_format(op):
 
 
 def _set_cell(op):
-    """One xlsx cell: a bounded A1 address and a text-or-number value (no formulas)."""
+    """One xlsx cell: a bounded A1 address, a text-or-number value or a formula (FX-05).
+
+    ``formula`` is the wave-2 addition (r6 lesson): a totals cell like ``=SUM(D2:D12)``
+    needs an edit, and the r6 contract refused every value starting with ``=``
+    (``plan_formula_invalid``). The formula starts with ``=`` and uses ``{row}`` for the
+    current row, like ``add_column``. ``value`` and ``formula`` are exclusive.
+    """
     _sheet(op)
     cell = op.get("cell")
     if type(cell) is not str:
         refuse("plan_cell_invalid")
     if not 1 <= len(cell) <= 8 or not CELL.fullmatch(cell):
         refuse("plan_cell_invalid")
+    formula = op.get("formula")
+    if formula is not None:
+        if type(formula) is not str or not formula.startswith("="):
+            refuse("plan_formula_invalid")
+        text(formula, 1000)
+        if "value" in op:
+            refuse()
+        return cell.upper(), formula
     value = op.get("value")
     if type(value) is str:
         _marker(value)
+        _no_ellipsis(value)
         value = value.strip()
     elif type(value) in (int, float) and not isinstance(value, bool):
         if isinstance(value, float):
@@ -256,6 +287,7 @@ def _insert_row(op):
         refuse("plan_too_large")
     for value in values:
         if type(value) is str:
+            _no_ellipsis(value)
             text(value, MAX_VALUE_CHARS)
         elif type(value) in (int, float) and not isinstance(value, bool):
             if isinstance(value, float):
@@ -299,6 +331,7 @@ def _set_slide_text(op):
     for line in lines:
         if type(line) is not str:
             refuse()
+        _no_ellipsis(line)
         text(line, MAX_LINE_CHARS)
     return slide
 
@@ -313,6 +346,7 @@ def _set_shape_text(op):
     if type(shape) is not str or not _PLACEHOLDER.fullmatch(shape):
         refuse("plan_shape_invalid")
     _marker(op["text"])
+    _no_ellipsis(op["text"])
     text(op["text"], MAX_REPLACE_CHARS, empty=False)
     return slide, shape
 
@@ -392,7 +426,12 @@ _OP_SCHEMAS = {
     },
     "add_column": {"sheet": _STR, "header": _STR, "formula": _STR, "like": _INT},
     "number_format": {"sheet": _STR, "area": _STR, "format": _STR},
-    "set_cell": {"sheet": _STR, "cell": _STR, "value": {"type": ["string", "number"]}},
+    "set_cell": {
+        "sheet": _STR,
+        "cell": _STR,
+        "value": {"type": ["string", "number"]},
+        "formula": _STR,
+    },
     "insert_row": {
         "sheet": _STR,
         "at": _INT,
@@ -415,7 +454,7 @@ _REQUIRED = {
     "append_row": ("op", "sheet", "values"),
     "add_column": ("op", "sheet", "header"),
     "number_format": ("op", "sheet", "area", "format"),
-    "set_cell": ("op", "sheet", "cell", "value"),
+    "set_cell": ("op", "sheet", "cell"),
     "insert_row": ("op", "sheet", "at", "values"),
     "duplicate_slide": ("op", "from"),
     "delete_slide": ("op", "at"),
@@ -429,12 +468,19 @@ _REQUIRED = {
 def _op_schema(name):
     properties = dict(_OP_SCHEMAS[name])
     properties["op"] = {"const": name}
-    return {
+    schema = {
         "type": "object",
         "properties": properties,
         "required": list(_REQUIRED[name]),
         "additionalProperties": False,
     }
+    if name == "set_cell":
+        # One op object: value XOR formula (the FX-05 lesson; the validator refuses both).
+        schema["oneOf"] = [
+            {"required": ["value"]},
+            {"required": ["formula"]},
+        ]
+    return schema
 
 
 def response_schema():

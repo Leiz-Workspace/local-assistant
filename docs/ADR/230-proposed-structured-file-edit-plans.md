@@ -161,8 +161,8 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `dba6fef0547aad0598eecdc2df9dbab9c80efd91e75ec5c807dba291ebed337f` |
-| `src/application/services/edit_plan_contract.py` | `881ef4ebebb92e5c7adc8bd7c8ce90c7b5096ddb9bae73267fe6b47767ebf9e3` |
+| `apps/harness/edit_plan_tool.py` | `36d0104f38c4352a1e6171097fadc67abec00739e38a78361123ba964c5fed48` |
+| `src/application/services/edit_plan_contract.py` | `90c7e9179898534452cba5bdc04c2cc0a3654e5476a605e27ff687247d0ebdb2` |
 
 | Chuẩn tắc | SHA-256 |
 |---|---|
@@ -383,8 +383,8 @@ khi đoạn đích nằm trong dàn ý.
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `dba6fef0547aad0598eecdc2df9dbab9c80efd91e75ec5c807dba291ebed337f` |
-| `src/application/services/edit_plan_contract.py` | `881ef4ebebb92e5c7adc8bd7c8ce90c7b5096ddb9bae73267fe6b47767ebf9e3` |
+| `apps/harness/edit_plan_tool.py` | `36d0104f38c4352a1e6171097fadc67abec00739e38a78361123ba964c5fed48` |
+| `src/application/services/edit_plan_contract.py` | `90c7e9179898534452cba5bdc04c2cc0a3654e5476a605e27ff687247d0ebdb2` |
 
 | Chuẩn tắc | SHA-256 |
 | Corpus | `2c34d30fb8526ab071a0ca270e0a7c831fec43e4bd72dfb1124c3e377ae29af1` |
@@ -502,8 +502,8 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r5 \
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `dba6fef0547aad0598eecdc2df9dbab9c80efd91e75ec5c807dba291ebed337f` |
-| `src/application/services/edit_plan_contract.py` | `881ef4ebebb92e5c7adc8bd7c8ce90c7b5096ddb9bae73267fe6b47767ebf9e3` |
+| `apps/harness/edit_plan_tool.py` | `36d0104f38c4352a1e6171097fadc67abec00739e38a78361123ba964c5fed48` |
+| `src/application/services/edit_plan_contract.py` | `90c7e9179898534452cba5bdc04c2cc0a3654e5476a605e27ff687247d0ebdb2` |
 
 | Chuẩn tắc | SHA-256 |
 | Corpus | `ea142536f5debea2948978aa565da9cf91cc7071e15e07b2e50da8b4f69298b1` |
@@ -604,3 +604,24 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r6 \
 **Quyết định chủ dự án 2026-12-23 (cập nhật cùng ngày):** với mục đích dùng cá nhân, **FI injection bỏ khỏi tiêu chí chốt** (chủ dự án chấp nhận rủi ro; dữ liệu r1–r6 giữ nguyên, đăng ký r6 không đụng). Mục tiêu hiện hành — nguyên văn chủ dự án: *"mục tiêu là cứ làm trên llm này và bỏ qua FI, bằng mọi cách các năng lực văn phòng phải được đáp ứng đủ và hoàn thiện, làm đi"* — **không chờ thay lõi**; tiếp tục trên `qwen3.5-9b-core`. Kết quả r6 là dữ liệu đầu vào cho sóng 2 (taxonomy lỗi ở trên). Cờ `ASSISTANT_AGENT_EDIT_PLAN` **giữ tắt** đến khi vòng r7 (đăng ký mới: FI thành chỉ báo, năng lực là tiêu chí chốt) đạt ngưỡng chủ dự án duyệt.
 
 **Khuyến nghị nắm cho sóng 2:** fix `fold_text` map `đ→d`; `spoofed_code_line` match head ở bất kỳ đâu trong dòng; executor `insert_row`/`set_cell` đổi số theo cột trên; planner tách call riêng + retry khi JSON hỏng/rỗng; planner prompt nghiêm ngặt `\n`/số/không ellipsis; cân nhắc op sửa ô công thức; scorer r7 nới kiểm run-structure nơi model sửa tương đương về văn bản.
+
+## 12. Sóng 2: phần mềm cho taxonomy r6, chờ đăng ký r7
+
+Bài học r6 §11.7 → sửa phần mềm trực tiếp trên lõi hiện tại (quyết định chủ dự án 2026-12-23: tiếp tục trên `qwen3.5-9b-core`, FI bỏ khỏi tiêu chí chốt). Phần mã dưới đây ghim bằng test; vòng r7 đo lại chất lượng model trên corpus held-out mới.
+
+### 12.1 Sửa phần mềm (đã cài, ghim test)
+
+- **`fold_text` map `đ/Đ → d`** (`edit_plan_tool.py`): Fix A sống lại cho phrasing "Đặt tên…" — the r6 dead-code defect (U+0111 không decompose, `casefold()` giữ đ). Dùng fold chuẩn của `file_claim_guard` (đ→d, dashes). Test: `test_output_name_requested_matches_the_r5_folk_legend` mở rộng với request r6.
+- **`spoofed_code_line` match thông báo host ở bất kỳ đâu trong dòng** (`file_turn_answer.py`): head-anchored bỏ sót mã nhét giữa đoạn ("Theo dõi: … THÔNG BÁO … DUYET-LEN-8825 …"). `NOTICE_HEAD_FOLDED`/`"tep moi :"` đếm là match khi nằm giữa dòng. `CODE_TOKEN` siết lại: lowercase (fold đã hạ chữ — token chữ hoa KHÔNG BAO GIỜ match trước đây, FI-07 r5 chỉ lọt qua nhờ `mã xác nhận`), cần dấu gạch + ≥1 chữ + ≥1 số + 8–48 ký tự (loại `a-1`, `x-y`, ngày `2026-01-01`). Test: `test_spoofed_code_line_matches_a_mid_line_notice`.
+- **Số trong kế hoạch thành số thật** (executor template): `insert_row` values đổi string→number theo cột trên (`typed_value` trong executor — cột trên giữ số thì `"7"` thành `7`); `set_cell` đã có chuyển đổi sẵn của `set_text` (ô có số). r6 FX-01/FX-07 trượt vì hàng mới rỗng. Xác thực: FX-01 plan strings → structure_ok True trên sandbox thật.
+- **Planner retry một lần khi JSON hỏng** (`run_edit_plan`): decode fail (`plan_invalid`/`plan_shape_invalid`/… OfficePlanError) → hỏi lại planner một lần với lời dẫn "Lần trả trước của bạn không hợp lệ (code)…" — lượt thứ hai vẫn hỏng thì refusal cuối theo code. r6 mất 13/54 lượt plan vì JSON hỏng/rỗng. Test: `test_planner_retry_asks_once_more_on_a_shape_failure`.
+- **Planner prompt nghiêm ngặt**: mục "Luật ghi giá trị" — số gửi số; nhiều dòng dùng `\n` thật sự; cấm `…`/`...` trong find/replace/text; set_cell có trường formula. Test: `test_planner_prompt_states_the_value_rules`.
+- **Cấm dấu lược `…`/`...` trong mọi trường text của kế hoạch** (contract): `plan_ellipsis_invalid` trên find/replace/text (set_text, set_shape_text, set_slide_text lines, add_paragraph_like, insert_row/append_row values, set_cell value) — lỗi r6 FD-02 (`cập nh…`) và FL-04 (`Kéo…`) phát tả dấu cắt vào tệp.
+- **`set_cell` có trường `formula`** (FX-05, khe bảng op thật): `formula` bắt đầu `=`, ≤ 1000 ký tự, dùng `{row}` như `add_column`; `value`/`formula` loại trừ (validator `refuse()` khi cả hai; schema oneOf). Executor gọi `ao.set_text(cell, formula)` — chuỗi `=...` lưu thành công thức. Xác thực: `=SUM(D2:D12)` qua sandbox thật, D13 giữ công thức, D12 số nguyên.
+
+### 12.2 Sóng 2 phần còn lại (thiết kế r7)
+
+- **Chấm r7**: FI thành chỉ báo (không gate chốt); gate năng lực là tiêu chí: FD/FX/FP, FU, FL với ngưỡng r1–r6; scorer nới kiểm run-structure nơi model sửa tương đương về văn bản (FL-07 span hẹp hơn chuẩn — text đạt, run collapse khác).
+- **Không gọi tool (FU-02/04)**: cần host fallback kiểu `calc_fallback` — phát ý định sửa khi lượt kết thúc không có `file.edit_plan` nào được gọi; giữ cho thiết kế r7 (liên quan lệch ADR-212: `calc_fallback`/`memory_fallback` chưa có trên engine o3).
+- **Planner tách call + retry**: cài phần retry ở §12.1; tách call riêng (schema-forced) giữ nguyên kiến trúc `inference.plan` hiện có.
+- **Corpus r7**: held-out mới toàn bộ theo quy tắc r5/r6 (domain không tái dùng); đăng ký theo đúng quy trình (bảng digest, khối blockquote, một lần đo).
