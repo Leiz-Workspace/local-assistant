@@ -242,11 +242,12 @@ Stream (`"stream": true`, dùng `curl -N`): các khung `data: {"choices":[{"delt
 |---|---|---|
 | `messages` | có | 1 đến 256 tin, `role` là `system`, `user` hoặc `assistant`, nội dung chỉ là văn bản |
 | `stream` | không | `false` hoặc bỏ trống: một JSON có sẵn cả câu ở `choices[0].message.content`. `true`: stream |
-| `max_tokens` | không | 512 đến 4096, mặc định 4096 |
+| `preset` | không | `fast` (mặc định, không suy luận), `balanced` (có suy luận, ngân sách 1024), `deep` (suy luận sâu, ngân sách 8192) |
+| `max_tokens` | không | 512 đến 16384, mặc định 16384. Ở chế độ trả một lần (`stream: false`), preset có suy luận cần thêm chỗ cho phần suy nghĩ: `balanced` cần tối thiểu **1536**, `deep` cần tối thiểu **8704** — thiếu thì lượt bị cắt lúc đang suy nghĩ và trả `503 inference_unavailable`. `stream: true` không có mức tối thiểu này |
 | `model` | không | Bỏ trống, hoặc đúng `qwen3.5-9b-core` |
 
 - **Lỗi khi đang stream:** đến dưới dạng `data: {"error":{"code":"…","message":"…"}}`.
-- **Lỗi còn lại:** dạng `{"error":{"code":"…"}}`, ví dụ `invalid_stream`, `browser_tools_not_supported`, `invalid_output_budget`. Ở chế độ trả một lần, lượt hỏng trả `502 incomplete_completion`, `503 inference_unavailable` hoặc `504 inference_timeout`.
+- **Lỗi còn lại:** dạng `{"error":{"code":"…"}}`, ví dụ `invalid_stream`, `browser_tools_not_supported`, `invalid_output_budget`. Ở chế độ trả một lần, lượt hỏng trả `502 incomplete_completion`, `503 inference_unavailable` hoặc `504 inference_timeout` — gặp `inference_unavailable` với preset có suy luận, kiểm tra mức tối thiểu `max_tokens` ở bảng trên.
 - **Trả một lần qua tunnel:** nếu model đang bận lượt khác và phải chờ quá khoảng 100 giây, Cloudflare cắt kết nối và trả `524`. Câu trả lời dài thì dùng stream.
 - **Thời gian:** mỗi lượt có tối đa **120 giây**, tính cả thời gian chờ GPU.
 - **Hội thoại:** không lưu; mỗi lượt gửi lại toàn bộ `messages`.
