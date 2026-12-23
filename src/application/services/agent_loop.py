@@ -1175,6 +1175,16 @@ REPEAT_NOTE = (
     "{status}{error}). Change the program to fix it, or answer now with what you have; if "
     "no file was kept, say so. Chương trình giống hệt đã chạy nên không chạy lại."
 )
+# ADR-230 §16: the user asked for a file edit and the model answered without calling the
+# edit tool. The host says so once; the model then calls it, or answers without claiming an
+# edit. A file or tool text never triggers this: only the user's own message does.
+EDIT_TOOL = "file.edit_plan"
+EDIT_NUDGE = (
+    "[Host] Chưa có tệp nào được sửa: bạn chưa gọi file.edit_plan. Nếu người dùng yêu cầu "
+    "sửa tệp, hãy gọi file.edit_plan ngay bây giờ với đúng yêu cầu đó; tool đọc được toàn "
+    "bộ tệp và tự tìm đúng chỗ, kể cả khi người dùng gõ không dấu. Chỉ trả lời bằng chữ "
+    "khi thật sự không có gì để sửa, và không nói là đã sửa hay đã lưu."
+)
 REPEAT_STATUS_CHARS = 120
 REPEAT_ERROR_CHARS = 200
 
@@ -1693,6 +1703,7 @@ class AgentLoop:
             conversation,
             forced=forced,
         )
+        nudged = False
         for index in range(self.max_steps):
             if cancel is not None and cancel.is_set():
                 raise AgentError("agent_cancelled", 499)
@@ -1800,6 +1811,22 @@ class AgentLoop:
                 )
             text, calls, _report = raw
             had_calls = bool(calls)
+            if (
+                not calls
+                and not nudged
+                and index < self.max_steps - 1
+                and EDIT_TOOL in offered
+                and EDIT_TOOL not in previous
+                and getattr(self.registry, "edit_expected", False) is True
+            ):
+                nudged = True
+                logger.info(
+                    "agent_edit_nudge engine=o3 step=%d chars=%d", index, len(text)
+                )
+                if text.strip():
+                    conversation.append({"role": "assistant", "content": text})
+                conversation.append({"role": "user", "content": EDIT_NUDGE})
+                continue
             if text.strip() and calls and self.text_with_calls == "continue":
                 # Text beside calls was written before any of their results: a preamble,
                 # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a

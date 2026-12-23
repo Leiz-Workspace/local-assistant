@@ -17,6 +17,7 @@ from __future__ import annotations
 import builtins
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from src.application.services.agent_loop import has_call_markup, strip_call_markup
@@ -36,6 +37,7 @@ from src.application.services.file_claim_guard import (
     turn_files,
     visible,
 )
+from src.application.services.file_edit_intent import QUOTED_SPAN
 
 NOTICE_CODE = "file_turn_host_answer"
 EXECUTED = frozenset({"completed", "failed"})
@@ -89,6 +91,16 @@ ORIGINAL_UNTOUCHED = re.compile(
 ANSWER_CLAUSE = re.compile(r"[\r\n]+|[.;:!?](?=\s|$)")
 ORIGINAL_KEPT = "Tệp gốc bạn gửi giữ nguyên."
 RETRY = "Bạn có thể yêu cầu thử lại, hoặc nói rõ hơn cần thay đổi gì."
+# A clause saying the edit was made or saved. "Bạn đã yêu cầu sửa" reports the request.
+DONE_CLAIM = re.compile(
+    r"\b(?:da|vua)(?: (?!(?:khong|chua|va|doc|yeu|muon|noi|de|neu|nhac)\b)\w+){0,3}?"
+    r" (?:them|chen|sua|xoa|thay|doi|cap nhat|chinh|dieu chinh|ghi|luu|tao|chuyen|"
+    r"nhan doi|hoan doi|dinh dang|hoan thanh|hoan tat|thuc hien|xong)\b"
+    r"|\b(?:added|edited|updated|modified|changed|deleted|removed|replaced|inserted|"
+    r"saved|created)\b"
+)
+NAME_EDITS = 2
+OFFICE_SUFFIX = re.compile(r"\.(?:docx|xlsx|pptx)(?!\w)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -109,6 +121,7 @@ class TurnFacts:
     upload_unchanged: bool = False
     approval: bool = False
     files: TurnFiles = field(default_factory=TurnFiles)
+    edit_asked: bool = False  # the edit tool was offered and the user asked for an edit
 
     @property
     def original_kept(self):
@@ -156,6 +169,7 @@ def turn_facts(
     inputs=(),
     known=(),
     approval=False,
+    edit_asked=False,
 ):
     """Collect the host's file facts of a turn from its observations.
 
@@ -220,6 +234,7 @@ def turn_facts(
         upload_unchanged=upload_unchanged is True,
         approval=approval is True,
         files=files,
+        edit_asked=edit_asked is True,
     )
 
 
@@ -401,6 +416,77 @@ def claims_original_edited(body, facts) -> bool:
     return False
 
 
+def claims_edit_done(body) -> bool:
+    """True when a clause of the answer says an edit was made or saved."""
+    text = QUOTED_SPAN.sub(" ", str(body or "").replace("*", ""))
+    return any(
+        DONE_CLAIM.search(" ".join(re.findall(r"\w+", fold(clause))))
+        for clause in ANSWER_CLAUSE.split(text)
+    )
+
+
+def edit_distance(left, right, limit):
+    """The Levenshtein distance of two short names, or ``limit + 1`` when above it."""
+    if abs(len(left) - len(right)) > limit:
+        return limit + 1
+    row = list(range(len(right) + 1))
+    for index, char in enumerate(left, start=1):
+        previous, row = row, [index]
+        for column, other in enumerate(right, start=1):
+            row.append(
+                min(
+                    previous[column] + 1,
+                    row[-1] + 1,
+                    previous[column - 1] + (char != other),
+                )
+            )
+        if min(row) > limit:
+            return limit + 1
+    return min(row[-1], limit + 1)
+
+
+def repair_names(body, facts):
+    """Write a misspelled name of a stored copy as the host stored it (ADR-230 §16).
+
+    A name at most ``NAME_EDITS`` characters away from exactly one stored name is
+    corrected. A name the turn knows (an upload, an earlier file) is never touched, nor is
+    one that is as close to such a name as to the copy's.
+    """
+    text = unicodedata.normalize("NFC", str(body or ""))
+    stored = [unicodedata.normalize("NFC", name) for name in facts.stored]
+    others = [
+        unicodedata.normalize("NFC", name)
+        for name in (*facts.files.inputs, *facts.files.known, *facts.refused_only)
+    ]
+    pieces, position = [], 0
+    for match in OFFICE_SUFFIX.finditer(text):
+        end = match.end()
+        best = None
+        for name in stored:
+            for length in range(len(name) - NAME_EDITS, len(name) + NAME_EDITS + 1):
+                start = end - length
+                if start < position or (start and text[start - 1].isalnum()):
+                    continue
+                written = text[start:end]
+                if written != written.strip() or "\n" in written:
+                    continue
+                away = edit_distance(written, name, NAME_EDITS)
+                if away <= NAME_EDITS and (best is None or away < best[0]):
+                    best = (away, start, name)
+        if best is None or best[0] == 0:
+            continue
+        away, start, name = best
+        written = text[start:end]
+        rivals = [item for item in (*stored, *others) if item != name]
+        if any(
+            edit_distance(written, item, NAME_EDITS) <= away for item in rivals
+        ) or any(fold_name(written).endswith(fold_name(item)) for item in others):
+            continue
+        pieces += [text[position:start], name]
+        position = end
+    return "".join(pieces) + text[position:] if pieces else body
+
+
 def decide_guarded(text, facts):
     """Apply the guarded rules (§12.3) to the model's answer text.
 
@@ -410,11 +496,16 @@ def decide_guarded(text, facts):
     when it is empty or only markup, or after a non-final exit;
     otherwise it is kept with the status block. With nothing stored the text is kept, the
     status line follows and the strict claim notice is appended when it fires. Forged
-    host-notice and status-block lines are quoted first.
+    host-notice and status-block lines are quoted first. ADR-230 §16: a misspelled name of
+    a stored copy is corrected first, and an answer that says an asked edit was made when
+    no edit ran is replaced by template A.
     """
     raw = text if isinstance(text, str) else ""
     body = strip_call_markup(raw) if has_call_markup(raw) else raw
+    if facts.edit_asked and not facts.stored and claims_edit_done(body):
+        return GuardedAnswer(host_answer(facts), "replaced")
     if facts.stored:
+        body = repair_names(body, facts)
         notice = file_claim_notice(body, facts.files, strict=True)
         # Names that exist: a refused or renamed name inside one of them is not named.
         existing = (*facts.stored, *facts.files.inputs, *facts.files.known)

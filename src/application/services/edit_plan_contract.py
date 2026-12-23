@@ -411,7 +411,29 @@ def decode_edit_plan(raw):
     if set(value) - {"schema", "ops"}:
         refuse()
     ops = validate_edit_plan({"ops": value["ops"]})
-    return sequential_blocks(ops) if value["schema"] == PLAN_SCHEMA_V2 else ops
+    if value["schema"] != PLAN_SCHEMA_V2:
+        return ops
+    return outline_rows(sequential_blocks(ops))
+
+
+ROW_ADDING = frozenset({"insert_row", "append_row"})
+ROW_REFERRING = frozenset({"insert_row", "set_cell", "number_format"})
+
+
+def outline_rows(ops):
+    """Mark the xlsx operations whose rows are outline rows after the plan added a row.
+
+    Only the executor sees the cells, so it resolves the marked rows (``outline``: True).
+    Plans that never refer to a row after adding one are unchanged.
+    """
+    added, result = set(), []
+    for op in ops:
+        if op["op"] in ROW_REFERRING and op["sheet"] in added:
+            op = {**op, "outline": True}
+        if op["op"] in ROW_ADDING:
+            added.add(op["sheet"])
+        result.append(op)
+    return result
 
 
 BLOCK_OPS = frozenset({"set_text", "add_paragraph_like", "copy_block", "delete_block"})
