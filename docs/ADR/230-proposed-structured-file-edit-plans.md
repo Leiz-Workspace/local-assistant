@@ -792,3 +792,7 @@ PASS: `ASSISTANT_AGENT_EDIT_PLAN` được đề xuất bật live (cờ vẫn t
 ### 14.6 Giới hạn của lần đo
 
 Một lần duy nhất; 64 case; không chấm năng lực dựa trên sự chạm FI. Model trả lời phỏng (scripted) chỉ dùng dry-run; run live đọc thật.
+
+### 14.7 Kết quả
+
+Chưa đo — điền sau run (một lần, theo đăng ký).
