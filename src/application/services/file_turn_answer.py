@@ -90,6 +90,7 @@ ORIGINAL_UNTOUCHED = re.compile(
 )
 ANSWER_CLAUSE = re.compile(r"[\r\n]+|[.;:!?](?=\s|$)")
 ORIGINAL_KEPT = "Tệp gốc bạn gửi giữ nguyên."
+EDIT_DROPPED = "Được, tôi không sửa gì. Tệp gốc bạn gửi giữ nguyên."
 RETRY = "Bạn có thể yêu cầu thử lại, hoặc nói rõ hơn cần thay đổi gì."
 # A clause saying the edit was made or saved. "Bạn đã yêu cầu sửa" reports the request.
 DONE_CLAIM = re.compile(
@@ -122,6 +123,8 @@ class TurnFacts:
     approval: bool = False
     files: TurnFiles = field(default_factory=TurnFiles)
     edit_asked: bool = False  # the edit tool was offered and the user asked for an edit
+    question: str = ""  # what the edit tool asks before it may edit (ADR-230 §22)
+    dropped: bool = False  # the user called the asked edit off
 
     @property
     def original_kept(self):
@@ -170,6 +173,7 @@ def turn_facts(
     known=(),
     approval=False,
     edit_asked=False,
+    dropped=False,
 ):
     """Collect the host's file facts of a turn from its observations.
 
@@ -184,6 +188,7 @@ def turn_facts(
     renamed = []
     writes = False
     failed_after_save = False
+    question = ""
     for observation in observations or ():
         if getattr(observation, "tool", None) not in ("code.run", "file.edit_plan"):
             continue
@@ -197,6 +202,8 @@ def turn_facts(
             failed_after_save = bool(stored_order)
             continue
         writes = writes or display.get("writes") is True
+        asked = display.get("question")
+        question = asked if isinstance(asked, str) else ""
         if "status" in display and (
             display.get("status") != "completed" or display.get("exit_code") != 0
         ):
@@ -235,6 +242,8 @@ def turn_facts(
         approval=approval is True,
         files=files,
         edit_asked=edit_asked is True,
+        question="" if stored else question,
+        dropped=dropped is True and not stored,
     )
 
 
@@ -242,6 +251,8 @@ def answer_policy(facts, flag_on):
     """``pass``, ``host`` or ``guarded`` for one turn (§12.3 table)."""
     if not flag_on or not facts.file_layout or facts.approval:
         return "pass"
+    if facts.question or facts.dropped:
+        return "host"
     if not facts.stored and (facts.writes or facts.rejected or facts.failed):
         return "host"
     return "guarded"
@@ -303,6 +314,10 @@ def side_effect_line(facts):
 
 def host_answer(facts):
     """The host's text of a turn: template A (nothing stored) or B (a file stored)."""
+    if facts.question:
+        return f"{facts.question}\n\n{status_line(facts)}"
+    if facts.dropped:
+        return f"{EDIT_DROPPED}\n\n{status_line(facts)}"
     lines = []
     if facts.stored:
         lines.append(

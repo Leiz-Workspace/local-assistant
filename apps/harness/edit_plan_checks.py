@@ -834,7 +834,7 @@ def unnamed_rows(ops, facts, said):
     """
     if OTHER_ROWS.search(fold(said)):
         return []
-    spoken = " ".join(re.findall(r"\w+", fold(said)))
+    spoken = " ".join(re.findall(r"\w+", typed(said)))
     found = []
     for sheet in {op.get("sheet") for op in ops if op.get("op") == "set_cell"}:
         named, holders = set(), {}
@@ -844,11 +844,11 @@ def unnamed_rows(ops, facts, said):
                 continue
             if value.startswith("=") or row == facts.totals.get(sheet):
                 continue
-            holders.setdefault(" ".join(re.findall(r"\w+", fold(value))), set()).add(
+            holders.setdefault(" ".join(re.findall(r"\w+", typed(value))), set()).add(
                 row
             )
         for text, rows in holders.items():
-            if len(text) > 1 and re.search(rf"\b{re.escape(text)}\b", spoken):
+            if len(text) > 1 and names_text(text, spoken):
                 named |= rows if len(rows) == 1 else set()
         changed = {}
         for op in ops:
@@ -894,6 +894,22 @@ def missing_numbers(ops, facts, said):
     if str(len(rows)) in lost:
         lost.remove(str(len(rows)))
     return lost
+
+
+def blank_rows(ops, said):
+    """New rows without any value that the user did not ask for.
+
+    Seen for "add a column": the plan put an empty row under the header and moved every
+    formula off its row.
+    """
+    if re.search(r"\b(?:dong|hang|rows?|lines?)\b", fold(said or "")):
+        return []
+    return [
+        op
+        for op in ops
+        if op.get("op") in ("insert_row", "append_row")
+        and not any(str(value or "").strip() for value in op.get("values") or ())
+    ]
 
 
 def translated_values(ops, said):
@@ -963,24 +979,77 @@ def is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def typed(text):
+    """A text as typed, lower case, one space apart. ``fold`` of it has the same length."""
+    return " ".join(unicodedata.normalize("NFC", str(text or "")).casefold().split())
+
+
+def misread(label, said):
+    """The spans of ``said`` that equal ``label`` only once the marks are gone.
+
+    "tổ Phục vụ" does not name the row "Phúc". A message typed without marks has none.
+    """
+    said, label = typed(said), typed(label)
+    plain_said = fold(said)
+    if said == plain_said or len(said) != len(plain_said):
+        return []
+    return [
+        found.span()
+        for found in re.finditer(rf"(?<!\w){re.escape(fold(label))}(?!\w)", plain_said)
+        if said[found.start() : found.end()] != label
+    ]
+
+
+def names_text(label, said):
+    """Whether the message holds this whole text of the file, marks included."""
+    found = re.findall(
+        rf"(?<!\w){re.escape(fold(typed(label)))}(?!\w)", fold(typed(said))
+    )
+    return len(found) > len(misread(label, said))
+
+
+def other_row_named(label, place, rows, text):
+    """Whether ``text`` also names a row other than ``place``, apart from ``label``.
+
+    ``text`` is typed as the user did; which of the two rows is meant is not settled here.
+    """
+    text = re.sub(rf"(?<!\w){re.escape(typed(label))}(?!\w)", " ", typed(text))
+    holders = {}
+    for row, cells in rows.items():
+        for value in cells.values():
+            if isinstance(value, str) and len(value.strip()) > 1 and value[0] != "=":
+                holders.setdefault(value.strip(), set()).add(row)
+    return any(
+        place not in where and names_text(value, text)
+        for value, where in holders.items()
+    )
+
+
 def asked_changes(facts, said):
     """The changes the message spells out, and the message without them.
 
     "đổi Phân bón thành 25" names one row of the file and its new number. Each change is a
     ``set_cell``; it needs a row found once, and one numeric column or a named header.
     """
-    text = fold(unicodedata.normalize("NFC", said or ""))
-    labels, rows = {}, data_rows(facts)
+    spoken = typed(said)
+    text = fold(spoken)
+    if len(text) != len(spoken):
+        return [], said
+    labels, rows, written = {}, data_rows(facts), {}
     for place, cells in rows.items():
         for value in cells.values():
             if isinstance(value, str) and not value.startswith("="):
                 labels.setdefault(fold(value).strip(), set()).add(place)
+                written[fold(value).strip()] = value.strip()
     changes = []
     # Longest first, so "xeng nho" is not read as "xeng".
     for label in sorted(labels, key=len, reverse=True):
         if len(label) < 2 or len(labels[label]) != 1:
             continue
         ((sheet, row),) = labels[label]
+        heard = text
+        for start, end in misread(written[label], spoken):
+            heard = f"{heard[:start]}{'_' * (end - start)}{heard[end:]}"
         found = re.search(
             r"(?:\b(?P<verb>sua|doi|thay|chinh|cap nhat|dat lai|tang|giam|change|update|set|"
             r"edit)\b(?P<what>(?:(?!\bva\b|\broi\b|\bthem\b|[,;.\n]).){0,40}?))?"
@@ -988,16 +1057,19 @@ def asked_changes(facts, said):
             r"(?:(?!\bva\b|\broi\b|\bthem\b|[,;\n]).){0,30}?"
             r"\b(?:thanh|con|len|xuong|to)\s+(?P<number>\d{1,3}(?:[.,]\d{3})+|\d+)"
             r"(?=\s*(?:$|[,;\n]|\.(?!\d)|(?:va|roi|trong|o|nhe|nha|giup|cho|luu|and|then|in)\b))",
-            text,
+            heard,
         )
         if not found or re.search(r"\b(?:ten|chu|name)\b", found["what"] or ""):
+            continue
+        part = slice(*found.span())
+        if other_row_named(written[label], (sheet, row), rows, spoken[part]):
             continue
         numeric = [c for c, v in rows[(sheet, row)].items() if is_number(v)]
         named = [
             column
             for column in numeric
             if (header := fold(str(facts.cells.get((sheet, f"{column}1"), ""))).strip())
-            and header in found[0]
+            and header in text[part]
         ]
         columns = named if len(named) == 1 else numeric
         if len(columns) != 1:
@@ -1011,7 +1083,11 @@ def asked_changes(facts, said):
                 "value": number,
             }
         )
-        text = f"{text[: found.start()]} {text[found.end() :]}"
+        # Both stay one space apart, so a place in one is the same place in the other.
+        text, spoken = (
+            " ".join(f"{words[: found.start()]} {words[found.end() :]}".split())
+            for words in (text, spoken)
+        )
     return changes, text if changes else said
 
 
@@ -1116,7 +1192,7 @@ def tidied(raw, facts, said):
     belongs, before any row is added; a new row carries its own values and stays above the
     totals row; and the part of a request that only adds never writes over a value.
     """
-    ops = plan_ops(raw)
+    ops = slide_order(plan_ops(raw), facts, said)
     left = [op for op in ops if not writes_same_text(op, ops, facts)]
     changes, rest = asked_changes(facts, said)
     if changes:
@@ -1152,7 +1228,7 @@ def settled(raw, facts, words, said):
         name = op.get("op")
         if op in added:
             continue
-        header = longer_header(op, said)
+        header = longer_header(op, said) or reused_header(op, facts, said)
         if header is not None:
             op = {**op, "header": header}
         if wanted is not None and name == "add_paragraph_like":
@@ -1203,6 +1279,7 @@ def refused(ops, facts, words, said):
         or added_beside_delete(ops, said)
         or missing_numbers(ops, facts, asked_changes(facts, said)[1])
         or missing_quotes(ops, facts, said)
+        or blank_rows(ops, said)
         or lost_totals(ops, facts, said)
         or unnamed_rows(ops, facts, said)
         or any(
@@ -1314,6 +1391,76 @@ def untrue_text(ops, facts, said):
     if held or named or key.rstrip(".") in fold(plain(added[0].get("text"))):
         return None
     return quotes[0]
+
+
+SWAPS = re.compile(r"\b(?:hoan doi|doi cho|doi vi tri|trao doi|swap)\b")
+COPIES = re.compile(
+    r"\b(?:nhan doi|nhan ban|sao chep|duplicate|ban sao cua slide|copy of (?:the )?slide|"
+    r"slide (?:moi )?(?:giong het|y het))\b"
+)
+# "Add a slide just like X, right after it" asks for a copy and nothing else.
+COPY_PLACE = re.compile(
+    r"\bthem (?:mot |1 )?(?=slide\b|ban sao\b)|\badd (?:a |one )?(?=slide\b|copy\b)|"
+    r"\b(?:(?:dat|chen|nam|de) (?:no |ban sao )?)?ngay (?:phia )?sau\b|\bright after\b"
+)
+ELSEWHERE = re.compile(
+    r"\b(?:truoc|sau|cuoi|dau|vi tri|len|xuong|sang|thu|before|after|end|first|last|"
+    r"position)\b"
+)
+# "bộ slide" and "bản sửa" are no edits, also typed without marks.
+SLIDE_EDITS = re.compile(
+    r"(?<!trong )\bbo\b(?! slide dinh kem)|(?<!ban )\bsua\b|\b(?:doi|thay|xoa|them|chen|viet|ghi|dat|chuyen|doi|"
+    r"cap nhat|tieu de|noi dung|chu|ten|edit|change|delete|remove|add|insert|write|rename|"
+    r"title|text|move|replace)\b"
+)
+
+
+def slide_order(ops, facts, said):
+    """The slide operations the message settles by itself (ADR-230 §22).
+
+    "Hoán đổi" of two named slides is one swap: two moves in a row shift each other. A
+    request that only copies a slide neither rewrites, deletes nor moves one.
+    """
+    titles = {}
+    for place, text in facts.places.items():
+        if isinstance(place, tuple) and place[1] == "ph0" and typed(text).strip():
+            titles.setdefault(typed(text).strip(), []).append(place[0])
+    named = [title for title in titles if names_text(title, said)]
+    rest = fold(typed(said))
+    for title in sorted(named, key=len, reverse=True):
+        rest = rest.replace(fold(title), " ")
+    kinds = {op.get("op") for op in ops}
+    if SWAPS.search(rest) and kinds and kinds <= {"move_slide", "swap_slides"}:
+        slides = sorted(slide for title in named for slide in titles[title])
+        beside = re.search(r"\b(?:truoc|sau|len|xuong|before|after|cuoi|dau)\b", rest)
+        if len(named) == 2 and len(slides) == 2 and not beside:
+            return ({"op": "swap_slides", "first": slides[0], "second": slides[1]},)
+    if "duplicate_slide" in kinds and COPIES.search(rest):
+        left = COPIES.sub(" ", COPY_PLACE.sub(" ", " ".join(rest.split())))
+        moved = "move_slide" in kinds and (len(named) > 1 or ELSEWHERE.search(left))
+        if not moved and not SLIDE_EDITS.search(left):
+            return tuple(op for op in ops if op.get("op") == "duplicate_slide")
+    return ops
+
+
+def reused_header(op, facts, said):
+    """The one quoted name the file lacks when a new column repeats an old name, or None."""
+    header, sheet = typed(op.get("header")).strip(), op.get("sheet")
+    old = {
+        typed(value).strip()
+        for (title, cell), value in facts.cells.items()
+        if title == sheet and re.fullmatch(r"[A-Z]+1", cell)
+    }
+    if op.get("op") != "add_column" or not header or header not in old:
+        return None
+    held = {typed(value).strip() for value in facts.cells.values()}
+    held |= {typed(title).strip() for title, _ in facts.cells}
+    quotes = [
+        next(group for group in groups if group).strip()
+        for groups in QUOTED.findall(unicodedata.normalize("NFC", said or ""))
+    ]
+    new = [quote for quote in quotes if typed(quote) not in held]
+    return new[0] if len(new) == 1 else None
 
 
 def longer_header(op, said):
@@ -1516,6 +1663,11 @@ def plan_notes(ops, facts, words, said=""):
         f"{block - 1 if side == 'trên' else block}, nhưng kế hoạch đặt ở chỗ khác"
         for side, block in misplaced_lines(ops, facts, said)
     ]
+    if blank_rows(ops, said):
+        notes.append(
+            "- kế hoạch chèn dòng trống mà người dùng không yêu cầu: bỏ thao tác đó; thêm "
+            "cột thì dùng add_column với công thức theo {row}"
+        )
     if added_beside_delete(ops, said):
         notes.append(
             "- người dùng chỉ yêu cầu xóa: bỏ mọi thao tác thêm hay sao chép nội dung"
@@ -1557,7 +1709,7 @@ def plan_notes(ops, facts, words, said=""):
             "- text của dòng mới phải là NGUYÊN VĂN chữ người dùng đặt trong dấu ngoặc kép, "
             "không dịch, không viết lại"
         )
-    if any(longer_header(op, said) is not None for op in ops):
+    if any(longer_header(op, said) or reused_header(op, facts, said) for op in ops):
         notes.append("- tên cột mới phải đúng như người dùng viết, không thêm đơn vị")
     if any(wider_change(op, facts, said) is not None for op in ops):
         notes.append(

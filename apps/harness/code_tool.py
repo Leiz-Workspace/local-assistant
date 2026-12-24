@@ -17,7 +17,7 @@ import unicodedata
 from functools import partial
 
 from src.application.services.assistant_prompt import QUOTED_LINE
-from apps.harness.chart_units import without_invented_units
+from apps.harness.chart_units import states_no_money, without_invented_units
 from src.application.services.output_naming import host_output_name
 from src.application.services.tool_registry import CODE_CHARS, ToolResult
 from src.infrastructure.artifact_store import (
@@ -778,6 +778,20 @@ def run_failed(result):
     return result.status != "completed" or result.exit_code != 0
 
 
+async def unit_sources(store, owner, offered, chosen, resolved, policy):
+    """Every data file of the turn as (name, bytes): where a unit may be stated.
+
+    A program often holds the numbers itself and lists no file, so the listed ones are not
+    enough. Empty when a file cannot be read; then no unit is judged.
+    """
+    if len(chosen) == len(offered):
+        return resolved
+    try:
+        return (await resolve_inputs(store, owner, offered, policy))[0]
+    except CodeRunError:
+        return []
+
+
 async def run_code_tool(
     runner,
     store,
@@ -813,8 +827,10 @@ async def run_code_tool(
     if runner is None or store is None:
         raise CodeRunError("code_run_unavailable")
     policy = getattr(runner, "policy", CodePolicy())
+    offered = list(inputs)
     inputs, listed = await resolve_inputs(store, owner, chosen, policy)
-    tidied = await in_thread(without_invented_units, code, inputs, user_texts)
+    stated = await unit_sources(store, owner, offered, chosen, inputs, policy)
+    tidied = await in_thread(without_invented_units, code, stated, user_texts)
     if tidied != code:
         LOGGER.info("chart_unit_removed run_id=%s", run_id)
         code = tidied
@@ -884,6 +900,9 @@ async def run_code_tool(
     if file_mode:
         # ADR-222 §12.3: the write signal of the answer policy (files layout only).
         display["writes"] = program_writes(code)
+    elif await in_thread(states_no_money, code, stated, user_texts):
+        # ADR-230 §22: amounts in the answer may not carry a unit of money.
+        display["money_unit"] = False
     return ToolResult(
         observation_text(result, listed, outcomes, file_mode),
         stored,

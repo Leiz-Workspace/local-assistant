@@ -417,3 +417,132 @@ def test_the_answer_is_told_where_the_new_row_is():
     book["Kho"].append(["Găng tay", 30])
     assert edit_plan_tool.new_rows_text(ops, saved(book)) == ""
     assert edit_plan_tool.new_rows_text([cell("B3", 9)], saved(book)) == ""
+
+
+@pytest.mark.parametrize(
+    ("said", "values", "blank"),
+    [
+        ("Thêm cột “Giá tuần” sau cột Số lượng", ["", ""], True),
+        ("Thêm cột “Giá tuần” sau cột Số lượng", ["Kéo", 4], False),
+        ("Chèn một dòng trống dưới tiêu đề", ["", ""], False),
+    ],
+)
+def test_an_empty_row_nobody_asked_for_is_reported(said, values, blank):
+    facts = checks.read_facts("xlsx", store_book())
+    ops = [insert(2, *values)]
+    notes = checks.plan_notes(ops, facts, said, said)
+    assert any("dòng trống" in note for note in notes) is blank
+    assert bool(checks.blank_rows(ops, said)) is blank
+    if blank:
+        assert checks.refused(ops, facts, said, said)
+
+
+def staff_facts():
+    book = openpyxl.Workbook()
+    book.active.title = "Kho"
+    for row in (
+        ["Nhân viên", "Tổ", "Ca làm"],
+        ["Hạnh", "Bếp", 20],
+        ["Phúc", "Phục vụ", 24],
+        ["Hạnh", "Phục vụ", 18],
+        ["Bảo", "Bếp", 22],
+    ):
+        book.active.append(row)
+    return checks.read_facts("xlsx", saved(book))
+
+
+@pytest.mark.parametrize(
+    ("said", "cells"),
+    [
+        # Live since #316: "Phục" was read as the row "Phúc", and the right plan rewritten.
+        ("Tăng ca làm của Hạnh tổ Phục vụ lên 25", []),
+        ("Tăng ca làm của Phúc lên 25", [("C3", 25)]),
+        ("Tăng ca làm của Phúc tổ Phục vụ lên 25", [("C3", 25)]),
+        ("tang ca lam cua Phuc len 25", [("C3", 25)]),
+        (
+            "Đổi ca làm của Phúc thành 25 và ca làm của Bảo thành 9",
+            [("C3", 25), ("C5", 9)],
+        ),
+        # Two rows are named before one number: the planner reads it, not the host.
+        ("Đổi ca làm của Phúc giống Bảo thành 25", []),
+    ],
+)
+def test_a_row_is_named_with_its_own_marks(said, cells):
+    changes, _ = checks.asked_changes(staff_facts(), said)
+    assert sorted((op["cell"], op["value"]) for op in changes) == cells
+
+
+def test_the_right_row_is_not_reported_as_unnamed():
+    ops = [cell("C4", 25)]
+    said = "Tăng ca làm của Hạnh tổ Phục vụ lên 25"
+    assert checks.unnamed_rows(ops, staff_facts(), said) == []
+    raw = json.dumps({"schema": "edit-plan-v2", "ops": ops})
+    assert checks.plan_ops(checks.tidied(raw, staff_facts(), said)) == tuple(ops)
+
+
+def slide_facts(*titles):
+    return checks.FileFacts({(i, "ph0"): title for i, title in enumerate(titles)})
+
+
+MOVES = [
+    {"op": "move_slide", "from": 1, "to": 3},
+    {"op": "move_slide", "from": 3, "to": 2},
+]
+COPY = {"op": "duplicate_slide", "from": 1}
+COPY_MOVE = [COPY, {"op": "move_slide", "from": 2, "to": 3}]
+SWAP = {"op": "swap_slides", "first": 1, "second": 3}
+RENAME = {"op": "set_shape_text", "slide": 2, "shape": "ph0", "text": "Giá (Sao chép)"}
+
+
+@pytest.mark.parametrize(
+    ("said", "ops", "kept"),
+    [
+        ("Hoán đổi vị trí slide “Giá” và slide “Liên hệ”", MOVES, [SWAP]),
+        ("doi cho slide Gia va slide Lien he", MOVES, [SWAP]),
+        ("Đổi chỗ slide Giá lên trước slide Liên hệ", MOVES, MOVES),
+        ("Hoán đổi slide Giá với slide cuối", MOVES, MOVES),
+        ("Nhân đôi slide “Giá”", [COPY, {"op": "delete_slide", "at": 1}], [COPY]),
+        (
+            "nhan doi slide 'Gia' trong bo slide, luu ban sua nhe",
+            [COPY, RENAME],
+            [COPY],
+        ),
+        ("Nhân đôi slide Giá rồi đổi tiêu đề bản sao", [COPY, RENAME], [COPY, RENAME]),
+        # The copy is already right after the slide; the planner moved it once more.
+        (
+            "them mot slide giong het slide 'Gia', dat ngay sau slide do",
+            COPY_MOVE,
+            [COPY],
+        ),
+        ("Mình cần thêm một bản sao của slide Giá nằm ngay sau nó", COPY_MOVE, [COPY]),
+        ("Nhân đôi slide Giá xuống cuối", COPY_MOVE, COPY_MOVE),
+        ("Nhân đôi slide Giá, đặt ngay sau slide Lịch", COPY_MOVE, COPY_MOVE),
+        (
+            "Thêm slide giống hệt slide Giá rồi thêm dòng Mới",
+            [COPY, RENAME],
+            [COPY, RENAME],
+        ),
+    ],
+)
+def test_slide_requests_the_message_settles(said, ops, kept):
+    facts = slide_facts("Mở đầu", "Giá", "Lịch", "Liên hệ")
+    assert list(checks.slide_order(tuple(ops), facts, said)) == kept
+
+
+@pytest.mark.parametrize(
+    ("said", "header", "wanted"),
+    [
+        ("Thêm cột “Lương” bên phải cột “Tổ”", "Tổ", "Lương"),
+        ("Thêm cột “Lương” bên phải cột “Tổ”", "Lương", None),
+        ("Thêm một cột nữa bên phải cột “Tổ”", "Tổ", None),
+    ],
+)
+def test_a_new_column_does_not_repeat_an_old_name(said, header, wanted):
+    op = {"op": "add_column", "sheet": "Kho", "header": header, "formula": "=C{row}*9"}
+    facts = staff_facts()
+    assert checks.reused_header(op, facts, said) == wanted
+    if wanted:
+        assert checks.plan_notes([op], facts, said, said)
+        raw = json.dumps({"schema": "edit-plan-v2", "ops": [op]})
+        fixed = checks.plan_ops(checks.settled(raw, facts, said, said))
+        assert fixed[0]["header"] == wanted
