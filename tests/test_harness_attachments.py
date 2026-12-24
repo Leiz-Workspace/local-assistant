@@ -734,8 +734,9 @@ async def test_admission_timeout_is_inference_busy(
 
 @needs_bwrap
 @pytest.mark.asyncio
-async def test_second_concurrent_extract_is_busy(auth_settings, tmp_path):
-    """While one extraction waits on the model, another is refused with 429 at once."""
+async def test_second_concurrent_extract_is_busy(auth_settings, tmp_path, monkeypatch):
+    """While one extraction waits on the model, another is refused after a bounded wait."""
+    monkeypatch.setattr(attachments, "SLOT_SECONDS", 0.05)
     core = MockCore(block=asyncio.Event())
     core.started = asyncio.Event()
     app, _ = make_app(tmp_path, core)
@@ -753,6 +754,22 @@ async def test_second_concurrent_extract_is_busy(auth_settings, tmp_path):
         assert response.status_code == 200
         assert not app.state.attachment_slot.locked()
         assert not app.state.product_harness.admission.locked()
+
+
+@needs_bwrap
+@pytest.mark.asyncio
+async def test_an_upload_waits_for_the_indexing_before_it(auth_settings, tmp_path):
+    """The file before it is still being indexed: the next upload waits instead of failing."""
+    app, _ = make_app(tmp_path, MockCore())
+    async with app.router.lifespan_context(app):
+        async with await lifespan_client(app) as client:
+            slot = attachments.upload_slot(app)
+            await slot.acquire()
+            asyncio.get_running_loop().call_later(0.2, slot.release)
+            headers = upload_headers(auth_settings, "a.txt", "text/plain")
+            response = await client.post(URL, content=b"hello", headers=headers)
+        assert response.status_code == 200
+        assert not slot.locked()
 
 
 # --- disconnects ------------------------------------------------------------------------------

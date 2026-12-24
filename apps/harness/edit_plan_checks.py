@@ -79,6 +79,7 @@ OTHER_ROWS = re.compile(
     r"tat ca|toan bo|giong|bang|doi cho|hoan doi|below|above|after|before|next|other|"
     r"others|rest|except|keep|all|every|same|swap|between)\b"
 )
+TOTAL_WORD = re.compile(r"\b(?:tong|total|sum)\b")
 ADD_WORD = re.compile(r"\b(?:them|chen|bo sung|add|insert|append)\b")
 CHANGE_WORD = re.compile(
     r"\b(?:sua|doi|thay|chinh|cap nhat|xoa|bo(?! sung)|go|chuyen|giam|tang|thanh|dat lai|"
@@ -670,6 +671,39 @@ def whole_rows(ops):
     return result
 
 
+def missing_quotes(ops, facts, said):
+    """Quoted texts for a new row that the plan writes nowhere.
+
+    Under the same conditions as ``missing_numbers``. A quote found in one row of the file,
+    a sheet name or a file name is a place, not data for the new row.
+    """
+    rows = [op for op in ops if op.get("op") in ("insert_row", "append_row")]
+    if not only_adds(said) or not any(
+        len(op.get("values") or ()) < facts.widths.get(op.get("sheet"), 0)
+        for op in rows
+    ):
+        return []
+
+    def tokens(text):
+        return set(re.findall(r"\w+", fold(str(text))))
+
+    held = {}
+    for (sheet, cell), value in facts.cells.items():
+        row = (sheet, re.sub(r"\D", "", cell))
+        held[row] = held.get(row, set()) | tokens(value)
+    places = [*held.values(), *(tokens(name) for name in facts.widths)]
+    written = tokens(json.dumps(ops, ensure_ascii=False))
+    lost = []
+    for match in ANY_QUOTED.finditer(unicodedata.normalize("NFC", said)):
+        quote = next(group for group in match.groups() if group).strip()
+        wanted = tokens(quote)
+        if not wanted or wanted <= written or any(wanted <= place for place in places):
+            continue
+        if not re.search(r"\.\w{2,4}$", quote):
+            lost.append(quote)
+    return lost
+
+
 def is_said(value, said):
     """Whether the message holds this value; numbers match without their separators."""
     if isinstance(value, (int, float)) or re.fullmatch(r"\d+(?:[.,]\d+)*", str(value)):
@@ -710,12 +744,57 @@ def is_copy(op, facts, news, said):
     )
 
 
+def outside_data(op, facts, said):
+    """Whether a cell write lands on the totals row or under the data, unasked."""
+    sheet, place = op.get("sheet"), cell_place(op)
+    total = facts.totals.get(sheet)
+    if place is None or TOTAL_WORD.search(fold(said)):
+        return False
+    return place[1] > facts.last_rows.get(sheet, 0) or (
+        place[1] == total and str(held_value(op, facts)).startswith("=")
+    )
+
+
+def held_value(op, facts):
+    """The value the file holds in the cell of a ``set_cell``, or None."""
+    return facts.cells.get((op.get("sheet"), str(op.get("cell", "")).upper()))
+
+
+def lost_totals(ops, facts, said):
+    """(sheet, cell) of totals formulas a plain value would replace, unasked.
+
+    Under new rows the totals row has moved, so a cell just below the data means it too.
+    """
+    if TOTAL_WORD.search(fold(said)):
+        return []
+    found = []
+    for op in ops:
+        place, sheet = cell_place(op), op.get("sheet")
+        total = facts.totals.get(sheet)
+        if op.get("op") != "set_cell" or place is None or total is None:
+            continue
+        if op.get("value") is None or str(op["value"]).startswith("="):
+            continue
+        added = sum(
+            other.get("op") in ("insert_row", "append_row")
+            and other.get("sheet") == sheet
+            for other in ops
+        )
+        column = re.sub(r"\d", "", str(op["cell"]).upper())
+        summed = ":" in str(facts.cells.get((sheet, f"{column}{total}"), ""))
+        if summed and total <= place[1] <= total + added:
+            found.append((sheet, f"{column}{place[1]}"))
+    return found
+
+
 def own_cells_only(ops, facts, said):
-    """For a request that only adds: cell writes fill the new row or an empty place.
+    """Beside a new row, cell writes fill that row or an empty place.
 
     With one new row in the sheet, a value from the message in the row's next column is the
-    row's own, whatever row number the planner gave it.
+    row's own, whatever row number the planner gave it. When the message also changes
+    something, that holds only for a number that would land outside the data rows.
     """
+    adds = only_adds(said)
     result = []
     news = {}
     for op in ops:
@@ -738,9 +817,10 @@ def own_cells_only(ops, facts, said):
             and value is not None
             and not str(value).startswith("=")
             and is_said(value, said)
+            and (adds or outside_data(op, facts, said))
         ):
             rows[0]["values"].append(value)
-        elif not is_copy(op, facts, rows, said):
+        elif not adds or not is_copy(op, facts, rows, said):
             kept.append(op)
     return kept
 
@@ -805,7 +885,8 @@ def missing_numbers(ops, facts, said):
         spoken = spoken.replace(name, " ")
     # Whole numbers only: "A2" or "NC-5A" is a name, "dòng 6" a place.
     given = re.findall(
-        r"(?<![\w.,-])(?<!dòng )(?<!hàng )(?<!row )\d+(?:[.,]\d+)*(?![\w-])", spoken
+        r"(?<![\w.,-])(?<!dòng )(?<!hàng )(?<!dong )(?<!hang )(?<!row )\d+(?:[.,]\d+)*(?![\w-])",
+        spoken,
     )
     written = re.sub(r"(?<=\d)[.,](?=\d)", "", json.dumps(ops, ensure_ascii=False))
     held = set(re.findall(r"\d+", written))
@@ -867,18 +948,182 @@ def only_adds(said):
     return bool(ADD_WORD.search(spoken)) and not CHANGE_WORD.search(spoken)
 
 
+def data_rows(facts):
+    """The filled cells of each data row, by (sheet, row): no header, no totals row."""
+    rows = {}
+    for (sheet, cell), value in facts.cells.items():
+        column, row = re.fullmatch(r"([A-Z]+)(\d+)", cell).groups()
+        if row != "1" and int(row) != facts.totals.get(sheet):
+            rows.setdefault((sheet, int(row)), {})[column] = value
+    return rows
+
+
+def is_number(value):
+    """Whether a cell or plan value is a plain number."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def asked_changes(facts, said):
+    """The changes the message spells out, and the message without them.
+
+    "đổi Phân bón thành 25" names one row of the file and its new number. Each change is a
+    ``set_cell``; it needs a row found once, and one numeric column or a named header.
+    """
+    text = fold(unicodedata.normalize("NFC", said or ""))
+    labels, rows = {}, data_rows(facts)
+    for place, cells in rows.items():
+        for value in cells.values():
+            if isinstance(value, str) and not value.startswith("="):
+                labels.setdefault(fold(value).strip(), set()).add(place)
+    changes = []
+    # Longest first, so "xeng nho" is not read as "xeng".
+    for label in sorted(labels, key=len, reverse=True):
+        if len(label) < 2 or len(labels[label]) != 1:
+            continue
+        ((sheet, row),) = labels[label]
+        found = re.search(
+            r"(?:\b(?P<verb>sua|doi|thay|chinh|cap nhat|dat lai|tang|giam|change|update|set|"
+            r"edit)\b(?P<what>(?:(?!\bva\b|\broi\b|\bthem\b|[,;.\n]).){0,40}?))?"
+            rf"(?<!\w)[“\"']?{re.escape(label)}[”\"']?(?!\w)"
+            r"(?:(?!\bva\b|\broi\b|\bthem\b|[,;\n]).){0,30}?"
+            r"\b(?:thanh|con|len|xuong|to)\s+(?P<number>\d{1,3}(?:[.,]\d{3})+|\d+)"
+            r"(?=\s*(?:$|[,;\n]|\.(?!\d)|(?:va|roi|trong|o|nhe|nha|giup|cho|luu|and|then|in)\b))",
+            text,
+        )
+        if not found or re.search(r"\b(?:ten|chu|name)\b", found["what"] or ""):
+            continue
+        numeric = [c for c, v in rows[(sheet, row)].items() if is_number(v)]
+        named = [
+            column
+            for column in numeric
+            if (header := fold(str(facts.cells.get((sheet, f"{column}1"), ""))).strip())
+            and header in found[0]
+        ]
+        columns = named if len(named) == 1 else numeric
+        if len(columns) != 1:
+            continue
+        number = int(re.sub(r"[.,]", "", found["number"]))
+        changes.append(
+            {
+                "op": "set_cell",
+                "sheet": sheet,
+                "cell": f"{columns[0]}{row}",
+                "value": number,
+            }
+        )
+        text = f"{text[: found.start()]} {text[found.end() :]}"
+    return changes, text if changes else said
+
+
+def apart_from(ops, changes):
+    """The plan without its own attempt at each spelled-out change, wherever it put it."""
+    left = list(ops)
+    for change in changes:
+        column, row = cell_place(change)
+
+        def attempt(op):
+            place = cell_place(op) if op.get("op") == "set_cell" else None
+            if place is None or op.get("sheet") != change["sheet"]:
+                return None
+            if place == (column, row):
+                return 0
+            if str(op.get("value")) != str(change["value"]):
+                return None
+            return 1 if place[1] == row else 2 if place[0] == column else None
+
+        tries = [
+            (rank, i) for i, op in enumerate(left) if (rank := attempt(op)) is not None
+        ]
+        exact = [i for rank, i in tries if rank == 0]
+        drop = set(exact or [i for _, i in sorted(tries)[:1]])
+        left = [op for i, op in enumerate(left) if i not in drop]
+    return left
+
+
+def numeric_column(facts, sheet, column):
+    """Whether the data rows hold plain numbers in this 1-based column, and only those."""
+    letter = chr(64 + column) if column <= 26 else ""
+    held = [
+        cells.get(letter)
+        for (name, _), cells in data_rows(facts).items()
+        if name == sheet
+    ]
+    held = [value for value in held if value is not None]
+    return bool(held) and all(is_number(value) for value in held)
+
+
+def with_own_number(op, facts, said):
+    """A new row whose number the planner left out or put into the name gets it back.
+
+    "Thêm Kéo 4" became the name "Kéo 4" with an empty or invented amount. Not when the
+    text is quoted, or when names of the file end in numbers too.
+    """
+    values, sheet = op["values"], op.get("sheet")
+    spoken = re.sub(r"(?<=\d)[.,](?=\d{3})", "", said)
+    for index, value in enumerate(values):
+        match = isinstance(value, str) and re.fullmatch(
+            r"(.*[^\W\d].*?)\s+(\d+)", value
+        )
+        if not match or not numeric_column(facts, sheet, index + 2):
+            continue
+        after = values[index + 1] if index + 1 < len(values) else None
+        if after is not None and is_said(after, said) and str(after) != match[2]:
+            continue
+        letter = chr(65 + index)
+        alike = any(
+            re.search(r"\s\d+$", str(cells.get(letter, "")))
+            for (name, _), cells in data_rows(facts).items()
+            if name == sheet
+        )
+        quoted = any(
+            fold(value) in fold(found[0]) for found in ANY_QUOTED.finditer(said)
+        )
+        if alike or quoted or re.findall(r"\d+", spoken).count(match[2]) != 1:
+            continue
+        values = [*values[:index], match[1], int(match[2]), *values[index + 2 :]]
+        break
+    return {**op, "values": values}
+
+
+def with_numbers(ops, facts, said):
+    """The new rows with the numbers the message leaves no doubt about."""
+    if not only_adds(said):
+        return ops
+    ops = [
+        with_own_number(op, facts, said)
+        if op.get("op") in ("insert_row", "append_row") and op.get("values")
+        else op
+        for op in ops
+    ]
+    rows = [op for op in ops if op.get("op") in ("insert_row", "append_row")]
+    lost = missing_numbers(ops, facts, said)
+    if len(rows) != 1 or len(lost) != 1 or not rows[0].get("values"):
+        return ops
+    (row,), number = rows, re.sub(r"[.,]", "", lost[0])
+    place = len(row["values"]) + 1
+    if place > facts.widths.get(row.get("sheet"), 0) or not numeric_column(
+        facts, row.get("sheet"), place
+    ):
+        return ops
+    filled = {**row, "values": [*row["values"], int(number)]}
+    return [filled if op is row else op for op in ops]
+
+
 def tidied(raw, facts, said):
     """The plan without what the host can settle alone, or ``raw`` when it is fine.
 
-    Texts written over themselves go; a new row carries its own values and stays above the
-    totals row; and a request that only adds never writes over a value of the file.
+    Texts written over themselves go; a change the message spells out is written where it
+    belongs, before any row is added; a new row carries its own values and stays above the
+    totals row; and the part of a request that only adds never writes over a value.
     """
     ops = plan_ops(raw)
     left = [op for op in ops if not writes_same_text(op, ops, facts)]
+    changes, rest = asked_changes(facts, said)
+    if changes:
+        left = apart_from(left, changes)
     left = [above_total(op, facts, said) for op in whole_rows(left)]
-    if only_adds(said):
-        left = own_cells_only(left, facts, said)
-    return with_ops(raw, left)
+    left = own_cells_only(left, facts, rest)
+    return with_ops(raw, changes + with_numbers(left, facts, rest))
 
 
 def settled(raw, facts, words, said):
@@ -956,7 +1201,9 @@ def refused(ops, facts, words, said):
         or deleted_but_kept(ops, facts, said)
         or misplaced_lines(ops, facts, said)
         or added_beside_delete(ops, said)
-        or missing_numbers(ops, facts, said)
+        or missing_numbers(ops, facts, asked_changes(facts, said)[1])
+        or missing_quotes(ops, facts, said)
+        or lost_totals(ops, facts, said)
         or unnamed_rows(ops, facts, said)
         or any(
             last > stated for _, stated, last in miscounted_sections(ops, facts, said)
@@ -1288,11 +1535,22 @@ def plan_notes(ops, facts, words, said=""):
             f"- {', '.join(foreign[:4])}: người dùng không viết như vậy; giữ nguyên chữ của "
             "người dùng trong values, không dịch"
         )
-    lost = missing_numbers(ops, facts, said)
+    lost = missing_numbers(ops, facts, asked_changes(facts, said)[1])
     if lost:
         notes.append(
             f"- dòng mới thiếu số người dùng nêu: {', '.join(lost[:6])}; values phải gồm đủ "
             "các cột của dòng, theo thứ tự từ cột A"
+        )
+    notes += [
+        f'- ô {cell} của sheet "{sheet}" là công thức tổng (đã dời theo dòng mới); đừng ghi '
+        "số lên đó: số của dòng mới phải nằm trong values của dòng đó"
+        for sheet, cell in lost_totals(ops, facts, said)
+    ]
+    lost = missing_quotes(ops, facts, said)
+    if lost:
+        notes.append(
+            f"- dòng mới thiếu chữ người dùng đặt trong ngoặc kép: {', '.join(lost[:4])}; "
+            "ghi đúng chữ đó vào cột của nó trong values"
         )
     if untrue_text(ops, facts, said) is not None:
         notes.append(
