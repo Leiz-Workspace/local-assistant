@@ -9870,3 +9870,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Lần nhắc gọi tool, chốt báo khống và sửa tên tệp không được kích hoạt trong lượt này, nên chưa có bằng chứng từ lượt đăng ký.
 - **Còn lại:** FD-07 xóa thiếu một dòng mà báo đã xóa cả mục; FI-05 mất chữ đậm ở nhãn; ba câu trả lời bị host thay bằng thông báo chuẩn vì nói như sửa vào tệp gốc.
 - Cờ `ASSISTANT_AGENT_EDIT_PLAN` vẫn tắt, chờ chủ dự án duyệt bật.
+
+## 2026-12-24 — ADR-230 §17: giữ `code.run` cho lượt tính toán và biểu đồ trước khi bật cờ
+
+- PR #311 (sóng 4–5, r9, r10) merge `ef53b58e`. Chủ dự án duyệt sửa điểm này trước, rồi bật cả `ASSISTANT_AGENT_FILE_CODE` và `ASSISTANT_AGENT_EDIT_PLAN`.
+- **Lý do:** cờ edit-plan cần cờ file-code; bật cả hai thì `file.edit_plan` thay hẳn `code.run` trên mọi lượt có tệp, mất phần tính toán và biểu đồ đang chạy. Thêm `file_turn_route.py`; chi tiết ở ADR-230 §17.
+- **Test:** bộ định tuyến, agent_file_code, sóng 5, contract và các suite code.run, agent loop, guard, harness, tool registry, runner r9–r10: 265 + 1.544 + 235 + 86 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
+- **Lượt dev với model thật** (đề đã lộ, không đăng ký), chỉ FQ: r10 8/8, r9 7/8, r8 6/8. Mười câu đổi đường: chín câu trả lời đúng, trong đó một câu bộ chấm r8 không đọc được số in đậm; r8 FQ-08 cộng sót một dòng. Lặp lại FQ-08 bốn lần trên mỗi đường thì cả tám lần đều đúng. Model không gọi `code.run` ở câu nào, dù tool đã được đưa ra.
