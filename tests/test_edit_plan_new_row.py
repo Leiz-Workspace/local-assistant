@@ -214,12 +214,122 @@ def test_a_change_beside_the_new_row_still_runs(monkeypatch, tmp_path):
 MIXED = "Thêm Găng tay số lượng 30 và sửa số lượng Xẻng thành 9"
 
 
-def test_a_change_in_a_row_the_user_did_not_name_is_refused(monkeypatch, tmp_path):
+def test_a_change_in_a_row_the_user_did_not_name(monkeypatch, tmp_path):
     """Seen in development: the amounts of the new and the named row went astray."""
     ops = [insert(3, "Găng tay"), cell("B3", 9), cell("B4", 30)]
+    rows = edited(monkeypatch, tmp_path, MIXED, ops)
+    assert sorted(rows[:-1], key=str) == sorted(
+        [GOODS[0], ["Xẻng", 9], *GOODS[2:], ["Găng tay", 30]], key=str
+    )
+    # Not spelled out as "thành 9", so nothing tells the host where the number belongs.
     with pytest.raises(edit_plan_tool.EditPlanError) as error:
-        edited(monkeypatch, tmp_path, MIXED, ops)
+        edited(monkeypatch, tmp_path, "Sửa số lượng Xẻng: 9", [cell("B4", 9)])
     assert error.value.code == "plan_target_mismatch"
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [
+        [cell("B3", 9), insert(6, "Găng tay"), cell("B7", 30)],
+        [insert(5, "Găng tay"), cell("B6", 30), cell("B3", 9)],
+        [insert(7, "Găng tay"), cell("B8", 30), cell("B3", 9)],
+        [insert(6, "Găng tay"), cell("B6", 30), cell("B3", 9)],
+    ],
+    ids=["moved-total", "total", "under", "own"],
+)
+def test_an_amount_beside_a_change_stays_off_the_total(monkeypatch, tmp_path, ops):
+    """Seen in development: the new row's amount replaced the totals formula."""
+    rows = edited(monkeypatch, tmp_path, MIXED, ops)
+    assert rows[1] == ["Xẻng", 9] and ["Găng tay", 30] in rows
+    assert rows[-1] == ["Tổng", "=SUM(B2:B6)"]
+
+
+KEO = "Thêm Kéo 4 và đổi Phân bón thành 25"
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [
+        [insert(4, "Kéo 4"), cell("B5", 25)],
+        [insert(7, "Kéo 4"), cell("B7", 4), cell("B5", 25)],
+        [insert(6, "Kéo 4"), cell("B6", 25)],
+        [cell("A5", "25"), insert(6, "Kéo 4"), cell("B6", "=SUM(B2:B6)")],
+        [insert(7, "Kéo 4"), cell("B7", 10), cell("B5", 25)],
+        [insert(7, "Kéo"), cell("B5", 25)],
+        [insert(5, "Kéo", 4), cell("B6", 25)],
+    ],
+    ids=["no-amount", "twice", "swapped", "over-name", "invented", "lost", "moved"],
+)
+@pytest.mark.parametrize("said", [KEO, "them Keo 4 va doi Phan bon thanh 25"])
+def test_an_addition_beside_a_spelled_out_change(monkeypatch, tmp_path, said, ops):
+    """The plans one development run gave for this message; one in eight was right."""
+    rows = edited(monkeypatch, tmp_path, said, ops)
+    assert sorted(rows[:-1], key=str) == sorted(
+        [*GOODS[:3], ["Phân bón", 25], ["Kéo", 4]], key=str
+    )
+    assert rows[-1] == ["Tổng", "=SUM(B2:B6)"]
+
+
+@pytest.mark.parametrize(
+    ("said", "cells"),
+    [
+        ("Đổi Xẻng thành 6 và Phân bón thành 25", {"B3": 6, "B5": 25}),
+        ("Sửa số lượng Xẻng từ 5 thành 1.200 giúp mình", {"B3": 1200}),
+        ("Giảm “Bình tưới” còn 3.", {"B4": 3}),
+        ("change Xẻng to 9 and save", {"B3": 9}),
+        ("Đổi tên Phân bón thành 25", {}),
+        ("Đổi Phân bón thành 25 kg/bao", {}),
+        ("Đổi Phân bón thành Đất sạch", {}),
+        ("Tăng Xẻng thêm 3", {}),
+        ("Phân bón còn 25% thì báo", {}),
+        ("Sửa số lượng thành 9", {}),
+    ],
+)
+def test_changes_the_message_spells_out(said, cells):
+    facts = checks.read_facts("xlsx", store_book())
+    changes, rest = checks.asked_changes(facts, said)
+    assert {op["cell"]: op["value"] for op in changes} == cells
+    assert (rest == said) is not bool(cells)
+
+
+def test_a_change_with_two_number_columns_needs_its_header():
+    book = openpyxl.Workbook()
+    book.active.title = "Kho"
+    for row in (["Tên", "Số lượng", "Đơn giá"], ["Xẻng", 5, 90], ["Kéo", 2, 40]):
+        book.active.append(row)
+    facts = checks.read_facts("xlsx", saved(book))
+    assert checks.asked_changes(facts, "Đổi Xẻng thành 9")[0] == []
+    (change,) = checks.asked_changes(facts, "Sửa đơn giá Xẻng thành 95")[0]
+    assert (change["cell"], change["value"]) == ("C2", 95)
+
+
+@pytest.mark.parametrize(
+    ("said", "values", "kept"),
+    [
+        ("Thêm iPhone 15 số lượng 3", ["iPhone 15", 3], ["iPhone 15", 3]),
+        ("Thêm “Kéo 4” vào kho", ["Kéo 4"], ["Kéo 4"]),
+        ("Thêm Kéo 4", ["Kéo 4"], ["Kéo", 4]),
+    ],
+)
+def test_a_number_in_the_name_of_a_new_row(said, values, kept):
+    facts = checks.read_facts("xlsx", store_book())
+    raw = json.dumps({"schema": "edit-plan-v2", "ops": [insert(6, *values)]})
+    (op,) = checks.plan_ops(checks.tidied(raw, facts, said))
+    assert op["values"] == kept
+
+
+@pytest.mark.parametrize(
+    ("said", "ops", "lost"),
+    [
+        ("Sửa số lượng Xẻng thành 9", [cell("B6", 9)], True),
+        ("Sửa dòng Tổng thành 46", [cell("B6", 46)], False),
+        ("Sửa số lượng Xẻng thành 9", [cell("B3", 9)], False),
+        (MIXED, [insert(6, "Găng tay", 30), cell("B7", 9)], True),
+    ],
+)
+def test_a_number_over_the_totals_formula_is_reported(said, ops, lost):
+    facts = checks.read_facts("xlsx", store_book())
+    assert bool(checks.lost_totals(ops, facts, said)) is lost
 
 
 @pytest.mark.parametrize(
@@ -269,3 +379,41 @@ def test_a_sheet_without_totals_takes_the_row_at_the_end(monkeypatch, tmp_path):
 )
 def test_only_a_message_that_adds_protects_every_value(said, only):
     assert checks.only_adds(said) is only
+
+
+NOTED = [
+    ["Mặt hàng", "Số lượng", "Ghi chú"],
+    ["Xẻng", 5, "cũ"],
+    ["Tổng", "=SUM(B2:B2)", None],
+]
+
+
+@pytest.mark.parametrize(
+    ("said", "values", "lost"),
+    [
+        ("Thêm “Găng tay” 30, ghi chú “hàng mới”", ["Găng tay", 30], ["hàng mới"]),
+        ("Thêm “Găng tay” 30, ghi chú “hàng mới”", ["Găng tay", 30, "Hàng mới"], []),
+        ("Thêm Găng tay 30 ngay dưới dòng “Xẻng cũ”", ["Găng tay", 30], []),
+        ("Thêm Găng tay 30 vào sheet “Kho”", ["Găng tay", 30], []),
+        ("Thêm Găng tay 30 rồi lưu thành “Kho mới.xlsx”", ["Găng tay", 30], []),
+    ],
+)
+def test_quoted_text_left_out_of_a_new_row(said, values, lost):
+    book = openpyxl.Workbook()
+    book.active.title = "Kho"
+    for row in NOTED:
+        book.active.append(row)
+    facts = checks.read_facts("xlsx", saved(book))
+    assert checks.missing_quotes([insert(3, *values)], facts, said) == lost
+
+
+def test_the_answer_is_told_where_the_new_row_is():
+    """The agent said row 7 for a row the host had put in row 6."""
+    book = openpyxl.load_workbook(io.BytesIO(store_book()))
+    book["Kho"].insert_rows(6)
+    book["Kho"]["A6"], book["Kho"]["B6"] = "Găng tay", 30
+    ops = [insert(7, "Găng tay", 30)]
+    assert "dòng mới ở hàng 6;" in edit_plan_tool.new_rows_text(ops, saved(book))
+    book["Kho"].append(["Găng tay", 30])
+    assert edit_plan_tool.new_rows_text(ops, saved(book)) == ""
+    assert edit_plan_tool.new_rows_text([cell("B3", 9)], saved(book)) == ""

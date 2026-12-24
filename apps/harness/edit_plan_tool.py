@@ -10,6 +10,7 @@ the output through the office worker, and keeps the copy under a host name (`out
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import re
@@ -448,6 +449,40 @@ def done_text(ops, corrected):
     return text
 
 
+def new_rows_text(ops, content):
+    """Where the new Excel rows are in the saved copy, for the answer, or "".
+
+    The host may move a row, so the row number the agent has in mind can be wrong.
+    """
+    added = [op for op in ops if op["op"] in ("insert_row", "append_row")]
+    if not added or len({op["sheet"] for op in added}) != 1:
+        return ""
+    import openpyxl
+
+    try:
+        book = openpyxl.load_workbook(io.BytesIO(content))
+        rows = [
+            [str(cell.value) for cell in row]
+            for row in book[added[0]["sheet"]].iter_rows()
+        ]
+    except Exception:
+        LOGGER.warning("edit_plan_new_rows_unread")
+        return ""
+    places = []
+    for op in added:
+        values = [str(value) for value in op.get("values") or ()]
+        found = [
+            number
+            for number, row in enumerate(rows, start=1)
+            if row[: len(values)] == values
+        ]
+        if len(found) != 1:
+            return ""
+        places += found
+    numbers = ", ".join(str(number) for number in sorted(places))
+    return f" Trong bản sao, dòng mới ở hàng {numbers}; nếu nêu số hàng thì dùng đúng số này."
+
+
 async def facts_of(resolved):
     """The file facts the plan checks read; an unreadable file has none."""
     use_library()
@@ -619,7 +654,7 @@ async def keep(
         f'Host đã áp dụng kế hoạch sửa trên "{resolved["name"]}" ({len(ops)} thao tác) và '
         f'lưu bản sao mới "{outcome["name"]}". Tệp gốc không thay đổi. Trả lời người dùng '
         f'bằng đúng tên bản sao mới "{outcome["name"]}", không nói là đã sửa tệp gốc.'
-        f"{done_text(ops, corrected)}",
+        f"{done_text(ops, corrected)}{await in_thread(new_rows_text, ops, content)}",
         (row,),
         display={
             "tool": TOOL,
