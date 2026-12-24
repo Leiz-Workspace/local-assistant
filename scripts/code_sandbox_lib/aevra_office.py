@@ -1496,8 +1496,30 @@ class _DocxRun:
         node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
 
 
+def _changed_part(old, new):
+    """(begin, stop, text): ``old`` without the words it shares with ``new`` at both ends.
+
+    At least one character of ``old`` is always covered, so the text has a run to go to.
+    """
+    before, after = (re.findall(r"\w+|\s+|[^\w\s]", text) for text in (old, new))
+    if before == after:
+        return 0, len(old), new
+    short = min(len(before), len(after))
+    head = next((i for i in range(short) if before[i] != after[i]), short)
+    tail = next(
+        (i for i in range(short - head) if before[-1 - i] != after[-1 - i]),
+        short - head,
+    )
+    if head + tail == len(before):
+        # Pure insertion: it goes with the word before it, or with the first word.
+        head, tail = (head - 1, tail) if head else (head, tail - 1)
+    begin = len("".join(before[:head]))
+    stop = len(old) - len("".join(before[len(before) - tail :]))
+    return begin, stop, "".join(after[head : len(after) - tail])
+
+
 def _replace_in_runs(runs, old, new, limit=None):
-    """Replace ``old`` across consecutive runs; the run holding a match's start keeps its format."""
+    """Replace ``old`` across consecutive runs; the changed part keeps the format it had."""
     if not old:
         raise ValueError("old text must not be empty")
     texts = [run.text or "" for run in runs]
@@ -1520,14 +1542,21 @@ def _replace_in_runs(runs, old, new, limit=None):
         raise ValueError("position outside the runs")
 
     updated = list(texts)
+
     for position in reversed(positions):
-        first, last = owner(position), owner(position + len(old) - 1)
-        head = position - starts[first]
-        tail = position + len(old) - starts[last]
+        begin, stop, text = position, position + len(old), new
+        if owner(begin) != owner(stop - 1):
+            # The match spans runs: only the part that differs changes, so a bold label
+            # stays bold and the plain text after it stays plain.
+            start, end, text = _changed_part(old, new)
+            begin, stop = position + start, position + end
+        first, last = owner(begin), owner(stop - 1)
+        head = begin - starts[first]
+        tail = stop - starts[last]
         if first == last:
-            updated[first] = updated[first][:head] + new + updated[first][tail:]
+            updated[first] = updated[first][:head] + text + updated[first][tail:]
         else:
-            updated[first] = updated[first][:head] + new
+            updated[first] = updated[first][:head] + text
             for index in range(first + 1, last):
                 updated[index] = ""
             updated[last] = updated[last][tail:]
@@ -1757,8 +1786,8 @@ def replace_text(target, old, new, count=None, *, missing_ok=False):
 
     ``target``: a Word Document, block (d[i]), Paragraph, Table, row or cell; a Workbook,
     Worksheet or Cell (string values, formulas untouched); a Presentation, slide, shape or
-    table cell. A match may span runs: the run where it starts keeps its formatting and
-    receives ``new``. A picture or field mark in a Word run is kept. ``count`` caps the
+    table cell. A match may span runs: only the part that differs changes, in the run
+    where it starts. A picture or field mark in a Word run is kept. ``count`` caps the
     replacements. No match raises LookupError naming the closest text, unless ``missing_ok``
     (then 0 is returned).
     """
