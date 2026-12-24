@@ -12,6 +12,8 @@ import sys
 import time
 from urllib.parse import urlsplit
 
+from apps.cli.client import ClientError, DEFAULT_AUTH
+
 LOG_DIR = Path.home() / ".local/state/aevra"
 LOG_FILE = LOG_DIR / "desktop.log"
 
@@ -20,7 +22,6 @@ def launch_log_path():
     LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     return LOG_FILE.open("a", encoding="utf-8")
 
-from apps.cli.client import ClientError, DEFAULT_AUTH
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,13 +32,26 @@ def native_command():
     if sys.platform != "linux":
         raise ClientError("native_desktop_dependencies_required", 6)
     bundled = Path(sys.prefix) / "bin/python"
-    if str(Path(sys.prefix)).startswith("/usr/lib/aevra/") and bundled.is_file() and bundled.stat().st_mode & 0o111:
+    if (
+        str(Path(sys.prefix)).startswith("/usr/lib/aevra/")
+        and bundled.is_file()
+        and bundled.stat().st_mode & 0o111
+    ):
         return [str(bundled), "-m", "apps.desktop.main"]
     uv = shutil.which("uv")
     python = Path("/usr/bin/python3")
     if uv is None or not python.is_file():
         raise ClientError("native_desktop_dependencies_required", 6)
-    return [uv, "run", "--offline", "--no-project", "--python", str(python), "python", str(ROOT / "apps/desktop/main.py")]
+    return [
+        uv,
+        "run",
+        "--offline",
+        "--no-project",
+        "--python",
+        str(python),
+        "python",
+        str(ROOT / "apps/desktop/main.py"),
+    ]
 
 
 def check_native(command):
@@ -102,13 +116,39 @@ def ensure_backend(client, auth_file=DEFAULT_AUTH):
     if parsed.hostname != "127.0.0.1" or not 1024 <= (parsed.port or 80) <= 65535:
         raise ClientError("managed_backend_ipv4_port_required", 2)
     bundled_cli = Path(sys.prefix) / "bin/aevra"
-    if str(Path(sys.prefix)).startswith("/usr/lib/aevra/") and bundled_cli.is_file() and bundled_cli.stat().st_mode & 0o111:
-        command = [str(Path(sys.prefix) / "bin/aevra-python"), "-m", "apps.cli.main", "serve", "--port", str(parsed.port), "--auth-file", str(path.absolute())]
+    if (
+        str(Path(sys.prefix)).startswith("/usr/lib/aevra/")
+        and bundled_cli.is_file()
+        and bundled_cli.stat().st_mode & 0o111
+    ):
+        command = [
+            str(Path(sys.prefix) / "bin/aevra-python"),
+            "-m",
+            "apps.cli.main",
+            "serve",
+            "--port",
+            str(parsed.port),
+            "--auth-file",
+            str(path.absolute()),
+        ]
     else:
         uv = shutil.which("uv")
         if uv is None:
             raise ClientError("desktop_backend_runtime_required", 6)
-        command = [uv, "run", "--offline", "--project", str(ROOT), "--no-sync", "aevra", "serve", "--port", str(parsed.port), "--auth-file", str(path.absolute())]
+        command = [
+            uv,
+            "run",
+            "--offline",
+            "--project",
+            str(ROOT),
+            "--no-sync",
+            "aevra",
+            "serve",
+            "--port",
+            str(parsed.port),
+            "--auth-file",
+            str(path.absolute()),
+        ]
     log_handle = launch_log_path()
     process = subprocess.Popen(
         command,
@@ -225,6 +265,7 @@ def main(argv=None):
             str(args.auth_file),
         ]
     )
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

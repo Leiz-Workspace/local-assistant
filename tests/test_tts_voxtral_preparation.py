@@ -47,7 +47,9 @@ def test_reject_manifest_authority(tmp_path, monkeypatch, mutation):
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(value))
     monkeypatch.setattr(prep, "MANIFEST", path)
-    monkeypatch.setattr(prep, "MANIFEST_SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
+    monkeypatch.setattr(
+        prep, "MANIFEST_SHA256", hashlib.sha256(path.read_bytes()).hexdigest()
+    )
     monkeypatch.setattr(prep, "PREPARATION_ALLOWED", True)
     with pytest.raises(ValueError):
         prep.approved_manifest()
@@ -92,10 +94,16 @@ def test_lock_cpu_pins_and_hashes(tmp_path):
     path = tmp_path / "requirements.lock"
     packages = {name.split("[")[0]: version for name, version in prep.PINS.items()}
     packages.update(soundfile="0.14.0", soxr="1.1.0")
-    text = "\n".join(f"{name}=={version} --hash=sha256:{'0' * 64}" for name, version in packages.items())
+    text = "\n".join(
+        f"{name}=={version} --hash=sha256:{'0' * 64}"
+        for name, version in packages.items()
+    )
     path.write_text(text)
     prep.verify_lock(path)
-    for invalid in [text.replace("2.10.0+cpu", "2.10.0"), text + "\nnvidia-cublas-cu12==1"]:
+    for invalid in [
+        text.replace("2.10.0+cpu", "2.10.0"),
+        text + "\nnvidia-cublas-cu12==1",
+    ]:
         path.write_text(invalid)
         with pytest.raises(ValueError):
             prep.verify_lock(path)
@@ -105,7 +113,16 @@ def test_owned_subprocess_timeout_preserves_failure_log(tmp_path):
     """Terminate and join a harmless timed-out child while preserving exclusive first-run output."""
     # A loaded CI host can need well over 0.3 s to start Python, so the timeout leaves room for the child's first line.
     with pytest.raises(TimeoutError):
-        prep.run_step([sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)"], tmp_path, "timeout", timeout=3)
+        prep.run_step(
+            [
+                sys.executable,
+                "-c",
+                "import time; print('started', flush=True); time.sleep(30)",
+            ],
+            tmp_path,
+            "timeout",
+            timeout=3,
+        )
     assert b"started" in (tmp_path / "timeout.log").read_bytes()
     with pytest.raises(FileExistsError):
         prep.run_step([sys.executable, "-c", "pass"], tmp_path, "timeout")
@@ -146,7 +163,9 @@ def test_resume_rejects_unexpected_stage(tmp_path, monkeypatch):
 
 def test_actual_resolved_lock():
     """Check the first real uv lock without installing packages or treating resolution as import compatibility."""
-    prep.verify_lock(prep.PROJECT / "data/backups/d70-voxtral-local-reviewer/requirements.lock")
+    prep.verify_lock(
+        prep.PROJECT / "data/backups/d70-voxtral-local-reviewer/requirements.lock"
+    )
 
 
 def test_completed_preparation_closed_by_default(tmp_path):

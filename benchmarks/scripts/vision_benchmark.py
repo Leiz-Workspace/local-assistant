@@ -1,4 +1,3 @@
-
 import argparse
 import base64
 import json
@@ -20,9 +19,11 @@ args = parser.parse_args()
 
 base_url = f"http://127.0.0.1:{args.port}"
 
+
 def get_json(path):
     with urllib.request.urlopen(base_url + path, timeout=15) as r:
         return json.load(r)
+
 
 health = get_json("/health")
 print("HEALTH:", health)
@@ -31,31 +32,27 @@ models = get_json("/v1/models")
 model_id = models["data"][0]["id"]
 print("MODEL:", model_id)
 
+
 def image_part(filename):
     path = FIXTURES / filename
     data = base64.b64encode(path.read_bytes()).decode("ascii")
     return {
         "type": "image_url",
-        "image_url": {
-            "url": f"data:image/png;base64,{data}"
-        },
+        "image_url": {"url": f"data:image/png;base64,{data}"},
     }
+
 
 tests = [
     {
         "id": "V01",
         "images": ["ocr.png"],
-        "question": (
-            "Read the exact CODE and VALUE in this image. "
-            "Reply briefly."
-        ),
+        "question": ("Read the exact CODE and VALUE in this image. Reply briefly."),
     },
     {
         "id": "V02",
         "images": ["shapes.png"],
         "question": (
-            "Describe the shape and color on the LEFT and RIGHT. "
-            "Reply briefly."
+            "Describe the shape and color on the LEFT and RIGHT. Reply briefly."
         ),
     },
     {
@@ -72,15 +69,13 @@ tests = [
 records = []
 
 for case in tests:
-    content = [
-        {"type": "text", "text": case["question"]}
-    ] + [image_part(name) for name in case["images"]]
+    content = [{"type": "text", "text": case["question"]}] + [
+        image_part(name) for name in case["images"]
+    ]
 
     payload = {
         "model": model_id,
-        "messages": [
-            {"role": "user", "content": content}
-        ],
+        "messages": [{"role": "user", "content": content}],
         "temperature": 0,
         "max_tokens": 192,
         "stream": False,
@@ -122,12 +117,17 @@ for case in tests:
 
 output = RESULTS / f"{args.profile}-vision.json"
 output.write_text(
-    json.dumps({
-        "profile": args.profile,
-        "model_id": model_id,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "tests": records,
-    }, ensure_ascii=False, indent=2) + "\n",
+    json.dumps(
+        {
+            "profile": args.profile,
+            "model_id": model_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "tests": records,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    + "\n",
     encoding="utf-8",
 )
 

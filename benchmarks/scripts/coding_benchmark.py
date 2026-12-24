@@ -1,4 +1,3 @@
-
 import argparse
 import json
 import re
@@ -59,9 +58,7 @@ assert solve("A") is True
 def generate(model, prompt):
     payload = {
         "model": model,
-        "messages": [
-            {"role": "user", "content": prompt}
-        ],
+        "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
         "max_tokens": 512,
         "stream": False,
@@ -99,19 +96,33 @@ def run_in_sandbox(code, tests):
     program = code + "\n\n" + tests + "\nprint('TESTS_PASSED')\n"
 
     command = [
-        "docker", "run", "--rm", "-i",
-        "--network", "none",
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "none",
         "--read-only",
-        "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges",
-        "--user", "65534:65534",
-        "--pids-limit", "64",
-        "--memory", "512m",
-        "--memory-swap", "512m",
-        "--cpus", "1",
-        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--user",
+        "65534:65534",
+        "--pids-limit",
+        "64",
+        "--memory",
+        "512m",
+        "--memory-swap",
+        "512m",
+        "--cpus",
+        "1",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
         IMAGE,
-        "python", "-B", "-",
+        "python",
+        "-B",
+        "-",
     ]
 
     try:
@@ -124,10 +135,7 @@ def run_in_sandbox(code, tests):
             check=False,
         )
         return {
-            "passed": (
-                process.returncode == 0
-                and "TESTS_PASSED" in process.stdout
-            ),
+            "passed": (process.returncode == 0 and "TESTS_PASSED" in process.stdout),
             "returncode": process.returncode,
             "stdout": process.stdout[:4000],
             "stderr": process.stderr[:4000],
@@ -155,9 +163,7 @@ def main():
         finish_reason = None
 
         try:
-            answer, finish_reason = generate(
-                args.model, task["prompt"]
-            )
+            answer, finish_reason = generate(args.model, task["prompt"])
             code = extract_code(answer)
 
             if finish_reason != "stop":
@@ -171,9 +177,7 @@ def main():
                     "stderr": "Generated code exceeds size limit",
                 }
             else:
-                result = run_in_sandbox(
-                    code, task["tests"]
-                )
+                result = run_in_sandbox(code, task["tests"])
         except Exception as exc:
             result = {
                 "passed": False,
@@ -186,22 +190,18 @@ def main():
             "answer": answer,
             "finish_reason": finish_reason,
             "sandbox": result,
-            "elapsed_seconds": round(
-                time.perf_counter() - started, 3
-            ),
+            "elapsed_seconds": round(time.perf_counter() - started, 3),
         }
 
         results.append(record)
         print(
-            f'{"PASS" if result["passed"] else "FAIL"}'
-            f' | {task["id"]}'
-            f' | {record["elapsed_seconds"]:.2f}s'
+            f"{'PASS' if result['passed'] else 'FAIL'}"
+            f" | {task['id']}"
+            f" | {record['elapsed_seconds']:.2f}s"
         )
 
     report = {
-        "timestamp_utc": datetime.now(
-            timezone.utc
-        ).isoformat(),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "model": args.model,
         "profile": args.profile,
         "passed": sum(r["passed"] for r in results),

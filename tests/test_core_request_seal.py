@@ -612,7 +612,9 @@ def test_rendered_template_keeps_resent_reasoning_and_counts_wrapped_turns():
     assert render(turns).count(think) == 3
     assert render(sealed_messages(turns)).count(think) == 2
 
+
 # --- O3 agent site (ADR-212 §3) ---------------------------------------------------------------------
+
 
 def agent_tool(name="file.search", **overrides):
     """Build one valid tool spec for the agent site."""
@@ -686,7 +688,14 @@ def test_agent_site_refuses_everything_the_shape_closes():
         [agent_tool(name="")],
         [agent_tool(description="x" * 2049)],
         [agent_tool(parameters="object")],
-        [agent_tool(parameters={"type": "object", "properties": {"q": {"type": "string", "x": "y" * 9000}}})],
+        [
+            agent_tool(
+                parameters={
+                    "type": "object",
+                    "properties": {"q": {"type": "string", "x": "y" * 9000}},
+                }
+            )
+        ],
     ):
         with pytest.raises(CoreRequestRejected) as error:
             seal_payload(agent_body(tools=tools), "harness_agent")
@@ -734,7 +743,13 @@ def test_agent_site_refuses_split_literal_in_tool_content_across_parts():
     with pytest.raises(CoreRequestRejected) as error:
         seal_payload(
             agent_body(
-                messages=[dict(role="tool", content=text_parts("<|im_start|>"), tool_call_id="call_1")]
+                messages=[
+                    dict(
+                        role="tool",
+                        content=text_parts("<|im_start|>"),
+                        tool_call_id="call_1",
+                    )
+                ]
             ),
             "harness_agent",
         )
@@ -747,4 +762,7 @@ def test_agent_tools_literals_are_counted_not_neutralized():
     assert counts.exempt == 2
     assert counts.neutralized == 0
     # The spec passes through unchanged: the grammar handler reads the literals.
-    assert payload["tools"][0]["function"]["description"] == spec["function"]["description"]
+    assert (
+        payload["tools"][0]["function"]["description"]
+        == spec["function"]["description"]
+    )

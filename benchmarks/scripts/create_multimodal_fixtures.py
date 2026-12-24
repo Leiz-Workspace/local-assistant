@@ -1,4 +1,3 @@
-
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 import subprocess
@@ -6,6 +5,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "benchmarks/fixtures/multimodal"
 OUT.mkdir(parents=True, exist_ok=True)
+
 
 def font(size):
     candidates = [
@@ -16,6 +16,7 @@ def font(size):
         if Path(path).is_file():
             return ImageFont.truetype(path, size)
     raise RuntimeError("No suitable font installed")
+
 
 big = font(70)
 medium = font(40)
@@ -64,14 +65,29 @@ for i, (color, word) in enumerate(
 segments = []
 for i in range(1, 4):
     segment = OUT / f"segment_{i}.mp4"
-    subprocess.run([
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-y", "-loop", "1", "-framerate", "2",
-        "-i", str(OUT / f"scene_{i}.png"),
-        "-t", "2",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        str(segment),
-    ], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-loop",
+            "1",
+            "-framerate",
+            "2",
+            "-i",
+            str(OUT / f"scene_{i}.png"),
+            "-t",
+            "2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(segment),
+        ],
+        check=True,
+    )
     segments.append(segment)
 
 concat = OUT / "concat.txt"
@@ -80,14 +96,26 @@ concat.write_text(
     encoding="utf-8",
 )
 
-subprocess.run([
-    "ffmpeg", "-hide_banner", "-loglevel", "error",
-    "-y", "-f", "concat", "-safe", "0",
-    "-i", str(concat),
-    "-c", "copy",
-    str(OUT / "sequence.mp4"),
-], check=True, cwd=OUT)
+subprocess.run(
+    [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(concat),
+        "-c",
+        "copy",
+        str(OUT / "sequence.mp4"),
+    ],
+    check=True,
+    cwd=OUT,
+)
 
 print("Fixtures created:", OUT)
 print("Video:", OUT / "sequence.mp4")
-

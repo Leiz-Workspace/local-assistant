@@ -188,14 +188,23 @@ async def test_actual_blocked_child_is_joined_after_repeated_cancellation(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_real_data_librarian_reads_csv_json_and_text_from_one_approved_root(tmp_path, caplog):
+async def test_real_data_librarian_reads_csv_json_and_text_from_one_approved_root(
+    tmp_path, caplog
+):
     """Exercise the pinned protocol against a useful local evidence server (P7 7.4 / P8 MCP)."""
     caplog.set_level("INFO")
     root = tmp_path / "data"
     root.mkdir()
-    (root / "q4.csv").write_text("month,revenue,note\n10,1200,ok\n11,1350,growth\n12,980,slowdown\n", encoding="utf-8")
-    (root / "office.json").write_text('{"invoices": 12, "status": "reviewed", "owner": "finance"}', encoding="utf-8")
-    (root / "notes.txt").write_text("quarterly close at 1200\nQ4 slowdown watch\n", encoding="utf-8")
+    (root / "q4.csv").write_text(
+        "month,revenue,note\n10,1200,ok\n11,1350,growth\n12,980,slowdown\n",
+        encoding="utf-8",
+    )
+    (root / "office.json").write_text(
+        '{"invoices": 12, "status": "reviewed", "owner": "finance"}', encoding="utf-8"
+    )
+    (root / "notes.txt").write_text(
+        "quarterly close at 1200\nQ4 slowdown watch\n", encoding="utf-8"
+    )
     secret = tmp_path / "secret.txt"
     secret.write_text("TOPSECRET", encoding="utf-8")
     source = pathlib.Path("tests/fixtures/mcp/data_librarian_server.py").read_bytes()
@@ -214,18 +223,31 @@ async def test_real_data_librarian_reads_csv_json_and_text_from_one_approved_roo
     adapter = McpAdapter(owner, (server,), profile="core")
     try:
         await adapter.discover(owner, "data-root")
-        rows = await adapter.call(owner, "data-root", "csv_rows", {"file": "q4.csv", "limit": 3})
+        rows = await adapter.call(
+            owner, "data-root", "csv_rows", {"file": "q4.csv", "limit": 3}
+        )
         assert "1200" in "\n".join(rows.content) and rows.content_trust == "untrusted"
-        document = await adapter.call(owner, "data-root", "json_lookup", {"file": "office.json", "key": "status"})
+        document = await adapter.call(
+            owner, "data-root", "json_lookup", {"file": "office.json", "key": "status"}
+        )
         assert "reviewed" in "\n".join(document.content)
-        found = await adapter.call(owner, "data-root", "text_search", {"file": "notes.txt", "term": "slowdown"})
+        found = await adapter.call(
+            owner, "data-root", "text_search", {"file": "notes.txt", "term": "slowdown"}
+        )
         assert "slowdown" in "\n".join(found.content)
         # Path traversal and secret reads fail closed: the local model refuses the
         # arguments and the server never reads outside the pinned root (either refusal is fine).
         with pytest.raises(McpError, match="not_allowed|peer_error"):
-            await adapter.call(owner, "data-root", "csv_rows", {"file": "../../secret.txt"})
+            await adapter.call(
+                owner, "data-root", "csv_rows", {"file": "../../secret.txt"}
+            )
         with pytest.raises(McpError, match="not_allowed|peer_error"):
-            await adapter.call(owner, "data-root", "text_search", {"file": "../secret.txt", "term": "TOPSECRET"})
+            await adapter.call(
+                owner,
+                "data-root",
+                "text_search",
+                {"file": "../secret.txt", "term": "TOPSECRET"},
+            )
         # The secret never reached the log or any result.
         assert "TOPSECRET" not in caplog.text
     finally:

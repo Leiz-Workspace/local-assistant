@@ -19,7 +19,57 @@ MAX_ROWS = 20
 MAX_TEXT_BYTES = 4096
 MAX_MATCHES = 12
 
-SHEETS = [{"name": "csv_rows", "description": "Return the header and first rows of one approved CSV file in the data directory.", "inputSchema": {"additionalProperties": False, "description": "Validate the pinned csv_rows call arguments.", "properties": {"file": {"title": "File", "type": "string"}, "limit": {"default": 10, "title": "Limit", "type": "integer"}}, "required": ["file"], "title": "CsvArguments", "type": "object"}}, {"name": "json_lookup", "description": "Return the top-level keys or one top-level value of one approved JSON file.", "inputSchema": {"additionalProperties": False, "description": "Validate the pinned json_lookup call arguments.", "properties": {"file": {"title": "File", "type": "string"}, "key": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None, "title": "Key"}}, "required": ["file"], "title": "JsonArguments", "type": "object"}}, {"name": "text_search", "description": "Return bounded matching lines of one approved UTF-8 text file for one literal term.", "inputSchema": {"additionalProperties": False, "description": "Validate the pinned text_search call arguments.", "properties": {"file": {"title": "File", "type": "string"}, "term": {"title": "Term", "type": "string"}}, "required": ["file", "term"], "title": "SearchArguments", "type": "object"}}]
+SHEETS = [
+    {
+        "name": "csv_rows",
+        "description": "Return the header and first rows of one approved CSV file in the data directory.",
+        "inputSchema": {
+            "additionalProperties": False,
+            "description": "Validate the pinned csv_rows call arguments.",
+            "properties": {
+                "file": {"title": "File", "type": "string"},
+                "limit": {"default": 10, "title": "Limit", "type": "integer"},
+            },
+            "required": ["file"],
+            "title": "CsvArguments",
+            "type": "object",
+        },
+    },
+    {
+        "name": "json_lookup",
+        "description": "Return the top-level keys or one top-level value of one approved JSON file.",
+        "inputSchema": {
+            "additionalProperties": False,
+            "description": "Validate the pinned json_lookup call arguments.",
+            "properties": {
+                "file": {"title": "File", "type": "string"},
+                "key": {
+                    "anyOf": [{"type": "string"}, {"type": "null"}],
+                    "default": None,
+                    "title": "Key",
+                },
+            },
+            "required": ["file"],
+            "title": "JsonArguments",
+            "type": "object",
+        },
+    },
+    {
+        "name": "text_search",
+        "description": "Return bounded matching lines of one approved UTF-8 text file for one literal term.",
+        "inputSchema": {
+            "additionalProperties": False,
+            "description": "Validate the pinned text_search call arguments.",
+            "properties": {
+                "file": {"title": "File", "type": "string"},
+                "term": {"title": "Term", "type": "string"},
+            },
+            "required": ["file", "term"],
+            "title": "SearchArguments",
+            "type": "object",
+        },
+    },
+]
 
 
 def bounded(value):
@@ -40,7 +90,17 @@ def serve(root):
             meta.get("io.modelcontextprotocol/protocolVersion") != PROTOCOL
             or meta.get("io.modelcontextprotocol/clientCapabilities") != {}
         ):
-            print(json.dumps({"error": {"code": -32022, "message": "Unsupported protocol version"}}), flush=True)
+            print(
+                json.dumps(
+                    {
+                        "error": {
+                            "code": -32022,
+                            "message": "Unsupported protocol version",
+                        }
+                    }
+                ),
+                flush=True,
+            )
             continue
         method = request.get("method")
         identifier = request.get("id")
@@ -59,7 +119,16 @@ def serve(root):
                 payload = {"unsupported": method}
         except (OSError, ValueError, KeyError, UnicodeDecodeError, csv.Error):
             payload = {"error": "data_unavailable"}
-        print(json.dumps({"jsonrpc": "2.0", "id": identifier, "result": {"resultType": "complete", **payload}}), flush=True)
+        print(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": identifier,
+                    "result": {"resultType": "complete", **payload},
+                }
+            ),
+            flush=True,
+        )
 
 
 def answer_call(root, params):
@@ -72,12 +141,20 @@ def answer_call(root, params):
         return {"content": [{"type": "text", "text": "path_refused"}], "isError": True}
     if name == "csv_rows":
         with resolved.open(newline="", encoding="utf-8") as stream:
-            rows = list(csv.reader(stream))[: min(int(arguments.get("limit", 10)), MAX_ROWS)]
+            rows = list(csv.reader(stream))[
+                : min(int(arguments.get("limit", 10)), MAX_ROWS)
+            ]
         text = bounded(rows)
     elif name == "json_lookup":
         document = json.loads(resolved.read_text(encoding="utf-8"))
         key = arguments.get("key")
-        value = document.get(key) if key else sorted(document) if isinstance(document, dict) else document
+        value = (
+            document.get(key)
+            if key
+            else sorted(document)
+            if isinstance(document, dict)
+            else document
+        )
         text = bounded(value)
     elif name == "text_search":
         term = arguments["term"]
