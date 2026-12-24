@@ -825,6 +825,27 @@ def own_cells_only(ops, facts, said):
     return kept
 
 
+def numbers_only(ops):
+    """Whether the plan does nothing but write numbers into cells."""
+    return all(op.get("op") == "set_cell" and is_number(op.get("value")) for op in ops)
+
+
+def row_of_all(shared, said):
+    """The one row that holds every text the message names, as a set; empty when unclear.
+
+    "Hạnh" and "Bếp" are each on two rows, and together on one (ADR-230 §22). A row number
+    ("dòng 4") decides only between rows that hold all the texts.
+    """
+    rows = set.intersection(*shared)
+    told = {
+        int(number)
+        for number in re.findall(r"\b(?:dong|hang|row)\s+(?:so )?(\d+)\b", fold(said))
+    }
+    if rows & told:
+        rows &= told
+    return rows if len(rows) == 1 else set()
+
+
 def unnamed_rows(ops, facts, said):
     """(sheet, cell, named row) where the plan changes a row the user did not name.
 
@@ -847,9 +868,13 @@ def unnamed_rows(ops, facts, said):
             holders.setdefault(" ".join(re.findall(r"\w+", typed(value))), set()).add(
                 row
             )
+        shared = []
         for text, rows in holders.items():
             if len(text) > 1 and names_text(text, spoken):
                 named |= rows if len(rows) == 1 else set()
+                shared.append(rows)
+        if not named and shared and numbers_only(ops):
+            named = row_of_all(shared, said)
         changed = {}
         for op in ops:
             cell = str(op.get("cell", "")).upper()
@@ -1056,7 +1081,8 @@ def asked_changes(facts, said):
             rf"(?<!\w)[“\"']?{re.escape(label)}[”\"']?(?!\w)"
             r"(?:(?!\bva\b|\broi\b|\bthem\b|[,;\n]).){0,30}?"
             r"\b(?:thanh|con|len|xuong|to)\s+(?P<number>\d{1,3}(?:[.,]\d{3})+|\d+)"
-            r"(?=\s*(?:$|[,;\n]|\.(?!\d)|(?:va|roi|trong|o|nhe|nha|giup|cho|luu|and|then|in)\b))",
+            # "5,5" is one number, and not 5.
+            r"(?=\s*(?:$|[,.;\n](?!\d)|(?:va|roi|trong|o|nhe|nha|giup|cho|luu|and|then|in)\b))",
             heard,
         )
         if not found or re.search(r"\b(?:ten|chu|name)\b", found["what"] or ""):
@@ -1089,6 +1115,57 @@ def asked_changes(facts, said):
             for words in (text, spoken)
         )
     return changes, text if changes else said
+
+
+# "Xuống 5" is the new value itself; these words make it a step, a share or a sum.
+STEPS = re.compile(
+    r"\b(?:them|bot|moi|gap|lan|tong|nua|cong|tru|nhan|chia|phan tram|by|more|less|each|"
+    r"total|times|percent)\b|%"
+)
+
+
+def stated_value(said):
+    """The one new number the message states ("xuống 5", "thành 9"), or None.
+
+    A place ("dòng 2", "ô C4") and an old value ("từ 7") are not new numbers. Any other
+    number, or a word that asks for a calculation, leaves the value to the planner.
+    """
+    # The two messages of a joined request stay two clauses.
+    text = fold(re.sub(r"\s*\n\s*", " ; ", unicodedata.normalize("NFC", said or "")))
+    text = re.sub(
+        r"\b(?:dong|hang|row|line|o|cell|cot|column)\s+(?:so |thu )?[a-z]{0,2}\d+\b|"
+        r"\b(?:tu|from)\s+\d+(?:[.,]\d+)*(?=\s)",
+        " ",
+        text,
+    )
+    found = re.findall(
+        r"\b(?:thanh|con|len|xuong|to)\s+(\d{1,3}(?:[.,]\d{3})+|\d+)"
+        r"(?=\s*(?:$|[,.;](?!\d)|(?:o|cho|nhe|nha|a|giup|trong|roi|luu|in|for|please)\b))",
+        text,
+    )
+    if len(found) != 1 or STEPS.search(text):
+        return None
+    if len(re.findall(r"\d+(?:[.,]\d+)*", text)) != 1:
+        return None
+    return int(re.sub(r"[.,]", "", found[0]))
+
+
+def with_stated_value(ops, facts, said):
+    """The plan with the number the user stated in the cells it changes.
+
+    "Giảm lương xuống 5" was once planned as 7 - 5 = 2 (ADR-230 §22). Only a plan that is
+    nothing but numbers over plain numbers is corrected.
+    """
+    value = stated_value(said)
+    if value is None or not ops:
+        return list(ops)
+    for op in ops:
+        place = (op.get("sheet"), str(op.get("cell", "")).upper())
+        if op.get("op") != "set_cell" or op.get("formula"):
+            return list(ops)
+        if not is_number(op.get("value")) or not is_number(facts.cells.get(place)):
+            return list(ops)
+    return [op if op["value"] == value else {**op, "value": value} for op in ops]
 
 
 def apart_from(ops, changes):
@@ -1199,6 +1276,8 @@ def tidied(raw, facts, said):
         left = apart_from(left, changes)
     left = [above_total(op, facts, said) for op in whole_rows(left)]
     left = own_cells_only(left, facts, rest)
+    if not changes:
+        left = with_stated_value(left, facts, said)
     return with_ops(raw, changes + with_numbers(left, facts, rest))
 
 

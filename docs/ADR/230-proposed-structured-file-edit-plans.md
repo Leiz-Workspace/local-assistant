@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-21
 
-**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§22 (PR #317, CORE restart 2026-12-24 18:29), trừ mục "Sửa sau khi lên bản chạy" của §22.
+**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§22 (PR #318, CORE restart 2026-12-24 18:59), trừ mục "Số người dùng đã nêu" của §22.
 
 **Gốc:** `production` `4add18f3` (kết quả r3: STOP).
 
@@ -1309,3 +1309,12 @@ Câu hỏi liệt kê các chỗ khớp kèm giá trị đang có. Harness tự 
 - câu trả lời chuyển sang việc khác ("Tóm tắt file này", "vẽ biểu đồ") không bị ghép vào yêu cầu sửa cũ.
 
 Hội thoại hai lượt với model thật (dev, không đăng ký): 12/12 trên sáu câu mới.
+
+**Số người dùng đã nêu:** thử trên bản chạy của PR #318, "Giảm lương của Hạnh xuống 5" rồi "sửa dòng 2" ghi 2 (model lấy 7 - 5) thay vì 5. Lần theo lỗi này thấy bốn chỗ sai, đã sửa cả bốn:
+
+- "giảm… xuống 5" không được tính là một dạng "sửa", nên câu trả lời "sửa dòng 2" không được ghép và yêu cầu gốc bị mất;
+- khi lời người dùng nêu đúng một số mới ("xuống 5", "lên 25", "thành 9"), harness ghi đúng số đó. Câu cần tính ("thêm 3", "gấp đôi", "5%") vẫn để planner tính;
+- "Hạnh" và "Bếp" đều nằm ở hai dòng nhưng chỉ một dòng có cả hai. Harness giờ nhận ra dòng đó; kế hoạch ghi số vào dòng khác bị trả lại, vẫn sai thì bị từ chối;
+- "thành 5,5" từng bị harness ghi thành 5 (có từ PR #316). Số thập phân giờ do planner ghi.
+
+Model thật (dev, không đăng ký): hội thoại hai lượt 24/24 (trước khi sửa 10/12); bộ mười câu về số, khóa trước lần chạy đầu, 30/30 trước khi sửa phần ghép câu và 20/20 trên mã cuối; Excel r8–r10 24/24, trước khi sửa phần ghép câu; câu mơ hồ 11/11 được hỏi lại. Các kế hoạch của bộ đo cũ không đổi kết quả kiểm.

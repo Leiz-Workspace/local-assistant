@@ -546,3 +546,69 @@ def test_a_new_column_does_not_repeat_an_old_name(said, header, wanted):
         raw = json.dumps({"schema": "edit-plan-v2", "ops": [op]})
         fixed = checks.plan_ops(checks.settled(raw, facts, said, said))
         assert fixed[0]["header"] == wanted
+
+
+@pytest.mark.parametrize(
+    ("said", "value"),
+    [
+        ("Giảm lương của Hạnh xuống 5\nsửa dòng 2", 5),
+        ("Giảm lương của Hạnh xuống 5\ntổ Bếp", 5),
+        ("Tăng ca của Hạnh từ 18 lên 25", 25),
+        ("tang ca cua Hanh len 1.200 nhe", 1200),
+        ("Đổi ô C4 thành 9", 9),
+        ("Giảm lương của Hạnh xuống 5%", None),
+        ("Tăng lương lên thêm 5", None),
+        ("Tăng lương lên gấp 2", None),
+        ("Đổi ca của Phúc thành 9, của Bảo thành 7", None),
+        ("Đổi lương thành 5,5", None),
+        ("Đổi giá thành 5 triệu", None),
+        ("Giảm lương của Hạnh 5", None),
+    ],
+)
+def test_the_new_number_the_message_states(said, value):
+    assert checks.stated_value(said) == value
+
+
+@pytest.mark.parametrize(
+    ("said", "ops", "written"),
+    [
+        # Live after #318: planned as 24 - 5.
+        ("Giảm ca làm của Hạnh xuống 5\ndòng 4", [cell("C4", 13)], [5]),
+        ("Tăng ca của Hạnh lên 25\ncả hai", [cell("C2", 45), cell("C4", 25)], [25, 25]),
+        ("Giảm ca của Hạnh 5\ndòng 4", [cell("C4", 13)], [13]),
+        (
+            "Đổi tổ của Hạnh, ca lên 5\ndòng 4",
+            [cell("B4", "Bếp"), cell("C4", 3)],
+            ["Bếp", 3],
+        ),
+    ],
+)
+def test_a_stated_number_is_written_as_stated(said, ops, written):
+    raw = json.dumps({"schema": "edit-plan-v2", "ops": ops})
+    done = checks.plan_ops(checks.tidied(raw, staff_facts(), said))
+    assert [op["value"] for op in done] == written
+
+
+def test_a_decimal_is_not_cut_to_its_whole_part():
+    """Live since #316: "thành 5,5" was written as 5."""
+    for said in ("Đổi ca làm của Bảo thành 5,5", "Đổi ca làm của Bảo thành 5.5"):
+        assert checks.asked_changes(staff_facts(), said)[0] == []
+    done, _ = checks.asked_changes(staff_facts(), "Đổi ca làm của Bảo thành 5, lưu lại")
+    assert [op["value"] for op in done] == [5]
+
+
+@pytest.mark.parametrize(
+    ("said", "op", "wrong"),
+    [
+        # Development: the reply chose row 2 and the plan wrote row 4.
+        ("Giảm ca của Hạnh xuống 5\ntổ Bếp", cell("C4", 5), True),
+        ("Giảm ca của Hạnh xuống 5\ntổ Bếp", cell("C2", 5), False),
+        ("Giảm ca của Hạnh xuống 5\nsửa dòng 2", cell("C4", 5), True),
+        ("Giảm ca của Hạnh xuống 5\nsửa dòng 4", cell("C4", 5), False),
+        # Not clear which row, or a text that is the new value: left to the planner.
+        ("Giảm ca của Hạnh xuống 5", cell("C4", 5), False),
+        ("Chuyển Hạnh sang tổ Bếp", cell("B4", "Bếp"), False),
+    ],
+)
+def test_two_shared_texts_name_one_row(said, op, wrong):
+    assert bool(checks.unnamed_rows([op], staff_facts(), said)) is wrong
