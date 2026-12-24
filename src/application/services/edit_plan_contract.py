@@ -389,6 +389,30 @@ _CHECKS = {
 }
 
 
+def formula_cells(ops):
+    """Move a set_cell formula written in ``value`` to ``formula`` (ADR-230 §18).
+
+    The planner sometimes picks the wrong one of the two fields; the text is the same and
+    the formula rules still check it.
+    """
+    if type(ops) is not list:
+        return ops
+    fixed = []
+    for op in ops:
+        if (
+            type(op) is dict
+            and op.get("op") == "set_cell"
+            and type(op.get("value")) is str
+            and op["value"].startswith("=")
+            and op.get("formula") is None
+        ):
+            op = {k: v for k, v in op.items() if k not in ("value", "formula")} | {
+                "formula": op["value"]
+            }
+        fixed.append(op)
+    return fixed
+
+
 def decode_edit_plan(raw):
     """Parse the model's JSON strictly and validate the plan; one refusal refuses all."""
     try:
@@ -410,7 +434,7 @@ def decode_edit_plan(raw):
         refuse()
     if set(value) - {"schema", "ops"}:
         refuse()
-    ops = validate_edit_plan({"ops": value["ops"]})
+    ops = validate_edit_plan({"ops": formula_cells(value["ops"])})
     if value["schema"] != PLAN_SCHEMA_V2:
         return ops
     return outline_rows(sequential_blocks(ops))
