@@ -17,6 +17,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
+from apps.harness import edit_plan_checks as checks
 from apps.harness.attachments import sandbox_ready
 from apps.harness.code_tool import CodeRunError, in_thread, keep_output
 from src.application.services.edit_plan_contract import (
@@ -354,6 +355,8 @@ async def run_edit_plan(
             raise EditPlanError(
                 second.code, 502 if second.code == "plan_too_large" else 422
             ) from None
+    said = planner_task("", user_texts)
+    ops = await checked_plan(tools, task, resolved, raw, ops, said)
     content, program = await execute(runner, resolved, ops)
     return await keep(
         store,
@@ -368,6 +371,51 @@ async def run_edit_plan(
         outputs,
         ops,
     )
+
+
+async def checked_plan(tools, task, resolved, raw, ops, said=""):
+    """The plan to run after the host compared it with the file (ADR-230 §18).
+
+    A plan that misses the text it should change, or leaves part of a section the user
+    wants gone, goes back to the planner once with the places. A second plan that still
+    writes over or deletes the wrong place is refused; the user's file and copy stay untouched.
+    """
+    facts = await facts_of(resolved)
+    written = checks.plan_ops(raw)
+    notes = checks.plan_notes(written, facts, task, said)
+    if not notes:
+        return ops
+    LOGGER.info("edit_plan_checked notes=%d", len(notes))
+    again = (
+        f"{task}\n\nHost đã đối chiếu kế hoạch trước của bạn với tệp:\n"
+        + "\n".join(notes)
+        + "\nTrả lại TOÀN BỘ kế hoạch đã sửa, giữ nguyên các thao tác đã đúng."
+    )
+    try:
+        second = await ask_plan(tools, again, resolved)
+        better = decode_edit_plan(second)
+    except (OfficePlanError, EditPlanError):
+        second, better = raw, ops
+    if checks.refused(checks.plan_ops(second), facts, task, said):
+        LOGGER.warning("edit_plan_refused code=plan_target_mismatch")
+        raise EditPlanError("plan_target_mismatch", 422)
+    return better
+
+
+async def facts_of(resolved):
+    """The file facts the plan checks read; an unreadable file has none."""
+    use_library()
+    try:
+        return await in_thread(checks.read_facts, resolved["suffix"], resolved["bytes"])
+    except Exception:
+        LOGGER.warning("edit_plan_facts_unavailable suffix=%s", resolved["suffix"])
+        return checks.FileFacts()
+
+
+def use_library():
+    """Make the sandbox's office library importable on the host."""
+    if str(LIBRARY) not in sys.path:
+        sys.path.insert(0, str(LIBRARY))
 
 
 def planner_task(request, user_texts):
@@ -551,8 +599,7 @@ async def outline_of(resolved):
     import io
     import tempfile
 
-    if str(LIBRARY) not in sys.path:
-        sys.path.insert(0, str(LIBRARY))
+    use_library()
     import aevra_office
 
     def read():
@@ -570,7 +617,11 @@ async def outline_of(resolved):
                     break
             return text
 
-    return await in_thread(read)
+    text = await in_thread(read)
+    if resolved["suffix"] != "docx":
+        return text
+    # Bold body lines are headings the outline does not show, so the host states the spans.
+    return text + checks.section_lines(await facts_of(resolved))
 
 
 # One line per operation: its exact fields, in the grammar's order (optional in brackets).

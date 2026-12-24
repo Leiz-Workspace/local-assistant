@@ -128,7 +128,12 @@ def test_every_reference_plan_executes_and_passes_on_the_real_sandbox(case):
     files = dict(result.files)
     assert edited(key) in files, (case.case_id, sorted(files))
     ok, failures = scorer_r5.structure(case.case_id, files[edited(key)], data)
-    assert ok, (case.case_id, failures)
+    if case.case_id == "FL-07":
+        # The frozen scorer expects the label's bold on the whole line; since ADR-230 §18
+        # the text after the label keeps its own format. Everything else must still pass.
+        assert not ok and set(failures) == {"paragraph_runs", "paragraph_formats"}
+    else:
+        assert ok, (case.case_id, failures)
     # No negative pins in r5: every registered check must reject the original bytes.
     unchanged_ok = set()
     if case.case_id not in unchanged_ok:

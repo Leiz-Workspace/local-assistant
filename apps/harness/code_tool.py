@@ -303,6 +303,28 @@ def code_args(args, allowed=()):
     return code, tuple(identifiers)
 
 
+def named_inputs(code, identifiers, inputs):
+    """Resolve the inputs a program names in its own text (ADR-230 §18).
+
+    A program that opens a kept file by its id would only fail, so the id becomes the path
+    of its mount; an input the program names without listing it is mounted too. Only this
+    turn's own inputs are known here, so no other file is ever reached.
+    """
+    chosen = list(identifiers)
+    for item in inputs:
+        found = item.name in code
+        if item.file_id is not None and item.id in code:
+            found = True
+            code = re.sub(
+                rf"(?:/work/in/)?{re.escape(item.id)}(?:\.(?:csv|tsv|json|xlsx))?",
+                lambda _, name=item.name: f"/work/in/{name}",
+                code,
+            )
+        if found and item.id not in chosen and len(chosen) < MAX_FILES:
+            chosen.append(item.id)
+    return code, tuple(chosen)
+
+
 async def in_thread(function, *arguments, **parameters):
     """Run blocking store work off the event loop and join it before cancellation propagates."""
     task = asyncio.ensure_future(
@@ -758,6 +780,7 @@ async def run_code_tool(
         chosen = list(inputs)
     else:
         code, identifiers = code_args(args, by_id)
+        code, identifiers = named_inputs(code, identifiers, inputs)
         chosen = [by_id[ident] for ident in identifiers]
     if runner is None or store is None:
         raise CodeRunError("code_run_unavailable")
