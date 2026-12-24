@@ -924,6 +924,7 @@ def test_a_rule_past_its_date_is_reported():
     form = dict(
         template=template,
         missing=[],
+        head=["địa danh"],
         dropped=[],
         over=[],
         written=[],
@@ -933,6 +934,7 @@ def test_a_rule_past_its_date_is_reported():
     row = dict(id="x", name="a.docx", media_type="m", size=1, sha256="0")
     text, _, _ = document_tools.form_text("docx", row, form)
     assert "chỉ chắc chắn đến ngày 2027-02-28" in text
+    assert "Phần thể thức đang để dòng chấm: địa danh." in text
 
 
 def test_an_agent_step_picks_the_template_from_the_owners_own_words():

@@ -722,6 +722,7 @@ def clean_values(template, raw, source, today):
         values[key] = value
     values["title"] = file_title(template, raw.get("title", ""), source)
     sign_for_head(template, values)
+    sign_for_body(template, values, source)
     return values, missing, dropped
 
 
@@ -815,6 +816,42 @@ def sign_for_head(template, values):
     if values["quyen_han"] == "KT." and not values.get("chuc_vu_cap_tren"):
         head = match[1]
         values["chuc_vu_cap_tren"] = "Trưởng phòng" if head == "phòng" else head
+
+
+# Bodies that decide together; only for them does one person sign "TM." (Decree 30/2020).
+COLLECTIVE = re.compile(
+    r"(?:ủy ban|uỷ ban|ubnd|hội|hđnd|hđqt|hđtv|chính phủ|quốc hội|ban|đoàn|công đoàn|"
+    r"liên đoàn|tập thể|chi bộ|đảng)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def sign_for_body(template, values, source):
+    """Drop a "TM." the planner added for a body its head runs alone, such as a company."""
+    if template["frame"] not in ("hanh_chinh", "qppl") or (
+        values.get("quyen_han") != "TM."
+    ):
+        return
+    body = (
+        values.get("chuc_vu_cap_tren")
+        or values.get("co_quan")
+        or template.get("options", {}).get("issuer", "")
+    )
+    asked = re.search(r"(?<!\w)(?:TM\.|T/M|thay mặt)", source, re.IGNORECASE)
+    if not COLLECTIVE.match(body.strip()) and not asked:
+        values["quyen_han"] = values["chuc_vu_cap_tren"] = ""
+
+
+def blank_head(template, values):
+    """The parts of the document head left dotted, so the answer never says they are filled."""
+    names = dict(
+        so_van_ban="số văn bản",
+        co_quan_viet_tat="chữ viết tắt cơ quan",
+        dia_danh="địa danh",
+        ngay_van_ban="ngày, tháng ghi trên văn bản",
+    )
+    used = {field["key"] for field in all_fields(template)}
+    return [name for key, name in names.items() if key in used and not values.get(key)]
 
 
 def written_numbers(template, values, source):

@@ -947,6 +947,7 @@ async def templated_file(tools, owner, call, template):
         form=dict(
             template=template,
             missing=missing,
+            head=document_templates.blank_head(template, values),
             dropped=dropped,
             over=document_templates.over_limits(template, values),
             written=document_templates.written_numbers(
@@ -1138,6 +1139,12 @@ def form_text(kind, row, form):
             "Các ô người dùng chưa cho thông tin, đang để dòng chấm: "
             + "; ".join(form["missing"][:12])
             + ". Hãy nêu ngắn gọn để người dùng tự điền hoặc cho thêm thông tin."
+        )
+    if form["head"]:
+        lines.append(
+            "Phần thể thức đang để dòng chấm: "
+            + "; ".join(form["head"])
+            + ". Không nói các phần này đã được điền."
         )
     if form["dropped"]:
         lines.append(

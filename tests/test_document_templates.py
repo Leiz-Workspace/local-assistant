@@ -450,6 +450,35 @@ def test_the_head_of_an_office_never_signs_for_himself():
     assert (values["quyen_han"], values["chuc_vu_cap_tren"]) == ("", "")
 
 
+@pytest.mark.parametrize(
+    "body, said, kept",
+    [
+        ("Công ty Cổ phần Ánh Dương", "Giám đốc ký", False),
+        ("Sở Tài chính", "Giám đốc ký", False),
+        ("Công ty Cổ phần Ánh Dương", "ký thay mặt Ban Giám đốc", True),
+        ("Ủy ban nhân dân xã Bình Minh", "Chủ tịch ký", True),
+        ("Hội đồng quản trị Công ty Ánh Dương", "Chủ tịch ký", True),
+    ],
+)
+def test_only_a_collective_body_is_signed_for(body, said, kept):
+    _, values, _, _ = filled(
+        "cong-van",
+        f"{body}, {said}",
+        co_quan=body,
+        quyen_han="TM.",
+        chuc_vu_ky="Giám đốc",
+    )
+    assert values["quyen_han"] == ("TM." if kept else "")
+
+
+def test_the_blank_parts_of_the_head_are_named():
+    from src.application.services.document_templates import blank_head
+
+    template, values, _, _ = filled("cong-van", "tại Hà Nội", dia_danh="Hà Nội")
+    names = blank_head(template, values)
+    assert "ngày, tháng ghi trên văn bản" in names and "địa danh" not in names
+
+
 def test_invented_dates_of_legal_grounds_are_dotted_out():
     source = "căn cứ Nghị định 30/2020/NĐ-CP ngày 05/3/2020"
     given = [
