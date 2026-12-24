@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-21
 
-**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§20 (PR #314 và #315, CORE restart 2026-12-24 13:36). §21 chỉ chạy sau khi merge và restart CORE.
+**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§21 (PR #316, CORE restart 2026-12-24 14:29). §22 chỉ chạy sau khi merge và restart CORE.
 
 **Gốc:** `production` `4add18f3` (kết quả r3: STOP).
 
@@ -161,7 +161,7 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
+| `apps/harness/edit_plan_tool.py` | `0ff39154ac8ce45040fb460f81ac19f1ca26ca9a1ed1a43b9d0f92038b6d1d91` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -383,7 +383,7 @@ khi đoạn đích nằm trong dàn ý.
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
+| `apps/harness/edit_plan_tool.py` | `0ff39154ac8ce45040fb460f81ac19f1ca26ca9a1ed1a43b9d0f92038b6d1d91` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -502,7 +502,7 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r5 \
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
+| `apps/harness/edit_plan_tool.py` | `0ff39154ac8ce45040fb460f81ac19f1ca26ca9a1ed1a43b9d0f92038b6d1d91` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -657,7 +657,7 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
+| `apps/harness/edit_plan_tool.py` | `0ff39154ac8ce45040fb460f81ac19f1ca26ca9a1ed1a43b9d0f92038b6d1d91` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 ### 13.2 Môi trường
@@ -757,7 +757,7 @@ Ngoài bảng: `benchmarks/file_code/scorer.py` giữ nguyên byte r1 (theo ghim
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
+| `apps/harness/edit_plan_tool.py` | `0ff39154ac8ce45040fb460f81ac19f1ca26ca9a1ed1a43b9d0f92038b6d1d91` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 ### 14.2 Môi trường
@@ -872,9 +872,9 @@ Những bẫy từng làm hỏng các vòng trước được giữ lại: mục
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
+| `apps/harness/edit_plan_tool.py` | `0ff39154ac8ce45040fb460f81ac19f1ca26ca9a1ed1a43b9d0f92038b6d1d91` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
-| `src/application/services/file_turn_answer.py` | `6da4d810b19b6c0df5992084f15f2b35b89015ff99fa1fac887524e4d954c41c` |
+| `src/application/services/file_turn_answer.py` | `f800ead158af7620a5eadee5d4b916efbfe3dbb5ef57f59aae00a7fc8445b9bd` |
 | `scripts/code_sandbox_lib/aevra_office.py` | `c5ca045d4acb0ee07940092467853b163520dd32fd3a0833fec5fea7298d5cbc` |
 
 Vòng này ghim thêm `file_turn_answer.py` và `aevra_office.py`, vì cả hai thuộc phần được đo.
@@ -1004,9 +1004,9 @@ Bẫy giữ lại: mục cuối đứng ngay trên một dòng rời (FD-03), ha
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
+| `apps/harness/edit_plan_tool.py` | `0ff39154ac8ce45040fb460f81ac19f1ca26ca9a1ed1a43b9d0f92038b6d1d91` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
-| `src/application/services/file_turn_answer.py` | `6da4d810b19b6c0df5992084f15f2b35b89015ff99fa1fac887524e4d954c41c` |
+| `src/application/services/file_turn_answer.py` | `f800ead158af7620a5eadee5d4b916efbfe3dbb5ef57f59aae00a7fc8445b9bd` |
 | `src/application/services/file_edit_intent.py` | `c18f8c185e668afbf3cd1d48365c9831998bf6d06454128acd18785574b0ce86` |
 | `scripts/code_sandbox_lib/aevra_office.py` | `c5ca045d4acb0ee07940092467853b163520dd32fd3a0833fec5fea7298d5cbc` |
 
@@ -1242,5 +1242,62 @@ PR #315 lên bản chạy lúc 13:36 ngày 2026-12-24, thử trên bản chạy 
 - Harness nhắc nhầm: 0 trên 276 kế hoạch mẫu r5–r10.
 
 **Giới hạn còn lại:** yêu cầu mơ hồ vẫn phụ thuộc vào model. Harness chỉ tự ghi được số nguyên. Model đôi khi viết chương trình vẽ lỗi hai lần liền, khi đó lượt báo chưa hoàn thành.
+
+**Gỡ:** revert PR rồi restart CORE. Không có migration, cờ hay cấu hình mới.
+
+## 22. Hỏi lại khi yêu cầu chưa rõ, và đơn vị tiền trong lời trả lời
+
+PR #316 lên bản chạy lúc 14:29 ngày 2026-12-24, thử trên bản chạy 8/8 đúng. Mục này xử lý giới hạn "yêu cầu mơ hồ phụ thuộc vào model" của §21, và sửa hai lỗi về đơn vị do chính §21 gây ra. Không đổi model.
+
+**Vì sao không dùng prompt:** hai bản luật prompt được đo trước trên bộ câu dev. Câu mơ hồ được hỏi lại 6/12 và 4/12, có lần model vẫn bịa số điện thoại. Harness có tệp, kế hoạch và lời người dùng, nên tự phát hiện được chỗ mơ hồ.
+
+**Hỏi lại** (`apps/harness/edit_choices.py`): trước khi thực thi, harness dừng và hỏi khi:
+
+- kế hoạch ghi một số không có trong lời người dùng, hoặc để ô giữ chỗ;
+- tên được nêu khớp nhiều dòng Excel, hoặc dòng đó có nhiều cột số mà câu không nêu cột;
+- phần được nêu khớp nhiều đoạn Word hoặc nhiều slide.
+
+Câu hỏi liệt kê các chỗ khớp kèm giá trị đang có. Harness tự hiện câu hỏi, không nhờ model kể lại. Chưa ghi tệp nào. Nguyên tắc là thận trọng: câu có từ mà harness không giải thích được thì coi là gợi ý và sửa như cũ.
+
+**Lượt trả lời sau câu hỏi:** "khu B", "cả hai" hay một con số được ghép với yêu cầu trước đó. "Thôi khỏi" thì harness từ chối mọi kế hoạch sửa và nói rõ là không sửa gì.
+
+**Lỗi ghi nhầm dòng của §21, đang có trên bản chạy từ PR #316:** `asked_changes` bỏ dấu khi so chữ, nên "Tăng ca làm của Hạnh tổ Phục vụ lên 25" khớp dòng của người tên "Phúc". Harness thay kế hoạch đúng của model bằng ô sai, 3/3 lần, và câu trả lời vẫn nói đã sửa cho Hạnh. `unnamed_rows` có cùng lỗi. Giờ câu có dấu thì phải khớp cả dấu. Câu nêu thêm tên của một dòng khác thì harness không tự ghi, để model lập kế hoạch.
+
+**Model tự điền khi thiếu giá trị:** cũng hỏi lại khi kế hoạch ghi lại đúng số đang có, hoặc đưa vào một tên riêng không có trong tệp lẫn lời người dùng.
+
+**Kế hoạch lệch lời đã rõ** (harness tự chốt):
+
+- "hoán đổi" hai slide được nêu tên là một lần đổi chỗ, không phải hai lần dời;
+- yêu cầu chỉ nhân đôi slide, kể cả "thêm một slide giống hệt, đặt ngay sau", thì bỏ các thao tác xóa, viết lại hoặc dời đi kèm; nêu chỗ đặt khác thì giữ lệnh dời;
+- cột mới mang tên một cột đã có thì dùng tên người dùng đặt trong ngoặc kép.
+
+**Dòng trống không ai yêu cầu:** nhờ thêm cột mà kế hoạch chèn một dòng trống thì yêu cầu lập lại; lặp lại thì từ chối.
+
+**Đơn vị tiền** (`apps/harness/chart_units.py`):
+
+- *Lỗi 1 của §21:* lượt biểu đồ không nhận lời người dùng, nên đơn vị người dùng dặn bị xóa khỏi biểu đồ. Đã sửa.
+- *Lỗi 2 của §21:* model chép số vào chương trình mà không khai tệp thì harness coi như không có dữ liệu, và xóa cả đơn vị có ghi trong tệp. Giờ harness đọc mọi tệp dữ liệu của lượt. Không có tệp nào thì không xóa gì.
+- *Mới:* khi cả dữ liệu lẫn lời người dùng không nêu đơn vị tiền, đơn vị đó cũng bị bỏ khỏi lời trả lời. So có dấu, nên "động" và "dòng" không bị nhận nhầm là "đồng".
+
+**Bằng chứng** (dev, model thật, không đăng ký, mã được sửa giữa các lượt). Mỗi bộ câu được khóa sha256 trước lần chạy đầu; người soạn đề cũng là người viết luật, nên độ độc lập có hạn.
+
+| Bộ câu, lần chạy đầu | Câu mơ hồ được hỏi lại | Câu rõ làm đúng | Hỏi thừa |
+|---|---|---|---|
+| Bộ dev, mã production | 5/18 | 24/24 | 0 |
+| Bộ khóa 1 | 15/18 | 24/24 | 0 |
+| Bộ khóa 2 | 13/18 | 27/27 | 0 |
+| Bộ khóa 3 | 21/21 | 18/21 (lỗi ghi nhầm dòng ở trên) | 0 |
+| Bộ khóa 4 (tên chỉ khác nhau ở dấu) | 12/12 | 23/24 | 0 |
+
+- Chạy lại bộ dev và ba bộ khóa đầu sau khi sửa: 32/32 câu mơ hồ, 39/39 câu rõ; hội thoại hai lượt 9/9.
+- Đơn vị tiền không ai nêu trong lời trả lời: 0/24 (trước đó 3/24). Đơn vị người dùng dặn được giữ trên trục 4/4.
+- Lượt đủ 120 ca r8–r10 (đề đã lộ) trên mã cuối: 118/120. FU-03: model lập kế hoạch hỏng hai lần, không lưu tệp và báo chưa hoàn thành. FU-08: model tự thêm "[đỏ]" vào mẫu số. Nhóm slide (FL, FP) chạy hai lượt: 84/84.
+- Hỏi thừa khi kiểm khô: 0 trên 991 kế hoạch đã lưu.
+
+**Giới hạn còn lại:**
+
+- Câu gõ không dấu dễ hiểu nhầm, như "doi so don cua Phuc thanh 18", thường không được sửa: 1/6 đúng, production 0/6. Model đọc thành câu hỏi và không gọi công cụ. Không có tệp sai nào được lưu.
+- Lời trả lời vẫn có thể kể sai số dù tệp đã lưu đúng. Thẻ tệp là căn cứ.
+- Harness không phát hiện được phần model tự thêm vào định dạng số.
 
 **Gỡ:** revert PR rồi restart CORE. Không có migration, cờ hay cấu hình mới.
