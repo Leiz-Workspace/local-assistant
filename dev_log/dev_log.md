@@ -9885,3 +9885,8 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Ngoài đề xuất đã duyệt:** kiểm slide cần xóa, kiểm dòng thêm trên dòng tổng, chuyển công thức viết nhầm trường, đổi id tệp trong mã. Cả bốn là lỗi gặp khi chạy dev của sóng này.
 - **Test:** agent, tệp, edit-plan 1.385 pass; code.run, sandbox, thư viện office và các suite liên quan 734 pass; runner r4–r10 216 pass; oracle r5–r10 407 pass/12 skip; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
 - **Còn lại:** r8 FD-03 (dòng rời sau mục cuối) và r9 FL-06 (lệch một bullet). Chưa chạy trên bản live; cần merge và restart CORE.
+
+## 2026-12-24 — ADR-229: stream của LLM thuần cũng trả 422 khi `max_tokens` quá nhỏ
+
+- `POST /v1/chat/completions` với `balanced` dưới 1536 hoặc `deep` dưới 8704 nay trả `422 invalid_output_budget` cả khi `stream: true`. Trước đó stream trả 200 rồi khung lỗi `inference_unavailable`, còn tài liệu ghi stream không có mức tối thiểu.
+- Sửa Swagger, hướng dẫn khóa API và ADR-229; test ở `tests/test_harness_api_keys.py` kiểm cả hai phía ngưỡng, có và không stream.
