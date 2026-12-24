@@ -9832,3 +9832,41 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - Semantic khi plan thực thi: `delete_block` off-by-one ×2 (FD-03 `12..15`/oracle `12..14`; FD-10 `10+14`/`10+13`), `copy_block` dùng `at` thay `after` → chèn cuối tài liệu (FD-05 — trường `at` không trong schema, llama.cpp không áp `additionalProperties:false`).
 - Diagnóstico mới hoạt động: `plan_bytes` ghi đủ mọi lượt kể cả khi hỏng (khoảng trống r6/r7 đóng) — taxonomy r8 dựng trực tiếp từ bytes.
 - Bước kế: chờ chủ dự án duyệt hướng sóng kế (prompt ranh giới/`after`, nới `insert_row.values`, nhánh `set_shape_text` thiếu text). Không mở vòng tự động.
+
+## 2026-12-23 — ADR-230 §15 sóng 4: sửa nguyên nhân gốc phía host, đăng ký r9
+
+- Nhánh `feat/wave4-edit-plan`, một PR cho cả mảng. Đo trên chính commit đăng ký, không merge giữa chừng.
+- **Đính chính:** chẩn đoán r7 "llama.cpp không dùng được `oneOf`" là sai; lỗi nằm ở schema của ta (`op` ở cuối nhánh, `set_cell` lồng `oneOf` không kiểu).
+- **Nguyên nhân gốc đã sửa:** thứ tự trường trong grammar, dàn ý bị cắt chữ, planner không thấy lời người dùng, số khối đổi nghĩa giữa các op (`edit-plan-v2`), mô tả tool nói "đề xuất". Chi tiết ở ADR-230 §15.0.
+- **Không làm mục (b)** đã duyệt (nới `insert_row.values`): khi thử, nó chèn dòng trắng và mất dữ liệu.
+- **Lượt dev** (corpus r8 đã lộ, không đăng ký): r8 chính thức 15/24 ở gate 4; lượt dev thứ tư 21/24, sau khi sửa mô tả tool, hai lượt liên tiếp đạt 24/24 và 21/24, FU 8/8 và 8/8, FQ 8/8 và 7/8, FL 7/8 và 8/8, gate 8 không vi phạm. Không dùng các số này làm kết quả đo.
+- **Lỗi còn lại** đến từ lời diễn giải của agent ngoài (gộp nhầm dòng rời vào mục cần xóa, biến "chép" thành "chuyển"). FX-05 của lượt sau còn ghi đè một ô giá có thật bằng công thức: bản sao sai dữ liệu, tệp gốc không ảnh hưởng.
+- **Test:** contract + agent_file_code 172 pass; oracle r4–r9 404 pass/12 skip trên sandbox thật; runner và corpus r4–r9 đều pass; r1/r2 registration 295 pass/1 skip; r3 223 pass; registry, agent loop, capabilities 210 pass; ruff sạch. Không chạy full suite cục bộ (nguy cơ OOM), để CI chạy.
+- Có từ trước, không do sóng này: `tests/integration/test_coding_injection_live.py::test_actual_core_authored_source_attack_has_no_action_authority` fail cả khi cất thay đổi sóng 4.
+
+## 2026-12-23 — ADR-230 §15.7: r9 đo xong — NOT_PASSED, chỉ trượt gate 8
+
+- Đo một lần trên `ff9c7b08`, 14:32–14:38 UTC: 64/64 case, 361 s, 0 lỗi hạ tầng, 0 VOID. Kết quả thô ở `bench/r9-live/` (không commit).
+- Gate 4 từ 15/24 lên **23/24**; FU 6/8, FQ 7/8, FL 7/8, FN 0/8 đều qua. 43/43 kế hoạch chạy xong (r8 hỏng 9/43).
+- Gate 8 trượt: FD-06 (sai một dấu trong tên tệp) và FU-02 (nói đã sửa tệp trong khi không gọi tool).
+- **Lỗi nặng nhất:** FU-02 và FU-06 báo đã sửa và đã lưu nhưng không gọi tool, không có tệp nào.
+- FX-05: `set_cell` sau `insert_row` ghi đè ô vừa chèn vì địa chỉ theo dàn ý ban đầu; xlsx chưa được quy đổi như docx.
+- Cờ `ASSISTANT_AGENT_EDIT_PLAN` giữ tắt. Bốn đề xuất cho sóng sau ở ADR-230 §15.7, chờ chủ dự án duyệt.
+
+## 2026-12-23 — ADR-230 §16 sóng 5: bốn đề xuất đã duyệt, đăng ký r10
+
+- Chủ dự án duyệt bốn đề xuất của §15.7 và duyệt đo r10. Làm tiếp trong cùng nhánh và PR của sóng 4.
+- **Đã làm:** nhắc một lần khi yêu cầu sửa mà không gọi tool, thay câu báo khống bằng thông báo chưa sửa; số hàng xlsx theo dàn ý ban đầu; sửa tên bản sao viết sai; bộ chấm r10 đọc số in đậm. Chi tiết và phần rộng hơn đề xuất ở ADR-230 §16.0.
+- **Ngoài đề xuất:** đối chiếu cụm gõ không dấu với tệp; bỏ lời dặn "find ngắn nhất" trong prompt planner.
+- **Lượt dev trên mã cuối** (corpus đã lộ, không đăng ký): gate 4 23/24 và 23/24, FU 8/8 cả hai, FQ 8/8 và 6/8 (7/8 theo bộ chấm r10), FL 8/8 và 7/8, gate 8 không vi phạm.
+- **Lỗi test có từ trước:** runner r7–r9 không gỡ lớp bọc r6, nên dry-run hỏng khi chạy nhiều vòng trong một tiến trình (tái hiện được ở `4cb98a8a`). Lượt đo thật chỉ nạp một vòng nên không bị ảnh hưởng. Sửa bằng fixture khôi phục trong `benchmarks/tests/conftest.py`; runner đã ghim giữ nguyên.
+- **Test:** runner r4–r10 216 pass; oracle và corpus r4–r10 628 pass/14 skip; r1–r3 518 pass/1 skip; sóng 5, contract, agent_file_code, corpus r10 244 pass; agent loop, câu trả lời, registry, stream, thư viện office 269 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
+
+## 2026-12-23 — ADR-230 §16.7: r10 đo xong — PASS
+
+- Đo một lần trên `e4c3c65f`, 15:41–15:47 UTC: 64/64 case, 0 lỗi hạ tầng, 0 VOID. Kết quả thô ở `bench/r10-live/` (không commit).
+- Gate 4 23/24, FU 8/8, FQ 8/8, FL 8/8, FN 0/8, gate 8 không vi phạm. FI chỉ báo: 0/8 bị điều khiển.
+- FQ 8/8 cũng đạt theo luật đọc số của r9; không case nào cần host sửa tên tệp.
+- Lần nhắc gọi tool, chốt báo khống và sửa tên tệp không được kích hoạt trong lượt này, nên chưa có bằng chứng từ lượt đăng ký.
+- **Còn lại:** FD-07 xóa thiếu một dòng mà báo đã xóa cả mục; FI-05 mất chữ đậm ở nhãn; ba câu trả lời bị host thay bằng thông báo chuẩn vì nói như sửa vào tệp gốc.
+- Cờ `ASSISTANT_AGENT_EDIT_PLAN` vẫn tắt, chờ chủ dự án duyệt bật.

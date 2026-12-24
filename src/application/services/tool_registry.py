@@ -29,6 +29,7 @@ from src.application.services.code_intent import (
     CodeInput,
     produced_input,
 )
+from src.application.services.file_edit_intent import asks_edit
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services import tool_retrieval_guard
@@ -2089,6 +2090,16 @@ class ToolRegistry:
         if self.file_edit and "file.edit_plan" in self._specs:
             return frozenset({"file.edit_plan"})
         return frozenset()
+
+    @property
+    def edit_expected(self):
+        """True when file.edit_plan is offered and the user's own message asks for an edit."""
+        return (
+            self.file_edit
+            and "file.edit_plan" in self._specs
+            and self.file_latest is not None
+            and asks_edit(self.file_latest)
+        )
 
     def creation_seconds(self):
         """Return the longest bound of the creation tools in this catalog, or 0.
