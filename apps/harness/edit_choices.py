@@ -437,6 +437,30 @@ CANCEL_FILLER = frozenset(
 REPLY_CHARS = 160
 
 
+def opens_with(words):
+    """(marked, plain) patterns for a message that starts with one of ``words``."""
+    lead = r"^\s*(?:(?:hãy|giúp|nhờ|bạn|mình|tôi|cho|thôi|à|ừ|vậy|thế|please)\s+)*"
+    return re.compile(rf"{lead}(?:{words})\b"), re.compile(
+        rf"{fold(lead)}(?:{fold(words)})\b"
+    )
+
+
+# "Tăng ca làm của Hạnh lên 25" changes a file too; asks_edit knows no such verb.
+RAISES = opens_with(
+    "tăng|giảm|nâng|hạ|lùi|dời|hoãn|raise|increase|decrease|reduce|lower|postpone"
+)
+# A reply that starts another task does not answer the question about the edit.
+OTHER_TASK = opens_with(
+    "vẽ|tóm tắt|tính|dịch|phân tích|liệt kê|so sánh|giải thích|kiểm tra|đọc|tìm|tạo|soạn|"
+    "biết|xem|draw|plot|summarize|translate|explain|list|compare|analyze|create|show"
+)
+
+
+def wants_change(text):
+    """Whether a message asks to change a file, "tăng" and "lùi" included."""
+    return asks_edit(text) or ("?" not in text and Said(text).has(RAISES))
+
+
 def observation(question):
     """The tool result of a call that edited nothing; the host shows the question itself."""
     return (
@@ -469,7 +493,13 @@ def edit_verbs(text):
 
 def same_edit(first, reply):
     """Whether "sửa khu B" goes on with the edit asked for before, not with a new one."""
-    if re.search(r"\d", reply) or QUOTED.search(reply):
+    # "sửa dòng 4" names a place the question listed; any other number is a new value.
+    rest = re.sub(
+        r"\b(?:dong|hang|row|slide|trang|khoi|o)\s+(?:so |thu )?[a-z]{0,2}\d+\b",
+        " ",
+        fold(reply),
+    )
+    if re.search(r"\d", rest) or QUOTED.search(reply):
         return False
     return edit_verbs(reply) <= edit_verbs(first)
 
@@ -490,9 +520,11 @@ def exchange(messages):
         isinstance(text, str) and text.strip() for text in (first, asked, reply)
     ):
         return None
-    if len(reply) > REPLY_CHARS or not asks_edit(first):
+    if len(reply) > REPLY_CHARS or not wants_change(first):
         return None
-    if asks_edit(reply) and not calls_off(reply) and not same_edit(first, reply):
+    if Said(reply).has(OTHER_TASK):
+        return None
+    if wants_change(reply) and not calls_off(reply) and not same_edit(first, reply):
         return None
     if NOTHING_SAVED not in asked or "?" in reply:
         return None
