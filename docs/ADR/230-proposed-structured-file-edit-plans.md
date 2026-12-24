@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-21
 
-**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§22 (PR #318, CORE restart 2026-12-24 18:59), trừ mục "Số người dùng đã nêu" của §22.
+**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§22 (PR #319, CORE restart 2026-12-24 20:05), trừ mục "Đúng dòng, đúng cột" của §22.
 
 **Gốc:** `production` `4add18f3` (kết quả r3: STOP).
 
@@ -1318,3 +1318,7 @@ Hội thoại hai lượt với model thật (dev, không đăng ký): 12/12 tr�
 - "thành 5,5" từng bị harness ghi thành 5 (có từ PR #316). Số thập phân giờ do planner ghi.
 
 Model thật (dev, không đăng ký): hội thoại hai lượt 24/24 (trước khi sửa 10/12); bộ mười câu về số, khóa trước lần chạy đầu, 30/30 trước khi sửa phần ghép câu và 20/20 trên mã cuối; Excel r8–r10 24/24, trước khi sửa phần ghép câu; câu mơ hồ 11/11 được hỏi lại. Các kế hoạch của bộ đo cũ không đổi kết quả kiểm.
+
+**Đúng dòng, đúng cột:** thử trên bản chạy của PR #319, không số nào ghi sai, nhưng câu trả lời "tổ Bếp" bị báo lỗi 2/3 lần: planner vẫn chọn dòng 4 khi được nhắc lại nên kế hoạch bị từ chối. Khi kế hoạch chỉ ghi một số do người dùng nêu, harness giờ tự ghi vào dòng và cột người dùng gọi tên, miễn là ô đó đang chứa số. Phần cột sửa một lần dev ghi "lương" vào cột "Ca làm". Câu nêu nhiều dòng, "dưới", "còn lại", hoặc đưa thẳng địa chỉ ô vẫn theo kế hoạch.
+
+Model thật (dev, không đăng ký): hội thoại hai lượt 24/24 trước khi thêm phần cột, 12/12 trên mã cuối; bộ câu về số 30/30.

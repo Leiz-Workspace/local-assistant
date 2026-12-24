@@ -1165,7 +1165,53 @@ def with_stated_value(ops, facts, said):
             return list(ops)
         if not is_number(op.get("value")) or not is_number(facts.cells.get(place)):
             return list(ops)
-    return [op if op["value"] == value else {**op, "value": value} for op in ops]
+    ops = [op if op["value"] == value else {**op, "value": value} for op in ops]
+    return on_named_column(on_named_row(ops, facts, said), facts, said)
+
+
+def on_named_column(ops, facts, said):
+    """The single stated number, moved to the one column the message names.
+
+    Development: "Hạ lương của Hạnh" was planned in the column "Ca làm". A column whose
+    header shares a word with the message, or a cell the user gave, stays as planned.
+    """
+    if len(ops) != 1:
+        return ops
+    sheet, cell = ops[0].get("sheet"), str(ops[0].get("cell", "")).upper()
+    row = re.sub(r"\D", "", cell)
+    words = re.findall(r"\w+", typed(said))
+    if not row or fold(cell) in re.findall(r"\w+", fold(said)):
+        return ops
+    named = set()
+    for (title, place), header in facts.cells.items():
+        if title != sheet or re.sub(r"\D", "", place) != "1":
+            continue
+        if not isinstance(header, str):
+            continue
+        heading = re.findall(r"\w+", typed(header))
+        column = re.sub(r"\d", "", place)
+        if column + row == cell and set(heading) & set(words):
+            return ops
+        if heading and names_text(" ".join(heading), " ".join(words)):
+            if is_number(facts.cells.get((sheet, column + row))):
+                named.add(column)
+    return [{**ops[0], "cell": named.pop() + row}] if len(named) == 1 else ops
+
+
+def on_named_row(ops, facts, said):
+    """The single stated number, moved to the one row the message names.
+
+    Live after #319 the planner kept row 4 for "Hạnh", "tổ Bếp" even when told row 2, so the
+    edit was refused. Only one cell moves, within its column and onto a plain number.
+    """
+    wrong = unnamed_rows(ops, facts, said) if len(ops) == 1 else []
+    if len(wrong) != 1:
+        return ops
+    sheet, cell, row = wrong[0]
+    target = re.sub(r"\d+", "", cell) + str(row)
+    if not is_number(facts.cells.get((sheet, target))):
+        return ops
+    return [{**ops[0], "cell": target}]
 
 
 def apart_from(ops, changes):
