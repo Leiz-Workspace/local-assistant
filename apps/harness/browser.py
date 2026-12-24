@@ -1131,9 +1131,9 @@ def register_browser(app, *, asset_root=ASSETS):
         stream = body.get("stream")
         if stream is not None and not isinstance(stream, bool):
             raise HTTPException(422, detail={"code": "invalid_stream"})
-        # A whole answer must leave room for the preset's thinking budget plus the
-        # answer reserve (ANSWER_RESERVE); a stream just cuts thinking at the cap.
-        if not stream and preset in ("balanced", "deep"):
+        # Whole or streamed, max_tokens must hold the preset's thinking budget plus the
+        # answer reserve (ANSWER_RESERVE); calculate_budget refuses less after admission.
+        if preset in ("balanced", "deep"):
             from apps.api.runtime.presets import ANSWER_RESERVE, get_preset
 
             minimum = get_preset(preset).reasoning_budget + ANSWER_RESERVE

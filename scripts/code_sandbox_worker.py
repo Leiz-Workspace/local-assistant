@@ -138,6 +138,109 @@ def keep_work_files():
             os.rename(path, target)
 
 
+def shows_value(text, value):
+    """Whether a label ("1.200", "95%", "160 triệu") shows this value, in either notation."""
+    digits = "".join(char for char in text if char.isdigit() or char in ".,-")
+    for number in (digits.replace(",", ""), digits.replace(".", "").replace(",", ".")):
+        try:
+            if abs(float(number) - value) <= max(0.51, abs(value) * 0.006):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def tidy_axes(axes, renderer):
+    """Put value labels over their own bars or points and keep them inside the axes.
+
+    Programs often place the labels by row number, so they stand on the wrong bars. Only a
+    chart with one series is touched, and only when its labels are exactly that series'
+    values in order; the values themselves never change.
+    """
+    from matplotlib.ticker import AutoLocator, MaxNLocator
+
+    bars = [box for box in axes.containers if getattr(box, "patches", None)]
+    sideways = bool(bars) and getattr(bars[0], "orientation", None) == "horizontal"
+    points = []
+    if len(bars) == 1 and not axes.lines:
+        for bar in bars[0].patches:
+            middle = (
+                bar.get_x() + bar.get_width() / 2,
+                bar.get_y() + bar.get_height() / 2,
+            )
+            points.append(
+                (middle[1], bar.get_width())
+                if sideways
+                else (middle[0], bar.get_height())
+            )
+    elif len(axes.lines) == 1 and not bars:
+        points = [(float(x), float(y)) for x, y in axes.lines[0].get_xydata()]
+    if not points:
+        return
+    labels = [
+        text
+        for text in axes.texts
+        if text.get_transform() == axes.transData and text.get_text().strip()
+    ]
+    if len(labels) == len(points) and all(
+        shows_value(text.get_text(), value) for text, (_, value) in zip(labels, points)
+    ):
+        for text, (place, _) in zip(labels, points):
+            if sideways:
+                text.set_y(place)
+            else:
+                text.set_x(place)
+    whole = all(place == int(place) for place, _ in points)
+    if (
+        whole
+        and not sideways
+        and isinstance(axes.xaxis.get_major_locator(), AutoLocator)
+    ):
+        axes.xaxis.set_major_locator(MaxNLocator(integer=True))
+    # A label that sticks out would cover the title.
+    box = axes.get_window_extent(renderer)
+    tops = [text.get_window_extent(renderer).y1 for text in axes.texts]
+    if tops and box.height and max(tops) > box.y1 and axes.get_yscale() == "linear":
+        low, high = axes.get_ylim()
+        if not sideways and high > low:
+            over = (max(tops) - box.y1) / box.height
+            axes.set_ylim(low, high + (high - low) * min(over + 0.08, 0.4))
+
+
+def tidy_figure(figure):
+    """Tidy every axes of a figure; a chart this cannot read stays as the program drew it."""
+    renderer = figure.canvas.get_renderer()
+    for axes in figure.axes:
+        quietly(lambda axes=axes: tidy_axes(axes, renderer))
+
+
+class ChartHook:
+    """Tidies figures as the program saves them; nothing is imported unless it draws."""
+
+    def find_spec(self, name, path=None, target=None):
+        """Wrap ``Figure.savefig`` right after matplotlib.figure loads."""
+        if name != "matplotlib.figure":
+            return None
+        sys.meta_path.remove(self)
+        import importlib.util
+
+        spec = importlib.util.find_spec(name)
+        load = spec.loader.exec_module
+
+        def exec_module(module):
+            load(module)
+            save = module.Figure.savefig
+
+            def savefig(figure, *args, **options):
+                quietly(lambda: tidy_figure(figure))
+                return save(figure, *args, **options)
+
+            module.Figure.savefig = savefig
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
 def keep_figures():
     """Save the figures still open when a program drew charts and saved no file at all."""
     pyplot = sys.modules.get("matplotlib.pyplot")
@@ -178,6 +281,7 @@ def main(argv):
     data_layout = os.getcwd() == WORK
     if data_layout:
         quietly(link_inputs)
+        sys.meta_path.insert(0, ChartHook())
     status = 0
     try:
         try:

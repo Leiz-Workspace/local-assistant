@@ -146,7 +146,7 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
 - **Yêu cầu:** chủ dự án chọn "Làm cả hai" sau hai câu hỏi: vì sao Swagger không có "Try it out", và dùng LLM thuần thì vào endpoint nào.
 - **LLM thuần:**
   - `POST /v1/chat/completions` được mở cho khóa. Đây là route dạng OpenAI có sẵn của web UI:
-    - chỉ stream, văn bản, không tool, `max_tokens` 512–16384 (nâng từ 4096 ngày 2026-12-23 để `deep` dùng được ở chế độ trả một lần, cần tối thiểu 8704; `balanced` cần tối thiểu 1536);
+    - chỉ stream, văn bản, không tool, `max_tokens` 512–16384 (nâng từ 4096 ngày 2026-12-23 để `deep` dùng được; `deep` cần tối thiểu 8704, `balanced` 1536, thiếu thì `422 invalid_output_budget`; từ 2026-12-24 áp dụng cho cả stream);
     - xếp hàng chung (admission), 120 giây mỗi lượt;
     - không agent, không trí nhớ.
   - Route này giữ một slot model của khóa cho tới khi stream kết thúc (`MODEL_PATHS`).

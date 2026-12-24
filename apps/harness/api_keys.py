@@ -431,11 +431,11 @@ LLM_OPERATION = {
     "`data: {choices: [{delta: {content}}]}` frames and ends with `data: [DONE]`. "
     "`max_tokens` is 512 to 16384 (default 16384); `preset` picks the reasoning depth — "
     "`fast` (default, thinking off), `balanced` (thinking, 1024-token budget), "
-    "`deep` (thinking, 8192-token budget). With `stream: false` a thinking preset "
-    "also needs room for its thinking budget: balanced needs `max_tokens` of at "
-    "least 1536 and deep at least 8704, otherwise the answer is cut while still "
-    "thinking and the request fails with `inference_unavailable`; `stream: true` "
-    "has no such minimum. Text messages only; each turn has "
+    "`deep` (thinking, 8192-token budget). `max_tokens` covers thinking plus the answer, so "
+    "balanced needs at least 1536 and deep at least 8704, streamed or not; less is "
+    "refused with 422 `invalid_output_budget`. An answer that reaches `max_tokens` ends "
+    "as `incomplete_completion` (502, or an error frame without `[DONE]` on a stream). "
+    "Text messages only; each turn has "
     "120 seconds, waiting for the GPU included.",
     "requestBody": {
         "required": True,
