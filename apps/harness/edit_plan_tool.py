@@ -117,7 +117,8 @@ def set_outline_cell(ws, op):
         use_here = False
     if row in new_rows(sheet) and here.value is None:
         use_here = True
-    if moved > last >= row:
+    # Past the data there is no outline row to move: the number is the one after the insertion.
+    if moved > last:
         use_here = True
     ao.set_text(here if use_here else there, value)
 
@@ -243,6 +244,16 @@ def description():
     )
 
 
+def shortened(source, name):
+    """Whether ``source`` is the end of ``name``, from a word start and with its extension."""
+    tail, full = (
+        unicodedata.normalize("NFC", text).strip().casefold() for text in (source, name)
+    )
+    if not OFFICE_NAME.fullmatch(tail) or not full.endswith(tail):
+        return False
+    return full != tail and not full[: -len(tail)][-1].isalnum()
+
+
 def edit_plan_args(args, inputs=()):
     """Return the valid tool arguments: one source by name plus an optional request."""
     if not isinstance(args, dict) or set(args) not in (
@@ -259,6 +270,8 @@ def edit_plan_args(args, inputs=()):
         # is unambiguous, and so is pasted content when one file is mounted; another file
         # name or several names stay refused.
         named = [name for name in known if name in source]
+        # Or it drops the start of a long name: "Nội quy.docx" for "Hợp tác xã - Nội quy.docx".
+        named = named or [name for name in known if shortened(source, name)]
         if not named and len(known) == 1 and not OFFICE_NAME.search(source):
             named = list(known)
         if len(named) != 1:
@@ -384,17 +397,19 @@ async def checked_plan(tools, task, resolved, raw, ops, said=""):
     Returns the operations and whether the first plan was sent back.
     """
     facts = await facts_of(resolved)
-    cleaned = checks.without_rewrites(raw, facts)
+    cleaned = checks.tidied(raw, facts, said or task)
     if cleaned is not raw:
-        LOGGER.info("edit_plan_rewrites_dropped")
+        LOGGER.info("edit_plan_tidied")
         raw, ops = cleaned, decode_edit_plan(cleaned)
     written = checks.plan_ops(raw)
     notes = checks.plan_notes(written, facts, task, said)
     if not notes:
         return ops, False
     LOGGER.info("edit_plan_checked notes=%d", len(notes))
+    # The agent's note carries the translation, so the planner reads the user's words alone.
+    asked = said if checks.translated_values(written, said) else task
     again = (
-        f"{task}\n\nHost đã đối chiếu kế hoạch trước của bạn với tệp:\n"
+        f"{asked}\n\nHost đã đối chiếu kế hoạch trước của bạn với tệp:\n"
         + "\n".join(notes)
         + "\nỞ các điểm này, ghi chú của trợ lý (nếu có) sai: làm theo lời người dùng và "
         "số của host. Trả lại TOÀN BỘ kế hoạch đã sửa, giữ nguyên các thao tác đã đúng."
@@ -404,7 +419,8 @@ async def checked_plan(tools, task, resolved, raw, ops, said=""):
         better = decode_edit_plan(second)
     except (OfficePlanError, EditPlanError):
         second, better = raw, ops
-    settled = checks.settled(checks.without_rewrites(second, facts), facts, task, said)
+    cleaned = checks.tidied(second, facts, said or task)
+    settled = checks.settled(cleaned, facts, task, said)
     if settled is not second:
         LOGGER.info("edit_plan_settled")
         second, better = settled, decode_edit_plan(settled)

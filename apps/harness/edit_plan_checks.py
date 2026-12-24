@@ -69,6 +69,25 @@ SCALED = re.compile(
     r"(\d+(?:[.,]\d+)?)\s*(nghin|ngan|k|trieu|tr|ty|ti|thousand|million)\b"
 )
 SCALES = {"nghin": 3, "ngan": 3, "k": 3, "thousand": 3, "ty": 9, "ti": 9}
+# "dưới dòng Tổng": the user wants the row under the totals, on folded words.
+BELOW_TOTAL = re.compile(
+    r"\b(?:duoi|sau|below|under|after)\s+(?:the\s+)?(?:(?:dong|hang)\s+)?\W?(?:tong|total)"
+)
+# Rows given by a neighbour or as "all the others", on folded words.
+OTHER_ROWS = re.compile(
+    r"\b(?:duoi|tren|sau|truoc|canh|ke|giua|khac|con lai|tru|giu|kia|moi (?:dong|hang)|"
+    r"tat ca|toan bo|giong|bang|doi cho|hoan doi|below|above|after|before|next|other|"
+    r"others|rest|except|keep|all|every|same|swap|between)\b"
+)
+ADD_WORD = re.compile(r"\b(?:them|chen|bo sung|add|insert|append)\b")
+CHANGE_WORD = re.compile(
+    r"\b(?:sua|doi|thay|chinh|cap nhat|xoa|bo(?! sung)|go|chuyen|giam|tang|thanh|dat lai|"
+    r"edit|change|update|replace|correct|fix|set|delete|remove|move)\b"
+)
+# "bảng", or everything to the end: the tables are meant too.
+TABLE_WORD = re.compile(
+    r"\b(?:bang|table|het|toan bo|tat ca|den cuoi|everything|all|end)\b"
+)
 DELETE_WORD = re.compile(r"\b(?:xoa|bo|go|loai|cat|delete|remove|drop)\b")
 SECTION_WORD = re.compile(r"\b(?:muc|phan|chuong|section|chapter)\b")
 LINE_WORD = re.compile(r"\b(?:dong|tieu de|line|heading|title)\b")
@@ -171,8 +190,15 @@ class FileFacts:
     places: dict = field(default_factory=dict)
     # (heading block, last block or None for the last section, heading text)
     sections: tuple = ()
+    # Word: the blocks that are tables.
+    tables: tuple = ()
     # Excel: the row of the last totals line of each sheet that has one.
     totals: dict = field(default_factory=dict)
+    # Excel: the last row with a value, and every value by (sheet, cell).
+    last_rows: dict = field(default_factory=dict)
+    cells: dict = field(default_factory=dict)
+    # Excel: how many columns the header row of each sheet fills.
+    widths: dict = field(default_factory=dict)
     # Word: the list items in order, when the file has exactly one unbroken list.
     items: tuple = ()
 
@@ -242,7 +268,12 @@ def read_facts(suffix, content):
             if index in places and is_list_item(block)
         ]
         one_list = bool(items) and items == list(range(items[0], items[-1] + 1))
-        return FileFacts(places, sections, items=tuple(items) if one_list else ())
+        return FileFacts(
+            places,
+            sections,
+            tables=tuple(i for i in range(len(blocks)) if i not in places),
+            items=tuple(items) if one_list else (),
+        )
     if suffix == "pptx":
         import pptx
 
@@ -260,9 +291,14 @@ def read_facts(suffix, content):
         import openpyxl
 
         book = openpyxl.load_workbook(io.BytesIO(content))
-        places, totals = {}, {}
+        places, totals, last_rows, cells = {}, {}, {}, {}
         for sheet in book.worksheets:
             for row in sheet.iter_rows():
+                for cell in row:
+                    if cell.value is None:
+                        continue
+                    last_rows[sheet.title] = cell.row
+                    cells[(sheet.title, cell.coordinate)] = cell.value
                 texts = [
                     cell
                     for cell in row
@@ -272,7 +308,17 @@ def read_facts(suffix, content):
                     places[(sheet.title, cell.coordinate)] = cell.value
                 if texts and TOTAL_ROW.match(fold(texts[0].value)):
                     totals[sheet.title] = texts[0].row
-        return FileFacts(places, totals=totals)
+        widths = {
+            sheet.title: sum(cell.value is not None for cell in sheet[1])
+            for sheet in book.worksheets
+        }
+        return FileFacts(
+            places,
+            totals=totals,
+            last_rows=last_rows,
+            cells=cells,
+            widths=widths,
+        )
     return FileFacts()
 
 
@@ -481,6 +527,27 @@ def deleted_but_kept(ops, facts, said):
     return found
 
 
+def loose_tables(ops, facts, said):
+    """Tables deleted along with the last section, when the message names no table.
+
+    Nothing marks where the last section ends (r9 FU-03: the table after it went too), so
+    the host keeps the table: an extra one is easy to see, a lost one is not.
+    """
+    if TABLE_WORD.search(fold(said)) or not said:
+        return []
+    gone = deleted_blocks(ops)
+    # Only the last section itself, asked for by its name: several records with a table
+    # each are another matter.
+    last = [
+        first
+        for first, end, heading in facts.sections
+        if end is None and first in gone and whole_section(heading, said)
+    ]
+    return [
+        table for table in facts.tables if table in gone and last and table > max(last)
+    ]
+
+
 def unasked_cells(ops, said):
     """Cells the plan also fills with a number the user never wrote (r8 FU-02).
 
@@ -563,10 +630,255 @@ def with_ops(raw, ops):
     return json.dumps({**json.loads(raw), "ops": list(ops)}, ensure_ascii=False)
 
 
-def without_rewrites(raw, facts):
-    """The plan without operations that write a text over itself, or ``raw``."""
+def cell_place(op):
+    """(column number, row) of a ``set_cell``, or None."""
+    match = re.fullmatch(r"([A-Z]{1,3})(\d+)", str(op.get("cell", "")).upper())
+    if not match:
+        return None
+    column = 0
+    for char in match[1]:
+        column = column * 26 + ord(char) - 64
+    return column, int(match[2])
+
+
+def whole_rows(ops):
+    """Put the cells written after a new row into that row's own values.
+
+    The planner often adds a row with its first value only and writes the others as cells
+    of that row number. The host may move the row, and the cells would then land on another
+    row's data, so the row carries all of its values. Formulas stay as they are, and so
+    does a cell that could belong to two new rows.
+    """
+    result, new = [], []
+    for op in ops:
+        name, values = op.get("op"), op.get("values")
+        if name == "insert_row" and isinstance(values, list):
+            op = {**op, "values": list(values)}
+            new.append(op)
+        elif name == "set_cell":
+            place, value = cell_place(op), op.get("value")
+            rows = [
+                row
+                for row in new
+                if row.get("sheet") == op.get("sheet")
+                and place == (len(row["values"]) + 1, row.get("at"))
+            ]
+            if len(rows) == 1 and value is not None and not str(value).startswith("="):
+                rows[0]["values"].append(value)
+                continue
+        result.append(op)
+    return result
+
+
+def is_said(value, said):
+    """Whether the message holds this value; numbers match without their separators."""
+    if isinstance(value, (int, float)) or re.fullmatch(r"\d+(?:[.,]\d+)*", str(value)):
+        number = re.sub(r"[.,]", "", str(value))
+        spoken = re.sub(r"(?<=\d)[.,](?=\d)", "", said)
+        return number in re.findall(r"\d+", spoken)
+    return fold(str(value)) in fold(said)
+
+
+def is_copy(op, facts, news, said):
+    """Whether a cell write only repeats the file around a new row.
+
+    The planner likes to write the moved rows and the totals again, and often one row off.
+    The executor moves the rows and extends a totals range by itself.
+    """
+    sheet, place = op.get("sheet"), cell_place(op)
+    total, value = facts.totals.get(sheet), op.get("value", op.get("formula"))
+    if place is None:
+        return False
+    column = re.sub(r"\d", "", str(op["cell"]).upper())
+    held = facts.cells.get((sheet, f"{column}{place[1]}"))
+    if held is not None and not str(held).startswith("="):
+        return True
+    if total is None or total != facts.last_rows.get(sheet):
+        return False
+    summed = ":" in str(facts.cells.get((sheet, f"{column}{total}"), ""))
+    if str(value).startswith("="):
+        own = any(row.get("at") == place[1] for row in news)
+        return summed and (place[1] >= total or own and ":" in str(value))
+    if held is not None:
+        return True
+    return place[1] > total and (
+        not is_said(value, said)
+        or any(
+            facts.cells.get((sheet, f"{column}{row}")) == value
+            for row in range(1, total + 1)
+        )
+    )
+
+
+def own_cells_only(ops, facts, said):
+    """For a request that only adds: cell writes fill the new row or an empty place.
+
+    With one new row in the sheet, a value from the message in the row's next column is the
+    row's own, whatever row number the planner gave it.
+    """
+    result = []
+    news = {}
+    for op in ops:
+        if op.get("op") in ("insert_row", "append_row") and op.get("values"):
+            op = {**op, "values": list(op["values"])}
+            news.setdefault(op.get("sheet"), []).append(op)
+        result.append(op)
+    kept = []
+    for op in result:
+        rows = news.get(op.get("sheet"))
+        if op.get("op") != "set_cell" or not rows:
+            kept.append(op)
+            continue
+        place, value = cell_place(op), op.get("value")
+        if (
+            len(rows) == 1
+            and place is not None
+            and place[0] == len(rows[0]["values"]) + 1
+            and place[0] <= facts.widths.get(op.get("sheet"), 0)
+            and value is not None
+            and not str(value).startswith("=")
+            and is_said(value, said)
+        ):
+            rows[0]["values"].append(value)
+        elif not is_copy(op, facts, rows, said):
+            kept.append(op)
+    return kept
+
+
+def unnamed_rows(ops, facts, said):
+    """(sheet, cell, named row) where the plan changes a row the user did not name.
+
+    Only when the message names a row by one of its texts and the plan changes a value of
+    another row while the named one stays. A place given by its neighbour, or everything
+    but the named row, is the planner's to read.
+    """
+    if OTHER_ROWS.search(fold(said)):
+        return []
+    spoken = " ".join(re.findall(r"\w+", fold(said)))
+    found = []
+    for sheet in {op.get("sheet") for op in ops if op.get("op") == "set_cell"}:
+        named, holders = set(), {}
+        for (title, cell), value in facts.cells.items():
+            row = int(re.sub(r"\D", "", cell))
+            if title != sheet or row == 1 or not isinstance(value, str):
+                continue
+            if value.startswith("=") or row == facts.totals.get(sheet):
+                continue
+            holders.setdefault(" ".join(re.findall(r"\w+", fold(value))), set()).add(
+                row
+            )
+        for text, rows in holders.items():
+            if len(text) > 1 and re.search(rf"\b{re.escape(text)}\b", spoken):
+                named |= rows if len(rows) == 1 else set()
+        changed = {}
+        for op in ops:
+            cell = str(op.get("cell", "")).upper()
+            held = facts.cells.get((sheet, cell)) if op.get("sheet") == sheet else None
+            if op.get("op") != "set_cell" or held is None or cell_place(op) is None:
+                continue
+            if not str(held).startswith("=") and fold(cell) not in fold(said):
+                changed[cell] = cell_place(op)[1]
+        left = named - set(changed.values())
+        if left:
+            found += [
+                (sheet, cell, min(left))
+                for cell, row in changed.items()
+                if row not in named
+            ]
+    return found
+
+
+def missing_numbers(ops, facts, said):
+    """Numbers the user gave for new rows that the plan writes nowhere.
+
+    Only when a new row is shorter than the sheet is wide. A number that counts the rows
+    ("thêm 2 mặt hàng") is not one of them.
+    """
+    rows = [op for op in ops if op.get("op") in ("insert_row", "append_row")]
+    if not only_adds(said) or not any(
+        len(op.get("values") or ()) < facts.widths.get(op.get("sheet"), 0)
+        for op in rows
+    ):
+        return []
+    spoken = unicodedata.normalize("NFC", said)
+    for name in facts.widths:
+        spoken = spoken.replace(name, " ")
+    # Whole numbers only: "A2" or "NC-5A" is a name, "dòng 6" a place.
+    given = re.findall(
+        r"(?<![\w.,-])(?<!dòng )(?<!hàng )(?<!row )\d+(?:[.,]\d+)*(?![\w-])", spoken
+    )
+    written = re.sub(r"(?<=\d)[.,](?=\d)", "", json.dumps(ops, ensure_ascii=False))
+    held = set(re.findall(r"\d+", written))
+    lost = [number for number in given if re.sub(r"[.,]", "", number) not in held]
+    if str(len(rows)) in lost:
+        lost.remove(str(len(rows)))
+    return lost
+
+
+def translated_values(ops, said):
+    """Vietnamese texts of a new row that the user described without any Vietnamese mark.
+
+    "Gloves" became "Găng tay" in development: the agent's note had translated it. The
+    message must give the row itself, so one of the row's numbers has to be in it. An
+    unmarked Vietnamese message holds the same letters and is not a translation.
+    """
+    spoken = unicodedata.normalize("NFC", said or "")
+    if not spoken.isascii() or not only_adds(spoken):
+        return []
+    letters = " ".join(re.findall(r"\w+", fold(spoken)))
+    numbers = set(re.findall(r"\d+", spoken))
+    found = []
+    for op in ops:
+        values = op.get("values") or ()
+        if op.get("op") not in ("insert_row", "append_row") or not any(
+            str(value) in numbers for value in values
+        ):
+            continue
+        found += [
+            value
+            for value in values
+            if isinstance(value, str)
+            and not value.isascii()
+            and " ".join(re.findall(r"\w+", fold(value))) not in letters
+        ]
+    return found
+
+
+def above_total(op, facts, said):
+    """A new row placed under the last totals row goes above it, unless asked for there."""
+    total = facts.totals.get(op.get("sheet"))
+    if (
+        op.get("op") != "insert_row"
+        or total is None
+        or total != facts.last_rows.get(op.get("sheet"))
+        or not isinstance(op.get("at"), int)
+        or op["at"] <= total
+        or BELOW_TOTAL.search(fold(said))
+    ):
+        return op
+    return {"op": "append_row", "sheet": op["sheet"], "values": op.get("values")}
+
+
+def only_adds(said):
+    """Whether the message asks for new content and for no change of what is there."""
+    spoken = fold(ANY_QUOTED.sub(" ", unicodedata.normalize("NFC", said or "")))
+    # "lưu bản sửa" names the copy to save, not an edit.
+    spoken = re.sub(r"\bban (?:da )?sua\b", " ", spoken)
+    return bool(ADD_WORD.search(spoken)) and not CHANGE_WORD.search(spoken)
+
+
+def tidied(raw, facts, said):
+    """The plan without what the host can settle alone, or ``raw`` when it is fine.
+
+    Texts written over themselves go; a new row carries its own values and stays above the
+    totals row; and a request that only adds never writes over a value of the file.
+    """
     ops = plan_ops(raw)
-    return with_ops(raw, [op for op in ops if not writes_same_text(op, ops, facts)])
+    left = [op for op in ops if not writes_same_text(op, ops, facts)]
+    left = [above_total(op, facts, said) for op in whole_rows(left)]
+    if only_adds(said):
+        left = own_cells_only(left, facts, said)
+    return with_ops(raw, left)
 
 
 def settled(raw, facts, words, said):
@@ -581,6 +893,7 @@ def settled(raw, facts, words, said):
     """
     ops = plan_ops(raw)
     kept = set(deleted_but_kept(ops, facts, said))
+    kept |= {("block", table) for table in loose_tables(ops, facts, said)}
     cells = set(unasked_cells(ops, said))
     rows = {
         (sheet, at): total for sheet, at, total in misplaced_rows(ops, facts, words)
@@ -643,6 +956,8 @@ def refused(ops, facts, words, said):
         or deleted_but_kept(ops, facts, said)
         or misplaced_lines(ops, facts, said)
         or added_beside_delete(ops, said)
+        or missing_numbers(ops, facts, said)
+        or unnamed_rows(ops, facts, said)
         or any(
             last > stated for _, stated, last in miscounted_sections(ops, facts, said)
         )
@@ -957,6 +1272,27 @@ def plan_notes(ops, facts, words, said=""):
     if added_beside_delete(ops, said):
         notes.append(
             "- người dùng chỉ yêu cầu xóa: bỏ mọi thao tác thêm hay sao chép nội dung"
+        )
+    notes += [
+        f"- khối [{table}] là bảng nằm sau mục cuối; người dùng không nhắc tới bảng, đừng xóa"
+        for table in loose_tables(ops, facts, said)
+    ]
+    notes += [
+        f'- ô {cell} của sheet "{sheet}" không thuộc dòng người dùng nêu tên; dòng đó là '
+        f"row {row} theo dàn ý gốc (số dòng gốc, không cộng dòng mới thêm)"
+        for sheet, cell, row in unnamed_rows(ops, facts, said)
+    ]
+    foreign = translated_values(ops, said)
+    if foreign:
+        notes.append(
+            f"- {', '.join(foreign[:4])}: người dùng không viết như vậy; giữ nguyên chữ của "
+            "người dùng trong values, không dịch"
+        )
+    lost = missing_numbers(ops, facts, said)
+    if lost:
+        notes.append(
+            f"- dòng mới thiếu số người dùng nêu: {', '.join(lost[:6])}; values phải gồm đủ "
+            "các cột của dòng, theo thứ tự từ cột A"
         )
     if untrue_text(ops, facts, said) is not None:
         notes.append(
