@@ -291,7 +291,7 @@ Lint changed files with `uv tool run --offline ruff check --isolated --select E4
   - The handler has no body parameter.
   - **Request checks:** streamed size limit of 10 MiB (declared and counted), a 60 s upload deadline, SHA-256 computed while streaming, and the file held in an unlinked `tempfile.TemporaryFile()`.
   - Each sandbox call goes through `file_io` (`apps/api/services/files.py:50`), so cancellation waits for bwrap to exit.
-  - **Concurrency:** a non-blocking `asyncio.Semaphore(1)` (`attachment_busy` 429). Each VLM page takes `service.admission` under `asyncio.timeout(ADMISSION_SECONDS)` (`inference_busy` 503).
+  - **Concurrency:** an `asyncio.Semaphore(1)`; since ADR-230 §21 an upload waits up to 15 s for it before `attachment_busy` 429 (it was non-blocking). Each VLM page takes `service.admission` under `asyncio.timeout(ADMISSION_SECONDS)` (`inference_busy` 503).
   - `transcribe_image(..., transport=service.inference.transport)`.
   - Every `StoragePolicyError` maps to `HarnessError(code, status)`; the audit wrapper at `routes.py:131-142` would otherwise report a 500.
   - **Output:** a Vietnamese page header, `--- Trang n (native_pdf|local_vlm) ---` sections and VLM tables as pipe rows. The text is cut at a page boundary so that `attachment_evidence(name, text)` stays at or under `ATTACHMENT_BYTES`, with `truncated=true` when cut. `review_required` is always true for VLM pages, and `content_trust: "untrusted"`.

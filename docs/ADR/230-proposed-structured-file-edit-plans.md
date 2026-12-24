@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-21
 
-**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§19 (PR #314, CORE restart 2026-12-24 12:07). Bản đang chạy có lỗi ghi sai số khi thêm dòng Excel; §20 sửa lỗi đó và chỉ chạy sau khi merge và restart CORE.
+**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§20 (PR #314 và #315, CORE restart 2026-12-24 13:36). §21 chỉ chạy sau khi merge và restart CORE.
 
 **Gốc:** `production` `4add18f3` (kết quả r3: STOP).
 
@@ -161,7 +161,7 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `040693c36a33a842167add044f986ffca12e668378b02f119e7781df26ab8c2f` |
+| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -383,7 +383,7 @@ khi đoạn đích nằm trong dàn ý.
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `040693c36a33a842167add044f986ffca12e668378b02f119e7781df26ab8c2f` |
+| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -502,7 +502,7 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r5 \
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `040693c36a33a842167add044f986ffca12e668378b02f119e7781df26ab8c2f` |
+| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -657,7 +657,7 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `040693c36a33a842167add044f986ffca12e668378b02f119e7781df26ab8c2f` |
+| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 ### 13.2 Môi trường
@@ -757,7 +757,7 @@ Ngoài bảng: `benchmarks/file_code/scorer.py` giữ nguyên byte r1 (theo ghim
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `040693c36a33a842167add044f986ffca12e668378b02f119e7781df26ab8c2f` |
+| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 ### 14.2 Môi trường
@@ -872,7 +872,7 @@ Những bẫy từng làm hỏng các vòng trước được giữ lại: mục
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `040693c36a33a842167add044f986ffca12e668378b02f119e7781df26ab8c2f` |
+| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 | `src/application/services/file_turn_answer.py` | `6da4d810b19b6c0df5992084f15f2b35b89015ff99fa1fac887524e4d954c41c` |
 | `scripts/code_sandbox_lib/aevra_office.py` | `c5ca045d4acb0ee07940092467853b163520dd32fd3a0833fec5fea7298d5cbc` |
@@ -1004,7 +1004,7 @@ Bẫy giữ lại: mục cuối đứng ngay trên một dòng rời (FD-03), ha
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `040693c36a33a842167add044f986ffca12e668378b02f119e7781df26ab8c2f` |
+| `apps/harness/edit_plan_tool.py` | `25fe0e5f0f6350fd707fb12f6af04651dcda4576161bb82b33731fa2ac4c954b` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 | `src/application/services/file_turn_answer.py` | `6da4d810b19b6c0df5992084f15f2b35b89015ff99fa1fac887524e4d954c41c` |
 | `src/application/services/file_edit_intent.py` | `c18f8c185e668afbf3cd1d48365c9831998bf6d06454128acd18785574b0ce86` |
@@ -1214,3 +1214,33 @@ Mô tả công cụ và lời nhắc sửa tệp giờ liệt kê các việc l�
 **Giới hạn còn lại:** kế hoạch thiếu phần chữ của dòng mới không bị phát hiện, chỉ phát hiện thiếu số. Tải hai tệp liền nhau có lúc bị từ chối `attachment_busy` (429), vì tác vụ lập chỉ mục của tệp trước đang giữ chỗ trích tệp; lỗi này có từ trước, chưa sửa.
 
 **Gỡ:** revert PR rồi restart CORE. Muốn tắt ngay phần sửa tệp trên bản chạy: đặt `ASSISTANT_AGENT_EDIT_PLAN=0` rồi stop/start CORE.
+
+## 21. Các giới hạn còn lại phía harness
+
+PR #315 lên bản chạy lúc 13:36 ngày 2026-12-24, thử trên bản chạy 9/9 đúng. Mục này xử lý các giới hạn đã ghi ở §19 và §20 mà mã sửa được, không đổi model và không thêm luật vào prompt.
+
+**Đã sửa:**
+
+- **Tải hai tệp liền nhau:** lượt tải chờ chỗ trích tệp tối đa 15 giây thay vì trả 429 ngay. Trước đó tác vụ lập chỉ mục của tệp trước chiếm chỗ này trong chốc lát. Lượt tải chưa giữ tài nguyên nào khi chờ nên không khóa chéo; `/read`, sửa Word bằng `doc.edit_docx` và xem trước vẫn từ chối ngay như cũ, vì chúng đã giữ lượt model.
+- **Nói sai số hàng:** kết quả công cụ báo số hàng thật của dòng mới, đọc từ bản sao đã lưu.
+- **Dòng mới thiếu chữ trong ngoặc kép:** hỏi lại, vẫn thiếu thì từ chối. Chữ không có ngoặc kép vẫn không kiểm được.
+- **Nhãn biểu đồ đường:** đặt cách điểm một khoảng cố định, xuống dưới ở điểm thấp giữa hai điểm cao hơn. Con số bị đặt xa điểm neo quá 60 point và không có mũi tên thì bỏ. Chỉ áp cho biểu đồ một chuỗi.
+- **Đơn vị bịa:** bỏ đơn vị trong ngoặc ở tiêu đề và tên trục khi cả dữ liệu lẫn lời người dùng không nhắc tới (`apps/harness/chart_units.py`, danh sách đơn vị đóng). Giữ nguyên khi chương trình có đổi thang giá trị, hoặc khi có tệp không đọc được bằng hàm này.
+
+**Lỗi tìm thêm trong lúc thử:** yêu cầu vừa thêm dòng vừa sửa số còn yếu. "Thêm Kéo 4 và đổi Phân bón thành 25" chỉ đúng 1/8 lần: có lần số 25 vào dòng mới, có lần ghi đè tên hàng, có lần bịa số 10. Lượt khác còn ghi số đè lên công thức tổng. Các luật chặt của §20 chỉ áp cho yêu cầu chỉ thêm. Giờ:
+
+- Harness tự đọc phần sửa đã nói rõ (tên một dòng có trong tệp, rồi "thành/còn/lên/xuống" và một số nguyên) và ghi đúng ô, trước khi thêm dòng. Cần dòng đó chỉ xuất hiện một lần, và một cột số duy nhất hoặc tên cột được nêu.
+- Phần còn lại của câu được xét như yêu cầu chỉ thêm, nên hưởng đủ luật của §20.
+- "Kéo 4" được tách thành tên và số khi cột kế là cột số. Không tách khi chữ nằm trong ngoặc kép, khi câu có số khác cho dòng đó, hoặc khi tên trong tệp cũng kết thúc bằng số.
+- Còn đúng một số chưa dùng và một dòng mới thiếu số thì điền vào. Không bao giờ ghi số đè lên công thức tổng khi người dùng không nhắc tới tổng.
+
+**Bằng chứng** (dev, model thật, không đăng ký, mã được sửa giữa các lượt):
+
+- Ba kiểu thêm dòng, trong đó hai kiểu kèm sửa số, mỗi kiểu 6 lần: 18/18 đúng.
+- Biểu đồ cột và đường: 8/8 trên mã cuối. Lượt trước đó 6/7 (model gõ sai tên biến ở cả lần chạy lại) và 7/8 (số lạc ngoài khung, đã sửa).
+- Lượt đủ 120 ca sửa tệp r8–r10 (FD, FX, FP, FU, FL; đề đã lộ) trên mã cuối: 120/120. Các kiểm tra được viết từ chính lỗi của các đề này, nên con số không ước lượng được tỷ lệ đúng trên tệp lạ.
+- Harness nhắc nhầm: 0 trên 276 kế hoạch mẫu r5–r10.
+
+**Giới hạn còn lại:** yêu cầu mơ hồ vẫn phụ thuộc vào model. Harness chỉ tự ghi được số nguyên. Model đôi khi viết chương trình vẽ lỗi hai lần liền, khi đó lượt báo chưa hoàn thành.
+
+**Gỡ:** revert PR rồi restart CORE. Không có migration, cờ hay cấu hình mới.

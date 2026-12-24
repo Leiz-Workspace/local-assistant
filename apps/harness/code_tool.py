@@ -17,6 +17,7 @@ import unicodedata
 from functools import partial
 
 from src.application.services.assistant_prompt import QUOTED_LINE
+from apps.harness.chart_units import without_invented_units
 from src.application.services.output_naming import host_output_name
 from src.application.services.tool_registry import CODE_CHARS, ToolResult
 from src.infrastructure.artifact_store import (
@@ -813,6 +814,10 @@ async def run_code_tool(
         raise CodeRunError("code_run_unavailable")
     policy = getattr(runner, "policy", CodePolicy())
     inputs, listed = await resolve_inputs(store, owner, chosen, policy)
+    tidied = await in_thread(without_invented_units, code, inputs, user_texts)
+    if tidied != code:
+        LOGGER.info("chart_unit_removed run_id=%s", run_id)
+        code = tidied
     if file_mode:
         result = await runner.run(code, inputs, layout=FILES_LAYOUT)
     else:

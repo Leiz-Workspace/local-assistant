@@ -71,6 +71,8 @@ SOURCE_POLICY = replace(DEFAULT_POLICY, max_file_bytes=MAX_UPLOAD_BYTES)
 # Free space the spool must keep after the largest upload it could receive.
 SPOOL_RESERVE_BYTES = DEFAULT_POLICY.min_free_bytes
 UPLOAD_SECONDS = 60
+# How long an upload waits for the extraction before it.
+SLOT_SECONDS = 15
 MAX_VLM_PAGES = 4
 VLM_MAX_TOKENS = 1024
 ADMISSION_SECONDS = routes.ADMISSION_SECONDS
@@ -871,10 +873,14 @@ async def extract_attachment(request: Request):
         raise HarnessError("vision_unavailable", 503)
     length = declared_length(request)
     slot = upload_slot(request.app)
-    if slot.locked():
+    # The previous upload's indexing takes the slot for a moment, so a second file sent right
+    # after it waits. Nothing is held while waiting, so this cannot deadlock.
+    try:
+        async with asyncio.timeout(SLOT_SECONDS):
+            await slot.acquire()
+    except TimeoutError:
         LOGGER.warning("product_attachment_busy owner_id=%s", owner)
-        raise HarnessError("attachment_busy", 429)
-    await slot.acquire()
+        raise HarnessError("attachment_busy", 429) from None
     try:
         spooled, spool = spool_file(length)
         with spooled as source, contextlib.ExitStack() as held:

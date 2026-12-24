@@ -204,3 +204,49 @@ def test_labels_of_sideways_bars_and_lines_move_too(venv):
 def test_other_texts_and_charts_stay_as_drawn(venv, body):
     shown = chart(venv, body)
     assert shown["x"] == ([0] if "50" in body else [0, 1, 2, 3])
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "ax.text(x, y, str(y))",
+        "ax.annotate(str(y), (x, y), textcoords='offset points', xytext=(0, 1))",
+    ],
+)
+def test_line_labels_stand_clear_of_their_points(venv, label):
+    """ADR-230 §21: labels of a line chart sat on top of the points."""
+    body = (
+        "ax.plot(names, values, marker='o')\nax.margins(y=0.15)\n"
+        f"for x, y in zip(names, values): {label}\n"
+    )
+    tail = (
+        "\nplt.savefig('/work/out/a.png')\nfig.canvas.draw()\n"
+        "box = ax.get_window_extent()\nout = []\n"
+        "for t, x, y in zip(ax.texts, names, values):\n"
+        "    b, (px, py) = t.get_window_extent(), ax.transData.transform((x, y))\n"
+        "    out.append([bool(v) for v in (b.y0 > py + 3 or b.y1 < py - 3, abs((b.x0 + b.x1) / 2 - px) < 2,\n"
+        "                b.y0 >= box.y0 and b.y1 <= box.y1 + 1)])\n"
+        "print(json.dumps(out))\n"
+    )
+    result = sandboxed(venv, CHART_HEAD + body + tail, policy=CodePolicy())
+    assert result.status == "completed", result.stderr[-400:]
+    assert __import__("json").loads(result.stdout) == [[True] * 3] * 4
+
+
+def test_numbers_thrown_far_from_their_anchor_go(venv):
+    """ADR-230 §21: data values used as offsets drew a second set of numbers off the axes."""
+    body = (
+        "ax.plot(names, values, marker='o')\n"
+        "for x, y in zip(names, values): ax.text(x, y, str(y))\n"
+        "for y in values:\n"
+        "    ax.annotate(str(y), (0.5, y), textcoords='offset points', xytext=(-20, y))\n"
+        "ax.annotate('160', (3, 160), textcoords='offset points', xytext=(-90, 0),\n"
+        "            arrowprops={'arrowstyle': '->'})\n"
+    )
+    result = sandboxed(
+        venv,
+        CHART_HEAD + body + "plt.savefig('/work/out/a.png')\nprint(len(ax.texts))\n",
+        policy=CodePolicy(),
+    )
+    assert result.status == "completed", result.stderr[-400:]
+    assert result.stdout.strip() == b"5"

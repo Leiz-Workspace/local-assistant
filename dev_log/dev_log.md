@@ -9907,4 +9907,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đã làm:** dòng mới mang đủ giá trị của nó; yêu cầu chỉ thêm thì không ghi lên ô có sẵn; thiếu số hoặc sai dòng được nêu tên thì hỏi lại rồi từ chối. Chi tiết ở ADR-230 §20.
 - **Dev với model thật** (không đăng ký): năm kiểu thêm dòng 39/40, sau khi sửa tiếp thì ba kiểu yêu cầu rõ ràng 24/24; lượt đủ 119/120, ca trượt do tên tệp rút gọn đã sửa, FX và FU chạy lại 48/48.
 - **Test:** agent, tệp, edit-plan, O3, code 2.085 pass; runner r7–r10 126 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
+- **Đã lên bản chạy:** PR #315 merge `36b6e79e`, CORE restart 13:36, thử trên bản chạy 9/9 đúng.
+
+## 2026-12-24 — ADR-230 §21: các giới hạn còn lại phía harness
+
+- **Đã làm:** lượt tải tệp chờ tối đa 15 giây thay vì báo bận ngay; câu trả lời nhận đúng số hàng của dòng mới; kiểm chữ trong ngoặc kép của dòng mới; nhãn biểu đồ đường tách khỏi điểm; bỏ đơn vị bịa ở tiêu đề và trục.
+- **Tìm thêm:** yêu cầu vừa thêm vừa sửa số sai nhiều (một câu chỉ đúng 1/8). Harness giờ tự ghi phần sửa đã nói rõ và áp luật chặt cho phần còn lại. Chi tiết ở ADR-230 §21.
+- **Dev với model thật** (không đăng ký): thêm và sửa dòng 18/18, biểu đồ 8/8; lượt đủ 120/120 trên đề đã lộ.
+- **Test:** agent, tệp, edit-plan, O3, code 2.143 pass; harness, chat tools, sửa docx 1.186 pass/1 skip; runner r7–r10 126 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
 - **Còn lại:** cần merge và restart CORE.
