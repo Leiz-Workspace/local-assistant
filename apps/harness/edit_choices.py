@@ -501,7 +501,9 @@ def same_edit(first, reply):
     )
     if re.search(r"\d", rest) or QUOTED.search(reply):
         return False
-    return edit_verbs(reply) <= edit_verbs(first)
+    # "Giảm lương xuống 5" is a change like any other, so "sửa dòng 2" goes on with it.
+    raised = {"sua"} if Said(first).has(RAISES) else set()
+    return edit_verbs(reply) <= edit_verbs(first) | raised
 
 
 def exchange(messages):

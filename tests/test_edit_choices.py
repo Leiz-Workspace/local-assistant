@@ -293,6 +293,8 @@ ASKED = "Bạn muốn sửa dòng nào?\n\n> Lượt này không tạo tệp m�
         ("Đổi Xẻng thành 9", ASKED, "sửa khu B", True),
         ("Đổi Xẻng thành 9", ASKED, "sửa dòng 4", True),
         ("Đổi Xẻng thành 9", ASKED, "sửa dòng 4 thành 30", False),
+        ("Giảm lương của Hạnh xuống 5", ASKED, "sửa dòng 2", True),
+        ("Giảm lương của Hạnh xuống 5", ASKED, "xóa dòng 2", False),
         # Live after #317: "tăng" was no edit verb, so the reply stood alone.
         ("Tăng số lượng Xẻng lên 9", ASKED, "khu B", True),
         ("Lùi hạn đăng ký tới 20/3", ASKED, "khóa tối", True),
