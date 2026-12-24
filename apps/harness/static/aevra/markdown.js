@@ -11,6 +11,10 @@ const MAX_DEPTH = 6;
 
 const LINK = /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)(?:[^\s()]|\([^\s()]*\))+)\)/g;
 
+// An image that points at a file name or a made-up address (bieu-do.png, sandbox:/mnt/data/a.png):
+// it cannot load, and the real picture is on the result card, so only its description is shown.
+const FILE_IMAGE = /!\[([^\]\n]*)\]\((?!https?:\/\/)[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)/g;
+
 function emphasis(escaped) {
   // Links are lifted out first so emphasis can never rewrite inside an href.
   const links = [];
@@ -45,7 +49,7 @@ function inline(text) {
     literals.push(char);
     return `\uE002${literals.length - 1}\uE002`;
   });
-  return emphasis(masked)
+  return emphasis(masked.replace(FILE_IMAGE, (_, label) => (label.trim() ? `*${label.trim()}*` : "")))
     .replace(/\uE001(\d+)\uE001/g, (_, index) => `<code>${spans[index]}</code>`)
     .replace(/\uE002(\d+)\uE002/g, (_, index) => literals[index]);
 }

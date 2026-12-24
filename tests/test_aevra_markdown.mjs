@@ -56,3 +56,14 @@ test("handles task lists, code inside emphasis and lists, and links with parenth
   const list = renderMarkdown("1. Cài:\n   ```bash\n   uv sync\n   ```\n2. Chạy");
   assert.match(list, /<li>Cài:<pre><span class="code-lang">bash<\/span><code>uv sync<\/code><\/pre><\/li><li>Chạy<\/li>/);
 });
+
+test("an image that names a local file shows only its description", () => {
+  for (const target of ["bieu-do.png", "sandbox:/mnt/data/a.png", "attachment://a.png", "biểu đồ (1).png", "/work/out/a.png"]) {
+    const html = renderMarkdown(`Kết quả: ![Biểu đồ doanh thu](${target}) nhé`);
+    assert.equal(html, renderMarkdown("Kết quả: *Biểu đồ doanh thu* nhé"));
+  }
+  assert.ok(!renderMarkdown("![](bieu-do.png)").includes("bieu-do"));
+  assert.ok(renderMarkdown("`![a](b.png)`").includes("![a](b.png)"));
+  assert.ok(renderMarkdown("![<b>x</b>](a.png)").includes("&lt;b&gt;"));
+  assert.ok(renderMarkdown("![a](https://example.com/a.png)").includes("https://example.com/a.png"));
+});

@@ -49,6 +49,9 @@ _CHART = re.compile(
     r"\b(?:(?:vẽ|tạo|làm|xuất|plot|draw|make|create|render) (?:\S+ ){0,3}?"
     r"|(?:thêm|chèn|add|insert) (?:(?:một|1|a|an|the) )?)"
     r"(?:biểu đồ|đồ thị|chart|graph|plot)\b"
+    # The same request typed without diacritics.
+    r"|\b(?:(?:ve|tao|lam|xuat) (?:\S+ ){0,3}?|(?:them|chen) (?:(?:mot|1) )?)"
+    r"(?:bieu do|do thi)\b"
 )
 
 

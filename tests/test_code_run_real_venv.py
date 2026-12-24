@@ -136,3 +136,71 @@ def test_probe_completes_well_within_its_bound(venv):
             await runner.close()
 
     assert asyncio.run(scenario()) == (True, "ready")
+
+
+CHART_HEAD = (
+    "import json, matplotlib.pyplot as plt\n"
+    "names, values = [1, 2, 3, 4], [120, 95, 160, 140]\n"
+    "fig, ax = plt.subplots()\n"
+)
+# After the save, report where each label stands and where the axes end.
+CHART_TAIL = (
+    "\nplt.savefig('/work/out/a.png')\n"
+    "fig.canvas.draw()\n"
+    "box = ax.get_window_extent()\n"
+    "print(json.dumps({'x': [round(t.get_position()[0], 2) for t in ax.texts],\n"
+    "  'y': [round(t.get_position()[1], 2) for t in ax.texts],\n"
+    "  'inside': all(t.get_window_extent().y1 <= box.y1 + 1 for t in ax.texts),\n"
+    "  'ticks': [t.get_text() for t in ax.get_xticklabels()]}))\n"
+)
+
+
+def chart(venv, body):
+    import json
+
+    result = sandboxed(venv, CHART_HEAD + body + CHART_TAIL, policy=CodePolicy())
+    assert result.status == "completed", result.stderr[-400:]
+    assert [name for name, _ in result.files] == ["a.png"]
+    return json.loads(result.stdout)
+
+
+def test_labels_placed_by_row_number_move_onto_their_bars(venv):
+    """ADR-230 §19: 5 of 18 charts had every value one bar too far left."""
+    shown = chart(
+        venv,
+        "ax.set_title('Doanh thu')\nax.bar(names, values)\n"
+        "for i, v in enumerate(values): ax.text(i, v + 5, str(v), ha='center')",
+    )
+    assert shown["x"] == [1, 2, 3, 4] and shown["inside"]
+    assert not any("." in tick for tick in shown["ticks"])
+
+
+def test_labels_of_sideways_bars_and_lines_move_too(venv):
+    shown = chart(
+        venv,
+        "ax.barh(names, values)\n"
+        "for i, v in enumerate(values): ax.text(v + 1, i, str(v), va='center')",
+    )
+    assert shown["y"] == [1, 2, 3, 4] and shown["x"] == [121, 96, 161, 141]
+    shown = chart(
+        venv,
+        "ax.plot(names, values)\n"
+        "for i, v in enumerate(values): ax.text(i, v, f'{v} triệu', ha='center')",
+    )
+    assert shown["x"] == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "ax.bar(names, values)\n"
+        "for i, v in enumerate(values): ax.text(i, v, 'ghi chú', ha='center')",
+        "ax.bar(names, values)\nax.text(0, 50, '120')",
+        "ax.bar(names, values)\nax.bar(names, values, bottom=values)\n"
+        "for i, v in enumerate(values): ax.text(i, v, str(v))",
+    ],
+    ids=["not-values", "one-note", "two-series"],
+)
+def test_other_texts_and_charts_stay_as_drawn(venv, body):
+    shown = chart(venv, body)
+    assert shown["x"] == ([0] if "50" in body else [0, 1, 2, 3])

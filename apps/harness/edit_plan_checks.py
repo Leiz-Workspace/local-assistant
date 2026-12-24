@@ -31,6 +31,8 @@ CHANGE = re.compile(
     re.IGNORECASE,
 )
 QUOTED = re.compile(_QUOTE)
+# The same, or straight single quotes around whole words.
+ANY_QUOTED = re.compile(rf"{_QUOTE}|(?<!\w)'([^'\n]{{1,200}})'(?!\w)")
 # A quote after one of these names where the text is, not the text: slide “Lịch mở vòm”.
 PLACE_BEFORE = re.compile(
     r"\b(?:slide|sheet|trang|trang tính|mục|phần|cột|hàng|tệp|file|dưới|trên|sau|trước|"
@@ -42,6 +44,59 @@ PLACE_BEFORE = re.compile(
 ABOVE_TOTAL = re.compile(
     r"\b(?:tren|truoc|above|before)\s+(?:the\s+)?(?:(?:dong|hang)\s+)?\W?(?:tong|total)"
 )
+# "ngay dưới dòng tiêu đề “A”", "right below the heading 'A'" on folded words. A section
+# ("ngay dưới mục “A”") is left out: its own lines may well come first.
+NEXT_TO_LINE = re.compile(
+    r"\b(?:ngay|right|directly|immediately|just)\s+(?:(?:o|ben|phia|lien)\s+)*"
+    r"(?P<side>duoi|sau|tren|truoc|below|under|after|above|before)\s+(?:the\s+)?"
+    r"(?:dong tieu de|dong|doan|cau|tieu de|heading|line|paragraph|title)"
+    r"(?:\s+(?:chu|co chu|ghi|la|that says))?\s*:?\s*[\"'“‘«]?$"
+)
+# "giữ lại dòng …", "keep the line …": what follows is to stay.
+KEEP = re.compile(
+    r"\b(?:giu|de lai|chua lai|keep|leave)\b(?: (?:lai|nguyen|the|only))*"
+    r"(?: (?:dong|doan|cau|muc|phan|slide|trang|line|paragraph|section))?\b"
+)
+# The user asks for numbers the message does not hold.
+COMPUTES = re.compile(
+    r"\b(?:tinh|cong|tong|nhan|chia|phan tram|tuong ung|tang|giam|gap|dien|cap nhat lai"
+    r"|compute|calculate|recalculate|sum|total|percent|increase|decrease|double"
+    # Words that point at numbers given somewhere else.
+    r"|nhu|da noi|da bao|vua noi|luc nay|o tren|as i said|same as|like)\b|%"
+)
+# "62 nghìn", "1,5 triệu" on folded words.
+SCALED = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(nghin|ngan|k|trieu|tr|ty|ti|thousand|million)\b"
+)
+SCALES = {"nghin": 3, "ngan": 3, "k": 3, "thousand": 3, "ty": 9, "ti": 9}
+DELETE_WORD = re.compile(r"\b(?:xoa|bo|go|loai|cat|delete|remove|drop)\b")
+SECTION_WORD = re.compile(r"\b(?:muc|phan|chuong|section|chapter)\b")
+LINE_WORD = re.compile(r"\b(?:dong|tieu de|line|heading|title)\b")
+# Any request besides a deletion, on folded words without the quoted texts.
+OTHER_EDIT = re.compile(
+    r"\b(?:them|chen|chuyen|doi|dua|dat|sao chep|chep|nhan doi|nhan ban|dao|thay|viet|ghi|"
+    r"bo sung|gop|tach|sap xep|danh so|cap nhat|chinh|dien|sang|xuong|len|thanh|"
+    r"add|insert|move|copy|duplicate|replace|put|swap|change|write|merge|split|update)\b"
+)
+ADDING = (
+    "add_paragraph_like",
+    "copy_block",
+    "duplicate_slide",
+    "append_row",
+    "insert_row",
+    "add_column",
+)
+# The quoted text is to be worked on, not copied.
+REWORDS = re.compile(
+    r"\b(?:dich|viet lai|sua lai|dien dat|rut gon|tom tat|y nhu|dai loai|tuong tu|kieu nhu|"
+    r"translate|rewrite|reword|rephrase|shorten|summari[sz]e|something like|similar)\b"
+)
+# The user limits the change: "phần chữ tôi tự sửa sau", "giữ nguyên phần còn lại".
+LIMITED = re.compile(
+    r"\b(?:tu sua|giu nguyen|de nguyen|khong (?:sua|doi|dung|thay)|dung (?:sua|doi|dong)|"
+    r"chi (?:sua|doi|thay)|only|leave|keep|do not|don t)\b"
+)
+BEFORE = re.compile(r"\b(?:truoc|tren|before|above)\b")
 # "xóa slide “A”", "delete the slide 'A'" on folded words; a word of position in between
 # ("the slide after “A”") makes the title an anchor, not the slide to delete.
 DELETE_BEFORE = re.compile(
@@ -49,6 +104,63 @@ DELETE_BEFORE = re.compile(
     r"trong|tren|duoi|after|before|next|between|from|in|on|under|above|below)\b)\w+\s+)"
     r"{0,4}[\"'“‘«]?$"
 )
+# Folded number words. "sau" (sáu, but also sau) and "tu" (tư, but also từ) count only after
+# "thu", so "slide từ bản cũ" is not slide 4.
+_DIGITS = {str(number): number for number in range(1, 21)}
+_CARDINALS = {
+    **dict(zip("mot hai ba bon nam".split(), range(1, 6))),
+    **dict(zip("bay tam chin muoi".split(), range(7, 11))),
+    **dict(
+        zip("one two three four five six seven eight nine ten".split(), range(1, 11))
+    ),
+    "both": 2,
+}
+_ORDINALS = dict(zip("nhat hai ba tu nam sau bay tam chin muoi".split(), range(1, 11)))
+_ENGLISH_ORDINALS = dict(
+    zip(
+        "first second third fourth fifth sixth seventh eighth ninth tenth".split(),
+        range(1, 11),
+    )
+)
+
+
+def _any(words):
+    """A pattern of the given words, longest first."""
+    return "|".join(sorted(words, key=len, reverse=True))
+
+
+def _counted(noun):
+    """Pattern of a noun the text counts out: "bullet thứ ba", "slide 2", "the third bullet"."""
+    return re.compile(
+        rf"\b{noun} (?:(?:thu|so) )?(?P<digits>{_any(_DIGITS)})\b"
+        rf"|\b{noun} thu (?P<word>{_any(_ORDINALS)})\b|\b{noun} (?P<one>dau tien)\b"
+        rf"|\b(?P<english>{_any(_ENGLISH_ORDINALS)}) {noun}\b"
+    )
+
+
+ORDINAL_ITEM = _counted(r"(?:bullet(?: point)?|gach dau dong|dau dong|list item)")
+ORDINAL_SLIDE = _counted("slide")
+# "cả hai dòng nội dung", "both lines under it": how many lines the named section holds.
+CONTENT_LINES = re.compile(
+    rf"\b({_any({**_DIGITS, **_CARDINALS})}) (?:(?:dong|doan|cau) (?:noi dung|ben duoi"
+    r"|phia duoi|duoi do|duoi no|ben trong|trong do)|(?:content|body) lines"
+    r"|(?:lines|paragraphs) (?:under|below|inside|in) (?:it|that))\b"
+)
+
+
+def counted_out(pattern, spoken):
+    """Every position ``pattern`` finds in folded text, counted from 1."""
+    found = set()
+    for match in pattern.finditer(spoken):
+        if match["digits"]:
+            found.add(_DIGITS[match["digits"]])
+        elif match["word"]:
+            found.add(_ORDINALS[match["word"]])
+        else:
+            found.add(1 if match["one"] else _ENGLISH_ORDINALS[match["english"]])
+    return found
+
+
 TOTAL_ROW = re.compile(r"(?:tong|total|cong)\b")
 
 
@@ -61,6 +173,8 @@ class FileFacts:
     sections: tuple = ()
     # Excel: the row of the last totals line of each sheet that has one.
     totals: dict = field(default_factory=dict)
+    # Word: the list items in order, when the file has exactly one unbroken list.
+    items: tuple = ()
 
 
 def plain(text):
@@ -81,6 +195,15 @@ def heading_level(paragraph):
         return None
     runs = [run for run in paragraph.runs if run.text.strip()]
     return BOLD_LEVEL if runs and all(run.bold for run in runs) else None
+
+
+def is_list_item(paragraph):
+    """Whether a python-docx paragraph is a bullet or a numbered item."""
+    style = paragraph.style.name if paragraph.style is not None else ""
+    properties = paragraph._p.pPr
+    return style.lower().startswith("list") or (
+        properties is not None and properties.numPr is not None
+    )
 
 
 def sections_of(levels):
@@ -113,7 +236,13 @@ def read_facts(suffix, content):
         sections = tuple(
             (first, last, places[first]) for first, last in sections_of(levels)
         )
-        return FileFacts(places, sections)
+        items = [
+            index
+            for index, block in enumerate(blocks)
+            if index in places and is_list_item(block)
+        ]
+        one_list = bool(items) and items == list(range(items[0], items[-1] + 1))
+        return FileFacts(places, sections, items=tuple(items) if one_list else ())
     if suffix == "pptx":
         import pptx
 
@@ -279,39 +408,369 @@ def wrong_deletes(ops, facts, said):
     ]
 
 
+def kept_places(facts, said):
+    """The ("block" or "slide", number) places the user says to keep.
+
+    The user names a line by its first words ("giữ lại dòng giờ nghỉ yên"), so a line or a
+    slide title counts when it alone starts with the words after the keep verb.
+    """
+    spoken = fold(said)
+    if not KEEP.search(spoken):
+        return []
+    lines = {}
+    for place, text in facts.places.items():
+        if isinstance(place, int):
+            lines[("block", place)] = re.findall(r"\w+", fold(text))
+        elif place[1] == "ph0":
+            lines[("slide", place[0])] = re.findall(r"\w+", fold(text))
+    found = []
+    for match in KEEP.finditer(spoken):
+        # The named line ends with its clause or its closing quote.
+        clause = re.split(r"[,.;:\n\"”’»]", spoken[match.end() :].lstrip(" \"'“‘«"))[0]
+        named = re.findall(r"\w+", clause)[:3]
+        if len(" ".join(named)) < 6:
+            continue
+        same = [key for key, words in lines.items() if words[: len(named)] == named]
+        if len(same) == 1 and same[0] not in found:
+            found.append(same[0])
+    return found
+
+
+def bounded_sections(facts, said):
+    """The sections; a kept line after the last heading ends the last section."""
+    kept = [number for kind, number in kept_places(facts, said) if kind == "block"]
+    sections = []
+    for first, last, heading in facts.sections:
+        after = [number for number in kept if number > first]
+        if last is None and after and min(after) - 1 > first:
+            last = min(after) - 1
+        sections.append((first, last, heading))
+    return sections
+
+
+def deleted_but_kept(ops, facts, said):
+    """Places the plan deletes although the user says to keep them (r8 FD-07).
+
+    So are the loose lines after a kept line that ends the last section, unless the message
+    speaks of them. A kept line the plan deletes too may stand inside the section, so it
+    ends nothing.
+    """
+    gone = {("block", index) for index in deleted_blocks(ops)}
+    gone |= {("slide", op.get("at")) for op in ops if op.get("op") == "delete_slide"}
+    if not gone:
+        return []
+    kept = kept_places(facts, said)
+    found = [place for place in kept if place in gone]
+    spoken = " ".join(re.findall(r"\w+", fold(said)))
+    before = {first for first, last, _ in facts.sections if last is None}
+    ends = [
+        number
+        for kind, number in kept
+        if kind == "block"
+        and before
+        and number > min(before)
+        and (kind, number) not in gone
+    ]
+    if ends:
+        for kind, number in sorted(gone - set(kept), key=str):
+            if kind != "block" or number <= min(ends):
+                continue
+            opening = re.findall(r"\w+", fold(facts.places.get(number, "")))[:2]
+            if opening and " ".join(opening) not in spoken:
+                found.append((kind, number))
+    return found
+
+
+def unasked_cells(ops, said):
+    """Cells the plan also fills with a number the user never wrote (r8 FU-02).
+
+    Only beside a cell that holds a number of the message, and never when the user asks for
+    something to be computed.
+    """
+    if COMPUTES.search(fold(said)):
+        return []
+    written = {
+        re.sub(r"\D", "", number) for number in re.findall(r"\d[\d.,]*", said or "")
+    }
+    written |= {
+        str(round(float(number.replace(",", ".")) * 10 ** SCALES.get(unit, 6)))
+        for number, unit in SCALED.findall(fold(said))
+    }
+    cells = [
+        (op.get("sheet"), str(op.get("cell", "")).upper(), op["value"])
+        for op in ops
+        if op.get("op") == "set_cell"
+        and isinstance(op.get("value"), (int, float))
+        and not isinstance(op.get("value"), bool)
+    ]
+    asked = [re.sub(r"\D", "", str(value)) in written for _, _, value in cells]
+    if not any(asked) or all(asked):
+        return []
+    return [
+        (sheet, cell)
+        for (sheet, cell, _), known in zip(cells, asked)
+        if not known and fold(cell) not in fold(said)
+    ]
+
+
+def lines_of(text):
+    """The non-empty lines of a text."""
+    return [line for line in map(plain, str(text or "").split("\n")) if line]
+
+
+def writes_same_text(op, ops, facts):
+    """Whether a text operation only writes what the place already holds (r10 FL-02).
+
+    The planner duplicated a slide as asked, then wrote both slides again and put the
+    title into the body. A slide the plan adds counts as the slide it copies.
+    """
+    name = op.get("op")
+    if name == "set_text":
+        where = op.get("where") if isinstance(op.get("where"), dict) else {}
+        held = facts.places.get(where.get("block"))
+        return bool(held) and held == op.get("text")
+    if name not in ("set_slide_text", "set_shape_text"):
+        return False
+    slides = [op.get("slide")]
+    slides += [
+        other.get("from")
+        for other in ops
+        if other.get("op") == "duplicate_slide"
+        and isinstance(other.get("from"), int)
+        and other["from"] + 1 == op.get("slide")
+    ]
+    if name == "set_shape_text":
+        if len(slides) > 1:
+            return False
+        held = facts.places.get((slides[0], op.get("shape")))
+        return bool(held) and lines_of(held) == lines_of(op.get("text"))
+    lines = op.get("lines")
+    if not isinstance(lines, list) or not lines:
+        return False
+    written = [line for text in lines for line in lines_of(text)]
+    for slide in slides:
+        title = lines_of(facts.places.get((slide, "ph0")))
+        body = lines_of(facts.places.get((slide, "ph1")))
+        if body and written in (body, title + body):
+            return True
+    return False
+
+
+def with_ops(raw, ops):
+    """The plan ``raw`` with other operations; a plan is never left empty."""
+    if not ops or tuple(ops) == plan_ops(raw):
+        return raw
+    return json.dumps({**json.loads(raw), "ops": list(ops)}, ensure_ascii=False)
+
+
+def without_rewrites(raw, facts):
+    """The plan without operations that write a text over itself, or ``raw``."""
+    ops = plan_ops(raw)
+    return with_ops(raw, [op for op in ops if not writes_same_text(op, ops, facts)])
+
+
+def settled(raw, facts, words, said):
+    """The plan with the host's own answer to points the planner got wrong twice.
+
+    Only what the file and the message settle (ADR-230 §19): deletions of lines and slides
+    to keep, numbers in cells beside the asked one and content added by a plan that should
+    only delete are dropped; a row asked for right above the total goes there; the rest of a
+    section to delete goes too; a limited change stays as wide as asked; a quoted new line
+    and a quoted column name are written as quoted. A deletion that holds a kept line in its middle stays, and
+    is refused.
+    """
+    ops = plan_ops(raw)
+    kept = set(deleted_but_kept(ops, facts, said))
+    cells = set(unasked_cells(ops, said))
+    rows = {
+        (sheet, at): total for sheet, at, total in misplaced_rows(ops, facts, words)
+    }
+    totals = {(sheet, total) for (sheet, _), total in rows.items()}
+    added = added_beside_delete(ops, said)
+    wanted = untrue_text(ops, facts, said)
+    limited = bool(LIMITED.search(" ".join(re.findall(r"\w+", fold(said)))))
+    left = []
+    for op in ops:
+        name = op.get("op")
+        if op in added:
+            continue
+        header = longer_header(op, said)
+        if header is not None:
+            op = {**op, "header": header}
+        if wanted is not None and name == "add_paragraph_like":
+            op = {**op, "text": wanted}
+        asked = wider_change(op, facts, said) if limited else None
+        if asked is not None:
+            op = {**op, "replace" if name == "find_replace" else "text": asked}
+        if name == "insert_row" and (op.get("sheet"), op.get("at")) in rows:
+            op = {key: op[key] for key in ("sheet", "values") if key in op}
+            op = {"op": "append_row", **op}
+        if name == "set_cell" and totals:
+            # The total grows with the new row by itself; this one was counted from the
+            # wrong place.
+            number = re.sub(r"\D", "", str(op.get("cell", "")))
+            if number and (op.get("sheet"), int(number)) in totals:
+                continue
+        if name == "set_cell":
+            if (op.get("sheet"), str(op.get("cell", "")).upper()) in cells:
+                continue
+        elif name == "delete_slide":
+            if ("slide", op.get("at")) in kept:
+                continue
+        elif name == "delete_block":
+            blocks = sorted(deleted_blocks([op]))
+            while blocks and ("block", blocks[-1]) in kept:
+                blocks.pop()
+            while blocks and ("block", blocks[0]) in kept:
+                blocks.pop(0)
+            if not blocks:
+                continue
+            if len(blocks) != len(deleted_blocks([op])):
+                op = {**op, "start": blocks[0], "end": blocks[-1]}
+        left.append(op)
+    headings = {first: heading for first, _, heading in facts.sections}
+    for first, last, rest in short_sections(left, facts, words, said):
+        if whole_section(headings[first], said):
+            left.append({"op": "delete_block", "start": rest[0], "end": last})
+    return with_ops(raw, left)
+
+
 def refused(ops, facts, words, said):
-    """Whether a plan would still overwrite or delete the wrong place."""
-    return bool(wrong_places(ops, facts, words) or wrong_deletes(ops, facts, said))
+    """Whether a plan would still overwrite or delete what the user did not ask for."""
+    return bool(
+        wrong_places(ops, facts, words)
+        or wrong_deletes(ops, facts, said)
+        or deleted_but_kept(ops, facts, said)
+        or misplaced_lines(ops, facts, said)
+        or added_beside_delete(ops, said)
+        or any(
+            last > stated for _, stated, last in miscounted_sections(ops, facts, said)
+        )
+    )
 
 
-def short_sections(ops, facts, words):
+def short_sections(ops, facts, words, said=""):
     """Sections the user named whose deletion stops before their last line.
 
     Each is (first, last, left): the blocks the plan leaves behind. A left line the user
-    mentions is a line they may want to keep, so that section is not reported.
+    mentions is a line they may want to keep, so that section is not reported; the agent's
+    own request often lists every line, so it does not count when the user's words are known.
     """
-    deleted = set()
-    for op in ops:
-        if op.get("op") == "delete_block" and isinstance(op.get("start"), int):
-            end = op.get("end")
-            end = end if isinstance(end, int) else op["start"]
-            deleted.update(range(op["start"], min(end, op["start"] + 2000) + 1))
-    spoken = fold(words)
+    deleted = deleted_blocks(ops)
+    spoken, own = fold(words), fold(said or words)
     found = []
-    for first, last, heading in facts.sections:
+    for first, last, heading in bounded_sections(facts, said):
         if last is None or first not in deleted or fold(heading) not in spoken:
             continue
         left = [index for index in range(first, last + 1) if index not in deleted]
         if not left or left != list(range(left[0], last + 1)):
             continue
         if any(
-            fold(facts.places.get(index, "")).rstrip(".") in spoken
+            fold(facts.places.get(index, "")).rstrip(".") in own
             for index in left
             if str(facts.places.get(index, "")).strip()
         ):
             continue
         found.append((first, last, left))
     return found
+
+
+def whole_section(heading, said):
+    """Whether the user asks to delete the section, not only its heading line."""
+    spoken = fold(said)
+    at = spoken.find(fold(heading))
+    verbs = list(DELETE_WORD.finditer(spoken, 0, max(at, 0)))
+    if at < 0 or not verbs:
+        return False
+    between = spoken[verbs[-1].end() : at]
+    return bool(SECTION_WORD.search(between)) and not LINE_WORD.search(between)
+
+
+def only_deletes(said):
+    """Whether the message asks for nothing but a deletion."""
+    spoken = fold(ANY_QUOTED.sub(" ", unicodedata.normalize("NFC", said or "")))
+    return bool(DELETE_WORD.search(spoken)) and not OTHER_EDIT.search(spoken)
+
+
+def added_beside_delete(ops, said):
+    """Operations that add content in a plan for a message that only deletes (r8 FU-03)."""
+    if not any(op.get("op") in ("delete_block", "delete_slide") for op in ops):
+        return []
+    if not only_deletes(said):
+        return []
+    return [op for op in ops if op.get("op") in ADDING]
+
+
+def wider_change(op, facts, said):
+    """The text ``op`` should write when it changes more than the asked “A” to “B”.
+
+    r9 FU-05: the amount was asked for and the amount in words beside it changed too. Only
+    for a message with one such pair; None when the operation does just that.
+    """
+    words = unicodedata.normalize("NFC", said or "")
+    if len(changes(words)) != 1 or len(QUOTED.findall(words)) != 2:
+        return None
+    # As typed: the host writes this text, so its case must stay.
+    old, new = (
+        next(group for group in groups if group).strip()
+        for groups in QUOTED.findall(words)
+    )
+    name = op.get("op")
+    if name == "find_replace":
+        held, written = op.get("find"), op.get("replace")
+    elif name == "set_text":
+        where = op.get("where") if isinstance(op.get("where"), dict) else {}
+        held, written = facts.places.get(where.get("block")), op.get("text")
+    else:
+        return None
+    if not isinstance(held, str) or not isinstance(written, str):
+        return None
+    if held.count(old) != 1 or new not in written:
+        return None
+    asked = held.replace(old, new)
+    return asked if plain(asked) != plain(written) else None
+
+
+def untrue_text(ops, facts, said):
+    """The user's quoted text when the one new Word line does not carry it, or None.
+
+    r10 FL-08: a sentence to add was quoted in English and written in Vietnamese. Only when
+    it is the message's one quoted text, and the file does not hold it (then it names a place).
+    """
+    added = [op for op in ops if op.get("op") == "add_paragraph_like"]
+    quotes = [
+        next(group for group in match.groups() if group).strip()
+        for match in ANY_QUOTED.finditer(unicodedata.normalize("NFC", said or ""))
+    ]
+    if len(added) != 1 or len(ops) != 1 or len(quotes) != 1 or " " not in quotes[0]:
+        return None
+    if REWORDS.search(fold(said)):
+        return None
+    key = fold(plain(quotes[0]))
+    held = any(key in fold(plain(text)) for text in facts.places.values())
+    named = NEXT_TO_LINE.search(fold(said[: said.find(quotes[0])]))
+    if held or named or key.rstrip(".") in fold(plain(added[0].get("text"))):
+        return None
+    return quotes[0]
+
+
+def longer_header(op, said):
+    """The quoted column name when the plan adds a unit to it (r9 FX-02), or None."""
+    header = op.get("header")
+    if op.get("op") != "add_column" or not isinstance(header, str):
+        return None
+    header = unicodedata.normalize("NFC", header).strip()
+    words = unicodedata.normalize("NFC", said or "")
+    for groups in QUOTED.findall(words):
+        quote = next(group for group in groups if group).strip()
+        unit = re.fullmatch(r"\s*\(([^()]*)\)", header[len(quote) :])
+        if header.casefold().startswith(quote.casefold()) and unit:
+            # Accents count: "dòng" in the message is not the unit "đồng".
+            asked = re.search(
+                rf"\b{re.escape(unit[1].strip().casefold())}\b", words.casefold()
+            )
+            return None if asked else quote
+    return None
 
 
 def misplaced_rows(ops, facts, words):
@@ -329,6 +788,126 @@ def misplaced_rows(ops, facts, words):
     return [(op["sheet"], op.get("at"), total)]
 
 
+def misplaced_lines(ops, facts, said):
+    """(side, block) when a new Word line is asked right by a quoted line but put elsewhere.
+
+    r10 FD-05: "ngay dưới dòng tiêu đề “Dọn dẹp”" became the end of that section. Only for
+    one such place in the message, a line the file holds exactly once.
+    """
+    spots = []
+    for op in ops:
+        if op.get("op") not in ("add_paragraph_like", "copy_block"):
+            continue
+        source = op.get("src") if isinstance(op.get("src"), dict) else {}
+        spots.append(op.get("after", source.get("block")))
+    if not spots or not all(isinstance(spot, int) for spot in spots):
+        return []
+    asked = []
+    for match in ANY_QUOTED.finditer(said or ""):
+        side = NEXT_TO_LINE.search(fold(said[: match.start()]))
+        if side:
+            text = next(group for group in match.groups() if group)
+            asked.append((bool(BEFORE.search(side["side"])), fold(plain(text))))
+    if len(asked) != 1:
+        return []
+    ((above, text),) = asked
+    lines = {
+        place: fold(plain(value))
+        for place, value in facts.places.items()
+        if isinstance(place, int)
+    }
+    found = [place for place, value in lines.items() if value == text]
+    if len(found) != 1:
+        return []
+    # Blank lines between the anchor and the new line change nothing the user can name.
+    step = -1 if above else 1
+    first = found[0] - 1 if above else found[0]
+    allowed, place = {first}, first if above else first + 1
+    while lines.get(place) == "":
+        allowed.add(place + step if above else place)
+        place += step
+    return [] if allowed & set(spots) else [("trên" if above else "dưới", found[0])]
+
+
+def deleted_blocks(ops):
+    """The outline numbers of every Word block the plan deletes."""
+    deleted = set()
+    for op in ops:
+        if op.get("op") == "delete_block" and isinstance(op.get("start"), int):
+            end = op.get("end")
+            end = end if isinstance(end, int) else op["start"]
+            deleted.update(range(op["start"], min(end, op["start"] + 2000) + 1))
+    return deleted
+
+
+def miscounted_sections(ops, facts, said):
+    """(first, stated last, deleted last) when the user said how many lines a section holds.
+
+    Only for one named section whose heading the plan deletes, with one stated number. The
+    number is what separates the last section from the loose lines after it (r8 FD-03).
+    """
+    spoken = fold(said)
+    counts = {
+        {**_DIGITS, **_CARDINALS}[found.group(1)]
+        for found in CONTENT_LINES.finditer(spoken)
+    }
+    deleted = deleted_blocks(ops)
+    named = [
+        first
+        for first, _, heading in facts.sections
+        if first in deleted and fold(heading) in spoken
+    ]
+    if len(counts) != 1 or len(named) != 1:
+        return []
+    (first,), stated = named, named[0] + counts.pop()
+    last = first
+    while last + 1 in deleted:
+        last += 1
+    if last == stated or stated not in facts.places:
+        return []
+    return [(first, stated, last)]
+
+
+def misnumbered(ops, facts, said):
+    """(kind, number, right place, used place) of a position the user counted out.
+
+    Bullets only when the file has one unbroken list; slides because the user counts them
+    from 1 and the plan from 0. Nothing is reported once any operation uses the right one.
+    """
+    spoken = fold(said)
+    found = []
+    counted = counted_out(ORDINAL_ITEM, spoken)
+    if len(counted) == 1 and max(counted) <= len(facts.items):
+        number = counted.pop()
+        right = facts.items[number - 1]
+        allowed = {right}
+        used = set()
+        for op in ops:
+            where = op.get("where")
+            if op.get("op") == "set_text" and isinstance(where, dict):
+                used.add(where.get("block"))
+            elif op.get("op") == "add_paragraph_like":
+                used.add(op.get("after"))
+                # "before the third bullet" is after the second.
+                allowed.add(right - 1 if BEFORE.search(spoken) else right)
+        used |= deleted_blocks(ops)
+        used &= set(facts.items) | {facts.items[0] - 1}
+        if used and not used & allowed:
+            found.append(("bullet", number, right, min(used)))
+    slides = {place[0] for place in facts.places if isinstance(place, tuple)}
+    counted = counted_out(ORDINAL_SLIDE, spoken)
+    used = {
+        op.get("slide") if op.get("op") == "set_shape_text" else op.get("at")
+        for op in ops
+        if op.get("op") in ("set_shape_text", "delete_slide")
+    }
+    if len(counted) == 1 and used and slides and isinstance(min(slides, key=str), int):
+        number = counted.pop()
+        if number - 1 in slides and number - 1 not in used:
+            found.append(("slide", number, number - 1, min(used)))
+    return found
+
+
 def plan_notes(ops, facts, words, said=""):
     """What the planner should look at again, one line each; places only, never file text."""
     notes = [
@@ -344,11 +923,51 @@ def plan_notes(ops, facts, words, said=""):
         f"- mục bắt đầu ở khối [{first}] kéo dài đến khối [{last}], nhưng kế hoạch chưa xóa "
         + ", ".join(f"[{index}]" for index in left[:6])
         + ": xóa cả mục thì gồm các khối này; chỉ để lại nếu người dùng bảo giữ"
-        for first, last, left in short_sections(ops, facts, words)
+        for first, last, left in short_sections(ops, facts, words, said)
     ]
     notes += [
         f"- dòng tổng là row {total}; insert_row at {row} không nằm ngay trên dòng tổng: "
         f"dùng append_row, hoặc at = {total}"
         for _, row, total in misplaced_rows(ops, facts, words)
     ]
+    notes += [
+        f"- người dùng nói mục ở khối [{first}] có {stated - first} dòng nội dung, tức là "
+        f"[{first}..{stated}], nhưng kế hoạch xóa đến [{last}]"
+        for first, stated, last in miscounted_sections(ops, facts, said)
+    ]
+    notes += [
+        f"- {kind} thứ {number} mà người dùng nói là [{right}], nhưng kế hoạch dùng [{used}]"
+        for kind, number, right, used in misnumbered(ops, facts, said)
+    ]
+    notes += [
+        f"- người dùng bảo giữ {'slide' if kind == 'slide' else 'khối'} [{number}], nhưng "
+        "kế hoạch xóa nó"
+        for kind, number in deleted_but_kept(ops, facts, said)
+    ]
+    notes += [
+        f'- ô {cell} của sheet "{sheet}": người dùng không yêu cầu sửa ô này; bỏ thao tác '
+        "đó trừ khi lời người dùng nêu rõ"
+        for sheet, cell in unasked_cells(ops, said)
+    ]
+    notes += [
+        f"- người dùng bảo đặt dòng mới ngay {side} dòng ở khối [{block}], tức là after = "
+        f"{block - 1 if side == 'trên' else block}, nhưng kế hoạch đặt ở chỗ khác"
+        for side, block in misplaced_lines(ops, facts, said)
+    ]
+    if added_beside_delete(ops, said):
+        notes.append(
+            "- người dùng chỉ yêu cầu xóa: bỏ mọi thao tác thêm hay sao chép nội dung"
+        )
+    if untrue_text(ops, facts, said) is not None:
+        notes.append(
+            "- text của dòng mới phải là NGUYÊN VĂN chữ người dùng đặt trong dấu ngoặc kép, "
+            "không dịch, không viết lại"
+        )
+    if any(longer_header(op, said) is not None for op in ops):
+        notes.append("- tên cột mới phải đúng như người dùng viết, không thêm đơn vị")
+    if any(wider_change(op, facts, said) is not None for op in ops):
+        notes.append(
+            "- kế hoạch đổi nhiều chữ hơn cặp chữ người dùng nêu trong dấu ngoặc: chỉ đổi đúng "
+            "cặp đó, giữ nguyên các chữ khác, trừ khi lời người dùng yêu cầu đổi thêm"
+        )
     return notes[:MAX_NOTES]

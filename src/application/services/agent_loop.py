@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.application.services import capabilities
+from src.application.services.code_intent import chart_request
 from src.application.services.source_check import owner_words
 from src.application.services.memory_policy import UNTAINTED_AGENT_TOOLS
 from src.application.services.assistant_prompt import QUOTED_LINE, quote_host_markers
@@ -1182,8 +1183,23 @@ EDIT_TOOL = "file.edit_plan"
 EDIT_NUDGE = (
     "[Host] Chưa có tệp nào được sửa: bạn chưa gọi file.edit_plan. Nếu người dùng yêu cầu "
     "sửa tệp, hãy gọi file.edit_plan ngay bây giờ với đúng yêu cầu đó; tool đọc được toàn "
-    "bộ tệp và tự tìm đúng chỗ, kể cả khi người dùng gõ không dấu. Chỉ trả lời bằng chữ "
+    "bộ tệp và tự tìm đúng chỗ, kể cả khi người dùng gõ không dấu. Tool xóa, nhân đôi, "
+    "chuyển chỗ được cả slide; thêm, xóa, sao chép được đoạn và mục Word; thêm được dòng "
+    "và cột Excel. Chỉ trả lời bằng chữ "
     "khi thật sự không có gì để sửa, và không nói là đã sửa hay đã lưu."
+)
+# ADR-230 §19: the same single reminder when the user asked for a chart of an attached data
+# file and the model answered with a table, or said it cannot draw.
+CHART_TOOL = "code.run"
+CHART_NUDGE = (
+    "[Host] Chưa có biểu đồ nào: bạn chưa gọi code.run. code.run vẽ được biểu đồ bằng "
+    "matplotlib từ tệp người dùng gửi. Hãy gọi code.run ngay bây giờ và lưu ảnh PNG vào "
+    "/work/out. Chỉ trả lời bằng chữ khi tệp thật sự không có số liệu để vẽ."
+)
+CHART_RETRY = (
+    "[Host] Chưa có biểu đồ nào: chương trình vừa chạy bị lỗi nên không có ảnh. Hãy sửa đúng "
+    "lỗi đó và gọi code.run thêm một lần; chỉ dùng numpy, pandas và matplotlib. Không nói là "
+    "đã có biểu đồ khi chưa có ảnh."
 )
 REPEAT_STATUS_CHARS = 120
 REPEAT_ERROR_CHARS = 200
@@ -1704,6 +1720,9 @@ class AgentLoop:
             forced=forced,
         )
         nudged = False
+        chart_due = bool(getattr(self.registry, "code_inputs", ())) and chart_request(
+            latest_user_text(conversation)
+        )
         for index in range(self.max_steps):
             if cancel is not None and cancel.is_set():
                 raise AgentError("agent_cancelled", 499)
@@ -1811,22 +1830,35 @@ class AgentLoop:
                 )
             text, calls, _report = raw
             had_calls = bool(calls)
-            if (
-                not calls
-                and not nudged
-                and index < self.max_steps - 1
-                and EDIT_TOOL in offered
-                and EDIT_TOOL not in previous
-                and getattr(self.registry, "edit_expected", False) is True
-            ):
-                nudged = True
-                logger.info(
-                    "agent_edit_nudge engine=o3 step=%d chars=%d", index, len(text)
-                )
-                if text.strip():
-                    conversation.append({"role": "assistant", "content": text})
-                conversation.append({"role": "user", "content": EDIT_NUDGE})
-                continue
+            if not calls and not nudged and index < self.max_steps - 1:
+                reminder = None
+                if (
+                    EDIT_TOOL in offered
+                    and EDIT_TOOL not in previous
+                    and getattr(self.registry, "edit_expected", False) is True
+                ):
+                    reminder = ("edit", EDIT_NUDGE)
+                elif chart_due and CHART_TOOL in offered and CHART_TOOL not in previous:
+                    reminder = ("chart", CHART_NUDGE)
+                elif (
+                    chart_due
+                    and CHART_TOOL in offered
+                    and action_history
+                    and code_failed(action_history[-1])
+                ):
+                    reminder = ("chart_retry", CHART_RETRY)
+                if reminder is not None:
+                    nudged = True
+                    logger.info(
+                        "agent_%s_nudge engine=o3 step=%d chars=%d",
+                        reminder[0],
+                        index,
+                        len(text),
+                    )
+                    if text.strip():
+                        conversation.append({"role": "assistant", "content": text})
+                    conversation.append({"role": "user", "content": reminder[1]})
+                    continue
             if text.strip() and calls and self.text_with_calls == "continue":
                 # Text beside calls was written before any of their results: a preamble,
                 # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a
@@ -2306,6 +2338,14 @@ class AgentLoop:
             "code": code,
             "observation": text,
         }
+        if (
+            spec.name == "code.run"
+            and state == "completed"
+            and isinstance(display, dict)
+            and display.get("status") != "completed"
+        ):
+            # The program ran but failed; the model may retry once (code_failed), as in O2.
+            step["code_failed"] = True
         action_history.append(step)
         steps.append({"index": call_id, "tool": spec.name, "state": state})
         artifacts.extend(stored)
