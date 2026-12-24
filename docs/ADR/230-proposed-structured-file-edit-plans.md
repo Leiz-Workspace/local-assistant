@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-21
 
-**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§21 (PR #316, CORE restart 2026-12-24 14:29). §22 chỉ chạy sau khi merge và restart CORE.
+**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§22 (PR #317, CORE restart 2026-12-24 18:29), trừ mục "Sửa sau khi lên bản chạy" của §22.
 
 **Gốc:** `production` `4add18f3` (kết quả r3: STOP).
 
@@ -1301,3 +1301,11 @@ Câu hỏi liệt kê các chỗ khớp kèm giá trị đang có. Harness tự 
 - Harness không phát hiện được phần model tự thêm vào định dạng số.
 
 **Gỡ:** revert PR rồi restart CORE. Không có migration, cờ hay cấu hình mới.
+
+**Sửa sau khi lên bản chạy:** thử trên bản chạy, câu "Tăng ca làm của Hạnh lên 25" được hỏi lại đúng, nhưng câu trả lời "tổ Phục vụ" bị hỏi thêm lần nữa. Danh sách động từ sửa thiếu "tăng", "giảm", "nâng", "lùi", "dời", nên câu trả lời không được ghép với yêu cầu trước. Không có tệp nào bị ghi sai. Đã sửa:
+
+- yêu cầu mở đầu bằng các động từ này cũng được ghép với câu trả lời ngắn;
+- "sửa dòng 4" được coi là câu trả lời, "sửa dòng 4 thành 30" là yêu cầu mới;
+- câu trả lời chuyển sang việc khác ("Tóm tắt file này", "vẽ biểu đồ") không bị ghép vào yêu cầu sửa cũ.
+
+Hội thoại hai lượt với model thật (dev, không đăng ký): 12/12 trên sáu câu mới.

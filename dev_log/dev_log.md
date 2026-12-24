@@ -9923,4 +9923,5 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đã làm:** harness hỏi lại khi yêu cầu khớp nhiều chỗ hoặc thiếu giá trị; nối câu trả lời "khu B", "thôi khỏi" với yêu cầu trước; bỏ đơn vị tiền không ai nêu khỏi lời trả lời; chốt yêu cầu nhân đôi, đổi chỗ slide. Chi tiết ở ADR-230 §22.
 - **Đo trước khi đưa vào** (dev, model thật, không đăng ký): câu mơ hồ được hỏi lại 5/18 trên production, lần chạy đầu của bốn bộ câu khóa là 15/18, 13/18, 21/21, 12/12; không hỏi thừa. Lượt đủ 118/120, hai ca trượt do model.
 - **Test:** agent, tệp, edit-plan, O3, code, biểu đồ 2.269 pass; harness, chat tools, sửa docx 1.186 pass/1 skip; runner r7–r10 126 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
-- **Còn lại:** cần merge và restart CORE.
+- **Đã lên bản chạy:** PR #317 merge `b4c7ce60`, CORE restart 18:29. Bộ bảo vệ từ chối khởi động lần đầu vì thiếu RAM (CI và một test Lustra bị kẹt cùng chạy), CORE tắt 18:23–18:29.
+- **Lộ ra khi thử trên bản chạy:** câu trả lời ngắn sau yêu cầu "Tăng…", "Giảm…", "Lùi…" không được ghép với yêu cầu trước nên bị hỏi thêm một lần. Đã sửa trên nhánh `fix/office-follow-up`, hội thoại hai lượt 12/12; cần merge và restart CORE.
