@@ -952,6 +952,25 @@ def turn_code_inputs(request, owner, body):
     return inputs
 
 
+def data_turn(request, owner, body, latest, creating):
+    """True when a turn with files keeps the flags-off data path (ADR-230 §17).
+
+    Only with ASSISTANT_AGENT_EDIT_PLAN=1; a routed edit command is always an edit. The
+    audit line carries a count only.
+    """
+    from src.application.services.file_turn_route import keeps_data_path
+
+    if not assistant_flags.agent_edit_plan():
+        return False
+    if getattr(getattr(request, "state", None), "file_code_inputs", None) is not None:
+        return False
+    data = len(turn_code_inputs(request, owner, body))
+    if not keeps_data_path(latest, data_attachments=data, creating=creating):
+        return False
+    LOGGER.info("file_turn_data_path owner_id=%s data=%d", owner, data)
+    return True
+
+
 def turn_file_code_inputs(request, owner, body):
     """Return the files layout's code.run inputs of this turn (ADR-222), or ().
 
@@ -2153,9 +2172,16 @@ def file_notice(agent, answer):
     )
     if not files.ran:
         return None
-    if not files.rejected and not assistant_flags.agent_file_code():
-        # Flag off (live code.run for data and charts): only a turn whose output the host
-        # refused can carry a notice, so a correct computation answer is never changed.
+    if not files.rejected and (
+        not assistant_flags.agent_file_code()
+        or (
+            assistant_flags.agent_edit_plan()
+            and not getattr(agent, "file_layout", False)
+        )
+    ):
+        # Flag off (live code.run for data and charts), or a data turn next to the edit
+        # plan (ADR-230 §17): only a turn whose output the host refused can carry a
+        # notice, so a correct computation answer is never changed.
         return None
     # ADR-222 §12.4 with §12.3: the strict reading only on flag-on files-layout turns; a
     # flag-on data-layout turn (charts, computations) keeps the r2 reading.
@@ -3173,6 +3199,17 @@ async def run_agent_registry(
     # turn or earlier in the conversation, code.run works on those files; otherwise (the
     # flag off, or no file) the measured data inputs are built exactly as before.
     file_inputs = turn_file_code_inputs(request, owner, body)
+    creating = bool(
+        creation_flags()
+        .for_request(
+            messages[-1]["content"] if messages else "",
+            previous_offer(messages),
+        )
+        .requested
+    )
+    if file_inputs and data_turn(request, owner, body, latest, creating):
+        # ADR-230 §17: file.edit_plan would replace code.run, which this turn needs.
+        file_inputs = ()
     inputs = file_inputs or turn_code_inputs(request, owner, body)
     file_naming = {}
     if file_inputs:
@@ -3290,14 +3327,7 @@ async def run_agent_registry(
         code_requested=code_intent(
             latest,
             data_attachments=len(inputs),
-            creating=bool(
-                creation_flags()
-                .for_request(
-                    messages[-1]["content"] if messages else "",
-                    previous_offer(messages),
-                )
-                .requested
-            ),
+            creating=creating,
         ),
         # file.search beyond the cap only with a validated RAG scope, and the workspace
         # tools only with an owned workspace and a workspace question (ADR-209 §10.3, §11).
