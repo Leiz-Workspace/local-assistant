@@ -150,6 +150,23 @@ def shows_value(text, value):
     return False
 
 
+def is_astray(text):
+    """A bare number set far from its own anchor: a data value used as an offset in points.
+
+    Seen as extra axis numbers drawn over the title. A label with an arrow is meant to be far.
+    """
+    if getattr(text, "arrow_patch", None) is not None or not hasattr(text, "xyann"):
+        return False
+    if text.anncoords not in ("offset points", "offset pixels"):
+        return False
+    shown = text.get_text().strip()
+    return (
+        bool(shown)
+        and not shown.strip("0123456789.,-")
+        and max(abs(float(part)) for part in text.xyann) > 60
+    )
+
+
 def tidy_axes(axes, renderer):
     """Put value labels over their own bars or points and keep them inside the axes.
 
@@ -177,6 +194,9 @@ def tidy_axes(axes, renderer):
         points = [(float(x), float(y)) for x, y in axes.lines[0].get_xydata()]
     if not points:
         return
+    for text in list(axes.texts):
+        if is_astray(text):
+            text.remove()
     labels = [
         text
         for text in axes.texts
@@ -190,6 +210,8 @@ def tidy_axes(axes, renderer):
                 text.set_y(place)
             else:
                 text.set_x(place)
+    if axes.lines:
+        quietly(lambda: place_line_labels(axes, points, renderer))
     whole = all(place == int(place) for place, _ in points)
     if (
         whole
@@ -205,6 +227,51 @@ def tidy_axes(axes, renderer):
         if not sideways and high > low:
             over = (max(tops) - box.y1) / box.height
             axes.set_ylim(low, high + (high - low) * min(over + 0.08, 0.4))
+
+
+def place_line_labels(axes, points, renderer):
+    """Stand the value labels of a single line clear of its points.
+
+    Above the point, or below it at a low point between two higher ones when there is room.
+    A white edge keeps a label readable where the line passes behind it.
+    """
+    from matplotlib.patheffects import withStroke
+    from matplotlib.transforms import ScaledTranslation
+
+    labels = [text for text in axes.texts if text.get_text().strip()]
+    if len(labels) != len(points) or not all(
+        shows_value(text.get_text(), value) for text, (_, value) in zip(labels, points)
+    ):
+        return
+    if any(getattr(text, "arrow_patch", None) is not None for text in labels):
+        return
+    values = [value for _, value in points]
+    gap = axes.lines[0].get_markersize() / 2 + 4
+    floor = axes.get_window_extent(renderer).y0
+    pixels = axes.figure.dpi / 72
+    for index, (text, (x, y)) in enumerate(zip(labels, points)):
+        low = (
+            0 < index < len(points) - 1
+            and values[index - 1] > y
+            and values[index + 1] > y
+        )
+        height = text.get_window_extent(renderer).height
+        spot = axes.transData.transform((x, y))[1]
+        low = low and spot - gap * pixels - height > floor
+        offset = -gap if low else gap
+        text.set_horizontalalignment("center")
+        text.set_verticalalignment("top" if low else "bottom")
+        text.set_path_effects([withStroke(linewidth=3, foreground="white")])
+        if hasattr(text, "xyann"):
+            text.xy, text.xycoords = (x, y), "data"
+            text.set_anncoords("offset points")
+            text.xyann = (0, offset)
+        else:
+            text.set_position((x, y))
+            text.set_transform(
+                axes.transData
+                + ScaledTranslation(0, offset / 72, axes.figure.dpi_scale_trans)
+            )
 
 
 def tidy_figure(figure):
