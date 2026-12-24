@@ -1,4 +1,3 @@
-
 import argparse
 import json
 import time
@@ -15,9 +14,7 @@ def post(endpoint, payload, timeout=300):
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(
-        request, timeout=timeout
-    ) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -60,15 +57,10 @@ def main():
 
     # Insert the marker in the middle of the prompt.
     midpoint = len(text) // 2
-    text = (
-        text[:midpoint]
-        + f"\nMÃ BÍ MẬT: {marker}\n"
-        + text[midpoint:]
-    )
+    text = text[:midpoint] + f"\nMÃ BÍ MẬT: {marker}\n" + text[midpoint:]
 
     prompt = (
-        text
-        + "\n\nHãy cho biết chính xác MÃ BÍ MẬT "
+        text + "\n\nHãy cho biết chính xác MÃ BÍ MẬT "
         "xuất hiện trong dữ liệu trên. "
         "Chỉ trả về mã, không giải thích."
     )
@@ -77,18 +69,14 @@ def main():
 
     payload = {
         "model": args.model,
-        "messages": [
-            {"role": "user", "content": prompt}
-        ],
+        "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
         "max_tokens": 64,
         "stream": False,
     }
 
     start = time.perf_counter()
-    response = post(
-        "/v1/chat/completions", payload, timeout=600
-    )
+    response = post("/v1/chat/completions", payload, timeout=600)
     duration = time.perf_counter() - start
 
     choice = response["choices"][0]
@@ -108,14 +96,10 @@ def main():
     }
 
     OUT.mkdir(parents=True, exist_ok=True)
-    path = OUT / (
-        f"{args.profile}-{target}-context.json"
-    )
+    path = OUT / (f"{args.profile}-{target}-context.json")
 
     path.write_text(
-        json.dumps(
-            report, indent=2, ensure_ascii=False
-        ) + "\n",
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
 

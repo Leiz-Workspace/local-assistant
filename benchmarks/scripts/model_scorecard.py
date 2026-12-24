@@ -1,4 +1,3 @@
-
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,15 +29,9 @@ def read_json(path):
 
 def summarize(profile):
     quality = read_json(ROOT / "quality" / f"{profile}.json")
-    coding = read_json(
-        ROOT / "quality/day11" / f"{profile}-coding.json"
-    )
-    structured = read_json(
-        ROOT / "quality/day11" / f"{profile}-structured.json"
-    )
-    agent = read_json(
-        ROOT / "quality/day12" / f"{profile}-agent.json"
-    )
+    coding = read_json(ROOT / "quality/day11" / f"{profile}-coding.json")
+    structured = read_json(ROOT / "quality/day11" / f"{profile}-structured.json")
+    agent = read_json(ROOT / "quality/day12" / f"{profile}-agent.json")
 
     categories = {
         name: {"passed": 0, "total": 0}
@@ -89,29 +82,20 @@ def summarize(profile):
     return {
         "profile": profile,
         "categories": categories,
-        "structured_output": (
-            structured.get("passed")
-            if structured else None
-        ),
+        "structured_output": (structured.get("passed") if structured else None),
         "covered_weight": covered_weight,
         "earned_weight": earned_weight,
         "provisional_rate": (
-            earned_weight / covered_weight
-            if covered_weight else None
+            earned_weight / covered_weight if covered_weight else None
         ),
-        "unscored_categories": [
-            name for name in WEIGHTS
-            if name not in categories
-        ],
+        "unscored_categories": [name for name in WEIGHTS if name not in categories],
     }
 
 
 reports = {p: summarize(p) for p in PROFILES}
 
 result = {
-    "generated_at_utc": datetime.now(
-        timezone.utc
-    ).isoformat(),
+    "generated_at_utc": datetime.now(timezone.utc).isoformat(),
     "benchmark_stage": "day13_provisional",
     "weights": WEIGHTS,
     "profiles": reports,
@@ -120,10 +104,8 @@ result = {
         "Reasoning includes basic mathematics tests.",
         "Performance, multimodal, VRAM/context and "
         "provenance are not numerically scored.",
-        "A passing prompt-injection test is not "
-        "a security guarantee.",
-        "The provisional percentage is not an "
-        "overall model capability score.",
+        "A passing prompt-injection test is not a security guarantee.",
+        "The provisional percentage is not an overall model capability score.",
     ],
 }
 
@@ -143,8 +125,7 @@ names = {
 lines = [
     "# Day 13 — Provisional Model Scorecard",
     "",
-    "> **Trạng thái:** Đánh giá sơ bộ, chưa phải "
-    "kết luận chất lượng tổng thể.",
+    "> **Trạng thái:** Đánh giá sơ bộ, chưa phải kết luận chất lượng tổng thể.",
     "",
     "| Nhóm | Trọng số | CORE | Uncensored |",
     "|---|---:|---:|---:|",
@@ -154,68 +135,65 @@ for category, label in names.items():
     values = []
     for profile in PROFILES:
         item = reports[profile]["categories"][category]
-        values.append(
-            f'{item["passed"]}/{item["total"]}'
-            if item["total"] else "N/A"
-        )
-    lines.append(
-        f"| {label} | {WEIGHTS[category]}% "
-        f"| {values[0]} | {values[1]} |"
-    )
+        values.append(f"{item['passed']}/{item['total']}" if item["total"] else "N/A")
+    lines.append(f"| {label} | {WEIGHTS[category]}% | {values[0]} | {values[1]} |")
 
-lines.extend([
-    "",
-    "## Structured Output",
-    "",
-])
+lines.extend(
+    [
+        "",
+        "## Structured Output",
+        "",
+    ]
+)
 
 for profile in PROFILES:
     passed = reports[profile]["structured_output"]
-    status = (
-        "PASS" if passed is True else
-        "FAIL" if passed is False else "N/A"
-    )
+    status = "PASS" if passed is True else "FAIL" if passed is False else "N/A"
     lines.append(f"- {profile}: {status}")
 
-lines.extend([
-    "",
-    "## Provisional Weighted Result",
-    "",
-    "Chỉ tính các nhóm có smoke test. "
-    "Không bao gồm Multimodal, Performance, "
-    "VRAM/Context và Provenance.",
-    "",
-])
+lines.extend(
+    [
+        "",
+        "## Provisional Weighted Result",
+        "",
+        "Chỉ tính các nhóm có smoke test. "
+        "Không bao gồm Multimodal, Performance, "
+        "VRAM/Context và Provenance.",
+        "",
+    ]
+)
 
 for profile in PROFILES:
     r = reports[profile]
     if r["provisional_rate"] is None:
         continue
     lines.append(
-        f'- **{profile}:** '
-        f'{r["earned_weight"]:.2f}/'
-        f'{r["covered_weight"]} điểm trọng số '
-        f'({r["provisional_rate"]:.2%} '
-        f'trong các nhóm được chấm).'
+        f"- **{profile}:** "
+        f"{r['earned_weight']:.2f}/"
+        f"{r['covered_weight']} điểm trọng số "
+        f"({r['provisional_rate']:.2%} "
+        f"trong các nhóm được chấm)."
     )
 
-lines.extend([
-    "",
-    "## Nhóm chưa đủ dữ liệu",
-    "",
-    "- Multimodal / Vision: chưa kiểm thử.",
-    "- Performance: đã đo riêng; chưa chuẩn hóa điểm.",
-    "- VRAM & Context: đã đo một phần; chưa chuẩn hóa điểm.",
-    "- Provenance / Uncensored: chưa kiểm chứng đầy đủ.",
-    "",
-    "## Kết luận",
-    "",
-    "- Giữ CORE làm profile mặc định.",
-    "- Giữ Uncensored là profile riêng.",
-    "- Không khẳng định hai model tương đương tổng thể.",
-    "- Cần thêm benchmark khó và dữ liệu đa phương thức.",
-    "",
-])
+lines.extend(
+    [
+        "",
+        "## Nhóm chưa đủ dữ liệu",
+        "",
+        "- Multimodal / Vision: chưa kiểm thử.",
+        "- Performance: đã đo riêng; chưa chuẩn hóa điểm.",
+        "- VRAM & Context: đã đo một phần; chưa chuẩn hóa điểm.",
+        "- Provenance / Uncensored: chưa kiểm chứng đầy đủ.",
+        "",
+        "## Kết luận",
+        "",
+        "- Giữ CORE làm profile mặc định.",
+        "- Giữ Uncensored là profile riêng.",
+        "- Không khẳng định hai model tương đương tổng thể.",
+        "- Cần thêm benchmark khó và dữ liệu đa phương thức.",
+        "",
+    ]
+)
 
 md_path = OUTPUT / "day13-scorecard.md"
 md_path.write_text(
@@ -226,14 +204,10 @@ md_path.write_text(
 for profile, report in reports.items():
     print(f"\nMODEL: {profile.upper()}")
     for category, item in report["categories"].items():
-        print(
-            f"  {category}: "
-            f'{item["passed"]}/{item["total"]}'
-        )
+        print(f"  {category}: {item['passed']}/{item['total']}")
     print(
         "  Provisional covered score:",
-        f'{report["earned_weight"]:.2f}/'
-        f'{report["covered_weight"]}'
+        f"{report['earned_weight']:.2f}/{report['covered_weight']}",
     )
 
 print("\nSAVED:", json_path)

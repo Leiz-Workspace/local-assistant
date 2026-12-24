@@ -1,4 +1,3 @@
-
 """
 Auto Router V1 - extended live evaluation.
 
@@ -26,13 +25,9 @@ from pathlib import Path
 import httpx
 
 
-API_URL = (
-    "http://127.0.0.1:8000/api/v1/chat/completions"
-)
+API_URL = "http://127.0.0.1:8000/api/v1/chat/completions"
 
-OUTPUT = Path(
-    "benchmarks/results/runtime/auto-router.json"
-)
+OUTPUT = Path("benchmarks/results/runtime/auto-router.json")
 
 
 def user(content):
@@ -77,7 +72,8 @@ CASES = [
                     "permanent failures. Retry policies "
                     "require exponential backoff, "
                     "idempotency and observability. "
-                ) * 12
+                )
+                * 12
             )
         ],
     },
@@ -122,14 +118,10 @@ CASES = [
         "id": "multiturn_debug",
         "expected": ["balanced", "deep"],
         "messages": [
-            user(
-                "I have a distributed task processor."
-            ),
+            user("I have a distributed task processor."),
             {
                 "role": "assistant",
-                "content": (
-                    "Tell me about the failure."
-                ),
+                "content": ("Tell me about the failure."),
             },
             user(
                 "Workers repeat non-idempotent payments "
@@ -171,7 +163,6 @@ async def main():
         ),
         trust_env=False,
     ) as client:
-
         for case in CASES:
             print(
                 f"\n=== {case['id']} ===",
@@ -222,14 +213,11 @@ async def main():
                     "completion_ok": completed,
                     "elapsed_seconds": round(elapsed, 2),
                     "completion_tokens": (
-                        data.get("usage", {})
-                        .get("completion_tokens")
+                        data.get("usage", {}).get("completion_tokens")
                     ),
                     "answer_preview": answer[:300],
                     "error": (
-                        data.get("detail")
-                        if response.status_code != 200
-                        else None
+                        data.get("detail") if response.status_code != 200 else None
                     ),
                 }
 
@@ -258,9 +246,7 @@ async def main():
             OUTPUT.write_text(
                 json.dumps(
                     {
-                        "timestamp": datetime.now(
-                            timezone.utc
-                        ).isoformat(),
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
                         "results": results,
                     },
                     indent=2,
@@ -269,12 +255,8 @@ async def main():
                 encoding="utf-8",
             )
 
-    accepted = sum(
-        row["routing_acceptable"] for row in results
-    )
-    completed = sum(
-        row["completion_ok"] for row in results
-    )
+    accepted = sum(row["routing_acceptable"] for row in results)
+    completed = sum(row["completion_ok"] for row in results)
 
     print("\n=== SUMMARY ===")
     print(f"Routing acceptable: {accepted}/{len(results)}")

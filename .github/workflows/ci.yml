@@ -92,7 +92,9 @@ jobs:
           else
             base="$(git rev-parse HEAD~1 2>/dev/null || git hash-object -t tree /dev/null)"
           fi
-          files="$(git diff --name-only --diff-filter=ACMR "$base" HEAD -- '*.py' | tr '\n' ' ')"
+          # Files whose hash is frozen in docs/ evidence keep their old lint debt.
+          files="$(git diff --name-only --diff-filter=ACMR "$base" HEAD -- '*.py' |
+            { grep -vxFf .github/ci/lint-exemptions.txt || true; } | tr '\n' ' ')"
           echo "Changed Python files: $(echo $files | wc -w)"
           echo "python_files=$files" >> "$GITHUB_OUTPUT"
           # A pull request skips the test jobs only when every changed path is documentation that

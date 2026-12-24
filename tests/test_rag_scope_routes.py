@@ -304,11 +304,18 @@ def project_body_for(turn_ids, project_ids):
 
 def test_project_files_join_the_scope_under_the_same_checks():
     """The project's files are searched alongside the turn's own ids, owned and active only."""
-    request = request_for(index_service=IndexStates({(OWNER, FILE): "active", (OWNER, SECOND): "active"}))
-    assert routes.rag_scope(request, OWNER, project_body_for([FILE], [SECOND])) == (FILE, SECOND)
+    request = request_for(
+        index_service=IndexStates({(OWNER, FILE): "active", (OWNER, SECOND): "active"})
+    )
+    assert routes.rag_scope(request, OWNER, project_body_for([FILE], [SECOND])) == (
+        FILE,
+        SECOND,
+    )
     # A foreign project id is dropped exactly like a foreign turn id.
     foreign = request_for(index_service=IndexStates({(OWNER, FILE): "active"}))
-    assert routes.rag_scope(foreign, OWNER, project_body_for([], [FOREIGN, FILE])) == (FILE,)
+    assert routes.rag_scope(foreign, OWNER, project_body_for([], [FOREIGN, FILE])) == (
+        FILE,
+    )
     # A queued project file never scopes.
     queued = request_for(index_service=IndexStates({(OWNER, SECOND): "queued"}))
     assert routes.rag_scope(queued, OWNER, project_body_for([], [SECOND])) == ()

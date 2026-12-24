@@ -104,7 +104,13 @@ async def test_begin_turn_restarts_budgets_then_rediscoveries_for_this_turn():
     """Each chat turn resets the adapter budget and pays its own discovery (P7 7.4)."""
     owner, _, registry = make_registry()
     assert await registry.begin_turn(owner) == ("mcp.fixture.echo",)
-    assert registry.catalog() == ({"name": "mcp.fixture.echo", "effect": "R", "description": "Read fixture evidence"},)
+    assert registry.catalog() == (
+        {
+            "name": "mcp.fixture.echo",
+            "effect": "R",
+            "description": "Read fixture evidence",
+        },
+    )
     # A closed adapter stays closed across turn boundaries (fail-closed).
     await registry.close()
     from src.application.services.mcp_adapter import McpError

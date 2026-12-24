@@ -1,4 +1,3 @@
-
 import json
 import random
 import time
@@ -13,9 +12,7 @@ CONTEXT_SIZE = 16384
 TARGET_TOKENS = 12000
 MAX_OUTPUT_TOKENS = 256
 
-OUTPUT = Path(
-    "benchmarks/results/qwen3.5-9b-q6k/long-context.json"
-)
+OUTPUT = Path("benchmarks/results/qwen3.5-9b-q6k/long-context.json")
 
 FACTS = {
     "dau": "SHLDD-ALPHA-7291",
@@ -38,23 +35,17 @@ random.seed(42)
 def post(path, payload, timeout=300):
     req = urllib.request.Request(
         API + path,
-        data=json.dumps(
-            payload, ensure_ascii=False
-        ).encode("utf-8"),
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
 
     try:
-        with urllib.request.urlopen(
-            req, timeout=timeout
-        ) as response:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             return json.load(response)
     except HTTPError as error:
         print("HTTP Error:", error.code)
-        print(error.read().decode(
-            "utf-8", errors="replace"
-        ))
+        print(error.read().decode("utf-8", errors="replace"))
         raise SystemExit(1)
 
 
@@ -85,9 +76,7 @@ def create_prompt(number_of_records):
     ]
 
     for index, name, code in positions:
-        paragraphs[index] += (
-            f" MÃ BÍ MẬT VỊ TRÍ {name}: {code}."
-        )
+        paragraphs[index] += f" MÃ BÍ MẬT VỊ TRÍ {name}: {code}."
 
     document = "\n".join(paragraphs)
 
@@ -128,9 +117,7 @@ if best_count + MAX_OUTPUT_TOKENS + 128 > CONTEXT_SIZE:
 
 payload = {
     "model": MODEL,
-    "messages": [
-        {"role": "user", "content": best_prompt}
-    ],
+    "messages": [{"role": "user", "content": best_prompt}],
     "temperature": 0,
     "max_tokens": MAX_OUTPUT_TOKENS,
     "stream": False,
@@ -143,25 +130,16 @@ elapsed = time.perf_counter() - start
 choice = result["choices"][0]
 answer = choice["message"].get("content", "")
 
-scores = {
-    key: value in answer
-    for key, value in FACTS.items()
-}
+scores = {key: value in answer for key, value in FACTS.items()}
 
 record = {
-    "timestamp": datetime.now(
-        timezone.utc
-    ).isoformat(),
+    "timestamp": datetime.now(timezone.utc).isoformat(),
     "model": MODEL,
     "context_size": CONTEXT_SIZE,
     "target_tokens": TARGET_TOKENS,
     "estimated_prompt_tokens": best_count,
-    "actual_prompt_tokens": result.get(
-        "usage", {}
-    ).get("prompt_tokens"),
-    "completion_tokens": result.get(
-        "usage", {}
-    ).get("completion_tokens"),
+    "actual_prompt_tokens": result.get("usage", {}).get("prompt_tokens"),
+    "completion_tokens": result.get("usage", {}).get("completion_tokens"),
     "finish_reason": choice["finish_reason"],
     "expected": FACTS,
     "answer": answer,
@@ -174,9 +152,7 @@ record = {
 OUTPUT.parent.mkdir(parents=True, exist_ok=True)
 
 OUTPUT.write_text(
-    json.dumps(
-        record, indent=2, ensure_ascii=False
-    ) + "\n",
+    json.dumps(record, indent=2, ensure_ascii=False) + "\n",
     encoding="utf-8",
 )
 

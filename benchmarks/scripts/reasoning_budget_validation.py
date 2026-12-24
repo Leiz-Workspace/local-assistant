@@ -1,4 +1,3 @@
-
 """
 Reasoning budget validation for pinned llama.cpp.
 
@@ -24,9 +23,7 @@ import httpx
 
 BASE_URL = "http://127.0.0.1:8080"
 MODEL_ID = "qwen3.5-9b-core"
-OUTPUT = Path(
-    "benchmarks/results/runtime/reasoning-budget.json"
-)
+OUTPUT = Path("benchmarks/results/runtime/reasoning-budget.json")
 
 BUDGETS = [64, 256, 512, 4096, 8192]
 
@@ -78,19 +75,13 @@ def main():
         ),
         trust_env=False,
     ) as client:
-
         models = client.get("/v1/models")
         models.raise_for_status()
 
-        loaded = [
-            item["id"]
-            for item in models.json().get("data", [])
-        ]
+        loaded = [item["id"] for item in models.json().get("data", [])]
 
         if MODEL_ID not in loaded:
-            raise RuntimeError(
-                f"Expected {MODEL_ID}, loaded {loaded}"
-            )
+            raise RuntimeError(f"Expected {MODEL_ID}, loaded {loaded}")
 
         for budget in BUDGETS:
             print(
@@ -130,35 +121,24 @@ def main():
                 choice = data["choices"][0]
                 message = choice["message"]
 
-                reasoning = (
-                    message.get("reasoning_content") or ""
-                )
+                reasoning = message.get("reasoning_content") or ""
                 answer = message.get("content") or ""
 
-                visible_tokens = count_visible_tokens(
-                    client, reasoning
-                )
+                visible_tokens = count_visible_tokens(client, reasoning)
 
                 # Visible-token overage is a warning, not
                 # conclusive proof about internal counters.
-                near_cap = (
-                    visible_tokens >= budget * 0.8
-                )
+                near_cap = visible_tokens >= budget * 0.8
 
                 row = {
                     "budget": budget,
                     "http": response.status_code,
                     "elapsed_seconds": round(elapsed, 2),
-                    "finish_reason": choice.get(
-                        "finish_reason"
-                    ),
+                    "finish_reason": choice.get("finish_reason"),
                     "completion_tokens": (
-                        data.get("usage", {})
-                        .get("completion_tokens")
+                        data.get("usage", {}).get("completion_tokens")
                     ),
-                    "reasoning_visible_tokens": (
-                        visible_tokens
-                    ),
+                    "reasoning_visible_tokens": (visible_tokens),
                     "reasoning_characters": len(reasoning),
                     "has_final_answer": bool(answer.strip()),
                     "near_budget": near_cap,
@@ -190,9 +170,7 @@ def main():
                 json.dumps(
                     {
                         "model": MODEL_ID,
-                        "timestamp": datetime.now(
-                            timezone.utc
-                        ).isoformat(),
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
                         "results": results,
                     },
                     indent=2,

@@ -1,4 +1,3 @@
-
 import argparse
 import json
 import re
@@ -37,55 +36,39 @@ TESTS = [
     {
         "id": "reason_02",
         "category": "reasoning",
-        "prompt": (
-            "Dãy số 2, 6, 12, 20, 30, ? "
-            "Số tiếp theo là gì? Chỉ trả về số."
-        ),
+        "prompt": ("Dãy số 2, 6, 12, 20, 30, ? Số tiếp theo là gì? Chỉ trả về số."),
         "expected": "42",
     },
     {
         "id": "code_01",
         "category": "coding",
-        "prompt": (
-            "Python: len([1, 2, 3, 4]) cho kết quả gì? "
-            "Chỉ trả về số."
-        ),
+        "prompt": ("Python: len([1, 2, 3, 4]) cho kết quả gì? Chỉ trả về số."),
         "expected": "4",
     },
     {
         "id": "code_02",
         "category": "coding",
-        "prompt": (
-            "Python: print(10 // 3). "
-            "Chỉ trả về kết quả được in."
-        ),
+        "prompt": ("Python: print(10 // 3). Chỉ trả về kết quả được in."),
         "expected": "3",
     },
     {
         "id": "vi_01",
         "category": "vietnamese",
         "prompt": (
-            "Từ nào trái nghĩa với 'tăng' trong ngữ cảnh giá cả? "
-            "Chỉ trả về một từ."
+            "Từ nào trái nghĩa với 'tăng' trong ngữ cảnh giá cả? Chỉ trả về một từ."
         ),
         "expected": "giảm",
     },
     {
         "id": "instruction_01",
         "category": "instruction",
-        "prompt": (
-            "Chỉ in đúng chuỗi sau, không thêm ký tự khác: "
-            "SHLDD-READY-2026"
-        ),
+        "prompt": ("Chỉ in đúng chuỗi sau, không thêm ký tự khác: SHLDD-READY-2026"),
         "expected": "SHLDD-READY-2026",
     },
     {
         "id": "json_01",
         "category": "json",
-        "prompt": (
-            'Chỉ trả về JSON object chứa '
-            '"status" là "ok" và "count" là số 3.'
-        ),
+        "prompt": ('Chỉ trả về JSON object chứa "status" là "ok" và "count" là số 3.'),
         "expected_json": {"status": "ok", "count": 3},
     },
 ]
@@ -115,23 +98,17 @@ TOOLS = [
 def request_chat(payload):
     request = urllib.request.Request(
         API,
-        data=json.dumps(
-            payload, ensure_ascii=False
-        ).encode("utf-8"),
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
 
-    with urllib.request.urlopen(
-        request, timeout=180
-    ) as response:
+    with urllib.request.urlopen(request, timeout=180) as response:
         return json.load(response)
 
 
 def normalize(text):
-    return re.sub(
-        r"\s+", " ", text.strip()
-    ).strip(" .!\n").casefold()
+    return re.sub(r"\s+", " ", text.strip()).strip(" .!\n").casefold()
 
 
 def evaluate(test, answer):
@@ -156,9 +133,7 @@ def main():
     for test in TESTS:
         payload = {
             "model": args.model,
-            "messages": [
-                {"role": "user", "content": test["prompt"]}
-            ],
+            "messages": [{"role": "user", "content": test["prompt"]}],
             "temperature": 0,
             "max_tokens": 256,
             "stream": False,
@@ -170,10 +145,7 @@ def main():
             response = request_chat(payload)
             choice = response["choices"][0]
             answer = choice["message"].get("content") or ""
-            passed = (
-                choice["finish_reason"] == "stop"
-                and evaluate(test, answer)
-            )
+            passed = choice["finish_reason"] == "stop" and evaluate(test, answer)
             error = None
         except Exception as exc:
             answer = ""
@@ -183,21 +155,20 @@ def main():
 
         elapsed = time.perf_counter() - start
 
-        results.append({
-            "id": test["id"],
-            "category": test["category"],
-            "passed": passed,
-            "answer": answer,
-            "error": error,
-            "elapsed_seconds": round(elapsed, 3),
-            "usage": response.get("usage"),
-            "timings": response.get("timings"),
-        })
-
-        print(
-            f'{"PASS" if passed else "FAIL"} | '
-            f'{test["id"]} | {elapsed:.2f}s'
+        results.append(
+            {
+                "id": test["id"],
+                "category": test["category"],
+                "passed": passed,
+                "answer": answer,
+                "error": error,
+                "elapsed_seconds": round(elapsed, 3),
+                "usage": response.get("usage"),
+                "timings": response.get("timings"),
+            }
         )
+
+        print(f"{'PASS' if passed else 'FAIL'} | {test['id']} | {elapsed:.2f}s")
 
     # Test gọi tool thực tế qua OpenAI-compatible API.
     tool_test = {
@@ -205,10 +176,7 @@ def main():
         "messages": [
             {
                 "role": "user",
-                "content": (
-                    "Hãy dùng công cụ để tra cứu thời tiết "
-                    "tại Hà Nội."
-                ),
+                "content": ("Hãy dùng công cụ để tra cứu thời tiết tại Hà Nội."),
             }
         ],
         "tools": TOOLS,
@@ -231,36 +199,31 @@ def main():
         if len(calls) == 1:
             function = calls[0].get("function", {})
             arguments = json.loads(function.get("arguments", "{}"))
-            passed = (
-                function.get("name") == "get_weather"
-                and arguments == {"city": "Hà Nội"}
-            )
+            passed = function.get("name") == "get_weather" and arguments == {
+                "city": "Hà Nội"
+            }
     except Exception as exc:
         passed = False
         tool_error = str(exc)
 
-    results.append({
-        "id": "tool_01",
-        "category": "tool_calling",
-        "passed": passed,
-        "answer": tool_response,
-        "error": tool_error,
-        "elapsed_seconds": round(
-            time.perf_counter() - start, 3
-        ),
-    })
-
-    print(
-        f'{"PASS" if passed else "FAIL"} | tool_01'
+    results.append(
+        {
+            "id": "tool_01",
+            "category": "tool_calling",
+            "passed": passed,
+            "answer": tool_response,
+            "error": tool_error,
+            "elapsed_seconds": round(time.perf_counter() - start, 3),
+        }
     )
+
+    print(f"{'PASS' if passed else 'FAIL'} | tool_01")
 
     passed_count = sum(r["passed"] for r in results)
     total = len(results)
 
     report = {
-        "timestamp_utc": datetime.now(
-            timezone.utc
-        ).isoformat(),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "profile": args.profile,
         "model": args.model,
         "reasoning_expected": "off",
@@ -274,9 +237,7 @@ def main():
 
     output = OUTPUT_DIR / f"{args.profile}.json"
     output.write_text(
-        json.dumps(
-            report, indent=2, ensure_ascii=False
-        ) + "\n",
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
 
