@@ -9899,3 +9899,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Dev với model thật** (đề đã lộ, không đăng ký): sửa tệp 118/120, biểu đồ 12/12; hai ca trượt đã sửa và thử lại 6/6, không chạy lại lượt đủ. Host nhắc nhầm 0 trên 276 kế hoạch mẫu và 512 kế hoạch của model.
 - **Test:** agent, tệp, edit-plan, O2/O3, khóa API 1.857 pass; code.run, sandbox, thư viện office 527 pass; runner, oracle, scorer 1.362 pass/15 skip (chạy trước bản sửa cuối của `edit_plan_checks.py`; runner r9–r10 chạy lại 64 pass); web 682 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
 - **Còn lại:** cần merge và restart CORE; giới hạn ở cuối ADR-230 §19.
+
+## 2026-12-24 — ADR-230 §20: sửa lỗi thêm dòng Excel lộ ra trên bản chạy
+
+- PR #314 merge `dbe395ca`, CORE restart 12:07. Thử trên bản chạy: Word 2/2, PowerPoint 1/1, đếm và xóa slide đúng, biểu đồ đủ 3 ảnh. **Excel thêm dòng sai:** số của dòng mới ghi đè lên dòng cũ trong bản sao, câu trả lời vẫn báo đúng.
+- **Nguyên nhân:** §19 dời `insert_row` mà không dời các `set_cell` đi kèm.
+- **Đã làm:** dòng mới mang đủ giá trị của nó; yêu cầu chỉ thêm thì không ghi lên ô có sẵn; thiếu số hoặc sai dòng được nêu tên thì hỏi lại rồi từ chối. Chi tiết ở ADR-230 §20.
+- **Dev với model thật** (không đăng ký): năm kiểu thêm dòng 39/40, sau khi sửa tiếp thì ba kiểu yêu cầu rõ ràng 24/24; lượt đủ 119/120, ca trượt do tên tệp rút gọn đã sửa, FX và FU chạy lại 48/48.
+- **Test:** agent, tệp, edit-plan, O3, code 2.085 pass; runner r7–r10 126 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
+- **Còn lại:** cần merge và restart CORE.

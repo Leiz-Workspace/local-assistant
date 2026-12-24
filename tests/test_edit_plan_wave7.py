@@ -5,6 +5,7 @@ import dataclasses
 import importlib.util
 import io
 import json
+from types import SimpleNamespace
 from pathlib import Path
 from uuid import uuid4
 
@@ -177,6 +178,36 @@ def test_blank_lines_beside_the_named_line_do_not_matter():
         for after in (*fine, wrong):
             op = {"op": "copy_block", "start": 4, "after": after}
             assert bool(checks.misplaced_lines([op], facts, said)) is (after == wrong)
+
+
+@pytest.mark.parametrize(
+    ("said", "end"),
+    [
+        ("Xóa mục “Gửi xe” gồm tiêu đề và các dòng của nó", 6),
+        ("Xóa mục “Gửi xe” và bảng bên dưới", 7),
+    ],
+)
+def test_a_table_after_the_last_section_stays(monkeypatch, said, end):
+    """r9 FU-03: the table after the last section was deleted with it."""
+    document = docx.Document()
+    for text, bold in (
+        ("Quy tắc", False),
+        ("Trả phòng", True),
+        ("Trả chìa khóa.", False),
+        ("Gửi xe", True),
+        ("Xe máy: sân sau.", False),
+        ("Ô tô: ngoài cổng.", False),
+        ("Hỏi bảo vệ.", False),
+    ):
+        document.add_paragraph().add_run(text).bold = bold or None
+    document.add_table(rows=1, cols=2)
+    source = {"name": "a.docx", "suffix": "docx", "bytes": saved(document)}
+    ops = [
+        {"op": "delete_block", "start": 3, "end": 6},
+        {"op": "delete_block", "start": 7, "end": 7},
+    ]
+    done, _ = second_look(monkeypatch, source, said, ops)
+    assert checks.deleted_blocks(done) == set(range(3, end + 1))
 
 
 def test_a_slide_the_user_keeps_is_never_deleted():
@@ -691,3 +722,24 @@ def worker():
 )
 def test_a_label_is_read_in_either_notation(text, value, shown):
     assert worker().shows_value(text, value) is shown
+
+
+@pytest.mark.parametrize(
+    ("source", "names", "chosen"),
+    [
+        ("Nội quy.docx", ["Hợp tác xã - Nội quy.docx"], "Hợp tác xã - Nội quy.docx"),
+        ("nội quy.docx", ["Hợp tác xã - Nội quy.docx"], "Hợp tác xã - Nội quy.docx"),
+        ("Nội quy.docx", ["A - Nội quy.docx", "B - Nội quy.docx"], None),
+        ("quy.xlsx", ["Hợp tác xã - Nội quy.docx"], None),
+        ("uy.docx", ["Hợp tác xã - Nội quy.docx"], None),
+        ("Khác.docx", ["Hợp tác xã - Nội quy.docx"], None),
+    ],
+)
+def test_a_name_without_its_start_finds_its_one_file(source, names, chosen):
+    """r9 FU-01: the agent dropped the start of a long name and the edit was refused."""
+    inputs = [SimpleNamespace(name=name) for name in names]
+    if chosen is None:
+        with pytest.raises(ValueError):
+            edit_plan_tool.edit_plan_args({"source": source}, inputs)
+    else:
+        assert edit_plan_tool.edit_plan_args({"source": source}, inputs)[0] == chosen
