@@ -316,8 +316,12 @@ def test_text_written_over_itself_is_dropped(monkeypatch):
     )
     assert not corrected and [op["op"] for op in done] == ["duplicate_slide"]
     changed = {"op": "set_slide_text", "slide": 2, "lines": ["Gặp tổ phó"]}
-    done, _ = second_look(monkeypatch, source, "Nhân đôi slide 2", [copy, changed])
+    asked = "Nhân đôi slide 2 rồi sửa bản sao thành Gặp tổ phó"
+    done, _ = second_look(monkeypatch, source, asked, [copy, changed])
     assert [op["op"] for op in done] == ["duplicate_slide", "set_slide_text"]
+    # A new text nobody asked for goes too (ADR-230 §22).
+    done, _ = second_look(monkeypatch, source, "Nhân đôi slide 2", [copy, changed])
+    assert [op["op"] for op in done] == ["duplicate_slide"]
     # A plan that is nothing but rewrites stays as it is: the host never empties a plan.
     done, _ = second_look(monkeypatch, source, "Sửa slide 2", [same[1]])
     assert len(done) == 1

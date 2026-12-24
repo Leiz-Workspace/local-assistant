@@ -18,7 +18,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from apps.harness import edit_plan_checks as checks
+from apps.harness import edit_choices, edit_plan_checks as checks
 from apps.harness.attachments import sandbox_ready
 from apps.harness.code_tool import CodeRunError, in_thread, keep_output
 from src.application.services.edit_plan_contract import (
@@ -231,6 +231,30 @@ class EditPlanError(Exception):
         super().__init__(code)
 
 
+class EditNeedsChoice(Exception):
+    """The user's words leave the edit open; ``question`` is what to ask them."""
+
+    def __init__(self, question):
+        self.question = question
+        super().__init__("edit_needs_choice")
+
+
+def question_result(resolved, question):
+    """A finished call that edited nothing and carries the question (ADR-230 §22)."""
+    return ToolResult(
+        edit_choices.observation(question),
+        (),
+        display={
+            "tool": TOOL,
+            "writes": False,
+            "source": resolved["name"],
+            "ops": 0,
+            "files": [],
+            "question": question,
+        },
+    )
+
+
 def description():
     """The catalog text for file.edit_plan on a files-layout turn (ADR-230 §3.2)."""
     return (
@@ -341,6 +365,9 @@ async def run_edit_plan(
     if runner is None or store is None or not sandbox_ready():
         raise EditPlanError("edit_unavailable", 503)
     source_name, request = edit_plan_args(args, inputs)
+    if user_texts and edit_choices.calls_off(user_texts[-1]):
+        # "Thôi khỏi" after a question: in a development run the agent edited anyway.
+        raise EditPlanError("edit_called_off", 422)
     chosen = next((item for item in inputs if item.name == source_name), None)
     if chosen is None:
         raise EditPlanError("edit_source_invalid")
@@ -371,7 +398,13 @@ async def run_edit_plan(
                 second.code, 502 if second.code == "plan_too_large" else 422
             ) from None
     said = planner_task("", user_texts)
-    ops, corrected = await checked_plan(tools, task, resolved, raw, ops, said)
+    try:
+        ops, corrected = await checked_plan(
+            tools, task, resolved, raw, ops, said, user_texts
+        )
+    except EditNeedsChoice as choice:
+        LOGGER.info("edit_plan_question run_id=%s", run_id)
+        return question_result(resolved, choice.question)
     content, program = await execute(runner, resolved, ops)
     return await keep(
         store,
@@ -389,12 +422,13 @@ async def run_edit_plan(
     )
 
 
-async def checked_plan(tools, task, resolved, raw, ops, said=""):
+async def checked_plan(tools, task, resolved, raw, ops, said="", heard=()):
     """The plan to run after the host compared it with the file (ADR-230 §18).
 
     A plan that misses the text it should change, or leaves part of a section the user
     wants gone, goes back to the planner once with the places. A second plan that still
     writes over or deletes the wrong place is refused; the user's file and copy stay untouched.
+    A request that fits several places, or lacks the new value, raises EditNeedsChoice.
     Returns the operations and whether the first plan was sent back.
     """
     facts = await facts_of(resolved)
@@ -403,6 +437,7 @@ async def checked_plan(tools, task, resolved, raw, ops, said=""):
         LOGGER.info("edit_plan_tidied")
         raw, ops = cleaned, decode_edit_plan(cleaned)
     written = checks.plan_ops(raw)
+    settle(written, facts, said, heard, resolved)
     notes = checks.plan_notes(written, facts, task, said)
     if not notes:
         return ops, False
@@ -428,7 +463,15 @@ async def checked_plan(tools, task, resolved, raw, ops, said=""):
     if checks.refused(checks.plan_ops(second), facts, task, said):
         LOGGER.warning("edit_plan_refused code=plan_target_mismatch")
         raise EditPlanError("plan_target_mismatch", 422)
+    settle(checks.plan_ops(second), facts, said, heard, resolved)
     return better, True
+
+
+def settle(ops, facts, said, heard, resolved):
+    """Raise EditNeedsChoice when the user must choose before ``ops`` may run."""
+    question = edit_choices.open_question(ops, facts, said, heard, resolved["name"])
+    if question:
+        raise EditNeedsChoice(question)
 
 
 def done_text(ops, corrected):

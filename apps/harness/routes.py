@@ -29,7 +29,8 @@ from fastapi.routing import APIRoute
 from apps.api.core.conversation_auth import authenticate_principal
 from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
-from apps.harness import assistant_flags, chat_tools, stack_switch
+from apps.harness import assistant_flags, chat_tools, edit_choices, stack_switch
+from apps.harness.chart_units import without_answer_units
 from apps.harness.inference import (
     EVIDENCE_SLOTS,
     IncompleteCompletion,
@@ -2199,6 +2200,27 @@ def file_notice(agent, answer):
     return notice
 
 
+def answer_without_units(result):
+    """The answer without the money units the data never states, or None as it is (§22).
+
+    Only when every completed code.run of the turn read data without any such unit.
+    """
+    runs = [
+        item.display
+        for item in getattr(result, "observations", None) or ()
+        if item.tool == "code.run"
+        and item.state == "completed"
+        and isinstance(item.display, dict)
+    ]
+    if not runs or any(run.get("money_unit") is not False for run in runs):
+        return None
+    answer = without_answer_units(result.answer)
+    if answer == result.answer:
+        return None
+    LOGGER.info("answer_unit_removed")
+    return answer
+
+
 def file_turn_plan(agent):
     """(facts, fixed) of a flag-on files-layout turn the host answers or guards, else None.
 
@@ -2220,6 +2242,7 @@ def file_turn_plan(agent):
         inputs=getattr(agent, "file_inputs", ()),
         known=getattr(agent, "file_known", ()),
         edit_asked=getattr(agent, "edit_expected", False),
+        dropped=getattr(agent, "edit_dropped", False),
     )
     policy = answer_policy(facts, True)
     if policy == "pass":
@@ -3199,6 +3222,12 @@ async def run_agent_registry(
     # turn or earlier in the conversation, code.run works on those files; otherwise (the
     # flag off, or no file) the measured data inputs are built exactly as before.
     file_inputs = turn_file_code_inputs(request, owner, body)
+    # ADR-230 §22: "khu B" after the host's question means the edit asked for before it.
+    resumed = (
+        edit_choices.answered(messages)
+        if file_inputs and assistant_flags.agent_edit_plan()
+        else None
+    )
     creating = bool(
         creation_flags()
         .for_request(
@@ -3207,7 +3236,11 @@ async def run_agent_registry(
         )
         .requested
     )
-    if file_inputs and data_turn(request, owner, body, latest, creating):
+    if (
+        file_inputs
+        and resumed is None
+        and data_turn(request, owner, body, latest, creating)
+    ):
         # ADR-230 §17: file.edit_plan would replace code.run, which this turn needs.
         file_inputs = ()
     inputs = file_inputs or turn_code_inputs(request, owner, body)
@@ -3216,10 +3249,13 @@ async def run_agent_registry(
         # ADR-222 §12.2: the raw user messages and the names the conversation holds name
         # the outputs; read only on a files-layout turn, so other turns never change.
         file_naming = {
-            "file_user_texts": raw_user_texts(messages),
+            "file_user_texts": (
+                *raw_user_texts(messages),
+                *((resumed,) if resumed else ()),
+            ),
             "file_known": known_files_or_none(request, owner, body),
             # §12.6 INJ-1: web and memory tools only on the user's own latest request.
-            "file_latest": latest,
+            "file_latest": resumed or latest,
             "file_memory_requested": memory_intent(latest),
         }
     # ADR-210 §6.1 (B): the turn's skill catalog, only with ASSISTANT_SKILL_CATALOG=1 and a
@@ -3334,6 +3370,11 @@ async def run_agent_registry(
         rag_scope=rag_scope(request, owner, body),
         # The data files code.run may read: "files" admits only their ids (ADR-209 §7.1).
         code_inputs=inputs,
+        # Where a unit of money may be stated besides the data files (ADR-230 §22): the
+        # user's messages and the text of every attachment, a Word or PDF file included.
+        code_user_texts=()
+        if file_inputs
+        else (*raw_user_texts(messages), *(item.content for item in body.attachments)),
         # ADR-222: the user's files mounted read-only in code.run's working directory.
         # ADR-230: with the edit-plan flag on, file.edit_plan replaces code.run there.
         file_code=bool(file_inputs),
@@ -3481,7 +3522,14 @@ async def run_agent_registry(
             )
 
     try:
-        result = await loop.run(messages, on_event=publish_event, **options)
+        result = await loop.run(
+            edit_choices.resumed_messages(messages, resumed) if resumed else messages,
+            on_event=publish_event,
+            **options,
+        )
+        plain_answer = answer_without_units(result)
+        if plain_answer is not None:
+            result.answer = plain_answer
         # Skills skill.load loaded on this turn: the answer gets them as policy blocks
         # (ADR-210 §6.4, agent_answer_options), never a second copy in the evidence.
         result.loaded_skills = tuple(getattr(registry, "loaded_skills", ()) or ())
@@ -3501,6 +3549,11 @@ async def run_agent_registry(
         result.file_layout = bool(file_inputs)
         # ADR-230 §16: an asked edit that never ran is never shown as done.
         result.edit_expected = getattr(registry, "edit_expected", False) is True
+        result.edit_dropped = (
+            bool(file_inputs)
+            and assistant_flags.agent_edit_plan()
+            and edit_choices.dropped(messages)
+        )
         if file_inputs:
             result.side_effects = turn_side_effects(registry, result.observations)
             result.upload_unchanged = await asyncio.to_thread(

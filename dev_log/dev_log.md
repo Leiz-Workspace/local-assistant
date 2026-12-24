@@ -9915,4 +9915,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Tìm thêm:** yêu cầu vừa thêm vừa sửa số sai nhiều (một câu chỉ đúng 1/8). Harness giờ tự ghi phần sửa đã nói rõ và áp luật chặt cho phần còn lại. Chi tiết ở ADR-230 §21.
 - **Dev với model thật** (không đăng ký): thêm và sửa dòng 18/18, biểu đồ 8/8; lượt đủ 120/120 trên đề đã lộ.
 - **Test:** agent, tệp, edit-plan, O3, code 2.143 pass; harness, chat tools, sửa docx 1.186 pass/1 skip; runner r7–r10 126 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
+- **Đã lên bản chạy:** PR #316 merge `09d5fb48`, CORE restart 14:29, thử trên bản chạy 8/8 đúng.
+
+## 2026-12-24 — ADR-230 §22: hỏi lại khi yêu cầu chưa rõ, sửa lỗi ghi nhầm dòng
+
+- **Lỗi trên bản chạy từ PR #316:** harness bỏ dấu khi so tên dòng, nên "Hạnh tổ Phục vụ" bị hiểu là dòng "Phúc" và số được ghi vào dòng sai. Đã sửa: câu có dấu phải khớp cả dấu. PR #316 cũng xóa nhầm đơn vị tiền có thật trên biểu đồ; đã sửa.
+- **Đã làm:** harness hỏi lại khi yêu cầu khớp nhiều chỗ hoặc thiếu giá trị; nối câu trả lời "khu B", "thôi khỏi" với yêu cầu trước; bỏ đơn vị tiền không ai nêu khỏi lời trả lời; chốt yêu cầu nhân đôi, đổi chỗ slide. Chi tiết ở ADR-230 §22.
+- **Đo trước khi đưa vào** (dev, model thật, không đăng ký): câu mơ hồ được hỏi lại 5/18 trên production, lần chạy đầu của bốn bộ câu khóa là 15/18, 13/18, 21/21, 12/12; không hỏi thừa. Lượt đủ 118/120, hai ca trượt do model.
+- **Test:** agent, tệp, edit-plan, O3, code, biểu đồ 2.269 pass; harness, chat tools, sửa docx 1.186 pass/1 skip; runner r7–r10 126 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
 - **Còn lại:** cần merge và restart CORE.

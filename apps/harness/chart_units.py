@@ -1,8 +1,9 @@
-"""Remove a unit the model invented from the titles and axis labels of a chart program.
+"""Remove a unit the model invented from a chart program and from the answer about the data.
 
 The chart rule already forbids it, yet "Doanh thu (VNĐ)" still appeared over a column without a
 unit. Only a closed list of units in brackets is looked at, and one stays when the user or the
-data mentions it, or when the program itself rescales the values.
+data mentions it, or when the program itself rescales the values. The answer said "120 triệu"
+under a chart of a plain 120, so on such a turn the amounts lose the same units (§22).
 """
 
 import io
@@ -68,9 +69,106 @@ def input_text(name, content):
         book.close()
 
 
+# Units whose folded form is also another word: "động" and "dòng" are not "đồng".
+MARKED = {
+    "dong": {"đồng"},
+    "d": {"đ"},
+    "trieu": {"triệu"},
+    "nghin": {"nghìn"},
+    "ngan": {"ngàn"},
+    "ty": {"tỷ", "tỉ"},
+    "ti": {"tỷ", "tỉ"},
+    "tien": {"tiền"},
+    "te": {"tệ"},
+}
+
+
+def stated_words(inputs, texts, user_texts):
+    """The words of the data, the file names and the user's own messages.
+
+    A word typed with marks counts as a unit only with the unit's own marks.
+    """
+    names = [name for name, _ in inputs]
+    text = "\n".join([*names, *texts, *(str(text) for text in user_texts)])
+    typed = re.findall(
+        r"[^\W\d_]+|[$€₫]", unicodedata.normalize("NFC", text).casefold()
+    )
+    return {
+        folded(word)
+        for word in set(typed)
+        if word.isascii() or word in MARKED.get(folded(word), {word})
+    }
+
+
+MONEY = r"(?:(?:triệu|nghìn|ngàn|tỷ|tỉ)(?:\s+(?:đồng|vnđ|vnd))?|đồng|vnđ|vnd|₫)"
+# "đồng thời", "triệu chứng" and "tỷ lệ" are other words: a scale word alone may not start one
+# of them, and "đồng" alone needs a mark or a joining word after it.
+JOINED = (
+    r"(?=\s*(?:$|[.,;:!?)\]*|/–—\n]|-\s|\(|(?:và|ở|trong|so|hoặc|đến|với|vào|cho|lên|xuống|là|"
+    r"thì|của|sang|tới|giữa|mỗi|một)\b))"
+)
+OTHER_WORDS = r"chứng|tập|hồi|phú|lệ|số|trọng|giá|mỉ|lẻ|trùng"
+SPOKEN_MONEY = (
+    r"(?:(?:triệu|nghìn|ngàn|tỷ|tỉ)\s+(?:đồng|vnđ|vnd)(?!\w)"
+    rf"|(?:triệu|nghìn|ngàn|tỷ|tỉ)(?!\w)(?!\s+(?:{OTHER_WORDS})\b)"
+    rf"|(?:vnđ|vnd)(?!\w)|₫|đồng{JOINED})"
+)
+ANSWER_UNITS = (
+    (
+        re.compile(
+            rf"(?<![\w/])(\d+(?:[.,]\d+)*(?:\*\*)?)\s*(?:\({MONEY}\)|{SPOKEN_MONEY})",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+        r"\1",
+    ),
+    (
+        re.compile(
+            r"\s*\((?:đơn vị(?: tính)?\s*:?\s*|(?:được )?tính (?:theo|bằng)\s+(?:đơn vị\s+)?)?"
+            rf"{MONEY}\)",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
+    (
+        re.compile(
+            rf",?\s*(?:được\s+)?tính\s+(?:theo|bằng)\s+(?:đơn vị\s+)?{SPOKEN_MONEY}",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+        "",
+    ),
+)
+CODE_SPANS = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.DOTALL)
+
+
+def states_no_money(code, inputs, user_texts):
+    """Whether the data and the user's words hold no money unit and no scale word at all."""
+    if not inputs or RESCALES.search(code):
+        return False
+    try:
+        texts = [input_text(name, content) for name, content in inputs]
+    except Exception:
+        return False
+    if None in texts:
+        return False
+    known = stated_words(inputs, texts, user_texts)
+    return not known & (CURRENCY | SCALES | {"usd", "$", "eur", "€", "tien", "te"})
+
+
+def without_answer_units(answer):
+    """The answer with money units taken off its amounts; code is left as written."""
+    parts = CODE_SPANS.split(answer)
+    for index in range(0, len(parts), 2):
+        for pattern, kept in ANSWER_UNITS:
+            parts[index] = pattern.sub(kept, parts[index])
+    return "".join(parts)
+
+
 def without_invented_units(code, inputs, user_texts):
-    """The program with invented units taken out of its titles, or ``code`` unchanged."""
-    if "matplotlib" not in code or not TITLED.search(code):
+    """The program with invented units taken out of its titles, or ``code`` unchanged.
+
+    ``inputs`` are all data files of the turn; without any, nothing shows a unit is invented.
+    """
+    if not inputs or "matplotlib" not in code or not TITLED.search(code):
         return code
     try:
         texts = [input_text(name, content) for name, content in inputs]
@@ -78,7 +176,7 @@ def without_invented_units(code, inputs, user_texts):
         return code
     if None in texts:
         return code
-    known = set(words("\n".join([*texts, *(str(text) for text in user_texts)])))
+    known = stated_words(inputs, texts, user_texts)
     if known & CURRENCY:
         known |= CURRENCY
     rescaled = bool(RESCALES.search(code))
